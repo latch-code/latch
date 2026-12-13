@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { expect, it, vi } from 'vitest'
 import type { HarnessPlugin } from '@latch-code/sdk'
 import type { TestDevice } from '@latch-code/testkit'
-import type { TaskStateEvent, TaskDeltaEvent } from '@latch-code/protocol'
+import { taskMessages, type Message, type TaskDetail, type TaskStateEvent, type TaskDeltaEvent } from '@latch-code/protocol'
 import { startTestHost } from './helpers/host.ts'
 import { TaskDeltaStream } from '../src/task-delta.ts'
 import { NativeReplay } from '../src/native-replay.ts'
@@ -25,6 +25,8 @@ async function reader(device: TestDevice, sessionId?: string, header?: string) {
   const stream = response.body!.getReader(),
     decoder = new TextDecoder()
   const frames: Array<Record<string, unknown>> = []
+  /** Each frame's `data` exactly as written. */
+  const raw: string[] = []
   let done = false
   const consume = (async () => {
     let pending = ''
@@ -40,7 +42,10 @@ async function reader(device: TestDevice, sessionId?: string, header?: string) {
           .split('\n')
           .find(line => line.startsWith('data: '))
           ?.slice(6)
-        if (data) frames.push(JSON.parse(data) as Record<string, unknown>)
+        if (data) {
+          raw.push(data)
+          frames.push(JSON.parse(data) as Record<string, unknown>)
+        }
       }
     }
   })()
@@ -52,6 +57,7 @@ async function reader(device: TestDevice, sessionId?: string, header?: string) {
     })
   return {
     frames,
+    raw,
     get done() {
       return done
     },
@@ -66,7 +72,7 @@ async function reader(device: TestDevice, sessionId?: string, header?: string) {
   }
 }
 
-it('acknowledges a selected text stream with a full baseline before sending only appended text and live timestamps', async () => {
+it.each([0, 2_200_000])('sends complete history and scoped appends with %i extra history characters', async length => {
   const steps = [gate(), gate(), gate()]
   const provider: HarnessPlugin = {
     id: 'delta-fixture',
@@ -90,10 +96,29 @@ it('acknowledges a selected text stream with a full baseline before sending only
     },
   }
   const host = await startTestHost({ plugins: [provider] })
-  const controller = new AbortController()
-  let consume: Promise<void> | undefined
+  const readers: Array<Awaited<ReturnType<typeof reader>>> = []
   try {
     const device = await host.enroll({ listener: 'unix' })
+    const work = await host.enroll({ dataScope: 'work' })
+    const history = 'x'.repeat(length)
+    const detail = host.host.bridge.detail.bind(host.host.bridge)
+    vi.spyOn(host.host.bridge, 'detail').mockImplementation(async id => {
+      const current = await detail(id)
+      return {
+        ...current,
+        messages: [
+          { id: 'old', role: 'user', text: history },
+          {
+            id: 'edited-file',
+            role: 'tool',
+            toolName: 'write_file',
+            text: 'file value',
+            tool: { kind: 'edit', title: 'Edit', input: '{"path":"a","content":"private-file-bytes"}' },
+          },
+          ...current.messages,
+        ],
+      }
+    })
     const { sessionId } = await device.json<{ sessionId: string }>('tasks', {
       method: 'POST',
       body: {
@@ -104,37 +129,18 @@ it('acknowledges a selected text stream with a full baseline before sending only
         model: { providerId: 'delta-fixture', model: 'fixture' },
       },
     })
-    const response = await device.request(`events?sessionId=${encodeURIComponent(sessionId)}`, {
-      headers: { 'x-latch-state': 'delta-v1' },
-      signal: controller.signal,
-    })
-    expect(response.status).toBe(200)
-    const reader = response.body!.getReader()
-    const frames: Array<Record<string, unknown>> = []
-    consume = (async () => {
-      const decoder = new TextDecoder()
-      let pending = ''
-      while (!controller.signal.aborted) {
-        const next = await reader.read()
-        if (next.done) return
-        pending += decoder.decode(next.value, { stream: true })
-        let end: number
-        while ((end = pending.indexOf('\n\n')) >= 0) {
-          const block = pending.slice(0, end)
-          pending = pending.slice(end + 2)
-          const data = block
-            .split('\n')
-            .find(line => line.startsWith('data: '))
-            ?.slice(6)
-          if (data) frames.push(JSON.parse(data) as Record<string, unknown>)
-        }
-      }
-    })().catch(error => {
-      if (!controller.signal.aborted) throw error
-    })
+    const fullReader = await reader(device, sessionId, 'delta-v1')
+    readers.push(fullReader)
+    const limited = await reader(work, sessionId, 'delta-v1')
+    readers.push(limited)
+    const { frames } = fullReader
     steps[0]!.release()
     await expect.poll(() => frames.find(frame => frame.type === 'task-state')).toBeDefined()
     const full = frames.find(frame => frame.type === 'task-state')!
+    expect((full as unknown as TaskStateEvent).detail.messages[0]?.text === history).toBe(true)
+    expect(JSON.stringify(full)).toContain('private-file-bytes')
+    await expect.poll(() => limited.states().length).toBeGreaterThan(0)
+    expect(JSON.stringify(limited.states())).not.toContain('private-file-bytes')
     expect(full.stream).toMatchObject({ protocol: 'delta-v1', subscriptionId: expect.any(String), stateSeq: 1 })
     // The baseline can go out before or after the first chunk; either way the reader has the first text before the second.
     await expect.poll(() => frames.some(frame => JSON.stringify(frame).includes('第一段🙂'))).toBe(true)
@@ -150,11 +156,76 @@ it('acknowledges a selected text stream with a full baseline before sending only
     expect(JSON.stringify(delta)).not.toContain('第一段')
     expect(delta.live).toMatchObject({ lastEventAt: expect.any(String), lastOutputAt: expect.any(String) })
     steps[2]!.release()
-    await expect.poll(() => frames.filter(frame => frame.type === 'task-state').length).toBe(2)
+    await expect.poll(() => fullReader.states().at(-1)).toMatchObject({ type: 'task-state', detail: { summary: { status: 'idle' } } })
+    await expect.poll(() => limited.states().at(-1)).toMatchObject({ type: 'task-state', detail: { summary: { status: 'idle' } } })
+    expect(limited.states().some(frame => frame.type === 'task-delta' && frame.text.append.includes('第二段'))).toBe(true)
+    expect(JSON.stringify(limited.states())).not.toContain('private-file-bytes')
   } finally {
     for (const step of steps) step.release()
-    controller.abort()
-    await consume
+    for (const stream of readers) await stream.close()
+    await host.close()
+  }
+})
+
+it('writes a stamped full frame as the shared state with the reader’s stamp last, byte for byte', async () => {
+  const steps = [gate(), gate()]
+  const provider: HarnessPlugin = {
+    id: 'stamp-fixture',
+    name: 'Stamp fixture',
+    version: '1',
+    description: '',
+    activate(context) {
+      context.registerProvider({
+        id: 'stamp-fixture',
+        name: 'Stamp fixture',
+        model: 'fixture',
+        async *stream() {
+          await steps[0]!.waiting
+          yield { type: 'text', text: 'first "quoted" \\ line\u2028🙂' }
+          await steps[1]!.waiting
+          yield { type: 'finish', reason: 'stop' }
+        },
+      })
+    },
+  }
+  const host = await startTestHost({ plugins: [provider] })
+  const readers: Array<Awaited<ReturnType<typeof reader>>> = []
+  try {
+    const device = await host.enroll({ listener: 'unix' })
+    const { sessionId } = await device.json<{ sessionId: string }>('tasks', {
+      method: 'POST',
+      body: { requestId: randomUUID(), prompt: 'Stream', mode: 'chat', model: { providerId: 'stamp-fixture', model: 'fixture' } },
+    })
+    for (const header of ['delta-v1', 'delta-v1', undefined]) readers.push(await reader(device, sessionId, header))
+    const [a, b, legacy] = readers as [(typeof readers)[number], (typeof readers)[number], (typeof readers)[number]]
+    const stamped = (stream: typeof a) =>
+      stream.raw.filter(data => (JSON.parse(data) as { type: string; stream?: unknown }).type === 'task-state')
+    const check = (stream: typeof a) => {
+      let compared = 0
+      for (const data of stamped(stream)) {
+        const value = JSON.parse(data) as TaskStateEvent
+        expect(JSON.stringify(value)).toBe(data)
+        expect(Object.keys(value).at(-1)).toBe('stream')
+        // A reader's opening state carries the revision of the moment it opened, which the reader opened last may not share.
+        const shared = stamped(legacy).find(other => (JSON.parse(other) as TaskStateEvent).revision === value.revision)
+        if (shared === undefined) continue
+        compared++
+        expect(data).toBe(`${shared.slice(0, -1)},"stream":${JSON.stringify(value.stream)}}`)
+      }
+      expect(compared).toBeGreaterThan(0)
+    }
+    steps[0]!.release()
+    await expect.poll(() => stamped(a).length + stamped(b).length).toBeGreaterThanOrEqual(2)
+    steps[1]!.release()
+    for (const stream of [a, b])
+      await expect.poll(() => stream.states().at(-1)).toMatchObject({ type: 'task-state', detail: { summary: { status: 'idle' } } })
+    await expect.poll(() => legacy.states().at(-1)).toMatchObject({ detail: { summary: { status: 'idle' } } })
+    check(a)
+    check(b)
+    expect(stamped(a).at(-1)).not.toBe(stamped(b).at(-1))
+  } finally {
+    for (const step of steps) step.release()
+    for (const stream of readers) await stream.close()
     await host.close()
   }
 })
@@ -350,5 +421,144 @@ it('keeps reader stamps private, clears scopes before omission, sends a new full
     await host.close()
     clear.mockRestore()
     published.mockRestore()
+  }
+})
+
+it('sends delta-v2 readers only changed messages from their own projection, and other readers what they had', async () => {
+  const steps = [gate(), gate(), gate()]
+  const provider: HarnessPlugin = {
+    id: 'messages-fixture',
+    name: 'Messages fixture',
+    version: '1',
+    description: '',
+    activate(context) {
+      context.registerProvider({
+        id: 'messages-fixture',
+        name: 'Messages fixture',
+        model: 'fixture',
+        async *stream() {
+          await steps[0]!.waiting
+          yield { type: 'text', text: '第一段' }
+          await steps[1]!.waiting
+          yield { type: 'text', text: '第二段' }
+          await steps[2]!.waiting
+          yield { type: 'finish', reason: 'stop' }
+        },
+      })
+    },
+  }
+  const host = await startTestHost({ plugins: [provider] })
+  const readers: Array<Awaited<ReturnType<typeof reader>>> = []
+  try {
+    const device = await host.enroll({ listener: 'unix' })
+    const work = await host.enroll({ dataScope: 'work' })
+    const edit = (id: string, content: string): Message =>
+      Object.freeze({
+        id,
+        role: 'tool',
+        toolName: 'write_file',
+        text: 'saved',
+        tool: Object.freeze({ kind: 'edit', title: 'Edit', input: JSON.stringify({ path: 'a.txt', content }), output: 'saved' }),
+      }) as Message
+    const extra: Message[] = [
+      Object.freeze({ id: 'old', role: 'user', text: 'x'.repeat(200_000) }) as Message,
+      edit('edited-file', 'private-file-bytes'),
+    ]
+    const detail = host.host.bridge.detail.bind(host.host.bridge)
+    vi.spyOn(host.host.bridge, 'detail').mockImplementation(async id => {
+      const current = await detail(id)
+      return { ...current, messages: [...extra, ...current.messages] }
+    })
+    const { sessionId } = await device.json<{ sessionId: string }>('tasks', {
+      method: 'POST',
+      body: {
+        requestId: randomUUID(),
+        prompt: 'Stream',
+        harnessId: 'standard',
+        mode: 'chat',
+        model: { providerId: 'messages-fixture', model: 'fixture' },
+      },
+    })
+    for (const [who, header] of [
+      [device, 'delta-v2'],
+      [work, 'delta-v2'],
+      [device, 'delta-v1'],
+      [device, undefined],
+    ] as const)
+      readers.push(await reader(who, sessionId, header))
+    const [all, limited, v1, legacy] = readers as [
+      (typeof readers)[number],
+      (typeof readers)[number],
+      (typeof readers)[number],
+      (typeof readers)[number],
+    ]
+    steps[0]!.release()
+    for (const stream of readers) await expect.poll(() => stream.states().length).toBeGreaterThan(0)
+    extra.push(edit('second-edit', 'second-private-bytes'))
+    steps[1]!.release()
+    await expect.poll(() => all.frames.some(frame => frame.type === 'task-messages')).toBe(true)
+    steps[2]!.release()
+    const idle = (stream: (typeof readers)[number]) => () => {
+      const last = stream.frames.filter(frame => ['task-state', 'task-delta', 'task-messages'].includes(String(frame.type))).at(-1)
+      return (
+        last
+        && (last.type === 'task-state'
+          ? (last as unknown as TaskStateEvent).detail.summary.status
+          : (last as { set?: { summary?: { status?: string } } }).set?.summary?.status)
+      )
+    }
+    for (const stream of readers) await expect.poll(idle(stream)).toBe('idle')
+
+    // Each v2 reader's frames rebuild exactly what that device reads in full.
+    const rebuild = (stream: (typeof readers)[number]): TaskDetail => {
+      let state: TaskDetail | undefined
+      let seq = 0
+      for (const frame of stream.frames) {
+        if (frame.type === 'task-state') {
+          state = (frame as unknown as TaskStateEvent).detail
+          seq = (frame as unknown as TaskStateEvent).stream!.stateSeq
+        } else if (frame.type === 'task-messages') {
+          const parsed = taskMessages(frame)!
+          expect(parsed.baseSeq).toBe(seq)
+          seq = parsed.stream.stateSeq
+          const messages = state!.messages.slice(0, parsed.messages.keep)
+          for (const { index, message } of parsed.messages.update) messages[index] = message
+          messages.push(...parsed.messages.append)
+          const rest = { ...state! } as Record<string, unknown>
+          for (const key of parsed.unset) delete rest[key]
+          state = { ...rest, ...parsed.set, messages } as TaskDetail
+        } else if (frame.type === 'task-delta') {
+          const delta = frame as unknown as TaskDeltaEvent
+          expect(delta.baseSeq).toBe(seq)
+          seq = delta.stream.stateSeq
+          state = { ...state!, liveText: state!.liveText + delta.text.append }
+        }
+      }
+      return state!
+    }
+    for (const [stream, who] of [
+      [all, device],
+      [limited, work],
+    ] as const) {
+      const read = await who.json<TaskDetail>(`tasks/${encodeURIComponent(sessionId)}`)
+      const rebuilt = rebuild(stream)
+      expect(JSON.parse(JSON.stringify(rebuilt.messages))).toEqual(read.messages)
+      expect(rebuilt.summary.status).toBe('idle')
+      expect(stream.frames.filter(frame => frame.type === 'task-messages').length).toBeGreaterThan(0)
+    }
+    expect(all.raw.some(data => data.includes('"type":"task-messages"') && data.includes('second-private-bytes'))).toBe(true)
+    expect(limited.raw.join('\n')).not.toMatch(/private-file-bytes|second-private-bytes/u)
+    // Changed messages only: the long first message went out once, in the baseline.
+    expect(all.raw.filter(data => data.includes('x'.repeat(200_000)))).toHaveLength(1)
+    expect(all.states()[0]!.stream).toMatchObject({ protocol: 'delta-v2', stateSeq: 1 })
+    // A v1 reader and an unnegotiated one get exactly today's frames.
+    expect(v1.frames.some(frame => frame.type === 'task-messages')).toBe(false)
+    expect(v1.states().every(frame => frame.stream?.protocol === 'delta-v1')).toBe(true)
+    expect(legacy.frames.some(frame => frame.type === 'task-messages' || frame.type === 'task-delta')).toBe(false)
+    expect(legacy.states().every(frame => frame.type === 'task-state' && frame.stream === undefined)).toBe(true)
+  } finally {
+    for (const step of steps) step.release()
+    for (const stream of readers) await stream.close()
+    await host.close()
   }
 })

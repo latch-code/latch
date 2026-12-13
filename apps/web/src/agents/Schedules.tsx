@@ -143,7 +143,7 @@ const COPY = defineCopy(
     macTime: 'This Mac’s time',
     macTimeDetail:
       'Schedules use this Mac’s current time zone. Runs missed while the Mac is asleep or off aren’t made up. Use Run now when needed.',
-    workspace: 'Workspace',
+    workspace: 'Work location',
     home: 'Home',
     homeDetail: 'This Agent’s shared working folder',
     agentWrote: 'Written by the Agent',
@@ -617,7 +617,7 @@ function ScheduleCard({
 }
 
 /**
- * 定时: this Agent's automations (通用's: those that name no Agent). New and edit, 立即运行, 暂停 / 继续 and 删除, each
+ * 定时: this Agent's automations. New and edit, 立即运行, 暂停 / 继续 and 删除, each
  * with a requestId and a kept request when its result is unknown; a device or Agent that cannot is told why.
  */
 export function SchedulesTab({
@@ -628,6 +628,7 @@ export function SchedulesTab({
   automations,
   writes,
   offline,
+  unreachable,
   onOpenSession,
   onReload,
   prefill,
@@ -635,13 +636,15 @@ export function SchedulesTab({
 }: {
   catalog: HostCatalog | undefined
   access: DeviceAccess
-  /** Absent for 通用. */
-  agentId: string | undefined
+  agentId: string
+  /** Absent while the Host withholds it, or once it is gone. */
   agent: CustomAgentSummary | undefined
   /** Absent while the Host is confirming a write and leaves them out of the snapshot. */
   automations: AutomationSummary[] | undefined
   writes: AgentWrites
   offline: boolean
+  /** Why the Host cannot be reached, in place of the plain no-network words. */
+  unreachable?: string | undefined
   onOpenSession: (id: string) => void
   onReload: () => void
   /** A schedule proposal to open the new-schedule form with; saving it marks the proposal. */
@@ -663,8 +666,8 @@ export function SchedulesTab({
   const [policyError, setPolicyError] = useState<string | null>(null)
   const details = useAutomationDetails(automations ?? [])
   const canRun = access.scopes.has('run')
-  const block = scheduleBlock({ offline, canRun, agent })
-  const runBlock = scheduleBlock({ offline, canRun, agent, trigger: 'manual' })
+  const block = scheduleBlock({ offline, unreachable, canRun, agent })
+  const runBlock = scheduleBlock({ offline, unreachable, canRun, agent, trigger: 'manual' })
   const harness = catalog?.harnesses.find(item => item.id === (agent?.harnessId ?? catalog.defaults.harnessId))
   const canChangeCeiling = access.local && access.admin && !offline && harness?.level === 'L3'
   const reload = () => {
@@ -731,7 +734,13 @@ export function SchedulesTab({
         {block ? (
           <Hint
             label={
-              runBlock ? (canRun && !offline ? COPY.cannotCreate : offline ? CONNECTION_COPY.offline : COPY.viewOnly) : COPY.manualOnly
+              runBlock
+                ? canRun && !offline
+                  ? COPY.cannotCreate
+                  : offline
+                    ? (unreachable ?? CONNECTION_COPY.offline)
+                    : COPY.viewOnly
+                : COPY.manualOnly
             }>
             {block}
           </Hint>

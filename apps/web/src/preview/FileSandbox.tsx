@@ -52,7 +52,7 @@ export function FileSandbox({ kind, data, versionKey, options, onMessage, onChan
   }, [fitted])
   const scale = canvas && room ? Math.min(room.width / canvas.width, room.height / canvas.height) : 0
   const nonce = useMemo(() => crypto.randomUUID().replaceAll('-', ''), [kind, data, versionKey, options?.theme, options?.showChanges])
-  const name = kind === 'html' || kind === 'html-script' ? kind : kind === 'mermaid' ? 'diagram' : 'office'
+  const name = kind === 'html' || kind === 'html-script' ? kind : kind === 'mermaid' || kind === 'svg' ? 'diagram' : 'office'
   const src = currentShell()
     ? `${shellFrameUrl('preview', `${name}.html`)}#nonce=${nonce}`
     : `/link/preview-frame/${name}.html#nonce=${nonce}`

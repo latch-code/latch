@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { capture, compare, type CaptureContext } from '../src/changes/capture.ts'
 import { ObjectStore, type CloneFile } from '../src/changes/objects.ts'
 import { SessionFiles, privateDirectory, type Manifest } from '../src/changes/records.ts'
-import { ProtectedIndex, fileKey, walkFolders } from '../src/changes/walk.ts'
+import { FsThrottle, ProtectedIndex, fileKey, walkFolders } from '../src/changes/walk.ts'
 
 const cleanup: Array<() => Promise<void>> = []
 afterEach(async () => {
@@ -60,11 +60,73 @@ describe('walking session folders', () => {
     expect(walk.complete.has('main')).toBe(true)
   })
 
+  it('keeps at most its limit of file-system calls in flight, and gives each result to its own caller', async () => {
+    const throttle = new FsThrottle(3)
+    let active = 0,
+      most = 0
+    const results = await Promise.all(
+      Array.from({ length: 20 }, (_, index) =>
+        throttle
+          .run(async () => {
+            most = Math.max(most, ++active)
+            await new Promise(resolve => setTimeout(resolve, index % 3))
+            active--
+            if (index === 7) throw new Error('failed')
+            return index
+          })
+          .catch(() => -1),
+      ),
+    )
+    expect(most).toBe(3)
+    expect(results).toEqual(Array.from({ length: 20 }, (_, index) => (index === 7 ? -1 : index)))
+    // A failed task gives its place back too.
+    expect(await throttle.run(async () => 'after')).toBe('after')
+  })
+
+  it('lists every file of a directory wider than the walk keeps in flight', async () => {
+    const f = await fixture()
+    const names = Array.from({ length: 150 }, (_, index) => `f${String(index).padStart(3, '0')}.txt`)
+    for (const name of names) await writeFile(join(f.root, name), name)
+    const walk = await f.walk()
+    expect([...walk.files.values()].map(file => file.path).toSorted()).toEqual(names)
+    expect(walk.complete.has('main')).toBe(true)
+  })
+
   it('stops at its entry limit and says the folder was not walked to the end', async () => {
     const f = await fixture()
     for (const name of ['a', 'b', 'c', 'd']) await writeFile(join(f.root, `${name}.txt`), name)
     const walk = await f.walk({ entries: 2 })
     expect(walk.complete.has('main')).toBe(false)
+  })
+
+  it('takes directories in name order even while it reads the next ones ahead, and stops where that order reaches its limit', async () => {
+    const f = await fixture()
+    await mkdir(join(f.root, '.git'))
+    await writeFile(join(f.root, '.gitignore'), 'b/f2.txt\nd/\n')
+    // Twelve folders, more than are read ahead, each with three files; `b/f2.txt` and all of `d` are ignored.
+    const folders = 'abcdefghijkl'.split('')
+    for (const folder of folders) {
+      await mkdir(join(f.root, folder, 'deep'), { recursive: true })
+      for (const name of ['f1.txt', 'f2.txt', 'f3.txt']) await writeFile(join(f.root, folder, name), name)
+      await writeFile(join(f.root, folder, 'deep', 'z.txt'), 'z')
+    }
+    const walk = (entries: number) =>
+      walkFolders(f.roots, f.guard, { entries, depth: 32, deadline: Date.now() + 10_000 }, { honourGitignore: true })
+    // Depth first in name order; within a folder, the order the walk records its files in.
+    const order = (folder: string) => [
+      `${folder}/f3.txt`,
+      ...(folder === 'b' ? [] : [`${folder}/f2.txt`]),
+      `${folder}/f1.txt`,
+      `${folder}/deep/z.txt`,
+    ]
+    const whole = await walk(1000)
+    expect([...whole.files.values()].map(file => file.path)).toEqual(['.gitignore', ...folders.filter(name => name !== 'd').flatMap(order)])
+    expect(whole.complete.has('main')).toBe(true)
+    // The root holds 15 entries (`.git`, `.gitignore`, `private` and the twelve folders), each folder 4 and each `deep` 1:
+    // reading `c` goes one past the limit, though `c` and the folders after it may already have been read.
+    const cut = await walk(15 + 5 + 5 + 3)
+    expect([...cut.files.values()].map(file => file.path)).toEqual(['.gitignore', ...order('a'), ...order('b')])
+    expect(cut.complete.has('main')).toBe(false)
   })
 
   it('prunes dependency stores and build checkouts before they can consume the walk budget', async () => {

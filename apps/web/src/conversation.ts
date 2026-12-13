@@ -1,6 +1,9 @@
 import {
+  displayToolOutput,
+  legacyToolRejection,
   modelIdKey,
   splitChangeNote,
+  withoutToolOutputCode,
   type Approval,
   type Message,
   type RoutedModel,
@@ -22,6 +25,7 @@ import { diffCounts, previousState } from './diff.ts'
 import { toolKind } from './icons.tsx'
 import { thinkingWord } from './composer/modelReasoning.ts'
 import { currentLocale, defineCopy, listText, plural } from './core/i18n.ts'
+import { bypassesComputer } from './conversation/computerBypass.ts'
 import { shownToolTitle } from './conversation/toolTitles.ts'
 
 const COPY = defineCopy(
@@ -56,13 +60,16 @@ const COPY = defineCopy(
     list: '列出',
     currentFolder: '当前文件夹',
     toolCall: '工具调用',
-    worked: (time: string) => `已工作${time}`,
-    failedSteps: (count: number) => `${count} 步失败`,
-    deniedSteps: (count: number) => `${count} 步被拒绝`,
     unsuccessful: '没有成功',
+    exitCode: (code: number) => `退出码 ${code}`,
     received: 'Mac 已收到',
     harnessStarted: 'Harness 已开始',
     changedFiles: (count: number) => `修改 ${count} 个文件`,
+    fileOperations: (count: number) => `${count} 次文件改动`,
+    fetches: (count: number) => `获取 ${count} 次`,
+    toolCalls: (count: number) => `${count} 次工具调用`,
+    moreActions: (count: number) => `另 ${count} 项`,
+    workingOn: (activity: string) => `进行中 · ${activity}`,
     commands: (count: number) => `运行 ${count} 条命令`,
     otherTools: (count: number) => `调用 ${count} 次其他工具`,
     executed: (count: number, details: string) => `上一次已经执行了 ${count} 个操作：${details}。`,
@@ -83,11 +90,12 @@ const COPY = defineCopy(
     model: '等待模型…',
     slowStart: (harness: string) => `${harness} 启动较慢…`,
     starting: (harness: string) => `正在启动 ${harness}…`,
+    tracking: '正在记录项目文件…',
     minutes: (count: number) => `${count} 分钟`,
     unsupportedMethod: (harness: string, method: string) => `${harness} 发来不支持的请求 ${method}`,
     unsupported: (harness: string) => `${harness} 发来不支持的请求`,
     command: '命令',
-    quietCommand: (command: string, duration: string) => `${command} · ${duration}没有输出`,
+    quietCommand: (command: string, duration: string) => `${command} · ${duration}未收到新输出`,
     quietModel: (duration: string) => `等模型回应 · ${duration}没有新内容`,
     quiet: (duration: string) => `${duration}没有新输出`,
     runningCommand: (command: string) => `命令运行中 · ${command}`,
@@ -129,19 +137,22 @@ const COPY = defineCopy(
     files: (count: number) => `${count} files`,
     create: 'Create',
     lines: (path: string, count: number) => `${path} · ${count} lines`,
-    readFiles: (count: number) => `Read ${count} files`,
+    readFiles: (count: number) => plural(count, { one: 'Read {n} file', other: 'Read {n} files' }),
     listFolders: (count: number) => plural(count, { one: 'Listed {n} folder', other: 'Listed {n} folders' }),
     searches: (count: number) => plural(count, { one: '{n} search', other: '{n} searches' }),
     list: 'List',
     currentFolder: 'Current folder',
     toolCall: 'Tool call',
-    worked: (time: string) => `Worked ${time}`,
-    failedSteps: (count: number) => plural(count, { one: '{n} step failed', other: '{n} steps failed' }),
-    deniedSteps: (count: number) => plural(count, { one: '{n} step denied', other: '{n} steps denied' }),
     unsuccessful: 'Didn’t succeed',
+    exitCode: (code: number) => `Exit code ${code}`,
     received: 'Received by Mac',
     harnessStarted: 'Harness started',
     changedFiles: (count: number) => plural(count, { one: 'Changed {n} file', other: 'Changed {n} files' }),
+    fileOperations: (count: number) => plural(count, { one: '{n} file change', other: '{n} file changes' }),
+    fetches: (count: number) => plural(count, { one: '{n} fetch', other: '{n} fetches' }),
+    toolCalls: (count: number) => plural(count, { one: '{n} tool call', other: '{n} tool calls' }),
+    moreActions: (count: number) => `${count} more`,
+    workingOn: (activity: string) => `In progress · ${activity}`,
     commands: (count: number) => plural(count, { one: 'Ran {n} command', other: 'Ran {n} commands' }),
     otherTools: (count: number) => plural(count, { one: 'Called {n} other tool', other: 'Called {n} other tools' }),
     executed: (count: number, details: string) =>
@@ -167,11 +178,12 @@ const COPY = defineCopy(
     model: 'Waiting for model…',
     slowStart: (harness: string) => `${harness} is taking longer to start…`,
     starting: (harness: string) => `Starting ${harness}…`,
+    tracking: 'Recording project files…',
     minutes: (count: number) => `${count} min`,
     unsupportedMethod: (harness: string, method: string) => `${harness} sent an unsupported request: ${method}`,
     unsupported: (harness: string) => `${harness} sent an unsupported request`,
     command: 'Command',
-    quietCommand: (command: string, duration: string) => `${command} · No output for ${duration}`,
+    quietCommand: (command: string, duration: string) => `${command} · No new output received for ${duration}`,
     quietModel: (duration: string) => `Waiting for model · No new content for ${duration}`,
     quiet: (duration: string) => `No new output for ${duration}`,
     runningCommand: (command: string) => `Running command · ${command}`,
@@ -242,11 +254,28 @@ export function turnsOf(messages: Message[]): Turn[] {
 export function sameData(a: unknown, b: unknown): boolean {
   if (a === b) return true
   if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false
-  if (Array.isArray(a) !== Array.isArray(b)) return false
+  if (Array.isArray(a)) {
+    if (!Array.isArray(b) || a.length !== b.length) return false
+    // Compare backwards so tail appends/updates in long transcripts fail on the first step instead of scanning prefix rows.
+    for (let index = a.length - 1; index >= 0; index--) {
+      if (!sameData(a[index], b[index])) return false
+    }
+    return true
+  }
+  if (Array.isArray(b)) return false
   const left = a as Record<string, unknown>,
     right = b as Record<string, unknown>
-  const keys = Object.keys(left)
-  return keys.length === Object.keys(right).length && keys.every(key => Object.hasOwn(right, key) && sameData(left[key], right[key]))
+  let leftCount = 0
+  for (const key in left) {
+    if (!Object.hasOwn(left, key)) continue
+    leftCount++
+    if (!Object.hasOwn(right, key) || !sameData(left[key], right[key])) return false
+  }
+  let rightCount = 0
+  for (const key in right) {
+    if (Object.hasOwn(right, key)) rightCount++
+  }
+  return leftCount === rightCount
 }
 
 /**
@@ -593,6 +622,8 @@ export interface ToolLabel {
   verb?: string
   object: string
   mono: boolean
+  /** A command on several lines shows its first; this many more follow it. */
+  more?: number
 }
 
 const PATH_KEYS = ['path', 'file', 'file_path', 'filePath']
@@ -619,12 +650,13 @@ function titledObject(tool: Message['tool']): { object: string; path: boolean } 
 const shortPath = (path: string) => basename(path) || path
 
 /** A file edit: 「编辑 providers.ts」, 「新建 providers.test.ts · 42 行」, 「编辑 3 个文件」. */
-function diffLabel(tool: Message['tool']): ToolLabel | undefined {
+function diffLabel(tool: Message['tool'], includeLineCount = true): ToolLabel | undefined {
   const diffs = tool?.diffs
   if (!diffs?.length) return undefined
   if (diffs.length > 1) return { verb: COPY.edit, object: COPY.files(diffs.length), mono: false }
   const diff = diffs[0]!
   if (previousState(diff) !== 'none') return { verb: COPY.edit, object: shortPath(diff.path), mono: false }
+  if (!includeLineCount) return { verb: COPY.create, object: shortPath(diff.path), mono: false }
   const lines = diff.newText === '' ? 0 : diff.newText.replace(/\n$/, '').split('\n').length
   return { verb: COPY.create, object: COPY.lines(shortPath(diff.path), lines), mono: false }
 }
@@ -635,11 +667,18 @@ export interface CommandLine extends UnwrappedCommand {
 }
 
 const COMMAND_KEYS = ['command', 'cmd']
+const commandLineCache = new WeakMap<NonNullable<Message['tool']>, CommandLine | null>()
+const approvalCommandCache = new WeakMap<NonNullable<Message['tool']>, CommandLine | null>()
 
 /** The command line of a call that reports one on a single line; a wrapper Latch does not recognise is shown as it is. */
 export function commandLine(tool: Message['tool']): CommandLine | undefined {
-  const reported = argument(tool?.input, COMMAND_KEYS)
-  return reported === undefined ? undefined : { reported, ...unwrapShell(reported) }
+  if (!tool) return undefined
+  const cached = commandLineCache.get(tool)
+  if (cached !== undefined) return cached ?? undefined
+  const reported = argument(tool.input, COMMAND_KEYS)
+  const result = reported === undefined ? null : { reported, ...unwrapShell(reported) }
+  commandLineCache.set(tool, result)
+  return result ?? undefined
 }
 
 /**
@@ -647,19 +686,30 @@ export function commandLine(tool: Message['tool']): CommandLine | undefined {
  * nothing is cut, and the wrapper it runs through is named beside it. Undefined when the call reports no command.
  */
 export function approvalCommand(tool: Message['tool'], fallback?: string): CommandLine | undefined {
-  const text = tool?.input ?? fallback
-  if (!text) return undefined
-  try {
-    const input: unknown = JSON.parse(text)
-    if (!input || typeof input !== 'object' || Array.isArray(input)) return undefined
-    for (const key of COMMAND_KEYS) {
-      const reported = (input as Record<string, unknown>)[key]
-      if (typeof reported === 'string' && reported.trim()) return { reported, ...unwrapShell(reported) }
-    }
-  } catch {
-    /* A plain-text or truncated argument block is kept as evidence but does not identify a command. */
+  if (tool && fallback === undefined) {
+    const cached = approvalCommandCache.get(tool)
+    if (cached !== undefined) return cached ?? undefined
   }
-  return undefined
+  const text = tool?.input ?? fallback
+  let result: CommandLine | null = null
+  if (text) {
+    try {
+      const input: unknown = JSON.parse(text)
+      if (input && typeof input === 'object' && !Array.isArray(input)) {
+        for (const key of COMMAND_KEYS) {
+          const reported = (input as Record<string, unknown>)[key]
+          if (typeof reported === 'string' && reported.trim()) {
+            result = { reported, ...unwrapShell(reported) }
+            break
+          }
+        }
+      }
+    } catch {
+      /* A plain-text or truncated argument block is kept as evidence but does not identify a command. */
+    }
+  }
+  if (tool && fallback === undefined) approvalCommandCache.set(tool, result)
+  return result ?? undefined
 }
 
 /**
@@ -693,7 +743,7 @@ export function quietWords(counts: { read: number; list: number; search: number 
     ...(counts.read ? [COPY.readFiles(counts.read)] : []),
     ...(counts.list ? [COPY.listFolders(counts.list)] : []),
     ...(counts.search ? [COPY.searches(counts.search)] : []),
-  ].join('，')
+  ].join(currentLocale() === 'en' ? ', ' : '，')
 }
 
 function actionLabel(actions: readonly ToolAction[]): ToolLabel {
@@ -728,15 +778,24 @@ export function toolLabel(message: Pick<Message, 'tool' | 'toolName' | 'state'>)
   const verb = VERBS[kind]
   let object: string | undefined
   let mono = true
+  let more = 0
   // A shell wrapper is not the command: the row shows what it carried, and the reported line stays in its details.
-  if (kind === 'execute') object = commandLine(tool)?.command
-  else if (kind === 'read' || kind === 'edit' || kind === 'delete' || kind === 'move') {
+  if (kind === 'execute') {
+    object = commandLine(tool)?.command
+    // A command on several lines shows its first line, never the raw title with its wrapper; the rest is counted.
+    const whole = object === undefined ? approvalCommand(tool) : undefined
+    if (whole) {
+      const lines = whole.command.split('\n').filter(line => line.trim())
+      object = lines[0]?.replace(/\s*\\$/u, '') || undefined
+      more = lines.length - 1
+    }
+  } else if (kind === 'read' || kind === 'edit' || kind === 'delete' || kind === 'move') {
     const path = tool?.locations?.[0] ?? argument(tool?.input, PATH_KEYS)
     object = path === undefined ? undefined : shortPath(path)
     mono = false
   } else if (kind === 'search') object = argument(tool?.input, ['query', 'pattern', 'q'])
   else if (kind === 'fetch') object = argument(tool?.input, ['url'])
-  if (object !== undefined && verb !== undefined) return { verb, object, mono }
+  if (object !== undefined && verb !== undefined) return { verb, object, mono, ...(more > 0 ? { more } : {}) }
   // A title that only repeats the tool's identifier is the raw name.
   if (tool?.title && tool.title !== message.toolName) return { object: tool.title, mono: false }
   return message.toolName ? { object: message.toolName, mono: true } : { object: COPY.toolCall, mono: false }
@@ -816,32 +875,14 @@ export function diffStat(tool: Message['tool']): { add: number; del: number } | 
   return { add, del }
 }
 
-/** The code the built-in harness put before a rejection's tool result until the Host kept decision records. */
-const LEGACY_REJECTED = 'APPROVAL_REJECTED:'
-const legacyRejected = (message: Pick<Message, 'state' | 'tool' | 'text'>) =>
-  message.state === 'failed' && message.tool?.decision === undefined && (message.tool?.output ?? message.text).startsWith(LEGACY_REJECTED)
-
 /** A tool's output as shown: history recorded before decision records still carries the rejection's internal code. */
-export function shownToolOutput(message: Pick<Message, 'state' | 'tool' | 'text'>): string {
-  // A call that reported nothing has its arguments or title as its text, which are not output.
-  if (
-    message.tool?.output === undefined
-    && (message.text === message.tool?.input
-      || message.text === message.tool?.title
-      || (message.tool?.title !== undefined
-        && message.tool?.input !== undefined
-        && message.text === `${message.tool.title} · ${message.tool.input}`))
-  )
-    return ''
-  const output = message.tool?.output ?? message.text
-  return withoutToolCode(legacyRejected(message) ? output.slice(LEGACY_REJECTED.length).trimStart() : output)
-}
+export const shownToolOutput = displayToolOutput
 
 /**
  * The runtime's codes in front of a tool's report and of each fact it adds after a blank line (`TOOL_ERROR: …`,
  * `TOOL_OUTCOME_UNKNOWN: …`) are for the model; a person reads what follows them.
  */
-export const withoutToolCode = (text: string) => text.replace(/(^|\n\n)TOOL_[A-Z_]+:[^\S\n]*/gu, '$1')
+export const withoutToolCode = withoutToolOutputCode
 
 /**
  * How an approval kept a call from running, as far as the reports go: the call settled failed or cancelled without
@@ -856,7 +897,7 @@ export function unrunOutcome(
   if ((message.state !== 'failed' && message.state !== 'cancelled') || message.startedAt) return undefined
   const outcome = message.tool?.decision?.outcome
   if (outcome !== undefined) return outcome === 'allowed' ? undefined : outcome
-  return legacyRejected(message) ? 'rejected' : undefined
+  return legacyToolRejection(message) ? 'rejected' : undefined
 }
 
 /**
@@ -995,18 +1036,13 @@ export function reasoningSections(text: string, live = false): ReasoningSection[
 
 // ---- A turn's blocks and its fold --------------------------------------------------------------------------------
 
-/**
- * A row of the work: a tool, a block's reasoning, a run of finished quiet steps (reads, listings, searches) as one row,
- * or, where the reader chose to keep the work folded, the steps between the rows that always show.
- */
-export type WorkItem =
-  | { kind: 'tool'; message: Message }
-  | { kind: 'thinking'; message: Message }
-  | { kind: 'reads'; messages: Message[] }
-  | { kind: 'steps'; items: WorkItem[]; count: number }
+type ThoughtMessage = Pick<Message, 'id' | 'reasoning' | 'reasoningMs'>
 
-/** How much of the work a reader keeps in view (设置 › 通用 › 工作过程). */
-export type WorkLevel = 'all' | 'failures' | 'folded'
+/** A tool or a span of reasoning in the order the Host reported it. */
+export type WorkStep = { kind: 'tool'; message: Message } | { kind: 'thinking'; message: ThoughtMessage; hasProse: boolean }
+
+/** An individual row or the consecutive steps within an in-place disclosure. */
+export type WorkItem = WorkStep | { kind: 'steps'; items: WorkStep[] }
 
 /**
  * A turn in reading order. The work is what folds; prose and notes never do, so they are blocks of their own, and an
@@ -1027,11 +1063,8 @@ const isQuestion = (message: Message) => message.toolName === 'ask_user'
  */
 export const isPictureRow = (message: Message) => message.role === 'tool' && message.tool?.imageGeneration === true
 
-const itemKey = (item: WorkItem): string =>
-  item.kind === 'reads' ? item.messages[0]!.id : item.kind === 'steps' ? itemKey(item.items[0]!) : item.message.id
-
 /**
- * A row that shows whatever the reader chose to hide: a call that waits for them, one that failed, was refused,
+ * A row that stays visible: a call that waits for the reader, one that failed, was refused,
  * cancelled or interrupted, one whose result is unknown or contradicts its approval, and a subagent that can still be
  * stopped or that holds such a step. Questions and failure notes are not work and are never hidden at all.
  */
@@ -1045,75 +1078,138 @@ export function alwaysShown(message: Message): boolean {
   return subagent.stoppable === true || subagent.status === 'failed' || subagent.status === 'unknown' || subagent.steps.some(alwaysShown)
 }
 
-/** The tool steps a row stands for; a thought is no step. */
-const itemSteps = (item: WorkItem): number =>
-  item.kind === 'reads' ? item.messages.length : item.kind === 'steps' ? item.count : item.kind === 'tool' ? 1 : 0
-
-/** The rows a level leaves: every one, only those that always show, or those with the rest folded between them. */
-function atLevel(items: WorkItem[], level: WorkLevel): WorkItem[] {
-  if (level === 'all') return items
-  const out: WorkItem[] = []
-  let rest: WorkItem[] = []
-  const flush = () => {
-    if (level === 'folded' && rest.length > 0)
-      out.push({ kind: 'steps', items: rest, count: rest.reduce((sum, item) => sum + itemSteps(item), 0) })
-    rest = []
+/** The live action, or a compact account of what is inside a settled disclosure. Counts describe operations, not unique files. */
+export function workSectionSummary(
+  items: readonly WorkStep[],
+  thinkingId?: string,
+  executing = true,
+): { words: string | undefined; running: boolean } {
+  const tools = items.filter(item => item.kind === 'tool').map(item => item.message)
+  const last = items.at(-1)
+  // A call the Harness has announced and not yet started is what the section is doing, as the one that runs is.
+  const running =
+    tools.findLast(message => message.state === 'running')
+    ?? (last?.kind === 'tool' && last.message.state === 'queued' ? last.message : undefined)
+  if (running) {
+    const label = toolLabel(running)
+    const activity = firstLine(label.verb ? `${label.verb} ${label.object}` : label.object) ?? COPY.toolCall
+    return { words: executing ? COPY.workingOn(activity) : activity, running: executing }
   }
-  for (const item of items) {
-    if (item.kind === 'tool' && alwaysShown(item.message)) {
-      flush()
-      out.push(item)
-    } else rest.push(item)
-  }
-  flush()
-  return out
-}
+  const thinking = last?.kind === 'thinking' && last.message.id === thinkingId
+  if (!tools.length || thinking) return { words: undefined, running: executing && thinking }
 
-/** How many consecutive finished quiet steps run together into one row. */
-export const QUIET_GROUP_MIN = 3
-
-/**
- * A step that runs together with its neighbours: a read, a listing or a search that finished and that nobody had to
- * decide about. A command, an edit, a step that failed, was refused, was interrupted or has an unknown result, one
- * with pictures, a subagent and anything still running always stays a row of its own.
- */
-function quietStep(message: Message): boolean {
-  if (message.state !== 'completed' || shownToolState(message) !== 'completed') return false
-  const tool = message.tool
-  if (message.subagent || message.attachments?.length || tool?.decision || tool?.judged || tool?.blocked || tool?.diffs?.length)
-    return false
-  const kind = rowKind(message)
-  return kind === 'read' || kind === 'search'
-}
-
-/** What a run of quiet steps did, counted from the steps themselves: 「读取 3 个文件，搜索 2 次」. */
-export function quietGroupWords(messages: readonly Message[]): string {
-  const counts = { read: 0, list: 0, search: 0 }
-  for (const message of messages) {
-    const actions = shownActions(message)
-    if (actions) for (const action of actions) counts[action.kind]++
-    else counts[rowKind(message) === 'read' ? 'read' : 'search']++
-  }
-  return quietWords(counts)
-}
-
-function joinQuiet(items: WorkItem[]): WorkItem[] {
-  const out: WorkItem[] = []
-  let run: Message[] = []
-  const flush = () => {
-    if (run.length >= QUIET_GROUP_MIN) out.push({ kind: 'reads', messages: run })
-    else for (const message of run) out.push({ kind: 'tool', message })
-    run = []
-  }
-  for (const item of items) {
-    if (item.kind === 'tool' && quietStep(item.message)) run.push(item.message)
-    else {
-      flush()
-      out.push(item)
+  const counts = stepCounts(tools)
+  // One named file or tool is more informative than a count. Commands stay compact even if their arguments are long.
+  if (tools.length === 1 && !counts.execute) {
+    const only = tools[0]!
+    const label = (counts.edit ? diffLabel(only.tool, false) : undefined) ?? toolLabel(only)
+    if (label.verb || (counts.other && label.object)) {
+      return { words: label.verb ? `${label.verb} ${label.object}` : label.object, running: false }
     }
   }
-  flush()
-  return out
+  return { words: countWords(counts), running: false }
+}
+
+type StepCounts = Record<'edit' | 'read' | 'list' | 'search' | 'execute' | 'fetch' | 'other', number>
+
+/** What the steps did, each counted as it reports itself: a classified command by its actions, the rest once by kind. */
+function stepCounts(messages: readonly Message[]): StepCounts {
+  const counts: StepCounts = { edit: 0, read: 0, list: 0, search: 0, execute: 0, fetch: 0, other: 0 }
+  for (const message of messages) {
+    if (isReview(message.tool)) counts.other++
+    else if (message.tool?.diffs?.length) counts.edit++
+    else {
+      const actions = shownActions(message)
+      if (actions) {
+        for (const action of actions) counts[action.kind]++
+      } else {
+        const kind = toolKind(message)
+        counts[kind === 'move' || kind === 'delete' ? 'edit' : kind === 'think' ? 'other' : kind]++
+      }
+    }
+  }
+  return counts
+}
+
+/** Counts in words, the most frequent first (ties in a fixed order), two kinds at most and the rest as 「另 N 项」. */
+function countWords(counts: StepCounts): string {
+  const kinds = [
+    [counts.edit, COPY.fileOperations],
+    [counts.read, COPY.readFiles],
+    [counts.list, COPY.listFolders],
+    [counts.search, COPY.searches],
+    [counts.execute, COPY.commands],
+    [counts.fetch, COPY.fetches],
+    [counts.other, COPY.toolCalls],
+  ] as const
+  const ordered = [...kinds].sort((a, b) => b[0] - a[0])
+  const parts: string[] = []
+  let more = 0
+  for (const [count, describe] of ordered) {
+    if (!count) continue
+    if (parts.length < 2) parts.push(describe(count))
+    else more += count
+  }
+  if (more) parts.push(COPY.moreActions(more))
+  return parts.join(currentLocale() === 'en' ? ', ' : '，')
+}
+
+/**
+ * Attachments and attention labels stay beside the prose. An announced call (`queued`) is not an exception on
+ * its own: every call starts so, and a row drawn apart and then taken into its section would jump.
+ */
+function separateWorkRow(message: Message): boolean {
+  if (message.attachments?.length) return true
+  if (message.tool?.judged?.outcome === 'denied') return true
+  if (toolKind(message) !== 'execute') return false
+  return bypassesComputer(approvalCommand(message.tool)?.command ?? toolLabel(message).object)
+}
+
+/** Group ordinary subagent tools while keeping decisions, changes and nested agents in their own rows. */
+function runKind(message: Message): boolean {
+  if (message.subagent) return false
+  const tool = message.tool
+  if (tool?.decision || tool?.blocked || tool?.diffs?.length || isReview(tool) || separateWorkRow(message)) return false
+  if (tool?.judged && !quietJudgement(tool.judged)) return false
+  const kind = rowKind(message)
+  return kind !== 'edit' && kind !== 'delete' && kind !== 'move'
+}
+
+/** A judgement that decided nothing a person needs to see: the call ran unasked, or Latch 内置's own model approved it. */
+const quietJudgement = (judged: NonNullable<NonNullable<Message['tool']>['judged']>) =>
+  judged.own ? judged.outcome === 'approved' : judged.outcome === 'unasked'
+
+/** What a run did, counted from the steps themselves, the most frequent first: 「运行 6 条命令，读取 5 个文件，另 3 项」. */
+export function runWords(messages: readonly Message[]): string {
+  return countWords(stepCounts(messages))
+}
+
+/** A run's glyph: reads or searches alone say so, anything mixed is a list of steps. */
+export function runGlyph(messages: readonly Message[]): 'read' | 'search' | 'steps' {
+  const kinds = messages.map(message => rowKind(message))
+  if (kinds.every(kind => kind === 'read')) return 'read'
+  if (kinds.every(kind => kind === 'search')) return 'search'
+  return 'steps'
+}
+
+/** How many tool steps an opened work section lists before 「显示其余 N 步」. */
+export const STEP_CAP = 8
+
+/**
+ * Cut an opened section at the first tool beyond its cap. Exceptions are already independent rows. Reasoning keeps
+ * its place without contributing to the count, and a single remaining tool stays visible.
+ */
+export function capRows(rows: readonly WorkStep[]): { shown: readonly WorkStep[]; rest: readonly WorkStep[]; count: number } {
+  let cut = rows.length
+  let tools = 0
+  for (let index = 0; index < rows.length; index++) {
+    if (rows[index]!.kind !== 'tool') continue
+    if (tools === STEP_CAP) cut = index
+    tools++
+  }
+  const count = tools - STEP_CAP
+  if (count < 2) return { shown: rows, rest: [], count: 0 }
+  return { shown: rows.slice(0, cut), rest: rows.slice(cut), count }
 }
 
 const CHECKLIST_TOOL_NAMES = new Set([
@@ -1167,22 +1263,18 @@ export function planStepActivity(turn: Turn, active: boolean): string | undefine
   return undefined
 }
 
-export type SubagentStepItem = { kind: 'reads'; messages: Message[] } | { kind: 'step'; message: Message }
+export type SubagentStepItem = { kind: 'run'; messages: Message[] } | { kind: 'step'; message: Message }
 
-/**
- * A subagent's own step list with consecutive finished quiet reads/listings/searches collapsed into one row, preserving
- * tool edits, commands, assistant notes, follow-up prompts and nested subagents in order.
- */
+/** Fold ordinary tools between messages. Exceptions and changes stay visible at the point they occurred. */
 export function joinSubagentSteps(steps: readonly Message[]): SubagentStepItem[] {
   const out: SubagentStepItem[] = []
   let run: Message[] = []
   const flush = () => {
-    if (run.length >= QUIET_GROUP_MIN) out.push({ kind: 'reads', messages: run })
-    else for (const message of run) out.push({ kind: 'step', message })
+    if (run.length) out.push({ kind: 'run', messages: run })
     run = []
   }
   for (const step of steps) {
-    if (step.role === 'tool' && quietStep(step)) run.push(step)
+    if (step.role === 'tool' && !alwaysShown(step) && runKind(step)) run.push(step)
     else {
       flush()
       out.push({ kind: 'step', message: step })
@@ -1213,6 +1305,15 @@ export function subagentTicker(agent: Subagent, approval?: Approval): string | u
   )
   if (activeStep?.subagent) return firstLine(COPY.subagentChildRunning(activeStep.subagent.title))
   if (activeStep) return firstLine(toolText(activeStep))
+  if (agent.status === 'running' || agent.status === 'waiting') {
+    const last = agent.steps.findLast(step => step.role === 'tool' || (step.role === 'assistant' && step.text.trim()))
+    if (last?.subagent) return firstLine(last.subagent.title)
+    if (last?.role === 'tool') {
+      const label = toolLabel(last)
+      return firstLine(label.verb ? `${label.verb} ${label.object}` : label.object)
+    }
+    if (last) return firstLine(last.text)
+  }
   const said =
     agent.result
     ?? agent.team?.result
@@ -1247,86 +1348,58 @@ export function subagentDuration(
   return undefined
 }
 
-/**
- * The turn's blocks. Three or more consecutive finished quiet steps are one row, 「读取 4 个文件」, in a running turn as
- * in a settled one: the step still running stays below it and joins it once it finishes. The group is keyed by its
- * first step, so it keeps its place and whether it is open while it grows. `level` then leaves every row, only the rows
- * that always show (`alwaysShown`), or those with the rest folded between them; a block it leaves nothing of is gone.
- */
-export function turnBlocks(turn: Turn, level: WorkLevel = 'all', keepMessageId?: string): TurnBlock[] {
-  const blocks: TurnBlock[] = []
-  let work: WorkItem[] = []
-  const flush = () => {
-    if (work.length === 0) return
-    const items = atLevel(joinQuiet(work), level)
-    if (items.length > 0) blocks.push({ kind: 'work', key: `work:${itemKey(work[0]!)}`, items })
-    work = []
+function appendWorkStep(blocks: TurnBlock[], step: WorkStep, separate = false) {
+  let block = blocks.at(-1)
+  if (block?.kind !== 'work') {
+    block = { kind: 'work', key: `work:${step.message.id}`, items: [] }
+    blocks.push(block)
   }
+  if (separate) {
+    block.items.push(step)
+  } else {
+    const last = block.items.at(-1)
+    if (last?.kind === 'steps') last.items.push(step)
+    else block.items.push({ kind: 'steps', items: [step] })
+  }
+}
+
+function appendAssistantReply(blocks: TurnBlock[], message: Message) {
+  if (message.reasoning) appendWorkStep(blocks, { kind: 'thinking', message, hasProse: Boolean(message.text) })
+  if (message.text || message.attachments?.length) blocks.push({ kind: 'prose', message })
+}
+
+/** Fold consecutive routine steps in place. Prose, pictures, notes and tool exceptions keep their own rows. */
+export function turnBlocks(turn: Turn, keepMessageId?: string): TurnBlock[] {
+  const blocks: TurnBlock[] = []
   for (const message of turn.replies) {
     if (isPictureRow(message)) {
-      flush()
       blocks.push({ kind: 'picture', message })
-      continue
+    } else if (message.role === 'tool' && !isQuestion(message)) {
+      const separate = message.subagent !== undefined || alwaysShown(message) || separateWorkRow(message)
+      if (!separate && message.id !== keepMessageId && isChecklistRow(message)) continue
+      appendWorkStep(blocks, { kind: 'tool', message }, separate)
+    } else if (message.role === 'assistant') {
+      appendAssistantReply(blocks, message)
+    } else {
+      blocks.push({ kind: 'note', message })
     }
-    if (message.role === 'tool' && !isQuestion(message)) {
-      if (isChecklistRow(message) && message.id !== keepMessageId) continue
-      work.push({ kind: 'tool', message })
-      continue
-    }
-    if (message.role === 'assistant') {
-      if (message.reasoning) work.push({ kind: 'thinking', message })
-      if (!message.text && !message.attachments?.length) continue
-      flush()
-      blocks.push({ kind: 'prose', message })
-      continue
-    }
-    flush()
-    blocks.push({ kind: 'note', message })
   }
-  flush()
   return blocks
 }
 
-/**
- * Whether a settled turn's work folds into 「已工作 … ›」: it finished, it did something, and it answered. A failed or
- * stopped turn stays open, and so does one that ended without a word, because its last row is all it said.
- */
-export function workFolds(turn: Turn, outcome: TurnOutcome | undefined): boolean {
-  if (outcome !== 'completed') return false
-  return (
-    turn.replies.some(message => message.role === 'tool' && !isQuestion(message) && !isPictureRow(message) && !isChecklistRow(message))
-    && turnText(turn).trim().length > 0
-  )
-}
-
-/** The fold's words: 「已工作 2 分 13 秒」 when the Host recorded it, 「已工作」 for older history, and what it must not hide. */
-export function foldWords(turn: Turn): string {
-  const spent = formatDuration(turnTimes(turn).activeMs ?? 0)
-  const count = (state: ShownToolState) =>
-    turn.replies.filter(message => message.role === 'tool' && !isPictureRow(message) && shownToolState(message) === state).length
-  const failed = count('failed')
-  const rejected = count('rejected')
-  // What the Harness's own model stopped happened without the person, so the fold says it, its subagents' too.
-  const denied = countCalls(turn.replies, tool => tool.judged?.outcome === 'denied' || tool.blocked?.source === 'model')
-  const ruled = countCalls(turn.replies, tool => tool.blocked?.source === 'rule')
-  return [
-    COPY.worked(spent ? ` ${spent}` : ''),
-    ...(failed ? [COPY.failedSteps(failed)] : []),
-    ...(rejected ? [COPY.deniedSteps(rejected)] : []),
-    ...(denied ? [JUDGED_COPY.deniedCount(denied)] : []),
-    ...(ruled ? [JUDGED_COPY.ruleBlockedCount(ruled)] : []),
-  ].join(' · ')
-}
-
-/** The calls, its subagents' too, that match. */
-function countCalls(messages: readonly Message[], matches: (tool: NonNullable<Message['tool']>) => boolean): number {
-  return messages.reduce(
-    (sum, message) =>
-      message.role !== 'tool'
-        ? sum
-        : sum + (message.tool && matches(message.tool) ? 1 : 0) + countCalls(message.subagent?.steps ?? [], matches),
-    0,
-  )
+/** Extend the last work block without revisiting its committed tools or depending on the live prose. */
+export function appendLiveReasoning(committed: readonly TurnBlock[], message: ThoughtMessage, hasProse: boolean): readonly TurnBlock[] {
+  if (!message.reasoning) return committed
+  const blocks = [...committed]
+  const last = committed.at(-1)
+  if (last?.kind === 'work') {
+    const items = [...last.items]
+    const section = items.at(-1)
+    if (section?.kind === 'steps') items[items.length - 1] = { ...section, items: [...section.items] }
+    blocks[blocks.length - 1] = { ...last, items }
+  }
+  appendWorkStep(blocks, { kind: 'thinking', message, hasProse })
+  return blocks
 }
 
 /** A line that names an error, which a test runner's output puts after the cases that passed. */
@@ -1343,7 +1416,10 @@ export function failureReason(message: Pick<Message, 'state' | 'tool' | 'text'>)
     .filter(Boolean)
   const line = lines.find(part => ERROR_LINE.test(part)) ?? lines[0]
   const reason = line ? withoutToolCode(line) : ''
-  if (!reason) return COPY.unsuccessful
+  if (!reason) {
+    const code = message.tool?.exitCode
+    return code !== undefined && code !== 0 ? COPY.exitCode(code) : COPY.unsuccessful
+  }
   return reason.length > 120 ? `${reason.slice(0, 120)}…` : reason
 }
 
@@ -1453,6 +1529,7 @@ export type LivePhase =
   | { kind: 'reply' }
   | { kind: 'thinking' }
   | { kind: 'starting'; slow: boolean }
+  | { kind: 'tracking' }
   | { kind: 'model' }
 
 export interface RunMessageFacts {
@@ -1490,6 +1567,8 @@ export function livePhase(detail: TaskDetail, opts: LivePhaseOptions): LivePhase
   if (activity?.phase === 'tool') return { kind: 'tool', text: activity.toolName ? COPY.executing(activity.toolName) : COPY.executingTool }
   if (detail.liveText) return { kind: 'reply' }
   if (detail.liveReasoning) return { kind: 'thinking' }
+  // The Host records the project's files before the prompt goes out.
+  if (activity?.phase === 'tracking') return { kind: 'tracking' }
   if (activity?.phase === 'starting') {
     const since = parseTime(activity.since)
     return { kind: 'starting', slow: since !== undefined && opts.hostNow - since >= 10_000 }
@@ -1526,6 +1605,9 @@ const PHASE_WORDS: Record<Exclude<LivePhase['kind'], 'tool' | 'starting'>, strin
   },
   get model() {
     return COPY.model
+  },
+  get tracking() {
+    return COPY.tracking
   },
 }
 
@@ -1600,7 +1682,7 @@ export function runStatus(detail: TaskDetail, opts: LivePhaseOptions & { harness
     }
   }
   // The header writes the Host's own activity word, 正在启动 included; without one (an older Host) the line says it here.
-  if (phase.kind === 'starting')
+  if (phase.kind === 'starting' || phase.kind === 'tracking')
     return { tone: 'plain', text: phaseText(phase, opts.harness), ...(live ? { inHeader: true as const } : {}) }
   // An older Host says nothing about silence; the time since its last output is all there is to go on.
   if (quiet !== undefined) return { tone: 'plain', text: COPY.quiet(minutesText(quiet)), noOutput: true }

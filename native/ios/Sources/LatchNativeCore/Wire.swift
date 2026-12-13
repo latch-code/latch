@@ -8,7 +8,7 @@ public enum NativeReadFailure: Error, Sendable {
 }
 
 public enum NativeFailure: String, Error, LocalizedError, Sendable {
-    case invalidRecord, identityMismatch, expired, unavailable, unsupported, resultUnknown, storageUnavailable, revoked, eventOverflow, forbidden, contextChanged, declined, notVerified, changedElsewhere, terminalOpen, notStoppable, busy, sessionLost
+    case invalidRecord, identityMismatch, expired, unavailable, unsupported, resultUnknown, storageUnavailable, revoked, eventOverflow, forbidden, contextChanged, declined, notVerified, changedElsewhere, terminalOpen, notStoppable, busy, sessionLost, tooLarge
     public var errorDescription: String? {
         switch self {
         case .invalidRecord: "连接资料无法验证。"
@@ -30,6 +30,7 @@ public enum NativeFailure: String, Error, LocalizedError, Sendable {
         case .busy: "请稍后再试。"
         case .notStoppable: "这个子 Agent 已经结束，或它的 Harness 不能单独停止它。"
         case .sessionLost: "这个 Harness 已找不到原来的会话，换个新会话继续"
+        case .tooLarge: "待处理的内容过多，这台设备暂时无法显示。"
         }
     }
 }
@@ -59,9 +60,25 @@ public enum LinkBytes {
         for i in 0..<max(a.count, b.count) { difference |= Int((i < a.count ? a[i] : 0) ^ (i < b.count ? b[i] : 0)) }
         return difference == 0
     }
+    /** Whether the first match of `pattern` in the ASCII `value` is all of it, the pattern compiled once per process. */
     public static func matches(_ value: String, _ pattern: String) -> Bool {
-        guard value.utf8.allSatisfy({ $0 < 128 }), let range = value.range(of: pattern, options: .regularExpression) else { return false }
-        return range == value.startIndex..<value.endIndex
+        guard value.utf8.allSatisfy({ $0 < 128 }), let expression = Patterns.shared.expression(pattern) else { return false }
+        let whole = NSRange(location: 0, length: value.utf8.count)
+        return expression.rangeOfFirstMatch(in: value, range: whole) == whole
+    }
+    private final class Patterns: @unchecked Sendable {
+        static let shared = Patterns()
+        private let lock = NSLock()
+        private var compiled: [String: NSRegularExpression] = [:]
+        func expression(_ pattern: String) -> NSRegularExpression? {
+            lock.lock(); defer { lock.unlock() }
+            if let known = compiled[pattern] { return known }
+            guard let expression = try? NSRegularExpression(pattern: pattern) else { return nil }
+            // A few patterns carry numbers (a byte range): start over rather than keep every one.
+            if compiled.count >= 256 { compiled.removeAll(keepingCapacity: true) }
+            compiled[pattern] = expression
+            return expression
+        }
     }
     public static func base64url(_ value: Data) -> String {
         value.base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")

@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useSyncExternalStore, type ReactNode } from 'react'
 import { FileOpenContext } from '../preview/fileContext.ts'
 import { resolvedFolder } from '../preview/treeFiles.ts'
 import { api } from '../core/api.ts'
@@ -47,6 +47,8 @@ export class KnownFiles {
   private readonly queued = new Set<string>()
   private readonly asking = new Set<string>()
   private readonly listeners = new Set<() => void>()
+  private readonly pathListeners = new Map<string, Set<() => void>>()
+  private readonly pathVersions = new Map<string, number>()
   private timer: ReturnType<typeof setTimeout> | undefined
   private busy = 0
   private closed = false
@@ -64,6 +66,47 @@ export class KnownFiles {
     }
   }
 
+  subscribePaths(keys: readonly string[], listener: () => void): () => void {
+    for (const key of keys) {
+      let set = this.pathListeners.get(key)
+      if (!set) {
+        set = new Set()
+        this.pathListeners.set(key, set)
+      }
+      set.add(listener)
+    }
+    return () => {
+      for (const key of keys) {
+        const set = this.pathListeners.get(key)
+        if (!set) continue
+        set.delete(listener)
+        if (set.size === 0) this.pathListeners.delete(key)
+      }
+    }
+  }
+
+  pathsRevision(keys: readonly string[]): number {
+    let sum = 0
+    for (const key of keys) sum += this.pathVersions.get(key) ?? 0
+    return sum
+  }
+
+  private notifyKeys(changedKeys: readonly string[]): void {
+    this.version++
+    for (const key of changedKeys) this.pathVersions.set(key, (this.pathVersions.get(key) ?? 0) + 1)
+    if (this.listeners.size > 0) for (const listener of this.listeners) listener()
+    const notified = new Set<() => void>()
+    for (const key of changedKeys) {
+      const set = this.pathListeners.get(key)
+      if (!set) continue
+      for (const listener of set) {
+        if (notified.has(listener)) continue
+        notified.add(listener)
+        listener()
+      }
+    }
+  }
+
   answer(path: string, rootId?: string): PathAnswer | undefined {
     return this.answers.get(rootId ? `${rootId}\0${path}` : path)
   }
@@ -78,9 +121,9 @@ export class KnownFiles {
     if (this.closed) return undefined
     if (result?.status !== 'ok') return 'unavailable'
     const answer = result.folders?.get(path) ?? (result.known.includes(path) ? 'file' : 'unavailable')
-    this.answers.set(rootId ? `${rootId}\0${path}` : path, answer)
-    this.version++
-    for (const listener of this.listeners) listener()
+    const key = rootId ? `${rootId}\0${path}` : path
+    this.answers.set(key, answer)
+    this.notifyKeys([key])
     return answer
   }
 
@@ -103,6 +146,7 @@ export class KnownFiles {
     this.closed = true
     clearTimeout(this.timer)
     this.listeners.clear()
+    this.pathListeners.clear()
   }
 
   private schedule(delay: number): void {
@@ -136,23 +180,76 @@ export class KnownFiles {
     }
     this.busy = 0
     const found = new Set(result.status === 'ok' ? result.known : [])
-    let changed = false
+    const changedKeys: string[] = []
     for (const path of batch) {
       const input = rootId ? path.slice(rootId.length + 1) : path
       const folder = result.folders?.get(input)
       const answer = folder ?? (found.has(input) ? 'file' : 'unavailable')
-      changed ||= (this.answers.get(path) ?? 'unavailable') !== answer
+      if ((this.answers.get(path) ?? 'unavailable') !== answer) changedKeys.push(path)
       this.answers.set(path, answer)
     }
-    if (changed) {
-      this.version++
-      for (const listener of this.listeners) listener()
-    }
+    if (changedKeys.length > 0) this.notifyKeys(changedKeys)
     if (this.queued.size > 0) this.schedule(GATHER_MS)
   }
 }
 
 export const KnownFilesContext = createContext<KnownFiles | null>(null)
+
+const KNOWN_FILES_CACHE_LIMIT = 16
+let knownFilesAuthority: string | null = null
+let knownFilesEpoch = 0
+const knownFilesAuthorityListeners = new Set<() => void>()
+const knownFilesCache = new Map<string, { sessionId: string; known: Known; store: KnownFiles }>()
+
+/** Purges every cached session's file-reference answers synchronously on authority change or sign-out. */
+export function bindKnownFilesAuthority(authority: string | null): void {
+  if (knownFilesAuthority === authority) return
+  knownFilesAuthority = authority
+  knownFilesEpoch++
+  for (const entry of knownFilesCache.values()) entry.store.close()
+  knownFilesCache.clear()
+  for (const listener of knownFilesAuthorityListeners) listener()
+}
+
+const subscribeKnownFilesAuthority = (listener: () => void) => {
+  knownFilesAuthorityListeners.add(listener)
+  return () => {
+    knownFilesAuthorityListeners.delete(listener)
+  }
+}
+const getKnownFilesEpoch = () => knownFilesEpoch
+
+export function forgetKnownFiles(sessionId: string): void {
+  for (const [key, entry] of [...knownFilesCache]) {
+    if (entry.sessionId !== sessionId) continue
+    entry.store.close()
+    knownFilesCache.delete(key)
+  }
+}
+
+function acquireKnownFiles(sessionId: string, known: Known, mode: 'api' | 'shell'): { store: KnownFiles; cached: boolean } {
+  if (knownFilesAuthority === null) return { store: new KnownFiles(sessionId, known), cached: false }
+  const key = `${sessionId}\0${mode}`
+  const existing = knownFilesCache.get(key)
+  if (existing && existing.known === known) {
+    knownFilesCache.delete(key)
+    knownFilesCache.set(key, existing)
+    return { store: existing.store, cached: true }
+  }
+  if (existing) {
+    existing.store.close()
+    knownFilesCache.delete(key)
+  }
+  const store = new KnownFiles(sessionId, known)
+  knownFilesCache.set(key, { sessionId, known, store })
+  while (knownFilesCache.size > KNOWN_FILES_CACHE_LIMIT) {
+    const oldestKey = knownFilesCache.keys().next().value
+    if (oldestKey === undefined) break
+    knownFilesCache.get(oldestKey)?.store.close()
+    knownFilesCache.delete(oldestKey)
+  }
+  return { store, cached: true }
+}
 
 /**
  * Gives a session's view its answers about references, in the desktop app with a shell that can ask (elsewhere
@@ -162,16 +259,19 @@ export const KnownFilesContext = createContext<KnownFiles | null>(null)
 export function FileReferences({ sessionId, active, children }: { sessionId: string; active: boolean; children: ReactNode }) {
   const preview = useContext(FileOpenContext)
   const known = preview ? apiKnown : shellFiles()?.known
-  const [store, setStore] = useState<KnownFiles | null>(null)
+  const mode: 'api' | 'shell' = preview ? 'api' : 'shell'
+  const authorityEpoch = useSyncExternalStore(subscribeKnownFilesAuthority, getKnownFilesEpoch, getKnownFilesEpoch)
+  const acquired = useMemo(() => {
+    void authorityEpoch
+    return typeof known === 'function' ? acquireKnownFiles(sessionId, known, mode) : null
+  }, [sessionId, known, mode, authorityEpoch])
+  const store = acquired?.store ?? null
   useEffect(() => {
-    if (typeof known !== 'function') return undefined
-    const next = new KnownFiles(sessionId, known)
-    setStore(next)
+    if (!acquired || acquired.cached) return undefined
     return () => {
-      next.close()
-      setStore(null)
+      acquired.store.close()
     }
-  }, [sessionId, known])
+  }, [acquired])
   const wasActive = useRef(active)
   useEffect(() => {
     if (wasActive.current && !active) store?.recheck(!!preview)
@@ -186,13 +286,17 @@ export function FileReferences({ sessionId, active, children }: { sessionId: str
  */
 function usePathAnswers(paths: readonly string[], ask: boolean, rootId?: string) {
   const store = useContext(KnownFilesContext)
-  const subscribe = useCallback((listener: () => void) => store?.subscribe(listener) ?? (() => {}), [store])
+  const key = paths.join('\n')
+  const keys = useMemo(() => (key ? key.split('\n').map(path => (rootId ? `${rootId}\0${path}` : path)) : []), [key, rootId])
+  const subscribe = useCallback(
+    (listener: () => void) => (store && keys.length > 0 ? store.subscribePaths(keys, listener) : () => {}),
+    [store, keys],
+  )
   useSyncExternalStore(
     subscribe,
-    () => store?.version ?? 0,
+    () => (store && keys.length > 0 ? store.pathsRevision(keys) : 0),
     () => 0,
   )
-  const key = paths.join('\n')
   useEffect(() => {
     if (!store || !ask) return
     for (const path of key ? key.split('\n') : []) store.want(path, rootId)

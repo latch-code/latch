@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   readsProjectFiles,
   type AppSnapshot,
@@ -9,6 +9,8 @@ import {
 } from '@latch-code/protocol'
 import { api, ApiError, errorMessage } from '../core/api.ts'
 import { describeFailure } from '../core/securityCopy.ts'
+import { workbenchDeliveryCache } from '../core/sessionCache.ts'
+import { sameJson } from '../core/structuralShare.ts'
 import { spaceOf } from '../sessions.ts'
 import type { ConnectionStatus } from '../core/useHarness.ts'
 import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
@@ -41,6 +43,35 @@ const COPY = defineCopy(
 export type { WorkbenchDeliveryEntry } from '@latch-code/protocol'
 const EMPTY_ENTRIES: ReadonlyMap<string, WorkbenchDeliveryEntry> = new Map()
 
+/** Stamps are shown to the minute (「上次看到」), so a read a few seconds newer with the same facts is no change. */
+const minuteOf = (at: string | undefined) => at?.slice(0, 16)
+
+/** Whether a read says what the shown one says: a running session is read every 1.5 s, and usually nothing moved. */
+export function sameDelivery(
+  before: ReadonlyMap<string, WorkbenchDeliveryEntry>,
+  after: ReadonlyMap<string, WorkbenchDeliveryEntry>,
+): boolean {
+  if (before.size !== after.size) return false
+  for (const [id, next] of after) {
+    const previous = before.get(id)
+    if (!previous) return false
+    const { observedAt, prObservedAt, ...facts } = previous
+    const { observedAt: nextAt, prObservedAt: nextPrAt, ...nextFacts } = next
+    if (minuteOf(observedAt) !== minuteOf(nextAt) || minuteOf(prObservedAt) !== minuteOf(nextPrAt) || !sameJson(facts, nextFacts))
+      return false
+  }
+  return true
+}
+
+/**
+ * How long after a read of a running session the next one goes: 1.5 s, and longer the more reads in a row came back
+ * with nothing new (up to 10 s). A change of run state, a refresh or a return to the window starts at 1.5 s again.
+ */
+export function liveDeliveryDelay(unchanged: number): number {
+  if (unchanged < 2) return 1500
+  return Math.min(10_000, 1500 * 2 ** (unchanged - 1))
+}
+
 export interface DeliveryRead {
   entries: ReadonlyMap<string, WorkbenchDeliveryEntry>
   loading: boolean
@@ -69,16 +100,29 @@ export function useWorkbenchDelivery(
   }, [loading])
   const [revision, setRevision] = useState(0)
   const scope = `${snapshot.device.id}:${snapshot.device.dataScope}:${snapshot.device.scopes.join(',')}`
-  const candidates = snapshot.tasks
-    .filter(task => !task.archived && spaceOf(task) === 'code' && (!ids || ids.includes(task.id)))
-    .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt))
-    .slice(0, 12)
-  const signature = candidates
-    .toSorted((a, b) => a.id.localeCompare(b.id))
-    .map(
-      task => `${task.id}:${task.status}:${task.status === 'running' || task.status === 'waiting-approval' ? task.runId : task.updatedAt}`,
-    )
-    .join('|')
+  const idFilter = ids ? ids.join('\0') : null
+  const candidates = useMemo(
+    () =>
+      snapshot.tasks
+        .filter(task => !task.archived && spaceOf(task) === 'code' && (!ids || ids.includes(task.id)))
+        .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+        .slice(0, 12),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `idFilter` captures `ids` by value across inline arrays.
+    [snapshot.tasks, idFilter],
+  )
+  const candidatesRef = useRef(candidates)
+  candidatesRef.current = candidates
+  const signature = useMemo(
+    () =>
+      candidates
+        .toSorted((a, b) => a.id.localeCompare(b.id))
+        .map(
+          task =>
+            `${task.id}:${task.status}:${task.status === 'running' || task.status === 'waiting-approval' ? task.runId : task.updatedAt}`,
+        )
+        .join('|'),
+    [candidates],
+  )
   const enabled =
     active
     && connection === 'connected'
@@ -93,76 +137,120 @@ export function useWorkbenchDelivery(
     const controller = new AbortController()
     let timer: ReturnType<typeof setTimeout> | undefined
     let busy = false
-    const read = async () => {
+    let shown: ReadonlyMap<string, WorkbenchDeliveryEntry> | undefined
+    let unchanged = 0
+    /** A read that says nothing new keeps the state shown, so nothing draws again. */
+    const settle = (entries: ReadonlyMap<string, WorkbenchDeliveryEntry>) =>
+      setReadState(previous =>
+        previous?.scope === scope && previous.error === undefined && sameDelivery(previous.entries, entries)
+          ? previous
+          : { scope, entries },
+      )
+    // `background`: the follow-up poll. Only the first read of a scope, a return to the page or a refresh may show loading.
+    const read = async (background = false) => {
       clearTimeout(timer)
+      timer = undefined
       if (busy || controller.signal.aborted || document.visibilityState === 'hidden') return
-      if (!candidates.length) {
-        setReadState({ scope, entries: EMPTY_ENTRIES })
+      const currentCandidates = candidatesRef.current
+      if (!currentCandidates.length) {
+        settle(EMPTY_ENTRIES)
         return
       }
       busy = true
-      setLoading(true)
+      if (!background) setLoading(true)
       try {
         const response = await api<WorkbenchDelivery>('workbench/delivery', {
           method: 'POST',
-          body: { ids: candidates.map(task => task.id) },
+          body: { ids: currentCandidates.map(task => task.id) },
           signal: controller.signal,
         })
         if (controller.signal.aborted) return
-        setReadState({ scope, entries: new Map(response.entries.map(entry => [entry.sessionId, entry])) })
+        const nextEntries = new Map(response.entries.map(entry => [entry.sessionId, entry]))
+        for (const [sessionId, entry] of nextEntries) workbenchDeliveryCache.set(`${scope}\0${sessionId}`, entry)
+        settle(nextEntries)
+        unchanged = shown && sameDelivery(shown, nextEntries) ? unchanged + 1 : 0
+        shown = nextEntries
         const live =
-          candidates.some(task => task.status === 'running' || task.status === 'waiting-approval')
+          currentCandidates.some(task => task.status === 'running' || task.status === 'waiting-approval')
           || response.entries.some(entry => entry.state?.running)
         const prs = response.entries.some(entry => entry.pr?.pr?.state === 'open')
         if (live || prs)
           timer = setTimeout(
             () => {
-              void read()
+              void read(true)
             },
-            live ? 1500 : 30_000,
+            live ? liveDeliveryDelay(unchanged) : 30_000,
           )
       } catch (cause) {
-        if (!controller.signal.aborted)
+        if (!controller.signal.aborted) {
+          const authRefusal = cause instanceof ApiError && (cause.status === 401 || cause.status === 403)
+          if (authRefusal) {
+            for (const task of currentCandidates) workbenchDeliveryCache.delete(`${scope}\0${task.id}`)
+          }
           setReadState(previous => ({
             scope,
-            entries:
-              previous?.scope === scope && !(cause instanceof ApiError && (cause.status === 401 || cause.status === 403))
-                ? previous.entries
-                : EMPTY_ENTRIES,
+            entries: previous?.scope === scope && !authRefusal ? previous.entries : EMPTY_ENTRIES,
             get error() {
               return errorMessage(cause)
             },
           }))
+        }
       } finally {
         busy = false
-        if (!controller.signal.aborted) setLoading(false)
+        if (!background && !controller.signal.aborted) setLoading(false)
       }
     }
     const foreground = () => {
+      unchanged = 0
       if (document.visibilityState !== 'hidden') void read()
       else clearTimeout(timer)
     }
+    // Back at the window: a poll that had slowed down reads at once and goes on at the quick rate.
+    const focused = () => {
+      if (timer === undefined || unchanged < 2) {
+        unchanged = 0
+        return
+      }
+      unchanged = 0
+      void read(true)
+    }
     document.addEventListener('visibilitychange', foreground)
+    window.addEventListener('focus', focused)
     void read()
     return () => {
       controller.abort()
       clearTimeout(timer)
       document.removeEventListener('visibilitychange', foreground)
+      window.removeEventListener('focus', focused)
     }
   }, [enabled, scope, signature, revision])
   // A narrower device scope must not expose the previous read for even one render.
-  const authorized =
-    readState?.scope === scope
-    && snapshot.catalog?.features?.gitDelivery === true
+  const scopeAllowed =
+    snapshot.catalog?.features?.gitDelivery === true
     && readsProjectFiles(snapshot.device.dataScope)
     && snapshot.device.scopes.includes('view')
-  const allowed = new Set(candidates.map(task => task.id))
-  const entries = authorized ? new Map([...readState.entries].filter(([id]) => allowed.has(id))) : EMPTY_ENTRIES
+  const stateAuthorized = scopeAllowed && readState?.scope === scope
+  const entries = useMemo(() => {
+    if (!scopeAllowed) return EMPTY_ENTRIES
+    const next = new Map<string, WorkbenchDeliveryEntry>()
+    const erroredEmpty = stateAuthorized && !!readState.error && readState.entries.size === 0
+    for (const task of candidates) {
+      const live = stateAuthorized ? readState.entries.get(task.id) : undefined
+      if (live) next.set(task.id, live)
+      else if (!erroredEmpty) {
+        const cached = workbenchDeliveryCache.get(`${scope}\0${task.id}`)
+        if (cached) next.set(task.id, cached)
+      }
+    }
+    return next
+  }, [scopeAllowed, stateAuthorized, readState, candidates, scope])
+  const hasWarmAll = scopeAllowed && candidates.length > 0 && candidates.every(task => entries.has(task.id))
+  const errored = stateAuthorized && !!readState.error
   return {
     entries,
-    loading: loading && showLoading,
-    ready: authorized && !readState.error,
-    ...(authorized && readState.error ? { error: readState.error } : {}),
+    loading: loading && showLoading && !hasWarmAll,
+    ready: !errored && (stateAuthorized || hasWarmAll),
+    ...(errored ? { error: readState.error } : {}),
     refresh: () => setRevision(value => value + 1),
   }
 }

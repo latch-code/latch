@@ -8,10 +8,11 @@ import {
   hostNoticeCopy,
   noticeOf,
   parseHostState,
+  refusesOnlySession,
   type ConnectionFailure,
 } from '../src/core/hostState.ts'
 import { computerLabel } from '../src/core/securityCopy.ts'
-import { hostLine, hostNeedsStart, keepAwakeLine, loginItemNote } from '../src/core/shellLifecycle.ts'
+import { hostDiagnostics, hostLine, hostNeedsStart, hostRetryHelps, keepAwakeLine, loginItemNote } from '../src/core/shellLifecycle.ts'
 import type { ShellLifecycle } from '../src/core/shell.ts'
 
 afterEach(() => {
@@ -44,20 +45,29 @@ describe('host state announcements', () => {
     const notice = (event: Partial<HostStateEvent>) => noticeOf(parseHostState(frame(event))!)!
     expect(noticeOf(parseHostState(frame({ state: 'awake' }))!)).toBeNull()
     expect(hostNoticeCopy(notice({ state: 'sleeping', reason: 'sleep', retryAfter: 10 }))).toEqual({
-      title: `Mac 已休眠（${localTime} 起）`,
+      title: `电脑 已休眠（${localTime} 起）`,
       body: '唤醒后自动重连',
     })
-    expect(hostNoticeCopy(notice({ state: 'stopping', reason: 'restart', retryAfter: 2 })).title).toBe('Mac 上的 Latch 正在重启')
-    expect(hostNoticeCopy(notice({ state: 'stopping', reason: 'update', retryAfter: 10 })).title).toBe('Mac 上的 Latch 正在更新')
+    expect(hostNoticeCopy(notice({ state: 'stopping', reason: 'restart', retryAfter: 2 })).title).toBe('电脑 上的 Latch 正在重启')
+    expect(hostNoticeCopy(notice({ state: 'stopping', reason: 'update', retryAfter: 10 })).title).toBe('电脑 上的 Latch 正在更新')
     expect(hostNoticeCopy(notice({ state: 'stopping', reason: 'shutdown', retryAfter: 15 }))).toEqual({
-      title: `Mac 上的 Latch 已停止（${localTime} 起）`,
+      title: `电脑 上的 Latch 已停止（${localTime} 起）`,
       body: 'Latch 启动后自动重连',
     })
-    // Another device names the computer; the Latch app on it says 这台 Mac.
+    // Another device names the computer; the Latch app on it says 这台 Mac on a Mac and 这台电脑 anywhere else.
     const restart = notice({ state: 'stopping', reason: 'restart', retryAfter: 2 })
     expect(hostNoticeCopy(restart, computerLabel(false, 'studio-mini')).title).toBe('studio-mini 上的 Latch 正在重启')
-    expect(hostNoticeCopy(restart, computerLabel(false, '')).title).toBe('Mac 上的 Latch 正在重启')
+    expect(hostNoticeCopy(restart, computerLabel(false, '')).title).toBe('电脑 上的 Latch 正在重启')
     expect(hostNoticeCopy(restart, computerLabel(true, 'studio-mini')).title).toBe('这台 Mac 上的 Latch 正在重启')
+    vi.stubGlobal('window', {})
+    try {
+      vi.stubGlobal('navigator', { platform: 'MacIntel', userAgent: '' })
+      expect(hostNoticeCopy(restart, computerLabel(true, 'studio-mini')).title).toBe('这台 Mac 上的 Latch 正在重启')
+      vi.stubGlobal('navigator', { platform: 'Linux x86_64', userAgent: '' })
+      expect(hostNoticeCopy(restart, computerLabel(true, 'studio-mini')).title).toBe('这台电脑 上的 Latch 正在重启')
+    } finally {
+      vi.unstubAllGlobals()
+    }
     expect(hostNoticeCopy(notice({ state: 'sleeping', reason: 'sleep', retryAfter: 10 }), 'studio-mini')).toEqual({
       title: `studio-mini 已休眠（${localTime} 起）`,
       body: '唤醒后自动重连',
@@ -118,6 +128,14 @@ describe('host state announcements', () => {
     const before = fetchMock.mock.calls.length
     await vi.advanceTimersByTimeAsync(1_000)
     expect(fetchMock.mock.calls.length).toBe(before + 1)
+    // Calling reconnect() after deferReconnect() clears the deferred floor so a transient miss backs off from 1 s.
+    connection.deferReconnect(10_000)
+    const afterDefer = fetchMock.mock.calls.length
+    connection.reconnect()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(fetchMock.mock.calls.length).toBe(afterDefer + 1)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(fetchMock.mock.calls.length).toBe(afterDefer + 2)
     connection.close()
   })
 })
@@ -167,6 +185,14 @@ describe('desktop lifecycle copy', () => {
     expect(hostNeedsStart(view({ status: 'stopped' }))).toBe(true)
     expect(hostNeedsStart(view({ status: 'crashed', supervised: false }))).toBe(false)
     expect(hostNeedsStart(view())).toBe(false)
+    // 重试 only where reading the Host again can find it; a Host that quit and is not this app's comes back from its terminal.
+    expect(hostRetryHelps(view({ status: 'crashed', supervised: false, reason: 'environment' }))).toBe(false)
+    expect(hostRetryHelps(view({ status: 'unresponsive' }))).toBe(true)
+    expect(hostRetryHelps(undefined)).toBe(true)
+    // 复制诊断 says what main saw and the system, nothing from the log.
+    expect(hostDiagnostics(view({ status: 'crash-loop', crashes: 5 }), { platform: 'linux', build: '' })).toBe(
+      'Latch (development)\nhost: crash-loop\ncrashes in 10 minutes: 5\nsupervised: yes\nplatform: linux',
+    )
   })
 })
 
@@ -183,6 +209,14 @@ describe('the connection banner says only what the page knows', () => {
       title: '连不上 studio-mini，正在重连…',
       text: '',
     })
+  })
+
+  it('distinguishes an interrupted stream from a failed read while another channel answers', () => {
+    expect(words('reconnecting', null).title).toBe('实时更新已中断，正在重连…')
+    expect(words('reconnecting', connectionFailure(new TypeError('Failed to fetch'), true)).title).toBe('会话状态同步失败，正在重试…')
+    expect(words('reconnecting', connectionFailure(new ApiError(503, 'unavailable', ''), true)).title).toBe(
+      'studio-mini 上的 Latch 出错（HTTP 503）',
+    )
   })
 
   it('says the Host had an error, with its status, when it answers with a 5xx', () => {
@@ -202,5 +236,35 @@ describe('the connection banner says only what the page knows', () => {
   it("keeps the Host's own announcement ahead of a failed read", () => {
     const notice = { title: 'studio-mini 上的 Latch 已停止（21:03 起）', body: 'Latch 启动后自动重连' }
     expect(words('reconnecting', { kind: 'unreachable' }, notice)).toEqual({ title: notice.title, text: notice.body })
+  })
+
+  it('classifies proxy 502/503 outage codes as unreachable and remote trust codes as refused', () => {
+    expect(connectionFailure(new ApiError(502, 'host-unavailable', '连不上'))).toEqual({ kind: 'unreachable' })
+    expect(connectionFailure(new ApiError(503, 'host-stopping', '正在停止'))).toEqual({ kind: 'unreachable' })
+    expect(connectionFailure(new ApiError(503, 'host-closing', '正在关闭'))).toEqual({ kind: 'unreachable' })
+    expect(connectionFailure(new ApiError(502, 'cert-changed', '证书已变化'))).toEqual({ kind: 'refused', message: '证书已变化' })
+    expect(connectionFailure(new ApiError(502, 'wrong-host', '不是这台电脑'))).toEqual({ kind: 'refused', message: '不是这台电脑' })
+  })
+})
+
+describe('a failed read is the open session’s only while the Host answers the rest', () => {
+  it('keeps a refusal or error of the Host on one session’s read at that session', () => {
+    expect(refusesOnlySession(new ApiError(403, 'scope-required', '这台设备没有这个权限。'), true)).toBe(true)
+    expect(refusesOnlySession(new ApiError(404, 'not-found', '没有这个会话'), true)).toBe(true)
+    expect(refusesOnlySession(new ApiError(409, 'conflict', '冲突'), true)).toBe(true)
+    expect(refusesOnlySession(new ApiError(500, 'internal', '出错'), true)).toBe(true)
+  })
+
+  it('leaves no answer, a lapsed credential and a gateway’s word on the Host to the connection', () => {
+    expect(refusesOnlySession(new TypeError('Failed to fetch'), true)).toBe(false)
+    expect(refusesOnlySession(new ApiError(401, 'unauthorized', '需要重新连接'), true)).toBe(false)
+    expect(refusesOnlySession(new ApiError(502, 'host-unavailable', '连不上'), true)).toBe(false)
+    expect(refusesOnlySession(new ApiError(502, 'cert-changed', '证书已变化'), true)).toBe(false)
+    expect(refusesOnlySession(new ApiError(503, 'host-stopping', '正在停止'), true)).toBe(false)
+    expect(refusesOnlySession(new ApiError(504, 'timeout', '超时'), true)).toBe(false)
+  })
+
+  it('leaves any failure to the connection when the listing itself was not answered', () => {
+    expect(refusesOnlySession(new ApiError(403, 'scope-required', '这台设备没有这个权限。'), false)).toBe(false)
   })
 })

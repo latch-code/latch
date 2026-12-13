@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, readFile, readdir, realpath, rm } from 'node:fs/promise
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { setKnownSecrets } from '@latch-code/core/node-kit'
 import { AppError } from '@latch-code/sdk'
 import { createAcpAgentPlugin, forgetCommandLookups, setCommandSearch, type AgentRecord } from '../src/index.ts'
 import { authFacts } from '../src/auth.ts'
@@ -151,10 +152,38 @@ describe('Cursor through its official SDK', () => {
     })
     expect(opened.updates[4]).toMatchObject({ toolCallId: 'call-1', status: 'completed' })
     expect(opened.updates[5]).toMatchObject({ toolCallId: 'call-2', kind: 'execute', title: 'shell false' })
-    expect(opened.updates[6]).toMatchObject({ toolCallId: 'call-2', status: 'failed' })
+    expect(opened.updates[6]).toMatchObject({
+      toolCallId: 'call-2',
+      status: 'failed',
+      exitCode: 1,
+      content: [{ type: 'content', content: { type: 'text', text: 'first line\nsecond line\nerror message\n' } }],
+    })
     // A tool call between them starts a new reply.
     expect(opened.updates[2]!.messageId).not.toBe(opened.updates[7]!.messageId)
     expect(opened.updates.at(-1)).toEqual({ sessionUpdate: 'usage_update', cost: { amount: 0.025, currency: 'USD' } })
+  })
+
+  it('keeps quiet success, stderr after long stdout and an SDK spawn error distinct', async () => {
+    const opaque = 'cursor-shell-opaque-fixture'
+    setKnownSecrets('cursor-shell-test', [opaque])
+    cleanups.push(() => setKnownSecrets('cursor-shell-test', []))
+    const opened = await openWire(KEY, { FAKE_CURSOR_PRINTED: opaque })
+    const sessionId = await session(opened)
+    await opened.wire.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: 'shell-output' }] })
+    expect(opened.updates[0]).toMatchObject({ toolCallId: 'quiet', status: 'completed', exitCode: 0 })
+    expect(opened.updates[0]).not.toHaveProperty('content')
+    expect(opened.updates[1]).toMatchObject({
+      toolCallId: 'verbose',
+      status: 'failed',
+      exitCode: 3,
+      content: [{ content: { text: expect.stringMatching(/^o+…\nlast error \[redacted\]\n$/u) } }],
+    })
+    expect(opened.updates[2]).toMatchObject({
+      toolCallId: 'spawn-error',
+      status: 'failed',
+      content: [{ content: { text: 'Failed to spawn command [redacted]' } }],
+    })
+    expect(opened.updates[2]).not.toHaveProperty('exitCode')
   })
 
   it('takes whole messages only when the SDK streamed no deltas', async () => {

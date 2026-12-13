@@ -1,4 +1,5 @@
 import { LATCH_COMMAND, localLatchCommand } from './commands.ts'
+import { currentShell } from './shell.ts'
 import {
   escapeSecurityText,
   isAcceptableDeviceName,
@@ -80,34 +81,67 @@ export interface Brief {
   mark?: string
 }
 
-/**
- * The computer's own name (`snapshot.hostName`), or a display fallback if the name is missing or would need escaping.
- * A sentence sending another device there defaults to 「Mac」; the local phrasing is in `computerLabel`.
- */
-export function computerName(hostName?: string, fallback = 'Mac'): string {
-  return typeof hostName === 'string' && isAcceptableDeviceName(hostName) ? hostName.trim() : fallback
-}
-
 const COMPUTER_COPY = defineCopy(
   {
     thisMac: '这台 Mac',
+    thisComputer: '这台电脑',
+    /** The same inside a sentence (English starts it in lower case). */
+    thisMacInline: '这台 Mac',
+    thisComputerInline: '这台电脑',
+    /** A computer named nowhere: what a sentence sending another device there says. */
+    someComputer: '电脑',
     /** Where a Harness or plugin runs, for `RUNS_AS_YOU_COPY`: 「这台 Mac 上」 or 「 <name> 上」. */
     onThisMac: '这台 Mac 上',
+    onThisComputer: '这台电脑上',
     onComputer: (computer: string) => ` ${computer} 上`,
   } as const,
   {
     thisMac: 'This Mac',
+    thisComputer: 'This computer',
+    thisMacInline: 'this Mac',
+    thisComputerInline: 'this computer',
+    someComputer: 'the computer',
     onThisMac: 'on this Mac',
+    onThisComputer: 'on this computer',
     onComputer: (computer: string) => `on ${computer}`,
   },
 )
 
-/** 「这台 Mac」 in the Latch app on the Host's computer (`DeviceAccess.local`), the computer's name everywhere else. */
-export const computerLabel = (local: boolean, hostName?: string): string => (local ? COMPUTER_COPY.thisMac : computerName(hostName))
+/**
+ * The computer's own name (`snapshot.hostName`), or a display fallback if the name is missing or would need escaping.
+ * A sentence sending another device there defaults to 「电脑」, never 「Mac」, since the Host may run on Linux; the local
+ * phrasing is in `computerLabel`.
+ */
+export function computerName(hostName?: string, fallback: string = COMPUTER_COPY.someComputer): string {
+  return typeof hostName === 'string' && isAcceptableDeviceName(hostName) ? hostName.trim() : fallback
+}
+
+/**
+ * Whether the page runs on a Mac: the desktop app says which system it runs on, a browser by its own platform. Outside
+ * a page (a test, a render with no window) the Mac stays the default.
+ */
+export function onMac(): boolean {
+  const shell = currentShell()
+  if (shell) return shell.platform === 'darwin'
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return true
+  return /mac/i.test(navigator.platform || navigator.userAgent || '')
+}
+
+/** 「这台 Mac」 on a Mac, 「这台电脑」 on any other system: the Latch app's own words for the computer it runs on. */
+export const thisComputer = (): string => (onMac() ? COMPUTER_COPY.thisMac : COMPUTER_COPY.thisComputer)
+
+/** 「这台 Mac」 or 「这台电脑」 inside a sentence: 「this Mac」 in English. */
+export const hereComputer = (): string => (onMac() ? COMPUTER_COPY.thisMacInline : COMPUTER_COPY.thisComputerInline)
+
+/** A word before Chinese text: a space after it when it ends in a Latin letter or digit (「这台 Mac 上」, 「这台电脑上」). */
+export const beforeHan = (word: string): string => (/[A-Za-z0-9]$/u.test(word) ? `${word} ` : word)
+
+/** 「这台 Mac」 (or 「这台电脑」 off a Mac) in the Latch app on the Host's computer (`DeviceAccess.local`), the computer's name everywhere else. */
+export const computerLabel = (local: boolean, hostName?: string): string => (local ? thisComputer() : computerName(hostName))
 
 /** Where code runs, for `RUNS_AS_YOU_COPY.about` and `.engines`: 「这台 Mac 上」, or 「 <name> 上」 on another device. */
 export const runsOn = (local: boolean, hostName?: string): string =>
-  local ? COMPUTER_COPY.onThisMac : COMPUTER_COPY.onComputer(computerName(hostName))
+  local ? (onMac() ? COMPUTER_COPY.onThisMac : COMPUTER_COPY.onThisComputer) : COMPUTER_COPY.onComputer(computerName(hostName))
 
 /**
  * Restrictions and consequences shown while choosing or adding an agent, project or model service. Each `…Elsewhere`
@@ -115,15 +149,15 @@ export const runsOn = (local: boolean, hostName?: string): string =>
  */
 export const SETUP_COPY = defineCopy(
   {
-    modelNeedsAdmin: (computer = 'Mac') => `在 ${computer} 的 设置 › 模型 里添加`,
+    modelNeedsAdmin: (computer = computerName()) => `在 ${computer} 的 设置 › 模型服务 里添加`,
     /** A device whose data scope leaves out the session's folders: where its 「可以看项目文件」 is turned on. */
-    filesNeedScope: (computer = 'Mac') => `在 ${computer} 上开启：设置 › 设备`,
-    harnessNeedsAdmin: (computer = 'Mac') => `在 ${computer} 的 设置 › Harness 里查看`,
-    addAgentElsewhere: (computer = 'Mac') => `在 ${computer} 的 设置 › Harness 里添加`,
-    addProviderElsewhere: (computer = 'Mac') => `在 ${computer} 的 设置 › 模型 里添加`,
-    keyElsewhere: (computer = 'Mac') => `密钥在 ${computer} 的 设置 › 模型 里填写`,
-    addProjectElsewhere: (computer = 'Mac') => `在 ${computer} 上的 Latch 里添加项目`,
-    confirmAddressElsewhere: (computer = 'Mac') => `先在 ${computer} 的 设置 › 模型 里确认这个地址`,
+    filesNeedScope: (computer = computerName()) => `在 ${computer} 上开启：设置 › 设备`,
+    harnessNeedsAdmin: (computer = computerName()) => `在 ${computer} 的 设置 › Harness 里查看`,
+    addAgentElsewhere: (computer = computerName()) => `在 ${computer} 的 设置 › Harness 里添加`,
+    addProviderElsewhere: (computer = computerName()) => `在 ${computer} 的 设置 › 模型服务 里添加`,
+    keyElsewhere: (computer = computerName()) => `密钥在 ${computer} 的 设置 › 模型服务 里填写`,
+    addProjectElsewhere: (computer = computerName()) => `在 ${computer} 上的 Latch 里添加项目`,
+    confirmAddressElsewhere: (computer = computerName()) => `先在 ${computer} 的 设置 › 模型服务 里确认这个地址`,
     /** The add-Harness panel: that Latch does not isolate it stays in sight, what it can reach one press away. */
     agentFullAccess: { label: 'Latch 不隔离它', detail: '它可以读写这台 Mac 上的文件并运行命令。' } satisfies Brief,
     /** 设置 › Harness, a definition's page: what a session started with it is. */
@@ -135,14 +169,14 @@ export const SETUP_COPY = defineCopy(
     } satisfies Brief,
   },
   {
-    modelNeedsAdmin: (computer = 'Mac') => `Add it in Settings › Models on ${computer}`,
-    filesNeedScope: (computer = 'Mac') => `Turn on in Settings › Devices on ${computer}`,
-    harnessNeedsAdmin: (computer = 'Mac') => `See Settings › Harness on ${computer}`,
-    addAgentElsewhere: (computer = 'Mac') => `Add it in Settings › Harness on ${computer}`,
-    addProviderElsewhere: (computer = 'Mac') => `Add it in Settings › Models on ${computer}`,
-    keyElsewhere: (computer = 'Mac') => `Keys are entered in Settings › Models on ${computer}`,
-    addProjectElsewhere: (computer = 'Mac') => `Add projects in Latch on ${computer}`,
-    confirmAddressElsewhere: (computer = 'Mac') => `Confirm this address in Settings › Models on ${computer} first`,
+    modelNeedsAdmin: (computer = computerName()) => `Add it in Settings › Model services on ${computer}`,
+    filesNeedScope: (computer = computerName()) => `Turn on in Settings › Devices on ${computer}`,
+    harnessNeedsAdmin: (computer = computerName()) => `See Settings › Harness on ${computer}`,
+    addAgentElsewhere: (computer = computerName()) => `Add it in Settings › Harness on ${computer}`,
+    addProviderElsewhere: (computer = computerName()) => `Add it in Settings › Model services on ${computer}`,
+    keyElsewhere: (computer = computerName()) => `Keys are entered in Settings › Model services on ${computer}`,
+    addProjectElsewhere: (computer = computerName()) => `Add projects in Latch on ${computer}`,
+    confirmAddressElsewhere: (computer = computerName()) => `Confirm this address in Settings › Model services on ${computer} first`,
     agentFullAccess: { label: 'Latch does not isolate it', detail: 'It can read and write files on this Mac and run commands.' },
     externalNote: { label: 'External Harness', detail: 'The Harness controls what it runs and can access. Latch does not isolate it.' },
     externalFolders: {
@@ -173,7 +207,12 @@ export const APPROVAL_COPY = defineCopy(
     hiddenCharacters: '含有不可见字符，已标出',
     /** One name for the card's other choices at every width. */
     moreChoices: '更多',
-    allowSession: '这个会话都允许这类操作',
+    /** One name for allow_always everywhere (`APPROVAL_OPTION_LABELS`), with what it covers under it. */
+    allowSession: '本会话始终允许',
+    /** The built-in harness remembers the tool for the session (R1 only); R2 is asked every time. */
+    allowSessionTool: (tool: string) => `这个会话里，${tool} 的请求不再询问；高风险的仍每次确认`,
+    /** An agent's own words for what its standing allowance covers. */
+    allowSessionHarness: (label: string) => `Harness 的范围：${label}`,
     moreBusy: '正在提交另一个选择',
     noStandard: '这台设备不能允许这一步',
     noElevated: '这台设备不能允许这一步',
@@ -194,6 +233,17 @@ export const APPROVAL_COPY = defineCopy(
     hidePreview: '收起',
     viewDetail: '查看详情',
     rejectPlaceholder: '拒绝并说明改做什么…',
+    /** 更多 › opens the note a rejection carries, in the input's place. */
+    rejectWithNote: '拒绝并说明…',
+    noteTitle: '拒绝说明',
+    /** The note's mode closed without the person: why, and the words they wrote, still theirs. */
+    noteLeftSettled: '这条审批已在别处处理或已过期，说明没有发出。',
+    noteLeftElsewhere: '另一台设备先处理了这条审批，你的拒绝和说明都没有发出。',
+    noteLeftLocked: '这台设备现在不能给这个会话输入，说明没有发出。',
+    noteBack: '放回输入框',
+    noteCopy: '复制说明',
+    noteLeftDismiss: '关闭提示',
+    noteCancel: '取消',
     viewChange: '查看改动',
     /** The one name of the action that opens the changes panel, on a turn's card, on ⌘K and on an approval that opens it. */
     openChanges: '打开改动',
@@ -214,7 +264,9 @@ export const APPROVAL_COPY = defineCopy(
     },
     hiddenCharacters: 'Contains invisible characters, marked',
     moreChoices: 'More',
-    allowSession: 'Allow this kind of action for this session',
+    allowSession: 'Always allow in this session',
+    allowSessionTool: (tool: string) => `${tool} is not asked again in this session; high-risk requests still are`,
+    allowSessionHarness: (label: string) => `The Harness’s scope: ${label}`,
     moreBusy: 'Another choice is being sent',
     noStandard: 'This device cannot allow this step',
     noElevated: 'This device cannot allow this step',
@@ -232,6 +284,15 @@ export const APPROVAL_COPY = defineCopy(
     hidePreview: 'Hide',
     viewDetail: 'View details',
     rejectPlaceholder: 'Deny and say what to do instead…',
+    rejectWithNote: 'Deny with a note…',
+    noteTitle: 'Denial note',
+    noteLeftSettled: 'This approval was handled elsewhere or expired. Your note was not sent.',
+    noteLeftElsewhere: 'Another device decided on this approval first. Your rejection and note were not sent.',
+    noteLeftLocked: 'This device cannot give this session input now. Your note was not sent.',
+    noteBack: 'Put in the input',
+    noteCopy: 'Copy note',
+    noteLeftDismiss: 'Dismiss',
+    noteCancel: 'Cancel',
     viewChange: 'View changes',
     openChanges: 'Open changes',
     proposal: 'Awaiting approval',
@@ -289,6 +350,8 @@ const RISK_REASON_COPY = defineCopy<Readonly<Record<ApprovalRiskReason, string>>
   'unparsable-arguments': 'Arguments cannot be read',
   'sensitive-field': 'Sensitive input, such as a password',
   'mcp-tool': 'Tool from a remote MCP server',
+  'web-fetch': 'Read an external web page',
+  'github-read': 'Read content on GitHub',
 })
 
 /**
@@ -329,14 +392,16 @@ export const APPROVAL_OPTION_LABELS = defineCopy<Record<ApprovalOptionKind, stri
 )
 
 /**
- * The local confirmation has no window of Latch's own: the button that asked shows pending and the system sheet is the
- * only UI. These are the lines left for a screen reader and for a confirmation that could not start.
+ * The local confirmation has no window of Latch's own: the system sheet is where it is decided. The page says where to
+ * look, with 取消, while the sheet is open, and leaves a line for a confirmation that could not start.
  */
 export const CONFIRMATION_COPY = defineCopy(
   {
     label: '在 Mac 上确认',
     /** Either window: the helper's Touch ID sheet, or the desktop's own 取消/允许 sheet. */
     waiting: '在系统窗口中确认',
+    /** Takes the request back while the sheet is open. */
+    cancel: '取消',
     /** Above what a system form's sentence leaves out. */
     details: '确认详情',
     confirmed: '已确认，正在',
@@ -356,6 +421,7 @@ export const CONFIRMATION_COPY = defineCopy(
   {
     label: 'Confirm on the Mac',
     waiting: 'Confirm in the system window',
+    cancel: 'Cancel',
     details: 'Confirmation details',
     confirmed: 'Confirmed. ',
     cooldown: 'Cancelled 3 times in a row, asking paused',
@@ -527,10 +593,18 @@ export const ENROLLMENT_COPY = defineCopy(
     /** The intro while local confirmation is unavailable: the offline code is the way in. */
     offline: '用离线连接码连接',
     /** Why only the offline code is accepted, with the Host's reason (trailing full stops removed). */
-    unavailable: (reason: string) =>
-      `Mac 现在不能确认：${reason || '未知原因'}。停止 Latch 服务后，在 Mac 上运行 ${localLatchCommand()} device enroll --offline，把生成的离线连接码填在下面。`,
+    unavailable: (reason: string) => `这台电脑现在不能确认：${reason || '未知原因'}。按下面的步骤用离线连接码连接。`,
+    /** The way to an offline code, in order: the code is made while Latch is stopped and read once it runs again. */
+    offlineSteps: () => [
+      { text: '停止 Latch', command: `${localLatchCommand()} stop` },
+      { text: '生成离线连接码', command: `${localLatchCommand()} device enroll --offline` },
+      LATCH_COMMAND === 'latch' ? { text: '再打开 Latch' } : { text: '再启动 Latch', command: 'pnpm desktop' },
+      { text: '把离线连接码粘贴到下面，15 分钟内有效' },
+    ],
+    /** Opens the offline code field where Touch ID is still offered. */
+    offlineToggle: '有离线连接码？',
     /** The same, where the Host takes no offline code (every listener but host.sock): nothing here can be submitted yet. */
-    unavailableRemote: (reason: string) => `Mac 现在不能确认：${reason || '未知原因'}。要等它能确认后才能连接。`,
+    unavailableRemote: (reason: string) => `Latch 现在不能确认：${reason || '未知原因'}。要等它能确认后才能连接。`,
     invitationRequired: '这台设备还没连接到 Latch。用运行 Latch 的人发来的链接打开这一页，就能连接。',
     /** A browser on loopback is not this computer either: the desktop app makes its link, or the command line where there is none. */
     browserNotConnected: '这个浏览器还没连接到 Latch。在 Mac 上的 Latch 里点「在浏览器中打开」，或在终端运行：',
@@ -570,9 +644,16 @@ export const ENROLLMENT_COPY = defineCopy(
     desktopSubmit: 'Continue',
     offline: 'Connect with an offline code',
     unavailable: (reason: string) =>
-      `The Mac cannot confirm right now: ${reason || 'unknown reason'}. Stop the Latch service, run ${localLatchCommand()} device enroll --offline on the Mac, and enter the offline code it prints below.`,
+      `This computer cannot confirm right now: ${reason || 'unknown reason'}. Connect with an offline code using the steps below.`,
+    offlineSteps: () => [
+      { text: 'Stop Latch', command: `${localLatchCommand()} stop` },
+      { text: 'Make an offline code', command: `${localLatchCommand()} device enroll --offline` },
+      LATCH_COMMAND === 'latch' ? { text: 'Open Latch again' } : { text: 'Start Latch again', command: 'pnpm desktop' },
+      { text: 'Paste the offline code below; it works for 15 minutes' },
+    ],
+    offlineToggle: 'Have an offline code?',
     unavailableRemote: (reason: string) =>
-      `The Mac cannot confirm right now: ${reason || 'unknown reason'}. You can connect once it can confirm again.`,
+      `Latch cannot confirm right now: ${reason || 'unknown reason'}. You can connect once it can confirm again.`,
     invitationRequired:
       'This device is not connected to Latch yet. Open this page from the link sent by the person who runs Latch to connect.',
     browserNotConnected:
@@ -687,7 +768,7 @@ const SETTINGS_HIDDEN_COPY = defineCopy(
 )
 
 /** Under the settings sections of a device that cannot change them: why the others are not listed, and where they are. */
-export const SETTINGS_ADMIN_HIDDEN = (computer = 'Mac') => SETTINGS_HIDDEN_COPY.adminHidden(computer)
+export const SETTINGS_ADMIN_HIDDEN = (computer = computerName()) => SETTINGS_HIDDEN_COPY.adminHidden(computer)
 
 /** This Mac cannot confirm anything now, in the Host's words when it gave some. */
 export const presenceUnavailableText = (message: string | undefined) =>
@@ -702,7 +783,7 @@ export const DEVICES_COPY = defineCopy(
     /** The Latch app on this Mac is not in its own list, so a fresh one has none. */
     empty: '还没有别的设备连接这台 Mac。',
     /** Any other device, in place of 「连接新设备」: where new devices are connected. */
-    pairElsewhere: (computer = 'Mac') => `在 ${computer} 上的 Latch 里连接`,
+    pairElsewhere: (computer = computerName()) => `在 ${computer} 上的 Latch 里连接`,
     /** 「连接新设备」: only the ways that work in this build. */
     connectTitle: '连接新设备',
     thisBrowser: '这台 Mac 的浏览器',
@@ -732,7 +813,7 @@ export const DEVICES_COPY = defineCopy(
     legacy: '要在这台设备上重新确认',
     manage: '可以管理这台 Mac',
     /** On another device the switch names the computer it manages. */
-    manageOf: (local: boolean, computer = 'Mac') => (local ? '可以管理这台 Mac' : `可以管理 ${computer}`),
+    manageOf: (local: boolean, computer = computerName()) => (local ? '可以管理这台 Mac' : `可以管理 ${computer}`),
     manageNote: {
       label: '能改设置，密钥除外',
       detail: '修改模型、Harness、插件、项目和设备。密钥和连接新地址仍只能在 Mac 上操作。',
@@ -750,7 +831,7 @@ export const DEVICES_COPY = defineCopy(
       detail: '能看我的 Agent 和它们的记忆，能打开终端，能接入其他 CLI 的已有会话。',
     } satisfies Brief,
     /** A switch only the Latch app on that computer turns on. */
-    raiseOnMac: (computer = 'Mac') => `在 ${computer} 上开启`,
+    raiseOnMac: (computer = computerName()) => `在 ${computer} 上开启`,
     remove: '移除',
     rename: '重命名',
     removeTitle: (name: string) => `移除「${name}」？`,
@@ -777,7 +858,7 @@ export const DEVICES_COPY = defineCopy(
     shelf: 'Devices',
     listTitle: 'Devices connected to this Mac',
     empty: 'No other device is connected to this Mac yet.',
-    pairElsewhere: (computer = 'Mac') => `Connect in Latch on ${computer}`,
+    pairElsewhere: (computer = computerName()) => `Connect in Latch on ${computer}`,
     connectTitle: 'Connect a new device',
     thisBrowser: 'A browser on this Mac',
     thisBrowserNote: 'Can see project files',
@@ -803,7 +884,7 @@ export const DEVICES_COPY = defineCopy(
     restore: 'Restore',
     legacy: 'Confirm again on this device',
     manage: 'Can manage this Mac',
-    manageOf: (local: boolean, computer = 'Mac') => (local ? 'Can manage this Mac' : `Can manage ${computer}`),
+    manageOf: (local: boolean, computer = computerName()) => (local ? 'Can manage this Mac' : `Can manage ${computer}`),
     manageNote: {
       label: 'Can change settings, except keys',
       detail:
@@ -820,7 +901,7 @@ export const DEVICES_COPY = defineCopy(
       label: 'My Agents, terminal and imported sessions',
       detail: 'This device can view My Agents and their memories, open the terminal and import existing CLI sessions.',
     },
-    raiseOnMac: (computer = 'Mac') => `Turn on from ${computer}`,
+    raiseOnMac: (computer = computerName()) => `Turn on from ${computer}`,
     remove: 'Remove',
     rename: 'Rename',
     removeTitle: (name: string) => `Remove “${name}”?`,
@@ -849,11 +930,12 @@ export const NATIVE_LINK_COPY = defineCopy(
     title: '连接手机',
     enable: '连接手机',
     scan: '用 iPhone 或 iPad 上的 Latch 扫码',
-    sameWifi: '手机连上能访问这台 Mac 的 Wi‑Fi',
+    /** The computer is named by the system the Latch app runs on: 「这台 Mac」, or 「这台电脑」 elsewhere. */
+    sameWifi: () => `手机连上能访问${beforeHan(hereComputer())}的 Wi‑Fi`,
     /** The QR's address is the iPhone's Personal Hotspot over USB. */
-    byCable: '用数据线连接这台 Mac，并打开设备上的个人热点',
+    byCable: () => `用数据线连接${hereComputer()}，并打开设备上的个人热点`,
     /** The known cost of trusting a device once, said where that trust is given. */
-    drivesAgents: '连接后，拿着这台解锁手机的人可以操作这台 Mac 上的 Agent，直到你移除它。',
+    drivesAgents: () => `连接后，拿着这台解锁手机的人可以操作${beforeHan(hereComputer())}上的 Agent，直到你移除它。`,
     qrAlt: '原生客户端配对二维码',
     qrFailed: '二维码生成失败，请关闭后重新打开。',
     connecting: '正在连接…',
@@ -865,8 +947,8 @@ export const NATIVE_LINK_COPY = defineCopy(
     cancelled: '已取消。可以重新扫码。',
     timedOut: '没有确认，已取消。可以重新扫码。',
     offNetwork: '这次扫码未通过网络检查。可用数据线连接并打开个人热点后重试。',
-    noNetwork: '这台 Mac 暂时没有可用于配对的网络。',
-    networkHelp: '让 Mac 接入手机能访问的网络，或用数据线连接并打开手机或平板的个人热点。',
+    noNetwork: () => `${beforeHan(hereComputer())}暂时没有可用于配对的网络。`,
+    networkHelp: () => `让${onMac() ? ' Mac ' : '这台电脑'}接入手机能访问的网络，或用数据线连接并打开手机或平板的个人热点。`,
     connectedBefore: '已连接「',
     closingQuote: '」',
     done: '好',
@@ -876,9 +958,10 @@ export const NATIVE_LINK_COPY = defineCopy(
     title: 'Connect a phone',
     enable: 'Connect a phone',
     scan: 'Scan with Latch on your iPhone or iPad',
-    sameWifi: 'Your phone must be able to reach this Mac over the local network',
-    byCable: 'Connect to this Mac by cable and turn on Personal Hotspot on the device',
-    drivesAgents: 'Once connected, whoever holds this unlocked phone can operate the Agents on this Mac until you remove it.',
+    sameWifi: () => `Your phone must be able to reach ${hereComputer()} over the local network`,
+    byCable: () => `Connect to ${hereComputer()} by cable and turn on Personal Hotspot on the device`,
+    drivesAgents: () =>
+      `Once connected, whoever holds this unlocked phone can operate the Agents on ${hereComputer()} until you remove it.`,
     qrAlt: 'QR code for pairing Latch on iPhone or iPad',
     qrFailed: 'Could not make the QR code. Close this and open it again.',
     connecting: 'Connecting…',
@@ -888,9 +971,9 @@ export const NATIVE_LINK_COPY = defineCopy(
     cancelled: 'Cancelled. You can scan again.',
     timedOut: 'Not confirmed, so it was cancelled. You can scan again.',
     offNetwork: 'This scan did not pass the network check. Connect by cable, turn on Personal Hotspot, then try again.',
-    noNetwork: 'This Mac doesn’t currently have a network it can use for pairing.',
-    networkHelp:
-      'Connect the Mac to a local network your device can reach, or connect by cable and turn on Personal Hotspot on your iPhone or iPad.',
+    noNetwork: () => `${thisComputer()} doesn’t currently have a network it can use for pairing.`,
+    networkHelp: () =>
+      `Connect ${onMac() ? 'the Mac' : 'this computer'} to a local network your device can reach, or connect by cable and turn on Personal Hotspot on your iPhone or iPad.`,
     connectedBefore: 'Connected “',
     closingQuote: '”',
     done: 'OK',
@@ -925,7 +1008,10 @@ export const FILE_COPY = defineCopy(
     checking: '正在检查…',
     busy: '上一个操作还没有完成，请稍后再试。',
     /** Phones, other computers and the browser: where the file can be previewed and opened. */
-    elsewhere: (computer = 'Mac') => `在 ${computer} 上的 Latch 里可以快速查看和打开。`,
+    elsewhere: (computer?: string) =>
+      computer === undefined || computerName(computer, '') === ''
+        ? '在 Latch 桌面端里可以快速查看和打开。'
+        : `在 ${computerName(computer)} 上的 Latch 里可以快速查看和打开。`,
     /** A desktop shell from before file actions. */
     shellOutdated: '重新启动 Latch 后，可以在这里快速查看和打开。',
   },
@@ -939,7 +1025,10 @@ export const FILE_COPY = defineCopy(
     open: 'Open with default app',
     checking: 'Checking…',
     busy: 'The last action has not finished. Try again shortly.',
-    elsewhere: (computer = 'Mac') => `Quick Look and open it in Latch on ${computer}.`,
+    elsewhere: (computer?: string) =>
+      computer === undefined || computerName(computer, '') === ''
+        ? 'Quick Look and open it in the Latch desktop app.'
+        : `Quick Look and open it in Latch on ${computerName(computer)}.`,
     shellOutdated: 'Restart Latch to Quick Look and open files here.',
   },
 )
@@ -1142,22 +1231,23 @@ export function fileRefusalText(code: string, context: FileNoteContext = {}): st
 export const PLUGIN_REACH_COPY = defineCopy(
   {
     title: '代码在哪里运行',
-    page: {
+    /** Each part names the computer by the system the Latch app runs on: 「这台 Mac」, or 「这台电脑」 elsewhere. */
+    page: () => ({
       title: '界面面板',
       label: '每台能看会话的设备，不隔离',
-      body: '代码会发到每台能查看会话的设备，在那台设备的 Latch 页面里运行：这台 Mac 上的 Latch，以及手机和其他电脑的浏览器。那个页面能做的事它都能做，没有隔离。iPhone App 不运行它。',
-    },
+      body: `代码会发到每台能查看会话的设备，在那台设备的 Latch 页面里运行：${beforeHan(hereComputer())}上的 Latch，以及手机和其他电脑的浏览器。那个页面能做的事它都能做，没有隔离。iPhone App 不运行它。`,
+    }),
     context: '这些界面中有面板声明了读取当前会话的上下文统计和跳转到对话回合。',
-    host: {
+    host: () => ({
       title: '工具和后台代码',
-      label: '在这台 Mac 上运行，不隔离',
-      body: '在这台 Mac 上运行，权限和 Latch 相同：可以读写你的文件、运行程序、访问网络，也可以注册界面面板，发到能查看会话的设备。',
-    },
-    text: {
+      label: `在${beforeHan(hereComputer())}上运行，不隔离`,
+      body: `在${beforeHan(hereComputer())}上运行，权限和 Latch 相同：可以读写你的文件、运行程序、访问网络，也可以注册界面面板，发到能查看会话的设备。`,
+    }),
+    text: () => ({
       title: '技能和静态面板',
       label: '只是文字，不运行代码',
-      body: '只是文字，不运行代码。技能交给这台 Mac 上的 Latch 内置；静态面板每台能查看会话的设备都能看到。',
-    },
+      body: `只是文字，不运行代码。技能交给${beforeHan(hereComputer())}上的 Latch 内置；静态面板每台能查看会话的设备都能看到。`,
+    }),
     unread: {
       title: '没能读取这个插件的声明',
       body: '上面的内容可能不完整。',
@@ -1166,22 +1256,22 @@ export const PLUGIN_REACH_COPY = defineCopy(
   },
   {
     title: 'Where the code runs',
-    page: {
+    page: () => ({
       title: 'Interface panels',
       label: 'Every device that can see sessions, not isolated',
-      body: 'The code is sent to every device that can view sessions and runs in Latch’s page there: Latch on this Mac, and browsers on phones and other computers. It can do anything that page can do; nothing isolates it. The iPhone app does not run it.',
-    },
+      body: `The code is sent to every device that can view sessions and runs in Latch’s page there: Latch on ${hereComputer()}, and browsers on phones and other computers. It can do anything that page can do; nothing isolates it. The iPhone app does not run it.`,
+    }),
     context: 'Some panels request the current session’s context measurements and the ability to navigate to turns.',
-    host: {
+    host: () => ({
       title: 'Tools and background code',
-      label: 'Runs on this Mac, not isolated',
-      body: 'Runs on this Mac with the same rights as Latch: it can read and write your files, run programs and reach the network, and it can also register interface panels that are sent to devices that can view sessions.',
-    },
-    text: {
+      label: `Runs on ${hereComputer()}, not isolated`,
+      body: `Runs on ${hereComputer()} with the same rights as Latch: it can read and write your files, run programs and reach the network, and it can also register interface panels that are sent to devices that can view sessions.`,
+    }),
+    text: () => ({
       title: 'Skills and static panels',
       label: 'Only text, runs no code',
-      body: 'Only text, runs no code. Skills go to Latch’s built-in Harness on this Mac; static panels are visible on every device that can view sessions.',
-    },
+      body: `Only text, runs no code. Skills go to Latch’s built-in Harness on ${hereComputer()}; static panels are visible on every device that can view sessions.`,
+    }),
     unread: {
       title: 'Could not read this plugin’s declaration',
       body: 'What is shown above may be incomplete.',
@@ -1199,16 +1289,16 @@ export const PROVIDER_COPY = defineCopy(
   {
     keyHeld: { label: '只存在这台 Mac 上', detail: '密钥不会发给浏览器或手机。' } satisfies Brief,
     /** Other devices: the key field becomes this line. */
-    keyElsewhere: (computer = 'Mac') => `在 ${computer} 上的 Latch 里填写`,
+    keyElsewhere: (computer = computerName()) => `在 ${computer} 上的 Latch 里填写`,
     /** Without Touch ID or a password to confirm with, for an address not confirmed yet: the key goes in with the address. */
     keyOffline: (id: string) =>
       `地址确认之前不能在这里填写密钥：停止 Latch 服务后运行 ${localLatchCommand()} provider set-key ${id}，密钥与地址一起确认。`,
     /** The add form on a device that cannot type keys, for a service that needs one. */
-    keyAfterSave: (computer = 'Mac') => `保存后在 ${computer} 上填写密钥`,
+    keyAfterSave: (computer = computerName()) => `保存后在 ${computer} 上填写密钥`,
     /** A saved service at a known address without a key: it is not offered. */
     missingKey: '还没有密钥，Latch 不会使用它',
     missingKeyBadge: '缺密钥',
-    missingKeyElsewhere: (name: string, computer = 'Mac') => `在 ${computer} 上的 Latch 里填写密钥：设置 › 模型 › ${name}。`,
+    missingKeyElsewhere: (name: string, computer = computerName()) => `在 ${computer} 上的 Latch 里填写密钥：设置 › 模型服务 › ${name}。`,
     /** The check is a model listing: a service without one is not a failed connection. */
     listingUnavailable: '这个服务不提供模型列表',
     /** 已连接 comes from a listing, and some services list their models without looking at the key. */
@@ -1230,9 +1320,9 @@ export const PROVIDER_COPY = defineCopy(
     unconfirmed: '地址还没确认，Latch 不会使用它',
     unconfirmedNote: { label: '确认后才会发出请求', detail: 'localhost 或局域网地址确认后，Latch 同时可以访问它。' } satisfies Brief,
     unconfirmedBadge: '未确认',
-    unconfirmedRow: (computer = 'Mac') => `需要在 ${computer} 上确认这个地址`,
+    unconfirmedRow: (computer = computerName()) => `需要在 ${computer} 上确认这个地址`,
     /** Other devices: where the address is confirmed. */
-    confirmElsewhere: (name: string, computer = 'Mac') => `需要在 ${computer} 上确认这个地址：设置 › 模型 › ${name}。`,
+    confirmElsewhere: (name: string, computer = computerName()) => `需要在 ${computer} 上确认这个地址：设置 › 模型服务 › ${name}。`,
     /** A computer without Touch ID or a password to confirm with: the offline command. */
     confirmOffline: (id: string) =>
       `这台电脑不能用 Touch ID 或登录密码确认。停止 Latch 服务后运行 ${localLatchCommand()} provider confirm ${id}（或用 set-key 同时保存密钥），再启动 Latch。`,
@@ -1240,10 +1330,10 @@ export const PROVIDER_COPY = defineCopy(
       `这台电脑不能用 Touch ID 或登录密码确认。先不填密钥保存，再停止 Latch 服务，运行 ${localLatchCommand()} provider confirm <服务 ID>。`,
     /** A Mac whose confirmation component needs fixing (rebuilt, signature lost): the given reason, with its fix. */
     presenceBroken: (message: string) => `这台 Mac 暂时不能确认：${message}`,
-    savedUnconfirmed: (computer = 'Mac') => `保存后在 ${computer} 上确认这个地址`,
+    savedUnconfirmed: (computer = computerName()) => `保存后在 ${computer} 上确认这个地址`,
     /** A confirmed address whose allowance was removed. */
     allowAgain: (target: string) => `用 Touch ID 允许访问 ${target}`,
-    allowElsewhere: (computer = 'Mac') => `需要在 ${computer} 上的 Latch 里允许这个地址。`,
+    allowElsewhere: (computer = computerName()) => `需要在 ${computer} 上的 Latch 里允许这个地址。`,
     confirmedAddressesTitle: '已确认的地址',
     confirmedAddressesCaption: {
       label: '确认一次后才能使用',
@@ -1261,13 +1351,14 @@ export const PROVIDER_COPY = defineCopy(
   },
   {
     keyHeld: { label: 'Stored only on this Mac', detail: 'Keys are never sent to browsers or phones.' },
-    keyElsewhere: (computer = 'Mac') => `Enter it in Latch on ${computer}`,
+    keyElsewhere: (computer = computerName()) => `Enter it in Latch on ${computer}`,
     keyOffline: (id: string) =>
       `A key cannot be entered here before the address is confirmed: stop the Latch service and run ${localLatchCommand()} provider set-key ${id}; the key is confirmed together with the address.`,
-    keyAfterSave: (computer = 'Mac') => `Enter the key on ${computer} after saving`,
+    keyAfterSave: (computer = computerName()) => `Enter the key on ${computer} after saving`,
     missingKey: 'No key yet, so Latch will not use it',
     missingKeyBadge: 'No key',
-    missingKeyElsewhere: (name: string, computer = 'Mac') => `Enter the key in Latch on ${computer}: Settings › Models › ${name}.`,
+    missingKeyElsewhere: (name: string, computer = computerName()) =>
+      `Enter the key in Latch on ${computer}: Settings › Model services › ${name}.`,
     listingUnavailable: 'This service does not list its models',
     connectedReason:
       'The service just answered a model list request. Some services list models without checking the key, so this does not prove the key works for chat.',
@@ -1294,16 +1385,17 @@ export const PROVIDER_COPY = defineCopy(
       detail: 'Once a localhost or local network address is confirmed, Latch can also reach it.',
     },
     unconfirmedBadge: 'Unconfirmed',
-    unconfirmedRow: (computer = 'Mac') => `Confirm this address on ${computer}`,
-    confirmElsewhere: (name: string, computer = 'Mac') => `Confirm this address on ${computer}: Settings › Models › ${name}.`,
+    unconfirmedRow: (computer = computerName()) => `Confirm this address on ${computer}`,
+    confirmElsewhere: (name: string, computer = computerName()) =>
+      `Confirm this address on ${computer}: Settings › Model services › ${name}.`,
     confirmOffline: (id: string) =>
       `This computer cannot confirm with Touch ID or a login password. Stop the Latch service, run ${localLatchCommand()} provider confirm ${id} (or set-key to save the key at the same time), then start Latch again.`,
     confirmOfflineNew: () =>
       `This computer cannot confirm with Touch ID or a login password. Save without a key first, then stop the Latch service and run ${localLatchCommand()} provider confirm <service ID>.`,
     presenceBroken: (message: string) => `This Mac cannot confirm right now: ${message}`,
-    savedUnconfirmed: (computer = 'Mac') => `Confirm this address on ${computer} after saving`,
+    savedUnconfirmed: (computer = computerName()) => `Confirm this address on ${computer} after saving`,
     allowAgain: (target: string) => `Allow access to ${target} with Touch ID`,
-    allowElsewhere: (computer = 'Mac') => `This address has to be allowed in Latch on ${computer}.`,
+    allowElsewhere: (computer = computerName()) => `This address has to be allowed in Latch on ${computer}.`,
     confirmedAddressesTitle: 'Confirmed addresses',
     confirmedAddressesCaption: {
       label: 'Usable after one confirmation',
@@ -1405,15 +1497,15 @@ export const stopLocksInput = (code: SessionStopCode) => code !== 'permission-un
 /** Disabled controls: the hover reason, for a control the Mac alone can change. */
 export const HOVER_REASONS = defineCopy(
   {
-    onMac: (computer = 'Mac') => `在 ${computer} 上的 Latch 里操作`,
-    confirmOnMac: (computer = 'Mac') => `在 ${computer} 上确认`,
+    onMac: (computer = computerName()) => `在 ${computer} 上的 Latch 里操作`,
+    confirmOnMac: (computer = computerName()) => `在 ${computer} 上确认`,
     macOnly: '只能在这台 Mac 上改',
     openInLatch: '在 Latch 中打开',
     noView: '这台设备不能查看',
   },
   {
-    onMac: (computer = 'Mac') => `Do this in Latch on ${computer}`,
-    confirmOnMac: (computer = 'Mac') => `Confirm on ${computer}`,
+    onMac: (computer = computerName()) => `Do this in Latch on ${computer}`,
+    confirmOnMac: (computer = computerName()) => `Confirm on ${computer}`,
     macOnly: 'Only changeable on this Mac',
     openInLatch: 'Open in Latch',
     noView: 'This device cannot view this',
@@ -1472,8 +1564,17 @@ export const MODE_COPY = defineCopy(
       label: `${agent} 自己的设置`,
       detail: 'Latch 只核对它选的是哪一项，不核对它实际怎么做，也不隔离它。',
     }),
-    /** Latch's word for each tier of a harness's modes; the line under it is the harness's own. */
+    /** The start takes the mode this Harness's own CLI is configured for (`HarnessCatalogue.cliStartMode`). */
+    fromOwnSettings: (agent: string): Brief => ({
+      label: `来自 ${agent} 的设置`,
+      detail: '你亲手开的会话从它自己配置的默认档开始；读不到时从最严的询问档开始，无人值守的运行只用显式设置。',
+    }),
+    /** Latch's word for each tier of a harness's modes, which titles a row only where the harness has no name of its own. */
     tierTitles: { plan: '只看不改', ask: '先问你', rule: '按规则放行', model: '由模型判断', never: '不再询问' },
+    /** A mode the Harness reports that Latch's profile of it does not know: counted as the widest. */
+    unclassified: '未归类',
+    /** What Latch hands the program for this mode (`ModeTier.sets`): the segment's hover, and first under the strip. */
+    modeSets: (sets: string) => `Latch 设置 ${sets}`,
     /** A fork onto a Harness without the source's row: the row it takes instead, never a wider one unless there is none. */
     forkOtherRow: (was: string, agent: string, now: string, stricter: boolean) =>
       stricter ? `权限「${was}」→ 更严的「${now}」` : `权限「${was}」→ ${agent} 最严的「${now}」`,
@@ -1517,7 +1618,14 @@ export const MODE_COPY = defineCopy(
       label: `${agent}’s own setting`,
       detail: 'Latch checks only which option it picked, not what it actually does, and does not isolate it.',
     }),
+    fromOwnSettings: (agent: string): Brief => ({
+      label: `From ${agent}’s settings`,
+      detail:
+        'A session you start by hand begins in the mode it is configured for; otherwise it asks at every step, and an unattended run takes only explicit settings.',
+    }),
     tierTitles: { plan: 'Read only', ask: 'Ask first', rule: 'Allow by rules', model: 'Model decides', never: 'Never ask' },
+    unclassified: 'Unclassified',
+    modeSets: (sets: string) => `Latch sets ${sets}`,
     forkOtherRow: (was: string, agent: string, now: string, stricter: boolean) =>
       stricter ? `Permissions “${was}” → stricter “${now}”` : `Permissions “${was}” → ${agent}’s strictest “${now}”`,
     forkNoRow: (was: string, agent: string) => `Permissions “${was}” → ${agent}’s default`,
@@ -1538,16 +1646,16 @@ export const MODEL_MENU_COPY = defineCopy(
       `${agent} 只说 ${speaks.join('、')}，这个服务是 ${service}`,
     /** A Harness or service Latch does not forward between: no Harness chosen yet, or a plugin's own provider. */
     notRouted: (agent: string) => `转发 ${agent} 的请求尚未实现`,
-    missingKey: '没有密钥 · 在设置 › 模型里添加',
-    unconfirmed: (computer = 'Mac') => `地址还没确认 · 在 ${computer} 上确认`,
+    missingKey: '没有密钥 · 在设置 › 模型服务里添加',
+    unconfirmed: (computer = computerName()) => `地址还没确认 · 在 ${computer} 上确认`,
   },
   {
     unusable: (count: number) => plural(count, { one: '{n} service unavailable', other: '{n} services unavailable' }),
     wrongProtocol: (agent: string, speaks: readonly string[], service: string) =>
       `${agent} speaks ${formatList(speaks)}. This service uses ${service}.`,
     notRouted: (agent: string) => `Routing ${agent}’s requests is not implemented yet`,
-    missingKey: 'No key · add one in Settings › Models',
-    unconfirmed: (computer = 'Mac') => `Address not confirmed · confirm on ${computer}`,
+    missingKey: 'No key · add one in Settings › Model services',
+    unconfirmed: (computer = computerName()) => `Address not confirmed · confirm on ${computer}`,
   },
 )
 
@@ -1568,7 +1676,6 @@ export const JUDGED_COPY = defineCopy(
       detail: reason ? `模型的理由：${reason}` : '模型的回答无法使用，这次调用照常问你。',
     }),
     /** In a folded turn's words. */
-    deniedCount: (count: number) => `模型拦下 ${count} 次`,
     reviewNote: (agent: string) => `这是 ${agent} 自己的模型代你做的判断，不是你的批准；它拦下的在这里不能改为允许。`,
     unasked: '没有问你',
     unaskedNote: (agent: string) => `${agent} 当时由它的模型代你决定，没有问你就运行了；Latch 不知道是它的规则还是模型放行的。`,
@@ -1582,7 +1689,6 @@ export const JUDGED_COPY = defineCopy(
     ruleNote: (agent: string) =>
       `${agent} 按它自己的权限规则或当前模式拦下了这次调用，没有运行；模式拦下的，在「权限」换一档后可以放行，规则拦下的要改 ${agent} 自己的权限设置。`,
     /** In a folded turn's words. */
-    ruleBlockedCount: (count: number) => `规则拦下 ${count} 次`,
   },
   {
     review: (agent: string) => `${agent}’s model review`,
@@ -1599,7 +1705,6 @@ export const JUDGED_COPY = defineCopy(
             : 'The model did not judge; you were asked',
       detail: reason ? `The model’s reason: ${reason}` : 'The model’s answer could not be used, so you were asked as usual.',
     }),
-    deniedCount: (count: number) => plural(count, { one: 'Model blocked {n} time', other: 'Model blocked {n} times' }),
     reviewNote: (agent: string) =>
       `This is ${agent}’s own model judging for you, not your approval; what it blocked cannot be changed to allowed here.`,
     unasked: 'Did not ask you',
@@ -1612,7 +1717,6 @@ export const JUDGED_COPY = defineCopy(
     blockedByRule: (agent: string, reason?: string) => `Blocked by ${agent}’s own rules or current mode${reason ? `: ${reason}` : ''}`,
     ruleNote: (agent: string) =>
       `${agent} blocked this call by its own permission rules or current mode, and it did not run. If the mode blocked it, choose another level in Permissions to allow it; if a rule blocked it, change ${agent}’s own permission settings.`,
-    ruleBlockedCount: (count: number) => plural(count, { one: 'Rules blocked {n} time', other: 'Rules blocked {n} times' }),
   },
 )
 
@@ -1635,14 +1739,14 @@ export const RECOVERY_COPY = defineCopy(
 export const HISTORY_COPY = defineCopy(
   {
     entry: '接入已有会话',
-    locked: (computer = 'Mac') =>
+    locked: (computer = computerName()) =>
       `接入的会话只对能看私有内容的设备可见。在 ${computer} 上的 Latch 里，为这台设备开启「也能看私有内容」后可用。`,
     busy: '这个会话正在别处使用',
     busyDetail: (from: string) => `先在那里退出（例如终端里的 ${from}），再回来接入。Latch 不会接管正在使用的会话。`,
   },
   {
     entry: 'Import a session',
-    locked: (computer = 'Mac') =>
+    locked: (computer = computerName()) =>
       `Imported sessions are visible to devices that can read private content. In Latch on ${computer}, enable “Also see private content” for this device.`,
     busy: 'This session is in use elsewhere',
     busyDetail: (from: string) =>
@@ -1663,7 +1767,7 @@ const FIXED = defineCopy<Record<string, string>>(
     'legacy-reconfirm': '这台设备需要重新连接',
     'policy-changed': '设置刚被修改过，这次更改没有应用。请查看最新的设置后重试。',
     'presence-unavailable': '这台 Mac 暂时不能确认',
-    'origin-unconfirmed': '这个模型服务的地址还没有确认，Latch 不会向它发送请求。请在 Mac 上的 Latch 里确认：设置 › 模型。',
+    'origin-unconfirmed': '这个模型服务的地址还没有确认，Latch 不会向它发送请求。请在 Mac 上的 Latch 里确认：设置 › 模型服务。',
     'provider-target-required': '请更新并重新打开 Latch 后再修改模型服务的地址、协议或密钥。',
     'provider-target-changed': '模型服务的地址或协议已更改。请核对当前设置后重试。',
     'confirmation-not-found': '找不到该确认',
@@ -1698,7 +1802,7 @@ const FIXED = defineCopy<Record<string, string>>(
     'source-changed': '待办或工作电脑绑定已改变，请刷新待办。',
     'delivery-unknown': '未确认送达。请刷新状态，或重试这条发言。',
     'not-delivered': '工作电脑未接收这条发言。请检查目标 Agent 与设备权限。',
-    'host-unavailable': '连不上这台 Mac 上的 Latch，请确认它还在运行。',
+    'host-unavailable': '连不上 Latch，请确认它还在运行。',
     'credential-store-failed': '无法安全保存设备凭据，连接未完成。',
     'browser-open-unsupported': `此系统上不能从 Latch 应用直接打开浏览器，请运行 ${LATCH_COMMAND} device invite --loopback。`,
     'browser-open-failed': '无法在浏览器中打开 Latch，请重试。',
@@ -1736,7 +1840,7 @@ const FIXED = defineCopy<Record<string, string>>(
     'policy-changed': 'Settings were just changed, so this change was not applied. Check the latest settings and try again.',
     'presence-unavailable': 'This Mac cannot confirm right now',
     'origin-unconfirmed':
-      'This model service’s address is not confirmed yet, so Latch will not send it requests. Confirm it in Latch on the Mac: Settings › Models.',
+      'This model service’s address is not confirmed yet, so Latch will not send it requests. Confirm it in Latch on the Mac: Settings › Model services.',
     'provider-target-required': 'Update and reopen Latch before changing the model service address, protocol or key.',
     'provider-target-changed': 'The model service address or protocol changed. Check the current settings and try again.',
     'confirmation-not-found': 'Confirmation not found',
@@ -1762,7 +1866,7 @@ const FIXED = defineCopy<Record<string, string>>(
     'approval-settled': 'This approval has already ended',
     'fingerprint-mismatch': 'This device’s key does not match what the Mac read. Connection stopped.',
     'work-computer-unavailable':
-      'Cannot open this assistant. Check the Latch version, assistant, and this device’s view and run access on the work computer.',
+      'Cannot open this Agent. Check the Latch version, Agent, and this device’s view and run access on the work computer.',
     'remote-receipt-removed': 'The work computer removed this delegation’s receipt. Check the original conversation there.',
     'retry-expired': 'The seven-day retry window has passed. Check the original post on the work computer.',
     'no-receipt': 'The work computer has no turn to show for this post yet.',
@@ -1771,8 +1875,8 @@ const FIXED = defineCopy<Record<string, string>>(
     'thread-full': 'This work item has reached its post limit.',
     'source-changed': 'The work item or its work computer binding has changed. Refresh the work item.',
     'delivery-unknown': 'Delivery is unconfirmed. Refresh the status or retry the same post.',
-    'not-delivered': 'The work computer declined this post. Check the target assistant and device permissions.',
-    'host-unavailable': 'Cannot reach Latch on this Mac. Check that it is still running.',
+    'not-delivered': 'The work computer declined this post. Check the target Agent and device permissions.',
+    'host-unavailable': 'Cannot reach Latch. Check that it is still running.',
     'credential-store-failed': 'The device credential could not be saved safely, so the connection did not finish.',
     'browser-open-unsupported': `The Latch app cannot open a browser on this system. Run ${LATCH_COMMAND} device invite --loopback.`,
     'browser-open-failed': 'Could not open Latch in the browser. Try again.',
@@ -1815,6 +1919,23 @@ const EXTRA_FAILURES: Readonly<Record<string, string>> = defineCopy(
     busy: '另一个对话框正在打开。',
     'host-updating': '这台电脑正在安装更新，安装完成后再试。',
     'gh-unreachable': '暂时无法读取 PR',
+    'delivery-draft-disabled': '这个 Agent 没有同时开启 GitHub 与派出代码会话。',
+    'delivery-draft-invalid': '交付草稿需要提交信息、一行的 PR 标题与 PR 正文，不能含控制字符。',
+    'delivery-draft-limit': '这一轮保存交付草稿的次数已达上限。',
+    'delivery-draft-secret': '草稿像含有密钥，没有保存。',
+    'delivery-draft-session': '没有找到这个 Agent 派出的这个代码会话，没有保存草稿。',
+    'delivery-draft-turn-changed': '发起草稿的回合已变化，没有保存。',
+    'github-disabled': '这个 Agent 没有开启 GitHub。',
+    'github-host-unavailable': '这台 Mac 上的 gh 没有登录这个 GitHub 主机，没有读取。',
+    'github-item-not-found': '这个仓库里没有这个编号的 issue 或 PR，或 gh 的账号看不到它。',
+    'github-read-invalid': 'GitHub 读取只接受 issue 或 PR 的链接，或仓库与编号。',
+    'github-read-limit': '这一轮读取 GitHub 的次数已达上限。',
+    'github-read-needs-approval': '这次读取 GitHub 要先经你批准，没有读取。',
+    'web-fetch-needs-approval': '本轮读过 GitHub，读取网页要先经你批准，没有读取。',
+    'github-read-timeout': 'gh 没有及时答复，没有读到内容。',
+    'github-repo-not-found': '找不到这个仓库，或 gh 的账号看不到它。',
+    'github-status-unavailable': 'gh 没有及时答复，稍后再试。',
+    'github-turn-changed': '发起读取的回合已变化，没有读取。',
     'cert-changed': '这台电脑的 HTTPS 证书已更换，请在「设置 › 电脑」中重新确认。',
     'cert-error': '这台电脑的 HTTPS 证书不受信任或与地址不符，已停止连接。',
     'cli-link-failed': '无法创建命令行链接，请检查 ~/.local/bin 的权限。',
@@ -1894,6 +2015,14 @@ const EXTRA_FAILURES: Readonly<Record<string, string>> = defineCopy(
     'post-reply-not-found': '找不到这条回复。',
     'simulator-not-booted': '模拟器未启动。',
     'simulator-control-required': '请先在设备面板里接管这台设备。',
+    'ssh-login': '这台 Mac 不能免密码登录那台电脑：密钥没有载入、需要密码，或还没有记下那台电脑的主机密钥。先在终端里用 ssh 连接它一次。',
+    'ssh-unreachable': '经 SSH 连不上那台电脑。检查它是否开机、在同一网络，以及 SSH 配置里的地址。',
+    'ssh-timeout': '那台电脑 30 秒内没有回应。',
+    'ssh-latch-missing':
+      '那台电脑经 ssh 运行的 shell 找不到 latch 命令。在它的 Latch 里链接命令行，并确认非交互 shell 的 PATH 含有它（如写在 ~/.zshenv）。',
+    'ssh-host-unavailable': '那台电脑的 Latch 没有运行，或没有配置 HTTPS 入口。',
+    'ssh-failed': '没能经 SSH 取得那台电脑的连接链接。',
+    'ssh-host-unknown': '这个 SSH 主机已不在 ~/.ssh/config 里。',
     'preferences-failed': '无法保存设置，请重试。',
     'too-many-computers': '已连接的电脑太多，请先移除一台。',
     'workspace-invalid': '这个目录不能添加到项目。',
@@ -1932,6 +2061,24 @@ const EXTRA_FAILURES: Readonly<Record<string, string>> = defineCopy(
     busy: 'Another dialog is open. Close it and try again.',
     'host-updating': 'This computer is installing an update. Try again when it finishes.',
     'gh-unreachable': 'Couldn’t read the pull request. Try again.',
+    'delivery-draft-disabled': 'This Agent doesn’t have both GitHub and code dispatch on.',
+    'delivery-draft-invalid':
+      'A delivery draft needs a commit message, a one-line pull request title and a body, without control characters.',
+    'delivery-draft-limit': 'This turn has saved as many delivery drafts as it may.',
+    'delivery-draft-secret': 'The draft looks like it contains a key, so it was not saved.',
+    'delivery-draft-session': 'No Code session this Agent dispatched has that ID. The draft was not saved.',
+    'delivery-draft-turn-changed': 'The turn that made this draft has changed. Nothing was saved.',
+    'github-disabled': 'GitHub is off for this Agent.',
+    'github-host-unavailable': 'gh on this Mac isn’t logged in to that GitHub host. Nothing was read.',
+    'github-item-not-found': 'No issue or pull request with that number, or gh’s account can’t see it.',
+    'github-read-invalid': 'GitHub reads take an issue or pull request link, or a repository and number.',
+    'github-read-limit': 'This turn has read GitHub as many times as it may.',
+    'github-read-needs-approval': 'This GitHub read needs your approval. Nothing was read.',
+    'web-fetch-needs-approval': 'This turn read GitHub, so reading a page needs your approval. Nothing was read.',
+    'github-read-timeout': 'gh didn’t answer in time. Nothing was read.',
+    'github-repo-not-found': 'Repository not found, or gh’s account can’t see it.',
+    'github-status-unavailable': 'gh didn’t answer in time. Try again shortly.',
+    'github-turn-changed': 'The turn that asked for this read has changed. Nothing was read.',
     'cert-changed': 'The HTTPS certificate changed. Confirm it in Settings › Computers to reconnect.',
     'cert-error': 'The HTTPS certificate is untrusted or does not match this address. The connection stopped.',
     'cli-link-failed': 'Couldn’t create the command link. Check permissions for ~/.local/bin.',
@@ -2015,6 +2162,16 @@ const EXTRA_FAILURES: Readonly<Record<string, string>> = defineCopy(
     'post-reply-not-found': 'This reply could not be found.',
     'simulator-not-booted': 'The simulator is not running.',
     'simulator-control-required': 'Take control of this device in its panel first.',
+    'ssh-login':
+      'This Mac can’t sign in to that computer without a prompt: the key isn’t loaded, a password is needed, or its host key isn’t known yet. Connect to it once with ssh in Terminal.',
+    'ssh-unreachable':
+      'Couldn’t reach that computer over SSH. Check that it’s on, on the same network, and the address in your SSH config.',
+    'ssh-timeout': 'That computer didn’t answer within 30 seconds.',
+    'ssh-latch-missing':
+      'The shell that ssh runs on that computer can’t find the latch command. Link the command line in its Latch, and make sure a non-interactive shell’s PATH includes it (for example in ~/.zshenv).',
+    'ssh-host-unavailable': 'Latch isn’t running on that computer, or its HTTPS entry isn’t set up.',
+    'ssh-failed': 'Couldn’t get a connection link from that computer over SSH.',
+    'ssh-host-unknown': 'This SSH host is no longer in ~/.ssh/config.',
     'preferences-failed': 'Couldn’t save settings. Try again.',
     'too-many-computers': 'Too many computers are connected. Remove one before adding another.',
     'workspace-invalid': 'This path cannot be added to a project.',
@@ -2095,8 +2252,8 @@ const HOST_REFUSALS: Readonly<Record<string, string>> = defineCopy<Record<string
     'approval-option-mismatch': '审批选项和决定不一致。',
     'approval-option-required': '请选一个具体的选项。',
     // Outbound addresses and the audit log.
-    'egress-full': '允许访问的地址已满（64 个）。请在 设置 › 模型 › 已确认的地址 里移除不用的。',
-    'origins-full': '已确认的模型服务地址已满（256 个）。请在 设置 › 模型 › 已确认的地址 里移除不用的。',
+    'egress-full': '允许访问的地址已满（64 个）。请在 设置 › 模型服务 › 已确认的地址 里移除不用的。',
+    'origins-full': '已确认的模型服务地址已满（256 个）。请在 设置 › 模型服务 › 已确认的地址 里移除不用的。',
     'key-origin-mismatch': '保存的密钥只发往保存时的地址，请重新输入密钥。',
     'audit-unavailable': '没能写入记录，这一步没有执行。请稍后再试。',
     'audit-failed': '没能写入记录，这次调用没有执行。',
@@ -2115,7 +2272,10 @@ const HOST_REFUSALS: Readonly<Record<string, string>> = defineCopy<Record<string
     'note-secret': '备注像含有密钥，没有保存。',
     'post-secret': '发言像含有密钥，没有发出。',
     'proposal-secret': '内容像密钥，没有提出。',
+    'side-question-secret': '问题或选中的来源可能含有凭据，尚未发送。请移除凭据，或重新选择不含凭据的内容。',
+    'code-context-secret': '问题或引用可能包含凭据，尚未发送。请移除后重试。',
     'tag-secret': '标签像密钥，没有保存。',
+    'team-preset-secret': '团队编制里像含有密钥，没有保存。',
     // Daily refusals.
     'workspace-permission': '没有权限访问这个文件夹。请在 系统设置 › 隐私与安全性 里允许 Latch 访问。',
     'workspace-folder-chars': '路径含逗号、* 或 ? 的文件夹只能作为主文件夹。',
@@ -2169,7 +2329,7 @@ const HOST_REFUSALS: Readonly<Record<string, string>> = defineCopy<Record<string
     'native-identity-required': 'The phone connection has no identity. Pair again.',
     'native-verification-invalid': 'Verification expired or is invalid. Verify again on the phone.',
     'native-verification-superseded': 'A newer verification replaced this one. Verify again on the phone.',
-    'agent-work-computer': 'Continue on this assistant’s work computer.',
+    'agent-work-computer': 'Continue on this Agent’s work computer.',
     'agent-work-computer-local': 'Select another computer, or clear the work computer to use this one.',
     'agent-scope-required': 'This device cannot view all data.',
     'file-scope': 'This device cannot browse project files.',
@@ -2191,8 +2351,9 @@ const HOST_REFUSALS: Readonly<Record<string, string>> = defineCopy<Record<string
     'approval-option-invalid': 'This approval option does not exist.',
     'approval-option-mismatch': 'The approval option does not match the decision.',
     'approval-option-required': 'Choose a specific option.',
-    'egress-full': 'The allowed addresses are full (64). Remove unused ones in Settings › Models › Confirmed addresses.',
-    'origins-full': 'The confirmed model service addresses are full (256). Remove unused ones in Settings › Models › Confirmed addresses.',
+    'egress-full': 'The allowed addresses are full (64). Remove unused ones in Settings › Model services › Confirmed addresses.',
+    'origins-full':
+      'The confirmed model service addresses are full (256). Remove unused ones in Settings › Model services › Confirmed addresses.',
     'key-origin-mismatch': 'A saved key is sent only to the address it was saved for. Enter the key again.',
     'audit-unavailable': 'No record could be written, so this was not done. Try again shortly.',
     'audit-failed': 'No record could be written, so this call was not made.',
@@ -2211,7 +2372,11 @@ const HOST_REFUSALS: Readonly<Record<string, string>> = defineCopy<Record<string
     'note-secret': 'The note looks like it contains a key, so it was not saved.',
     'post-secret': 'The post looks like it contains a key, so it was not sent.',
     'proposal-secret': 'It looks like a key, so it was not proposed.',
+    'code-context-secret': 'The question or reference may contain credentials, so it was not sent. Remove them and try again.',
+    'side-question-secret':
+      'The question or selected source may contain credentials. Nothing was sent. Remove the credentials or choose a source without them.',
     'tag-secret': 'A tag looks like a key, so it was not saved.',
+    'team-preset-secret': 'The team preset looks like it contains a key, so it was not saved.',
     'workspace-permission': 'Latch has no access to this folder. Allow it in System Settings › Privacy & Security.',
     'workspace-folder-chars': 'A folder whose path contains a comma, * or ? can only be the main folder.',
     'post-target-busy': 'It is running. Send when this turn ends.',
@@ -2272,6 +2437,7 @@ const fixedText = (code: string): string | undefined =>
 
 const FAILURE_COPY = defineCopy(
   {
+    codexSessionInUse: '消息未发送。这条 Codex 会话已被占用。请先在其他应用或终端中关闭它，再重试。',
     attachmentClaimed: '附件已保留给另一条提交。请重试原提交，或移除附件后重新添加。',
     attachmentSecret: '附件可能包含密钥。请检查内容，并明确确认后再添加。',
     fileReferenceRefused: '引用文件已不存在、不在当前会话文件夹内，或可能包含密钥。请重新选择。',
@@ -2296,12 +2462,13 @@ const FAILURE_COPY = defineCopy(
     presenceFamily: '这台 Mac 暂时不能确认，请稍后重试',
     enrollmentFamily: '连接未完成，请重新提交',
     invitationFamily: '配对码无效或已过期',
-    /** A result that may be unknown, by the Host's code or else the HTTP status. */
-    unknown: (label?: string | number) => (label === undefined ? '请求未完成，请重试。' : `请求未完成（${label}），请重试。`),
+    /** A result that may be unknown, with no words of its own. Never the Host's code or the HTTP status, which mean nothing here. */
+    unknown: '请求没有完成，请重试。',
     /** A definite refusal without words of its own: trying again would not help. */
-    refused: (code?: string) => (code === undefined ? '没有完成。' : `没有完成（${code}）。`),
+    refused: '没有完成，Latch 没有说明原因。',
   } as const,
   {
+    codexSessionInUse: 'Message not sent. This Codex conversation is open in another app or terminal. Close it there and try again.',
     attachmentClaimed: 'The attachment is held for another submission. Retry that submission, or remove the attachment and add it again.',
     attachmentSecret: 'The attachment may contain keys. Check its content and confirm explicitly before adding it.',
     fileReferenceRefused: 'The referenced file no longer exists, is outside this session’s folders, or may contain keys. Choose it again.',
@@ -2329,9 +2496,8 @@ const FAILURE_COPY = defineCopy(
     presenceFamily: 'This Mac cannot confirm right now. Try again shortly',
     enrollmentFamily: 'The connection did not finish. Send it again',
     invitationFamily: 'The pairing code is invalid or has expired',
-    unknown: (label?: string | number) =>
-      label === undefined ? 'The request did not finish. Try again.' : `The request did not finish (${label}). Try again.`,
-    refused: (code?: string) => (code === undefined ? 'Not done.' : `Not done (${code}).`),
+    unknown: 'The request did not finish. Try again.',
+    refused: 'Not done. Latch gave no reason.',
   },
 )
 
@@ -2394,7 +2560,6 @@ export interface FailureWords {
 
 /** The longest Host reason shown, in code points; longer ones end in `…`. */
 export const HOST_TEXT_MAX = 200
-const SHOWN_CODE = /^[A-Za-z0-9_-]{1,64}$/u
 
 /**
  * The Host's reason as the page may show it: the Host sends `message` as it is (its log redaction does not apply to
@@ -2411,8 +2576,8 @@ function hostReason(message: string | undefined): string | undefined {
 /**
  * The text a page shows for a Host or shell error: the catalog for a known code; otherwise the caller's `fallback`; then,
  * in Chinese and outside the security class, the Host's reason; else a generic sentence. A definite refusal (a 4xx but
- * 408, a 5xx in `NOT_ACCEPTED_5XX`, or a shell's answer with no status) says it was not done, with the code, and does
- * not suggest trying again; a result that may be unknown keeps 「请重试」.
+ * 408, a 5xx in `NOT_ACCEPTED_5XX`, or a shell's answer with no status) says it was not done and does not suggest trying
+ * again; a result that may be unknown keeps 「请重试」. Neither shows the code or the status: the error keeps both.
  */
 export function describeFailure(status: number, code: string, words: FailureWords = {}, details: Partial<ApiFailure> = {}): string {
   switch (code) {
@@ -2446,9 +2611,222 @@ export function describeFailure(status: number, code: string, words: FailureWord
   if (Object.hasOwn(EXTRA_FAILURES, code)) return EXTRA_FAILURES[code]!
   if (Object.hasOwn(HOST_REFUSALS, code)) return HOST_REFUSALS[code]!
   if (words.fallback) return words.fallback
+  // Only a refusal before acceptance tells us the message was not sent. Keep the original reason on ApiError.
+  if (
+    status === 502
+    && code === 'agent-refused'
+    && /\bthread (?:[\w-]+ already has an active writer|is in use by another client)\b/iu.test(words.host ?? '')
+  )
+    return FAILURE_COPY.codexSessionInUse
   const reason = isSecurityErrorCode(code) || currentLocale() !== 'zh-CN' ? undefined : hostReason(words.host)
   if (reason !== undefined) return reason
-  const shown = code !== 'request-failed' && SHOWN_CODE.test(code) ? code : undefined
-  if (status <= 0 || refusedBeforeAccepting(status, code)) return FAILURE_COPY.refused(shown)
-  return FAILURE_COPY.unknown(shown ?? status)
+  if (status <= 0 || refusedBeforeAccepting(status, code)) return FAILURE_COPY.refused
+  return FAILURE_COPY.unknown
 }
+
+/** An add's failure as a row shows it: a short label in place, and what to do behind hover. */
+type AddFailureCopy = Record<string, { label: string; detail: string }>
+
+/**
+ * Why adding another computer did not work (设置 › 电脑), by the code the desktop app's main process gives
+ * (computers.cjs, remote-proxy.cjs, ssh-computers.cjs, main.cjs). The subject is 「那台电脑」, the computer being added:
+ * the catalog above speaks of 「这台 Mac」 for some of the same codes (presence-unavailable, tls-not-configured).
+ */
+const ADD_FAILURES = defineCopy<AddFailureCopy>(
+  {
+    'invalid-link': { label: '剪贴板里没有链接', detail: '在那台电脑的 Latch 里打开 设置 › 设备，点「复制链接」，再回来粘贴。' },
+    'invalid-file': { label: '不是连接文件', detail: `选择那台电脑上 ${LATCH_COMMAND} device invite --code-file 写出的文件。` },
+    'file-unreadable': { label: '读不到文件', detail: '确认文件还在、这台 Mac 能读取它，再选一次。' },
+    busy: { label: '另一个对话框开着', detail: '先关掉它再试。' },
+    'add-busy': { label: '正在添加另一台', detail: '等它完成或取消后再试。' },
+    'computers-read-only': { label: '列表只能查看', detail: '打不开其他电脑的设备凭据。检查后重新打开 Latch。' },
+    'too-many-computers': { label: '电脑已达上限', detail: '先移除一台再添加。' },
+    'computer-self': { label: '这是这台 Mac', detail: '这个链接来自这台 Mac 自己。在另一台电脑上复制链接。' },
+    'computer-added': { label: '已经添加过', detail: '这台电脑已在列表里。' },
+    'computer-refused': { label: '没有添加', detail: '这台电脑已在列表里，或链接来自这台 Mac 自己。' },
+    offline: { label: '连不上', detail: '连不上那台电脑的 HTTPS 地址。确认它已开机、Latch 在运行，并且这台 Mac 能访问那个地址。' },
+    'cert-error': { label: '证书不受信任', detail: '那台电脑的 HTTPS 证书不受这台 Mac 信任，或与地址不符。给它换一张受信任的证书。' },
+    outdated: { label: 'Latch 版本较旧', detail: '先在那台电脑上更新 Latch。' },
+    'wrong-host': { label: '身份无效', detail: '这个地址上的服务没有给出有效的 Latch 身份，已停止添加。' },
+    'fingerprint-mismatch': { label: '密钥不一致', detail: '这台设备的密钥和那台电脑读到的不一致，已停止添加。重新复制链接再试。' },
+    'invitation-invalid': { label: '链接已失效', detail: '链接过期或已用过。在那台电脑上重新复制链接。' },
+    'invitation-required': { label: '需要新链接', detail: '在那台电脑上重新复制链接。' },
+    'enrollment-expired': { label: '确认超时', detail: '那台电脑上没有及时确认。重新复制链接再试。' },
+    'enrollment-cancelled': { label: '那边已取消', detail: '那台电脑上取消了这次添加。' },
+    'add-expired': { label: '确认超时', detail: '那台电脑上没有及时确认。重新复制链接再试。' },
+    'add-denied': { label: '对方拒绝', detail: '那台电脑拒绝了这台设备。' },
+    'presence-unavailable': {
+      label: '不能确认新设备',
+      detail: '那台电脑没有启用确认功能。在那台电脑上启用确认，或直接通过下方的 SSH 主机添加。',
+    },
+    'presence-busy': { label: '那边正在确认', detail: '那台电脑上另一个确认还没完成。先在那里完成或取消它，再试一次。' },
+    'presence-blocked': { label: '那边暂时不能确认', detail: '那台电脑上有外部 Harness 的会话正在运行或等你处理，结束后再试。' },
+    'presence-cooldown': { label: '稍后再试', detail: '那台电脑上连续取消了确认，过几分钟再试。' },
+    'rate-limited': { label: '请求太频繁', detail: '稍后再试。' },
+    'add-failed': { label: '没有添加', detail: '在那台电脑上重新复制链接后再试。' },
+    'ssh-login': {
+      label: '需要登录',
+      detail: '那台电脑拒绝了这次 SSH 登录。检查密码或密钥口令后再试，或将密钥载入 ssh-agent。',
+    },
+    'ssh-host-key-unknown': {
+      label: '主机密钥未知',
+      detail: '这台 Mac 还没有记下那台电脑的主机密钥。先在终端里用 ssh 连接它一次，核对并接受密钥。',
+    },
+    'ssh-host-key-changed': {
+      label: '主机密钥变了',
+      detail: '那台电脑的主机密钥和这台 Mac 记下的不同：可能重装过，也可能有人冒充。先在终端里查明原因，不要直接删掉旧记录。',
+    },
+    'ssh-unreachable': { label: '连不上', detail: '经 SSH 连不上那台电脑。检查它是否开机、在同一网络，以及 SSH 配置里的地址。' },
+    'ssh-forward-failed': {
+      label: 'SSH 转发被拒绝',
+      detail: '那台电脑的 SSH 服务关闭了端口转发（AllowTcpForwarding）。在它的 sshd_config 里开启转发，或为那台电脑的 Latch 配置 HTTPS。',
+    },
+    'ssh-target-invalid': {
+      label: 'SSH 地址无效',
+      detail: '填写主机别名或 user@host（指定端口时写成 user@host:2222）。',
+    },
+    'ssh-timeout': { label: '没有回应', detail: '那台电脑 30 秒内没有回应。' },
+    'ssh-latch-missing': {
+      label: '找不到 latch',
+      detail:
+        '经 ssh 运行的 shell 在 PATH 上找不到 latch。在那台电脑的 Latch 里链接命令行，并让非交互 shell 也能找到它（如写进 ~/.zshenv）。',
+    },
+    'ssh-host-unavailable': { label: 'Latch 没有运行', detail: '那台电脑上的 Latch 没有运行。先在那台电脑上打开 Latch。' },
+    'ssh-no-https': {
+      label: '没有 HTTPS 地址',
+      detail: '那台电脑的 Latch 还没有配置 HTTPS 入口，其他电脑连不进去。先在那台电脑上配置 HTTPS。',
+    },
+    'ssh-invite-failed': {
+      label: '没能生成链接',
+      detail: `那台电脑的 Latch 拒绝生成链接。在那台电脑上运行 ${LATCH_COMMAND} device invite --code-file <文件> 查看原因。`,
+    },
+    'ssh-failed': { label: '没有取回链接', detail: '没能经 SSH 取得那台电脑的链接。在那台电脑上复制链接，再回来粘贴。' },
+    'ssh-host-unknown': { label: '主机已不在配置里', detail: '这个 SSH 主机已不在 ~/.ssh/config 里。' },
+  },
+  {
+    'invalid-link': {
+      label: 'No link on the clipboard',
+      detail: 'On that computer, open Settings › Devices in Latch and select Copy link, then come back and paste.',
+    },
+    'invalid-file': {
+      label: 'Not a connection file',
+      detail: `Choose the file that ${LATCH_COMMAND} device invite --code-file wrote on that computer.`,
+    },
+    'file-unreadable': {
+      label: 'Couldn’t read the file',
+      detail: 'Check that the file is still there and this Mac can read it, then choose it again.',
+    },
+    busy: { label: 'Another dialog is open', detail: 'Close it and try again.' },
+    'add-busy': { label: 'Adding another', detail: 'Wait for it to finish, or cancel it, then try again.' },
+    'computers-read-only': {
+      label: 'List is read-only',
+      detail: 'The device credentials for other computers could not be opened. Check them and reopen Latch.',
+    },
+    'too-many-computers': { label: 'Limit reached', detail: 'Remove a computer before adding another.' },
+    'computer-self': { label: 'This is this Mac', detail: 'This link came from this Mac. Copy a link on the other computer.' },
+    'computer-added': { label: 'Already added', detail: 'This computer is already in the list.' },
+    'computer-refused': { label: 'Not added', detail: 'This computer is already in the list, or the link came from this Mac.' },
+    offline: {
+      label: 'Unreachable',
+      detail: 'Couldn’t reach that computer’s HTTPS address. Check that it is on, Latch is running, and this Mac can reach the address.',
+    },
+    'cert-error': {
+      label: 'Untrusted certificate',
+      detail: 'This Mac does not trust that computer’s HTTPS certificate, or it does not match the address. Give it a trusted certificate.',
+    },
+    outdated: { label: 'Latch is outdated', detail: 'Update Latch on that computer first.' },
+    'wrong-host': { label: 'Invalid identity', detail: 'The service at this address gave no valid Latch identity. Adding stopped.' },
+    'fingerprint-mismatch': {
+      label: 'Key mismatch',
+      detail: 'This device’s key does not match what that computer read. Adding stopped. Copy a new link and try again.',
+    },
+    'invitation-invalid': { label: 'Link expired', detail: 'The link has expired or was already used. Copy a new link on that computer.' },
+    'invitation-required': { label: 'New link needed', detail: 'Copy a new link on that computer.' },
+    'enrollment-expired': { label: 'Timed out', detail: 'No one confirmed on that computer in time. Copy a new link and try again.' },
+    'enrollment-cancelled': { label: 'Cancelled there', detail: 'Adding was cancelled on that computer.' },
+    'add-expired': { label: 'Timed out', detail: 'No one confirmed on that computer in time. Copy a new link and try again.' },
+    'add-denied': { label: 'Declined', detail: 'That computer declined this device.' },
+    'presence-unavailable': {
+      label: 'Can’t confirm devices',
+      detail: 'Device confirmation is turned off on that computer. Enable confirmation there, or add it directly over SSH below.',
+    },
+    'presence-busy': {
+      label: 'Confirming another',
+      detail: 'Another confirmation on that computer is not finished. Finish or cancel it there, then try again.',
+    },
+    'presence-blocked': {
+      label: 'Can’t confirm now',
+      detail: 'A session with an external Harness is running or needs you on that computer. Try again once it ends.',
+    },
+    'presence-cooldown': {
+      label: 'Try again later',
+      detail: 'Confirmations were cancelled several times on that computer. Try again in a few minutes.',
+    },
+    'rate-limited': { label: 'Too many requests', detail: 'Try again shortly.' },
+    'add-failed': { label: 'Not added', detail: 'Copy a new link on that computer and try again.' },
+    'ssh-login': {
+      label: 'Sign-in needed',
+      detail: 'That computer refused the SSH sign-in. Check the password or key passphrase and try again, or load the key into ssh-agent.',
+    },
+    'ssh-host-key-unknown': {
+      label: 'Unknown host key',
+      detail:
+        'This Mac hasn’t recorded that computer’s host key yet. Connect to it once with ssh in Terminal, check the key and accept it.',
+    },
+    'ssh-host-key-changed': {
+      label: 'SSH host key changed',
+      detail:
+        'That computer’s host key differs from the one this Mac recorded: it may have been reinstalled, or something may be impersonating it. Find out why in Terminal first; don’t just delete the old entry.',
+    },
+    'ssh-unreachable': {
+      label: 'Unreachable',
+      detail: 'Couldn’t reach that computer over SSH. Check that it’s on, on the same network, and the address in your SSH config.',
+    },
+    'ssh-forward-failed': {
+      label: 'SSH forwarding refused',
+      detail:
+        'That computer’s SSH server refused port forwarding (AllowTcpForwarding). Enable forwarding in sshd_config there, or set up HTTPS on its Latch.',
+    },
+    'ssh-target-invalid': {
+      label: 'Invalid SSH address',
+      detail: 'Enter a host alias or user@host (or user@host:2222 for a custom port).',
+    },
+    'ssh-timeout': { label: 'No response', detail: 'That computer didn’t answer within 30 seconds.' },
+    'ssh-latch-missing': {
+      label: 'No latch command',
+      detail:
+        'The shell ssh runs on that computer can’t find latch on its PATH. Link the command line in its Latch, and make sure a non-interactive shell finds it too (for example in ~/.zshenv).',
+    },
+    'ssh-host-unavailable': { label: 'Latch isn’t running', detail: 'Latch isn’t running on that computer. Open Latch there first.' },
+    'ssh-no-https': {
+      label: 'No HTTPS address',
+      detail: 'Latch on that computer has no HTTPS entry yet, so other computers can’t connect. Set up HTTPS there first.',
+    },
+    'ssh-invite-failed': {
+      label: 'Couldn’t make a link',
+      detail: `Latch on that computer refused to make a link. Run ${LATCH_COMMAND} device invite --code-file <file> there to see why.`,
+    },
+    'ssh-failed': {
+      label: 'No link returned',
+      detail: 'Couldn’t get a link from that computer over SSH. Copy a link on that computer, then come back and paste.',
+    },
+    'ssh-host-unknown': { label: 'No longer in config', detail: 'This SSH host is no longer in ~/.ssh/config.' },
+  },
+)
+
+const ADD_FAILURE_FALLBACK = defineCopy({ label: '没有添加' }, { label: 'Not added' })
+
+/**
+ * An add's failure for the row that started it (设置 › 电脑): the catalog's label and what to do for a known code;
+ * otherwise 「没有添加」 with `describeFailure`'s sentence for the code.
+ */
+export function describeAddFailure(code: string): { label: string; detail: string } {
+  if (Object.hasOwn(ADD_FAILURES, code)) {
+    const { label, detail } = ADD_FAILURES[code]!
+    return { label, detail }
+  }
+  return { label: ADD_FAILURE_FALLBACK.label, detail: describeFailure(0, code) }
+}
+
+/** The codes `describeAddFailure` has its own words for. */
+export const ADD_FAILURE_CODES: readonly string[] = Object.keys(ADD_FAILURES)

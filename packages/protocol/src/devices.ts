@@ -48,6 +48,11 @@ export interface Device {
     lastVerifiedAt: string
     input: 'ready' | 'verification-required' | 'review' | 'revoked'
     bodyVerifiedUntil?: string
+    /**
+     * The phone holds a lock-screen push subscription for this Host (it turned on 这台电脑的锁屏提醒). Absent: none, or an
+     * older Host. Whether this Host can send any is `HostView.native.attentionPushState`.
+     */
+    lockScreenPush?: true
   }
 }
 
@@ -270,11 +275,11 @@ export interface PresencePreview {
 
 /** A presence backend's state and results, inside the Host; clients only get `presence: { status, message }`. */
 export type PresenceAvailability =
-  | { status: 'available'; backend: 'macos-helper' | 'test' }
+  | { status: 'available'; backend: 'macos-helper' | 'cli' | 'test' }
   | { status: 'unavailable'; reason: 'platform' | 'helper-missing' | 'helper-signature' | 'cdhash-mismatch' | 'disabled'; message: string }
 
 export type PresenceOutcome =
-  | { result: 'approved'; method: 'biometric' | 'password'; nonce: string; previewHash: string }
+  | { result: 'approved'; method: 'biometric' | 'password' | 'cli'; nonce: string; previewHash: string }
   | { result: 'denied' | 'cancelled' | 'timeout'; message?: string }
   | { result: 'error'; message?: string; failure?: 'biometry-lockout' }
 
@@ -386,6 +391,7 @@ export const NOT_ACCEPTED_5XX: ReadonlySet<string> = new Set([
   'agent-paused',
   'agent-handshake-timeout',
   'model-gateway-unavailable',
+  'agent-migration-pending',
 ])
 
 /** A definite refusal excludes timeouts and unconfirmed steers; an explicit pre-acceptance 5xx is definite too. */

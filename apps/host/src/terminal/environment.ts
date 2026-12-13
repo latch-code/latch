@@ -80,9 +80,28 @@ export async function loginShell(account: () => { shell: string | null } = userI
  * The same shell running one command line and ending with it, as a terminal app runs a `.command` file: still a login
  * shell, and interactive, so the command finds what the person's profile sets up (a Node from a version manager).
  * `command` is typed into no prompt and must read the same in any shell: plain words only.
+ * With `quietStartup`, stdio is detached from the PTY while the shell reads its profile and rc files so interactive
+ * startup prompts (such as oh-my-zsh's update check) never block a command running out of view; the script itself
+ * reattaches `/dev/tty` before running.
  */
-export function shellRunning(shell: ShellCommand, command: string): ShellCommand {
-  return { file: shell.file, argv: [...shell.argv, '-i', '-c', command] }
+export function shellRunning(shell: ShellCommand, command: string, options: { quietStartup?: boolean | undefined } = {}): ShellCommand {
+  if (!options.quietStartup) return { file: shell.file, argv: [...shell.argv, '-i', '-c', command] }
+  const loginName = shell.argv[0] ?? `-${basename(shell.file)}`
+  return {
+    file: '/bin/sh',
+    argv: [
+      '/bin/sh',
+      '-c',
+      'name="$1"; file="$2"; shift 2; exec -a "$name" "$file" "$@" </dev/null >/dev/null 2>&1',
+      '--',
+      loginName,
+      shell.file,
+      ...shell.argv.slice(1),
+      '-i',
+      '-c',
+      command,
+    ],
+  }
 }
 
 export function terminalEnvironment(input: {

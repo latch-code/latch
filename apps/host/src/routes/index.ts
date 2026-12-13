@@ -1,4 +1,5 @@
 import { createAgentLoginRoutes, type AgentLoginDeps, type AgentLoginRoutes } from './agent-login.ts'
+import { createAgentUpdateRoutes, type AgentUpdateDeps } from './agent-update.ts'
 import { createAgentRoutes, type AgentRouteDeps } from './agents.ts'
 import { createAppRoutes, type AppPluginDeps, type AppRouteDeps, type AppRoutes } from './apps.ts'
 import { createAutomationRoutes, type AutomationRouteDeps } from './automations.ts'
@@ -15,7 +16,7 @@ import { createMcpRoutes, type McpRouteDeps } from './mcp.ts'
 import { createNativeRoutes, type NativeRouteDeps, type NativeRoutes } from './native.ts'
 import { createPluginServiceRoutes, type PluginServiceRouteDeps } from './plugin-services.ts'
 import { createPluginSettingsRoutes, type PluginSettingsRouteDeps } from './plugin-settings.ts'
-import { RouteRegistry, type RouteContext } from './registry.ts'
+import { RouteRegistry, type RouteContext, type SerialDomain } from './registry.ts'
 import { createReviewNoteRoutes, type ReviewNoteRouteDeps } from './review-notes.ts'
 import { createShortcutRoutes, type ShortcutRouteDeps } from './shortcuts.ts'
 import { createSimulatorRoutes } from './simulators.ts'
@@ -25,6 +26,7 @@ import type { SimulatorLive } from '../simulator-live.ts'
 import { createWorkItemRoutes, type WorkItemRouteDeps } from './work-items.ts'
 import { createWorkThreadRoutes, type WorkThreadRouteDeps, type WorkThreadRoutes } from './work-threads.ts'
 import { createWorkProposalRoutes, type WorkProposalRouteDeps, type WorkProposalRoutes } from './work-proposals.ts'
+import { createTeamPresetRoutes, type TeamPresetRouteDeps } from './team-presets.ts'
 import { createTeamRoutes, type TeamRouteDeps, type TeamRoutes } from './teams.ts'
 import { createTerminalRoutes, type TerminalRoutes, type TerminalWorkspaceOperation } from './terminal.ts'
 import type { TerminalService } from '../terminal/service.ts'
@@ -36,19 +38,26 @@ export interface RouteDeps {
   terminalWorkspaceOperation: TerminalWorkspaceOperation
   agents: AgentRouteDeps
   agentLogin: AgentLoginDeps
+  agentUpdate: Pick<AgentUpdateDeps, 'updateCommand'>
   automations: AutomationRouteDeps
   handoffs: HandoffRouteDeps
   workItems: WorkItemRouteDeps
   workThreads: WorkThreadRouteDeps
   workProposals: WorkProposalRouteDeps
   teams: TeamRouteDeps
+  teamPresets: TeamPresetRouteDeps
   history: HistoryRouteDeps
   reviewNotes: ReviewNoteRouteDeps
   git?: GitRouteOptions
   branches: BranchRouteDeps
   apps: AppRouteDeps
   browser: BrowserRouteDeps
-  simulators: { simulators: Simulators; live: SimulatorLive; control: SimulatorControl }
+  simulators: {
+    simulators: Simulators
+    live: SimulatorLive
+    control: SimulatorControl
+    activeCodeSessions?: () => string[]
+  }
   mcp: McpRouteDeps
   customization: CustomizationRouteDeps
   shortcuts: ShortcutRouteDeps
@@ -78,11 +87,20 @@ export function createRoutes(
   teams: TeamRoutes
   routes: RouteRegistry
 } {
+  const scoped = (domain: SerialDomain): RouteContext => ({
+    ...context,
+    serial: (caller, scope, operation) => context.serialIn(domain, caller, scope, operation),
+  })
   const native = createNativeRoutes(context, deps.native)
   const terminal = createTerminalRoutes(context, deps.terminals, deps.terminalWorkspaceOperation)
   const agentLogin = createAgentLoginRoutes(context, { ...deps.agentLogin, terminals: deps.terminals })
-  const pluginSettings = createPluginSettingsRoutes(context, deps.pluginSettings)
-  const pluginServices = createPluginServiceRoutes(context, deps.pluginServices)
+  const agentUpdate = createAgentUpdateRoutes(context, {
+    updateCommand: deps.agentUpdate.updateCommand,
+    terminals: deps.terminals,
+    inWorkspace: deps.terminalWorkspaceOperation,
+  })
+  const pluginSettings = createPluginSettingsRoutes(scoped('plugins'), deps.pluginSettings)
+  const pluginServices = createPluginServiceRoutes(scoped('plugins'), deps.pluginServices)
   const apps = createAppRoutes(context, {
     ...deps.apps,
     plugin: {
@@ -94,12 +112,18 @@ export function createRoutes(
     },
   })
   const changes = createChangeRoutes(context)
-  const customization = createCustomizationRoutes(context, deps.customization)
+  const customization = createCustomizationRoutes(scoped('customization'), deps.customization)
   const workProposals = createWorkProposalRoutes(context, deps.workProposals)
   const workThreads = createWorkThreadRoutes(context, deps.workThreads)
   const workItems = createWorkItemRoutes(context, { ...deps.workItems, postAttention: workThreads.attention })
   const teams = createTeamRoutes(context, deps.teams, { itemRoutes: workItems, proposals: workProposals, changes })
-  const simulators = createSimulatorRoutes(context, deps.simulators.simulators, deps.simulators.live, deps.simulators.control)
+  const simulators = createSimulatorRoutes(
+    context,
+    deps.simulators.simulators,
+    deps.simulators.live,
+    deps.simulators.control,
+    deps.simulators.activeCodeSessions ? { activeCodeSessions: deps.simulators.activeCodeSessions } : {},
+  )
   return {
     native,
     terminal,
@@ -112,9 +136,15 @@ export function createRoutes(
     teams,
     routes: new RouteRegistry([
       native,
-      createDeviceRoutes(context, {
+      createDeviceRoutes(scoped('devices'), {
         ...deps.devices,
-        deviceView: device => native.deviceView(device),
+        deviceView: device => {
+          const view = native.deviceView(device)
+          // 设置 › 设备 says whether this phone gets lock-screen reminders from this Host.
+          return view.native && deps.devices.pushSubscribed?.(device.id)
+            ? { ...view, native: { ...view.native, lockScreenPush: true } }
+            : view
+        },
         endDisallowedStreams() {
           deps.devices.endDisallowedStreams()
           simulators.endDisallowedStreams()
@@ -127,9 +157,10 @@ export function createRoutes(
       terminal,
       createBrowserRoutes(context, deps.browser),
       simulators,
-      createMcpRoutes(context, deps.mcp),
+      createMcpRoutes(scoped('mcp'), deps.mcp),
       createAgentRoutes(context, deps.agents),
       agentLogin,
+      agentUpdate,
       createAutomationRoutes(context, deps.automations),
       createHandoffRoutes(context, deps.handoffs),
       // Before the 待办's own routes, which answer every other path under them.
@@ -138,6 +169,7 @@ export function createRoutes(
       workProposals.module,
       // `POST /tasks/:id/team` is answered here, before the Host's own session routes.
       teams.module,
+      createTeamPresetRoutes(context, deps.teamPresets),
       createHistoryRoutes(context, deps.history),
       customization,
       createShortcutRoutes(context, deps.shortcuts),

@@ -1,6 +1,14 @@
-import { describe, expect, it } from 'vitest'
-import { decideNotificationPresentation, type HostNotificationsView } from '@latch-code/protocol'
+import { describe, expect, it, vi } from 'vitest'
+import { decideNotificationPresentation, type HostNotificationsView, type TaskSummary } from '@latch-code/protocol'
 import { createBrowserNotifications, type BrowserNotificationEnv } from '../src/core/browserNotifications.ts'
+import {
+  addLedgerIds,
+  buildNotificationCenter,
+  emptyNotificationLedger,
+  filterNotificationEntries,
+  notificationDescription,
+  remoteWorkItemOf,
+} from '../src/core/notificationCenter.ts'
 
 function createHarness(initialPermission: NotificationPermission = 'granted') {
   let permission: NotificationPermission = initialPermission
@@ -58,6 +66,70 @@ function createHarness(initialPermission: NotificationPermission = 'granted') {
 }
 
 describe('browser notifications', () => {
+  const decisionFeed = (sequence: number): HostNotificationsView => ({
+    sequence,
+    activeIds: [`apr:${sequence}`],
+    items: [
+      {
+        seq: sequence,
+        eventId: `apr:${sequence}`,
+        category: 'decision',
+        kind: 'approval',
+        at: '2026-12-08T10:00:00.000Z',
+        active: true,
+        sessionId: 'sess-bg',
+        targetId: `a${sequence}`,
+      },
+    ],
+  })
+
+  it('offers notifications once a decision came in the background and the browser was never asked, and asks only from the offer', async () => {
+    const harness = createHarness('default')
+    harness.setRequestOutcome('granted')
+    const controller = createBrowserNotifications('latch.test.offer', harness.env)
+    const views: Array<boolean | undefined> = []
+    controller.subscribeState(view => views.push(view.offer))
+    controller.observe({ notifications: { sequence: 1, activeIds: [], items: [] } }, { appFocused: false, visibleSessionId: null })
+    // A decision while the page is in front is seen there: nothing to offer.
+    controller.observe({ notifications: decisionFeed(2) }, { appFocused: true, visibleSessionId: null })
+    expect((await controller.get()).offer).toBeUndefined()
+    controller.observe({ notifications: decisionFeed(3) }, { appFocused: false, visibleSessionId: null })
+    expect((await controller.get()).offer).toBe(true)
+    expect(views).toEqual([true])
+    // Seeing the decision never asks the browser by itself.
+    expect(harness.requestCalls()).toBe(0)
+
+    const enabled = await controller.enableFromOffer()
+    expect(harness.requestCalls()).toBe(1)
+    expect(enabled).toMatchObject({
+      approval: true,
+      completion: true,
+      failure: true,
+      title: false,
+      consent: 'accepted',
+      permission: 'granted',
+    })
+    expect(enabled?.offer).toBeUndefined()
+  })
+
+  it('says the browser refused, and stops offering once the person closes the offer', async () => {
+    const refused = createHarness('default')
+    refused.setRequestOutcome('denied')
+    const blocked = createBrowserNotifications('latch.test.offer-denied', refused.env)
+    blocked.observe({ notifications: { sequence: 1, activeIds: [], items: [] } }, { appFocused: false, visibleSessionId: null })
+    blocked.observe({ notifications: decisionFeed(2) }, { appFocused: false, visibleSessionId: null })
+    expect(await blocked.enableFromOffer()).toMatchObject({ approval: false, permission: 'denied', consent: 'declined' })
+
+    const harness = createHarness('default')
+    const controller = createBrowserNotifications('latch.test.offer-closed', harness.env)
+    controller.observe({ notifications: { sequence: 1, activeIds: [], items: [] } }, { appFocused: false, visibleSessionId: null })
+    controller.observe({ notifications: decisionFeed(2) }, { appFocused: false, visibleSessionId: null })
+    expect(controller.declineOffer()).toMatchObject({ consent: 'declined' })
+    controller.observe({ notifications: decisionFeed(3) }, { appFocused: false, visibleSessionId: null })
+    expect((await controller.get()).offer).toBeUndefined()
+    expect(harness.requestCalls()).toBe(0)
+  })
+
   it('requests browser permission on explicit opt-in and reflects denied permissions accurately', async () => {
     const harness = createHarness('default')
     harness.setRequestOutcome('granted')
@@ -68,7 +140,9 @@ describe('browser notifications', () => {
     expect(granted).toEqual({
       approval: true,
       completion: false,
+      failure: false,
       title: true,
+      sound: true,
       supported: true,
       consent: 'accepted',
       permission: 'granted',
@@ -77,11 +151,13 @@ describe('browser notifications', () => {
     const deniedHarness = createHarness('default')
     deniedHarness.setRequestOutcome('denied')
     const deniedController = createBrowserNotifications('latch.test.denied', deniedHarness.env)
-    const denied = await deniedController.set({ approval: true, completion: true, title: false })
+    const denied = await deniedController.set({ approval: true, completion: true, failure: true, title: false, sound: true })
     expect(denied).toEqual({
       approval: false,
       completion: false,
+      failure: false,
       title: false,
+      sound: true,
       supported: true,
       consent: 'declined',
       permission: 'denied',
@@ -234,5 +310,259 @@ describe('browser notifications', () => {
         prefs,
       ),
     ).toBe('system')
+    // Separate failure toggle works independently of completion toggle.
+    expect(
+      decideNotificationPresentation(
+        { category: 'problem', sessionId: 'sess-3' },
+        { appFocused: false, workspaceActive: true, visibleSessionId: null },
+        { approval: false, completion: false, failure: true },
+      ),
+    ).toBe('system')
+    expect(
+      decideNotificationPresentation(
+        { category: 'ready', sessionId: 'sess-3' },
+        { appFocused: false, workspaceActive: true, visibleSessionId: null },
+        { approval: false, completion: false, failure: true },
+      ),
+    ).toBe('none')
+  })
+
+  it('supports browser test notifications and separate failure/sound controls', async () => {
+    const harness = createHarness('granted')
+    const sounds: string[] = []
+    const controller = createBrowserNotifications('latch.test.sound', {
+      ...harness.env,
+      playSound: category => sounds.push(category),
+    })
+    await controller.set({ approval: false, completion: false, failure: true, title: true, sound: true })
+    expect(await controller.test()).toBe(true)
+    expect(harness.shown).toHaveLength(1)
+    expect(harness.shown[0]).toMatchObject({ title: 'Latch', body: '这是一条测试通知。' })
+    expect(sounds).toEqual(['ready'])
+
+    controller.observe({ notifications: { sequence: 1, activeIds: [], items: [] } }, { appFocused: false })
+    controller.observe(
+      {
+        notifications: {
+          sequence: 3,
+          activeIds: ['err:s1:r1'],
+          items: [
+            {
+              seq: 2,
+              eventId: 'rdy:s2:r1',
+              category: 'ready',
+              kind: 'completed',
+              at: '2026-12-01T10:00:00.000Z',
+              active: true,
+              sessionId: 's2',
+              sessionTitle: 'Ignored finish',
+            },
+            {
+              seq: 3,
+              eventId: 'err:s1:r1',
+              category: 'problem',
+              kind: 'failed',
+              endReason: 'process-exited',
+              at: '2026-12-01T10:00:01.000Z',
+              active: true,
+              sessionId: 's1',
+              sessionTitle: 'Deploy Worker',
+              projectName: 'Latch',
+            },
+          ],
+        },
+      },
+      { appFocused: false },
+    )
+    expect(harness.shown).toHaveLength(2)
+    expect(harness.shown[1]).toMatchObject({
+      title: 'Deploy Worker',
+      body: 'Latch — 一个会话的进程意外退出，点击查看。',
+    })
+    expect(sounds).toEqual(['ready', 'problem'])
+  })
+
+  it('names the project with titles off, nothing of a private session, and words a remote delegation as one', async () => {
+    const harness = createHarness('granted')
+    const controller = createBrowserNotifications('latch.test.titles', harness.env)
+    await controller.set({ approval: true, completion: true, failure: true, title: false, sound: false })
+    controller.observe({ notifications: { sequence: 1, activeIds: [], items: [] } }, { appFocused: false })
+    const item = (seq: number, eventId: string, extra: Record<string, unknown>) => ({
+      seq,
+      eventId,
+      category: 'ready' as const,
+      kind: 'completed' as const,
+      at: '2026-12-01T10:00:00.000Z',
+      active: true,
+      sessionTitle: 'Secret plan',
+      projectName: 'Latch',
+      ...extra,
+    })
+    controller.observe(
+      {
+        notifications: {
+          sequence: 4,
+          activeIds: [],
+          items: [
+            item(2, 'rdy:s1:r1', { sessionId: 's1', private: false }),
+            item(3, 'rdy:s2:r1', { sessionId: 's2', private: true }),
+            item(4, 'rwd:pst_1', { itemId: 'itm_1', private: false }),
+            // An older Host marks nothing, not even a private session's item: it names nothing either.
+            item(5, 'rdy:s3:r1', { sessionId: 's3', agentName: 'Codex' }),
+          ],
+        },
+      },
+      { appFocused: false },
+    )
+    expect(harness.shown.map(({ title, body }) => ({ title, body }))).toEqual([
+      { title: 'Latch', body: 'Latch — 一个会话已完成。' },
+      { title: 'Latch', body: '一个会话已完成。' },
+      { title: 'Latch', body: 'Latch — 工作电脑上的委托已完成。' },
+      { title: 'Latch', body: '一个会话已完成。' },
+    ])
+  })
+
+  it('opens the 待办 of a delegation on a work computer from its notification, as the notification center does', async () => {
+    const harness = createHarness('granted')
+    const controller = createBrowserNotifications('latch.test.items', harness.env)
+    await controller.set({ approval: true, completion: true, failure: true, title: false, sound: false })
+    const sessions = vi.fn()
+    const items = vi.fn()
+    controller.subscribe(sessions)
+    controller.subscribeWorkItem(items)
+    controller.observe({ notifications: { sequence: 1, activeIds: [], items: [] } }, { appFocused: false })
+    const delegation = (seq: number, eventId: string, extra: Record<string, unknown>) => ({
+      seq,
+      eventId,
+      category: 'decision' as const,
+      kind: 'approval' as const,
+      at: '2026-12-01T10:00:00.000Z',
+      active: true,
+      ...extra,
+    })
+    controller.observe(
+      {
+        notifications: {
+          sequence: 4,
+          activeIds: ['rwa:pst_1:2', 'rwd:pst_2'],
+          items: [
+            delegation(2, 'rwa:pst_1:2', { itemId: 'itm_1' }),
+            delegation(3, 'rwd:pst_2', { kind: 'completed', category: 'ready', itemId: 'itm_2', sessionId: 'ses_2' }),
+            delegation(4, 'rdy:ses_3:r', { kind: 'completed', category: 'ready', itemId: 'itm_3' }),
+          ],
+        },
+      },
+      { appFocused: false },
+    )
+    expect(harness.shown).toHaveLength(3)
+    harness.shown[0]!.click()
+    expect(items).toHaveBeenCalledExactlyOnceWith('itm_1', 'rwa:pst_1:2')
+    expect(harness.shown[0]!.closed).toBe(true)
+    // A row with its own session keeps opening the session; any other row with an item opens no 待办.
+    harness.shown[1]!.click()
+    harness.shown[2]!.click()
+    expect(items).toHaveBeenCalledTimes(1)
+    expect(sessions).toHaveBeenCalledExactlyOnceWith('ses_2', undefined)
+  })
+})
+
+describe('notification center model', () => {
+  it('words a delegation on a work computer as such and opens its 待办, never a session', () => {
+    const remote = { eventId: 'rwa:pst_1:2', kind: 'approval' as const, itemId: 'itm_1' }
+    expect(notificationDescription(remote)).toBe('工作电脑上的委托等你审批，请到那台电脑处理')
+    expect(notificationDescription({ ...remote, eventId: 'rwd:pst_1', kind: 'completed' })).toBe('工作电脑上的委托已完成')
+    expect(notificationDescription({ ...remote, eventId: 'rwf:pst_1', kind: 'failed' })).toBe('工作电脑上的委托执行失败')
+    expect(remoteWorkItemOf(remote)).toBe('itm_1')
+    // A session's own row keeps its words and its session.
+    expect(notificationDescription({ ...remote, eventId: 'apr:x', sessionId: 'ses_1' })).toBe('审批等你确认')
+    expect(remoteWorkItemOf({ ...remote, sessionId: 'ses_1' })).toBeUndefined()
+    expect(remoteWorkItemOf({ eventId: 'rdy:ses_1:r', itemId: 'itm_1' })).toBeUndefined()
+  })
+
+  const makeTask = (overrides: Partial<TaskSummary> & { id: string }): TaskSummary => ({
+    harnessId: 'codex',
+    title: 'Fix notifications',
+    status: 'idle',
+    updatedAt: '2026-12-01T12:00:00.000Z',
+    workspaceId: 'ws-1',
+    ...overrides,
+  })
+
+  it('merges Host feed with live pending decisions/failures/unread completions, computes exact counts, and respects read/dismiss state', () => {
+    const tasks: TaskSummary[] = [
+      makeTask({ id: 't-apr', title: 'Approve deploy', status: 'waiting-approval', updatedAt: '2026-12-01T12:01:00.000Z' }),
+      makeTask({
+        id: 't-fail',
+        title: 'Broken build',
+        status: 'failed',
+        runOutcome: 'failed',
+        runEnd: { reason: 'login-required', at: '2026-12-01T12:02:00.000Z' },
+        board: { group: 'attention', reason: 'failed', settle: 'r-fail' },
+        updatedAt: '2026-12-01T12:02:00.000Z',
+      }),
+      makeTask({
+        id: 't-done',
+        title: 'Refactor auth',
+        status: 'idle',
+        runOutcome: 'completed',
+        updatedAt: '2026-12-01T12:03:00.000Z',
+      }),
+    ]
+    const snapshot = {
+      tasks,
+      approvals: [{ id: 'ap-1', sessionId: 't-apr', toolName: 'shell', reason: 'run', requestedAt: '2026-12-01T12:01:00.000Z' }],
+      catalog: {
+        workspaces: [{ id: 'ws-1', name: 'Latch', path: '/tmp/latch', available: true }],
+        harnesses: [{ id: 'codex', capabilities: { display: { label: 'Codex' } } }],
+      } as never,
+      notifications: {
+        sequence: 2,
+        activeIds: ['apr:ap-1', 'err:t-fail:r-fail', 'rdy:t-done:r-done'],
+        items: [
+          {
+            seq: 1,
+            eventId: 'rdy:t-done:r-done',
+            category: 'ready' as const,
+            kind: 'completed' as const,
+            at: '2026-12-01T12:03:00.000Z',
+            active: true,
+            sessionId: 't-done',
+            sessionTitle: 'Refactor auth',
+            projectName: 'Latch',
+            agentName: 'Codex',
+          },
+        ],
+      },
+    }
+
+    const summary = buildNotificationCenter(snapshot, {
+      ledger: emptyNotificationLedger(),
+      isSessionUnread: task => task.id === 't-done',
+    })
+
+    expect(summary.decisionCount).toBe(1)
+    expect(summary.problemCount).toBe(1)
+    expect(summary.readyUnreadCount).toBe(1)
+    expect(summary.badgeCount).toBe(3)
+    expect(summary.unreadCount).toBe(2)
+    expect(summary.entries.map(e => `${e.category}:${e.sessionId}`)).toEqual(['decision:t-apr', 'problem:t-fail', 'ready:t-done'])
+    expect(notificationDescription(summary.entries[1]!)).toBe('需要重新登录后才能继续')
+    expect(filterNotificationEntries(summary.entries, 'problem')).toHaveLength(1)
+    expect(filterNotificationEntries(summary.entries, 'ready')).toHaveLength(1)
+
+    // Marking ready & problem items read clears their unread counts; dismissing ready hides it while live decisions stay pinned.
+    const afterRead = buildNotificationCenter(snapshot, {
+      ledger: {
+        readIds: addLedgerIds([], ['rdy:t-done:r-done', 'err:t-fail:r-fail']),
+        dismissedIds: addLedgerIds([], ['rdy:t-done:r-done', 'apr:ap-1']),
+      },
+      isSessionUnread: task => task.id === 't-done',
+    })
+    expect(afterRead.readyUnreadCount).toBe(0)
+    expect(afterRead.problemCount).toBe(0)
+    expect(afterRead.decisionCount).toBe(1)
+    expect(afterRead.badgeCount).toBe(1)
+    expect(afterRead.entries.map(e => e.eventId)).toEqual(['apr:ap-1', 'err:t-fail:r-fail'])
+    expect(afterRead.entries[1]?.unread).toBe(false)
   })
 })

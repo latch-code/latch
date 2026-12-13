@@ -303,7 +303,7 @@ export type DeliveryStep = 'stage' | 'commit' | 'push' | 'pr' | 'done'
  * a branch on its remote for a pull request until one is bound.
  */
 export function deliveryStep(state: GitDeliveryState, pr: { bound: boolean } = { bound: true }): DeliveryStep {
-  if (state.staged.length > 0) return 'commit'
+  if (stagedTotal(state) > 0) return 'commit'
   if (changedCount(state) > 0) return 'stage'
   if (canPush(state)) return 'push'
   if (prAvailable(state) && !nothingToMerge(state) && !pr.bound) return 'pr'
@@ -339,6 +339,23 @@ export function aheadBehind(
   return [ahead, state.behind ? COPY.behind(state.behind) : '', !ahead && !state.behind ? COPY.upToDate : '', fetched]
     .filter(Boolean)
     .join(' · ')
+}
+
+/**
+ * Every staged file, what a commit takes: the Host lists at most 2,000 entries in all and counts the staged ones past
+ * that (`stagedCount`); an older Host gives the list alone.
+ */
+export function stagedTotal(state: Pick<GitDeliveryState, 'staged' | 'stagedCount'>): number {
+  return Math.max(state.stagedCount ?? 0, state.staged.length)
+}
+
+/**
+ * The staged list names fewer files than the commit takes. `known` is false when an older Host cut its lists with no
+ * staged count, so the total is at least what is listed.
+ */
+export function stagedCut(state: Pick<GitDeliveryState, 'staged' | 'stagedCount' | 'more'>): { known: boolean } | undefined {
+  if (state.stagedCount !== undefined) return state.stagedCount > state.staged.length ? { known: true } : undefined
+  return state.more ? { known: false } : undefined
 }
 
 /** Files that can still be staged: unstaged, untracked and conflicted. */
@@ -380,11 +397,11 @@ export function primaryAction(
   state: GitDeliveryState,
   pr: { bound: boolean; justCommitted?: boolean } = { bound: true },
 ): PrimaryAction | undefined {
-  if (pr.justCommitted && state.staged.length === 0 && state.conflicted.length === 0 && canPush(state))
+  if (pr.justCommitted && stagedTotal(state) === 0 && state.conflicted.length === 0 && canPush(state))
     return { kind: 'push', label: pushLabel(state) }
   const step = deliveryStep(state, pr)
   if (step === 'pr') return { kind: 'pr', label: COPY.createPR }
-  if (step === 'commit') return { kind: 'commit', label: COPY.commitCount(state.staged.length) }
+  if (step === 'commit') return { kind: 'commit', label: COPY.commitCount(stagedTotal(state)) }
   if (step === 'stage') return { kind: 'stage', label: COPY.stageAll, paths: stageAllPaths(state) }
   if (step === 'push') return { kind: 'push', label: pushLabel(state) }
   return undefined
@@ -1038,4 +1055,36 @@ export function conflictPrompt(input: { operation: Exclude<GitOperation, 'unmerg
 /** 交给 Agent: a branch that diverged from its upstream, for the composer draft; how to bring them together is asked. */
 export function divergedPrompt(input: { branch: string; upstream: string; ahead: number; behind: number }): string {
   return `分支 ${input.branch} 与上游 ${input.upstream} 已分叉：这里有 ${input.ahead} 个上游没有的提交，上游有 ${input.behind} 个这里没有的提交。请把上游的提交整合进来，用合并还是变基先问我；有冲突就解决。不要强制推送。`
+}
+
+const DRAFT_VERB: Record<GitFileStatus, string> = { A: 'Add', M: 'Update', D: 'Delete', T: 'Change' }
+/** Files a drafted subject names before it counts the rest. */
+const DRAFT_NAMES = 3
+
+/**
+ * 起草提交信息 for a commit nobody drafted: a subject from the staged files (「Update a.ts and b.ts」, in Git's own
+ * words, as a commit made on the forge's site is), and with more than three files a body listing each with its status
+ * letter. Only a start: the person edits it before it is sent, and it holds nothing but the paths it lists.
+ */
+export function draftCommitMessage(files: readonly GitDeliveryFile[]): string {
+  if (files.length === 0) return ''
+  const statuses = new Set(files.map(file => file.status))
+  const verb = statuses.size === 1 ? DRAFT_VERB[files[0]!.status] : DRAFT_VERB.M
+  const names = files.slice(0, DRAFT_NAMES).map(file => file.path.split('/').pop() || file.path)
+  const rest = files.length - names.length
+  const listed =
+    rest > 0
+      ? `${names.join(', ')} and ${rest} more ${rest === 1 ? 'file' : 'files'}`
+      : names.length === 1
+        ? names[0]!
+        : `${names.slice(0, -1).join(', ')} and ${names.at(-1)!}`
+  const subject = `${verb} ${listed}`
+  if (rest <= 0) return subject
+  return `${subject}\n\n${files.map(file => `${file.status} ${file.path}`).join('\n')}`
+}
+
+/** A commit message's first line, for a pull request's title, and what follows the blank line, for its description. */
+export function commitParts(message: string): { subject: string; body: string } {
+  const [subject = '', ...rest] = message.trim().split('\n')
+  return { subject: subject.trim(), body: rest.join('\n').trim() }
 }

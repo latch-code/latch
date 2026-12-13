@@ -24,6 +24,10 @@ extension PhoneModel {
     /** Names as the phone shows them: one that could pass for another carries its hostId. */
     var computerNames: [String: String] { PhoneComputers.names(hosts.map { ($0.id, $0.device.hostId, $0.name) }) }
     func computerName(_ host: RegisteredHost) -> String { computerNames[host.id] ?? host.name }
+    /** The selected computer by the name the phone shows; 「Mac」 only before one is chosen. */
+    var currentComputerName: String { selectedHost.map(computerName) ?? "Mac" }
+    /** This device as copy names it. */
+    var thisDevice: String { UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone" }
     var computerRows: [PhoneComputerRow] {
         let names = computerNames
         return hosts.map { host in
@@ -160,7 +164,7 @@ extension PhoneModel {
     private static var targets = PhoneNoticeTargets()
     static func change(to next: Bool) async -> Bool {
         guard next else { UserDefaults.standard.set(false, forKey: key); return true }
-        let granted = (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])) ?? false
+        let granted = (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])) ?? false
         UserDefaults.standard.set(granted, forKey: key)
         return granted
     }
@@ -189,8 +193,15 @@ final class PhoneNoticeDelegate: NSObject, UNUserNotificationCenterDelegate {
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
         if response.notification.request.trigger is UNPushNotificationTrigger {
             let info = response.notification.request.content.userInfo
-            if let route = info["route"] as? String, let ticket = info["ticket"] as? String, let hint = PhonePushHint(route: route, ticket: ticket, reject: response.actionIdentifier == "latch.review-rejection") {
+            if let route = info["route"] as? String, let ticket = info["ticket"] as? String, let hint = PhonePushHint(route: route, ticket: ticket, intent: PhonePushHint.Intent(notificationAction: response.actionIdentifier)) {
                 await PhonePush.shared.visit(hint)
+            }
+            return
+        }
+        let info = response.notification.request.content.userInfo
+        if let computer = info["localComputer"] as? String, let session = info["localSession"] as? String {
+            await MainActor.run {
+                NotificationCenter.default.post(name: .latchOpenOther, object: nil, userInfo: ["computer": computer, "session": session])
             }
             return
         }

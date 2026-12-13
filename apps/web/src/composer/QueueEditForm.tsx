@@ -69,6 +69,7 @@ export function QueueEditForm({
   const writing = useRef(false)
   const uploads = useAttachments({
     enabled: allowAttachments && writable,
+    ephemeral: true,
     sessionId,
     selection,
     locked,
@@ -136,7 +137,14 @@ export function QueueEditForm({
       <AttachmentDrafts
         controller={uploads}
         locked={locked}
-        queued={{ sessionId, refs: retained, remove: id => setRetained(previous => previous.filter(ref => ref.id !== id)) }}
+        queued={{
+          sessionId,
+          refs: retained,
+          remove: id => {
+            setRetained(previous => previous.filter(ref => ref.id !== id))
+            uploads.setError('')
+          },
+        }}
         onRestore={value => {
           const restored = input.current?.insertText(value) ?? false
           if (restored) requestAnimationFrame(() => input.current?.focus({ preventScroll: true }))

@@ -112,28 +112,31 @@ it('links an approval only while its decision is pending on the same visible ses
 })
 
 describe('the thread’s @', () => {
-  it('offers the 待办’s listed sessions, then 通用 and 我的 Agent only where this device may read them', () => {
+  it('offers the 待办’s listed sessions, then the Host’s Agents only where this device may read them, 通用 only where kept', () => {
     const tasks = [task('s1', { title: '写文档' }), task('s2', { title: '' }), task('other')]
     const item = { sessionIds: ['s1', 's2', 'hidden'] }
-    expect(threadTargets({ tasks }, item)).toEqual([
+    const sessions = [
       { kind: 'session', id: 's1', label: '写文档', harnessId: 'fake' },
       { kind: 'session', id: 's2', label: '未命名会话', harnessId: 'fake' },
-    ])
+    ]
+    expect(threadTargets({ tasks }, item)).toEqual(sessions)
+    // No Agent at all: the sessions alone, and no 通用 made up.
+    expect(threadTargets({ tasks, customAgents: [], agentChats: { general: { state: 'empty' } } }, item)).toEqual(sessions)
     const agentId = `agt_${'0'.repeat(8)}-0000-0000-0000-${'0'.repeat(12)}`
+    const chats = { [agentId]: { state: 'ready', sessionId: 'c1' }, general: { state: 'empty' } } as const
+    expect(threadTargets({ tasks, customAgents: [agent(agentId, '助理')], agentChats: chats }, item).slice(2)).toEqual([
+      { kind: 'agent', id: agentId, label: '助理', ready: true },
+    ])
     const full = threadTargets(
-      {
-        tasks,
-        customAgents: [agent(agentId, '助理')],
-        agentChats: { [agentId]: { state: 'ready', sessionId: 'c1' }, general: { state: 'empty' } },
-      },
+      { tasks, customAgents: [agent(agentId, '助理')], generalAgent: agent('general', '通用') as never, agentChats: chats },
       item,
     )
     expect(full.slice(2)).toEqual([
-      { kind: 'agent', id: 'general', label: '通用', ready: false },
       { kind: 'agent', id: agentId, label: '助理', ready: true },
+      { kind: 'agent', id: 'general', label: '通用', ready: false },
     ])
     expect(matchTargets(full, '助').map(target => target.id)).toEqual([agentId])
-    expect(postTarget(full[3]!)).toEqual({ customAgentId: agentId })
+    expect(postTarget(full[2]!)).toEqual({ customAgentId: agentId })
     expect(targetLabel({ sessionId: 'hidden' }, full)).toBe('不在列表中')
     expect(targetLabel({ sessionId: 's1' }, full)).toBe('写文档')
   })

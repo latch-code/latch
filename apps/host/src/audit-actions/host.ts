@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { APPEARANCE_FIELDS, EXPORT_KINDS } from '@latch-code/protocol'
+import { APPEARANCE_FIELDS, EXPORT_KINDS, WEB_SEARCH_PRESET_IDS } from '@latch-code/protocol'
 import { AUDIT_FILE_TYPES } from '../files/kinds.ts'
 import { count, hex64, opaqueId, prefixed } from './fields.ts'
 
@@ -22,6 +22,13 @@ const presenceAction = z.enum([
 ])
 /** Plugin, page, project and Harness IDs as manifests and projects spell them. */
 const pageId = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/u)
+const replySend = z.strictObject({
+  sessionId: opaqueId,
+  pluginId: pageId,
+  operationId: z.string().uuid(),
+  sourceHash: hex64,
+  textHash: hex64,
+})
 const fieldPath = z
   .string()
   .regex(/^[A-Za-z][A-Za-z0-9]*(?:\.[A-Za-z][A-Za-z0-9]*)*$/u)
@@ -41,6 +48,12 @@ const fileAction = z.strictObject({ ...fileContext, pathHash: hex64, type: z.enu
 
 /** The Host itself: startup, settings, policy and local confirmation, model services, projects, files and plugins. */
 export const HOST_ACTIONS = {
+  'web.search.configured': z.strictObject({
+    preset: z.enum(WEB_SEARCH_PRESET_IDS),
+    enabled: z.boolean(),
+    keyChanged: z.boolean(),
+    cleared: z.boolean(),
+  }),
   'plugin.source.read': z.strictObject({ repositoryHash: hex64 }),
   /**
    * The Host's customisation changed: the new revision, the one before it, the document's hash and which fields of 外观
@@ -116,7 +129,12 @@ export const HOST_ACTIONS = {
     method: z.string().regex(/^[a-z][a-zA-Z0-9_.-]{0,63}$/u),
     local: z.boolean(),
   }),
-  /** A plugin dispatched an untrusted external event to a Personal Agent topic session, written before starting/sending. */
+  'plugin.reply.edited': z.strictObject({ sessionId: opaqueId, textHash: hex64 }),
+  'plugin.reply.rejected': z.strictObject({ sessionId: opaqueId }),
+  'plugin.reply.approved': replySend,
+  'plugin.reply.direct': replySend,
+  'plugin.reply.policy': z.strictObject({ sessionId: opaqueId, pluginId: pageId, scopeHash: hex64, mode: z.enum(['review', 'direct']) }),
+  /** Written before an external event starts or continues its Agent topic. */
   'plugin.agent.triggered': z.strictObject({
     pluginId: pageId,
     agentId: opaqueId,

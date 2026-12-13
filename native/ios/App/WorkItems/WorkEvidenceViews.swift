@@ -82,8 +82,14 @@ struct WorkCommitView: View {
         }
     }
     private func read(_ destination: PhoneWorkDestination) async throws -> PhoneWorkCommit {
+        let cacheKey = "\(sessionId)|\(sha)"
+        if let hit = model.windowCache.commit(key: cacheKey, windowKey: model.currentWindowKey) {
+            return try PhoneWorkCommit(hit, sha: sha)
+        }
         let raw = try await model.readWork(.commit(sessionId, sha: sha, file: nil), itemId: itemId, stamp: stamp, destination: destination)
-        return try PhoneWorkCommit(raw, sha: sha)
+        let parsed = try PhoneWorkCommit(raw, sha: sha)
+        model.windowCache.storeCommit(raw, key: cacheKey, windowKey: model.currentWindowKey)
+        return parsed
     }
 }
 
@@ -106,8 +112,14 @@ struct WorkCommitFileView: View {
         }
     }
     private func read(_ destination: PhoneWorkDestination) async throws -> (lines: [PhoneReviewLine], hidden: String?) {
+        let cacheKey = "\(sessionId)|\(sha)|\(path)"
+        if let hit = model.windowCache.commit(key: cacheKey, windowKey: model.currentWindowKey) {
+            return try PhoneWorkCommit.file(hit, sha: sha, path: path)
+        }
         let raw = try await model.readWork(.commit(sessionId, sha: sha, file: path), itemId: itemId, stamp: stamp, destination: destination)
-        return try PhoneWorkCommit.file(raw, sha: sha, path: path)
+        let parsed = try PhoneWorkCommit.file(raw, sha: sha, path: path)
+        model.windowCache.storeCommit(raw, key: cacheKey, windowKey: model.currentWindowKey)
+        return parsed
     }
 }
 
@@ -182,9 +194,10 @@ struct WorkPullRequestView: View {
     }
 
     private func read(_ destination: PhoneWorkDestination) async throws -> WorkPRRead {
-        let local = try await model.readWork(.delivery([sessionId]), itemId: itemId, stamp: stamp, destination: destination)
+        async let localTask = model.readWork(.delivery([sessionId]), itemId: itemId, stamp: stamp, destination: destination)
+        async let rawTask = model.readWork(.pullRequest(sessionId), itemId: itemId, stamp: stamp, destination: destination)
+        let (local, raw) = try await (localTask, rawTask)
         let head = try PhoneWorkEvidence.read(local, sessions: [sessionId]).first?.head
-        let raw = try await model.readWork(.pullRequest(sessionId), itemId: itemId, stamp: stamp, destination: destination)
         guard let pr = PhoneWorkPullRequest(raw), pr.number == number else { throw PhoneWorkReadFailure.versionChanged }
         let discussion = PhoneWorkPRDiscussion(raw)
         return WorkPRRead(pr: pr, head: head, comments: discussion.comments, capped: discussion.capped)
@@ -256,14 +269,20 @@ private struct WorkEvidencePage<Value, Content: View>: View {
             } else if !PhoneWorkItems.canReadFiles(model.snapshot) {
                 WorkReadNotice(title: "这台设备没有项目文件权限")
             } else if let value {
-                content(value)
+                VStack(alignment: .leading, spacing: 10) {
+                    if let failure {
+                        Label("未刷新 · " + failure, systemImage: "exclamationmark.circle")
+                            .font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+                    }
+                    content(value)
+                }
             } else if let failure {
                 WorkReadNotice(title: failure, retry: load)
             } else if model.connected {
                 WorkLoading(label: "正在读取证据…")
             }
         }
-        .task(id: stamp) { await load() }
+        .task(id: "\(stamp.host.uuidString)|\(stamp.window.uuidString)|\(stamp.selection.uuidString)") { await load() }
         .onChange(of: readable) { _, readable in
             if !readable { value = nil; failure = nil }
         }
@@ -274,11 +293,11 @@ private struct WorkEvidencePage<Value, Content: View>: View {
         guard readable, PhoneWorkItems.canReadFiles(model.snapshot), model.workPath.last == destination else { return }
         let mine = UUID(), navigation = model.workPathGeneration
         request = mine
-        value = nil; failure = nil
+        failure = nil
         do {
             let read = try await read(destination)
             guard mine == request, readable, model.workPathGeneration == navigation, !Task.isCancelled else { return }
-            model.publishWork(stamp, itemId: itemId) { value = read }
+            model.publishWork(stamp, itemId: itemId) { value = read; failure = nil }
         } catch {
             guard mine == request, readable, model.workPathGeneration == navigation, !Task.isCancelled, !(error is CancellationError) else { return }
             model.publishWork(stamp, itemId: itemId) { failure = workReadWords(error, fallback: "读不到交付证据") }

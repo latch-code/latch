@@ -91,7 +91,7 @@ export function StatusSegment({
   )
 }
 
-/** The project or folder a session works in; a draft names its project, never a path. */
+/** The project or folder a session works in: its name on the line, where it is on disk in the hover. */
 export function FolderSegment({ name, tip, worktree = false }: { name: string; tip: string; worktree?: boolean }) {
   return (
     <StatusSegment kind="folder">

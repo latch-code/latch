@@ -1,13 +1,15 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   canPropose,
+  type CustomAgentSummary,
   type HostCatalog,
   type PromptTemplate,
   type SessionCommand,
   type SessionSkill,
   type TaskSummary,
+  type TeamPreset,
 } from '@latch-code/protocol'
-import { Button, InlineNotice, Popover, SegmentedControl, Tooltip, useLayerClose } from '@latch-code/ui'
+import { Button, InlineNotice, Popover, SegmentedControl, Tooltip, useLayerClose, useLayerOpen } from '@latch-code/ui'
 import { AgentsGlyph } from '../agents/AgentAvatar.tsx'
 import { HarnessTile, MarkTile } from '../components/BrandTile.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
@@ -15,18 +17,43 @@ import type { PermissionView } from '../composer/permission.ts'
 import { findHarness, harnessName, readChoice } from '../composerChoice.ts'
 import { useLocale } from '../core/i18n.ts'
 import type { DeviceAccess } from '../core/permissions.ts'
+import { AutoTeamEdits } from './AutoTeamEdits.tsx'
 import { TEAM_COPY } from './copy.ts'
 import { autoPickHarnesses, memberChoice, memberStart, withPick } from './memberModel.ts'
-import { acceptanceTooLong, nextHarness, tasksOf, type TeamSplitWay } from './model.ts'
+import {
+  acceptanceTooLong,
+  autoTeamTooLong,
+  canHostAutoTeam,
+  nextHarness,
+  supportsAutoTeam,
+  supportsAutoTeamEdits,
+  type TeamSplitWay,
+} from './model.ts'
+import {
+  blueprintToPresetInput,
+  presetToTeamRows,
+  resolveTeamTasks,
+  rowsToPresetInput,
+  useRememberedTeamPreset,
+  type TeamStarterBlueprint,
+} from './presets.ts'
 import { draftKey, useTeamAcceptanceDraft, useTeamDraft, useTeamSplitWay, useTeamStart } from './start.ts'
 import { AcceptanceField, makeTeamRow, TeamMemberList } from './TeamMemberList.tsx'
+import { RoleMentionChips, SaveTeamPresetDialog, TeamPresetBar } from './TeamPresetBar.tsx'
+import { TeamSpecialists } from './TeamSpecialists.tsx'
 
 /** State of the open session's input for 「带队起草」 (an execution-side drafting turn; nothing is put into the input). */
 interface TeamPrepare {
   draft: string
   hasAttachments?: boolean | undefined
+  hasFileRefs?: boolean | undefined
   open: boolean
-  sendSplit: (acceptance?: string) => Promise<boolean>
+  insertDraft?: ((text: string) => void) | undefined
+  sendSplit: (
+    acceptance?: string,
+    autoTeam?: { autoTeam: true; autoTeamAgents?: string[]; autoTeamEdits?: true },
+    teamPresetId?: string,
+  ) => Promise<boolean>
 }
 
 export interface TeamEntryProps {
@@ -43,7 +70,11 @@ export interface TeamEntryProps {
   templates?: readonly PromptTemplate[] | undefined
   refresh: () => Promise<void>
   prepare: TeamPrepare
-  onManageModels?: (() => void) | undefined
+  specialists?: readonly CustomAgentSummary[] | undefined
+  teamPresets?: readonly TeamPreset[] | undefined
+  personalAgents?: readonly CustomAgentSummary[] | undefined
+  onManageModels?: ((providerId?: string) => void) | undefined
+  onManagePresets?: (() => void) | undefined
   computer?: string | undefined
 }
 
@@ -61,7 +92,11 @@ function TeamPanel({
   templates,
   refresh,
   prepare,
+  specialists = [],
+  teamPresets,
+  personalAgents,
   onManageModels,
+  onManagePresets,
   computer,
 }: TeamEntryProps) {
   const close = useLayerClose()
@@ -74,8 +109,20 @@ function TeamPanel({
   const [acceptance, setAcceptance] = useTeamAcceptanceDraft(key)
   const leadHarness = findHarness(catalog, summary.harnessId)
   const splitSupported = !leadHarness || canPropose(leadHarness)
-  const [pickedWay, setWay] = useTeamSplitWay(key, 'manual')
-  const splitWay: TeamSplitWay = splitSupported ? pickedWay : 'manual'
+  const [pickedWay, setWay, discardAuto] = useTeamSplitWay(key, 'manual')
+  const [pickedSpecialists, setPickedSpecialists] = useState<string[]>([])
+  const [edits, setEdits] = useState(false)
+  const layerOpen = useLayerOpen()
+  useEffect(() => {
+    if (layerOpen !== false) return
+    discardAuto()
+    setPickedSpecialists(previous => (previous.length ? [] : previous))
+    setEdits(false)
+  }, [layerOpen, discardAuto])
+  const autoOffered = supportsAutoTeam(catalog, leadHarness) && summary.mode !== 'chat'
+  const splitWay: TeamSplitWay = splitSupported && (pickedWay !== 'auto' || autoOffered) ? pickedWay : 'manual'
+  const autoTeam = splitWay === 'auto'
+  const editsOffered = supportsAutoTeamEdits(catalog, access.scopes, leadHarness)
 
   const { status, start, forget } = useTeamStart(key, summary.id, refresh)
   const remembered = useMemo(() => readChoice(deviceId), [deviceId])
@@ -83,12 +130,66 @@ function TeamPanel({
 
   const [splitting, setSplitting] = useState(false)
   const [maxRunning, setMaxRunning] = useState<number>()
+  const [notesShared, setNotesShared] = useState<boolean>()
+  const [activeBlueprintId, setActiveBlueprintId] = useState<string>()
+  const [savingPreset, setSavingPreset] = useState(false)
+  const [selectedPresetId, choosePresetId] = useRememberedTeamPreset(deviceId, teamPresets)
+  const activePreset = useMemo(
+    () => (selectedPresetId ? teamPresets?.find(item => item.id === selectedPresetId) : undefined),
+    [selectedPresetId, teamPresets],
+  )
+  const presetMode = Boolean(activePreset || activeBlueprintId)
   const locked = status.state === 'sending' || status.state === 'unknown' || splitting
 
-  const tasks = tasksOf(rows, row => {
-    const base = row.harnessId ? memberChoice(catalog, remembered, row.harnessId, place) : undefined
-    return memberStart(catalog, base && withPick(catalog, base, row.pick))
-  })
+  const selectSavedPreset = (preset: TeamPreset | undefined) => {
+    if (!preset) {
+      choosePresetId(undefined)
+      setActiveBlueprintId(undefined)
+      setNotesShared(undefined)
+      setMaxRunning(undefined)
+      setRows(undefined)
+      return
+    }
+    choosePresetId(preset.id)
+    setActiveBlueprintId(undefined)
+    if (preset.splitWay === 'agent' && !splitSupported) setWay('manual')
+    else setWay(preset.splitWay)
+    setAcceptance(preset.acceptance ?? '')
+    setMaxRunning(preset.maxRunning)
+    setNotesShared(preset.notesShared)
+    setRows(presetToTeamRows(preset, catalog, remembered, place, access.scopes))
+  }
+
+  const selectBlueprint = (bp: TeamStarterBlueprint) => {
+    const built = blueprintToPresetInput(bp, catalog, summary.harnessId)
+    choosePresetId(undefined)
+    setActiveBlueprintId(bp.id)
+    if (built.splitWay === 'agent' && !splitSupported) setWay('manual')
+    else setWay(built.splitWay)
+    setAcceptance(built.acceptance ?? '')
+    setMaxRunning(built.maxRunning)
+    setNotesShared(built.notesShared)
+    setRows(
+      presetToTeamRows(
+        { roles: built.roles.map((r, idx) => ({ ...r, id: r.id ?? `rol_bp_${idx}` })) },
+        catalog,
+        remembered,
+        place,
+        access.scopes,
+      ),
+    )
+  }
+
+  const tasks = resolveTeamTasks(
+    rows,
+    prepare.draft.trim(),
+    row => {
+      const base = row.harnessId ? memberChoice(catalog, remembered, row.harnessId, place) : undefined
+      return memberStart(catalog, base && withPick(catalog, base, row.pick))
+    },
+    [],
+    presetMode,
+  )
   const acceptOver = acceptanceTooLong(acceptance)
   const slash = prepare.draft.trimStart().startsWith('/')
   const emptyComposer = !prepare.draft.trim() && !prepare.hasAttachments
@@ -100,20 +201,37 @@ function TeamPanel({
       tasks: tasks ?? [],
       ...(goal ? { goal } : {}),
       ...(acceptance.trim() ? { acceptance: acceptance.trim() } : {}),
+      ...(activePreset ? { presetId: activePreset.id } : {}),
+      ...(notesShared ? { notesShared: true } : {}),
       ...(maxRunning ? { maxRunning } : {}),
     })
     if (!team) return
-    setRows(undefined)
-    setAcceptance(undefined)
+    if (!activePreset) {
+      setRows(undefined)
+      setAcceptance(undefined)
+    } else {
+      setRows(rows.map(row => ({ ...row, text: '', skipped: undefined })))
+    }
     close()
   }
 
   const deliverSplit = async () => {
-    if (splitting || !prepare.open || slash || emptyComposer || acceptOver || !splitSupported) return
+    if (splitting || !prepare.open || splitBlockReason !== undefined) return
     setSplitting(true)
     let sent = false
     try {
-      sent = await prepare.sendSplit(acceptance.trim() || undefined)
+      const selected = pickedSpecialists.filter(id => specialists.some(agent => agent.id === id))
+      sent = await prepare.sendSplit(
+        acceptance.trim() || undefined,
+        autoTeam
+          ? {
+              autoTeam: true,
+              ...(selected.length ? { autoTeamAgents: selected } : {}),
+              ...(editsOffered && edits ? { autoTeamEdits: true } : {}),
+            }
+          : undefined,
+        !autoTeam ? activePreset?.id : undefined,
+      )
     } finally {
       setSplitting(false)
     }
@@ -123,8 +241,8 @@ function TeamPanel({
   }
 
   const submit = () => {
-    if (splitWay === 'agent') void deliverSplit()
-    else void go()
+    if (splitWay === 'manual') void go()
+    else void deliverSplit()
   }
 
   const completionScope = useMemo(
@@ -144,13 +262,19 @@ function TeamPanel({
   const splitBlockReason =
     !splitSupported && leadHarness
       ? TEAM_COPY.cannotPropose(harnessName(leadHarness))
-      : slash
-        ? TEAM_COPY.slashInInput
-        : emptyComposer
-          ? TEAM_COPY.writeInComposerFirst
-          : acceptOver
-            ? TEAM_COPY.acceptanceTooLong
-            : undefined
+      : autoTeam && !canHostAutoTeam(catalog, summary.workspaceId)
+        ? TEAM_COPY.autoTeamProject
+        : autoTeam && (prepare.hasAttachments || prepare.hasFileRefs)
+          ? TEAM_COPY.autoTeamTextOnly
+          : slash
+            ? TEAM_COPY.slashInInput
+            : emptyComposer || (autoTeam && !prepare.draft.trim())
+              ? TEAM_COPY.writeInComposerFirst
+              : autoTeam && autoTeamTooLong(prepare.draft)
+                ? TEAM_COPY.tooLong
+                : acceptOver
+                  ? TEAM_COPY.acceptanceTooLong
+                  : undefined
 
   return (
     <form
@@ -160,6 +284,26 @@ function TeamPanel({
         event.preventDefault()
         submit()
       }}>
+      {catalog.features?.teamPresets && (
+        <TeamPresetBar
+          presets={teamPresets}
+          selectedId={activePreset?.id}
+          activeBlueprintId={activeBlueprintId}
+          locked={locked}
+          canSave={rows.length > 0 && access.scopes.has('run')}
+          onSelectPreset={selectSavedPreset}
+          onSelectBlueprint={selectBlueprint}
+          onSaveCurrent={() => setSavingPreset(true)}
+          onManage={
+            onManagePresets
+              ? () => {
+                  close()
+                  onManagePresets()
+                }
+              : undefined
+          }
+        />
+      )}
       <header className="team-panel-lead-bar">
         <div className="team-panel-lead-facts">
           <span className="team-start-lead-label">{TEAM_COPY.lead}</span>
@@ -188,9 +332,11 @@ function TeamPanel({
               options={[
                 { value: 'agent', label: TEAM_COPY.letLeadSplit, disabled: !splitSupported },
                 { value: 'manual', label: TEAM_COPY.manualSplit },
+                ...(autoOffered ? [{ value: 'auto' as const, label: TEAM_COPY.autoSplit }] : []),
               ]}
               onValueChange={next => {
                 if (next === 'agent' && !splitSupported) return
+                if (next !== 'auto') setEdits(false)
                 setWay(next)
               }}
             />
@@ -198,25 +344,37 @@ function TeamPanel({
         </Tooltip>
       </header>
 
+      {autoTeam && <p className="team-consent">{TEAM_COPY.autoTeamConsent}</p>}
       <AcceptanceField value={acceptance} onChange={setAcceptance} disabled={locked} completion={completionScope} onSubmitKey={submit} />
 
+      {autoTeam && editsOffered && <AutoTeamEdits checked={edits} locked={locked || !prepare.open} onChange={setEdits} />}
+
+      {autoTeam && <TeamSpecialists agents={specialists} picked={pickedSpecialists} locked={locked} onChange={setPickedSpecialists} />}
+
       {splitWay === 'manual' && (
-        <TeamMemberList
-          rows={rows}
-          onRows={next => setRows(next)}
-          catalog={catalog}
-          deviceId={deviceId}
-          projectId={summary.workspaceId}
-          leadHarnessId={summary.harnessId}
-          access={access}
-          locked={locked}
-          refresh={refresh}
-          onManageModels={onManageModels}
-          computer={computer}
-          completion={completionScope}
-          onSubmitKey={submit}
-          maxRunning={{ value: maxRunning, onChange: setMaxRunning }}
-        />
+        <>
+          {prepare.insertDraft && (
+            <RoleMentionChips rows={rows} catalog={catalog} disabled={locked} onMention={handle => prepare.insertDraft!(`@${handle} `)} />
+          )}
+          <TeamMemberList
+            rows={rows}
+            onRows={next => setRows(next)}
+            catalog={catalog}
+            deviceId={deviceId}
+            projectId={summary.workspaceId}
+            leadHarnessId={summary.harnessId}
+            access={access}
+            locked={locked}
+            refresh={refresh}
+            onManageModels={onManageModels}
+            computer={computer}
+            completion={completionScope}
+            onSubmitKey={submit}
+            maxRunning={{ value: maxRunning, onChange: setMaxRunning }}
+            presetMode={presetMode}
+            personalAgents={personalAgents}
+          />
+        </>
       )}
 
       {status.state === 'refused' && <InlineNotice tone="error">{status.reason}</InlineNotice>}
@@ -245,7 +403,7 @@ function TeamPanel({
             {emptyComposer ? TEAM_COPY.writeInComposerFirst : <VisibleText text={prepare.draft.trim()} />}
           </span>
         )}
-        {splitWay === 'agent' ? (
+        {splitWay !== 'manual' ? (
           <Tooltip content={splitBlockReason} describe={splitBlockReason !== undefined}>
             <span>
               <Button
@@ -254,7 +412,7 @@ function TeamPanel({
                 type="submit"
                 disabled={!prepare.open || splitBlockReason !== undefined || locked}
                 loading={splitting}>
-                {TEAM_COPY.sendSplit}
+                {autoTeam ? TEAM_COPY.sendAutoTeam : TEAM_COPY.sendSplit}
               </Button>
             </span>
           </Tooltip>
@@ -269,6 +427,28 @@ function TeamPanel({
           </Button>
         )}
       </footer>
+      {savingPreset && (
+        <SaveTeamPresetDialog
+          open={savingPreset}
+          onClose={() => setSavingPreset(false)}
+          buildInput={(name, description) =>
+            rowsToPresetInput(rows, catalog, remembered, place, {
+              name,
+              description,
+              splitWay: splitWay === 'manual' ? 'manual' : 'agent',
+              leadHarnessId: summary.harnessId,
+              acceptance,
+              maxRunning,
+              notesShared,
+            })
+          }
+          refresh={refresh}
+          onSaved={saved => {
+            choosePresetId(saved.id)
+            setActiveBlueprintId(undefined)
+          }}
+        />
+      )}
     </form>
   )
 }

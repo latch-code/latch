@@ -15,7 +15,6 @@ import {
   PluginWriteFeedback,
   reviewedPluginChange,
   reviewedPluginMutation,
-  usePluginConfirmationHold,
   usePluginMutationReview,
   type AppliedPluginChange,
   type PluginMutationTarget,
@@ -164,8 +163,6 @@ export function usePluginInstallReview({
     void send(detail.id, reviewedPluginMutation(target, mutation.review), { name: detail.name, version: detail.version, kind: change.kind })
   }
 
-  // An unknown write is never held: sending the same request again is how it gets resolved.
-  const held = usePluginConfirmationHold(active && target !== null && pending === null && mutation.review?.confirmationRequired === true)
   const feedback = (
     <PluginWriteFeedback
       busy={busy}
@@ -173,7 +170,6 @@ export function usePluginInstallReview({
       uncertain={pending !== null}
       unknownMessage={COPY.unknown}
       replacesInstalled={!!mutation.review?.baseAppliedRevision}
-      held={held}
     />
   )
   const body: ReactNode = (
@@ -216,7 +212,7 @@ export function usePluginInstallReview({
     pageBuild: pending === null && detail !== undefined && pageBuild,
     applied,
     /** Apply has the Host's review of the revision shown, or an unknown result to send again. */
-    ready: (ready && held === undefined) || pending !== null,
+    ready: ready || pending !== null,
     confirmLabel: change?.confirm,
     retrying: pending !== null && !busy,
     busy,

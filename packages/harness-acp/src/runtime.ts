@@ -17,6 +17,8 @@ import {
   readSessionSkills,
   boundSessionSkills,
   type FileMention,
+  QUOTA_RESET_OUTCOMES,
+  type QuotaResetOutcome,
   simulatorInputOptions,
 } from '@latch-code/protocol'
 import { checkedAttachments, promptBlocks } from './attachments.ts'
@@ -92,6 +94,8 @@ import type {
 } from '@latch-code/protocol'
 import {
   AppError,
+  selectConversationText,
+  type ConversationSelection,
   type HarnessHostOptions,
   type HarnessSecurityEvent,
   type Bridge,
@@ -124,6 +128,7 @@ import {
 import {
   canonicalJson,
   isoTime,
+  maskKnownSecrets,
   maskKnownSecretsIn,
   ReasoningTimer,
   redactKnownSecrets,
@@ -178,6 +183,7 @@ import {
   foldConfig,
   truncateUnits,
   mergeTool,
+  reportedToolFields,
   modelName,
   thinkingName,
   planEntries,
@@ -200,12 +206,14 @@ import {
   classifyMode,
   filterPermissionOptions,
   isVisibleOption,
+  knownModes,
   launchHash,
   selectProfile,
   type LaunchFolders,
   type LaunchRoute,
   type ProfileSelection,
 } from './permission.ts'
+import { claudeStartMode, startModeOf } from './start-mode.ts'
 import {
   DSH_CONSULTATION_GUARD_VERSION,
   DSH_CONSULTATION_METHOD,
@@ -258,6 +266,7 @@ import {
   IMAGE_GENERATION_META,
   MCP_STATUS_METHOD,
   QUOTA_READ_METHOD,
+  QUOTA_RESET_METHOD,
   MCP_STATUS_UPDATE,
   ownMcpStatus,
   STEER_METHOD,
@@ -308,7 +317,16 @@ import {
 } from './history.ts'
 import { listPiSessions, piProjectTrust, readPiHeader, readPiSession, type PiPlace } from './pi-store.ts'
 import { readAntigravityParentSubagents, readAntigravitySubagent, type AntigravityStorePlace } from './antigravity-store.ts'
-import { createAcpStore, emptyAcpState, type AcpRecord, type AcpState, type AcpStore, type AcpTask, type StartChoice } from './store.ts'
+import {
+  createAcpStore,
+  emptyAcpState,
+  type AcpReceipt,
+  type AcpRecord,
+  type AcpState,
+  type AcpStore,
+  type AcpTask,
+  type StartChoice,
+} from './store.ts'
 import type { AccountBindingRecord, AgentHealth, AgentRecord, ResolvedOptions } from './types.ts'
 import { assertVersion, compareVersions, knownVersion } from './version.ts'
 
@@ -318,6 +336,8 @@ const CANCELLED_OUTCOME = { outcome: { outcome: 'cancelled' } }
 const READ_TIMEOUT_MS = 20_000
 /** Adding to a turn is answered at once or not at all: past this its result is unknown. */
 const STEER_TIMEOUT_MS = 30_000
+/** A read of the harness's own configured start mode holds up a start: past this the start keeps the strictest mode. */
+const CLI_START_MODE_TIMEOUT_MS = 5_000
 const MAX_CUSTOM_MODELS = 32
 const MAX_CUSTOM_MODEL = 256
 const COMMAND_NAME_LIMIT = 200
@@ -325,6 +345,14 @@ const QUEUE_MESSAGE_LIMIT = 200
 /** Updates that are the turn's output: the request they answer has left the Harness's queue. */
 const QUEUE_ENDS = new Set(['agent_message_chunk', 'agent_thought_chunk', 'tool_call', 'tool_call_update', 'plan'])
 const UNRECOGNIZED_METHOD_LIMIT = 200
+/** Snapshot delay after any change other than a running call's output. */
+const WRITE_DELAY_MS = 150
+/** Snapshot delay while only running calls' output changed: a restart marks such a call's result unknown either way. */
+const PROGRESS_WRITE_DELAY_MS = 2_000
+/** How often a running call's output alone moves the session's revision and notifies the Host. */
+const OUTPUT_NOTIFY_MS = 125
+/** Fields of a tool update that only carry its output (and its running status). */
+const OUTPUT_FIELDS: ReadonlySet<string> = new Set(['sessionUpdate', 'toolCallId', 'status', 'content', 'rawOutput'])
 const UNRECOGNIZED_METHODS = 8
 const UNRECOGNIZED_PARAMS_LIMIT = 2000
 
@@ -361,6 +389,8 @@ interface Live {
     steerAttachments: boolean
     /** The agent logs out when asked. */
     logout: boolean
+    /** The agent pushes `_auth/status_update`. */
+    authStatus: boolean
   }
   authMethods: Array<{ name: string; description?: string }>
   agentVersion?: string
@@ -438,6 +468,7 @@ const MCP_FAILURE_TEXT: Readonly<Record<McpStartFailure, string>> = {
 }
 
 interface Segment {
+  codexPhase?: Message['codexPhase']
   id: string
   text: string
   reasoning: string
@@ -502,9 +533,8 @@ interface Run {
   wakeupEventAt?: number
   wakeupWave?: number
   wakeReactiveWait?: () => void
-  /** Text added to this turn while it ran (`steer`), in flight or taken, and when the latest was sent. */
-  steers?: number
-  steeredAt?: number
+  /** In-flight or accepted additions sent since the last visible output. A definite refusal removes only its own ID. */
+  steersSinceOutput?: Set<string>
   /** Active `session/prompt` handoff state for harnesses whose concurrent `session/prompt` steers the turn (`promptSteer`). */
   promptTurn?: PromptTurn
   /** Gateway requests of the process when the prompt was sent, for a session on a route. */
@@ -653,6 +683,26 @@ const UNREPORTED_MODE = '未报告'
  * missing one or one Latch does not know may change something, so it is refused as edits and commands are.
  */
 const LOOKING_KINDS = new Set(['read', 'search', 'think', 'fetch'])
+
+/** Freezes a freshly cloned snapshot graph iteratively so downstream caches can trust its immutability. */
+function deepFreeze<T>(root: T): T {
+  const stack: unknown[] = [root]
+  while (stack.length > 0) {
+    const value = stack.pop()
+    if (!value || typeof value !== 'object' || Object.isFrozen(value)) continue
+    Object.freeze(value)
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        if (item && typeof item === 'object' && !Object.isFrozen(item)) stack.push(item)
+      }
+    } else {
+      for (const item of Object.values(value)) {
+        if (item && typeof item === 'object' && !Object.isFrozen(item)) stack.push(item)
+      }
+    }
+  }
+  return root
+}
 
 /** ACP's names for the parts as `TokenUsage` names them; a part that was not reported stays out. */
 function tokenUsage(reported: TurnTokens): TokenUsage {
@@ -1032,6 +1082,26 @@ function confirmedOf(acp: AcpRecord): Confirmed {
   }
 }
 
+/** A call reported running that nothing else holds: no ask, no result, no refusal, no row of another kind. */
+function streaming(state: ToolState): boolean {
+  return (
+    state.status === 'in_progress'
+    && !state.final
+    && state.awaiting === 0
+    && !state.blocked
+    && !state.coalescedSubagent
+    && !state.imageGeneration
+  )
+}
+
+/** An update that carries only a call's output, and at most that it is running. */
+function outputOnly(fields: ToolFields, raw: Record<string, unknown> | undefined): boolean {
+  if (!raw || (fields.status != null && fields.status !== 'in_progress')) return false
+  for (const key of Object.keys(raw)) if (!OUTPUT_FIELDS.has(key)) return false
+  for (const [key, value] of Object.entries(fields)) if (value !== undefined && !OUTPUT_FIELDS.has(key)) return false
+  return true
+}
+
 function isActive(summary: DriverTaskSummary): boolean {
   return summary.status === 'running' || summary.status === 'waiting-approval'
 }
@@ -1106,6 +1176,9 @@ export class AgentRuntime implements Bridge {
   private readonly redact: (text: string) => string
   /** Every gateway token a process of this runtime was given, so that none is repeated in what it says. */
   private readonly tokens = new Set<string>()
+  private readonly permanentTokens = new Set<string>()
+  private readonly recentEphemeralTokens: string[] = []
+  private tokenRegex: RegExp | null | undefined = undefined
   private readonly selection: ProfileSelection
   /** What this definition's processes say about logging in, shared with the driver that shows it. */
   private readonly auth: AuthFacts
@@ -1136,6 +1209,8 @@ export class AgentRuntime implements Bridge {
   private readonly listeners = new Set<(sessionId?: string) => void>()
   private readonly lifetime = new AbortController()
   private readonly lives = new Map<string, Live>()
+  /** Detached processes stopping in the background (separate-store account moves); awaited on `close()`. */
+  private readonly stoppingLives = new Set<Live>()
   private readonly spawning = new Map<string, Promise<Live>>()
   /** Sessions whose process `warm` is starting: they take no other session's place. */
   private readonly warming = new Set<string>()
@@ -1164,6 +1239,8 @@ export class AgentRuntime implements Bridge {
   private readonly previews = new Map<string, Previewed>()
   /** New sessions whose agent is started, to learn whether it takes their folders, before they are recorded. */
   private readonly creating = new Map<string, { payloadHash: string; promise: Promise<{ sessionId: string }> }>()
+  /** The store sees these for the first commit. Readers must not open them or send a turn until it succeeds. */
+  private readonly unpublishedImports = new Set<string>()
   private definitionLookup?: { at: number; hash: string | undefined }
   /** The catalogue read in progress; every request while it runs shares it. */
   private reading?: Promise<{ ran: boolean }>
@@ -1186,6 +1263,8 @@ export class AgentRuntime implements Bridge {
   private readonly lookQuotaSource = {}
   /** A read for someone looking in progress; a second request shares it. */
   private quotaLooking?: Promise<void>
+  /** Serializes resetQuota calls on this runtime instance. */
+  private quotaResetQueue: Promise<unknown> = Promise.resolve()
   /** When the last read for someone looking started. Memory only: a restarted Host may ask at once. */
   private quotaLookedAt?: number
   /** How the last read for someone looking ended with nothing, for the definition it was made under. Memory only. */
@@ -1203,9 +1282,38 @@ export class AgentRuntime implements Bridge {
   private loaded = false
   private storageFailure?: unknown
   private writing?: Promise<void>
+  private writeTimer?: ReturnType<typeof setTimeout>
+  /** Pending output-only changes enter the write queue at their deadline or when that session is flushed. */
+  private readonly progressWrites = new Map<string, ReturnType<typeof setTimeout>>()
   private version = 0
   private durable = 0
   private waiters: Array<{ version: number; resolve(): void; reject(error: unknown): void }> = []
+  /** Sessions changed since the last write began; each has its own file (`createAcpStore`). */
+  private readonly unwritten = new Set<string>()
+  /** A change that names no session (`mark()`): every session is compared with its file at the next write. */
+  private allUnwritten = false
+  /** Top-level catalogue, quota, or other metadata changed. */
+  private headerUnwritten = false
+  /** Receipt key to task ID, including receipts removed since the last write began. */
+  private readonly receiptsUnwritten = new Map<string, string>()
+  /**
+   * Sessions whose rows took running output in place: their revision, snapshot and notice wait for `OUTPUT_NOTIFY_MS`.
+   * `dirty` is false when the output changed nothing (the notice still reports the session alive).
+   */
+  private readonly lagging = new Map<string, { task: AcpTask; timer: ReturnType<typeof setTimeout>; dirty: boolean }>()
+  private readonly detailMessagesCache = new Map<string, { revision: number; stopsKey: string; messages: Message[] }>()
+  private readonly detailStaticCache = new Map<
+    string,
+    {
+      revision: number
+      fields: Pick<
+        DriverTaskDetail,
+        'usageReport' | 'contextEvents' | 'commands' | 'skills' | 'skillsTruncated' | 'plan' | 'config' | 'startChoices' | 'contextCleared'
+      >
+    }
+  >()
+
+  readonly resetQuota?: Bridge['resetQuota']
 
   constructor(
     private readonly agent: AgentRecord,
@@ -1214,7 +1322,10 @@ export class AgentRuntime implements Bridge {
     private readonly limits: ResolvedOptions,
     private readonly onClosed?: () => void,
   ) {
-    this.store = createAcpStore(options.dataDir)
+    if (selectProfile(agent).profile?.wire === 'codex') {
+      this.resetQuota = input => this.enqueueQuotaReset(input)
+    }
+    this.store = createAcpStore(options.dataDir, { log: text => limits.log(text) })
     this.commandCache = new CommandCache(options.dataDir)
     this.extensionReports = new CommandCache(options.dataDir, 'extensions')
     this.fileTracking = new RunFileTracking({
@@ -1230,8 +1341,12 @@ export class AgentRuntime implements Bridge {
       ...(agent.sharedSessions?.sqliteHome ? { sharedSqliteHome: agent.sharedSessions.sqliteHome } : {}),
     })
     // An agent's error may echo the gateway token it was given, or part of a key from its own configuration.
-    this.redact = text =>
-      redactKnownSecrets([...this.tokens].reduce((current, token) => current.split(token).join('[redacted]'), own(text)))
+    this.redact = text => {
+      const cleaned = own(text)
+      const pattern = this.compiledTokenRegex()
+      const masked = pattern ? cleaned.replace(pattern, '[redacted]') : cleaned
+      return redactKnownSecrets(masked)
+    }
     this.selection = selectProfile(agent)
     this.auth = authFacts(agent, true)
     this.profile = this.selection.profile?.permission
@@ -1240,6 +1355,11 @@ export class AgentRuntime implements Bridge {
 
   private now(): string {
     return isoTime(this.clock())
+  }
+
+  private recordOutput(run: Run): void {
+    run.lastOutputAt = this.clock()
+    run.steersSinceOutput?.clear()
   }
 
   /** Moves a turn to a phase; `since` changes only when the phase or its tool does. */
@@ -1252,8 +1372,10 @@ export class AgentRuntime implements Bridge {
   /** Back to work after a call, a reply or an answer: a call still running is what the turn is doing. */
   private working(run: Run): void {
     const calls = this.tools.get(run.taskId)
-    const running =
-      calls?.seq === run.seq ? [...calls.calls.values()].findLast(state => state.status === 'in_progress' && !state.final) : undefined
+    // The last one still running, read in place: this runs for every chunk of a reply.
+    let running: ToolState | undefined
+    if (calls?.seq === run.seq)
+      for (const state of calls.calls.values()) if (state.status === 'in_progress' && !state.final) running = state
     run.runningTool = running
     if (running) this.phase(run, 'tool', toolLabel(running))
     else this.phase(run, 'model')
@@ -1265,7 +1387,8 @@ export class AgentRuntime implements Bridge {
     const tool = phase === 'tool' ? run.runningTool : undefined
     return {
       runId: run.id,
-      activity: phase === 'tool' ? (tool?.kind === 'execute' ? 'command' : 'tool') : phase,
+      // The summary's activity has no phase of its own for recording the folders: still starting.
+      activity: phase === 'tool' ? (tool?.kind === 'execute' ? 'command' : 'tool') : phase === 'tracking' ? 'starting' : phase,
       ...(tool ? { commandName: clip(this.redact(commandName(tool)), COMMAND_NAME_LIMIT) } : {}),
       since: since ?? isoTime(run.clock.startedAt),
       ...run.clock.live(),
@@ -1296,6 +1419,37 @@ export class AgentRuntime implements Bridge {
     return !isActive(task.summary) && run.userMessageId === undefined && !run.sent
   }
 
+  private rememberToken(token: string, permanent = false): void {
+    if (!token) return
+    if (permanent) {
+      if (this.permanentTokens.has(token)) return
+      this.permanentTokens.add(token)
+      this.tokens.add(token)
+      this.tokenRegex = undefined
+      return
+    }
+    if (this.tokens.has(token)) return
+    this.tokens.add(token)
+    this.recentEphemeralTokens.push(token)
+    // Bound ephemeral token history so long-running Hosts stay O(1) while retaining recent tokens for late stderr.
+    while (this.recentEphemeralTokens.length > 64) {
+      const evicted = this.recentEphemeralTokens.shift()!
+      if (!this.permanentTokens.has(evicted)) this.tokens.delete(evicted)
+    }
+    this.tokenRegex = undefined
+  }
+
+  private compiledTokenRegex(): RegExp | null {
+    if (this.tokenRegex !== undefined) return this.tokenRegex
+    if (this.tokens.size === 0) {
+      this.tokenRegex = null
+      return null
+    }
+    const escaped = [...this.tokens].sort((a, b) => b.length - a.length).map(token => token.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&'))
+    this.tokenRegex = new RegExp(escaped.join('|'), 'gu')
+    return this.tokenRegex
+  }
+
   liveRuns(): Array<{ sessionId: string; live: RunLive }> {
     const found: Array<{ sessionId: string; live: RunLive }> = []
     for (const [sessionId, run] of this.runs) {
@@ -1303,6 +1457,20 @@ export class AgentRuntime implements Bridge {
       if (task && isActive(task.summary)) found.push({ sessionId, live: this.liveOf(run) })
     }
     return found
+  }
+
+  heldTaskIds(): readonly string[] {
+    return this.store.held()
+  }
+
+  activityCounts(): { running: number; waiting: number } {
+    let running = 0
+    let waiting = 0
+    for (const task of Object.values(this.state.tasks)) {
+      if (task.summary.status === 'running') running++
+      else if (task.summary.status === 'waiting-approval') waiting++
+    }
+    return { running, waiting }
   }
 
   start(): Promise<void> {
@@ -1315,33 +1483,34 @@ export class AgentRuntime implements Bridge {
       }
       await Promise.all([this.commandCache.load(), this.extensionReports.load()])
       this.loaded = true
-      let changed = false
+      const changed = new Set<string>()
       for (const task of Object.values(this.state.tasks)) {
         // A restart can interrupt a flag change after ACP reported but before the chosen launch was committed.
         if (this.restoreLaunchFlag(task)) {
           this.touch(task)
-          changed = true
+          changed.add(task.summary.id)
         }
         if (task.acp.accountMove) {
           this.unfinishedAccountMove(task)
-          changed = true
+          changed.add(task.summary.id)
         }
         if (task.acp.routeMove) {
           this.unfinishedMove(task)
-          changed = true
+          changed.add(task.summary.id)
         }
         for (const message of task.messages)
           if (message.outputsPending) {
             delete message.outputsPending
             message.outputsTruncated = true
+            message.outputsReason ??= 'interrupted'
             task.revision++
-            changed = true
+            changed.add(task.summary.id)
           }
         for (const event of task.contextEvents ?? []) {
           if (event.status !== 'in_progress') continue
           event.status = 'unknown'
           task.revision++
-          changed = true
+          changed.add(task.summary.id)
         }
         if (task.summary.status !== 'running' && task.summary.status !== 'waiting-approval') continue
         const at = this.now()
@@ -1358,10 +1527,12 @@ export class AgentRuntime implements Bridge {
         // The turn did not settle, so its user message gets no times: its duration is unknown.
         task.messages.push(interruptedNote(this.now()))
         this.touch(task)
-        changed = true
+        changed.add(task.summary.id)
       }
-      if (changed) {
-        this.mark()
+      if (changed.size) {
+        // Only the sessions recovery changed are written again.
+        for (const id of changed) this.invalidateCaches(id)
+        this.markWrite()
         await this.flush()
       }
     })())
@@ -1391,11 +1562,17 @@ export class AgentRuntime implements Bridge {
       await this.fileTracking.close()
       // Turns whose tokens the Host is still reading are recorded before the driver is gone.
       await Promise.allSettled([...this.usageReads])
+      for (const taskId of [...this.lagging.keys()]) this.catchUp(taskId)
+      if (this.writeTimer !== undefined) {
+        clearTimeout(this.writeTimer)
+        this.writeTimer = undefined
+      }
       if (this.loaded) await this.flush().catch(() => {})
       await Promise.all([this.commandCache.close(), this.extensionReports.close()])
       try {
         await this.store.close()
       } finally {
+        this.auth.forgetReports()
         this.listeners.clear()
         this.onClosed?.()
       }
@@ -1404,11 +1581,40 @@ export class AgentRuntime implements Bridge {
 
   async listTasks(): Promise<DriverTaskSummary[]> {
     await this.ready()
+    const tasks = Object.values(this.state.tasks)
     return structuredClone(
-      Object.values(this.state.tasks)
+      (this.unpublishedImports.size ? tasks.filter(task => !this.unpublishedImports.has(task.summary.id)) : tasks)
         .map(task => this.projected(task))
         .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
     )
+  }
+
+  async taskSummary(sessionId: string): Promise<DriverTaskSummary | undefined> {
+    await this.ready()
+    if (this.unpublishedImports.has(sessionId)) return undefined
+    const task = Object.hasOwn(this.state.tasks, sessionId) ? this.state.tasks[sessionId] : undefined
+    return task && structuredClone(this.projected(task))
+  }
+
+  async conversationText(sessionId: string, selection: ConversationSelection, includeToolOutputs = false) {
+    await this.ready()
+    const task = this.task(sessionId)
+    return {
+      summary: structuredClone(this.projected(task)),
+      messages: selectConversationText(task.messages, selection, includeToolOutputs),
+    }
+  }
+
+  async taskMessage(
+    sessionId: string,
+    index: number | 'latest',
+  ): Promise<{ summary: DriverTaskSummary; count: number; message?: Message }> {
+    await this.ready()
+    const task = this.task(sessionId)
+    const count = task.messages.length
+    const message = structuredClone(task.messages[index === 'latest' ? count - 1 : index])
+    if (message) this.markStops(sessionId, [message])
+    return { summary: structuredClone(this.projected(task)), count, ...(message ? { message } : {}) }
   }
 
   async detail(sessionId: string): Promise<DriverTaskDetail> {
@@ -1419,35 +1625,84 @@ export class AgentRuntime implements Bridge {
     const segment = active ? run?.segment : undefined
     const wire = this.lives.get(sessionId)?.wire
     const codexTeam = this.selection.profile?.wire === 'codex' && !wire?.stopping ? wire?.codexTeam : undefined
-    const detail: DriverTaskDetail = structuredClone({
-      summary: this.projected(task),
-      messages: task.messages,
-      approvals: this.openApprovals(sessionId),
-      liveText: segment?.text ?? '',
-      cursor: task.revision,
-      ...(this.fileTracking.projection(sessionId, task.summary.runId)
-        ? { fileChanges: this.fileTracking.projection(sessionId, task.summary.runId) }
-        : {}),
-      ...(segment ? { liveMessageId: segment.id } : {}),
-      ...(segment?.reasoning ? { liveReasoning: segment.reasoning, ...segment.reasoningTimer.live() } : {}),
-      ...(active && run ? { activity: run.activity, ...run.clock.live() } : {}),
-      ...(active && run?.lastOutputAt !== undefined ? { lastOutputAt: isoTime(run.lastOutputAt) } : {}),
-      ...(task.usageReport ? { usageReport: task.usageReport } : {}),
-      ...(task.contextEvents?.length ? { contextEvents: task.contextEvents } : {}),
-      ...(task.commands ? { commands: task.commands } : {}),
-      ...(task.skills ? { skills: task.skills } : {}),
-      ...(task.skills && task.skillsTruncated ? { skillsTruncated: true as const } : {}),
-      ...(task.plan ? { plan: task.plan } : {}),
-      ...(task.config?.length ? { config: task.config } : {}),
-      permission: this.permissionView(task),
-      ...(active && run && this.steerable(run)
-        ? { steer: true as const, ...(run.live?.capabilities.steerAttachments ? { steerAttachments: true as const } : {}) }
-        : {}),
-      clearContext: true,
-      ...(task.acp.contextCleared ? { contextCleared: true as const } : {}),
-      ...(codexTeam ? { codexTeam } : {}),
-    })
-    this.markStops(sessionId, detail.messages)
+    const fileChanges = this.fileTracking.projection(sessionId, task.summary.runId)
+    const stopsKey = this.stopsKey(sessionId)
+    let cached = this.detailMessagesCache.get(sessionId)
+    if (!cached || cached.revision !== task.revision || cached.stopsKey !== stopsKey) {
+      // Rows are changed in place as well as replaced, so only a row equal to its last frozen copy keeps that copy: the
+      // same object, whose digest and projection the Host already holds, instead of all of them anew per revision. A
+      // copy marked stoppable never equals its row; under the same `stopsKey` an equal row would be marked the same.
+      const earlier = cached?.stopsKey === stopsKey ? cached.messages : undefined
+      let byId: Map<string, Message> | undefined
+      const fresh: number[] = []
+      const messages = task.messages.map((message, index) => {
+        let kept = earlier?.[index]
+        if (earlier && kept && kept.id !== message.id) {
+          // Appended and in-place changes keep their index. Build the lookup only when the order changed.
+          byId ??= new Map(earlier.map(row => [row.id, row]))
+          kept = byId.get(message.id)
+        } else if (!kept && byId) kept = byId.get(message.id)
+        if (kept && isDeepStrictEqual(message, kept)) return kept
+        fresh.push(index)
+        return structuredClone(message)
+      })
+      this.markStops(
+        sessionId,
+        fresh.map(index => messages[index]!),
+      )
+      for (const index of fresh) deepFreeze(messages[index])
+      cached = { revision: task.revision, stopsKey, messages }
+      this.detailMessagesCache.delete(sessionId)
+      this.detailMessagesCache.set(sessionId, cached)
+      while (this.detailMessagesCache.size > 32) this.detailMessagesCache.delete(this.detailMessagesCache.keys().next().value!)
+    } else {
+      this.detailMessagesCache.delete(sessionId)
+      this.detailMessagesCache.set(sessionId, cached)
+    }
+    let staticFields = this.detailStaticCache.get(sessionId)
+    if (!staticFields || staticFields.revision !== task.revision) {
+      const fields = deepFreeze(
+        structuredClone({
+          ...(task.usageReport ? { usageReport: task.usageReport } : {}),
+          ...(task.contextEvents?.length ? { contextEvents: task.contextEvents } : {}),
+          ...(task.commands ? { commands: task.commands } : {}),
+          ...(task.skills ? { skills: task.skills } : {}),
+          ...(task.skills && task.skillsTruncated ? { skillsTruncated: true as const } : {}),
+          ...(task.plan ? { plan: task.plan } : {}),
+          ...(task.config?.length ? { config: task.config } : {}),
+          ...(task.acp.startConfig?.length ? { startChoices: task.acp.startConfig } : {}),
+          ...(task.acp.contextCleared ? { contextCleared: true as const } : {}),
+        }),
+      )
+      staticFields = { revision: task.revision, fields }
+      this.detailStaticCache.delete(sessionId)
+      this.detailStaticCache.set(sessionId, staticFields)
+      while (this.detailStaticCache.size > 32) this.detailStaticCache.delete(this.detailStaticCache.keys().next().value!)
+    } else {
+      this.detailStaticCache.delete(sessionId)
+      this.detailStaticCache.set(sessionId, staticFields)
+    }
+    const detail: DriverTaskDetail = {
+      ...structuredClone({
+        summary: this.projected(task),
+        approvals: this.openApprovals(sessionId),
+        liveText: segment?.text ?? '',
+        cursor: task.revision,
+        ...(fileChanges ? { fileChanges } : {}),
+        ...(segment ? { liveMessageId: segment.id } : {}),
+        ...(segment?.reasoning ? { liveReasoning: segment.reasoning, ...segment.reasoningTimer.live() } : {}),
+        ...(active && run ? { activity: run.activity, ...run.clock.live() } : {}),
+        ...(active && run?.lastOutputAt !== undefined ? { lastOutputAt: isoTime(run.lastOutputAt) } : {}),
+        permission: this.permissionView(task),
+        ...(active && run && this.steerable(run)
+          ? { steer: true as const, ...(run.live?.capabilities.steerAttachments ? { steerAttachments: true as const } : {}) }
+          : {}),
+        clearContext: true,
+        ...(codexTeam ? { codexTeam } : {}),
+      }),
+      ...staticFields.fields,
+      messages: cached.messages.slice(),
+    }
     return detail
   }
 
@@ -1506,7 +1761,7 @@ export class AgentRuntime implements Bridge {
       }
     }
     this.touch(task)
-    this.mark()
+    this.mark(task.summary.id)
   }
 
   async launchPreview(input: {
@@ -1799,6 +2054,7 @@ export class AgentRuntime implements Bridge {
       options,
       reportedAt: this.now(),
     })
+    this.headerUnwritten = true
   }
 
   promptCapabilities(): { images: boolean; text: boolean } | undefined {
@@ -1865,15 +2121,18 @@ export class AgentRuntime implements Bridge {
       this.readingNow = true
       this.notify()
       let failure: { message: string; code: string } | undefined
+      let observedAuth = false
       try {
-        await this.readOnce(definitionHash)
+        observedAuth = await this.readOnce(definitionHash)
       } catch (error) {
         const shown = this.publicError(error, undefined)
         failure = { message: clip(shown.message, 300), code: shown.code }
       }
       if (this.definitionNow(true) === definitionHash) {
         this.state.catalogueRead = { definitionHash, at: this.now(), ok: !failure, ...failure }
-        this.mark()
+        if (failure?.code === 'agent-auth-required') this.observeOwnLogin(undefined, 'unauthenticated', false)
+        else if (!failure && observedAuth) this.observeOwnLogin(undefined, 'authenticated', false)
+        this.markMeta()
         await this.flush()
       }
       return { ran: true }
@@ -1941,20 +2200,14 @@ export class AgentRuntime implements Bridge {
     return reading
   }
 
-  /**
-   * A command's classification (`actions`) is taken only from Latch's own Codex wire, which passes on what Codex parsed.
-   * From any other agent the field is dropped where its report is read: an ACP agent's word for what a command does
-   * never changes how the command is drawn.
-   */
-  private ownFields(fields: ToolFields): ToolFields {
-    if (fields.actions == null || this.selection.profile?.wire === 'codex') return fields
-    const { actions: _dropped, ...rest } = fields
-    return rest
-  }
-
   /** Its options come from a wire of Latch's own, whose `latch/…` marks (a greyed mode) Latch shows. */
   private latchMarks(): boolean {
     return this.selection.profile?.wire === 'codex'
+  }
+
+  /** Options of the harness's own that Latch never reads, offers or sets (`HarnessProfile.hiddenConfig`). */
+  private hiddenConfig(): readonly string[] {
+    return this.selection.profile?.hiddenConfig ?? []
   }
 
   /** Whether this harness reports its own MCP servers over its protocol or a read-only CLI list (`ownMcpCommand`). */
@@ -2003,7 +2256,7 @@ export class AgentRuntime implements Bridge {
     // Kept with the sessions, so the last word and its time are there after a restart.
     if (after) this.state.quota = { definitionHash, value: after }
     else delete this.state.quota
-    this.mark()
+    this.markMeta()
     if (shown(after) !== before) this.notify()
   }
 
@@ -2146,6 +2399,100 @@ export class AgentRuntime implements Bridge {
     return Math.min(QUOTA_LOOK_MS, this.limits.requestTimeoutMs)
   }
 
+  private enqueueQuotaReset(input: {
+    idempotencyKey: string
+    before?: () => Promise<void>
+  }): Promise<{ outcome: QuotaResetOutcome; quota?: HarnessQuota }> {
+    const run = this.quotaResetQueue.then(() => this.performQuotaReset(input))
+    this.quotaResetQueue = run.then(
+      () => {},
+      () => {},
+    )
+    return run
+  }
+
+  private async performQuotaReset(input: {
+    idempotencyKey: string
+    before?: () => Promise<void>
+  }): Promise<{ outcome: QuotaResetOutcome; quota?: HarnessQuota }> {
+    await this.ready()
+    const definitionHash = this.definitionNow(true)
+    if (!definitionHash || this.closed) throw new AppError(409, 'harness-unavailable', 'Harness 当前不可用')
+    await input.before?.()
+    this.assertOpen()
+    if (this.definitionNow(true) !== definitionHash) throw new AppError(409, 'harness-unavailable', 'Harness 当前不可用')
+    if (this.agent.accountDirectory !== undefined) accountEnvironment(this.agent)
+    const signal = AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(this.quotaLookMs())])
+    const deadline = Date.now() + this.quotaLookMs()
+    const ask = async (live: Live): Promise<unknown> => {
+      const left = deadline - Date.now()
+      if (left <= 0) throw new RequestTimeout(QUOTA_RESET_METHOD)
+      return live.wire.request(QUOTA_RESET_METHOD, { idempotencyKey: input.idempotencyKey }, left, signal)
+    }
+    const isTimeout = (error: unknown): boolean =>
+      error instanceof RequestTimeout
+      || (error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError'))
+      || (error instanceof RpcError && error.code === RPC.cancelled && signal.aborted)
+    let rawAnswer: unknown
+    let askedLive: Live | undefined
+    try {
+      const running = [...this.lives.values()].find(
+        live =>
+          live.initialized
+          && !live.wire.stopping
+          && !live.gateway
+          && live.account === undefined
+          && this.state.tasks[live.key]?.acp.route === undefined,
+      )
+      if (running) {
+        askedLive = running
+        rawAnswer = await ask(running)
+      } else {
+        const key = `quota-reset-${randomUUID()}`
+        const cwd = await this.makeTemporaryDirectory('quota-')
+        try {
+          const launch = this.currentLaunch(await this.projectConfig(cwd))
+          if (launch.definitionHash !== definitionHash) throw new AppError(409, 'harness-unavailable', 'Harness 当前不可用')
+          const live = await this.ensureProcess(key, cwd, confirmedLaunch(launch))
+          askedLive = live
+          this.enter(this.holds, key)
+          try {
+            rawAnswer = await ask(live)
+          } finally {
+            this.leave(this.holds, key)
+          }
+        } finally {
+          await this.discardProcess(key)
+          await this.removeTemporaryDirectory(cwd).catch(() => {})
+        }
+      }
+    } catch (error) {
+      if (this.closed || this.lifetime.signal.aborted) throw new AppError(503, 'runtime-closed', '运行节点已关闭')
+      if (isTimeout(error)) throw new AppError(504, 'agent-timeout', 'Harness 重置额度超时，请稍后重试')
+      if (error instanceof RpcError) {
+        if (error.code === RPC.authRequired) {
+          this.forgetProcessAfterAuth(askedLive)
+          throw new AppError(409, 'agent-auth-required', 'Harness 尚未登录，请先登录后重试')
+        }
+        if (error.code === RPC.methodNotFound) {
+          throw new AppError(501, 'quota-reset-unsupported', '当前版本的 Harness 不支持重置额度')
+        }
+      }
+      throw this.publicError(error, askedLive)
+    }
+    const parsed = z.object({ outcome: z.enum(QUOTA_RESET_OUTCOMES), report: quotaReport.optional() }).safeParse(rawAnswer)
+    if (!parsed.success) throw new AppError(502, 'agent-protocol', `${this.agent.name} 返回了无效的额度重置结果`)
+    const { outcome, report } = parsed.data
+    if (report && !this.closed && this.definitionNow() === definitionHash) {
+      if (outcome === 'reset' || outcome === 'already-redeemed') this.quotaFacts.clear()
+      this.noteQuota(this.lookQuotaSource, report as QuotaReport)
+    } else if (!report && (outcome === 'reset' || outcome === 'already-redeemed')) {
+      void this.refreshQuota({ retry: true }).catch(() => {})
+    }
+    const quota = this.quota()
+    return { outcome, ...(quota ? { quota } : {}) }
+  }
+
   /**
    * One read for someone looking. `undefined`: it did not finish; `null`: nothing to report (the Host's read: no key it
    * may use; a request or command: no plan limits apply to this login); `'login'`: a command refused for want of login.
@@ -2205,7 +2552,7 @@ export class AgentRuntime implements Bridge {
     if (!this.state.quota && !this.quotaFacts.snapshot(this.clock())) return
     this.quotaFacts.clear()
     delete this.state.quota
-    this.mark()
+    this.markMeta()
     this.notify()
   }
 
@@ -2352,7 +2699,7 @@ export class AgentRuntime implements Bridge {
     this.auth.forgetReports()
     this.quotaFacts.clear()
     delete this.state.quota
-    this.mark()
+    this.markMeta()
     // Only processes whose sessions can be restored; another keeps its session, with the login it read when it started.
     for (const live of [...this.lives.values()])
       if (live.initialized && (live.capabilities.resume || live.capabilities.load) && !this.busy(live.key) && !live.wire.stopping)
@@ -2457,7 +2804,7 @@ export class AgentRuntime implements Bridge {
     if (this.historyRule()?.grants !== 'refuse') return
     const deadline = Date.now() + LIST_MS
     let cursor: string | undefined
-    for (let seen = 0; seen < LIST_MAX;) {
+    for (let seen = 0, pages = 0; seen < LIST_MAX && pages < LIST_MAX; pages++) {
       const left = deadline - Date.now()
       if (left <= 0) break
       const page = sessionList.safeParse(
@@ -2475,8 +2822,8 @@ export class AgentRuntime implements Bridge {
         return
       }
       seen += page.data.sessions.length
-      cursor = page.data.nextCursor ?? undefined
-      if (!cursor) break
+      if (!page.data.nextCursor || cursor === page.data.nextCursor) break
+      cursor = page.data.nextCursor
     }
     throw sessionUnlisted(this.harnessName())
   }
@@ -2502,7 +2849,8 @@ export class AgentRuntime implements Bridge {
         const withheld: NonNullable<ExternalSessionList['withheld']> = []
         let cursor: string | undefined
         let truncated = false
-        for (;;) {
+        // Even pages containing only unreadable rows must not let a broken cursor spin until the deadline.
+        for (let pages = 1; ; pages++) {
           const left = deadline - Date.now()
           if (left <= 0) {
             truncated = true
@@ -2527,7 +2875,10 @@ export class AgentRuntime implements Bridge {
           const page = sessionList.safeParse(result)
           if (!page.success) throw new AppError(502, 'agent-protocol', `${this.agent.name} 的会话列表无效`)
           for (const row of page.data.sessions) {
-            if (sessions.length >= LIST_MAX) break
+            if (sessions.length >= LIST_MAX) {
+              truncated = true
+              break
+            }
             // Not offered: loading it would rewrite the grants it stores.
             if (skipGranted && rowGranted(row.additionalDirectories)) {
               if (withheld.length < LIST_MAX) withheld.push({ cwd: row.cwd })
@@ -2540,12 +2891,12 @@ export class AgentRuntime implements Bridge {
               ...(row.updatedAt ? { updatedAt: row.updatedAt } : {}),
             })
           }
-          cursor = page.data.nextCursor ?? undefined
-          if (!cursor) break
-          if (sessions.length >= LIST_MAX) {
+          if (!page.data.nextCursor) break
+          if (sessions.length >= LIST_MAX || pages >= LIST_MAX || page.data.nextCursor === cursor) {
             truncated = true
             break
           }
+          cursor = page.data.nextCursor
         }
         return { sessions, truncated, ...(withheld.length ? { withheld } : {}) }
       } catch (error) {
@@ -2628,7 +2979,7 @@ export class AgentRuntime implements Bridge {
         live.capture = undefined
       }
       const state = sessionState.safeParse(result)
-      const folded = state.success ? foldConfig(state.data, this.latchMarks()) : undefined
+      const folded = state.success ? foldConfig(state.data, this.latchMarks(), this.hiddenConfig()) : undefined
       const model = modelName(folded?.options)
       const load: ExternalSessionLoad = {
         loadId,
@@ -2711,6 +3062,11 @@ export class AgentRuntime implements Bridge {
     await this.ready()
     this.assertHistoryImport()
     if (typeof input.sessionId !== 'string' || !TASK_ID.test(input.sessionId)) throw new AppError(400, 'invalid-input', '会话标识无效。')
+    const pending = this.adopting.get(input.sessionId)
+    if (pending) {
+      if (pending.agentSessionId !== input.agentSessionId) throw new AppError(409, 'request-conflict', '同一个请求标识不能用于不同任务内容')
+      return pending.promise
+    }
     const existing = this.state.tasks[input.sessionId]
     if (existing) {
       if (existing.acp.imported?.agentSessionId !== input.agentSessionId)
@@ -2721,11 +3077,6 @@ export class AgentRuntime implements Bridge {
         messageCount: existing.messages.filter(message => message.imported).length,
         droppedBefore: 0,
       }
-    }
-    const pending = this.adopting.get(input.sessionId)
-    if (pending) {
-      if (pending.agentSessionId !== input.agentSessionId) throw new AppError(409, 'request-conflict', '同一个请求标识不能用于不同任务内容')
-      return pending.promise
     }
     const promise = this.adoptOnce(input).finally(() => this.adopting.delete(input.sessionId))
     this.adopting.set(input.sessionId, { agentSessionId: input.agentSessionId, promise })
@@ -2783,7 +3134,8 @@ export class AgentRuntime implements Bridge {
       ]
       // The agent holds the session while a load has it open: its own process lets go before the session is recorded.
       await this.closeExternalSession(entry.load.loadId)
-      this.state.tasks[input.sessionId] = {
+      this.assertOpen()
+      await this.commitImport({
         summary: {
           id: input.sessionId,
           title: clip(input.title.replace(/\s+/gu, ' ').trim() || this.harnessName(), 80),
@@ -2812,18 +3164,7 @@ export class AgentRuntime implements Bridge {
           imported: { agentSessionId: input.agentSessionId, cwd: real },
           sessionUnmeasuredOrigin: true,
         },
-      }
-      this.tools.set(input.sessionId, { seq: 0, calls: new Map() })
-      this.mark()
-      this.notify(input.sessionId)
-      try {
-        await this.flush()
-      } catch (error) {
-        delete this.state.tasks[input.sessionId]
-        this.tools.delete(input.sessionId)
-        this.mark()
-        throw error
-      }
+      })
       return { sessionId: input.sessionId, launchHash: launch.hash, messageCount: kept.messages.length, droppedBefore: kept.droppedBefore }
     } finally {
       await this.closeExternalSession(entry.load.loadId)
@@ -2831,10 +3172,11 @@ export class AgentRuntime implements Bridge {
   }
 
   /** One read in a private empty folder that is removed afterwards, with the process started for it. */
-  private async readOnce(definitionHash: string, model?: string): Promise<void> {
+  private async readOnce(definitionHash: string, model?: string): Promise<boolean> {
     const key = `catalogue-${randomUUID()}`
     const cwd = await this.makeTemporaryDirectory('catalogue-')
     let sessionId: string | undefined
+    let observedAuth = false
     try {
       const configured = this.selection.profile?.catalogueRead
       if (configured && 'codexModels' in configured) {
@@ -2859,7 +3201,7 @@ export class AgentRuntime implements Bridge {
             { servers: own.servers, namesOnly: true, ...(own.truncated ? { truncated: true } : {}), ...hooksReport(own.hooks) },
             'read',
           )
-        return
+        return false
       }
       const launch = this.currentLaunch(await this.projectConfig(cwd))
       const live = await this.ensureProcess(key, cwd, confirmedLaunch(launch))
@@ -2878,7 +3220,7 @@ export class AgentRuntime implements Bridge {
           definitionHash: launch.definitionHash,
           at,
         })
-        return
+        return false
       }
       this.enter(this.holds, key)
       let result: unknown
@@ -2893,6 +3235,7 @@ export class AgentRuntime implements Bridge {
         result = await live.wire.request('session/new', { cwd, mcpServers: [] }, this.readTimeout(), this.lifetime.signal)
         const created = sessionState.safeParse(result)
         sessionId = created.data?.sessionId
+        observedAuth = Boolean(sessionId && this.selection.profile?.sessionAuth && !live.capabilities.authStatus)
         try {
           if (model !== undefined) switched = await this.switchReadModel(live, sessionId, result, model)
           else if (
@@ -2937,13 +3280,13 @@ export class AgentRuntime implements Bridge {
       }
       if (model !== undefined) {
         const stored = this.state.catalogue
-        if (!switched || stored?.definitionHash !== launch.definitionHash) return
+        if (!switched || stored?.definitionHash !== launch.definitionHash) return observedAuth
         stored.perModel = withModelOptions(stored.perModel, this.withLaunchThinking(switched))
         // What the model offers is known now, even when it offers nothing that follows it.
-        if (!stored.perModel.some(entry => entry.model === model)) return
-        this.mark()
+        if (!stored.perModel.some(entry => entry.model === model)) return observedAuth
+        this.markMeta()
         await this.flush()
-        return
+        return observedAuth
       }
       const parsed = sessionState.safeParse(result)
       const commands =
@@ -2961,13 +3304,16 @@ export class AgentRuntime implements Bridge {
           ? { skills: openingSkills.skills, ...(openingSkills.skillsTruncated ? { skillsTruncated: true as const } : {}) }
           : {}),
       }
-      const folded = parsed.success ? foldConfig(parsed.data, this.latchMarks()) : undefined
+      const folded = parsed.success ? foldConfig(parsed.data, this.latchMarks(), this.hiddenConfig()) : undefined
       if (!folded?.options.length) throw new AppError(502, 'catalogue-empty', `${this.agent.name} 没有报告可选的模型和设置。`)
+      // Read in this empty folder, so no project's own settings widen what a draft is told it will start in.
+      const ownStartMode = await this.cliStartMode(cwd)
       this.state.catalogue = this.withWirePerModel(
         startCatalogue(this.state.catalogue, {
           options: this.withLaunchThinking(this.withProcessMode(live, parsed.data?.sessionId, folded.options)),
           isMode: option => option.category === 'mode' || (folded.source === 'legacy' && option.id === 'mode'),
           startMode: this.profile?.expectedMode,
+          ...(ownStartMode ? { cliStartMode: ownStartMode.mode } : {}),
           definitionHash: launch.definitionHash,
           launchHash: launch.hash,
           ...(live.agentVersion ? { agentVersion: live.agentVersion } : {}),
@@ -2976,6 +3322,7 @@ export class AgentRuntime implements Bridge {
         }),
         result,
       )
+      return observedAuth
     } finally {
       await this.discardProcess(key)
       // A harness that cannot delete one over ACP keeps even this empty session in its history: remove it after exit.
@@ -2998,7 +3345,7 @@ export class AgentRuntime implements Bridge {
     model: string,
   ): Promise<SessionConfigOption[] | undefined> {
     const parsed = sessionState.safeParse(created)
-    const folded = parsed.success ? foldConfig(parsed.data, this.latchMarks()) : undefined
+    const folded = parsed.success ? foldConfig(parsed.data, this.latchMarks(), this.hiddenConfig()) : undefined
     const option = folded?.source === 'legacy' ? undefined : folded?.options.find(item => item.category === 'model')
     if (!sessionId || !option) throw new AppError(502, 'catalogue-empty', `${this.agent.name} 不能在开始前换模型。`)
     if (option.currentValue === model) return folded!.options
@@ -3014,7 +3361,7 @@ export class AgentRuntime implements Bridge {
       this.lifetime.signal,
     )
     const options = configUpdate.safeParse(answer)
-    const now = options.success ? configFromOptions(options.data.configOptions, this.latchMarks()) : undefined
+    const now = options.success ? configFromOptions(options.data.configOptions, this.latchMarks(), this.hiddenConfig()) : undefined
     return now?.find(item => item.category === 'model')?.currentValue === model ? now : undefined
   }
 
@@ -3065,14 +3412,15 @@ export class AgentRuntime implements Bridge {
     if (kept.length > MAX_CUSTOM_MODELS) throw new AppError(400, 'model-id-invalid', `最多填写 ${MAX_CUSTOM_MODELS} 个模型 ID。`)
     if (kept.length) this.state.customModels = kept
     else delete this.state.customModels
-    this.mark()
+    this.markMeta()
     await this.flush()
     this.notify()
   }
 
-  /** A model ID typed for the harness's own login; never one for a session on a route, whose gateway would refuse it. */
+  /** A model ID typed for the running account's login; never one for a session on a route, whose gateway would refuse it. */
   private isCustomModel(task: AcpTask, option: SessionConfigOption, value: string): boolean {
-    return !task.acp.route && option.category === 'model' && (this.state.customModels ?? []).includes(value)
+    if (task.acp.route || option.category !== 'model') return false
+    return this.accountCatalogue(task.acp.account).customModels?.includes(value) === true
   }
 
   /** The current definition's fingerprint, looked up at most every few seconds: every catalog asks. */
@@ -3102,8 +3450,9 @@ export class AgentRuntime implements Bridge {
     return new AppError(409, 'agent-consultation-guard', '无法确认这次委托只能回复文字，未发送问题。')
   }
 
-  async createTask(input: CreateTaskInput): Promise<{ sessionId: string }> {
+  async createTask(raw: CreateTaskInput): Promise<{ sessionId: string }> {
     await this.ready()
+    const input = this.withCliStartMode(raw)
     assertStart(input)
     this.assertNoModeCommand(input.prompt)
     const userText = harnessPromptSource({ method: 'create', requestId: input.requestId }, input.prompt)
@@ -3124,6 +3473,7 @@ export class AgentRuntime implements Bridge {
       ...(input.fork ? { fork: forkKey(input.fork) } : {}),
       ...(input.seed ? { seed: digest(input.seed) } : {}),
       ...(input.turnGuide ? { turnGuide: digest(input.turnGuide) } : {}),
+      ...(input.outsideContent ? { outsideContent: true } : {}),
       ...(input.teamLeadWait ? { teamLeadWait: true } : {}),
       ...(input.pluginCreation ? { pluginCreation: true } : {}),
       ...(input.consultation ? { consultation: true } : {}),
@@ -3137,6 +3487,34 @@ export class AgentRuntime implements Bridge {
     const promise = this.createTaskOnce(input, userText).finally(() => this.creating.delete(key))
     this.creating.set(key, { payloadHash, promise })
     return promise
+  }
+
+  /**
+   * The start's choices with the mode the Host read back from the harness's own settings (`cliStartMode`): from here it
+   * is the session's chosen mode, set and read back as a draft's own pick is. A draft that picked a mode keeps it.
+   */
+  private withCliStartMode(input: CreateTaskInput): CreateTaskInput {
+    const mode = input.cliStartMode
+    if (mode === undefined) return input
+    const picked = input.config?.find(item => item.configId === LADDER_MODE || item.configId === 'mode')
+    // A draft that picked a mode of its own outranks the harness's settings, and nothing is recorded for them. The Host
+    // carries the configured mode as that pick as well, so the same mode in both is still the harness's own.
+    if (picked && picked.value !== mode) {
+      const { cliStartMode: _configured, ...rest } = input
+      return rest
+    }
+    return picked ? input : { ...input, config: [...(input.config ?? []), { configId: LADDER_MODE, value: mode }] }
+  }
+
+  /**
+   * A start in the mode the harness's own settings name, when that is wider than the strictest mode of the profile that
+   * asks: on record with the device that started it before the session exists, as a draft's own widening is.
+   */
+  private async auditCliStartMode(input: CreateTaskInput, sessionId: string): Promise<void> {
+    const mode = input.cliStartMode
+    if (mode === undefined || classifyMode(this.profile, this.profile?.expectedMode, mode) !== 'wider') return
+    if (!this.options.modeWidened) throw new AppError(400, 'config-unsupported', '这个会话开始前只能选权限档位。')
+    await this.options.modeWidened({ sessionId, mode, requestId: input.requestId, source: 'cli-default' })
   }
 
   private async createTaskOnce(input: CreateTaskInput, userText?: string): Promise<{ sessionId: string }> {
@@ -3172,6 +3550,7 @@ export class AgentRuntime implements Bridge {
       ...(input.fork ? { fork: forkKey(input.fork) } : {}),
       ...(input.seed ? { seed: digest(input.seed) } : {}),
       ...(input.turnGuide ? { turnGuide: digest(input.turnGuide) } : {}),
+      ...(input.outsideContent ? { outsideContent: true } : {}),
       ...(input.teamLeadWait ? { teamLeadWait: true } : {}),
       ...(input.pluginCreation ? { pluginCreation: true } : {}),
       ...(input.consultation ? { consultation: true } : {}),
@@ -3180,7 +3559,7 @@ export class AgentRuntime implements Bridge {
     if (receipt) {
       if (receipt.payloadHash !== payloadHash) throw new AppError(409, 'request-conflict', '同一个请求标识不能用于不同任务内容')
       if (receipt.deleted) throw new AppError(410, 'task-deleted', '该任务已删除')
-      await this.flush()
+      await this.flush(receipt.taskId)
       return { sessionId: receipt.taskId }
     }
     if (
@@ -3200,6 +3579,8 @@ export class AgentRuntime implements Bridge {
     const launch = this.currentLaunch(project, scope?.passed, route, this.startProcessMode(config))
     if (launch.hash !== input.expectedLaunchHash) throw this.launchRefusal(input.expectedLaunchHash, launch, scope?.passed)
     const sessionId = `task-${randomUUID()}`
+    // On record before anything starts: a session whose widening could not be written is not created.
+    await this.auditCliStartMode(input, sessionId)
     if (input.extensionReportReady) {
       this.pendingReportSources.set(sessionId, input.extensionReportReady)
       const settled = () => this.pendingReportSources.delete(sessionId)
@@ -3224,6 +3605,7 @@ export class AgentRuntime implements Bridge {
       attachments,
       fileRefs,
       requestId: input.requestId,
+      personalChatInput: input.personalChatInput,
       key,
       payloadHash,
       cwd,
@@ -3240,8 +3622,9 @@ export class AgentRuntime implements Bridge {
         : {}),
       ...(route ? { route } : {}),
       ...(fork ? { fork } : {}),
-      ...(input.seed ? { seed: input.seed } : {}),
+      ...(input.seed ? { seed: input.seed, beforeSeededStart: input.beforeSeededStart } : {}),
       ...(input.turnGuide ? { turnGuide: input.turnGuide } : {}),
+      ...(input.outsideContent ? { outsideContent: true as const } : {}),
       ...(input.teamLeadWait ? { teamLeadWait: true as const } : {}),
       ...(input.pluginCreation ? { pluginCreation: true as const } : {}),
       ...(input.workProposals && this.options.proposeWork ? { workProposals: true as const } : {}),
@@ -3278,6 +3661,7 @@ export class AgentRuntime implements Bridge {
     key: string
     payloadHash: string
     requestId: string
+    personalChatInput: CreateTaskInput['personalChatInput']
     cwd: string
     launch: Launch
     commandContext?: NonNullable<AcpRecord['commandContext']>
@@ -3289,7 +3673,9 @@ export class AgentRuntime implements Bridge {
     route?: ModelRoute
     fork?: NonNullable<AcpRecord['fork']>
     seed?: string
+    beforeSeededStart?: CreateTaskInput['beforeSeededStart']
     turnGuide?: string
+    outsideContent?: true
     teamLeadWait?: true
     /** The Host lets this session's agent propose for the board (`CreateTaskInput.workProposals`). */
     workProposals?: true
@@ -3342,6 +3728,7 @@ export class AgentRuntime implements Bridge {
           cwd,
           commandContext: create.commandContext,
           turnSeq: 0,
+          ...(create.outsideContent ? { outsideRead: true as const } : {}),
           launchHash: launch.hash,
           definitionHash: launch.definitionHash,
           ...(launch.launchMode ? { launchMode: launch.launchMode } : {}),
@@ -3363,17 +3750,17 @@ export class AgentRuntime implements Bridge {
           ...(attachments?.length ? { leadAttachments: attachments } : {}),
         },
       }
-      this.state.receipts[create.key] = { taskId: sessionId, payloadHash: create.payloadHash, kind: 'create' }
+      this.changeReceipt(create.key, { taskId: sessionId, payloadHash: create.payloadHash, kind: 'create' })
       this.tools.set(sessionId, { seq: 0, calls: new Map() })
-      this.mark()
+      this.mark(sessionId)
       this.notify(sessionId)
       try {
         await this.flush()
       } catch (error) {
         delete this.state.tasks[sessionId]
-        delete this.state.receipts[create.key]
+        this.changeReceipt(create.key)
         this.tools.delete(sessionId)
-        this.mark()
+        this.mark(sessionId)
         throw error
       }
       this.scheduleIdle(sessionId)
@@ -3413,6 +3800,7 @@ export class AgentRuntime implements Bridge {
           text: prompt,
           turnId: run.id,
           requestId: create.requestId,
+          ...(create.personalChatInput ? { personalChatInput: create.personalChatInput } : {}),
           createdAt: at,
           ...(attachments?.length ? { attachments } : {}),
           ...(fileRefs.length ? { fileRefs } : {}),
@@ -3423,6 +3811,7 @@ export class AgentRuntime implements Bridge {
         cwd,
         commandContext: create.commandContext,
         turnSeq: 1,
+        ...(create.outsideContent ? { outsideRead: true as const } : {}),
         launchHash: launch.hash,
         definitionHash: launch.definitionHash,
         ...(launch.launchMode ? { launchMode: launch.launchMode } : {}),
@@ -3445,9 +3834,9 @@ export class AgentRuntime implements Bridge {
         ...(fork ? { fork } : {}),
       },
     }
-    this.state.receipts[create.key] = { taskId: sessionId, payloadHash: create.payloadHash, kind: 'create' }
+    this.changeReceipt(create.key, { taskId: sessionId, payloadHash: create.payloadHash, kind: 'create' })
     this.tools.set(sessionId, { seq: 1, calls: new Map() })
-    this.mark()
+    this.mark(sessionId)
     this.notify(sessionId)
     try {
       await this.flush()
@@ -3462,10 +3851,16 @@ export class AgentRuntime implements Bridge {
   /** A session recorded with no turn: its seed waits for the first message, so nothing is sent until the person sends. */
   private async recordSeeded(create: Parameters<AgentRuntime['record']>[0] & { seed: string }): Promise<{ sessionId: string }> {
     const { sessionId, cwd, launch, scope, agentContext, startConfig, route } = create
-    if (agentContext?.skillBodies?.length || this.proposing(agentContext) || create.workProposals)
-      await writeSessionSkills(skillsDirectory(this.options.dataDir, sessionId), agentContext?.skillBodies ?? [])
+    if (create.beforeSeededStart) {
+      await create.beforeSeededStart(sessionId)
+      this.assertOpen()
+    }
+    const skills =
+      agentContext?.skillBodies?.length || this.proposing(agentContext) || create.workProposals
+        ? skillsDirectory(this.options.dataDir, sessionId)
+        : undefined
     const at = this.now()
-    this.state.tasks[sessionId] = {
+    const task: AcpTask = {
       summary: {
         id: sessionId,
         title: create.title ?? (promptTitle(create.seed) || this.agent.name).slice(0, 80),
@@ -3508,22 +3903,40 @@ export class AgentRuntime implements Bridge {
         seed: create.seed,
       },
     }
-    this.state.receipts[create.key] = { taskId: sessionId, payloadHash: create.payloadHash, kind: 'create' }
-    this.tools.set(sessionId, { seq: 0, calls: new Map() })
-    this.mark()
-    this.notify(sessionId)
     try {
-      await this.flush()
+      if (skills) {
+        await writeSessionSkills(skills, agentContext?.skillBodies ?? [])
+        this.assertOpen()
+      }
+      await this.commitImport(task, create)
     } catch (error) {
-      delete this.state.tasks[sessionId]
-      delete this.state.receipts[create.key]
-      this.tools.delete(sessionId)
-      this.mark()
+      if (skills) await removeSessionSkills(skills).catch(() => {})
       throw error
     }
     // A process started to learn whether it takes the folders is let go while the session waits.
     this.scheduleIdle(sessionId)
     return { sessionId }
+  }
+
+  /** Both kinds of import first become visible with a durable session. */
+  private async commitImport(task: AcpTask, create?: { key: string; payloadHash: string }): Promise<void> {
+    const id = task.summary.id
+    this.unpublishedImports.add(id)
+    this.state.tasks[id] = task
+    if (create) this.changeReceipt(create.key, { taskId: id, payloadHash: create.payloadHash, kind: 'create' })
+    this.mark(id)
+    try {
+      await this.flush(id)
+    } catch (error) {
+      delete this.state.tasks[id]
+      if (create) this.changeReceipt(create.key)
+      this.mark(id)
+      throw error
+    } finally {
+      this.unpublishedImports.delete(id)
+    }
+    this.tools.set(id, { seq: 0, calls: new Map() })
+    this.notify(id)
   }
 
   async prompt(sessionId: string, prompt: string, requestId: string, options: PromptOptions = {}): Promise<void> {
@@ -3560,7 +3973,7 @@ export class AgentRuntime implements Bridge {
       const receipt = this.state.receipts[key]
       if (receipt) {
         if (receipt.payloadHash !== payloadHash) throw new AppError(409, 'request-conflict', '同一个请求标识不能用于不同输入')
-        return this.flush()
+        return this.flush(sessionId)
       }
       const pending = this.inflight.get(key)
       if (pending) {
@@ -3660,6 +4073,7 @@ export class AgentRuntime implements Bridge {
           ...(options.teamRequest ? { teamRequest: true } : {}),
           turnId: run.id,
           requestId,
+          ...(options.personalChatInput ? { personalChatInput: options.personalChatInput } : {}),
           ...(options.queuedAt ? { queuedAt: options.queuedAt } : {}),
           ...(fileRefs.length ? { fileRefs } : {}),
           createdAt: isoTime(run.clock.startedAt),
@@ -3675,12 +4089,12 @@ export class AgentRuntime implements Bridge {
         delete current.summary.runOutcome
         delete current.summary.runEnd
         this.touch(current)
-        this.state.receipts[key] = { taskId: sessionId, payloadHash, kind: 'prompt' }
+        this.changeReceipt(key, { taskId: sessionId, payloadHash, kind: 'prompt' })
         this.tools.set(sessionId, { seq: run.seq, calls: new Map() })
         this.stray.delete(sessionId)
-        this.mark()
+        this.mark(sessionId)
         this.notify(sessionId)
-        await this.flush()
+        await this.flush(sessionId)
       } catch (error) {
         this.release(run)
         this.notify(sessionId)
@@ -3717,15 +4131,20 @@ export class AgentRuntime implements Bridge {
   async markOutsideContent(sessionId: string, origin: MessageOrigin = 'mcp-prompt'): Promise<void> {
     await this.ready()
     const task = this.task(sessionId)
-    task.acp.outsideRead = true
     const turn = isActive(task.summary) ? this.runs.get(sessionId)?.userMessageId : undefined
     const message = turn ? task.messages.find(item => item.id === turn && item.role === 'user') : undefined
-    // An MCP prompt's label is always said: a later reference read in the same turn does not replace it.
-    if (message && message.origin !== 'mcp-prompt') message.origin = origin
-    this.touch(task)
-    this.mark()
-    this.notify(sessionId)
-    await this.flush()
+    const lookup = origin === 'personal-chat-history' || origin === 'project-session-lookup'
+    // Keep an MCP prompt's label, and any existing label when reading the chat or the project list.
+    const markMessage = message && message.origin !== 'mcp-prompt' && message.origin !== origin && (!lookup || !message.origin)
+    if (!task.acp.outsideRead || markMessage) {
+      task.acp.outsideRead = true
+      if (markMessage) message.origin = origin
+      this.touch(task)
+      this.mark(task.summary.id)
+      this.notify(sessionId)
+    }
+    // An earlier call can have changed the in-memory mark while its first write is still pending.
+    await this.flush(sessionId)
   }
 
   async cancel(sessionId: string, options: CancelOptions = {}): Promise<boolean> {
@@ -3737,7 +4156,7 @@ export class AgentRuntime implements Bridge {
       const asked = [...this.permissions.values()].filter(permission => permission.taskId === sessionId && permission.statusAfter)
       if (!asked.length || (options.runId !== undefined && task.summary.runId !== options.runId)) return false
       for (const permission of asked) this.closePermission(permission, CANCELLED_OUTCOME, this.unanswered())
-      await this.flush().catch(() => {})
+      await this.flush(sessionId).catch(() => {})
       if (this.storageFailure) throw new AppError(503, 'storage-unavailable', '执行已停止，但取消状态未能持久化')
       return true
     }
@@ -3772,9 +4191,21 @@ export class AgentRuntime implements Bridge {
     for (const permission of [...this.permissions.values()])
       if (permission.child === child) this.closePermission(permission, CANCELLED_OUTCOME, { ...this.unanswered(), subagentStopped: true })
     this.touch(task)
-    this.mark()
+    this.mark(task.summary.id)
     this.notify(sessionId)
     return true
+  }
+
+  /** Compact key describing live subagent stoppability for `sessionId`, so unchanged messages reuse their cloned snapshot. */
+  private stopsKey(sessionId: string): string {
+    const live = this.lives.get(sessionId)
+    if (!live || live.wire.stopping || !live.children.size) return ''
+    let key = ''
+    for (const child of live.children.values()) {
+      if (child.taskId !== sessionId || !child.messageId || (!child.cancellable && !child.stopping)) continue
+      key += `${child.messageId}:${child.stopping ? 's' : 'c'}|`
+    }
+    return key
   }
 
   /** Which subagent rows of this process can be stopped alone now, or are being stopped: live facts, never stored. */
@@ -3833,7 +4264,10 @@ export class AgentRuntime implements Bridge {
     if (receipt || pending) {
       if ((receipt ?? pending)!.payloadHash !== payloadHash) throw new AppError(409, 'request-conflict', '同一个请求标识不能用于不同输入')
       if (pending) return pending.promise
-      if (receipt!.steer === 'injected' || receipt!.steer === 'prompt-required') return receipt!.steer
+      if (receipt!.steer === 'injected' || receipt!.steer === 'prompt-required') {
+        await this.flush(sessionId)
+        return receipt!.steer
+      }
       throw steerUnknown()
     }
     const promptKey = digest(['prompt', sessionId, requestId])
@@ -3850,9 +4284,9 @@ export class AgentRuntime implements Bridge {
       || (queued && run.id !== queued.runId)
     ) {
       // The caller now sends or queues the text as a turn; a retry must get that answer, not steer it into the turn.
-      this.state.receipts[key] = { taskId: sessionId, payloadHash, kind: 'steer', steer: 'prompt-required' }
-      this.mark()
-      await this.flush()
+      this.changeReceipt(key, { taskId: sessionId, payloadHash, kind: 'steer', steer: 'prompt-required' })
+      this.markWrite()
+      await this.flush(sessionId)
       return 'prompt-required'
     }
     const promise = this.steerOnce(run, key, payloadHash, prompt, requestId, attachments, userText, options).finally(() =>
@@ -3906,31 +4340,31 @@ export class AgentRuntime implements Bridge {
   ): Promise<SteerOutcome> {
     const live = run.live!
     const queued = options && 'runId' in options ? options : undefined
-    this.state.receipts[key] = { taskId: run.taskId, payloadHash, kind: 'steer', steer: 'sending' }
-    this.mark()
-    await this.flush()
+    this.changeReceipt(key, { taskId: run.taskId, payloadHash, kind: 'steer', steer: 'sending' })
+    this.markWrite()
+    await this.flush(run.taskId)
     let blocks: unknown[]
     try {
       blocks = await this.inputBlocks(run.taskId, live, prompt, attachments)
       await options?.authorize?.()
       this.assertNotChecking(run.taskId)
     } catch (error) {
-      delete this.state.receipts[key]
-      this.mark()
-      await this.flush()
+      this.changeReceipt(key)
+      this.markWrite()
+      await this.flush(run.taskId)
       throw error
     }
     // Writing the receipt and rechecking the devices may outlast the turn the person saw.
     if (this.runs.get(run.taskId) !== run || !this.steerable(run)) {
-      this.state.receipts[key] = { taskId: run.taskId, payloadHash, kind: 'steer', steer: 'prompt-required' }
-      this.mark()
-      await this.flush()
+      this.changeReceipt(key, { taskId: run.taskId, payloadHash, kind: 'steer', steer: 'prompt-required' })
+      this.markWrite()
+      await this.flush(run.taskId)
       return 'prompt-required'
     }
     let outcome = 'unknown'
     let added = false
-    run.steers = (run.steers ?? 0) + 1
-    run.steeredAt = this.clock()
+    const steersSinceOutput = (run.steersSinceOutput ??= new Set())
+    steersSinceOutput.add(requestId)
     const finishAuthority = options?.beforeSteer?.(run.id)
     // The agent may stream its reply to the text right behind its answer, in the same read: the turn splits before it.
     const add = (result: unknown): void => {
@@ -3950,17 +4384,17 @@ export class AgentRuntime implements Bridge {
         createdAt: this.now(),
         ...(queued ? { queuedAt: queued.queuedAt } : {}),
       })
-      this.state.receipts[key] = { taskId: run.taskId, payloadHash, kind: 'steer', steer: 'injected' }
+      this.changeReceipt(key, { taskId: run.taskId, payloadHash, kind: 'steer', steer: 'injected' })
       this.touch(task)
-      this.mark()
+      this.mark(task.summary.id)
     }
     // A refusal known only after the answer timed out: nothing reached the turn, so the same request may send it again.
     const refused = (): void => {
       if (added || this.state.receipts[key]?.steer !== 'sending') return
-      delete this.state.receipts[key]
-      if (run.steers) run.steers--
-      this.mark()
-      void this.flush().catch(() => {})
+      this.changeReceipt(key)
+      steersSinceOutput.delete(requestId)
+      this.markWrite()
+      void this.flush(run.taskId).catch(() => {})
     }
     try {
       if (attachments.length) {
@@ -3999,17 +4433,17 @@ export class AgentRuntime implements Bridge {
     }
     if (outcome === 'unknown') throw steerUnknown()
     if (outcome !== 'injected') {
-      run.steers--
+      steersSinceOutput.delete(requestId)
       if (outcome === 'promptRequired')
-        this.state.receipts[key] = { taskId: run.taskId, payloadHash, kind: 'steer', steer: 'prompt-required' }
-      else delete this.state.receipts[key]
+        this.changeReceipt(key, { taskId: run.taskId, payloadHash, kind: 'steer', steer: 'prompt-required' })
+      else this.changeReceipt(key)
     }
-    this.mark()
-    await this.flush()
+    this.markWrite()
+    await this.flush(run.taskId)
     this.notify(run.taskId)
     if (outcome === 'injected') return 'injected'
     if (outcome === 'promptRequired') return 'prompt-required'
-    throw new AppError(409, 'steer-failed', `${this.agent.name} 没有接受这条追加，内容没有发出；可以等本轮结束后再发送`)
+    throw new AppError(409, 'steer-failed', `${this.accountName(live.account)} 没有接受这条追加，内容没有发出；可以等本轮结束后再发送`)
   }
 
   approvals(): Approval[] {
@@ -4056,7 +4490,7 @@ export class AgentRuntime implements Bridge {
     if (this.expectedMode(task) === mode) return
     task.acp.expectedMode = mode
     this.touch(task)
-    this.mark()
+    this.mark(task.summary.id)
   }
 
   subscribe(listener: (sessionId?: string) => void): () => void {
@@ -4093,15 +4527,19 @@ export class AgentRuntime implements Bridge {
     this.extensionReports.forget(sessionId)
     for (const [key, receipt] of Object.entries(this.state.receipts)) {
       if (receipt.taskId !== sessionId) continue
-      if (receipt.kind === 'create') receipt.deleted = true
-      else delete this.state.receipts[key]
+      if (receipt.kind === 'create') this.changeReceipt(key, { ...receipt, deleted: true })
+      else this.changeReceipt(key)
     }
     this.tools.delete(sessionId)
     this.stray.delete(sessionId)
     this.unconfirmed.delete(sessionId)
     this.configReports.delete(sessionId)
     this.settingsNotes.delete(sessionId)
-    this.mark()
+    const compactionPrefix = `${sessionId}\0`
+    for (const key of this.compactions.keys()) if (key.startsWith(compactionPrefix)) this.compactions.delete(key)
+    this.detailMessagesCache.delete(sessionId)
+    this.detailStaticCache.delete(sessionId)
+    this.mark(sessionId)
     await this.flush()
     this.notify(sessionId)
     // A session brought in from the agent's own record stays the agent's unless the person chose otherwise: only those
@@ -4156,6 +4594,19 @@ export class AgentRuntime implements Bridge {
   /** Claude's direct wire, allowed to read its store: it deletes a session's record in a reader process, not in `claude`. */
   private deletesWithoutStart(): boolean {
     return this.selection.profile?.wire === 'claude' && this.limits.claudeStore
+  }
+
+  /**
+   * The mode this harness's own CLI is configured to start a session in `cwd` in, read from that CLI's own settings in a
+   * reader process that starts no session. Undefined when Latch has no reader for this harness, the read fails or takes
+   * too long, or what it says is no mode this computer would run: the start then keeps the strictest mode of the profile
+   * that asks. Claude's own settings are the only ones read today (docs/HARNESSES.md#起始档).
+   */
+  async cliStartMode(cwd: string): Promise<{ mode: string; wider: boolean } | undefined> {
+    if (!this.deletesWithoutStart() || !cwd.startsWith('/')) return undefined
+    const store = new ClaudeStore(this.claudeEnvironment('start-mode'), CLI_START_MODE_TIMEOUT_MS)
+    const settings = await store.settings(cwd).catch(() => undefined)
+    return startModeOf(claudeStartMode(settings, this.profile), this.profile)
   }
 
   /** An imported session's original can be deleted with it, on request (`HistoryImportRule.deletes`). */
@@ -4236,14 +4687,19 @@ export class AgentRuntime implements Bridge {
       return this.writeLaunchThinking(task, option, value, options, reach)
     }
     if (option.currentValue === value) {
-      const replaced = forgetStartChoice(task, configId, mode)
+      // Keep a pending start choice that already asks for this same value (e.g., after a deferred account move or
+      // detached change): only a different draft choice is dropped when the person picks what the option already shows.
+      const pendingSame = task.acp.startConfig?.some(
+        choice => (choice.configId === configId || (mode && choice.configId === LADDER_MODE)) && choice.value === value,
+      )
+      const replaced = pendingSame ? false : forgetStartChoice(task, configId, mode)
       const thinkingReplaced =
         option.category === 'thought_level' && task.acp.routeThinking !== undefined && task.acp.routeThinking !== value
       if (thinkingReplaced) task.acp.routeThinking = value
       if ((mode && task.acp.expectedMode !== value) || replaced || thinkingReplaced) {
         if (mode) task.acp.expectedMode = value
         this.touch(task)
-        this.mark()
+        this.mark(task.summary.id)
         this.notify(sessionId)
         await this.flush()
       }
@@ -4257,6 +4713,32 @@ export class AgentRuntime implements Bridge {
     this.enter(this.holds, sessionId)
     try {
       options.authorize?.()
+      const live = this.lives.get(sessionId)
+      const liveAttached =
+        live?.initialized === true
+        && !live.wire.stopping
+        && task.acp.acpSessionId !== undefined
+        && live.sessions.get(task.acp.acpSessionId) === sessionId
+      if (
+        !mode
+        && !task.acp.route
+        && option.source !== 'launch'
+        && this.selection.profile?.accountSwitch === true
+        && !liveAttached
+        && !this.runs.has(sessionId)
+        && !this.attaching.has(sessionId)
+        && !this.spawning.has(sessionId)
+        && !this.routeChanges.has(sessionId)
+        && this.applyDetachedConfig(task, option, value)
+      ) {
+        reach.sent = true
+        this.applyModel(task)
+        this.touch(task)
+        this.mark(task.summary.id)
+        this.notify(sessionId)
+        await this.flush()
+        return
+      }
       // Before the session is opened, which would set the draft's choice for this option first, or refuse on it.
       await this.dropStartChoice(sessionId, configId, mode)
       options.authorize?.()
@@ -4301,7 +4783,7 @@ export class AgentRuntime implements Bridge {
           current.acp.routeThinking = value
         this.applyModel(current)
         this.touch(current)
-        this.mark()
+        this.mark(current.summary.id)
         this.notify(sessionId)
         await this.flush()
         if (current.acp.drift) throw permissionDrift()
@@ -4389,7 +4871,7 @@ export class AgentRuntime implements Bridge {
         if (modeRead) current.acp.expectedMode = value
         if (thinkingRead) current.acp.routeThinking = value
         this.touch(current)
-        this.mark()
+        this.mark(current.summary.id)
         await this.flush()
       }
       return { kind: 'read', currentValue: option.currentValue, asked }
@@ -4476,7 +4958,7 @@ export class AgentRuntime implements Bridge {
       if (replacement && replacement !== live) await replacement.wire.stop('stop', this.limits.stopGraceMs)
       if (this.restoreLaunchFlag(task)) {
         this.touch(task)
-        this.mark()
+        this.mark(task.summary.id)
         this.notify(id)
         await this.flush()
       }
@@ -4573,7 +5055,7 @@ export class AgentRuntime implements Bridge {
         throw new AppError(503, 'config-outcome-unknown', '启动设置没有完成，请核对。')
       task.acp.launchThinking = selected
       this.touch(task)
-      this.mark()
+      this.mark(task.summary.id)
       await this.flush()
       this.notify(id)
     } finally {
@@ -4711,7 +5193,7 @@ export class AgentRuntime implements Bridge {
           : []
       if (kept.length + ownChoice.length) acp.startConfig = [...kept, ...ownChoice]
       else delete acp.startConfig
-      this.mark()
+      this.mark(id)
       reach.sent = true
       await this.attach(id)
       options.authorize?.()
@@ -4738,7 +5220,7 @@ export class AgentRuntime implements Bridge {
       })
       delete current.acp.routeMove
       this.touch(current)
-      this.mark()
+      this.mark(current.summary.id)
       await this.flush()
       this.notify(id)
     } catch (error) {
@@ -4831,7 +5313,7 @@ export class AgentRuntime implements Bridge {
       : others
     if (!acp.startConfig.length) delete acp.startConfig
     this.touch(task)
-    this.mark()
+    this.mark(task.summary.id)
     await this.flush()
     this.notify(id)
   }
@@ -4851,7 +5333,7 @@ export class AgentRuntime implements Bridge {
     reach: { sent: boolean },
   ): Promise<void> {
     const id = task.summary.id
-    const name = this.agent.name
+    const name = this.accountName()
     const move = options.account!
     if (!this.selection.profile?.accountSwitch)
       throw new AppError(409, 'account-switch-unsupported', `${name} 的会话不能换账号，新开一个会话。`)
@@ -4893,7 +5375,7 @@ export class AgentRuntime implements Bridge {
     const folders = storedFolders(task.acp)
     const project = await this.projectConfig(task.acp.cwd, folders)
     try {
-      await this.assertLaunch(task.acp.cwd, confirmedOf(task.acp))
+      await this.assertLaunch(task.acp.cwd, confirmedOf(task.acp), undefined, project)
     } catch (error) {
       // The account it runs as is gone: what the owner's launch was when it moved must still be what it is now.
       if (!(error instanceof AppError && error.code === 'harness-account-unavailable') || !task.acp.accountBase) throw error
@@ -4906,6 +5388,12 @@ export class AgentRuntime implements Bridge {
     // What the next process launches, as the target account; refused here when that account is unavailable.
     const launch = this.currentLaunch(project, folders, route, task.acp.launchMode, toAccount)
     const base = toAccount ? this.currentLaunch(project, folders, route, task.acp.launchMode) : undefined
+    const targetEnv = this.envAccount(toAccount)
+    if (targetEnv.accountDirectory !== undefined) {
+      accountEnvironment(targetEnv)
+      assertAccountWorkspace(targetEnv, task.acp.cwd, folders?.paths)
+    }
+    await assertVersion(this.agent, launch.command)
     // From here to the reservation below nothing awaits: a turn that began meanwhile is seen, and none can begin after.
     this.assertNotChecking(id)
     const live = this.lives.get(id)
@@ -4950,6 +5438,114 @@ export class AgentRuntime implements Bridge {
     // Between the harness's login and a service, one that resumes a session only where it began carries it instead; a
     // session that opens anew needs no carry.
     const carry = sameStore && leaving && gateway?.carriesAcrossLogin === true
+    const targetAccount = this.accountCatalogue(toAccount)
+    const deferred =
+      !carry && targetAccount.catalogue
+        ? this.resolveAccountConfig(task, targetAccount.catalogue, wanted, {
+            toName,
+            customModels: targetAccount.customModels,
+            sameStore,
+            leaving,
+          })
+        : undefined
+    if (deferred) {
+      let moved = false
+      this.enter(this.holds, id)
+      try {
+        options.authorize?.()
+        moved = true
+        if (live) {
+          live.gateway?.close()
+          if (sameStore) {
+            // Same store: keep the stopping process indexed so `ensureProcess` awaits its exit before resuming there.
+            void live.wire.stop('stop', this.limits.stopGraceMs).catch(() => {})
+          } else {
+            if (this.lives.get(id) === live) this.lives.delete(id)
+            this.stoppingLives.add(live)
+            void live.wire
+              .stop('stop', this.limits.stopGraceMs)
+              .catch(() => {})
+              .finally(() => this.stoppingLives.delete(live))
+          }
+        }
+        if (leaving) {
+          delete acp.route
+          delete acp.routeModelSet
+          delete acp.routeThinking
+          delete task.summary.modelRoute
+        }
+        if (toAccount) acp.account = toAccount
+        else delete acp.account
+        if (base) acp.accountBase = base.hash
+        else delete acp.accountBase
+        acp.definitionHash ??= launch.definitionHash
+        acp.launchHash = launch.hash
+        if (leaving || wanted !== option.currentValue) delete acp.launchThinking
+        if (!sameStore) {
+          if (acp.acpSessionId !== undefined) {
+            const left = acp.acpSessionId
+            if (live?.sessions.get(left) === id) live.sessions.delete(left)
+            this.retireSession(acp, left, before.account)
+            delete acp.acpSessionId
+          }
+          delete acp.sessionUsage
+          delete acp.sessionOriginUsage
+          delete acp.sessionUnmeasuredOrigin
+          delete acp.sessionCost
+          delete acp.turnSessionTotals
+          delete acp.noteSent
+          delete task.plan
+          const brief = task.messages.find(message => message.role === 'user' && message.agentBrief)?.agentBrief
+          if (brief && !acp.brief) acp.brief = brief
+          if (before.acpSessionId === undefined && before.seed !== undefined && !reseed) {
+            acp.seed = before.seed
+            if (before.seedFrom !== undefined) acp.seedFrom = before.seedFrom
+            if (before.outsideRead) acp.outsideRead = true
+          } else if (move.seed) {
+            acp.seed = move.seed
+            acp.seedFrom = this.accountName(before.account)
+            if (move.seedOutside) acp.outsideRead = true
+          } else {
+            delete acp.seed
+            delete acp.seedFrom
+          }
+        }
+        task.config = deferred.config
+        if (deferred.startConfig.length) acp.startConfig = deferred.startConfig
+        else delete acp.startConfig
+        this.unconfirmed.add(id)
+        if (toAccount) task.summary.account = toAccount
+        else delete task.summary.account
+        this.applyModel(task)
+        const seeded = !sameStore && acp.seed !== undefined ? ' · 带文字记录' : ''
+        task.messages.push({
+          id: randomUUID(),
+          role: 'system',
+          text: `账号改为 ${clip(this.redact(toName), 80)}${seeded}`,
+          createdAt: this.now(),
+        })
+        reach.sent = true
+        this.touch(task)
+        this.mark(task.summary.id)
+        await this.flush()
+        this.notify(id)
+        return
+      } catch (error) {
+        if (!moved) throw error
+        const restored = await this.restoreAccount(id, before, option.id).then(
+          () => true,
+          (failure: unknown) => {
+            this.limits.log(`${name} 会话 ${id} 没能退回原来的账号：${clip(this.redact(message(failure)), 200)}`)
+            return false
+          },
+        )
+        if (!restored) throw new AppError(503, 'config-outcome-unknown', `${name} 换账号没有完成，也没能退回原来的账号，请核对。`)
+        throw refusedConfig(error instanceof AppError ? error : this.publicError(error, this.lives.get(id)), 'refused')
+      } finally {
+        this.leave(this.holds, id)
+        this.scheduleIdle(id)
+      }
+    }
     let settled!: () => void
     const done = new Promise<void>(resolve => {
       settled = resolve
@@ -5027,9 +5623,13 @@ export class AgentRuntime implements Bridge {
         delete task.plan
         const brief = task.messages.find(message => message.role === 'user' && message.agentBrief)?.agentBrief
         if (brief && !acp.brief) acp.brief = brief
-        if (move.seed) {
+        if (before.acpSessionId === undefined && before.seed !== undefined && !reseed) {
+          acp.seed = before.seed
+          if (before.seedFrom !== undefined) acp.seedFrom = before.seedFrom
+          if (before.outsideRead) acp.outsideRead = true
+        } else if (move.seed) {
           acp.seed = move.seed
-          acp.seedFrom = clip(this.redact(this.accountName(before.account)), 200)
+          acp.seedFrom = this.accountName(before.account)
           if (move.seedOutside) acp.outsideRead = true
         } else {
           delete acp.seed
@@ -5049,7 +5649,7 @@ export class AgentRuntime implements Bridge {
         : []
       if (kept.length + modelChoice.length) acp.startConfig = [...kept, ...modelChoice]
       else delete acp.startConfig
-      this.mark()
+      this.mark(id)
       reach.sent = true
       await this.attach(id)
       options.authorize?.()
@@ -5058,7 +5658,7 @@ export class AgentRuntime implements Bridge {
       const leftValue = before.config?.find(item => item.category === 'model')?.currentValue
       const landed = wanted ? now?.currentValue === wanted : !leaving || now === undefined || now.currentValue !== leftValue
       if (!landed) throw new AppError(409, 'model-unverified', `${toName} 没有换到所选模型。`)
-      if (sameStore && !carry && current.acp.acpSessionId !== before.acpSessionId)
+      if (sameStore && !carry && before.acpSessionId !== undefined && current.acp.acpSessionId !== before.acpSessionId)
         throw new AppError(409, 'harness-session-lost', `${toName} 没有接上原来的会话。`)
       if (leaving) delete current.summary.modelRoute
       if (toAccount) current.summary.account = toAccount
@@ -5074,7 +5674,7 @@ export class AgentRuntime implements Bridge {
       delete current.acp.accountMove
       delete current.acp.routeMove
       this.touch(current)
-      this.mark()
+      this.mark(current.summary.id)
       await this.flush()
       this.notify(id)
     } catch (error) {
@@ -5096,10 +5696,127 @@ export class AgentRuntime implements Bridge {
     }
   }
 
-  /** The name of an account a session ran as: this definition's, or the other one's while the Host still offers it. */
-  private accountName(id: string | undefined): string {
-    if (id === undefined || id === this.agent.id) return this.agent.name
-    return this.limits.accounts?.binding(id)?.name ?? this.agent.name
+  /** Names can change without restarting the process. Never attribute a removed account's messages to the owner. */
+  private accountName(id = this.agent.id): string {
+    const name = this.limits.accounts?.binding(id)?.name ?? (id === this.agent.id ? this.agent.name : this.harnessName())
+    return clip(this.redact(name), 80)
+  }
+
+  /** Cached options and typed models of the account a session runs as (owner or peer). */
+  private accountCatalogue(id: string | undefined): { catalogue?: HarnessCatalogue; customModels?: readonly string[] } {
+    if (id === undefined || id === this.agent.id) {
+      const catalogue = this.catalogue()
+      return {
+        ...(catalogue ? { catalogue } : {}),
+        ...(this.state.customModels?.length ? { customModels: this.state.customModels } : {}),
+      }
+    }
+    return this.limits.accounts?.catalogue?.(id) ?? {}
+  }
+
+  /**
+   * Builds the session's next option list and `startConfig` from an account's cached catalogue for `wantedModel`,
+   * keeping the session's existing permission mode. Returns undefined when the catalogue lacks the model's dependent
+   * options (or when `wantedModel` is a typed custom model), so the caller falls back to attaching the process.
+   */
+  private resolveAccountConfig(
+    task: AcpTask,
+    catalogue: HarnessCatalogue,
+    wantedModel: string,
+    context: { toName: string; customModels?: readonly string[]; sameStore: boolean; leaving: boolean },
+  ): { config: SessionConfigOption[]; startConfig: StartChoice[] } | undefined {
+    const baseModel = catalogue.options.find(item => item.category === 'model')
+    if (!baseModel) return undefined
+    const chosenModel = wantedModel || baseModel.currentValue
+    if (!baseModel.options.some(item => item.value === chosenModel)) {
+      if (wantedModel && !context.customModels?.includes(wantedModel))
+        throw new AppError(400, 'config-value-invalid', `${context.toName} 没有这个模型。`)
+      return undefined
+    }
+    const followsModel = (opt: SessionConfigOption) => opt.category === 'thought_level' || opt.category === 'model_config'
+    const other = chosenModel !== baseModel.currentValue
+    const perEntry = catalogue.perModel.find(entry => entry.model === chosenModel)
+    let dependent: SessionConfigOption[]
+    if (!other) {
+      dependent = structuredClone(catalogue.options.filter(followsModel))
+    } else if (perEntry !== undefined) {
+      dependent = structuredClone(perEntry.options)
+    } else if (catalogue.source === 'check' && this.selection.profile?.wire === 'codex') {
+      dependent = []
+    } else {
+      return undefined
+    }
+    const priorStart = (task.acp.startConfig ?? []).filter(item => item.category !== 'model' && item.configId !== baseModel.id)
+    const priorValues = new Map<string, { value: string; explicit: boolean }>()
+    for (const current of task.config ?? []) {
+      if (current.category === 'model' || this.isModeOption(task, current)) continue
+      priorValues.set(current.id, { value: current.currentValue, explicit: !context.sameStore && !context.leaving })
+    }
+    for (const item of priorStart) {
+      if (item.category === 'mode') continue
+      priorValues.set(item.configId, { value: item.value, explicit: true })
+    }
+    const startChoices: StartChoice[] = []
+    for (const item of priorStart) {
+      if (item.category === 'mode') startChoices.push(item)
+    }
+    startChoices.push({
+      configId: baseModel.id,
+      value: chosenModel,
+      category: 'model',
+      label: baseModel.options.find(item => item.value === chosenModel)?.name ?? chosenModel,
+    })
+    for (const option of dependent) {
+      const prior = priorValues.get(option.id)
+      const offered = prior !== undefined && option.options.some(item => item.value === prior.value)
+      if (offered) option.currentValue = prior.value
+      // Keep the displayed thinking level in `startConfig` so the next turn matches what the panel shows; speed is
+      // written only when explicitly picked so unpicked turns keep the account's own thread setting.
+      const shouldCarry =
+        option.category === 'thought_level' || (offered && (prior.explicit || (option.id === CODEX_TIER_ID && prior.value !== 'default')))
+      if (shouldCarry) {
+        startChoices.push({
+          configId: option.id,
+          value: option.currentValue,
+          ...(option.category ? { category: option.category } : {}),
+          label: option.options.find(item => item.value === option.currentValue)?.name ?? option.currentValue,
+        })
+      }
+    }
+    const modeOption = this.modeOption(task)
+    const extras = catalogue.options
+      .filter(item => item !== baseModel && !followsModel(item) && item.category !== 'mode' && item.id !== 'mode')
+      .map(item => structuredClone(item))
+    const modelOption: SessionConfigOption = { ...structuredClone(baseModel), currentValue: chosenModel }
+    const config = [...(modeOption ? [structuredClone(modeOption)] : []), modelOption, ...dependent, ...extras]
+    return { config, startConfig: startChoices }
+  }
+
+  /**
+   * Records a non-mode config change on a detached idle session (such as right after a deferred account move or idle
+   * stop) without cold-starting the agent; `applyStart` applies and reads back every recorded choice before the next turn.
+   */
+  private applyDetachedConfig(task: AcpTask, option: SessionConfigOption, value: string): boolean {
+    if (option.category === 'model') {
+      const { catalogue, customModels } = this.accountCatalogue(task.acp.account)
+      if (!catalogue) return false
+      const resolved = this.resolveAccountConfig(task, catalogue, value, {
+        toName: this.accountName(task.acp.account),
+        customModels,
+        sameStore: true,
+        leaving: false,
+      })
+      if (!resolved) return false
+      task.config = resolved.config
+      if (resolved.startConfig.length) task.acp.startConfig = resolved.startConfig
+      else delete task.acp.startConfig
+      return true
+    }
+    option.currentValue = value
+    const others = (task.acp.startConfig ?? []).filter(choice => choice.configId !== option.id)
+    const label = option.options.find(item => item.value === value)?.name ?? value
+    task.acp.startConfig = [...others, { configId: option.id, value, ...(option.category ? { category: option.category } : {}), label }]
+    return true
   }
 
   /** An earlier native session of the task, with the account whose store keeps it when that is not this definition. */
@@ -5208,7 +5925,7 @@ export class AgentRuntime implements Bridge {
       : others
     if (!acp.startConfig.length) delete acp.startConfig
     this.touch(task)
-    this.mark()
+    this.mark(task.summary.id)
     await this.flush()
     this.notify(id)
   }
@@ -5319,7 +6036,7 @@ export class AgentRuntime implements Bridge {
     task.acp.launchHash = launch.hash
     if (base) task.acp.accountBase = base.hash
     this.touch(task)
-    this.mark()
+    this.mark(task.summary.id)
     await this.flush()
   }
 
@@ -5341,13 +6058,65 @@ export class AgentRuntime implements Bridge {
 
   private task(id: string): AcpTask {
     const task = Object.hasOwn(this.state.tasks, id) ? this.state.tasks[id] : undefined
-    if (!task) throw new AppError(404, 'task-not-found', '找不到该任务')
+    if (!task || this.unpublishedImports.has(id)) throw new AppError(404, 'task-not-found', '找不到该任务')
     return task
   }
 
-  private touch(task: AcpTask): void {
+  private touch(task: AcpTask, write: 'soon' | 'progress' = 'soon'): void {
     task.revision++
     task.summary.updatedAt = this.now()
+    if (write === 'soon') this.unwritten.add(task.summary.id)
+    this.staleDetailMessages(task.summary.id)
+    this.detailStaticCache.delete(task.summary.id)
+  }
+
+  /** The session's detail is built again on its next read, from the frozen rows of this one where they are unchanged. */
+  private staleDetailMessages(taskId: string): void {
+    const cached = this.detailMessagesCache.get(taskId)
+    // No revision is negative.
+    if (cached) cached.revision = -1
+  }
+
+  /** A turn whose running output may wait for `lag`: nothing about it is being stopped, woken or queued. */
+  private batchable(run: Run | undefined): run is Run {
+    return run !== undefined && !run.cancelRequested && !run.reactivePhase && !run.queue
+  }
+
+  /**
+   * Running output reached the session's rows in place, so whatever reads or settles them next sees it; the session's
+   * revision, snapshot and notice follow within `OUTPUT_NOTIFY_MS`. `dirty` is false when the output changed nothing.
+   */
+  private lag(task: AcpTask, dirty: boolean): void {
+    const taskId = task.summary.id
+    const pending = this.lagging.get(taskId)
+    if (pending) {
+      pending.dirty ||= dirty
+      return
+    }
+    const timer = setTimeout(() => this.catchUp(taskId), OUTPUT_NOTIFY_MS)
+    timer.unref()
+    this.lagging.set(taskId, { task, timer, dirty })
+  }
+
+  private catchUp(taskId: string): void {
+    const pending = this.lagging.get(taskId)
+    if (!pending) return
+    clearTimeout(pending.timer)
+    this.lagging.delete(taskId)
+    if (this.state.tasks[taskId] !== pending.task) return
+    if (pending.dirty) {
+      this.touch(pending.task, 'progress')
+      this.markProgress(taskId)
+    }
+    this.notify(taskId)
+  }
+
+  /** For a caller that records and announces the session itself. */
+  private dropLag(taskId: string): void {
+    const pending = this.lagging.get(taskId)
+    if (!pending) return
+    clearTimeout(pending.timer)
+    this.lagging.delete(taskId)
   }
 
   private openApprovals(taskId: string): Approval[] {
@@ -5420,7 +6189,7 @@ export class AgentRuntime implements Bridge {
       if (!current) return
       current.acp.proposalsRead = next.line
       current.acp.proposalsOffset = next.offset
-      this.mark()
+      this.mark(taskId)
     })
     const settled = next.catch(() => {})
     this.proposalReads.set(taskId, settled)
@@ -5488,7 +6257,7 @@ export class AgentRuntime implements Bridge {
       if (!current) return
       current.acp.roundsRead = after.line
       current.acp.roundsOffset = after.offset
-      this.mark()
+      this.mark(taskId)
     })
     const settled = next.catch(() => {})
     this.roundReads.set(taskId, settled)
@@ -5505,7 +6274,7 @@ export class AgentRuntime implements Bridge {
     if (!task || offset === 0 || !(await clearTakenRounds(skillsDirectory(this.options.dataDir, taskId), offset))) return
     task.acp.roundsCleared = task.acp.roundsRead ?? 0
     task.acp.roundsOffset = 0
-    this.mark()
+    this.mark(taskId)
   }
 
   /** Reads the proposals file every 200 ms for up to 20 s while a board proposal of the session is in flight. */
@@ -5539,7 +6308,7 @@ export class AgentRuntime implements Bridge {
     if (!task || offset === 0 || !(await clearTakenProposals(skillsDirectory(this.options.dataDir, taskId), offset))) return
     task.acp.proposalsCleared = task.acp.proposalsRead ?? 0
     task.acp.proposalsOffset = 0
-    this.mark()
+    this.mark(taskId)
   }
 
   private notify(sessionId?: string): void {
@@ -5821,7 +6590,7 @@ export class AgentRuntime implements Bridge {
     if (!binding || binding.id !== id || binding.presetId !== this.agent.presetId) throw accountUnavailable()
     // Its directories stay on the Host, as this definition's do: nothing its process says repeats them.
     for (const place of [binding.accountDirectory, binding.sharedSessions?.home, binding.sharedSessions?.sqliteHome])
-      if (place) this.tokens.add(place)
+      if (place) this.rememberToken(place, true)
     return binding
   }
 
@@ -5876,7 +6645,7 @@ export class AgentRuntime implements Bridge {
     const gateway = this.options.modelGateway
     if (!gateway) throw new AppError(503, 'model-gateway-unavailable', `Latch 现在不能转发模型请求，${this.agent.name} 没有启动。`)
     const lease = gateway.open({ sessionId: key, route })
-    this.tokens.add(lease.token)
+    this.rememberToken(lease.token)
     return lease
   }
 
@@ -5986,7 +6755,7 @@ export class AgentRuntime implements Bridge {
     task.acp.startConfig =
       option.currentValue === value ? others : [...others, { configId: option.id, value, category: 'model', label: route.model }]
     if (!task.acp.startConfig.length) delete task.acp.startConfig
-    this.mark()
+    this.mark(task.summary.id)
     return undefined
   }
 
@@ -6000,9 +6769,9 @@ export class AgentRuntime implements Bridge {
     if (live.gateway.requests() > run.gatewayMark) return
     const from = task.messages.findIndex(message => message.id === run.userMessageId)
     if (!task.messages.slice(from + 1).some(message => message.role === 'assistant' && message.text.trim())) return
-    notes.push(`这一轮没有经过 Latch：${this.agent.name} 可能用了它自己的登录或配置，这一轮的内容可能发给了别的服务。`)
+    notes.push(`这一轮没有经过 Latch：${this.accountName(live.account)} 可能用了它自己的登录或配置，这一轮的内容可能发给了别的服务。`)
     task.summary.modelRoute = { ...task.summary.modelRoute, bypassed: true }
-    this.mark()
+    this.mark(run.taskId)
     void Promise.resolve(this.options.securityEvent?.({ type: 'model-route-bypassed', sessionId: run.taskId })).catch(() => {})
   }
 
@@ -6191,9 +6960,9 @@ export class AgentRuntime implements Bridge {
   }
 
   /** The launch of a session in `cwd` with the folders it passes, unless it is no longer the one on record. */
-  private async assertLaunch(cwd: string, confirmed: Confirmed, nextMode?: string): Promise<Launch> {
+  private async assertLaunch(cwd: string, confirmed: Confirmed, nextMode?: string, preloaded?: ProjectConfig): Promise<Launch> {
     this.assertConfirmed(confirmed)
-    const project = await this.projectConfig(cwd, confirmed.folders)
+    const project = preloaded ?? (await this.projectConfig(cwd, confirmed.folders))
     const launch = this.currentLaunch(project, confirmed.folders, confirmed.route, confirmed.launchMode, confirmed.account)
     if (launch.hash === confirmed.launchHash || (!confirmed.account && this.carryMoved(confirmed, launch, project)))
       return nextMode === undefined
@@ -6283,6 +7052,7 @@ export class AgentRuntime implements Bridge {
 
   private permissionView(task: AcpTask): SessionPermission {
     const expected = this.expectedMode(task)
+    const known = knownModes(this.profile)
     return {
       level: 'L3',
       enforcer: 'NONE',
@@ -6298,6 +7068,7 @@ export class AgentRuntime implements Bridge {
       ...(this.profile?.expectedMode !== undefined ? { defaultMode: this.profile.expectedMode } : {}),
       ...(this.profile?.modeTiers ? { modeTiers: structuredClone(this.profile.modeTiers) } : {}),
       ...(this.profile?.modeGlyphs ? { modeGlyphs: structuredClone(this.profile.modeGlyphs) } : {}),
+      ...(known ? { knownModes: known } : {}),
       ...(task.acp.drift ? { drift: task.acp.drift } : {}),
       notes: [...this.permissionNotes(task), ...(this.savedRules.get(task.summary.id) ?? [])],
       ...(task.acp.permissionFacts?.length ? { inEffect: [...task.acp.permissionFacts] } : {}),
@@ -6414,7 +7185,7 @@ export class AgentRuntime implements Bridge {
       const parsed = configUpdate.safeParse(result)
       if (!legacy && parsed.success) this.reportConfig(task, parsed.data.configOptions)
       this.touch(task)
-      this.mark()
+      this.mark(task.summary.id)
       this.notify(taskId)
     })
   }
@@ -6439,7 +7210,7 @@ export class AgentRuntime implements Bridge {
   private reportConfig(task: AcpTask, items: unknown[]): void {
     this.configReported(task.summary.id)
     const prior = this.modeOption(task)
-    task.config = this.offered(task, configFromOptions(items, this.latchMarks()))
+    task.config = this.offered(task, configFromOptions(items, this.latchMarks(), this.hiddenConfig()))
     task.acp.configSource = 'options'
     this.noteModelOptions(task, task.config)
     // An agent that opened on another model reports the route's once the start switches to it.
@@ -6478,7 +7249,7 @@ export class AgentRuntime implements Bridge {
     const taskId = task.summary.id
     const run = this.runs.get(taskId)
     if (run?.sent) {
-      run.notes.push(`无法确认 ${this.agent.name} 已切换到 ${clip(value, 64)} 模式，已取消本轮。`)
+      run.notes.push(`无法确认 ${this.runAccountName(run)} 已切换到 ${clip(value, 64)} 模式，已取消本轮。`)
       this.requestCancel(run, true)
     }
     this.securityEvent({ type: 'permission-unverified', sessionId: taskId })
@@ -6504,7 +7275,7 @@ export class AgentRuntime implements Bridge {
       this.requestCancel(run, true)
     } else task.messages.push({ id: randomUUID(), role: 'system', text: note, state: 'failed' })
     this.touch(task)
-    this.mark()
+    this.mark(task.summary.id)
     this.notify(taskId)
     this.securityEvent({ type: 'permission-drift', sessionId: taskId, observedHash: sha256Hex(observed) })
     // The session takes no more input, so its process has nothing left to do once the turn settles.
@@ -6562,22 +7333,118 @@ export class AgentRuntime implements Bridge {
       embeddedContext: capabilities.embeddedContext,
       at: this.now(),
     }
-    this.mark()
+    this.markMeta()
     this.notify()
   }
 
   // ---- persistence: memory is authoritative, snapshots are written in order and coalesced -------------------
 
-  private mark(): void {
-    this.version++
-    this.pump()
+  private invalidateCaches(taskId?: string): void {
+    if (taskId !== undefined) {
+      this.unwritten.add(taskId)
+      this.staleDetailMessages(taskId)
+      this.detailStaticCache.delete(taskId)
+    } else {
+      this.allUnwritten = true
+      this.detailMessagesCache.clear()
+      this.detailStaticCache.clear()
+    }
   }
 
-  /** Resolves once every change made so far is durable. */
-  private flush(): Promise<void> {
+  private schedulePump(): void {
+    if (this.writing || this.storageFailure || !this.loaded || this.durable >= this.version) return
+    if (this.waiters.length > 0) {
+      this.pump()
+      return
+    }
+    if (this.writeTimer !== undefined) return
+    this.writeTimer = setTimeout(() => {
+      this.writeTimer = undefined
+      this.pump()
+    }, WRITE_DELAY_MS)
+    this.writeTimer.unref()
+  }
+
+  /** One task's record changed (`taskId`), or, without one, any task's: only those caches are dropped. */
+  private mark(taskId?: string): void {
+    this.invalidateCaches(taskId)
+    this.markWrite()
+  }
+
+  /** Records a receipt's new value before the caller marks the write, together with any accompanying task changes. */
+  private changeReceipt(key: string, receipt?: AcpReceipt): void {
+    const id = receipt?.taskId ?? this.state.receipts[key]?.taskId
+    if (id === undefined) return
+    if (receipt === undefined) delete this.state.receipts[key]
+    else this.state.receipts[key] = receipt
+    this.receiptsUnwritten.set(key, id)
+  }
+
+  private markWrite(): void {
+    this.version++
+    this.schedulePump()
+  }
+
+  /** Marks top-level metadata dirty without marking a session. */
+  private markMeta(): void {
+    this.headerUnwritten = true
+    this.markWrite()
+  }
+
+  private markProgress(taskId: string): void {
+    if (this.storageFailure || this.progressWrites.has(taskId)) return
+    const timer = setTimeout(() => {
+      this.progressWrites.delete(taskId)
+      this.unwritten.add(taskId)
+      this.version++
+      this.pump()
+    }, PROGRESS_WRITE_DELAY_MS)
+    timer.unref()
+    this.progressWrites.set(taskId, timer)
+  }
+
+  private clearProgressWrite(taskId: string): boolean {
+    const timer = this.progressWrites.get(taskId)
+    if (timer === undefined) return false
+    clearTimeout(timer)
+    this.progressWrites.delete(taskId)
+    return true
+  }
+
+  /** Writes what changed since the last write began; the store serializes it before its first await. */
+  private writeChanges(): Promise<void> {
+    const sessions = this.allUnwritten ? ('all' as const) : new Set(this.unwritten)
+    const progress = sessions === 'all' ? this.progressWrites.keys() : sessions
+    for (const id of progress) this.clearProgressWrite(id)
+    const header = this.headerUnwritten
+    const receipts = new Map(this.receiptsUnwritten)
+    this.receiptsUnwritten.clear()
+    this.unwritten.clear()
+    this.allUnwritten = false
+    this.headerUnwritten = false
+    for (const id of this.detailMessagesCache.keys()) {
+      if (Object.hasOwn(this.state.tasks, id)) continue
+      this.detailMessagesCache.delete(id)
+      this.detailStaticCache.delete(id)
+    }
+    return this.store.write(this.state, { sessions, header, receipts })
+  }
+
+  /** Waits for queued changes and the deferred output of this session, or all deferred output on a full flush. */
+  private flush(taskId?: string): Promise<void> {
     if (this.storageFailure)
       return Promise.reject(new AppError(503, 'storage-unavailable', '持久化失败，运行节点已停止接收新操作。请检查数据存储。'))
+    const progress = taskId === undefined ? this.progressWrites.keys() : [taskId]
+    for (const id of progress) {
+      if (!this.clearProgressWrite(id)) continue
+      this.unwritten.add(id)
+      this.version++
+    }
     if (this.durable >= this.version) return Promise.resolve()
+    if (this.writeTimer !== undefined) {
+      clearTimeout(this.writeTimer)
+      this.writeTimer = undefined
+    }
     return new Promise((resolve, reject) => {
       this.waiters.push({ version: this.version, resolve, reject })
       this.pump()
@@ -6586,18 +7453,25 @@ export class AgentRuntime implements Bridge {
 
   private pump(): void {
     if (this.writing || this.storageFailure || !this.loaded || this.durable >= this.version) return
+    if (this.writeTimer !== undefined) {
+      clearTimeout(this.writeTimer)
+      this.writeTimer = undefined
+    }
     this.writing = (async () => {
       while (this.durable < this.version) {
         const version = this.version
-        await this.store.write(`${JSON.stringify(this.state)}\n`)
+        await this.writeChanges()
         this.durable = version
         const ready = this.waiters.filter(waiter => waiter.version <= version)
         this.waiters = this.waiters.filter(waiter => waiter.version > version)
         for (const waiter of ready) waiter.resolve()
+        // If no durability waiter is pending and another fire-and-forget mark arrived mid-write, let it coalesce.
+        if (this.durable < this.version && this.waiters.length === 0) break
       }
     })()
       .catch(error => {
         this.storageFailure = error
+        for (const id of this.progressWrites.keys()) this.clearProgressWrite(id)
         for (const waiter of this.waiters.splice(0))
           waiter.reject(new AppError(503, 'storage-unavailable', '持久化失败，运行节点已停止接收新操作。请检查数据存储。'))
         for (const run of this.runs.values()) this.requestCancel(run, true)
@@ -6605,7 +7479,7 @@ export class AgentRuntime implements Bridge {
       .finally(() => {
         this.writing = undefined
         // A change marked after the last write but before this ran found a write still under way and left it to that one.
-        this.pump()
+        if (this.durable < this.version) this.schedulePump()
       })
   }
 
@@ -6840,15 +7714,23 @@ export class AgentRuntime implements Bridge {
         return
       }
       const task = this.task(run.taskId)
-      if (task.summary.mode !== 'chat')
+      if (task.summary.mode !== 'chat' && this.fileTracking.active) {
+        // Recording the folders before the turn can take a while in a large project: said as its own phase.
+        this.phase(run, 'tracking')
+        this.notify(run.taskId)
         await this.fileTracking.start(
           run.taskId,
           run.id,
           task.summary.folders?.length ? task.summary.folders : [{ id: 'default', path: task.acp.cwd }],
         )
+      }
       if (run.cancelRequested) {
         status = 'cancelled'
         return
+      }
+      if (run.activity.phase === 'tracking') {
+        this.phase(run, 'starting')
+        this.notify(run.taskId)
       }
       // A process whose gateway token stopped working, because the service's settings changed, is replaced before the
       // next turn: its successor gets a token for the service as it is now, or the turn says why it cannot.
@@ -7047,10 +7929,10 @@ export class AgentRuntime implements Bridge {
     if (changed) {
       if (run) {
         run.lastEventAt = this.clock()
-        run.lastOutputAt = this.clock()
+        this.recordOutput(run)
       }
       this.touch(task)
-      this.mark()
+      this.mark(task.summary.id)
       this.notify(task.summary.id)
     }
     return changed
@@ -7086,7 +7968,7 @@ export class AgentRuntime implements Bridge {
         const live = run.live
         if (!live || this.lives.get(run.taskId) !== live || live.wire.stopping) {
           run.end = 'process-exited'
-          notes.push(`${this.agent.name} 在等待后台子 Agent 返回结果时退出了。`)
+          notes.push(`${this.runAccountName(run)} 在等待后台子 Agent 返回结果时退出了。`)
           return 'failed'
         }
         const currentTask = this.state.tasks[run.taskId]
@@ -7129,13 +8011,13 @@ export class AgentRuntime implements Bridge {
             }
             if (changed) {
               this.touch(currentTask)
-              this.mark()
+              this.mark(currentTask.summary.id)
             }
             const remaining = this.activeAsyncChildren(currentTask, live)
             if (remaining.length === 0) {
               this.askQuota(live, true)
               if (this.terminatedReply(run)) {
-                notes.push(`${this.agent.name} 中止了这一轮，没有给出原因`)
+                notes.push(`${this.runAccountName(run)} 中止了这一轮，没有给出原因`)
                 return 'failed'
               }
               return 'idle'
@@ -7196,7 +8078,7 @@ export class AgentRuntime implements Bridge {
     delete task.acp.brief
     const message = task.messages.find(item => item.id === run.userMessageId)
     if (message?.role === 'user') message.agentBrief = brief
-    this.mark()
+    this.mark(run.taskId)
     this.notify(run.taskId)
   }
 
@@ -7206,7 +8088,7 @@ export class AgentRuntime implements Bridge {
     if (!task) return
     task.acp.noteSent = note.key
     if (task.acp.note?.key === note.key) delete task.acp.note
-    this.mark()
+    this.mark(run.taskId)
   }
 
   private recordReportedTokens(run: Run, fromWire: TurnTokens | undefined): void {
@@ -7290,7 +8172,7 @@ export class AgentRuntime implements Bridge {
       this.supersededEnd(run, prior)
       add(injected)
       if (!late) return
-      void this.flush().catch(() => {})
+      void this.flush(run.taskId).catch(() => {})
       this.notify(run.taskId)
     }
     state.answered = (request, value) => {
@@ -7321,7 +8203,7 @@ export class AgentRuntime implements Bridge {
           state.answered = undefined
           if (late) refused()
           // agy ended the prior request in the same read as it refused the addition, which it does not do: say so.
-          if (taken) run.notes.push(`${this.agent.name} 没有接受最后一条追加，它没有读到这条内容；需要的话请重新发送。`)
+          if (taken) run.notes.push(`${this.runAccountName(run)} 没有接受最后一条追加，它没有读到这条内容；需要的话请重新发送。`)
           throw first.error
         }
         const prior = first.next ? await settle(previous) : first
@@ -7368,7 +8250,7 @@ export class AgentRuntime implements Bridge {
     const task = this.state.tasks[run.taskId]
     if (task && this.runs.get(run.taskId) === run && run.segment) this.settleSegment(run, task, 'failed')
     const hideOutput = run.sensitiveOutput || run.attachments?.length
-    const said = (reason: string): string => `${this.agent.name} 接上追加之前的那段回复${reason}。`
+    const said = (reason: string): string => `${this.runAccountName(run)} 接上追加之前的那段回复${reason}。`
     if (!prior.ok)
       run.notes.push(said(hideOutput ? '出错了，含附件的错误输出未显示' : `出错：${clip(this.redact(message(prior.error)), 300)}`))
     else if (stopReason === 'max_tokens') run.notes.push(said('达到模型输出长度上限，可能不完整'))
@@ -7387,7 +8269,12 @@ export class AgentRuntime implements Bridge {
     }
   }
 
+  private runAccountName(run: Run): string {
+    return this.accountName(run.live ? run.live.account : this.state.tasks[run.taskId]?.acp.account)
+  }
+
   private outcome(run: Run, result: unknown, notes: string[]): TaskStatus {
+    const name = this.runAccountName(run)
     this.askQuota(run.live, true)
     this.accountTurnEnded(run)
     const parsed = promptResult.safeParse(result)
@@ -7400,15 +8287,16 @@ export class AgentRuntime implements Bridge {
     }
     if (run.cancelRequested) {
       if (stopReason !== 'cancelled')
-        notes.push(`已请求取消；${this.agent.name} 以 ${clip(this.redact(stopReason ?? '无效响应'), 64)} 结束本轮，已按取消处理。`)
+        notes.push(`已请求取消；${name} 以 ${clip(this.redact(stopReason ?? '无效响应'), 64)} 结束本轮，已按取消处理。`)
       return 'cancelled'
     }
     switch (stopReason) {
       case 'end_turn':
         if (this.terminatedReply(run)) {
-          notes.push(`${this.agent.name} 中止了这一轮，没有给出原因`)
+          notes.push(`${name} 中止了这一轮，没有给出原因`)
           return 'failed'
         }
+        if (!this.state.tasks[run.taskId]?.acp.route) this.observeOwnLogin(run.live, 'authenticated')
         return 'idle'
       case 'cancelled':
         return 'cancelled'
@@ -7416,16 +8304,16 @@ export class AgentRuntime implements Bridge {
         notes.push('模型输出达到长度上限，回复可能不完整。')
         return 'failed'
       case 'max_turn_requests':
-        notes.push(`已达到 ${this.agent.name} 的单轮请求上限，本轮提前结束。`)
+        notes.push(`已达到 ${name} 的单轮请求上限，本轮提前结束。`)
         return 'failed'
       case 'refusal':
         notes.push('模型拒绝继续处理本轮请求。')
         return 'failed'
       case undefined:
-        notes.push(`${this.agent.name} 返回了无效的本轮结束响应。`)
+        notes.push(`${name} 返回了无效的本轮结束响应。`)
         return 'failed'
       default:
-        notes.push(`${this.agent.name} 以未知原因 ${clip(this.redact(stopReason), 64)} 结束本轮。`)
+        notes.push(`${name} 以未知原因 ${clip(this.redact(stopReason), 64)} 结束本轮。`)
         return 'failed'
     }
   }
@@ -7449,6 +8337,7 @@ export class AgentRuntime implements Bridge {
   }
 
   private failure(run: Run, error: unknown, notes: string[]): TaskStatus {
+    const name = this.runAccountName(run)
     if (run.sent) {
       this.recordReportedTokens(run, addTurnTokens(run.promptTurn?.usage, this.promptErrorTokens(error)))
       this.accountTurnEnded(run)
@@ -7469,25 +8358,22 @@ export class AgentRuntime implements Bridge {
       }
       // Before session/prompt nothing ran, so how the abandoned setup ended is not worth reporting.
       if (!run.sent) {
-        if (hostStopped) notes.push(`Latch 关闭时本轮尚未发送给 ${this.agent.name}，已取消。`)
+        if (hostStopped) notes.push(`Latch 关闭时本轮尚未发送给 ${name}，已取消。`)
         return 'cancelled'
       }
       if (!(error instanceof RpcError && error.code === RPC.cancelled))
-        notes.push(
-          hideOutput
-            ? `取消时 ${this.agent.name} 返回错误。`
-            : `取消时 ${this.agent.name} 返回错误：${clip(this.redact(message(error)), 1000)}`,
-        )
+        notes.push(hideOutput ? `取消时 ${name} 返回错误。` : `取消时 ${name} 返回错误：${clip(this.redact(message(error)), 1000)}`)
       return 'cancelled'
     }
     if (error instanceof ConnectionStopping) {
-      notes.push(`${this.agent.name} 进程正在停止，本轮输入未发送。请重试。`)
+      notes.push(`${name} 进程正在停止，本轮输入未发送。请重试。`)
       return 'failed'
     }
     if (error instanceof RpcError) {
       if (error.code === RPC.cancelled) return 'cancelled'
       if (error.code === RPC.authRequired) {
         run.end = 'login-required'
+        if (!this.state.tasks[run.taskId]?.acp.route) this.observeOwnLogin(run.live, 'unauthenticated')
         this.forgetProcessAfterAuth(run.live)
         notes.push(this.authMessage(run.live))
         return 'failed'
@@ -7497,14 +8383,12 @@ export class AgentRuntime implements Bridge {
         // A wire that knows why says so (Claude's direct wire: its record was cleaned up).
         const lost = isObject(error.data) ? (error.data as { lostReason?: unknown }).lostReason : undefined
         const why = !hideOutput && typeof lost === 'string' ? clip(this.redact(lost), 300) : ''
-        notes.push(why ? `${this.agent.name} 找不到这个会话：${why}。请新建会话。` : `${this.agent.name} 找不到这个会话，请新建会话。`)
+        notes.push(why ? `${name} 找不到这个会话：${why}。请新建会话。` : `${name} 找不到这个会话，请新建会话。`)
         return 'failed'
       }
       if (run.live && !this.state.tasks[run.taskId]?.acp.route)
         this.noteQuota(run.live, this.selection.profile?.quota?.error?.(error.data, this.clock()))
-      const said = hideOutput
-        ? `${this.agent.name} 未能处理本轮附件请求。`
-        : `${this.agent.name} 返回错误：${clip(this.redact(agentErrorText(error)), 1000)}`
+      const said = hideOutput ? `${name} 未能处理本轮附件请求。` : `${name} 返回错误：${clip(this.redact(agentErrorText(error)), 1000)}`
       // A client offers to start over with the text record (`reseed`) where an account move can do that.
       if (this.selection.profile?.accountSwitch && nativeHistoryRejected(error))
         run.failure = { note: said, code: 'native-session-rejected' }
@@ -7512,17 +8396,26 @@ export class AgentRuntime implements Bridge {
       return 'failed'
     }
     // The same refusal as above, already turned into words on its way out of `session`.
-    if (error instanceof AppError && error.code === 'agent-auth-required') run.end = 'login-required'
+    if (error instanceof AppError && error.code === 'agent-auth-required') {
+      run.end = 'login-required'
+      if (!this.state.tasks[run.taskId]?.acp.route) this.observeOwnLogin(run.live, 'unauthenticated')
+    }
     const note =
       error instanceof AppError
         ? this.redact(error.message)
         : hideOutput
-          ? `${this.agent.name} 运行失败。`
-          : `${this.agent.name} 运行失败：${clip(this.redact(message(error)), 1000)}`
+          ? `${name} 运行失败。`
+          : `${name} 运行失败：${clip(this.redact(message(error)), 1000)}`
     const code = errorCodeOf(error)
     if (code) run.failure = { note, code }
     notes.push(note)
     return 'failed'
+  }
+
+  /** Records login evidence from this definition's own login (never gateway routes or another account's process). */
+  private observeOwnLogin(live: Live | undefined, status: 'authenticated' | 'unauthenticated', notify = true): void {
+    if (live && (live.gateway || live.account !== undefined || live.capabilities.authStatus)) return
+    if (this.auth.observe(status) && notify) this.notify()
   }
 
   private endOf(info: ExitInfo): RunEnd['reason'] | undefined {
@@ -7533,7 +8426,7 @@ export class AgentRuntime implements Bridge {
   }
 
   private exitNote(run: Run, info: ExitInfo, status: TaskStatus): string {
-    const name = this.agent.name
+    const name = this.runAccountName(run)
     const turn = status === 'interrupted' ? '本轮已中断' : '本轮失败'
     if (info.reason === 'kill') {
       if (info.cause === run.taskId)
@@ -7562,13 +8455,15 @@ export class AgentRuntime implements Bridge {
     if (answer.resultUnknown)
       notes.push(
         'late' in answer
-          ? `停止时 ${this.agent.name} 的浏览器调用没有在 ${TOOL_SETTLE_MS / 1000} 秒内结算，结果未知：动作可能已经执行，请在「浏览器」里核对页面。`
-          : `停止时 ${this.agent.name} 的浏览器调用结果未知：动作可能已经执行，请在「浏览器」里核对页面。`,
+          ? `停止时 ${this.runAccountName(run)} 的浏览器调用没有在 ${TOOL_SETTLE_MS / 1000} 秒内结算，结果未知：动作可能已经执行，请在「浏览器」里核对页面。`
+          : `停止时 ${this.runAccountName(run)} 的浏览器调用结果未知：动作可能已经执行，请在「浏览器」里核对页面。`,
       )
   }
 
   private finishTurn(run: Run, status: TaskStatus, notes: string[]): void {
     clearTimeout(run.graceTimer)
+    // The end records and announces the session with every row as it now stands.
+    this.dropLag(run.taskId)
     for (const asking of run.asking ?? []) asking.abort()
     // A subagent that outlives a turn that ended by itself still waits on its answer; any other end answers everything.
     const kept: Permission[] = []
@@ -7622,8 +8517,8 @@ export class AgentRuntime implements Bridge {
         if (status === 'done' || status === 'failed' || status === 'cancelled') child.ended = true
       }
       // Output after the latest addition is the only sign the agent went on with it; without one, the person is told.
-      if (status !== 'idle' && run.steers && (run.lastOutputAt ?? 0) <= run.steeredAt!)
-        notes.push(`本轮在结束前收到了追加的内容；${this.agent.name} 可能没有读到，需要的话请重新发送。`)
+      if (status !== 'idle' && run.steersSinceOutput?.size)
+        notes.push(`本轮在结束前收到了追加的内容；${this.runAccountName(run)} 可能没有读到，需要的话请重新发送。`)
       task.summary.status = status
       for (const permission of kept) permission.statusAfter = status
       if (kept.length) task.summary.status = 'waiting-approval'
@@ -7693,7 +8588,7 @@ export class AgentRuntime implements Bridge {
         }
       }
       this.touch(task)
-      this.mark()
+      this.mark(task.summary.id)
     }
     if (this.runs.get(run.taskId) === run) this.runs.delete(run.taskId)
     this.notify(run.taskId)
@@ -7704,11 +8599,11 @@ export class AgentRuntime implements Bridge {
       if (!current || !message) return
       recordFileOutputs(message, result)
       current.revision++
-      this.mark()
-      await this.flush()
+      this.mark(run.taskId)
+      await this.flush(run.taskId)
       this.notify(run.taskId)
     })
-    void this.flush()
+    void this.flush(run.taskId)
       .catch(() => {})
       .finally(() => run.resolveDone())
   }
@@ -7819,7 +8714,8 @@ export class AgentRuntime implements Bridge {
   }
 
   private async stopAll(): Promise<void> {
-    await Promise.all([...this.lives.values()].map(live => live.wire.stop('stop', this.limits.stopGraceMs)))
+    const all = new Set([...this.lives.values(), ...this.stoppingLives])
+    await Promise.all([...all].map(live => live.wire.stop('stop', this.limits.stopGraceMs)))
   }
 
   private async ensureProcess(key: string, cwd: string, confirmed: Confirmed): Promise<Live> {
@@ -7873,7 +8769,7 @@ export class AgentRuntime implements Bridge {
   }
 
   private async spawnProcess(key: string, cwd: string, confirmed: Confirmed): Promise<Live> {
-    const name = this.agent.name
+    const name = this.accountName(confirmed.account)
     const paused = this.health.pausedUntil()
     if (paused) throw new AppError(503, 'agent-paused', `${name} 在一分钟内连续崩溃 3 次，已暂停自动重启。请检查安装与登录状态，稍后再试。`)
     // Every start reads the project configuration again: the agent loads it now, not when the session was confirmed.
@@ -8052,6 +8948,7 @@ export class AgentRuntime implements Bridge {
         steer: false,
         steerAttachments: false,
         logout: false,
+        authStatus: false,
       },
       authMethods: [],
       sessions: new Map(),
@@ -8115,6 +9012,7 @@ export class AgentRuntime implements Bridge {
         steerAttachments:
           (result.data._meta?.steering?.supported === true && result.data._meta.steering.attachments === true) || promptSteer,
         logout: capabilities?.auth?.logout != null,
+        authStatus: capabilities?._meta?.authStatus != null,
       }
       this.learnPromptCapabilities(live.capabilities)
       if (live.account === undefined) this.auth.learn(command, terminalLogins(result.data.authMethods), live.capabilities.logout)
@@ -8192,13 +9090,13 @@ export class AgentRuntime implements Bridge {
         for (const message of task.messages) if (message.subagent) changed = settleSubagent(message, at, true) || changed
         if (changed) {
           this.touch(task)
-          this.mark()
+          this.mark(task.summary.id)
           this.notify(live.key)
         }
       }
     }
     live.tools?.close()
-    this.auth.forget(live)
+    const authChanged = this.auth.forget(live)
     this.quotaFacts.gone(live)
     clearTimeout(live.idleTimer)
     live.sessions.clear()
@@ -8211,7 +9109,8 @@ export class AgentRuntime implements Bridge {
       this.health.crashed()
       if (live.initialized) this.health.lastError = `进程意外退出（${describeExit(info)}）`
     }
-    this.notify()
+    // Normal idle exits do not change global catalog/health state; avoid aborting other sessions' detail requests.
+    if (unexpected || authChanged) this.notify()
     if (info.stderr && (unexpected || !live.initialized)) {
       try {
         const sensitive =
@@ -8310,7 +9209,7 @@ export class AgentRuntime implements Bridge {
       return undefined
     }
     if (!lease) return undefined
-    this.tokens.add(lease.token)
+    this.rememberToken(lease.token)
     live.tools = lease
     // A token outlives neither its process nor the next one issued for the session.
     void live.wire.exited.then(() => lease.close())
@@ -8341,7 +9240,7 @@ export class AgentRuntime implements Bridge {
       this.limits.log(`${this.agent.name} 会话 ${taskId} 没有拿到 MCP 服务器：${clip(this.redact(message(error)), 200)}`)
       return []
     }
-    for (const lease of leases) this.tokens.add(lease.token)
+    for (const lease of leases) this.rememberToken(lease.token)
     live.mcp = leases
     void live.wire.exited.then(() => {
       for (const lease of leases) lease.close()
@@ -8359,7 +9258,7 @@ export class AgentRuntime implements Bridge {
       createdAt: this.now(),
     })
     this.touch(task)
-    this.mark()
+    this.mark(task.summary.id)
     this.notify(taskId)
   }
 
@@ -8507,6 +9406,7 @@ export class AgentRuntime implements Bridge {
       const id = sessionState.safeParse(result)
       if (!id.success || !id.data.sessionId) throw new AppError(502, 'agent-protocol', `${this.agent.name} 未返回有效的会话标识`)
       acpSessionId = id.data.sessionId
+      if (!task.acp.route && this.selection.profile?.sessionAuth) this.observeOwnLogin(live, 'authenticated')
     } else if (this.routeChanges.get(taskId)?.carry) {
       if (!live.wire.carries) throw new AppError(409, 'harness-session-lost', `${this.agent.name} 不能把会话带到另一个模型来源。`)
       result = await setup(CARRY_METHOD, { sessionId: current, cwd, mcpServers, ...directories })
@@ -8594,7 +9494,7 @@ export class AgentRuntime implements Bridge {
         said.map(note => clip(this.redact(note), 600)),
       )
     else this.settingsNotes.delete(taskId)
-    const folded = parsed.success ? foldConfig(parsed.data, this.latchMarks()) : undefined
+    const folded = parsed.success ? foldConfig(parsed.data, this.latchMarks(), this.hiddenConfig()) : undefined
     if (folded || live.processModes?.has(acpSessionId)) {
       this.configReported(taskId)
       const earlier = current && this.selection.profile?.resumeResetsOptions ? target.config : undefined
@@ -8617,12 +9517,12 @@ export class AgentRuntime implements Bridge {
       this.unconfirmed.delete(taskId)
     else if (current) this.unconfirmed.add(taskId)
     this.touch(target)
-    this.mark()
+    this.mark(target.summary.id)
     this.notify(taskId)
     if (!current || carried) {
       // A prompt follows at once. Were the Host to crash before this is durable, the task could not find the agent
       // session that received it, and the next prompt would quietly start a fresh one.
-      await this.flush()
+      await this.flush(taskId)
       if (wire.stopping || live.sessions.get(acpSessionId) !== taskId)
         throw new AppError(503, 'agent-exited', `${this.agent.name} 进程已退出，请重试`)
     }
@@ -8698,7 +9598,7 @@ export class AgentRuntime implements Bridge {
     // ended before the session opened leaves a later one to open it as any new session would.
     if (this.runs.get(taskId)?.seq !== 1) {
       delete task.acp.fork
-      this.mark()
+      this.mark(taskId)
       return undefined
     }
     const point = this.forkPoint(task, fork, live)
@@ -8745,7 +9645,7 @@ export class AgentRuntime implements Bridge {
         createdAt: this.now(),
       })
       this.touch(target)
-      this.mark()
+      this.mark(target.summary.id)
       this.notify(taskId)
     }
     return undefined
@@ -8869,7 +9769,8 @@ export class AgentRuntime implements Bridge {
           await this.writeStart(taskId, binding, option, choice.value, signal)
         } catch (error) {
           // A refusal of the value is the agent's answer; anything else, such as a login or a lost process, is its own.
-          if (!(error instanceof RpcError) || error.code === RPC.authRequired) throw error
+          // A stop withdraws the write as a cancelled request: the draft stays for the next send, as it would before it.
+          if (signal.aborted || !(error instanceof RpcError) || error.code === RPC.authRequired) throw error
         }
       }
       const now = live(choice.configId)
@@ -8896,9 +9797,9 @@ export class AgentRuntime implements Bridge {
     const current = this.task(taskId)
     delete current.acp.startConfig
     this.touch(current)
-    this.mark()
+    this.mark(taskId)
     this.notify(taskId)
-    await this.flush()
+    await this.flush(taskId)
     return refused
   }
 
@@ -8910,9 +9811,9 @@ export class AgentRuntime implements Bridge {
     const task = this.task(taskId)
     if (!forgetStartChoice(task, configId, mode)) return
     this.touch(task)
-    this.mark()
+    this.mark(task.summary.id)
     this.notify(taskId)
-    await this.flush()
+    await this.flush(taskId)
   }
 
   /** The sentence after a refused start: what the next send will use instead, and that it can be changed first. */
@@ -8965,11 +9866,13 @@ export class AgentRuntime implements Bridge {
       const target = task.config?.find(item => item.id === option.id)
       if (target) target.currentValue = value
       this.applyModel(task)
-    }
+    } else return
+    this.touch(task)
+    this.mark(taskId)
   }
 
   private publicError(error: unknown, live: Live | undefined): AppError {
-    const name = this.agent.name
+    const name = this.accountName(live?.account)
     if (error instanceof AppError) return error
     if (error instanceof ConnectionClosed)
       return new AppError(503, 'agent-exited', `${name} 进程已退出（${this.redact(describeExit(error.info))}）。`)
@@ -9006,9 +9909,7 @@ export class AgentRuntime implements Bridge {
 
   private authMessage(live?: Live): string {
     if (this.selection.profile?.wire === 'cursor') return CURSOR_SDK_SIGN_IN
-    const other = live?.account ? this.limits.accounts?.binding(live.account)?.name : undefined
-    if (other) return `${clip(this.redact(other), 80)} 还没登录。${this.selection.preset?.signIn ?? '按它自己的方式登录后重试。'}`
-    return `${this.agent.name} 还没登录。${this.selection.preset?.signIn ?? '按它自己的方式登录后重试。'}`
+    return `${this.accountName(live?.account)} 还没登录。${this.selection.preset?.signIn ?? '按它自己的方式登录后重试。'}`
   }
 
   private holdIdle(live: Live): void {
@@ -9440,7 +10341,7 @@ export class AgentRuntime implements Bridge {
         if (run?.segment && run.live === live) this.settleSegment(run, task, 'completed')
         task.messages.push({ id: randomUUID(), role: 'system', text: clip(this.redact(declined.note), 4000), createdAt: this.now() })
         this.touch(task)
-        this.mark()
+        this.mark(task.summary.id)
         this.notify(live.key)
       }
       return Promise.resolve(declined.reply)
@@ -9460,7 +10361,7 @@ export class AgentRuntime implements Bridge {
           mergeTool(state, { toolCallId: ask.toolCall.toolCallId, status: kind === 'allow_once' ? 'completed' : 'failed' }, this.now())
           this.upsert(current, toolMessage(state))
           this.touch(current)
-          this.mark()
+          this.mark(current.summary.id)
           this.notify(live.key)
         }
         return extension.answer(chosen)
@@ -9476,7 +10377,7 @@ export class AgentRuntime implements Bridge {
       if (run?.segment && run.live === live) this.settleSegment(run, task, 'completed')
       task.messages.push({ id: randomUUID(), role: 'system', text: clip(this.redact(note), 4000), createdAt: this.now() })
       this.touch(task)
-      this.mark()
+      this.mark(task.summary.id)
       this.notify(live.key)
     }
     return CURSOR_DECLINE_REPLY
@@ -9497,7 +10398,7 @@ export class AgentRuntime implements Bridge {
     // A row of its own, never the agent's call of the same ID: that call may still be running, and two asks may share it.
     const callId = `ask-${randomUUID()}`
     const state = this.toolState(task, callId)
-    const prompt = clip(this.redact(ask.prompt), 2000) || `${this.agent.name} 的提问`
+    const prompt = clip(this.redact(ask.prompt), 2000) || `${this.accountName(live.account)} 的提问`
     const questions = ask.questions.map(item => ({
       ...item,
       label: clip(this.redact(item.label), 1000),
@@ -9523,7 +10424,7 @@ export class AgentRuntime implements Bridge {
     run.clock.openWait(state.id)
     this.phase(run, 'approval', 'ask_user', run.clock.live().runWaitingSince)
     this.touch(task)
-    this.mark()
+    this.mark(task.summary.id)
     this.notify(taskId)
     const sessionId = taskId
     const questionId = state.id.slice('tool:'.length)
@@ -9566,8 +10467,8 @@ export class AgentRuntime implements Bridge {
         this.working(run)
       }
       this.touch(current)
-      this.mark()
-      durable = await this.flush().then(
+      this.mark(current.summary.id)
+      durable = await this.flush(taskId).then(
         () => true,
         () => false,
       )
@@ -9620,7 +10521,7 @@ export class AgentRuntime implements Bridge {
       task.messages.push({
         id: messageId,
         role: 'system',
-        text: `${this.agent.name} 发来请求 ${shown}：${why}，已回复不支持；它可能因此停住，也可能换一种做法。${content}`,
+        text: `${this.accountName(live.account)} 发来请求 ${shown}：${why}，已回复不支持；它可能因此停住，也可能换一种做法。${content}`,
         createdAt: at,
       })
     }
@@ -9635,7 +10536,7 @@ export class AgentRuntime implements Bridge {
       }
     }
     this.touch(task)
-    this.mark()
+    this.mark(task.summary.id)
     this.notify(taskId)
   }
 
@@ -9661,7 +10562,7 @@ export class AgentRuntime implements Bridge {
         this.unconfirmed.delete(task.summary.id)
         this.observeMode(task, before, processMode.mode)
         this.touch(task)
-        this.mark()
+        this.mark(task.summary.id)
         this.notify(task.summary.id)
       }
       return
@@ -9703,7 +10604,7 @@ export class AgentRuntime implements Bridge {
     if (!envelope.success) return
     if (live.capture && live.capture.acpSessionId === envelope.data.sessionId && !live.sessions.has(envelope.data.sessionId)) {
       const update = this.selection.profile?.normalizeUpdate?.(envelope.data.update) ?? envelope.data.update
-      captureUpdate(live.capture, update, this.now(), this.redact, this.selection.profile?.wire === 'codex')
+      captureUpdate(live.capture, update, this.now(), this.redact, this.selection.profile?.wire)
       return
     }
     const taskId = live.sessions.get(envelope.data.sessionId)
@@ -9753,12 +10654,19 @@ export class AgentRuntime implements Bridge {
       if (this.reportsOwnMcp() && live.account === undefined) this.noteOwnMcp(update, 'session')
       return
     }
-    // Token counts and the plan's limits as Codex's app-server read them: Latch's own wire sends these, so no ACP agent's
-    // word is taken for them.
+    // Token counts and the plan's limits as Latch's own direct wires (Codex and Claude) read them: no external ACP
+    // agent's word is taken for them.
     if (update.sessionUpdate === TOKENS_UPDATE) {
-      const tokens = this.selection.profile?.wire === 'codex' ? tokensUpdate.safeParse(update) : undefined
+      const wire = this.selection.profile?.wire
+      const tokens = wire === 'codex' || wire === 'claude' ? tokensUpdate.safeParse(update) : undefined
       if (!tokens?.success) return
-      const { scope, stream, turnId, beforeTurnId, ...reported } = tokens.data
+      const { scope, stream, turnId, beforeTurnId, ...rawReported } = tokens.data
+      const reported = this.selection.profile?.inputExcludesCache
+        ? {
+            ...rawReported,
+            inputTokens: rawReported.inputTokens + (rawReported.cachedReadTokens ?? 0) + (rawReported.cachedWriteTokens ?? 0),
+          }
+        : rawReported
       const current = this.runs.get(taskId)
       const active = current?.sent && current.live === live ? current : undefined
       const owner = turnId && active?.userMessageId === turnId ? active : undefined
@@ -9769,7 +10677,7 @@ export class AgentRuntime implements Bridge {
       if (olderTotal && !rebased) return
       if (!olderTotal) this.noteTokens(task, owner, reported, scope, stream)
       this.touch(task)
-      this.mark()
+      this.mark(task.summary.id)
       this.notify(taskId)
       return
     }
@@ -9790,7 +10698,7 @@ export class AgentRuntime implements Bridge {
       case 'agent_thought_chunk': {
         const retry = this.selection.profile?.readRetry?.(update)
         if (retry && retry.kind !== 'restart') {
-          this.showRetry(task, run, retry)
+          this.showRetry(task, run, this.accountName(live.account), retry)
           break
         }
         if (run && update.content && typeof update.content === 'object' && Reflect.get(update.content, 'type') === 'image')
@@ -9825,7 +10733,7 @@ export class AgentRuntime implements Bridge {
                 attachments: [ref],
               })
               this.touch(task)
-              this.mark()
+              this.mark(taskId)
               this.notify(taskId)
             } catch {
               run.notes.push('一张 Agent 图片未保存：图片类型、大小或附件存储不可用。')
@@ -9866,7 +10774,7 @@ export class AgentRuntime implements Bridge {
           this.applyTool(
             task,
             run,
-            this.ownFields(parsed.data),
+            reportedToolFields(parsed.data, this.selection.profile?.wire),
             update.sessionUpdate === 'tool_call',
             this.selection.profile?.readDenial?.(update),
             live,
@@ -9880,7 +10788,7 @@ export class AgentRuntime implements Bridge {
         const parsed = planUpdate.safeParse(update)
         if (!parsed.success) return
         this.recordPlan(task, run, planEntries(parsed.data.entries))
-        if (run) run.lastOutputAt = this.clock()
+        if (run) this.recordOutput(run)
         break
       }
       case 'session_info_update': {
@@ -9988,7 +10896,7 @@ export class AgentRuntime implements Bridge {
         task.messages.push({
           id: randomUUID(),
           role: 'system',
-          text: `${this.agent.name} ${said}：${clip(this.redact(title), 300)}${description ? `\n${clip(this.redact(description), 2000)}` : ''}`,
+          text: `${this.accountName(live.account)} ${said}：${clip(this.redact(title), 300)}${description ? `\n${clip(this.redact(description), 2000)}` : ''}`,
           createdAt: this.now(),
         })
         break
@@ -9999,6 +10907,17 @@ export class AgentRuntime implements Bridge {
         this.announceChild(live, task, run, undefined, parsed.data)
         if (parsed.data.team && !run) this.scheduleIdle(taskId)
         break
+      }
+      case 'latch/codex-message-completed': {
+        const segment = run?.segment
+        if (this.selection.profile?.wire !== 'codex' || !segment?.acpMessageId || segment.acpMessageId !== update.messageId) return
+        const phase = update.phase
+        if (
+          segment.text === update.text
+          && (phase === 'final_answer' || phase === 'partial_answer' || phase === 'commentary' || phase === 'unknown')
+        )
+          segment.codexPhase = phase
+        return
       }
       case 'latch/codex-team-root-completed':
         if (this.selection.profile?.wire !== 'codex' || !run?.segment) return
@@ -10011,13 +10930,13 @@ export class AgentRuntime implements Bridge {
         const parsed = compactionUpdate.safeParse(update)
         if (!parsed.success) return
         this.recordCompaction(task, run, envelope.data.sessionId, parsed.data)
-        this.applyCompaction(task, run, parsed.data)
+        this.applyCompaction(task, run, this.accountName(live.account), parsed.data)
         break
       }
       case 'compaction_summary_chunk': {
         const parsed = compactionChunk.safeParse(update)
         if (!parsed.success) return
-        this.applyCompaction(task, run, parsed.data)
+        this.applyCompaction(task, run, this.accountName(live.account), parsed.data)
         break
       }
       // user_message_chunk and unknown kinds carry nothing Latch shows.
@@ -10025,7 +10944,7 @@ export class AgentRuntime implements Bridge {
         return
     }
     this.touch(task)
-    this.mark()
+    this.mark(task.summary.id)
     this.notify(taskId)
   }
 
@@ -10067,7 +10986,7 @@ export class AgentRuntime implements Bridge {
    * One row for a run of retries, patched in place while nothing follows it. A reply that broke off loses the text that
    * arrived of it, since it is generated again from the start under the same ID; its thinking stays, as it happened.
    */
-  private showRetry(task: AcpTask, run: Run | undefined, report: Exclude<RetryReport, { kind: 'restart' }>): void {
+  private showRetry(task: AcpTask, run: Run | undefined, accountName: string, report: Exclude<RetryReport, { kind: 'restart' }>): void {
     const last = task.messages.at(-1)
     const state: NonNullable<Run['retry']> =
       run?.retry && (run.retry.pending || last?.id === run.retry.id)
@@ -10085,18 +11004,18 @@ export class AgentRuntime implements Bridge {
     }
     if (run) run.retry = state
     if (state.pending) return
-    const text = this.retryText(state)
+    const text = this.retryText(state, accountName)
     if (last?.id === state.id) last.text = text
     else task.messages.push({ id: state.id, role: 'system', text, createdAt: this.now() })
   }
 
-  private retryText(state: NonNullable<Run['retry']>): string {
+  private retryText(state: NonNullable<Run['retry']>, accountName: string): string {
     const title = state.interrupted
       ? `回复中途中断${state.reason ? `（${state.reason}）` : ''}，从头重新生成`
       : (state.reason ?? '请求失败')
     // A record that stays true after the turn: the agent never says whether a retry worked, and output that follows may
     // come after a retry of one of its own helper calls.
-    return `${this.agent.name} 重试：${title}${state.attempt ? `\n第 ${state.attempt.attempt} 次重试，最多 ${state.attempt.of} 次` : ''}`
+    return `${accountName} 重试：${title}${state.attempt ? `\n第 ${state.attempt.attempt} 次重试，最多 ${state.attempt.of} 次` : ''}`
   }
 
   /** A bounded history of explicit evidence, independent of the transcript and its arbitrary summaries. */
@@ -10133,6 +11052,7 @@ export class AgentRuntime implements Bridge {
   private applyCompaction(
     task: AcpTask,
     run: Run | undefined,
+    name: string,
     report: { compactionId: string; status?: string; summary?: unknown[] | null; error?: string | null; content?: ContentBlock },
   ): void {
     const id = `compaction:${report.compactionId}`
@@ -10156,7 +11076,6 @@ export class AgentRuntime implements Bridge {
         })
         .join('')
     if (report.content) state.summary = append(state.summary, blockText(report.content), TOOL_TEXT_LIMIT)
-    const name = this.agent.name
     const head =
       state.status === 'completed'
         ? `${name} 已压缩上下文`
@@ -10172,6 +11091,7 @@ export class AgentRuntime implements Bridge {
     // What a failed compaction sends may be the service's error rather than a summary.
     const summary = state.status === 'failed' ? this.redact(state.summary) : state.summary
     message.text = summary ? `${head}\n${clip(summary, TOOL_TEXT_LIMIT)}` : head
+    if (state.status !== 'in_progress') this.compactions.delete(key)
   }
 
   private messageId(task: AcpTask, acpMessageId: string | undefined): string {
@@ -10200,6 +11120,8 @@ export class AgentRuntime implements Bridge {
       }
     else if (acpMessageId && !segment.acpMessageId) segment.acpMessageId = acpMessageId
     if (kind === 'text') {
+      // Only a matching completed native item can establish the phase of the whole streamed text.
+      if (this.selection.profile?.wire === 'codex') segment.codexPhase = 'unconfirmed'
       // A retry after this text is another one, with its own row.
       run.retry = undefined
       segment.text = append(segment.text, piece)
@@ -10208,7 +11130,7 @@ export class AgentRuntime implements Bridge {
       segment.reasoning = append(segment.reasoning, piece)
       segment.reasoningTimer.reasoning()
     }
-    run.lastOutputAt = this.clock()
+    this.recordOutput(run)
     if (!run.cancelRequested && run.activity.phase !== 'approval') this.working(run)
     this.notify(task.summary.id)
   }
@@ -10225,6 +11147,7 @@ export class AgentRuntime implements Bridge {
         role: 'assistant',
         text: segment.text,
         state,
+        ...(segment.codexPhase ? { codexPhase: segment.codexPhase } : {}),
         ...(segment.reasoning ? { reasoning: segment.reasoning } : {}),
         createdAt: isoTime(segment.createdAt),
         completedAt: this.now(),
@@ -10235,10 +11158,15 @@ export class AgentRuntime implements Bridge {
     } else if (!run.retry?.pending) return
     if (run.retry?.pending) {
       run.retry.pending = false
-      task.messages.push({ id: run.retry.id, role: 'system', text: this.retryText(run.retry), createdAt: this.now() })
+      task.messages.push({
+        id: run.retry.id,
+        role: 'system',
+        text: this.retryText(run.retry, this.runAccountName(run)),
+        createdAt: this.now(),
+      })
     }
     this.touch(task)
-    this.mark()
+    this.mark(task.summary.id)
   }
 
   /** Text outside a turn is settled at once, extending the previous stray message while it stays last. */
@@ -10250,13 +11178,14 @@ export class AgentRuntime implements Bridge {
       open && last?.id === open.id && (!acpMessageId || !open.acpMessageId || open.acpMessageId === acpMessageId) ? last : undefined
     if (!target) {
       target = { id: this.messageId(task, acpMessageId), role: 'assistant', text: '', state: 'completed', createdAt: this.now() }
+      if (this.selection.profile?.wire === 'codex') target.codexPhase = 'unconfirmed'
       task.messages.push(target)
       this.stray.set(taskId, { id: target.id, ...(acpMessageId ? { acpMessageId } : {}) })
     }
     if (kind === 'text') target.text = append(target.text, piece)
     else target.reasoning = append(target.reasoning ?? '', piece)
     this.touch(task)
-    this.mark()
+    this.mark(task.summary.id)
     this.notify(taskId)
   }
 
@@ -10276,10 +11205,16 @@ export class AgentRuntime implements Bridge {
     return state
   }
 
-  private upsert(task: AcpTask, item: Message): void {
-    const index = task.messages.findIndex(existing => existing.id === item.id)
-    if (index >= 0) task.messages[index] = item
-    else task.messages.push(item)
+  /** Replaces the row with the same ID (rows are appended, so it is searched from the end) and returns the one replaced. */
+  private upsert(task: AcpTask, item: Message): Message | undefined {
+    const index = task.messages.findLastIndex(existing => existing.id === item.id)
+    if (index < 0) {
+      task.messages.push(item)
+      return undefined
+    }
+    const replaced = task.messages[index]
+    task.messages[index] = item
+    return replaced
   }
 
   /** A row Latch's own Codex wire marks as its image tool's (`IMAGE_GENERATION_META`); any other agent's mark is ignored. */
@@ -10360,6 +11295,11 @@ export class AgentRuntime implements Bridge {
   ): void {
     if (created && run?.segment) this.settleSegment(run, task, 'completed')
     const state = this.toolState(task, fields.toolCallId)
+    // More output of a call already running, and nothing else, as a command prints: see `lag`.
+    const progress = !created && this.batchable(run) && streaming(state) && outputOnly(fields, rawUpdate)
+    const activity = run?.activity
+    let replaced: Message | undefined
+    let row: Message | undefined
     mergeTool(state, fields, this.now())
     this.judge(task, state, fields.toolCallId, denial)
     if (!state.blocked && state.status !== 'failed' && state.awaiting === 0) {
@@ -10382,7 +11322,8 @@ export class AgentRuntime implements Bridge {
       if (!askedOnParent) state.coalescedSubagent = true
       else this.upsert(task, toolMessage(state))
     } else if (!state.coalescedSubagent || askedOnParent) {
-      this.upsert(task, toolMessage(state))
+      row = toolMessage(state)
+      replaced = this.upsert(task, row)
     }
     if ((task.acp.proposals || task.acp.workProposals) && (state.status === 'completed' || state.status === 'failed')) {
       this.collectProposals(task.summary.id)
@@ -10390,15 +11331,29 @@ export class AgentRuntime implements Bridge {
     }
     // A board proposal in flight waits for the Host's answer: read its lines while it runs, not only when it ends.
     else if (task.acp.workProposals && !state.coalescedSubagent && boardTool(toolMessage(state))) this.watchProposals(task.summary.id)
-    if (run) run.lastOutputAt = this.clock()
-    if (run && !run.cancelRequested && !this.openApprovals(task.summary.id).length) {
+    if (run) this.recordOutput(run)
+    const asked = run !== undefined && this.openApprovals(task.summary.id).length > 0
+    if (run && !run.cancelRequested && !asked) {
+      // Output of one of several running calls says nothing new of what the turn does: the call shown stays, or two
+      // printing in turn would move the phase, and announce the session, with every chunk (see `lag`).
+      const shown = run.activity.phase === 'tool' ? run.runningTool : undefined
+      const another = progress && shown !== undefined && shown !== state && streaming(shown)
       if (state.status === 'in_progress' && !state.coalescedSubagent) {
-        run.runningTool = state
-        this.phase(run, 'tool', toolLabel(state))
+        if (!another) {
+          run.runningTool = state
+          this.phase(run, 'tool', toolLabel(state))
+        }
       } else if (state.status === 'completed' || state.status === 'failed') this.working(run)
     }
+    // Still running, still the turn's phase, nobody asked: the row is current, the notice waits.
+    if (progress && row && !subCall && !denial && !asked && streaming(state) && run?.activity === activity) {
+      this.lag(task, !isDeepStrictEqual(replaced, row))
+      return
+    }
+    // Recorded and announced now, with any output that was waiting.
+    this.dropLag(task.summary.id)
     this.touch(task)
-    this.mark()
+    this.mark(task.summary.id)
     this.notify(task.summary.id)
   }
 
@@ -10608,7 +11563,7 @@ export class AgentRuntime implements Bridge {
     } else if (!run) {
       task.messages.push({ id: randomUUID(), role: 'system', text: note, state: 'failed', createdAt: this.now() })
       this.touch(task)
-      this.mark()
+      this.mark(task.summary.id)
     }
     this.notify(taskId)
   }
@@ -10743,7 +11698,7 @@ export class AgentRuntime implements Bridge {
       if (run?.segment) this.settleSegment(run, task, 'completed')
       task.messages.push(row)
     }
-    if (run) run.lastOutputAt = this.clock()
+    if (run) this.recordOutput(run)
   }
 
   private addTeamEvidence(
@@ -10894,11 +11849,11 @@ export class AgentRuntime implements Bridge {
     })
   }
 
-  /** The row of a subagent, found through the subagents that started it. */
+  /** The row of a subagent, found through the subagents that started it; rows are appended, so from the end. */
   private childRow(task: AcpTask, child: Child): Message | undefined {
     if (!child.messageId) return undefined
-    if (!child.parent) return task.messages.find(item => item.id === child.messageId)
-    return this.childRow(task, child.parent)?.subagent?.steps.find(item => item.id === child.messageId)
+    if (!child.parent) return task.messages.findLast(item => item.id === child.messageId)
+    return this.childRow(task, child.parent)?.subagent?.steps.findLast(item => item.id === child.messageId)
   }
 
   /** What a subagent reports on its own session: its reply, its calls and its own subagents. Its reasoning is not kept. */
@@ -10906,15 +11861,22 @@ export class AgentRuntime implements Bridge {
     const task = this.state.tasks[child.taskId]
     if (!task) return
     const row = this.childRow(task, child)
-    const update = this.selection.profile?.normalizeUpdate?.(raw) ?? raw
+    // Masked as the session's own updates are (`onUpdate`): a subagent may echo a Latch MCP server's secret too.
+    const update = maskKnownSecretsIn(this.selection.profile?.normalizeUpdate?.(raw) ?? raw)
     const candidate = this.runs.get(child.taskId)
     const run = candidate?.sent && candidate.live === live ? candidate : undefined
     if (run) run.lastEventAt = this.clock()
+    // Nothing is stopping the turn or this subagent: more of what it is already writing or printing may wait for `lag`.
+    const batching = this.batchable(run) && !child.stopping
+    /** Set when only such output came: whether it changed anything. */
+    let progress: boolean | undefined
     switch (update.sessionUpdate) {
       case 'agent_message_chunk': {
         const parsed = chunkUpdate.safeParse(update)
         const piece = parsed.success && parsed.data.content.type === 'text' ? (parsed.data.content.text ?? '') : ''
         if (!piece || !row) return
+        // A new text step is announced at once; more of the one it continues waits.
+        if (batching && child.textStep !== undefined && row.subagent?.steps.at(-1)?.id === child.textStep) progress = true
         if (row.subagent) row.subagent.observability = 'streamed'
         childText(child, row, piece, this.now())
         break
@@ -10923,14 +11885,24 @@ export class AgentRuntime implements Bridge {
       case 'tool_call_update': {
         const parsed = toolFields.safeParse(update)
         if (!parsed.success) return
-        const own = this.ownFields(parsed.data)
+        const own = reportedToolFields(parsed.data, this.selection.profile?.wire)
         const denial = this.selection.profile?.readDenial?.(update)
         const nestedCall = !denial && child.depth < MAX_DEPTH ? this.selection.profile?.readSubagentCall?.(own, update) : undefined
         if (nestedCall && this.applySubagentCall(live, task, run, child, own, nestedCall)) break
+        const prior =
+          batching && !denial && !nestedCall && !child.loose.has(own.toolCallId) && outputOnly(own, update)
+            ? child.tools.get(own.toolCallId)
+            : undefined
+        const shown = prior && streaming(prior) ? row?.subagent?.steps.findLast(step => step.id === prior.id) : undefined
         const state = childCall(child, row, own, this.now())
         // Latch knows no mode of a subagent's own, so its calls are judged by the mode of the session that started it.
         this.judge(task, state, parsed.data.toolCallId, denial)
         if (!row || !upsertStep(row, toolMessage(state))) return
+        if (shown && state === prior && streaming(state))
+          progress = !isDeepStrictEqual(
+            shown,
+            row.subagent?.steps.findLast(step => step.id === state.id),
+          )
         break
       }
       case 'subagent_update': {
@@ -10948,7 +11920,7 @@ export class AgentRuntime implements Bridge {
       case 'config_option_update': {
         const parsed = configUpdate.safeParse(update)
         const mode = parsed.success
-          ? configFromOptions(parsed.data.configOptions, this.latchMarks()).find(option => option.category === 'mode')
+          ? configFromOptions(parsed.data.configOptions, this.latchMarks(), this.hiddenConfig()).find(option => option.category === 'mode')
           : undefined
         if (mode) this.childMode(task, child, mode.currentValue)
         return
@@ -10956,9 +11928,14 @@ export class AgentRuntime implements Bridge {
       default:
         return
     }
-    if (run) run.lastOutputAt = this.clock()
+    if (run) this.recordOutput(run)
+    if (progress !== undefined) {
+      this.lag(task, progress)
+      return
+    }
+    this.dropLag(task.summary.id)
     this.touch(task)
-    this.mark()
+    this.mark(task.summary.id)
     this.notify(task.summary.id)
   }
 
@@ -10974,7 +11951,9 @@ export class AgentRuntime implements Bridge {
     let child = live.sessions.has(parsed.data.sessionId) ? undefined : live.children.get(parsed.data.sessionId)
     const taskId = child?.taskId ?? live.sessions.get(parsed.data.sessionId)
     const task = taskId ? this.state.tasks[taskId] : undefined
-    let toolCall = parsed.data.toolCall
+    // The call asked about is stored and shown as its updates are (`onUpdate`): masked. The request's session and its
+    // options are not, and neither is whose call it is: they say whom to answer and what to answer with.
+    let toolCall = maskKnownSecretsIn(parsed.data.toolCall)
     let unresolved = false
     if (!child && task) {
       const asked: unknown = Reflect.get(params as object, 'toolCall')
@@ -10982,7 +11961,7 @@ export class AgentRuntime implements Bridge {
       const own = projected && !live.sessions.has(projected.child.sessionId) ? toolFields.safeParse(projected.value) : undefined
       if (projected && own?.success) {
         child = this.projectedChild(live, task, parsed.data.sessionId, projected.child)
-        if (child) toolCall = own.data
+        if (child) toolCall = maskKnownSecretsIn(own.data)
       }
       unresolved = !!projected && !child
     }
@@ -11003,7 +11982,7 @@ export class AgentRuntime implements Bridge {
     }
     const now = this.now()
     // Past the limits a subagent's call has no step, but the request needs none.
-    toolCall = this.ownFields(toolCall)
+    toolCall = reportedToolFields(toolCall, this.selection.profile?.wire)
     const state = child ? childCall(child, row, toolCall, now) : this.toolState(task, toolCall.toolCallId)
     if (!child) mergeTool(state, toolCall, now)
     // A plan the harness asks to go on with is shown as a plan, answered with the harness's own options.
@@ -11034,7 +12013,7 @@ export class AgentRuntime implements Bridge {
           createdAt: this.now(),
         })
         this.touch(task)
-        this.mark()
+        this.mark(task.summary.id)
         this.notify(taskId)
         this.securityEvent({ type: 'approval-auto-rejected', sessionId: taskId, reason: 'subagent-wider' })
         const reject = offered.find(option => option.kind === 'reject_once')
@@ -11048,11 +12027,11 @@ export class AgentRuntime implements Bridge {
       task.messages.push({
         id: randomUUID(),
         role: 'system',
-        text: `已自动拒绝：${this.agent.name} 只提供会持久保存的选项或未知选项，Latch 不提供。`,
+        text: `已自动拒绝：${this.accountName(live.account)} 只提供会持久保存的选项或未知选项，Latch 不提供。`,
         createdAt: this.now(),
       })
       this.touch(task)
-      this.mark()
+      this.mark(task.summary.id)
       this.notify(taskId)
       this.securityEvent({ type: 'approval-auto-rejected', sessionId: taskId, reason: filtered.autoReject.reason })
       return Promise.resolve(filtered.autoReject.optionId ? selected(filtered.autoReject.optionId) : CANCELLED_OUTCOME)
@@ -11060,7 +12039,7 @@ export class AgentRuntime implements Bridge {
     state.awaiting++
     const options = filtered.visible.map(option => ({
       id: option.optionId,
-      label: clip(option.name, 200),
+      label: clip(maskKnownSecrets(option.name), 200),
       kind: option.kind as ApprovalOptionKind,
     }))
     const approval: Approval = {
@@ -11069,7 +12048,7 @@ export class AgentRuntime implements Bridge {
       toolName: toolLabel(state),
       // A subagent's call is no row of the session's own, so nothing links to it there.
       ...(child ? { subagent: row?.subagent?.title ?? child.title } : { toolCallId: state.id.slice('tool:'.length) }),
-      reason: clip(toolTitle || `${this.agent.name} 请求执行一项操作`, 1000),
+      reason: clip(toolTitle || `${this.accountName(live.account)} 请求执行一项操作`, 1000),
       ...(detail.input !== undefined ? { arguments: detail.input } : {}),
       requestedAt: this.now(),
       options: state.simulatorInput ? simulatorInputOptions(options) : options,
@@ -11099,11 +12078,11 @@ export class AgentRuntime implements Bridge {
       task.summary.status = 'waiting-approval'
       if (run) {
         run.clock.openWait(approval.id)
-        run.lastOutputAt = this.clock()
+        this.recordOutput(run)
         this.phase(run, 'approval', approval.toolName, run.clock.live().runWaitingSince)
       } else this.holdIdle(live)
       this.touch(task)
-      this.mark()
+      this.mark(task.summary.id)
       this.notify(taskId)
     })
   }
@@ -11137,7 +12116,7 @@ export class AgentRuntime implements Bridge {
         if (!run) this.scheduleIdle(permission.taskId)
       }
       this.touch(task)
-      this.mark()
+      this.mark(task.summary.id)
     }
     this.notify(permission.taskId)
   }
@@ -11298,7 +12277,7 @@ export class AgentRuntime implements Bridge {
           return
         // Publish after the asynchronous cache check: a draft must read the new entry, or the verified miss.
         task.summary.commandsVersion = randomUUID()
-        this.mark()
+        this.mark(task.summary.id)
         this.notify(task.summary.id)
       })
   }
@@ -11320,11 +12299,13 @@ export class AgentRuntime implements Bridge {
       }),
       result,
     )
+    this.headerUnwritten = true
   }
 
-  /** Per-model options reported up front by Latch's own Claude wire, so switching models needs no extra process. */
+  /** Per-model options reported up front by Latch's own wires, so switching models or accounts needs no extra process. */
   private withWirePerModel(catalogue: ReturnType<typeof startCatalogue>, result: unknown): ReturnType<typeof startCatalogue> {
-    if (this.selection.profile?.wire !== 'claude') return catalogue
+    const wire = this.selection.profile?.wire
+    if (wire !== 'claude' && wire !== 'codex') return catalogue
     const parsed = z
       .object({
         _meta: z.object({
@@ -11355,7 +12336,10 @@ export class AgentRuntime implements Bridge {
   private noteModelOptions(task: AcpTask, options: SessionConfigOption[]): void {
     const stored = this.state.catalogue
     if (!stored || stored.definitionHash !== (task.acp.definitionHash ?? task.acp.launchHash)) return
-    stored.perModel = withModelOptions(stored.perModel, options)
+    const perModel = withModelOptions(stored.perModel, options)
+    if (perModel === stored.perModel) return
+    stored.perModel = perModel
+    this.headerUnwritten = true
   }
 
   private applyModel(task: AcpTask): void {

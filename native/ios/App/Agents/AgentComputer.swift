@@ -67,7 +67,7 @@ struct ComputerSection: View {
                 }
                 if let woke = view.woke { Text("上次唤醒 " + woke).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
                 switch read {
-                case .loading: if value == nil { ProgressView().controlSize(.small).tint(PhoneTheme.muted) }
+                case .loading: if value == nil { PhoneInlineLoadingRow(title: "正在读取电脑状态") }
                 case .ready: EmptyView()
                 case .offline, .closed, .locked, .confirming: EmptyView()
                 default:
@@ -88,8 +88,14 @@ struct ComputerSection: View {
         }
         .task(id: [PhoneAgentComputer.signature(model.snapshot, owner: id), windowOpen ? "open" : "closed", reading.uuidString]) {
             guard PhoneAgentComputer.shown(model.snapshot, windowOpen: windowOpen) else { read = .closed; return }
-            // A reread keeps what is shown until the answer comes.
-            if value == nil { read = .loading }
+            // Hydrate from the current window cache immediately when reopening, then revalidate silently.
+            if value == nil {
+                if let path = try? PhoneAgentComputer.path(owner: id), let cached = model.cachedAgentPart(path) {
+                    read = .ready(cached)
+                } else {
+                    read = .loading
+                }
+            }
             let next = await model.readComputer(id)
             // A newer read (立即运行, a snapshot change) replaced this one: what is shown stays until it answers.
             if next != .loading, !Task.isCancelled { read = next }

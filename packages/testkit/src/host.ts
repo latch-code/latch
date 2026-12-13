@@ -42,6 +42,8 @@ export interface HostFixtureOptions {
   dataDir?: string
   /** Default `<root>/workspace`. */
   workspaceRoot?: string
+  /** Writes into the directories before the Host starts, for tests of a file an earlier version wrote. */
+  seed?: (setup: { dataDir: string; workspaceRoot: string }) => Promise<void>
 }
 
 /** What the fixture prepared for the Host it is about to start, all inside its temp directory unless given. */
@@ -231,6 +233,7 @@ export async function startHostFixture<H extends FixtureHost>(
   const workspaceRoot = options.workspaceRoot ?? join(root, 'workspace')
   let host: H
   try {
+    await options.seed?.({ dataDir, workspaceRoot })
     // The HTTPS port is chosen before the Host starts, since its public origin names it; another suite can take it in
     // between, and then the Host refuses with port-in-use: choose another.
     for (let attempt = 0; ; attempt++) {

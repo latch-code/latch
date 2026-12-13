@@ -1,6 +1,6 @@
 'use strict'
 // Latch desktop shell. Started as:
-//   electron apps/desktop/src/main.cjs --latch-host-state=<data>/host.json [--latch-user-data=<dir>]
+//   electron apps/desktop/src/main.cjs --latch-host-state=<data>/host.json [--latch-user-data=<dir>] [--latch-onboarding=done]
 // The renderer loads latch://app/link/; main answers that scheme over the Host's unix socket and
 // holds the device key and credential. No environment variable carries a URL or a credential.
 const electron = require('electron')
@@ -28,6 +28,7 @@ const {
   screen,
   session,
   shell,
+  Tray,
   autoUpdater,
   WebContentsView,
   webContents,
@@ -35,12 +36,14 @@ const {
 const { constants: fsConstants } = require('node:fs')
 const { createHash } = require('node:crypto')
 const { lstat, open: openFile, readdir, readFile, realpath, rm, stat } = require('node:fs/promises')
-const { hostname } = require('node:os')
+const { homedir, hostname } = require('node:os')
 const { dirname, join, resolve } = require('node:path')
-const { readHostStateFile, inspectHostState: inspectHostRecord, readBody, socketRequest } = require('./host.cjs')
-const { openCredentialStore, secureStorageProblem } = require('./credentials.cjs')
+const { readHostStateFile, inspectHostState: inspectHostRecord, readBody, resetSocketPool, socketRequest } = require('./host.cjs')
+const { generateDeviceKey, openCredentialStore, secureStorageProblem } = require('./credentials.cjs')
 // Through the module objects, so the multi-computer end-to-end test's bootstrap can trust its test certificate.
 const remotes = require('./remote-proxy.cjs')
+// Through the module object, so the multi-computer end-to-end test's bootstrap can give it a fake ssh and home.
+const sshComputers = require('./ssh-computers.cjs')
 const {
   createComputers,
   createSenderOf,
@@ -50,7 +53,7 @@ const {
   createWindowOpener,
   whenLoaded,
 } = require('./computers.cjs')
-const { createWorkDelegationHandler } = require('./work-delegations.cjs')
+const { createWorkDelegationHandler, followDelegations } = require('./work-delegations.cjs')
 const {
   canManageHarnessAccounts,
   createFolderActions,
@@ -65,6 +68,7 @@ const {
   writePreferences: writeNotificationPreferences,
   handleNotificationRequests,
 } = require('./notifications.cjs')
+const { createTrayController } = require('./tray.cjs')
 const { createFileActions } = require('./files.cjs')
 const { createEditors, readEditorChoice, writeEditorChoice } = require('./editors.cjs')
 const { execFile } = require('node:child_process')
@@ -113,7 +117,6 @@ const {
   writeLifecyclePreferences,
 } = require('./lifecycle.cjs')
 const {
-  HTML_CSP,
   createDialogGate,
   OPEN_IN_BROWSER,
   COPY_COMPUTER_LINK,
@@ -124,7 +127,6 @@ const {
   createExternalOpener,
   createShellProxy,
   debugFlagProblems,
-  htmlErrorPage,
   isAllowedRendererDetails,
   isPreviewFrameUrl,
   isAppFrameUrl,
@@ -133,8 +135,11 @@ const {
   appPermissionHandlers,
   LOCAL_HOME,
   LOCAL_NETWORK_SETTINGS,
+  NOTIFICATION_SETTINGS,
   unexpectedArguments,
 } = require('./proxy.cjs')
+const { handleOnboardingRequests } = require('./onboarding.cjs')
+const { STARTUP_CSP, STARTUP_SIZE, startupAction, startupDiagnostics, startupPage } = require('./startup-page.cjs')
 
 const APP_URL = 'latch://app/link/'
 /** A development run is Electron's own bundle, whose version is Electron's; the desktop package says this app's. */
@@ -161,6 +166,7 @@ const HOST_SCRIPT = resolve(__dirname, '../../../dist/start.js')
 const DICTATION_HELPER = resolve(__dirname, '../../../dist/native/latch-dictation')
 const PACKAGED_CLI = resolve(__dirname, '../../../../bin/latch')
 const CHECK_INTERVAL_MS = 5_000
+const NOTIFICATION_SAFETY_POLL_MS = 30_000
 
 function argument(name) {
   const prefix = `--${name}=`
@@ -203,17 +209,6 @@ const NATIVE_COPY = defineCopy(
     dismissRecovery: 'Later',
   },
 )
-const STARTUP_EN = {
-  secureStorage: 'Secure storage is unavailable on this system. Latch cannot store device credentials.',
-  missingFlag: 'The --latch-host-state option is missing. Run pnpm desktop directly from your terminal.',
-  notRunning: 'The Latch service is not running, or its host.json file is invalid.',
-  unverified: 'Couldn’t verify the Latch service.',
-  packagedBoot: 'Latch could not start. Check the Node.js installation and reopen Latch.',
-  reopen: 'Reopen the Latch app.',
-  devStart: 'Run pnpm desktop directly from your terminal.',
-  deviceStorage: 'Couldn’t open device credential storage.',
-  failed: 'Latch couldn’t start. Check the application log for details.',
-}
 let hostStatePath = argument('latch-host-state')
 
 protocol.registerSchemesAsPrivileged([
@@ -239,6 +234,8 @@ protocol.registerSchemesAsPrivileged([
       corsEnabled: false,
       allowServiceWorkers: false,
       bypassCSP: false,
+      // V8 keeps the compiled page scripts in each session's own Code Cache, which goes with a removed computer's partition.
+      codeCache: true,
     },
   },
 ])
@@ -396,7 +393,7 @@ function showWorkbenchView(next) {
   if (workbenchView) window.contentView.removeChildView(workbenchView.view)
   workbenchView = next
   recoveryOf(previous)?.update()
-  previewBrowser.setWorkbenchVisible(!next)
+  syncPreviewVisibility()
   if (next) {
     sizeWorkbenchView()
     window.contentView.addChildView(next.view)
@@ -571,19 +568,45 @@ function openGuideWindow({ onClosed }) {
   }
 }
 
+let mainPageUnavailable = false
+let mainPageHtmlFullScreen = false
+
+function syncPreviewVisibility() {
+  previewBrowser.setWorkbenchVisible(!workbenchView && !mainPageHtmlFullScreen)
+}
+
 function openWindow({ show = true } = {}) {
   const window = createWindow({ show })
   mainWindow = window
-  previewBrowser.setWorkbenchVisible(true)
+  mainPageUnavailable = false
+  mainPageHtmlFullScreen = false
+  syncPreviewVisibility()
+  // Hide any attached preview-browser WebContentsView while an element in the local page is in HTML fullscreen.
+  const setHtmlFullScreen = active => {
+    if (mainWindow !== window || mainPageHtmlFullScreen === active) return
+    mainPageHtmlFullScreen = active
+    syncPreviewVisibility()
+  }
+  window.webContents.on('did-navigate', (_event, _url, httpResponseCode) => {
+    if (httpResponseCode === 502) mainPageUnavailable = true
+    else if (httpResponseCode >= 200 && httpResponseCode < 400) mainPageUnavailable = false
+    setHtmlFullScreen(false)
+  })
+  window.webContents.on('enter-html-full-screen', () => setHtmlFullScreen(true))
+  window.webContents.on('leave-html-full-screen', () => setHtmlFullScreen(false))
+  window.webContents.on('render-process-gone', () => setHtmlFullScreen(false))
   window.on('focus', () => {
     if (workbenchView) contentsOf(window)?.focus()
     else localNetworkGuide?.mainFocused()
   })
   window.on('resize', sizeWorkbenchView)
+  window.on('enter-html-full-screen', sizeWorkbenchView)
+  window.on('leave-html-full-screen', sizeWorkbenchView)
   previewBrowser.attach(window)
   // Without the window there is no provider: the Host fails the Agent's browser calls at once and never opens Latch.
   browserProvider?.start()
   window.once('closed', () => {
+    if (mainWindow === window) mainPageHtmlFullScreen = false
     workbenchView = undefined
     workbenchRevision++
     browserProvider?.stop()
@@ -602,30 +625,99 @@ const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/u
  * Brings forward this Mac's window (opening it when closed) on a session of this Mac's Host: the page's notification
  * subscription opens it, and a message that arrives before the page subscribes waits in the preload.
  */
-function openLocalSession(sessionId) {
+function openLocalSession(sessionId, targetId) {
   revealLocalWorkbench()
   const contents = mainWindow.webContents
-  whenLoaded(contents, () => contents.send('latch:notifications:open', sessionId))
+  whenLoaded(contents, () => contents.send('latch:notifications:open', sessionId, targetId))
 }
 
-/** Shows a local error page served by the latch scheme (the renderer may load nothing else), then quits on close. */
-function fatal(message, english) {
-  log(message)
-  const display = currentLocale() === 'en' ? english : message
+/** A 待办's ID as the Host writes it, and a remote delegation's notification event (`rwa:`, `rwd:`, `rwf:`). */
+const WORK_ITEM_ID = /^itm_[A-Za-z0-9_-]{22}$/u
+const REMOTE_WORK_EVENT_ID = /^rw[adf]:[A-Za-z0-9._:-]{1,300}$/u
+
+/**
+ * Brings forward this Mac's window on a 待办 of this Mac's Host, from the notification of a delegation on a work
+ * computer (it has no session here); as with a session, a message that arrives before the page subscribes waits.
+ */
+function openLocalWorkItem(itemId, eventId) {
+  if (typeof itemId !== 'string' || !WORK_ITEM_ID.test(itemId)) return
+  revealLocalWorkbench()
+  const contents = mainWindow.webContents
+  const readId = typeof eventId === 'string' && REMOTE_WORK_EVENT_ID.test(eventId) ? eventId : undefined
+  whenLoaded(contents, () => contents.send('latch:notifications:open-item', itemId, readId))
+}
+
+/** The Dock's icon, the page's (a development run would show Electron's); setting it takes a while, so not first. */
+function showDockIcon() {
+  if (process.platform === 'darwin') app.dock?.setIcon(icon)
+}
+
+/**
+ * Shows the local error page served by the latch scheme (the renderer may load nothing else), then quits on close.
+ * `code` names the step that failed (startup-page.cjs); `detail` is the raw reason, shown behind 详情 and never copied.
+ * 重试 starts the app afresh: handlers registered before the failure cannot be registered twice in this process.
+ */
+function fatal(code, detail) {
+  log(`启动失败（${code}）${detail ? `：${detail}` : ''}`)
+  showDockIcon()
+  const logPath = hostStatePath ? join(dirname(hostStatePath), 'host.log') : undefined
+  let copied = false
   if (protocol.isProtocolHandled('latch')) protocol.unhandle('latch')
   protocol.handle(
     'latch',
     () =>
-      new Response(htmlErrorPage(display), {
-        status: 200,
-        headers: { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': HTML_CSP, 'cache-control': 'no-store' },
-      }),
+      new Response(
+        startupPage({ code, detail, packaged: app.isPackaged, platform: process.platform, log: logPath !== undefined, copied }),
+        {
+          status: 200,
+          headers: { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': STARTUP_CSP, 'cache-control': 'no-store' },
+        },
+      ),
   )
-  void createWindow({ width: 560, height: 280, preload: false }).loadURL(APP_URL)
+  const window = createWindow({ ...STARTUP_SIZE, preload: false })
+  const contents = window.webContents
+  // The page's own record of its last click or key: the shared one is cleared when navigation starts, which a link's
+  // click does before `will-navigate`.
+  const pressed = createExternalGesture()
+  contents.on('before-mouse-event', (_event, input) => pressed.mouse(input))
+  contents.on('before-input-event', (_event, input) => pressed.key(input))
+  contents.on('will-navigate', event => {
+    const action = startupAction(event.url)
+    if (!action) return
+    event.preventDefault()
+    if (!pressed.take()) return
+    if (action === 'retry') {
+      app.relaunch()
+      app.quit()
+    } else if (action === 'log' && logPath) {
+      void lstat(logPath).then(
+        info => shell.showItemInFolder(info.isFile() ? logPath : dirname(logPath)),
+        () => shell.showItemInFolder(dirname(logPath)),
+      )
+    } else if (action === 'copy') {
+      const text = startupDiagnostics({
+        code,
+        version: app.isPackaged ? app.getVersion() : DESKTOP_VERSION,
+        packaged: app.isPackaged,
+        platform: process.platform,
+        arch: process.arch,
+        electron: process.versions.electron,
+      })
+      void clipboard.writeText(text).then(
+        () => {
+          copied = true
+          if (!contents.isDestroyed()) contents.reload()
+        },
+        () => {},
+      )
+    }
+  })
+  void window.loadURL(APP_URL)
+  return window
 }
 
 async function hardenSession(target, home = LOCAL_HOME) {
-  // Only clipboard writes from the window's own top-level page (proxy.cjs); everything else stays refused.
+  // Only clipboard writes and user-activated fullscreen from the window's own top-level page (proxy.cjs); everything else stays refused.
   const permissions = appPermissionHandlers(home, {
     fromWebContents: contents => ({ webContents: contentsOf(ownerOf(contents)) }),
     homeOf,
@@ -688,11 +780,13 @@ app.on('web-contents-created', (_event, contents) => {
   dictationGestures.set(contents, dictationGesture)
   const covered = () => Boolean(workbenchView && contents === mainWindow?.webContents)
   contents.on('before-mouse-event', (event, input) => {
-    if (covered()) event.preventDefault()
-    else {
-      gesture.mouse(input)
-      dictationGesture.mouse(input)
+    if (covered()) {
+      event.preventDefault()
+      return
     }
+    if (input.type !== 'mouseDown' && input.type !== 'mouseUp') return
+    gesture.mouse(input)
+    dictationGesture.mouse(input)
   })
   contents.on('before-input-event', (event, input) => {
     if (covered()) event.preventDefault()
@@ -736,13 +830,17 @@ app.on('web-contents-created', (_event, contents) => {
   contents.on('will-attach-webview', event => event.preventDefault())
 })
 
+/** What main reads of a Host's snapshot: sessions, approvals, notifications, Agents and project names. */
+const ATTENTION_SNAPSHOT = '/link/api/snapshot?part=attention'
+
 /** A Host API call of main's own, through the proxy with the shell's credential (never one the page made). */
-async function hostRequest(proxy, method, path, body) {
+async function hostRequest(proxy, method, path, body, { timeoutMs = 30_000 } = {}) {
   const response = await proxy.handle(
     new Request(`latch://app${path}`, {
       method,
       headers: body === undefined ? { accept: 'application/json' } : { accept: 'application/json', 'content-type': 'application/json' },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      ...(timeoutMs > 0 ? { signal: AbortSignal.timeout(timeoutMs) } : {}),
     }),
     { shell: true },
   )
@@ -806,9 +904,9 @@ async function reportToHost(socketPath, body) {
     path: '/link/api/host/state',
     headers: { 'content-type': 'application/json', accept: 'application/json' },
     body: payload,
-    timeoutMs: 2_000,
+    timeoutMs: 5_000,
   })
-  await readBody(response, 64 * 1024)
+  await readBody(response, 64 * 1024, { timeoutMs: 5_000 })
   if (response.statusCode !== 200) throw new Error(`host/state 返回 ${response.statusCode}`)
 }
 
@@ -834,7 +932,11 @@ function hostSupervisor(hostId, statePath, hooks) {
       previewBrowser.blockHost(state)
       return state
     },
-    inspect: state => inspectHostState(state),
+    inspect: async state => {
+      const result = await inspectHostState(state)
+      if (result.ok) hooks.onVerified?.(state)
+      return result
+    },
     alive: isAlive,
     readLaunch: () => readLaunchRecord(dataDir, { script: HOST_SCRIPT, usePackagedNode: app.isPackaged }),
     writeLaunch: record => writeLaunchRecord(dataDir, record),
@@ -854,9 +956,11 @@ const systemQuit = createSystemQuit()
 /**
  * Starts the Host again after a crash, keeps the Mac awake while it has work, tells it about sleep and shutdown, and
  * answers the page's lifecycle requests (Settings › 通用). On macOS all of this goes on with no window open: the app
- * keeps running until it is quit. Resolves whether macOS opened the app at login.
+ * keeps running until it is quit. Returns whether macOS opened the app at login, and `watch`, which checks the Host
+ * once and then keeps checking it (run after the window opens).
+ * @param {{ supervisor: ReturnType<typeof hostSupervisor>, hooks: any, preferences: { keepAwake: boolean } }} input
  */
-async function startLifecycle({ supervisor, hooks }) {
+function startLifecycle({ supervisor, hooks, preferences }) {
   const cli = createCliLink({ target: PACKAGED_CLI, available: app.isPackaged })
   ipcMain.handle('latch:cli:get', event => (trusted(event) ? cli.view() : undefined))
   ipcMain.handle('latch:cli:install', async event => {
@@ -868,7 +972,7 @@ async function startLifecycle({ supervisor, hooks }) {
     }
   })
   const userData = app.getPath('userData')
-  const preferences = await readLifecyclePreferences(userData)
+  const managedSsh = { directory: join(userData, 'latch-ssh'), safeStorage }
   let started = false
   const lifecycleView = () => ({ loginItem: loginItem.view(), keepAwake: keepAwake.view(), host: supervisor.view() })
   const broadcast = () => {
@@ -889,7 +993,13 @@ async function startLifecycle({ supervisor, hooks }) {
       reports.update(view, supervisor.instance())
     },
   })
-  hooks.onChange = broadcast
+  hooks.onChange = hostView => {
+    broadcast()
+    if (hostView?.status === 'running' && mainPageUnavailable && mainWindow && !mainWindow.isDestroyed()) {
+      mainPageUnavailable = false
+      void mainWindow.loadURL(APP_URL).catch(() => {})
+    }
+  }
   hooks.onActivity = activity => {
     keepAwake.setActivity(activity)
     reports.update(keepAwake.view(), supervisor.instance())
@@ -926,11 +1036,40 @@ async function startLifecycle({ supervisor, hooks }) {
     broadcast()
     return result.ok ? { ok: true, lifecycle: lifecycleView() } : result
   })
+  // The crash-loop banner's 显示日志: host.log selected in the file manager, as the startup page's 打开日志 does. Only
+  // the place is shown; nothing of the log reaches the page.
+  ipcMain.handle(LIFECYCLE_CHANNELS.showLog, async event => {
+    if (!isAppSender(event)) return refused
+    const logPath = hostStatePath ? join(dirname(hostStatePath), 'host.log') : undefined
+    if (!logPath) return { ok: false, error: 'log-missing', message: '找不到 host.log。' }
+    await lstat(logPath).then(
+      info => shell.showItemInFolder(info.isFile() ? logPath : dirname(logPath)),
+      () => shell.showItemInFolder(dirname(logPath)),
+    )
+    return { ok: true, lifecycle: lifecycleView() }
+  })
 
   powerMonitor.on('suspend', () => void supervisor.announce({ state: 'sleeping' }))
   powerMonitor.on('resume', () => {
-    void supervisor.announce({ state: 'awake' })
-    void supervisor.check()
+    resetSocketPool()
+    // Verify Host socket first so `announce({ state: 'awake' })` hits the current Host, with one retry if still waking.
+    void supervisor
+      .check()
+      .catch(() => {})
+      .then(async () => {
+        const accepted = await supervisor.announce({ state: 'awake' })
+        if (!accepted) {
+          setTimeout(() => {
+            void supervisor.announce({ state: 'awake' })
+          }, 1_500).unref?.()
+        }
+      })
+    hooks.onResume?.()
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(LIFECYCLE_CHANNELS.resume)
+    if (workbenchView?.contents && !workbenchView.contents.isDestroyed()) workbenchView.contents.send(LIFECYCLE_CHANNELS.resume)
+    for (const window of remoteWindows.values()) {
+      if (!window.isDestroyed()) window.webContents.send(LIFECYCLE_CHANNELS.resume)
+    }
   })
   powerMonitor.on('on-ac', () => keepAwake.powerChanged())
   powerMonitor.on('on-battery', () => keepAwake.powerChanged())
@@ -945,17 +1084,36 @@ async function startLifecycle({ supervisor, hooks }) {
     event.preventDefault()
     void supervisor.systemShutdown().finally(() => app.quit())
   })
+  let checkTimer
+  let lifecycleStopped = false
+  const scheduleCheck = () => {
+    if (lifecycleStopped) return
+    checkTimer = setTimeout(() => {
+      checkTimer = undefined
+      void supervisor.check().finally(scheduleCheck)
+    }, CHECK_INTERVAL_MS)
+    checkTimer.unref?.()
+  }
   app.on('will-quit', () => {
+    lifecycleStopped = true
+    if (checkTimer) {
+      clearTimeout(checkTimer)
+      checkTimer = undefined
+    }
     // Best effort while the app ends: the Host hears that nothing is kept awake now.
     void reports.stop()
     supervisor.stop()
     keepAwake.stop()
   })
-  // The device credentials are encrypted with a key in this Mac's keychain; a backup copy is of no use and stays out.
-  void excludeFromBackup([join(userData, 'latch-devices')], { log })
-  await supervisor.check()
-  setInterval(() => void supervisor.check(), CHECK_INTERVAL_MS)
-  return loginItem.openedAtLogin()
+  // The device credentials and managed SSH key passphrase are encrypted with a key in this Mac's keychain; stay out of backups.
+  void excludeFromBackup([join(userData, 'latch-devices'), join(userData, 'latch-ssh')], { log })
+  return {
+    atLogin: loginItem.openedAtLogin(),
+    async watch() {
+      await supervisor.check()
+      scheduleCheck()
+    },
+  }
 }
 
 /**
@@ -966,8 +1124,10 @@ async function startLifecycle({ supervisor, hooks }) {
 /** @type {(accelerators?: { code: string | null, agents: string | null }) => void} */
 let buildMenu = () => {}
 
-async function startUpdates({ proxy, supervisor }) {
+/** @param {{ proxy: ReturnType<typeof createShellProxy>, supervisor: ReturnType<typeof hostSupervisor>, preferences: { autoDownload: boolean } }} input */
+function startUpdates({ proxy, supervisor, preferences }) {
   const userData = app.getPath('userData')
+  const managedSsh = { directory: join(userData, 'latch-ssh'), safeStorage }
   const config = updates.configuration()
   const unsupported = updates.unsupportedReason({ packaged: app.isPackaged, platform: process.platform, source: config })
   const appVersion = app.isPackaged ? app.getVersion() : DESKTOP_VERSION
@@ -1008,7 +1168,7 @@ async function startUpdates({ proxy, supervisor }) {
       serve: file => updates.serveVerifiedFile(file),
     }),
     gate,
-    preferences: await updates.readUpdatePreferences(userData),
+    preferences,
     savePreferences: value => updates.writeUpdatePreferences(userData, value),
     unsupported,
     log,
@@ -1276,6 +1436,10 @@ const COMPUTER_CHANNELS = Object.freeze({
   startHere: 'latch:computers:start-here',
   add: 'latch:computers:add',
   cancelAdd: 'latch:computers:cancel-add',
+  /** This Mac's page: the SSH aliases of ~/.ssh/config, and adding one's computer over SSH. */
+  sshHosts: 'latch:computers:ssh-hosts',
+  addSsh: 'latch:computers:add-ssh',
+  sshPrompt: 'latch:computers:ssh-prompt',
   trustCertificate: 'latch:computers:trust-certificate',
   remove: 'latch:computers:remove',
   changed: 'latch:computers:changed',
@@ -1285,10 +1449,12 @@ const CODE_FILE_LIMIT = 4096
 /**
  * Other computers (computers.cjs, remote-proxy.cjs), each in a partition of its own whose `latch:` and `latch-frame:`
  * schemes reach only that computer's Host. The main window changes its visible view when switching computers.
- * Explicit opens keep using a separate window. Main alone reads the link from the clipboard or a code file.
+ * Explicit opens keep using a separate window. Main alone reads the link from the clipboard or a code file. The handlers
+ * are registered at once; `load` reads the saved list and starts looking at each computer.
  */
-async function startComputers({ localHostId, localState, localSnapshot, localRequest, onSnapshot, onChange, onForget }) {
+function startComputers({ localHostId, localState, localSnapshot, localRequest, onSnapshot, onChange, onForget }) {
   const userData = app.getPath('userData')
+  const managedSsh = { directory: join(userData, 'latch-ssh'), safeStorage }
   /** Each partition is hardened and given its handlers once, however many opens race for it. */
   const prepared = new Map()
   /** @type {Map<string, WorkbenchRemoteView>} */
@@ -1433,6 +1599,8 @@ async function startComputers({ localHostId, localState, localSnapshot, localReq
       else revealLocalWorkbench()
       return { ok: true }
     }
+    // The window opens before the saved list is read: a click on the tray or a notification that early waits for it.
+    if (!computers.isListed()) await computers.whenListed()
     const selectedProxy = computers.proxyFor(hostId)
     if (!selectedProxy) return notFound
     let window
@@ -1499,7 +1667,19 @@ async function startComputers({ localHostId, localState, localSnapshot, localReq
     localHostId,
     local: () => ({ name: hostname().replace(/\.local$/u, ''), state: localState() }),
     openStore: hostId => openCredentialStore({ directory: join(userData, 'latch-devices'), hostId, safeStorage, log }),
-    makeProxy: input => remotes.createRemoteProxy({ ...input, log }),
+    makeProxy: input => {
+      const bound = input.store?.binding?.()
+      if (bound && 'kind' in bound && bound.kind === 'ssh') {
+        const port = Number(new URL(bound.origin).port)
+        const tunnel = sshComputers.createSshTunnel({
+          target: bound.sshTarget,
+          remotePort: port,
+          ...(bound.managedKey === true ? { managedSsh } : {}),
+        })
+        return remotes.createRemoteProxy({ ...input, kind: 'ssh', origin: bound.origin, request: remotes.createSshRequest(tunnel), log })
+      }
+      return remotes.createRemoteProxy({ ...input, log })
+    },
     enroll: (link, hooks) => remotes.enrollRemote({ link, name: deviceNameHere(), ...hooks }),
     parseLink: text => remotes.parseComputerLink(text),
     async forgetPartition(hostId) {
@@ -1550,9 +1730,27 @@ async function startComputers({ localHostId, localState, localSnapshot, localReq
   const refused = { ok: false, error: 'forbidden', message: '只接受 Latch 页面的请求。' }
   const noGesture = { ok: false, error: 'gesture-required', message: '请在 Latch 页面上点按后再试。' }
   const isDisplayedPage = contents => contentsOf(ownerOf(contents)) === contents
-  const gestureOf = event => isDisplayedPage(event.sender) && gestures.get(event.sender)?.take() === true
+  /** Calls whose gesture was taken before the saved list was read (listedFor), as if it were taken now. */
+  const takenEarly = new WeakSet()
+  const gestureOf = event => takenEarly.delete(event) || (isDisplayedPage(event.sender) && gestures.get(event.sender)?.take() === true)
+  /**
+   * The window opens before the saved list of computers is read (load), so the first calls would see only this Mac. A
+   * call that names a computer not known yet waits for the list; its gesture, good for a second, is taken first and
+   * counts when the handler asks for it. Once the list is read nothing waits and a refused call uses no gesture.
+   * False when the call needed a gesture now and had none.
+   */
+  async function listedFor(event, hostId) {
+    if (computers.isListed() || typeof hostId !== 'string' || computers.has(hostId)) return true
+    if (!gestureOf(event)) return false
+    takenEarly.add(event)
+    await computers.whenListed()
+    return true
+  }
 
-  ipcMain.handle(COMPUTER_CHANNELS.list, event => {
+  ipcMain.handle(COMPUTER_CHANNELS.list, async event => {
+    if (!senderOf(event)) return refused
+    if (!computers.isListed()) await computers.whenListed()
+    // Checked again: the page may have gone while the list was read.
     const sender = senderOf(event)
     if (!sender) return refused
     return sender === 'full' ? computers.view({ full: true }) : sendRemote.seen(event.sender, computers.view())
@@ -1560,7 +1758,9 @@ async function startComputers({ localHostId, localState, localSnapshot, localReq
   ipcMain.handle(WORKSPACE_ACTIVE_CHANNEL, event =>
     senderCheck(event) && event.senderFrame === event.sender.mainFrame ? isDisplayedPage(event.sender) : undefined,
   )
-  ipcMain.handle(COMPUTER_CHANNELS.open, (event, hostId, taskId) => {
+  ipcMain.handle(COMPUTER_CHANNELS.open, async (event, hostId, taskId) => {
+    if (!senderOf(event)) return refused
+    if (!(await listedFor(event, hostId))) return noGesture
     const sender = senderOf(event)
     if (!sender) return refused
     // A page may not pull a window to the front on its own: only after a click or key on it.
@@ -1570,11 +1770,13 @@ async function startComputers({ localHostId, localState, localSnapshot, localReq
     const session = sender === 'full' && typeof taskId === 'string' && computers.waits(hostId, taskId) ? taskId : undefined
     return openComputer(hostId, session)
   })
-  ipcMain.handle(COMPUTER_CHANNELS.switchTo, (event, hostId) => {
-    const sender = senderCheck(event)
+  ipcMain.handle(COMPUTER_CHANNELS.switchTo, async (event, hostId) => {
     const contents = event.sender
     const frame = event.senderFrame
-    if (!sender || !frame || frame !== contents.mainFrame) return refused
+    if (!senderCheck(event) || !frame || frame !== contents.mainFrame) return refused
+    if (!(await listedFor(event, hostId))) return noGesture
+    const sender = senderCheck(event)
+    if (!sender || event.senderFrame !== frame) return refused
     if (typeof hostId !== 'string' || !computers.has(hostId)) return notFound
     if (!gestureOf(event)) return noGesture
     if (sender.hostId === hostId || (sender.kind === 'full' && hostId === localHostId)) return { ok: true }
@@ -1583,10 +1785,11 @@ async function startComputers({ localHostId, localState, localSnapshot, localReq
       () => !contents.isDestroyed() && event.senderFrame === frame && Boolean(senderCheck(event)) && isDisplayedPage(contents),
     )
   })
-  ipcMain.handle(
-    COMPUTER_CHANNELS.start,
-    createStartHandler({ senderOf: senderCheck, gestureOf, has: hostId => computers.has(hostId), localHostId, startOn }),
-  )
+  const startHandler = createStartHandler({ senderOf: senderCheck, gestureOf, has: hostId => computers.has(hostId), localHostId, startOn })
+  ipcMain.handle(COMPUTER_CHANNELS.start, async (event, hostId) => {
+    if (!senderCheck(event)) return refused
+    return (await listedFor(event, hostId)) ? startHandler(event, hostId) : noGesture
+  })
   const workComputer = createWorkComputerHandler({
     senderOf: event => (isDisplayedPage(event.sender) ? senderCheck(event) : undefined),
     gestureOf,
@@ -1620,52 +1823,51 @@ async function startComputers({ localHostId, localState, localSnapshot, localReq
       }),
   })
   ipcMain.handle('latch:computers:work-agent', workComputer)
-  ipcMain.handle(
-    'latch:computers:work-post',
-    createWorkDelegationHandler({
-      senderOf: event => (!event.sender.isDestroyed() && isDisplayedPage(event.sender) ? senderCheck(event) : undefined),
-      gestureOf,
-      localRequest,
-      proxyFor: hostId => computers.proxyFor(hostId),
-      openSession: openComputer,
-      async confirm({ hostId, agentId, agentName, text }) {
-        const parent = mainWindow
-        if (!parent || parent.isDestroyed() || !parent.isFocused() || !dialogGate.enter()) return false
-        try {
-          const english = currentLocale() === 'en'
-          const name = computers.nameOf(hostId) ?? ''
-          // Show invisible formatting marks literally; they must not reorder or hide the destination or the message.
-          const visible = value =>
-            value.replace(/[\p{Cf}\p{Cc}]/gu, c =>
-              ['\n', '\t'].includes(c) ? c : '⟨U+' + c.codePointAt(0).toString(16).toUpperCase() + '⟩',
-            )
-          const choice = await dialog.showMessageBox(parent, {
-            type: 'question',
-            buttons: english ? ['Cancel', 'Send'] : ['取消', '发送'],
-            defaultId: 0,
-            cancelId: 0,
-            noLink: true,
-            message: english
-              ? 'Send this post to the work computer? The target Agent will use its own permissions to handle it.'
-              : '发给工作电脑？目标 Agent 会按自己的权限处理这条发言。',
-            detail: [
-              english
-                ? 'The source work item keeps this post if the work computer is offline or the request times out. Check the status there and click Retry to send again.'
-                : '如果工作电脑离线或发送超时，发言会保存在来源待办。可在那里刷新状态，需要再次发送时请点「重试」。',
-              '',
-              visible(name) + ' · ' + hostId,
-              visible(agentName ?? 'Agent') + ' · ' + agentId,
-              '',
-              visible(text),
-            ].join('\n'),
-          })
-          return choice.response === 1
-        } finally {
-          dialogGate.leave()
-        }
-      },
-    }),
-  )
+  const workPosts = createWorkDelegationHandler({
+    senderOf: event => (!event.sender.isDestroyed() && isDisplayedPage(event.sender) ? senderCheck(event) : undefined),
+    gestureOf,
+    localRequest,
+    proxyFor: hostId => computers.proxyFor(hostId),
+    openSession: openComputer,
+    async confirm({ hostId, agentId, agentName, text }) {
+      const parent = mainWindow
+      if (!parent || parent.isDestroyed() || !parent.isFocused() || !dialogGate.enter()) return false
+      try {
+        const english = currentLocale() === 'en'
+        const name = computers.nameOf(hostId) ?? ''
+        // Show invisible formatting marks literally; they must not reorder or hide the destination or the message.
+        const visible = value =>
+          value.replace(/[\p{Cf}\p{Cc}]/gu, c => (['\n', '\t'].includes(c) ? c : '⟨U+' + c.codePointAt(0).toString(16).toUpperCase() + '⟩'))
+        const choice = await dialog.showMessageBox(parent, {
+          type: 'question',
+          buttons: english ? ['Cancel', 'Send'] : ['取消', '发送'],
+          defaultId: 0,
+          cancelId: 0,
+          noLink: true,
+          message: english
+            ? 'Send this post to the work computer? The target Agent will use its own permissions to handle it.'
+            : '发给工作电脑？目标 Agent 会按自己的权限处理这条发言。',
+          detail: [
+            english
+              ? 'The source work item keeps this post if the work computer is offline or the request times out. Check the status there and click Retry to send again.'
+              : '如果工作电脑离线或发送超时，发言会保存在来源待办。可在那里刷新状态，需要再次发送时请点「重试」。',
+            '',
+            visible(name) + ' · ' + hostId,
+            visible(agentName ?? 'Agent') + ' · ' + agentId,
+            '',
+            visible(text),
+          ].join('\n'),
+        })
+        return choice.response === 1
+      } finally {
+        dialogGate.leave()
+      }
+    },
+  })
+  ipcMain.handle('latch:computers:work-post', workPosts)
+  // Delegations to a work computer go on while no 待办 page is open: main reads their receipts in the background.
+  const delegations = followDelegations(workPosts, { localRequest })
+  app.on('will-quit', () => delegations.stop())
   ipcMain.handle(COMPUTER_CHANNELS.add, async (event, source) => {
     if (senderOf(event) !== 'full') return refused
     if (!gestureOf(event)) return noGesture
@@ -1680,15 +1882,20 @@ async function startComputers({ localHostId, localState, localSnapshot, localReq
         if (picked.canceled || picked.filePaths.length !== 1) return { ok: false, error: 'canceled', message: '' }
         const path = picked.filePaths[0]
         const info = await lstat(path)
-        if (!info.isFile() || info.size > CODE_FILE_LIMIT) return { ok: false, error: 'invalid-link', message: '这个文件不是连接文件。' }
+        if (!info.isFile() || info.size > CODE_FILE_LIMIT) return { ok: false, error: 'invalid-file', message: '这个文件不是连接文件。' }
         text = await readFile(path, 'utf8')
       } catch {
-        return { ok: false, error: 'invalid-link', message: '无法读取这个文件。' }
+        return { ok: false, error: 'file-unreadable', message: '无法读取这个文件。' }
       } finally {
         dialogGate.leave()
       }
     } else text = await clipboard.readText()
-    const result = await computers.add(text)
+    const added = await computers.add(text)
+    // A file without a link says so as a file, not as the clipboard.
+    const result =
+      source === 'file' && !added.ok && added.error === 'invalid-link'
+        ? { ...added, error: 'invalid-file', message: '这个文件不是连接文件。' }
+        : added
     // A link that added its computer is spent: the clipboard forgets it if it still holds it.
     if (result.ok && source !== 'file') {
       const digest = value => createHash('sha256').update(value).digest('hex')
@@ -1698,6 +1905,46 @@ async function startComputers({ localHostId, localState, localSnapshot, localReq
     return result
   })
   ipcMain.handle(COMPUTER_CHANNELS.cancelAdd, event => (senderOf(event) === 'full' ? computers.cancelAdd() : refused))
+  // ~/.ssh/config of the person who runs Latch; a separate user-data folder (as the tests use) reads none.
+  const sshHome = () => sshComputers.settings.home ?? (argument('latch-user-data') === undefined ? homedir() : undefined)
+  ipcMain.handle(COMPUTER_CHANNELS.sshHosts, async event => {
+    if (senderOf(event) !== 'full') return refused
+    return { ok: true, hosts: await sshComputers.readSshHosts({ home: sshHome() }).catch(() => []) }
+  })
+  ipcMain.handle(COMPUTER_CHANNELS.addSsh, async (event, rawTarget) => {
+    if (senderOf(event) !== 'full') return refused
+    const parsed = sshComputers.parseSshTarget(rawTarget)
+    if (!parsed) return { ok: false, error: 'ssh-target-invalid', message: '请输入有效的 SSH 主机别名或 user@host[:端口]。' }
+    if (!gestureOf(event)) return noGesture
+    return computers.add(undefined, {
+      ...(parsed.isAlias ? { alias: parsed.display } : {}),
+      sshTarget: parsed.display,
+      generateKey: generateDeviceKey,
+      parseTunnelLink: text => remotes.parseSshTunnelLink(text),
+      openTunnel: ({ target, remotePort, controlPath, managedKey }) =>
+        remotes.createSshRequest(
+          sshComputers.createSshTunnel({
+            target,
+            remotePort,
+            ...(controlPath ? { controlPath } : {}),
+            ...(managedKey ? { managedSsh } : {}),
+          }),
+        ),
+      read: (signal, publicKey, onPrompt) =>
+        sshComputers.fetchSshInvitations({
+          target: parsed.display,
+          publicKey,
+          onPrompt,
+          managedSsh,
+          signal,
+        }),
+    })
+  })
+  ipcMain.handle(COMPUTER_CHANNELS.sshPrompt, (event, promptId, input) => {
+    if (senderOf(event) !== 'full') return refused
+    if (!gestureOf(event)) return noGesture
+    return computers.answerSshPrompt(promptId, input)
+  })
   ipcMain.handle(COMPUTER_CHANNELS.trustCertificate, (event, hostId) => {
     if (senderOf(event) !== 'full') return refused
     if (!gestureOf(event)) return noGesture
@@ -1760,22 +2007,34 @@ async function startComputers({ localHostId, localState, localSnapshot, localReq
     computers.refocus()
     syncSpaceMenu()
   })
-  await computers.start()
-  // The page storage of a computer that is no longer listed (removed while Chromium still wrote to it).
-  const partitions = await readdir(join(userData, 'Partitions')).catch(() => [])
-  for (const name of partitions) {
-    const match = /^latch-host-([a-z2-7]{52})$/u.exec(name)
-    if (match && !computers.known(match[1])) await rm(join(userData, 'Partitions', name), { recursive: true, force: true }).catch(() => {})
+  async function load() {
+    await computers.start()
+    // The page storage of a computer that is no longer listed (removed while Chromium still wrote to it).
+    const partitions = await readdir(join(userData, 'Partitions')).catch(() => [])
+    for (const name of partitions) {
+      const match = /^latch-host-([a-z2-7]{52})$/u.exec(name)
+      if (match && !computers.known(match[1]))
+        await rm(join(userData, 'Partitions', name), { recursive: true, force: true }).catch(() => {})
+    }
   }
-  return { computers, openComputer }
+  return { computers, openComputer, load }
 }
 
 async function start() {
+  // Small local files the window's handlers start from, read while the Host is checked; awaited before the window.
+  const userData = app.getPath('userData')
+  const managedSsh = { directory: join(userData, 'latch-ssh'), safeStorage }
+  const preferences = Promise.all([
+    readNotificationPreferences(userData),
+    readLifecyclePreferences(userData),
+    updates.readUpdatePreferences(userData),
+  ])
+  // A start that ends on its error page before then leaves them unread, not an unhandled rejection.
+  preferences.catch(() => {})
   await desktopLocale.load()
   await hardenSession(session.defaultSession)
-  if (process.platform === 'darwin') app.dock?.setIcon(icon)
   const storageProblem = secureStorageProblem(safeStorage)
-  if (storageProblem) return fatal(storageProblem, STARTUP_EN.secureStorage)
+  if (storageProblem) return fatal('secure-storage')
   if (app.isPackaged && !hostStatePath) {
     try {
       const appData = app.getPath('appData')
@@ -1785,13 +2044,13 @@ async function start() {
         legacyDataDir: packagedLegacyHostDataDir({ appData }),
       })
     } catch (error) {
-      return fatal(error instanceof Error ? error.message : '无法启动 Latch。', STARTUP_EN.packagedBoot)
+      return fatal('packaged-boot', error instanceof Error ? error.message : undefined)
     }
   }
-  if (!hostStatePath) return fatal('缺少 --latch-host-state 参数。请在终端中直接运行 pnpm desktop。', STARTUP_EN.missingFlag)
+  if (!hostStatePath) return fatal('missing-host-state')
   let state = await readHostStateFile(hostStatePath)
   let checked = state ? await inspectHostState(state) : undefined
-  /** @type {{ onChange: (view: object) => void, onActivity: (activity: { running: number, waiting: number }) => void }} */
+  /** @type {{ onChange: (view: { status?: string }) => void, onActivity: (activity: { running: number, waiting: number }) => void, onVerified?: (state: { socketPath: string, instanceId?: string }) => void, onResume?: () => void }} */
   const hooks = { onChange: () => {}, onActivity: () => {} }
   let supervisor
   let supervisedId
@@ -1809,14 +2068,7 @@ async function start() {
       }
     }
   }
-  if (!state || !checked?.ok) {
-    const english = state ? STARTUP_EN.unverified : STARTUP_EN.notRunning
-    const next = app.isPackaged ? STARTUP_EN.reopen : STARTUP_EN.devStart
-    return fatal(
-      `${state ? `无法验证 Latch Host：${checked?.reason ?? '未知原因'}。` : '找不到正在运行的 Latch Host（host.json 缺失或格式不正确）。'}${app.isPackaged ? '请重新打开 Latch 应用。' : '请在终端中直接运行 pnpm desktop。'}`,
-      `${english} ${next}`,
-    )
-  }
+  if (!state || !checked?.ok) return state ? fatal('host-unverified', checked?.reason) : fatal('host-not-running')
   previewBrowser.blockHost(state)
   if (!supervisor || supervisedId !== state.hostId) supervisor = hostSupervisor(state.hostId, hostStatePath, hooks)
 
@@ -1824,11 +2076,21 @@ async function start() {
   try {
     store = await openCredentialStore({ directory: join(app.getPath('userData'), 'latch-devices'), hostId: state.hostId, safeStorage, log })
   } catch (error) {
-    return fatal(`无法打开设备凭据目录：${error instanceof Error ? error.message : '未知错误'}`, STARTUP_EN.deviceStorage)
+    return fatal('device-storage', error instanceof Error ? error.message : undefined)
   }
 
   let socketPath = state.socketPath
+  let socketInstanceId = state.instanceId
+  let socketGeneration = 1
   let verifying
+  hooks.onVerified = verified => {
+    if (verified.socketPath !== socketPath || verified.instanceId !== socketInstanceId) {
+      socketPath = verified.socketPath
+      socketInstanceId = verified.instanceId
+      socketGeneration++
+      resetSocketPool()
+    }
+  }
   const proxy = createShellProxy({
     hostId: state.hostId,
     store,
@@ -1843,14 +2105,22 @@ async function start() {
         const result = await inspectHostState(next)
         if (!result.ok) throw new Error(result.reason)
         socketPath = next.socketPath
+        socketInstanceId = next.instanceId
+        socketGeneration++
+        resetSocketPool()
         return socketPath
       })().finally(() => {
         verifying = undefined
       })
       return verifying
     },
-    invalidateSocket() {
+    socketGeneration: () => socketGeneration,
+    // Main's copy of the page's hashed assets belongs to the verified Host instance; none while it is unknown.
+    hostInstance: () => (socketPath ? socketInstanceId : undefined),
+    invalidateSocket(expectedGen) {
+      if (expectedGen !== undefined && expectedGen !== socketGeneration) return
       socketPath = undefined
+      resetSocketPool()
     },
     // 「重启 Latch」, an update or a crash restart: the window shows it is reconnecting, and the log stays quiet.
     hostTransitioning: () => supervisor.transitioning(),
@@ -1947,50 +2217,137 @@ async function start() {
   if (mainWindow && !mainWindow.isDestroyed()) browserProvider.start()
   // The Dock counts what waits on this Mac and on every other computer that answers now.
   let localWaiting = 0
-  /** @type {Awaited<ReturnType<typeof startComputers>> | undefined} */
+  /** @type {ReturnType<typeof startComputers> | undefined} */
   let reach
   const updateBadge = () => {
     const total = localWaiting + (reach?.computers.waitingTotal() ?? 0)
     if (app.dock) app.dock.setBadge(total ? String(total) : '')
   }
+  const tray = createTrayController({
+    createTray: () => {
+      if (process.platform !== 'darwin' || process.env.LATCH_ELECTRON_E2E === '1') return null
+      const trayIcon = icon.isEmpty() ? icon : icon.resize({ width: 18, height: 18 })
+      if (!trayIcon.isEmpty()) trayIcon.setTemplateImage(true)
+      return new Tray(trayIcon)
+    },
+    buildMenu: template => Menu.buildFromTemplate(template),
+    onOpenSession: (id, targetId) => {
+      notifications.retractSession('local', id)
+      openLocalSession(id, targetId)
+    },
+    onOpenRemote: (hostId, sessionId) => {
+      notifications.retractSession(`h-${hostId}`, sessionId)
+      void reach?.openComputer(hostId, sessionId)
+    },
+    onShowWindow: () => revealLocalWorkbench(),
+    onOpenSettings: () => {
+      revealLocalWorkbench()
+      const contents = mainWindow.webContents
+      whenLoaded(contents, () => contents.send('latch:settings:show'))
+    },
+    onTestNotification: () => notifications.test(),
+  })
   const notifications = createNotifications({
     save: value => writeNotificationPreferences(app.getPath('userData'), value),
     changed: value => {
       if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('latch:notifications:state', value)
     },
+    // The part of the snapshot notifications, the tray and the computer list read; an older Host answers in full.
     snapshot: async () => {
-      const response = await hostRequest(proxy, 'GET', '/link/api/snapshot')
+      const response = await hostRequest(proxy, 'GET', ATTENTION_SNAPSHOT)
       return response.status === 200 ? response.json : undefined
     },
-    focused: () => BrowserWindow.getAllWindows().some(window => !window.isDestroyed() && window.isFocused()),
+    onSnapshot: (source, snapshot) => tray.observe(source, snapshot),
+    focused: sourceKey => {
+      if (!sourceKey) return BrowserWindow.getAllWindows().some(window => !window.isDestroyed() && window.isFocused())
+      if (sourceKey === 'local') {
+        return Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused() && !workbenchView)
+      }
+      if (sourceKey.startsWith('h-')) {
+        const hostId = sourceKey.slice(2)
+        if (
+          mainWindow
+          && !mainWindow.isDestroyed()
+          && mainWindow.isFocused()
+          && workbenchView
+          && homeOf(workbenchView.contents) === sourceKey
+        )
+          return true
+        const remote = remoteWindows.get(hostId)
+        return Boolean(remote && !remote.isDestroyed() && remote.isFocused())
+      }
+      return false
+    },
     supported: () => Notification.isSupported(),
     badge: count => {
       localWaiting = count
       updateBadge()
     },
-    show: ({ title, body, onClick }) => {
+    bounce: () => {
+      if (process.platform === 'darwin') app.dock?.bounce('informational')
+    },
+    show: ({ title, subtitle, body, silent, actionText, closeText, onClick }) => {
       if (Notification.isSupported()) {
-        const item = new Notification({ title, body })
+        const darwin = process.platform === 'darwin'
+        const item = new Notification({
+          title,
+          ...(subtitle ? { subtitle } : {}),
+          body,
+          ...(silent ? { silent: true } : {}),
+          ...(darwin && actionText ? { actions: [{ type: 'button', text: actionText }] } : {}),
+          ...(darwin && closeText ? { closeButtonText: closeText } : {}),
+        })
         item.on('click', onClick)
+        item.on('action', onClick)
         item.show()
         return { close: () => item.close?.() }
       }
       return undefined
     },
-    open: openLocalSession,
-    openRemote: (hostId, sessionId) => void reach?.openComputer(hostId, sessionId),
+    open: (id, targetId) => {
+      notifications.retractSession('local', id)
+      openLocalSession(id, targetId)
+    },
+    openItem: (itemId, eventId) => openLocalWorkItem(itemId, eventId),
+    openRemote: (hostId, sessionId) => {
+      notifications.retractSession(`h-${hostId}`, sessionId)
+      void reach?.openComputer(hostId, sessionId)
+    },
   })
-  reach = await startComputers({
+  reach = startComputers({
     localHostId: state.hostId,
     localRequest: (method, path, body) => proxy.shellRequest(method, path, body),
-    localSnapshot: async () => (await hostRequest(proxy, 'GET', '/link/api/snapshot')).json,
+    localSnapshot: async () => (await hostRequest(proxy, 'GET', ATTENTION_SNAPSHOT)).json,
     localState: () => (['running', 'unresponsive'].includes(supervisor.view().status) ? 'online' : 'offline'),
     onSnapshot: (hostId, name, snapshot) => void notifications.observeRemote(hostId, name, snapshot),
     onChange: updateBadge,
-    onForget: hostId => notifications.forgetRemote(hostId),
+    onForget: hostId => {
+      tray.forget(`h-${hostId}`)
+      notifications.forgetRemote(hostId)
+    },
   })
-  notifications.configure(await readNotificationPreferences(app.getPath('userData')))
-  handleNotificationRequests({ ipcMain, trusted, controller: notifications })
+  const [notificationPreferences, lifecyclePreferences, updatePreferences] = await preferences
+  notifications.configure(notificationPreferences)
+  handleNotificationRequests({
+    ipcMain,
+    trusted,
+    controller: notifications,
+    gesture: event => gestures.get(event.sender)?.take() === true,
+    ...(process.platform === 'darwin'
+      ? { openSettings: () => openExternal(NOTIFICATION_SETTINGS, mainWindow, { userGesture: true }) }
+      : {}),
+  })
+  handleOnboardingRequests({
+    ipcMain,
+    trusted,
+    directory: app.getPath('userData'),
+    preset: argument('latch-onboarding') === 'done',
+  })
+  let lastNotificationPollAt = 0
+  const pollNotifications = () => {
+    lastNotificationPollAt = Date.now()
+    void notifications.poll()
+  }
   const notificationEvents = watchNotificationEvents({
     openStream: signal =>
       proxy.handle(
@@ -2001,21 +2358,54 @@ async function start() {
         }),
         { shell: true },
       ),
-    onSignal: () => void notifications.poll(),
+    onSignal: pollNotifications,
   })
-  const notificationTimer = setInterval(() => void notifications.poll(), CHECK_INTERVAL_MS)
+  hooks.onResume = () => {
+    proxy.resetRenewalBackoff()
+    notifications.noteResume()
+    notificationEvents.reconnect()
+    pollNotifications()
+    browserProvider?.reconnect()
+    reach?.computers.resume()
+  }
+  const onWindowFocus = () => pollNotifications()
+  app.on('browser-window-focus', onWindowFocus)
+  const notificationTimer = setInterval(() => {
+    if (notificationEvents.open && Date.now() - lastNotificationPollAt < NOTIFICATION_SAFETY_POLL_MS) return
+    pollNotifications()
+  }, CHECK_INTERVAL_MS)
   app.on('will-quit', () => {
+    app.removeListener('browser-window-focus', onWindowFocus)
     notificationEvents.close()
     clearInterval(notificationTimer)
+    tray.close()
     void notifications.close()
   })
-  if (store.current()) await proxy.renew()
-  proxy.startRenewalTimer()
-  const atLogin = await startLifecycle({ supervisor, hooks })
-  await startUpdates({ proxy, supervisor })
+  const lifecycle = startLifecycle({ supervisor, hooks, preferences: lifecyclePreferences })
+  startUpdates({ proxy, supervisor, preferences: updatePreferences })
   ready = true
   // Opened at login, Latch keeps running in the background; the Dock icon opens the window.
-  if (!atLogin) openWindow()
+  if (!lifecycle.atLogin) openWindow()
+  // Every handler the page calls is registered; what is left does not hold up the window. A renewal the page's requests
+  // meet is joined by them (proxy.cjs). The Host is checked before the list of computers is read, whose first view
+  // says whether this Mac is online.
+  try {
+    showDockIcon()
+    tray.start()
+    await Promise.all([
+      (store.current() ? proxy.renew() : Promise.resolve(false)).then(() => proxy.startRenewalTimer()),
+      lifecycle.watch().then(() => reach?.load()),
+    ])
+  } catch (error) {
+    // As before the window opened: the error page, and the app ends with it.
+    ready = false
+    const page = startupFailed(error)
+    for (const window of BrowserWindow.getAllWindows()) if (window !== page && !window.isDestroyed()) window.destroy()
+  }
+}
+
+function startupFailed(error) {
+  return fatal('startup-failed', error instanceof Error ? error.message : undefined)
 }
 
 if (!app.requestSingleInstanceLock()) {
@@ -2026,10 +2416,7 @@ if (!app.requestSingleInstanceLock()) {
     if (mainWindow && !mainWindow.isDestroyed()) focusWindow(mainWindow)
     else if (ready) openWindow()
   })
-  app
-    .whenReady()
-    .then(start)
-    .catch(error => fatal(`启动失败：${error instanceof Error ? error.message : '未知错误'}`, STARTUP_EN.failed))
+  app.whenReady().then(start).catch(startupFailed)
   // The Dock brings back this Mac's window, also while only other computers' windows are open.
   app.on('activate', () => {
     if (ready && (!mainWindow || mainWindow.isDestroyed())) openWindow()

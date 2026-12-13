@@ -9,6 +9,7 @@ import {
   type WorkProposalSummary,
   type WorkspaceInfo,
 } from '@latch-code/protocol'
+import { findAgent } from '../agents/model.ts'
 import { harnessName } from '../core/harnessName.ts'
 import { defineCopy, plural } from '../core/i18n.ts'
 import { projectOf } from '../sessions.ts'
@@ -45,7 +46,6 @@ const REASON_RANK: Record<BoardReason, number> = { approval: 0, question: 1, unk
 const COPY = defineCopy(
   {
     noProject: '无项目',
-    general: '通用',
     proposed: '提议',
     fromAgent: 'Agent 提的',
     approval: '审批',
@@ -57,7 +57,6 @@ const COPY = defineCopy(
   },
   {
     noProject: 'No project',
-    general: 'General',
     proposed: 'Proposal',
     fromAgent: 'Proposed by an Agent',
     approval: 'Approval',
@@ -78,7 +77,7 @@ export const ORIGIN_AGENT = 'agent'
 export interface BoardFilters {
   projects: string[]
   harnesses: string[]
-  /** WHO_CODE, `general` (通用) or a custom Agent's id. */
+  /** WHO_CODE, or an Agent's ID (`general` for a kept 通用's chat). */
   who: string[]
   tags: string[]
   origin: string[]
@@ -108,7 +107,7 @@ const isCard = (task: TaskSummary): boolean => task.board?.card === true
 
 export const priorityOf = (task: Pick<TaskSummary, 'priority'>): BoardPriority | 'mid' => task.priority ?? 'mid'
 
-/** Who works on it: Code, 通用, or one of the person's Agents. */
+/** Who works on it: Code, or one of the person's Agents. */
 export const whoOf = (task: Pick<TaskSummary, 'agent' | 'generalChat'>): string =>
   task.agent?.customAgentId ?? (task.generalChat ? GENERAL_AGENT_ID : WHO_CODE)
 
@@ -367,7 +366,7 @@ const unique = <T>(values: T[]): T[] => [...new Set(values)]
 /** What each filter can choose from: only what the cards (and the archived list) hold. */
 export function filterOptions(
   tasks: readonly TaskSummary[],
-  snapshot: Pick<AppSnapshot, 'catalog' | 'customAgents'>,
+  snapshot: Pick<AppSnapshot, 'catalog' | 'customAgents' | 'generalAgent'>,
   items: readonly WorkItemSummary[] = [],
   proposals: readonly WorkProposalSummary[] = [],
 ): Record<FilterKey, FilterOption[]> {
@@ -383,9 +382,8 @@ export function filterOptions(
   const harnessIds = unique(facets.flatMap(facet => facet.harnesses).filter(id => !!id))
   const who = unique(facets.flatMap(facet => facet.who)).flatMap(id => {
     if (id === WHO_CODE) return [{ value: id, label: 'Code' }]
-    if (id === GENERAL_AGENT_ID) return [{ value: id, label: COPY.general }]
     // An Agent this device is not told about has no name to show; its sessions stay under no 谁在做 choice.
-    const agent = snapshot.customAgents?.find(item => item.id === id)
+    const agent = findAgent(snapshot, id)
     return agent ? [{ value: id, label: agent.name }] : []
   })
   return {

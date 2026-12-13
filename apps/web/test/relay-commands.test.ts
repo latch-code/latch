@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { relayOrigin, relaySetupCommands } from '../src/settings/relayCommands.ts'
+import { relayOrigin, relayServerGuide, relaySetupCommands } from '../src/settings/relayCommands.ts'
 
 it('builds one Workers command from the name and location, and none from a name a path could not hold', () => {
   expect(relaySetupCommands('edge', { latch: 'pnpm latch', name: 'home' }).deploy).toEqual([
@@ -79,4 +79,31 @@ it('turns the Linux server form into one Mac setup command across bare-IP, auto-
   ])
     expect(relaySetupCommands('self', { ...customForm, ...bad }).deploy).toEqual([])
   expect(relayOrigin('relay.example.com', '443')).toBe('https://relay.example.com')
+})
+
+it('provides an interactive Linux setup default when blank and mode-specific previews while fields are incomplete', () => {
+  expect(relayServerGuide({ latch: 'pnpm latch', tlsMode: 'acme', server: '', domain: '' })).toEqual({
+    kind: 'interactive',
+    command: 'pnpm latch relay setup linux',
+    runnable: true,
+  })
+  expect(relayServerGuide({ latch: 'pnpm latch', tlsMode: 'acme', server: '', domain: 'relay.example.com' })).toEqual({
+    kind: 'need-server',
+    command: 'pnpm latch relay setup linux --server <user@host> --domain relay.example.com',
+    runnable: false,
+  })
+  expect(relayServerGuide({ latch: 'pnpm latch', tlsMode: 'proxy', server: 'root@203.0.113.10', domain: '' })).toEqual({
+    kind: 'need-proxy-fields',
+    command: 'pnpm latch relay setup linux --server root@203.0.113.10 --domain <relay.example.com> --behind-proxy',
+    runnable: false,
+  })
+  expect(relayServerGuide({ latch: 'pnpm latch', tlsMode: 'custom', server: 'root@203.0.113.10', cert: '', key: '' })).toEqual({
+    kind: 'need-custom-fields',
+    command: 'pnpm latch relay setup linux --server root@203.0.113.10 --cert </etc/ssl/relay/fullchain.pem> --key </etc/ssl/relay/key.pem>',
+    runnable: false,
+  })
+  expect(relayServerGuide({ latch: 'pnpm latch', tlsMode: 'acme', server: 'root@203.0.113.10', domain: 'Bad_Host' })).toMatchObject({
+    kind: 'invalid',
+    runnable: false,
+  })
 })

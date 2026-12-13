@@ -16,6 +16,7 @@ import { SessionPanels } from '../src/components/SessionPanels.tsx'
 import { FileBreadcrumb, breadcrumbFolders } from '../src/preview/FileBreadcrumb.tsx'
 import { soleFolder } from '../src/preview/treeFiles.ts'
 import { SessionFacts, SessionFolders, liveFolder } from '../src/shell/SessionEnvironment.tsx'
+import * as changeReads from '../src/panel/changes/useChanges.ts'
 import { SessionOverview } from '../src/shell/SessionOverview.tsx'
 import type { ShellState } from '../src/shell/useShellLayout.tsx'
 import { closeTab, offerTab, type FileTab } from '../src/preview/useFileTabs.ts'
@@ -607,6 +608,68 @@ describe('the session overview', () => {
     expect(html).toContain('16k / 32k tokens（50%）')
     expect(html).not.toContain('aria-label="检查"')
     expect(html).not.toContain('rg -n foo apps/')
+  })
+
+  it('counts distinct recorded project files across roots and separates the six-file preview from an incomplete observation', () => {
+    const summary = session({ runId: 'run' })
+    const outputs = Array.from({ length: 103 }, (_, index) => ({ root: 'main', path: `src/${index}.ts`, change: 'modified' as const }))
+    outputs.push(outputs[0]!, { ...outputs[0]!, root: 'second' })
+    const current: TaskDetail = {
+      summary,
+      messages: [
+        {
+          id: 'u',
+          role: 'user',
+          text: 'edit',
+          turnId: 'run',
+          outputs: [{ root: 'main', path: 'test-results/screen.png', change: 'created', gitIgnored: true }, ...outputs],
+        },
+      ],
+      approvals: [],
+      liveText: '',
+      cursor: 0,
+    }
+    const draw = (detail: TaskDetail) => render(createElement(SessionOverview, { shell: baseShell(detail), summary }))
+    const html = draw(current)
+    expect(html).toContain('104 个文件')
+    expect(html).toContain('显示前 6 个文件')
+    expect(html).not.toContain('99+')
+    expect(html).not.toContain('test-results/')
+    const live = { runId: 'run', state: 'watching' as const, files: outputs.slice(0, 2), truncated: true as const }
+    const incomplete = draw({ ...current, fileChanges: live })
+    expect(incomplete).toContain('已观察到 2 个文件')
+    expect(incomplete).toContain('文件记录不完整')
+    expect(incomplete).not.toContain('显示前')
+    expect(draw({ ...current, fileChanges: { ...live, files: [] } })).toContain('文件记录不完整')
+    expect(draw({ ...current, fileChanges: { ...live, runId: 'old' } })).toContain('104 个文件')
+    const denied = render(createElement(SessionOverview, { shell: baseShell(current, { canViewChanges: false }), summary }))
+    expect(denied).toContain('这台设备不能读取项目改动')
+    expect(denied).not.toContain('104 个文件')
+    expect(denied).not.toContain('src/0.ts')
+  })
+
+  it('uses the latest Host run for older prompts without turn IDs and labels the offline watcher count', () => {
+    const summary = session({ runId: 'latest-run' })
+    const current: TaskDetail = {
+      summary,
+      messages: [{ id: 'old-prompt', role: 'user', text: 'edit', outputs: [{ root: 'main', path: 'src/a.ts', change: 'created' }] }],
+      approvals: [],
+      liveText: '',
+      cursor: 0,
+    }
+    const read = vi.spyOn(changeReads, 'useChanges')
+    try {
+      render(createElement(SessionOverview, { shell: baseShell(current, { columnOpen: true }), summary }))
+      expect(read).toHaveBeenCalledWith(summary, { kind: 'turn', turnId: 'latest-run' })
+      read.mockClear()
+      const html = render(
+        createElement(SessionOverview, { shell: baseShell(current, { connection: 'offline', columnOpen: true }), summary }),
+      )
+      expect(read).not.toHaveBeenCalled()
+      expect(html).toContain('已观察到 1 个文件')
+    } finally {
+      read.mockRestore()
+    }
   })
 
   it('falls back to session-level changes when a follow-up turn produces no new file edits', () => {

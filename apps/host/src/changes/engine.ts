@@ -185,6 +185,7 @@ interface Scoped {
   project: ProjectState
   state: SessionState
   turn?: TurnRecord
+  keep?: (change: Change) => boolean
   pairs: Pair[]
   git?: GitScope
   list: Partial<ChangeList>
@@ -594,13 +595,13 @@ export class ChangesEngine {
     const { session, turnId } = input
     checkSession(session)
     if (!RUN_ID.test(turnId)) throw new AppError(400, 'change-turn-invalid', '轮次标识无效。')
-    await this.mutate(session.projectId, async project => {
+    const tidy = await this.mutate(session.projectId, async project => {
       const state = await this.session(project, session.id)
       await this.settleStale(project, state, turnId)
-      if (state.turns.some(turn => turn.turnId === turnId)) return
+      if (state.turns.some(turn => turn.turnId === turnId)) return undefined
       const guard = await this.protectedIndex(session.id, session.folders)
       const roots = await realRoots(session.folders, guard)
-      if (!roots.length) return
+      if (!roots.length) return undefined
       const startedAt = this.now()
       const previous = state.head && sameFolders(state.head.folders, roots) ? state.head : undefined
       const { manifest: head, omittedKeys } = await this.snapshot(project, roots, guard, previous)
@@ -627,8 +628,19 @@ export class ChangesEngine {
       state.running = turnId
       const trimmed = this.trimSession(state)
       await this.save(project, state)
-      if ((await this.enforceCap(project)) || trimmed) await this.collect(project)
+      return trimmed
     })
+    // The turn needs only its start on disk. Making room and removing what no turn refers to wait for nothing, so they
+    // run next under the same lock instead of holding up the turn's first prompt.
+    if (tidy !== undefined && !this.closed)
+      void this.mutate(session.projectId, async project => {
+        if ((await this.enforceCap(project)) || tidy) await this.collect(project)
+      }).catch((error: unknown) => this.log(`改动记录没有整理：${error instanceof Error ? error.message : String(error)}`))
+  }
+
+  /** Waits for the work under way, such as the tidying a turn's start leaves behind. */
+  async idle(): Promise<void> {
+    while (this.busy.size) await Promise.allSettled([...this.busy])
   }
 
   /**
@@ -859,7 +871,7 @@ export class ChangesEngine {
     state: SessionState,
     turn: TurnRecord,
     folders: readonly ProjectFolder[],
-  ): Promise<{ pairs: Pair[]; partial: boolean }> {
+  ): Promise<{ pairs: Pair[]; partial: boolean; keep?: (change: Change) => boolean }> {
     if (turn.state === 'running')
       return state.head && state.turns.at(-1) === turn ? this.livePairs(state.id, state.head) : { pairs: [], partial: true }
     const keep = await this.snapshotScope(state.id, folders, state)
@@ -871,7 +883,7 @@ export class ChangesEngine {
       ...(change.by === 'command' || change.by === 'mixed' ? { byCommand: true as const } : {}),
       ...(change.by ? { attribution: { by: change.by, ...(change.agentLines ? { agentLines: change.agentLines } : {}) } } : {}),
     }))
-    return { pairs: renames(pairs), partial: turn.partial ?? false }
+    return { pairs: renames(pairs), partial: turn.partial ?? false, keep }
   }
 
   /** The oldest retained turn's start against now: every recorded change since, then the work tree now. */
@@ -936,17 +948,18 @@ export class ChangesEngine {
     if (scope === 'turn' || scope === 'session') {
       const turn = scope === 'turn' ? this.turnOf(state, turnId) : state.turns[0]
       if (!turn) return { project, state, pairs: [], list: { unavailable: 'no-turns' } }
-      const { pairs, partial } =
-        scope === 'turn' ? await this.turnPairs(state, turn, session.folders) : await this.sessionPairs(state, session.folders)
+      const turnResult = scope === 'turn' ? await this.turnPairs(state, turn, session.folders) : undefined
+      const result = turnResult ?? (await this.sessionPairs(state, session.folders))
       return {
         project,
         state,
         ...(scope === 'turn' ? { turn } : {}),
-        pairs,
+        ...(turnResult?.keep ? { keep: turnResult.keep } : {}),
+        pairs: result.pairs,
         list: {
           ...(scope === 'turn' ? { turnId: turn.turnId } : {}),
           ...(scope === 'turn' && turn.state === 'running' ? { running: true as const } : {}),
-          ...(partial ? { partial: true as const } : {}),
+          ...(result.partial ? { partial: true as const } : {}),
         },
       }
     }
@@ -1119,25 +1132,6 @@ export class ChangesEngine {
     })
   }
 
-  /** Latest content hashes recorded in settled turns for files created during the session, as a fallback for older output records. */
-  async recordedHashes(input: { session: ChangesSession }): Promise<Map<string, string>> {
-    checkSession(input.session)
-    return this.track(async () => {
-      const project = await this.project(input.session.projectId)
-      const state = await this.session(project, input.session.id)
-      const hashes = new Map<string, string>()
-      for (const turn of state.turns) {
-        if (turn.state !== 'settled' || turn.undone) continue
-        for (const change of turn.changes) {
-          const key = fileKey(change.root, change.path)
-          if (!change.after) hashes.delete(key)
-          else if (change.after.hash) hashes.set(key, change.after.hash)
-        }
-      }
-      return hashes
-    })
-  }
-
   get gitReader(): GitReader | undefined {
     return this.git
   }
@@ -1250,7 +1244,7 @@ export class ChangesEngine {
    * over or removing it could not be reversed, and redo must find what undo left.
    */
   private async plan(
-    scoped: { project: ProjectState; state: SessionState },
+    scoped: { project: ProjectState; state: SessionState; keep?: (change: Change) => boolean },
     turn: TurnRecord,
     session: ChangesSession,
     direction: 'undo' | 'redo',
@@ -1261,7 +1255,7 @@ export class ChangesEngine {
     if (turn.state !== 'settled') return { block: 'not-settled' }
     if (!only && direction === 'undo' && turn.undone) return { block: 'undone' }
     if (!only && direction === 'redo' && !turn.undone) return { block: 'not-undone' }
-    const keep = await this.snapshotScope(session.id, session.folders, state)
+    const keep = scoped.keep ?? (await this.snapshotScope(session.id, session.folders, state))
     const changes = turn.changes.filter(change => keep(change) && (!only || only.has(fileKey(change.root, change.path))))
     if (!changes.length) return { block: 'no-changes' }
     const roots = await this.writableRoots(state, session, await this.protectedIndex(session.id, session.folders))

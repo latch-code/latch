@@ -1,4 +1,4 @@
-import { chromium, type Browser, type BrowserContext, type Page } from '@playwright/test'
+import { chromium, type Browser, type BrowserContext, type Page, type Request } from '@playwright/test'
 import { randomUUID } from 'node:crypto'
 import { resolve } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
@@ -7,7 +7,9 @@ import type { HarnessPlugin } from '@latch-code/sdk'
 import { latchEnv } from '@latch-code/host/env'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
-import { backToPhoneSessions } from './helpers/layout.ts'
+import { backToPhoneSessions, showShelvesWhole, tooltipText } from './helpers/layout.ts'
+
+const OUT = 'test-results/sidebar'
 
 /**
  * The sidebar from 1024px: dragging its edge, double-click reset, the keyboard steps and snapping shut (sliding, not
@@ -274,6 +276,9 @@ describe('resizable sidebar', () => {
     const first = page.locator('.session-group[data-shelf="project:first"]')
     const next = page.locator('.session-group[data-shelf="project:next"]')
     await next.getByRole('button', { name: '项目二', exact: true }).waitFor()
+    // Ten sessions: shown whole, so the fold travels the full height.
+    await showShelvesWhole(page)
+    await first.locator('.session-rest[data-settled]').waitFor()
     const toggle = first.getByRole('button', { name: '项目一', exact: true })
 
     // Closing again after reopening caught the move back toward a position from before the last transition.
@@ -310,6 +315,62 @@ describe('resizable sidebar', () => {
         )
         .toEqual([])
     }
+  })
+
+  it('lists a project’s first five sessions, opens the rest from 展开显示 with the fold’s motion, and remembers it', async () => {
+    const first = page.locator('.session-group[data-shelf="project:first"]')
+    const toggle = first.getByRole('button', { name: '项目一', exact: true })
+    if ((await toggle.getAttribute('aria-expanded')) === 'false') await toggle.click()
+    const more = first.locator('button.session-more')
+    const shown = () => first.locator('.session-item-main').filter({ visible: true }).count()
+    /** The height of the held-back rows on every frame of one press, and how far the next project stands below. */
+    const press = () =>
+      more.evaluate(async button => {
+        if (!(button instanceof HTMLButtonElement)) throw new Error('Expected the shelf’s 展开显示')
+        const group = button.closest('.session-group')!
+        const following = group.nextElementSibling!
+        const rest = group.querySelector('.session-rest')!
+        const frame = () => ({
+          gap: following.getBoundingClientRect().top - group.getBoundingClientRect().bottom,
+          height: rest.getBoundingClientRect().height,
+        })
+        const samples = [frame()]
+        const end = performance.now() + 450
+        button.click()
+        while (performance.now() < end) {
+          await new Promise(requestAnimationFrame)
+          samples.push(frame())
+        }
+        return samples
+      })
+    // The case above showed the shelf whole: all ten rows, and 收起 below them.
+    await expect.poll(() => more.getAttribute('aria-expanded')).toBe('true')
+    await expect.poll(shown).toBe(10)
+    expect(await more.locator('span').first().textContent()).toBe('收起')
+
+    const closing = await press()
+    expect(await more.getAttribute('aria-expanded')).toBe('false')
+    expect(await more.locator('span').first().textContent()).toBe('展开显示')
+    expect(closing[0]!.height).toBeGreaterThan(150)
+    expect(closing.at(-1)!.height).toBe(0)
+    expect(closing.some(({ height }) => height > 0 && height < closing[0]!.height - 1)).toBe(true)
+    // Newest first: the five kept are the five latest, and the next project follows the shelf all the way.
+    await expect.poll(shown).toBe(5)
+    expect(await first.locator('.session-item-main').filter({ visible: true }).last().getAttribute('data-task-id')).toBe('folding-4')
+    expect(closing.filter(({ gap }) => Math.abs(gap - closing[0]!.gap) > 1)).toEqual([])
+
+    const opening = await press()
+    expect(await more.getAttribute('aria-expanded')).toBe('true')
+    expect(opening[0]!.height).toBe(0)
+    expect(opening.at(-1)!.height).toBeGreaterThan(150)
+    expect(opening.some(({ height }) => height > 0 && height < opening.at(-1)!.height - 1)).toBe(true)
+    expect(opening.filter(({ gap }) => Math.abs(gap - opening[0]!.gap) > 1)).toEqual([])
+    await expect.poll(shown).toBe(10)
+
+    // The device remembers a shelf shown whole.
+    await page.reload()
+    await first.locator('[data-task-id="folding-9"]').waitFor()
+    expect(await first.locator('button.session-more').getAttribute('aria-expanded')).toBe('true')
   })
 })
 
@@ -366,6 +427,12 @@ describe('session panel', () => {
     },
     { ...base, id: 'waiting', title: '等你的会话', status: 'waiting-approval', board: attention('approval') },
   ]
+  // The Host this page talks to does not hold these fixture sessions: their renames are answered here, and the list read
+  // after them shows what was saved.
+  const renamed = new Map<string, string>()
+  const renames: Array<{ id: string; title: unknown }> = []
+  let renameLost = false
+  let snapshotReads = 0
 
   beforeAll(async () => {
     testHost = await startTestHost({ uiDir: resolve(latchEnv(process.env, 'E2E_UI_DIR') ?? 'dist/web') })
@@ -375,12 +442,29 @@ describe('session panel', () => {
     page = await context.newPage()
     await page.route('**/link/api/snapshot*', async route => {
       if (frozen) return route.abort('connectionreset')
+      snapshotReads += 1
       const response = await route.fetch()
       const snapshot = (await response.json()) as Record<string, unknown>
-      await route.fulfill({ response, json: { ...snapshot, tasks: tasks() } })
+      const listed = tasks().map(task => ({ ...task, title: renamed.get(task.id) ?? task.title }))
+      await route.fulfill({ response, json: { ...snapshot, tasks: listed } })
+    })
+    await page.route('**/link/api/tasks/*', async route => {
+      const request = route.request()
+      if (request.method() !== 'PATCH') return route.fallback()
+      const id = decodeURIComponent(new URL(request.url()).pathname.split('/').at(-1) ?? '')
+      const { title } = request.postDataJSON() as { title?: unknown }
+      renames.push({ id, title })
+      if (renameLost) return route.abort('connectionreset')
+      if (typeof title === 'string') renamed.set(id, title)
+      return route.fulfill({ json: { ok: true } })
     })
     await enrollBrowser(page, testHost, { name: '会话面板验收' })
     await page.locator('[data-task-id="read"]').waitFor()
+    // Eight sessions on one shelf: it opens cut to five. The cases below read every row, so they run with it shown whole;
+    // the cut has its own case at the end.
+    expect(await page.locator('.session-group[data-shelf="other"] [data-task-id]').count()).toBe(5)
+    await showShelvesWhole(page)
+    await page.locator('[data-task-id="waiting"]').waitFor()
   })
 
   afterAll(async () => {
@@ -389,6 +473,7 @@ describe('session panel', () => {
   })
 
   const row = (id: string) => page.locator(`.session-item:has([data-task-id="${id}"])`)
+  const shelf = () => page.locator('.session-group[data-shelf="other"]')
   const height = (id: string) => row(id).evaluate(element => Math.round(element.getBoundingClientRect().height))
 
   // The 总览 home's request list went in cae787a4 (看板 shows the Host's groups now, board.e2e); the rows keep what waits.
@@ -488,6 +573,10 @@ describe('session panel', () => {
     await expect.poll(() => toggle.getAttribute('aria-expanded')).toBe('false')
     await shelf.locator('.shelf-count').waitFor()
     await row('read').waitFor({ state: 'hidden' })
+    // Folded, the count carries the most pressing mark of what it hides, and the name's hover says what is in there.
+    expect(await shelf.locator('.shelf-mark').getAttribute('data-state')).toBe('waiting')
+    await page.mouse.move(720, 450)
+    expect(await tooltipText(page, toggle)).toMatch(/^2 个等你处理 · 1 个失败 · 3 个运行中/u)
     await page.reload()
     await connected(page)
     await expect.poll(() => shelf.locator('.shelf-toggle').getAttribute('aria-expanded')).toBe('false')
@@ -515,6 +604,241 @@ describe('session panel', () => {
     await row('read').getByRole('button', { name: '归档：已读会话', exact: true }).waitFor()
     await row('read').getByRole('button', { name: '更多操作：已读会话', exact: true }).waitFor()
     await page.locator('.workbench-home').hover()
+  })
+
+  it('moves through the shelf and its rows with the arrow keys, folds with ← and →, and opens a row with Enter', async () => {
+    const shelf = page.locator('.session-group[data-shelf="other"]')
+    const toggle = shelf.locator('.shelf-toggle')
+    const focused = () =>
+      page.evaluate(() => {
+        const element = document.activeElement as HTMLElement | null
+        if (element?.classList.contains('session-more')) return 'more'
+        return element?.dataset.taskId ?? (element?.classList.contains('shelf-toggle') ? 'shelf' : (element?.className ?? null))
+      })
+    const first = await shelf.locator('.session-item-main').first().getAttribute('data-task-id')
+    const last = await shelf.locator('.session-item-main').last().getAttribute('data-task-id')
+    await toggle.focus()
+    await page.keyboard.press('ArrowDown')
+    expect(await focused()).toBe(first)
+    // The keyboard focus is the 2px accent ring inside the row.
+    const ring = await page.evaluate(() => {
+      const style = getComputedStyle(document.activeElement!)
+      return { style: style.outlineStyle, width: style.outlineWidth, offset: style.outlineOffset }
+    })
+    expect(ring).toEqual({ style: 'solid', width: '2px', offset: '-2px' })
+    // Shown whole, the shelf ends in 收起: a stop of its own, below the last row.
+    await page.keyboard.press('End')
+    expect(await focused()).toBe('more')
+    await page.keyboard.press('ArrowUp')
+    expect(await focused()).toBe(last)
+    await page.keyboard.press('Home')
+    expect(await focused()).toBe('shelf')
+    // A shelf's name takes the same ring, round its whole head.
+    expect(await shelf.locator('.shelf-head').evaluate(head => getComputedStyle(head).outlineStyle)).toBe('solid')
+    await page.keyboard.press('ArrowDown')
+    await page.keyboard.press('ArrowLeft')
+    expect(await focused()).toBe('shelf')
+    await page.keyboard.press('ArrowLeft')
+    await expect.poll(() => toggle.getAttribute('aria-expanded')).toBe('false')
+    // Folded, its rows are not stops: ↓ stays on the shelf's name.
+    await page.keyboard.press('ArrowDown')
+    expect(await focused()).toBe('shelf')
+    await page.keyboard.press('ArrowRight')
+    await expect.poll(() => toggle.getAttribute('aria-expanded')).toBe('true')
+    await page.keyboard.press('ArrowRight')
+    expect(await focused()).toBe(first)
+    await page.keyboard.press('ArrowDown')
+    const second = await focused()
+    expect(second).not.toBe(first)
+    await page.keyboard.press('Enter')
+    await expect.poll(() => row(second!).locator('.session-item-main').getAttribute('aria-current')).toBe('page')
+  })
+
+  it('renames a row in place: Enter saves, Esc puts it back, leaving the field saves, the Host’s title stands', async () => {
+    // While its title is a field the row has no button to find it by; its entry stays.
+    const item = page.locator('.session-entry[data-flip-id="read"] .session-item')
+    const title = item.locator('.session-title')
+    const field = item.locator('input.session-title-field')
+    const main = item.locator('button.session-item-main')
+    const height = await item.evaluate(item => item.getBoundingClientRect().height)
+    const before = await title.evaluate(element => Math.round(element.getBoundingClientRect().left))
+    const open = async () => {
+      await item.hover()
+      await item.getByRole('button', { name: /^更多操作：/u }).click()
+      await page.getByRole('menuitem', { name: '重命名', exact: true }).click()
+      await expect.poll(() => field.evaluate(element => element === document.activeElement)).toBe(true)
+    }
+    await open()
+    expect(await field.inputValue()).toBe('已读会话')
+    expect(await field.evaluate(element => (element as HTMLInputElement).selectionEnd)).toBe(4)
+    expect(await page.locator('dialog[open]').count()).toBe(0)
+    // The row keeps its height and the words stay where the title's were.
+    expect(await item.evaluate(item => item.getBoundingClientRect().height)).toBe(height)
+    expect(
+      await field.evaluate(element => {
+        const style = getComputedStyle(element)
+        return Math.round(
+          element.getBoundingClientRect().left + Number.parseFloat(style.borderLeftWidth) + Number.parseFloat(style.paddingLeft),
+        )
+      }),
+    ).toBe(before)
+    // Away from the rows, so no row's hover covers the field in the picture.
+    await page.mouse.move(720, 450)
+    await page.screenshot({ path: `${OUT}/rename-field.png` })
+    await field.fill('改过的名字')
+    await page.keyboard.press('Escape')
+    await expect.poll(() => main.evaluate(element => element === document.activeElement)).toBe(true)
+    expect(await title.textContent()).toBe('已读会话')
+    expect(renames).toEqual([])
+
+    await open()
+    await field.fill('  改过的名字  ')
+    await page.keyboard.press('Enter')
+    await expect.poll(() => title.textContent()).toBe('改过的名字')
+    expect(renames).toEqual([{ id: 'read', title: '改过的名字' }])
+    await expect.poll(() => main.evaluate(element => element === document.activeElement)).toBe(true)
+
+    // Unchanged or empty, nothing is sent.
+    await open()
+    await page.keyboard.press('Enter')
+    await open()
+    await field.fill('   ')
+    await page.keyboard.press('Enter')
+    expect(renames).toHaveLength(1)
+
+    // Leaving the field saves and leaves the focus where it went.
+    await open()
+    await field.fill('移开焦点保存')
+    await page.locator('.workbench-home').click({ position: { x: 5, y: 5 } })
+    await expect.poll(() => title.textContent()).toBe('移开焦点保存')
+    expect(renames.at(-1)).toEqual({ id: 'read', title: '移开焦点保存' })
+    expect(await main.evaluate(element => element === document.activeElement)).toBe(false)
+
+    // From the keyboard's context menu too.
+    await main.focus()
+    await page.keyboard.press('Shift+F10')
+    await page.getByRole('menuitem', { name: '重命名', exact: true }).press('Enter')
+    await expect.poll(() => field.evaluate(element => element === document.activeElement)).toBe(true)
+    // No answer: said once, the list read again, the Host's title back on the row.
+    renameLost = true
+    const reads = snapshotReads
+    await field.fill('没有答复')
+    await page.keyboard.press('Enter')
+    await page.locator('.toast').waitFor()
+    await expect.poll(() => snapshotReads).toBeGreaterThan(reads)
+    await expect.poll(() => title.textContent()).toBe('移开焦点保存')
+    renameLost = false
+    await open()
+    await field.fill('已读会话')
+    await page.keyboard.press('Enter')
+    await expect.poll(() => title.textContent()).toBe('已读会话')
+  })
+
+  it('renames a row from F2, and reads a row ahead only once the pointer rests on it', async () => {
+    const item = page.locator('.session-entry[data-flip-id="read"] .session-item')
+    const field = item.locator('input.session-title-field')
+    const main = item.locator('button.session-item-main')
+    // A double click does the same on a session the Host holds (streaming-ui.e2e).
+    const sent = renames.length
+    await main.focus()
+    await page.keyboard.press('F2')
+    await expect.poll(() => field.evaluate(element => element === document.activeElement)).toBe(true)
+    await page.keyboard.press('Escape')
+    await expect.poll(() => main.evaluate(element => element === document.activeElement)).toBe(true)
+    expect(await item.locator('.session-title').textContent()).toBe('已读会话')
+    expect(renames).toHaveLength(sent)
+
+    const reads: string[] = []
+    const count = (request: Request) => {
+      const path = new URL(request.url()).pathname
+      // Only the row under test: the focused row above may be read ahead too.
+      if (request.method() === 'GET' && path === '/link/api/tasks/stopped') reads.push('stopped')
+    }
+    page.on('request', count)
+    try {
+      const target = page.locator('.session-entry[data-flip-id="stopped"] button.session-item-main')
+      expect(await target.getAttribute('aria-current')).toBeNull()
+      const box = (await target.boundingBox())!
+      // Passing over the row reads nothing.
+      await page.mouse.move(720, 450)
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+      await page.mouse.move(720, 450)
+      await page.waitForTimeout(400)
+      expect(reads).toEqual([])
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+      await expect.poll(() => reads).toEqual(['stopped'])
+      await page.mouse.move(720, 450)
+    } finally {
+      page.off('request', count)
+    }
+  })
+
+  it('keeps the drawer open when Esc puts a title back on a tablet', async () => {
+    await page.setViewportSize({ width: 768, height: 1024 })
+    try {
+      await page.locator('[aria-controls="session-navigation"]').filter({ visible: true }).first().click()
+      const drawer = page.locator('.sidebar.is-open')
+      await drawer.waitFor()
+      const item = page.locator('.session-entry[data-flip-id="read"] .session-item')
+      await item.getByRole('button', { name: /^更多操作：/u }).click()
+      await page.getByRole('menuitem', { name: '重命名', exact: true }).click()
+      const field = item.locator('input.session-title-field')
+      await expect.poll(() => field.evaluate(element => element === document.activeElement)).toBe(true)
+      await page.keyboard.press('Escape')
+      await expect.poll(() => item.locator('button.session-item-main').evaluate(element => element === document.activeElement)).toBe(true)
+      expect(await drawer.count()).toBe(1)
+      await page.keyboard.press('Escape')
+      await drawer.waitFor({ state: 'detached' })
+    } finally {
+      await page.setViewportSize({ width: 1440, height: 900 })
+    }
+  })
+
+  it('keeps a shelf’s name at the top of the list while its rows scroll under it', async () => {
+    await page.setViewportSize({ width: 1440, height: 420 })
+    try {
+      const list = page.locator('nav.session-list')
+      const head = page.locator('.session-group[data-shelf="other"] > .shelf-head')
+      await expect.poll(() => list.evaluate(element => element.scrollHeight > element.clientHeight)).toBe(true)
+      const fill = () => head.evaluate(element => getComputedStyle(element).backgroundColor)
+      // At rest, and while only the list's top padding has scrolled away, the name paints nothing; once rows pass under it,
+      // it takes the column's own ground so they pass unseen.
+      expect(await list.evaluate(element => element.scrollTop)).toBe(0)
+      expect(await fill()).toBe('rgba(0, 0, 0, 0)')
+      const settledAt = (top: number) =>
+        list.evaluate(
+          (element, to) =>
+            new Promise<number>(done => {
+              element.scrollTo({ top: to, behavior: 'instant' })
+              requestAnimationFrame(() => requestAnimationFrame(() => done(element.scrollTop)))
+            }),
+          top,
+        )
+      expect(await settledAt(8)).toBe(8)
+      expect(await fill()).toBe('rgba(0, 0, 0, 0)')
+      await list.evaluate(element => element.scrollTo({ top: element.scrollHeight }))
+      const ground = await page.locator('#session-navigation').evaluate(element => getComputedStyle(element).backgroundColor)
+      await expect.poll(fill).toBe(ground)
+      const [listTop, headTop] = await Promise.all([
+        list.evaluate(element => element.getBoundingClientRect().top),
+        head.evaluate(element => element.getBoundingClientRect().top),
+      ])
+      expect(Math.round(headTop)).toBe(Math.round(listTop))
+      expect(await head.evaluate(element => getComputedStyle(element).boxShadow)).toBe('none')
+      await page.screenshot({ path: `${OUT}/sticky-shelf.png` })
+      // A row focus brings in from above stops below the name, not under it.
+      const first = shelf().locator('button.session-item-main').first()
+      await shelf().locator('button.session-item-main').nth(1).focus()
+      await page.keyboard.press('ArrowUp')
+      await expect.poll(() => first.evaluate(element => element === document.activeElement)).toBe(true)
+      const [rowTop, headBottom] = await Promise.all([
+        first.evaluate(element => element.getBoundingClientRect().top),
+        head.evaluate(element => element.getBoundingClientRect().bottom),
+      ])
+      expect(rowTop).toBeGreaterThanOrEqual(headBottom - 1)
+    } finally {
+      await page.setViewportSize({ width: 1440, height: 900 })
+    }
   })
 
   it('opens the palette from 搜索', async () => {
@@ -579,6 +903,7 @@ describe('a notification ahead of the page', () => {
       expect((await owner.confirmed('devices/' + deviceId, { method: 'PATCH', body: { dataScope: 'all' } })).status).toBe(200)
       await page.addInitScript(() => {
         const notifications = {
+          get: async () => undefined,
           subscribe: (callback: (id: string) => void) => {
             Reflect.set(window, 'notificationClick', callback)
             return () => {}

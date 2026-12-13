@@ -1,7 +1,7 @@
 'use strict'
 // Host discovery for the Electron shell. Mirrors the checks of apps/host/src/host-state.ts in CommonJS,
 // because the Electron main process loads plain .cjs files and cannot import the TypeScript sources.
-const { request } = require('node:http')
+const { Agent, request } = require('node:http')
 const { lstat, readFile } = require('node:fs/promises')
 const { dirname, isAbsolute } = require('node:path')
 
@@ -10,6 +10,22 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const STATE_KEYS = ['version', 'pid', 'hostId', 'instanceId', 'socketPath', 'loopbackOrigin', 'tlsOrigin', 'startedAt', 'dataDir']
 const SOCKET_HOST = 'latch.unix'
 const INFO_LIMIT = 64 * 1024
+const SOCKET_AGENT_TIMEOUT_MS = 15_000
+const IDEMPOTENT_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
+const RETRYABLE_RESET_CODES = new Set(['ECONNRESET', 'EPIPE'])
+/**
+ * Dedicated Unix-socket pool whose idle timeout (15 s) stays strictly shorter than the Host's keepAliveTimeout (65 s),
+ * avoiding keep-alive close races (`ECONNRESET`) on pooled `host.sock` requests.
+ */
+const socketAgent = new Agent({ keepAlive: true, keepAliveMsecs: 1_000, timeout: SOCKET_AGENT_TIMEOUT_MS, maxFreeSockets: 16 })
+
+/** Closes idle pooled Unix sockets (e.g. after Mac sleep or Host restart) without interrupting active streams. */
+function resetSocketPool() {
+  for (const sockets of Object.values(socketAgent.freeSockets)) {
+    if (!sockets) continue
+    for (const socket of [...sockets]) socket.destroy()
+  }
+}
 
 function isUrl(value) {
   if (typeof value !== 'string') return false
@@ -69,9 +85,29 @@ async function readHostStateFile(path) {
  * @param {{ method?: string, path?: string, headers?: Record<string, string>, body?: Buffer, bodyStream?: ReadableStream<Uint8Array>, bodyLimit?: number, check?: () => void, signal?: AbortSignal, timeoutMs?: number }} [options]
  */
 function socketRequest(socketPath, { method = 'GET', path, headers = {}, body, ...rest } = {}) {
+  /** @type {Record<string, string>} */
   const outgoing = { ...headers, host: SOCKET_HOST }
   if (body !== undefined) outgoing['content-length'] = String(body.length)
-  return exchange(() => request({ socketPath, method, path, headers: outgoing }), { body, ...rest })
+  // Long-lived streams, uploads and non-idempotent mutations stay outside the pooled agent so pool resets or stale
+  // keep-alive sockets never cause unretryable ECONNRESET errors after sleep or Host restarts.
+  const accept = Object.entries(outgoing).find(([key]) => key.toLowerCase() === 'accept')?.[1]
+  const acceptLower = typeof accept === 'string' ? accept.toLowerCase() : ''
+  const streamRequest = acceptLower.includes('text/event-stream') || acceptLower.includes('application/octet-stream')
+  const upperMethod = String(method).toUpperCase()
+  const poolable = !streamRequest && !rest.bodyStream && IDEMPOTENT_METHODS.has(upperMethod)
+  const send = fresh =>
+    exchange(() => request({ socketPath, method, path, headers: outgoing, agent: fresh || !poolable ? false : socketAgent }), {
+      body,
+      ...rest,
+    })
+  return send(false).catch(error => {
+    const code = error && typeof error === 'object' ? Reflect.get(error, 'code') : undefined
+    const reused = error && typeof error === 'object' && Reflect.get(error, 'reusedSocket') === true
+    if (reused && poolable && !rest.signal?.aborted && typeof code === 'string' && RETRYABLE_RESET_CODES.has(code)) {
+      return send(true)
+    }
+    throw error
+  })
 }
 
 /**
@@ -97,7 +133,7 @@ function exchange(open, { body, bodyStream, bodyLimit, check, signal, timeoutMs 
     const reader = bodyStream?.getReader()
     let responded = false
     const abort = () => {
-      req.destroy(new Error('Latch upload cancelled'))
+      req.destroy(Object.assign(new Error('Latch 请求已取消'), { code: 'ABORT_ERR' }))
       void reader?.cancel().catch(() => {})
     }
     if (signal?.aborted) abort()
@@ -112,6 +148,13 @@ function exchange(open, { body, bodyStream, bodyLimit, check, signal, timeoutMs 
     req.once('error', error => {
       if (timer) clearTimeout(timer)
       void reader?.cancel().catch(() => {})
+      if (!responded && req.reusedSocket && error && typeof error === 'object') {
+        try {
+          Object.defineProperty(error, 'reusedSocket', { value: true, configurable: true })
+        } catch {
+          // Ignore non-extensible error objects.
+        }
+      }
       reject(error)
     })
     if (reader) {
@@ -152,17 +195,45 @@ function exchange(open, { body, bodyStream, bodyLimit, check, signal, timeoutMs 
   })
 }
 
-/** Reads a whole response body, refusing anything larger than `limit` bytes. */
-function readBody(stream, limit) {
+/**
+ * Reads a whole response body, refusing anything larger than `limit` bytes.
+ * Optional `timeoutMs` and `signal` bound mid-body stalls so a half-closed socket cannot hang callers forever.
+ * @param {import('node:stream').Readable} stream
+ * @param {number} limit
+ * @param {{ timeoutMs?: number, signal?: AbortSignal }} [options]
+ */
+function readBody(stream, limit, { timeoutMs, signal } = {}) {
   return new Promise((resolve, reject) => {
     const chunks = []
     let size = 0
     let settled = false
+    let timer
+    const cleanup = () => {
+      if (timer) clearTimeout(timer)
+      signal?.removeEventListener('abort', onAbort)
+    }
     const fail = error => {
       if (!settled) {
         settled = true
+        cleanup()
         reject(error)
       }
+    }
+    const onAbort = () => {
+      fail(Object.assign(new Error('Latch 请求已取消'), { code: 'ABORT_ERR' }))
+      stream.destroy()
+    }
+    if (signal?.aborted) {
+      onAbort()
+      return
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
+    if (timeoutMs !== undefined && timeoutMs > 0) {
+      timer = setTimeout(() => {
+        fail(Object.assign(new Error('Latch 服务响应超时'), { code: 'ETIMEDOUT' }))
+        stream.destroy()
+      }, timeoutMs)
+      timer.unref?.()
     }
     stream.on('data', chunk => {
       if (settled) return
@@ -177,6 +248,7 @@ function readBody(stream, limit) {
     stream.once('end', () => {
       if (!settled) {
         settled = true
+        cleanup()
         resolve(Buffer.concat(chunks))
       }
     })
@@ -219,7 +291,7 @@ function parseHostInfo(value) {
   return value
 }
 
-async function queryHostInfo(socketPath, timeoutMs = 2_000) {
+async function queryHostInfo(socketPath, timeoutMs = 5_000) {
   const { request: req, response } = await socketRequest(socketPath, {
     path: '/link/api/host-info',
     headers: { accept: 'application/json' },
@@ -252,33 +324,38 @@ function isAlive(pid) {
  * host-info over the socket reports the same pid, hostId and instanceId.
  * Returns `{ ok: true, info }` or `{ ok: false, reason }` (Chinese, for the error page).
  */
-async function inspectHostState(state, { timeoutMs = 2_000, uid = /** @type {() => number} */ (process.getuid)() } = {}) {
+async function inspectHostState(state, { timeoutMs = 5_000, uid = /** @type {() => number} */ (process.getuid)() } = {}) {
   const directory = dirname(state.socketPath)
   let stats
   try {
     stats = await lstat(directory)
   } catch {
-    return { ok: false, reason: '运行目录不存在' }
+    return { ok: false, code: 'dir-missing', reason: '运行目录不存在' }
   }
-  if (stats.isSymbolicLink() || !stats.isDirectory()) return { ok: false, reason: '运行目录不是普通目录' }
-  if (stats.uid !== uid) return { ok: false, reason: '运行目录不属于当前用户' }
-  if ((stats.mode & 0o077) !== 0) return { ok: false, reason: '运行目录权限不是 0700' }
+  if (stats.isSymbolicLink() || !stats.isDirectory()) return { ok: false, code: 'dir-invalid', reason: '运行目录不是普通目录' }
+  if (stats.uid !== uid) return { ok: false, code: 'dir-owner', reason: '运行目录不属于当前用户' }
+  if ((stats.mode & 0o077) !== 0) return { ok: false, code: 'dir-mode', reason: '运行目录权限不是 0700' }
   try {
     stats = await lstat(state.socketPath)
   } catch {
-    return { ok: false, reason: 'host.sock 不存在' }
+    return { ok: false, code: 'socket-missing', reason: 'host.sock 不存在' }
   }
-  if (!stats.isSocket()) return { ok: false, reason: 'host.sock 不是套接字' }
-  if (stats.uid !== uid) return { ok: false, reason: 'host.sock 不属于当前用户' }
-  if (!isAlive(state.pid)) return { ok: false, reason: 'Host 进程已退出' }
+  if (!stats.isSocket()) return { ok: false, code: 'socket-invalid', reason: 'host.sock 不是套接字' }
+  if (stats.uid !== uid) return { ok: false, code: 'socket-owner', reason: 'host.sock 不属于当前用户' }
+  if (!isAlive(state.pid)) return { ok: false, code: 'process-exited', reason: 'Host 进程已退出' }
   let info
   try {
     info = await queryHostInfo(state.socketPath, timeoutMs)
-  } catch {
-    return { ok: false, reason: '无法通过 host.sock 读取 Host 信息' }
+  } catch (error) {
+    const code = error && typeof error === 'object' ? Reflect.get(error, 'code') : undefined
+    return {
+      ok: false,
+      code: code === 'ETIMEDOUT' ? 'timeout' : 'connect-failed',
+      reason: '无法通过 host.sock 读取 Host 信息',
+    }
   }
   if (info.pid !== state.pid || info.hostId !== state.hostId || info.instanceId !== state.instanceId) {
-    return { ok: false, reason: 'host.sock 上的 Host 与 host.json 记录不一致' }
+    return { ok: false, code: 'identity-mismatch', reason: 'host.sock 上的 Host 与 host.json 记录不一致' }
   }
   return { ok: true, info }
 }
@@ -295,6 +372,7 @@ module.exports = {
   exchange,
   readHostStateFile,
   socketRequest,
+  resetSocketPool,
   readBody,
   queryHostInfo,
   inspectHostState,

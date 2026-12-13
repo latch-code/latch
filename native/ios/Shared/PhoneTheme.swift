@@ -26,6 +26,8 @@ enum PhoneTheme {
     static let amber = dynamic(0xB45309, 0xFBBF24)
     static let amberIcon = dynamic(0xD47306, 0xFBBF24)
     static let red = dynamic(0xB91C1C, 0xF87171)
+    /** Filled destructive controls that carry white ink, matching web's --red-solid. */
+    static let redSolid = dynamic(0xB91C1C, 0xDC2626)
     static let green = dynamic(0x15803D, 0x4ADE80)
     /** Links in a reply: blue words, as the web's --accent-ink. */
     static let accentInk = uiDynamic(0x1D52C4, 0x6B9BFA)
@@ -35,21 +37,47 @@ enum PhoneTheme {
     /** Inline code's chip, the web's --content-code-tint. */
     static let codeTint = uiDynamic(0xE2E5E8, 0x2C3135)
     /** Code colours by role, the web's --syn-* tokens. */
-    enum Syntax: CaseIterable { case plain, keyword, string, comment, number, function, punctuation }
+    enum Syntax: CaseIterable {
+        case plain, keyword, string, comment, number, function, punctuation
+        case type, attribute, property, `operator`, flag, variable, path
+    }
     static func syntax(_ role: Syntax) -> UIColor {
         switch role {
-        case .plain, .punctuation: uiDynamic(0x3F3F46, 0xD4D4D8)
+        case .plain: uiDynamic(0x27272A, 0xE4E4E7)
+        case .punctuation, .operator: uiDynamic(0x6A6A73, 0xA1A1AA)
         case .keyword: uiDynamic(0x7C3AA8, 0xC8A2F0)
-        case .string: uiDynamic(0x9A5A16, 0xE6B47C)
-        case .comment: uiDynamic(0x8B8B94, 0x6E6E78)
-        case .number: uiDynamic(0xAD4F19, 0xF2A072)
+        case .string: uiDynamic(0x16794B, 0x7FD6A4)
+        case .comment: uiDynamic(0x8B8B94, 0x71717A)
+        case .number: uiDynamic(0xB45309, 0xF2A072)
         case .function: uiDynamic(0x0F6E78, 0x79D0D6)
+        case .type: uiDynamic(0x1D52C4, 0x7DB0FA)
+        case .attribute, .flag: uiDynamic(0x9A5A16, 0xE6B47C)
+        case .property: uiDynamic(0x1E56A0, 0x93C5FD)
+        case .variable: uiDynamic(0x9A3412, 0xFDBA74)
+        case .path: uiDynamic(0x0F6E78, 0x67E8F9)
         }
     }
-    static let body = Font.system(size: 16)
-    static let row = Font.system(size: 15, weight: .medium)
-    static let caption = Font.system(size: 13)
-    static let mono = Font.system(size: 14, design: .monospaced)
+    /** Terminal ANSI SGR palette matching web's --ansi-* content colours. */
+    enum Ansi: CaseIterable {
+        case red, green, yellow, blue, magenta, cyan, grey
+    }
+    static func ansi(_ color: Ansi) -> UIColor {
+        switch color {
+        case .red: uiDynamic(0xB91C1C, 0xF87171)
+        case .green: uiDynamic(0x15803D, 0x4ADE80)
+        case .yellow: uiDynamic(0xB45309, 0xFBBF24)
+        case .blue: uiDynamic(0x1D52C4, 0x60A5FA)
+        case .magenta: uiDynamic(0x7C3AA8, 0xC084FC)
+        case .cyan: uiDynamic(0x0F6E78, 0x22D3EE)
+        case .grey: uiDynamic(0x6A6A73, 0xA1A1AA)
+        }
+    }
+    static let diffAddBg = uiDynamic(0x15803D, 0x4ADE80, alpha: (0.09, 0.13))
+    static let diffRemoveBg = uiDynamic(0xB91C1C, 0xF87171, alpha: (0.09, 0.14))
+    /** Text styles whose default size is the one drawn here before, so they follow Dynamic Type: 16, 15 and 13 pt. */
+    static let body = Font.callout
+    static let row = Font.subheadline.weight(.medium)
+    static let caption = Font.footnote
 
     /** 我的 Agent's hues, the web's --agent-* tokens: muted, never red, orange, yellow, bright green or bright blue. */
     private static let agentHues: [String: (light: UInt32, dark: UInt32)] = [
@@ -71,6 +99,28 @@ enum PhoneTheme {
             }
         }
         return dynamic(mix(pair.light, 0xFFFFFF), mix(pair.dark, 0x111113))
+    }
+}
+
+/**
+ * A size no text style has (14 pt, a 10 pt chevron), drawn exactly at the default setting and grown with Dynamic Type as
+ * `style` grows. Sizes a text style has use that style instead.
+ */
+private struct ScaledSystemFont: ViewModifier {
+    @ScaledMetric private var size: CGFloat
+    let weight: Font.Weight
+    let design: Font.Design
+    init(size: CGFloat, weight: Font.Weight, design: Font.Design, style: Font.TextStyle) {
+        _size = ScaledMetric(wrappedValue: size, relativeTo: style)
+        self.weight = weight
+        self.design = design
+    }
+    func body(content: Content) -> some View { content.font(.system(size: size, weight: weight, design: design)) }
+}
+
+extension View {
+    func scaledFont(_ size: CGFloat, weight: Font.Weight = .regular, design: Font.Design = .default, relativeTo style: Font.TextStyle = .subheadline) -> some View {
+        modifier(ScaledSystemFont(size: size, weight: weight, design: design, style: style))
     }
 }
 
@@ -103,6 +153,7 @@ struct EngineTile: View {
         "cursor": ("brand-cursor-light", "brand-cursor-dark", false),
         "grok": ("brand-grok-dark", "brand-grok-light", false),
         "antigravity": ("brand-antigravity", "brand-antigravity", false),
+        "copilot": ("brand-copilot", "brand-copilot", true),
     ]
     /** Native menus require an Image label, not the tile's composed View. */
     static func menuImage(_ mark: String?, scheme: ColorScheme) -> Image {

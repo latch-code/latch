@@ -13,9 +13,13 @@ export type AutomationSchedule =
 
 export interface AutomationConfig {
   name: string
-  /** One of 我的 Agent. Absent: 通用; unattended execution still obeys the Host's level ceiling. */
+  /**
+   * The Agent that runs it: one of 我的 Agent, or `general` for a kept 通用. Required on create (400
+   * `automation-agent-required`); absent only in records an earlier version wrote. Unattended execution still obeys the
+   * Host's level ceiling.
+   */
   customAgentId?: string
-  /** Absent: the agent's model, or for 通用 the Host's default. */
+  /** Absent: the Agent's model. */
   model?: ModelRef
   /** Absent: runs use this Agent's fixed home. */
   projectId?: string
@@ -106,8 +110,8 @@ export interface ScheduleResultFile {
   change: 'created' | 'modified' | 'deleted'
 }
 /**
- * A run's result card: recorded by the Host when a run of a schedule settles, in its Agent's conversation (通用's for a
- * schedule that names no Agent). Never a message: no Harness receives it, and it changes no topic's context.
+ * A run's result card: recorded by the Host when a run of a schedule settles, in its Agent's conversation. Never a
+ * message: no Harness receives it, and it changes no topic's context.
  */
 export interface ScheduleResult {
   /** Stable for one run: the same run settling again (a restart) records it once. */

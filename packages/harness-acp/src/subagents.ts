@@ -355,10 +355,10 @@ function childTool(child: Child, row: Message, fields: ToolFields, at: string): 
   return state
 }
 
-/** False when the step is not kept: there was none and there is no room for it. */
+/** False when the step is not kept: there was none and there is no room for it. Steps are appended: found from the end. */
 export function upsertStep(row: Message, step: Message): boolean {
   const steps = row.subagent!.steps
-  const index = steps.findIndex(item => item.id === step.id)
+  const index = steps.findLastIndex(item => item.id === step.id)
   if (index >= 0) steps[index] = step
   else if (room(row)) steps.push(step)
   else return false

@@ -1184,22 +1184,29 @@ describe('enrollment', () => {
     })
   })
 
-  it('keeps an invitation that a held-back enrollment could not use, so the same code works once the session ends', async () => {
+  it('keeps a CLI invitation that a held-back enrollment could not use, while allowing Desktop-invited enrollment with an L3 warning', async () => {
     let holding: BlockingTask[] = []
     const context = await fixture({ blockingTasks: async () => holding })
     const desktop = await enroll(context, unix, { name: '桌面' })
-    const invitation = await context.enrollments.createInvitation(
+    const cliInvitation = await context.enrollments.createInvitation({ listener: tls.listener, origin: tls.origin }, actor)
+    const desktopInvitation = await context.enrollments.createInvitation(
       { inviter: context.devices.get(desktop.id), listener: tls.listener, origin: tls.origin },
       actor,
     )
     holding = [{ id: 'ses_full', title: '修复设置页', harnessId: 'codex' }]
     const before = context.presence.requests.length
-    // Held back before the invitation is spent; an anonymous requester learns nothing about the session.
+    // CLI / non-local invitations are still held back before being spent; an anonymous requester learns nothing about the session.
     for (let attempt = 0; attempt < 2; attempt++) {
-      const refused = context.enrollments.create({ publicKey: testDeviceKey().spki, name: '手机', invitation: invitation.code }, tls)
+      const refused = context.enrollments.create({ publicKey: testDeviceKey().spki, name: '手机', invitation: cliInvitation.code }, tls)
       await expect(refused).rejects.toMatchObject({ status: 409, code: 'presence-blocked', details: { action: 'device.enroll' } })
       await expect(refused).rejects.not.toMatchObject({ details: { blockingTasks: expect.anything() } })
     }
+    // Anonymous uninvited host.sock enrollment is also still held back while L3 runs.
+    await expect(context.enrollments.create({ publicKey: testDeviceKey().spki, name: '未邀请设备' }, unix)).rejects.toMatchObject({
+      status: 409,
+      code: 'presence-blocked',
+      details: { action: 'device.enroll' },
+    })
     // Without a valid invitation the refusal stays the invitation's, so nobody learns that a session runs.
     await expect(
       context.enrollments.create({ publicKey: testDeviceKey().spki, name: '手机', invitation: 'lpi1-AAAAAAAAAAAAAAAAAAAAAAAAAA' }, tls),
@@ -1209,11 +1216,18 @@ describe('enrollment', () => {
       context.auditRecords().some(record => record.action === 'device.enroll.requested' && record.detail.listener === 'tailnet-tls'),
     ).toBe(false)
 
+    // Desktop-invited enrollment proceeds through Touch ID while L3 runs, carrying the active L3 warning.
+    const invitedPhone = await enroll(context, tls, { invitation: desktopInvitation.code, name: '桌面邀请的手机' })
+    expect(context.devices.get(invitedPhone.id)).toMatchObject({ pairedBy: { method: 'invitation', deviceId: desktop.id } })
+    expect(context.presence.requests.at(-1)?.preview.warnings).toContain(
+      '当前有 1 个完全访问会话正在运行或等待审批，请确认这项操作由你本人发起。',
+    )
+
     holding = []
-    const phone = await enroll(context, tls, { invitation: invitation.code, name: '手机' })
-    expect(context.devices.get(phone.id)).toMatchObject({ pairedBy: { method: 'invitation', deviceId: desktop.id } })
+    const phone = await enroll(context, tls, { invitation: cliInvitation.code, name: '手机' })
+    expect(context.devices.get(phone.id)).toBeDefined()
     await expect(
-      context.enrollments.create({ publicKey: testDeviceKey().spki, name: '第二台', invitation: invitation.code }, tls),
+      context.enrollments.create({ publicKey: testDeviceKey().spki, name: '第二台', invitation: cliInvitation.code }, tls),
     ).rejects.toMatchObject({ code: 'invitation-invalid' })
   })
 
@@ -1352,7 +1366,7 @@ describe('enrollment', () => {
     expect(context.presence.requests).toHaveLength(2)
   })
 
-  it('requires target-local presence to enroll a new HTTPS work computer even with a valid invitation on Linux', async () => {
+  it('enrolls an HTTPS or SSH-tunneled work computer on Linux via CLI confirmation or key-bound SSH pairing, and fails closed when disabled', async () => {
     const dataDir = tempDir()
     const directory = join(dataDir, 'auth')
     const audit = await AuditLog.open(join(dataDir, 'audit'))
@@ -1360,21 +1374,90 @@ describe('enrollment', () => {
     const policy = await PolicyStore.open({ dataDir, audit, platform: 'linux' })
     const devices = await DeviceStore.open({ directory, hostId, audit })
     cleanups.push(() => devices.close())
+    let blocking: BlockingTask[] = []
     const backend = createPresenceBackend({ platform: 'linux', policy, codeRoot: dataDir })
-    const presence = new PresenceService({ hostId, audit, backend, blockingTasks: async () => [] })
+    const presence = new PresenceService({ hostId, audit, backend, blockingTasks: async () => blocking })
     const enrollments = new EnrollmentService({ hostId, devices, audit, presence, directory })
-    const key = testDeviceKey()
-    const invitation = await enrollments.createInvitation({ origin: tls.origin, listener: tls.listener, scopes: ['view', 'run'] }, actor)
-    expect(await backend.availability()).toMatchObject({ status: 'unavailable', reason: 'platform' })
+
+    expect(await backend.availability()).toEqual({ status: 'available', backend: 'cli' })
     expect(await enrollments.info(tls)).toMatchObject({
-      presence: { status: 'unavailable' },
+      presence: { status: 'available' },
       offlineCodeAccepted: false,
     })
-    await expect(enrollments.create({ publicKey: key.spki, name: 'Source Mac', invitation: invitation.code }, tls)).rejects.toMatchObject({
+
+    // 1. Standard HTTPS invitation on Linux waits for `latch confirm` (`decideCliConfirmation`).
+    const httpsKey = testDeviceKey()
+    const invitation = await enrollments.createInvitation({ origin: tls.origin, listener: tls.listener, scopes: ['view', 'run'] }, actor)
+    const pendingView = await enrollments.create({ publicKey: httpsKey.spki, name: 'Source Mac', invitation: invitation.code }, tls)
+    expect(pendingView.status).toBe('pending')
+    const pendingCli = presence.pendingCliConfirmation()!
+    expect(pendingCli).toBeDefined()
+    expect(
+      presence.decideCliConfirmation({
+        nonce: pendingCli.preview.nonce,
+        previewHash: pendingCli.previewHash,
+        decision: 'approve',
+      }),
+    ).toBe('approved')
+    await vi.waitFor(() => expect(enrollments.status(pendingView.id, tls).status).toBe('approved'))
+    const completedHttps = await enrollments.complete(
+      pendingView.id,
+      httpsKey.sign(enrollSigningText(hostId, pendingView.id, pendingView.nonce!)),
+      tls,
+    )
+    expect(completedHttps.device.name).toBe('Source Mac')
+
+    // 2. Key-bound SSH pairing completes in one step (`stepup: 'shell-local'`), and refuses during active L3 (`409 presence-blocked`).
+    const sshKey = testDeviceKey()
+    const preapproved = await enrollments.createInvitation(
+      {
+        origin: loopback.origin,
+        listener: loopback.listener,
+        scopes: ['view', 'run', 'approve:standard', 'approve:elevated'],
+        publicKey: sshKey.spki,
+      },
+      actor,
+    )
+    const sshView = await enrollments.create(
+      { publicKey: sshKey.spki, name: 'SSH Mac', dataScope: 'all', invitation: preapproved.code },
+      loopback,
+    )
+    expect(sshView.status).toBe('approved')
+    const completedSsh = await enrollments.complete(
+      sshView.id,
+      sshKey.sign(enrollSigningText(hostId, sshView.id, sshView.nonce!)),
+      loopback,
+    )
+    expect(completedSsh.device.dataScope).toBe('all')
+
+    blocking = [{ id: 'l3-1', title: '运行中', harnessId: 'codex' }]
+    await expect(
+      enrollments.createInvitation(
+        {
+          origin: loopback.origin,
+          listener: loopback.listener,
+          publicKey: testDeviceKey().spki,
+        },
+        actor,
+      ),
+    ).rejects.toMatchObject({ status: 409, code: 'presence-blocked' })
+    blocking = []
+
+    // 3. Unsupported platform (`win32`) or disabled policy (`backend: 'none'`) still fails closed with 503 `presence-unavailable`.
+    const winBackend = createPresenceBackend({ platform: 'win32', policy, codeRoot: dataDir })
+    const winPresence = new PresenceService({ hostId, audit, backend: winBackend, blockingTasks: async () => [] })
+    const winEnrollments = new EnrollmentService({ hostId, devices, audit, presence: winPresence, directory })
+    expect(await winBackend.availability()).toMatchObject({ status: 'unavailable', reason: 'platform' })
+    const unconfirmedInvite = await winEnrollments.createInvitation(
+      { origin: tls.origin, listener: tls.listener, scopes: ['view', 'run'] },
+      actor,
+    )
+    await expect(
+      winEnrollments.create({ publicKey: testDeviceKey().spki, name: 'Blocked Mac', invitation: unconfirmedInvite.code }, tls),
+    ).rejects.toMatchObject({
       status: 503,
       code: 'presence-unavailable',
     })
-    expect(devices.list()).toHaveLength(0)
   })
 
   it('accepts a one-time offline code on host.sock only, and never uses it up elsewhere', async () => {
@@ -1936,7 +2019,11 @@ describe('scope changes against a confirmed base', () => {
     expect(epoch).toBeTruthy()
     await context.devices.setScopes(device.id, { dataScope: 'all' }, actor, 'lpc-local')
     expect(seen).toEqual([device.id])
-    expect((await context.reopen()).prFollowEpoch(device.id)).toBe(epoch)
+    const reopened = await context.reopen()
+    expect(reopened.prFollowEpoch(device.id)).toBe(epoch)
+    expect(reopened.replyEpoch(device.id)).toBeTruthy()
+    expect(reopened.replyEpoch(device.id)).toBe(context.devices.replyEpoch(device.id))
+    expect(context.devices.get(device.id)).not.toHaveProperty('replyEpoch')
     expect(context.devices.get(device.id)).not.toHaveProperty('prFollowEpoch')
   })
 

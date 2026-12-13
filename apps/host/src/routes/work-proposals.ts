@@ -7,6 +7,7 @@ import {
   containsSecret,
   normalizeBoardTags,
   TEAM_LIMITS,
+  TEAM_SPECIALIST_IDS,
   WORK_ITEM_LIMITS,
   WORK_PROPOSAL_LIMITS,
   type DataScope,
@@ -47,8 +48,9 @@ export interface ProposingSession {
   private: boolean
   /** The project the session runs in; a proposed 待办 that names none suggests it. */
   projectId?: string
-  /** Proposed from an explicit 「让带队 Agent 拆」 turn, with optional acceptance criteria. */
+  /** Proposed from an explicit 「让带队 Agent 拆」 turn, with optional acceptance criteria and Team Preset ID. */
   teamSplit?: true
+  teamPresetId?: string
   acceptance?: string
 }
 
@@ -112,13 +114,20 @@ const tagInput = z.array(z.string().max(256)).max(64)
 const todoInput = z.strictObject({
   title: shortText,
   name: shortText.optional(),
+  specialist: z.enum(TEAM_SPECIALIST_IDS).optional(),
   owns: z.array(shortText).max(64).optional(),
   after: z.array(shortText).max(64).optional(),
   prompt: z.string().max(WORK_PROPOSAL_LIMITS.promptChars * 2),
   project: z.string().max(256).optional(),
   harness: z.string().max(256).optional(),
   tags: tagInput.optional(),
-  group: z.strictObject({ label: z.string().min(1).max(512), goal: shortText }).optional(),
+  group: z
+    .strictObject({
+      label: z.string().min(1).max(512),
+      goal: shortText,
+      size: z.number().int().min(2).max(WORK_PROPOSAL_LIMITS.entries).optional(),
+    })
+    .optional(),
 })
 const cardInput = z.strictObject({
   target: z.enum(['session', 'todo']),
@@ -140,6 +149,8 @@ export const workProposalInputSchema = z
     key: z.string().min(1).max(512),
   })
   .refine(input => (input.todo === undefined) !== (input.card === undefined))
+
+export const workProposalKey = (sessionId: string, key: string): string => sha256Hex(canonicalJson(['work-proposal', sessionId, key]))
 
 const notFound = () => new AppError(404, 'proposal-not-found', '找不到这条提议。')
 const changedError = () => new AppError(409, 'proposal-changed', '提议已有变化，请刷新后再试。')
@@ -165,6 +176,7 @@ function full(row: WorkProposalRecord, isPrivate: boolean): WorkProposal {
     ...(row.external ? { external: true as const } : {}),
     ...(isPrivate ? { private: true as const } : {}),
     ...(row.teamSplit ? { teamSplit: true as const } : {}),
+    ...(row.teamPresetId ? { teamPresetId: row.teamPresetId } : {}),
     ...(row.acceptance ? { acceptance: row.acceptance } : {}),
     ...(row.goal ? { goal: row.goal } : {}),
     ...(row.entries
@@ -332,7 +344,7 @@ export function createWorkProposalRoutes(context: RouteContext, deps: WorkPropos
    */
   async function intake(session: ProposingSession, input: { key: string; todo?: WorkTodoProposal; card?: WorkCardProposal }) {
     if (!session.messageId) throw refuse(409, 'proposal-turn', 'Propose from within a turn of the conversation.')
-    const key = sha256Hex(canonicalJson(['work-proposal', session.sessionId, input.key]))
+    const key = workProposalKey(session.sessionId, input.key)
     const group = input.todo?.group
       ? sha256Hex(canonicalJson(['work-proposal-group', session.sessionId, input.todo.group.label]))
       : undefined
@@ -418,6 +430,7 @@ export function createWorkProposalRoutes(context: RouteContext, deps: WorkPropos
         external: session.external,
         ...(session.private || (change !== undefined && targetPrivate({ change })) ? { private: true as const } : {}),
         ...(entry && session.teamSplit ? { teamSplit: true as const } : {}),
+        ...(entry && session.teamPresetId ? { teamPresetId: session.teamPresetId } : {}),
         ...(entry && session.acceptance ? { acceptance: session.acceptance } : {}),
         ...(goal ? { goal } : {}),
         ...(entry ? { entries: [{ key, state: 'pending' as const, ...entry }] } : {}),

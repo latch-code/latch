@@ -15,6 +15,14 @@ extension EncryptedVault {
     }
 }
 
+extension NativeWorkspace {
+    /** The vault's copy of the applied cursors once every cursor applied so far has been written; the App writes them coalesced. */
+    func storedCursors(_ vault: EncryptedVault) async throws -> Data? {
+        await flushCursors()
+        return try await vault.metadata(name: "event-cursors")
+    }
+}
+
 /** Two distinct reasons why applied body proofs can remain behind one pending operation. */
 @MainActor func bodyBacklogFixture(_ workspace: NativeWorkspace, vault: EncryptedVault, id: String, mode: String) async throws -> [String: Any] {
     let reading = try await workspace.beginBody(id), stream = try await workspace.events(for: reading, incremental: true)
@@ -53,7 +61,7 @@ extension EncryptedVault {
     pause.release.signal(); let storageTimedOut = await storage?.value ?? false
     var receiptRefused = false
     do { try await acknowledgement?.value } catch { receiptRefused = true }
-    let beforeMetadata = try await vault.metadata(name: "event-cursors")
+    let beforeMetadata = try await workspace.storedCursors(vault)
     if diagnosis != nil {
         refresh?.cancel(); _ = try? await refresh?.value
     } else {
@@ -66,7 +74,7 @@ extension EncryptedVault {
             try await workspace.applied(receipt)
         }
     }
-    let after = try await vault.metadata(name: "event-cursors").map { try NativeJSON.decode($0) }
+    let after = try await workspace.storedCursors(vault).map { try NativeJSON.decode($0) }
     await stream.cancel(); await workspace.endBody(reading); await workspace.closeOpening()
     return ["storageTimedOut": storageTimedOut, "repaired": diagnosis != nil, "updates": updates, "applied": applied, "receiptRefused": receiptRefused,
         "cursorHeldBeforeMetadata": beforeMetadata == nil, "cursor": after?.array.first?["cursor"]["sequence"].integer ?? 0,

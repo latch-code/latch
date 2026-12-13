@@ -1,5 +1,7 @@
 import { IconButton, PanelLeftGlyph, PanelRightGlyph, TerminalGlyph } from '@latch-code/ui'
 import { currentShell } from '../core/shell.ts'
+import { useShortcutBindings } from '../core/shortcutBindings.ts'
+import { shortcutKeys } from '../workbenchShortcuts.ts'
 import type { ShellState } from './useShellLayout.tsx'
 import { defineCopy } from '../core/i18n.ts'
 
@@ -29,6 +31,7 @@ export function workbenchPanes(shell: ShellState) {
 }
 
 export function WorkbenchPanes({ shell }: { shell: ShellState }) {
+  useShortcutBindings()
   const panes = workbenchPanes(shell)
   if (!panes.left && !panes.terminal && !panes.right) return null
   const desktop = currentShell() !== null
@@ -40,7 +43,7 @@ export function WorkbenchPanes({ shell }: { shell: ShellState }) {
           ref={shell.sidebarToggle}
           label={shell.sidebarCollapsed ? COPY.expandSidebar : COPY.collapseSidebar}
           icon={PanelLeftGlyph}
-          shortcut={desktop ? '⌘B' : 'Alt B'}
+          shortcut={shortcutKeys('sidebar', desktop) ?? undefined}
           aria-controls="session-navigation"
           aria-expanded={!shell.sidebarCollapsed}
           onClick={() => shell.setSidebarShut(!shell.sidebarCollapsed)}
@@ -51,7 +54,7 @@ export function WorkbenchPanes({ shell }: { shell: ShellState }) {
           ref={shell.terminalToggle}
           label={COPY.terminal}
           icon={TerminalGlyph}
-          shortcut={desktop ? '⌘J' : 'Alt J'}
+          shortcut={shortcutKeys('terminal', desktop) ?? undefined}
           pressed={shell.terminalInPanel ? shell.panelVisible && shell.panelSelected === 'terminal' : shell.terminalOpen}
           {...(shell.terminalInPanel ? {} : { 'aria-controls': 'terminal-dock' })}
           onClick={shell.toggleTerminal}
@@ -62,7 +65,7 @@ export function WorkbenchPanes({ shell }: { shell: ShellState }) {
           ref={shell.panelToggle}
           label={COPY.sidePanel}
           icon={PanelRightGlyph}
-          shortcut={desktop ? '⌥⌘B' : 'Alt Shift B'}
+          shortcut={shortcutKeys('side-panel', desktop) ?? undefined}
           pressed={panelOpen}
           onClick={event => shell.togglePanel(event.detail === 0)}
         />

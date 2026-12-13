@@ -1,7 +1,15 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { z } from 'zod'
 import { AppError } from '@latch-code/sdk'
-import { canPropose, TEAM_CONTINUE_PROMPT, TEAM_LIMITS, type TaskSummary, type TeamMemberState } from '@latch-code/protocol'
+import {
+  canPropose,
+  TEAM_CONTINUE_PROMPT,
+  TEAM_LIMITS,
+  TEAM_PRESET_LIMITS,
+  TEAM_ROLE_ID,
+  type TaskSummary,
+  type TeamMemberState,
+} from '@latch-code/protocol'
 import { canonicalJson, sha256Hex } from '@latch-code/core/node-kit'
 import { errorText, jsonBody, KIB } from '../http-util.ts'
 import {
@@ -23,6 +31,7 @@ import {
   type TeamOpReceipt,
   type TeamRecord,
 } from '../teams.ts'
+import { checkedRoleDuty } from '../team-presets.ts'
 import { checkedOwns, checkedPrompt, checkedTitle, HARNESS_ID, ownsInput } from '../work-items.ts'
 import type { DeviceCaller, RouteContext } from './registry.ts'
 import type { WorkItemRoutes } from './work-items.ts'
@@ -70,6 +79,11 @@ const addMembersSchema = z.strictObject({
         name: z
           .string()
           .max(4 * KIB)
+          .optional(),
+        roleId: z.string().regex(TEAM_ROLE_ID).optional(),
+        roleDuty: z
+          .string()
+          .max(TEAM_PRESET_LIMITS.dutyChars * 2)
           .optional(),
         owns: ownsInput,
         // A number: another task of this list, by position; a string: a member the team has.
@@ -239,6 +253,7 @@ export function createTeamOps(env: TeamOpsEnv) {
     hash: string,
   ) {
     const itemId = member.itemId
+    const startRequestId = derivedUuid(['team-start-now', caller.device.id, id, itemId, request])
     if (!stillQueued(member)) throw notQueued(member)
     context.recheck(caller, 'run')
     try {
@@ -260,6 +275,7 @@ export function createTeamOps(env: TeamOpsEnv) {
         if (!stillQueued(target)) throw notQueued(target)
         target.state = 'starting'
         target.queuedBy = actorOf(caller)
+        if (row.automaticMembers?.includes(itemId)) target.startRequest = { deviceId: caller.device.id, requestId: startRequestId }
         if (prompt) target.prompt = prompt
         delete target.held
         delete target.refusal
@@ -270,7 +286,7 @@ export function createTeamOps(env: TeamOpsEnv) {
       by: 'person',
       req,
       res,
-      requestId: derivedUuid(['team-start-now', caller.device.id, id, itemId, request]),
+      requestId: startRequestId,
       ...(prompt ? { prompt } : {}),
     })
     const done = await exclusive(() => store.update(id, (row, at) => appendOpReceipt(row, caller.device.id, request, hash, at)))
@@ -934,12 +950,15 @@ export function createTeamOps(env: TeamOpsEnv) {
       if (!prompt || prompt.length > TEAM_LIMITS.promptChars)
         throw new AppError(400, 'invalid-input', `每个成员的要求要 1–${TEAM_LIMITS.promptChars} 个字符。`)
       const name = checkedName(task.name)
+      const roleDuty = checkedRoleDuty(task.roleDuty)
       const owns = checkedOwns(task.owns)
       return {
         title: checkedTitle(task.title),
         prompt,
         harnessId: task.harnessId,
         ...(name ? { name } : {}),
+        ...(task.roleId ? { roleId: task.roleId } : {}),
+        ...(roleDuty ? { roleDuty } : {}),
         ...(owns ? { owns } : {}),
         ...(task.model !== undefined ? { model: task.model } : {}),
         ...(task.config?.length ? { config: task.config } : {}),
@@ -1034,6 +1053,8 @@ export function createTeamOps(env: TeamOpsEnv) {
               itemId,
               title: items.get(itemId)?.title ?? plan[index]!.title,
               name: names[index]!,
+              ...(plan[index]!.roleId ? { roleId: plan[index]!.roleId } : {}),
+              ...(plan[index]!.roleDuty ? { roleDuty: plan[index]!.roleDuty } : {}),
               harnessId: plan[index]!.harnessId,
               ...(chosenMode ? { mode: chosenMode } : {}),
               ...(plan[index]!.owns ? { owns: plan[index]!.owns } : {}),

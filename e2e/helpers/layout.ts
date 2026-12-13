@@ -133,6 +133,16 @@ export async function phoneStartScreen(page: Page): Promise<void> {
   await page.locator('.workbench-home').getByRole('textbox', { name: '新会话消息', exact: true }).waitFor()
 }
 
+/**
+ * Shows every cut shelf of the session list whole. A shelf lists its first five sessions and holds the rest behind
+ * 展开显示; the device remembers a shelf shown whole. The press is dispatched, so it also reaches a shut tablet drawer.
+ */
+export async function showShelvesWhole(page: Page): Promise<void> {
+  const more = page.locator('.session-list button.session-more[aria-expanded="false"]')
+  for (let presses = 0; presses < 40 && (await more.count()) > 0; presses++) await more.first().dispatchEvent('click')
+  await settleShell(page)
+}
+
 /** Opens an exact Host session through the visible history, project tree or tablet drawer. */
 export async function openSession(page: Page, sessionId: string): Promise<void> {
   if ((await page.locator('.phone-tabs').count()) > 0) {
@@ -151,6 +161,8 @@ export async function openSession(page: Page, sessionId: string): Promise<void> 
       } else if (await shut.isVisible()) await shut.click()
       await settleShell(page)
     }
+    // Past its shelf's first five sessions the row is behind 展开显示.
+    if ((await row.count()) === 0) await showShelvesWhole(page)
     await row.click()
   }
   await page.locator('main.workspace:not([inert]) .transcript-content').waitFor()
@@ -257,6 +269,13 @@ export async function openSection(settings: Locator, name: string): Promise<void
   await tab.click()
 }
 
+/** Opens 设置 › 外观's fold that holds the panel material, the background and motion, unless it is open already. */
+export async function openAppearanceFold(settings: Locator): Promise<void> {
+  const fold = settings.getByRole('button', { name: '材质、背景与动效', exact: true })
+  await reachable(fold)
+  if ((await fold.getAttribute('aria-expanded')) !== 'true') await fold.click()
+}
+
 /** Closes the whole panel from any settings level. */
 export async function closeSettings(settings: Locator): Promise<void> {
   const panel = settings.and(settingsPage(settings.page()))
@@ -353,7 +372,7 @@ export function composerEntry(scope: Page | Locator): Locator {
   return scope.locator('[data-composer-control="model"] button.entry-picker').filter({ visible: true }).first()
 }
 
-/** 权限 on the input's line, right after the Harness: the mode's glyph, and its name where it is amber. */
+/** 权限 on the input's line, right after the Harness: the mode's glyph, and its name where it is amber or the session is not started yet. */
 export function permissionControl(scope: Page | Locator): Locator {
   return scope.locator('[data-composer-control="permission"] button.composer-permission').filter({ visible: true }).first()
 }

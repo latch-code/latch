@@ -3,15 +3,24 @@ import type { AppSnapshot, HarnessInfo, UsageSummary } from '@latch-code/protoco
 import { Button, Modal, ModalHeader, SegmentedControl, Spinner } from '@latch-code/ui'
 import { HarnessTile } from '../components/BrandTile.tsx'
 import { harnessName } from '../composerChoice.ts'
-import { api } from '../core/api.ts'
 import { dateTime, formatTokens } from '../format.ts'
 import { costsText } from '../settings/modelSpend.ts'
 import { hostNow, useTicker } from '../core/hostClock.ts'
 import { hostView, type DeviceAccess } from '../core/permissions.ts'
 import { LimitWindow } from './LimitWindow.tsx'
+import { QuotaResetCard } from './QuotaResetCard.tsx'
 import { harnessLimits, LIMIT_WORDS } from './limits.ts'
 import { usageTotals, type UsageTotals } from './usage.ts'
-import { closeUsage, openUsage, refreshLimits, useUsageRequest, type UsageRequest, type UsageView as View } from './surface.ts'
+import {
+  bindQuotaResetAuthority,
+  closeUsage,
+  openUsage,
+  readUsage,
+  refreshLimits,
+  useUsageRequest,
+  type UsageRequest,
+  type UsageView as View,
+} from './surface.ts'
 import { UsageView } from './UsageView.tsx'
 import { defineCopy, formatNumber, listText, useLocale } from '../core/i18n.ts'
 
@@ -133,6 +142,9 @@ export function UsageSurface({
   const request = useUsageRequest()
   // A new audience starts the body afresh: nothing read for the last one is shown while the new reads are on their way.
   const audience = audienceOf(snapshot, access)
+  useEffect(() => {
+    bindQuotaResetAuthority(audience)
+  }, [audience])
   const viewing = access.scopes.has('view')
   // A device that may no longer view has nothing here: the surface closes rather than waiting to come back.
   useEffect(() => {
@@ -162,6 +174,11 @@ function UsageBody({
 }) {
   const usageOffered = snapshot.catalog?.features?.modelUsage === true
   const view: View = usageOffered ? request.view : 'limits'
+  // The usage view is mounted, hidden, from the moment the surface opens, with the request it last showed: its first
+  // read lands while the limits are looked at, and a switch draws the last answer at once, then reads afresh.
+  const [usageRequest, setUsageRequest] = useState<UsageRequest>()
+  if (view === 'usage' && usageRequest !== request) setUsageRequest(request)
+  const usageShown = usageRequest ?? request
   const views = usageOffered && (
     <SegmentedControl
       label={COPY.view}
@@ -208,11 +225,16 @@ function UsageBody({
             </Button>
           </div>
         )}
-        {view === 'limits' ? (
-          <LimitsView request={request} harnesses={snapshot.catalog?.harnesses ?? []} offline={offline} asks={asks} />
-        ) : (
-          <UsageView request={request} snapshot={snapshot} />
+        {view === 'limits' && (
+          <LimitsView
+            request={request}
+            harnesses={snapshot.catalog?.harnesses ?? []}
+            offline={offline}
+            asks={asks}
+            quotaResetOffered={snapshot.catalog?.features?.quotaReset === true}
+          />
         )}
+        {usageOffered && <UsageView request={usageShown} snapshot={snapshot} active={view === 'usage'} />}
       </div>
     </>
   )
@@ -272,7 +294,7 @@ function useRecentUse(enabled: boolean): ReadonlyMap<string, UsageTotals> {
   useEffect(() => {
     if (!enabled) return undefined
     const abort = new AbortController()
-    void api<UsageSummary>('usage', { method: 'POST', body: { period: '7', group: 'harness', by: 'all' }, signal: abort.signal }).then(
+    void readUsage<UsageSummary>('usage', { period: '7', group: 'harness', by: 'all' }, abort.signal).then(
       summary => {
         const rows = new Map<string, Array<(typeof summary.rows)[number]>>()
         for (const row of summary.rows) if (row.harness) rows.set(row.harness, [...(rows.get(row.harness) ?? []), row])
@@ -317,11 +339,13 @@ function LimitsView({
   harnesses,
   offline,
   asks,
+  quotaResetOffered,
 }: {
   request: UsageRequest
   harnesses: readonly HarnessInfo[]
   offline: boolean
   asks: boolean
+  quotaResetOffered: boolean
 }) {
   useTicker('minute')
   // Looking is what asks: each time the view opens, or is narrowed to one Harness, while connected. Until the Host
@@ -385,20 +409,30 @@ function LimitsView({
             )}
           </header>
           {limits ? (
-            <div className="usage-windows" title={harness.quota ? COPY.observed(dateTime(harness.quota.observedAt)) : undefined}>
-              {limits.account && (
-                <p className="usage-account" data-state="limited">
-                  {COPY.quota}
-                  {LIMIT_WORDS.limited}
-                </p>
-              )}
-              {limits.windows.map((window, index) => (
-                <Fragment key={window.key}>
-                  {window.group && window.group !== limits.windows[index - 1]?.group && <p className="usage-group">{window.group}</p>}
-                  <LimitWindow view={window} />
-                </Fragment>
-              ))}
-            </div>
+            <>
+              <div className="usage-windows" title={harness.quota ? COPY.observed(dateTime(harness.quota.observedAt)) : undefined}>
+                {limits.account && (
+                  <p className="usage-account" data-state="limited">
+                    {COPY.quota}
+                    {LIMIT_WORDS.limited}
+                  </p>
+                )}
+                {limits.windows.map((window, index) => (
+                  <Fragment key={window.key}>
+                    {window.group && window.group !== limits.windows[index - 1]?.group && <p className="usage-group">{window.group}</p>}
+                    <LimitWindow view={window} />
+                  </Fragment>
+                ))}
+              </div>
+              <QuotaResetCard
+                harness={harness}
+                limits={limits}
+                asks={asks}
+                offline={offline}
+                supported={quotaResetOffered && harness.capabilities.models.quotaReset === true}
+                autoArm={request.armReset === true && request.harnessId === harness.id}
+              />
+            </>
           ) : (
             <>
               <NoLimits

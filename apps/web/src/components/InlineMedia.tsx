@@ -1,5 +1,6 @@
-import { useRef } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import type { ResolvedMedia } from '../preview/fileImages.ts'
+import { invalidateMediaUrl, isImageLoaded, markImageLoaded, unmarkImageLoaded, useMediaLoadSlot } from '../preview/mediaCache.ts'
 import { defineCopy } from '../core/i18n.ts'
 import { usePictureViewer } from './PictureViewer.tsx'
 
@@ -41,8 +42,31 @@ export function InlineMedia({
 }) {
   const name = label || COPY[media.kind]
   const button = useRef<HTMLButtonElement>(null)
+  const imageRef = useRef<HTMLImageElement>(null)
+  const isImage = media.kind === 'image'
+  const cachedReady = isImage && (typeof window === 'undefined' || isImageLoaded(media.url))
+  const [loadedUrl, setLoadedUrl] = useState<string | undefined>(cachedReady ? media.url : undefined)
+  const [videoReadyUrl, setVideoReadyUrl] = useState<string>()
+  const loaded = cachedReady || loadedUrl === media.url
+  // This element has the picture, which a URL loaded before does not say: an element made anew (a session opened again)
+  // is empty until it has decoded, and its box is held for it until then.
+  const [drawnUrl, setDrawnUrl] = useState<string>()
+  const drawn = drawnUrl === media.url
+  const { src: imageSrc, done } = useMediaLoadSlot(isImage ? media.url : undefined, loaded, imageRef)
+
+  useLayoutEffect(() => {
+    if (!isImage || drawn || !imageSrc) return
+    const element = imageRef.current
+    if (element?.complete && element.naturalWidth > 0) {
+      markImageLoaded(media.url)
+      done()
+      setLoadedUrl(media.url)
+      setDrawnUrl(media.url)
+    }
+  }, [isImage, drawn, imageSrc, media.url, done])
+
   const { open, viewer, menu } = usePictureViewer(
-    media.kind === 'image'
+    isImage
       ? {
           url: media.url,
           name,
@@ -57,15 +81,19 @@ export function InlineMedia({
   )
   if (media.kind === 'video' || media.kind === 'audio') {
     const events = {
-      onError: (event: { currentTarget: HTMLMediaElement }) => onFail?.(event.currentTarget.currentTime),
+      onError: (event: { currentTarget: HTMLMediaElement }) => {
+        invalidateMediaUrl(media.url)
+        onFail?.(event.currentTarget.currentTime)
+      },
       onLoadedMetadata: (event: { currentTarget: HTMLMediaElement }) => {
         const node = event.currentTarget
+        if (media.kind === 'video') setVideoReadyUrl(media.url)
         if (startAt && Number.isFinite(node.duration)) node.currentTime = Math.min(startAt, node.duration)
       },
     }
     return media.kind === 'video' ? (
       <video
-        className="inline-media inline-media-video"
+        className={`inline-media inline-media-video${videoReadyUrl === media.url ? '' : ' ui-skeleton'}`}
         src={media.url}
         controls
         preload="metadata"
@@ -79,27 +107,49 @@ export function InlineMedia({
   }
   const picture = (
     <img
+      ref={imageRef}
       className="inline-media-image"
-      src={media.url}
+      data-loaded={drawn ? '' : undefined}
+      data-instant={cachedReady ? '' : undefined}
+      src={imageSrc}
       alt={name}
       width={media.width}
       height={media.height}
-      loading="lazy"
+      loading={loaded ? 'lazy' : 'eager'}
       decoding="async"
-      onError={() => onFail?.()}
+      onLoad={() => {
+        markImageLoaded(media.url)
+        done()
+        setLoadedUrl(media.url)
+        setDrawnUrl(media.url)
+      }}
+      onError={() => {
+        unmarkImageLoaded(media.url)
+        invalidateMediaUrl(media.url)
+        done()
+        onFail?.()
+      }}
     />
   )
-  const style = media.width && media.height ? { maxWidth: inlineImageWidth(media.width, media.height) } : undefined
+  const style =
+    media.width && media.height
+      ? {
+          maxWidth: inlineImageWidth(media.width, media.height),
+          ...(!drawn ? { aspectRatio: `${media.width} / ${media.height}` } : {}),
+        }
+      : undefined
   return (
     <>
       <button
         ref={button}
         type="button"
         className="inline-media inline-media-open"
+        data-loading={!drawn ? '' : undefined}
         style={style}
         aria-label={COPY.open(name)}
         aria-haspopup="dialog"
         onClick={open}>
+        {!loaded && <span className="inline-media-skeleton ui-skeleton" aria-hidden="true" />}
         {picture}
       </button>
       {viewer}

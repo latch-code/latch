@@ -2,10 +2,12 @@ import { createRequire } from 'node:module'
 import { describe, expect, it, vi } from 'vitest'
 type ComputerResult = { ok: boolean; error?: string }
 
-const { createWorkDelegationHandler } = createRequire(import.meta.url)('../src/work-delegations.cjs') as {
-  createWorkDelegationHandler(
-    options: Record<string, unknown>,
-  ): (event: unknown, action: string, itemId: string, input: unknown) => Promise<ComputerResult>
+type Handler = ((event: unknown, action: string, itemId: string, input: unknown) => Promise<ComputerResult>) & {
+  refresh(itemId: string, postId: string, current?: () => boolean): Promise<ComputerResult>
+}
+const { createWorkDelegationHandler, followDelegations } = createRequire(import.meta.url)('../src/work-delegations.cjs') as {
+  createWorkDelegationHandler(options: Record<string, unknown>): Handler
+  followDelegations(handler: Pick<Handler, 'refresh'>, options: Record<string, unknown>): { soon(): void; stop(): void }
 }
 const itemId = 'itm_' + 'A'.repeat(22)
 const postId = 'pst_' + 'B'.repeat(22)
@@ -22,7 +24,6 @@ const mention = {
   id: mentionId,
   requestId: dispatchId,
   initiator: 'person',
-  sourceAgentId: 'general',
   targetAgentId: agentId,
   text: input.text,
   status: 'completed',
@@ -35,7 +36,7 @@ function setup() {
   const snapshot = {
     host: { hostId },
     device: { id: deviceId, dataScope: 'all', scopes: ['view', 'run'] },
-    catalog: { features: { agentWorkComputer: true, agentMentionLookup: true } },
+    catalog: { features: { agentWorkComputer: true, agentMentionLookup: true, agentDelivery: true } },
     customAgents: [{ id: agentId, name: 'Work assistant', available: true }],
   }
   const post = {
@@ -65,10 +66,10 @@ function setup() {
     const path = new URL(req.url)
     expect(path.hostname).toBe('h-' + hostId)
     if (req.method === 'GET') {
-      expect(path.pathname).toBe('/link/api/custom-agents/general/mentions/by-request/' + dispatchId)
+      expect(path.pathname).toBe('/link/api/agent-deliveries/by-request/' + dispatchId)
       return state.accepted ? Response.json(mention) : Response.json({ error: 'agent-mention-missing' }, { status: 404 })
     }
-    expect(path.pathname + path.search).toBe('/link/api/custom-agents/general/mentions?receipt=reference')
+    expect(path.pathname + path.search).toBe('/link/api/agent-deliveries?receipt=reference')
     expect(await req.json()).toEqual({ requestId: dispatchId, target: { kind: 'agent', customAgentId: agentId }, text: input.text })
     expect(post.remote).toMatchObject({ deviceId, status: 'unknown' })
     state.accepted = true
@@ -91,7 +92,7 @@ function setup() {
     now,
   })
   const call = (action: string) => handler(frame, action, itemId, action === 'delegate' ? input : postId)
-  return { call, now, post, frame, probe, handle, state, snapshot, confirm, senderOf, gestureOf, openSession, localRequest }
+  return { handler, call, now, post, frame, probe, handle, state, snapshot, confirm, senderOf, gestureOf, openSession, localRequest }
 }
 
 describe('foreground work delegation on a pinned computer', () => {
@@ -170,6 +171,18 @@ describe('foreground work delegation on a pinned computer', () => {
     expect(await x.call('open')).toMatchObject({ ok: false })
     expect(x.openSession).not.toHaveBeenCalled()
   })
+  it("still reads a delegation sent through the work computer's 通用 before deliveries, but no other source Agent", async () => {
+    const x = setup()
+    x.state.accepted = true
+    x.handle.mockImplementationOnce(async () =>
+      Response.json({ ...mention, sourceAgentId: `agt_${'0'.repeat(8)}-0000-4000-8000-000000000009` }),
+    )
+    expect(await x.call('retry')).toMatchObject({ ok: false, error: 'source-changed' })
+    x.handle.mockImplementationOnce(async () => Response.json({ ...mention, sourceAgentId: 'general' }))
+    expect(await x.call('retry')).toEqual({ ok: true })
+    expect(x.post.remote).toMatchObject({ deviceId, mentionId, status: 'completed' })
+    expect(x.handle.mock.calls.every(([req]) => req.method === 'GET')).toBe(true)
+  })
   it('reports an explicitly retired target receipt without claiming its old delivery failed', async () => {
     const x = setup()
     x.handle.mockImplementation(async req =>
@@ -192,9 +205,9 @@ describe('foreground work delegation on a pinned computer', () => {
     const x = setup()
     x.post.at = new Date(when - 7 * 86400000).toISOString()
     expect(await x.call('retry')).toMatchObject({ error: 'retry-expired' })
-    x.snapshot.catalog.features.agentMentionLookup = false
+    x.snapshot.catalog.features.agentDelivery = false
     expect(await x.call('retry')).toMatchObject({ ok: false })
-    x.snapshot.catalog.features.agentMentionLookup = true
+    x.snapshot.catalog.features.agentDelivery = true
     x.snapshot.device.scopes = ['view']
     expect(await x.call('retry')).toMatchObject({ ok: false })
     x.snapshot.device.scopes = ['view', 'run']
@@ -204,5 +217,101 @@ describe('foreground work delegation on a pinned computer', () => {
     })
     expect(await x.call('retry')).toMatchObject({ ok: false })
     expect(x.handle.mock.calls.every(([req]) => req.method === 'GET')).toBe(true)
+  })
+})
+
+describe('following delegations without the 待办 page', () => {
+  it('records what the work computer says with no page, click or dialog, and never sends', async () => {
+    const x = setup()
+    x.post.remote = { ...x.post.remote, deviceId, status: 'running', mentionId, sessionId: 'session-one', revision: 4 }
+    x.state.accepted = true
+    x.senderOf.mockReturnValue(undefined as never)
+    x.gestureOf.mockReturnValue(false)
+    expect(await x.handler.refresh(itemId, postId)).toEqual({ ok: true })
+    expect(x.post.remote).toMatchObject({ status: 'completed', messageId: 'reply-one', revision: 5 })
+    expect(x.confirm).not.toHaveBeenCalled()
+    expect(x.probe).not.toHaveBeenCalled()
+    expect(x.handle.mock.calls.every(([req]) => req.method === 'GET')).toBe(true)
+    // Stopped before it records: nothing is written.
+    x.post.remote = { ...x.post.remote, status: 'running', messageId: undefined, revision: 6 }
+    expect(await x.handler.refresh(itemId, postId, () => false)).toMatchObject({ ok: false })
+    expect(x.post.remote).toMatchObject({ status: 'running', revision: 6 })
+  })
+
+  it('asks the local Host which delegations to read every round, reads each well-formed one, and stops', async () => {
+    const timers: Array<() => void> = []
+    // A round runs on its own once its timer fires; let it finish before looking.
+    const fire = async () => {
+      timers.shift()!()
+      await new Promise(done => setImmediate(done))
+    }
+    const setTimer = vi.fn((run: () => void) => {
+      timers.push(run)
+      return timers.length
+    })
+    const clearTimer = vi.fn()
+    const localRequest = vi.fn(async () => ({
+      status: 200,
+      json: {
+        posts: [
+          { itemId, postId },
+          { itemId: 'itm_short', postId },
+          { itemId, postId: 'not-a-post' },
+        ],
+      },
+    }))
+    const refresh = vi.fn(async () => ({ ok: true }))
+    const follow = followDelegations({ refresh }, { localRequest, everyMs: 1000, setTimer, clearTimer })
+    expect(setTimer).toHaveBeenCalledWith(expect.any(Function), 1000)
+    await fire()
+    expect(localRequest).toHaveBeenCalledExactlyOnceWith('GET', '/link/api/work/remote-posts')
+    expect(refresh).toHaveBeenCalledExactlyOnceWith(itemId, postId, expect.any(Function))
+    expect(timers).toHaveLength(1)
+    // A Host that does not answer is asked again next round.
+    localRequest.mockRejectedValueOnce(new Error('restarting'))
+    await fire()
+    expect(timers).toHaveLength(1)
+    follow.stop()
+    expect(clearTimer).toHaveBeenCalled()
+    await fire()
+    expect(timers).toHaveLength(0)
+  })
+
+  it('reads at most twenty a round and goes on past the last one read, so none behind them is left out', async () => {
+    const timers: Array<() => void> = []
+    const fire = async () => {
+      timers.shift()!()
+      await new Promise(done => setTimeout(done, 0))
+    }
+    const setTimer = vi.fn((run: () => void) => {
+      timers.push(run)
+      return timers.length
+    })
+    const post = (n: number) => 'pst_' + String(n).padStart(22, '0')
+    let listed = Array.from({ length: 25 }, (_, n) => ({ itemId, postId: post(n) }))
+    const localRequest = vi.fn(async () => ({ status: 200, json: { posts: listed } }))
+    const read: string[] = []
+    const refresh = vi.fn(async (_item: string, id: string) => {
+      read.push(id)
+      return { ok: false }
+    })
+    const follow = followDelegations({ refresh }, { localRequest, everyMs: 1000, setTimer, clearTimer: vi.fn() })
+    const round = async () => {
+      read.length = 0
+      await fire()
+      return [...read]
+    }
+    const range = (from: number, to: number) => Array.from({ length: to - from }, (_, n) => post(from + n))
+    expect(await round()).toEqual(range(0, 20))
+    // The five behind the first twenty come first next round, then it wraps around within the same budget.
+    expect(await round()).toEqual([...range(20, 25), ...range(0, 15)])
+    expect(await round()).toEqual([...range(15, 25), ...range(0, 10)])
+    // The last one read is no longer listed (it finished): the round starts at the same place in the list.
+    listed = listed.filter(entry => entry.postId !== post(9))
+    expect(await round()).toEqual([...range(10, 25), ...range(0, 5)])
+    // Twenty or fewer are all read every round, in order.
+    listed = listed.slice(0, 3)
+    expect(await round()).toEqual(range(0, 3))
+    follow.stop()
   })
 })

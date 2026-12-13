@@ -41,6 +41,7 @@ import { permissionTip, permissionView } from '../composer/permission.ts'
 import { costClause, sessionTotals } from '../composer/sessionTotals.ts'
 import { shownToolTitle } from '../conversation/toolTitles.ts'
 import { api, errorMessage } from '../core/api.ts'
+import { folderBranchesCache } from '../core/sessionCache.ts'
 import { parseTime, useTicker } from '../core/hostClock.ts'
 import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
 import { currentShell, revealLabel, shellFolders } from '../core/shell.ts'
@@ -244,7 +245,7 @@ export function OverviewProjectSection({
   deliveryShown: boolean
 }) {
   const [error, setError] = useState('')
-  const [branches, setBranches] = useState<ProjectFolderBranches>()
+  const [branchesState, setBranchesState] = useState<{ projectId: string; branches?: ProjectFolderBranches }>()
   const folders = frozenFolders(summary)
   const catalog = shell.catalog
   const harness = sessionHarness(catalog, summary)
@@ -252,6 +253,12 @@ export function OverviewProjectSection({
   const allFolders = harness?.projectFolders?.access === 'all'
   const codeRoot = summary.cwd ? codeRootWorkspace(catalog?.workspaces, { path: summary.cwd }) : undefined
   const readMultiBranches = active && canReadBranches && project !== undefined && folders.length > 1
+  const branches =
+    project && readMultiBranches
+      ? branchesState?.projectId === project.id
+        ? branchesState.branches
+        : folderBranchesCache.get(project.id)
+      : undefined
 
   useEffect(() => {
     if (!readMultiBranches || !project) return undefined
@@ -263,10 +270,13 @@ export function OverviewProjectSection({
       pending = controller
       void api<ProjectFolderBranches>(`workspaces/${encodeURIComponent(project.id)}/folder-branches`, { signal: controller.signal })
         .then(reply => {
-          if (!controller.signal.aborted) setBranches(reply)
+          if (!controller.signal.aborted) {
+            folderBranchesCache.set(project.id, reply)
+            setBranchesState({ projectId: project.id, branches: reply })
+          }
         })
         .catch(() => {
-          if (!controller.signal.aborted) setBranches(undefined)
+          if (!controller.signal.aborted) setBranchesState({ projectId: project.id, branches: undefined })
         })
     }
     read()

@@ -5,9 +5,10 @@
  * compaction summaries, the commands Claude Code runs itself, its login and limit notices (`model: "<synthetic>"`) and
  * subagents' inner messages (only the Agent call and its result show). Thinking is not replayed, nor are an image's bytes.
  */
-import { clip, TOOL_TEXT_LIMIT } from '../mapping.ts'
+import { redactKnownSecrets } from '@latch-code/core/node-kit'
+import { clip } from '../mapping.ts'
 import type { StoredMessage } from '../claude-store.ts'
-import { PLAN_TOOLS, resultText, toolFacts } from './claude-tools.ts'
+import { PLAN_TOOLS, resultText, textContent, toolFacts } from './claude-tools.ts'
 import { isRecord } from './process.ts'
 
 /** Commands Claude Code answers itself; a replay hides them whole (the adapter's list). */
@@ -47,11 +48,12 @@ export function replayUpdates(messages: readonly StoredMessage[], cwd: string): 
           const tool = calls.get(block.tool_use_id)
           if (!tool) continue
           const said = resultText(block.content)
+          const shell = tool === 'Bash' || tool === 'PowerShell'
           updates.push({
             sessionUpdate: 'tool_call_update',
             toolCallId: block.tool_use_id,
             status: block.is_error === true ? 'failed' : 'completed',
-            ...(said ? { content: [{ type: 'content', content: { type: 'text', text: clip(said, TOOL_TEXT_LIMIT) } }] } : {}),
+            ...(said ? { content: [textContent(shell ? redactKnownSecrets(said) : said)] } : shell ? { content: [] } : {}),
             _meta: { claudeCode: { toolName: tool } },
           })
         }

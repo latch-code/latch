@@ -77,6 +77,11 @@ export interface Handoff {
   requirements?: string
   decisions?: string[]
   returnScope: HandoffReturnScope
+  /**
+   * An Agent started the target with `start_code_session`: when the target settles, the Host returns the result itself
+   * and the Agent gets it in the chat that dispatched it. A person may still return it first.
+   */
+  autoReturn?: true
   locale: HandoffLocale
   status: HandoffStatus
   /** One of the two sessions was deleted: only IDs and state are kept. */
@@ -84,8 +89,23 @@ export interface Handoff {
   /** With `start-failed`, why; with `start-unknown`, why the last retry was refused. */
   failure?: { code: string; message: string }
   result?: HandoffResult
+  /**
+   * The commit message and pull request the dispatching Agent drafted (`draft_delivery`), for a reader of the target's
+   * content only. Text: nothing was committed, pushed or opened; a person's press sends it through the Git routes.
+   */
+  deliveryDraft?: HandoffDeliveryDraft
   createdAt: string
   updatedAt: string
+}
+
+export interface HandoffDeliveryDraft {
+  commitMessage: string
+  /** One line. */
+  prTitle: string
+  prBody: string
+  /** SHA-256 of the canonical text: a newer draft has another. */
+  hash: string
+  at: string
 }
 
 /** `POST /handoffs`. */
@@ -117,6 +137,27 @@ export interface HandoffList {
   handoffs: Handoff[]
 }
 
+/**
+ * Where handing a returned result to the Agent that dispatched it stands. `waiting`: it goes to the Agent's chat as a turn
+ * of its own once the chat is free; `carry`: no turn may run for it now, so it goes with the person's next message in
+ * that chat; `sent` and `carried`: the Agent has it; `dropped`: it was not handed on and never will be.
+ */
+export type HandoffAgentDeliveryState = 'waiting' | 'carry' | 'sent' | 'carried' | 'dropped'
+/**
+ * Why a result is held for the person's next message or dropped. `stale`: the chat stayed busy for a day; `hourly-limit`:
+ * the chat already took its results' share of turns this hour; `unattended`: the unattended ceiling, the device or the
+ * mode does not let a turn nobody pressed run there; `refused`: the chat refused the turn; `gone`: the Agent or its chat
+ * is no more, or it now works on another computer.
+ */
+export type HandoffAgentDeliveryReason = 'stale' | 'hourly-limit' | 'unattended' | 'refused' | 'gone'
+export interface HandoffAgentDelivery {
+  state: HandoffAgentDeliveryState
+  /** Present for `carry` and `dropped` when the Host recorded why. */
+  reason?: HandoffAgentDeliveryReason
+  /** When it entered this state. */
+  since: string
+}
+
 /** What the snapshot carries for handoffs of sessions the reader can see. */
 export interface HandoffSummary {
   id: string
@@ -124,5 +165,11 @@ export interface HandoffSummary {
   targetSessionId?: string
   status: HandoffStatus
   returnScope: HandoffReturnScope
+  /** As `Handoff.autoReturn`: nobody needs to return this one by hand. */
+  autoReturn?: true
+  /** Present only when the reader may see the target session and the dispatching Agent drafted a delivery for it. */
+  hasDeliveryDraft?: true
+  /** For a Code session an Agent dispatched, once its result is back: whether the Agent has it yet. */
+  agentDelivery?: HandoffAgentDelivery
   updatedAt: string
 }

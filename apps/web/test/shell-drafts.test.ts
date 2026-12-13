@@ -1,0 +1,254 @@
+// @vitest-environment happy-dom
+import { act, createElement } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { EditorView } from '@codemirror/view'
+import { afterEach, expect, it, vi } from 'vitest'
+import type { AppSnapshot, TaskDetail, TaskSummary } from '@latch-code/protocol'
+import { App } from '../src/App.tsx'
+import { api } from '../src/core/api.ts'
+import { connectEventStream, type EventStreamHandlers } from '../src/core/eventStream.ts'
+import { draftsKey } from '../src/core/sessionDrafts.ts'
+
+vi.mock('../src/core/api.ts', async original => ({ ...(await original<typeof import('../src/core/api.ts')>()), api: vi.fn() }))
+vi.mock('../src/core/eventStream.ts', async original => ({
+  ...(await original<typeof import('../src/core/eventStream.ts')>()),
+  connectEventStream: vi.fn(),
+}))
+
+/** How often each of the shell's parts ran its render function, through wrappers that keep their memo comparisons. */
+const renders = vi.hoisted(() => {
+  const counts = new Map<string, number>()
+  const counted = async <T>(name: string, component: T): Promise<T> => {
+    const { memo } = await import('react')
+    const bump = () => counts.set(name, (counts.get(name) ?? 0) + 1)
+    const memoized = component as { $$typeof?: symbol; type?: (props: object) => unknown; compare?: null }
+    if (memoized.$$typeof === Symbol.for('react.memo')) {
+      const inner = memoized.type!
+      return memo((props: object) => {
+        bump()
+        return inner(props) as never
+      }, memoized.compare ?? undefined) as T
+    }
+    const plain = component as (props: object) => unknown
+    return ((props: object) => {
+      bump()
+      return plain(props)
+    }) as T
+  }
+  return { counts, counted }
+})
+vi.mock('../src/shell/AppShell.tsx', async original => {
+  const module = await original<typeof import('../src/shell/AppShell.tsx')>()
+  return { ...module, AppShell: await renders.counted('AppShell', module.AppShell) }
+})
+vi.mock('../src/shell/TitleBar.tsx', async original => {
+  const module = await original<typeof import('../src/shell/TitleBar.tsx')>()
+  return { ...module, TitleBar: await renders.counted('TitleBar', module.TitleBar) }
+})
+vi.mock('../src/components/Sidebar.tsx', async original => {
+  const module = await original<typeof import('../src/components/Sidebar.tsx')>()
+  return { ...module, Sidebar: await renders.counted('Sidebar', module.Sidebar) }
+})
+vi.mock('../src/shell/ConversationView.tsx', async original => {
+  const module = await original<typeof import('../src/shell/ConversationView.tsx')>()
+  return { ...module, ConversationView: await renders.counted('ConversationView', module.ConversationView) }
+})
+vi.mock('../src/components/Transcript.tsx', async original => {
+  const module = await original<typeof import('../src/components/Transcript.tsx')>()
+  return { ...module, Transcript: await renders.counted('Transcript', module.Transcript) }
+})
+vi.mock('../src/shell/RightPanel.tsx', async original => {
+  const module = await original<typeof import('../src/shell/RightPanel.tsx')>()
+  return { ...module, RightPanel: await renders.counted('RightPanel', module.RightPanel) }
+})
+
+const time = '2026-12-08T00:00:00.000Z'
+const summary = (id: string, extra: Partial<TaskSummary> = {}): TaskSummary => ({
+  harnessId: 'standard',
+  id,
+  title: `会话 ${id}`,
+  status: 'idle',
+  updatedAt: time,
+  ...extra,
+})
+const detailOf = (task: TaskSummary): TaskDetail => ({
+  summary: task,
+  messages: [
+    { id: `${task.id}-u`, requestId: 'r1', role: 'user', text: '第一个问题' },
+    { id: `${task.id}-a`, requestId: 'r1', role: 'assistant', text: '## 回复\n\n- 改了 `a.ts`' },
+  ] as TaskDetail['messages'],
+  approvals: [],
+  liveText: '',
+  cursor: 2,
+  sync: { instanceId: 'host', revision: 1 },
+})
+const snapshotOf = (tasks: TaskSummary[], dataScope = 'all'): AppSnapshot =>
+  ({
+    instanceId: 'host',
+    host: { hostId: 'host', devMode: false, presence: { status: 'unavailable' }, tls: null },
+    demo: true,
+    hostName: 'test',
+    revision: 1,
+    tasks,
+    tasksComplete: true,
+    approvals: [],
+    catalog: {
+      features: { messageIdentity: true },
+      defaults: { harnessId: 'standard', workspaceId: 'default' },
+      harnesses: [
+        {
+          id: 'standard',
+          name: 'Standard',
+          kind: 'builtin',
+          level: 'L1',
+          status: 'ready',
+          modes: ['agent', 'chat'],
+          capabilities: {
+            display: { label: 'Standard', mark: 'latch' },
+            tools: { shell: true },
+            permission: { readback: false, rejectionNote: false },
+            models: { owner: 'latch', accountSwitch: false },
+            cancel: true,
+            queue: true,
+            steer: false,
+          },
+        },
+      ],
+      workspaces: [{ id: 'default', name: 'Default', path: '/tmp' }],
+      providers: [],
+    },
+    device: {
+      id: 'device-1',
+      name: 'Device',
+      current: true,
+      listener: 'loopback-tcp',
+      scopes: ['view', 'run'],
+      status: 'active',
+      dataScope,
+      renewAfter: '',
+      createdAt: '',
+      lastSeenAt: '',
+      credentialExpiresAt: '',
+      fingerprint: '',
+      pairedBy: { method: 'invitation' },
+    },
+  }) as unknown as AppSnapshot
+
+let root: Root | undefined
+let container: HTMLElement | undefined
+afterEach(async () => {
+  if (root) await act(async () => root!.unmount())
+  container?.remove()
+  root = undefined
+  container = undefined
+  localStorage.clear()
+  sessionStorage.clear()
+  vi.unstubAllGlobals()
+  vi.mocked(api).mockReset()
+})
+
+const settle = async () => {
+  for (let round = 0; round < 6; round++) await act(async () => new Promise(resolve => setTimeout(resolve, 10)))
+}
+
+/** The whole app against a Host that answers with `host.snapshot` and each listed session's detail. */
+async function mountApp(tasks: TaskSummary[], selected: string) {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  // Nothing in these tests may reach the network.
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(() => new Promise(() => {})),
+  )
+  const host = { snapshot: snapshotOf(tasks) }
+  vi.mocked(api).mockImplementation(async (path: string) => {
+    if (path === 'snapshot') return host.snapshot
+    const id = /^tasks\/([^/?]+)(?:\?.*)?$/u.exec(path)?.[1]
+    const task = host.snapshot.tasks.find(item => item.id === id)
+    if (task) return detailOf(task)
+    return new Promise(() => {})
+  })
+  let handlers: EventStreamHandlers | undefined
+  vi.mocked(connectEventStream).mockImplementation((_url, next) => {
+    handlers = next
+    return { open: true, close() {}, reconnect() {}, repair: () => false, suspend() {}, deferReconnect() {} }
+  })
+  sessionStorage.setItem(`latch.selected.${location.origin}.device-1`, selected)
+  container = document.createElement('div')
+  document.body.append(container)
+  root = createRoot(container)
+  await act(async () => root!.render(createElement(App)))
+  await settle()
+  return {
+    host,
+    resync: async () => {
+      await act(async () => handlers?.onOpen())
+      await settle()
+    },
+  }
+}
+
+const editor = (): EditorView => {
+  const content = container!.querySelector<HTMLElement>('.cm-content')
+  expect(content).not.toBeNull()
+  return EditorView.findFromDOM(content!)!
+}
+const type = async (text: string) => {
+  for (const char of text) {
+    const view = editor()
+    await act(async () => {
+      view.dispatch({ changes: { from: view.state.doc.length, insert: char }, selection: { anchor: view.state.doc.length + 1 } })
+    })
+  }
+}
+const open = async (id: string) => {
+  const row = container!.querySelector<HTMLElement>(`.session-item-main[data-task-id="${id}"]`)
+  expect(row).not.toBeNull()
+  await act(async () => row!.click())
+  await settle()
+}
+const storedDrafts = (): Record<string, { text: string; private: boolean }> => {
+  dispatchEvent(new Event('pagehide'))
+  const raw = localStorage.getItem(draftsKey(location.origin, 'device-1'))
+  return Object.fromEntries(raw ? (JSON.parse(raw) as { drafts: Array<[string, { text: string; private: boolean }]> }).drafts : [])
+}
+
+it("keeps each session's draft through a switch, and stores each under its own session", async () => {
+  await mountApp([summary('s1'), summary('s2')], 's1')
+  await type('给会话一')
+  await open('s2')
+  expect(editor().state.doc.toString()).toBe('')
+  await type('给会话二')
+  await open('s1')
+  expect(editor().state.doc.toString()).toBe('给会话一')
+  const drafts = storedDrafts()
+  expect(drafts.s1?.text).toBe('给会话一')
+  expect(drafts.s2?.text).toBe('给会话二')
+  expect(Object.values(drafts).filter(draft => draft.text.includes('给会话'))).toHaveLength(2)
+})
+
+it("drops a private session's draft from storage once the device may no longer see private data", async () => {
+  const { host, resync } = await mountApp([summary('s1'), summary('p1', { agentPrivate: true })], 'p1')
+  await type('私密的草稿')
+  expect(storedDrafts().p1).toMatchObject({ text: '私密的草稿', private: true })
+  host.snapshot = snapshotOf(host.snapshot.tasks, 'project')
+  await resync()
+  expect(container!.textContent).not.toContain('私密的草稿')
+  expect(JSON.stringify(storedDrafts())).not.toContain('私密的草稿')
+})
+
+it('renders the composer for each keystroke, and the shell around it at most once', async () => {
+  // Wide enough for the right panel to stand beside the conversation.
+  ;(window as unknown as { happyDOM: { setViewport(size: { width: number; height: number }): void } }).happyDOM.setViewport({
+    width: 1600,
+    height: 1000,
+  })
+  await mountApp([summary('s1'), summary('s2')], 's1')
+  const parts = ['AppShell', 'TitleBar', 'Sidebar', 'ConversationView', 'Transcript', 'RightPanel']
+  for (const part of parts) expect(renders.counts.get(part), part).toBeGreaterThan(0)
+  renders.counts.clear()
+  await type('把这个按钮改成幽灵样式然后跑一下测试吧')
+  expect(editor().state.doc.toString()).toBe('把这个按钮改成幽灵样式然后跑一下测试吧')
+  // Only the input going from empty to written is the shell's business, and the transcript's props stay the same then.
+  for (const part of parts) expect(renders.counts.get(part) ?? 0, part).toBeLessThanOrEqual(1)
+  expect(renders.counts.get('Transcript') ?? 0).toBe(0)
+})

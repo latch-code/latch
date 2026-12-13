@@ -67,6 +67,8 @@ export interface ComputerSummary {
   reason?: 'restart' | 'update' | 'sleep' | 'shutdown'
   /** Only on this Mac's own page. */
   origin?: string
+  /** Only on this Mac's own page, when reached through a managed SSH tunnel. */
+  sshTarget?: string
   /** The newest 50 sessions that wait on the person there. */
   waiting?: AttentionItem[]
   /** Sessions running there without waiting on the person. */

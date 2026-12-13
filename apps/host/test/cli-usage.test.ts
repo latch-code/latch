@@ -149,6 +149,34 @@ describe('reading a turn’s tokens', () => {
     expect(await read(place, 900, 1_300)).toEqual({ inputTokens: 1_000, outputTokens: 40, cacheReadTokens: 900, reasoningTokens: 10 })
   })
 
+  it('goes on after the whole frames it read last, and reads a log rewritten in place from its start', async () => {
+    const counted = { inputTokens: 1_000, outputTokens: 40, cacheReadTokens: 900, reasoningTokens: 10 }
+    const place = await fixture([[start(0, 1_000), reply(0, 1_100, USAGE), end(0, 1_200)]])
+    expect(await read(place, 900, 1_300)).toEqual(counted)
+    // The next turn appended, its frame first cut short.
+    const next = frame([start(1, 2_000), reply(1, 2_100, USAGE), end(1, 2_200)])
+    await appendFile(place.file, next.subarray(0, next.length - 4))
+    expect(await read(place, 1_900, 2_300)).toBeUndefined()
+    await appendFile(place.file, next.subarray(next.length - 4))
+    expect(await read(place, 1_900, 2_300)).toEqual(counted)
+    // Nothing appended since: both turns as they were.
+    expect(await read(place, 900, 1_300)).toEqual(counted)
+    expect(await read(place, 1_900, 2_300)).toEqual(counted)
+    // The same file written again, longer than what was read: its new turn, not the old one.
+    const pad = { ...event('user/message', 999, { turn: 0, step: 0 }), pad: randomBytes(6_000).toString('base64') }
+    await writeFile(
+      place.file,
+      Buffer.concat([
+        frame([header(place.id, place.cwd)]),
+        frame([pad]),
+        frame([start(0, 1_000), reply(0, 1_100, { inputTokens: 1, outputTokens: 2 }), end(0, 1_200)]),
+        frame([pad]),
+      ]),
+    )
+    expect(await read(place, 900, 1_300)).toEqual({ inputTokens: 1, outputTokens: 2 })
+    expect(await read(place, 1_900, 2_300)).toBeUndefined()
+  })
+
   it('refuses an ID of another shape, a link anywhere on the way, another owner, and a log past its bounds', async () => {
     const turn = [start(0, 1_000), reply(0, 1_100, USAGE), end(0, 1_200)]
     const place = await fixture([turn])

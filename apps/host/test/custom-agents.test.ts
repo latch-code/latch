@@ -3,9 +3,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { afterEach, expect, test, vi } from 'vitest'
-import { AGENT_BRACKETS, AGENT_HUES, GENERAL_AGENT_ID } from '@latch-code/protocol'
+import { canonicalJson, sha256Hex } from '@latch-code/core/node-kit'
+import { AGENT_BRACKETS, AGENT_HUES, GENERAL_AGENT_ID, type CustomAgentCreate } from '@latch-code/protocol'
+import { writeLegacyAgents, type LegacyAgentsFile } from '@latch-code/testkit'
+import type { AuditLog } from '../src/audit.ts'
 import { avatarFor, CustomAgents, firstTurnBrief, privateInstructions, type AgentActor } from '../src/custom-agents.ts'
 
+type AuditEvent = Parameters<AuditLog['append']>[0]
 const roots: string[] = []
 const stores: CustomAgents[] = []
 afterEach(async () => {
@@ -13,6 +17,11 @@ afterEach(async () => {
   for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true })
 })
 const actor: AgentActor = { actor: { deviceId: 'dev_owner', listener: 'unix' }, authorize: () => {} }
+/** A data directory an earlier version wrote, with a 通用 that was used; the Host keeps it as an ordinary Agent. */
+const LEGACY: LegacyAgentsFile = { general: { instructions: '', skills: [], home: 'helpers/general' } }
+/** What the Host does at startup: the 通用 of version 3 becomes an ordinary Agent with revision 2. */
+const keepGeneral = (store: CustomAgents) =>
+  store.settleGeneral({ name: '通用', skills: [], referenced: true, actor: { listener: 'host', via: 'startup' } })
 const definition = () => ({
   requestId: randomUUID(),
   name: '代码审阅',
@@ -22,10 +31,11 @@ const definition = () => ({
   instructions: '不改代码',
   skills: [],
 })
-async function fixture(options: Partial<Parameters<typeof CustomAgents.open>[0]> = {}) {
+async function fixture(options: Partial<Parameters<typeof CustomAgents.open>[0]> = {}, legacy?: LegacyAgentsFile) {
   const dataDir = await mkdtemp(join(tmpdir(), 'latch-custom-agents-'))
   roots.push(dataDir)
-  const audit = { append: vi.fn(async () => undefined as never) }
+  if (legacy) await writeLegacyAgents(dataDir, legacy)
+  const audit = { append: vi.fn(async (_record: AuditEvent) => undefined as never) }
   const open = () => CustomAgents.open({ dataDir, audit, now: () => Date.parse('2026-11-01T00:00:00Z'), ...options })
   const store = await open()
   stores.push(store)
@@ -98,7 +108,7 @@ test('an unknown write finishes by itself, so reads do not wait for someone to r
   fail = false
   await vi.waitFor(() => expect(store.hasPending()).toBe(false), { timeout: 4000, interval: 50 })
   expect(store.list()).toHaveLength(1)
-  expect(store.general().id).toBe(GENERAL_AGENT_ID)
+  expect(store.general()).toBeUndefined()
 })
 
 test('patches by revision, clears optional fields with null, and refuses a stale edit', async () => {
@@ -176,6 +186,16 @@ test('a start keeps its first selection even if the agent changes since', async 
   })
 })
 
+test('changing only a foreground default leaves the schedule grant with its owner', async () => {
+  const { store } = await fixture()
+  const { id } = (await store.create(definition(), actor)).value
+  const before = store.definitionHash(id)
+  await store.patch(id, { requestId: randomUUID(), baseRevision: 1, engineOptions: { mode: 'never' } }, actor)
+  expect(store.definitionHash(id)).toBe(before)
+  await store.patch(id, { requestId: randomUUID(), baseRevision: 2, engineOptions: { mode: 'plan' } }, actor)
+  expect(store.definitionHash(id)).not.toBe(before)
+})
+
 test('keeps the start configuration through definition changes and a restart', async () => {
   const { store, open: reopen } = await fixture()
   const model = { providerId: 'service', model: 'model', effort: 'high' }
@@ -245,47 +265,53 @@ test('a new Agent takes the face chosen while creating it, and the Host assigns 
   expect(() => store.create({ ...definition(), avatar: { ...face, hue: 'red' } } as never, actor)).toThrow()
 })
 
-test('通用 starts empty, takes instructions, skills and memories, and cannot be deleted through the store', async () => {
-  const { store } = await fixture()
-  expect(store.general()).toMatchObject({ id: GENERAL_AGENT_ID, instructions: '', revision: 1 })
-  expect(store.general()).not.toHaveProperty('skills')
+test('a 通用 kept from an earlier version takes instructions, skills and memories as any Agent does', async () => {
+  const { store } = await fixture({}, LEGACY)
+  await keepGeneral(store)
+  expect(store.general()).toMatchObject({ id: GENERAL_AGENT_ID, name: '通用', instructions: '', skills: [], revision: 2 })
   const hash = store.definitionHash(GENERAL_AGENT_ID)
-  await store.patchGeneral({ requestId: randomUUID(), baseRevision: 1, instructions: '先说结论', skills: [] }, actor)
-  expect(store.general()).toMatchObject({ instructions: '先说结论', skills: [], revision: 2 })
+  await store.patch(GENERAL_AGENT_ID, { requestId: randomUUID(), baseRevision: 2, instructions: '先说结论' }, actor)
+  expect(store.general()).toMatchObject({ instructions: '先说结论', skills: [], revision: 3 })
   expect(store.definitionHash(GENERAL_AGENT_ID)).not.toBe(hash)
-  await store.patchGeneral({ requestId: randomUUID(), baseRevision: 2, skills: null }, actor)
-  expect(store.general()).not.toHaveProperty('skills')
   const memory = (await store.createMemory(GENERAL_AGENT_ID, { requestId: randomUUID(), content: '用中文' }, actor)).value
   expect(store.memories(GENERAL_AGENT_ID)).toEqual([memory])
+  // A new data directory has none of this, and nothing makes one.
+  const fresh = await fixture()
+  expect(fresh.store.general()).toBeUndefined()
+  await expect(fresh.store.createMemory(GENERAL_AGENT_ID, { requestId: randomUUID(), content: '用中文' }, actor)).rejects.toMatchObject({
+    code: 'agent-not-found',
+  })
 })
 
 test('DeepSeek consent is per Agent, survives restart and must be renewed after switching off', async () => {
-  const { store, open: reopen, audit } = await fixture()
+  const { store, open: reopen, audit } = await fixture({}, LEGACY)
+  await keepGeneral(store)
   const agent = (await store.create(definition(), actor)).value
   const patch = (baseRevision: number) => ({ requestId: randomUUID(), baseRevision, canConsultAgents: true })
   const legacy = (await store.patch(agent.id, patch(agent.revision), actor)).value
   expect(legacy.canConsultDeepSeek).toBeUndefined()
-  await expect(store.patchGeneral({ requestId: randomUUID(), baseRevision: 1, canConsultDeepSeek: true }, actor)).rejects.toMatchObject({
-    code: 'agent-consultation-consent',
-  })
+  await expect(
+    store.patch(GENERAL_AGENT_ID, { requestId: randomUUID(), baseRevision: 2, canConsultDeepSeek: true }, actor),
+  ).rejects.toMatchObject({ code: 'agent-consultation-consent' })
   const approved = (await store.patch(agent.id, { ...patch(legacy.revision), canConsultDeepSeek: true }, actor)).value
   await store.close()
   const restored = await reopen()
   stores.push(restored)
   expect(restored.get(agent.id).canConsultDeepSeek).toBe(true)
-  expect(restored.general().canConsultDeepSeek).toBeUndefined()
-  const general = (await restored.patchGeneral({ ...patch(1), canConsultDeepSeek: true }, actor)).value
+  expect(restored.general()!.canConsultDeepSeek).toBeUndefined()
+  const general = (await restored.patch(GENERAL_AGENT_ID, { ...patch(2), canConsultDeepSeek: true }, actor)).value
   expect(general.canConsultDeepSeek).toBe(true)
   audit.append.mockRejectedValueOnce(new Error('audit unavailable'))
   const off = (await restored.patch(agent.id, { requestId: randomUUID(), baseRevision: approved.revision, canConsultAgents: false }, actor))
     .value
   expect(off.canConsultDeepSeek).toBeUndefined()
   expect((await restored.patch(agent.id, patch(off.revision), actor)).value.canConsultDeepSeek).toBeUndefined()
-  expect(restored.general().canConsultDeepSeek).toBe(true)
+  expect(restored.general()!.canConsultDeepSeek).toBe(true)
 })
 
 test('receiving with own permissions is independent, persists locally, and can be revoked when audit is down', async () => {
-  const { store, open: reopen, audit } = await fixture()
+  const { store, open: reopen, audit } = await fixture({}, LEGACY)
+  await keepGeneral(store)
   const agent = (await store.create(definition(), actor)).value
   const grant = { requestId: randomUUID(), baseRevision: agent.revision, useOwnPermissionsForConsultations: true }
   audit.append.mockRejectedValueOnce(new Error('audit down'))
@@ -294,7 +320,11 @@ test('receiving with own permissions is independent, persists locally, and can b
   const receiver = (await store.patch(agent.id, grant, actor)).value
   expect(receiver.canConsultAgents).toBeUndefined()
   const general = (
-    await store.patchGeneral({ requestId: randomUUID(), baseRevision: 1, canConsultAgents: true, canConsultLocalAgents: true }, actor)
+    await store.patch(
+      GENERAL_AGENT_ID,
+      { requestId: randomUUID(), baseRevision: 2, canConsultAgents: true, canConsultLocalAgents: true },
+      actor,
+    )
   ).value
   expect(general.useOwnPermissionsForConsultations).toBeUndefined()
   expect(store.exportFile(agent.id, []).file.agent).not.toHaveProperty('useOwnPermissionsForConsultations')
@@ -302,9 +332,10 @@ test('receiving with own permissions is independent, persists locally, and can b
   const restored = await reopen()
   stores.push(restored)
   expect(restored.get(agent.id).useOwnPermissionsForConsultations).toBe(true)
-  expect(restored.general().canConsultLocalAgents).toBe(true)
+  expect(restored.general()!.canConsultLocalAgents).toBe(true)
   const olderClient = (
-    await restored.patchGeneral(
+    await restored.patch(
+      GENERAL_AGENT_ID,
       { requestId: randomUUID(), baseRevision: general.revision, canConsultAgents: true, canConsultDeepSeek: true },
       actor,
     )
@@ -388,7 +419,7 @@ const v1Agent = (glyph: string, index: number) => ({
   updatedAt: '2026-11-01T00:00:00.000Z',
 })
 
-test('version 1 becomes version 2: each of the 12 glyphs gets its fixed avatar, written back and read again', async () => {
+test('version 1 upgrades to the current format: each of the 12 glyphs gets its fixed avatar, written back and read again', async () => {
   const dataDir = await mkdtemp(join(tmpdir(), 'latch-custom-agents-'))
   roots.push(dataDir)
   const rows = V1_GLYPHS.map(v1Agent)
@@ -402,13 +433,18 @@ test('version 1 becomes version 2: each of the 12 glyphs gets its fixed avatar, 
   const receipts = { ['b'.repeat(64)]: { hash: 'c'.repeat(64), target: rows[2]!.id, audited: true } }
   const general = { id: GENERAL_AGENT_ID, instructions: '先说结论', revision: 3, updatedAt: at }
   await writeV1(dataDir, rows, { memories, starts, receipts, general })
-  const audit = { append: vi.fn(async () => undefined as never) }
+  const audit = { append: vi.fn(async (_record: AuditEvent) => undefined as never) }
   const store = await CustomAgents.open({ dataDir, audit })
   stores.push(store)
-  // Everything but the glyphs comes through unchanged.
+  // Everything but the glyphs comes through unchanged, and 通用 waits for the Host to settle it.
   expect(store.memories(rows[0]!.id)).toEqual(memories[rows[0]!.id])
+  expect(store.general()).toBeUndefined()
+  expect(store.needsGeneralMigration()).toBe(true)
+  // Reading the file writes no audit record; only settling 通用 does.
+  expect(audit.append).not.toHaveBeenCalled()
+  await keepGeneral(store)
   expect(store.memories(GENERAL_AGENT_ID)).toEqual(memories[GENERAL_AGENT_ID])
-  expect(store.general()).toEqual(general)
+  expect(store.general()).toMatchObject({ id: GENERAL_AGENT_ID, instructions: '先说结论', name: '通用' })
   expect(store.list().map(({ avatar: _, ...agent }) => agent)).toEqual(rows.map(({ glyph: _, ...agent }) => agent))
   expect((await stat(join(dataDir, 'agents/custom.json'))).mode & 0o777).toBe(0o600)
   const avatars = store.list().map(agent => agent.avatar)
@@ -430,17 +466,106 @@ test('version 1 becomes version 2: each of the 12 glyphs gets its fixed avatar, 
     memories: unknown
     starts: unknown
     receipts: unknown
-    general: unknown
+    general: { id: string; instructions: string }
   }
-  expect(disk.version).toBe(2)
-  expect([disk.memories, disk.starts, disk.receipts, disk.general]).toEqual([memories, starts, receipts, general])
+  expect(disk.version).toBe(4)
+  expect([disk.memories, disk.starts, disk.receipts]).toEqual([memories, starts, receipts])
+  expect(disk.general).toMatchObject({ id: GENERAL_AGENT_ID, instructions: general.instructions })
   expect(disk.agents.every(agent => !('glyph' in agent) && 'avatar' in agent)).toBe(true)
-  expect(audit.append).not.toHaveBeenCalled()
+  expect(audit.append.mock.calls.map(([record]) => record.action)).toEqual(['agent.changed'])
   await store.close()
   const again = await CustomAgents.open({ dataDir, audit })
   stores.push(again)
   expect(again.list().map(agent => agent.avatar)).toEqual(avatars)
   expect(again.list().map(agent => agent.id)).toEqual(rows.map(row => row.id))
+})
+
+test('a legacy Standard option cannot silently grant foreground approvals after upgrading', async () => {
+  const { store, dataDir, open: reopen } = await fixture()
+  const { id } = (await store.create({ ...definition(), engineOptions: { mode: 'never' } }, actor)).value
+  const external = (await store.create({ ...definition(), harnessId: 'codex', engineOptions: { mode: 'auto' } }, actor)).value
+  const readOnly = (await store.create({ ...definition(), engineOptions: { '~mode': 'plan' } }, actor)).value
+  const ask = (await store.create({ ...definition(), engineOptions: { mode: 'ask' } }, actor)).value
+  await store.close()
+  const path = join(dataDir, 'agents/custom.json')
+  const disk = JSON.parse(await readFile(path, 'utf8'))
+  disk.version = 2
+  // Version 2 always had a 通用; this one picked a built-in mode too.
+  disk.general = { id: GENERAL_AGENT_ID, instructions: '先说结论', revision: 1, engineOptions: { '~mode': 'never' } }
+  await writeFile(path, JSON.stringify(disk), { mode: 0o600 })
+  const again = await reopen()
+  stores.push(again)
+  await keepGeneral(again)
+  expect(again.get(id).engineOptions).toBeUndefined()
+  expect(again.general()!.engineOptions).toBeUndefined()
+  expect(again.get(external.id).engineOptions).toEqual({ mode: 'auto' })
+  expect(again.get(readOnly.id).engineOptions).toEqual({ mode: 'plan' })
+  expect(again.get(ask.id).engineOptions).toEqual({ mode: 'ask' })
+})
+
+test('migration only preserves old schedule hashes that still describe how the schedule runs', async () => {
+  const { store, dataDir, open: reopen } = await fixture()
+  const cases: (Partial<Pick<CustomAgentCreate, 'engineOptions' | 'mode'>> & { retain: boolean })[] = [
+    { retain: true },
+    { engineOptions: {}, retain: true },
+    { engineOptions: { '~mode': 'ask' }, retain: true },
+    { engineOptions: { '~mode': 'plan' }, retain: true },
+    { engineOptions: { mode: 'plan' }, mode: 'chat', retain: false },
+    ...['rule', 'model', 'never'].map(mode => ({ engineOptions: { mode }, retain: false })),
+  ]
+  const rows = await Promise.all(
+    cases.map(async ({ retain, ...config }) => ({ agent: (await store.create({ ...definition(), ...config }, actor)).value, retain })),
+  )
+  await store.close()
+  const path = join(dataDir, 'agents/custom.json')
+  const disk = JSON.parse(await readFile(path, 'utf8'))
+  disk.version = 2
+  disk.general = { id: GENERAL_AGENT_ID, instructions: '先说结论', revision: 1, engineOptions: { mode: 'ask' } }
+  await writeFile(path, JSON.stringify(disk), { mode: 0o600 })
+  const again = await reopen()
+  stores.push(again)
+  await keepGeneral(again)
+  // The 通用 kept as an ordinary Agent hashes as one, and its old schedule mode goes along (general-migration.test.ts
+  // covers what that does to its schedules).
+  const keptGeneralHash = (engineOptions: Record<string, string>) =>
+    sha256Hex(
+      canonicalJson({
+        id: GENERAL_AGENT_ID,
+        instructions: '先说结论',
+        skills: [],
+        tools: null,
+        harness: 'standard',
+        mode: 'agent',
+        model: null,
+        engineOptions,
+        memories: [],
+      }),
+    )
+  expect(again.definitionHash(GENERAL_AGENT_ID)).toBe(keptGeneralHash({ mode: 'ask' }))
+  await again.patch(GENERAL_AGENT_ID, { requestId: randomUUID(), baseRevision: 2, engineOptions: { mode: 'rule' } }, actor)
+  expect(again.definitionHash(GENERAL_AGENT_ID)).toBe(keptGeneralHash({ mode: 'ask' }))
+  for (const { agent, retain } of rows) {
+    const oldHash = sha256Hex(
+      canonicalJson({
+        id: agent.id,
+        instructions: agent.instructions,
+        skills: agent.skills,
+        tools: null,
+        harness: agent.harnessId,
+        mode: agent.mode,
+        model: null,
+        ...(agent.engineOptions ? { engineOptions: agent.engineOptions } : {}),
+        memories: [],
+      }),
+    )
+    expect(again.definitionHash(agent.id) === oldHash).toBe(retain)
+    if (agent.engineOptions?.['~mode'] === 'plan') {
+      await again.patch(agent.id, { requestId: randomUUID(), baseRevision: 1, engineOptions: { mode: 'plan' } }, actor)
+      expect(again.definitionHash(agent.id)).toBe(oldHash)
+      await again.patch(agent.id, { requestId: randomUUID(), baseRevision: 2, engineOptions: { mode: 'ask' } }, actor)
+      expect(again.definitionHash(agent.id)).not.toBe(oldHash)
+    }
+  }
 })
 
 test('a failed write-back of the upgrade leaves the version 1 file, read and upgraded again next time', async () => {
@@ -449,7 +574,7 @@ test('a failed write-back of the upgrade leaves the version 1 file, read and upg
   const rows = V1_GLYPHS.slice(0, 3).map(v1Agent)
   await writeV1(dataDir, rows)
   const original = await readFile(join(dataDir, 'agents/custom.json'), 'utf8')
-  const audit = { append: vi.fn(async () => undefined as never) }
+  const audit = { append: vi.fn(async (_record: AuditEvent) => undefined as never) }
   const failing = await CustomAgents.open({
     dataDir,
     audit,
@@ -466,13 +591,13 @@ test('a failed write-back of the upgrade leaves the version 1 file, read and upg
   const again = await CustomAgents.open({ dataDir, audit })
   stores.push(again)
   expect(again.list().map(agent => agent.avatar.bracket)).toEqual(['round', 'curly', 'square'])
-  expect(JSON.parse(await readFile(join(dataDir, 'agents/custom.json'), 'utf8'))).toMatchObject({ version: 2 })
+  expect(JSON.parse(await readFile(join(dataDir, 'agents/custom.json'), 'utf8'))).toMatchObject({ version: 4 })
 })
 
 test('a version 1 file with an unknown glyph, or a version 2 file with an unknown avatar, is refused and kept', async () => {
   const dataDir = await mkdtemp(join(tmpdir(), 'latch-custom-agents-'))
   roots.push(dataDir)
-  const audit = { append: vi.fn(async () => undefined as never) }
+  const audit = { append: vi.fn(async (_record: AuditEvent) => undefined as never) }
   await writeV1(dataDir, [v1Agent('sparkles', 0)])
   await expect(CustomAgents.open({ dataDir, audit })).rejects.toMatchObject({ code: 'agent-journal-invalid' })
   expect(JSON.parse(await readFile(join(dataDir, 'agents/custom.json'), 'utf8'))).toMatchObject({ version: 1 })
@@ -548,4 +673,174 @@ test('the avatar changes through the audited patch: strict, answered by its rece
     expect(() => store.patch(created.id, { requestId: randomUUID(), baseRevision: 2, avatar } as never, actor)).toThrow()
   expect(() => store.patch(created.id, { requestId: randomUUID(), baseRevision: 2, glyph: 'glasses' } as never, actor)).toThrow()
   expect(store.get(created.id).avatar).toEqual(request.avatar)
+})
+
+test('GitHub: turning it on or adding a repository is audited first; turning it off or removing one is not held up', async () => {
+  const changed = vi.fn()
+  const { store, audit, open: reopen } = await fixture({ consultationChanged: changed })
+  const agent = (await store.create(definition(), actor)).value
+  const before = store.definitionHash(agent.id)
+  const on = { requestId: randomUUID(), baseRevision: agent.revision, canUseGitHub: true, githubRepos: ['octo-org/example'] }
+  audit.append.mockRejectedValueOnce(new Error('audit down'))
+  await expect(store.patch(agent.id, on, actor)).rejects.toThrow('audit down')
+  expect(store.get(agent.id)).not.toHaveProperty('canUseGitHub')
+  const granted = await store.patch(agent.id, on, actor)
+  expect(granted.audited).toBe(true)
+  expect(granted.value).toMatchObject({ canUseGitHub: true, githubRepos: ['octo-org/example'] })
+  expect(store.definitionHash(agent.id)).not.toBe(before)
+
+  // Stored in one form: the host lower case, github.com left out, a repeat dropped, whatever the case.
+  const normalized = await store.patch(
+    agent.id,
+    {
+      requestId: randomUUID(),
+      baseRevision: granted.value.revision,
+      githubRepos: ['octo-org/example', 'GitHub.Example.Test/octo-org/example', 'github.com/Octo-Org/Example'],
+    },
+    actor,
+  )
+  expect(normalized.value.githubRepos).toEqual(['octo-org/example', 'github.example.test/octo-org/example'])
+  for (const githubRepos of [
+    ['https://github.com/octo-org/example'],
+    ['octo-org'],
+    ['octo-org/example/extra/more'],
+    Array.from({ length: 17 }, (_, at) => `octo-org/example-${at}`),
+  ])
+    await expect(async () =>
+      store.patch(agent.id, { requestId: randomUUID(), baseRevision: normalized.value.revision, githubRepos }, actor),
+    ).rejects.toMatchObject({ name: 'ZodError' })
+  expect(changed).not.toHaveBeenCalled()
+
+  // Adding one is a grant: the audit must be written.
+  const add = {
+    requestId: randomUUID(),
+    baseRevision: normalized.value.revision,
+    githubRepos: ['octo-org/example', 'github.example.test/octo-org/example', 'octo-org/other'],
+  }
+  audit.append.mockRejectedValueOnce(new Error('audit down'))
+  await expect(store.patch(agent.id, add, actor)).rejects.toThrow('audit down')
+  expect(store.get(agent.id).githubRepos).toHaveLength(2)
+
+  // Removing one revokes at once, written or not.
+  audit.append.mockRejectedValueOnce(new Error('audit down'))
+  const removed = await store.patch(
+    agent.id,
+    { requestId: randomUUID(), baseRevision: normalized.value.revision, githubRepos: ['octo-org/example'] },
+    actor,
+  )
+  expect(removed.audited).toBe(false)
+  expect(removed.value.githubRepos).toEqual(['octo-org/example'])
+  expect(changed).toHaveBeenLastCalledWith(agent.id, expect.objectContaining({ githubOff: true }))
+
+  // So does the switch; the repositories stay for when it is turned on again.
+  changed.mockClear()
+  audit.append.mockRejectedValueOnce(new Error('audit down'))
+  const off = await store.patch(agent.id, { requestId: randomUUID(), baseRevision: removed.value.revision, canUseGitHub: false }, actor)
+  expect(off.audited).toBe(false)
+  expect(off.value.canUseGitHub).toBeUndefined()
+  expect(off.value.githubRepos).toEqual(['octo-org/example'])
+  expect(changed).toHaveBeenLastCalledWith(agent.id, expect.objectContaining({ githubOff: true }))
+
+  // Not carried in an exported file: an imported Agent starts with it off.
+  const on2 = await store.patch(agent.id, { requestId: randomUUID(), baseRevision: off.value.revision, canUseGitHub: true }, actor)
+  const exported = JSON.stringify(store.exportFile(agent.id, []).file)
+  expect(exported).not.toContain('canUseGitHub')
+  expect(exported).not.toContain('octo-org')
+  await store.close()
+  const restored = await reopen()
+  stores.push(restored)
+  expect(restored.get(agent.id)).toMatchObject({ canUseGitHub: true, githubRepos: ['octo-org/example'], revision: on2.value.revision })
+})
+
+test('the GitHub guidance joins an Agent’s private instructions and first brief only when it is on', () => {
+  const base = { instructions: '', memories: [] }
+  expect(privateInstructions(base)).not.toContain('github_read')
+  expect(privateInstructions({ ...base, github: true })).toContain('github_read')
+  const delivery = { agentName: '代码审阅', engineName: 'Standard', instructions: '', memories: [], skillNames: [] }
+  expect(firstTurnBrief(delivery)).toBeUndefined()
+  expect(JSON.stringify(firstTurnBrief({ ...delivery, github: true }))).toContain('github_read')
+  // With code dispatch on too, and only then, it says what draft_delivery does and that the person delivers.
+  expect(privateInstructions({ ...base, github: true })).not.toContain('draft_delivery')
+  const both = privateInstructions({ ...base, github: true, deliveryDraft: true })
+  expect(both).toContain('draft_delivery')
+  expect(both).toContain('the person does that with one press')
+  expect(both).toContain('这些由用户按一下完成')
+  expect(JSON.stringify(firstTurnBrief({ ...delivery, github: true, deliveryDraft: true }))).toContain('draft_delivery')
+})
+
+test('supports explicit capability grants at creation time with consultation consent, work-computer isolation, and audit-before-write', async () => {
+  const { store, audit } = await fixture()
+  const created = await store.create(
+    {
+      ...definition(),
+      canDispatchCode: true,
+      canSearchWeb: true,
+      canUseGitHub: true,
+      canConsultAgents: true,
+      canConsultDeepSeek: true,
+      canConsultLocalAgents: true,
+      useOwnPermissionsForConsultations: false,
+      githubRepos: ['Latch-Code/Latch', 'latch-code/latch'],
+    },
+    actor,
+  )
+  expect(created.value).toMatchObject({
+    canDispatchCode: true,
+    canSearchWeb: true,
+    canUseGitHub: true,
+    canConsultAgents: true,
+    canConsultLocalAgents: true,
+    githubRepos: ['Latch-Code/Latch'],
+  })
+  // False flags and superseded consultation scopes stay absent so creation matches patch's normalized storage.
+  expect(created.value.canConsultDeepSeek).toBeUndefined()
+  expect(created.value.useOwnPermissionsForConsultations).toBeUndefined()
+  expect(audit.append).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      action: 'agent.changed',
+      detail: expect.objectContaining({ kind: 'agent', operation: 'create', customAgentId: created.value.id }),
+    }),
+  )
+
+  await expect(store.create({ ...definition(), canConsultLocalAgents: true }, actor)).rejects.toMatchObject({
+    status: 400,
+    code: 'agent-consultation-consent',
+  })
+
+  await expect(
+    store.create(
+      {
+        ...definition(),
+        workComputer: { hostId: 'a'.repeat(52), agentId: `agt_${randomUUID()}` },
+        canDispatchCode: true,
+      },
+      actor,
+    ),
+  ).rejects.toMatchObject({ status: 400, code: 'agent-work-computer-local' })
+
+  audit.append.mockRejectedValueOnce(new Error('audit disk full'))
+  const beforeCount = store.list().length
+  await expect(store.create({ ...definition(), canDispatchCode: true }, actor)).rejects.toThrow('audit disk full')
+  expect(store.list()).toHaveLength(beforeCount)
+})
+
+test('personal skill edits persist per owner, participate in the run definition, and keep their text out of audit', async () => {
+  const { store, open: reopen, audit } = await fixture()
+  const skill = { id: randomUUID(), name: '周报方法', description: '整理周报时', content: '先写定案，再写待确认的问题。' }
+  const first = (await store.create(definition(), actor)).value
+  const second = (await store.create(definition(), actor)).value
+  const before = store.definitionHash(first.id)
+  const write = { requestId: randomUUID(), baseRevision: first.revision, ownSkills: [skill] }
+  await store.patch(first.id, write, actor)
+  await store.patch(first.id, write, actor)
+  expect(store.definitionHash(first.id)).not.toBe(before)
+  expect(store.get(second.id).ownSkills).toBeUndefined()
+  await expect(store.patch(first.id, { ...write, requestId: randomUUID() }, actor)).rejects.toMatchObject({ status: 409 })
+  expect(JSON.stringify(audit.append.mock.calls)).not.toContain(skill.content)
+  await store.close()
+  const saved = await reopen()
+  stores.push(saved)
+  expect(saved.get(first.id).ownSkills).toEqual([skill])
+  await saved.patch(first.id, { requestId: randomUUID(), baseRevision: saved.get(first.id).revision, ownSkills: [] }, actor)
+  expect(saved.definitionHash(first.id)).toBe(before)
 })

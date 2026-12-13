@@ -10,6 +10,7 @@ struct PhoneSettingsView: View {
     @State private var path: [Destination] = []
     @ObservedObject private var push = PhonePush.shared
     @State private var copied = false
+    @State private var copiedReset: Task<Void, Never>?
     @AppStorage(PhoneFaceID.key) private var faceID = false
     @State private var faceIDAvailable = true
     @State private var changingFaceID = false
@@ -37,8 +38,16 @@ struct PhoneSettingsView: View {
                         NavigationLink("Harness 账号", value: Destination.harnessAccounts)
                     }
                     Button { usage = .quota } label: {
-                        PhoneNavigationLabel { Text("额度与用量").foregroundStyle(PhoneTheme.ink) }
-                    }.buttonStyle(.plain)
+                        HStack {
+                            Text("额度与用量").foregroundStyle(PhoneTheme.ink)
+                            Spacer()
+                            Image(systemName: "chevron.forward")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(Color(uiColor: .tertiaryLabel))
+                                .accessibilityHidden(true)
+                        }
+                        .contentShape(Rectangle())
+                    }
                 }
                 Section("对话") {
                     Picker("运行中默认发送方式", selection: $followUpDefault) {
@@ -56,18 +65,38 @@ struct PhoneSettingsView: View {
                     .disabled(changingFaceID || (!faceID && !faceIDAvailable))
                 } header: { Text("安全") } footer: {
                     if faceID { Text("查看会话内容前先通过 Face ID。离开 App 或过十分钟后，再查看时会再次询问。") }
-                    else if !faceIDAvailable { Text("这台手机没有设置锁屏密码，无法打开。") }
-                    else { Text("关闭时，拿着这台已解锁手机的人可以查看和操作 Mac 上的会话，直到这台手机被移除。") }
+                    else if !faceIDAvailable { Text("这台 \(model.thisDevice) 没有设置锁屏密码，无法打开。") }
+                    else { Text("关闭时，拿着这台已解锁 \(model.thisDevice) 的人可以查看和操作电脑上的会话，直到这台 \(model.thisDevice) 被移除。") }
                 }
                 .onAppear { faceIDAvailable = PhoneFaceID.available }
                 Section {
-                    if model.snapshot["host"]["native"]["attentionPush"].bool || push.route(model.selectedHost) != nil {
-                        Toggle("这台电脑的锁屏提醒", isOn: Binding(get: { push.route(model.selectedHost) != nil }, set: { next in
-                            Task { await push.toggle(next, model: model) }
-                        })).disabled(push.changing || !model.connected)
-                        if push.route(model.selectedHost) != nil {
-                            Toggle("会话完成或异常时锁屏提醒", isOn: Binding(get: { push.completions }, set: { next in
+                    // Always here: a computer without push says so, rather than the row being missing. No field counts as none.
+                    // The computer's current state decides what the row says, also when this phone registered before.
+                    let pushOffer = PhonePushOffer(model.snapshot)
+                    let pushOffered = pushOffer == .ready
+                    let pushRouted = push.route(model.selectedHost) != nil
+                    let hostKnown = model.snapshot["host"] != .null
+                    let pushOn = pushOffer.on(routed: pushRouted, hostKnown: hostKnown)
+                    let staleRoute = pushOffer.keepsStaleRegistration(routed: pushRouted, hostKnown: hostKnown)
+                    Toggle("这台电脑的锁屏提醒", isOn: Binding(get: { pushOn }, set: { next in
+                        Task { await push.toggle(next, model: model) }
+                    })).disabled(push.changing || !model.connected || !pushOffered && !pushOn)
+                    if hostKnown, let reason = pushOffer.reason(model.currentComputerName) {
+                        Text(reason).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+                    }
+                    if staleRoute {
+                        // Still registered from before: turning it off here tells the computer to stop, as the switch did.
+                        Button("关掉之前开的锁屏提醒") { Task { await push.toggle(false, model: model, stale: true) } }
+                            .disabled(push.changing || !model.connected)
+                    }
+                    if pushOn {
+                        if pushRouted {
+                            Toggle("会话完成时锁屏提醒", isOn: Binding(get: { push.completions }, set: { next in
                                 push.setCompletions(next)
+                                Task { await push.sync(model) }
+                            })).tint(PhoneTheme.accent).disabled(push.changing || !model.connected)
+                            Toggle("会话异常或失败时锁屏提醒", isOn: Binding(get: { push.failures }, set: { next in
+                                push.setFailures(next)
                                 Task { await push.sync(model) }
                             })).tint(PhoneTheme.accent).disabled(push.changing || !model.connected)
                         }
@@ -94,11 +123,30 @@ struct PhoneSettingsView: View {
                 }
                 Section("关于") {
                     LabeledContent("版本", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")
-                    Button(copied ? "已复制" : "复制诊断信息", systemImage: copied ? "checkmark" : "doc.on.doc") {
-                        UIPasteboard.general.setItems([["public.utf8-plain-text": model.diagnostics()]],
-                            options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(120)])
+                    Button {
+                        LocalClipboard.copy(model.diagnostics())
                         copied = true
+                        copiedReset?.cancel()
+                        copiedReset = Task {
+                            try? await Task.sleep(for: .seconds(2.5))
+                            guard !Task.isCancelled else { return }
+                            copied = false
+                        }
+                    } label: {
+                        HStack {
+                            Text("复制诊断信息").foregroundStyle(PhoneTheme.ink)
+                            Spacer()
+                            if copied {
+                                Label("已复制", systemImage: "checkmark")
+                                    .font(.subheadline)
+                                    .foregroundStyle(PhoneTheme.muted)
+                                    .transition(.opacity)
+                            }
+                        }
+                        .contentShape(Rectangle())
+                        .animation(.easeInOut(duration: 0.18), value: copied)
                     }
+                    .sensoryFeedback(.success, trigger: copied) { _, now in now }
                     NavigationLink("开源许可") { LicensesView() }
                 }
             }
@@ -204,7 +252,7 @@ private struct HarnessAccountRow: View {
 private struct PhoneHostDetail: View {
     private enum Removal {
         case disconnect, forget
-        var action: String { self == .disconnect ? "断开" : "移除" }
+        var action: String { self == .disconnect ? "解除配对" : "移除" }
     }
     @EnvironmentObject private var model: PhoneModel
     @Environment(\.dismiss) private var dismiss
@@ -213,22 +261,26 @@ private struct PhoneHostDetail: View {
     @State private var working = false
     @State private var failed: Removal?
     @State private var directFailed = false
+    /** How the live connection reaches this computer, read again with each new connection. */
+    @State private var pathKind: NativePathCandidate.Kind?
     private var row: PhoneComputerRow? { model.computerRows.first { $0.id == host.id } }
     private var name: String { row?.name ?? host.name }
     private var connectedHere: Bool { model.selectedHost?.id == host.id && model.connected }
+    private var connectingHere: Bool { model.selectedHost?.id == host.id && !model.connected && !model.offline }
     var body: some View {
         Form {
             Section {
                 LabeledContent("名称", value: name)
                 LabeledContent("状态", value: PhoneComputers.stateWords(row?.state, lastSeen: row?.lastSeen))
+                if connectedHere, let pathKind { LabeledContent("连接方式", value: pathKind == .direct ? "局域网直连" : "经中继") }
             }
-            if !connectedHere {
+            if !connectedHere && !connectingHere {
                 Section {
-                    Button(row?.state == .online ? "连接这台 Mac" : "重新连接") {
+                    Button(row?.state == .online ? "连接\(name)" : "重新连接") {
                         Task { await model.retryComputer(host.id) }
                     }.disabled(working || model.busy || row == nil)
                     if !NativeDirectEndpoint.signed(row?.host.device.currentAddressBook()).isEmpty {
-                        Button("用 Mac 的局域网地址重连") {
+                        Button("用\(name)的局域网地址重连") {
                             guard let row else { return }
                             working = true; directFailed = false
                             Task {
@@ -238,22 +290,27 @@ private struct PhoneHostDetail: View {
                         }.disabled(working)
                     }
                 } footer: {
-                    Text(directFailed ? "没有连上这台 Mac。请确认局域网允许设备互访，或重新扫码。" : "如果 Mac 的地址已变，可以重新扫 Mac 上的二维码。")
+                    Text(directFailed ? "没有连上\(name)。请确认局域网允许设备互访，或重新扫码。" : "如果\(name)的地址已变，可以重新扫它显示的二维码。")
                 }
             }
-            Section {
-                if connectedHere {
-                    Button("断开这台 Mac", role: .destructive) { removal = .disconnect }.disabled(working)
-                } else {
-                    Button("从这台设备移除", role: .destructive) { removal = .forget }
-                        .disabled(working || model.busy || row == nil)
+            if !connectingHere {
+                Section {
+                    if connectedHere {
+                        Button("解除配对", role: .destructive) { removal = .disconnect }.disabled(working)
+                    } else {
+                        Button("从这台设备移除", role: .destructive) { removal = .forget }
+                            .disabled(working || model.busy || row == nil)
+                    }
+                } footer: {
+                    if failed == .disconnect { Text("没有解除配对。连上\(name)后再试一次。") }
+                    else if failed == .forget, row != nil { Text("未能完成移除。请根据当前连接状态重试。") }
                 }
-            } footer: {
-                if failed == .disconnect { Text("没有断开。连上这台 Mac 后再试一次。") }
-                else if failed == .forget, row != nil { Text("未能完成移除。请根据当前连接状态重试。") }
             }
         }
         .navigationTitle(name).navigationBarTitleDisplayMode(.inline)
+        .task(id: connectedHere ? model.installedTransport : nil) {
+            pathKind = connectedHere ? await model.workspace?.installedPathKind() : nil
+        }
         .alert("\(removal?.action ?? "")「\(name)」？", isPresented: Binding(get: { removal != nil }, set: { if !$0 { removal = nil } }),
                presenting: removal) { action in
             Button(action.action, role: .destructive) {
@@ -267,8 +324,8 @@ private struct PhoneHostDetail: View {
             }
             Button("取消", role: .cancel) {}
         } message: { action in
-            if action == .disconnect { Text("之后要在 Mac 上重新扫码才能连接。") }
-            else { Text("会清除这台设备上保存的连接资料和缓存。Mac 上的设备记录会保留。需要时可以重新扫码连接。") }
+            if action == .disconnect { Text("之后要在\(name)上重新扫码才能连接。") }
+            else { Text("会清除这台\(model.thisDevice)上保存的连接资料和缓存。\(name)上的设备记录会保留。需要时可以重新扫码连接。") }
         }
     }
 }
@@ -314,7 +371,7 @@ private struct LicenseText: View {
                         .textSelection(.enabled)
                 }
             } else {
-                ContentUnavailableView("读不到这份文本", systemImage: "doc.questionmark", description: Text("这个安装缺少 \(name).txt"))
+                PhoneStateView(title: "读不到这份文本", detail: "缺少 \(name).txt", symbol: "doc.questionmark", tone: .failure)
             }
         }.navigationTitle(title).navigationBarTitleDisplayMode(.inline)
     }

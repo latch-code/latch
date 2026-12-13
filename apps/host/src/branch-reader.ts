@@ -25,6 +25,39 @@ export interface GitLayout {
   head: { branch: string } | { detached: string }
 }
 
+/** The largest Git metadata file read here: a `.git` pointer, `HEAD`, `gitdir` or `commondir`. */
+const GIT_METADATA_MAX_BYTES = 4096
+
+/**
+ * A small Git metadata file as UTF-8: a regular file with one link, at most `GIT_METADATA_MAX_BYTES`, opened without
+ * following links and without waiting (a FIFO or device swapped in never blocks), unchanged while it is read. With
+ * `owned`, it must also belong to this user and not be writable by others. Throws for anything else, `ENOENT` included.
+ */
+export async function readGitMetadataFile(path: string, owned = false): Promise<{ text: string; info: BigIntStats }> {
+  if (constants.O_NOFOLLOW === undefined) throw new Error('git-file-refused')
+  const before = await lstat(path, { bigint: true })
+  if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1n || before.size > BigInt(GIT_METADATA_MAX_BYTES))
+    throw new Error('git-file-refused')
+  if (owned && ((before.mode & 0o022n) !== 0n || (process.getuid && before.uid !== BigInt(process.getuid()))))
+    throw new Error('git-owner-refused')
+  const fd = await open(path, constants.O_RDONLY | NOFOLLOW | constants.O_NONBLOCK)
+  try {
+    const opened = await fd.stat({ bigint: true })
+    if (!unchanged(before, opened)) throw new Error('git-file-changed')
+    const buffer = Buffer.alloc(GIT_METADATA_MAX_BYTES + 1)
+    let offset = 0
+    while (offset < buffer.length) {
+      const result = await fd.read(buffer, offset, buffer.length - offset, offset)
+      if (!result.bytesRead) break
+      offset += result.bytesRead
+    }
+    if (offset > GIT_METADATA_MAX_BYTES || !unchanged(opened, await fd.stat({ bigint: true }))) throw new Error('git-file-changed')
+    return { text: new TextDecoder('utf-8', { fatal: true }).decode(buffer.subarray(0, offset)), info: opened }
+  } finally {
+    await fd.close()
+  }
+}
+
 /**
  * Locates the Git metadata of a work tree rooted at `cwd`, by reading files only. It never invokes Git, follows refs or
  * reads the index/config/hooks. Undefined for any layout but the three `gitdir` names.
@@ -41,27 +74,9 @@ export async function readGitLayout(cwd: string, options?: BranchReadOptions): P
     checks.push({ path, info, owned })
   }
   const text = async (path: string, owned = false) => {
-    const before = await lstat(path, { bigint: true })
-    if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1n || before.size > 4096n) throw new Error('git-file-refused')
-    if (owned && ((before.mode & 0o022n) !== 0n || (process.getuid && before.uid !== BigInt(process.getuid()))))
-      throw new Error('git-owner-refused')
-    const fd = await open(path, constants.O_RDONLY | NOFOLLOW | constants.O_NONBLOCK)
-    try {
-      const opened = await fd.stat({ bigint: true })
-      if (!unchanged(before, opened)) throw new Error('git-file-changed')
-      const buffer = Buffer.alloc(4097)
-      let offset = 0
-      while (offset < buffer.length) {
-        const result = await fd.read(buffer, offset, buffer.length - offset, offset)
-        if (!result.bytesRead) break
-        offset += result.bytesRead
-      }
-      if (offset > 4096 || !unchanged(opened, await fd.stat({ bigint: true }))) throw new Error('git-file-changed')
-      checks.push({ path, info: opened, owned })
-      return new TextDecoder('utf-8', { fatal: true }).decode(buffer.subarray(0, offset))
-    } finally {
-      await fd.close()
-    }
+    const read = await readGitMetadataFile(path, owned)
+    checks.push({ path, info: read.info, owned })
+    return read.text
   }
   try {
     const root = await realpath(cwd)

@@ -1,9 +1,10 @@
 // @vitest-environment happy-dom
-import { act, createElement, Fragment } from 'react'
+import { act, createElement, Fragment, useRef } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { InlineMedia } from '../src/components/InlineMedia.tsx'
-import { PictureGroup } from '../src/components/PictureViewer.tsx'
+import { PictureGroup, usePictureViewer } from '../src/components/PictureViewer.tsx'
+import { markImageLoaded, unmarkImageLoaded } from '../src/preview/mediaCache.ts'
 import {
   fitScale,
   inReadingOrder,
@@ -125,7 +126,7 @@ describe('the picture viewer’s state', () => {
   })
 })
 
-describe('pressing a picture in a message', () => {
+describe('pictures in a message', () => {
   let root: Root | undefined
   let host: HTMLElement | undefined
   afterEach(() => {
@@ -148,6 +149,76 @@ describe('pressing a picture in a message', () => {
     return [...host.querySelectorAll<HTMLButtonElement>('button.inline-media-open')]
   }
   const viewer = () => document.querySelector<HTMLDialogElement>('dialog.picture-viewer')
+
+  it('keeps the attachment thumbnail until the open viewer has its own full image, even after a previous load', () => {
+    const source = url(8)
+    const previewUrl = source + '&variant=thumb&max=360'
+    function Attachment() {
+      const ref = useRef<HTMLButtonElement>(null)
+      const picture = usePictureViewer({ url: source, previewUrl, name: '截图', download: true, element: () => ref.current })
+      return createElement(Fragment, null, createElement('button', { ref, onClick: picture.open }, '截图'), picture.viewer)
+    }
+    host = document.body.appendChild(document.createElement('div'))
+    root = createRoot(host)
+    markImageLoaded(source)
+    try {
+      act(() => root!.render(createElement(Attachment)))
+      const trigger = host.querySelector('button')!
+      for (let open = 0; open < 2; open++) {
+        act(() => trigger.click())
+        const dialog = viewer()!
+        expect(dialog.querySelector('.picture-viewer-preview')?.getAttribute('src')).toBe(previewUrl)
+        const image = dialog.querySelector<HTMLImageElement>('.picture-viewer-image')!
+        Object.defineProperties(image, { naturalWidth: { value: 1200 }, naturalHeight: { value: 800 } })
+        act(() => image.dispatchEvent(new Event('load')))
+        expect(dialog.querySelector('.picture-viewer-preview')).toBeNull()
+        act(() => dialog.querySelector<HTMLButtonElement>('[data-layer-close]')!.click())
+        expect(document.activeElement).toBe(trigger)
+      }
+    } finally {
+      unmarkImageLoaded(source)
+    }
+  })
+
+  it('gives a visible picture a load slot before six offscreen pictures with resolved handles', () => {
+    let enter!: (target: Element) => void
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class extends IntersectionObserver {
+        constructor(callback: IntersectionObserverCallback, options?: IntersectionObserverInit) {
+          super(callback, options)
+          enter = target => callback([{ target, isIntersecting: true } as IntersectionObserverEntry], this)
+        }
+      },
+    )
+    try {
+      host = document.body.appendChild(document.createElement('div'))
+      root = createRoot(host)
+      act(() =>
+        root!.render(
+          Array.from({ length: 7 }, (_, index) =>
+            createElement(InlineMedia, {
+              key: index,
+              media: { kind: 'image', url: url(index), width: 100, height: 100 },
+              label: String(index),
+            }),
+          ),
+        ),
+      )
+      const images = [...host.querySelectorAll('img')]
+      expect(images).toHaveLength(7)
+      expect(images.filter(image => image.hasAttribute('src'))).toHaveLength(0)
+      act(() => enter(images[6]!))
+      expect(images.filter(image => image.hasAttribute('src'))).toEqual([images[6]])
+      expect(images[6]!.getAttribute('loading')).toBe('eager')
+      act(() => images.slice(0, 6).forEach(enter))
+      expect(images.filter(image => image.hasAttribute('src'))).toHaveLength(6)
+      act(() => images[6]!.dispatchEvent(new Event('load')))
+      expect(images.filter(image => image.hasAttribute('src'))).toHaveLength(7)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
 
   it('shows it large over the page instead of opening the file pane, steps, and gives focus back on close', () => {
     const openInFiles = vi.fn()

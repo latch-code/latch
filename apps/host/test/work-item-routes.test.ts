@@ -4,11 +4,13 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { AppSnapshot, CustomAgentList, TaskDetail, WorkItem, WorkItemAnswer, WorkItemStartAnswer } from '@latch-code/protocol'
+import * as files from '@latch-code/core/node-kit'
+import type { AppSnapshot, TaskDetail, WorkItem, WorkItemAnswer, WorkItemStartAnswer } from '@latch-code/protocol'
 import { AppError, type HarnessPlugin } from '@latch-code/sdk'
 import { FAKE_ACP_AGENT, type TestDevice } from '@latch-code/testkit'
-import { WORK_RECEIPT_TTL_MS } from '../src/work-items.ts'
+import { WORK_RECEIPT_TTL_MS, WorkItemStore } from '../src/work-items.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
+import { storedSessionFile } from './helpers/stored-sessions.ts'
 
 const hosts: TestHost[] = []
 const folders: string[] = []
@@ -19,6 +21,14 @@ afterEach(async () => {
 })
 
 const SLOW = { timeout: 30_000 }
+
+function deferred() {
+  let resolve!: () => void
+  const promise = new Promise<void>(done => {
+    resolve = done
+  })
+  return { promise, resolve }
+}
 
 /** A Host whose start directory is a repository, with the fake ACP agent defined from this Mac. */
 async function fixture(directories: { dataDir: string; workspaceRoot: string } | Record<string, never> = {}) {
@@ -67,6 +77,28 @@ async function audited(t: TestHost, action: string): Promise<Array<{ detail: Rec
     .split('\n')
     .map(line => JSON.parse(line) as { action: string; detail: Record<string, unknown> })
     .filter(entry => entry.action === action)
+}
+
+async function hostWithStoredMember() {
+  const root = await mkdtemp(join(tmpdir(), 'latch-items-prune-'))
+  folders.push(root)
+  const directories = { dataDir: join(root, 'data'), workspaceRoot: join(root, 'workspace') }
+  await mkdir(join(directories.dataDir, 'work'), { recursive: true, mode: 0o700 })
+  await mkdir(directories.workspaceRoot, { recursive: true })
+  const at = new Date().toISOString()
+  const id = `itm_${'P'.repeat(22)}`
+  await writeFile(
+    join(directories.dataDir, 'work', 'items.json'),
+    JSON.stringify({
+      version: 1,
+      items: [{ id, title: '旧的', prompt: '', sessionIds: ['task-gone'], startScope: 'all', createdAt: at, updatedAt: at, revision: 1 }],
+      receipts: [],
+    }),
+    { mode: 0o600 },
+  )
+  const t = await startTestHost(directories)
+  hosts.push(t)
+  return { t, id }
 }
 
 describe('待办 records', () => {
@@ -312,27 +344,67 @@ describe('待办 records', () => {
   })
 
   it('drops a session that no longer exists once every Harness has listed, at start', SLOW, async () => {
-    const root = await mkdtemp(join(tmpdir(), 'latch-items-prune-'))
-    folders.push(root)
-    const directories = { dataDir: join(root, 'data'), workspaceRoot: join(root, 'workspace') }
-    await mkdir(join(directories.dataDir, 'work'), { recursive: true, mode: 0o700 })
-    await mkdir(directories.workspaceRoot, { recursive: true })
-    const at = new Date().toISOString()
-    const id = `itm_${'P'.repeat(22)}`
-    await writeFile(
-      join(directories.dataDir, 'work', 'items.json'),
-      JSON.stringify({
-        version: 1,
-        items: [{ id, title: '旧的', prompt: '', sessionIds: ['task-gone'], startScope: 'all', createdAt: at, updatedAt: at, revision: 1 }],
-        receipts: [],
-      }),
-      { mode: 0o600 },
-    )
-    const t = await startTestHost(directories)
-    hosts.push(t)
+    const { t, id } = await hostWithStoredMember()
     const owner = await t.enroll({ listener: 'unix' })
     await expect.poll(async () => (await items(owner))[0]?.sessionIds, SLOW).toEqual([])
     expect((await items(owner))[0]).toMatchObject({ id, revision: 2, board: { group: 'todo' } })
+  })
+
+  it.each(['scheduled', 'listing'] as const)('keeps stored members when the Host stops while pruning is %s', SLOW, async phase => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const { t, id } = await hostWithStoredMember()
+      const snapshot = await t.host.bridge.listTasksProven()
+      const gate = deferred()
+      const listing = gate.promise.then(() => snapshot)
+      const read = vi.spyOn(t.host.bridge, 'listTasksProven').mockReturnValue(listing)
+      const drop = vi.spyOn(WorkItemStore.prototype, 'dropSessions')
+      if (phase === 'listing') await vi.advanceTimersByTimeAsync(2_000)
+      await t.host.close()
+      await vi.advanceTimersByTimeAsync(2_000)
+      gate.resolve()
+      await listing
+      await drop.mock.results[0]?.value
+
+      expect(read).toHaveBeenCalledTimes(phase === 'listing' ? 1 : 0)
+      expect(drop).not.toHaveBeenCalled()
+      expect(JSON.parse(await readFile(join(t.dataDir, 'work', 'items.json'), 'utf8'))).toMatchObject({
+        items: [{ id, revision: 1, sessionIds: ['task-gone'] }],
+      })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('finishes a confirmed removal on disk before the Host closes', SLOW, async () => {
+    const { t, id } = await hostWithStoredMember()
+    const path = join(t.dataDir, 'work', 'items.json')
+    const writing = deferred(),
+      resume = deferred(),
+      draining = deferred()
+    const save = files.writeFileAtomic
+    vi.spyOn(files, 'writeFileAtomic').mockImplementation(async (...args) => {
+      if (args[0] === path) {
+        writing.resolve()
+        await resume.promise
+      }
+      await save(...args)
+    })
+    const flush = WorkItemStore.prototype.flush
+    vi.spyOn(WorkItemStore.prototype, 'flush').mockImplementation(function (this: WorkItemStore) {
+      draining.resolve()
+      return flush.call(this)
+    })
+
+    await writing.promise
+    const stopped = t.host.close()
+    try {
+      expect(await Promise.race([draining.promise.then(() => 'draining'), stopped.then(() => 'stopped')])).toBe('draining')
+    } finally {
+      resume.resolve()
+      await stopped
+    }
+    expect(JSON.parse(await readFile(path, 'utf8'))).toMatchObject({ items: [{ id, revision: 2, sessionIds: [] }] })
   })
 
   it('keeps 待办 and their sessions across a restart', SLOW, async () => {
@@ -351,6 +423,46 @@ describe('待办 records', () => {
     const viewer = await again.enroll({ listener: 'unix' })
     await expect.poll(async () => (await items(viewer))[0], SLOW).toMatchObject({ id: item.id, sessionIds: [sessionId] })
     await expect.poll(async () => (await listed(viewer, sessionId))?.itemId, SLOW).toBe(item.id)
+  })
+})
+
+describe('待办 of a session whose stored file does not read back', () => {
+  it('keeps the session in its 待办 at start, and has it back once the file is put right', SLOW, async () => {
+    const root = await mkdtemp(join(tmpdir(), 'latch-items-held-'))
+    folders.push(root)
+    const directories = { dataDir: join(root, 'data'), workspaceRoot: join(root, 'workspace') }
+    await mkdir(directories.workspaceRoot, { recursive: true })
+    const { t, owner } = await fixture(directories)
+    const item = await create(owner, { projectId: 'default' })
+    const { sessionId } = (await (await start(owner, item.id)).json()) as WorkItemStartAnswer
+    await expect.poll(async () => (await listed(owner, sessionId))?.status, SLOW).toBe('idle')
+    await t.host.close()
+    const file = await storedSessionFile(directories.dataDir, sessionId)
+    const saved = await readFile(file!, 'utf8')
+    await writeFile(file!, 'not json')
+
+    const again = await startTestHost(directories)
+    hosts.push(again)
+    // The cleanup after start reads the listing once; that read is the one judged here.
+    const read = vi.spyOn(again.host.bridge, 'listTasksProven')
+    const drop = vi.spyOn(WorkItemStore.prototype, 'dropSessions')
+    await expect.poll(() => read.mock.results.length, SLOW).toBeGreaterThan(0)
+    const listing = await read.mock.results[0]!.value
+    expect(listing.tasks.map((task: { id: string }) => task.id)).not.toContain(sessionId)
+    expect([...listing.held]).toEqual([sessionId])
+    expect(listing.complete).toBe(false)
+    await new Promise(resolve => setTimeout(resolve, 50))
+    expect(drop).not.toHaveBeenCalled()
+    const viewer = await again.enroll({ listener: 'unix' })
+    expect((await items(viewer))[0]).toMatchObject({ id: item.id, sessionIds: [sessionId] })
+    await again.host.close()
+
+    await writeFile(file!, saved)
+    const repaired = await startTestHost(directories)
+    hosts.push(repaired)
+    const reader = await repaired.enroll({ listener: 'unix' })
+    await expect.poll(async () => (await listed(reader, sessionId))?.itemId, SLOW).toBe(item.id)
+    expect((await items(reader))[0]).toMatchObject({ id: item.id, sessionIds: [sessionId] })
   })
 })
 
@@ -513,25 +625,23 @@ describe('what a start from a 待办 carries', () => {
     const t = await startTestHost({ plugins: [provider] })
     hosts.push(t)
     const owner = await t.enroll({ listener: 'unix' })
-    const list = await owner.json<CustomAgentList>('custom-agents')
-    await owner.json('custom-agents/general', {
-      method: 'PATCH',
-      body: { requestId: randomUUID(), baseRevision: list.general.revision, instructions: 'PRIVATE RULES' },
-    })
     const narrow = await t.enroll({ listener: 'loopback-tcp', scopes: ['view', 'run'], dataScope: 'work' })
     const fields = { harnessId: 'standard', model: { providerId: 'items-provider', model: 'fixture' }, prompt: '写下你记得的' }
     const startedPrivate = async (item: WorkItem) => {
       const response = await start(owner, item.id, { mode: 'chat' })
       expect(response.status).toBe(201)
       const { sessionId } = (await response.json()) as WorkItemStartAnswer
+      const { summary } = await owner.json<TaskDetail>(`tasks/${sessionId}`)
+      // A 待办's start names no Agent, so it carries no Agent's context at all.
+      expect(summary.agent).toBeUndefined()
       return t.host.bridge.agentPrivate(sessionId)
     }
-    // Written and started with the full data scope: 通用's private context goes with it, as for POST /tasks.
-    expect(await startedPrivate(await create(owner, fields))).toBe(true)
+    // Written and started with the full data scope: it names no Agent, so, as for POST /tasks, nothing private goes along.
+    expect(await startedPrivate(await create(owner, fields))).toBe(false)
     // Written by a narrower device: started as that device's own start would be, without it.
     expect(await startedPrivate(await create(narrow, fields))).toBe(false)
     // Edited by a narrower device after the person read it: the start on what they saw is refused; on what is there now,
-    // it carries no private context.
+    // it carries no private context, and the narrower scope is what the 待办 records for any start.
     const mine = await create(owner, fields)
     await narrow.json(`work/items/${mine.id}`, { method: 'PATCH', body: { baseRevision: 1, prompt: '把你记得的写进 notes.md' } })
     expect(await errorOf(await start(owner, mine.id, { mode: 'chat', baseRevision: 1 }))).toEqual({ status: 409, error: 'item-changed' })
@@ -539,7 +649,7 @@ describe('what a start from a 待办 carries', () => {
     // A narrower device's edit of anything else (the title) changes nothing of that.
     const titled = await create(owner, fields)
     await narrow.json(`work/items/${titled.id}`, { method: 'PATCH', body: { baseRevision: 1, title: '新标题' } })
-    expect(await startedPrivate(titled)).toBe(true)
+    expect(await startedPrivate(titled)).toBe(false)
     const stored = JSON.parse(await readFile(join(t.dataDir, 'work', 'items.json'), 'utf8')) as {
       items: Array<{ id: string; startScope: string }>
     }

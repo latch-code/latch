@@ -33,6 +33,7 @@ import { canTruncate, contentLimit, fileEtag, fileFormat } from './metadata.ts'
 import { isReferenced, isReferenceListed, outsideReference, sessionReferences } from './references.ts'
 import { outsideKey, resolveOutside, type OutsideBinding, type OutsideGuard } from './outside.ts'
 import { openContent, sendContent } from './read.ts'
+import { parseThumbnailRequest, sendThumbnail, thumbnailOf } from './thumbnail.ts'
 import { FileReadQuota } from './quota.ts'
 import { FileSearchIndex, tooManyHung, trackHung } from './search.ts'
 import { GREP_LIMITS, GREP_QUERY_MAX, grepFiles, type GrepLimits } from './grep.ts'
@@ -832,6 +833,43 @@ export function createFileRoutes(options: FileRoutesOptions) {
         throw new AppError(413, 'file-too-large', '图片像素过多，无法在这里预览')
       if (file.size > limit && !canTruncate(format.kind)) throw new AppError(413, 'file-too-large', '文件超过这台设备的预览上限')
       await auditRead(caller, context, file, limit)
+      const thumbSize = req.method === 'GET' && !req.headers.range ? parseThumbnailRequest(req.url) : undefined
+      if (thumbSize !== undefined && format.kind === 'image') {
+        const tag = fileEtag(file)
+        if (req.headers['if-match'] && req.headers['if-match'] !== tag)
+          throw new AppError(412, 'file-changed', '文件内容已变化，请更新预览')
+        // Re-verify descriptor identity, symlink safety and secret policy before serving even a cached thumbnail.
+        const fd = await openContent(file, allowSecret)
+        let thumb: Buffer | undefined
+        try {
+          thumb = await thumbnailOf({
+            etag: tag,
+            mime: format.mime,
+            maxPixels: thumbSize,
+            readSource: async () => {
+              if (file.size > Math.min(limit, 8 * 1024 * 1024)) return undefined
+              const buf = Buffer.alloc(file.size)
+              for (let at = 0; at < file.size;) {
+                const { bytesRead } = await fd.read(buf, at, file.size - at, at)
+                if (bytesRead === 0) return undefined
+                at += bytesRead
+              }
+              return buf
+            },
+          })
+        } finally {
+          await fd.close()
+        }
+        if (thumb) {
+          lease.consume(thumb.length)
+          await access.recheck()
+          sendThumbnail(res, thumb, tag)
+          return
+        }
+        res.writeHead(415, { 'cache-control': 'no-store' })
+        res.end()
+        return
+      }
       const signal = options.requestSignal?.(caller)
       const chunkBytes = options.contentChunkBytes?.(caller)
       await sendContent(req, res, file, {

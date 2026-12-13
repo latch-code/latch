@@ -9,6 +9,16 @@ it('restores only a valid dock height and an explicit open flag', () => {
   expect(parsePreferences('{"dockOpen":"true","dockHeight":680.5}').dockOpen).toBe(false)
   expect(parsePreferences('{"dockOpen":true,"dockHeight":139}').dockHeight).toBeUndefined()
 })
+
+it('arranges the sidebar by project and orders it by the latest change until the device says otherwise', () => {
+  for (const raw of [null, '{}', '{"sessionLayout":"host","sessionSort":"title"}', '{"sessionLayout":null,"sessionSort":1}'])
+    expect(parsePreferences(raw)).toMatchObject({ sessionLayout: 'project', sessionSort: 'updated' })
+  expect(parsePreferences('{"sessionLayout":"computer","sessionSort":"created"}')).toMatchObject({
+    sessionLayout: 'computer',
+    sessionSort: 'created',
+  })
+  expect(parsePreferences('{"sessionLayout":"merged"}').sessionLayout).toBe('merged')
+})
 import {
   AccentTiles,
   BackdropStyleTiles,
@@ -38,6 +48,12 @@ describe('对话 or 看板 on this device', () => {
     ]) {
       expect(parsePreferences(raw).workView).toBe('chat')
     }
+  })
+
+  it('ignores retired work display modes while preserving other device preferences', () => {
+    const expected = parsePreferences('{"theme":"dark","workView":"board"}')
+    for (const workDisplay of ['all', 'failures', 'folded', 'unknown'])
+      expect(parsePreferences(JSON.stringify({ theme: 'dark', workView: 'board', workDisplay }))).toEqual(expected)
   })
 
   it('opens on 看板 where the device had chosen the old 顶栏 layout, until it chooses a view', () => {
@@ -128,7 +144,7 @@ describe('对话 or 看板 on this device', () => {
       })
     const tiles = renderToStaticMarkup(createElement(PaletteTiles, { value: 'cool', onValueChange: () => {} }))
     expect(tiles).toContain('aria-label="工作台配色"')
-    expect(tiles).toContain('仅此设备')
+    expect(tiles).not.toContain('仅此设备')
     expect(tiles.match(/data-palette="(?:mono|graphite|cool|warm)"/gu)).toEqual([
       'data-palette="mono"',
       'data-palette="graphite"',

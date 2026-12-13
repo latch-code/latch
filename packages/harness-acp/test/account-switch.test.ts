@@ -21,6 +21,7 @@ import {
 import { accountEnvironment } from '../src/environment.ts'
 import { setClaudeQuery, type ClaudeQuery } from '../src/wires/claude.ts'
 import { claudeFixture, line, prompt, uuidOf, type ClaudeFixture } from './helpers/claude-store.ts'
+import { storedState, writeStoredState } from './helpers/stored.ts'
 
 const FAST: AcpAgentOptions = { cancelGraceMs: 2_000, stopGraceMs: 200, restartDelayMs: 0, requestTimeoutMs: 5_000, log: () => {} }
 const cleanups: Array<() => Promise<void> | void> = []
@@ -84,7 +85,12 @@ const systemText = (detail: DriverTaskDetail) =>
  * A computer whose `codex` is the fake app-server, with the owner `codex` bound to home A and `codex-b` to home B.
  * `shared`: B links its sessions to A's home. A home named `broken` makes `codex` exit at once.
  */
-async function codexComputer(shared: boolean, host: Pick<HarnessHostOptions, 'turnEnded'> = {}) {
+async function codexComputer(
+  shared: boolean,
+  host: Pick<HarnessHostOptions, 'turnEnded'> = {},
+  extraAccounts: Partial<Pick<NonNullable<AcpAgentOptions['accounts']>, 'catalogue'>> = {},
+  extraEnv: Record<string, string> = {},
+) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'latch-account-')))
   cleanups.push(() => rm(root, { recursive: true, force: true }))
   const bin = join(root, 'bin')
@@ -102,6 +108,7 @@ async function codexComputer(shared: boolean, host: Pick<HarnessHostOptions, 'tu
     FAKE_ACP_LOG: logFile,
     FAKE_CODEX_STATE: join(root, 'threads.json'),
     FAKE_CODEX_RATE_LIMITS_UPDATE: limits,
+    ...extraEnv,
   })
     .map(([name, value]) => `export ${name}='${value}'`)
     .join('\n')
@@ -142,7 +149,7 @@ async function codexComputer(shared: boolean, host: Pick<HarnessHostOptions, 'tu
   const driver = await activate(
     createAcpAgentPlugin(record, {
       ...FAST,
-      accounts: { binding: id => bindings.get(id), turnEnded: id => void ended.push(id) },
+      accounts: { binding: id => bindings.get(id), turnEnded: id => void ended.push(id), ...extraAccounts },
     }),
   )
   const open = async (): Promise<Bridge> => {
@@ -175,8 +182,7 @@ async function codexComputer(shared: boolean, host: Pick<HarnessHostOptions, 'tu
     const byPid = new Map(entries.filter(entry => entry.event === 'start').map(entry => [entry.pid, entry]))
     return { entries, homeOf: (entry: LogEntry) => byPid.get(entry.pid) }
   }
-  const record$ = async () =>
-    (JSON.parse(await readFile(join(dataDir, 'acp.json'), 'utf8')) as { tasks: Record<string, { acp: Record<string, unknown> }> }).tasks
+  const record$ = async () => ((await storedState(dataDir)) as { tasks: Record<string, { acp: Record<string, unknown> }> }).tasks
   const start = async (bridge: Bridge, prompt: string) => {
     const { launchHash } = await bridge.launchPreview!({ cwd: main })
     const { sessionId } = await bridge.createTask({ prompt, requestId: rid(), cwd: main, expectedLaunchHash: launchHash })
@@ -266,6 +272,26 @@ describe('a session moving to another account of its preset', () => {
     expect((await t.acp())[id]!.acp.acpSessionId).toBe(thread)
   })
 
+  it('labels each compaction with the account that ran it on a shared thread', async () => {
+    const t = await codexComputer(true)
+    const bridge = await t.open()
+    const id = await t.start(bridge, 'auto-compact-complete')
+    await bridge.setConfig!(id, 'model', await t.model(bridge, id), { account: { id: 'codex-b', sameStore: true } })
+    await bridge.prompt(id, 'auto-compact-complete', rid())
+    const detail = await settled(bridge, id)
+    expect(detail.summary.account).toBe('codex-b')
+    const { entries, homeOf } = await t.homes()
+    const turns = entries.filter(entry => entry.event === 'recv' && entry.method === 'turn/start')
+    expect(turns.map(turn => homeOf(turn)?.codexHome)).toEqual([t.homeA, t.homeB])
+
+    // A rename does not restart the process or change the names already recorded.
+    t.bindings.set('codex-b', { ...t.bindings.get('codex-b')!, name: 'Codex · 工作' })
+    await bridge.prompt(id, 'auto-compact-complete', rid())
+    const renamed = await settled(bridge, id)
+    const compactions = renamed.messages.filter(message => message.id.startsWith('compaction:'))
+    expect(compactions.map(message => message.text)).toEqual(['Codex A 已压缩上下文', 'Codex B 已压缩上下文', 'Codex · 工作 已压缩上下文'])
+  })
+
   it('in another store opens a new thread there whose first message carries the record, and deletes each thread in its own home', async () => {
     const t = await codexComputer(false)
     let bridge = await t.open()
@@ -294,13 +320,21 @@ describe('a session moving to another account of its preset', () => {
     expect(JSON.stringify(turn.params?.input)).toContain('以下是记录')
     expect(homeOf(turn)?.codexHome).toBe(t.homeB)
 
-    // Back to the owner, again in another store: B's thread is kept as B's.
+    // Back to the owner, again in another store: B's thread is kept as B's. The owner already has a cached catalogue,
+    // so switching back defers creating the new thread until the next prompt instead of opening an empty one.
     await bridge.setConfig!(id, 'model', await t.model(bridge, id), { account: { id: 'codex', sameStore: false } })
     record = (await t.acp())[id]!.acp
     expect(record.account).toBeUndefined()
     expect((await bridge.detail(id)).summary.account).toBeUndefined()
     expect(record.sessionAccounts).toEqual({ [second]: 'codex-b' })
+    expect(record.acpSessionId).toBeUndefined()
+    await bridge.prompt(id, 'echo three', rid())
+    expect((await settled(bridge, id)).summary.status).toBe('idle')
+    record = (await t.acp())[id]!.acp
     const third = record.acpSessionId as string
+    expect(third).toBeDefined()
+    expect(third).not.toBe(first)
+    expect(third).not.toBe(second)
 
     // Which account keeps each thread is on record across a restart.
     await bridge.close()
@@ -328,10 +362,10 @@ describe('a session moving to another account of its preset', () => {
     await bridge.setConfig!(id, 'model', await t.model(bridge, id), { account: { id: 'codex-b', sameStore: true } })
     await bridge.close()
     // The record as it is between the move's first write and its end.
-    const file = join(t.root, 'data', 'acp.json')
-    const state = JSON.parse(await readFile(file, 'utf8')) as { tasks: Record<string, { acp: Record<string, unknown> }> }
+    const data = join(t.root, 'data')
+    const state = (await storedState(data)) as { tasks: Record<string, { acp: Record<string, unknown> }> }
     state.tasks[id]!.acp.accountMove = { acpSessionId: before.acpSessionId, launchHash: before.launchHash }
-    await writeFile(file, JSON.stringify(state))
+    await writeStoredState(data, state)
     bridge = await t.open()
     expect((await bridge.detail(id)).summary.account).toBeUndefined()
     await bridge.prompt(id, 'echo two', rid())
@@ -402,12 +436,15 @@ describe('a session moving to another account of its preset', () => {
     const t = await codexComputer(true)
     const bridge = await t.open()
     const id = await t.start(bridge, 'echo one')
+    await bridge.setConfig!(id, 'model', await t.model(bridge, id), { account: { id: 'codex-b', sameStore: true } })
     await bridge.prompt(id, 'fail', rid())
     await settled(bridge, id)
     await bridge.prompt(id, 'rejected', rid())
     const detail = await settled(bridge, id)
     const failures = detail.messages.filter(message => message.role === 'system' && message.state === 'failed')
     expect(failures.map(message => message.errorCode)).toEqual([undefined, 'native-session-rejected'])
+    expect(systemText(detail)).toContain('Codex B 警告：stream disconnected, retrying')
+    expect(failures[0]!.text).toContain('Codex B 返回错误：The model service failed')
     expect(failures[1]!.text).toContain('invalid_encrypted_content')
   })
 
@@ -430,6 +467,129 @@ describe('a session moving to another account of its preset', () => {
     expect((await t.acp())[id]!.acp.acpSessionId).toBe(thread)
     await reopened.prompt(id, 'echo three', rid())
     expect((await settled(reopened, id)).summary.status).toBe('idle')
+  })
+
+  it('defers process startup when target catalogue is cached and applies model, thinking and speed on the next turn', async () => {
+    const catalogueB = {
+      options: [
+        {
+          id: 'model',
+          name: 'Model',
+          category: 'model',
+          currentValue: 'gpt-fake',
+          options: [
+            { value: 'gpt-fake', name: 'GPT Fake' },
+            { value: 'gpt-fake-mini', name: 'GPT Fake Mini' },
+          ],
+        },
+        {
+          id: 'reasoning_effort',
+          name: 'Reasoning',
+          category: 'thought_level',
+          currentValue: 'medium',
+          options: [
+            { value: 'low', name: 'Low' },
+            { value: 'medium', name: 'Medium' },
+            { value: 'high', name: 'High' },
+          ],
+        },
+        {
+          id: 'service_tier',
+          name: '速度',
+          category: 'model_config',
+          currentValue: 'default',
+          options: [
+            { value: 'default', name: '标准' },
+            { value: 'priority', name: '快速' },
+          ],
+        },
+      ],
+      perModel: [
+        {
+          model: 'gpt-fake',
+          options: [
+            {
+              id: 'reasoning_effort',
+              name: 'Reasoning',
+              category: 'thought_level',
+              currentValue: 'medium',
+              options: [
+                { value: 'low', name: 'Low' },
+                { value: 'medium', name: 'Medium' },
+                { value: 'high', name: 'High' },
+              ],
+            },
+            {
+              id: 'service_tier',
+              name: '速度',
+              category: 'model_config',
+              currentValue: 'default',
+              options: [
+                { value: 'default', name: '标准' },
+                { value: 'priority', name: '快速' },
+              ],
+            },
+          ],
+        },
+        {
+          model: 'gpt-fake-mini',
+          options: [
+            {
+              id: 'reasoning_effort',
+              name: 'Reasoning',
+              category: 'thought_level',
+              currentValue: 'low',
+              options: [
+                { value: 'low', name: 'Low' },
+                { value: 'medium', name: 'Medium' },
+              ],
+            },
+          ],
+        },
+      ],
+      reportedAt: '2026-12-07T00:00:00.000Z',
+      source: 'check' as const,
+    }
+    const t = await codexComputer(
+      true,
+      {},
+      { catalogue: id => (id === 'codex-b' ? { catalogue: catalogueB } : undefined) },
+      { FAKE_CODEX_TIERS: '1' },
+    )
+    const bridge = await t.open()
+    const id = await t.start(bridge, 'echo one')
+    const startsBefore = (await t.log()).filter(entry => entry.event === 'start').length
+
+    // Switching to B with a cached catalogue updates models, thinking and speed immediately without spawning B yet.
+    await bridge.setConfig!(id, 'model', 'gpt-fake-mini', { account: { id: 'codex-b', sameStore: true } })
+    let detail = await bridge.detail(id)
+    expect(detail.summary.account).toBe('codex-b')
+    expect(detail.config?.find(option => option.category === 'model')?.currentValue).toBe('gpt-fake-mini')
+    expect(detail.config?.find(option => option.category === 'thought_level')?.options.map(item => item.value)).toEqual(['low', 'medium'])
+    expect(detail.config?.find(option => option.id === 'service_tier')).toBeUndefined()
+
+    // Follow-up model, thinking and speed changes while detached also stay instant with zero process spawn, and
+    // re-selecting an already shown detached value (such as chained model + level picks) keeps its pending start choice.
+    await bridge.setConfig!(id, 'model', 'gpt-fake')
+    await bridge.setConfig!(id, 'reasoning_effort', 'high')
+    await bridge.setConfig!(id, 'service_tier', 'priority')
+    await bridge.setConfig!(id, 'model', 'gpt-fake')
+    await bridge.setConfig!(id, 'reasoning_effort', 'high')
+    detail = await bridge.detail(id)
+    expect(detail.config?.find(option => option.category === 'model')?.currentValue).toBe('gpt-fake')
+    expect(detail.config?.find(option => option.category === 'thought_level')?.currentValue).toBe('high')
+    expect(detail.config?.find(option => option.id === 'service_tier')?.currentValue).toBe('priority')
+    expect((await t.log()).filter(entry => entry.event === 'start')).toHaveLength(startsBefore)
+
+    // The next prompt spawns B once, resumes the shared thread, and sends the chosen model, effort and speed.
+    await bridge.prompt(id, 'echo two', rid())
+    expect((await settled(bridge, id)).summary.status).toBe('idle')
+    const { entries, homeOf } = await t.homes()
+    const startsAfter = entries.filter(entry => entry.event === 'start')
+    expect(startsAfter).toHaveLength(startsBefore + 1)
+    const turn = entries.filter(entry => entry.event === 'recv' && entry.method === 'turn/start').at(-1)!
+    expect(homeOf(turn)).toMatchObject({ codexHome: t.homeB, sqliteHome: t.homeA })
+    expect(turn.params).toMatchObject({ model: 'gpt-fake', effort: 'high', serviceTier: 'priority' })
   })
 })
 
@@ -593,6 +753,7 @@ describe('a Claude session moving to another account', () => {
     await bridge.prompt(sessionId, 'rejected', rid())
     const refused = (await settled(bridge, sessionId)).messages.filter(item => item.role === 'system' && item.state === 'failed')
     expect(refused.map(item => item.errorCode)).toEqual(['native-session-rejected'])
+    expect(refused[0]!.text).toContain('Claude B 返回错误')
 
     // Each transcript where its account keeps it, and a copy of the same ID in the other store, which stays.
     const write = (fixture: ClaudeFixture, id: string) => fixture.write(id, [line(id, main, 'sdk-ts')(prompt(uuidOf(7), null, 'one'))])

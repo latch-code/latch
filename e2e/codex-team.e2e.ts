@@ -9,6 +9,7 @@ import { FAKE_CODEX_APP_SERVER } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { noHorizontalOverflow, openPanelTab, openSession, reachable, settleShell } from './helpers/layout.ts'
 import { startTestHost } from './helpers/host.ts'
+import { promptValue } from './helpers/prompt.ts'
 
 it('delegates from the same Codex chat, opens the actual member approval and restores member results after a reload', async () => {
   const root = await mkdtemp(join(tmpdir(), 'latch-codex-team-ui-'))
@@ -27,6 +28,7 @@ it('delegates from the same Codex chat, opens the actual member approval and res
     await chmod(command, 0o755)
     host = await startTestHost({
       demo: false,
+      hostName: '开发电脑',
       dataDir: join(root, 'data'),
       workspaceRoot: join(root, 'project'),
       uiDir: resolve(process.env.LATCH_E2E_UI_DIR ?? 'dist/web'),
@@ -48,6 +50,7 @@ it('delegates from the same Codex chat, opens the actual member approval and res
     const read = () => owner.json<TaskDetail>(path)
     const teamMembers = async () => (await read()).messages.filter(message => message.subagent?.team)
     await expect.poll(async () => (await read()).summary.status).toBe('idle')
+    await owner.json(path, { method: 'PATCH', body: { title: '核对手机布局与审批' } })
     await owner.json(`${path}/config`, {
       method: 'POST',
       body: { configId: 'mode', value: 'workspace-write', requestId: randomUUID() },
@@ -62,6 +65,8 @@ it('delegates from the same Codex chat, opens the actual member approval and res
     const group = (name: string) => overview.getByRole('region', { name, exact: true })
     const team = group('团队成员')
     const autonomous = group('子 Agent')
+    const child = page.getByRole('region', { name: '子 Agent 对话', exact: true })
+    const memberApproval = child.getByRole('button', { name: '查看此成员的审批', exact: true })
     const row = (group: Locator, name: string) => group.getByRole('listitem').filter({ hasText: name })
     // The group lists four rows until asked for the rest: the oldest of each name is often among the rest.
     const showAll = async () => {
@@ -96,9 +101,11 @@ it('delegates from the same Codex chat, opens the actual member approval and res
     await settleShell(page)
     await openOverview()
     await maple.getByRole('button', { name: /Maple/u }).click()
-    const memberApproval = maple.getByRole('button', { name: '查看此成员的审批', exact: true })
+    await child.getByRole('heading', { name: 'Maple', exact: true }).waitFor()
+    await child.getByText('核对回执', { exact: true }).waitFor()
+    expect(await child.getByRole('textbox').count()).toBe(0)
     await reachable(memberApproval)
-    await noHorizontalOverflow(page, overview)
+    await noHorizontalOverflow(page, child)
     await memberApproval.tap()
     const card = page.getByLabel('待批准操作').filter({ visible: true })
     await card.waitFor()
@@ -113,12 +120,34 @@ it('delegates from the same Codex chat, opens the actual member approval and res
     await openOverview()
     await cedar.getByText('已完成', { exact: true }).waitFor()
     await maple.getByText('失败', { exact: true }).waitFor()
-    expect(await cedar.locator('.message-content').count()).toBe(0)
+    const input = page.getByRole('textbox', { name: '继续对话', exact: true })
+    const draft = '主会话还未发送的补充说明'
+    await input.fill(draft)
     await cedar.getByRole('button', { name: /Cedar/u }).click()
-    await cedar.locator('.message-content strong').getByText('已核对手机布局', { exact: true }).waitFor()
-    await cedar.locator('.message-content pre').getByText('pnpm test', { exact: true }).waitFor()
+    await child.getByText('检查窄屏', { exact: true }).waitFor()
+    const result = child.locator('.subagent-result')
+    await result.locator('strong').getByText('已核对手机布局', { exact: true }).waitFor()
+    await result.locator('pre').getByText('pnpm test', { exact: true }).waitFor()
+    expect(await result.evaluate(element => element.parentElement?.firstElementChild === element)).toBe(true)
+    expect(await child.getByText('已核对手机布局', { exact: true }).count()).toBe(1)
     expect(await memberApproval.count()).toBe(0)
-    await cedar.getByRole('button', { name: /Cedar/u }).first().click()
+    await page.emulateMedia({ colorScheme: 'light' })
+    await settleShell(page)
+    await noHorizontalOverflow(page, child)
+    await page.screenshot({
+      path: 'test-results/subagent-conversation/completed--desktop--light.png',
+      animations: 'disabled',
+      caret: 'hide',
+    })
+    await child.getByRole('button', { name: '下一个子 Agent', exact: true }).click()
+    await child.getByRole('heading', { name: 'Maple', exact: true }).waitFor()
+    await child.getByText('核对回执', { exact: true }).waitFor()
+    expect(await child.getByText('检查窄屏', { exact: true }).count()).toBe(0)
+    await child.getByRole('button', { name: '回主对话追问', exact: true }).click()
+    await child.waitFor({ state: 'hidden' })
+    await expect.poll(() => input.evaluate(element => element === document.activeElement)).toBe(true)
+    expect(await promptValue(input)).toBe(draft)
+    await input.fill('')
 
     await owner.json(`${path}/prompt`, {
       method: 'POST',
@@ -130,7 +159,7 @@ it('delegates from the same Codex chat, opens the actual member approval and res
     // The approvals reach the page one by one and the rows reorder as they do: the newest Maple is the one waiting.
     const waitingMaple = row(autonomous, 'Maple').filter({ hasText: '等你处理' })
     await waitingMaple.getByRole('button', { name: /Maple/u }).click()
-    await waitingMaple.getByRole('button', { name: '查看此成员的审批', exact: true }).click()
+    await memberApproval.click()
     await expect.poll(() => card.getAttribute('data-approval-id')).toBe(ordered[1]!.id)
     const reject = (id: string) =>
       owner.json(`approvals/${id}`, {
@@ -252,8 +281,11 @@ it('delegates from the same Codex chat, opens the actual member approval and res
     })
     const memberId = answer.team.members[0]!.sessionId!
     await expect.poll(async () => (await owner.json<TaskDetail>(`tasks/${memberId}`)).codexTeam).toBe('available')
+    await cedar.getByRole('button', { name: /Cedar/u }).click()
+    await child.getByRole('heading', { name: 'Cedar', exact: true }).waitFor()
     await openSession(page, memberId)
     await page.locator('.team-member-line').waitFor()
+    expect(await child.count()).toBe(0)
     expect(await entry.count()).toBe(0)
   } finally {
     await browser?.close()

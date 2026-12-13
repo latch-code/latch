@@ -9,8 +9,9 @@ import { existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { z } from 'zod'
+import { redactKnownSecrets } from '@latch-code/core/node-kit'
 import { AppError } from '@latch-code/sdk'
-import { clip, TOOL_TEXT_LIMIT } from '../mapping.ts'
+import { clip, TOOL_TEXT_LIMIT, truncateUnits } from '../mapping.ts'
 import { RPC, RpcError, STEER_METHOD, type TurnTokens } from '../protocol.ts'
 import { AgentProcess, ConnectionClosed, ConnectionStopping, isRecord, RequestTimeout, type ExitInfo, type SpawnSpec } from './process.ts'
 import type { AgentWire, WireHandlers } from './types.ts'
@@ -84,6 +85,10 @@ const ended = z.object({
   costCents: count.optional().catch(undefined),
   error: text.optional(),
 })
+const shellResult = z.discriminatedUnion('status', [
+  z.object({ status: z.literal('success'), value: z.object({ stdout: text, stderr: text, exitCode: z.int() }) }),
+  z.object({ status: z.literal('error'), error: z.object({ message: text }) }),
+])
 const sessionParams = z.object({
   sessionId: text.optional(),
   cwd: text.optional(),
@@ -133,6 +138,23 @@ function outputText(result: unknown): string {
   } catch {
     return ''
   }
+}
+
+function completedTool(event: Record<string, unknown>): { output: string; failed: boolean; exitCode?: number } {
+  const failed = event.status === 'error'
+  const shell = event.name === 'shell' ? shellResult.safeParse(event.result).data : undefined
+  if (!shell) {
+    const output = outputText(event.result)
+    return { failed, output: event.name === 'shell' ? redactKnownSecrets(output) : output }
+  }
+  if (shell.status === 'error') return { failed: true, output: redactKnownSecrets(shell.error.message) }
+  // SDK "success" means the process ran, including a nonzero exit. Leave room for stderr after a verbose stdout.
+  const { exitCode } = shell.value
+  const stdout = redactKnownSecrets(shell.value.stdout)
+  const stderr = redactKnownSecrets(shell.value.stderr)
+  const first = stderr ? truncateUnits(stdout, TOOL_TEXT_LIMIT - 1 - Math.min(stderr.length, TOOL_TEXT_LIMIT / 2)) : stdout
+  const output = first && stderr && !first.endsWith('\n') ? `${first}\n${stderr}` : first + stderr
+  return { failed: failed || exitCode !== 0, exitCode, output }
 }
 
 export class CursorWire implements AgentWire {
@@ -435,11 +457,13 @@ export class CursorWire implements AgentWire {
           })
           return
         }
-        const output = clip(outputText(event.result), TOOL_TEXT_LIMIT)
+        const result = completedTool(event)
+        const output = clip(result.output, TOOL_TEXT_LIMIT)
         this.update({
           sessionUpdate: 'tool_call_update',
           toolCallId,
-          status: event.status === 'error' ? 'failed' : 'completed',
+          status: result.failed ? 'failed' : 'completed',
+          ...(result.exitCode !== undefined ? { exitCode: result.exitCode } : {}),
           ...(output ? { content: [{ type: 'content', content: { type: 'text', text: output } }] } : {}),
         })
         return

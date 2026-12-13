@@ -1,12 +1,19 @@
 import {
   TEAM_LIMITS,
   TEAM_RETURN_HEADING,
+  canPropose,
+  type CustomAgentSummary,
+  type DeviceScope,
   type FileMention,
   type HarnessInfo,
+  type HostCatalog,
   type Message,
   type ModelRef,
+  type PermissionTier,
   type TaskSummary,
   type TeamMemberState,
+  type TeamRoleSpeed,
+  type TeamRoleThinking,
   type TeamStartConfig,
   type TeamStartInput,
   type TeamSummary,
@@ -35,6 +42,31 @@ export function canStartTeam(
   return !(teams ?? []).some(team => team.leadSessionId === summary.id && teamOpen(team))
 }
 
+export function supportsAutoTeam(catalog: HostCatalog | undefined, harness: HarnessInfo | undefined): boolean {
+  return Boolean(
+    catalog?.features?.autoTeam === true && harness && harness.status === 'ready' && harness.modes.includes('agent') && canPropose(harness),
+  )
+}
+
+export function supportsAutoTeamEdits(
+  catalog: Pick<HostCatalog, 'features'>,
+  scopes: ReadonlySet<DeviceScope>,
+  harness?: Pick<HarnessInfo, 'id'> | undefined,
+): boolean {
+  return catalog.features?.autoTeamEdits === true && scopes.has('approve:standard') && (!harness || harness.id === 'standard')
+}
+
+/** The server verifies the actual project and worktree again when it starts members. */
+export function canHostAutoTeam(catalog: HostCatalog, workspaceId: string | undefined): boolean {
+  if (!workspaceId || workspaceId === 'default') return catalog.sessionFolders === true
+  const workspace = catalog.workspaces.find(item => item.id === workspaceId)
+  return !!workspace && !workspace.unavailable && workspace.branch !== undefined && (workspace.folders?.length ?? 1) === 1
+}
+
+export function teamSpecialists(agents: readonly CustomAgentSummary[] | undefined, owner?: string): CustomAgentSummary[] {
+  return agents?.filter(agent => agent.available && !agent.workComputer && agent.id !== owner) ?? []
+}
+
 /**
  * One row of the list a person writes or edits from a split proposal: the whole text is what the member is asked, its
  * first line the title. `pick`: what the person changed of what a new session of that Harness starts on (including permission).
@@ -44,6 +76,15 @@ export interface TeamRow {
   text: string
   harnessId: string
   name?: string | undefined
+  /** Preset role slot ID (`rol_…`), standing role duty, and optional linked Personal Agent ID. */
+  roleId?: string | undefined
+  roleDuty?: string | undefined
+  customAgentId?: string | undefined
+  thinking?: TeamRoleThinking | undefined
+  speed?: TeamRoleSpeed | undefined
+  permissionTier?: PermissionTier | undefined
+  /** Temporarily skipped (`轮空`) for this run when starting from a preset roster. */
+  skipped?: boolean | undefined
   /** The scope as typed: paths separated by spaces, commas, 「、」 or line ends (`ownsOf`). */
   owns?: string | undefined
   /** The rows (`id`) it waits for: it starts once they are done. */
@@ -55,7 +96,7 @@ export interface TeamRow {
 }
 
 /** How the person splits work: asking the lead agent to propose a split, or writing/editing the member list directly. */
-export type TeamSplitWay = 'agent' | 'manual'
+export type TeamSplitWay = 'agent' | 'manual' | 'auto'
 
 /**
  * The Harness a new row starts with: this session's for the first row, then one no row uses yet, then the least used.
@@ -78,23 +119,31 @@ export function ownsOf(text: string | undefined): string[] {
   return [...new Set((text ?? '').split(/[\s,，、]+/u).filter(Boolean))]
 }
 
-/** A row as the Host takes it; a row with no words is not a task. */
-export function taskOf(row: Pick<TeamRow, 'text' | 'harnessId' | 'name' | 'owns'>): TeamTaskInput | undefined {
-  const prompt = row.text.trim()
+/** A row as the Host takes it; a row with no words or marked skipped is not a task. */
+export function taskOf(
+  row: Pick<TeamRow, 'text' | 'harnessId' | 'name' | 'owns' | 'roleId' | 'roleDuty' | 'skipped'>,
+  fallbackPrompt?: string,
+): TeamTaskInput | undefined {
+  if (row.skipped) return undefined
+  const prompt = (row.text.trim() || fallbackPrompt?.trim() || '').trim()
   const first = prompt.split('\n', 1)[0]?.trim()
   if (!prompt || !first) return undefined
   const name = row.name?.trim()
+  const roleDuty = row.roleDuty?.trim()
   const owns = ownsOf(row.owns)
   return {
     title: chars(first).slice(0, TEAM_LIMITS.titleChars).join(''),
     prompt,
     harnessId: row.harnessId,
     ...(name ? { name: chars(name).slice(0, TEAM_LIMITS.nameChars).join('') } : {}),
+    ...(row.roleId ? { roleId: row.roleId } : {}),
+    ...(roleDuty ? { roleDuty } : {}),
     ...(owns.length ? { owns } : {}),
   }
 }
 
 export const rowTooLong = (row: Pick<TeamRow, 'text'>): boolean => row.text.trim().length > TEAM_LIMITS.promptChars
+export const autoTeamTooLong = (text: string): boolean => text.trim().length > TEAM_LIMITS.promptChars
 export const acceptanceTooLong = (text: string): boolean => chars(text.trim()).length > TEAM_LIMITS.acceptanceChars
 
 /** Whom a row waits for, by position among `kept` (the rows that are tasks); rows no longer there are left out. */
@@ -205,6 +254,8 @@ export function proposalStart(
     prompt: string
     harnessId: string
     name?: string | undefined
+    roleId?: string | undefined
+    roleDuty?: string | undefined
     model?: ModelRef | undefined
     config?: TeamStartConfig | undefined
     ownModel?: true | undefined
@@ -223,6 +274,8 @@ export function proposalStart(
       ...(entry.prompt.trim() !== entry.read.prompt ? { prompt: entry.prompt.trim() } : {}),
       harnessId: entry.harnessId,
       ...(entry.name ? { name: entry.name } : {}),
+      ...(entry.roleId ? { roleId: entry.roleId } : {}),
+      ...(entry.roleDuty ? { roleDuty: entry.roleDuty } : {}),
       ...(entry.model ? { model: entry.model } : {}),
       ...(entry.config?.length ? { config: entry.config } : {}),
       ...(entry.ownModel ? { ownModel: true as const } : {}),

@@ -1,24 +1,25 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   containsSecret,
-  GENERAL_AGENT_ID,
   type AgentAvatar as PersonalAvatar,
   type AgentMention,
   type AgentMentionCreate,
   type AppSnapshot,
 } from '@latch-code/protocol'
-import { Button, Icon, ChevronRightGlyph, MessageGlyph, InlineNotice, StatusWord } from '@latch-code/ui'
+import { Button, ChevronRightGlyph, Icon, InlineNotice } from '@latch-code/ui'
+import { runningHarness } from '../composerChoice.ts'
 import { api, ApiError, errorMessage, isUncertain, newRequestId } from '../core/api.ts'
-import { defineCopy } from '../core/i18n.ts'
-import { VisibleText } from '../components/VisibleText.tsx'
-import { MessageContent } from '../MessageContent.tsx'
+import { defineCopy, useLocale } from '../core/i18n.ts'
+import { SpeakerLine } from '../components/MessageRow.tsx'
+import { escapeHiddenCharacters, VisibleText } from '../components/VisibleText.tsx'
 import { storageDeviceCurrent } from '../core/deviceStorageScope.ts'
+import { sessionReadOnly } from '../core/permissions.ts'
 import { readStorage } from '../core/storageKeys.ts'
-import { replyPreview } from './activity.ts'
-import { AgentAvatar } from './AgentAvatar.tsx'
-import { ownerName, personalChat, topicOwner } from './chat.ts'
-import { readsAgents } from './model.ts'
-import { AGENT_SPACE_COPY } from './spaceCopy.ts'
+import { rebuiltFrom } from '../history/model.ts'
+import { splitStreamBlocks } from '../markdown/streamBlocks.ts'
+import { AgentReplyContent } from './AgentReplyContent.tsx'
+import { isPersonalChat, ownerName, personalChat, topicOwner } from './chat.ts'
+import { listedAgents, readsAgents } from './model.ts'
 
 export const MENTION_COPY = defineCopy(
   {
@@ -32,13 +33,17 @@ export const MENTION_COPY = defineCopy(
     busy: '正在处理另一轮',
     history: 'Agent 协作',
     byPerson: (name: string) => `你联系了${name}`,
+    recipient: (name: string) => `发给${name}`,
     expand: '展开回复',
     collapse: '收起回复',
     from: (source: string, target: string) => `${source}联系了${target}`,
-    open: '打开对方聊天',
+    open: '查看原对话',
+    continue: '继续聊',
+    destination: (name: string) => `前往${name}的聊天`,
     approval: '查看待审批操作',
     modes: { 'text-only': '仅回复文字', 'own-permissions': '按自身权限接单' },
     full: '查看完整回复',
+    noReply: '没有收到文字回复。',
     retry: '重试同一请求',
     abandon: '放弃等待',
     unknown: '尚未确认送达',
@@ -52,7 +57,6 @@ export const MENTION_COPY = defineCopy(
       sending: '正在发送',
       running: '处理中',
       'waiting-approval': '等待批准',
-      completed: '已完成',
       failed: '发送或执行失败',
       cancelled: '已取消',
       interrupted: '已中断',
@@ -70,13 +74,17 @@ export const MENTION_COPY = defineCopy(
     busy: 'Already working',
     history: 'Agent collaboration',
     byPerson: (name: string) => `You asked ${name}`,
+    recipient: (name: string) => `To ${name}`,
     expand: 'Expand reply',
     collapse: 'Collapse reply',
     from: (source: string, target: string) => `${source} asked ${target}`,
-    open: 'Open recipient chat',
+    open: 'View original conversation',
+    continue: 'Continue chatting',
+    destination: (name: string) => `Go to the chat with ${name}`,
     approval: 'Review pending approval',
     modes: { 'text-only': 'Text-only reply', 'own-permissions': 'Uses own permissions' },
     full: 'View full reply',
+    noReply: 'No text reply received.',
     retry: 'Retry the same request',
     abandon: 'Stop waiting',
     unknown: 'Delivery unconfirmed',
@@ -90,7 +98,6 @@ export const MENTION_COPY = defineCopy(
       sending: 'Sending',
       running: 'Working',
       'waiting-approval': 'Awaiting approval',
-      completed: 'Completed',
       failed: 'Failed',
       cancelled: 'Cancelled',
       interrupted: 'Interrupted',
@@ -157,10 +164,7 @@ function saveRequests(device: string, scope: MentionScope) {
 export function useAgentMentions(snapshot: AppSnapshot, candidate: string | undefined, online: boolean, canRun: boolean) {
   const allowed =
     snapshot.catalog?.features?.agentMentions === true && readsAgents(snapshot) && snapshot.device.scopes?.includes('view') === true
-  const source =
-    allowed && (candidate === GENERAL_AGENT_ID || snapshot.customAgents?.some(a => a.id === candidate && !a.workComputer))
-      ? candidate
-      : undefined
+  const source = allowed && listedAgents(snapshot)?.some(a => a.id === candidate && !a.workComputer) ? candidate : undefined
   const device = snapshot.device.id
   // Navigation keeps recipients and unanswered writes. A new device or a loss of private access drops both.
   const scope = useMemo(() => restoreRequests(device, allowed && canRun), [device, allowed, canRun])
@@ -251,36 +255,24 @@ export function useAgentMentions(snapshot: AppSnapshot, candidate: string | unde
     }
   }, [scope, source, online, active, atWork, targetStates, revision, device])
 
-  const agents = snapshot.customAgents ?? []
+  const agents = listedAgents(snapshot) ?? []
   const targets =
     source && canRun
-      ? [
-          ...agents
-            .filter(agent => agent.id !== source && !agent.workComputer)
-            .map(agent => ({
-              id: agent.id,
-              name: agent.name,
-              description: agent.description,
-              avatar: agent.avatar,
-              disabled: agent.available ? undefined : (agent.unavailableReason ?? MENTION_COPY.unavailable),
-            })),
-          ...(source === GENERAL_AGENT_ID
-            ? []
-            : [
-                {
-                  id: GENERAL_AGENT_ID,
-                  name: AGENT_SPACE_COPY.general,
-                  description: AGENT_SPACE_COPY.generalDuty,
-                  avatar: 'general' as const,
-                  disabled: undefined,
-                },
-              ]),
-        ].map(target => {
-          const chat = personalChat(snapshot, target.id)
-          const session = chat?.state === 'ready' ? snapshot.tasks.find(item => item.id === chat.sessionId) : undefined
-          const busy = chat?.state === 'starting' || session?.status === 'running' || session?.status === 'waiting-approval'
-          return { ...target, disabled: busy ? MENTION_COPY.busy : target.disabled }
-        })
+      ? agents
+          .filter(agent => agent.id !== source && !agent.workComputer)
+          .map(agent => ({
+            id: agent.id,
+            name: agent.name,
+            description: agent.description,
+            avatar: agent.avatar,
+            disabled: agent.available ? undefined : (agent.unavailableReason ?? MENTION_COPY.unavailable),
+          }))
+          .map(target => {
+            const chat = personalChat(snapshot, target.id)
+            const session = chat?.state === 'ready' ? snapshot.tasks.find(item => item.id === chat.sessionId) : undefined
+            const busy = chat?.state === 'starting' || session?.status === 'running' || session?.status === 'waiting-approval'
+            return { ...target, disabled: busy ? MENTION_COPY.busy : target.disabled }
+          })
       : []
   const targetId = source ? scope.recipients.get(source) : undefined
   const target = targets.find(t => t.id === targetId)
@@ -406,37 +398,66 @@ export function useAgentMentions(snapshot: AppSnapshot, candidate: string | unde
 }
 export type AgentMentions = ReturnType<typeof useAgentMentions>
 
+const REPLY_PREVIEW_CHARS = 1800
+const REPLY_PREVIEW_LINES = 24
+
+function mentionReplyPreview(text: string) {
+  const lines = text.split('\n', REPLY_PREVIEW_LINES + 1)
+  const lineEnd = lines.length > REPLY_PREVIEW_LINES ? lines.slice(0, REPLY_PREVIEW_LINES).join('\n').length : text.length
+  const limit = Math.min(REPLY_PREVIEW_CHARS, lineEnd)
+  if (text.length <= limit) return undefined
+  const blocks = splitStreamBlocks(text)
+  // A cut before a reply's definitions would leave its references unresolved: such a reply is previewed as text.
+  const boundary = blocks?.some(block => block.definitions)
+    ? undefined
+    : blocks?.findLast(block => block.start > 0 && block.start <= limit)?.start
+  if (boundary !== undefined) return { text: text.slice(0, boundary).trimEnd(), plain: false }
+  // An uninterrupted Markdown block can contain a link or code fence crossing the preview boundary.
+  return {
+    text:
+      text
+        .slice(0, limit)
+        .replace(/\p{Surrogate}$/u, '')
+        .trimEnd() + '…',
+    plain: true,
+  }
+}
+
 function MentionReply({
-  item,
+  text,
   name,
   avatar,
   expanded,
   toggle,
 }: {
-  item: NonNullable<AgentMention['reply']>
+  text: string
   name: string
-  avatar: PersonalAvatar | 'general'
+  avatar: PersonalAvatar | 'unknown'
   expanded: boolean
   toggle: () => void
 }) {
-  const preview = replyPreview({ reply: item.text })
+  const preview = useMemo(() => mentionReplyPreview(text), [text])
+  const shown = expanded || !preview ? text : preview.text
   return (
-    <div className="agent-mention-reply">
-      <AgentAvatar avatar={avatar} size={28} still />
-      <div className="agent-mention-reply-body">
-        <strong className="agent-mention-author">
-          <VisibleText text={name} />
-        </strong>
+    <>
+      <SpeakerLine speaker={{ name, avatar }} />
+      {preview?.plain && !expanded ? (
+        <p className="message-text agent-exchange-plain">
+          <VisibleText text={shown} />
+        </p>
+      ) : (
         <div className="message-text">
-          <MessageContent text={expanded ? item.text : preview.short} />
+          <AgentReplyContent text={shown} />
         </div>
-        {preview.more && (
+      )}
+      {preview && (
+        <div className="agent-exchange-actions">
           <Button size="xs" variant="ghost" aria-expanded={expanded} onClick={toggle}>
             {expanded ? MENTION_COPY.collapse : MENTION_COPY.expand}
           </Button>
-        )}
-      </div>
-    </div>
+        </div>
+      )}
+    </>
   )
 }
 
@@ -447,101 +468,128 @@ export function AgentMentionHistory({
   items = mentions.rows,
   reportError = true,
 }: {
-  mentions: AgentMentions
-  snapshot: AppSnapshot
+  mentions: Pick<
+    AgentMentions,
+    'source' | 'rows' | 'readError' | 'reload' | 'attempt' | 'canRun' | 'online' | 'expanded' | 'toggleReply' | 'retry'
+  >
+  snapshot: Pick<AppSnapshot, 'agentChats' | 'catalog' | 'customAgents' | 'generalAgent' | 'tasks' | 'approvals'>
   open: (item: AgentMention) => void
   items?: AgentMention[]
   reportError?: boolean
 }) {
-  if (!mentions.source || (!items.length && !(reportError && mentions.readError))) return null
+  useLocale()
+  const chat = mentions.source
+  if (!chat || (!items.length && !(reportError && mentions.readError))) return null
   return (
     <section className="agent-mention-history" aria-label={MENTION_COPY.history}>
       {items.map(item => {
-        const agents = snapshot.customAgents
+        const agents = listedAgents(snapshot)
         const target = agents?.find(agent => agent.id === item.targetAgentId)
         const name = ownerName(agents, item.targetAgentId)
-        const source = agents?.find(agent => agent.id === item.sourceAgentId)
-        const route =
-          item.initiator === 'agent' ? MENTION_COPY.from(ownerName(agents, item.sourceAgentId), name) : MENTION_COPY.byPerson(name)
+        // A chat lists only rows sent from it.
+        const sourceId = item.sourceAgentId ?? chat
+        const source = agents?.find(agent => agent.id === sourceId)
+        const byAgent = item.initiator === 'agent'
+        const sender = ownerName(agents, sourceId)
+        const route = byAgent ? MENTION_COPY.from(sender, name) : MENTION_COPY.byPerson(name)
         const session = snapshot.tasks.find(task => task.id === item.targetSessionId)
         const targetAvailable = !!session && topicOwner(session) === item.targetAgentId
+        const canContinue =
+          targetAvailable
+          && mentions.canRun
+          && mentions.online
+          && !session.archived
+          && isPersonalChat(snapshot, session)
+          && !sessionReadOnly(session)
+          && !session.permissionDrift
+          && !rebuiltFrom(snapshot.tasks, session.id)
+          && runningHarness(snapshot.catalog, session)?.status !== 'unavailable'
+        const decision = item.approval
         const approval =
-          item.approval
-          && session?.runId === item.approval.runId
-          && snapshot.approvals.some(row => row.id === item.approval!.id && row.sessionId === item.targetSessionId)
-        const mode = item.initiator === 'agent' && item.consultationMode ? MENTION_COPY.modes[item.consultationMode] : undefined
+          decision
+          && session?.runId === decision.runId
+          && snapshot.approvals.some(row => row.id === decision.id && row.sessionId === item.targetSessionId)
+        const mode = byAgent && item.consultationMode ? MENTION_COPY.modes[item.consultationMode] : undefined
         const canRetry =
           item.canRetry
           && item.status === 'unknown'
           && mentions.canRun
           && (!mentions.attempt || (!mentions.attempt.request.body.text && mentions.attempt.request.body.requestId === item.requestId))
+        const reply = item.reply?.text
+        const complete = item.status === 'completed'
+        const status = item.status === 'completed' ? (reply ? undefined : MENTION_COPY.noReply) : MENTION_COPY.state[item.status]
         const tone =
-          item.status === 'completed'
-            ? 'done'
-            : item.status === 'failed'
-              ? 'failed'
-              : item.status === 'unknown' || item.status === 'waiting-approval'
-                ? 'warn'
-                : item.status === 'running' || item.status === 'sending'
-                  ? 'running'
-                  : 'neutral'
+          item.status === 'failed' ? 'error' : item.status === 'unknown' || item.status === 'waiting-approval' ? 'warn' : undefined
+        const openLabel = approval
+          ? MENTION_COPY.approval
+          : canContinue && item.reply?.more
+            ? MENTION_COPY.full
+            : canContinue && complete
+              ? MENTION_COPY.continue
+              : MENTION_COPY.open
         return (
           <article
-            className="agent-mention-record"
+            className="agent-exchange"
             key={item.id}
-            aria-label={route}
+            aria-label={escapeHiddenCharacters(route)}
             data-agent-mention-id={item.id}
             data-message-id={`agent-mention:${item.id}`}>
-            <div className="agent-mention-request">
-              <div className="agent-mention-request-icon" aria-hidden="true">
-                {item.initiator === 'agent' ? (
-                  <AgentAvatar avatar={source?.avatar ?? 'general'} size={24} still />
-                ) : (
-                  <Icon icon={MessageGlyph} size={16} />
-                )}
+            <div className={`message agent-exchange-prompt ${byAgent ? 'message-assistant' : 'message-user'}`}>
+              <div className="agent-exchange-byline">
+                {byAgent && <SpeakerLine speaker={{ name: sender, avatar: source?.avatar ?? 'unknown' }} />}
+                <span className="agent-exchange-note">
+                  <VisibleText text={MENTION_COPY.recipient(name)} />
+                </span>
+                {mode && <span className="agent-exchange-note">{mode}</span>}
               </div>
-              <div className="agent-mention-request-body">
-                <header>
-                  <strong>
-                    <VisibleText text={route} />
-                  </strong>
-                  <StatusWord tone={tone}>{MENTION_COPY.state[item.status]}</StatusWord>
-                </header>
-                <p className="agent-mention-question">
+              {byAgent ? (
+                <p className="message-text agent-exchange-plain">
                   <VisibleText text={item.text} />
                 </p>
-              </div>
+              ) : (
+                <div className="user-bubble">
+                  <VisibleText text={item.text} />
+                </div>
+              )}
             </div>
-            {item.reply && (
-              <MentionReply
-                item={item.reply}
-                name={name}
-                avatar={target?.avatar ?? 'general'}
-                expanded={mentions.expanded.has(item.id)}
-                toggle={() => mentions.toggleReply(item.id)}
-              />
-            )}
-            {item.failure && (
-              <p className="agent-mention-failure">
-                <VisibleText text={item.failure} />
-              </p>
-            )}
-            {(targetAvailable || canRetry || mode) && (
-              <footer className="agent-mention-actions">
-                {mode && <span className="agent-mention-mode">{mode}</span>}
-                {canRetry && (
-                  <Button size="xs" disabled={!mentions.online} onClick={() => void mentions.retry(item)}>
-                    {MENTION_COPY.retry}
-                  </Button>
-                )}
-                {targetAvailable && (
-                  <Button size="xs" variant="ghost" data-open-agent-mention="" onClick={() => open(item)}>
-                    {approval ? MENTION_COPY.approval : item.reply?.more ? MENTION_COPY.full : MENTION_COPY.open}
-                    <Icon icon={ChevronRightGlyph} size={12} />
-                  </Button>
-                )}
-              </footer>
-            )}
+            <div className="message message-assistant agent-exchange-reply">
+              {reply && (
+                <MentionReply
+                  text={reply}
+                  name={name}
+                  avatar={target?.avatar ?? 'unknown'}
+                  expanded={mentions.expanded.has(item.id)}
+                  toggle={() => mentions.toggleReply(item.id)}
+                />
+              )}
+              {(status || item.failure) && (
+                <p className="agent-exchange-status" data-tone={tone} role="status">
+                  {status}
+                  {status && item.failure && ' · '}
+                  {item.failure && <VisibleText text={item.failure} />}
+                </p>
+              )}
+              {(targetAvailable || canRetry) && (
+                <footer className="agent-exchange-actions">
+                  {canRetry && (
+                    <Button size="xs" disabled={!mentions.online} onClick={() => void mentions.retry(item)}>
+                      {MENTION_COPY.retry}
+                    </Button>
+                  )}
+                  {targetAvailable && (
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      title={escapeHiddenCharacters(MENTION_COPY.destination(name))}
+                      data-open-agent-mention=""
+                      onClick={() => open(item)}>
+                      {openLabel}
+                      <Icon icon={ChevronRightGlyph} size={12} />
+                    </Button>
+                  )}
+                </footer>
+              )}
+            </div>
           </article>
         )
       })}

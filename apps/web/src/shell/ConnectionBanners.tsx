@@ -1,9 +1,13 @@
 import { AUDIT_COPY } from '../core/auditCheckpoint.ts'
 import { DEVICE_PERMISSION_COPY } from '../core/permissions.ts'
-import { hostNeedsStart } from '../core/shellLifecycle.ts'
+import { PAGE_BUILD } from '../core/build.ts'
+import { currentShell } from '../core/shell.ts'
+import { hostDiagnostics, hostNeedsStart, hostRetryHelps } from '../core/shellLifecycle.ts'
 import { Banner } from '../components/Banner.tsx'
-import { Button, Hint, Icon, IconButton, InlineNotice, CloseGlyph, RefreshGlyph } from '@latch-code/ui'
+import { Button, CopyButton, Hint, Icon, IconButton, InlineNotice, CloseGlyph, RefreshGlyph } from '@latch-code/ui'
 import { restartLatch } from './UpdateCheck.tsx'
+import { LaunchNotice } from './LaunchNotice.tsx'
+import { NotificationOffer } from './NotificationOffer.tsx'
 import type { ShellState } from './useShellLayout.tsx'
 import { defineCopy } from '../core/i18n.ts'
 
@@ -13,6 +17,8 @@ const COPY = defineCopy(
     retry: '重试',
     restart: '重启 Latch',
     restartHelp: '怎么重启',
+    showLog: '显示日志',
+    copyDiagnostics: '复制诊断',
     checked: '已核对',
     dismiss: '关闭提示',
   },
@@ -21,14 +27,32 @@ const COPY = defineCopy(
     retry: 'Retry',
     restart: 'Restart Latch',
     restartHelp: 'How to restart',
+    showLog: 'Show Log',
+    copyDiagnostics: 'Copy Diagnostics',
     checked: 'Reviewed',
     dismiss: 'Dismiss notice',
   },
 )
 
-/** The connection and the Host itself: over the open conversation, or at the top of a phone's list. */
+/**
+ * The connection and the Host itself, then a browser's offer to turn its notifications on: over the open conversation,
+ * or at the top of a phone's list.
+ */
 export function ConnectionBanners({ shell }: { shell: ShellState }) {
-  const { access, audit, connectionProblem, shellHost, hostProblem, connectionTitle, connectionText, resync, connection, oldHost } = shell
+  const {
+    access,
+    audit,
+    connectionProblem,
+    shellHost,
+    hostProblem,
+    connectionTitle,
+    connectionText,
+    resync,
+    connection,
+    oldHost,
+    snapshot,
+  } = shell
+  const showLog = shell.lifecycle.showLog
   return (
     <>
       <Banner show={Boolean(connectionProblem)}>
@@ -37,14 +61,36 @@ export function ConnectionBanners({ shell }: { shell: ShellState }) {
           title={connectionTitle}
           action={
             shellHost && hostNeedsStart(shellHost) && connection !== 'offline' ? (
-              <Button
-                size="xs"
-                onClick={() => {
-                  restartLatch(shell)
-                }}>
-                {COPY.start}
-              </Button>
-            ) : (
+              <span className="banner-actions">
+                <Button
+                  size="xs"
+                  onClick={() => {
+                    restartLatch(shell)
+                  }}>
+                  {COPY.start}
+                </Button>
+                {/* A Host that keeps quitting says why in host.log: the place, and what main saw, a press away. */}
+                {shellHost.status === 'crash-loop' && showLog && (
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    onClick={() => {
+                      void showLog().then(message => {
+                        if (message) shell.setToast({ text: message, tone: 'error' })
+                      })
+                    }}>
+                    {COPY.showLog}
+                  </Button>
+                )}
+                {shellHost.status === 'crash-loop' && (
+                  <CopyButton
+                    size="xs"
+                    label={COPY.copyDiagnostics}
+                    text={hostDiagnostics(shellHost, { platform: currentShell()?.platform ?? '', build: PAGE_BUILD })}
+                  />
+                )}
+              </span>
+            ) : hostRetryHelps(shellHost) || connection === 'offline' ? (
               <Button
                 size="xs"
                 onClick={() => {
@@ -52,7 +98,8 @@ export function ConnectionBanners({ shell }: { shell: ShellState }) {
                 }}>
                 {COPY.retry}
               </Button>
-            )
+            ) : // It quit and only its terminal brings it back (the line says so): reading it again would find nothing.
+            undefined
           }>
           {connectionText}
         </InlineNotice>
@@ -100,6 +147,8 @@ export function ConnectionBanners({ shell }: { shell: ShellState }) {
           {DEVICE_PERMISSION_COPY.legacyHost}
         </InlineNotice>
       </Banner>
+      <LaunchNotice snapshot={snapshot} hidden={Boolean(connectionProblem)} />
+      <NotificationOffer deviceId={snapshot.device.id} hidden={Boolean(connectionProblem)} />
     </>
   )
 }

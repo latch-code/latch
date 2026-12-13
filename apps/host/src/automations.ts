@@ -25,7 +25,7 @@ import { GENERAL_AGENT_ID, MODEL_EFFORT } from '@latch-code/protocol'
 import { AppError } from '@latch-code/sdk'
 import { canonicalJson, sha256Hex, type AtomicWriteFs } from '@latch-code/core/node-kit'
 import { AgentJournal } from './agent-journal.ts'
-import type { AuditLog } from './audit.ts'
+import type { AuditActor, AuditLog } from './audit.ts'
 import { CUSTOM_AGENT_ID, type AgentActor } from './custom-agents.ts'
 import { nextRun, scheduleSlot, scheduleSchema } from './schedule.ts'
 
@@ -82,7 +82,7 @@ const prompt = z
   .min(1)
   .max(16_000)
   .refine(value => value.trim().length > 0)
-const customAgentId = z.string().regex(CUSTOM_AGENT_ID)
+const customAgentId = z.union([z.string().regex(CUSTOM_AGENT_ID), z.literal(GENERAL_AGENT_ID)])
 const model = z.strictObject({
   providerId: z.string().min(1).max(128),
   model: z.string().min(1).max(256),
@@ -91,6 +91,7 @@ const model = z.strictObject({
 const projectId = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/u)
 const config = z.strictObject({
   name,
+  /** Optional only in records an earlier version wrote, where it meant 通用; the migration writes `general` into those. */
   customAgentId: customAgentId.optional(),
   model: model.optional(),
   projectId: projectId.optional(),
@@ -192,7 +193,9 @@ const stateSchema = z
     if (new Set(state.results.map(item => item.id)).size !== state.results.length)
       ctx.addIssue({ code: 'custom', message: 'Duplicate identity' })
   })
+// Every schedule names its Agent: there is no built-in one to fall back to.
 const createSchema = config.extend({
+  customAgentId,
   requestId: rid,
   enabled: z.boolean().optional(),
   proposalId: z
@@ -202,7 +205,7 @@ const createSchema = config.extend({
 })
 const patchSchema = z.strictObject({
   name: name.optional(),
-  customAgentId: customAgentId.nullable().optional(),
+  customAgentId: customAgentId.optional(),
   model: model.nullable().optional(),
   projectId: projectId.nullable().optional(),
   prompt: prompt.optional(),
@@ -236,6 +239,8 @@ const refusedPause = (error: unknown): AutomationPauseReason =>
 const digest = (value: unknown) => sha256Hex(canonicalJson(value))
 
 export interface AutomationPlan {
+  /** The Agent this runs for; its home is where a run with no project works. */
+  owner: string
   /** Changes with anything a run would receive; a run whose basis differs from what was turned on pauses instead. */
   basis: string
   /** False when the plugins' revisions cannot be trusted across a restart. */
@@ -323,6 +328,8 @@ interface Options {
   exists?(sessionId: string): Promise<boolean>
   /** A result card was recorded or moved; `topics` are the sessions whose conversations show it. */
   resultsChanged?(topics: string[]): void
+  /** While true nothing runs: the Host is still working out which Agent each schedule belongs to.*/
+  hold?: () => boolean
 }
 
 export function automationSummary(value: Automation): AutomationSummary {
@@ -422,7 +429,7 @@ export class Automations {
   runsOf(owner: string): Array<{ automation: Automation; runs: AutomationRun[] }> {
     return this.journal
       .read()
-      .rows.filter(item => (item.automation.customAgentId ?? GENERAL_AGENT_ID) === owner)
+      .rows.filter(item => item.automation.customAgentId === owner)
       .map(item => ({
         automation: item.automation,
         runs: item.ownedSince ? item.runs.filter(run => run.at >= item.ownedSince!) : item.runs,
@@ -454,7 +461,7 @@ export class Automations {
     let next: string | undefined
     let running = 0
     for (const item of this.journal.read().rows) {
-      if (!owners.has(item.automation.customAgentId ?? GENERAL_AGENT_ID)) continue
+      if (!item.automation.customAgentId || !owners.has(item.automation.customAgentId)) continue
       const due = item.automation.enabled && item.automation.state === 'ready' ? item.automation.nextRunAt : undefined
       if (due && (next === undefined || due < next)) next = due
       const run = item.attempt ? item.runs[0] : undefined
@@ -560,6 +567,9 @@ export class Automations {
   }
 
   async create(input: AutomationCreate, actor: AgentActor): Promise<{ value: Automation; audited: boolean }> {
+    // Every schedule names an Agent: with none, Latch has nothing to run it as.
+    if (!(input as { customAgentId?: unknown } | null)?.customAgentId)
+      throw new AppError(400, 'automation-agent-required', '请先选择这个定时任务的 Agent。')
     const data = createSchema.parse(input)
     const { requestId: _, proposalId: __, enabled = true, ...definition } = data
     const result = await this.mutate('create', '', data, actor, state => {
@@ -591,6 +601,8 @@ export class Automations {
   }
 
   async patch(key: string, input: AutomationPatch, actor: AgentActor): Promise<{ value: Automation; audited: boolean }> {
+    if ((input as { customAgentId?: unknown } | null)?.customAgentId === null)
+      throw new AppError(400, 'automation-agent-required', '请先选择这个定时任务的 Agent。')
     const data = patchSchema.parse(input)
     const result = await this.mutate('update', key, data, actor, state => {
       const item = this.find(state, key),
@@ -604,9 +616,8 @@ export class Automations {
         revision: old.revision + 1,
         updatedAt: this.stamp(),
       } as Automation
-      if (agent === null) delete next.customAgentId
-      else if (agent !== undefined) next.customAgentId = agent
-      if ((next.customAgentId ?? null) !== (old.customAgentId ?? null)) item.ownedSince = this.stamp()
+      if (agent !== undefined) next.customAgentId = agent
+      if (next.customAgentId !== old.customAgentId) item.ownedSince = this.stamp()
       if (selected === null) delete next.model
       else if (selected !== undefined) next.model = selected
       if (project === null) delete next.projectId
@@ -779,6 +790,53 @@ export class Automations {
     }
   }
 
+  /**
+   * The migration that keeps 通用 as an ordinary Agent (`CustomAgents.settleGeneral`): every schedule that had no Agent
+   * was 通用's, so it is written down as `general`, and a grant still bound to what 通用 was turned on under is moved to
+   * the same definition under its new shape. A schedule whose basis had already drifted keeps it and pauses as it would
+   * have. Equivalent authority only: the device that turned it on, and what it runs, stay as they were. Idempotent.
+   */
+  async adoptGeneralSchedules(
+    hashes: { before: string; after: string },
+    planOf: (definition: AutomationConfig, definitionHash: string) => AutomationPlan,
+    actor: AuditActor,
+  ): Promise<void> {
+    await this.journal.change(digest(['general-schedules', hashes.before, hashes.after]), digest(hashes), async state => {
+      let changed = false
+      for (const item of state.rows) {
+        if (item.automation.customAgentId !== undefined && item.automation.customAgentId !== GENERAL_AGENT_ID) continue
+        if (item.automation.customAgentId === undefined) {
+          item.automation.customAgentId = GENERAL_AGENT_ID
+          changed = true
+        }
+        if (!item.grant) continue
+        const owned = configOf(item.automation)
+        const unowned = { ...owned, customAgentId: undefined }
+        let before: string
+        let after: string
+        try {
+          // What this schedule was turned on under, told apart only by 通用's definition hash and the Agent now named.
+          before = this.basis(unowned, planOf(owned, hashes.before))
+          after = this.basis(owned, planOf(owned, hashes.after))
+        } catch {
+          // Its plan cannot be worked out now: the grant stays as it was and the next check pauses it.
+          continue
+        }
+        if (item.grant.basis !== before) continue
+        await this.options.audit.append({
+          action: 'automation.changed',
+          actor,
+          target: item.automation.id,
+          detail: { operation: 'update', before: digest(item.grant), after: digest({ deviceId: item.grant.deviceId, basis: after }) },
+        })
+        item.grant.basis = after
+        changed = true
+      }
+      return { value: undefined, changed }
+    })
+    this.options.changed()
+  }
+
   private async rebind(customAgent: string | undefined, actor: AgentActor): Promise<void> {
     for (const item of this.journal.read().rows) {
       if (item.automation.customAgentId !== customAgent || !item.automation.enabled || !item.grant) continue
@@ -819,7 +877,7 @@ export class Automations {
 
   /** Public for deterministic Vitest clocks; production uses the same serialized bounded tick. */
   async tick(): Promise<void> {
-    if (this.running || this.closed) return
+    if (this.running || this.closed || this.options.hold?.()) return
     this.running = true
     try {
       if (this.journal.hasPending()) {

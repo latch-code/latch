@@ -1,7 +1,58 @@
 import Foundation
 
+public enum PhoneWorkPriority: String, CaseIterable, Hashable, Sendable {
+    case high, mid, low
+    public var rank: Int {
+        switch self {
+        case .high: 0
+        case .mid: 1
+        case .low: 2
+        }
+    }
+    public var shortLabel: String {
+        switch self {
+        case .high: "高"
+        case .mid: "中"
+        case .low: "低"
+        }
+    }
+    public var label: String {
+        switch self {
+        case .high: "高优先级"
+        case .mid: "中优先级"
+        case .low: "低优先级"
+        }
+    }
+    public init(raw: String?) {
+        switch raw {
+        case "high": self = .high
+        case "low": self = .low
+        default: self = .mid
+        }
+    }
+}
+
+public struct PhoneWorkOrigin: Equatable, Hashable, Sendable {
+    public let sessionId: String?
+    public let customAgentId: String?
+    public let proposalId: String?
+    public let external: Bool
+
+    public init?(_ value: NativeJSON) {
+        guard case .object = value else { return nil }
+        let session = value["sessionId"].string.flatMap(PhoneWorkItems.session)
+        let agent = value["customAgentId"].string.flatMap { PhoneAgents.validId($0) ? $0 : nil }
+        let proposal = value["proposalId"].string.flatMap { PhoneWorkItems.validProposal($0) ? $0 : nil }
+        let external = value["external"] == .bool(true)
+        guard session != nil || agent != nil || proposal != nil || external else { return nil }
+        sessionId = session; customAgentId = agent; proposalId = proposal; self.external = external
+    }
+}
+
 public enum PhoneWorkGroup: String, CaseIterable, Sendable {
     case attention, running, deliver, todo, done
+    /** Column order matching the desktop/web Kanban board (未开始 -> 等你处理 -> 进行中 -> 可交付 -> 已结束). */
+    public static let boardOrder: [PhoneWorkGroup] = [.todo, .attention, .running, .deliver, .done]
     public var label: String {
         switch self {
         case .attention: "等你处理"
@@ -11,10 +62,31 @@ public enum PhoneWorkGroup: String, CaseIterable, Sendable {
         case .done: "已结束"
         }
     }
+    public var symbol: String {
+        switch self {
+        case .todo: "checklist"
+        case .attention: "exclamationmark.circle"
+        case .running: "play.circle"
+        case .deliver: "checkmark.seal"
+        case .done: "checkmark.circle"
+        }
+    }
 }
 
 public enum PhoneWorkReason: String, Sendable {
     case question, approval, unknown, failed, silent, unrecognized, settled
+    /** Priority order inside 等你处理, matching the desktop board's `REASON_RANK`. */
+    public var rank: Int {
+        switch self {
+        case .approval: 0
+        case .question: 1
+        case .unknown: 2
+        case .failed: 3
+        case .unrecognized: 4
+        case .silent: 5
+        case .settled: 6
+        }
+    }
     public var label: String {
         switch self {
         case .question: "有问题待回答"
@@ -34,8 +106,12 @@ public struct PhoneWorkItemSummary: Equatable, Sendable, Identifiable {
     public let revision: UInt64
     public let threadRevision: UInt64?
     public let updatedAt: Date
+    public let closedAt: Date?
     public let isPrivate: Bool
     public let projectId: String?
+    public let harnessId: String?
+    public let worktree: String?
+    public let hasPrompt: Bool
     public let sessionIds: [String]
     public let group: PhoneWorkGroup?
     public let reason: PhoneWorkReason?
@@ -43,6 +119,8 @@ public struct PhoneWorkItemSummary: Equatable, Sendable, Identifiable {
     public let note: String?
     public let tags: [String]
     public let priority: String?
+    public let priorityLevel: PhoneWorkPriority
+    public let from: PhoneWorkOrigin?
 
     public init?(_ value: NativeJSON) {
         guard let id = value["id"].string, PhoneWorkItems.validItem(id),
@@ -58,7 +136,12 @@ public struct PhoneWorkItemSummary: Equatable, Sendable, Identifiable {
         guard value.object["board"] == nil || group != nil,
               value["board"].object["postId"] == nil || (group == .attention && postId.map(PhoneWorkItems.validPost) == true) else { return nil }
         self.id = id; self.title = title; self.revision = revision; threadRevision = value["threadRevision"].integer
-        updatedAt = at; isPrivate = value["private"] == .bool(true); projectId = PhoneWorkItems.text(value["projectId"], max: 256)
+        updatedAt = at; closedAt = PhoneTime.parse(value["closedAt"])
+        isPrivate = value["private"] == .bool(true); projectId = PhoneWorkItems.text(value["projectId"], max: 256)
+        harnessId = PhoneWorkItems.text(value["harnessId"], max: 128)
+        let wt = value["worktree"].string
+        worktree = (wt == "new" || wt == "project") ? wt : nil
+        hasPrompt = value["hasPrompt"] == .bool(true)
         sessionIds = ids; self.group = group
         reason = value["board"]["reason"].string.flatMap(PhoneWorkReason.init); self.postId = postId
         note = Self.line(value["note"], limit: 140)
@@ -67,14 +150,16 @@ public struct PhoneWorkItemSummary: Equatable, Sendable, Identifiable {
             guard let tag = Self.line($0, limit: 24), seen.insert(tag).inserted else { return nil }
             return tag
         }
-        switch value["priority"].string {
-        case "high": priority = "高优先级"
-        case "low": priority = "低优先级"
-        default: priority = nil
+        priorityLevel = PhoneWorkPriority(raw: value["priority"].string)
+        switch priorityLevel {
+        case .high: priority = "高优先级"
+        case .low: priority = "低优先级"
+        case .mid: priority = nil
         }
+        from = PhoneWorkOrigin(value["from"])
     }
 
-    private static func line(_ value: NativeJSON, limit: Int) -> String? {
+    static func line(_ value: NativeJSON, limit: Int) -> String? {
         guard let raw = PhoneWorkItems.text(value, max: limit) else { return nil }
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !text.unicodeScalars.contains(where: { CharacterSet.newlines.contains($0) }) else { return nil }
@@ -83,8 +168,8 @@ public struct PhoneWorkItemSummary: Equatable, Sendable, Identifiable {
 }
 
 /** The project choices of the visible work items. A missing member summary never implies that it has no project. */
-public struct PhoneWorkList {
-    public enum Project: Hashable {
+public struct PhoneWorkList: Sendable {
+    public enum Project: Hashable, Sendable {
         case unassigned
         case saved(String)
 
@@ -98,7 +183,7 @@ public struct PhoneWorkList {
     private let membersById: [String: (project: Project, updated: Date?)]
     private let rows: [(item: PhoneWorkItemSummary, projects: Set<Project>)]
 
-    public struct Presentation {
+    public struct Presentation: Equatable, Sendable {
         public let project: String?
         public let updatedAt: Date
         public let sessionCount: Int
@@ -459,6 +544,22 @@ public enum PhoneWorkItems {
     public static func supportsCreation(_ snapshot: NativeJSON) -> Bool {
         supported(snapshot) && snapshot["catalog"]["features"]["workItemCreateReceipt"] == .bool(true)
     }
+    public static func supportsProposals(_ snapshot: NativeJSON) -> Bool {
+        snapshot["catalog"]["features"]["workProposals"] == .bool(true)
+    }
+    public static func normalizeTags(_ raw: [String]) -> [String]? {
+        var seen = Set<String>()
+        var out: [String] = []
+        for entry in raw {
+            let trimmed = entry.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty { continue }
+            guard trimmed.unicodeScalars.count <= 24,
+                  !trimmed.unicodeScalars.contains(where: { CharacterSet.newlines.contains($0) || CharacterSet.controlCharacters.contains($0) }) else { return nil }
+            if seen.insert(trimmed).inserted { out.append(trimmed) }
+            guard out.count <= 8 else { return nil }
+        }
+        return out
+    }
     public static func visible(_ snapshot: NativeJSON, privateAllowed: Bool) -> [PhoneWorkItemSummary] {
         guard supported(snapshot) else { return [] }
         var ids = Set<String>()
@@ -508,6 +609,7 @@ public enum PhoneWorkItems {
     }
     static func validItem(_ id: String) -> Bool { LinkBytes.matches(id, "itm_[A-Za-z0-9_-]{22}") }
     static func validPost(_ id: String) -> Bool { LinkBytes.matches(id, "pst_[A-Za-z0-9_-]{22}") }
+    public static func validProposal(_ id: String) -> Bool { LinkBytes.matches(id, "wpp_[A-Za-z0-9_-]{22}") }
     static func session(_ id: String) -> String? { LinkBytes.matches(id, "[A-Za-z0-9_-]{1,160}") ? id : nil }
     static func sha(_ id: String) -> String? { LinkBytes.matches(id, "[0-9a-f]{64}|[0-9a-f]{40}") ? id : nil }
     static func job(_ id: String) -> String? { LinkBytes.matches(id, "[0-9]{1,20}") ? id : nil }

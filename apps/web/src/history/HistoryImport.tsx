@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from 'react'
 import { EyeOff, ListFilter } from 'lucide-react'
 import type {
   AppSnapshot,
-  HistoryImportResult,
   HistoryList,
   HistoryPreview,
   HistoryPreviewMessage,
@@ -39,8 +38,6 @@ import { useBackLayer } from '../hooks/backStack.ts'
 import { basename, relativeTime } from '../format.ts'
 import {
   historyEntry,
-  importAttempt,
-  importOutcome,
   importTargets,
   listFailure,
   listView,
@@ -48,20 +45,18 @@ import {
   rowFolder,
   type HistoryEntry,
   type HistorySource,
-  type ImportAttempt,
-  type ImportOutcome,
   type ImportTarget,
   type ListState,
   type PreviewFailure,
 } from './model.ts'
 import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
+import { closePreview, PendingImport, useImportWrite } from './useImport.tsx'
 
 const COPY = defineCopy(
   {
     back: '返回列表',
     mainFolder: '主文件夹里的会话',
     mainFolderDetail: '只列出在这个项目主文件夹（或它下面）开始的会话，不加载内容。',
-    sourceModels: (value1: string) => `${value1} 只列出它当前模型服务下的会话。`,
     reading: (value1: string) => `正在读取 ${value1} 的会话…`,
     cannotList: '这个 Harness 不能列出已有会话',
     notDeclared: (value1: string) => `${value1} 没有声明列出与加载会话。`,
@@ -75,6 +70,8 @@ const COPY = defineCopy(
     otherFolders: ' 个在项目的其他文件夹里 · 尚未支持',
     extraFolders: ' 个带额外目录的会话未列出',
     noSessions: (value1: string) => `这个项目里没有 ${value1} 会话`,
+    noRecent: (name: string) => `最近读取的 ${name} 会话中没有匹配项`,
+    limited: (shown: number, matched: number) => `找到 ${formatNumber(matched)} 个会话，只显示最近 ${formatNumber(shown)} 个`,
     recent: '最近 ',
     sessionsSuffix: ' 个会话',
     sessionsFrom: (value1: string) => `${value1} 的会话`,
@@ -96,12 +93,11 @@ const COPY = defineCopy(
     maybeInUse: (value1: string) => `${value1} 不报告会话是否正在别处使用，Latch 看不出来。`,
     earlierHidden: '更早的消息没有显示',
     lastMessages: '最后的消息',
-    unconfirmed: '结果未确认',
     expired: '预览已过期，请重新打开',
     reopen: '重新打开',
-    importing: '正在接入',
     connect: '接入',
     continueWith: '继续用',
+    pickAgain: '请重新选择 Harness',
     rebuild: '按文字重建',
     rebuildTitle: '按文字重建，不是原样恢复',
     rebuildVisible: ' 只看到对话文字，看不到工具结果、思考和 ',
@@ -113,7 +109,6 @@ const COPY = defineCopy(
     back: 'Back to list',
     mainFolder: 'Sessions in the main folder',
     mainFolderDetail: 'Lists sessions started in this project’s main folder or a subfolder. Session contents are not loaded.',
-    sourceModels: (value1: string) => `${value1} lists sessions for its current model service only.`,
     reading: (value1: string) => `Reading sessions from ${value1}…`,
     cannotList: 'This Harness cannot list existing sessions',
     notDeclared: (value1: string) => `${value1} has not declared session listing and loading support.`,
@@ -127,6 +122,8 @@ const COPY = defineCopy(
     otherFolders: ' are in other project folders · Support pending',
     extraFolders: ' sessions with extra folders are not listed',
     noSessions: (value1: string) => `No ${value1} sessions in this project`,
+    noRecent: (name: string) => `No matches among the recent ${name} sessions checked`,
+    limited: (shown: number, matched: number) => `Showing the latest ${formatNumber(shown)} of ${formatNumber(matched)} matching sessions`,
     recent: 'Recent ',
     sessionsSuffix: ' sessions',
     sessionsFrom: (value1: string) => `${value1} sessions`,
@@ -148,12 +145,11 @@ const COPY = defineCopy(
     maybeInUse: (value1: string) => `${value1} does not report whether the session is open elsewhere.`,
     earlierHidden: 'Earlier messages are not shown',
     lastMessages: 'Latest messages',
-    unconfirmed: 'Outcome unconfirmed',
     expired: 'The preview expired. Open it again.',
     reopen: 'Reopen',
-    importing: 'Importing',
     connect: 'Import',
     continueWith: 'Continue with',
+    pickAgain: 'Choose a Harness again',
     rebuild: 'Rebuild from text',
     rebuildTitle: 'Rebuild from text',
     rebuildVisible: ' receives the conversation text. Tool results, reasoning and the compacted history from ',
@@ -167,7 +163,6 @@ const COPY = defineCopy(
 /** The bound of a listing (500 sessions or 20 seconds) and of a load (60 seconds), each with the process's start. */
 const LIST_TIMEOUT = 45_000
 const PREVIEW_TIMEOUT = 90_000
-const IMPORT_TIMEOUT = 90_000
 
 /**
  * Under the new session's input: 「接入已有会话」 when the project has a Harness that lists its sessions. A device that may
@@ -206,22 +201,34 @@ export function HistoryImportEntry({
   onOpen: (taskId: string) => void
   showCount?: boolean
 }) {
-  const [open, setOpen] = useState(false)
+  const [sourceId, setSourceId] = useState<string>()
   const entry = historyEntry(snapshot, workspaceId)
   const project = snapshot.catalog?.workspaces.find(item => item.id === workspaceId)
+  const source = entry.kind === 'open' ? entry.sources.find(item => item.harnessId === sourceId) : undefined
+  // Never open a different Harness automatically if the selected one drops out of the catalog.
+  if (sourceId && !source) setSourceId(undefined)
   return (
     <>
-      <HistoryEntryButton entry={entry} computer={computerName(snapshot.hostName)} onOpen={() => setOpen(true)} />
-      {open && entry.kind === 'open' && project && snapshot.catalog && (
+      <HistoryEntryButton
+        entry={entry}
+        computer={computerName(snapshot.hostName)}
+        onOpen={() => {
+          if (entry.kind === 'open') setSourceId(entry.sources[0]?.harnessId)
+        }}
+      />
+      {sourceId && source && entry.kind === 'open' && project && snapshot.catalog && (
         <HistoryImportDialog
+          key={JSON.stringify([snapshot.instanceId, project.id, source.harnessId])}
+          source={source}
+          onSource={setSourceId}
           phone={phone}
           catalog={snapshot.catalog}
           project={project}
           sources={entry.sources}
           showCount={showCount}
-          onClose={() => setOpen(false)}
+          onClose={() => setSourceId(undefined)}
           onOpen={taskId => {
-            setOpen(false)
+            setSourceId(undefined)
             onOpen(taskId)
           }}
         />
@@ -234,8 +241,6 @@ type Level = { kind: 'list' } | { kind: 'preview'; row: HistoryRow }
 
 type PreviewState = { kind: 'loading' } | { kind: 'ready'; preview: HistoryPreview } | { kind: 'failed'; failure: PreviewFailure }
 
-type ImportState = { kind: 'idle' } | { kind: 'sending' } | Exclude<ImportOutcome, { kind: 'open' }>
-
 /**
  * 接入已有会话: the project's sessions a Harness had before Latch, newest first; a row opens a read-only preview of its last
  * messages, and 接入 brings it in, continued by the same Harness or rebuilt as text in another. A dialog on wider screens,
@@ -246,6 +251,8 @@ function HistoryImportDialog({
   catalog,
   project,
   sources,
+  source,
+  onSource,
   showCount,
   onClose,
   onOpen,
@@ -254,14 +261,16 @@ function HistoryImportDialog({
   catalog: HostCatalog
   project: WorkspaceInfo
   sources: HistorySource[]
+  source: HistorySource
+  onSource: (id: string) => void
   showCount: boolean
   onClose: () => void
   /** A session brought in now or before: open it. */
   onOpen: (taskId: string) => void
 }) {
-  const [sourceId, setSourceId] = useState(sources[0]!.harnessId)
-  const source = sources.find(item => item.harnessId === sourceId) ?? sources[0]!
+  const sourceId = source.harnessId
   const [level, setLevel] = useState<Level>({ kind: 'list' })
+  const write = useImportWrite(onOpen, 'list', level.kind)
   const [list, setList] = useState<ListState>({ kind: 'loading' })
   const [listNonce, setListNonce] = useState(0)
   const listRef = useRef<HTMLDivElement>(null)
@@ -315,13 +324,14 @@ function HistoryImportDialog({
       />
       {level.kind === 'list' ? (
         <div className="history-level" ref={listRef} data-level="list">
-          <ScopeLine project={project} sources={sources} source={source} onSource={setSourceId} />
+          <ScopeLine project={project} sources={sources} source={source} onSource={onSource} />
           <ListBody
             state={list}
             source={source}
             project={project}
             catalog={catalog}
             showCount={showCount}
+            held={write.pending?.request.kind === 'preview' && !write.pending.sending}
             onRetry={() => setListNonce(nonce => nonce + 1)}
             onRow={row => {
               lastRow.current = row.handle
@@ -329,14 +339,34 @@ function HistoryImportDialog({
               else setLevel({ kind: 'preview', row })
             }}
           />
+          <PendingImport write={write} catalog={catalog} />
+          {write.failure && (
+            <footer className="history-footer">
+              <span className="history-result" data-tint="err" role="alert">
+                {write.failure.kind === 'busy'
+                  ? HISTORY_COPY.busy
+                  : write.failure.kind === 'expired'
+                    ? COPY.expired
+                    : write.failure.message}
+              </span>
+            </footer>
+          )}
         </div>
       ) : (
         <PreviewLevel
           key={level.row.handle}
           row={level.row}
+          projectId={project.id}
           source={source}
           catalog={catalog}
           onOpen={onOpen}
+          onImported={taskId =>
+            setList(previous => {
+              if (previous.kind !== 'ready') return previous
+              const rows = previous.list.rows.map(row => (row.handle === level.row.handle ? { ...row, importedTaskId: taskId } : row))
+              return { kind: 'ready', list: { ...previous.list, rows } }
+            })
+          }
           onExpired={() => {
             setLevel({ kind: 'list' })
             setListNonce(nonce => nonce + 1)
@@ -381,8 +411,6 @@ function ScopeLine({
       )}
       <Hint lead={<Icon icon={ListFilter} size={12} />} label={COPY.mainFolder}>
         {COPY.mainFolderDetail}
-        {/* Codex's own listing is of its current model provider; no other Harness that lists has such a limit. */}
-        {source.mark === 'codex' && COPY.sourceModels(source.label)}
       </Hint>
     </div>
   )
@@ -394,6 +422,7 @@ function ListBody({
   project,
   catalog,
   showCount,
+  held,
   onRetry,
   onRow,
 }: {
@@ -402,6 +431,7 @@ function ListBody({
   project: WorkspaceInfo
   catalog: HostCatalog
   showCount: boolean
+  held: boolean
   onRetry: () => void
   onRow: (row: HistoryRow) => void
 }) {
@@ -475,7 +505,11 @@ function ListBody({
   if (view.kind === 'empty')
     return (
       <div className="history-list">
-        <EmptyState className="history-state" title={COPY.noSessions(source.label)} />
+        <EmptyState
+          className="history-state"
+          title={view.truncated ? COPY.noRecent(source.label) : COPY.noSessions(source.label)}
+          description={view.truncated ? COPY.recentOnly : undefined}
+        />
         {others}
         {withheld}
       </div>
@@ -483,12 +517,16 @@ function ListBody({
   const primary = basename(project.folders?.[0]?.path ?? project.path)
   return (
     <div className="history-list">
-      {showCount && (
-        <p className="history-others">
-          {view.truncated ? COPY.recent : ''}
-          {view.rows.length}
-          {COPY.sessionsSuffix}
-        </p>
+      {view.matched ? (
+        <p className="history-others">{COPY.limited(view.rows.length, view.matched)}</p>
+      ) : (
+        showCount && (
+          <p className="history-others">
+            {view.truncated ? COPY.recent : ''}
+            {view.rows.length}
+            {COPY.sessionsSuffix}
+          </p>
+        )
       )}
       <ul aria-label={COPY.sessionsFrom(source.label)}>
         {view.rows.map(row => (
@@ -498,6 +536,7 @@ function ListBody({
               className="history-row"
               data-handle={row.handle}
               data-imported={row.importedTaskId ? '' : undefined}
+              disabled={held && !row.importedTaskId}
               onClick={() => onRow(row)}>
               <span className="history-row-title">
                 <VisibleText text={row.title} />
@@ -557,25 +596,28 @@ function PreviewMessage({ message }: { message: HistoryPreviewMessage }) {
 
 function PreviewLevel({
   row,
+  projectId,
   source,
   catalog,
   onOpen,
+  onImported,
   onExpired,
 }: {
   row: HistoryRow
+  projectId: string
   source: HistorySource
   catalog: HostCatalog
   onOpen: (taskId: string) => void
+  onImported: (taskId: string) => void
   onExpired: () => void
 }) {
   const [state, setState] = useState<PreviewState>({ kind: 'loading' })
   const [nonce, setNonce] = useState(0)
   const targets = importTargets(catalog, source.harnessId)
   const [targetId, setTargetId] = useState(source.harnessId)
-  const target = targets.find(item => item.harnessId === targetId) ?? targets[0]
-  const [importing, setImporting] = useState<ImportState>({ kind: 'idle' })
-  const attempt = useRef<ImportAttempt | null>(null)
-  const imported = useRef(false)
+  const target = targets.find(item => item.harnessId === targetId)
+  const write = useImportWrite(onOpen, 'preview', state.kind === 'ready' ? state.preview.previewId : row.handle, onImported)
+  const { failure } = write
 
   useEffect(() => {
     const controller = new AbortController()
@@ -589,7 +631,7 @@ function PreviewLevel({
     }).then(
       preview => {
         opened = preview.previewId
-        if (controller.signal.aborted) close(preview.previewId)
+        if (controller.signal.aborted) closePreview(preview.previewId)
         else setState({ kind: 'ready', preview })
       },
       (error: unknown) => {
@@ -602,35 +644,9 @@ function PreviewLevel({
     return () => {
       controller.abort()
       // The Host holds the session open while a preview lasts; an import closes it there itself.
-      if (opened && !imported.current) close(opened)
+      if (opened && !write.holds(opened)) closePreview(opened)
     }
   }, [row.handle, nonce])
-
-  const send = async (previewId: string) => {
-    if (!target) return
-    const sent = importAttempt(attempt.current, previewId, target.harnessId)
-    attempt.current = sent
-    setImporting({ kind: 'sending' })
-    try {
-      const result = await api<HistoryImportResult>('history/imports', {
-        method: 'POST',
-        body: { requestId: sent.requestId, previewId: sent.source, harnessId: sent.harnessId },
-        timeoutMs: IMPORT_TIMEOUT,
-      })
-      imported.current = true
-      onOpen(result.taskId)
-    } catch (error) {
-      const outcome = importOutcome(error)
-      if (outcome.kind === 'open') {
-        // Brought in by another request: the Host left this preview open, so leaving closes it.
-        onOpen(outcome.taskId)
-        return
-      }
-      // Only an unanswered request is sent again as it was; anything the Host refused starts afresh.
-      if (outcome.kind !== 'unknown') attempt.current = null
-      setImporting(outcome)
-    }
-  }
 
   if (state.kind === 'loading')
     return (
@@ -669,7 +685,6 @@ function PreviewLevel({
       </div>
     )
   const { preview } = state
-  const busy = importing.kind === 'sending'
   return (
     <div className="history-level" data-level="preview">
       <div className="history-preview">
@@ -690,39 +705,42 @@ function PreviewLevel({
           ))}
         </ol>
       </div>
-      <footer className="history-footer">
-        <TargetChoice
-          targets={targets}
-          target={target}
-          sourceLabel={source.label}
-          disabled={busy}
-          onChange={value => {
-            setTargetId(value)
-            setImporting({ kind: 'idle' })
-          }}
-        />
-        <div className="history-actions">
-          {importing.kind === 'unknown' && (
-            <span className="history-result" data-tint="warn" role="status">
-              {COPY.unconfirmed}
-            </span>
-          )}
-          {(importing.kind === 'failed' || importing.kind === 'busy' || importing.kind === 'expired') && (
-            <span className="history-result" data-tint="err" role="alert">
-              {importing.kind === 'busy' ? HISTORY_COPY.busy : importing.kind === 'expired' ? COPY.expired : importing.message}
-            </span>
-          )}
-          {importing.kind === 'expired' ? (
-            <Button variant="primary" icon={RefreshGlyph} onClick={onExpired}>
-              {COPY.reopen}
-            </Button>
-          ) : (
-            <Button variant="primary" loading={busy} disabled={!target} onClick={() => void send(preview.previewId)}>
-              {busy ? COPY.importing : importing.kind === 'unknown' ? COPY.retry : COPY.connect}
-            </Button>
-          )}
-        </div>
-      </footer>
+      {write.pending && <PendingImport write={write} catalog={catalog} />}
+      {(!write.pending || !write.canResume) && (
+        <footer className="history-footer">
+          <TargetChoice
+            targets={targets}
+            target={target}
+            sourceLabel={source.label}
+            disabled={!!write.pending}
+            onChange={value => {
+              setTargetId(value)
+              write.clearFailure()
+            }}
+          />
+          <div className="history-actions">
+            {failure && (
+              <span className="history-result" data-tint="err" role="alert">
+                {failure.kind === 'busy' ? HISTORY_COPY.busy : failure.kind === 'expired' ? COPY.expired : failure.message}
+              </span>
+            )}
+            {failure?.kind === 'expired' ? (
+              <Button variant="primary" icon={RefreshGlyph} onClick={onExpired}>
+                {COPY.reopen}
+              </Button>
+            ) : (
+              <Button
+                variant="primary"
+                disabled={!target || !!write.pending}
+                onClick={() =>
+                  target && write.start({ kind: 'preview', projectId, from: source.harnessId }, preview.previewId, target.harnessId)
+                }>
+                {COPY.connect}
+              </Button>
+            )}
+          </div>
+        </footer>
+      )}
     </div>
   )
 }
@@ -748,9 +766,10 @@ export function TargetChoice({
     <>
       <div className="history-target">
         <span className="history-target-label">{COPY.continueWith}</span>
-        {targets.length > 1 ? (
+        {targets.length > 1 || !target ? (
           <ValuePicker
             label={COPY.continueWith}
+            placeholder={COPY.pickAgain}
             value={target?.harnessId}
             disabled={disabled}
             options={targets.map(item => ({
@@ -770,7 +789,7 @@ export function TargetChoice({
           </span>
         )}
       </div>
-      {target?.mode === 'text' ? (
+      {!target ? null : target.mode === 'text' ? (
         <div className="history-mode" data-tint="warn">
           <Hint lead={<Icon icon={WarningGlyph} size={12} />} label={COPY.rebuildTitle}>
             {target.label}
@@ -788,8 +807,4 @@ export function TargetChoice({
       )}
     </>
   )
-}
-
-function close(previewId: string): void {
-  void api(`history/previews/${previewId}`, { method: 'DELETE' }).catch(() => {})
 }

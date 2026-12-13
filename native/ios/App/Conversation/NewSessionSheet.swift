@@ -28,8 +28,11 @@ struct NewSessionSheet: View {
     @State private var slashSpace: CGFloat = 198
     @State private var modelPicker = false
     @State private var modelQuery = ""
+    /** Model groups folded on the model page, kept while the sheet is open. */
+    @State private var foldedModels: Set<String> = []
     @State private var openedHost: UUID?
     @State private var openedContent: UUID?
+    @State private var initialized = false
     @State private var delivered = false
     @State private var draftCommandResult: (key: String, catalogue: NativeJSON?)?
     @State private var readingDraftCatalogue: String?
@@ -123,6 +126,14 @@ struct NewSessionSheet: View {
     private var shownModel: PhoneModelChoice? { plan.map { $0.choice.model ?? $0.forwarded } ?? choice.model }
     private var harness: NativeJSON { catalog["harnesses"].array.first { $0["id"].string == choice.harnessId } ?? .null }
     private var nativeModel: PhoneConfigPick? { plan?.pick(.model) ?? choice.ownModel }
+    /** 权限 as this device may choose it: Latch 内置's levels follow the approvals it holds. */
+    private var permission: PhoneStartPermission {
+        var base = choice
+        if fork != nil { base.permission = nil }
+        let carried = fork == nil ? nil : fork?.plan(catalog, source: source, choice: base, picked: picked).pick(.permission)?.value
+        return PhoneStart.permission(catalog, choice: choice, carried: carried, own: fork == nil,
+            standard: model.canApproveStandard, elevated: model.canApproveElevated)
+    }
     private var canPickModel: Bool {
         if PhoneStart.usesServices(harness) { return !PhoneStart.models(catalog).isEmpty }
         return otherAccounts || choice.ownModel != nil || harness["catalogueRead"] != .null || !PhoneStart.ownModels(harness).isEmpty
@@ -148,6 +159,14 @@ struct NewSessionSheet: View {
         bodyOpen && (fork == nil ? model.canRun : model.canFork) && !starting && !slash.composing
             && importing == nil && !modelPicker && attachSource == nil
     }
+    private var supportsAutoTeam: Bool {
+        fork == nil && PhoneAutoTeam.supports(model.snapshot, harnessId: choice.harnessId, mode: choice.workspaceId == nil ? "chat" : "agent")
+            && PhoneAutoTeam.supportsProject(model.snapshot, workspaceId: choice.workspaceId)
+    }
+    private var canStartWithAutoTeam: Bool {
+        supportsAutoTeam && canStart && !phonePromptTrim(prompt).isEmpty && PhoneSlash.actionOf(prompt) == nil
+            && model.tray(attachKey).isEmpty && mentions.references.isEmpty && !prompt.contains("[conversation-ref:")
+    }
     var body: some View {
         NavigationStack {
             VStack(spacing: 12) {
@@ -160,12 +179,14 @@ struct NewSessionSheet: View {
                     Divider().overlay(PhoneTheme.line)
                     thinkingRow
                     Divider().overlay(PhoneTheme.line)
-                    row("权限") { HStack(spacing: 6) { Image(systemName: "shield").font(.system(size: 13)); Text(plan?.pick(.permission)?.name ?? "先问你") }.foregroundStyle(PhoneTheme.ink2) }
+                    permissionRow
                 }
                 .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 16))
                 .overlay(RoundedRectangle(cornerRadius: 16).stroke(PhoneTheme.line))
-                Text(blocker ?? fork?.origin ?? "开始后可以换权限。").font(PhoneTheme.caption).foregroundStyle(blocker == nil ? PhoneTheme.muted : PhoneTheme.amber)
-                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 4)
+                if let note = blocker ?? fork?.origin {
+                    Text(note).font(PhoneTheme.caption).foregroundStyle(blocker == nil ? PhoneTheme.muted : PhoneTheme.amber)
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 4)
+                }
                 // What the fork could not keep from its source, in the web's words.
                 ForEach(plan?.missed ?? [], id: \.self) { line in
                     Text(line).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).fixedSize(horizontal: false, vertical: true)
@@ -184,6 +205,12 @@ struct NewSessionSheet: View {
                 }
                 DictationInputSurface(dictation: dictation, focused: $focused, inSheet: true) {
                     ComposerMenu(key: attaches ? attachKey : nil, harness: harness, selection: attachSelection, source: $attachSource) {
+                        if supportsAutoTeam {
+                            AutoTeamComposerAction(available: [], canSend: canStartWithAutoTeam,
+                                canAllowEdits: PhoneAutoTeam.allowsEdits(model.snapshot), chosen: .constant([])) { edits in
+                                start(autoTeam: true, autoTeamEdits: edits)
+                            }
+                        }
                         SlashMenuItem(slash: slash, text: $prompt, focused: $focused, context: slashContext)
                         DictationLanguageMenu()
                     }
@@ -230,13 +257,21 @@ struct NewSessionSheet: View {
             .navigationTitle(fork == nil ? "新会话" : "从这里分叉").navigationBarTitleDisplayMode(.inline)
             .navigationDestination(isPresented: $modelPicker) {
                 if PhoneStart.usesServices(harness) {
-                    ModelList(models: PhoneStart.models(catalog), chosen: Binding(get: { shownModel }, set: { choice.model = $0; picked = fork == nil ? nil : $0 }), initialQuery: modelQuery)
+                    ModelList(models: PhoneStart.models(catalog), chosen: Binding(get: { shownModel }, set: { next in
+                        let resolved = next.map { PhoneStart.switchServiceModel(catalog, from: shownModel, to: $0) }
+                        choice.model = resolved
+                        picked = fork == nil ? nil : resolved
+                    }), initialQuery: modelQuery, folded: $foldedModels)
                 } else if let id = choice.harnessId {
-                    HarnessModelList(harnessId: id, initialQuery: modelQuery, selected: choice.ownModel,
+                    HarnessModelList(harnessId: id, initialQuery: modelQuery, selected: choice.ownModel, folded: $foldedModels,
                         defaultLabel: defaultExternalModelLabel, chooseAccount: { changeHarness($0) }) { pick in
                         choice.ownModel = pick
                         choice.model = pick == nil && fork == nil
                             ? PhoneStart.newSessionModel(catalog, harnessId: id, workspaceId: choice.workspaceId) : nil
+                        if let currentThinking = choice.ownThinking,
+                           !PhoneStart.ownThinking(harness, model: pick).contains(where: { $0.configId == currentThinking.configId && $0.value == currentThinking.value }) {
+                            choice.ownThinking = nil
+                        }
                     }.id(id)
                 }
             }
@@ -244,7 +279,7 @@ struct NewSessionSheet: View {
                 ToolbarItem(placement: .cancellationAction) { Button("取消", systemImage: "xmark") { dismiss() }.labelStyle(.iconOnly) }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(PhoneSlash.actionOf(prompt) == nil ? "开始" : "打开") { start() }
-                        .buttonStyle(PhoneActionStyle(.primary)).disabled(!canStart)
+                        .toolbarConfirm(enabled: canStart)
                 }
             }
         }
@@ -253,7 +288,9 @@ struct NewSessionSheet: View {
                 choice.model = PhoneStart.newSessionModel(catalog, harnessId: choice.harnessId, workspaceId: new)
             }
         }
-        .onChange(of: prompt) { _, value in slash.changed(value) }
+        .onChange(of: prompt) { _, value in slash.changed(value); holdTyped(value) }
+        // A start that did not go leaves its text in the sheet; it is held again from there.
+        .onChange(of: starting) { _, now in if !now { holdTyped(prompt) } }
         .onChange(of: model.contentGeneration) { _, _ in dictation.cancel() }
         .onChange(of: model.privateSnapshot.epoch) { _, _ in
             dictation.cancel()
@@ -261,7 +298,7 @@ struct NewSessionSheet: View {
             askedDraftCatalogue = []; declinedDraftCatalogue = []; askedThinkingModels = []
             if !model.hasContentWindow || model.generation != openedHost { modelPicker = false }
         }
-        .onChange(of: mentions.context) { _, _ in mentionState.clear() }
+        .onChange(of: mentions.context) { _, _ in mentionState.clearSearch() }
         .task(id: slashRead) { await slash.load(model, key: slashRead) }
         .task(id: draftCatalogueReadKey) {
             guard let (observation, kind) = draftCatalogueRead, let key = draftCatalogueReadKey,
@@ -299,32 +336,43 @@ struct NewSessionSheet: View {
         .modifier(AttachSupport(key: attaches ? attachKey : nil, selection: attachSelection, harness: harness, source: $attachSource))
         // Not delivered, for certain: the text comes back into the sheet.
         .onChange(of: model.returnedText[attachKey]) { _, value in if let value { prompt = PhonePending.joined(prompt, value); model.returnedText[attachKey] = nil } }
-        // Closing the sheet lets go of what was attached here; the Host's drafts go too.
-        // Only a real dismiss lets go: not while starting or opening the window for it, an unconfirmed start, or 接入已有会话 over it.
+        // Keep unsent text and attachments when dismissing the sheet within the same host & content window.
         .onDisappear {
             dictation.cancel()
-            slash.clear(); mentionState.clear(); draftCommandResult = nil; readingDraftCatalogue = nil
-            if !delivered, model.generation == openedHost, model.privateSnapshot.epoch == openedContent,
-               model.verifiedUntil.map({ $0 > Date() }) == true { model.holdDraft(prompt, for: draftKey) }
-            if PhoneAttachments.dropsOnClose(key: attachKey, pending: model.pending, starting: starting, verifying: model.verifying, covered: importing != nil) {
+            slash.clear(); mentionState.clearSearch(); draftCommandResult = nil; readingDraftCatalogue = nil
+            let sameWindow = model.generation == openedHost && model.privateSnapshot.epoch == openedContent
+                && model.verifiedUntil.map({ $0 > Date() }) == true
+            if !delivered, !starting, sameWindow { model.holdDraft(prompt, for: draftKey) }
+            if !sameWindow, PhoneAttachments.dropsOnClose(key: attachKey, pending: model.pending, starting: starting, verifying: model.verifying, covered: importing != nil) {
                 model.dropAttachments(attachKey)
             }
         }
         .presentationDetents([.height(height), .large])
         .presentationDragIndicator(.visible)
         .onAppear {
+            guard !initialized else { return }
+            initialized = true
             openedHost = model.generation; openedContent = model.privateSnapshot.epoch
             if let fork {
                 let source = model.detail["summary"]["id"].string == fork.taskId ? model.detail["summary"] : model.summary(of: fork.taskId)
                 choice = fork.choice(catalog, source: source); if prompt.isEmpty { prompt = PhoneForkDraft.prompt }
             } else { choice = initialChoice ?? PhoneStart.defaults(catalog) }
-            if let initialPrompt { prompt = initialPrompt }
+            if let initialPrompt { _ = model.takeDraft(for: draftKey); prompt = initialPrompt }
             else if let held = model.takeDraft(for: draftKey) { prompt = held }
             #if LATCH_SCREENS
             if model.staged, ScreensStage.importing, fork == nil { importing = HistoryScope(model.snapshot, workspaceId: choice.workspaceId) }
             if model.staged, ScreensStage.scene == "account-models" {
                 modelQuery = "work-fast"
                 modelPicker = true
+            }
+            if model.staged, ScreensStage.scene.hasPrefix("start-") {
+                switch ScreensStage.scene {
+                case "start-ready": prompt = "整理这周的发布说明"
+                case "start-permission":
+                    choice.harnessId = "codex"; choice.permission = "read-only"; prompt = "整理这周的发布说明"
+                case "start-models": foldedModels = [ModelGroupHeading.key(provider: "openrouter")]; modelPicker = true
+                default: break
+                }
             }
             if model.staged, ScreensStage.scene == "account-thinking" {
                 choice.ownModel = PhoneStart.ownModels(harness).first { $0.value == "work-fast" }
@@ -333,7 +381,8 @@ struct NewSessionSheet: View {
             #endif
         }
     }
-    private func start() {
+    private func start(autoTeam: Bool = false, autoTeamEdits: Bool = false) {
+        guard !autoTeam || canStartWithAutoTeam else { return }
         guard canStart, !slash.composing else { return }
         dictation.cancel()
         switch PhoneSlash.action(prompt, context: slashContext) {
@@ -344,8 +393,14 @@ struct NewSessionSheet: View {
             modelQuery = argument; modelPicker = true; prompt = ""; slash.clear(); return
         }
         starting = true
+        // The text on its way is no longer an unsent draft: a lock meanwhile must not seal it into the vault.
+        model.clearHeldDraft(for: draftKey)
         let refs = mentions.references
-        let text = phonePromptTrim(prompt), chosen = choice, source = fork, forkPlan = plan
+        // Only a mode this device may still choose goes with the start; one it may no longer is left to the Harness's default.
+        var sending = choice
+        sending.permission = permission.chosen
+        let text = phonePromptTrim(prompt), chosen = sending, source = fork
+        let forkPlan = fork?.plan(catalog, source: self.source, choice: sending, picked: picked)
         let host = model.generation, content = model.privateSnapshot.epoch, reading = model.contentGeneration
         Task {
             let submission = UUID()
@@ -360,13 +415,28 @@ struct NewSessionSheet: View {
             }
             let started: Bool
             if let source { started = if let forkPlan { await model.startFork(source, plan: forkPlan, prompt: text, fileRefs: refs) } else { false } }
-            else { started = await model.start(chosen, prompt: text, attachments: ids, fileRefs: refs) }
-            if started { mentionState.clear() }
+            else { started = await model.start(chosen, prompt: text, attachments: ids, fileRefs: refs, autoTeam: autoTeam, autoTeamEdits: autoTeamEdits) }
+            if started {
+                mentionState.clear()
+                model.clearHeldMentions(for: draftKey)
+                model.clearHeldDraft(for: draftKey)
+                prompt = ""
+            }
             delivered = started
             model.endAttachmentSend(attachKey, owner: submission)
             starting = false
             if started, model.pending.isEmpty { dismiss() }
         }
+    }
+    /**
+     * The text goes to the held drafts as it is typed, not only when the sheet goes: locking the phone seals the held
+     * drafts into this computer's vault and ends the window before the sheet disappears, so a first draft typed just
+     * before a lock is kept too. Only for the window the sheet opened in, and never while a start is on its way.
+     */
+    private func holdTyped(_ value: String) {
+        guard initialized, !delivered, !starting, model.generation == openedHost, model.privateSnapshot.epoch == openedContent,
+              model.verifiedUntil.map({ $0 > Date() }) == true else { return }
+        model.holdDraft(value, for: draftKey)
     }
     private var slashKeys: [String] {
         var keys = mentions.keys + (canStart ? ["submit"] : [])
@@ -470,11 +540,32 @@ struct NewSessionSheet: View {
         }
     }
     @ViewBuilder private var thinkingRow: some View {
-        let native = !PhoneStart.usesServices(harness) && choice.model == nil && plan?.forwarded == nil
+        let usesService = PhoneStart.usesServices(harness)
+        let serviceEfforts = usesService ? PhoneStart.serviceThinking(catalog, model: shownModel) : []
+        let native = !usesService && choice.model == nil && plan?.forwarded == nil
         let options = native ? PhoneStart.ownThinking(harness, model: nativeModel) : []
         let selected = options.first { $0.configId == choice.ownThinking?.configId && $0.value == choice.ownThinking?.value }
         let name = selected?.name ?? plan?.thinkingWords ?? "模型默认"
-        if !options.isEmpty {
+        if usesService, let activeModel = shownModel, !serviceEfforts.isEmpty {
+            let currentEffort = activeModel.effort.flatMap { serviceEfforts.contains($0) ? $0 : nil }
+            let effortLabel = currentEffort.map(PhoneStart.serviceThinkingLabel) ?? "模型默认"
+            Menu {
+                Button {
+                    let next = activeModel.withEffort(nil)
+                    choice.model = next
+                    if fork != nil { picked = next }
+                } label: { menuLabel("模型默认", line: nil, on: currentEffort == nil) }
+                ForEach(serviceEfforts, id: \.self) { effort in
+                    Button {
+                        let next = activeModel.withEffort(effort)
+                        choice.model = next
+                        if fork != nil { picked = next }
+                    } label: { menuLabel(PhoneStart.serviceThinkingLabel(effort), line: nil, on: currentEffort == effort) }
+                }
+            } label: {
+                row("思考") { HStack(spacing: 6) { Text(effortLabel).foregroundStyle(PhoneTheme.ink2); updown } }
+            }
+        } else if !options.isEmpty {
             Menu {
                 Button { choice.ownThinking = nil } label: {
                     menuLabel(fork == nil ? "模型默认" : "沿用分叉设置", line: nil, on: selected == nil)
@@ -505,18 +596,43 @@ struct NewSessionSheet: View {
             row("思考") { Text(name).foregroundStyle(plan?.thinkingWords == nil ? PhoneTheme.muted : PhoneTheme.ink2) }
         }
     }
+    @ViewBuilder private var permissionRow: some View {
+        let view = permission
+        let face = HStack(spacing: 6) {
+            Image(systemName: view.amber ? "exclamationmark.shield" : "shield").font(.system(size: 13))
+            Text(view.label)
+        }.foregroundStyle(view.amber ? PhoneTheme.amber : view.control == nil ? PhoneTheme.muted : PhoneTheme.ink2)
+        if let control = view.control {
+            Menu {
+                let main = control.rows.filter { !$0.more }, more = control.rows.filter(\.more)
+                Section(view.ownSetting ?? "") { ForEach(main) { permissionItem($0, view: view) } }
+                if !more.isEmpty { Menu("更多") { ForEach(more) { permissionItem($0, view: view) } } }
+            } label: { row("权限") { HStack(spacing: 6) { face; updown } } }
+                .accessibilityLabel("权限 · " + view.label)
+        } else {
+            row("权限") { face }
+        }
+    }
+    private func permissionItem(_ item: PhoneConfigRow, view: PhoneStartPermission) -> some View {
+        // A mode the Harness's own policy forbids stays listed with its reason; keep available options concise.
+        let reason = item.current ? nil : view.unavailable[item.value]
+        return Button { choice.permission = item.value } label: {
+            menuLabel(item.name, line: reason, on: item.current)
+        }.disabled(reason != nil)
+    }
     @ViewBuilder private func menuLabel(_ name: String, line: String?, on: Bool) -> some View {
         if on { Label(line.map { name + " · " + $0 } ?? name, systemImage: "checkmark") }
         else { Text(line.map { name + " · " + $0 } ?? name) }
     }
 }
 
-private struct HarnessModelList: View {
+struct HarnessModelList: View {
     @EnvironmentObject private var model: PhoneModel
     @Environment(\.dismiss) private var dismiss
     let harnessId: String
     let initialQuery: String
     let selected: PhoneConfigPick?
+    @Binding var folded: Set<String>
     let defaultLabel: String
     let chooseAccount: (String) -> Void
     let choose: (PhoneConfigPick?) -> Void
@@ -539,13 +655,24 @@ private struct HarnessModelList: View {
                     ForEach(accounts, id: \.id) { account in Text(PhoneStart.engineName(account)).tag(account.id) }
                 }
             }
-            Section(accounts.count > 1 ? "" : PhoneStart.engineName(harness)) {
-                if query.isEmpty { option("默认 · " + defaultLabel, pick: nil) }
-                ForEach(matching, id: \.value) { pick in
-                    option(pick.name, pick: pick)
+            let key = ModelGroupHeading.key(harness: harnessId)
+            // With several accounts the account row already names this group, so it stays open without a heading.
+            let titled = accounts.count <= 1
+            let open = !titled || !query.isEmpty || !folded.contains(key)
+            Section {
+                if open {
+                    if query.isEmpty { option("默认 · " + defaultLabel, pick: nil) }
+                    ForEach(matching, id: \.value) { pick in
+                        option(pick.name, pick: pick)
+                    }
+                    if matching.isEmpty && !isReading {
+                        Text(query.isEmpty ? "还没有可选模型" : "没有匹配的模型").foregroundStyle(PhoneTheme.muted)
+                    }
                 }
-                if matching.isEmpty && !isReading {
-                    Text(query.isEmpty ? "还没有可选模型" : "没有匹配的模型").foregroundStyle(PhoneTheme.muted)
+            } header: {
+                if titled {
+                    ModelGroupHeading(title: PhoneStart.engineName(harness), count: matching.count + (query.isEmpty ? 1 : 0), folded: !open,
+                        holdsChoice: true, filtering: !query.isEmpty) { folded.formSymmetricDifference([key]) }
                 }
             }
             if catalogueRead != .null, model.canRun {
@@ -561,7 +688,8 @@ private struct HarnessModelList: View {
         }
         .navigationTitle("模型").navigationBarTitleDisplayMode(.inline)
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索模型")
-        .onAppear { query = initialQuery }
+        // The group holding the current choice opens with the page; any other stays as it was left.
+        .onAppear { query = initialQuery; folded.remove(ModelGroupHeading.key(harness: harnessId)) }
         .task(id: attempt) {
             let automatic = attempt == 0
             guard model.canRun, catalogueRead != .null, !catalogueRead["running"].bool else { return }
@@ -591,8 +719,12 @@ struct ModelList: View {
     let models: [PhoneModelChoice]
     @Binding var chosen: PhoneModelChoice?
     @State private var query: String
-    init(models: [PhoneModelChoice], chosen: Binding<PhoneModelChoice?>, initialQuery: String = "") {
-        self.models = models; _chosen = chosen; _query = State(initialValue: initialQuery)
+    /** Folded groups for a list that is its own sheet; a page pushed in a sheet keeps them in the sheet instead. */
+    @State private var ownFolded: Set<String> = []
+    private let sheetFolded: Binding<Set<String>>?
+    private var folded: Binding<Set<String>> { sheetFolded ?? $ownFolded }
+    init(models: [PhoneModelChoice], chosen: Binding<PhoneModelChoice?>, initialQuery: String = "", folded: Binding<Set<String>>? = nil) {
+        self.models = models; _chosen = chosen; _query = State(initialValue: initialQuery); sheetFolded = folded
     }
     var body: some View {
         let filtered = models.filter { query.isEmpty || ($0.model + " " + $0.providerName).localizedCaseInsensitiveContains(query) }
@@ -600,20 +732,87 @@ struct ModelList: View {
         List {
             if providers.isEmpty { Text("没有匹配的模型").foregroundStyle(PhoneTheme.muted) }
             ForEach(providers, id: \.first?.providerId) { group in
-                Section(group.first?.providerName ?? "") {
-                    ForEach(group) { item in
-                        Button { chosen = item; dismiss() } label: {
-                            HStack {
-                                Text(item.model).font(.system(size: 15)).foregroundStyle(PhoneTheme.ink)
-                                Spacer()
-                                if item == chosen { Image(systemName: "checkmark").foregroundStyle(PhoneTheme.accent) }
+                let key = ModelGroupHeading.key(provider: group.first?.providerId ?? "")
+                // Search shows every match; the folds come back once it is cleared.
+                let open = !query.isEmpty || !folded.wrappedValue.contains(key)
+                Section {
+                    if open {
+                        ForEach(group) { item in
+                            Button { chosen = item; dismiss() } label: {
+                                HStack {
+                                    Text(item.model).font(.system(size: 15)).foregroundStyle(PhoneTheme.ink)
+                                    Spacer()
+                                    if item.sameModel(as: chosen) { Image(systemName: "checkmark").foregroundStyle(PhoneTheme.accent) }
+                                }
                             }
                         }
                     }
+                } header: {
+                    ModelGroupHeading(title: group.first?.providerName ?? "", count: group.count, folded: !open,
+                        holdsChoice: group.contains { $0.sameModel(as: chosen) }, filtering: !query.isEmpty) { folded.wrappedValue.formSymmetricDifference([key]) }
                 }
             }
         }.navigationTitle("模型").navigationBarTitleDisplayMode(.inline)
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索模型")
+            .onAppear { if let chosen { folded.wrappedValue.remove(ModelGroupHeading.key(provider: chosen.providerId)) } }
+    }
+}
+
+/** A model group's title that folds it: the count, and a check when the choice is inside, say what it holds while folded. */
+struct ModelGroupHeading: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.layoutDirection) private var layoutDirection
+    let title: String
+    let count: Int
+    let folded: Bool
+    let holdsChoice: Bool
+    let filtering: Bool
+    let toggle: () -> Void
+    static func key(provider: String) -> String { "provider\u{0}" + provider }
+    static func key(harness: String) -> String { "harness\u{0}" + harness }
+    var body: some View {
+        let label = HStack(spacing: 7) {
+            Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(PhoneTheme.ink).lineLimit(2)
+            if folded {
+                Text(count, format: .number).font(.caption.monospacedDigit()).foregroundStyle(PhoneTheme.faint)
+                if holdsChoice { Image(systemName: "checkmark").font(.caption2.weight(.semibold)).foregroundStyle(PhoneTheme.ink).accessibilityHidden(true) }
+            }
+            Spacer(minLength: 4)
+            if !filtering {
+                Image(systemName: "chevron.down")
+                    .font(.caption2.weight(.semibold)).foregroundStyle(PhoneTheme.faint).frame(width: 12)
+                    .rotationEffect(.degrees(folded ? (layoutDirection == .rightToLeft ? 90 : -90) : 0))
+                    .accessibilityHidden(true)
+            }
+        }.textCase(nil).frame(minHeight: 44).contentShape(Rectangle())
+        if filtering {
+            label.accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
+        } else {
+            Button { withAnimation(PhoneMotion.moving(.panel, reduce: reduceMotion)) { toggle() } } label: { label }
+                .buttonStyle(.plain)
+                .accessibilityLabel(title)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityValue("\(count) 个模型，" + (folded ? "已折叠" : "已展开") + (folded && holdsChoice ? "，含当前模型" : ""))
+                .accessibilityHint(folded ? "展开模型" : "折叠模型")
+        }
+    }
+}
+
+extension View {
+    /**
+     * A sheet's confirm in its navigation bar, drawn by the bar: the primary ink when it can go, the bar's own quiet glass
+     * with muted words when it cannot, at the height of the close button beside it.
+     */
+    @ViewBuilder func toolbarConfirm(enabled: Bool) -> some View {
+        if #available(iOS 26.0, *) {
+            if enabled {
+                self.buttonStyle(.glassProminent).tint(PhoneTheme.ink).foregroundStyle(PhoneTheme.canvas).fontWeight(.semibold)
+            } else {
+                self.foregroundStyle(PhoneTheme.faint).fontWeight(.semibold).disabled(true)
+            }
+        } else {
+            self.tint(PhoneTheme.ink).fontWeight(.semibold).disabled(!enabled)
+        }
     }
 }
 

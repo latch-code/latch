@@ -40,7 +40,7 @@ interface Controller {
   occlude(input: { tabId: string; occluded: boolean }): Promise<Result>
   focus(input: { tabId: string }): Result
   capture(input: { tabId: string }): Promise<Result>
-  annotate(input: { tabId: string; point: { x: number; y: number } }): Promise<Result>
+  annotate(input: { tabId: string; point: { x: number; y: number }; ancestorStep?: number }): Promise<Result>
   zoom(input: { tabId: string; direction: string }): Result
   devTools(input: { tabId: string }): Result
   clearData(input: { projectId: string }): Promise<Result>
@@ -51,6 +51,7 @@ const browser = require('../src/browser.cjs') as {
   CHANNELS: Record<string, string>
   TAB_LIMIT: number
   CAPTURE_LIMITS: { edge: number; bytes: number }
+  FREEZE_LIMITS: { edge: number; bytes: number }
   LOG_REPORTED: number
   SANDBOX_WARNING: string
   ELECTRON_CSP_WARNING: string
@@ -74,10 +75,14 @@ const browser = require('../src/browser.cjs') as {
   forwardedShortcut(input: Record<string, unknown>, platform: string): { keyCode: string; alt: boolean } | undefined
   encodeImage(image: FakeImage, limits: { edge: number; bytes: number }): Image | undefined
   withGuestPolicy(headers: Record<string, string | string[]> | undefined): Record<string, string | string[]>
-  annotationOf(raw: unknown): { tag: string; selector: string; text: string; rect: object } | undefined
-  annotationScript(x: number, y: number): string
+  boxModelOf(raw: unknown): { margin: number[]; padding: number[] } | undefined
+  normalizeSourceFile(raw: unknown): string | undefined
+  sourceHintOf(raw: unknown): { framework: string; components?: string[]; file?: string; line?: number; column?: number } | undefined
+  annotationOf(raw: unknown): Record<string, unknown> | undefined
+  annotationScript(x: number, y: number, ancestorStep?: number): string
+  devSourceScript(x: number, y: number, ancestorStep?: number): string
   nextZoom(current: number, direction: string): number
-  hitOf(raw: unknown): { tag: string; rect: object } | undefined
+  hitOf(raw: unknown): { tag: string; label?: string; rect: object; box?: { margin: number[]; padding: number[] } } | undefined
   hitTestScript(x: number, y: number): string
   viewportSize(viewport: { preset: string; rotated: boolean }): { width: number; height: number } | null
   emulationScale(size: { width: number; height: number } | null, bounds: { width: number; height: number } | null): number
@@ -110,7 +115,7 @@ interface PreloadBrowser {
   occlude(tabId: unknown, occluded: unknown): Promise<unknown>
   focus(tabId: unknown): Promise<unknown>
   capture(tabId: unknown): Promise<unknown>
-  annotate(tabId: unknown, point: unknown): Promise<unknown>
+  annotate(tabId: unknown, point: unknown, options?: unknown): Promise<unknown>
   zoom(tabId: unknown, direction: unknown): Promise<unknown>
   devTools(tabId: unknown): Promise<unknown>
   clearData(projectId: unknown): Promise<unknown>
@@ -135,22 +140,30 @@ function png(width: number, height: number, bytes = 64): Buffer {
   return data
 }
 
+/** Width and height in pixels; `scale` pixels to a point, as a capture on a Retina display. Counts its encodes. */
 class FakeImage {
   constructor(
     readonly width: number,
     readonly height: number,
     readonly bytes = 64,
+    readonly scale = 1,
+    readonly encodes = { count: 0 },
   ) {}
   isEmpty() {
     return this.width === 0 || this.height === 0
   }
   getSize() {
-    return { width: this.width, height: this.height }
+    return { width: this.width / this.scale, height: this.height / this.scale }
   }
+  getScaleFactors() {
+    return [this.scale]
+  }
+  /** As Electron's: the resized image is 1x, the size asked for in pixels. */
   resize({ width, height }: { width: number; height: number }) {
-    return new FakeImage(width, height, Math.ceil((this.bytes * width * height) / (this.width * this.height)))
+    return new FakeImage(width, height, Math.ceil((this.bytes * width * height) / (this.width * this.height)), 1, this.encodes)
   }
   toPNG() {
+    this.encodes.count++
     return png(this.width, this.height, this.bytes)
   }
 }
@@ -336,6 +349,14 @@ class FakeContents extends EventEmitter {
   capturePage(rect?: unknown) {
     this.captures.push(rect)
     return Promise.resolve(this.captureImage)
+  }
+  mainWorld: Array<{ code: string; userGesture: boolean }> = []
+  mainWorldResult: unknown = null
+  executeJavaScript(code: string, userGesture = false) {
+    this.mainWorld.push({ code, userGesture })
+    return Promise.resolve(
+      typeof this.mainWorldResult === 'function' ? (this.mainWorldResult as (code: string) => unknown)(code) : this.mainWorldResult,
+    )
   }
   executeJavaScriptInIsolatedWorld(world: number, scripts: Array<{ code: string }>) {
     this.isolated.push({ world, code: scripts[0].code })
@@ -795,6 +816,24 @@ describe('preview browser inputs', () => {
     expect(browser.encodeImage(new FakeImage(100, 100, 1e9), { edge: 4096, bytes: 10 })).toBeUndefined()
   })
 
+  it('sizes a capture before encoding it: a large Retina frame is encoded once, a heavy one once more', () => {
+    const fits = new FakeImage(2800, 1800, 3 * 1024 * 1024, 2)
+    expect(browser.encodeImage(fits, browser.CAPTURE_LIMITS)).toMatchObject({ width: 2800, height: 1800 })
+    expect(fits.encodes.count).toBe(1)
+    // 2560 × 1600 points at 2x: 5120 pixels wide, resized before it is encoded to the edge in pixels (the resize gives
+    // a 1x image, as Electron's does, so it is asked for pixels), not to half of it.
+    const wide = new FakeImage(5120, 3200, 4 * 1024 * 1024, 2)
+    expect(browser.encodeImage(wide, browser.CAPTURE_LIMITS)).toMatchObject({ width: 4096, height: 2560 })
+    expect(wide.encodes.count).toBe(1)
+    // Over the byte limit at the edge: the next size is chosen from how much too large it was, and is no smaller than
+    // the square root says (here about 1630 pixels wide).
+    const heavy = new FakeImage(5120, 3200, 40 * 1024 * 1024, 2)
+    const fitted = browser.encodeImage(heavy, browser.CAPTURE_LIMITS)
+    expect(fitted!.data.length).toBeLessThanOrEqual(browser.CAPTURE_LIMITS.bytes)
+    expect(fitted!.width).toBeGreaterThan(1500)
+    expect(heavy.encodes.count).toBe(2)
+  })
+
   it('takes from the isolated world only a bounded, printable descriptor', () => {
     const rect = { x: 1, y: 2, width: 30, height: 40 }
     const controls = String.fromCharCode(0x202e, 0x200b, 0x0007)
@@ -1137,6 +1176,17 @@ describe('preview browser tabs', () => {
     expect(view.visible).toBe(false)
   })
 
+  it('freezes a large Retina frame smaller than a capture for the Agent', async () => {
+    const { controller, open } = setup()
+    const { tabId, contents } = open()
+    controller.setBounds({ tabId, bounds: { x: 0, y: 0, width: 1000, height: 800 } })
+    contents.captureImage = new FakeImage(2000, 1600, 1000, 2)
+    const occluded = await controller.occlude({ tabId, occluded: true })
+    expect(occluded).toMatchObject({ ok: true, image: { width: browser.FREEZE_LIMITS.edge, height: 1024 } })
+    await controller.occlude({ tabId, occluded: false })
+    expect(await controller.capture({ tabId })).toMatchObject({ ok: true, image: { width: 2000, height: 1600 } })
+  })
+
   it('lets the last occlusion call win when a frozen frame is still being captured', async () => {
     const { controller, open } = setup()
     const { tabId, view, contents } = open()
@@ -1430,6 +1480,224 @@ describe('preview browser, version 2', () => {
     const marked = await controller.annotate({ tabId, point: { x: 10, y: 20 } })
     expect(contents.isolated.at(-1)!.code).toContain('"x":20,"y":40')
     expect(marked).toMatchObject({ ok: true, target: { selector: '#save', rect: { x: 10, y: 20, width: 50, height: 10 } } })
+  })
+
+  it('extracts enriched box model, styles, sanitized HTML, ancestor stepping and loopback-only dev source hints safely', async () => {
+    // Pure descriptor & source path normalization validation.
+    expect(browser.normalizeSourceFile('/Users/alice/secret-workspace/apps/web/src/App.tsx')).toBe('apps/web/src/App.tsx')
+    expect(browser.normalizeSourceFile('http://localhost:5173/src/Button.tsx?t=123#L4')).toBe('src/Button.tsx')
+    expect(browser.normalizeSourceFile('../../../etc/passwd')).toBeUndefined()
+    expect(browser.sourceHintOf({ framework: 'react', components: ['App', 'SaveButton'], file: '/Users/x/src/App.tsx', line: 42 })).toEqual(
+      {
+        framework: 'react',
+        components: ['App', 'SaveButton'],
+        file: 'src/App.tsx',
+        line: 42,
+      },
+    )
+    expect(browser.sourceHintOf({ framework: 'unknown', file: 'src/App.tsx' })).toBeUndefined()
+    expect(browser.sourceHintOf({ framework: 'react', components: ['<script>'] })).toBeUndefined()
+
+    // Rejects unknown attributes, unknown style properties and unknown top-level keys.
+    expect(
+      browser.annotationOf({
+        tag: 'button',
+        selector: '#save',
+        text: 'Save',
+        rect: { x: 0, y: 0, width: 80, height: 32 },
+        attributes: { value: 'secret-form-value' },
+      }),
+    ).toBeUndefined()
+    expect(
+      browser.annotationOf({
+        tag: 'button',
+        selector: '#save',
+        text: 'Save',
+        rect: { x: 0, y: 0, width: 80, height: 32 },
+        styles: { content: '"injected"' },
+      }),
+    ).toBeUndefined()
+    expect(
+      browser.hitOf({
+        tag: 'button',
+        label: 'button#save',
+        rect: { x: 0, y: 0, width: 80, height: 32 },
+        box: { margin: [4, 0, 4, 0], padding: [6, 12, 6, 12] },
+      }),
+    ).toEqual({
+      tag: 'button',
+      label: 'button#save',
+      rect: { x: 0, y: 0, width: 80, height: 32 },
+      box: { margin: [4, 0, 4, 0], padding: [6, 12, 6, 12] },
+    })
+
+    // annotationScript explicitly excludes textarea and sensitive input fields.
+    const script = browser.annotationScript(10, 20, 2)
+    expect(script).toContain('"ancestorStep":2')
+    expect(script).toContain('textarea')
+    expect(script).toContain('one-time-code')
+
+    // Loopback-only main-world dev source probe: runs on localhost, NEVER on public/LAN or sensitive fields.
+    const { controller, open, window } = setup()
+    const { tabId, contents } = open()
+    window.webContents.zoom = 1
+    controller.viewport({ tabId, preset: 'phone', rotated: false })
+    controller.setBounds({ tabId, bounds: { x: 0, y: 0, width: 195, height: 422 } })
+    contents.isolatedResult = {
+      tag: 'button',
+      label: 'button#save',
+      selector: '#save',
+      text: 'Save',
+      rect: { x: 20, y: 40, width: 100, height: 32 },
+      classes: 'flex items-center gap-2 px-4 py-2',
+      attributes: { 'data-testid': 'save-btn', role: 'button' },
+      styles: { display: 'flex', gap: '8px', padding: '8px 16px', color: 'rgb(17, 17, 17)' },
+      box: { margin: [8, 0, 8, 0], padding: [8, 16, 8, 16] },
+      html: '<button id="save">Save</button>',
+      depth: 4,
+      step: 1,
+      ancestors: ['div.actions', 'form'],
+    }
+    contents.mainWorldResult = {
+      framework: 'react',
+      components: ['SettingsForm', 'SaveButton'],
+      file: '/Users/alice/dev/apps/web/src/SaveButton.tsx',
+      line: 19,
+      column: 5,
+    }
+    const localMarked = await controller.annotate({ tabId, point: { x: 10, y: 20 }, ancestorStep: 1 })
+    expect(contents.mainWorld).toHaveLength(1)
+    expect(contents.mainWorld[0]!.userGesture).toBe(false)
+    expect(localMarked).toMatchObject({
+      ok: true,
+      target: {
+        label: 'button#save',
+        classes: 'flex items-center gap-2 px-4 py-2',
+        attributes: { 'data-testid': 'save-btn', role: 'button' },
+        styles: { display: 'flex', gap: '8px', padding: '8px 16px', color: 'rgb(17, 17, 17)' },
+        box: { margin: [4, 0, 4, 0], padding: [4, 8, 4, 8] },
+        depth: 4,
+        step: 1,
+        source: {
+          framework: 'react',
+          components: ['SettingsForm', 'SaveButton'],
+          file: 'apps/web/src/SaveButton.tsx',
+          line: 19,
+          column: 5,
+        },
+      },
+    })
+
+    // Sensitive target on localhost must NOT invoke main-world probe.
+    contents.mainWorld = []
+    contents.isolatedResult = {
+      tag: 'input',
+      selector: '#pw',
+      text: '',
+      rect: { x: 20, y: 40, width: 100, height: 32 },
+      sensitive: true,
+    }
+    const sensitiveMarked = await controller.annotate({ tabId, point: { x: 10, y: 20 } })
+    expect(sensitiveMarked).toMatchObject({ ok: true, target: { sensitive: true, text: '' } })
+    expect(contents.mainWorld).toHaveLength(0)
+
+    // Public internet & private LAN origins must NEVER invoke main-world probe.
+    contents.isolatedResult = { tag: 'button', selector: '#go', text: 'Go', rect: { x: 20, y: 40, width: 80, height: 24 } }
+    for (const remoteUrl of ['https://example.com/app', 'http://192.168.1.50:3000/']) {
+      contents.url = remoteUrl
+      contents.mainFrame.url = remoteUrl
+      contents.mainWorld = []
+      const res = await controller.annotate({ tabId, point: { x: 10, y: 20 } })
+      expect(res).toMatchObject({ ok: true })
+      expect(contents.mainWorld).toHaveLength(0)
+    }
+
+    // Execute devSourceScript directly in a sandboxed VM to prove zero getter invocation and React/Vue/Svelte extraction.
+    let getterTriggered = false
+    const makeNode = (props: Record<string, unknown>) => {
+      class FakeElement {
+        localName = 'button'
+        parentElement = null
+        shadowRoot = null
+      }
+      const el = new FakeElement()
+      Object.assign(el, props)
+      return { Element: FakeElement, el }
+    }
+    const trapFiber = {}
+    Object.defineProperty(trapFiber, '_debugSource', {
+      enumerable: true,
+      get() {
+        getterTriggered = true
+        throw new Error('getter must not run')
+      },
+    })
+    const trapped = makeNode({ __reactFiber$trap: trapFiber })
+    expect(
+      runInNewContext(browser.devSourceScript(5, 5, 0), {
+        Element: trapped.Element,
+        document: { elementFromPoint: () => trapped.el },
+      }),
+    ).toBeNull()
+    expect(getterTriggered).toBe(false)
+
+    function SaveButton() {}
+    function SettingsForm() {}
+    const reactFiber = {
+      type: 'button',
+      _debugSource: { fileName: '/Users/dev/src/SaveButton.tsx', lineNumber: 12, columnNumber: 4 },
+      _debugOwner: {
+        type: SaveButton,
+        _debugOwner: { type: SettingsForm, _debugOwner: null, return: null },
+        return: null,
+      },
+      return: null,
+    }
+    const reactNode = makeNode({ __reactFiber$abc: reactFiber })
+    expect(
+      runInNewContext(browser.devSourceScript(5, 5, 0), {
+        Element: reactNode.Element,
+        document: { elementFromPoint: () => reactNode.el },
+      }),
+    ).toEqual({
+      framework: 'react',
+      components: ['SettingsForm', 'SaveButton'],
+      file: '/Users/dev/src/SaveButton.tsx',
+      line: 12,
+      column: 4,
+    })
+
+    const vueNode = makeNode({
+      __vueParentComponent: {
+        type: { __name: 'SubmitBtn', __file: '/Users/dev/src/SubmitBtn.vue' },
+        parent: { type: { name: 'EditorBar' }, parent: null },
+      },
+    })
+    expect(
+      runInNewContext(browser.devSourceScript(5, 5, 0), {
+        Element: vueNode.Element,
+        document: { elementFromPoint: () => vueNode.el },
+      }),
+    ).toEqual({
+      framework: 'vue',
+      components: ['EditorBar', 'SubmitBtn'],
+      file: '/Users/dev/src/SubmitBtn.vue',
+    })
+
+    const svelteNode = makeNode({
+      __svelte_meta: { loc: { file: 'src/Card.svelte', line: 9, char: 2 } },
+    })
+    expect(
+      runInNewContext(browser.devSourceScript(5, 5, 0), {
+        Element: svelteNode.Element,
+        document: { elementFromPoint: () => svelteNode.el },
+      }),
+    ).toEqual({
+      framework: 'svelte',
+      file: 'src/Card.svelte',
+      line: 10,
+      column: 3,
+    })
   })
 
   it('emulates the color scheme through the tab’s own debugger only while one is chosen, and says when it cannot', async () => {
@@ -1748,6 +2016,9 @@ describe('preview browser IPC', () => {
       api.occlude(tabId, 'yes'),
       api.annotate(tabId, { x: -1, y: 2 }),
       api.annotate(tabId, { x: 1, y: 2, z: 3 }),
+      api.annotate(tabId, { x: 1, y: 2 }, { ancestorStep: -1 }),
+      api.annotate(tabId, { x: 1, y: 2 }, { ancestorStep: 17 }),
+      api.annotate(tabId, { x: 1, y: 2 }, { extra: 1 }),
       api.zoom(tabId, 'huge'),
       api.clearData('../x'),
       api.back(7),
@@ -1764,6 +2035,7 @@ describe('preview browser IPC', () => {
     await api.setBounds(tabId, { x: 1, y: 2, width: 3, height: 4 })
     await api.setBounds(tabId, null)
     await api.annotate(tabId, { x: 5, y: 6 })
+    await api.annotate(tabId, { x: 5, y: 6 }, { ancestorStep: 2 })
     await api.reload(tabId)
     await api.zoom(tabId, 'out')
     await api.occlude(tabId, false)
@@ -1781,6 +2053,7 @@ describe('preview browser IPC', () => {
       ['latch:browser:bounds', { tabId, bounds: { x: 1, y: 2, width: 3, height: 4 } }],
       ['latch:browser:bounds', { tabId, bounds: null }],
       ['latch:browser:annotate', { tabId, point: { x: 5, y: 6 } }],
+      ['latch:browser:annotate', { tabId, point: { x: 5, y: 6 }, ancestorStep: 2 }],
       ['latch:browser:go', { tabId, action: 'reload' }],
       ['latch:browser:zoom', { tabId, direction: 'out' }],
       ['latch:browser:occlude', { tabId, occluded: false }],
@@ -1819,6 +2092,10 @@ describe('preview browser IPC', () => {
     deliver({ tabId, type: 'state', state: { ...state, control: 'robot' } })
     deliver({ tabId, type: 'opened', projectId: 'alpha', sessionId: 'ses_two', state })
     deliver({ tabId, type: 'opened', projectId: '../x', sessionId: 'ses_two', state })
+    deliver({ type: 'reveal-panel', sessionId: 'ses_two' })
+    deliver({ type: 'reveal-panel', sessionId: 'ses_two', tabId })
+    deliver({ type: 'reveal-panel', sessionId: '../bad' })
+    deliver({ type: 'reveal-panel', sessionId: 'ses_two', tabId: 'brw_short' })
     const full = { ...state, opener: 'person', control: null, activity: null }
     expect(received.mock.calls).toEqual([
       [{ type: 'state', tabId, state: full }],
@@ -1827,6 +2104,8 @@ describe('preview browser IPC', () => {
       [{ type: 'closed', tabId }],
       [{ type: 'state', tabId, state: { ...state, opener: 'agent', control: 'agent', activity: '正在点击「保存」' } }],
       [{ type: 'opened', tabId, projectId: 'alpha', sessionId: 'ses_two', state: full }],
+      [{ type: 'reveal-panel', sessionId: 'ses_two' }],
+      [{ type: 'reveal-panel', sessionId: 'ses_two', tabId }],
     ])
     unsubscribe()
     expect(listeners.has('latch:browser:event')).toBe(false)
@@ -1925,14 +2204,19 @@ describe('the Agent in the preview browser', () => {
   const CALL = '00000000-0000-4000-8000-00000000000'
   let calls = 0
   /** A tab of `ses_one` on localhost showing `html`, in sight, and the runner over the same controller. */
-  function agentSetup(html?: string) {
+  function agentSetup(html?: string, options?: { revealMs?: number }) {
     const base = setup()
     const tab = base.open('localhost:5173')
     tab.contents.url = tab.contents.loads.at(-1) ?? ''
     const dom = agentPage(html)
     tab.contents.isolatedResult = (code: string) => dom.run(code)
     const controller = base.controller as unknown as Record<string, (...args: any[]) => any>
-    const runner = agent.createAgentRunner({ access: controller.agentAccess(), controller, now: () => 10_000 })
+    const runner = agent.createAgentRunner({
+      access: controller.agentAccess(),
+      controller,
+      now: () => 10_000,
+      ...(options?.revealMs !== undefined ? { revealMs: options.revealMs } : {}),
+    })
     controller.showing({ sessionId: 'ses_one' })
     controller.setBounds({ tabId: tab.tabId, bounds: { x: 0, y: 0, width: 800, height: 600 } })
     const call = (tool: string, args: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
@@ -2159,10 +2443,14 @@ describe('the Agent in the preview browser', () => {
   })
 
   it('works only in a tab in sight: opens the Agent’s tab where the panel shows the session and waits for the page to place it', async () => {
-    const { call, window, events, runner, controller, tabId } = agentSetup()
+    const { call, window, events, runner, controller, tabId } = agentSetup(undefined, { revealMs: 120 })
     controller.showing({ sessionId: null })
     expect(await call('browser_open', { url: '5173' }, {})).toMatchObject({ ok: false, error: 'panel-closed', dispatched: false })
     expect(await call('browser_read', { tabId })).toMatchObject({ ok: false, error: 'panel-closed' })
+    expect(events('reveal-panel')).toEqual([
+      { type: 'reveal-panel', sessionId: 'ses_one' },
+      { type: 'reveal-panel', sessionId: 'ses_one', tabId },
+    ])
     expect(window.children).toHaveLength(1)
     expect(await call('browser_console', { tabId })).toMatchObject({ ok: true })
     controller.showing({ sessionId: 'ses_one' })
@@ -2195,6 +2483,35 @@ describe('the Agent in the preview browser', () => {
     controller.showing({ sessionId: null })
     expect(await abandoned).toMatchObject({ ok: false, error: 'panel-closed' })
     expect(abandonedContents.throttled).toBe(true)
+  })
+
+  it('auto-reveals the browser panel when closed on the active workbench, and refuses immediately while a remote workbench covers it', async () => {
+    const { call, events, controller, tabId } = agentSetup(undefined, { revealMs: 500 })
+    controller.showing({ sessionId: null })
+    // Renderer answers `reveal-panel` by opening the session's panel and placing the tab.
+    const reading = call('browser_read', { tabId })
+    await vi.waitFor(() => expect(events('reveal-panel')).toEqual([{ type: 'reveal-panel', sessionId: 'ses_one', tabId }]))
+    controller.showing({ sessionId: 'ses_one' })
+    controller.setBounds({ tabId, bounds: { x: 0, y: 0, width: 800, height: 600 } })
+    expect(await reading).toMatchObject({ ok: true })
+
+    // `browser_open` also auto-reveals a closed panel, then waits for the newly opened tab to be placed.
+    controller.showing({ sessionId: null })
+    const opening = call('browser_open', { url: '5173' }, {})
+    await vi.waitFor(() => expect(events('reveal-panel')).toHaveLength(2))
+    controller.showing({ sessionId: 'ses_one' })
+    await vi.waitFor(() => expect(events('opened')).toHaveLength(2))
+    const opened = events('opened').at(-1)!
+    controller.setBounds({ tabId: opened.tabId, bounds: { x: 0, y: 0, width: 800, height: 600 } })
+    expect(await opening).toMatchObject({ ok: true, dispatched: true })
+
+    // While a remote workbench covers the local window, reveal-panel is never emitted and the call fails immediately.
+    const countBefore = events('reveal-panel').length
+    controller.showing({ sessionId: null })
+    controller.setWorkbenchVisible!(false)
+    expect(await call('browser_open', { url: '5173' }, {})).toMatchObject({ ok: false, error: 'panel-closed', dispatched: false })
+    expect(await call('browser_read', { tabId })).toMatchObject({ ok: false, error: 'panel-closed', dispatched: false })
+    expect(events('reveal-panel')).toHaveLength(countBefore)
   })
 
   it('suspends the local preview and agent input while a remote workbench covers it, then restores the same panel', async () => {
@@ -2366,6 +2683,74 @@ describe('the Agent in the preview browser', () => {
     expect(stream).toHaveBeenCalledTimes(2)
   })
 
+  it('allows the Agent on an external public origin only for the session that granted it, and never on private LAN or Host ports', async () => {
+    const view = agentSetup('<main><button id="go">Continue</button></main>')
+    const controller = view.controller
+
+    // Without a grant, opening an external origin fails before making a tab.
+    const denied = await view.call('browser_open', { url: 'https://docs.example.com/guide' })
+    expect(denied).toMatchObject({ ok: false, error: 'not-local' })
+
+    // Private LAN addresses are refused even if someone attempts to pass them in allowedOrigins.
+    const privateDenied = await view.call(
+      'browser_open',
+      { url: 'http://192.168.1.50:8080/' },
+      { allowedOrigins: ['http://192.168.1.50:8080'] },
+    )
+    expect(privateDenied).toMatchObject({ ok: false, error: 'not-local' })
+
+    // Granting https://docs.example.com to ses_one updates stateOf(tab) and allows ses_one to navigate and read there.
+    const access = controller.agentAccess()
+    controller.navigate({ tabId: view.tabId, url: 'https://docs.example.com/guide' })
+    view.contents.url = 'https://docs.example.com/guide'
+    expect(controller.state({ tabId: view.tabId })).toMatchObject({
+      ok: true,
+      state: { externalOrigin: 'https://docs.example.com', agentAllowed: false },
+    })
+
+    access.setSessionOrigins('ses_one', ['https://docs.example.com'])
+    expect(controller.state({ tabId: view.tabId })).toMatchObject({
+      ok: true,
+      state: { externalOrigin: 'https://docs.example.com', agentAllowed: true },
+    })
+
+    const readAllowed = await view.call(
+      'browser_read',
+      {},
+      { origin: 'https://docs.example.com', allowedOrigins: ['https://docs.example.com'] },
+    )
+    expect(readAllowed).toMatchObject({ ok: true })
+    expect(String(readAllowed!.text)).toContain('Continue')
+
+    // Another session (`ses_two`) cannot act on ses_one's tab or use ses_one's origin grant.
+    controller.showing({ sessionId: 'ses_two' })
+    const otherSession = await view.runner.run({
+      callId: `${CALL}8`,
+      sessionId: 'ses_two',
+      projectId: 'alpha',
+      tool: 'browser_open',
+      args: { url: 'https://docs.example.com/guide' },
+      origin: 'https://docs.example.com',
+      risk: 'R1',
+      deadline: 15_000,
+    })
+    expect(otherSession).toMatchObject({ ok: false, error: 'not-local' })
+
+    // Revoking ses_one's grant blocks subsequent reads immediately.
+    controller.showing({ sessionId: 'ses_one' })
+    access.setSessionOrigins('ses_one', [])
+    expect(controller.state({ tabId: view.tabId })).toMatchObject({
+      ok: true,
+      state: { externalOrigin: 'https://docs.example.com', agentAllowed: false },
+    })
+    const revokedRead = await view.call(
+      'browser_read',
+      {},
+      { origin: 'https://docs.example.com', allowedOrigins: ['https://docs.example.com'] },
+    )
+    expect(revokedRead).toMatchObject({ ok: false, error: 'not-local' })
+  })
+
   it('discards a provider response that arrives after the window closes and reopens', async () => {
     let deliver!: (response: Response) => void
     const lateResponse = new Promise<Response>(resolve => (deliver = resolve))
@@ -2416,5 +2801,42 @@ describe('the Agent in the preview browser', () => {
     } finally {
       provider.stop()
     }
+  })
+
+  it('wakes immediately on layout changes and did-stop-loading instead of waiting on slow polling intervals', async () => {
+    const view = agentSetup(undefined, { revealMs: 500 })
+    const { controller, contents } = view
+    // Start with the panel closed; respond to `reveal-panel` after 5ms with `showing` and `setBounds`.
+    controller.showing({ sessionId: null })
+    controller.setBounds({ tabId: view.tabId, bounds: null })
+    const originalSend = view.window.webContents.send.bind(view.window.webContents)
+    view.window.webContents.send = (channel: string, payload: Record<string, unknown>) => {
+      originalSend(channel, payload)
+      if (payload?.type === 'reveal-panel') {
+        setTimeout(() => {
+          controller.showing({ sessionId: 'ses_one' })
+          controller.setBounds({ tabId: view.tabId, bounds: { x: 0, y: 0, width: 800, height: 600 } })
+        }, 5)
+      }
+    }
+    // Simulate a navigation that stays loading for 10ms and then emits `did-stop-loading`.
+    let loading = false
+    contents.isLoading = () => loading
+    const originalLoad = contents.loadURL.bind(contents)
+    contents.loadURL = (url: string) => {
+      loading = true
+      const result = originalLoad(url)
+      setTimeout(() => {
+        loading = false
+        contents.emit('did-stop-loading')
+      }, 10)
+      return result
+    }
+    const started = performance.now()
+    const nav = await view.call('browser_navigate', { url: 'http://localhost:5173/fast' })
+    const elapsed = performance.now() - started
+    expect(nav).toMatchObject({ ok: true })
+    // Event-driven reveal + did-stop-loading settles far faster than the legacy 250ms+ polling path.
+    expect(elapsed).toBeLessThan(200)
   })
 })

@@ -61,7 +61,7 @@ describe('来自', () => {
       catalog: { features: { handoffs: true } } as AppSnapshot['catalog'],
       handoffs: [handoff] as unknown as AppSnapshot['handoffs'],
       tasks: [task({ id: 'from', title: '交出的会话' })],
-      automations: [{ id: 'auto', name: '每日汇总' }] as AppSnapshot['automations'],
+      automations: [{ id: 'auto', name: '每日汇总', customAgentId: 'agt_1' }] as AppSnapshot['automations'],
     })
     const both = task({ forkOf, automationId: 'auto' })
     expect(sessionSource(all, both)).toEqual({ kind: 'handoff', sessionId: 'from', title: '交出的会话', listed: true })
@@ -70,8 +70,11 @@ describe('来自', () => {
       kind: 'schedule',
       automationId: 'auto',
       title: '每日汇总',
-      owner: 'general',
+      owner: 'agt_1',
     })
+    // A schedule names its Agent; one that names none is not credited to a 通用.
+    const unnamed = { ...all, handoffs: [], automations: [{ id: 'auto', name: '每日汇总' }] as AppSnapshot['automations'] }
+    expect(sessionSource(unnamed, task({ automationId: 'auto' }))).toBeUndefined()
   })
 
   it('links a fork only to a listed source, by its current name, and never names a schedule it is not given', () => {

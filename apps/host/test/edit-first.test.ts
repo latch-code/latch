@@ -3,10 +3,10 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
-import type { AppSnapshot, CustomAgentList, TaskDetail, WorkProposalSummary } from '@latch-code/protocol'
+import type { AppSnapshot, TaskDetail, WorkProposalSummary } from '@latch-code/protocol'
 import type { HarnessPlugin } from '@latch-code/sdk'
-import { FAKE_ACP_AGENT, type TestDevice } from '@latch-code/testkit'
-import { startTestHost } from './helpers/host.ts'
+import { FAKE_ACP_AGENT, seedLegacyAgents, type TestDevice } from '@latch-code/testkit'
+import { startTestHost, type TestHostOptions } from './helpers/host.ts'
 
 const cleanups: Array<() => Promise<void>> = []
 afterEach(async () => {
@@ -36,8 +36,8 @@ const echo: HarnessPlugin = {
 }
 const model = { providerId: 'edit-first', model: 'fixture' }
 
-async function fixture() {
-  const t = await startTestHost({ demo: false, plugins: [echo] })
+async function fixture(seed?: TestHostOptions['seed']) {
+  const t = await startTestHost({ demo: false, plugins: [echo], ...(seed ? { seed } : {}) })
   cleanups.push(() => t.close())
   const root = await mkdtemp(join(tmpdir(), 'latch-edit-first-'))
   cleanups.push(() => rm(root, { recursive: true, force: true }))
@@ -86,21 +86,13 @@ async function proposed(owner: TestDevice, sessionId: string): Promise<WorkPropo
 }
 
 it('starts an edit of a first message as private as its source, for a device that could not read the source', SLOW, async () => {
-  const { t, owner } = await fixture()
-  // 通用 has instructions while the source runs, so the source is private from its first turn; then they are gone, so
+  // The source is 通用's own chat, kept from an earlier version: private without naming an Agent on the session, so
   // nothing but the source makes the edit private.
-  const list = await owner.json<CustomAgentList>('custom-agents')
-  await owner.json('custom-agents/general', {
-    method: 'PATCH',
-    body: { requestId: randomUUID(), baseRevision: list.general.revision, instructions: 'PRIVATE RULES' },
-  })
-  const source = await start(owner, { prompt: 'Plain', mode: 'chat', harnessId: 'standard', model })
-  expect((await owner.json<TaskDetail>(`tasks/${source}`)).summary).toMatchObject({ agentPrivate: true })
-  const again = await owner.json<CustomAgentList>('custom-agents')
-  await owner.json('custom-agents/general', {
-    method: 'PATCH',
-    body: { requestId: randomUUID(), baseRevision: again.general.revision, instructions: '' },
-  })
+  const { t, owner } = await fixture(seedLegacyAgents({ general: { instructions: 'PRIVATE RULES', harnessId: 'standard', model } }))
+  const source = await start(owner, { prompt: 'Plain', customAgentId: 'general' })
+  const sourceSummary = (await owner.json<TaskDetail>(`tasks/${source}`)).summary
+  expect(sourceSummary).toMatchObject({ agentPrivate: true })
+  expect(sourceSummary.agent).toBeUndefined()
   const plain = await start(owner, { prompt: 'Plain', mode: 'chat', harnessId: 'standard', model })
   expect((await owner.json<TaskDetail>(`tasks/${plain}`)).summary).not.toHaveProperty('agentPrivate')
 

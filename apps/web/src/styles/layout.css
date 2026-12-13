@@ -39,8 +39,9 @@ body {
 }
 
 /*
- * The title row. On the desktop app it moves the window, except over its controls; a menu or dialog above it takes the
- * pointer, so the row stops moving the window while one is open.
+ * The title row. On the desktop app it moves the window, except over its controls; surfaces whose top edge shares row 1
+ * with `.titlebar` outside its DOM exclude their controls too. A menu or dialog above it takes the pointer, so the row
+ * stops moving the window while one is open.
  */
 .titlebar {
   --lead-button-width: 28px;
@@ -52,10 +53,12 @@ body {
   -webkit-user-select: none;
   -webkit-app-region: drag;
 }
-.titlebar :is(button, a, input, select, textarea, [tabindex]) {
+.titlebar :is(button, a, input, select, textarea, [tabindex]),
+:is(.workspace .topbar, .workspace .item-conversation-back, .info-page, .workbench-home, .marketplace-workspace)
+  :is(button, a, input, select, textarea, [tabindex]) {
   -webkit-app-region: no-drag;
 }
-body:has(dialog[open], :popover-open, .sidebar.is-open) .titlebar {
+body:has(dialog[open], :popover-open:not(.ui-tooltip), .sidebar.is-open) .titlebar {
   -webkit-app-region: no-drag;
 }
 .titlebar-lead {
@@ -290,6 +293,22 @@ body:has(dialog[open], :popover-open, .sidebar.is-open) .titlebar {
   }
   .sidebar.is-open .sidebar-body {
     padding-top: 0;
+  }
+}
+@media (max-width: 1023.98px) {
+  :where(:root[data-motion='reduce']) .sidebar,
+  :where(:root[data-motion='reduce']) .sidebar.is-open {
+    transform: none;
+    opacity: 0;
+    transition:
+      opacity var(--m-micro) var(--e-micro),
+      visibility 0s linear var(--m-micro);
+  }
+  :where(:root[data-motion='reduce']) .sidebar.is-open {
+    opacity: 1;
+    transition:
+      opacity var(--m-micro) var(--e-micro),
+      visibility 0s;
   }
 }
 @media (max-width: 1023.98px) and (prefers-reduced-motion: reduce) {
@@ -621,13 +640,27 @@ body:has(dialog[open], :popover-open, .sidebar.is-open) .titlebar {
   outline-offset: -2px;
 }
 /* The column: its first line 16 under the top bar, clear of the 16px fade; turns space themselves (messages.css). */
-.transcript-content {
+.transcript-content,
+.transcript-loading {
   display: flex;
   flex-direction: column;
   width: 100%;
   max-width: calc(var(--content-width) + 2 * var(--gutter));
   margin: 0 auto;
   padding: var(--sp-16) var(--gutter) var(--sp-32);
+}
+.transcript-loading {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+/* Decide whether the page fills the viewport from the mounted turns, before their offscreen height estimates apply. */
+.transcript-shell[data-preparing] .turn[data-turn][data-settled] {
+  content-visibility: visible;
+}
+.transcript-shell[data-preparing] :is(.transcript-content, .conversation-rail, .jump-latest) {
+  visibility: hidden;
 }
 .transcript-shell:has(> .conversation-rail) {
   --conversation-rail-width: 28px;
@@ -738,6 +771,42 @@ body:has(dialog[open], :popover-open, .sidebar.is-open) .titlebar {
 }
 .session-start-note > .ui-hint {
   max-width: 100%;
+}
+/* The top of a transcript that holds only its newest turns: one line of the same height while it waits, reads or failed. */
+.older-history {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-8);
+  min-height: 32px;
+  margin: 0 0 var(--sp-16);
+  color: var(--muted);
+  font-size: var(--fs-ui);
+}
+.older-history-action {
+  border: 0;
+  padding: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.older-history-action:hover {
+  color: var(--ink);
+}
+.older-history-print {
+  display: none;
+}
+/* On paper the row says only what the printout leaves out, so nobody takes part of the session for all of it. */
+@media print {
+  .older-history > :not(.older-history-print) {
+    display: none;
+  }
+  .older-history-print {
+    display: inline;
+  }
 }
 /*
  * 「回到最新」: a 32 pill centred in the last 40 of the conversation, right above the input, saying 「回到最新」 or how many
@@ -1176,7 +1245,8 @@ body:has(dialog[open], :popover-open, .sidebar.is-open) .titlebar {
  * The conversation would go under its minimum: the panel floats over it as a docked layer of the popover kind
  * (DESIGN「浮层」), below the title row, without a scrim.
  */
-.app-shell[data-inspector='sheet'] .inspector-column {
+.app-shell[data-inspector='sheet'] .inspector-column,
+.inspector-column[data-leaving] {
   /* Out of its track, whose area would otherwise be what it is placed against. */
   grid-area: auto;
   position: absolute;
@@ -1192,13 +1262,19 @@ body:has(dialog[open], :popover-open, .sidebar.is-open) .titlebar {
   box-shadow: var(--sh-pop);
   animation: fade-in var(--m-enter) var(--e-enter);
 }
-.app-shell[data-inspector='sheet'] .inspector-column-inner {
+.app-shell[data-inspector='sheet'] .inspector-column-inner,
+.inspector-column[data-leaving] .inspector-column-inner {
   width: 100%;
   border: 0;
 }
 .app-shell:not([data-inspector]) .inspector-column {
   visibility: hidden;
   transition: visibility 0s linear calc(var(--m-panel) * 0.7);
+}
+/* Closing, a floating panel fades out where it floated, as it came in. */
+.app-shell .inspector-column[data-leaving] {
+  pointer-events: none;
+  animation: ui-fade-out calc(var(--m-enter) * 0.7) var(--e-exit) both;
 }
 .inspector-resize {
   top: var(--panel-top, var(--title-row));
@@ -1319,8 +1395,32 @@ body:has(dialog[open], :popover-open, .sidebar.is-open) .titlebar {
   transform: translateX(-50%);
   animation: rise-in var(--m-enter) var(--e-enter);
 }
+/* Opacity only: its centring is a transform. */
+.toast[data-leaving] {
+  animation: ui-fade-out calc(var(--m-enter) * 0.7) var(--e-exit) both;
+}
 
 /* Reduced motion: the columns and the resize handle move at once; pages and floating pieces only fade. */
+:where(:root[data-motion='reduce']) .app-shell,
+:where(:root[data-motion='reduce']) .titlebar-lead,
+:where(:root[data-motion='reduce']) .sidebar-resize,
+:where(:root[data-motion='reduce']) .workspace {
+  transition: none;
+}
+:where(:root[data-motion='reduce']) .jump-latest,
+:where(:root[data-motion='reduce']) .info-page,
+:where(:root[data-motion='reduce']) .toast {
+  animation: fade-in var(--m-micro) var(--e-micro);
+}
+:where(:root[data-motion='reduce']) .info-page[data-leaving],
+:where(:root[data-motion='reduce']) .toast[data-leaving] {
+  animation: page-fade-out calc(var(--m-micro) * 0.7) var(--e-exit) forwards;
+}
+:where(:root[data-motion='reduce']) .workspace-view > *,
+:where(:root[data-motion='reduce']) .workspace[data-info-page] .workspace-view > * {
+  translate: none;
+  transition: none;
+}
 @media (prefers-reduced-motion: reduce) {
   .app-shell,
   .titlebar-lead,
@@ -1333,7 +1433,8 @@ body:has(dialog[open], :popover-open, .sidebar.is-open) .titlebar {
   .toast {
     animation: fade-in var(--m-micro) var(--e-micro);
   }
-  .info-page[data-leaving] {
+  .info-page[data-leaving],
+  .toast[data-leaving] {
     animation: page-fade-out calc(var(--m-micro) * 0.7) var(--e-exit) forwards;
   }
   .workspace-view > *,

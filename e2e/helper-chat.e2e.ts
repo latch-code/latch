@@ -1,11 +1,12 @@
 import { chromium, type BrowserContext, type Page } from '@playwright/test'
-import { mkdir, rmdir, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, rmdir, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { expect, it } from 'vitest'
 import type { AgentMention, AppSnapshot, CustomAgent, CustomAgentList, TaskDetail, WorkspaceInfo } from '@latch-code/protocol'
 import type { HarnessPlugin } from '@latch-code/sdk'
-import { FAKE_ACP_AGENT, type TestDevice } from '@latch-code/testkit'
+import { FAKE_ACP_AGENT, installFakeGh, type TestDevice } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 import { noHorizontalOverflow, tooltipText } from './helpers/layout.ts'
@@ -27,6 +28,57 @@ function createPeer(owner: TestDevice, name: string, description: string) {
     },
   })
 }
+
+it('finds an earlier decision and opens the original message from the personal chat', async () => {
+  const host = await startTestHost({ plugins: [fixture] })
+  const browser = await chromium.launch(browserLaunchOptions())
+  try {
+    const page = await browser.newPage({ locale: 'zh-CN', reducedMotion: 'reduce' })
+    const owner = await host.enroll({ listener: 'unix' })
+    const agent = await createPeer(owner, '小管家', '整理发布决定')
+    await fullScopeBrowser(page, host, owner, '历史查找')
+    await place(page, '我的 Agent').click()
+    await page.locator(`button[data-agent-id="${agent.id}"]`).filter({ visible: true }).first().click()
+    const input = page.getByRole('textbox', { name: '给小管家发消息', exact: true })
+    await input.fill('这个版本定在周四发布。')
+    await input.press('Meta+Enter')
+    await page.getByText('好的，我来整理。', { exact: true }).waitFor()
+    const followup = page.getByRole('textbox', { name: '继续对话', exact: true }).filter({ visible: true })
+    await followup.fill('我们约定的发布时间是什么？')
+    await followup.press('Meta+Enter')
+    await page.getByText('我们定在周四。', { exact: true }).waitFor()
+    expect(await page.getByText('读取了引用的会话', { exact: true }).count()).toBe(0)
+    await page.getByText('查看 1 条聊天原文', { exact: true }).click()
+    const citation = page.getByRole('button', { name: '这个版本定在周四发布。', exact: true })
+    await citation.waitFor()
+    await mkdir(OUT, { recursive: true })
+    for (const [width, height, scheme] of [
+      [390, 844, 'dark'],
+      [834, 1112, 'light'],
+      [1440, 900, 'light'],
+    ] as const) {
+      await page.setViewportSize({ width, height })
+      await page.emulateMedia({ colorScheme: scheme })
+      await citation.scrollIntoViewIfNeeded()
+      await shoot(page, `chat-history-${width}-${scheme}`)
+    }
+    const original = page.locator('.message-user').filter({ hasText: '这个版本定在周四发布。' }).first()
+    const originalVisible = () =>
+      original.evaluate(el => {
+        const box = el.getBoundingClientRect()
+        const viewport = el.closest('.transcript')!.getBoundingClientRect()
+        return box.top >= viewport.top && box.bottom <= viewport.bottom
+      })
+    await page.setViewportSize({ width: 390, height: 430 })
+    await citation.scrollIntoViewIfNeeded()
+    await expect.poll(originalVisible).toBe(false)
+    await citation.click()
+    await expect.poll(originalVisible).toBe(true)
+  } finally {
+    await browser.close()
+    await host.close()
+  }
+})
 
 it('addresses one other personal Agent from an empty or existing chat and reads its own reply', async () => {
   const host = await startTestHost({ plugins: [fixture] })
@@ -89,7 +141,7 @@ it('addresses one other personal Agent from an empty or existing chat and reads 
     await page.getByRole('button', { name: '更多', exact: true }).filter({ visible: true }).click()
     await page.getByRole('menuitem', { name: '联系其他 Agent' }).click()
     await option.click()
-    const question = '请评审这份离线同步方案'
+    const question = personalReviewQuestion
     await field.fill(question)
     const attempts: string[] = []
     await page.route(`**/custom-agents/${source.id}/mentions`, async route => {
@@ -121,14 +173,34 @@ it('addresses one other personal Agent from an empty or existing chat and reads 
       await page.locator(`button[data-agent-id="${source.id}"]`).filter({ visible: true }).first().click()
     }
     await retry.click()
-    const record = page.locator('.agent-mention-record').filter({ hasText: question })
-    await record.getByText('好的，我来整理。', { exact: true }).waitFor()
+    const record = page.locator('[data-agent-mention-id]').filter({ hasText: question })
+    const prompt = record.getByText(question, { exact: true })
+    const reply = record.getByRole('list')
+    await reply.getByText('两台设备同时编辑，保留双方的内容并提示冲突。', { exact: true }).waitFor()
+    expect(await record.getByText('已完成', { exact: true }).count()).toBe(0)
+    expect(await record.getByRole('button', { name: '展开回复' }).count()).toBe(0)
     expect(attempts).toHaveLength(2)
     expect(new Set(attempts).size).toBe(1)
     expect(await record.count()).toBe(1)
     expect((await owner.json<AppSnapshot>('snapshot')).agentChats?.[source.id]?.state).toBe('empty')
-    await shoot(page, 'mention-reply-390-dark')
-    await record.getByRole('button', { name: '打开对方聊天' }).click()
+    for (const [width, height] of [
+      [390, 844],
+      [834, 1112],
+      [1440, 900],
+    ] as const) {
+      await page.setViewportSize({ width, height })
+      for (const theme of ['light', 'dark'] as const) {
+        await page.emulateMedia({ colorScheme: theme })
+        await prompt.scrollIntoViewIfNeeded()
+        const questionBox = await prompt.boundingBox()
+        const replyBox = await reply.boundingBox()
+        expect(questionBox).not.toBeNull()
+        expect(replyBox).not.toBeNull()
+        expect(questionBox!.y + questionBox!.height).toBeLessThanOrEqual(replyBox!.y)
+        await shoot(page, `mention-reply-${width}-${theme}`)
+      }
+    }
+    await record.getByRole('button', { name: /继续聊/u }).click()
     const backToSource = page.getByRole('button', { name: '返回编辑', exact: true })
     await backToSource.click()
     await expect.poll(() => record.locator('[data-open-agent-mention]').evaluate(el => el === document.activeElement)).toBe(true)
@@ -139,7 +211,7 @@ it('addresses one other personal Agent from an empty or existing chat and reads 
     await followup.fill('把意见整理成提纲')
     await page.getByRole('button', { name: '发给编辑', exact: true }).click()
     await page
-      .locator('.agent-mention-record')
+      .locator('[data-agent-mention-id]')
       .filter({ hasText: '把意见整理成提纲' })
       .getByText('好的，我来整理。', { exact: true })
       .waitFor()
@@ -149,6 +221,7 @@ it('addresses one other personal Agent from an empty or existing chat and reads 
   }
 })
 
+const personalReviewQuestion = '请评审这份离线同步方案'
 const consultRequest = '帮我梳理离线同步方案的验收重点。'
 const reviewQuestion = '离线编辑后重新联网，哪些场景要优先验收？'
 const reviewAnswer = [
@@ -182,6 +255,7 @@ it('shows a desktop Agent-initiated consultation in place and returns to the sam
     expect(await profile.getByRole('switch', { name: '允许主动联系其他 Agent', exact: true }).getAttribute('aria-checked')).toBe('true')
     await profile.getByText(/当前沿用之前授权的联系范围/u).waitFor()
     const expandConsent = profile.getByRole('button', { name: '允许联系同一台电脑上的其他 Agent', exact: true })
+    await profile.getByRole('button', { name: '高级权限与边界', exact: true }).click()
     const receive = profile.getByRole('switch', { name: '允许按自身权限接单', exact: true })
     expect(await receive.getAttribute('aria-checked')).toBe('false')
     for (const [width, height, scheme] of [
@@ -221,13 +295,13 @@ it('shows a desktop Agent-initiated consultation in place and returns to the sam
     const card = page.locator(`[data-agent-mention-id="${mention!.id}"]`)
     await card.getByText(reviewQuestion, { exact: true }).waitFor()
     await card.getByText('仅回复文字', { exact: true }).waitFor()
-    await card.getByRole('button', { name: '展开回复' }).click()
+    expect(await card.getByRole('button', { name: '展开回复' }).count()).toBe(0)
     await card.getByText('两台设备同时编辑，保留双方的内容并提示冲突。', { exact: false }).waitFor()
     await shoot(page, 'pc-mention-result-light')
     await page.setViewportSize({ width: 1152, height: 720 })
     await page.emulateMedia({ colorScheme: 'dark' })
     await shoot(page, 'pc-mention-result-dark')
-    const open = card.getByRole('button', { name: '打开对方聊天' })
+    const open = card.getByRole('button', { name: /继续聊/u })
     await open.focus()
     await open.press('Enter')
     const back = page.getByRole('button', { name: '返回编辑', exact: true })
@@ -237,7 +311,7 @@ it('shows a desktop Agent-initiated consultation in place and returns to the sam
     await back.focus()
     await back.press('Enter')
     await expect.poll(() => open.evaluate(el => el === document.activeElement)).toBe(true)
-    expect(await card.getByRole('button', { name: '收起回复' }).isVisible()).toBe(true)
+    expect(await card.getByText('两台设备同时编辑，保留双方的内容并提示冲突。', { exact: true }).isVisible()).toBe(true)
     expect((await records()).mentions).toHaveLength(1)
     await open.press('Enter')
     await back.waitFor()
@@ -252,6 +326,95 @@ it('shows a desktop Agent-initiated consultation in place and returns to the sam
     await host.close()
   }
 })
+
+it('turns GitHub on in 资料 › 设置 with what gh on this Mac says, and keeps the repositories it may read', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'latch-e2e-gh-'))
+  const gh = await installFakeGh(root, { repo: 'github.com/octo-org/example', login: 'octocat' })
+  const host = await startTestHost({
+    plugins: [fixture],
+    githubCli: { shell: gh.shell, hostEnv: { HOME: root, PATH: '/usr/bin:/bin', TMPDIR: root } },
+  })
+  const browser = await chromium.launch(browserLaunchOptions())
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, locale: 'zh-CN', reducedMotion: 'reduce' })
+  try {
+    page.setDefaultTimeout(15_000)
+    const owner = await host.enroll({ listener: 'unix' })
+    const agent = await createPeer(owner, '审阅', '看 issue 与 PR')
+    await fullScopeBrowser(page, host, owner, 'GitHub 设置')
+    await mkdir(OUT, { recursive: true })
+    await place(page, '我的 Agent').click()
+    await page.locator(`button[data-agent-id="${agent.id}"]`).filter({ visible: true }).first().click()
+    const profile = page.getByRole('region', { name: '审阅 的资料', exact: true })
+    const openSettings = async () => {
+      await page.getByRole('button', { name: '审阅 的资料', exact: true }).click()
+      await profile.getByRole('button', { name: '设置', exact: true }).click()
+    }
+    await openSettings()
+    const github = profile.getByRole('switch', { name: 'GitHub', exact: true })
+    expect(await github.getAttribute('aria-checked')).toBe('false')
+    expect(await profile.getByRole('textbox', { name: '直接读取的仓库' }).count()).toBe(0)
+    await github.click()
+    await profile.getByText('octocat@github.com', { exact: true }).waitFor()
+    const field = profile.getByRole('textbox', { name: '直接读取的仓库' })
+    await field.fill('https://github.com/octo-org/example')
+    await field.press('Enter')
+    await profile.getByText('写成 owner/name，或 host/owner/name', { exact: true }).waitFor()
+    await field.fill('octo-org/example')
+    await field.press('Enter')
+    await field.fill('GitHub.Example.Test/octo-org/example')
+    await profile.getByRole('button', { name: '添加', exact: true }).click()
+    await profile.getByText('github.example.test/octo-org/example', { exact: true }).waitFor()
+    for (const [width, height] of [
+      [390, 844],
+      [834, 1112],
+      [1440, 900],
+    ] as const)
+      for (const scheme of ['light', 'dark'] as const) {
+        await page.setViewportSize({ width, height })
+        await page.emulateMedia({ colorScheme: scheme })
+        await profile.getByRole('list', { name: '直接读取的仓库' }).scrollIntoViewIfNeeded()
+        await shoot(page, `github-settings-${width}-${scheme}`)
+      }
+    await profile.getByRole('button', { name: '移除 github.example.test/octo-org/example', exact: true }).click()
+    await profile.getByRole('button', { name: '保存', exact: true }).click()
+    await expect
+      .poll(async () => {
+        const saved = (await owner.json<CustomAgentList>('custom-agents')).agents.find(item => item.id === agent.id)
+        return [saved?.canUseGitHub, saved?.githubRepos]
+      })
+      .toEqual([true, ['octo-org/example']])
+
+    // Logged out, then not installed: the word changes, with the command to copy or the page to install from.
+    await gh.update(state => {
+      state.loggedIn = false
+    })
+    await page.waitForTimeout(2_100)
+    await profile.getByRole('button', { name: '关闭资料', exact: true }).click()
+    await openSettings()
+    await profile.getByText('未登录', { exact: true }).waitFor()
+    await profile.getByText('gh auth login', { exact: true }).waitFor()
+    await profile.getByRole('button', { name: '复制登录命令' }).waitFor()
+    await page.setViewportSize({ width: 390, height: 844 })
+    await github.scrollIntoViewIfNeeded()
+    await shoot(page, 'github-logged-out-390-dark')
+    await gh.setMissing(true)
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.emulateMedia({ colorScheme: 'light' })
+    await page.waitForTimeout(2_100)
+    await profile.getByRole('button', { name: '关闭资料', exact: true }).click()
+    await openSettings()
+    await profile.getByText('未安装', { exact: true }).waitFor()
+    expect(await profile.getByRole('link', { name: /cli\.github\.com/u }).getAttribute('href')).toBe('https://cli.github.com')
+    await github.scrollIntoViewIfNeeded()
+    await shoot(page, 'github-missing-1440-light')
+    for (const args of await gh.calls()) expect(args).toEqual(['auth', 'status'])
+    expect(await gh.violations()).toEqual([])
+  } finally {
+    await browser.close()
+    await host.close()
+    await rm(root, { recursive: true, force: true })
+  }
+}, 90_000)
 
 it('opens the delegated approval from its receipt before a reply exists, and returns to the same exchange', async () => {
   const host = await startTestHost({ plugins: [fixture] })
@@ -285,7 +448,7 @@ it('opens the delegated approval from its receipt before a reply exists, and ret
     const field = page.getByRole('textbox', { name: '给编辑发消息', exact: true })
     await field.fill(consultRequest)
     await field.press('Meta+Enter')
-    const card = page.locator('.agent-mention-record').filter({ hasText: reviewQuestion })
+    const card = page.locator('[data-agent-mention-id]').filter({ hasText: reviewQuestion })
     const open = card.getByRole('button', { name: '查看待审批操作', exact: true })
     await open.waitFor()
     await card.getByText('按自身权限接单', { exact: true }).waitFor()
@@ -386,7 +549,7 @@ it('does not restore a revoked creation or clear a newer request when its old re
     await fullScopeBrowser(page, host, owner, name)
     const device = host.host.security.devices.list().find(item => item.name === name)!
     await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '我的 Agent', exact: true }).click()
-    await page.getByRole('button', { name: '新建 Agent', exact: true }).filter({ visible: true }).click()
+    await page.getByRole('button', { name: '新建 Agent', exact: true }).filter({ visible: true }).first().click()
     const choose = () => page.getByRole('list', { name: '候选' }).getByRole('button', { name: 'Latch 内置', exact: true }).click()
     await choose()
     const form = page.getByRole('form', { name: '新建 Agent' })
@@ -412,7 +575,7 @@ it('does not restore a revoked creation or clear a newer request when its old re
     await page.getByText('这台设备看不到 Agent', { exact: true }).filter({ visible: true }).waitFor()
     await expect.poll(() => page.evaluate(id => Object.values(localStorage).some(value => value.includes(id)), ids[0]!)).toBe(false)
     expect((await owner.confirmed(`devices/${device.id}`, { method: 'PATCH', body: { dataScope: 'all' } })).status).toBe(200)
-    await page.getByRole('heading', { name: '你想让谁成为你的帮手？' }).waitFor()
+    await page.getByRole('heading', { name: '用哪个 Harness 运行' }).waitFor()
     await choose()
     await form.getByLabel('名字', { exact: true }).fill('新的已授权创建')
     await form.getByRole('button', { name: '创建', exact: true }).click()
@@ -447,7 +610,6 @@ it('keeps a sensitive creation out of storage and requires an explicit decision 
     await page.getByRole('list', { name: '候选' }).getByRole('button', { name: 'Latch 内置', exact: true }).click()
     const form = page.getByRole('form', { name: '新建 Agent' })
     await form.getByLabel('名字', { exact: true }).fill('私有创建')
-    await form.getByRole('button', { name: '多说几句', exact: true }).click()
     const secret = `sk-${'a'.repeat(40)}`
     await form.getByLabel('指令', { exact: true }).fill(`测试用伪造值 ${secret}`)
     let sent = 0
@@ -472,7 +634,7 @@ it('keeps a sensitive creation out of storage and requires an explicit decision 
     await shoot(page, 'creation-private-unknown-1440-light')
     await page.getByRole('button', { name: '放弃这次创建的等待', exact: true }).click()
     await page.getByRole('button', { name: '放弃等待', exact: true }).click()
-    await page.getByRole('heading', { name: '你想让谁成为你的帮手？' }).waitFor()
+    await page.getByRole('heading', { name: '用哪个 Harness 运行' }).waitFor()
     expect(sent).toBe(1)
     expect((await owner.json<CustomAgentList>('custom-agents')).agents.filter(agent => agent.name === '私有创建')).toHaveLength(1)
   } finally {
@@ -527,7 +689,7 @@ it('coordinates two windows retrying one creation without replacing its request'
     await other.getByRole('textbox', { name: '给双窗口只建一次发消息', exact: true }).waitFor()
     expect(sent).toHaveLength(2)
     expect(sent[1]).toEqual(sent[0])
-    await page.getByRole('heading', { name: '你想让谁成为你的帮手？' }).waitFor()
+    await page.getByRole('heading', { name: '用哪个 Harness 运行' }).waitFor()
     expect((await owner.json<CustomAgentList>('custom-agents')).agents.filter(agent => agent.name === '双窗口只建一次')).toHaveLength(1)
   } finally {
     release?.()
@@ -611,7 +773,6 @@ it('keeps the creation draft when choosing a helper again and cancels without wr
     const form = page.getByRole('form', { name: '新建 Agent' })
     await form.getByLabel('名字', { exact: true }).fill('保留我的名字')
     await form.getByLabel('职责', { exact: true }).fill('核对资料后整理成摘要')
-    await form.getByRole('button', { name: '多说几句', exact: true }).click()
     await form.getByLabel('指令', { exact: true }).fill('保留来源，缺少证据时直接说明。')
     await form.getByRole('button', { name: '保留我的名字的头像', exact: true }).click()
     for (const name of ['尖括号', '眯眼', '雾']) await page.getByRole('radio', { name, exact: true }).click()
@@ -628,14 +789,11 @@ it('keeps the creation draft when choosing a helper again and cancels without wr
         expect(await page.getByRole('radio', { name, exact: true }).getAttribute('aria-checked')).toBe('true')
       await page.keyboard.press('Escape')
     }
-    await form.getByRole('button', { name: '换', exact: true }).click()
-    await choose('Latch 内置')
-    await checkDraft()
-    expect(await form.getByRole('button', { name: /^模型：/u }).innerText()).toContain('fixture-two')
-    await form.getByRole('button', { name: '换', exact: true }).click()
     await choose('Fake Agent')
     await checkDraft()
-    expect(await form.getByText('它自己的默认', { exact: true }).isVisible()).toBe(true)
+    expect(await form.getByRole('button', { name: /^模型/u }).isVisible()).toBe(true)
+    await choose('Latch 内置')
+    await checkDraft()
     expect((await owner.json<CustomAgentList>('custom-agents')).agents).toEqual(before)
     await mkdir(OUT, { recursive: true })
     await shoot(page, 'creation-draft-kept-1440-light')
@@ -696,7 +854,7 @@ it('keeps one topic and the same attachments when the first send reaches the Hos
       .toBeTruthy()
     await fullScopeBrowser(page, host, owner, '助手附件')
     await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '我的 Agent', exact: true }).click()
-    await page.getByRole('button', { name: '新建 Agent', exact: true }).filter({ visible: true }).click()
+    await page.getByRole('button', { name: '新建 Agent', exact: true }).filter({ visible: true }).first().click()
     await page.getByRole('list', { name: '候选' }).getByRole('button', { name: 'Latch 内置', exact: true }).click()
     const form = page.getByRole('form', { name: '新建 Agent' })
     await form.getByLabel('名字').fill('资料员')
@@ -863,6 +1021,17 @@ const fixture: HarnessPlugin = {
       models: ['fixture-one', 'fixture-two'],
       async *stream({ messages, tools }) {
         const last = messages.at(-1)
+        if (last?.role === 'user' && last.content === '我们约定的发布时间是什么？') {
+          yield { type: 'tool-call', call: { id: 'history', name: 'search_own_chat', arguments: { query: '周四发布' } } }
+          yield { type: 'finish', reason: 'tool-calls' }
+          return
+        }
+        if (last?.role === 'tool' && last.toolCallId === 'history') {
+          if (!last.content.includes('这个版本定在周四发布。')) throw new Error('Missing historical source')
+          yield { type: 'text', text: '我们定在周四。' }
+          yield { type: 'finish', reason: 'stop' }
+          return
+        }
         if (last?.role === 'user' && last.content === consultRequest && tools?.some(tool => tool.name === 'list_personal_agents')) {
           yield { type: 'tool-call', call: { id: 'peer-list', name: 'list_personal_agents', arguments: {} } }
           yield { type: 'finish', reason: 'tool-calls' }
@@ -882,6 +1051,11 @@ const fixture: HarnessPlugin = {
         if (last?.role === 'tool' && last.toolCallId === 'peer-review') {
           const pending = last.content.includes('waiting-approval')
           yield { type: 'text', text: pending ? '架构师正在等你批准检查。' : '评审意见已收到。我会把重连、幂等和冲突处理加入验收清单。' }
+          yield { type: 'finish', reason: 'stop' }
+          return
+        }
+        if (last?.role === 'user' && last.content.endsWith(personalReviewQuestion)) {
+          yield { type: 'text', text: reviewAnswer }
           yield { type: 'finish', reason: 'stop' }
           return
         }
@@ -920,8 +1094,9 @@ const place = (page: Page, name: 'Code' | '我的 Agent') => page.getByRole('rad
  */
 const chromeText = (page: Page) =>
   page.evaluate(() => {
-    // Only what is shown: Code's own columns stay mounted, hidden, under 我的 Agent's page.
-    const roots = [...document.querySelectorAll<HTMLElement>('.topbar, .agent-chat-title, .transcript, .composer, .agent-delegate')].filter(
+    // Only the frame and transcript: turn replies sign as a person without Harness/model/token telemetry, while the
+    // composer bar exposes direct permission and model controls without a Harness switcher.
+    const roots = [...document.querySelectorAll<HTMLElement>('.topbar, .agent-chat-title, .transcript')].filter(
       root => root.checkVisibility() && !root.closest('[inert], [aria-hidden="true"]'),
     )
     return roots
@@ -946,27 +1121,29 @@ const ENGINE_WORDS = ['Latch 内置', 'Fake Agent', 'Harness', '模型', '思考
 async function expectPersonOnly(page: Page) {
   const text = await chromeText(page)
   for (const word of ENGINE_WORDS) expect(text, `「${word}」 on a helper's conversation`).not.toContain(word)
-  // The input is the input, ＋ and send: none of Code's four controls.
+  // The composer exposes direct permission and model controls, never a Harness switcher.
   expect(
-    await page.evaluate(
-      () =>
-        [...document.querySelectorAll<HTMLElement>('[data-composer-control]')].filter(
-          control => control.checkVisibility() && !control.closest('[inert], [aria-hidden="true"]'),
-        ).length,
+    await page.evaluate(() =>
+      [...document.querySelectorAll<HTMLElement>('[data-composer-control]')]
+        .filter(control => control.checkVisibility() && !control.closest('[inert], [aria-hidden="true"]'))
+        .map(control => control.dataset.composerControl),
     ),
-  ).toBe(0)
+  ).toEqual(['permission', 'model'])
   expect(await page.getByRole('button', { name: '插入命令', exact: true }).filter({ visible: true }).count()).toBe(0)
 }
 
 async function shoot(page: Page, name: string) {
   // Menus and the page's own entrance have finished moving.
   await page.evaluate(() =>
-    Promise.all(
-      document
-        .getAnimations()
-        .filter(animation => animation.effect?.getComputedTiming().iterations !== Infinity)
-        .map(animation => animation.finished.catch(() => undefined)),
-    ),
+    Promise.race([
+      Promise.all(
+        document
+          .getAnimations()
+          .filter(animation => animation.playState === 'running' && animation.effect?.getComputedTiming().iterations !== Infinity)
+          .map(animation => animation.finished.catch(() => undefined)),
+      ),
+      new Promise(done => setTimeout(done, 300)),
+    ]),
   )
   await noHorizontalOverflow(page)
   await page.screenshot({ path: `${OUT}/${name}.png` })
@@ -988,7 +1165,7 @@ it('assembles an assistant from a skill and an explicit plugin scope before its 
     await form.getByLabel('职责', { exact: true }).fill('把阅读笔记整理成一页摘要')
     await page.getByRole('list', { name: '候选' }).getByRole('button', { name: 'Latch 内置', exact: true }).click()
     expect(await form.getByLabel('名字', { exact: true }).inputValue()).toBe('读书助手')
-    await form.getByRole('button', { name: '技能与工具', exact: true }).click()
+    await form.getByRole('button', { name: '更多', exact: true }).click()
     await form.getByRole('checkbox', { name: /摘要清单/u }).check()
     await form.getByRole('checkbox', { name: '全部已启用的插件', exact: true }).uncheck()
     const plugins = (await owner.json<CustomAgentList>('custom-agents')).plugins.filter(plugin =>
@@ -1014,7 +1191,7 @@ it('assembles an assistant from a skill and an explicit plugin scope before its 
   }
 })
 
-it('creates a helper in two steps, talks to it as a person, and changes its model only in 资料 › 设置', async () => {
+it('creates a helper in one step with default capabilities, talks to it as a person, and updates model & permission seamlessly', async () => {
   await mkdir(OUT, { recursive: true })
   const host = await startTestHost({ plugins: [fixture] })
   const browser = await chromium.launch(browserLaunchOptions())
@@ -1040,23 +1217,21 @@ it('creates a helper in two steps, talks to it as a person, and changes its mode
     await fullScopeBrowser(page, host, owner, '帮手 1440')
     await place(page, '我的 Agent').click()
 
-    // Step one: who. Latch 内置 is the first card; the fake one has no card of its own, so it is its name alone.
+    // Single-step creation: Latch 内置 is pre-selected; identity and 创建 are ready immediately, with overrides under 更多.
     await page.locator('button:not([inert] *):visible', { hasText: '新建 Agent' }).first().click()
-    await page.getByRole('heading', { name: '你想让谁成为你的帮手？' }).waitFor()
+    await page.getByRole('heading', { name: '用哪个 Harness 运行' }).waitFor()
     const cards = page.getByRole('list', { name: '候选' }).getByRole('button')
     expect(await cards.allInnerTexts()).toEqual([expect.stringContaining('Latch 内置'), expect.stringContaining('Fake Agent')])
     expect(await cards.first().innerText()).toContain('稳当，动手前每次问你。')
+    expect(await cards.first().getAttribute('aria-pressed')).toBe('true')
     await shoot(page, 'create-who-1440-light')
 
-    // Step two: who it is. The Harness is said once, here, with 换; the model, 做事前 and the project are under 更多.
-    await cards.first().click()
     const form = page.getByRole('form', { name: '新建 Agent' })
-    await form.locator('.helper-chosen').getByText('选了').waitFor()
     await form.getByLabel('名字').fill('晨报')
     expect(await form.getByRole('button', { name: '资料整理', exact: true }).count()).toBe(0)
     expect(await form.getByLabel('名字').inputValue()).toBe('晨报')
     await form.getByRole('button', { name: '更多' }).click()
-    await form.getByText('做事前', { exact: true }).waitFor()
+    await form.getByText('新聊天的权限', { exact: true }).waitFor()
     // The test Host's default is the demo model: this helper uses the local service from the start.
     await form.getByRole('button', { name: /^模型：/u }).click()
     await modelChoice(page, 'fixture-one').click()
@@ -1087,29 +1262,36 @@ it('creates a helper in two steps, talks to it as a person, and changes its mode
     await expectPersonOnly(page)
     await shoot(page, 'topic-1440-light')
 
-    // The model is a setting of the helper's: 资料 › 设置 › 模型. Nothing in the conversation changes it.
+    // Core human-turn capabilities are enabled out of the box, and saving 模型 in 资料 › 设置 syncs to the idle chat.
     await page.locator('.topbar').getByRole('button', { name: '晨报 的资料', exact: true }).click()
     const panel = page.getByRole('region', { name: '晨报 的资料', exact: true })
     await panel.getByRole('button', { name: '设置', exact: true }).click()
     await panel.getByText('由 Latch 内置 运行').waitFor()
     const consult = panel.getByRole('switch', { name: '允许主动联系其他 Agent', exact: true })
-    expect(await consult.getAttribute('aria-checked')).toBe('false')
-    await consult.click()
+    expect(await consult.getAttribute('aria-checked')).toBe('true')
+    const webSearch = panel.getByRole('switch', { name: '允许使用 Latch 联网搜索与读取网页', exact: true })
+    expect(await webSearch.getAttribute('aria-checked')).toBe('true')
     await shoot(page, 'settings-1440-light')
-    await panel.getByRole('button', { name: /^模型：/u }).click()
+    const defaults = panel.getByRole('form', { name: '晨报 的设置' })
+    await defaults.getByRole('button', { name: /^模型：/u }).click()
     // The model panel lists one source at a time (66e1b331); its search reaches every source.
     await page.getByRole('searchbox', { name: '搜索模型', exact: true }).filter({ visible: true }).first().fill('fixture-two')
     await modelChoice(page, 'fixture-two').click()
+    await defaults.getByRole('button', { name: '权限：先问你', exact: true }).click()
+    await page.getByRole('radio', { name: '只看不改', exact: true }).filter({ visible: true }).click()
     await panel.getByRole('button', { name: '保存', exact: true }).click()
     await expect
       .poll(async () => (await owner.json<CustomAgentList>('custom-agents')).agents.find(agent => agent.id === morning.id)?.model)
       .toEqual({ providerId: 'helper-fixture', model: 'fixture-two' })
     expect((await owner.json<CustomAgentList>('custom-agents')).agents.find(agent => agent.id === morning.id)).toMatchObject({
+      canDispatchCode: true,
       canConsultAgents: true,
       canConsultLocalAgents: true,
+      canSearchWeb: true,
+      canUseGitHub: true,
     })
     await panel.getByRole('button', { name: '关闭资料', exact: true }).click()
-    // The existing chat uses the selected default for its next turn.
+    // The existing chat uses the selected default for its next turn, and syncs the saved permission mode on idle save.
     const continued = page.getByRole('textbox', { name: '继续对话', exact: true }).filter({ visible: true })
     await continued.fill('明天呢')
     await continued.press('Meta+Enter')
@@ -1117,6 +1299,7 @@ it('creates a helper in two steps, talks to it as a person, and changes its mode
       .poll(async () => (await owner.json<TaskDetail>(`tasks/${first!.id}`)).summary.model, { timeout: 15_000 })
       .toBe('fixture-two')
     expect(await topics()).toHaveLength(1)
+    expect((await owner.json<TaskDetail>(`tasks/${first!.id}`)).permission?.expectedMode).toBe('plan')
     await expect
       .poll(async () => (await owner.json<TaskDetail>(`tasks/${first!.id}`)).messages.filter(message => message.role === 'user').length)
       .toBe(2)
@@ -1127,6 +1310,7 @@ it('creates a helper in two steps, talks to it as a person, and changes its mode
     await page.getByRole('list', { name: '候选' }).getByRole('button', { name: 'Fake Agent', exact: true }).click()
     // That Latch does not isolate it is the chosen Harness's tooltip, where the person decides.
     const boundary = page.getByRole('form', { name: '新建 Agent' }).locator('.helper-chosen-name')
+    await page.mouse.move(0, 0)
     const said = await tooltipText(page, boundary)
     expect(said).toContain('Latch 不隔离')
     expect(said).toContain('运行命令')
@@ -1212,11 +1396,11 @@ it('creates a helper in two steps, talks to it as a person, and changes its mode
             .filter({ visible: true })
             .last()
         await visible('新建 Agent').click()
-        await view.getByRole('heading', { name: '你想让谁成为你的帮手？' }).waitFor()
+        await view.getByRole('heading', { name: '用哪个 Harness 运行' }).waitFor()
         await shoot(view, `create-who-${width}-${scheme}`)
         await view.getByRole('list', { name: '候选' }).getByRole('button').first().click()
         await view.getByRole('form', { name: '新建 Agent' }).getByRole('button', { name: '更多' }).click()
-        await view.getByRole('form', { name: '新建 Agent' }).getByText('做事前', { exact: true }).waitFor()
+        await view.getByRole('form', { name: '新建 Agent' }).getByText('新聊天的权限', { exact: true }).waitFor()
         await shoot(view, `create-about-${width}-${scheme}`)
         await view.getByRole('form', { name: '新建 Agent' }).getByRole('button', { name: '取消', exact: true }).click()
         await visible(/^晨报/u).click()

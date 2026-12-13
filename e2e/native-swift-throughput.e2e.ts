@@ -3,6 +3,7 @@ import { createHash, randomBytes, X509Certificate } from 'node:crypto'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { Http2ServerResponse } from 'node:http2'
+import { brotliCompressSync, brotliDecompressSync, gunzipSync, gzipSync } from 'node:zlib'
 import { join, resolve } from 'node:path'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { startRelay } from '@latch-code/relay'
@@ -73,16 +74,48 @@ describe.skipIf(process.platform !== 'darwin')('Swift native relay throughput', 
         originalBulk.call(this)
       })
       // Before the bulk upload feature, as an older Host answers: the phone uploads on its control connection.
+      const originalWriteHead = Http2ServerResponse.prototype.writeHead
+      const legacyHeadSpy = vi.spyOn(Http2ServerResponse.prototype, 'writeHead').mockImplementation(function (
+        this: Http2ServerResponse,
+        ...args: Parameters<typeof originalWriteHead>
+      ) {
+        if (LEGACY && this.req.url?.startsWith('/link/api/snapshot')) {
+          const idx = typeof args[1] === 'string' ? 2 : 1
+          const headers = args[idx]
+          if (headers && typeof headers === 'object' && !Array.isArray(headers)) {
+            const copy = { ...(headers as Record<string, unknown>) }
+            delete copy['content-length']
+            ;(args as unknown[])[idx] = copy
+          }
+        }
+        return Reflect.apply(originalWriteHead, this, args) as Http2ServerResponse
+      })
       const originalEnd = Http2ServerResponse.prototype.end
       const legacySpy = vi.spyOn(Http2ServerResponse.prototype, 'end').mockImplementation(function (
         this: Http2ServerResponse,
         ...args: Parameters<typeof originalEnd>
       ) {
-        if (LEGACY && typeof args[0] === 'string' && this.req.url?.startsWith('/link/api/snapshot')) {
-          const value = JSON.parse(args[0]) as { catalog?: { features?: Record<string, unknown> } }
-          if (value.catalog?.features) {
-            delete value.catalog.features.nativeBulkUpload
-            args[0] = JSON.stringify(value)
+        if (LEGACY && this.req.url?.startsWith('/link/api/snapshot') && args[0] !== undefined) {
+          const encoding = this.getHeader('content-encoding')
+          const raw =
+            typeof args[0] === 'string'
+              ? args[0]
+              : Buffer.isBuffer(args[0])
+                ? encoding === 'br'
+                  ? brotliDecompressSync(args[0]).toString('utf8')
+                  : encoding === 'gzip'
+                    ? gunzipSync(args[0]).toString('utf8')
+                    : args[0].toString('utf8')
+                : undefined
+          if (raw) {
+            const value = JSON.parse(raw) as { catalog?: { features?: Record<string, unknown> } }
+            if (value.catalog?.features) {
+              delete value.catalog.features.nativeBulkUpload
+              const next = JSON.stringify(value)
+              if (encoding === 'br') args[0] = brotliCompressSync(Buffer.from(next, 'utf8'))
+              else if (encoding === 'gzip') args[0] = gzipSync(Buffer.from(next, 'utf8'))
+              else args[0] = next
+            }
           }
         }
         return Reflect.apply(originalEnd, this, args) as Http2ServerResponse
@@ -243,6 +276,7 @@ describe.skipIf(process.platform !== 'darwin')('Swift native relay throughput', 
         else expect(bulkStreams).toHaveLength(0)
         expect(response.bytes).toBe(bytes)
       } finally {
+        legacyHeadSpy.mockRestore()
         legacySpy.mockRestore()
         bulkSpy.mockRestore()
         await host?.close()

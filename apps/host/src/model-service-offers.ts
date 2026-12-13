@@ -122,7 +122,9 @@ export class OfferStates {
 
   start(intervalMs = 10_000): void {
     if (this.timer) return
-    this.timer = setInterval(() => void this.refresh(), intervalMs)
+    this.timer = setInterval(() => {
+      void this.refresh().catch(() => {})
+    }, intervalMs)
     this.timer.unref?.()
   }
 

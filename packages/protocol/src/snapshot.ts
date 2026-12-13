@@ -1,12 +1,13 @@
 import type { SkillInfo, UiPanelInfo } from './ui.ts'
 import type { BundledWorkspacePage, HostFeatures } from './features.ts'
-import type { AgentProposalState, CustomAgentSummary, HostComputerState, PersonalAgentChat } from './custom-agents.ts'
+import type { AgentProposalState, CustomAgentSummary, GeneralAgentSummary, HostComputerState, PersonalAgentChat } from './custom-agents.ts'
 import type { AgentResultState, AutomationSummary } from './automations.ts'
 import type { HandoffSummary } from './handoffs.ts'
 import type { TeamSummary } from './teams.ts'
+import type { TeamPreset } from './team-presets.ts'
 import type { AppSummary } from './apps.ts'
 import type { ReviewNoteCounts } from './review-notes.ts'
-import type { Approval, TaskDetail, TaskSummary } from './sessions.ts'
+import type { Approval, RunLive, TaskDetail, TaskSummary } from './sessions.ts'
 import type { CurrentDevice, PermissionLevel, PresenceAvailability } from './devices.ts'
 import type { HarnessInfo } from './harnesses.ts'
 import type { ProviderSummary, SessionDefaults, UnusableProvider, WorkspaceInfo } from './settings.ts'
@@ -32,11 +33,24 @@ export interface HostView {
   native?: {
     enabled: boolean
     attentionPush?: true
+    /**
+     * Lock-screen push on this Host: `ready` (identity/apns.json was read; paired phones can subscribe), `not-configured`
+     * (no apns.json, the default), or `unusable` (the file or the phones' registry could not be used; host.log says
+     * which). Read once at the Host's start. Absent from older Hosts: `attentionPush` alone says ready.
+     */
+    attentionPushState?: 'ready' | 'not-configured' | 'unusable'
     attentionPreview?: true
     discoveryEpoch?: string
     directoryEpoch?: string
     relayEpoch?: string
   }
+  /**
+   * The latest launch that reused this running Host without applying what it brought: its own flags by name (never
+   * their values) and whether Host settings from its environment were left out. `at` tells one launch from the next,
+   * so the page says it once. Only while this Host runs; absent from older Hosts. `dataDir` is this Host's own data
+   * directory, given to a device on this computer only, so the notice names the one Latch 服务 to stop.
+   */
+  ignoredLaunch?: { at: string; flags: string[]; environment?: true; dataDir?: string }
 }
 
 /** What a device may choose when it starts a session. */
@@ -74,6 +88,8 @@ export interface AppSnapshot {
    * scope and privacy filter) no longer exists. Absent: the list may be partial.
    */
   tasksComplete?: true
+  /** Host time captured before a complete tasks listing began, for conservative project reading marks. */
+  tasksAsOf?: string
   approvals: Approval[]
   demo: boolean
   hostName: string
@@ -84,12 +100,23 @@ export interface AppSnapshot {
   catalog?: HostCatalog
   /** 我的 Agent, for devices that may read them; absent otherwise and on older Hosts. */
   customAgents?: CustomAgentSummary[]
+  /**
+   * A 通用 kept from an earlier version, listed as one of 我的 Agent, under the same scope as customAgents; absent where
+   * there is none. Nothing is built in.
+   */
+  generalAgent?: GeneralAgentSummary
   /** Stable interactive chats by Agent owner, under the same scope as customAgents. */
   agentChats?: Record<string, PersonalAgentChat>
+  /** Open plugin-triggered topics under the same scope, with the latest inbound time known to the Host. */
+  pluginTopics?: Array<{ sessionId: string; receivedAt: string }>
   /** 定时任务, under the same condition. */
   automations?: AutomationSummary[]
   /** Memory proposals by owner (an Agent's ID or `general`), under the same condition: counts only, never their text. */
   agentProposals?: Record<string, AgentProposalState>
+  /** Invalidates open private reply views after a decision, delivery or permission change. */
+  sourceReplyRevision?: string
+  /** Private pending replies, without external addresses or message content. */
+  sourceReplyAttention?: Array<{ agentId: string; sessionId: string; turnRequestId: string; id: string; revision: number }>
   /** Schedule result cards by owner, under the same condition: counts and a time only. */
   agentResults?: Record<string, AgentResultState>
   /** What the Host recorded about this computer, under the same condition: no IDs. */
@@ -104,6 +131,8 @@ export interface AppSnapshot {
   workProposals?: WorkProposalSummary[]
   /** Teams whose lead the reader can see: running ones, and the last ended ones. */
   teams?: TeamSummary[]
+  /** Saved Team Presets (`设置 › 团队编制`), for devices that may read sessions. */
+  teamPresets?: TeamPreset[]
   /** Line feedback counts of sessions among `tasks` that have any; the notes themselves need data scope `all`. */
   reviewNotes?: ReviewNoteCounts[]
   /** Host-derived notification feed filtered to what this caller may read; absent on older Hosts. */
@@ -130,6 +159,13 @@ export interface ChangeEvent {
   instanceId: string
   revision: number
   sessionId?: string
+  /** A background run changed phase. Applies to a listing at or after baseRevision and the same run. */
+  activityUpdate?: {
+    baseRevision: number
+    live: RunLive
+    updatedAt: string
+    usage?: TaskSummary['usage']
+  }
 }
 
 export interface TaskStateEvent {

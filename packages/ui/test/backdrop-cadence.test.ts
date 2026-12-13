@@ -1,5 +1,14 @@
-import { describe, expect, it } from 'vitest'
-import { AMBIENT_INTERVAL, FRAME_INTERVAL, armDelay, createBackdropEngine, frameTime } from '../src/backdrop-engine.ts'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import {
+  AMBIENT_INTERVAL,
+  FRAME_INTERVAL,
+  REST_AFTER,
+  REST_INTERVAL,
+  armDelay,
+  cadence,
+  createBackdropEngine,
+  frameTime,
+} from '../src/backdrop-engine.ts'
 
 /**
  * The engine's loop against a simulated display, with the timer up to a millisecond late. A browser answers an animation
@@ -128,5 +137,71 @@ describe('the background layer’s work per frame', () => {
     expect((next.fill ?? 0) + (next.stroke ?? 0)).toBeLessThanOrEqual(32)
     expect(next.fillText ?? 0).toBe(0)
     expect(points).toBeLessThanOrEqual(180)
+  })
+})
+
+describe('the background layer’s rate while nobody is at the window or the pointer reaches nothing', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('slows every drift but the glow’s after a while with no input, and never what moves quickly', () => {
+    expect(cadence('field', false, 0)).toBe(AMBIENT_INTERVAL)
+    expect(cadence('digits', false, REST_AFTER - 1)).toBe(AMBIENT_INTERVAL)
+    expect(cadence('grid', false, 0)).toBe(FRAME_INTERVAL)
+    for (const kind of ['field', 'digits', 'grid'] as const) expect(cadence(kind, false, REST_AFTER)).toBe(REST_INTERVAL)
+    for (const kind of ['field', 'digits', 'grid', 'glow'] as const) expect(cadence(kind, true, REST_AFTER * 2)).toBe(FRAME_INTERVAL)
+    expect(cadence('glow', false, REST_AFTER * 2)).toBe(FRAME_INTERVAL)
+    expect(REST_INTERVAL).toBeGreaterThan(AMBIENT_INTERVAL)
+  })
+
+  it('rests after REST_AFTER with no input, and any input or a pause that ends brings the full rate back', () => {
+    let now = 1000
+    vi.spyOn(performance, 'now').mockImplementation(() => now)
+    const engine = createBackdropEngine(document.createElement('canvas'), 'digits', 'standard', true)
+    engine.pause('test')
+    engine.resize(800, 600, 1)
+    expect(engine.stats()).toMatchObject({ resting: false, interval: AMBIENT_INTERVAL })
+    now += REST_AFTER
+    expect(engine.stats()).toMatchObject({ resting: true, interval: REST_INTERVAL })
+    engine.noteInput()
+    expect(engine.stats()).toMatchObject({ resting: false, interval: AMBIENT_INTERVAL })
+    now += REST_AFTER
+    engine.resume('test')
+    expect(engine.stats().resting).toBe(false)
+    engine.destroy()
+    const glow = createBackdropEngine(document.createElement('canvas'), 'glow', 'standard', false)
+    now += REST_AFTER
+    expect(glow.stats()).toMatchObject({ resting: false, interval: FRAME_INTERVAL })
+    glow.destroy()
+  })
+
+  it('draws quickly for the pointer only where the field reaches for it', () => {
+    let now = 1000
+    vi.spyOn(performance, 'now').mockImplementation(() => now)
+    const engine = createBackdropEngine(document.createElement('canvas'), 'field', 'standard', true)
+    engine.pause('test')
+    engine.setInk('206, 218, 238', false)
+    engine.resize(1200, 800, 1)
+    engine.setHoles([{ left: 300, top: 200, right: 900, bottom: 600, hard: true }])
+    engine.setPointer({ x: 100, y: 100 })
+    expect(engine.stats().interval).toBe(FRAME_INTERVAL)
+    // Over a surface, the field has nothing to lean toward.
+    engine.setPointer({ x: 600, y: 400 })
+    expect(engine.stats().interval).toBe(AMBIENT_INTERVAL)
+    // Far off the canvas (the layer sits in a narrow margin, the pointer elsewhere in the window).
+    engine.setPointer({ x: 3000, y: 100 })
+    expect(engine.stats().interval).toBe(AMBIENT_INTERVAL)
+    engine.setPointer({ x: 1250, y: 100 })
+    expect(engine.stats().interval).toBe(FRAME_INTERVAL)
+    // A still pointer is drift again.
+    now += 1000
+    expect(engine.stats().interval).toBe(AMBIENT_INTERVAL)
+    // The pointer counts as input: a resting field moves at its full rate again when it is moved.
+    now += REST_AFTER
+    expect(engine.stats().interval).toBe(REST_INTERVAL)
+    engine.setPointer({ x: 600, y: 400 })
+    expect(engine.stats().interval).toBe(AMBIENT_INTERVAL)
+    engine.destroy()
   })
 })

@@ -12,7 +12,14 @@ const attachmentEvent = z.strictObject({
 
 /** Sessions: prompts, queue, questions, attachments, approvals, cancels and full-access starts. */
 export const SESSION_ACTIONS = {
-  'task.conversation-reference.created': z.strictObject({ source: opaqueId, target: opaqueId }),
+  'agent.chat.history-searched': z.strictObject({ sessionId: opaqueId }),
+  'agent.chat.project-sessions-read': z.strictObject({ sessionId: opaqueId, projectId: opaqueId.optional() }),
+  'task.conversation-reference.created': z.strictObject({
+    source: opaqueId,
+    target: opaqueId,
+    history: z.literal('all-settled').optional(),
+    includeToolOutputs: z.literal(true).optional(),
+  }),
   'task.conversation-reference.read': z.strictObject({ source: opaqueId, target: opaqueId }),
 
   /** A handoff is on record before its target starts; the materials and requirements are only counted and hashed. */
@@ -27,12 +34,53 @@ export const SESSION_ACTIONS = {
     returnScope: z.enum(['none', 'summary', 'summary-and-evidence']),
     promptHash: hex64,
   }),
+  /** By a person, or (`by: 'host'`) by the Host when the target of an Agent's `start_code_session` settled. */
   'handoff.returned': z.strictObject({
     handoffId: opaqueId,
     sourceSessionId: opaqueId,
     targetSessionId: opaqueId,
     evidence: count,
     summaryHash: hex64,
+    by: z.literal('host').optional(),
+    outcome: z.enum(['completed', 'failed', 'cancelled', 'interrupted']).optional(),
+  }),
+  /**
+   * A returned result handed to the Agent that dispatched it, before it is sent: as a turn of its own nobody pressed
+   * (`turn`), or with the person's next turn in that chat (`person`).
+   */
+  'handoff.delivered': z.strictObject({
+    handoffId: opaqueId,
+    sessionId: opaqueId,
+    via: z.enum(['turn', 'person']),
+    promptHash: hex64,
+  }),
+  /**
+   * News of the followed pull request of an Agent's dispatched Code session (`targetSessionId`) handed to that Agent in
+   * its chat (`sessionId`), before it is sent: as a turn nobody pressed (`turn`) or with the person's next turn (`person`).
+   * Counts and the PR's address by its hash; never the comments, repository or anyone's login.
+   */
+  'handoff.pr-news': z.strictObject({
+    handoffId: opaqueId,
+    customAgentId: opaqueId,
+    sessionId: opaqueId,
+    targetSessionId: opaqueId,
+    via: z.enum(['turn', 'person']),
+    comments: count,
+    failures: count,
+    urlHash: hex64,
+    promptHash: hex64,
+  }),
+  /**
+   * An Agent's draft of the commit message and pull request of the Code session it dispatched (`draft_delivery`), kept
+   * before it is stored: the handoff, the Agent, its chat (`sessionId`) and the Code session, and the draft by its hash.
+   * Never the text; nothing is committed, pushed or opened by it.
+   */
+  'handoff.delivery-drafted': z.strictObject({
+    handoffId: opaqueId,
+    customAgentId: opaqueId,
+    sessionId: opaqueId,
+    targetSessionId: opaqueId,
+    draftHash: hex64,
   }),
   /** Withdrawn before a target existed, or closed once it had (`started`). */
   'handoff.withdrawn': z.strictObject({ handoffId: opaqueId, from: z.enum(['start-failed', 'start-unknown', 'started']) }),
@@ -97,6 +145,9 @@ export const SESSION_ACTIONS = {
     members: count,
     harnessIds: z.array(opaqueId).max(8),
     proposalId: prefixed('wpp').optional(),
+    presetId: prefixed('tpr').optional(),
+    automatic: z.literal(true).optional(),
+    automaticEdits: z.literal(true).optional(),
   }),
   'team.returned': z.strictObject({ teamId: prefixed('tem'), leadSessionId: opaqueId, members: count, promptHash: hex64 }),
   'team.kept': z.strictObject({ teamId: prefixed('tem'), reason: z.enum(['lead-gone', 'device-removed', 'stopped']) }),
@@ -111,6 +162,8 @@ export const SESSION_ACTIONS = {
     round: count,
     by: z.enum(['person', 'agent']),
     members: count,
+    verification: z.literal(true).optional(),
+    automaticEdits: z.literal(true).optional(),
   }),
   'team.dispatch.allowed': z.strictObject({ teamId: prefixed('tem'), leadSessionId: opaqueId }),
   'team.dispatch.ended': z.strictObject({ teamId: prefixed('tem'), reason: z.enum(['person', 'device-removed', 'stopped']) }),
@@ -140,6 +193,8 @@ export const SESSION_ACTIONS = {
   /** A queued member started: by the Host once those it waited for were done (`dependency`), or by a person's 「现在开始」. */
   'team.member.started': z.strictObject({ teamId: prefixed('tem'), itemId: prefixed('itm'), by: z.enum(['dependency', 'person']) }),
   'team.acceptance.changed': z.strictObject({ teamId: prefixed('tem'), cleared: z.boolean() }),
+  'team.preset.saved': z.strictObject({ presetId: prefixed('tpr'), roles: count, created: z.boolean() }),
+  'team.preset.deleted': z.strictObject({ presetId: prefixed('tpr') }),
   /** A person marked the 待办 done (`closed`) or reopened it. */
   'work.item.closed': z.strictObject({ itemId: prefixed('itm'), closed: z.boolean() }),
   'task.question.answered': z.strictObject({ sessionId: opaqueId, questionId: opaqueId }),
@@ -217,7 +272,8 @@ export const SESSION_ACTIONS = {
   }),
   'task.cancelled': z.strictObject({ sessionId: opaqueId, runId: opaqueId.optional() }),
   'task.config.changed': z.strictObject({ sessionId: opaqueId, configIdHash: hex64, toHash: hex64 }),
-  'task.mode.widened': z.strictObject({ sessionId: opaqueId, toHash: hex64 }),
+  /** `source`: the mode came from the Harness's own CLI configuration, not from a choice in the draft. */
+  'task.mode.widened': z.strictObject({ sessionId: opaqueId, toHash: hex64, source: z.literal('cli-default').optional() }),
   /** The session moves to another route: a service's model (with the route as a start records it) or the harness's own. */
   'task.model.route-changed': z.strictObject({
     sessionId: opaqueId,

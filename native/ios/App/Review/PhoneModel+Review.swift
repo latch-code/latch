@@ -33,6 +33,7 @@ enum PhoneWriteOutcome {
 
 extension PhoneModel {
     func resetReview() {
+        turnBatchTask?.cancel(); turnBatchTask = nil; turnBatchQueue.removeAll()
         reviewTarget = nil; reviewShortcuts = [:]; turnRecords = [:]; turnReads = []; seenState = nil; hostNotice = nil; lostSessions = []; historyCloser = PhoneHistoryCloser()
         sessionHandoffs = nil; handoffSignature = ""; handoffDraft = nil; editPaths = [:]
     }
@@ -104,16 +105,18 @@ extension PhoneModel {
             return
         }
         if PhoneHistory.isImport(request) {
+            let current = historySelection()
             let (outcome, retry) = await importHistory(request)
+            guard current() else { return }
             switch outcome {
             case let .done(value): if let taskId = PhoneHistory.importedTask(value) { flushHistoryCloses(); await openImported(taskId) }
             case let .refused(refusal):
                 releaseImportPreview(request)
                 switch PhoneHistory.outcome(refusal, retry: retry) {
                 case let .open(taskId): await openImported(taskId)
-                case .notDone: error = PhoneHistory.notDoneWords
-                case .deletedSince: error = PhoneHistory.deletedSinceWords
-                default: error = refusal.message.isEmpty ? "没有接入" : refusal.message
+                case .notDone: notify(PhoneHistory.notDoneWords)
+                case .deletedSince: notify(PhoneHistory.deletedSinceWords)
+                default: notify(refusal.message.isEmpty ? "没有接入" : refusal.message)
                 }
             case let .failed(failure): releaseImportPreview(request); report(failure)
             case let .unknown(refusal): if let refusal, !refusal.message.isEmpty { error = "结果未确认 · " + refusal.message }
@@ -122,8 +125,8 @@ extension PhoneModel {
         }
         if PhoneAgentWrites.handles(request) || PhoneHelperCreate.isCreation(request) {
             switch await writeAgent(request) {
-            case let .refused(words): error = words
-            case .changed: error = "已在别处修改"
+            case let .refused(words): notify(words)
+            case .changed: notify("已在别处修改")
             case .done, .unknown: break
             }
             return
@@ -131,7 +134,7 @@ extension PhoneModel {
         let special = PhoneDelivery.pendingWords(request) ?? PhoneFileEdit.pendingWords(request) ?? PhoneHandoffs.pendingWords(request) ?? PhoneReview.pendingWords(request)
         guard special != nil else { await submit(request); return }
         switch await write(request, timeout: PhoneDelivery.timeout(request), retryAnswered: PhoneDelivery.retryAnswered(request)) {
-        case let .refused(refusal): error = refusal.message.isEmpty ? "没有完成" : refusal.message
+        case let .refused(refusal): notify(refusal.message.isEmpty ? "没有完成" : refusal.message)
         case let .failed(failure): report(failure)
         case .done, .unknown: break
         }
@@ -223,11 +226,29 @@ extension PhoneModel {
             refreshReviewShortcuts()
         }
     }
-    func markSeen(_ id: String) {
-        guard let workspace, let updated = summary(of: id)["updatedAt"].string, let next = seenState?.marking(id, updatedAt: updated) else { return }
+    @discardableResult func markSeen(_ id: String) -> Bool {
+        guard let workspace, let updated = summary(of: id)["updatedAt"].string, let next = seenState?.marking(id, updatedAt: updated) else { return false }
         seenState = next
         Task { try? await workspace.storeSeen(next) }
         refreshReviewShortcuts()
+        return true
+    }
+    /** 标为未读: only this device's record moves; the Host keeps no read state. */
+    @discardableResult func markUnread(_ id: String) -> Bool {
+        guard let workspace, let updated = summary(of: id)["updatedAt"].string, let next = seenState?.unmarking(id, updatedAt: updated) else { return false }
+        seenState = next
+        Task { try? await workspace.storeSeen(next) }
+        refreshReviewShortcuts()
+        return true
+    }
+    /** 标为已读 or 标为未读 from the list, with 撤销 for five seconds. */
+    func toggleSeen(_ id: String) {
+        let task = summary(of: id)
+        if unread(task) {
+            if markSeen(id) { offerUndo("已标为已读") { [weak self] in _ = self?.markUnread(id) } }
+        } else if markUnread(id) {
+            offerUndo("已标为未读") { [weak self] in _ = self?.markSeen(id) }
+        }
     }
     func unread(_ task: NativeJSON) -> Bool { seenState?.unread(task) ?? false }
     /**
@@ -239,36 +260,72 @@ extension PhoneModel {
         let candidates = PhoneReview.candidates(snapshot) { unread($0) }
         let reads = PhoneReview.readsTurns(snapshot) && verifiedUntil != nil
         var next: [String: String] = [:]
+        var missing: [(id: String, key: String)] = []
         for task in candidates {
             guard let id = task["id"].string else { continue }
             let key = id + "\n" + (task["updatedAt"].string ?? "")
-            if reads, turnRecords[key] == nil { readTurns(id, key: key); continue }
+            if reads, turnRecords[key] == nil {
+                if turnReads.insert(key).inserted { missing.append((id, key)) }
+                continue
+            }
             if let label = PhoneReview.shortcut(task, unread: unread(task), turns: reads ? turnRecords[key] ?? nil : nil, counts: PhoneReview.counts(snapshot, id)) {
                 next[id] = label
             }
         }
         if next != reviewShortcuts { reviewShortcuts = next }
+        if !missing.isEmpty { enqueueTurnReads(missing) }
     }
-    private func readTurns(_ id: String, key: String, attempt: Int = 0) {
-        guard attempt > 0 || turnReads.insert(key).inserted, let workspace else { return }
+    private func enqueueTurnReads(_ items: [(id: String, key: String)]) {
+        turnBatchQueue.append(contentsOf: items)
+        guard turnBatchTask == nil, let workspace else { return }
         let current = generation
-        Task {
-            do {
-                let value = try await workspace.read(try PhoneReview.turnsPath(id), body: true)
-                guard current == generation else { return }
-                let turns = Array(value["turns"].array.prefix(64))
-                // A run just settled may not be recorded yet: ask again shortly, a bounded number of times.
-                if turns.last?["state"].string == "running" && attempt < 20 {
-                    try await Task.sleep(for: .milliseconds(1500))
-                    guard current == generation else { return }
-                    readTurns(id, key: key, attempt: attempt + 1); return
+        turnBatchTask = Task { [weak self] in
+            defer { if self?.generation == current { self?.turnBatchTask = nil } }
+            while let self, !Task.isCancelled, self.generation == current, !self.turnBatchQueue.isEmpty {
+                let batch = Array(self.turnBatchQueue.prefix(4))
+                self.turnBatchQueue.removeFirst(batch.count)
+                var settledAny = false
+                for item in batch {
+                    guard !Task.isCancelled, self.generation == current else { return }
+                    let settled = await self.fetchSingleTurnRecord(item.id, key: item.key, workspace: workspace, current: current)
+                    if settled { settledAny = true }
                 }
-                turnRecords[key] = .some(turns)
-            } catch {
-                guard current == generation else { return }
-                turnRecords[key] = .some(nil)
+                if settledAny, self.generation == current, !Task.isCancelled {
+                    self.refreshReviewShortcuts()
+                }
             }
-            refreshReviewShortcuts()
+        }
+    }
+    private func fetchSingleTurnRecord(_ id: String, key: String, workspace: NativeWorkspace, current: UUID, attempt: Int = 0) async -> Bool {
+        await BackgroundStreamGate.shared.acquire()
+        let result: Result<[NativeJSON]?, Error>
+        do {
+            let value = try await workspace.read(try PhoneReview.turnsPath(id), body: true)
+            await BackgroundStreamGate.shared.release()
+            let turns = Array(value["turns"].array.prefix(64))
+            result = .success(turns)
+        } catch {
+            await BackgroundStreamGate.shared.release()
+            result = .failure(error)
+        }
+        guard current == generation, !Task.isCancelled else { return false }
+        switch result {
+        case let .success(turns):
+            if turns?.last?["state"].string == "running", attempt < 20 {
+                Task { [weak self] in
+                    try? await Task.sleep(for: .milliseconds(1500))
+                    guard let self, self.generation == current, !Task.isCancelled else { return }
+                    if await self.fetchSingleTurnRecord(id, key: key, workspace: workspace, current: current, attempt: attempt + 1) {
+                        self.refreshReviewShortcuts()
+                    }
+                }
+                return false
+            }
+            turnRecords[key] = .some(turns)
+            return true
+        case .failure:
+            turnRecords[key] = .some(nil)
+            return true
         }
     }
     func openReview(_ id: String, fromConversation: Bool = false) {

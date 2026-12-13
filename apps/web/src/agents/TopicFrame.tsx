@@ -1,5 +1,5 @@
 import { useEffect, type ReactNode } from 'react'
-import { Button, ScheduleGlyph, StatusWord } from '@latch-code/ui'
+import { Button, Count, IconButton, MessageGlyph, OverviewGlyph, ScheduleGlyph, SegmentedControl, StatusWord } from '@latch-code/ui'
 import { api } from '../core/api.ts'
 import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
 
@@ -9,16 +9,36 @@ import type { ShellState } from '../shell/useShellLayout.tsx'
 import { AgentFrame } from './AgentFrame.tsx'
 import { personalChat } from './chat.ts'
 import { draftPermission, permissionView } from '../composer/permission.ts'
-import { ACTIVITY_WORDS, agentActivity, agentLiveWord, dutyLine, generalChoice, readsAgents, scheduleWords, sessionAgent } from './model.ts'
+import { ACTIVITY_WORDS, agentActivity, agentLiveWord, dutyLine, findAgent, readsAgents, scheduleWords, sessionAgent } from './model.ts'
 import { ActivityWord, IsolationNote, PermissionNote, Unavailable } from './parts.tsx'
 import { helperPermissionBlocked, permissionNote } from './personWords.ts'
 import { MODE_COPY } from '../core/securityCopy.ts'
-import { draftConfig, startBlock, withLadderMode, type ComposerChoice } from '../composerChoice.ts'
+import { draftConfig, withLadderMode, type ComposerChoice } from '../composerChoice.ts'
 import { AGENT_SPACE_COPY } from './spaceCopy.ts'
+import { agentNeedsYouCount } from './workbench.ts'
+import { reachesHost, unreachableWords } from './connection.ts'
 
 const COPY = defineCopy(
-  { deleted: '已删除', schedules: (count: number) => `${formatNumber(count)} 个定时任务` },
-  { deleted: 'Deleted', schedules: (count: number) => plural(count, { one: '{n} scheduled task', other: '{n} scheduled tasks' }) },
+  {
+    deleted: '已删除',
+    schedules: (count: number) => `${formatNumber(count)} 个定时任务`,
+    viewOnly: '这台设备只能查看',
+    afterTurn: '这一轮结束后可用',
+    confirmingOptions: '正在确认会话选项',
+    viewSwitch: '视图切换',
+    chatTab: '对话',
+    homeTab: '主页',
+  },
+  {
+    deleted: 'Deleted',
+    schedules: (count: number) => plural(count, { one: '{n} scheduled task', other: '{n} scheduled tasks' }),
+    viewOnly: 'This device is read only',
+    afterTurn: 'Available after this turn',
+    confirmingOptions: 'Confirming session options',
+    viewSwitch: 'Switch view',
+    chatTab: 'Chat',
+    homeTab: 'Home',
+  },
 )
 
 /**
@@ -31,6 +51,7 @@ export function TopicFrame({
   current,
   title,
   actions,
+  viewMode = 'chat',
 }: {
   shell: ShellState
   owner: string
@@ -38,13 +59,16 @@ export function TopicFrame({
   /** The open topic's title. */
   title?: string | undefined
   actions?: ReactNode
+  /** Whether the frame sits over the Agent's chat or its Home workbench. */
+  viewMode?: 'chat' | 'home'
 }) {
   const { snapshot, connection, phone, access } = shell
   const frozen = useLastConfirmed(connection, snapshot)
   // Opening one of your Agents' chat warms its process, so the first words come sooner. The Host decides whether anything
   // starts (scope, limits, its own chat slot); a refusal or failure changes nothing here.
   const chatSession = personalChat(snapshot, owner)
-  const found = snapshot.customAgents?.find(agent => agent.id === owner)
+  const found = findAgent(snapshot, owner)
+  // The Host warms no kept 通用's chat: its chat carries no Agent of the shape a warm-up binds.
   const warmable =
     owner !== GENERAL_AGENT_ID
     && !found?.workComputer
@@ -58,45 +82,63 @@ export function TopicFrame({
     if (!warmable) return
     void api(`custom-agents/${encodeURIComponent(owner)}/warm`, { method: 'POST', body: {} }).catch(() => undefined)
   }, [warmable, owner, current])
-  const general = owner === GENERAL_AGENT_ID
-  const named = sessionAgent(snapshot, general ? { generalChat: true } : { agent: { customAgentId: owner } })
+  const named = sessionAgent(snapshot, owner === GENERAL_AGENT_ID ? { generalChat: true } : { agent: { customAgentId: owner } })
   const name = named?.name ?? 'Agent'
-  const generalBlock = general ? startBlock(snapshot, generalChoice(shell.catalog ?? undefined)) : null
-  const state = agentActivity(snapshot, found ?? { id: owner, available: generalBlock === null })
-  const gone = !general && snapshot.customAgents !== undefined && !found
-  const schedules = snapshot.automations?.filter(item => (general ? !item.customAgentId : item.customAgentId === owner)) ?? []
-  // The permission chip is not in a helper's input, so what it would warn of is said here: the open topic's own mode
-  // as its session reports it, or on a new topic what the helper's Harness declares.
+  const state = agentActivity(snapshot, found ?? { id: owner, available: false })
+  const gone = snapshot.customAgents !== undefined && !found
+  const schedules = snapshot.automations?.filter(item => item.customAgentId === owner) ?? []
+  // The permission chip is not in a helper's input, so what it would warn of (and 1-click mode switching on an open chat)
+  // lives here: the open topic's own mode as its session reports it, or on a new topic what the helper's Harness declares.
   const detail = shell.current
   const configFeedback = current === null ? undefined : shell.configFeedback?.get(current)
   const topicHarness =
     current !== null && detail?.summary.id === current
       ? shell.catalog?.harnesses.find(item => item.id === detail.summary.harnessId)
       : undefined
-  const fresh: ComposerChoice | undefined = general
-    ? generalChoice(shell.catalog ?? undefined)
-    : found
-      ? { harnessId: found.harnessId, mode: found.mode, config: found.engineOptions }
-      : undefined
+  const fresh: ComposerChoice | undefined = found
+    ? { harnessId: found.harnessId, mode: found.mode, config: found.engineOptions }
+    : undefined
   const freshHarness = fresh && shell.catalog?.harnesses.find(item => item.id === fresh.harnessId)
+  const topicBusy = current !== null ? (shell.configBusy?.get(current) ?? null) : null
+  const topicLocked = !access.scopes.has('run')
+    ? COPY.viewOnly
+    : !reachesHost(connection)
+      ? unreachableWords(connection, snapshot.hostName)
+      : shell.active
+        ? COPY.afterTurn
+        : topicBusy
+          ? COPY.confirmingOptions
+          : undefined
+  const topicPermission =
+    current !== null && topicHarness && detail
+      ? permissionView({
+          harness: topicHarness,
+          mode: detail.summary.mode,
+          ...(detail.permission ? { permission: detail.permission } : {}),
+          config: detail.config ?? [],
+          access,
+          ...(topicLocked ? { locked: topicLocked } : {}),
+        })
+      : undefined
+  const topicPanel =
+    topicPermission?.option && (topicPermission.rows?.length ?? 0) > 1
+      ? {
+          view: topicPermission,
+          onChoose: (value: string) => {
+            if (topicPermission.option) void shell.setConfig(topicPermission.option.id, value)
+          },
+        }
+      : undefined
   const note = permissionNote(
     current !== null
-      ? topicHarness && detail
-        ? permissionView({
-            harness: topicHarness,
-            mode: detail.summary.mode,
-            ...(detail.permission ? { permission: detail.permission } : {}),
-            config: detail.config ?? [],
-            access,
-          })
-        : undefined
+      ? topicPermission
       : freshHarness && fresh
         ? draftPermission(
             freshHarness,
             fresh.mode ?? 'agent',
-            freshHarness.level === 'L3'
-              ? withLadderMode(freshHarness, draftConfig(freshHarness, fresh.config)?.config, fresh.config)
-              : undefined,
+            withLadderMode(freshHarness, draftConfig(freshHarness, fresh.config)?.config, fresh.config),
+            undefined,
+            access.scopes,
           )
         : undefined,
     current !== null
@@ -116,19 +158,22 @@ export function TopicFrame({
   ) : null
   const unavailable = !word && found && !found.available ? <Unavailable reason={found.unavailableReason} onRepair={repair} /> : undefined
   const canReadProfile = readsAgents(snapshot) && access.scopes.has('view') && !gone
+  const needsYou = canReadProfile ? agentNeedsYouCount(snapshot, owner, shell.stopping) : 0
   return (
     <AgentFrame
       name={name}
-      duty={found ? dutyLine(found) : general ? AGENT_SPACE_COPY.generalDuty : undefined}
-      avatar={found?.avatar ?? 'general'}
+      duty={found ? dutyLine(found) : undefined}
+      avatar={found?.avatar ?? 'unknown'}
       state={frozen !== null && (state === 'running' || state === 'waiting') ? 'idle' : state}
       word={word}
       unavailable={unavailable}
       note={
         note ? (
-          <PermissionNote {...note} detail={boundary ? `${note.detail} ${boundary}` : note.detail} />
+          <PermissionNote {...note} detail={boundary ? `${note.detail} ${boundary}` : note.detail} panel={topicPanel} />
         ) : boundary ? (
-          <IsolationNote name={name} />
+          <IsolationNote name={name} panel={topicPanel} />
+        ) : topicPanel ? (
+          <PermissionNote words={topicPanel.view.label} detail={topicPanel.view.line} tone="neutral" panel={topicPanel} />
         ) : null
       }
       topic={title}
@@ -137,6 +182,37 @@ export function TopicFrame({
       onProfile={canReadProfile ? () => shell.toggleProfile(owner) : undefined}
       actions={
         <>
+          {canReadProfile && !phone && (
+            <SegmentedControl<'chat' | 'home'>
+              className="agent-view-switch"
+              label={COPY.viewSwitch}
+              size="sm"
+              value={viewMode}
+              options={[
+                { value: 'chat', label: COPY.chatTab },
+                {
+                  value: 'home',
+                  label: COPY.homeTab,
+                  ...(needsYou > 0 && viewMode === 'chat' ? { badge: <Count value={needsYou} tone="warn" /> } : {}),
+                },
+              ]}
+              onValueChange={next => {
+                if (next === viewMode) return
+                if (next === 'home') shell.openMyAgent({ id: owner, tab: 'home' })
+                else shell.openMyAgent({ id: owner, tab: 'delegate' })
+              }}
+            />
+          )}
+          {canReadProfile && phone && (
+            <span className="agent-view-toggle-phone" data-attention={needsYou > 0 && viewMode === 'chat' ? '' : undefined}>
+              <IconButton
+                size="sm"
+                icon={viewMode === 'home' ? MessageGlyph : OverviewGlyph}
+                label={viewMode === 'home' ? COPY.chatTab : COPY.homeTab}
+                onClick={() => shell.openMyAgent({ id: owner, tab: viewMode === 'home' ? 'delegate' : 'home' })}
+              />
+            </span>
+          )}
           {canReadProfile && !phone && shell.catalog?.features?.automations && schedules.length > 0 && (
             <Button
               variant="ghost"

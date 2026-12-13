@@ -20,6 +20,7 @@ import {
   openSession as openListedSession,
   reachable,
   closeSettings,
+  showShelvesWhole,
 } from './helpers/layout.ts'
 import { expectUnmovedByInjectedStyles } from './helpers/security.ts'
 import {
@@ -997,19 +998,20 @@ describe('visual capture of the real product', () => {
     const cancelled = await start(PROMPTS.cancelled)
     await allow(await pendingApproval(cancelled))
     await toolRunning(cancelled)
-    // The desktop page watches the run end: its tool row's spinner cross-fades into the tool's icon and the words of
-    // the new state fade in.
+    // The collapsed work row identifies the active command. Cancellation then puts the stopped command in view.
     const watching = pages.get('desktop')!.page
     await openSession(
       watching,
       VISUAL_VIEWPORTS.find(item => item.name === 'desktop')!,
       cancelled,
     )
-    await watching.locator('.tool-card .tool-card-icon .ui-spinner').waitFor()
+    const current = watching.locator('.steps-row > .process-row', { hasText: '进行中' })
+    await current.locator('.ui-spinner').waitFor()
+    expect(await current.getAttribute('aria-expanded')).toBe('false')
     await local.json(`tasks/${cancelled}/cancel`, { method: 'POST' })
     await settled(cancelled, 'cancelled')
-    await watching.locator('.tool-card-icon[data-shift] > .ui-status-glyph-leaving .ui-spinner').waitFor({ state: 'attached' })
-    await watching.locator('.tool-card-state[data-shift]', { hasText: '已取消' }).waitFor()
+    await current.waitFor({ state: 'hidden' })
+    await watching.locator('.tool-card-state', { hasText: '已取消' }).waitFor()
     await home(watching)
     await watchEnded(cancelled)
 
@@ -1052,7 +1054,15 @@ describe('visual capture of the real product', () => {
     await local.json(`tasks/${advisory}`, { method: 'PATCH', body: { title: '列出项目根目录' } })
 
     sessions = { plan, thinking, done, failed, cancelled, unread, running, hidden, r2, r1, advisory, execution, rejected }
-    for (const { page: target } of pages.values()) await target.locator(`[data-task-id="${running}"]`).waitFor({ state: 'attached' })
+    // Thirteen sessions on one shelf: the surfaces below open and read rows past its first five, so wherever the shelf is
+    // cut (not on a phone) it is shown whole, and each capture of the list ends in 收起.
+    for (const [name, { page: target }] of pages) {
+      if (name !== 'phone') {
+        await target.locator('.session-list button.session-more').first().waitFor({ state: 'attached' })
+        await showShelvesWhole(target)
+      }
+      await target.locator(`[data-task-id="${running}"]`).waitFor({ state: 'attached' })
+    }
   })
 
   // ---- Phase 3: every surface at every viewport ------------------------------------------------------------
@@ -1139,7 +1149,7 @@ describe('visual capture of the real product', () => {
         // A browser cannot set keys: the panel says where it can be done.
         await target
           .getByRole('region', { name: 'DeepSeek', exact: true })
-          .locator('.setup-panel-note', { hasText: '的 设置 › 模型 里填写' })
+          .locator('.setup-panel-note', { hasText: '的 设置 › 模型服务 里填写' })
           .waitFor()
         await settleMotion(target)
         await recorder.capture(target, viewport, 'new-session-model-add-key', 'a service that needs a key, on a device that cannot set one')
@@ -1257,14 +1267,13 @@ describe('visual capture of the real product', () => {
       await openSession(target, viewport, sessions.running)
       await shows(target, '用例覆盖了省略密钥的情况，运行一次确认。')
       await reachable(target.getByRole('button', { name: '停止', exact: true }))
-      // Running work turns the spinner on its tool row, and a thinking mark with the run's clock stands where the reply's text will be, once
-      // (faa6ee50 moved it there from the title row): no line is drawn under the turn and the title row says nothing. The
-      // bar above the input says nothing then, and the open session's own row says it runs like any other.
-      await target.locator('.tool-card .ui-spinner').first().waitFor()
-      const runningWord = target.locator('.thinking-line').filter({ visible: true })
-      await runningWord.waitFor()
-      expect(await runningWord.count()).toBe(1)
-      await expect.poll(() => runningWord.textContent()).toMatch(/[0-9]+:[0-9]{2}$/u)
+      // The work segment names its live action before the reply, with no expanded log.
+      const liveWork = target.locator('.steps-row > .process-row').filter({ hasText: '进行中' })
+      await liveWork.waitFor()
+      expect(await liveWork.getAttribute('aria-expanded')).toBe('false')
+      const runClock = liveWork.locator('.thinking-clock')
+      await expect.poll(() => runClock.textContent()).toMatch(/^本轮 [0-9]+:[0-9]{2}$/u)
+      expect(await target.locator('.thinking-line').count()).toBe(0)
       expect(await target.locator('.topbar .ui-status-word').filter({ visible: true }).count()).toBe(0)
       expect(await target.locator('.status-line, .status-clock').count()).toBe(0)
       expect(await target.locator('.run-bar-collapse[data-state="open"]').count()).toBe(0)
@@ -1295,7 +1304,7 @@ describe('visual capture of the real product', () => {
       expect(await target.locator('.composer-stack > .ui-notice').count()).toBe(0)
       await target.locator('.stop-button .stop-glyph').waitFor()
       // Nothing is known to be stopping: the author line says what runs again, and the title row claims no 正在停止.
-      await runningWord.waitFor()
+      await runClock.waitFor()
       expect(await target.locator('.topbar .ui-status-word').filter({ visible: true }).count()).toBe(0)
       expect(await target.locator('.status-line').count()).toBe(0)
       expect(await target.locator('.topbar').getByText('正在停止', { exact: true }).count()).toBe(0)
@@ -1323,11 +1332,14 @@ describe('visual capture of the real product', () => {
       await target.unroute('**/link/api/tasks/*/cancel')
       expect(await status(sessions.running)).toBe('running')
 
-      // Reasoning still streaming: the thinking row says so with its light and its seconds, the status line how long the
-      // run has worked.
+      // One press opens the live reasoning at its summary, then the same button closes it again.
       await openSession(target, viewport, sessions.thinking)
-      await target.locator('.thinking.is-live').getByText('思考中', { exact: true }).waitFor()
-      await target.locator('.thinking.is-live .process-time').waitFor()
+      const thought = target.locator('.steps-row > .process-row').filter({ hasText: '思考中' })
+      await thought.click()
+      await target.locator('.steps-row .thinking-body').waitFor()
+      expect(await target.locator('.steps-row .ui-collapse .thinking-toggle').count()).toBe(0)
+      await thought.click()
+      expect(await thought.getAttribute('aria-expanded')).toBe('false')
       await settleMotion(target)
       await recorder.capture(target, viewport, 'session-thinking', 'reasoning streams')
 
@@ -1360,9 +1372,14 @@ describe('visual capture of the real product', () => {
         // A healthy connection is not named: the panel has no footer.
         expect(await sidebar.locator('.sidebar-footer').count()).toBe(0)
       }
-      // The work has folded into one line; the prose stays.
-      const fold = target.locator('.work-fold').last()
-      await fold.getByText(/^已工作/).waitFor()
+      // The closed work segment stays beside the prose it belongs to.
+      const editGroup = target
+        .locator('.steps-row')
+        .filter({ has: target.locator('.tool-card[data-kind="edit"]') })
+        .last()
+      const fold = editGroup.locator('> .process-row')
+      await fold.waitFor()
+      expect(await fold.getAttribute('aria-expanded')).toBe('false')
       await settleMotion(target)
       await recorder.capture(target, viewport, 'session-done', 'done with tools and a diff')
       if (sidebar) await recorder.capture(target, viewport, 'sidebar-done', 'done session selected', sidebar)
@@ -1417,7 +1434,7 @@ describe('visual capture of the real product', () => {
       // Opening the fold shows the rows as they were.
       await reachable(fold)
       await fold.click()
-      await target.locator('.work-group[data-settled]').first().waitFor()
+      await editGroup.locator('.tool-card[data-kind="edit"] .tool-card-header').last().waitFor()
       await settleMotion(target)
       await recorder.capture(target, viewport, 'session-done-fold', 'the folded process opened')
 
@@ -1466,10 +1483,6 @@ describe('visual capture of the real product', () => {
 
       // A rejected write: its row reads 「已拒绝 · 时间」 in the hint ink, once, with no diff under it and no 失败.
       await openSession(target, viewport, sessions.rejected)
-      await target
-        .locator('.work-fold')
-        .getByText(/1 步被拒绝/)
-        .click()
       const record = target.locator('.tool-card .tool-decision-words')
       await record.waitFor()
       expect(await record.textContent()).toMatch(/^已拒绝 · /u)
@@ -1491,17 +1504,15 @@ describe('visual capture of the real product', () => {
       const choices = r1.getByRole('button', { name: '更多', exact: true })
       await reachable(choices)
       await choices.click()
-      await target.getByRole('menuitem', { name: /这个会话都允许这类操作/ }).waitFor()
+      await target.getByRole('menuitem', { name: '本会话始终允许', exact: true }).waitFor()
       await useSystemLanguage(target, 'en')
-      const scopeLabel = target
-        .getByRole('menuitem', { name: 'Allow this kind of action for this session', exact: true })
-        .locator('.ui-menu-item-title')
+      const scopeLabel = target.getByRole('menuitem', { name: 'Always allow in this session', exact: true }).locator('.ui-menu-item-title')
       await scopeLabel.waitFor()
       expect(await scopeLabel.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true)
       await useSystemLanguage(target, 'zh-CN')
       await recorder.capture(target, viewport, 'approval-r1-more', 'the other approval choices open')
       await target.keyboard.press('Escape')
-      await target.getByRole('menuitem', { name: /这个会话都允许这类操作/ }).waitFor({ state: 'hidden' })
+      await target.getByRole('menuitem', { name: '本会话始终允许', exact: true }).waitFor({ state: 'hidden' })
 
       // Evidence starts expanded in v8. 收起 is one of 更多's choices; folded, the card offers a small outlined 查看改动,
       // and reopening keeps the controls in the same card. The title leads with the glyph of its kind, not a dot.
@@ -1549,13 +1560,18 @@ describe('visual capture of the real product', () => {
         requests.push(route.request().postDataJSON())
         await route.abort('connectionreset')
       })
-      // Typing says what to do instead: 拒绝 becomes 拒绝并发送, and the text goes with it.
-      const answerBox = target.getByRole('textbox', { name: '拒绝并说明改做什么…', exact: true })
-      await answerBox.fill('先写到草稿目录')
+      // 更多 › 拒绝并说明… opens a note in the input's place: once it has words, 拒绝 becomes 拒绝并发送.
+      await choices.click()
+      await target.getByRole('menuitem', { name: '拒绝并说明…', exact: true }).click()
+      const noteForm = target.getByRole('form', { name: '拒绝说明', exact: true })
+      await noteForm.getByRole('textbox', { name: '拒绝并说明改做什么…', exact: true }).fill('先写到草稿目录')
       await r1.getByRole('button', { name: '拒绝并发送', exact: true }).waitFor()
       await settleMotion(target)
-      await recorder.capture(target, viewport, 'approval-r1-note', 'typing turns 拒绝 into 拒绝并发送')
-      await answerBox.fill('')
+      await recorder.capture(target, viewport, 'approval-r1-note', 'a rejection note turns 拒绝 into 拒绝并发送')
+      // 取消 closes the note without refusing; 拒绝 then refuses without one.
+      await noteForm.getByRole('button', { name: '取消', exact: true }).click()
+      await noteForm.waitFor({ state: 'detached' })
+      expect(requests).toEqual([])
       await r1.getByRole('button', { name: '拒绝', exact: true }).click()
       await r1.getByText('「拒绝」的结果未知', { exact: true }).waitFor()
       // 重试 is the one clear action: no blue.
@@ -1666,9 +1682,12 @@ describe('visual capture of the real product', () => {
         const snapshot: AppSnapshot = await response.json()
         await route.fulfill({ response, json: { ...snapshot, approvals: withoutApprovalMetadata(snapshot.approvals) } })
       })
-      await target.route(`**/link/api/tasks/${sessions.r1}`, async route => {
+      const detailRoute = (url: URL) => url.pathname === `/link/api/tasks/${sessions.r1}`
+      await target.route(detailRoute, async route => {
         if (route.request().method() !== 'GET') return route.fallback()
-        const response = await route.fetch()
+        const headers = { ...route.request().headers() }
+        delete headers['if-none-match']
+        const response = await route.fetch({ headers })
         const current: TaskDetail = await response.json()
         await route.fulfill({ response, json: { ...current, approvals: withoutApprovalMetadata(current.approvals) } })
       })
@@ -1683,7 +1702,7 @@ describe('visual capture of the real product', () => {
         await reachable(fallback.getByRole('button', { name: '拒绝', exact: true }))
         await recorder.capture(target, viewport, 'approval-missing-risk', 'missing optional approval metadata: conservative R2')
       } finally {
-        await target.unroute(`**/link/api/tasks/${sessions.r1}`)
+        await target.unroute(detailRoute)
         await target.unroute('**/link/api/snapshot')
       }
 
@@ -1891,11 +1910,11 @@ describe('visual capture of the real product', () => {
       // 外观 holds the theme, the background, density and motion (4c9d4d2d moved them out of 通用).
       await openSection(settings, '外观')
       await settings.getByRole('radiogroup', { name: '主题', exact: true }).getByRole('radio', { name: '跟随系统', exact: true }).waitFor()
-      await settings.getByRole('radiogroup', { name: '动效', exact: true }).waitFor()
+      await settings.getByRole('button', { name: '材质、背景与动效', exact: true }).waitFor()
       await noHorizontalOverflow(target, settings)
       await recorder.capture(target, viewport, 'settings-appearance', 'appearance')
       for (const [surface, section, ready] of [
-        ['settings-providers', '模型', settings.getByText('本地模型服务').first()],
+        ['settings-providers', '模型服务', settings.getByText('本地模型服务').first()],
         ['settings-agents', 'Harness', settings.getByText('本地 ACP Harness').first()],
         ['settings-workspaces', '项目', settings.getByText('website').first()],
         ['settings-plugins', '插件', target.locator('.plugin-nav-row').first()],
@@ -1982,7 +2001,11 @@ describe('visual capture of the real product', () => {
       expect(edit!.tool).not.toHaveProperty('diffs')
       expect(JSON.stringify(edit)).toContain('src/settings.ts')
       expect(JSON.stringify(edit)).not.toContain('省略表示保留')
-      const fold = target.locator('.work-fold').last()
+      const fold = target
+        .locator('.steps-row')
+        .filter({ has: target.locator('.tool-card[data-kind="edit"]') })
+        .last()
+        .locator('> .process-row')
       if ((await fold.getAttribute('aria-expanded')) !== 'true') await fold.click()
       const tool = target.locator('.tool-card[data-kind="edit"]').last()
       await reachable(tool.locator('.tool-card-header'))
@@ -2001,7 +2024,7 @@ describe('visual capture of the real product', () => {
           .getByRole('radio', { name: '跟随系统', exact: true })
           .waitFor()
         // Only what this device may use is listed, and the list says where the rest is.
-        expect(await settings.getByRole('tab', { name: '模型', exact: true }).count()).toBe(0)
+        expect(await settings.getByRole('tab', { name: '模型服务', exact: true }).count()).toBe(0)
         await noHorizontalOverflow(target, settings)
         await recorder.capture(target, viewport, 'settings-readonly', 'settings for a device that cannot manage the Host')
         await closeSettings(settings)

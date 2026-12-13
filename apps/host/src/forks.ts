@@ -1,4 +1,5 @@
 import type { Message, Subagent, TaskDetail, TaskSummary } from '@latch-code/protocol'
+import { codeContextStart } from '@latch-code/protocol'
 import { AppError } from '@latch-code/sdk'
 
 /** What the record a fork or a move to another Harness carries keeps, in UTF-16 code units. The page estimates with these. */
@@ -156,7 +157,13 @@ export function forkSeed(
     if (message.role === 'user' && !message.steered) turn++
     if (index < start) continue
     // A note was written by an agent that read all of this: what reached it reaches the note.
-    if (message.role === 'tool' || message.subagent || message.origin !== undefined) outside = true
+    if (
+      message.role === 'tool'
+      || message.subagent
+      || message.origin !== undefined
+      || (message.role === 'user' && codeContextStart(message.text) !== undefined)
+    )
+      outside = true
     if (brief && index !== end) continue
     if (message.role === 'tool') {
       add(toolBlock(message))

@@ -32,6 +32,7 @@ import {
   TEAM_LIMITS,
   TEAM_NOTE_GUIDE,
   TEAM_NOTE_TOOL,
+  TEAM_SPECIALIST_IDS,
   WORK_PROPOSAL_LIMITS,
 } from '@latch-code/protocol'
 import type {
@@ -60,6 +61,8 @@ import type {
 } from '@latch-code/protocol'
 import {
   AppError,
+  selectConversationText,
+  type ConversationSelection,
   type FileTrackingInput,
   type FileTrackingHandle,
   type AttachmentContent,
@@ -80,6 +83,8 @@ import {
   type HostProject,
   type ProjectFolder,
   type PromptOptions,
+  type TeamFileEdits,
+  type TeamPlanningRequest,
   type QueuedSteerOptions,
   type SessionFolder,
   type SteerOptions,
@@ -97,7 +102,7 @@ import { errorCodeOf, HOST_STOPPED, interruptedNote, runEndRecord } from './run-
 import { isoTime, ReasoningTimer, RunClock } from './node-kit/timing.ts'
 import { redactKnownSecrets } from './node-kit/redact.ts'
 import { RECALL_LIMITS, recallText } from './node-kit/recall.ts'
-import { createSnapshotStore, emptyRuntimeState } from './store.ts'
+import { createReceiptKey, createSnapshotStore, emptyRuntimeState, teamPlanningRequestSchema } from './store.ts'
 import { latestRequest, measureInput, withContextStep } from './request-context.ts'
 import {
   JUDGE_ANSWER_LIMIT,
@@ -116,6 +121,8 @@ import {
 import type { RuntimeState, RuntimeStore, StoredTask } from './store.ts'
 
 const DEFAULT_MAX_STEPS = 50
+/** How long a change that nothing waits on may stay in memory before it is written, unless another write takes it first. */
+const SOON_WRITE_MS = 1_000
 type JudgedOutcome = 'approved' | 'referred' | 'timed-out' | 'unknown' | 'ran-unasked'
 /** What every built-in session starts from; an agent's instructions and skills come after it. */
 const BASE_PROMPT = [
@@ -145,6 +152,10 @@ function privateContext(value: AgentExecutionContext | undefined): AgentExecutio
     || typeof value.instructions !== 'string'
     || value.instructions.length > 600_000
     || !/^[a-f0-9]{64}$/u.test(value.revision)
+    || (value.sourceReplyPlugin !== undefined
+      && (!value.sourceReplyPlugin
+        || !PLUGIN_ID.test(value.sourceReplyPlugin.id)
+        || !/^[a-f0-9]{64}$/u.test(value.sourceReplyPlugin.revision)))
     || (value.pluginIds !== undefined && !idList(value.pluginIds, 64, id => PLUGIN_ID.test(id)))
     || (value.skillIds !== undefined && !idList(value.skillIds, 256, id => id.length <= 256))
     || (value.proposals !== undefined && value.proposals !== true)
@@ -219,7 +230,7 @@ export interface RuntimeOptions {
   proposeSchedule?(input: ScheduleProposalInput): Promise<void>
   /**
    * Where `propose_todo`, `propose_todos` and `propose_card` send what they propose, for sessions created with
-   * `workProposals`. Without it no run offers them. Nothing is created, changed or started until the person accepts.
+   * `workProposals`. Without it no run offers them. The Host handles any authorization to start a team.
    */
   proposeWork?(input: WorkProposalInput): Promise<void>
   /**
@@ -252,7 +263,7 @@ export const PROPOSE_MEMORY_TOOL = 'propose_memory'
 export const PROPOSE_SCHEDULE_TOOL = 'propose_schedule'
 /** The tool the same runs may call to search their agent's saved memories; it reads only those and changes nothing. */
 export const RECALL_MEMORY_TOOL = 'recall_memory'
-/** The tools a session created with `workProposals` may call to propose for the board; they create nothing. */
+/** The tools a session created with `workProposals` may call to propose for the board. */
 export const PROPOSE_TODO_TOOL = 'propose_todo'
 export const PROPOSE_TODOS_TOOL = 'propose_todos'
 export const PROPOSE_CARD_TOOL = 'propose_card'
@@ -362,6 +373,10 @@ interface Run {
   keepMode?: boolean
   /** Execution-side guide for this run only. */
   turnGuide?: string
+  /** First history entry this isolated planning run may send to its provider. */
+  teamPlanningFrom?: number
+  /** This worker turn's live authorization for qualifying file edits. */
+  teamFileEdits?: TeamFileEdits
   authorizeConsultation?: () => void
   approvalDeadline?: number
   /** Tokens the model spent judging this run's calls (由模型判断), for the turn's record beside its steps'. */
@@ -433,6 +448,12 @@ function assertPrompt(prompt: string, requestId: string, attachments?: Attachmen
   if ((!prompt.trim() && !attachments?.length) || prompt.length > 1_000_000)
     throw new AppError(400, 'invalid-prompt', '请输入不超过 1 MB 的任务内容')
   if (!requestId || requestId.length > 256) throw new AppError(400, 'invalid-request-id', '缺少有效的请求标识')
+}
+function planningRequest(input: Pick<PromptOptions, 'teamPlanning' | 'teamPlanningRequest'>): TeamPlanningRequest | undefined {
+  if (input.teamPlanningRequest === undefined) return undefined
+  const request = teamPlanningRequestSchema.safeParse(input.teamPlanningRequest)
+  if (!input.teamPlanning || !request.success) throw new AppError(400, 'team-planning-request', '自动组队的提交来源无法确认。')
+  return request.data
 }
 /** Returns a detached copy with only the known keys, so hashes and records stay stable. */
 function modelRef(value: unknown): ModelRef {
@@ -696,8 +717,48 @@ export function createRuntime(options: RuntimeOptions): Bridge {
   return new HarnessRuntime(options)
 }
 
+function deepFreezeMessage<T>(value: T): T {
+  if (typeof value !== 'object' || value === null || Object.isFrozen(value)) return value
+  Object.freeze(value)
+  for (const child of Object.values(value as Record<string, unknown>)) deepFreezeMessage(child)
+  return value
+}
+
+/**
+ * Where the rows a session's changes may still edit begin: its turn's own user message (`turnMessageId`) or the latest
+ * one that is not a steer, whichever comes first. `toolMessage` never looks past the latter, and a turn's settlement edits
+ * only its prompt and the rows after it. Undefined when there is no such message.
+ */
+function editableFrom(messages: readonly Message[], turnMessageId: string | undefined): number | undefined {
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const message = messages[index]!
+    if (message.id === turnMessageId) return index
+    if (message.role === 'user' && !message.steered) {
+      if (turnMessageId === undefined) return index
+      const turn = messages.findLastIndex(item => item.id === turnMessageId)
+      return turn >= 0 ? Math.min(turn, index) : index
+    }
+  }
+  return undefined
+}
+
+/**
+ * A copy of the task that `operation` may change freely, sharing only what it cannot change: the rows before `from`,
+ * frozen so that a change to one fails instead of altering an earlier snapshot, and the history's entries, which are only
+ * ever appended (a turn's start rewrites them, on a whole copy: `commit`).
+ */
+function editableCopy(task: StoredTask, from: number): StoredTask {
+  const { messages, history, ...rest } = task
+  const copy = structuredClone({ rest, tail: messages.slice(from) })
+  const kept = messages.slice(0, from)
+  for (const message of kept) deepFreezeMessage(message)
+  return { ...copy.rest, messages: kept.concat(copy.tail), history: history.slice() }
+}
+
 class HarnessRuntime implements Bridge {
   private readonly fileTracking: RunFileTracking
+  /** A frozen copy of each row a session's detail has shown that is not frozen itself (`editableCopy`). */
+  private readonly detailMessagesCache = new WeakMap<Message, Message>()
   private readonly options: RuntimeOptions
   private readonly clock: () => number
   private state = emptyRuntimeState()
@@ -713,6 +774,9 @@ class HarnessRuntime implements Bridge {
   private closing?: Promise<void>
   private closed = false
   private storageFailure?: unknown
+  /** `state` holds changes made with `changeSoon` that no write has taken yet. */
+  private unwritten = false
+  private writeTimer?: ReturnType<typeof setTimeout>
 
   constructor(options: RuntimeOptions) {
     this.options = options
@@ -746,7 +810,8 @@ class HarnessRuntime implements Bridge {
     const tool = activity.phase === 'tool' ? run.running : undefined
     return {
       runId: run.id,
-      activity: activity.phase === 'tool' ? (tool?.command ? 'command' : 'tool') : activity.phase,
+      // The summary's activity has no phase of its own for recording the folders: it reads as waiting on the model, as before.
+      activity: activity.phase === 'tool' ? (tool?.command ? 'command' : 'tool') : activity.phase === 'tracking' ? 'model' : activity.phase,
       ...(tool ? { commandName: tool.name } : {}),
       since: activity.since,
       ...run.clock.live(),
@@ -776,22 +841,48 @@ class HarnessRuntime implements Bridge {
     return found
   }
 
+  heldTaskIds(): readonly string[] {
+    return this.store.held?.() ?? []
+  }
+
+  activityCounts(): { running: number; waiting: number } {
+    let running = 0
+    let waiting = 0
+    for (const task of Object.values(this.state.tasks)) {
+      if (task.summary.status === 'running') running++
+      else if (task.summary.status === 'waiting-approval') waiting++
+    }
+    return { running, waiting }
+  }
+
   /** Visible output changed: text, reasoning, a tool's state or a new message. */
   private output(run: Run): void {
     run.lastOutputAt = run.lastEventAt = this.clock()
   }
 
   start(): Promise<void> {
-    if (this.closed) return Promise.reject(new AppError(503, 'runtime-closed', '运行节点已关闭'))
+    if (this.closed) return Promise.reject(new AppError(503, 'runtime-closed', 'Latch 服务已关闭'))
     return (this.starting ??= (async () => {
       this.state = await this.store.load()
-      const recovered = structuredClone(this.state)
+      // Only the sessions recovery changes are copied: what was loaded stays as it was until the commit lands.
+      const recovered: RuntimeState = { ...this.state, tasks: { ...this.state.tasks } }
       let changed = false
-      for (const task of Object.values(recovered.tasks)) {
+      for (const [id, loaded] of Object.entries(recovered.tasks)) {
+        const recovers =
+          loaded.summary.mode === undefined
+          || loaded.summary.status === 'running'
+          || loaded.summary.status === 'waiting-approval'
+          || loaded.approval !== undefined
+          || loaded.batch !== undefined
+          || loaded.messages.some(message => message.outputsPending)
+        if (!recovers) continue
+        const task = structuredClone(loaded)
+        recovered.tasks[id] = task
         for (const message of task.messages)
           if (message.outputsPending) {
             delete message.outputsPending
             message.outputsTruncated = true
+            message.outputsReason ??= 'interrupted'
             task.revision++
             changed = true
           }
@@ -820,7 +911,8 @@ class HarnessRuntime implements Bridge {
         changed = true
       }
       if (changed) {
-        await this.store.commit(recovered)
+        // Recovery copied each session it changed, so the others are written as they are: not at all.
+        await this.store.commit(recovered, { immutableTasks: true })
         this.state = recovered
       }
     })())
@@ -834,6 +926,7 @@ class HarnessRuntime implements Bridge {
       for (const run of this.runs.values()) run.controller.abort(new Error('Runtime closed'))
       await Promise.all([...this.runs.values()].map(run => run.done))
       await this.fileTracking.close()
+      await this.flushSoon().catch(() => {})
       await this.queue
       await this.store.close()
       this.listeners.clear()
@@ -842,14 +935,24 @@ class HarnessRuntime implements Bridge {
 
   private async ready(): Promise<void> {
     await this.start()
-    if (this.closed) throw new AppError(503, 'runtime-closed', '运行节点已关闭')
-    if (this.storageFailure) throw new AppError(503, 'storage-unavailable', '持久化失败，运行节点已停止接收新操作。请检查数据存储。')
+    if (this.closed) throw new AppError(503, 'runtime-closed', 'Latch 服务已关闭')
+    if (this.storageFailure) throw new AppError(503, 'storage-unavailable', '持久化失败，Latch 服务已停止接收新操作。请检查数据存储。')
   }
 
   private commit<T>(operation: (draft: RuntimeState) => T, sessionId?: string, authorize?: () => Promise<void>): Promise<T> {
     return this.persist(
       () => {
-        const draft = structuredClone(this.state)
+        // Structural sharing keeps untouched tasks' object identity intact, so `store.ts` writes only the changed ones.
+        const tasks: Record<string, StoredTask> = { ...this.state.tasks }
+        if (sessionId !== undefined && Object.hasOwn(tasks, sessionId)) {
+          tasks[sessionId] = structuredClone(tasks[sessionId]!)
+        }
+        const draft: RuntimeState = {
+          version: this.state.version,
+          tasks,
+          receipts: { ...this.state.receipts },
+          ...(this.state.tombstones ? { tombstones: { ...this.state.tombstones } } : {}),
+        }
         return { draft, value: operation(draft) }
       },
       sessionId,
@@ -857,23 +960,73 @@ class HarnessRuntime implements Bridge {
     )
   }
 
-  /** Serializes state commits and their final authorization checks, never model calls, tools, or waiting approvals. */
-  private persist<T>(update: () => { draft: RuntimeState; value: T }, sessionId?: string, authorize?: () => Promise<void>): Promise<T> {
+  /**
+   * Serializes state commits and their final authorization checks, never model calls, tools, or waiting approvals. A
+   * change made `soon` is the state at once and is written with the next write, or after `SOON_WRITE_MS`: it is for a
+   * change that nothing outside this runtime acts on before a later write (a run's next record, its settlement) takes it.
+   * Every write takes each session that differs from the last one written, so it carries those changes too.
+   */
+  private persist<T>(
+    update: () => { draft?: RuntimeState; value: T },
+    sessionId?: string,
+    authorize?: () => Promise<void>,
+    when: 'now' | 'soon' = 'now',
+  ): Promise<T> {
     const result = this.queue.then(async () => {
       if (this.storageFailure) throw this.storageFailure
       if (authorize) await authorize()
       const { draft, value } = update()
-      try {
-        await this.store.commit(draft)
-      } catch (error) {
-        this.storageFailure = error
-        this.fileTracking.dispose()
-        for (const run of this.runs.values()) run.controller.abort(error)
-        throw error
+      if (!draft) return value
+      if (when === 'soon') {
+        this.state = draft
+        this.unwritten = true
+        this.writeSoon()
+        this.notify(sessionId)
+        return value
       }
+      await this.write(draft)
       this.state = draft
       this.notify(sessionId)
       return value
+    })
+    this.queue = result.then(
+      () => {},
+      () => {},
+    )
+    return result
+  }
+
+  /** Writes `state`, which holds whatever `changeSoon` left in memory; a failed write stops every run. */
+  private async write(state: RuntimeState): Promise<void> {
+    if (this.writeTimer !== undefined) {
+      clearTimeout(this.writeTimer)
+      this.writeTimer = undefined
+    }
+    try {
+      await this.store.commit(state, { immutableTasks: true })
+    } catch (error) {
+      this.storageFailure = error
+      this.fileTracking.dispose()
+      for (const run of this.runs.values()) run.controller.abort(error)
+      throw error
+    }
+    this.unwritten = false
+  }
+
+  private writeSoon(): void {
+    if (this.writeTimer !== undefined) return
+    this.writeTimer = setTimeout(() => {
+      this.writeTimer = undefined
+      this.flushSoon().catch(() => {})
+    }, SOON_WRITE_MS)
+    this.writeTimer.unref()
+  }
+
+  /** Writes what `changeSoon` left in memory, in turn with every other commit. */
+  private flushSoon(): Promise<void> {
+    const result = this.queue.then(async () => {
+      if (this.storageFailure || !this.unwritten) return
+      await this.write(this.state)
     })
     this.queue = result.then(
       () => {},
@@ -888,15 +1041,33 @@ class HarnessRuntime implements Bridge {
     return task
   }
 
-  private change(id: string, operation: (task: StoredTask) => void): Promise<void> {
-    return this.persist(() => {
-      // Model and tool transitions only change this session. Reuse the other histories in the next snapshot.
-      const task = structuredClone(this.task(this.state, id))
-      operation(task)
-      task.revision++
-      task.summary.updatedAt = this.now()
-      return { draft: { ...this.state, tasks: { ...this.state.tasks, [id]: task } }, value: undefined }
-    }, id)
+  private change(
+    id: string,
+    operation: (task: StoredTask) => void,
+    needed?: (current: StoredTask) => boolean,
+    when: 'now' | 'soon' = 'now',
+  ): Promise<void> {
+    return this.persist(
+      () => {
+        // Model and tool transitions only change this session, and of it only the current turn's rows: the other
+        // histories and the earlier rows are shared with the snapshot before, never copied again.
+        const current = this.task(this.state, id)
+        if (needed && !needed(current)) return { value: undefined }
+        const task = editableCopy(current, editableFrom(current.messages, this.runs.get(id)?.userMessageId) ?? 0)
+        operation(task)
+        task.revision++
+        task.summary.updatedAt = this.now()
+        return { draft: { ...this.state, tasks: { ...this.state.tasks, [id]: task } }, value: undefined }
+      },
+      id,
+      undefined,
+      when,
+    )
+  }
+
+  /** `change`, for a record that the run's next one is written with before anything acts on it (`persist`). */
+  private changeSoon(id: string, operation: (task: StoredTask) => void): Promise<void> {
+    return this.change(id, operation, undefined, 'soon')
   }
 
   /** The listed workspace that `cwd` resolves to, or undefined when it is not an allowed workspace. */
@@ -979,6 +1150,32 @@ class HarnessRuntime implements Bridge {
     )
   }
 
+  async taskSummary(sessionId: string): Promise<DriverTaskSummary | undefined> {
+    await this.ready()
+    const task = Object.hasOwn(this.state.tasks, sessionId) ? this.state.tasks[sessionId] : undefined
+    return task && structuredClone(this.projected(task))
+  }
+
+  async conversationText(sessionId: string, selection: ConversationSelection, includeToolOutputs = false) {
+    await this.ready()
+    const task = this.task(this.state, sessionId)
+    return {
+      summary: structuredClone(this.projected(task)),
+      messages: selectConversationText(task.messages, selection, includeToolOutputs),
+    }
+  }
+
+  async taskMessage(
+    sessionId: string,
+    index: number | 'latest',
+  ): Promise<{ summary: DriverTaskSummary; count: number; message?: Message }> {
+    await this.ready()
+    const task = this.task(this.state, sessionId)
+    const count = task.messages.length
+    const message = structuredClone(task.messages[index === 'latest' ? count - 1 : index])
+    return { summary: structuredClone(this.projected(task)), count, ...(message ? { message } : {}) }
+  }
+
   async detail(sessionId: string): Promise<DriverTaskDetail> {
     await this.ready()
     const task = this.task(this.state, sessionId)
@@ -988,27 +1185,39 @@ class HarnessRuntime implements Bridge {
     const run = active ? this.runs.get(sessionId) : undefined
     const requestContext = run?.contextStep ? latestRequest(run.contextStep) : task.requestContext
     const contextSteps = run?.contextStep ? withContextStep(task.contextSteps, run.contextStep) : task.contextSteps
-    return structuredClone({
-      ...(requestContext ? { requestContext } : {}),
-      ...(contextSteps ? { contextSteps } : {}),
-      summary: this.projected(task),
-      messages: task.messages,
-      approvals: task.approval ? [task.approval] : [],
-      liveText: visibleLive?.text ?? '',
-      cursor: task.revision,
-      ...(this.fileTracking.projection(sessionId, task.summary.runId)
-        ? { fileChanges: this.fileTracking.projection(sessionId, task.summary.runId) }
-        : {}),
-      ...(visibleLive ? { liveMessageId: visibleLive.id } : {}),
-      ...(visibleLive?.reasoning ? { liveReasoning: visibleLive.reasoning, ...visibleLive.reasoningTimer.live() } : {}),
-      ...(run?.activity ? { activity: run.activity } : {}),
-      ...(run ? run.clock.live() : {}),
-      ...(run?.lastOutputAt !== undefined ? { lastOutputAt: isoTime(run.lastOutputAt) } : {}),
-      ...(task.plan?.length ? { plan: task.plan } : {}),
-      ...(run && this.steerable(run) ? { steer: true as const } : {}),
-      clearContext: true,
-      ...this.permissionDetail(task),
+    const fileChanges = this.fileTracking.projection(sessionId, task.summary.runId)
+    // A frozen row is shared with earlier snapshots and never changes (`editableCopy`): it is shown as it is. Any other
+    // row is copied once and frozen, so a row the next change copies again is the only one copied again.
+    const messages = task.messages.map(message => {
+      if (Object.isFrozen(message)) return message
+      let shown = this.detailMessagesCache.get(message)
+      if (!shown) {
+        shown = deepFreezeMessage(structuredClone(message))
+        this.detailMessagesCache.set(message, shown)
+      }
+      return shown
     })
+    return {
+      ...structuredClone({
+        ...(requestContext ? { requestContext } : {}),
+        ...(contextSteps ? { contextSteps } : {}),
+        summary: this.projected(task),
+        approvals: task.approval ? [task.approval] : [],
+        liveText: visibleLive?.text ?? '',
+        cursor: task.revision,
+        ...(fileChanges ? { fileChanges } : {}),
+        ...(visibleLive ? { liveMessageId: visibleLive.id } : {}),
+        ...(visibleLive?.reasoning ? { liveReasoning: visibleLive.reasoning, ...visibleLive.reasoningTimer.live() } : {}),
+        ...(run?.activity ? { activity: run.activity } : {}),
+        ...(run ? run.clock.live() : {}),
+        ...(run?.lastOutputAt !== undefined ? { lastOutputAt: isoTime(run.lastOutputAt) } : {}),
+        ...(task.plan?.length ? { plan: task.plan } : {}),
+        ...(run && this.steerable(run) ? { steer: true as const } : {}),
+        clearContext: true,
+        ...this.permissionDetail(task),
+      }),
+      messages,
+    }
   }
 
   /**
@@ -1066,6 +1275,7 @@ class HarnessRuntime implements Bridge {
     await this.change(sessionId, current => {
       if (mode === BUILTIN_DEFAULT_MODE) delete current.permissionMode
       else current.permissionMode = mode
+      if (mode === 'plan' || mode === BUILTIN_DEFAULT_MODE) delete current.teamFileEditsAllowed
     })
   }
 
@@ -1081,15 +1291,28 @@ class HarnessRuntime implements Bridge {
     assertPrompt(input.prompt, input.requestId, input.attachments)
     const attachments = this.attachments(input.attachments)
     const fileRefs = input.fileRefs ?? []
+    const teamPlanningRequest = planningRequest(input)
     const agentContext = privateContext(input.agentContext)
     const mode = input.mode ?? 'agent'
     if (mode !== 'chat' && mode !== 'agent') throw new AppError(400, 'invalid-mode', '对话模式必须是 chat 或 agent')
+    if (
+      input.teamPlanning
+      && (input.consultation
+        || input.outsideContent
+        || input.teamLeadWait
+        || input.pluginCreation
+        || input.seed
+        || input.fork
+        || attachments.length
+        || fileRefs.length)
+    )
+      throw new AppError(400, 'team-planning-input', '自动组队只使用这次发送的文字。')
     const model = input.model === undefined ? undefined : modelRef(input.model)
     const startMode = this.startMode(input.config, mode)
     if (input.cwd !== undefined && typeof input.cwd !== 'string') throw new AppError(400, 'workspace-unavailable', '项目目录无效')
     const cwd = input.cwd === undefined ? this.workspaceRoot : await this.workspaceFor(input.cwd)
     const scope = await this.projectOf(input, cwd)
-    const key = digest(['create', input.requestId])
+    const key = createReceiptKey(input.requestId)
     const requestedFolders: unknown = input.folders
     // Selection keys join the hash only when given, and folders only when there are several, so receipts written before
     // they existed still match.
@@ -1097,6 +1320,10 @@ class HarnessRuntime implements Bridge {
       prompt: input.prompt,
       ...(input.pluginCreation ? { pluginCreation: true } : {}),
       ...(input.turnGuide ? { turnGuide: digest(input.turnGuide) } : {}),
+      ...(input.outsideContent ? { outsideContent: true } : {}),
+      ...(input.teamPlanning ? { teamPlanning: true } : {}),
+      ...(teamPlanningRequest ? { teamPlanningRequest } : {}),
+      ...(input.teamFileEdits ? { teamFileEdits: true } : {}),
       ...(input.teamLeadWait ? { teamLeadWait: true } : {}),
       ...(input.consultation ? { consultation: true } : {}),
       ...(agentContext?.agent ? { agent: agentContext.agent } : {}),
@@ -1126,11 +1353,18 @@ class HarnessRuntime implements Bridge {
           if (draft.tombstones && Object.hasOwn(draft.tombstones, receipt.taskId)) {
             throw new AppError(410, 'task-deleted', '这个请求创建的任务已被删除')
           }
+          // A session whose stored file does not read back (`RuntimeStore.held`) still has its creation receipt: the
+          // request ran, and is answered with its session rather than run again.
+          const present = Object.hasOwn(draft.tasks, receipt.taskId)
           // Before modes existed, creation receipts hashed the text alone.
           const legacyAgentReceipt =
-            mode === 'agent'
+            present
+            && mode === 'agent'
             && !attachments.length
             && !input.consultation
+            && !input.outsideContent
+            && !input.teamPlanning
+            && !input.teamFileEdits
             && !fileRefs.length
             && !model
             && input.cwd === undefined
@@ -1138,10 +1372,10 @@ class HarnessRuntime implements Bridge {
             && receipt.payloadHash === digest(input.prompt)
           if (receipt.payloadHash !== payloadHash && !legacyAgentReceipt)
             throw new AppError(409, 'request-conflict', '同一个请求标识不能用于不同任务内容或对话模式')
-          receipt.payloadHash = payloadHash
+          draft.receipts[key] = { ...receipt, payloadHash }
           return { sessionId: receipt.taskId }
         }
-        if (cwd === undefined) throw new AppError(400, 'workspace-unavailable', '所选项目目录不是此节点允许的工作区')
+        if (cwd === undefined) throw new AppError(400, 'workspace-unavailable', '所选项目目录不是这个 Latch 服务允许的工作区')
         if (scope === null) throw new AppError(400, 'workspace-unavailable', '所选项目的文件夹与这台电脑记录的不一致')
         const selection: Selection = model ? { ...model, source: 'request', persist: true } : this.defaultSelection()
         const folders = scope?.folders ?? [{ id: SINGLE_FOLDER_ID, path: cwd }]
@@ -1219,6 +1453,7 @@ class HarnessRuntime implements Bridge {
             ],
             history: [],
             leadContext: { content: context, ...(attachments.length ? { attachmentRefs: attachments } : {}) },
+            ...(input.outsideContent ? { outsideRead: true as const } : {}),
             ...(input.workProposals ? { workProposals: true as const } : {}),
             ...(startMode !== undefined && startMode !== BUILTIN_DEFAULT_MODE ? { permissionMode: startMode } : {}),
             revision: 1,
@@ -1265,19 +1500,22 @@ class HarnessRuntime implements Bridge {
               text: input.prompt,
               ...(mode === 'chat' ? {} : { turnId: run.id }),
               requestId: input.requestId,
+              ...(input.personalChatInput ? { personalChatInput: input.personalChatInput } : {}),
               createdAt: at,
               ...(attachments.length ? { attachments } : {}),
               ...(fileRefs.length ? { fileRefs } : {}),
             },
           ],
           history: [{ role: 'user', content: context, ...(attachments.length ? { attachmentRefs: attachments } : {}) }],
+          ...(input.outsideContent ? { outsideRead: true as const } : {}),
           ...(skillContext(run.lease) ? { skillContext: skillContext(run.lease) } : {}),
           ...(input.workProposals ? { workProposals: true as const } : {}),
           ...(input.pluginCreation ? { pluginCreation: true as const } : {}),
+          ...(input.teamFileEdits && startMode !== 'plan' ? { teamFileEditsAllowed: true as const } : {}),
           ...(startMode !== undefined && startMode !== BUILTIN_DEFAULT_MODE ? { permissionMode: startMode } : {}),
           revision: 1,
         }
-        draft.receipts[key] = { taskId: sessionId, payloadHash }
+        draft.receipts[key] = { taskId: sessionId, payloadHash, ...(teamPlanningRequest ? { teamPlanningRequest } : {}) }
         return { sessionId }
       })
       if (run) this.launch(run)
@@ -1294,12 +1532,25 @@ class HarnessRuntime implements Bridge {
     const agentContext = privateContext(options.agentContext)
     const attachments = this.attachments(options.attachments)
     const fileRefs = options.fileRefs ?? []
+    const teamPlanningRequest = planningRequest(options)
+    if (
+      options.teamPlanning
+      && (options.consultation || options.freshContext || options.unattended || options.teamReview || attachments.length || fileRefs.length)
+    )
+      throw new AppError(400, 'team-planning-input', '自动组队只使用这次发送的文字。')
     const model = options.model === undefined ? undefined : modelRef(options.model)
     const key = digest(['prompt', sessionId, requestId])
     const fresh = options.freshContext === true
     // The new context joins the hash only when asked, so receipts written before it existed still match.
     const payloadHash = digest(
-      attachments.length || fileRefs.length || fresh || options.consultation || options.turnGuide
+      attachments.length
+        || fileRefs.length
+        || fresh
+        || options.consultation
+        || options.turnGuide
+        || options.teamReview
+        || options.teamPlanning
+        || options.teamFileEdits
         ? {
             prompt,
             ...(model ? { model } : {}),
@@ -1308,6 +1559,10 @@ class HarnessRuntime implements Bridge {
             ...(fresh ? { freshContext: true } : {}),
             ...(options.consultation ? { consultation: true } : {}),
             ...(options.turnGuide ? { turnGuide: digest(options.turnGuide) } : {}),
+            ...(options.teamReview ? { teamReview: true } : {}),
+            ...(options.teamPlanning ? { teamPlanning: true } : {}),
+            ...(teamPlanningRequest ? { teamPlanningRequest } : {}),
+            ...(options.teamFileEdits ? { teamFileEdits: true } : {}),
           }
         : model
           ? { prompt, model }
@@ -1335,6 +1590,8 @@ class HarnessRuntime implements Bridge {
         if (this.runs.has(sessionId) || task.summary.status === 'running' || task.summary.status === 'waiting-approval') {
           throw new AppError(409, 'task-running', '任务仍在运行，请等待完成或先取消')
         }
+        if (task.summary.mode !== 'chat' && !options.consultation && (!options.unattended || options.keepMode))
+          options.authorizeBuiltinMode?.(storedMode(task.permissionMode))
         const chosenModel = model ?? (agentContext?.defaultModel === undefined ? undefined : modelRef(agentContext.defaultModel))
         const selection: Selection = chosenModel
           ? { ...chosenModel, source: 'request', persist: true }
@@ -1377,15 +1634,19 @@ class HarnessRuntime implements Bridge {
           delete task.outsideRead
         }
         // With the turn's own record: nothing between can clear it, and it marks no other turn.
-        if (options.outsideContent) task.outsideRead = true
-        // A turn nobody pressed asks for every call that asks, as a scheduled run does.
-        if (options.unattended) run.unattended = true
+        if (options.outsideContent) {
+          task.outsideRead = true
+          run.outside = true
+        }
         if (options.keepMode) run.keepMode = true
-        const waitingLead = fresh ? undefined : task.leadContext
-        delete task.leadContext
+        const waitingLead = fresh || options.teamPlanning ? undefined : task.leadContext
+        if (!options.teamPlanning) delete task.leadContext
         const turnAttachments = waitingLead?.attachmentRefs?.length ? [...waitingLead.attachmentRefs, ...attachments] : attachments
-        this.assertAttachments(run, [...turnAttachments, ...task.history.flatMap(message => message.attachmentRefs ?? [])])
-        dropTurnSignatures(task.history)
+        if (options.teamPlanning) run.teamPlanningFrom = task.history.length
+        else {
+          this.assertAttachments(run, [...turnAttachments, ...task.history.flatMap(message => message.attachmentRefs ?? [])])
+          dropTurnSignatures(task.history)
+        }
         const at = isoTime(run.clock.startedAt)
         const historyContent = waitingLead ? `用户开始团队时的总任务：\n${waitingLead.content}\n\n${context}` : context
         task.history.push({ role: 'user', content: historyContent, ...(turnAttachments.length ? { attachmentRefs: turnAttachments } : {}) })
@@ -1396,6 +1657,7 @@ class HarnessRuntime implements Bridge {
           ...(fresh ? { freshContext: true as const } : {}),
           ...(task.summary.mode === 'chat' ? {} : { turnId: run.id }),
           requestId,
+          ...(options.personalChatInput ? { personalChatInput: options.personalChatInput } : {}),
           ...(options.queuedAt ? { queuedAt: options.queuedAt } : {}),
           ...(fileRefs.length ? { fileRefs } : {}),
           createdAt: at,
@@ -1408,7 +1670,7 @@ class HarnessRuntime implements Bridge {
         task.summary.runId = run.id
         delete task.summary.runOutcome
         delete task.summary.runEnd
-        task.skillContext = skillContext(run.lease)
+        if (!options.teamPlanning) task.skillContext = skillContext(run.lease)
         if (run.lease.skills?.length) task.summary.skills = run.lease.skills.map(skill => skill.id)
         else delete task.summary.skills
         task.summary.model = run.model
@@ -1417,13 +1679,23 @@ class HarnessRuntime implements Bridge {
         if (selection.persist || agentContext?.agent) task.summary.providerId = selection.providerId
         task.summary.updatedAt = at
         task.revision++
-        draft.receipts[key] = { taskId: sessionId, payloadHash }
+        draft.receipts[key] = { taskId: sessionId, payloadHash, ...(teamPlanningRequest ? { teamPlanningRequest } : {}) }
       }, sessionId)
       if (run) this.launch(run)
     } catch (error) {
       if (run) this.releaseRun(run)
       throw error
     }
+  }
+
+  async teamPlanningReceipt(requestId: string, sessionId?: string): Promise<(TeamPlanningRequest & { sessionId: string }) | undefined> {
+    if (!requestId || requestId.length > 256) return undefined
+    await this.ready()
+    const key = sessionId === undefined ? createReceiptKey(requestId) : digest(['prompt', sessionId, requestId])
+    const receipt = this.state.receipts[key]
+    if (!receipt?.teamPlanningRequest || (sessionId !== undefined && receipt.taskId !== sessionId)) return undefined
+    if (!Object.hasOwn(this.state.tasks, receipt.taskId)) return undefined
+    return { sessionId: receipt.taskId, ...receipt.teamPlanningRequest }
   }
 
   steer(sessionId: string, prompt: string, requestId: string, options?: SteerOptions): Promise<SteerOutcome> {
@@ -1475,6 +1747,7 @@ class HarnessRuntime implements Bridge {
           }
           if (task.summary.personal) throw new AppError(409, 'session-read-only', '这个会话来自已移除的 Agent，只能查看。')
           if (!this.stillListed(task.summary)) throw workspaceChanged()
+          if (run.mode === 'agent' && (!run.unattended || run.keepMode)) options?.authorizeBuiltinMode?.(storedMode(task.permissionMode))
           finishAuthority = options?.beforeSteer?.(run.id)
           const id = randomUUID()
           const at = this.now()
@@ -1537,21 +1810,38 @@ class HarnessRuntime implements Bridge {
     channel: { workProposals: boolean; teamMember: boolean } = { workProposals: false, teamMember: false },
     options: Pick<
       PromptOptions,
-      'consultation' | 'authorizeConsultation' | 'unattended' | 'authorizeUnattended' | 'keepMode' | 'turnGuide'
+      | 'consultation'
+      | 'authorizeConsultation'
+      | 'unattended'
+      | 'authorizeUnattended'
+      | 'keepMode'
+      | 'turnGuide'
+      | 'teamReview'
+      | 'teamPlanning'
+      | 'teamFileEdits'
     > = {},
   ): Run {
     options.authorizeConsultation?.()
+    options.teamFileEdits?.authorize()
     const followGrant = options.unattended ? options.authorizeUnattended?.() : undefined
+    const board = channel.workProposals && this.options.proposeWork !== undefined
+    if (options.teamPlanning && (mode !== 'agent' || !board)) throw new AppError(409, 'team-planning-unavailable', '这个会话不能自动组队。')
     const runMode = options.consultation ? 'text-only' : mode
-    if (this.closed) throw new AppError(503, 'runtime-closed', '运行节点已关闭')
+    if (this.closed) throw new AppError(503, 'runtime-closed', 'Latch 服务已关闭')
     // Chat runs never use tools, so they must not pin tool plugins either.
-    const lease = this.options.registry.acquire(selection.providerId, {
-      tools: runMode === 'agent',
-      ...(agentContext?.pluginIds ? { pluginIds: agentContext.pluginIds } : {}),
-      ...(agentContext?.skillIds ? { skillIds: agentContext.skillIds } : {}),
-      ...(agentContext?.expectedRevisions ? { expectedRevisions: agentContext.expectedRevisions } : {}),
-      ...(followGrant ? { expectedRevisions: followGrant.revisions, pluginIds: Object.keys(followGrant.revisions) } : {}),
-    })
+    const lease = this.options.registry.acquire(
+      selection.providerId,
+      options.teamPlanning
+        ? { tools: false, skillIds: [] }
+        : {
+            tools: runMode === 'agent',
+            ...(agentContext?.sourceReplyPlugin ? { sourceReplyPlugin: agentContext.sourceReplyPlugin } : {}),
+            ...(agentContext?.pluginIds ? { pluginIds: agentContext.pluginIds } : {}),
+            ...(agentContext?.skillIds ? { skillIds: agentContext.skillIds } : {}),
+            ...(agentContext?.expectedRevisions ? { expectedRevisions: agentContext.expectedRevisions } : {}),
+            ...(followGrant ? { expectedRevisions: followGrant.revisions, pluginIds: Object.keys(followGrant.revisions) } : {}),
+          },
+    )
     const model = selection.model ?? lease.provider.model
     if (
       followGrant
@@ -1589,8 +1879,10 @@ class HarnessRuntime implements Bridge {
       providerId: selection.providerId,
       ...(effort ? { effort } : {}),
       userMessageId: randomUUID(),
-      ...(agentContext?.instructions ? { instructions: agentContext.instructions } : {}),
+      ...(!options.teamPlanning && agentContext?.instructions ? { instructions: agentContext.instructions } : {}),
       ...(options.turnGuide ? { turnGuide: options.turnGuide } : {}),
+      ...(options.teamPlanning ? { teamPlanningFrom: 0 } : {}),
+      ...(options.teamFileEdits ? { teamFileEdits: options.teamFileEdits } : {}),
       authorizeConsultation: options.authorizeConsultation,
       clock,
       cwd,
@@ -1599,17 +1891,16 @@ class HarnessRuntime implements Bridge {
       lease,
       done,
       resolveDone,
-      acceptsSteers: runMode !== 'text-only' && this.maxSteps > 1,
+      acceptsSteers: !options.teamPlanning && runMode !== 'text-only' && this.maxSteps > 1,
       activity: { phase: 'model', since: isoTime(clock.startedAt) },
       lastEventAt: clock.startedAt,
     }
-    if (agentContext?.unattended || followGrant) run.unattended = true
+    if (agentContext?.unattended || options.unattended) run.unattended = true
     if (followGrant) run.approvalDeadline = run.clock.startedAt + followGrant.approvalTtlMs
-    const board = channel.workProposals && this.options.proposeWork !== undefined
     if (!options.consultation && (agentContext?.proposals || board)) {
       // Memories, schedules and board proposals share the session's count, as they share the skills server's file.
       const session = {
-        outside: () => this.state.tasks[run.sessionId]?.outsideRead === true,
+        outside: () => run.teamPlanningFrom === undefined && this.state.tasks[run.sessionId]?.outsideRead === true,
         // A recalled memory that came from outside content is in the context now, like anything else read from outside.
         markOutside: async () => {
           run.outside = true
@@ -1624,23 +1915,26 @@ class HarnessRuntime implements Bridge {
             task.proposals = used + 1
           }),
       }
-      const agent = agentContext?.proposals === true
-      const own = [
-        ...(agent && this.options.proposeMemory ? [proposeMemoryTool(run, this.options.proposeMemory, session)] : []),
-        ...(agent && this.options.proposeSchedule ? [proposeScheduleTool(run, this.options.proposeSchedule, session)] : []),
-        ...(agent && this.options.recallMemory ? [recallMemoryTool(run, this.options.recallMemory, session)] : []),
-        ...(board ? boardTools(run, this.options.proposeWork!, session) : []),
-        // Only while the person lets this session's agent send its team work; each call is checked again by the Host.
-        ...(board && !run.unattended && this.options.teamRoster?.(sessionId) && this.options.dispatchTeam
-          ? teamTools(this.options.teamRoster, this.options.dispatchTeam, run)
-          : []),
-        // A member of a team at work, a round the lead's agent sent included, from its first run on: the Host checks each
-        // call again, once it has the session on record.
-        ...(board && (channel.teamMember || this.options.teamMember?.(sessionId)) && this.options.teamMember && this.options.noteTeam
-          ? memberTools(this.options.teamMember, this.options.noteTeam, run, session)
-          : []),
-      ]
-      if (own.length) run.proposals = own
+      const proposals = board ? boardTools(run, this.options.proposeWork!, session) : []
+      if (options.teamPlanning) run.proposals = proposals.filter(tool => tool.name === PROPOSE_TODOS_TOOL)
+      else {
+        const agent = agentContext?.proposals === true
+        const own = [
+          ...(agent && this.options.proposeMemory ? [proposeMemoryTool(run, this.options.proposeMemory, session)] : []),
+          ...(agent && this.options.proposeSchedule ? [proposeScheduleTool(run, this.options.proposeSchedule, session)] : []),
+          ...(agent && this.options.recallMemory ? [recallMemoryTool(run, this.options.recallMemory, session)] : []),
+          ...proposals,
+          // Each call rechecks Host authorization.
+          ...(board && (!run.unattended || options.teamReview) && this.options.teamRoster?.(sessionId) && this.options.dispatchTeam
+            ? teamTools(this.options.teamRoster, this.options.dispatchTeam, run)
+            : []),
+          // A member can write on its first turn; the Host checks its own membership record before accepting a call.
+          ...(board && (channel.teamMember || this.options.teamMember?.(sessionId)) && this.options.teamMember && this.options.noteTeam
+            ? memberTools(this.options.teamMember, this.options.noteTeam, run, session)
+            : []),
+        ]
+        if (own.length) run.proposals = own
+      }
     }
     // Reserve ownership before persistence publishes the new running task.
     this.runs.set(sessionId, run)
@@ -1671,13 +1965,23 @@ class HarnessRuntime implements Bridge {
 
   async markOutsideContent(sessionId: string, origin: MessageOrigin = 'mcp-prompt'): Promise<void> {
     await this.ready()
-    const turn = this.runs.get(sessionId)?.userMessageId
-    await this.change(sessionId, task => {
-      task.outsideRead = true
+    const run = this.runs.get(sessionId)
+    if (run) run.outside = true
+    const turn = run?.userMessageId
+    const lookup = origin === 'personal-chat-history' || origin === 'project-session-lookup'
+    const markableMessage = (task: StoredTask) => {
       const message = turn ? task.messages.find(item => item.id === turn && item.role === 'user') : undefined
-      // An MCP prompt's label is always said: a later reference read in the same turn does not replace it.
-      if (message && message.origin !== 'mcp-prompt') message.origin = origin
-    })
+      if (message && message.origin !== origin && message.origin !== 'mcp-prompt' && (!lookup || !message.origin)) return message
+    }
+    await this.change(
+      sessionId,
+      task => {
+        task.outsideRead = true
+        const message = markableMessage(task)
+        if (message) message.origin = origin
+      },
+      current => !current.outsideRead || markableMessage(current) !== undefined,
+    )
   }
 
   async cancel(sessionId: string, options: CancelOptions = {}): Promise<boolean> {
@@ -1800,7 +2104,9 @@ class HarnessRuntime implements Bridge {
         cwd: run.cwd,
         sessionId: run.sessionId,
         folders: structuredClone(run.folders),
-        ...(run.hostTools?.includes(tool) ? { fromHost: true as const } : {}),
+        ...(run.hostTools?.includes(tool)
+          ? { fromHost: true as const, runId: run.id, ...(run.outside ? { runOutside: true as const } : {}) }
+          : {}),
       })
     } catch {
       return { risk: 'R2' }
@@ -1809,9 +2115,10 @@ class HarnessRuntime implements Bridge {
     const level = answer && typeof answer === 'object' ? (answer as { risk?: unknown }).risk : undefined
     if (!RISK_LEVELS.has(level)) return { risk: 'R2' }
     const reason = (answer as { reason?: unknown }).reason
+    const external = (answer as { external?: unknown }).external === true ? { external: true as const } : {}
     return level === 'R2' && typeof reason === 'string'
-      ? { risk: 'R2', reason: reason as ToolRisk['reason'] }
-      : { risk: level as RiskLevel }
+      ? { risk: 'R2', reason: reason as ToolRisk['reason'], ...external }
+      : { risk: level as RiskLevel, ...external }
   }
 
   /** The session's level, read at each call so a change applies from the next one. Without a classifier there are none. */
@@ -1892,7 +2199,8 @@ class HarnessRuntime implements Bridge {
         : 'unknown'
     const reasonText = verdict?.reason ? redactKnownSecrets(verdict.reason).slice(0, 300) : undefined
     if (usage) run.judgeUsage = addUsage(run.judgeUsage, usage)
-    await this.change(run.sessionId, current => {
+    // Written with the approval or the call's start that follows, before the call runs.
+    await this.changeSoon(run.sessionId, current => {
       if (usage) current.summary.usage = addUsage(current.summary.usage, usage)
       const message = toolMessage(current, call.id)
       if (message)
@@ -1980,7 +2288,8 @@ class HarnessRuntime implements Bridge {
       signal.removeEventListener('abort', abort)
       this.pending.delete(value.id)
       run.clock.closeWait(value.id)
-      await this.change(run.sessionId, task => {
+      // Written with the call's start, its refusal or the run's end, whichever follows: nothing runs before one of them.
+      await this.changeSoon(run.sessionId, task => {
         delete task.approval
         task.summary.status = 'running'
         const message = toolMessage(task, call.id)
@@ -2004,21 +2313,35 @@ class HarnessRuntime implements Bridge {
     }
     const classified = await this.risk(run, call, tool)
     const risk = classified.risk
-    if (risk === 'R2' || (!this.options.classifyToolCall && risk !== 'R0')) {
+    if (risk === 'R2' || classified.external === true || (!this.options.classifyToolCall && risk !== 'R0')) {
       run.outside = true
-      // The whole session's context holds what it read, until it starts over; recorded before the call runs.
-      await this.change(run.sessionId, task => {
+      // The whole session's context holds what it read, until it starts over; recorded before the call runs: with its
+      // approval, its start or its refusal, each written before anything goes on.
+      await this.changeSoon(run.sessionId, task => {
         task.outsideRead = true
       })
     }
     signal.throwIfAborted()
     let preview: Preview | undefined
-    if (tool.requiresApproval || risk !== 'R0') preview = await this.preview(run, call, tool)
+    if (tool.requiresApproval || risk !== 'R0' || classified.external === true) preview = await this.preview(run, call, tool)
     signal.throwIfAborted()
+    const teamFileEdits = run.teamFileEdits
+    let teamEditAllowed = false
     if (risk !== 'R0') {
       // The session's level decides who answers; the class stays what the Host said.
       const mode = this.modeOf(run.sessionId)
-      const answer = modeAnswer({ mode, risk, reason: classified.reason, unattended: run.unattended === true && !run.keepMode })
+      teamEditAllowed =
+        risk === 'R1'
+        && this.options.classifyToolCall !== undefined
+        && mode !== 'plan'
+        && this.task(this.state, run.sessionId).teamFileEditsAllowed === true
+        && teamFileEdits?.permits(call.name) === true
+      const answer = modeAnswer({
+        mode: teamEditAllowed ? 'rule' : mode,
+        risk,
+        reason: classified.reason,
+        unattended: !teamEditAllowed && (teamFileEdits !== undefined || (run.unattended === true && !run.keepMode)),
+      })
       if (answer === 'refuse') {
         this.output(run)
         await this.change(run.sessionId, task => {
@@ -2034,7 +2357,13 @@ class HarnessRuntime implements Bridge {
       if (!asks && risk === 'R2' && answer === 'run') await this.judged(run, call, tool, mode, 'ran-unasked', 'mode')
       // An R1 tool the user allowed for this session still shows its preview and result, without asking again.
       // R2 ignores that allowance and asks every time.
-      if (asks && (risk === 'R2' || run.unattended === true || !this.task(this.state, run.sessionId).allowedTools?.includes(call.name))) {
+      if (
+        asks
+        && (risk === 'R2'
+          || teamFileEdits
+          || run.unattended === true
+          || !this.task(this.state, run.sessionId).allowedTools?.includes(call.name))
+      ) {
         const answer = await this.approval(run, call, tool, preview, risk)
         signal.throwIfAborted()
         if (answer.decision !== 'allow') {
@@ -2069,13 +2398,28 @@ class HarnessRuntime implements Bridge {
     if (tool.waitsForUser) {
       run.clock.openWait(waitKey)
       this.phase(run, { phase: 'approval', toolName: call.name })
-      await this.change(run.sessionId, task => {
+      // Only the shown status: a restart reads a running and a waiting session alike.
+      await this.changeSoon(run.sessionId, task => {
         task.summary.status = 'waiting-approval'
       })
     }
     let result: ToolResult
     let waits = 0
+    const authorizeFileWrite =
+      teamEditAllowed && teamFileEdits
+        ? () => {
+            signal.throwIfAborted()
+            if (
+              this.runs.get(run.sessionId) !== run
+              || !this.task(this.state, run.sessionId).teamFileEditsAllowed
+              || this.modeOf(run.sessionId) === 'plan'
+            )
+              throw new AppError(409, 'team-file-edits-narrowed', '这个成员的权限已收紧，请重新发起本轮。')
+            teamFileEdits.authorize()
+          }
+        : undefined
     try {
+      authorizeFileWrite?.()
       result = await tool.execute(structuredClone(call.arguments), {
         sessionId: run.sessionId,
         callId: call.id,
@@ -2083,6 +2427,7 @@ class HarnessRuntime implements Bridge {
         workspaceFolders: toolFolders(run),
         signal,
         ...(run.approved?.callId === call.id ? { approvalId: run.approved.approvalId } : {}),
+        ...(authorizeFileWrite ? { authorizeFileWrite } : {}),
         waitForUser: () => {
           const key = `${waitKey}:${waits++}`
           run.clock.openWait(key)
@@ -2116,7 +2461,7 @@ class HarnessRuntime implements Bridge {
     } finally {
       if (tool.waitsForUser) {
         run.clock.closeWait(waitKey)
-        await this.change(run.sessionId, task => {
+        await this.changeSoon(run.sessionId, task => {
           task.summary.status = 'running'
         })
       }
@@ -2262,19 +2607,28 @@ class HarnessRuntime implements Bridge {
     let failureCode: string | undefined
     let sentSteers: Message[] = []
     try {
-      if (run.mode === 'agent') await this.fileTracking.start(run.sessionId, run.id, run.folders)
+      if (run.mode === 'agent' && this.fileTracking.active) {
+        // Recording the folders before the turn can take a while in a large project: said as its own phase.
+        this.phase(run, { phase: 'tracking' })
+        this.notify(run.sessionId)
+        await this.fileTracking.start(run.sessionId, run.id, run.folders)
+        if (run.activity?.phase === 'tracking') {
+          this.phase(run, { phase: 'model' })
+          this.notify(run.sessionId)
+        }
+      }
       signal.throwIfAborted()
       // The run's own propose_memory and propose_schedule stand in for any plugin's tool of those names. They are the only
       // tools a 只对话 run has: they read and change nothing, and only hand the Host a proposal that waits for the person.
       // A model that cannot see images is not offered a tool that answers with them.
       const own = run.proposals ?? []
-      const base =
-        run.mode !== 'agent'
-          ? own
-          : own.length
-            ? [...run.lease.tools.filter(tool => !own.some(item => item.name === tool.name)), ...own]
-            : run.lease.tools
-      const remote = run.mode === 'agent' ? await this.remoteTools(run, base) : []
+      const usesAgentTools = run.mode === 'agent' && run.teamPlanningFrom === undefined
+      const base = !usesAgentTools
+        ? own
+        : own.length
+          ? [...run.lease.tools.filter(tool => !own.some(item => item.name === tool.name)), ...own]
+          : run.lease.tools
+      const remote = usesAgentTools ? await this.remoteTools(run, base) : []
       run.hostTools = remote
       signal.throwIfAborted()
       const availableTools = [...base, ...remote].filter(tool => !tool.returnsImages || this.sees(run))
@@ -2297,11 +2651,12 @@ class HarnessRuntime implements Bridge {
         this.live.set(run.sessionId, live)
         this.notify(run.sessionId)
         const task = this.task(this.state, run.sessionId)
-        const steerIds = new Set(task.pendingSteers)
+        const steerIds = new Set(run.teamPlanningFrom === undefined ? task.pendingSteers : undefined)
         const steers = steerIds.size ? task.messages.filter(message => steerIds.has(message.id)) : []
-        const imageWindow = toolImageWindow(task.history)
+        const history = run.teamPlanningFrom === undefined ? task.history : task.history.slice(run.teamPlanningFrom)
+        const imageWindow = toolImageWindow(history)
         const messages: ModelMessage[] = await Promise.all(
-          task.history.map(async (item, index) => {
+          history.map(async (item, index) => {
             const { attachmentRefs: stored, contextToolSource: _source, ...message } = structuredClone(item)
             if (!stored?.length) return message
             // A tool's images stay out for a model that cannot see them; the session goes on with the text.
@@ -2326,8 +2681,9 @@ class HarnessRuntime implements Bridge {
         )
         messages.push(...steers.map(steerHistory))
         if (run.turnGuide) messages.unshift({ role: 'system', content: run.turnGuide })
-        if (task.pluginCreation) messages.unshift({ role: 'system', content: PLUGIN_CREATION_GUIDE })
-        const skillMessage = task.skillContext ? { role: 'system' as const, content: task.skillContext } : undefined
+        if (run.teamPlanningFrom === undefined && task.pluginCreation) messages.unshift({ role: 'system', content: PLUGIN_CREATION_GUIDE })
+        const skillMessage =
+          run.teamPlanningFrom === undefined && task.skillContext ? { role: 'system' as const, content: task.skillContext } : undefined
         if (skillMessage) messages.unshift(skillMessage)
         if (run.instructions) messages.unshift({ role: 'system', content: run.instructions })
         if (run.mode === 'text-only')
@@ -2337,13 +2693,13 @@ class HarnessRuntime implements Bridge {
         const calls: ToolCall[] = []
         let finished = false
         const sequence = (task.contextSteps?.at(-1)?.sequence ?? 0) + 1
-        const historyStart = messages.length - task.history.length - steers.length
+        const historyStart = messages.length - history.length - steers.length
         const measured = measureInput(
           messages,
           availableTools,
           skillMessage,
           sequence,
-          index => task.history[index - historyStart]?.contextToolSource,
+          index => history[index - historyStart]?.contextToolSource,
         )
         const context: RequestContextStep = {
           ...measured,
@@ -2399,7 +2755,9 @@ class HarnessRuntime implements Bridge {
             this.notify(run.sessionId)
           } else if (delta.type === 'tool-call') {
             if (run.mode === 'text-only') throw new AppError(502, 'chat-tools-disabled', '这轮委托只允许回复文字。')
-            if (run.mode === 'chat' && !run.proposals?.some(tool => tool.name === delta.call.name))
+            if (run.teamPlanningFrom !== undefined && !tools.has(delta.call.name))
+              throw new AppError(502, 'team-planning-tool-disabled', '自动组队分工只提供提出分工的工具。')
+            if (run.mode === 'chat' && !tools.has(delta.call.name))
               throw new AppError(502, 'chat-tools-disabled', '普通对话模式不允许调用工具；本次工具请求已拒绝，未执行任何操作。')
             const call = safeCall(delta.call)
             if (seen.has(call.id) || calls.length >= 32) throw new AppError(502, 'provider-protocol', '模型返回重复工具标识或过多工具调用')
@@ -2430,7 +2788,7 @@ class HarnessRuntime implements Bridge {
           recordContextStep(current, context)
           this.recordSteers(current, steers)
           if (!calls.length) {
-            continueForSteer = !!current.pendingSteers?.length
+            continueForSteer = run.teamPlanningFrom === undefined && !!current.pendingSteers?.length
             if (!continueForSteer) run.acceptsSteers = false
           }
           // Reasoning text is shown, never replayed; a provider's own signed copy rides on the calls.
@@ -2472,7 +2830,8 @@ class HarnessRuntime implements Bridge {
           return
         }
         for (const call of calls) await this.execute(run, call, tools.get(call.name))
-        await this.change(run.sessionId, current => {
+        // Every call of the batch has its result written: a restart before the next record finds nothing open in it.
+        await this.changeSoon(run.sessionId, current => {
           delete current.batch
         })
       }
@@ -2574,7 +2933,7 @@ class HarnessRuntime implements Bridge {
               recordFileOutputs(message, result)
               task.revision++
             }
-          })
+          }, run.sessionId).catch(() => {})
           this.notify(run.sessionId)
         })
       }
@@ -2620,6 +2979,11 @@ const groupItemProperties = {
     description:
       'The names of other items in this call that must be done before this one starts; leave it out when it can run at the same time.',
   },
+  specialist: {
+    type: 'string',
+    enum: TEAM_SPECIALIST_IDS,
+    description: 'A specialist selector offered for this turn; omit unless the user offered one suitable for this item.',
+  },
 } as const
 
 /** A proposed 待办 as the model sent it, before the Host checks it: only these fields are taken; `owns` and `after` only in a group. */
@@ -2628,6 +2992,9 @@ function todoArgs(value: unknown, grouped = false): WorkTodoProposal {
   const title = typeof args.title === 'string' ? args.title.trim() : ''
   const prompt = typeof args.prompt === 'string' ? args.prompt.trim() : ''
   if (!title || !prompt) throw new Error('title and prompt must not be empty.')
+  const specialist = args.specialist
+  if (specialist !== undefined && (!grouped || !TEAM_SPECIALIST_IDS.some(id => id === specialist)))
+    throw new Error('specialist must be a selector offered for a team split.')
   const tags = Array.isArray(args.tags) ? args.tags.filter((tag): tag is string => typeof tag === 'string') : undefined
   const owns =
     grouped && Array.isArray(args.owns)
@@ -2642,6 +3009,7 @@ function todoArgs(value: unknown, grouped = false): WorkTodoProposal {
     prompt,
     ...(owns?.length ? { owns: owns.map(path => path.trim()) } : {}),
     ...(after?.length ? { after: after.map(name => name.trim()) } : {}),
+    ...(typeof specialist === 'string' ? { specialist } : {}),
     ...(typeof args.name === 'string' && args.name.trim() ? { name: args.name.trim() } : {}),
     ...(typeof args.project === 'string' && args.project.trim() ? { project: args.project.trim() } : {}),
     ...(typeof args.harness === 'string' && args.harness.trim() ? { harness: args.harness.trim() } : {}),
@@ -2651,7 +3019,7 @@ function todoArgs(value: unknown, grouped = false): WorkTodoProposal {
 
 /**
  * The board's proposal tools for one run: a 待办, a group of them, or a change to this session's card. Each hands the Host
- * a proposal with the turn it came from and whether that turn may have read outside content; nothing is created.
+ * a proposal with the turn it came from and whether that turn may have read outside content.
  */
 function boardTools(run: Run, propose: NonNullable<RuntimeOptions['proposeWork']>, session: ProposalSession): ToolDefinition[] {
   const send = async (input: Pick<WorkProposalInput, 'todo' | 'card'>, sessionId: string, key: string) => {
@@ -2708,10 +3076,10 @@ function boardTools(run: Run, propose: NonNullable<RuntimeOptions['proposeWork']
         // One of the session's proposals per item, as the skills server counts a line per item.
         for (let index = 0; index < items.length; index++) await session.reserve()
         const label = `call:${run.id}:${context.callId}`
+        const group = { label, goal, size: items.length }
         // One proposal: the Host gathers the items by the call's own label, which is only ever this session's.
-        for (const [index, todo] of items.entries())
-          await send({ todo: { ...todo, group: { label, goal } } }, context.sessionId, `${label}:${index}`)
-        return { text: done }
+        for (const [index, todo] of items.entries()) await send({ todo: { ...todo, group } }, context.sessionId, `${label}:${index}`)
+        return { text: 'Split proposed. Check its status in Latch.' }
       },
     },
     {

@@ -1,9 +1,9 @@
 import { memo, type ReactNode } from 'react'
-import { GENERAL_AGENT_ID, escapeSecurityText, type TaskSummary, type WorkbenchDeliveryEntry } from '@latch-code/protocol'
+import { escapeSecurityText, type TaskSummary, type WorkbenchDeliveryEntry } from '@latch-code/protocol'
 import { IconButton, Icon, MoreGlyph, RunningEdge, ScheduleGlyph, StatusWord, type StatusTone } from '@latch-code/ui'
 import { StickyNote } from 'lucide-react'
 import { AgentAvatar } from '../agents/AgentAvatar.tsx'
-import { AGENT_SPACE_COPY } from '../agents/spaceCopy.ts'
+import { findAgent } from '../agents/model.ts'
 import { BoardPlace } from './BoardPlace.tsx'
 import { Menu, rowOf, type MenuSection } from '../components/overlays.tsx'
 import { hostNow, useTicker } from '../core/hostClock.ts'
@@ -132,20 +132,19 @@ export function TagChips({ tags }: { tags: readonly string[] | undefined }) {
 }
 
 /** Who works on it: nothing for Code, the Agent's face for one of 我的 Agent. */
-/** Whether `WhoMark` draws anything: a session of 通用 or of an Agent the snapshot still lists. */
+/** Whether `WhoMark` draws anything: a session of an Agent the snapshot still lists. */
 function hasWho(task: TaskSummary, shell: ShellState): boolean {
   const who = whoOf(task)
-  return who !== WHO_CODE && (who === GENERAL_AGENT_ID || shell.snapshot.customAgents?.some(item => item.id === who) === true)
+  return who !== WHO_CODE && findAgent(shell.snapshot, who) !== undefined
 }
 
 export function WhoMark({ task, shell }: { task: TaskSummary; shell: ShellState }) {
-  if (!hasWho(task, shell)) return null
-  const who = whoOf(task)
-  const agent = who === GENERAL_AGENT_ID ? undefined : shell.snapshot.customAgents?.find(item => item.id === who)
+  const agent = hasWho(task, shell) ? findAgent(shell.snapshot, whoOf(task)) : undefined
+  if (!agent) return null
   return (
     <span className="work-board-who">
-      <AgentAvatar avatar={agent ? agent.avatar : 'general'} size={16} still />
-      <span>{escapeSecurityText(agent?.name ?? AGENT_SPACE_COPY.general)}</span>
+      <AgentAvatar avatar={agent.avatar} size={16} still />
+      <span>{escapeSecurityText(agent.name)}</span>
     </span>
   )
 }

@@ -16,10 +16,12 @@ import {
 import Markdown, { type Components, type Options, type UrlTransform } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
-import { HighlightedCode } from './preview/HighlightedCode.tsx'
+import { HighlightedCode, hasHighlightedTokens } from './preview/HighlightedCode.tsx'
 import { MathFormula } from './preview/MathFormula.tsx'
-import { useSeen } from './preview/viewportGate.ts'
-import { Diagram } from './preview/Diagram.tsx'
+import { useHeightTransition } from './hooks/useHeightTransition.ts'
+import { ReplyViewport, useSeen } from './preview/viewportGate.ts'
+export { ReplyViewport }
+import { Diagram, drawsOnOpen } from './preview/Diagram.tsx'
 import type { FrameInput } from './preview/types.ts'
 import { normalizeMathDelimiters, restrictInlineMath } from './preview/math.ts'
 
@@ -27,14 +29,21 @@ import { ErrorBoundary } from './components/ErrorBoundary.tsx'
 import { FileChip, FileRootContext, FileSession } from './components/FileChip.tsx'
 import { FileOpenContext } from './preview/fileContext.ts'
 import { FileSandbox } from './preview/FileSandbox.tsx'
-import { drawableMedia, mediaTypeOf, resolveFileMedia, type ResolvedMedia } from './preview/fileImages.ts'
+import { drawableMedia, drawingTypeOf, mediaTypeOf, type ResolvedMedia } from './preview/fileImages.ts'
+import {
+  invalidateFileMedia,
+  peekFileDrawing,
+  peekFileMedia,
+  resolveFileDrawingCached,
+  resolveFileMediaCached,
+} from './preview/mediaCache.ts'
 import { InlineMedia } from './components/InlineMedia.tsx'
 import { KnownFilesContext, ReplySettled, useKnownFiles } from './components/FileReferences.tsx'
 import { ReplyFileIcon } from './components/ReplyFileIcon.tsx'
 import { hasHiddenCharacters, VisibleText } from './components/VisibleText.tsx'
 import { codePathCandidate, linkTarget, namesPath, referenceName, referenceText, urlScheme } from './fileReference.ts'
 import { exceedsMarkdownNesting, MAX_TREE_DEPTH, treeDepth } from './markdownNesting.ts'
-import { createStreamingMarkdown } from './markdown/renderBlocks.tsx'
+import { createStreamingMarkdown, useStreamingMarkdown } from './markdown/renderBlocks.tsx'
 import { quotedEmphasis } from './markdown/quotedEmphasis.ts'
 import { TerminalFillButton } from './components/TerminalFillButton.tsx'
 import { isShellLanguage } from './panel/terminal/fill.ts'
@@ -92,7 +101,15 @@ export interface MarkdownFiles {
   onOpenFile?: (reference: string) => void
   resolveImage?: (reference: string, signal: AbortSignal) => Promise<{ url: string; width?: number; height?: number }>
   /** A reference as a picture, video or sound the Host authorized; a reply's files have it, a document's do not. */
-  resolveMedia?: (reference: string, signal: AbortSignal) => Promise<ResolvedMedia>
+  resolveMedia?: (reference: string, signal: AbortSignal, options?: { force?: boolean }) => Promise<ResolvedMedia>
+  /** Synchronous peek into the in-memory authority-scoped media cache so revisited/prewarmed replies render on Frame 0. */
+  peekMedia?: (reference: string) => ResolvedMedia | 'plain' | undefined
+  /** Invalidates a cached media entry before retrying a lapsed handle or mid-stream miss. */
+  invalidateMedia?: (reference: string) => void
+  /** An SVG file a reply names, as the source of a drawing; a reply's files have it, a document's do not. */
+  resolveDrawing?: (reference: string, signal: AbortSignal) => Promise<{ source: string }>
+  /** Synchronous peek into the in-memory authority-scoped drawing cache. */
+  peekDrawing?: (reference: string) => { source: string } | undefined
 }
 export interface MessageContentProps extends MarkdownFiles {
   text: string
@@ -217,8 +234,6 @@ type CopyResult = { status: 'copied' | 'failed'; value: string } | null
 const COLLAPSED_LINES = 18
 const TAIL_LINES = COLLAPSED_LINES - 1
 
-/** Direct replies share the transcript's scrollport. Other Markdown surfaces find their own. */
-export const ReplyViewport = createContext<RefObject<Element | null> | undefined>(undefined)
 /** A picture the turn's Harness generated, as its stored copy measures: bytes and pixels. */
 export interface TurnPicture {
   size: number
@@ -239,14 +254,27 @@ function samePicture(media: ResolvedMedia, picture: TurnPicture): boolean {
   )
 }
 
-const CodeBlock = memo(function CodeBlock({ code, language, closed = true }: { code: string; language?: string; closed?: boolean }) {
+const CodeBlock = memo(function CodeBlock({
+  code,
+  language,
+  closed = true,
+  note,
+}: {
+  code: string
+  language?: string | undefined
+  closed?: boolean
+  /** A quiet word in the header, as for a drawing shown as its code. */
+  note?: string
+}) {
   const [expanded, setExpanded] = useState(false)
   const [copyResult, setCopyResult] = useState<CopyResult>(null)
   const [copying, setCopying] = useState(false)
   const codeId = useId()
   const pre = useRef<HTMLPreElement>(null)
+  const prepareHeight = useHeightTransition(pre)
   const viewport = useContext(ReplyViewport)
   const seen = useSeen(pre, viewport)
+  const held = useMemo(() => closed && hasHighlightedTokens(code, language), [closed, code, language])
   const mounted = useRef(false)
   const resetTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
   const lines = useMemo(() => (code ? code.split('\n').length - (code.endsWith('\n') ? 1 : 0) : 0), [code])
@@ -285,6 +313,7 @@ const CodeBlock = memo(function CodeBlock({ code, language, closed = true }: { c
     <div className={`message-code${collapsed ? ' is-collapsed' : ''}${closed ? '' : ' is-open'}${tail ? ' is-tail' : ''}`}>
       <div className="message-code-toolbar">
         <span className="message-code-language">{language || COPY.code}</span>
+        {note && <span className="message-code-note">{note}</span>}
         {hidden && (
           <span className="message-code-hidden" title={COPY.invisibleTip}>
             {COPY.invisible}
@@ -311,7 +340,7 @@ const CodeBlock = memo(function CodeBlock({ code, language, closed = true }: { c
           <HighlightedCode
             code={code}
             language={language}
-            enabled={seen}
+            enabled={seen || held}
             streaming={!closed}
             {...(tail ? { tail: TAIL_LINES } : collapsed ? { colourLines: COLLAPSED_LINES + 1 } : {})}
           />
@@ -323,7 +352,10 @@ const CodeBlock = memo(function CodeBlock({ code, language, closed = true }: { c
           className="message-code-expand"
           aria-expanded={expanded}
           aria-controls={codeId}
-          onClick={() => setExpanded(value => !value)}>
+          onClick={() => {
+            prepareHeight(!expanded)
+            setExpanded(value => !value)
+          }}>
           {expanded ? COPY.collapse : COPY.expand(lines)}
           {expanded ? (
             <ChevronUpGlyph size={14} nonScalingStroke strokeWidth={ICON_STROKE[14]} aria-hidden="true" />
@@ -352,6 +384,8 @@ function textOf(node: { type: string; value?: string; children?: unknown[] } | u
 }
 
 const SourceText = createContext('')
+/** Whether this Markdown block is already closed before the active streaming tail, allowing media to load mid-stream. */
+const BlockSettled = createContext(true)
 const FrameRenderer = createContext<((input: FrameInput) => ReactNode) | undefined>(undefined)
 /**
  * Whether the code block at `start` has closed while the reply still arrives. A block with no fence has ended once
@@ -374,6 +408,16 @@ function ClosedCode({ code, language, start, end }: { code: string; language?: s
   const delimited = start !== undefined && end !== undefined && codeClosed(source, start, end)
   const closed = settled || delimited
   if (language === 'mermaid' && delimited && renderFrame) return <Diagram key={code} source={code} renderFrame={renderFrame} />
+  if (language === 'svg' && delimited && renderFrame)
+    return (
+      <Diagram
+        key={code}
+        kind="svg"
+        source={code}
+        renderFrame={renderFrame}
+        fallback={note => <CodeBlock code={code} language={language} note={note} />}
+      />
+    )
   return <CodeBlock code={code} language={language} closed={closed} />
 }
 
@@ -411,10 +455,9 @@ function relativeFile(reference: string, path?: string): string | undefined {
 }
 /**
  * A local file a reply or document names. `![](…)` and a link (`fallback` given: a reply's path chip) draw the picture,
- * video or sound it names once the reply settled and the place nears the view, from a handle the Host authorized: a
- * picture alone, a video or sound above its chip. What the Host does not authorize as media stays the chip or link it
- * was. A picture the turn already shows as generated is not shown again; until that is known, a link to a picture in
- * such a turn holds no chip, so none appears and goes.
+ * video or sound it names once its block is closed (or immediately for complete `![](…)` tags) and nears the view, from a
+ * handle the Host authorized: a picture alone, a video or sound above its chip. What the Host does not authorize as media
+ * stays the chip or link it was. Pending media shows a calm skeleton placeholder instead of flashing an icon chip first.
  */
 function MarkdownFile({
   reference,
@@ -430,7 +473,9 @@ function MarkdownFile({
   fallback?: ReactNode
 }) {
   const files = useContext(MarkdownFileContext),
-    settled = useContext(ReplySettled),
+    replySettled = useContext(ReplySettled),
+    blockSettled = useContext(BlockSettled),
+    viewport = useContext(ReplyViewport),
     path = relativeFile(reference, files.path),
     anchor = useRef<HTMLSpanElement>(null),
     [value, setValue] = useState<{ key: string; media: ResolvedMedia }>(),
@@ -438,7 +483,9 @@ function MarkdownFile({
     [plainKey, setPlainKey] = useState<string>(),
     [failed, setFailed] = useState<string>(),
     // A handle idles out (15 minutes): the first failure asks the Host once more and resumes where playback stood.
-    [retry, setRetry] = useState<{ key: string; at?: number }>()
+    [retry, setRetry] = useState<{ key: string; at?: number }>(),
+    // If a mid-stream resolve missed (file written slightly later), check once more when the whole reply settles.
+    [recheck, setRecheck] = useState(0)
   const resolve = useMemo(
     () =>
       files.resolveMedia
@@ -450,28 +497,46 @@ function MarkdownFile({
   const pictured = useContext(TurnPictured)
   const linked = fallback !== undefined && path ? mediaTypeOf(path) : undefined
   const wanted = !!path && !!resolve && (image || linked !== undefined)
-  const seen = useSeen(anchor)
+  const seen = useSeen(anchor, viewport)
   // A new resolver is a new session or root: what an older one answered is not shown for it.
   const key = `${path ?? ''}\n${image}`
-  const ready = wanted && settled && seen
+  const here = typeof location === 'undefined' ? 'http://localhost/' : location.href
+  const cached = path && wanted && retry?.key !== key && recheck === 0 ? files.peekMedia?.(path) : undefined
+  const cachedMedia = cached && cached !== 'plain' && drawableMedia(cached, here) ? cached : undefined
+  const shown = failed === key ? undefined : value?.key === key ? value.media : cachedMedia
+  const settledPlain = plainKey === key || (cached === 'plain' && replySettled)
+  // Complete `![](…)` tags never come from `closeInline`, so they can resolve immediately while the turn streams.
+  const canResolve = replySettled || blockSettled || image
+  const ready = wanted && canResolve && (seen || retry?.key === key) && (!shown || retry?.key === key)
+  const wasReplySettled = useRef(replySettled)
+  useEffect(() => {
+    const becameSettled = !wasReplySettled.current && replySettled
+    wasReplySettled.current = replySettled
+    if (becameSettled && path && wanted && !shown && (plainKey === key || cached === 'plain')) {
+      files.invalidateMedia?.(path)
+      setPlainKey(undefined)
+      setRecheck(n => n + 1)
+    }
+  }, [replySettled, path, wanted, shown, plainKey, key, cached, files])
   useEffect(() => {
     if (!ready || !path || !resolve) return
+    const force = retry?.key === key || recheck > 0
     const controller = new AbortController()
-    void resolve(path, controller.signal)
+    void resolve(path, controller.signal, force ? { force: true } : undefined)
       .then(media => {
         if (controller.signal.aborted) return
-        if (drawableMedia(media, location.href)) setValue({ key, media })
-        else setPlainKey(key)
+        if (drawableMedia(media, location.href)) {
+          setPlainKey(undefined)
+          setValue({ key, media })
+        } else setPlainKey(key)
       })
       .catch(() => {
         if (!controller.signal.aborted) setPlainKey(key)
       })
     return () => {
       controller.abort()
-      setValue(undefined)
     }
-  }, [ready, path, key, resolve, retry])
-  const shown = value?.key === key && failed !== key ? value.media : undefined
+  }, [ready, path, key, resolve, retry, recheck])
   if (shown && pictured.some(picture => samePicture(shown, picture))) return <span className="media-omitted" hidden />
   if (path && shown) {
     const label = alt || (typeof children === 'string' ? children : '') || referenceName(path)
@@ -479,7 +544,12 @@ function MarkdownFile({
       <InlineMedia
         media={shown}
         label={label}
-        onFail={at => (retry?.key === key ? setFailed(key) : setRetry({ key, ...(at ? { at } : {}) }))}
+        onFail={at => {
+          files.invalidateMedia?.(path)
+          setValue(undefined)
+          if (retry?.key === key) setFailed(key)
+          else setRetry({ key, ...(at ? { at } : {}) })
+        }}
         {...(retry?.key === key && retry.at ? { startAt: retry.at } : {})}
         {...(files.onOpenFile && shown.kind === 'image' ? { openInFiles: () => files.onOpenFile?.(path) } : {})}
       />
@@ -502,14 +572,103 @@ function MarkdownFile({
     )
   // In a turn with a generated picture, a link to a picture waits unseen for the Host's answer instead of showing a chip
   // that may then go.
-  const holding = wanted && pictured.length > 0 && (image || linked === 'image') && plainKey !== key && failed !== key
-  return wanted ? (
-    <span ref={anchor} className={holding ? 'media-omitted' : undefined}>
-      {holding ? null : plain}
-    </span>
-  ) : (
-    plain
-  )
+  const holdingDuplicate = wanted && pictured.length > 0 && (image || linked === 'image') && !settledPlain && failed !== key
+  if (holdingDuplicate) return <span ref={anchor} className="media-omitted" />
+  // Explicit `![](…)` reserves a calm breathing media box instead of flashing a file chip icon before the picture lands.
+  const pendingImage = wanted && image && !settledPlain && failed !== key
+  if (pendingImage && path) {
+    return (
+      <span
+        ref={anchor}
+        className="inline-media inline-media-frame inline-media-pending ui-skeleton"
+        data-type="image"
+        aria-hidden="true"
+      />
+    )
+  }
+  // A media link actively resolving avoids flashing a file-type icon chip for a few milliseconds before becoming media.
+  const pendingLink = wanted && ready && linked !== undefined && !settledPlain && failed !== key
+  if (pendingLink) return <span ref={anchor} className="file-chip-pending ui-skeleton" aria-hidden="true" />
+  return wanted ? <span ref={anchor}>{plain}</span> : plain
+}
+
+/** A paragraph that is one local SVG picture and nothing else: a drawing may take its place. */
+const DrawingParagraph = createContext(false)
+function soleDrawing(node: HastNode | undefined): boolean {
+  const children = (node?.children ?? []).filter(child => child.type !== 'text' || child.value?.trim())
+  const src = children[0]?.type === 'element' && children[0].tagName === 'img' ? children[0].properties?.src : undefined
+  return children.length === 1 && typeof src === 'string' && !/^https?:/iu.test(src) && drawingTypeOf(src)
+}
+
+/**
+ * `![](…)` of a local file: an SVG file alone in its paragraph is drawn like a ```svg fence where diagrams draw on their
+ * own (a touch screen or WebKit keeps the chip, which opens the file); anything else as before.
+ */
+function MarkdownImage({ reference, alt }: { reference: string; alt?: string }) {
+  const files = useContext(MarkdownFileContext),
+    sole = useContext(DrawingParagraph)
+  const path = relativeFile(reference, files.path)
+  if (sole && path && files.resolveDrawing && drawingTypeOf(path) && drawsOnOpen())
+    return <MarkdownDrawing reference={reference} path={path} {...(alt ? { alt } : {})} />
+  return <MarkdownFile reference={reference} image {...(alt ? { alt } : {})} />
+}
+
+/**
+ * An SVG file the reply names, once the reply settled and the place nears the view: its text is read through the
+ * handle the Host authorized and drawn by the same frame and checks as a ```svg fence. What the Host does not answer
+ * with, or what cannot be drawn, stays the file's chip.
+ */
+function MarkdownDrawing({ reference, path, alt }: { reference: string; path: string; alt?: string }) {
+  const files = useContext(MarkdownFileContext),
+    replySettled = useContext(ReplySettled),
+    viewport = useContext(ReplyViewport),
+    renderFrame = useContext(FrameRenderer),
+    anchor = useRef<HTMLSpanElement>(null),
+    seen = useSeen(anchor, viewport),
+    [drawing, setDrawing] = useState<{ path: string; source: string }>(),
+    [failedPath, setFailedPath] = useState<string>(),
+    [recheck, setRecheck] = useState(0)
+  const resolve = files.resolveDrawing
+  const cached = files.peekDrawing?.(path)
+  const shown = drawing?.path === path ? drawing : cached ? { path, source: cached.source } : undefined
+  const ready = seen && !!renderFrame && !!resolve && !shown && failedPath !== path
+  const wasReplySettled = useRef(replySettled)
+  useEffect(() => {
+    const becameSettled = !wasReplySettled.current && replySettled
+    wasReplySettled.current = replySettled
+    if (becameSettled && !shown && failedPath === path) {
+      setFailedPath(undefined)
+      setRecheck(n => n + 1)
+    }
+  }, [replySettled, shown, failedPath, path])
+  useEffect(() => {
+    if (!ready || !resolve) return
+    const controller = new AbortController()
+    void resolve(path, controller.signal)
+      .then(found => {
+        if (!controller.signal.aborted) setDrawing({ path, source: found.source })
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setFailedPath(path)
+      })
+    return () => {
+      controller.abort()
+    }
+  }, [ready, path, resolve, recheck])
+  const chip = <MarkdownFileLink reference={reference} path={path} image alt={alt} />
+  if (shown && renderFrame)
+    return <Diagram key={shown.source} kind="svg" source={shown.source} renderFrame={renderFrame} fallback={() => chip} />
+  if (failedPath !== path && renderFrame && resolve) {
+    return (
+      <span
+        ref={anchor}
+        className="inline-media inline-media-frame inline-media-pending ui-skeleton"
+        data-type="image"
+        aria-hidden="true"
+      />
+    )
+  }
+  return <span ref={anchor}>{chip}</span>
 }
 
 function MarkdownFileLink({
@@ -639,12 +798,22 @@ function mediaFlowChildren(node: HastNode | undefined, children: ReactNode): Rea
   return out
 }
 
+function Paragraph({ node, children, ...props }: ComponentProps<'p'> & { node?: unknown }) {
+  const files = useContext(MarkdownFileContext)
+  // A block drawing cannot sit inside a paragraph element.
+  if (files.resolveDrawing && soleDrawing(node as HastNode | undefined) && drawsOnOpen())
+    return (
+      <div className="message-drawing-file">
+        <DrawingParagraph.Provider value>{children}</DrawingParagraph.Provider>
+      </div>
+    )
+  return <p {...props}>{mediaFlowChildren(node as HastNode | undefined, children)}</p>
+}
+
 // Component identities stay stable as tokens arrive, preserving code-block focus,
 // expanded state, and the reader's scroll position.
-const components: Components = {
-  p({ node, children, ...props }) {
-    return <p {...props}>{mediaFlowChildren(node as HastNode | undefined, children)}</p>
-  },
+const components = {
+  p: Paragraph,
   li({ node, children, ...props }) {
     return <li {...props}>{mediaFlowChildren(node as HastNode | undefined, children)}</li>
   },
@@ -679,7 +848,7 @@ const components: Components = {
       )
     const path = src ? referenceText(src) : undefined
     return path ? (
-      <MarkdownFile reference={path} image {...(alt?.trim() ? { alt: alt.trim() } : {})} />
+      <MarkdownImage reference={path} {...(alt?.trim() ? { alt: alt.trim() } : {})} />
     ) : (
       <span className="message-image">
         {COPY.imagePrefix}
@@ -704,6 +873,111 @@ const components: Components = {
       </div>
     )
   },
+} satisfies Components
+
+/**
+ * The reply's element overrides. Only web and mail addresses are links, and footnotes of this reply; a file reference is
+ * a path chip that never navigates the page, and anything else is its text. `id` keeps footnote ids apart per message.
+ */
+export function replyComponents(id: string, onOpenFile: ((reference: string) => void) | undefined): Components {
+  return {
+    ...components,
+    a({ node, children, href, 'aria-describedby': describedBy, ...props }) {
+      if (!href) return <span>{children}</span>
+      const target = linkTarget(href, `${id}-`)
+      if (target.kind === 'text') return <span>{children}</span>
+      // An explicit link owns the click, including when its label contains a known filename in backticks.
+      const label = children == null ? children : <KnownFilesContext.Provider value={null}>{children}</KnownFilesContext.Provider>
+      if (target.kind === 'path') {
+        if (onOpenFile) return <MarkdownFile reference={target.path}>{label}</MarkdownFile>
+        const linkText = textOf(node).trim()
+        // A label that is the path itself is drawn from its text, so its folders can give way to the file name.
+        const chip = !linkText ? (
+          <FileChip path={target.path} />
+        ) : namesPath(linkText, target.path) ? (
+          <FileChip path={target.path} label={linkText} />
+        ) : (
+          <FileChip path={target.path} label={label} mono={false} />
+        )
+        // A picture, video or sound the reply links to is drawn above its chip once the Host authorizes it.
+        return mediaTypeOf(target.path) ? (
+          <MarkdownFile reference={target.path} fallback={chip} {...(linkText ? { alt: linkText } : {})} />
+        ) : (
+          chip
+        )
+      }
+      const external = target.kind === 'web'
+      return (
+        <a
+          {...props}
+          href={href}
+          aria-describedby={describedBy === 'footnote-label' ? `${id}-footnote-label` : describedBy}
+          target={external ? '_blank' : undefined}
+          rel={external ? 'noopener noreferrer' : undefined}>
+          {label}
+        </a>
+      )
+    },
+    h2({ node: _node, id: headingId, ...props }) {
+      return <h2 {...props} id={headingId === 'footnote-label' ? `${id}-footnote-label` : headingId} />
+    },
+  }
+}
+
+/**
+ * Settled replies and reasoning already drawn, by their source and how they were drawn, so a conversation opened again
+ * is not parsed again. The elements keep no state: what a row reads (its files, its session) it reads when it draws.
+ * Bounded by an estimate of the memory the drawings hold (about 100 bytes per character of their source, the syntax
+ * tree included), the one drawn or read longest ago going first; a drawing over half the budget is not kept.
+ */
+export function createSettledDrawings(options: { maxBytes: number; maxEntryBytes: number; bytesPerChar?: number }) {
+  const perChar = options.bytesPerChar ?? 100
+  const drawings = new Map<string, { result: ReactNode | null; bytes: number }>()
+  let held = 0
+  return {
+    draw(key: string, draw: () => ReactNode | null): ReactNode | null {
+      const kept = drawings.get(key)
+      if (kept) {
+        drawings.delete(key)
+        drawings.set(key, kept)
+        return kept.result
+      }
+      const result = draw()
+      const bytes = key.length * perChar
+      if (bytes > options.maxEntryBytes) return result
+      drawings.set(key, { result, bytes })
+      held += bytes
+      for (const [oldest, entry] of drawings) {
+        if (held <= options.maxBytes) break
+        drawings.delete(oldest)
+        held -= entry.bytes
+      }
+      return result
+    },
+    stats: () => ({ entries: drawings.size, bytes: held }),
+  }
+}
+
+const SETTLED_BYTES = 8 * 1024 * 1024
+const settledDrawings = createSettledDrawings({ maxBytes: SETTLED_BYTES, maxEntryBytes: SETTLED_BYTES / 2 })
+const settledDrawing = (key: string, draw: () => ReactNode | null) => settledDrawings.draw(key, draw)
+
+/** One source of a reply (or, `document`, of a file's preview) as Markdown elements: the whole of it or one block. */
+export function renderReplyMarkdown(
+  source: string,
+  options: { document: boolean; remarkRehypeOptions: Options['remarkRehypeOptions']; components: Components },
+): ReactNode | null {
+  // Math constructs start on a dollar sign, including TeX delimiters already converted during normalization.
+  const plugins = options.document ? remarkPlugins : source.includes('$') ? replyPlugins : replyPluginsWithoutMath
+  return renderMarkdown({
+    children: source,
+    // A file's preview renders the document and has its source a press away; a reply has no other copy of its words.
+    remarkPlugins: plugins,
+    remarkRehypeOptions: options.remarkRehypeOptions,
+    components: options.components,
+    urlTransform: safeUrl,
+    skipHtml: true,
+  })
 }
 
 export const MessageContent = memo(function MessageContent({
@@ -724,7 +998,11 @@ export const MessageContent = memo(function MessageContent({
       openFile && session
         ? {
             onOpenFile: reference => openFile({ sessionId: session.id, reference, ...(rootId ? { rootId } : {}) }),
-            resolveMedia: (reference, signal) => resolveFileMedia(session.id, reference, rootId, signal),
+            resolveMedia: (reference, signal, options) => resolveFileMediaCached(session.id, reference, rootId, signal, options),
+            peekMedia: reference => peekFileMedia(session.id, reference, rootId),
+            invalidateMedia: reference => invalidateFileMedia(session.id, reference, rootId),
+            resolveDrawing: (reference, signal) => resolveFileDrawingCached(session.id, reference, rootId, signal),
+            peekDrawing: reference => peekFileDrawing(session.id, reference, rootId),
           }
         : {},
     [openFile, session?.id, rootId],
@@ -733,89 +1011,60 @@ export const MessageContent = memo(function MessageContent({
   // A document given its own image resolver draws only its pictures, as before; a reply draws any media it names.
   const effectiveImage = resolveImage ?? inherited.resolveImage
   const effectiveMedia = resolveImage ? undefined : inherited.resolveMedia
+  const effectivePeekMedia = resolveImage ? undefined : inherited.peekMedia
+  const effectiveInvalidateMedia = resolveImage ? undefined : inherited.invalidateMedia
+  const effectiveDrawing = resolveImage ? undefined : inherited.resolveDrawing
+  const effectivePeekDrawing = resolveImage ? undefined : inherited.peekDrawing
   const normalized = useMemo(() => normalizeMathDelimiters(text), [text])
   // Footnote ids must be unique across messages in the same conversation.
   const footnoteLabel = COPY.footnotes
   const remarkRehypeOptions = useMemo(() => ({ clobberPrefix: `${id}-`, footnoteLabel }), [id, footnoteLabel])
-  const messageComponents = useMemo<Components>(
-    () => ({
-      ...components,
-      // Only web and mail addresses are links, and footnotes of this reply; a file reference is a path chip that never
-      // navigates the page, and anything else is its text.
-      a({ node, children, href, 'aria-describedby': describedBy, ...props }) {
-        if (!href) return <span>{children}</span>
-        const target = linkTarget(href, `${id}-`)
-        if (target.kind === 'text') return <span>{children}</span>
-        // An explicit link owns the click, including when its label contains a known filename in backticks.
-        const label = children == null ? children : <KnownFilesContext.Provider value={null}>{children}</KnownFilesContext.Provider>
-        if (target.kind === 'path') {
-          if (onOpenFile) return <MarkdownFile reference={target.path}>{label}</MarkdownFile>
-          const linkText = textOf(node).trim()
-          // A label that is the path itself is drawn from its text, so its folders can give way to the file name.
-          const chip = !linkText ? (
-            <FileChip path={target.path} />
-          ) : namesPath(linkText, target.path) ? (
-            <FileChip path={target.path} label={linkText} />
-          ) : (
-            <FileChip path={target.path} label={label} mono={false} />
-          )
-          // A picture, video or sound the reply links to is drawn above its chip once the Host authorizes it.
-          return mediaTypeOf(target.path) ? (
-            <MarkdownFile reference={target.path} fallback={chip} {...(linkText ? { alt: linkText } : {})} />
-          ) : (
-            chip
-          )
-        }
-        const external = target.kind === 'web'
-        return (
-          <a
-            {...props}
-            href={href}
-            aria-describedby={describedBy === 'footnote-label' ? `${id}-footnote-label` : describedBy}
-            target={external ? '_blank' : undefined}
-            rel={external ? 'noopener noreferrer' : undefined}>
-            {label}
-          </a>
-        )
-      },
-      h2({ node: _node, id: headingId, ...props }) {
-        return <h2 {...props} id={headingId === 'footnote-label' ? `${id}-footnote-label` : headingId} />
-      },
-    }),
-    [id, onOpenFile],
-  )
+  const messageComponents = useMemo(() => replyComponents(id, onOpenFile), [id, onOpenFile])
 
   const renderer = useMemo(
     () =>
       createStreamingMarkdown(
-        source => {
-          // Math constructs start on a dollar sign, including TeX delimiters already converted during normalization.
-          const plugins = path !== undefined ? remarkPlugins : source.includes('$') ? replyPlugins : replyPluginsWithoutMath
-          return renderMarkdown({
-            children: source,
-            // A file's preview renders the document and has its source a press away; a reply has no other copy of its words.
-            remarkPlugins: plugins,
-            remarkRehypeOptions,
-            components: messageComponents,
-            urlTransform: safeUrl,
-            skipHtml: true,
-          })
+        (source, settled) => {
+          const draw = () =>
+            renderReplyMarkdown(source, { document: path !== undefined, remarkRehypeOptions, components: messageComponents })
+          // The elements carry this row's link handler and its footnotes' ids; without either they are any row's.
+          return settled && onOpenFile === undefined && !source.includes('[^')
+            ? settledDrawing(`${path === undefined ? 'reply' : 'document'}\n${footnoteLabel}\n${source}`, draw)
+            : draw()
         },
-        (source, child, index) => (
-          <SourceText.Provider key={index} value={source}>
-            {isValidElement(child) ? cloneElement(child, { key: 'content' }) : child}
-          </SourceText.Provider>
+        (source, child, index, blockSettled) => (
+          <BlockSettled.Provider key={index} value={blockSettled}>
+            <SourceText.Provider value={source}>
+              {isValidElement(child) ? cloneElement(child, { key: 'content' }) : child}
+            </SourceText.Provider>
+          </BlockSettled.Provider>
         ),
       ),
-    [path, remarkRehypeOptions, messageComponents],
+    [path, remarkRehypeOptions, messageComponents, onOpenFile, footnoteLabel],
   )
-  const rendered = useMemo(
-    () => (exceedsMarkdownNesting(normalized) ? null : renderer(normalized, streaming && path === undefined)),
-    [normalized, streaming, path, renderer],
-  )
+  const tooDeep = useMemo(() => exceedsMarkdownNesting(normalized), [normalized])
+  const rendered = useStreamingMarkdown(renderer, normalized, streaming && path === undefined, tooDeep)
   const files = useMemo(
-    () => ({ path, onOpenFile: effectiveOpenFile, resolveImage: effectiveImage, resolveMedia: effectiveMedia }),
-    [path, effectiveOpenFile, effectiveImage, effectiveMedia],
+    () => ({
+      path,
+      onOpenFile: effectiveOpenFile,
+      resolveImage: effectiveImage,
+      resolveMedia: effectiveMedia,
+      peekMedia: effectivePeekMedia,
+      invalidateMedia: effectiveInvalidateMedia,
+      resolveDrawing: effectiveDrawing,
+      peekDrawing: effectivePeekDrawing,
+    }),
+    [
+      path,
+      effectiveOpenFile,
+      effectiveImage,
+      effectiveMedia,
+      effectivePeekMedia,
+      effectiveInvalidateMedia,
+      effectiveDrawing,
+      effectivePeekDrawing,
+    ],
   )
   const plain = <PlainText text={text} />
   const content = (
@@ -837,8 +1086,57 @@ export const MessageContent = memo(function MessageContent({
   return path === undefined ? content : <FillPlace.Provider value={undefined}>{content}</FillPlace.Provider>
 })
 
+/** Only explicit web links are actionable in a delivered message. */
+const deliveredUrl: UrlTransform = (value, key, node) => {
+  if (key !== 'href' || !/^https?:\/\//iu.test(value) || hasHiddenCharacters(value)) return undefined
+  const href = safeUrl(value, key, node)
+  if (!href) return undefined
+  const url = new URL(href)
+  return url.username || url.password ? undefined : href
+}
+
+// Keep code, images and file references inert on the recipient's copy of a message.
+const deliveredComponents: Components = {
+  table: components.table,
+  pre: ({ children }) => (
+    <div className="message-code">
+      <pre>{children}</pre>
+    </div>
+  ),
+  img: ({ alt }) => <>{alt || COPY.image}</>,
+  a: ({ href, children }) =>
+    href ? (
+      <a href={href} target="_blank" rel="noopener noreferrer">
+        {children}
+      </a>
+    ) : (
+      <>{children}</>
+    ),
+}
+
+export const DeliveredMarkdown = memo(function DeliveredMarkdown({ text }: { text: string }) {
+  const content = useMemo(
+    () =>
+      hasHiddenCharacters(text)
+        ? null
+        : renderMarkdown({
+            children: text,
+            remarkPlugins: [remarkGfm, limitDepth],
+            urlTransform: deliveredUrl,
+            components: deliveredComponents,
+            allowElement: node => {
+              // Markdown character references can introduce hidden characters that were absent from the source.
+              if (node.children.some(child => child.type === 'text' && hasHiddenCharacters(child.value))) throw new Error('Hidden text')
+              return true
+            },
+          }),
+    [text],
+  )
+  return content === null ? <VisibleText text={text} /> : <div className="message-content">{content}</div>
+})
+
 const reasoningComponents: Components = { pre: components.pre }
-const renderReasoning = (source: string) =>
+export const renderReasoning = (source: string): ReactNode | null =>
   renderMarkdown({
     children: source,
     remarkPlugins: reasoningPlugins,
@@ -848,6 +1146,8 @@ const renderReasoning = (source: string) =>
     urlTransform: safeUrl,
     skipHtml: true,
   })
+const drawReasoning = (source: string, settled: boolean) =>
+  settled ? settledDrawing(`reasoning\n${source}`, () => renderReasoning(source)) : renderReasoning(source)
 const reasoningChild = (source: string, child: ReactNode, index: number) => (
   <SourceText.Provider key={index} value={source}>
     {isValidElement(child) ? cloneElement(child, { key: 'content' }) : child}
@@ -861,11 +1161,9 @@ const reasoningChild = (source: string, child: ReactNode, index: number) => (
  * character visible.
  */
 export const ReasoningContent = memo(function ReasoningContent({ text, streaming = false }: { text: string; streaming?: boolean }) {
-  const renderer = useMemo(() => createStreamingMarkdown(renderReasoning, reasoningChild), [])
-  const rendered = useMemo(
-    () => (hasHiddenCharacters(text) || exceedsMarkdownNesting(text) ? null : renderer(text, streaming)),
-    [text, streaming, renderer],
-  )
+  const renderer = useMemo(() => createStreamingMarkdown(drawReasoning, reasoningChild), [])
+  const plain = useMemo(() => hasHiddenCharacters(text) || exceedsMarkdownNesting(text), [text])
+  const rendered = useStreamingMarkdown(renderer, text, streaming, plain)
   if (rendered === null)
     return (
       <p className="reasoning-text">

@@ -8,7 +8,6 @@ import type {
   Automation,
   AutomationDetail,
   CustomAgent,
-  CustomAgentList,
   PluginPackageBundle,
   PluginPackageDetail,
   TaskDetail,
@@ -18,8 +17,8 @@ import type {
   WorkProposalSummary,
 } from '@latch-code/protocol'
 import { AppError, type HarnessPlugin } from '@latch-code/sdk'
-import { FAKE_ACP_AGENT, type TestDevice } from '@latch-code/testkit'
-import { startTestHost, type TestHost } from './helpers/host.ts'
+import { FAKE_ACP_AGENT, seedLegacyAgents, type TestDevice } from '@latch-code/testkit'
+import { startTestHost, type TestHost, type TestHostOptions } from './helpers/host.ts'
 
 const cleanups: Array<() => Promise<void>> = []
 afterEach(async () => {
@@ -35,8 +34,8 @@ const calls = (count: number, prefix: string) =>
   `board ${JSON.stringify({ calls: Array.from({ length: count }, (_, n) => ({ tool: 'propose_todo', args: { ...TODO, title: `${prefix} ${n}` } })) })}`
 
 /** A Host with the fake ACP agent (which takes MCP servers) defined from this Mac, and the built-in Harness's fixture model. */
-async function fixture(plugins: HarnessPlugin[] = []) {
-  const t = await startTestHost({ demo: false, plugins })
+async function fixture(plugins: HarnessPlugin[] = [], seed?: TestHostOptions['seed']) {
+  const t = await startTestHost({ demo: false, plugins, ...(seed ? { seed } : {}) })
   cleanups.push(() => t.close())
   const root = await mkdtemp(join(tmpdir(), 'latch-work-proposal-rules-'))
   cleanups.push(() => rm(root, { recursive: true, force: true }))
@@ -247,15 +246,28 @@ describe('privacy after the fact', () => {
       expect((await pending(work)).some(row => row.id === change.id)).toBe(true)
       expect((await work.json<WorkItemAnswer>(`work/items/${accepted}`)).item.from).toMatchObject({ sessionId: proposer })
 
-      // 通用 has private rules now; a full-scope device continues both sessions, which turn private.
-      const list = await owner.json<CustomAgentList>('custom-agents')
-      await owner.json('custom-agents/general', {
-        method: 'PATCH',
-        body: { requestId: randomUUID(), baseRevision: list.general.revision, instructions: 'PRIVATE RULES' },
-      })
-      await say(owner, proposer, '继续')
-      await say(owner, member, '继续')
+      // The proposer turns private. No route turns a started session private any more; one an earlier version marked
+      // so keeps that mark, which this stands in for.
+      const before = t.host.bridge.agentPrivate.bind(t.host.bridge)
+      vi.spyOn(t.host.bridge, 'agentPrivate').mockImplementation(id => id === proposer || before(id))
       await vi.waitFor(async () => expect((await work.request(`tasks/${proposer}`)).status).toBe(403))
+      // The member's 待办 turns private the way it still can: a post in its thread to an Agent's chat.
+      const agent = await owner.json<CustomAgent>('custom-agents', {
+        method: 'POST',
+        body: { requestId: randomUUID(), name: '私密', harnessId: 'fake' },
+      })
+      const { sessionId: chat } = await owner.json<{ sessionId: string }>('tasks', {
+        method: 'POST',
+        body: { requestId: randomUUID(), customAgentId: agent.id, prompt: 'echo 你好' },
+      })
+      await settled(owner, chat)
+      const posted = await owner.request(`work/items/${item.id}/posts`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), text: 'echo 看看这条', target: { customAgentId: agent.id } },
+      })
+      expect(posted.status).toBeLessThan(300)
+      await settled(owner, chat)
+      expect((await owner.json<WorkItemAnswer>(`work/items/${item.id}`)).item.private).toBe(true)
 
       // The accepted 待办 stays readable, and says only that an agent proposed it.
       expect((await work.json<WorkItemAnswer>(`work/items/${accepted}`)).item.from).toEqual({ proposalId: proposal.id })
@@ -371,7 +383,9 @@ describe('bounds, audit and who may propose', () => {
         })
       },
     }
-    const { owner } = await fixture([plugin])
+    const model = { providerId: 'board-provider', model: 'fixture' }
+    // 通用 kept from an earlier version, so its own schedule can be run.
+    const { owner } = await fixture([plugin], seedLegacyAgents({ general: { instructions: '先说结论', harnessId: 'standard', model } }))
     const agent = await owner.json<CustomAgent>('custom-agents', {
       method: 'POST',
       body: { requestId: randomUUID(), name: '定时', harnessId: 'fake' },
@@ -401,7 +415,8 @@ describe('bounds, audit and who may propose', () => {
     }
     const agentRun = await run({ customAgentId: agent.id, prompt: board('propose_todo', TODO) })
     expect(await newest(owner, agentRun)).toMatchObject({ external: true, private: true, from: { customAgentId: agent.id } })
-    await run({ prompt: 'hello', model: { providerId: 'board-provider', model: 'fixture' } })
+    await run({ customAgentId: 'general', prompt: 'hello', model })
+    expect(seen).toHaveLength(1)
     expect(seen.at(-1)).not.toContain('propose_todo')
   })
 })

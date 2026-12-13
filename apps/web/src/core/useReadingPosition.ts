@@ -1,10 +1,20 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { KeyboardEvent, PointerEvent, TouchEvent, WheelEvent } from 'react'
+import type { KeyboardEvent, MouseEvent, PointerEvent, TouchEvent, WheelEvent } from 'react'
 
 type Mode = 'follow' | 'read'
 export interface ReadingAnchor {
   messageId: string
   offset: number
+}
+export interface DisclosurePin {
+  position(): number | null
+  /**
+   * Present when expanding a trailing disclosure from `follow`: keeps following the bottom until
+   * scrolling there would push the clicked header past this scrollTop, then pins there in `read`.
+   */
+  followLimit?(): number | null
+  /** Pin callback used once `followLimit` hands off to `read`, independent of open-transition settlement. */
+  followPin?(): number | null
 }
 export interface ViewportGeometry {
   top: number
@@ -21,11 +31,21 @@ interface Position {
   mode: Mode
   top: number
   anchor: ReadingAnchor | null
+  heldFromFollow?: boolean
+  closingFromFollow?: boolean
+  openingUntil?: number
+  pin?: { pin: DisclosurePin; until: number } | null
 }
 const bottom = (geometry: ViewportGeometry) => Math.max(0, geometry.extent - geometry.height)
 const close = (left: number, right: number) => Math.abs(left - right) < 0.75
 /** Space kept above a revealed row so it does not sit under the pane's top edge. */
 const REVEAL_MARGIN = 24
+/** Top fade clearance kept above a trailing disclosure header before leaving follow. */
+const DISCLOSURE_TOP_MARGIN = 16
+/** Distance from the content's end within which an expanding disclosure is treated as trailing. */
+const TRAILING_DISCLOSURE_MARGIN = 96
+/** How much of the viewport one page moves: the rest stays in view, as a browser's own PageUp and PageDown keep it. */
+const PAGE_SHARE = 0.875
 
 /** Input intent and session positions, independent of React and DOM measurement. */
 export class ReadingPositionController {
@@ -41,6 +61,8 @@ export class ReadingPositionController {
   private touchHeld = false
   private following = true
   private request: { sessionId: string; messageId?: string } | null = null
+  /** The next content commit adds or removes rows above the captured reading anchor. */
+  private expectingPrepend = false
 
   constructor(
     private readonly changed: (following: boolean) => void = () => {},
@@ -50,7 +72,12 @@ export class ReadingPositionController {
   get isFollowing(): boolean {
     return this.following
   }
-  readonly getReadingMessageId = (): string | null => this.readingMessageId
+  /** A returning transcript asks for its own anchor before its first layout; the rail reads the current one. */
+  readonly getReadingMessageId = (sessionId?: string): string | null => {
+    if (sessionId === undefined) return this.readingMessageId
+    const position = this.positions.get(sessionId)
+    return position?.mode === 'read' ? (position.anchor?.messageId ?? null) : null
+  }
   readonly subscribeToReadingAnchor = (listener: () => void): (() => void) => {
     this.readingListeners.add(listener)
     return () => {
@@ -74,6 +101,9 @@ export class ReadingPositionController {
       if (this.request?.sessionId !== sessionId) this.request = null
       if (sessionId !== null) {
         const saved = this.positions.get(sessionId) ?? { mode: 'follow', top: 0, anchor: null }
+        saved.pin = null
+        saved.openingUntil = 0
+        saved.closingFromFollow = false
         this.positions.delete(sessionId)
         this.positions.set(sessionId, saved)
         if (this.positions.size > 100) this.positions.delete(this.positions.keys().next().value!)
@@ -81,7 +111,10 @@ export class ReadingPositionController {
       this.report(this.position?.mode !== 'read')
     }
     this.ready = ready
-    if (viewport && layoutNow) this.layout(viewport)
+    if (viewport && layoutNow) {
+      this.layout(viewport, this.expectingPrepend)
+      this.expectingPrepend = false
+    }
     this.settleRequest(viewport)
   }
 
@@ -105,18 +138,57 @@ export class ReadingPositionController {
   }
 
   /** The only path that issues a programmatic scroll write. */
-  layout(viewport: ReadingViewport): void {
+  layout(viewport: ReadingViewport, prepending = false): void {
     const position = this.position
     if (!this.ready || !position) return
-    if (position.mode === 'read' && this.readerActive) {
+    if (position.mode === 'read' && this.readerActive && !prepending) {
       // Do not counteract a drag, touch fling, or wheel sequence during layout.
       // Keep the last accepted scroll measurement until its native event arrives;
       // otherwise a token render can erase the evidence of reaching the bottom.
       this.capture(viewport)
       return
     }
+    const now = this.now()
+    let pinned: number | null = null
+    if (position.pin) {
+      if (now > position.pin.until) {
+        position.pin = null
+      } else if (position.mode === 'follow' && position.pin.pin.followLimit) {
+        const current = viewport.measure()
+        if (this.previous !== null && !close(current.height, this.previous.height)) {
+          // A viewport/composer resize is not disclosure growth; keep following.
+          position.pin = null
+        } else {
+          const limit = position.pin.pin.followLimit()
+          if (limit === null) {
+            position.pin = null
+          } else {
+            const end = bottom(current)
+            if (end > limit + 4) {
+              const pin = position.pin.pin.followPin ?? position.pin.pin.followLimit
+              position.mode = 'read'
+              position.heldFromFollow = true
+              position.openingUntil = 0
+              pinned = limit
+              position.pin = { pin: { position: pin }, until: position.pin.until }
+              this.report(false)
+            }
+          }
+        }
+      } else if (position.mode === 'read') {
+        pinned = position.pin.pin.position()
+      }
+    }
+    // A disclosure opened on a short page leaves follow only once its growth actually overflows the viewport.
+    if (position.mode === 'follow' && position.openingUntil && now <= position.openingUntil && bottom(viewport.measure()) > 1) {
+      position.mode = 'read'
+      position.heldFromFollow = true
+      position.openingUntil = 0
+      if (!position.anchor) position.anchor = viewport.anchor()
+      this.report(false)
+    }
     // Before measuring: finding the anchor can change the extent.
-    const anchored = position.mode === 'read' && position.anchor ? viewport.positionFor(position.anchor) : null
+    const anchored = position.mode === 'read' ? (pinned ?? (position.anchor ? viewport.positionFor(position.anchor) : null)) : null
     const geometry = viewport.measure()
     const target = position.mode === 'follow' ? bottom(geometry) : (anchored ?? position.top)
     const bounded = Math.max(0, Math.min(target, bottom(geometry)))
@@ -125,19 +197,110 @@ export class ReadingPositionController {
       this.previous = viewport.measure()
       this.writtenTop = this.previous.top
     } else this.previous = geometry
+    if (position.mode === 'read' && position.closingFromFollow && bottom(this.previous) - this.previous.top <= 4) {
+      position.mode = 'follow'
+      position.anchor = null
+      position.heldFromFollow = false
+      position.closingFromFollow = false
+      position.openingUntil = 0
+      position.pin = null
+      this.report(true)
+      return
+    }
     // The anchor stands until the reader moves: what is at the top now may be a turn that has yet to take its height.
-    if (anchored === null) this.capture(viewport, this.previous.top)
+    if (anchored === null || pinned !== null) this.capture(viewport, this.previous.top)
     else position.top = this.previous.top
+  }
+
+  /**
+   * Holds a clicked disclosure's place across its transition so opening never launches its
+   * header off the top of a following transcript, while trailing disclosures keep following
+   * to the bottom as long as their header stays in view; closing back to the bottom resumes follow.
+   */
+  disclosure(expanding: boolean, viewport: ReadingViewport, pin?: DisclosurePin): void {
+    const position = this.position
+    if (!this.ready || !position) return
+    this.clearInput()
+    const until = this.now() + 600
+    if (expanding) {
+      position.closingFromFollow = false
+      if (position.mode === 'follow') {
+        if (pin?.followLimit) {
+          position.pin = { pin, until }
+          position.openingUntil = 0
+          return
+        }
+        position.pin = pin ? { pin, until } : null
+        if (bottom(viewport.measure()) > 1) {
+          position.mode = 'read'
+          position.heldFromFollow = true
+          position.openingUntil = 0
+          this.capture(viewport)
+        } else {
+          position.openingUntil = until
+          position.top = viewport.measure().top
+        }
+        return
+      }
+      position.pin = pin ? { pin, until } : null
+      return
+    }
+    position.openingUntil = 0
+    if (position.heldFromFollow) position.closingFromFollow = true
+    position.pin = position.mode === 'read' && pin ? { pin, until } : null
   }
 
   input(direction: -1 | 0 | 1, viewport: ReadingViewport): void {
     if (!this.ready || !this.position) return
     this.inputUntil = this.now() + 700
+    this.position.heldFromFollow = false
+    this.position.closingFromFollow = false
+    this.position.openingUntil = 0
+    this.position.pin = null
     // With nothing to scroll, upward intent cannot move away from the latest output.
     if (direction < 0 && this.position.mode === 'follow' && bottom(viewport.measure()) > 1) {
       this.position.mode = 'read'
       this.capture(viewport)
     }
+  }
+
+  /**
+   * Older rows are about to go in above what is read (docs/STREAMING.md#分段读取历史): the row now at the top keeps its
+   * place on the screen, mid-scroll too, where the browser's own scroll anchoring may not hold it.
+   */
+  holdAnchor(viewport: ReadingViewport): void {
+    const position = this.position
+    if (!this.ready || !position || position.mode !== 'read') return
+    position.anchor = viewport.anchor() ?? position.anchor
+    position.pin = null
+    this.expectingPrepend = true
+  }
+
+  /**
+   * One page up or down from outside the scroller (the input's PageUp and PageDown), as the scroller's own keys would
+   * go: upwards reads from there, and a page that reaches the bottom follows again.
+   */
+  page(direction: -1 | 1, viewport: ReadingViewport): void {
+    const position = this.position
+    if (!this.ready || !position) return
+    this.clearInput()
+    const geometry = viewport.measure()
+    const end = bottom(geometry)
+    const target = Math.max(0, Math.min(end, geometry.top + direction * Math.max(geometry.height * PAGE_SHARE, 1)))
+    if (direction > 0 && end - target <= 4) {
+      this.jumpToLatest(viewport)
+      return
+    }
+    if (direction < 0 && end <= 1) return
+    position.mode = 'read'
+    position.anchor = null
+    position.top = target
+    position.heldFromFollow = false
+    position.closingFromFollow = false
+    position.openingUntil = 0
+    position.pin = null
+    this.report(false)
+    this.layout(viewport)
   }
 
   pointer(active: boolean): void {
@@ -156,6 +319,7 @@ export class ReadingPositionController {
   }
 
   clearInput(): void {
+    this.expectingPrepend = false
     this.pointerHeld = false
     this.touchHeld = false
     this.inputUntil = 0
@@ -177,6 +341,10 @@ export class ReadingPositionController {
       previous !== null && bottom(geometry) < bottom(previous) - 0.75 && close(geometry.top, Math.min(previous.top, bottom(geometry)))
     if (clamped || !this.readerActive) return
     const delta = previous === null ? 0 : geometry.top - previous.top
+    position.heldFromFollow = false
+    position.closingFromFollow = false
+    position.openingUntil = 0
+    position.pin = null
     if (delta < -0.75) position.mode = 'read'
     else if (delta > 0.75 && bottom(geometry) - geometry.top <= 4) position.mode = 'follow'
     this.capture(viewport, geometry.top)
@@ -187,6 +355,10 @@ export class ReadingPositionController {
     if (position) {
       position.mode = 'follow'
       position.anchor = null
+      position.heldFromFollow = false
+      position.closingFromFollow = false
+      position.openingUntil = 0
+      position.pin = null
     }
     this.clearInput()
     this.report(true)
@@ -232,9 +404,19 @@ export class ReadingPositionController {
     }
     position.mode = 'read'
     position.anchor = anchor
+    position.heldFromFollow = false
+    position.closingFromFollow = false
+    position.openingUntil = 0
+    position.pin = null
     this.report(false)
     if (viewport) this.layout(viewport)
   }
+}
+
+function disclosureCollapse(toggle: HTMLElement): Element | null {
+  if (toggle.nextElementSibling?.classList.contains('ui-collapse')) return toggle.nextElementSibling
+  if (toggle.parentElement?.nextElementSibling?.classList.contains('ui-collapse')) return toggle.parentElement.nextElementSibling
+  return null
 }
 
 function nestedScrollerConsumes(target: EventTarget | null, container: HTMLElement, direction: number): boolean {
@@ -269,6 +451,7 @@ export function useReadingPosition({
   if (controllerRef.current === null) controllerRef.current = new ReadingPositionController(setFollowing)
   const controller = controllerRef.current
   const touchY = useRef<number | null>(null)
+  const observerState = useRef({ active: false, needsDraw: false })
 
   const viewport = useMemo<ReadingViewport>(() => {
     let drawn: Element[] = []
@@ -278,12 +461,25 @@ export function useReadingPosition({
      */
     const draw = (row: Element, viewBottom: number) => {
       const next: Element[] = []
+      let needsMutation = false
       for (let turn = row.closest('[data-turn]'); turn; turn = turn.nextElementSibling) {
-        if (!turn.hasAttribute('data-drawn')) turn.setAttribute('data-drawn', '')
+        if (!turn.hasAttribute('data-drawn')) {
+          if (observerState.current.active) needsMutation = true
+          else turn.setAttribute('data-drawn', '')
+        }
         next.push(turn)
         if (turn.getBoundingClientRect().bottom >= viewBottom) break
       }
-      for (const turn of drawn) if (!next.includes(turn)) turn.removeAttribute('data-drawn')
+      for (const turn of drawn) {
+        if (!next.includes(turn)) {
+          if (observerState.current.active) needsMutation = true
+          else turn.removeAttribute('data-drawn')
+        }
+      }
+      if (observerState.current.active) {
+        if (needsMutation) observerState.current.needsDraw = true
+        return
+      }
       drawn = next
     }
     return {
@@ -359,13 +555,16 @@ export function useReadingPosition({
     let frame: number | null = null
     const observer = new ResizeObserver(() => {
       if (containerRef.current !== container || contentRef.current !== content) return
-      if (controller.isFollowing) {
-        // Geometry is current and the scroll write does not resize either box. Follow before this paint.
+      // Write scrollTop before this paint: scrollTop alone never resizes either box, which prevents 1-frame oscillation.
+      observerState.current.active = true
+      observerState.current.needsDraw = false
+      try {
         controller.layout(viewport)
-        return
+      } finally {
+        observerState.current.active = false
       }
-      // Restoring an anchor may draw hidden turns and resize the content.
-      if (frame !== null) return
+      // Materialising a skipped turn mutates data-drawn and resizes content, so defer only that pass to the next frame.
+      if (!observerState.current.needsDraw || frame !== null) return
       frame = requestAnimationFrame(() => {
         frame = null
         if (containerRef.current === container && contentRef.current === content && !controller.isFollowing) controller.layout(viewport)
@@ -408,6 +607,47 @@ export function useReadingPosition({
   const handlers = useMemo(
     () => ({
       onScroll: () => controller.scroll(viewport),
+      onClickCapture: (event: MouseEvent<HTMLDivElement>) => {
+        if (event.defaultPrevented || event.button !== 0) return
+        const container = event.currentTarget
+        const toggle = event.target instanceof Element ? event.target.closest<HTMLElement>('button[aria-expanded], summary') : null
+        if (!toggle || !container.contains(toggle) || toggle.hasAttribute('aria-haspopup')) return
+        const expanding =
+          toggle.tagName === 'SUMMARY' ? !toggle.closest('details')?.hasAttribute('open') : toggle.getAttribute('aria-expanded') === 'false'
+        const containerTop = container.getBoundingClientRect().top + container.clientTop
+        const footerBox = toggle.matches('.tool-output-more, .message-code-expand, .user-bubble-more')
+          ? toggle.closest<HTMLElement>('.tool-output-box, .message-code, .user-bubble')
+          : null
+        const anchorElement = footerBox && (expanding || footerBox.getBoundingClientRect().top - containerTop >= 0) ? footerBox : toggle
+        const anchorOffset = anchorElement.getBoundingClientRect().top - containerTop
+        const pinOffset = (offset: number) => () => {
+          if (!anchorElement.isConnected || anchorElement.getClientRects().length === 0) return null
+          return (
+            container.scrollTop
+            + anchorElement.getBoundingClientRect().top
+            - container.getBoundingClientRect().top
+            - container.clientTop
+            - offset
+          )
+        }
+        const content = contentRef.current
+        let trailing = false
+        if (expanding && !footerBox && content) {
+          const contentBottom = content.getBoundingClientRect().bottom - (parseFloat(getComputedStyle(content).paddingBottom) || 0)
+          trailing = contentBottom - toggle.getBoundingClientRect().bottom <= TRAILING_DISCLOSURE_MARGIN
+        }
+        const collapse = trailing ? disclosureCollapse(toggle) : null
+        const pinTop = trailing ? pinOffset(Math.min(anchorOffset, DISCLOSURE_TOP_MARGIN)) : undefined
+        controller.disclosure(expanding, viewport, {
+          position: pinOffset(anchorOffset),
+          ...(pinTop
+            ? {
+                followLimit: () => (collapse?.hasAttribute('data-settled') ? null : pinTop()),
+                followPin: pinTop,
+              }
+            : {}),
+        })
+      },
       onWheel: (event: WheelEvent<HTMLDivElement>) => {
         if (event.defaultPrevented || event.deltaY === 0 || event.ctrlKey) return
         if (!nestedScrollerConsumes(event.target, event.currentTarget, event.deltaY)) controller.input(event.deltaY < 0 ? -1 : 1, viewport)
@@ -456,9 +696,24 @@ export function useReadingPosition({
   )
 
   const jumpToLatest = useCallback(() => controller.jumpToLatest(viewport), [controller, viewport])
+  const holdAnchor = useCallback(
+    (trimming: boolean) => {
+      if (!containerRef.current || !contentRef.current) return null
+      controller.holdAnchor(viewport)
+      // Following has no saved anchor. On a refresh, only re-read old pages if they actually reach the screen.
+      return trimming && controller.isFollowing ? (viewport.anchor()?.messageId ?? null) : null
+    },
+    [controller, viewport],
+  )
   const reveal = useCallback(
     (messageId: string, offset?: number, hold?: boolean) => {
       controller.reveal(messageId, viewport, offset, hold)
+    },
+    [controller, viewport],
+  )
+  const page = useCallback(
+    (direction: -1 | 1) => {
+      if (containerRef.current && contentRef.current) controller.page(direction, viewport)
     },
     [controller, viewport],
   )
@@ -473,8 +728,10 @@ export function useReadingPosition({
     contentRef,
     isFollowing,
     jumpToLatest,
+    holdAnchor,
     reveal,
     show,
+    page,
     handlers,
     getReadingMessageId: controller.getReadingMessageId,
     subscribeToReadingAnchor: controller.subscribeToReadingAnchor,

@@ -1,12 +1,13 @@
 import Foundation
 
 public enum PhoneWorkReadFailure: Error, Equatable, Sendable {
-    case itemMissing, postMissing, replyMissing, checkChanged, versionChanged
+    case itemMissing, postMissing, replyMissing, proposalMissing, checkChanged, versionChanged
 }
 
 /** Fixed read routes. POST delivery collects repository facts and creates no request receipt. */
 public enum PhoneWorkRead: Sendable {
     case item(String)
+    case proposal(String)
     case posts(String, before: String?)
     case post(String, post: String)
     case reply(String, post: String, message: String, offset: Int)
@@ -46,6 +47,9 @@ public enum PhoneWorkRead: Sendable {
         switch self {
         case let .item(id):
             return (.get, try item(id), nil, 15)
+        case let .proposal(id):
+            guard PhoneWorkItems.validProposal(id) else { throw NativeFailure.invalidRecord }
+            return (.get, "/link/api/work/proposals/" + id, nil, 15)
         case let .posts(id, before):
             if let before, !PhoneWorkItems.validPost(before) { throw NativeFailure.invalidRecord }
             return (.get, try item(id) + "/posts" + (before.map { "?before=" + $0 } ?? ""), nil, 15)

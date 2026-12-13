@@ -2,7 +2,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import { createPluginPackageTemplate, type PluginPackageSummary } from '@latch-code/protocol'
-import { creatorDrafts } from '../src/plugin-pages/AppDraftEntry.tsx'
+import { CreatorDraftCard, creatorDrafts } from '../src/plugin-pages/AppDraftEntry.tsx'
 import { CreatorPluginReview, PluginFileViewer } from '../src/settings/CreatorPluginReview.tsx'
 
 const noop = () => {}
@@ -22,6 +22,43 @@ describe('drafts delivered by a creator chat', () => {
       { kind: 'app', imported: false },
       { kind: 'plugin', imported: true },
     ])
+  })
+  it('renders a structured docked card with distinct app and plugin rows, paths, imported state and actions', () => {
+    const dual = renderToStaticMarkup(
+      createElement(CreatorDraftCard, {
+        entries: [
+          { kind: 'app', imported: true },
+          { kind: 'plugin', imported: false },
+        ],
+        onImport: noop,
+      }),
+    )
+    expect(dual).toContain('creator-draft-drawer')
+    expect(dual).toContain('data-count="2"')
+    expect(dual).toContain('应用页面')
+    expect(dual).toContain('latch-app/')
+    expect(dual).toContain('已导入')
+    expect(dual).toContain('查看页面草稿')
+    expect(dual).toContain('插件包')
+    expect(dual).toContain('latch-plugin/')
+    expect(dual).toContain('查看插件')
+    expect(dual).toContain('latch-glyph-panel-right')
+    expect(dual).toContain('latch-glyph-plugins')
+
+    const empty = renderToStaticMarkup(createElement(CreatorDraftCard, { entries: [], onImport: noop }))
+    expect(empty).toContain('data-empty=""')
+    expect(empty).not.toContain('creator-draft-drawer')
+
+    const failed = renderToStaticMarkup(
+      createElement(CreatorDraftCard, {
+        entries: [{ kind: 'plugin', imported: false }],
+        error: '缺少 latch-plugin.json',
+        onImport: noop,
+        onRepair: noop,
+      }),
+    )
+    expect(failed).toContain('缺少 latch-plugin.json')
+    expect(failed).toContain('交回 Agent 修改')
   })
   const summary: PluginPackageSummary = {
     id: 'made',

@@ -82,6 +82,7 @@ interface Buffered {
   inputMessages: number
   queuedBytes: number
   queuedMessages: number
+  queuedSizes: number[]
   send: Bucket
   /** When the close was seen; the slot is held until `closedAt + closeHoldMs`. */
   closedAt?: number
@@ -119,16 +120,17 @@ export class EdgeBuffers {
   }
   private release(): void {
     const now = this.now()
-    while (this.held.length) {
-      const first = this.held[0]!
-      if (first.released) {
-        this.held.shift()
+    let write = 0
+    for (let read = 0; read < this.held.length; read++) {
+      const entry = this.held[read]!
+      if (entry.released) continue
+      if (now - entry.closedAt! >= this.limits.closeHoldMs && !entry.inputMessages) {
+        this.drop(entry)
         continue
       }
-      if (now - first.closedAt! < this.limits.closeHoldMs || first.inputMessages) break
-      this.held.shift()
-      this.drop(first)
+      this.held[write++] = entry
     }
+    this.held.length = write
   }
   private drop(state: Buffered): void {
     if (state.released) return
@@ -170,6 +172,11 @@ export class EdgeBuffers {
     this.evicted++
     return true
   }
+  private canYieldSlot(group: Prefix | undefined): boolean {
+    if (!group) return false
+    for (const state of group.slots) if (state.closedAt !== undefined && !state.inputMessages) return true
+    return group.unauthenticated.size > 0
+  }
   /**
    * A new socket. `evict` are the sockets the caller must close to make room, also when the newcomer is refused: it is
    * refused only when its own prefix already holds its share and has nothing it could give up.
@@ -180,14 +187,30 @@ export class EdgeBuffers {
     if (this.sockets.has(socket)) return { accepted: false, evict }
     const own = this.prefixes.get(prefix)
     const ownSlots = own?.slots.size ?? 0
-    if (ownSlots >= this.limits.maxPerPrefix && !this.yieldSlot(own!, evict)) return this.refuse(evict)
+    const ownCovered = own?.covered ?? 0
+    // Pre-check every required eviction before mutating state so a refusal never drops an innocent socket.
+    const needsOwnSlot = ownSlots >= this.limits.maxPerPrefix
+    if (needsOwnSlot && !this.canYieldSlot(own)) return this.refuse(evict)
+    const willBeFull = !needsOwnSlot && this.sockets.size >= this.limits.maxConnections
+    const slotFloor = ownSlots > 0 ? ownSlots + 1 : 0
+    const slotDonor = willBeFull ? (this.largest(group => group.slots.size, slotFloor) ?? own) : undefined
+    if (willBeFull && !this.canYieldSlot(slotDonor)) return this.refuse(evict)
+    if (covered && this.covered >= this.limits.maxCovered) {
+      const coverFloor = ownCovered > 0 ? ownCovered + 1 : 0
+      const coverDonor = this.largest(group => group.covered, coverFloor) ?? (ownCovered ? own : undefined)
+      const coverVictim = coverDonor && [...coverDonor.unauthenticated].find(state => state.covered)
+      if (!coverVictim) return this.refuse(evict)
+    }
+    if (needsOwnSlot) this.yieldSlot(own!, evict)
     if (this.sockets.size >= this.limits.maxConnections) {
-      const other = this.largest(group => group.slots.size, (own?.slots.size ?? 0) + 1)
+      const currentOwnSlots = own?.slots.size ?? 0
+      const other = this.largest(group => group.slots.size, currentOwnSlots > 0 ? currentOwnSlots + 1 : 0)
       if (!(other ? this.yieldSlot(other, evict) : own && this.yieldSlot(own, evict))) return this.refuse(evict)
     }
     if (covered && this.covered >= this.limits.maxCovered) {
-      const ownCovered = own?.covered ?? 0
-      const other = this.largest(group => group.covered, ownCovered + 1) ?? (ownCovered ? own : undefined)
+      const currentOwnCovered = own?.covered ?? 0
+      const other =
+        this.largest(group => group.covered, currentOwnCovered > 0 ? currentOwnCovered + 1 : 0) ?? (currentOwnCovered ? own : undefined)
       const oldest = other && [...other.unauthenticated].find(state => state.covered)
       if (!oldest) return this.refuse(evict)
       this.close(oldest.socket)
@@ -205,6 +228,7 @@ export class EdgeBuffers {
       inputMessages: 0,
       queuedBytes: 0,
       queuedMessages: 0,
+      queuedSizes: [],
       send: new Bucket(this.limits.socketSendBytes, this.limits.socketSendRate, this.now()),
       released: false,
     }
@@ -284,10 +308,11 @@ export class EdgeBuffers {
   }
   received(socket: EdgeWebSocket, bytes: number): void {
     const state = this.sockets.get(socket)
-    if (!state || state.released) return
-    state.inputBytes -= bytes
+    if (!state || state.released || state.inputMessages <= 0 || !Number.isSafeInteger(bytes) || bytes <= 0) return
+    const freed = Math.min(state.inputBytes, bytes)
+    state.inputBytes -= freed
     state.inputMessages--
-    this.totalBytes -= bytes
+    this.totalBytes -= freed
     this.totalMessages--
   }
   /** Reserves this object's memory for a message held in the outer-cover queue until its tick. */
@@ -296,6 +321,7 @@ export class EdgeBuffers {
     if (!state) return false
     state.queuedBytes += bytes
     state.queuedMessages++
+    state.queuedSizes.push(bytes)
     return true
   }
   /**
@@ -307,7 +333,8 @@ export class EdgeBuffers {
     if (!state || state.closedAt !== undefined) return 'failed'
     const bytes = payload.length
     if (options.queued && state.queuedMessages > 0) {
-      const freed = Math.min(state.queuedBytes, bytes)
+      const reserved = state.queuedSizes.shift() ?? bytes
+      const freed = Math.min(state.queuedBytes, reserved)
       state.queuedBytes -= freed
       state.queuedMessages--
       this.totalBytes -= freed
@@ -366,6 +393,7 @@ export class EdgeBuffers {
     this.totalMessages -= state.queuedMessages
     state.queuedBytes = 0
     state.queuedMessages = 0
+    state.queuedSizes.length = 0
     this.leaveUnauthenticated(state)
     this.held.push(state)
   }

@@ -123,11 +123,30 @@ test('the built-in Harness proposes a schedule, an invalid plan is refused to it
     notify: false,
     proposalId: proposal.id,
   }
-  const other = await owner.request('automations', {
+  const other = await owner.json<CustomAgent>('custom-agents', {
+    method: 'POST',
+    body: {
+      requestId: randomUUID(),
+      name: '周报',
+      description: '',
+      harnessId: 'standard',
+      mode: 'chat',
+      model,
+      instructions: '',
+      skills: [],
+    },
+  })
+  const foreign = await owner.request('automations', {
+    method: 'POST',
+    body: { ...create, requestId: randomUUID(), customAgentId: other.id },
+  })
+  expect(foreign.status).toBe(404)
+  // A save that names no Agent is refused too: no schedule falls back to an Agent nobody chose.
+  const unnamed = await owner.request('automations', {
     method: 'POST',
     body: { ...create, requestId: randomUUID(), customAgentId: undefined },
   })
-  expect(other.status).toBe(404)
+  expect(unnamed.status).toBe(400)
   expect((await owner.json<{ automations: Automation[] }>('automations')).automations).toEqual([])
   const saved = await owner.json<Automation>('automations', { method: 'POST', body: create })
   expect(saved).not.toHaveProperty('proposalId')
@@ -295,6 +314,7 @@ test('a mark that fails after the create is finished by the same request, and a 
   const body = {
     requestId: 'request-one',
     name: 'x',
+    customAgentId: `agt_${randomUUID()}`,
     prompt: 'x',
     schedule: { kind: 'daily' as const, time: '08:00' },
     notify: false,

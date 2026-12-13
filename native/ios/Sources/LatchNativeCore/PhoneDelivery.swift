@@ -21,7 +21,7 @@ public struct NativeHostRefusal: Error, Equatable, Sendable {
      */
     public static let notAccepted5xx: Set<String> = [
         "audit-unavailable", "presence-unavailable", "agent-busy", "agent-start-failed", "agent-refused", "agent-paused",
-        "agent-handshake-timeout", "model-gateway-unavailable",
+        "agent-handshake-timeout", "model-gateway-unavailable", "agent-migration-pending",
     ]
     /** A definite refusal: any 4xx but 408, or a 5xx whose code is in `notAccepted5xx`. */
     public static func refusedBeforeAccepting(status: Int, code: String?) -> Bool {

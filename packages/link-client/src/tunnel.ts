@@ -310,7 +310,7 @@ export async function registerRelay(
     const encodedRegister = encodeMessage(packet)
     await peer.send(packet)
     const expected = await routeId(nodeCrypto, routePub)
-    let response = await peer.receive(5000)
+    let response = await peer.receive(15_000)
     if (response.type === 'registration-work') {
       if (!equal(response.routeId, expected)) throw new Error('Relay registration challenge mismatch')
       const nonce = response.nonce.slice()
@@ -323,7 +323,7 @@ export async function registerRelay(
         signal: abort.signal,
       })
       let proofSending = false
-      const reply = peer.receive(5000).then(message => {
+      const reply = peer.receive(15_000).then(message => {
         if (!proofSending) throw new Error('Unexpected relay registration response')
         return message
       })

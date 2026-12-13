@@ -8,9 +8,14 @@
 
 - `./plugins`、`./harness` 由根包再导出为 `latch/plugin-sdk`、`latch/harness-sdk`；它们引到的文件之间只用 `import type`，外部项目不开启 `allowImportingTsExtensions` 也能检查（`tests/plugin-sdk.test.ts#type-check in an outside TypeScript project that does not allow .ts import extensions`）。
 - 插件可组合 Host 模块、技能、工具、界面、Harness 和连接载体，统一归属和清理；只经 `PluginContext` 注册能力。连接通道用平台无关 AsyncIterable/write/close，不向 driver 交设备身份。面板模块的 props 类型（不含 React 的类型）在 `@latch-code/protocol` 的 `src/plugin-panels.ts`，由 `src/panels.ts` 再导出给暂存的 SDK；工作台经它们渲染模块，与 `@latch-code/ui` 的控件相符由 web 的类型检查保证。
+- `Bridge.conversationText` 默认取顶层人/助手正文，含工具时保留 Host 核对可见输出所需的字段。给定位置须核对消息 ID。
+- 可选的 `Bridge.taskSummary` 返回与该会话详情一致的当前摘要，包含实时状态。Host 仍按列表权限裁剪。可选的 `taskMessage` 按下标取单条副本，总数与摘要取自同次读取。
 - `TaskSummary.runId` 在每次运行开始时换新并持久化；`Bridge.cancel` 带 `runId` 时只在它仍是当前运行时取消，并在开始取消的同一步核对，迟到的取消不会停止之后开始的运行（`tests/runtime.test.ts#names each run on the session, keeps the name across a restart, and leaves a run alone when a cancel names another`）。
 - `Bridge.steer` 等追加入口在实际交付前复核授权并调用 `beforeSteer`，重放回执不触发。队列追加核对目标轮次，保存排队时间。
+- 回复绑定来源，按会话授权，未知不重发。
 - 改接口时同步 [docs/PLUGIN-DEVELOPMENT.md](../../docs/PLUGIN-DEVELOPMENT.md) 的签名。
+- `CreateTaskInput` 和 `PromptOptions` 的 `outsideContent` 由 Host 设置，与对应消息同时保留。
+- `WorkTodoProposal.group.size` 由驱动从整组工具调用填入。Host 核对自动组队授权，独立分工的 `teamPlanning` 与验收用的 `PromptOptions.teamReview` 也只由 Host 设置。
 - 附件在 Bridge/Message 里用元数据引用，在 Provider 输入里用经 Host 校验的 `AttachmentContent`；Harness 必须显式声明能力并在实际协商后复查，缺少 Host 读写接口时拒绝；原生不收的经 `attachmentPath` 按路径交出。
 - `setConfig` 在异步准备后、外部修改前调用 `options.authorize`；拒绝立即结束，回调和配置原值不进入持久回执。409 `task-running` 只用于还没发给 Agent 的拒绝，`details.configOutcome` 只标确定没改的拒绝，Host 把它们记为失败。`readConfig` 只读 Agent 本身报告的值，不改设置。
 

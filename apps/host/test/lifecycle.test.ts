@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { connect } from 'node:tls'
 import { promisify } from 'node:util'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { HostStateEvent } from '@latch-code/protocol'
+import type { AppSnapshot, HostStateEvent } from '@latch-code/protocol'
 import { makeTestTls, type TestDevice } from '@latch-code/testkit'
 import { BACKUP_EXCLUSION_ATTRIBUTE, BACKUP_EXCLUSION_VALUE, excludeFromBackup, type XattrRunner } from '../src/backup.ts'
 import { HostConfig } from '../src/config.ts'
@@ -55,7 +55,21 @@ async function hostStateStream(device: TestDevice) {
     controller.abort()
     await reading
   })
-  return state
+  return {
+    ...state,
+    get text() {
+      return state.text
+    },
+    get events() {
+      return state.events
+    },
+    get done() {
+      return state.done
+    },
+    close() {
+      controller.abort()
+    },
+  }
 }
 
 const hostState = (t: TestHost, body: unknown, listener: 'unix' | 'loopback-tcp' = 'unix') =>
@@ -93,6 +107,27 @@ describe('host state announcements', () => {
       state: 'awake',
       at: new Date(clock).toISOString(),
     })
+  })
+
+  it('keeps the names of the flags a reusing launch brought, from host.sock only, for the app to say once', async () => {
+    const t = await testHost()
+    const device = await t.enroll({ listener: 'loopback-tcp', scopes: ['view'] })
+    expect((await device.json<AppSnapshot>('snapshot')).host.ignoredLaunch).toBeUndefined()
+    const report = { state: 'launch-ignored', flags: ['--demo', '--workspace'], environment: true }
+    expect((await hostState(t, report, 'loopback-tcp')).status).toBe(404)
+    // Names only: a value, a repeat or an extra field is refused.
+    expect((await hostState(t, { ...report, flags: ['--workspace=/Users/me/secret'] })).status).toBe(400)
+    expect((await hostState(t, { ...report, flags: ['--demo', '--demo'] })).status).toBe(400)
+    expect((await hostState(t, { ...report, path: '/x' })).status).toBe(400)
+    expect((await hostState(t, report)).status).toBe(200)
+    const view = (await device.json<AppSnapshot>('snapshot')).host.ignoredLaunch
+    expect(view).toEqual({ at: expect.any(String), flags: ['--demo', '--workspace'], environment: true })
+    // A device on this computer also hears this Host's own data directory, for the stop that ends this one only.
+    const local = await t.enroll({ listener: 'unix', scopes: ['view'] })
+    expect((await local.json<AppSnapshot>('snapshot')).host.ignoredLaunch).toEqual({ ...view, dataDir: t.dataDir })
+    // A launch that brought nothing clears it.
+    expect((await hostState(t, { state: 'launch-ignored', flags: [] })).status).toBe(200)
+    expect((await device.json<AppSnapshot>('snapshot')).host.ignoredLaunch).toBeUndefined()
   })
 
   it('takes reports only on host.sock and sends sleep, wake and the stop with its reason to every open stream', async () => {
@@ -154,6 +189,20 @@ describe('host state announcements', () => {
     })
     await expect.poll(async () => (await t.host.bridge.detail(waiting.sessionId)).summary.status).toBe('waiting-approval')
     expect(await queryHostInfo(t.host.socketPath)).toMatchObject({ activeSessions: 2, activity: { running: 1, waiting: 1 } })
+  })
+
+  it('delivers host-state frames to healthy SSE streams even after another SSE client drops abruptly', async () => {
+    const t = await testHost()
+    const desktop = await t.enroll()
+    const broken = await hostStateStream(desktop)
+    const healthy = await hostStateStream(desktop)
+    await expect.poll(() => broken.text).toContain('event: refresh')
+    await expect.poll(() => healthy.text).toContain('event: refresh')
+    broken.close()
+    expect((await hostState(t, { state: 'sleeping' })).status).toBe(200)
+    await expect.poll(() => healthy.events.map(event => event.state)).toEqual(['sleeping'])
+    expect((await hostState(t, { state: 'awake' })).status).toBe(200)
+    await expect.poll(() => healthy.events.map(event => event.state)).toEqual(['sleeping', 'awake'])
   })
 })
 

@@ -62,7 +62,12 @@ export function useDrawer({
     }
     focusFrame = requestAnimationFrame(enterDrawer)
     const keydown = (event: KeyboardEvent) => {
-      if (event.target instanceof Element && event.target.closest('dialog, .popover, :popover-open:not([role="tooltip"])')) return
+      // A layer above, or a field edited in place whose Esc puts its text back, keeps the key.
+      if (
+        event.target instanceof Element
+        && event.target.closest('dialog, .popover, :popover-open:not([role="tooltip"]), [data-own-escape]')
+      )
+        return
       if (event.key === 'Escape') {
         event.preventDefault()
         event.stopPropagation()

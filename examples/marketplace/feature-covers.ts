@@ -8,6 +8,8 @@ export function featuredCover(id: string) {
       return 'history'
     case 'context-insights':
       return 'context'
+    case 'lark':
+      return 'bridge'
   }
 }
 
@@ -20,3 +22,5 @@ export const historySample = [
 
 /** A fixed example from a test session, used in the marketplace without opening a conversation. */
 export const contextSample = { request: 4, shares: [55, 42, 2, 1] } as const
+
+export const bridgeSample = { handle: '@Release Lead' } as const

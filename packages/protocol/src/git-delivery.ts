@@ -55,6 +55,11 @@ export interface GitDeliveryState {
   /** Entries left out past 2,000 in all. */
   more?: number
   /**
+   * Every staged entry, those left out of `staged` past the 2,000 too: what a commit takes. Absent from an older Host,
+   * where `staged.length` is all there is to go by.
+   */
+  stagedCount?: number
+  /**
    * Merge, rebase, cherry-pick or revert under way: every write but a fetch, a pull request and `abort` is refused until it
    * is finished (in the terminal) or aborted.
    */

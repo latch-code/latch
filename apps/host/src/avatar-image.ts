@@ -325,10 +325,19 @@ export class AvatarImages {
     return hash
   }
 
+  /** Bounded in-memory LRU cache of already-verified content-addressed PNG avatars. */
+  private readonly verifiedCache = new Map<string, Buffer>()
+
   /** The stored bytes, re-checked as the Host's own picture of that hash; anything else reads as missing. */
   async read(hash: string): Promise<Buffer> {
     const missing = () => new AppError(404, 'agent-avatar-missing', '找不到这张头像。')
     if (!HASH.test(hash)) throw missing()
+    const cached = this.verifiedCache.get(hash)
+    if (cached) {
+      this.verifiedCache.delete(hash)
+      this.verifiedCache.set(hash, cached)
+      return cached
+    }
     let bytes: Buffer
     try {
       const file = await open(this.path(hash), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
@@ -343,6 +352,8 @@ export class AvatarImages {
       throw missing()
     }
     if (!ownPng(bytes) || createHash('sha256').update(bytes).digest('hex') !== hash) throw missing()
+    this.verifiedCache.set(hash, bytes)
+    if (this.verifiedCache.size > 32) this.verifiedCache.delete(this.verifiedCache.keys().next().value!)
     return bytes
   }
 
@@ -351,6 +362,7 @@ export class AvatarImages {
    * only, when no upload of this Host can be writing: files an upload cut short left half-written go too.
    */
   async sweep(used: ReadonlySet<string>, partial = false): Promise<void> {
+    for (const key of this.verifiedCache.keys()) if (!used.has(key)) this.verifiedCache.delete(key)
     const names = await readdir(this.directory).catch(() => [] as string[])
     for (const name of names) {
       // Only pictures: a file still being written has another name and is left alone.

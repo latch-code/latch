@@ -18,6 +18,8 @@ import {
   PlusGlyph,
   UndoGlyph,
 } from '@latch-code/ui'
+import { CodeSideAnswers, CodeSideAsk, useCodeSideQuestions } from '../../conversation/CodeSideQuestions.tsx'
+import { selectedDiffRows, diffRangeExcerpt } from '../../conversation/codeSideSelection.ts'
 import { DiffLines, type DiffViewFile } from '../../components/DiffView.tsx'
 import { escapeHiddenCharacters, VisibleText } from '../../components/VisibleText.tsx'
 import { errorMessage } from '../../core/api.ts'
@@ -315,7 +317,7 @@ export function FileBody({
         <p className="changes-body-note">{whyEmpty(detail.file)}</p>
       </>
     )
-  return <FileReview file={file} detail={detail} layout={layout} notes={notes} onStale={onStale} />
+  return <FileReview file={file} detail={detail} fresh={fresh} layout={layout} notes={notes} onStale={onStale} />
 }
 
 const HOVERLESS_NOW = () => typeof matchMedia === 'function' && matchMedia('(hover: none)').matches
@@ -324,17 +326,29 @@ const HOVERLESS_NOW = () => typeof matchMedia === 'function' && matchMedia('(hov
 function FileReview({
   file,
   detail,
+  fresh,
   layout,
   notes,
   onStale,
 }: {
   file: ChangedFile
   detail: FileChangeDetail
+  fresh: boolean
   layout: 'unified' | 'split'
   notes: FileNotes | undefined
   onStale: (count: number) => void
 }) {
   const [own, setSelection] = useState<LineSelection>()
+  const source = useRef<HTMLDivElement>(null)
+  const controls = useCodeSideQuestions()
+  const canAsk = Boolean(controls?.targets.length)
+  const ranges = useMemo(() => {
+    const positions = new Map<DiffLine, string>()
+    if (canAsk && detail.revision) {
+      detail.hunks?.forEach((hunk, index) => hunk.lines.forEach((line, row) => positions.set(line, `${index}:${row}`)))
+    }
+    return positions
+  }, [canAsk, detail])
   const pick = notes?.pick
   const selection = pick ? pick.selection : own
   const kept = notes?.notes ?? []
@@ -377,6 +391,8 @@ function FileReview({
         diff={diff}
         view={view}
         layout={layout}
+        sourceRef={source}
+        sourceLine={ranges.size ? line => ranges.get(line) : undefined}
         lineMark={line => (inSelection(selection, line) ? 'selected' : noted(placed, kept, line) ? 'noted' : undefined)}
         {...(anchor && writing
           ? {
@@ -438,6 +454,49 @@ function FileReview({
             </>
           )
         }}
+      />
+      {fresh && detail.revision && (
+        <CodeSideAsk
+          source={source}
+          anchor={range => {
+            if (!source.current || !detail.revision) return undefined
+            const selected = selectedDiffRows(source.current, range)
+            const first = selected[0]?.dataset.codeSideLine
+            if (!first) return undefined
+            const [hunk, start] = first.split(':').map(Number)
+            if (hunk === undefined || start === undefined) return undefined
+            const body = detail.hunks?.[hunk]?.lines
+            if (!body || !selected.every((row, offset) => row.dataset.codeSideLine === `${hunk}:${start + offset}`)) return undefined
+            const quote = diffRangeExcerpt(
+              body.map(line => line.text),
+              start,
+              selected,
+              range,
+            )
+            return (
+              quote && {
+                kind: 'diff',
+                scope: detail.scope,
+                ...(detail.turnId ? { turnId: detail.turnId } : {}),
+                root: file.root,
+                path: file.path,
+                revision: detail.revision,
+                hunk,
+                ...quote,
+              }
+            )
+          }}
+        />
+      )}
+      <CodeSideAnswers
+        match={origin =>
+          origin.kind === 'diff'
+          && origin.scope === detail.scope
+          && origin.turnId === detail.turnId
+          && origin.root === file.root
+          && origin.path === file.path
+        }
+        sourceChanged={origin => origin.kind === 'diff' && origin.revision !== detail.revision}
       />
     </>
   )

@@ -32,6 +32,7 @@ export function clientCapabilities(terminalLogin: boolean, questions = false) {
 export type RpcId = string | number
 
 export const RPC = {
+  invalidRequest: -32600,
   invalidParams: -32602,
   methodNotFound: -32601,
   internal: -32603,
@@ -205,6 +206,7 @@ export const toolFields = z.object({
   locations: z.array(z.unknown()).nullish(),
   rawInput: z.unknown().optional(),
   rawOutput: z.unknown().optional(),
+  exitCode: z.number().int().optional().catch(undefined),
   /** Latch's native wires may separately identify the non-file part of a result. */
   outputWithoutFiles: z.string().optional(),
   /** What a native wire's Harness says a command does (Codex's parsed actions); see `toolActions`. */
@@ -376,6 +378,11 @@ export const MCP_STATUS_METHOD = '_latch/mcp/status'
  * and runs no turn; `RPC.authRequired` when the harness says it is not logged in.
  */
 export const QUOTA_READ_METHOD = '_latch/quota/read'
+/**
+ * Latch's own request to a wire that redeems one of its subscription's rate-limit reset passes (Codex's app-server):
+ * params `{ idempotencyKey }`, answered `{ outcome, report? }` after re-reading limits best-effort.
+ */
+export const QUOTA_RESET_METHOD = '_latch/quota/reset'
 /** The session update such a wire sends as the session's servers start: `{ sessionUpdate, servers }`, all of them. */
 export const MCP_STATUS_UPDATE = '_latch_mcp_status'
 /** What such a wire answers and sends, as the runtime keeps it: names, states, counts and origins only. */

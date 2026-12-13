@@ -1,21 +1,19 @@
 import { useEffect, useState } from 'react'
 import type { Approval } from '@latch-code/protocol'
 import { Badge, Button, ChevronLeftGlyph, ChevronRightGlyph, Icon, IconButton, StatusWord } from '@latch-code/ui'
-import { MessageContent } from '../MessageContent.tsx'
-import { SUBAGENT_STATUS, SubagentStepsRail, workspaceModeWords } from '../components/SubagentRow.tsx'
+import { SUBAGENT_STATUS, SubagentConversation, workspaceModeWords } from '../components/SubagentRow.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { KindGlyph } from '../conversation/KindGlyph.tsx'
 import { runClock, subagentDuration, subagentStepCount } from '../conversation.ts'
 import { hostNow, useTicker } from '../core/hostClock.ts'
 import { defineCopy, formatNumber, plural, useLocale } from '../core/i18n.ts'
 import { formatDuration } from '../format.ts'
-import { CODEX_TEAM_REQUEST } from '../teams/copy.ts'
 import type { ObservedAgent } from './overviewAgents.ts'
 
 const COPY = defineCopy(
   {
-    region: '子 Agent 检视器',
-    back: '返回概要',
+    region: '子 Agent 对话',
+    back: '返回',
     previous: '上一个子 Agent',
     next: '下一个子 Agent',
     parentPrefix: '由 ',
@@ -27,16 +25,13 @@ const COPY = defineCopy(
     stopName: (name: string) => `停止子 Agent ${name}`,
     stepsFact: (count: number) => `${formatNumber(count)} 步`,
     tokensFact: (count: number) => `${formatNumber(count)} tokens`,
-    brief: '委托指令',
-    steps: '执行步骤',
-    error: '执行失败',
-    result: '结论回报',
     approval: '查看此成员的审批',
     reveal: '定位到对话位置',
+    followUp: '回主对话追问',
   },
   {
-    region: 'Subagent inspector',
-    back: 'Back to overview',
+    region: 'Subagent conversation',
+    back: 'Back',
     previous: 'Previous subagent',
     next: 'Next subagent',
     parentPrefix: 'Started by ',
@@ -48,12 +43,9 @@ const COPY = defineCopy(
     stopName: (name: string) => `Stop subagent ${name}`,
     stepsFact: (count: number) => plural(count, { one: '{n} step', other: '{n} steps' }),
     tokensFact: (count: number) => `${formatNumber(count)} tokens`,
-    brief: 'Task brief',
-    steps: 'Execution steps',
-    error: 'Error',
-    result: 'Result',
     approval: 'Review this member’s approval',
     reveal: 'Locate in conversation',
+    followUp: 'Follow up in main chat',
   },
 )
 
@@ -66,6 +58,7 @@ export function SubagentInspector({
   onReveal,
   onReview,
   onStop,
+  onFollowUp,
 }: {
   row: ObservedAgent
   approvals: readonly Approval[]
@@ -75,9 +68,10 @@ export function SubagentInspector({
   onReveal: (id: string) => void
   onReview: (approvalId: string) => void
   onStop?: (id: string) => Promise<void>
+  onFollowUp?: () => void
 }) {
   useLocale()
-  const { agent, message, siblingIds, parent, parentId, request, approval } = row
+  const { agent, message, siblingIds, parent, parentId, approval } = row
   const [requested, setRequested] = useState(false)
   useEffect(() => {
     setRequested(false)
@@ -111,11 +105,8 @@ export function SubagentInspector({
   const roleBadge = agent.role && agent.role !== agent.title ? agent.role : undefined
   const workspaceBadge = workspaceModeWords(agent.workspaceMode)
 
-  const codexTask = request?.teamRequest ? request.text.replace(CODEX_TEAM_REQUEST, '').trim() : undefined
-  const brief = agent.prompt?.trim() || codexTask
-  const effectiveResult = (agent.result ?? agent.team?.result)?.trim()
-  const effectiveError = (agent.error ?? agent.team?.failure)?.trim()
-  const showDescription = agent.description && agent.description.trim() !== brief && agent.description.trim() !== agent.title
+  const description = agent.description?.trim()
+  const showDescription = description && description !== agent.prompt?.trim() && description !== agent.title
 
   const facts = [
     stepsCount > 0 ? COPY.stepsFact(stepsCount) : undefined,
@@ -218,50 +209,22 @@ export function SubagentInspector({
 
       {showDescription && (
         <p className="subagent-inspector-description">
-          <VisibleText text={agent.description!} />
+          <VisibleText text={description} />
         </p>
       )}
 
-      {brief && (
-        <div className="subagent-inspector-section">
-          <h5>{COPY.brief}</h5>
-          <p className="subagent-brief-body">
-            <VisibleText text={brief} />
-          </p>
-        </div>
-      )}
-
-      <div className="subagent-inspector-section">
-        <h5>{COPY.steps}</h5>
-        <div className="subagent-inspector-steps">
-          <SubagentStepsRail agent={agent} approvals={approvals} frozen={!connected} inline={false} onSelectNested={onInspect} />
-        </div>
-      </div>
-
-      {effectiveError && (
-        <div className="subagent-inspector-section">
-          <h5>{COPY.error}</h5>
-          <div className="subagent-error">
-            <p>
-              <VisibleText text={effectiveError} />
-            </p>
-          </div>
-        </div>
-      )}
-
-      {effectiveResult && (
-        <div className="subagent-inspector-section">
-          <h5>{COPY.result}</h5>
-          <div className="subagent-result">
-            <MessageContent text={effectiveResult} />
-          </div>
-        </div>
-      )}
-
-      <div className="subagent-inspector-actions">
-        {approval && (
+      {approval && (
+        <div className="subagent-inspector-approval">
           <Button size="xs" variant="outline" onClick={() => onReview(approval.id)}>
             {COPY.approval}
+          </Button>
+        </div>
+      )}
+      <SubagentConversation key={row.id} agent={agent} parent={parent} approvals={approvals} frozen={!connected} onInspect={onInspect} />
+      <div className="subagent-inspector-actions">
+        {onFollowUp && (
+          <Button size="xs" variant="outline" onClick={onFollowUp}>
+            {COPY.followUp}
           </Button>
         )}
         <Button size="xs" variant="ghost" onClick={() => onReveal(row.id)}>

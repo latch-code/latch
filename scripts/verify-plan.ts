@@ -9,6 +9,7 @@ export const FULL_STEPS = [...QUICK_STEPS, 'knip', 'test'] as const
 export interface TestProject {
   name: string
   dir: string
+  browser?: boolean
 }
 
 /**
@@ -25,7 +26,8 @@ export function testProjects(config: unknown): TestProject[] {
     const name = field(options, 'name')
     const include = field(options, 'include')
     if (typeof name !== 'string' || !Array.isArray(include)) continue
-    const instances = field(field(options, 'browser'), 'instances')
+    const browser = field(options, 'browser')
+    const instances = field(browser, 'instances')
     const runs: Array<{ name: string; include: unknown[] }> = []
     for (const instance of Array.isArray(instances) ? instances : []) {
       const own = field(instance, 'name'),
@@ -37,7 +39,8 @@ export function testProjects(config: unknown): TestProject[] {
         if (typeof pattern !== 'string') continue
         const parts = pattern.split('/')
         const wild = parts.findIndex(part => /[*?{[]/u.test(part))
-        projects.push({ name: run.name, dir: (wild < 0 ? parts.slice(0, -1) : parts.slice(0, wild)).join('/') })
+        const dir = (wild < 0 ? parts.slice(0, -1) : parts.slice(0, wild)).join('/')
+        projects.push({ name: run.name, dir, browser: field(browser, 'enabled') === true })
       }
     }
   }
@@ -388,7 +391,16 @@ export function verificationPlan(
   const fullTests = because('test')
   if (fullTests || projectNeeds.length === 0) add('pnpm test', fullTests)
   else {
-    add(`pnpm test ${projectNeeds.map(need => `--project ${need.slice('project:'.length)}`).join(' ')}`, because(...projectNeeds))
+    const browserNeeds = new Set(projects.filter(project => project.browser).map(project => `project:${project.name}`))
+    for (const browser of [false, true]) {
+      const needs = projectNeeds.filter(need => browserNeeds.has(need) === browser)
+      if (!needs.length) continue
+      add(
+        `pnpm test ${needs.map(need => `--project ${need.slice('project:'.length)}`).join(' ')}`,
+        because(...needs),
+        browser ? '浏览器组件测试，默认使用 Playwright Chromium' : 'Node 测试，直接运行，无需设置浏览器路径',
+      )
+    }
     skipped.push('pnpm test')
   }
   const copy = pathsOf(['copy'])

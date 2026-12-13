@@ -52,7 +52,7 @@ import type {
   ToolGatewayCallContext,
   ProjectFolder,
 } from '@latch-code/sdk'
-import { canonicalJson, sha256Hex } from '@latch-code/core/node-kit'
+import { canonicalJson, sessionFileName, setKnownSecrets, sha256Hex } from '@latch-code/core/node-kit'
 import { FAKE_ACP_AGENT, FAKE_PI_AGENT, startFakeModels, type FakeModels } from '@latch-code/testkit'
 import { AcpWire } from '../src/wires/acp.ts'
 import { CODEX_MCP_ARG_CHARS } from '../src/wires/codex.ts'
@@ -70,6 +70,7 @@ import { ConnectionStopping, isRecord } from '../src/wires/process.ts'
 import { agentEnvironment, programPaths } from '../src/environment.ts'
 import { commandName } from '../src/mapping.ts'
 import {
+  cachedResolveCommand,
   createAcpAgentPlugin,
   forgetCommandLookups,
   personCommandDirectories,
@@ -80,7 +81,7 @@ import {
   type AgentRecord,
   type CliStoreAccess,
 } from '../src/index.ts'
-import { classifyMode, filterPermissionOptions, launchHash, selectProfile, validateAgentDefinition } from '../src/permission.ts'
+import { classifyMode, filterPermissionOptions, knownModes, launchHash, selectProfile, validateAgentDefinition } from '../src/permission.ts'
 import { FALLBACK_PROFILES, HARNESS_PROFILES, profileFor } from '../src/profiles/index.ts'
 import { fingerprintProjectConfig, PROJECT_CONFIG_LIMITS } from '../src/project-config.ts'
 import { agentProbePreview } from '../src/probe.ts'
@@ -89,6 +90,7 @@ import { AgentHealth } from '../src/types.ts'
 import * as commandCache from '../src/command-cache.ts'
 import { withHarnessPromptSource } from '../src/prompt-source.ts'
 import { cliTree, fakeCli, seedCliFiles } from './helpers/cli-config.ts'
+import { storedState, storedText, writeStoredState } from './helpers/stored.ts'
 
 const FAST: AcpAgentOptions = { cancelGraceMs: 300, stopGraceMs: 200, restartDelayMs: 0, requestTimeoutMs: 5_000 }
 const QWEN_MODES = 'plan,default,auto-edit,yolo,auto'
@@ -222,7 +224,7 @@ async function setup(
     command: process.execPath,
     args: [FAKE_ACP_AGENT],
     enabled: true,
-    env: { FAKE_ACP_STATE: stateFile, FAKE_ACP_LOG: logFile, FAKE_ACP_STORE: join(dataDir, 'acp.json'), ...env },
+    env: { FAKE_ACP_STATE: stateFile, FAKE_ACP_LOG: logFile, FAKE_ACP_STORE: join(dataDir, 'acp-store'), ...env },
     ...overrides,
   }
   /** What the driver wrote to the owner-only Host log. */
@@ -347,7 +349,7 @@ const promptPid = (log: LogEntry[], text: string) =>
 const answers = (log: LogEntry[]) => log.filter(entry => entry.event === 'permission-answer').map(entry => entry.outcome)
 /** The step id of call `callId` of the fake's subagent (`<session>:child`): a hash, so ids never collide across sessions. */
 const childStepId = async (fixture: { dataDir: string }, sessionId: string, callId: string) => {
-  const { acpSessionId } = JSON.parse(await readFile(join(fixture.dataDir, 'acp.json'), 'utf8')).tasks[sessionId].acp
+  const { acpSessionId } = (await storedState(fixture.dataDir)).tasks[sessionId].acp
   return `tool:${sha256Hex(JSON.stringify([sessionId, `${acpSessionId}:child`, callId]))}`
 }
 
@@ -389,7 +391,7 @@ describe('real ACP attachment exchange', () => {
     ])
     const request = received(await fixture.log(), 'session/prompt')[0]!
     expect((request.params?.prompt as Array<{ type: string }>).map(block => block.type)).toEqual(['text', 'image'])
-    expect(await readFile(join(fixture.dataDir, 'acp.json'), 'utf8')).not.toContain(
+    expect(await storedText(fixture.dataDir)).not.toContain(
       'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aV1cAAAAASUVORK5CYII=',
     )
     await bridge.close()
@@ -492,6 +494,20 @@ describe('ACP driver registration and readiness', () => {
     await mkdir(join(home, '.yarn/bin/a-directory'))
     expect(resolveCommand('not-executable')).toBeUndefined()
     expect(resolveCommand('a-directory')).toBeUndefined()
+
+    // cachedResolveCommand caches for display polling and clears on forgetCommandLookups() or setCommandSearch(),
+    // while resolveCommand() always checks disk fresh.
+    const cacheBin = join(home, 'cache-bin')
+    await mkdir(cacheBin, { recursive: true })
+    setCommandSearch(() => [cacheBin])
+    expect(cachedResolveCommand('cached-agent')).toBeUndefined()
+    const installedCached = await install(cacheBin, 'cached-agent')
+    expect(resolveCommand('cached-agent')).toBe(installedCached)
+    expect(cachedResolveCommand('cached-agent')).toBeUndefined()
+    forgetCommandLookups()
+    expect(cachedResolveCommand('cached-agent')).toBe(installedCached)
+    setCommandSearch(() => [])
+    expect(cachedResolveCommand('cached-agent')).toBeUndefined()
   })
 
   it('says when only the adapter of an installed program is missing, and looks again after a re-check', async () => {
@@ -544,6 +560,8 @@ describe('ACP driver registration and readiness', () => {
       'INITIAL_AGENT_MODE',
       'GOOSE_MODE',
       'DSH_PERMISSION_MODE',
+      'COPILOT_ALLOW_ALL',
+      'copilot_allow_all',
       'OPENCODE_CONFIG_CONTENT',
       'CODEX_HOME',
       'NODE_TLS_REJECT_UNAUTHORIZED',
@@ -728,11 +746,22 @@ describe('ACP driver registration and readiness', () => {
     // A mode where a model approves ranks between asking and never asking; the agent moving itself there is still wider.
     expect(classifyMode(qwen, 'default', 'auto')).toBe('wider')
     expect(classifyMode(qwen, 'yolo', 'auto')).toBe('stricter')
+    // A mode off the ladder ranks past the widest in both directions: from it nothing counts as tightening either.
     expect(classifyMode(qwen, 'default', 'turbo')).toBe('wider')
+    expect(classifyMode(qwen, 'turbo', 'plan')).toBe('wider')
+    expect(classifyMode(qwen, 'turbo', 'other')).toBe('wider')
     expect(classifyMode(qwen, undefined, 'plan')).toBe('wider')
     expect(classifyMode(undefined, 'build', 'build')).toBe('neutral')
     expect(classifyMode(undefined, 'build', 'plan')).toBe('wider')
     expect(classifyMode(profileFor('dsh')!.permission, 'x', 'y')).toBe('wider')
+  })
+
+  it('names every mode a profile knows, so a client can mark the rest 未归类', () => {
+    expect(knownModes(profileFor('qwen')!.permission)).toEqual(['plan', 'default', 'auto-edit', 'auto', 'yolo'])
+    // A mode the profile draws but ranks no tier for is still known: Antigravity's planning.
+    expect(knownModes(profileFor('antigravity')!.permission)).toContain('plan')
+    // Nothing is unclassified where Latch has no profile at all.
+    expect(knownModes(undefined)).toBeUndefined()
   })
 
   it('keeps only one-time options that the profile does not hide', () => {
@@ -1176,7 +1205,7 @@ describe('ACP launch fingerprint', () => {
       approvals: 'prompts',
       notes: [],
     })
-    const stored = JSON.parse(await readFile(join(fixture.dataDir, 'acp.json'), 'utf8'))
+    const stored = await storedState(fixture.dataDir)
     expect(stored.tasks[sessionId].acp.launchHash).toBe(preview.launchHash)
   })
 
@@ -1671,7 +1700,7 @@ describe('ACP project folders', () => {
         folders: scope.folders,
         folderAccess: 'all',
       })
-      const stored = JSON.parse(await readFile(join(fixture.dataDir, 'acp.json'), 'utf8')).tasks[sessionId].acp
+      const stored = (await storedState(fixture.dataDir)).tasks[sessionId].acp
       expect(stored).toMatchObject({ folders: others, folderVia: 'acp', launchHash: preview.launchHash, definitionHash: definition })
       expect(received(await fixture.log(), 'session/new')[0]!.params).toEqual({
         cwd: scope.folders[0]!.path,
@@ -1744,7 +1773,7 @@ describe('ACP project folders', () => {
     const first = await settled(bridge, sessionId)
     expect(first.summary.status, systemText(first)).toBe('idle')
     expect(first.config?.find(option => option.category === 'mode')).toMatchObject({ currentValue: 'turbo', source: 'launch' })
-    const stored = JSON.parse(await readFile(join(fixture.dataDir, 'acp.json'), 'utf8')).tasks[sessionId].acp
+    const stored = (await storedState(fixture.dataDir)).tasks[sessionId].acp
     expect(stored).toMatchObject({ launchHash: preview.launchHash, launchMode: 'turbo', folders: others, folderVia: 'acp' })
     const log = await fixture.log()
     expect(log.filter(entry => entry.event === 'start').map(entry => entry.argv)).toEqual([['--dangerously-skip-permissions']])
@@ -1842,7 +1871,7 @@ describe('ACP project folders', () => {
         others[1],
       ])
       expect(received(log, 'session/new')[0]!.params).toEqual({ cwd: scope.folders[0]!.path, mcpServers: [] })
-      const stored = JSON.parse(await readFile(join(fixture.dataDir, 'acp.json'), 'utf8')).tasks[sessionId].acp
+      const stored = (await storedState(fixture.dataDir)).tasks[sessionId].acp
       expect(stored).toMatchObject({ folders: others, folderVia: 'args' })
 
       // Configuration the harness loads from the other folders is fingerprinted.
@@ -1991,7 +2020,7 @@ describe('ACP permission mode', () => {
     const { sessionId } = await bridge.createTask({ prompt: 'echo native mode', requestId: rid() })
     const detail = await settled(bridge, sessionId)
     expect(detail.summary.status).toBe('idle')
-    expect(detail.permission).toMatchObject({ expectedMode: 'default', readback: 'mode', modeTiers: { default: { name: '默认' } } })
+    expect(detail.permission).toMatchObject({ expectedMode: 'default', readback: 'mode', modeTiers: { default: { name: 'Default' } } })
     expect(detail.permission?.modeTiers?.plan).toBeUndefined()
     expect(detail.config?.find(option => option.category === 'mode')?.options.some(option => option.value === 'plan')).toBe(true)
     expect((await fixture.log()).find(entry => entry.event === 'prompt-mode')?.mode).toBe('default')
@@ -2128,7 +2157,7 @@ describe('ACP permission mode', () => {
     const nativeModes = ['default', 'accept-edits', 'auto', 'plan']
     expect(first.config?.find(option => option.category === 'mode')?.options.map(option => option.value)).toEqual(nativeModes)
     expect(nativeModes.map(native => first.permission?.modeTiers?.[native])).toMatchObject([
-      { tier: 'never', name: '默认' },
+      { tier: 'never', name: 'Default' },
       { tier: 'never', name: 'Accept edits' },
       { tier: 'never', name: 'Auto' },
       { tier: 'never', name: 'Plan' },
@@ -2343,7 +2372,7 @@ describe('ACP permission mode', () => {
     await expect(bridge.setConfig!(sessionId, 'mode', 'default')).rejects.toMatchObject(drift)
     // The drifted session's process has nothing left to do.
     await vi.waitFor(() => expect(alive(promptPid(log, 'drift'))).toBe(false), { timeout: 5_000, interval: 20 })
-    const reopened = JSON.parse(await readFile(join(fixture.dataDir, 'acp.json'), 'utf8'))
+    const reopened = await storedState(fixture.dataDir)
     expect(reopened.tasks[sessionId]).toMatchObject({ summary: { permissionDrift: true }, acp: { drift: { observed: 'yolo' } } })
   })
 
@@ -3758,6 +3787,10 @@ describe('what a turn is really doing', () => {
       message: 'Too many current requests. Your queue position is 309.',
     })
     expect((await bridge.listTasks()).find(task => task.id === sessionId)?.live?.harnessQueue).toBeDefined()
+    expect((await bridge.taskSummary!(sessionId))?.live?.harnessQueue).toEqual(queued.summary.live?.harnessQueue)
+    expect(await bridge.taskMessage!(sessionId, 'latest')).toMatchObject({ count: queued.messages.length, message: queued.messages.at(-1) })
+    expect((await bridge.conversationText!(sessionId, 'prompt')).messages).toMatchObject([{ role: 'user', text: 'queue 400' }])
+    expect(await bridge.taskSummary!('__proto__')).toBeUndefined()
     expect(JSON.stringify(queued.messages)).not.toContain('queue position')
     const writing = await until(bridge, sessionId, item => item.liveText === 'done')
     expect(writing.summary.live?.harnessQueue).toBeUndefined()
@@ -4182,6 +4215,22 @@ describe('ACP sessions across processes', () => {
     expect(checks[0].durable).toBe(true)
   })
 
+  it('has a prompt and its receipt on disk, together in the session’s own file, before the turn begins', async () => {
+    const fixture = await setup()
+    const bridge = await fixture.open()
+    const { sessionId } = await bridge.createTask({ prompt: 'echo one', requestId: rid() })
+    await settled(bridge, sessionId)
+    const requestId = rid()
+    const marker = `durable-${randomUUID()}`
+    await bridge.prompt(sessionId, `echo ${marker}`, requestId)
+    await settled(bridge, sessionId)
+    const checks = (await fixture.log()).filter(entry => entry.event === 'prompt-store')
+    expect(checks.map(entry => entry.marker)).toEqual([undefined, true])
+    const file = JSON.parse(await readFile(join(fixture.dataDir, 'acp-store', 'sessions', sessionFileName(sessionId)), 'utf8'))
+    expect(file.state.task.messages).toContainEqual(expect.objectContaining({ role: 'user', requestId, text: `echo ${marker}` }))
+    expect(Object.values(file.state.receipts)).toContainEqual(expect.objectContaining({ taskId: sessionId, kind: 'prompt' }))
+  })
+
   it('deletes the agent copy of a removed session even when no process holds it', async () => {
     const { fixture, bridge, sessionId } = await restart({ FAKE_ACP_CAPS: 'resume,delete' })
     const agentSession = received(await fixture.log(), 'session/prompt')[0].params?.sessionId as string
@@ -4246,6 +4295,95 @@ describe('ACP sessions across processes', () => {
     await bridge.close()
   })
 
+  it('never lists, starts with or sets Copilot’s modes, whose autopilot approves everything, nor claims one', async () => {
+    const fixture = await preset('copilot', {
+      FAKE_ACP_CONFIG: 'options',
+      FAKE_ACP_MODES: 'agent,plan,autopilot',
+      FAKE_ACP_INITIAL_MODE: 'agent',
+    })
+    const bridge = await fixture.open()
+    const refused = await bridge.createTask({ prompt: 'echo hi', requestId: rid(), config: [{ configId: 'mode', value: 'autopilot' }] })
+    expect((await settled(bridge, refused.sessionId)).summary.status).toBe('failed')
+    const { sessionId } = await bridge.createTask({ prompt: 'echo copilot', requestId: rid() })
+    const detail = await settled(bridge, sessionId)
+    expect(detail.summary.status).toBe('idle')
+    expect(detail.config?.map(option => option.id)).not.toContain('mode')
+    expect(detail.permission).toMatchObject({ readback: 'none' })
+    expect(detail.permission?.expectedMode).toBeUndefined()
+    await expect(bridge.setConfig!(sessionId, 'mode', 'autopilot')).rejects.toMatchObject({ code: 'config-not-found' })
+    await bridge.prompt(sessionId, 'echo again', rid())
+    const after = await settled(bridge, sessionId)
+    expect(after.permission).toMatchObject({ readback: 'none' })
+    expect(after.permission?.expectedMode).toBeUndefined()
+    expect(received(await fixture.log(), 'session/set_config_option')).toEqual([])
+    expect(received(await fixture.log(), 'session/set_mode')).toEqual([])
+    await bridge.close()
+  })
+
+  it('never lists, starts with or sets Copilot’s allow_all, nor sends the commands that turn it on', async () => {
+    const commands = [
+      { name: 'compact', description: 'Compact context' },
+      { name: 'allow-all', description: 'Enable all permissions' },
+      { name: 'permissions', description: 'Manage permissions' },
+      { name: 'autopilot', description: 'Toggle autopilot' },
+    ]
+    const fixture = await preset('copilot', {
+      FAKE_ACP_CONFIG: 'options',
+      FAKE_ACP_ALLOW_ALL: '1',
+      FAKE_ACP_COMMANDS: JSON.stringify(commands),
+    })
+    const bridge = await fixture.open()
+    expect(bridge.catalogueRead!()).toEqual({ when: 'request', modes: true })
+    expect(await bridge.readCatalogue!({ auto: false })).toEqual({ ran: true })
+    expect(bridge.catalogue!()!.options.map(option => option.id)).not.toContain('allow_all')
+    // A start choice naming it finds no such option: the turn is refused, nothing is sent.
+    const started = await bridge.createTask({ prompt: 'echo hi', requestId: rid(), config: [{ configId: 'allow_all', value: 'on' }] })
+    const refused = await settled(bridge, started.sessionId)
+    expect(refused.summary.status).toBe('failed')
+    expect(systemText(refused)).toContain('这条消息没有发出')
+    for (const prompt of ['/allow-all', '/permissions allow-all', '/autopilot'])
+      await expect(bridge.createTask({ prompt, requestId: rid() })).rejects.toMatchObject({ code: 'mode-command-refused' })
+    const { sessionId } = await bridge.createTask({ prompt: 'plan', requestId: rid() })
+    const detail = await settled(bridge, sessionId)
+    expect(detail.summary.status).toBe('idle')
+    expect(detail.config?.map(option => option.id)).toEqual(expect.arrayContaining(['model']))
+    expect(detail.config?.map(option => option.id)).not.toContain('allow_all')
+    expect(detail.commands?.map(command => command.name)).toEqual(['compact'])
+    expect(detail.permission).toMatchObject({ readback: 'none', approvals: 'prompts' })
+    expect(detail.permission?.expectedMode).toBeUndefined()
+    await expect(bridge.setConfig!(sessionId, 'allow_all', 'on')).rejects.toMatchObject({ code: 'config-not-found' })
+    const log = await fixture.log()
+    expect(received(log, 'session/set_config_option').map(entry => entry.params?.configId)).not.toContain('allow_all')
+    expect(received(log, 'session/prompt')).toHaveLength(1)
+    await bridge.close()
+  })
+
+  it('keeps a Host’s COPILOT_ALLOW_ALL and GitHub tokens from Copilot, and passes only its own home', async () => {
+    hostEnv({
+      COPILOT_ALLOW_ALL: 'true',
+      GH_TOKEN: 'gh-token-value-1234',
+      COPILOT_GITHUB_TOKEN: 'copilot-token-1234',
+      COPILOT_HOME: '/copilot/home',
+    })
+    const fixture = await preset('copilot', { FAKE_ACP_CONFIG: 'options', FAKE_ACP_DUMP_ENV: '1' })
+    const bridge = await fixture.open()
+    const { sessionId } = await bridge.createTask({ prompt: 'echo env', requestId: rid() })
+    await settled(bridge, sessionId)
+    const env = (await fixture.log()).find(entry => entry.event === 'env')!.env as Record<string, string>
+    for (const name of ['COPILOT_ALLOW_ALL', 'GH_TOKEN', 'COPILOT_GITHUB_TOKEN']) expect(env[name], name).toBeUndefined()
+    expect(env.COPILOT_HOME).toBe('/copilot/home')
+    await bridge.close()
+  })
+
+  it('reads the version Copilot prints, with or without its update hint', () => {
+    const read = HARNESS_PROFILES.get('copilot')!.minimumVersion!
+    expect(read.args).toEqual(['--no-auto-update', '--version'])
+    expect(read.read("GitHub Copilot CLI 1.0.120.\nRun 'copilot update' to check for updates.\n")).toBe('1.0.120')
+    expect(read.read('GitHub Copilot CLI 1.1.0-beta.2\n')).toBe('1.1.0-beta.2')
+    expect(read.read('A newer GitHub Copilot CLI 1.2.0 is available\n')).toBeUndefined()
+    expect(read.minimum).toBe('1.0.120')
+  })
+
   it('deletes a removed Grok session with its own delete, also one recorded before that was known', async () => {
     const env = { FAKE_ACP_CONFIG: 'options', FAKE_ACP_CAPS: 'resume', FAKE_ACP_XAI_DELETE: '1' }
     const fixture = await preset('grok', env)
@@ -4255,11 +4393,11 @@ describe('ACP sessions across processes', () => {
     const agentSession = received(await fixture.log(), 'session/prompt')[0]!.params?.sessionId as string
     await bridge.close()
     // As a session bound before Grok's delete was known stored it.
-    const store = JSON.parse(await readFile(join(fixture.dataDir, 'acp.json'), 'utf8')) as {
+    const store = (await storedState(fixture.dataDir)) as {
       tasks: Record<string, { acp: { deletable?: boolean } }>
     }
     store.tasks[sessionId]!.acp.deletable = false
-    await writeFile(join(fixture.dataDir, 'acp.json'), JSON.stringify(store))
+    await writeStoredState(fixture.dataDir, store)
     bridge = await fixture.open()
     await bridge.remove!(sessionId)
     await vi.waitFor(
@@ -4471,7 +4609,7 @@ describe('ACP sessions across processes', () => {
         { messageId: 'tool:1:c', name: 'C' },
       ],
     })
-    const stored = JSON.parse(await readFile(join(fixture.dataDir, 'acp.json'), 'utf8'))
+    const stored = await storedState(fixture.dataDir)
     expect(stored.tasks.stale.summary.status).toBe('interrupted')
     expect(await fixture.log()).toEqual([])
   })
@@ -4917,16 +5055,52 @@ describe('ACP file observation', () => {
     const second = await settled(bridge, sessionId)
     inputs[1]!.onChange({ files: [{ root: 'default', path: 'second.md', change: 'modified' }] })
     inputs[0]!.onChange({ files: [{ root: 'default', path: 'wrong.md', change: 'modified' }] })
-    finishes[0]!.resolve({ files: [{ root: 'default', path: 'first.md', change: 'modified' }] })
+    finishes[0]!.resolve({ files: [{ root: 'default', path: 'first.md', change: 'modified', fresh: true, creationVerified: true }] })
     await until(bridge, sessionId, detail => detail.messages.find(message => message.id === reply.id)?.outputsPending === undefined)
     const after = await bridge.detail(sessionId)
     expect(after.summary).toEqual(second.summary)
     expect(after.fileChanges).toMatchObject({ runId: inputs[1]!.runId, files: [{ path: 'second.md' }] })
-    finishes[1]!.resolve({ files: [{ root: 'default', path: 'second.md', change: 'modified' }] })
+    finishes[1]!.resolve({ files: [{ root: 'default', path: 'second.md', change: 'modified' }], truncated: true, reason: 'scan-time' })
     await until(bridge, sessionId, detail => detail.fileChanges === undefined)
     await bridge.close()
     const loaded = await (await f.open()).detail(sessionId)
-    expect(loaded.messages.find(message => message.id === reply.id)?.outputs).toMatchObject([{ path: 'first.md' }])
+    expect(loaded.messages.find(message => message.id === reply.id)?.outputs).toMatchObject([{ path: 'first.md', creationVerified: true }])
+    expect(loaded.messages.findLast(message => message.outputsTruncated)?.outputsReason).toBe('scan-time')
+  })
+})
+
+describe('recording the project folders before an ACP turn', () => {
+  it('says so until it is done, then starting, and a stop meanwhile ends the turn before it is sent', async () => {
+    const gates: Array<() => void> = []
+    const f = await setup(
+      {},
+      {},
+      {},
+      {
+        trackFiles: async () => {
+          await new Promise<void>(resolve => gates.push(resolve))
+          return { finish: async () => ({ files: [] }), dispose: () => {} }
+        },
+      },
+    )
+    const bridge = await f.open()
+    const { sessionId } = await bridge.createTask({ prompt: 'first', requestId: rid() })
+    const tracking = await until(bridge, sessionId, detail => detail.activity?.phase === 'tracking')
+    // The summary has no phase of its own for it: still starting.
+    expect(tracking.summary.live?.activity).toBe('starting')
+    expect(received(await f.log(), 'session/prompt')).toHaveLength(0)
+    gates[0]!()
+    expect(assistants(await settled(bridge, sessionId)).at(-1)?.text).toBeTruthy()
+    // A stop while the folders are recorded: nothing is sent.
+    await bridge.prompt(sessionId, 'second', rid())
+    await until(bridge, sessionId, detail => detail.activity?.phase === 'tracking')
+    const stopping = bridge.cancel(sessionId)
+    await until(bridge, sessionId, detail => detail.activity?.phase === 'cancelling')
+    gates[1]!()
+    await stopping
+    const stopped = await settled(bridge, sessionId)
+    expect(stopped.summary.runOutcome).toBe('cancelled')
+    expect(received(await f.log(), 'session/prompt')).toHaveLength(1)
   })
 })
 
@@ -4959,7 +5133,7 @@ it('marks a recovered idle ACP file observation partial without changing the con
   const detail = await (await fixture.open()).detail('idle')
   expect(detail.summary.status).toBe('idle')
   expect(detail.summary.updatedAt).toBe('2020-01-01T00:00:00Z')
-  expect(detail.messages[0]).toMatchObject({ outputs: [{ path: 'result.txt' }], outputsTruncated: true })
+  expect(detail.messages[0]).toMatchObject({ outputs: [{ path: 'result.txt' }], outputsTruncated: true, outputsReason: 'interrupted' })
   expect(detail.messages[0]!.outputsPending).toBeUndefined()
 })
 
@@ -5053,7 +5227,7 @@ describe('command cache from real sessions', () => {
         messageId: expect.any(String),
       })
       await bridge.close()
-      const saved = JSON.parse(await readFile(join(fixture.dataDir, 'acp.json'), 'utf8')) as { tasks: Record<string, { acp: object }> }
+      const saved = (await storedState(fixture.dataDir)) as { tasks: Record<string, { acp: object }> }
       for (const task of Object.values(saved.tasks)) {
         expect(task).not.toHaveProperty('userText')
         expect(task.acp).not.toHaveProperty('userText')
@@ -5911,7 +6085,9 @@ describe('agent context', () => {
       agentContext: context({ proposals: true, brief: undefined }),
     })
     await settled(bridge, sessionId)
-    await bridge.markOutsideContent!(sessionId)
+    const before = (await bridge.detail(sessionId)).cursor
+    await Promise.all([bridge.markOutsideContent!(sessionId), bridge.markOutsideContent!(sessionId)])
+    expect((await bridge.detail(sessionId)).cursor).toBe(before + 1)
     // No turn was running: no message is marked, the session is.
     expect((await bridge.detail(sessionId)).messages.some(message => message.origin)).toBe(false)
     await bridge.prompt(sessionId, 'propose 提示里说的', rid(), {})
@@ -5987,8 +6163,9 @@ describe('agent context', () => {
       return lines.find(line => line.id === id)!
     }
     await ask('initialize', { protocolVersion: '2025-06-18' })
-    const listed = (await ask('tools/list')).result as { tools: Array<{ name: string }> }
+    const listed = (await ask('tools/list')).result as { tools: Array<{ name: string; annotations?: { readOnlyHint?: boolean } }> }
     expect(listed.tools.map(tool => tool.name)).toEqual(['list_skills', 'read_skill', 'propose_memory', 'propose_schedule'])
+    expect(listed.tools.filter(tool => tool.annotations?.readOnlyHint).map(tool => tool.name)).toEqual(['list_skills', 'read_skill'])
     const propose = (args: unknown) => ask('tools/call', { name: 'propose_memory', arguments: args })
     expect((await propose({ content: '' })).result).toMatchObject({ isError: true })
     expect((await propose({ content: 'x'.repeat(4001) })).result).toMatchObject({ isError: true })
@@ -6208,7 +6385,7 @@ describe('agent context', () => {
     expect((read.lines[4] as Extract<(typeof read.lines)[number], { kind: 'todo' }>).todo.prompt).toBe('run:\r\n\tpnpm test')
     const [single, first, second] = read.lines as Array<Extract<(typeof read.lines)[number], { kind: 'todo' }>>
     expect(single!.todo).toEqual({ title: '加一节', prompt: '一'.repeat(4000), tags: ['文档'] })
-    expect(first!.todo.group).toEqual({ label: second!.todo.group!.label, goal: '两步' })
+    expect(first!.todo.group).toEqual({ label: second!.todo.group!.label, goal: '两步', size: 2 })
     expect([first!.todo.owns, second!.todo.owns]).toEqual([['web', 'shared'], undefined])
     // A line naming priority is refused whole when the Host reads it, whoever wrote it.
     await writeFile(
@@ -6266,6 +6443,106 @@ describe('what a Harness offers before a session, and choosing it before the fir
     await bridge.close()
     const changed = await fixture.redefine({ env: { ...fixture.record.env, EXTRA: '1' } })
     expect(changed.catalogue!()).toBeUndefined()
+  })
+
+  describe('a first turn stopped before the draft is set', () => {
+    const DRAFT = [
+      { configId: 'model', value: 'large' },
+      { configId: 'effort', value: 'max' },
+      { configId: 'mode', value: 'workspace-write' },
+    ]
+    // A session first, so the draft's choices are named from what the Harness lists, as a draft picks them.
+    const stopped = async (env: Record<string, string>, waitFor: (log: LogEntry[]) => boolean, slow?: () => Promise<void>) => {
+      const fixture = await preset('codex', { ...CODEX, FAKE_ACP_INITIAL_MODE: 'read-only', ...env })
+      const bridge = await fixture.open()
+      await settled(bridge, (await bridge.createTask({ prompt: 'echo one', requestId: rid() })).sessionId)
+      await slow?.()
+      const { sessionId } = await bridge.createTask({ prompt: 'echo hi', requestId: rid(), config: DRAFT })
+      await vi.waitFor(async () => expect(waitFor(await fixture.log())).toBe(true), { timeout: 5_000, interval: 10 })
+      await bridge.cancel(sessionId)
+      return { fixture, bridge, sessionId, detail: await settled(bridge, sessionId) }
+    }
+    const pending = [
+      { configId: 'model', value: 'large', category: 'model', label: 'Large' },
+      // Max is listed only for the large model, which no session ran on yet: nothing names it.
+      { configId: 'effort', value: 'max', category: 'thought_level' },
+      { configId: 'mode', value: 'workspace-write', category: 'mode', label: 'workspace-write' },
+    ]
+
+    it('keeps them in the detail when the stop comes before the agent opened its session, and sets them on the next send', async () => {
+      const { fixture, bridge, sessionId, detail } = await stopped(
+        { FAKE_ACP_SLOW_SETUP: '1500' },
+        log => received(log, 'session/new').length === 2,
+      )
+      expect(detail.summary.status).toBe('cancelled')
+      expect(detail.config).toBeUndefined()
+      expect(detail.startChoices).toEqual(pending)
+
+      await bridge.prompt(sessionId, 'echo again', rid())
+      const done = await settled(bridge, sessionId)
+      expect(done.summary.status).toBe('idle')
+      expect(done.startChoices).toBeUndefined()
+      expect(set(await fixture.log()).slice(-3)).toEqual([
+        ['model', 'large'],
+        ['effort', 'max'],
+        ['mode', 'workspace-write'],
+      ])
+      expect(done.config?.map(item => [item.id, item.currentValue])).toEqual([
+        ['mode', 'workspace-write'],
+        ['model', 'large'],
+        ['effort', 'max'],
+      ])
+    })
+
+    it('keeps them when the stop withdraws a write of the draft, instead of taking the stop for a refusal', async () => {
+      const answerDir = await mkdtemp(join(tmpdir(), 'latch-start-answer-'))
+      cleanups.push(() => rm(answerDir, { recursive: true, force: true }))
+      const answerFile = join(answerDir, 'answer')
+      const { fixture, bridge, sessionId, detail } = await stopped(
+        { FAKE_ACP_CONFIG_ANSWER_FILE: answerFile },
+        log => set(log).length > 0,
+        () => writeFile(answerFile, 'silent-drop'),
+      )
+      expect(detail.summary.status).toBe('cancelled')
+      expect(detail.messages.filter(message => message.role === 'system')).toEqual([])
+      // The agent's session reports its own defaults; what the next send runs on is still the draft.
+      expect(detail.config?.find(item => item.id === 'model')?.currentValue).toBe('small')
+      expect(detail.startChoices).toEqual(pending)
+
+      await rm(answerFile)
+      await bridge.prompt(sessionId, 'echo again', rid())
+      const done = await settled(bridge, sessionId)
+      expect(done.summary.status).toBe('idle')
+      expect(done.startChoices).toBeUndefined()
+      expect(done.config?.map(item => [item.id, item.currentValue])).toEqual([
+        ['mode', 'workspace-write'],
+        ['model', 'large'],
+        ['effort', 'max'],
+      ])
+    })
+
+    it('drops a pending choice the person changes in the session afterwards', async () => {
+      const answerDir = await mkdtemp(join(tmpdir(), 'latch-start-answer-'))
+      cleanups.push(() => rm(answerDir, { recursive: true, force: true }))
+      const answerFile = join(answerDir, 'answer')
+      const { bridge, sessionId } = await stopped(
+        { FAKE_ACP_CONFIG_ANSWER_FILE: answerFile },
+        log => set(log).length > 0,
+        () => writeFile(answerFile, 'silent-drop'),
+      )
+      await rm(answerFile)
+      await bridge.setConfig!(sessionId, 'mode', 'read-only')
+      expect((await bridge.detail(sessionId)).startChoices?.map(choice => choice.configId)).toEqual(['model', 'effort'])
+
+      await bridge.prompt(sessionId, 'echo again', rid())
+      const done = await settled(bridge, sessionId)
+      expect(done.summary.status).toBe('idle')
+      expect(done.config?.map(item => [item.id, item.currentValue])).toEqual([
+        ['mode', 'read-only'],
+        ['model', 'large'],
+        ['effort', 'max'],
+      ])
+    })
   })
 
   it('sets the model, then what it offers, then the mode, and reads each back before the first prompt', async () => {
@@ -6939,7 +7216,8 @@ describe('ACP steering', () => {
   })
 
   it('leaves a steer the agent did not answer unknown, and never sends it again', async () => {
-    const fixture = await setup({ FAKE_ACP_CAPS: 'steer', FAKE_ACP_STEER: 'hang' })
+    const now = Date.now()
+    const fixture = await setup({ FAKE_ACP_CAPS: 'steer', FAKE_ACP_STEER: 'hang' }, {}, {}, { clock: () => now })
     const bridge = await fixture.open()
     const { sessionId } = await bridge.createTask({ prompt: 'steerable', requestId: rid() })
     await until(bridge, sessionId, detail => detail.liveText === 'working')
@@ -6964,8 +7242,9 @@ describe('ACP steering', () => {
     await expect(reopened.prompt(sessionId, 'more', requestId)).rejects.toMatchObject({ code: 'steer-unknown' })
   })
 
-  it('does not warn on a stop when the agent went on after what was added', async () => {
-    const fixture = await setup({ FAKE_ACP_CAPS: 'steer' })
+  it('does not warn when output follows a steer within the same millisecond', async () => {
+    const now = Date.now()
+    const fixture = await setup({ FAKE_ACP_CAPS: 'steer' }, {}, {}, { clock: () => now })
     const bridge = await fixture.open()
     const { sessionId } = await bridge.createTask({ prompt: 'steerable hold', requestId: rid() })
     await until(bridge, sessionId, detail => detail.liveText === 'working')
@@ -7055,6 +7334,97 @@ describe('ACP subagents', () => {
     // Kept across a restart as it was.
     await bridge.close()
     expect(subagents(await (await fixture.open()).detail(sessionId))[0]!.subagent!.steps).toHaveLength(4)
+  })
+
+  it("masks a Latch MCP server's secret in what a subagent says and prints", async () => {
+    const secret = 'subagent-known-secret-0123456789'
+    setKnownSecrets('acp-subagent-test', [secret])
+    cleanups.push(() => setKnownSecrets('acp-subagent-test', []))
+    const fixture = await setup()
+    const bridge = await fixture.open()
+    const { sessionId } = await bridge.createTask({ prompt: 'delegate hang', requestId: rid() })
+    await until(
+      bridge,
+      sessionId,
+      detail => subagents(detail)[0]?.subagent?.steps.some(step => step.role === 'tool' && step.state === 'running') === true,
+    )
+    const runtime = bridge as unknown as {
+      lives: Map<string, unknown>
+      runs: Map<string, { acpSessionId?: string }>
+      onUpdate(live: unknown, params: unknown): void
+    }
+    const child = `${runtime.runs.get(sessionId)!.acpSessionId}:child`
+    const say = (update: Record<string, unknown>) => runtime.onUpdate(runtime.lives.get(sessionId), { sessionId: child, update })
+    say({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'call_1',
+      status: 'in_progress',
+      content: [{ type: 'content', content: { type: 'text', text: `printed ${secret}` } }],
+    })
+    say({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `env ${secret}` } })
+    const detail = await until(bridge, sessionId, item => JSON.stringify(item).includes('env '))
+    expect(JSON.stringify(detail)).not.toContain(secret)
+    const steps = subagents(detail)[0]!.subagent!.steps
+    expect(steps.map(step => step.text || step.tool?.output)).toEqual(['running the tests', 'printed [redacted]', 'env [redacted]'])
+    await bridge.cancel(sessionId)
+    await vi.waitFor(async () => expect(await storedText(fixture.dataDir)).toContain('printed [redacted]'))
+    expect(await storedText(fixture.dataDir)).not.toContain(secret)
+  })
+
+  it("masks a Latch MCP server's secret in what the session or a subagent asks about, and answers with the agent's own option", async () => {
+    const secret = 'permission-known-secret-0123456789'
+    setKnownSecrets('acp-permission-test', [secret])
+    cleanups.push(() => setKnownSecrets('acp-permission-test', []))
+    const fixture = await setup()
+    const bridge = await fixture.open()
+    const { sessionId } = await bridge.createTask({ prompt: 'delegate hang', requestId: rid() })
+    await until(
+      bridge,
+      sessionId,
+      detail => subagents(detail)[0]?.subagent?.steps.some(step => step.role === 'tool' && step.state === 'running') === true,
+    )
+    const runtime = bridge as unknown as {
+      lives: Map<string, unknown>
+      runs: Map<string, { acpSessionId?: string }>
+      onPermission(live: unknown, params: unknown, rpcId: number): Promise<unknown>
+    }
+    const acpSessionId = runtime.runs.get(sessionId)!.acpSessionId!
+    const options = [
+      { optionId: 'allow', name: `Allow ${secret}`, kind: 'allow_once' },
+      { optionId: 'reject', name: 'Reject', kind: 'reject_once' },
+    ]
+    const ask = (asking: string, toolCallId: string) =>
+      runtime.onPermission(
+        runtime.lives.get(sessionId),
+        {
+          sessionId: asking,
+          toolCall: { toolCallId, title: `run ${secret}`, kind: 'execute', status: 'pending', rawInput: { command: `echo ${secret}` } },
+          options,
+        },
+        9_000 + toolCallId.length,
+      )
+    const own = ask(acpSessionId, 'own_call')
+    const childs = ask(`${acpSessionId}:child`, 'child_call')
+    const waiting = await until(bridge, sessionId, detail => detail.approvals.length === 2)
+    expect(JSON.stringify(waiting)).not.toContain(secret)
+    for (const approval of waiting.approvals) {
+      expect(approval.reason).toBe('run [redacted]')
+      expect(approval.arguments).toContain('echo [redacted]')
+      expect(approval.options?.map(option => [option.id, option.label])).toEqual([
+        ['allow', 'Allow [redacted]'],
+        ['reject', 'Reject'],
+      ])
+    }
+    expect(waiting.messages.find(message => message.id.endsWith('own_call'))?.tool).toMatchObject({ title: 'run [redacted]' })
+    // Answered with the agent's own option IDs, on the session's call and the subagent's.
+    for (const approval of waiting.approvals) expect(await bridge.decide(approval.id, 'allow')).toBe(true)
+    expect(await own).toEqual({ outcome: { outcome: 'selected', optionId: 'allow' } })
+    expect(await childs).toEqual({ outcome: { outcome: 'selected', optionId: 'allow' } })
+    const answered = await bridge.detail(sessionId)
+    expect(answered.messages.find(message => message.id.endsWith('own_call'))?.tool?.decision?.outcome).toBe('allowed')
+    await bridge.cancel(sessionId)
+    await vi.waitFor(async () => expect(await storedText(fixture.dataDir)).toContain('run [redacted]'))
+    expect(await storedText(fixture.dataDir)).not.toContain(secret)
   })
 
   it("asks for a subagent's call in the session that started it, by the subagent's name", async () => {
@@ -8630,19 +9000,18 @@ describe('sessions on a model service through the gateway', () => {
       const { sessionId } = await bridge.createTask({ prompt: 'own first', requestId: rid() })
       await settled(bridge, sessionId)
       const before = (await bridge.detail(sessionId)).config!.find(option => option.category === 'model')!
-      const store = join(fixture.dataDir, 'acp.json')
       const move = bridge.setConfig!(sessionId, before.id, serviceChoice({ providerId: 'svc', model: 'fake-model' }), {
         route: routeTo('svc', 'fake-model'),
       })
       // What the record held at the moment the new route was written, before the agent's session was open on it.
-      let halfway = ''
+      let halfway: unknown
       await vi.waitFor(async () => {
-        halfway = await readFile(store, 'utf8')
-        expect(halfway).toContain('"routeMove"')
+        halfway = await storedState(fixture.dataDir)
+        expect(JSON.stringify(halfway)).toContain('"routeMove"')
       })
       await move
       await bridge.close()
-      await writeFile(store, halfway)
+      await writeStoredState(fixture.dataDir, halfway)
       bridge = await fixture.open()
       const detail = await bridge.detail(sessionId)
       expect(detail.summary.modelRoute).toBeUndefined()
@@ -8876,7 +9245,7 @@ describe('sessions on a model service through the gateway', () => {
       // The token is in no argument, no stored record and nothing the session shows.
       for (const held of stub.leases) {
         expect(JSON.stringify(log.filter(entry => entry.event === 'start'))).not.toContain(held.token)
-        expect(await readFile(join(fixture.dataDir, 'acp.json'), 'utf8')).not.toContain(held.token)
+        expect(await storedText(fixture.dataDir)).not.toContain(held.token)
         expect(JSON.stringify(detail)).not.toContain(held.token)
       }
       await bridge.close()
@@ -9049,7 +9418,7 @@ describe('sessions on a model service through the gateway', () => {
       expect(agentEnv).not.toHaveProperty('GOOGLE_HOST')
       for (const held of stub.leases) {
         expect(JSON.stringify(log.filter(entry => entry.event === 'start'))).not.toContain(held.token)
-        expect(await readFile(join(fixture.dataDir, 'acp.json'), 'utf8')).not.toContain(held.token)
+        expect(await storedText(fixture.dataDir)).not.toContain(held.token)
         expect(JSON.stringify(detail)).not.toContain(held.token)
       }
       await bridge.close()
@@ -9119,7 +9488,7 @@ describe('sessions on a model service through the gateway', () => {
       expect(text).toContain('env_key = "LMG_TOKEN"')
       for (const held of stub.leases) {
         expect(JSON.stringify(log.filter(entry => entry.event === 'start'))).not.toContain(held.token)
-        expect(await readFile(join(fixture.dataDir, 'acp.json'), 'utf8')).not.toContain(held.token)
+        expect(await storedText(fixture.dataDir)).not.toContain(held.token)
         expect(JSON.stringify(detail)).not.toContain(held.token)
       }
       await bridge.close()

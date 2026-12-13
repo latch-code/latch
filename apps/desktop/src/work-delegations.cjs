@@ -44,9 +44,12 @@ const copy = defineCopy(
 )
 const fail = (error, message) => ({ ok: false, error, message })
 
-/** @param {object} [body] */
-async function mentionRequest(proxy, hostId, method, suffix, body, timeoutMs = 30_000) {
-  const url = 'latch://h-' + hostId + '/link/api/custom-agents/general/mentions' + suffix
+/**
+ * A delegation is a person's delivery on the work computer: it names no source Agent there.
+ * @param {object} [body]
+ */
+async function deliveryRequest(proxy, hostId, method, suffix, body, timeoutMs = 30_000) {
+  const url = 'latch://h-' + hostId + '/link/api/agent-deliveries' + suffix
   const response = await proxy.handle(
     new Request(url, {
       method,
@@ -67,7 +70,8 @@ function evidence(receipt, mention) {
   if (
     mention?.requestId !== receipt.dispatchId
     || mention.initiator !== 'person'
-    || mention.sourceAgentId !== 'general'
+    // One sent before deliveries existed went through the work computer's 通用.
+    || (mention.sourceAgentId !== undefined && mention.sourceAgentId !== 'general')
     || mention.text !== receipt.post.text
     || mention.targetAgentId !== remote.agentId
     || !matches(UUID, mention.id)
@@ -88,11 +92,20 @@ function evidence(receipt, mention) {
   return { status, mentionId: mention.id, ...(sessionId ? { sessionId } : {}), ...(messageId ? { messageId } : {}) }
 }
 
-/** A foreground action has one source device, one destination enrollment, and one request id for its lifetime. */
+/**
+ * A foreground action has one source device, one destination enrollment, and one request id for its lifetime. The
+ * returned handler's `refresh(itemId, postId, current)` reads one receipt as 刷新 does, without a page: main follows
+ * accepted delegations with it in the background (`followDelegations`), and it can only read and record what it saw.
+ */
 function createWorkDelegationHandler({ senderOf, gestureOf, localRequest, proxyFor, confirm, openSession, now = Date.now }) {
-  return async (event, action, itemId, input) => {
+  const handler = async (event, action, itemId, input) => {
     const frame = event.senderFrame
     const current = () => frame && event.senderFrame === frame && senderOf(event)?.kind === 'full'
+    return run(current, () => gestureOf(event), action, itemId, input)
+  }
+  handler.refresh = (itemId, postId, current = () => true) => run(current, () => false, 'refresh', itemId, postId)
+  return handler
+  async function run(current, gesture, action, itemId, input) {
     const invalid = () => fail('invalid', copy.invalid)
     const changed = () => fail('source-changed', copy.source)
     const unavailable = () => fail('work-computer-unavailable', copy.unavailable)
@@ -106,7 +119,7 @@ function createWorkDelegationHandler({ senderOf, gestureOf, localRequest, proxyF
         : !matches(POST, input)
     )
       return invalid()
-    if (action !== 'refresh' && !gestureOf(event)) return fail('gesture-required', copy.gesture)
+    if (action !== 'refresh' && !gesture()) return fail('gesture-required', copy.gesture)
     const posts = '/link/api/work/items/' + itemId + '/posts'
     try {
       let receipt
@@ -129,7 +142,7 @@ function createWorkDelegationHandler({ senderOf, gestureOf, localRequest, proxyF
       const snapshot = probe?.state === 'online' ? probe.snapshot : undefined
       const agents = workAgents(snapshot, hostId)
       const destination = agents?.find(entry => entry.id === agentId)
-      const online = !!agents && matches(DEVICE, snapshot.device.id) && snapshot.catalog.features.agentMentionLookup === true
+      const online = !!agents && matches(DEVICE, snapshot.device.id) && snapshot.catalog.features.agentDelivery === true
       if (writing) {
         if (!(await confirm({ hostId, agentId, agentName: destination?.name, text }))) return fail('cancelled', '')
         if (!current() || proxyFor(hostId) !== proxy) return changed()
@@ -192,7 +205,7 @@ function createWorkDelegationHandler({ senderOf, gestureOf, localRequest, proxyF
         if (!writing) return fail('no-receipt', copy.missing)
         if (!destination || !(await reload(true)) || !sameDevice() || !(await patch({ status: 'prepared', deviceId }))) return changed()
       }
-      const readMention = () => mentionRequest(proxy, hostId, 'GET', '/by-request/' + dispatchId)
+      const readMention = () => deliveryRequest(proxy, hostId, 'GET', '/by-request/' + dispatchId)
       const present = async mention => {
         const values = evidence(receipt, mention)
         if (!values || !sameDevice() || !(await patch(values))) return changed()
@@ -226,7 +239,7 @@ function createWorkDelegationHandler({ senderOf, gestureOf, localRequest, proxyF
         !live
         || !sameDevice()
         || live.device?.id !== deviceId
-        || live.catalog?.features?.agentMentionLookup !== true
+        || live.catalog?.features?.agentDelivery !== true
         || !workAgents(live, hostId)?.some(entry => entry.id === agentId && entry.name === destination.name)
       )
         return unavailable()
@@ -237,7 +250,7 @@ function createWorkDelegationHandler({ senderOf, gestureOf, localRequest, proxyF
       // The second probe and source recheck can span the deadline. Bound the HTTPS handshake and credential renewal too.
       const timeoutMs = Math.min(30_000, timeLeft())
       if (timeoutMs <= 0) return fail('retry-expired', copy.expired)
-      const sent = await mentionRequest(
+      const sent = await deliveryRequest(
         proxy,
         hostId,
         'POST',
@@ -268,4 +281,69 @@ function createWorkDelegationHandler({ senderOf, gestureOf, localRequest, proxyF
   }
 }
 
-module.exports = { createWorkDelegationHandler }
+/** How often main reads the work computers for delegations still running or waiting, with no page open. */
+const FOLLOW_EVERY_MS = 30_000
+/** At most this many receipts in one round; the rest wait for the next, which starts where this one stopped. */
+const FOLLOW_LIMIT = 20
+
+/**
+ * 委托 progress without the 待办 page: every half minute, the local Host names this device's delegations a work
+ * computer may still move on (running, waiting for approval, unconfirmed), and each is read as 刷新 reads it. What the
+ * receipt says is recorded on the local Host, whose notifications then say 等你审批, 已完成 or 执行失败 here, in the
+ * notification center and as a system notification. Nothing is sent or retried: a write still needs the person.
+ * With more than `limit` listed, each round goes on past the last one read, wrapping around, so a delegation behind
+ * twenty that stay offline or waiting is still read within a few rounds.
+ */
+function followDelegations(
+  handler,
+  { localRequest, everyMs = FOLLOW_EVERY_MS, limit = FOLLOW_LIMIT, setTimer = setTimeout, clearTimer = clearTimeout },
+) {
+  let stopped = false
+  let timer
+  /** Delegations already read in this pass over the list; a round reads the others first. */
+  let seen = new Set()
+  const round = async () => {
+    timer = undefined
+    try {
+      const listed = await localRequest('GET', '/link/api/work/remote-posts')
+      const posts = (listed?.status === 200 && Array.isArray(listed.json?.posts) ? listed.json.posts : []).filter(
+        entry => matches(ITEM, entry?.itemId) && matches(POST, entry?.postId),
+      )
+      const ids = new Set(posts.map(entry => entry.postId))
+      for (const id of seen) if (!ids.has(id)) seen.delete(id)
+      let batch = posts.filter(entry => !seen.has(entry.postId)).slice(0, limit)
+      if (batch.length < limit) {
+        // The pass is complete: a new one starts from the top with what is left of this round's budget.
+        const picked = new Set(batch.map(entry => entry.postId))
+        const restart = posts.filter(entry => !picked.has(entry.postId)).slice(0, limit - batch.length)
+        batch = [...batch, ...restart]
+        seen = new Set(restart.map(entry => entry.postId))
+      } else for (const entry of batch) seen.add(entry.postId)
+      for (const entry of batch) {
+        if (stopped) break
+        await handler.refresh(entry.itemId, entry.postId, () => !stopped).catch(() => undefined)
+      }
+    } catch {
+      /* The Host is restarting or not answering: the next round asks again. */
+    } finally {
+      if (!stopped) timer = setTimer(tick, everyMs)
+    }
+  }
+  const tick = () => void round()
+  timer = setTimer(tick, everyMs)
+  return {
+    /** One round now, as after waking or reconnecting; a no-op while one is waiting to start soon anyway. */
+    soon() {
+      if (stopped || timer === undefined) return
+      clearTimer(timer)
+      timer = setTimer(tick, 0)
+    },
+    stop() {
+      stopped = true
+      if (timer !== undefined) clearTimer(timer)
+      timer = undefined
+    },
+  }
+}
+
+module.exports = { createWorkDelegationHandler, followDelegations }

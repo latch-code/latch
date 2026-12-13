@@ -1,23 +1,25 @@
 import { AgentWorkDestination } from '../agents/AgentWorkComputer.tsx'
 import { SHELL_COPY } from './copy.ts'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useStableCallback } from '../hooks/useStableCallback.ts'
 
-import { readsProjectFiles, type HarnessInfo } from '@latch-code/protocol'
-import { api, errorMessage } from '../core/api.ts'
+import { firstUserForked, holdsOlder, readsProjectFiles, type HarnessInfo } from '@latch-code/protocol'
+import { errorMessage } from '../core/api.ts'
 import { sessionReadOnly } from '../core/permissions.ts'
-import { projectFor } from '../composerChoice.ts'
+import { draftConfig, findHarness, harnessName as harnessLabel, projectFor } from '../composerChoice.ts'
+import { ownModelName } from '../composer/modelReasoning.ts'
 import { FORK_CONTINUATION_PROMPT, forkSource } from '../forkChoice.ts'
 import { APPROVAL_COPY, computerName, RECOVERY_COPY } from '../core/securityCopy.ts'
 import { FindBar } from '../components/FindBar.tsx'
+import { OlderHistoryRow, useFindWholeHistory, useOlderHistory, usePrintWholeHistory } from './OlderHistory.tsx'
 import { RebuildLostDialog } from '../history/RebuildLost.tsx'
-import { harnessName as harnessLabel } from '../composerChoice.ts'
 import { Banner } from '../components/Banner.tsx'
 import { JumpLatest } from '../components/JumpLatest.tsx'
 import { ConversationRail } from '../components/ConversationRail.tsx'
 import { Transcript } from '../components/Transcript.tsx'
 import { MoveHistory } from '../conversation/HarnessMove.tsx'
 import { FillPlace } from '../panel/terminal/fills.ts'
-import { isLive, liveMessageId, renderedMessages } from '../conversation.ts'
+import { isLive, liveMessageId } from '../conversation.ts'
 import { ChangesLinkContext, OutputsOpenContext, ToolDiffOpenContext } from '../conversation/changesLink.ts'
 import { useTranscriptProjection } from '../conversation/useTranscriptProjection.ts'
 import {
@@ -40,9 +42,13 @@ import type { ShellState } from './useShellLayout.tsx'
 import { SourceHandoffDock, type HandoffRequest } from '../handoffs/SourceHandoff.tsx'
 import { TargetHandoffDock } from '../handoffs/TargetHandoff.tsx'
 import { AgentMentionHistory } from '../agents/AgentMentions.tsx'
-import { topicOwner } from '../agents/chat.ts'
+import { isPersonalChat, topicOwner } from '../agents/chat.ts'
+import { ProjectQuestion } from '../agents/ProjectWork.tsx'
+import { projectQueryAvailable } from '../agents/projectWork.ts'
+import type { ProjectSessionContextValue } from '../conversation/ProjectSessionSources.tsx'
 import { ReturnedResult } from '../handoffs/ReturnedResult.tsx'
 import { placeByTime, quotedSummary } from '../handoffs/model.ts'
+import { useTopicSourceReplies } from '../agents/SourceReplies.tsx'
 import { useTopicProposals } from '../agents/TopicProposals.tsx'
 import { useSessionBoardProposals } from '../board/SessionProposals.tsx'
 import { MemberLine } from '../teams/MemberLine.tsx'
@@ -55,14 +61,17 @@ import { RoundPageContext, type RoundPage } from '../teams/RoundControls.tsx'
 import { placeTeams } from '../teams/placeTeams.tsx'
 import { teamsOf } from '../teams/model.ts'
 import { SideQuestionPanel, useSideQuestion } from '../conversation/SideQuestion.tsx'
+import { CodeSideQuestionHistory } from '../conversation/CodeSideQuestions.tsx'
 import { useTopicResults } from '../agents/TopicResults.tsx'
 import { speakerOf } from '../agents/model.ts'
 import { loginSurface } from '../panel/terminal/loginRuns.ts'
 import { useOpenedMark } from '../core/attend.ts'
+import { snapshotAuthority } from '../core/useHarness.ts'
 import { useEditFrom } from '../conversation/EditFrom.tsx'
 import type { SendingMessage as SendingView } from '../core/sendingMessage.ts'
 import { SendingMessage } from '../components/SendingMessage.tsx'
 import { defineCopy } from '../core/i18n.ts'
+import { hostNow } from '../core/hostClock.ts'
 
 const COPY = defineCopy(
   {
@@ -71,6 +80,7 @@ const COPY = defineCopy(
     unfilteredHint:
       '新工作树里这些文件的 filter（例如 Git LFS）没有运行，留成了 Git 里存的样子；要用 Git LFS 文件时，在终端里运行 git lfs pull。',
     homeUnavailable: '工作文件夹不可用',
+    retryRead: '重试',
   },
   {
     openRebuilt: (title: string) => `Open “${title}”`,
@@ -78,6 +88,7 @@ const COPY = defineCopy(
     unfilteredHint:
       'Git filters such as Git LFS were skipped for these files in the new worktree. The files contain the data stored in Git. To get the Git LFS files, run git lfs pull in the terminal.',
     homeUnavailable: 'Work folder unavailable',
+    retryRead: 'Retry',
   },
 )
 
@@ -136,11 +147,13 @@ export function ConversationView({
   const {
     current,
     summary,
+    startingChoice,
     composerRef,
     setToast,
     workspaceChanged,
     catalog,
     access,
+    gate,
     approvals,
     active,
     harnessInfo,
@@ -161,8 +174,10 @@ export function ConversationView({
     retryHome,
     refusedInput,
     sessionBlock,
+    sessionError,
+    connectionProblem,
     cancelState,
-    fallbackElapsed,
+    fallbackStart,
     providerName,
     retry,
     coarse,
@@ -183,6 +198,12 @@ export function ConversationView({
     owner,
     openSettings,
   } = shell
+  const routedModel = current?.summary.modelRoute?.model
+  const startingModel = useMemo(() => {
+    if (!startingChoice) return undefined
+    const { catalog, choice } = startingChoice
+    return routedModel ?? choice.model?.model ?? ownModelName(draftConfig(findHarness(catalog, choice.harnessId), choice.config)?.config)
+  }, [startingChoice, routedModel])
   // A sent message draws its skills, commands and members as the input does; members only while this session leads a team.
   const leadTeam = current && catalog?.features?.teams ? leadTeamOf(shell.snapshot.teams, current.summary.id) : undefined
   const sentCatalogue = useMemo(
@@ -201,16 +222,55 @@ export function ConversationView({
   const personalAgent = snapshot.customAgents?.find(agent => agent.id === shell.summary?.agent?.customAgentId)
   const sideQuestion = useSideQuestion(selectedId)
   const sideQuestionPage = visible && phone && sideQuestion !== undefined && !sideQuestion.minimized
-  const showTranscript = visible && !sideQuestionPage
+  const showTranscript = (visible || (Boolean(starting) && !shell.settings)) && !sideQuestionPage
   const showBackdrop = showTranscript && backdrop !== 'off'
   // Only a conversation in view marks a failed run opened: not under the start page, settings, a page or the board.
   const source = shell.itemReturn?.target
   const canMarkOpened = !source || (!source.messageId && !source.userMessageId) || (source.runId && current?.summary.runId === source.runId)
   useOpenedMark(current?.summary, !!canMarkOpened && visible && (access.legacy || access.scopes.has('view')), connection === 'connected')
-  const projection = useTranscriptProjection(current)
+  // Only the newest whole turns are read on opening; older ones as the reader nears the top, and all of them to find or print.
+  const { preparing: preparingHistory, refresh: historyRefresh } = useOlderHistory(
+    current,
+    reading,
+    showTranscript && !starting,
+    snapshotAuthority(snapshot),
+  )
+  const projection = useTranscriptProjection(current, historyRefresh?.messages)
+  const displayedHistory = historyRefresh ? historyRefresh.history : current?.history
+  const loadingTranscript = !starting && (preparingHistory || (current === null && !shell.sendingView))
+  const printFailed = (text: string) => shell.setToast({ text, tone: 'error' })
+  usePrintWholeHistory(current, printFailed)
+  const findComplete = useFindWholeHistory(current, findOpen)
+  const olderHeld = holdsOlder({ history: displayedHistory })
   const handing = catalog?.features?.handoffs === true && current !== null && !current.summary.personal
   // A topic of 我的 Agent is a conversation with the helper: it answers, under its own face and name.
-  const speaker = current ? speakerOf(snapshot, current.summary) : undefined
+  const { customAgents, generalAgent } = snapshot
+  const agent = current?.summary.agent
+  const generalChat = current?.summary.generalChat
+  const speaker = useMemo(
+    () =>
+      agent === undefined && generalChat === undefined ? undefined : speakerOf({ customAgents, generalAgent }, { agent, generalChat }),
+    [customAgents, generalAgent, agent, generalChat],
+  )
+  const projectOwner = current && isPersonalChat(snapshot, current.summary) ? topicOwner(current.summary) : undefined
+  const projectIndex = projectOwner ? shell.projectWorkIndex : undefined
+  const queryAvailable = !!projectOwner && projectQueryAvailable(snapshot, projectOwner, current?.summary, personalAgent)
+  const projectTime = Math.floor(hostNow() / 60_000) * 60_000
+  const projectContext = useMemo<ProjectSessionContextValue | undefined>(
+    () =>
+      projectIndex
+        ? {
+            index: projectIndex,
+            approvals: shell.projectWorkDecisions,
+            stopping: shell.stopping,
+            now: projectTime,
+            connected: connection === 'connected',
+            onOpen: shell.openProjectSession,
+          }
+        : undefined,
+    [projectIndex, shell.projectWorkDecisions, shell.stopping, projectTime, connection, shell.openProjectSession],
+  )
+  const sourceReplies = useTopicSourceReplies(shell, current, projection.turns, showTranscript)
   const placeProposals = useTopicProposals(shell, current)
   const placeResults = useTopicResults(shell, current)
   const placeBoard = useSessionBoardProposals(shell, current)
@@ -279,9 +339,13 @@ export function ConversationView({
     (): readonly FailureStep[] | undefined => (canReseed ? [...(baseSteps ?? []), 'reseed'] : baseSteps),
     [canReseed, baseSteps],
   )
-  const placeOwnTeams = current && ownTeams.length ? placeTeams(ownTeams, current, { name: harnessName, harness: harnessInfo }) : undefined
+  const placeOwnTeams = useMemo(
+    () => (current && ownTeams.length ? placeTeams(ownTeams, current, { name: harnessName, harness: harnessInfo }) : undefined),
+    [current, ownTeams, harnessName, harnessInfo],
+  )
   const [handoffRequest, setHandoffRequest] = useState<HandoffRequest | null>(null)
-  const [rebuilding, setRebuilding] = useState(false)
+  const [rebuilding, setRebuilding] = useState<string>()
+  useEffect(() => setRebuilding(undefined), [selectedId])
   // A session brought in as it was whose Harness lost it: rebuilt as text, through the same choice as an import.
   const lostImport =
     stopCode === 'harness-session-lost'
@@ -292,18 +356,25 @@ export function ConversationView({
   const handoffNonce = useRef(0)
   // The text last selected in the conversation and the messages it lies in: a message action takes it along.
   const selected = useHandoffSelection(handing)
-  const handOff = (messageIds: string[]) => {
+  const takeHandoff = (messageIds: string[]) => {
     const last = selected.current
     const text = last && Date.now() - last.at < 60_000 && last.ids.every(id => messageIds.includes(id)) ? last.text : undefined
     selected.current = null
     handoffNonce.current += 1
     setHandoffRequest({ nonce: handoffNonce.current, sessionId: current!.summary.id, messageIds, ...(text ? { text } : {}) })
   }
-  const returned = handing
-    ? handoffs.handoffs.filter(
-        item => item.sourceSessionId === current.summary.id && (item.result || (item.contentRemoved && item.status === 'returned')),
-      )
-    : []
+  const handOff = useStableCallback(takeHandoff)
+  const returned = useMemo(
+    () =>
+      handing
+        ? handoffs.handoffs.filter(
+            item =>
+              item.sourceSessionId === current.summary.id
+              && (item.result || (item.contentRemoved && item.status === 'returned') || (item.deliveryDraft && !item.contentRemoved)),
+          )
+        : [],
+    [handing, handoffs.handoffs, current?.summary.id],
+  )
   const mentions =
     shell.agentMentions.source && shell.agentMentions.source === topicOwner(current?.summary) ? shell.agentMentions : undefined
   const placeMentions = (turns: ReadonlyArray<{ key: string; at: number | undefined }>) => {
@@ -363,6 +434,19 @@ export function ConversationView({
                     },
                   }
                 : {})}
+              {...(target
+              && catalog?.features?.gitDelivery === true
+              && access.scopes.has('run')
+              && !sessionReadOnly(target)
+              && target.mode !== 'chat'
+                ? {
+                    delivery: {
+                      canReadFiles: readsProjectFiles(snapshot.device.dataScope),
+                      offline: connection === 'reconnecting' || connection === 'offline',
+                      status: target.status,
+                    },
+                  }
+                : {})}
               {...(access.scopes.has('run')
                 ? {
                     onQuote: (text: string) => {
@@ -377,6 +461,29 @@ export function ConversationView({
       ]),
     )
   }
+  const transcriptPlaced = useMemo(() => {
+    if (
+      !returned.length
+      && !placeProposals
+      && !placeResults
+      && !placeBoard
+      && !sourceReplies.cards
+      && !placeOwnTeams
+      && !mentions?.rows.length
+    )
+      return undefined
+    return (turns: ReadonlyArray<{ key: string; at: number | undefined }>) =>
+      // After a turn, what it proposed comes first (想定时), then the results of what was
+      // set up since, which can only come later.
+      joinPlaced(
+        joinPlaced(
+          joinPlaced(joinPlaced(returned.length ? placeReturned(turns) : undefined, placeProposals?.(turns)), placeBoard?.(turns)),
+          // A team started from a turn's proposal stands where that proposal stood.
+          placeOwnTeams?.(turns),
+        ),
+        joinPlaced(joinPlaced(placeResults?.(turns), placeMentions(turns)), sourceReplies.cards),
+      )
+  }, [returned, placeProposals, placeBoard, placeOwnTeams, placeResults, mentions, sourceReplies.cards])
   const forkChoice = () => ({
     harnessId: current?.summary.harnessId,
     workspaceId: projectFor(catalog, current?.summary),
@@ -389,8 +496,8 @@ export function ConversationView({
     changes: catalog?.features?.changes === true,
     dataScope: snapshot.device.dataScope,
     phone,
-    // This device's unconfirmed message holds the composer until it settles; an edit would take its place.
-    held: () => (submission.pending ? SHELL_COPY.pendingEdit : undefined),
+    // This device's unconfirmed new-session message holds the new composer until it settles; an edit would take its place.
+    held: () => (submission.pendingFor('new') ? SHELL_COPY.pendingEdit : undefined),
     onToast: (text, tone = 'ok') => setToast({ text, tone }),
     onEdit: (_message, before, draft) => {
       if (!current) return
@@ -412,6 +519,72 @@ export function ConversationView({
       shell.showHome()
     },
   })
+  const replyQuoteSource = useMemo(
+    () =>
+      current
+        ? {
+            id: current.summary.id,
+            open: (quote: Parameters<typeof revealQuote>[0]) => revealQuote(quote, reading.reveal),
+          }
+        : undefined,
+    [current?.summary.id, reading.reveal],
+  )
+  const changesEnabled = catalog?.features?.changes === true && readsProjectFiles(snapshot.device.dataScope)
+  const changesUndo: 'read-only' | 'open' = current && !sessionReadOnly(current.summary) && access.scopes.has('run') ? 'open' : 'read-only'
+  const changesOffline = connection === 'reconnecting' || connection === 'offline'
+  const transcriptChanges = useMemo(
+    () => ({ enabled: changesEnabled, undo: changesUndo, offline: changesOffline }),
+    [changesEnabled, changesUndo, changesOffline],
+  )
+  const handleFailureStep = useStableCallback((step: FailureStep) => {
+    if (step === 'reseed') void shell.reseedSession()
+    else takeFailureStep(step, openSettings)
+  })
+  const handleCopyError = useStableCallback((cause: unknown) => {
+    setToast({ text: errorMessage(cause), tone: 'error' })
+  })
+  const handleEditFrom = useStableCallback(
+    (message: Parameters<typeof editFrom.start>[0], before: Parameters<typeof editFrom.start>[1]) => {
+      void editFrom.start(message, before)
+    },
+  )
+  const canEditFrom = mayEdit && catalog?.features?.fork === true
+  const handleFork = useStableCallback((upToMessageId: string, draft: string = FORK_CONTINUATION_PROMPT) => {
+    if (!current) return
+    submission.setFork({
+      taskId: current.summary.id,
+      upToMessageId,
+      title: current.summary.title,
+      choice: forkChoice(),
+      source: forkSource(current, harnessInfo),
+    })
+    choose(null)
+    submission.setDraft(draft)
+    shell.showHome()
+  })
+  const canFork = catalog?.features?.fork === true && access.scopes.has('run')
+  const transcriptLogin = useMemo(
+    () =>
+      runningInfo?.login && current
+        ? {
+            harnessId: runningInfo.id,
+            account: runningInfo.account,
+            login: runningInfo.login,
+            // In this session's 终端 tab, where it can have one.
+            surface: loginSurface(catalog?.features, current.summary.archived || current.summary.personal ? undefined : current.summary.id),
+          }
+        : undefined,
+    [
+      runningInfo?.id,
+      runningInfo?.account,
+      runningInfo?.login,
+      catalog?.features,
+      current?.summary.archived,
+      current?.summary.personal,
+      current?.summary.id,
+    ],
+  )
+  const stableOwnTeams = useMemo(() => (ownTeams.length ? ownTeams : undefined), [ownTeams])
   // Same engine, same project, in a fork when the Host can make one; what was being written goes along.
   const continueInNew = () => {
     if (!current || !catalog?.features?.fork || !access.scopes.has('run')) {
@@ -424,7 +597,7 @@ export function ConversationView({
       return
     }
     // A prompt refused on its way back never sat in the input, so it goes along in place of the empty one.
-    const draft = submission.draft || (refusedInput?.from === 'send' ? (refusedInput.prompt ?? '') : '')
+    const draft = submission.readDraft() || (refusedInput?.from === 'send' ? (refusedInput.prompt ?? '') : '')
     choose(null)
     submission.setFork({
       taskId: current.summary.id,
@@ -439,31 +612,43 @@ export function ConversationView({
   return (
     <div className={showBackdrop ? 'workspace-body ui-backdrop-host' : 'workspace-body'}>
       {showBackdrop && (
-        <Backdrop className="workbench-backdrop" kind={backdropKind} level={backdrop} running={active && frozenAt === undefined ? 1 : 0} />
+        <Backdrop
+          className="workbench-backdrop"
+          kind={backdropKind}
+          level={backdrop}
+          running={(active || starting?.state === 'sending') && frozenAt === undefined ? 1 : 0}
+        />
       )}
       <ConnectionBanners shell={shell} />
+      {/* The Host answers but refused this session's read: said here, the connection's banner stays for the connection. */}
+      {!starting && (
+        <Banner show={Boolean(sessionError) && !connectionProblem} scope={selectedId ?? ''}>
+          {sessionError && (
+            <InlineNotice
+              tone="error"
+              title={sessionError}
+              action={
+                <Button
+                  size="xs"
+                  onClick={() => {
+                    void refresh()
+                  }}>
+                  {COPY.retryRead}
+                </Button>
+              }
+            />
+          )}
+        </Banner>
+      )}
       {!starting && (
         <Banner show={Boolean(sessionBlock) && !workspaceChanged.has(selectedId ?? '')} scope={selectedId ?? ''}>
           {sessionBlock && <InlineNotice tone="neutral">{sessionBlock}</InlineNotice>}
         </Banner>
       )}
-      {starting ? (
-        <div className="conversation" key={starting.submission.requestId}>
-          <div className="transcript-shell">
-            <div className="transcript" tabIndex={0} aria-label={SHELL_COPY.transcript}>
-              <div className="transcript-content">
-                <SendingMessage view={starting} showUnknown={false} />
-              </div>
-            </div>
-          </div>
-          <div className="composer-dock">
-            <SessionComposer shell={shell} home pendingInTranscript />
-          </div>
-        </div>
-      ) : selectedId === null ? null : (
+      {starting || selectedId !== null ? (
         <div className="conversation">
-          <div className="transcript-shell" inert={sideQuestionPage || undefined}>
-            {visible && current && access.scopes.has('run') && !current.summary.archived && !submission.pending && (
+          <div className="transcript-shell" data-preparing={preparingHistory || undefined} inert={sideQuestionPage || undefined}>
+            {!starting && visible && current && access.scopes.has('run') && !current.summary.archived && !submission.pending && (
               <ReplyQuoteControl
                 key={current.summary.id}
                 sessionId={current.summary.id}
@@ -488,21 +673,25 @@ export function ConversationView({
               />
             )}
             {showBackdrop && <span className="transcript-backdrop-clear" data-backdrop-clear="" aria-hidden="true" />}
-            {findOpen && current && (
+            {!starting && findOpen && current && (
               <FindBar
                 sessionId={current.summary.id}
                 revision={current.sync?.revision ?? current.cursor}
                 messages={current.messages}
+                complete={findComplete}
                 focusRequest={findFocus}
                 fallbackFocus={composerRef}
                 onReveal={findReveal}
                 onClose={() => setFindOpen(false)}
               />
             )}
-            {current && (
+            {!starting && current && (
               <ConversationRail
                 key={`rail:${current.summary.id}`}
                 turns={projection.turns}
+                sessionId={current.summary.id}
+                earlierTurns={displayedHistory?.earlier.turns ?? 0}
+                older={olderHeld}
                 liveId={isLive(current) ? liveMessageId(current) : undefined}
                 getReadingMessageId={reading.getReadingMessageId}
                 subscribeToReadingAnchor={reading.subscribeToReadingAnchor}
@@ -516,12 +705,11 @@ export function ConversationView({
               data-backdrop-scroll={showBackdrop ? '' : undefined}
               tabIndex={0}
               aria-label={SHELL_COPY.transcript}>
-              <div className="transcript-content" ref={reading.contentRef}>
-                {current === null ? (
-                  <>
-                    {!shell.sendingView && <TranscriptSkeleton />}
-                    <SendingBubble shell={shell} />
-                  </>
+              <div className="transcript-content" ref={reading.contentRef} inert={preparingHistory || undefined}>
+                {starting ? (
+                  <SendingMessage view={starting} showUnknown={false} />
+                ) : current === null ? (
+                  <SendingBubble shell={shell} />
                 ) : (
                   <FillPlace.Provider
                     value={shell.canTerminal && shell.terminalTarget?.sessionId === current.summary.id ? current.summary.id : undefined}>
@@ -530,12 +718,13 @@ export function ConversationView({
                         <OutputsOpenContext.Provider value={shell.openOutputs}>
                           <TeamPageContext.Provider value={teamPage}>
                             <RoundPageContext.Provider value={roundPage}>
-                              {current.summary.worktree?.unfiltered !== undefined && (
+                              {olderHeld && <OlderHistoryRow detail={current} />}
+                              {!olderHeld && current.summary.worktree?.unfiltered !== undefined && (
                                 <div className="session-start-note" role="note">
                                   <Hint label={COPY.unfiltered(current.summary.worktree.unfiltered)}>{COPY.unfilteredHint}</Hint>
                                 </div>
                               )}
-                              {current.summary.teamOf && (
+                              {!olderHeld && current.summary.teamOf && (
                                 <MemberLine
                                   summary={current.summary}
                                   teams={snapshot.teams}
@@ -545,124 +734,58 @@ export function ConversationView({
                                   onOpen={choose}
                                 />
                               )}
-                              {current.summary.forkOf?.moved && (
+                              {!olderHeld && current.summary.forkOf?.moved && (
                                 <MoveHistory
+                                  snapshot={snapshot}
+                                  currentId={current.summary.id}
                                   fork={current.summary.forkOf}
                                   harnesses={catalog?.harnesses}
                                   to={{ name: harnessName, harness: harnessInfo }}
-                                  resumed={current.messages.find(message => message.role === 'user')?.nativeFork === true}
+                                  resumed={firstUserForked(current)}
                                 />
                               )}
-                              <ReplyQuoteSource.Provider
-                                value={{ id: current.summary.id, open: quote => revealQuote(quote, reading.reveal) }}>
+                              <ReplyQuoteSource.Provider value={replyQuoteSource!}>
                                 <SentCatalogue.Provider value={sentCatalogue}>
                                   <Transcript
                                     detail={current}
+                                    refreshingHistory={historyRefresh !== undefined}
+                                    projectSessionContext={projectContext}
+                                    live={shell.liveDetail}
                                     observeStream={showTranscript && frozenAt === undefined}
                                     projection={projection}
+                                    wrapSourceTurn={sourceReplies.wrapTurn}
                                     replyViewport={reading.containerRef}
+                                    getReadingMessageId={reading.getReadingMessageId}
                                     onSource={choose}
                                     failureSteps={failureSteps}
                                     checkUnknown={access.scopes.has('run')}
-                                    onFailureStep={step => {
-                                      if (step === 'reseed') void shell.reseedSession()
-                                      else takeFailureStep(step, openSettings)
-                                    }}
-                                    onCopyError={cause => setToast({ text: errorMessage(cause), tone: 'error' })}
-                                    {...(mayEdit && catalog?.features?.fork
-                                      ? { onEditFrom: (message, before) => void editFrom.start(message, before) }
-                                      : {})}
-                                    onFork={
-                                      catalog?.features?.fork && access.scopes.has('run')
-                                        ? (upToMessageId, draft = FORK_CONTINUATION_PROMPT) => {
-                                            submission.setFork({
-                                              taskId: current.summary.id,
-                                              upToMessageId,
-                                              title: current.summary.title,
-                                              choice: forkChoice(),
-                                              source: forkSource(current, harnessInfo),
-                                            })
-                                            choose(null)
-                                            submission.setDraft(draft)
-                                            shell.showHome()
-                                          }
-                                        : undefined
-                                    }
+                                    onFailureStep={handleFailureStep}
+                                    onCopyError={handleCopyError}
+                                    {...(canEditFrom ? { onEditFrom: handleEditFrom } : {})}
+                                    onFork={canFork ? handleFork : undefined}
                                     approvals={approvals}
                                     harnessName={harnessName}
+                                    startingModel={startingModel}
                                     {...(speaker ? { speaker } : {})}
-                                    login={
-                                      runningInfo?.login
-                                        ? {
-                                            harnessId: runningInfo.id,
-                                            account: runningInfo.account,
-                                            login: runningInfo.login,
-                                            // In this session's 终端 tab, where it can have one.
-                                            surface: loginSurface(
-                                              catalog?.features,
-                                              current.summary.archived || current.summary.personal ? undefined : current.summary.id,
-                                            ),
-                                          }
-                                        : undefined
-                                    }
+                                    login={transcriptLogin}
                                     harness={topHarness}
                                     demo={demo}
                                     active={active}
-                                    changes={{
-                                      // The Host shows a session's files only to a device whose data scope covers them.
-                                      enabled: catalog?.features?.changes === true && readsProjectFiles(snapshot.device.dataScope),
-                                      undo: sessionReadOnly(current.summary) || !access.scopes.has('run') ? 'read-only' : 'open',
-                                      // As the 改动 tab reads it: nothing can be written until the connection is back.
-                                      offline: connection === 'reconnecting' || connection === 'offline',
-                                    }}
-                                    {...(current.summary.personal
-                                      ? {}
-                                      : {
-                                          onStopSubagent: async (subagentId: string) => {
-                                            try {
-                                              await api(`tasks/${encodeURIComponent(current.summary.id)}/stop-subagent`, {
-                                                method: 'POST',
-                                                body: { subagentId },
-                                              })
-                                            } catch (cause) {
-                                              setToast({ text: errorMessage(cause), tone: 'error' })
-                                              throw cause
-                                            }
-                                          },
-                                        })}
+                                    changes={transcriptChanges}
+                                    {...(current.summary.personal ? {} : { onStopSubagent: shell.stopSubagent })}
                                     onReveal={reading.reveal}
                                     onInspectSubagent={shell.inspectSubagent}
                                     contextToolMessageId={shell.contextToolMessageId}
+                                    findOpen={findOpen}
+                                    revealMessageId={shell.revealMessageId}
                                     {...(handing ? { onHandoff: handOff } : {})}
-                                    {...(ownTeams.length ? { teams: ownTeams } : {})}
-                                    {...(returned.length
-                                    || placeProposals
-                                    || placeResults
-                                    || placeBoard
-                                    || placeOwnTeams
-                                    || mentions?.rows.length
-                                      ? {
-                                          placed: (turns: ReadonlyArray<{ key: string; at: number | undefined }>) =>
-                                            // After a turn, what it proposed comes first (想定时), then the results of what was
-                                            // set up since, which can only come later.
-                                            joinPlaced(
-                                              joinPlaced(
-                                                joinPlaced(
-                                                  joinPlaced(returned.length ? placeReturned(turns) : undefined, placeProposals?.(turns)),
-                                                  placeBoard?.(turns),
-                                                ),
-                                                // A team started from a turn's proposal stands where that proposal stood.
-                                                placeOwnTeams?.(turns),
-                                              ),
-                                              joinPlaced(placeResults?.(turns), placeMentions(turns)),
-                                            ),
-                                        }
-                                      : {})}
+                                    {...(stableOwnTeams ? { teams: stableOwnTeams } : {})}
+                                    {...(transcriptPlaced ? { placed: transcriptPlaced } : {})}
                                     {...(frozenAt !== undefined ? { frozenAt } : {})}
                                     cancelling={cancelState === 'cancelling'}
                                     coarse={coarse}
                                     providerName={providerName}
-                                    {...(fallbackElapsed !== undefined ? { fallbackElapsed } : {})}
+                                    {...(fallbackStart !== undefined ? { fallbackStart } : {})}
                                     {...(retry ? { retry } : {})}
                                   />
                                 </SentCatalogue.Provider>
@@ -679,17 +802,30 @@ export function ConversationView({
                   </FillPlace.Provider>
                 )}
               </div>
+              {loadingTranscript && (
+                <div className="transcript-loading">
+                  <TranscriptSkeleton />
+                </div>
+              )}
             </div>
             {/* Keyed by session: another session's block count is not news here. */}
-            <JumpLatest
-              key={`latest:${selectedId}`}
-              show={!reading.isFollowing}
-              onJump={jumpToLatest}
-              blocks={current ? renderedMessages(current).length : 0}
-            />
+            {!starting && (
+              <JumpLatest
+                key={`latest:${selectedId}`}
+                show={!reading.isFollowing}
+                onJump={jumpToLatest}
+                blocks={
+                  current
+                    ? (current.history?.total ?? current.messages.length)
+                      + (isLive(current) && !projection.ids.has(liveMessageId(current)) ? 1 : 0)
+                    : 0
+                }
+              />
+            )}
           </div>
           <div className="composer-dock" data-backdrop-clear={showBackdrop ? '' : undefined}>
-            {rebuiltInto && (
+            {!starting && sourceReplies.statusNotice}
+            {!starting && rebuiltInto && (
               <p className="composer-stop history-rebuilt" role="status">
                 <HistoryGlyph size={14} aria-hidden="true" />
                 <span>{SHELL_COPY.rebuiltNewSession}</span>
@@ -698,7 +834,7 @@ export function ConversationView({
                 </Button>
               </p>
             )}
-            {stopCode && !rebuiltInto && (
+            {!starting && stopCode && !rebuiltInto && (
               <p
                 className="composer-stop"
                 data-secure=""
@@ -711,8 +847,8 @@ export function ConversationView({
                     {APPROVAL_COPY.retry}
                   </Button>
                 )}
-                {lostImport && (
-                  <Button size="xs" icon={HistoryGlyph} onClick={() => setRebuilding(true)}>
+                {lostImport && current && (
+                  <Button size="xs" icon={HistoryGlyph} onClick={() => setRebuilding(current.summary.id)}>
                     {SHELL_COPY.rebuild}
                   </Button>
                 )}
@@ -721,7 +857,7 @@ export function ConversationView({
                 </Button>
               </p>
             )}
-            {homeStop && !rebuiltInto && !stopCode && (
+            {!starting && homeStop && !rebuiltInto && !stopCode && (
               <div className="composer-stop" role="status">
                 <Hint label={COPY.homeUnavailable} lead={<FolderGlyph size={14} aria-hidden="true" />}>
                   {homeStop.reason}
@@ -731,21 +867,22 @@ export function ConversationView({
                 </Button>
               </div>
             )}
-            {rebuilding && lostImport && current && catalog && (
+            {!starting && lostImport && current && rebuilding === current.summary.id && catalog && (
               <RebuildLostDialog
+                key={JSON.stringify([snapshot.instanceId, current.summary.id])}
                 phone={phone}
                 catalog={catalog}
                 summary={current.summary}
                 sourceLabel={importedFrom ? harnessLabel(importedFrom) : current.summary.imported!.from}
-                onClose={() => setRebuilding(false)}
+                onClose={() => setRebuilding(undefined)}
                 onOpen={taskId => {
-                  setRebuilding(false)
+                  setRebuilding(undefined)
                   choose(taskId)
                   void refresh()
                 }}
               />
             )}
-            {handing && (
+            {!starting && handing && (
               <>
                 <SourceHandoffDock
                   key={current.summary.id}
@@ -757,7 +894,7 @@ export function ConversationView({
                 <TargetHandoffDock key={`target:${current.summary.id}`} shell={shell} handoffs={handoffs} />
               </>
             )}
-            {selectedId && (
+            {!starting && selectedId && (
               <SideQuestionPanel
                 key={sideQuestion?.body.requestId ?? selectedId}
                 sourceId={selectedId}
@@ -773,23 +910,56 @@ export function ConversationView({
                 onOpen={id => choose(id)}
               />
             )}
-            {selectedId && visible && !frozenAt && shell.canDeliver && readsProjectFiles(snapshot.device.dataScope) && (
+            {!starting && selectedId && visible && !frozenAt && shell.canDeliver && readsProjectFiles(snapshot.device.dataScope) && (
               <PrFollowNotice key={selectedId} sessionId={selectedId} open={() => shell.showSurface({ kind: 'delivery' })} />
             )}
             <div inert={sideQuestionPage || undefined}>
-              {personalAgent?.workComputer
+              {!starting
+                && projectOwner
+                && queryAvailable
+                && projectIndex
+                && visible
+                && access.scopes.has('run')
+                && gate.kind === 'open' && (
+                  <ProjectQuestion
+                    key={current?.summary.id}
+                    projects={projectIndex.projects}
+                    picked={shell.projectWorkSelection.projectId}
+                    recipientName={speaker?.name}
+                    disabled={connection !== 'connected' || !!submission.pending || submission.sending}
+                    onAsk={projectId => shell.askAgentAboutProject(projectOwner, projectId)}
+                  />
+                )}
+              {!starting
+              && personalAgent?.workComputer
               && !shell.submission.pending
               && !shell.stopping.has(selectedId ?? '')
               && current?.summary.status !== 'running'
               && current?.summary.status !== 'waiting-approval' ? (
                 <AgentWorkDestination owner={personalAgent.id} target={personalAgent.workComputer} />
               ) : (
-                <SessionComposer shell={shell} visible={visible} sidePanel={sideQuestion} />
+                <>
+                  {!starting && (
+                    <CodeSideQuestionHistory
+                      hasTurn={messageId => projection.turns.some(turn => turn.user?.id === messageId)}
+                      revealTurn={reading.reveal}
+                    />
+                  )}
+                  <SessionComposer
+                    shell={shell}
+                    home={Boolean(starting)}
+                    pendingInTranscript={Boolean(starting)}
+                    visible={visible || Boolean(starting)}
+                    historyHint={!starting && !rebuiltInto ? sourceReplies.historyHint : undefined}
+                    sidePanel={starting ? undefined : sideQuestion}
+                  />
+                </>
               )}
             </div>
           </div>
         </div>
-      )}
+      ) : null}
+      {sourceReplies.dialog}
       {editFrom.dialog}
     </div>
   )

@@ -23,6 +23,7 @@ import type { HarnessHub } from '../hub.ts'
 import type { ListenerContext } from '../listeners.ts'
 import type { NativeOpening } from '../native.ts'
 import type { PolicyStore } from '../policy.ts'
+import type { PrFollowNews } from '../pr-follow.ts'
 import type { PresenceService } from '../presence.ts'
 import type { LifecycleListeners } from '../session-lifecycle.ts'
 
@@ -43,6 +44,18 @@ export interface Caller {
   credentialHash?: string
 }
 export type DeviceCaller = Caller & { device: Device }
+
+export type SerialDomain =
+  | 'policy'
+  | 'devices'
+  | 'providers'
+  | 'agents'
+  | 'workspaces'
+  | 'preferences'
+  | 'web-search'
+  | 'plugins'
+  | 'mcp'
+  | 'customization'
 
 export type PreviewLine = PresencePreview['lines'][number]
 export type AuditEvent = Parameters<AuditLog['append']>[0]
@@ -93,6 +106,11 @@ export interface RouteContext {
     current: () => boolean,
     matchesHead: () => Promise<boolean>,
   ) => Promise<PrFollowOutcome>
+  /**
+   * A followed PR has a new notice: the session's news is handed on where it is owed (an Agent's dispatched Code session
+   * tells that Agent). Never throws to the follow.
+   */
+  prNews: (sessionId: string, news: PrFollowNews) => Promise<void>
   reviewProof: (deviceId: string, workspaceId: string, identity: string, number: number, repository: string, commit: string) => string
   /** What a device must pass to send new input to a session: its scope, the session's access, its folders. */
   assertSessionInput: (caller: DeviceCaller, sessionId: string) => Promise<void>
@@ -125,8 +143,10 @@ export interface RouteContext {
     target?: string,
     launchKey?: string,
   ) => Promise<StepupMethod>
-  /** Serializes configuration changes; each re-checks the caller first. */
+  /** Serializes configuration changes within this module's domain; each re-checks the caller first. */
   serial: <T>(caller: Caller, scope: DeviceScope | undefined, operation: () => Promise<T>) => Promise<T>
+  /** Serializes configuration changes in an explicit domain queue, independent of unrelated domains. */
+  serialIn: <T>(domain: SerialDomain, caller: Caller, scope: DeviceScope | undefined, operation: () => Promise<T>) => Promise<T>
   /**
    * Appends before the action takes effect. Privilege-granting actions fail with the audit; reducing ones (`tolerant`)
    * still proceed and the response says the record is missing. `true`: tolerant with no response to tell, as for a

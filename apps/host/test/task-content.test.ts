@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Message, TaskDetail } from '@latch-code/protocol'
 import { allApproval, allTaskContent, workApproval, workTaskContent } from '../src/task-content.ts'
+import { transcriptResponse } from '../src/transcript-page.ts'
 import { NativeReplay } from '../src/native-replay.ts'
 
 const secret = 'FILE_BODY_SENTINEL_4896'
@@ -31,6 +32,85 @@ const edit = (changes: Partial<Message> = {}): Message => ({
 })
 
 describe('restricted tool presentation', () => {
+  it('pages the current device projection including the earliest message, all metadata and surrogate boundaries', () => {
+    const older = 'a'.repeat(11_999) + '😀' + 'z'.repeat(40_000)
+    const original = source([{ id: 'first', role: 'user', text: older }, edit()])
+    original.liveReasoning = 'x'.repeat(1_050_000)
+    const page = (q: string, match?: string) =>
+      JSON.parse(transcriptResponse(original, workTaskContent, 'host', 4, new URLSearchParams(q), match))
+    // Live reasoning past what a phone decodes keeps its tail; the conversation itself comes whole.
+    const opened = page('')
+    expect(opened.bodyFormat).toBeUndefined()
+    expect(opened.messages.map((message: Message) => message.id)).toEqual(['first', 'edit-1'])
+    expect(opened.messageWindow).toEqual({ start: 0, total: 2, clipped: ['liveReasoning'] })
+    expect(opened.liveReasoning.length).toBeLessThan(131_072)
+    expect(page('row=1')).toMatchObject({ index: 1, count: 2, role: 'tool', messageId: 'edit-1', bodyFormat: 'transcript-v1' })
+    const initial = page('row=0')
+    const value = [initial.text]
+    for (let i = 1; i < initial.parts; i++) value.push(page('row=0&part=' + i, '"' + initial.version + '"').text)
+    expect(value.join('')).toBe(older)
+    expect(value[0]).toMatch(/😀$/u)
+    expect(page('row=1&fields=details').text).not.toContain(secret)
+    const state = page('row=state')
+    expect(state.parts).toBeGreaterThan(80)
+    expect(state.text).toContain('"summary"')
+    original.messages[0]!.text = 'b' + older.slice(1)
+    expect(() => page('row=0&part=1', '"' + initial.version + '"')).toThrow()
+    expect(() => page('row=0&part=1')).toThrow()
+    expect(() => page('row=0&part=123456')).toThrow()
+    expect(() => page('row=3')).toThrow()
+    original.messages[0]!.text = String.fromCharCode(0xd800) + older
+    const malformed = page('row=0')
+    expect(malformed.encoding).toBe('json-string')
+    expect(JSON.parse(malformed.text).charCodeAt(0)).toBe(0xd800)
+    original.messages[0]!.text = '�' + older
+    expect(() => page('row=0&part=1', '"' + malformed.version + '"')).toThrow()
+  })
+
+  it('opens a long session on its newest messages sized by what the device may see, and pages only what cannot fit', () => {
+    // 228 messages of file edits with 12 KB results and path-heavy replies: over 1 MiB, like an ordinary agent session.
+    const messages: Message[] = Array.from({ length: 228 }, (_, index) =>
+      index % 2
+        ? edit({ id: `edit-${index}`, tool: { ...edit().tool!, output: `${secret} ${'/'.repeat(4_000)}${'x'.repeat(8_000)}` } })
+        : { id: `reply-${index}`, role: 'assistant', text: `[file](file:///Users/me/project/src/${index}.ts) **done**` },
+    )
+    const original = source(messages)
+    const read = (project: (detail: TaskDetail) => TaskDetail, q = '') => {
+      const body = transcriptResponse(original, project, 'host', 7, new URLSearchParams(q), undefined)
+      return { body, value: JSON.parse(body) as TaskDetail & { bodyFormat?: string } }
+    }
+    const all = read(allTaskContent)
+    expect(all.value.bodyFormat).toBeUndefined()
+    expect(Buffer.byteLength(all.body)).toBeLessThanOrEqual(393_216)
+    expect(all.value.messages.at(-1)!.id).toBe('edit-227')
+    expect(all.value.messageWindow).toEqual({ start: 228 - all.value.messages.length, total: 228 })
+    expect(all.value.messages[0]!.id).toBe(messages[all.value.messageWindow!.start]!.id)
+    expect(all.value).toMatchObject({ sync: { instanceId: 'host', revision: 7 }, liveText: '', cursor: 9 })
+    // The edit results this device may not see do not count: it gets more of the newest messages, never hidden bytes.
+    const work = read(workTaskContent)
+    expect(work.body).not.toContain(secret)
+    expect(work.value.messageWindow?.start ?? 0).toBeLessThan(all.value.messageWindow!.start)
+    expect(work.value.messages.length).toBeGreaterThan(all.value.messages.length)
+    // Earlier messages keep their indices for the one-by-one reader.
+    const earlier = JSON.parse(
+      transcriptResponse(original, allTaskContent, 'host', 7, new URLSearchParams(`row=${all.value.messageWindow!.start - 1}`), undefined),
+    )
+    expect(earlier).toMatchObject({ bodyFormat: 'transcript-v1', index: all.value.messageWindow!.start - 1, count: 228 })
+    // Asked for directly, even a session that fits whole is marked as a window; a window never goes with a row.
+    const short = source(messages.slice(-4))
+    const tail = JSON.parse(transcriptResponse(short, allTaskContent, 'host', 7, new URLSearchParams('window=tail'), undefined))
+    expect(tail.messages).toHaveLength(4)
+    expect(tail.messageWindow).toEqual({ start: 0, total: 4 })
+    expect(() => transcriptResponse(short, allTaskContent, 'host', 7, new URLSearchParams('window=tail&row=1'), undefined)).toThrow()
+    expect(() => transcriptResponse(short, allTaskContent, 'host', 7, new URLSearchParams('window=head'), undefined)).toThrow()
+    // A single newest message too large to show comes as a clipped stand-in, still a conversation one can reply in.
+    const huge = source([...messages.slice(0, 3), { id: 'huge', role: 'assistant', text: '字'.repeat(400_000) + '末', createdAt: 'then' }])
+    const clipped = JSON.parse(transcriptResponse(huge, allTaskContent, 'host', 7, new URLSearchParams(), undefined)) as TaskDetail
+    expect(clipped.messageWindow).toEqual({ start: 0, total: 4 })
+    expect(clipped.messages.at(-1)).toMatchObject({ id: 'huge', role: 'assistant', createdAt: 'then', clipped: ['text'] })
+    expect(clipped.messages.at(-1)!.text).toMatch(/^字+\n\n…\n\n字+末$/u)
+  })
+
   it('shows a call named as simulator input with its real arguments unless they have the tool’s exact shape', () => {
     const approval = (args: Record<string, unknown>) => ({
       id: 'approval-1',

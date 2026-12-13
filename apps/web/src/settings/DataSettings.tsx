@@ -25,7 +25,9 @@ import { api, errorMessage, MessageError, newRequestId } from '../core/api.ts'
 import { folderNotice, useFolderExport } from '../agents/AgentDeleteDialog.tsx'
 import { shellFolders } from '../core/shell.ts'
 import { absoluteTime, formatSize, relativeTime } from '../format.ts'
-import { Loading, MiddleEllipsis, NavRow, SettingsGroup, SettingsRow } from './common.tsx'
+import { Loading, MiddleEllipsis, NavRow, SettingsGroup, SettingsRow, SkeletonRows } from './common.tsx'
+import { readDenied } from './modelSettingsReads.ts'
+import { useSectionRead } from './sectionMemory.ts'
 import { SettingsPages } from './navigation.tsx'
 import { auditActionLabel, auditKindLabel } from './auditCopy.ts'
 import { currentLocale, defineCopy, formatNumber, plural, useLocale } from '../core/i18n.ts'
@@ -56,7 +58,7 @@ const COPY = defineCopy(
     chooseLocation: '选择位置…',
     exportStructure: '在你选择的文件夹里新建「Latch 导出」文件夹，写入：',
     exportSessions: '会话：你和 Agent 说的话，Markdown 与 JSON 各一份；工具只写名称与状态',
-    exportAgents: '我的 Agent 与「通用」：指令与记忆',
+    exportAgents: '我的 Agent：指令与记忆',
     exportTasks: '待办与讨论',
     exportSettings: '设置里的数据：外观、提示模板、项目与文件夹',
     exportManifest: 'manifest.json：写了哪些文件',
@@ -125,7 +127,7 @@ const COPY = defineCopy(
     chooseLocation: 'Choose location…',
     exportStructure: 'The export creates a folder named “Latch 导出” in the location you choose. It contains:',
     exportSessions: 'Conversations with Agents in Markdown and JSON. Tools are listed by name and status.',
-    exportAgents: 'Instructions and memory for My Agents and General.',
+    exportAgents: 'Instructions and memory for My Agents.',
     exportTasks: 'Tasks and their discussions.',
     exportSettings: 'Appearance, prompt templates, projects and folders.',
     exportManifest: 'A manifest.json that lists the exported files.',
@@ -211,7 +213,7 @@ function sizeText(kind: DataInventory['kinds'][number]): string | undefined {
 }
 
 function DataMain({ onAudit }: { onAudit: () => void }) {
-  const [inventory, setInventory] = useState<DataInventory | null>(null)
+  const [inventory, setInventory] = useSectionRead('data')
   const [error, setError] = useState('')
   const [counting, setCounting] = useState(false)
   const folders = shellFolders()
@@ -222,10 +224,11 @@ function DataMain({ onAudit }: { onAudit: () => void }) {
       setError('')
     } catch (cause) {
       setError(errorMessage(cause))
+      if (readDenied(cause)) setInventory(null)
     } finally {
       setCounting(false)
     }
-  }, [])
+  }, [setInventory])
   useEffect(() => {
     let live = true
     void api<DataInventory>('data')
@@ -236,13 +239,15 @@ function DataMain({ onAudit }: { onAudit: () => void }) {
         if (!view.sizedAt) void count()
       })
       .catch((cause: unknown) => {
-        if (live) setError(errorMessage(cause))
+        if (!live) return
+        setError(errorMessage(cause))
+        if (readDenied(cause)) setInventory(null)
       })
     return () => {
       live = false
     }
-  }, [count])
-  if (!inventory) return error ? <InlineNotice tone="error">{error}</InlineNotice> : <Loading />
+  }, [count, setInventory])
+  if (!inventory && error) return <InlineNotice tone="error">{error}</InlineNotice>
   return (
     <div className="data-settings">
       <SettingsGroup
@@ -252,7 +257,7 @@ function DataMain({ onAudit }: { onAudit: () => void }) {
             <span className="data-sized">
               <Spinner size={12} /> {COPY.calculating}
             </span>
-          ) : inventory.sizedAt ? (
+          ) : inventory?.sizedAt ? (
             <span className="data-sized">
               <span title={absoluteTime(Date.parse(inventory.sizedAt))}>{COPY.tallyAt(relativeTime(inventory.sizedAt))}</span>
               <Button size="xs" variant="ghost" onClick={() => void count()}>
@@ -261,41 +266,51 @@ function DataMain({ onAudit }: { onAudit: () => void }) {
             </span>
           ) : undefined
         }>
-        <SettingsRow
-          className="data-location"
-          title={COPY.dataDirectory}
-          description={<MiddleEllipsis text={inventory.dataDir} />}
-          trailing={
-            folders?.revealData ? (
-              <Button size="sm" variant="outline" onClick={() => void folders.revealData?.()}>
-                {COPY.reveal}
-              </Button>
-            ) : undefined
-          }
-        />
-        {inventory.kinds.map(kind => (
-          <SettingsRow
-            key={kind.id}
-            className="data-kind"
-            title={<Hint label={KIND_COPY[kind.id] ?? kind.label}>{kind.entries.join(currentLocale() === 'zh-CN' ? '、' : ', ')}</Hint>}
-            description={kind.retention}
-            trailing={sizeText(kind) !== undefined ? <span className="data-size">{sizeText(kind)}</span> : undefined}
-          />
-        ))}
+        {inventory ? (
+          <>
+            <SettingsRow
+              className="data-location"
+              title={COPY.dataDirectory}
+              description={<MiddleEllipsis text={inventory.dataDir} />}
+              trailing={
+                folders?.revealData ? (
+                  <Button size="sm" variant="outline" onClick={() => void folders.revealData?.()}>
+                    {COPY.reveal}
+                  </Button>
+                ) : undefined
+              }
+            />
+            {inventory.kinds.map(kind => (
+              <SettingsRow
+                key={kind.id}
+                className="data-kind"
+                title={<Hint label={KIND_COPY[kind.id] ?? kind.label}>{kind.entries.join(currentLocale() === 'zh-CN' ? '、' : ', ')}</Hint>}
+                description={kind.retention}
+                trailing={sizeText(kind) !== undefined ? <span className="data-size">{sizeText(kind)}</span> : undefined}
+              />
+            ))}
+          </>
+        ) : (
+          <SkeletonRows count={5} />
+        )}
       </SettingsGroup>
-      <SettingsGroup title={COPY.outsideDataDirectory}>
-        {inventory.elsewhere.map(place => (
-          <SettingsRow
-            key={place.label}
-            title={place.label}
-            description={place.retention}
-            trailing={<MiddleEllipsis className="data-where" text={place.where} />}
-          />
-        ))}
-      </SettingsGroup>
-      <div className="settings-note">
-        <Hint label={COPY.external}>{COPY.externalData}</Hint>
-      </div>
+      {inventory && (
+        <>
+          <SettingsGroup title={COPY.outsideDataDirectory}>
+            {inventory.elsewhere.map(place => (
+              <SettingsRow
+                key={place.label}
+                title={place.label}
+                description={place.retention}
+                trailing={<MiddleEllipsis className="data-where" text={place.where} />}
+              />
+            ))}
+          </SettingsGroup>
+          <div className="settings-note">
+            <Hint label={COPY.external}>{COPY.externalData}</Hint>
+          </div>
+        </>
+      )}
       <LeftoverFolders />
       <SettingsGroup title={COPY.recordsAndExport}>
         <NavRow title={COPY.audit} description={COPY.auditHint} onClick={onAudit} />
@@ -586,8 +601,12 @@ export function AuditView() {
   const [next, setNext] = useState<number | undefined>()
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
+  const requestRef = useRef<AbortController | null>(null)
   const load = useCallback(
     async (before?: number) => {
+      requestRef.current?.abort()
+      const controller = new AbortController()
+      requestRef.current = controller
       setLoading(true)
       const params = new URLSearchParams()
       if (before !== undefined) params.set('before', String(before))
@@ -596,21 +615,25 @@ export function AuditView() {
       if (actor) params.set('actor', actor)
       if (kind) params.set('kind', kind)
       try {
-        const page = await api<AuditPage>(`audit/records?${params.toString()}`)
+        const page = await api<AuditPage>(`audit/records?${params.toString()}`, { signal: controller.signal })
+        if (controller.signal.aborted) return
         setEntries(previous => (before === undefined ? page.entries : [...(previous ?? []), ...page.entries]))
         setActors(page.actors)
         setNext(page.next)
         setError('')
       } catch (cause) {
-        setError(errorMessage(cause))
+        if (!controller.signal.aborted) setError(errorMessage(cause))
       } finally {
-        setLoading(false)
+        if (!controller.signal.aborted) setLoading(false)
       }
     },
     [span, actor, kind],
   )
   useEffect(() => {
     void load()
+    return () => {
+      requestRef.current?.abort()
+    }
   }, [load])
   const actorLabel =
     actor === ''
@@ -677,7 +700,7 @@ export function AuditView() {
       ) : entries.length === 0 ? (
         <p className="audit-empty">{COPY.noMatches}</p>
       ) : (
-        <ol className="audit-list" aria-label={COPY.audit}>
+        <ol className="audit-list" aria-label={COPY.audit} aria-busy={loading || undefined}>
           {entries.map(entry => (
             <AuditRow key={entry.seq} entry={entry} />
           ))}

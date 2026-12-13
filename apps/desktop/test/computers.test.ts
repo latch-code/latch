@@ -15,20 +15,34 @@ import { startTestHost, type TestHost } from './helpers/host.ts'
 
 const require = createRequire(import.meta.url)
 
+type Binding = { kind?: 'https'; origin: string; certificate: string } | { kind: 'ssh'; sshTarget: string; origin: string }
+
 interface Store {
   hostId: string
   file: string
   current(): { deviceId: string; credential: string } | undefined
-  commit(input: { key: unknown; deviceId: string; credential: string; binding?: { origin: string; certificate: string } }): Promise<void>
-  binding(): { origin: string; certificate: string } | undefined
+  commit(input: { key: unknown; deviceId: string; credential: string; binding?: Binding }): Promise<void>
+  binding(): Binding | undefined
   clear(): Promise<void>
 }
 interface Exchange {
   request: { destroy(): void }
   response: { statusCode: number; headers: Record<string, unknown> }
 }
-type Init = { method?: string; path: string; headers?: Record<string, string>; body?: Buffer; timeoutMs?: number }
-type Send = (origin: string, init: Init) => Promise<Exchange>
+type Init = {
+  method?: string
+  path: string
+  headers?: Record<string, string>
+  body?: Buffer
+  bodyStream?: ReadableStream<Uint8Array>
+  bodyLimit?: number
+  timeoutMs?: number
+}
+type Send = ((origin: string, init: Init) => Promise<Exchange>) & { close?: () => void }
+interface SshTunnel {
+  connect(signal?: AbortSignal): Promise<string>
+  close(): void
+}
 interface RemoteProxy {
   acceptCertificate(options?: { compared?: boolean }): Promise<{ ok: boolean; reason?: string; certificate?: string }>
   handle(request: Request): Promise<Response>
@@ -36,7 +50,8 @@ interface RemoteProxy {
   probe(): Promise<{ state: string; name?: string; version?: string }>
   renew(): Promise<boolean>
   revokeSelf(): Promise<boolean>
-  state(): { verified: boolean; revoked: boolean }
+  state(): { verified: boolean; revoked: boolean; sockets: { active: number; idle: number; busy: number } }
+  close(): void
 }
 interface Enrolled {
   hostId: string
@@ -49,7 +64,9 @@ interface Enrolled {
 const remote = require('../src/remote-proxy.cjs') as {
   tlsOptions: (origin: string) => { ca: string[]; lookup?: unknown }
   httpsRequest: Send
+  createSshRequest(tunnel: SshTunnel): Send
   parseComputerLink(text: unknown): { origin: string; code: string } | undefined
+  parseSshTunnelLink(text: unknown): { origin: string; hostId: string; port: number; code: string } | undefined
   computerNameOf(name: unknown): string | undefined
   certificateProofText(hostId: string, nonce: string, certificate: string): string
   verifyCertificateProof(answer: unknown, hostId: string, nonce: string, certificate: string): boolean
@@ -59,14 +76,17 @@ const remote = require('../src/remote-proxy.cjs') as {
   enrollRemote(options: {
     link: { origin: string; code: string }
     name: string
+    key?: unknown
+    transport?: 'https' | 'ssh'
     request?: Send
     wait?: (ms: number) => Promise<void>
-    refuse?: (hostId: string) => string | undefined
+    refuse?: (hostId: string) => { code: string; message: string } | undefined
     onWaiting?: (state: { fingerprint: string }) => void
   }): Promise<Enrolled>
   createRemoteProxy(options: {
     hostId: string
     origin: string
+    kind?: 'https' | 'ssh'
     store: Store
     request?: Send
     onStatus?: (event: { kind: string }) => void
@@ -96,8 +116,13 @@ const computers = require('../src/computers.cjs') as {
   ): ((target: unknown, view: unknown) => boolean) & { seen(target: unknown, view: unknown): unknown }
   createComputers(options: Record<string, unknown>): {
     start(): Promise<void>
+    isListed(): boolean
+    whenListed(): Promise<unknown>
     view(options?: { full?: boolean }): { computers: Array<Record<string, unknown>>; adding?: unknown }
-    add(text: string): Promise<{ ok: boolean; hostId?: string; error?: string; message?: string }>
+    add(
+      text: string | undefined,
+      via?: { alias: string; read: (signal: AbortSignal) => Promise<string> },
+    ): Promise<{ ok: boolean; hostId?: string; error?: string; message?: string }>
     known(hostId: string): boolean
     remove(hostId: string): Promise<{ ok: boolean; revokedThere?: boolean; error?: string }>
     proxyFor(hostId: string): RemoteProxy | undefined
@@ -111,7 +136,11 @@ const computers = require('../src/computers.cjs') as {
     settled(): Promise<void>
   }
 }
+const ssh = require('../src/ssh-computers.cjs') as {
+  fetchInvitation(options: { alias: string; signal?: AbortSignal; sshPath: string }): Promise<string>
+}
 const credentials = require('../src/credentials.cjs') as {
+  generateDeviceKey(): { publicKey: string; fingerprint: string; sign(text: string): string; exportPem(): string }
   openCredentialStore(options: { directory: string; hostId: string; safeStorage: unknown }): Promise<Store>
 }
 const proxyModule = require('../src/proxy.cjs') as {
@@ -158,7 +187,18 @@ describe('computers.json', () => {
     expect(
       computers.parseComputers({
         version: 1,
-        computers: [record(HOST_A), { hostId: HOST_B, kind: 'local', name: 'studio', addedAt: '2026-11-12T08:00:00Z' }],
+        computers: [
+          record(HOST_A),
+          { hostId: HOST_B, kind: 'local', name: 'studio', addedAt: '2026-11-12T08:00:00Z' },
+          {
+            hostId: 'c'.repeat(52),
+            kind: 'ssh',
+            sshTarget: 'ubuntu@10.0.0.12:2222',
+            origin: `http://h-${'c'.repeat(52)}.localhost:4317`,
+            name: 'gpu-box',
+            addedAt: '2026-11-12T08:00:00Z',
+          },
+        ],
       }),
     ).toBeDefined()
     for (const bad of [
@@ -168,6 +208,38 @@ describe('computers.json', () => {
       { version: 1, computers: [{ ...record(HOST_A), origin: 'http://build-mini.example.ts.net' }] },
       { version: 1, computers: [{ ...record(HOST_A), origin: 'https://build-mini.example.ts.net/link/' }] },
       { version: 1, computers: [{ ...record(HOST_A), origin: undefined }] },
+      {
+        version: 1,
+        computers: [
+          { hostId: HOST_A, kind: 'ssh', origin: `http://h-${HOST_A}.localhost:4317`, name: 'x', addedAt: '2026-11-12T08:00:00Z' },
+        ],
+      },
+      {
+        version: 1,
+        computers: [
+          {
+            hostId: HOST_A,
+            kind: 'ssh',
+            sshTarget: '-oProxyCommand=x',
+            origin: `http://h-${HOST_A}.localhost:4317`,
+            name: 'x',
+            addedAt: '2026-11-12T08:00:00Z',
+          },
+        ],
+      },
+      {
+        version: 1,
+        computers: [
+          {
+            hostId: HOST_A,
+            kind: 'ssh',
+            sshTarget: 'ubuntu@10.0.0.12',
+            origin: `http://h-${HOST_B}.localhost:4317`,
+            name: 'x',
+            addedAt: '2026-11-12T08:00:00Z',
+          },
+        ],
+      },
       {
         version: 1,
         computers: [{ hostId: HOST_A, kind: 'local', origin: 'https://x.example', name: 'x', addedAt: '2026-11-12T08:00:00Z' }],
@@ -298,6 +370,21 @@ describe('computer links and the remote request policy', () => {
       undefined,
     ])
       expect(remote.parseComputerLink(bad), String(bad)).toBeUndefined()
+
+    expect(remote.parseSshTunnelLink(`http://h-${HOST_A}.localhost:4317/link/#pair=${code}`)).toEqual({
+      origin: `http://h-${HOST_A}.localhost:4317`,
+      hostId: HOST_A,
+      port: 4317,
+      code,
+    })
+    for (const bad of [
+      `https://h-${HOST_A}.localhost:4317/link/#pair=${code}`,
+      `http://127.0.0.1:4317/link/#pair=${code}`,
+      `http://h-${HOST_A}.localhost/link/#pair=${code}`,
+      `http://h-short.localhost:4317/link/#pair=${code}`,
+      `http://h-${HOST_A}.localhost:4317/other/#pair=${code}`,
+    ])
+      expect(remote.parseSshTunnelLink(bad), String(bad)).toBeUndefined()
   })
 
   it('drops the page cookies, credentials, origin and fetch metadata, and adds only the given cookie', () => {
@@ -587,6 +674,49 @@ describe('another computer’s Host over HTTPS', () => {
     expect(await page.text()).toContain('设置 › 电脑')
   })
 
+  it('returns 499 on caller abort without marking a healthy remote Host offline', async () => {
+    const { request: realRequest } = recorder()
+    const added = await addComputer(b, realRequest)
+    const statuses: string[] = []
+    let holdSnapshot = false
+    let holdAbort!: () => void
+    let abortObserved = false
+    const customRequest = (origin: string, opts: Init & { signal?: AbortSignal }) => {
+      if (holdSnapshot && opts.path.includes('/snapshot')) {
+        return new Promise<Exchange>((_resolve, reject) => {
+          holdAbort = () => reject(new Error('aborted'))
+          opts.signal?.addEventListener(
+            'abort',
+            () => {
+              abortObserved = true
+              reject(Object.assign(new Error('aborted'), { code: 'ABORT_ERR' }))
+            },
+            { once: true },
+          )
+        })
+      }
+      return realRequest(origin, opts)
+    }
+    const proxy = remote.createRemoteProxy({
+      hostId: b.host.hostId,
+      origin: added.origin,
+      store: added.store,
+      request: customRequest as never,
+      onStatus: event => statuses.push(event.kind),
+    })
+    expect((await proxy.probe()).state).toBe('online')
+    statuses.length = 0
+    holdSnapshot = true
+    const abort = new AbortController()
+    const pending = proxy.handle(new Request(`latch://h-${b.host.hostId}/link/api/snapshot`, { signal: abort.signal }))
+    await vi.waitFor(() => expect(holdAbort).toBeTypeOf('function'))
+    abort.abort()
+    const response = await pending
+    expect(response.status).toBe(499)
+    expect(abortObserved).toBe(true)
+    expect(statuses).not.toContain('offline')
+  })
+
   it('adds and removes through the registry: record, credential and partition go, and that Host revokes this device', async () => {
     const userData = await directory()
     const forgotten: string[] = []
@@ -616,7 +746,7 @@ describe('another computer’s Host over HTTPS', () => {
 
     // This Mac's own Host is never added as another computer.
     const own = await registry.add((await a.invite()).url)
-    expect(own).toMatchObject({ ok: false, error: 'computer-refused' })
+    expect(own).toMatchObject({ ok: false, error: 'computer-self' })
     expect(await registry.add('not a link')).toMatchObject({ ok: false, error: 'invalid-link' })
 
     const added = await registry.add((await b.invite()).url)
@@ -630,7 +760,7 @@ describe('another computer’s Host over HTTPS', () => {
     expect(view.computers[1]).toMatchObject({ hostId: b.host.hostId, local: false, state: 'online', origin: b.host.tlsOrigin })
     // Another computer's page gets no address.
     expect(registry.view().computers[1]).not.toHaveProperty('origin')
-    expect(await registry.add((await b.invite()).url)).toMatchObject({ ok: false, error: 'computer-refused' })
+    expect(await registry.add((await b.invite()).url)).toMatchObject({ ok: false, error: 'computer-added' })
     const credentialFile = join(userData, 'latch-devices', `${b.host.hostId}.json`)
     expect((await stat(credentialFile)).mode & 0o777).toBe(0o600)
 
@@ -649,6 +779,66 @@ describe('another computer’s Host over HTTPS', () => {
     expect(after).toHaveLength(before.length - 1)
     expect(before.filter(id => !after.includes(id))).toHaveLength(1)
     expect(changes.length).toBeGreaterThan(0)
+  })
+
+  it('adds a computer over SSH the way it adds a copied link: the link only passes through main', async () => {
+    const userData = await directory()
+    const logs: string[] = []
+    const registry = computers.createComputers({
+      directory: userData,
+      localHostId: a.host.hostId,
+      local: () => ({ name: 'studio', state: 'online' }),
+      openStore: (hostId: string) =>
+        credentials.openCredentialStore({ directory: join(userData, 'latch-devices'), hostId, safeStorage: fakeSafeStorage() }),
+      makeProxy: (input: { hostId: string; origin: string; store: Store; onStatus: (event: { kind: string }) => void }) =>
+        remote.createRemoteProxy(input),
+      enroll: (link: { origin: string; code: string }, hooks: Record<string, never>) =>
+        remote.enrollRemote({ link, name: 'studio 上的 Latch', wait: () => new Promise(done => setTimeout(done, 20)), ...hooks }),
+      parseLink: (text: string) => remote.parseComputerLink(text),
+      log: (line: string) => logs.push(line),
+    })
+    cleanups.push(async () => {
+      registry.stop()
+      await registry.settled()
+    })
+    await registry.start()
+    // A fake ssh that prints what B's `latch device invite --code-file` would have written.
+    const invitation = await b.invite()
+    const bin = await directory()
+    await writeFile(join(bin, 'link'), invitation.url, { mode: 0o600 })
+    await writeFile(join(bin, 'ssh'), `#!/bin/sh\ncat "${join(bin, 'link')}"\n`, { mode: 0o700 })
+    const views: unknown[] = []
+    const added = await registry.add(undefined, {
+      alias: 'build-mini',
+      read: signal => {
+        views.push(registry.view({ full: true }).adding)
+        return ssh.fetchInvitation({ alias: 'build-mini', signal, sshPath: join(bin, 'ssh') })
+      },
+    })
+    expect(added).toEqual({ ok: true, hostId: b.host.hostId })
+    expect(views).toEqual([{ stage: 'ssh', alias: 'build-mini' }])
+    expect(registry.view({ full: true }).computers[1]).toMatchObject({ hostId: b.host.hostId, state: 'online', origin: b.host.tlsOrigin })
+    // The same refusals as a copied link: B again, and this Mac itself.
+    await writeFile(join(bin, 'link'), (await b.invite()).url)
+    const again = await registry.add(undefined, {
+      alias: 'build-mini',
+      read: signal => ssh.fetchInvitation({ alias: 'build-mini', signal, sshPath: join(bin, 'ssh') }),
+    })
+    expect(again).toMatchObject({ ok: false, error: 'computer-added' })
+    const own = (await a.invite()).url
+    await writeFile(join(bin, 'link'), own)
+    expect(
+      await registry.add(undefined, {
+        alias: 'studio',
+        read: signal => ssh.fetchInvitation({ alias: 'studio', signal, sshPath: join(bin, 'ssh') }),
+      }),
+    ).toMatchObject({ ok: false, error: 'computer-self' })
+    const saved = await readFile(join(userData, 'computers.json'), 'utf8')
+    for (const code of [invitation.code, remote.parseComputerLink(own)!.code]) {
+      expect(saved).not.toContain(code)
+      expect(logs.join('\n')).not.toContain(code)
+    }
+    await registry.remove(b.host.hostId)
   })
 })
 
@@ -720,6 +910,73 @@ describe('names, opening windows and a list that cannot be saved', () => {
     expect(await readFile(join(userData, 'computers.json'), 'utf8')).toBe(before)
     registry.stop()
   })
+
+  it('adds and removes computers only once the saved list is read, so nothing saved is written over', async () => {
+    const userData = await directory()
+    const HOST_D = 'd'.repeat(52)
+    await computers.writeComputers(userData, [record(HOST_B)])
+    let unlock!: () => void
+    const keychain = new Promise<void>(done => (unlock = done))
+    const store = (hostId: string) => ({
+      hostId,
+      current: () => ({ deviceId: 'device', credential: 'ldc1.test' }),
+      binding: () => undefined,
+      commit: async () => {},
+      clear: async () => {},
+    })
+    const registry = computers.createComputers({
+      directory: userData,
+      localHostId: HOST_A,
+      local: () => ({ state: 'online' }),
+      // The saved computer's credential opens slowly, as a keychain may at the first start.
+      openStore: async (hostId: string) => {
+        if (hostId === HOST_B) await keychain
+        return store(hostId)
+      },
+      makeProxy: () => ({ probe: async () => ({ state: 'offline' }), revokeSelf: async () => true }),
+      enroll: async () => ({ hostId: HOST_D, key: {}, deviceId: 'device', credential: 'ldc1.test' }),
+      parseLink: (text: string) => remote.parseComputerLink(text),
+    })
+    cleanups.push(async () => {
+      registry.stop()
+      await registry.settled()
+    })
+    // The window is open and a person adds a computer before the list has been read.
+    const adding = registry.add(`https://mini.example.ts.net/link/#pair=lpi1-${'A'.repeat(26)}`)
+    // What main answers from the list (list, open, switch) waits for the same read: until then only this Mac is known.
+    const listed = registry.whenListed().then(() => registry.view().computers.map(item => item.hostId))
+    expect(registry.isListed()).toBe(false)
+    expect(registry.view().computers.map(item => item.hostId)).toEqual([HOST_A])
+    const starting = registry.start()
+    unlock()
+    await starting
+    expect(registry.isListed()).toBe(true)
+    expect(await listed).toEqual(expect.arrayContaining([HOST_A, HOST_B]))
+    expect(await adding).toEqual({ ok: true, hostId: HOST_D })
+    await registry.settled()
+    const saved = JSON.parse(await readFile(join(userData, 'computers.json'), 'utf8')) as { computers: Array<{ hostId: string }> }
+    expect(saved.computers.map(item => item.hostId).sort()).toEqual([HOST_B, HOST_D])
+
+    const later = computers.createComputers({
+      directory: userData,
+      localHostId: HOST_A,
+      local: () => ({ state: 'online' }),
+      openStore: async (hostId: string) => store(hostId),
+      makeProxy: () => ({ probe: async () => ({ state: 'offline' }), revokeSelf: async () => true }),
+      enroll: () => Promise.reject(new Error('not reached')),
+      parseLink: () => undefined,
+    })
+    cleanups.push(async () => {
+      later.stop()
+      await later.settled()
+    })
+    const removing = later.remove(HOST_B)
+    await later.start()
+    expect(await removing).toMatchObject({ ok: true })
+    await later.settled()
+    const left = JSON.parse(await readFile(join(userData, 'computers.json'), 'utf8')) as { computers: Array<{ hostId: string }> }
+    expect(left.computers.map(item => item.hostId)).toEqual([HOST_D])
+  })
 })
 
 async function freePort(): Promise<number> {
@@ -783,6 +1040,8 @@ describe('a computer bound to its certificate', () => {
       onStatus: event => statuses.push(event.kind),
     })
     expect((await proxy.probe()).state).toBe('online')
+    // The snapshot's connection, checked against the pin, is kept for the next read of this computer.
+    await vi.waitFor(() => expect(proxy.state().sockets).toMatchObject({ idle: 1, busy: 0 }))
 
     // Within the minute the hostId check is trusted, another server takes the address (a DNS or port swap) with a
     // certificate this Mac also trusts: the handshake ends before the request, so the credential never reaches it.
@@ -831,7 +1090,7 @@ describe('a computer bound to its certificate', () => {
     await new Promise<void>(done => impostor.listen(port, '127.0.0.1', done))
     expect((await proxy.probe()).state).toBe('cert-changed')
     expect(await proxy.acceptCertificate()).toMatchObject({ ok: false, reason: 'refused' })
-    expect(store.binding()?.certificate).toBe(enrolled.certificate)
+    expect((store.binding() as { certificate?: string } | undefined)?.certificate).toBe(enrolled.certificate)
     await stop(impostor)
 
     // An impostor that answers the proof with 404 does not downgrade it: refused as outdated, nothing pinned.
@@ -844,7 +1103,7 @@ describe('a computer bound to its certificate', () => {
     await new Promise<void>(done => silent.listen(port, '127.0.0.1', done))
     expect((await proxy.probe()).state).toBe('cert-changed')
     expect(await proxy.acceptCertificate()).toMatchObject({ ok: false, reason: 'outdated' })
-    expect(store.binding()?.certificate).toBe(enrolled.certificate)
+    expect((store.binding() as { certificate?: string } | undefined)?.certificate).toBe(enrolled.certificate)
     await stop(silent)
 
     // A relay with a trusted certificate of its own in front of the real Host: the Host proves the certificate it serves
@@ -874,7 +1133,7 @@ describe('a computer bound to its certificate', () => {
     await new Promise<void>(done => relay.listen(port, '127.0.0.1', done))
     expect((await proxy.probe()).state).toBe('cert-changed')
     expect(await proxy.acceptCertificate()).toMatchObject({ ok: false, reason: 'refused' })
-    expect(store.binding()?.certificate).toBe(enrolled.certificate)
+    expect((store.binding() as { certificate?: string } | undefined)?.certificate).toBe(enrolled.certificate)
     await stop(relay)
     await host.close()
     host = undefined
@@ -892,6 +1151,9 @@ describe('a computer bound to its certificate', () => {
     expect((await proxy.probe()).state).toBe('online')
     // Accepting is spent: nothing more to accept.
     expect(await proxy.acceptCertificate()).toMatchObject({ ok: false, reason: 'nothing' })
+    // A removed computer keeps no connection.
+    proxy.close()
+    expect(proxy.state().sockets).toMatchObject({ active: 0, idle: 0 })
   })
 
   it('never trusts a certificate on first sight, and takes the address from the encrypted record, not computers.json', async () => {
@@ -1018,6 +1280,455 @@ describe('a stalled handshake', () => {
     expect((failure as { code?: string }).code).toBe('ETIMEDOUT')
     // No further timer advances: request expiry itself must close the live TLS connection.
     await closed
+  })
+})
+
+describe('kept connections to another computer', () => {
+  interface Pool {
+    retire(): void
+    drop(): void
+    close(): void
+    sockets(): { active: number; idle: number; busy: number }
+  }
+  type PooledInit = Init & { pin?: string; pool?: Pool; signal?: AbortSignal }
+  const pooled = remote as unknown as {
+    createConnectionPool(options?: { maxSockets?: number; idleMs?: number }): Pool
+    httpsRequest(origin: string, init: PooledInit): Promise<Exchange & { certificate?: string }>
+  }
+  const read = async (exchange: Exchange) => {
+    const response = exchange.response as unknown as Readable
+    const chunks: Buffer[] = []
+    for await (const chunk of response) chunks.push(chunk as Buffer)
+    return Buffer.concat(chunks).toString('utf8')
+  }
+
+  /** An HTTPS server for the test certificate that counts its TLS connections and what each request asked. */
+  async function server(handle?: (req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse) => void) {
+    const root = await directory()
+    const tls = await makeTestTls(join(root, 'tls'))
+    const seen: Array<{ method: string; url: string; connection: number }> = []
+    let connections = 0
+    const numbers = new WeakMap<object, number>()
+    const https = createHttpsServer({ cert: await readFile(tls.certPath), key: await readFile(tls.keyPath) }, (req, res) => {
+      seen.push({ method: req.method ?? '', url: req.url ?? '', connection: numbers.get(req.socket) ?? 0 })
+      if (handle) handle(req, res)
+      else res.end('ok')
+    })
+    https.on('secureConnection', socket => {
+      connections += 1
+      numbers.set(socket, connections)
+    })
+    await new Promise<void>(done => https.listen(0, '127.0.0.1', done))
+    const { port } = https.address() as AddressInfo
+    const original = remote.tlsOptions
+    remote.tlsOptions = () => ({ ca: [tls.ca], lookup: localhostLookup })
+    cleanups.push(async () => {
+      remote.tlsOptions = original
+      https.closeAllConnections()
+      await new Promise<void>(done => https.close(() => done()))
+    })
+    const origin = `https://${tls.hostname}:${port}`
+    const pin = (await pooled.httpsRequest(origin, { path: '/pin' }).then(async answer => (await read(answer), answer.certificate)))!
+    seen.length = 0
+    return { origin, pin, seen, connections: () => connections, numbers }
+  }
+
+  it('reuses one checked connection for a computer’s pinned reads, and never one of another computer', async () => {
+    const test = await server()
+    const pool = pooled.createConnectionPool()
+    const before = test.connections()
+    for (const path of ['/a', '/b', '/c']) {
+      const answer = await pooled.httpsRequest(test.origin, { path, pin: test.pin, pool })
+      expect(answer.certificate).toBe(test.pin)
+      expect(await read(answer)).toBe('ok')
+      await new Promise(done => setImmediate(done))
+    }
+    expect(test.connections() - before).toBe(1)
+    expect(pool.sockets()).toMatchObject({ idle: 1, busy: 0 })
+    // Another computer's pool shares nothing, even at the same address.
+    const other = pooled.createConnectionPool()
+    await read(await pooled.httpsRequest(test.origin, { path: '/d', pin: test.pin, pool: other }))
+    expect(test.connections() - before).toBe(2)
+    // JSON writes reuse the warm pool, while event streams and streamed request bodies take a connection of their own.
+    await read(await pooled.httpsRequest(test.origin, { method: 'POST', path: '/f', pin: test.pin, pool, body: Buffer.from('{}') }))
+    expect(test.connections() - before).toBe(2)
+    expect(test.seen.find(item => item.url === '/f')?.connection).toBe(test.seen.find(item => item.url === '/a')?.connection)
+    await read(await pooled.httpsRequest(test.origin, { path: '/e', pin: test.pin, pool, headers: { accept: 'text/event-stream' } }))
+    await read(
+      await pooled.httpsRequest(test.origin, {
+        method: 'POST',
+        path: '/g',
+        pin: test.pin,
+        pool,
+        bodyLimit: 1024,
+        bodyStream: Readable.toWeb(Readable.from([Buffer.from('{}')])) as ReadableStream<Uint8Array>,
+      }),
+    )
+    expect(test.connections() - before).toBe(4)
+    expect(new Set(test.seen.map(item => item.connection)).size).toBe(4)
+    pool.close()
+    other.close()
+  })
+
+  it('checks the pin on every new connection before writing, and drops kept ones on retire, drop and close', async () => {
+    const test = await server()
+    const pool = pooled.createConnectionPool()
+    await read(await pooled.httpsRequest(test.origin, { path: '/a', pin: test.pin, pool }))
+    await new Promise(done => setImmediate(done))
+    expect(pool.sockets().idle).toBe(1)
+    // Another pin is never served by a connection that showed this one, and its own connection ends before a request.
+    const wrong = Array.from({ length: 32 }, () => 'AB').join(':')
+    const failure = await pooled.httpsRequest(test.origin, { path: '/secret', pin: wrong, pool }).catch((error: unknown) => error)
+    expect((failure as { code?: string }).code).toBe('ERR_LATCH_CERTIFICATE_CHANGED')
+    expect(test.seen.map(item => item.url)).toEqual(['/a'])
+    pool.retire()
+    expect(pool.sockets()).toMatchObject({ idle: 0, active: 0 })
+    const before = test.connections()
+    await read(await pooled.httpsRequest(test.origin, { path: '/b', pin: test.pin, pool }))
+    expect(test.connections() - before).toBe(1)
+    await new Promise(done => setImmediate(done))
+    pool.drop()
+    await read(await pooled.httpsRequest(test.origin, { path: '/c', pin: test.pin, pool }))
+    expect(test.connections() - before).toBe(2)
+    pool.close()
+    await read(await pooled.httpsRequest(test.origin, { path: '/d', pin: test.pin, pool }))
+    await read(await pooled.httpsRequest(test.origin, { path: '/e', pin: test.pin, pool }))
+    expect(test.connections() - before).toBe(4)
+    expect(pool.sockets()).toEqual({ active: 0, idle: 0, busy: 0 })
+  })
+
+  it('lets a retired connection finish the response under way before it closes', async () => {
+    let release!: () => void
+    const held = new Promise<void>(resolve => (release = resolve))
+    const test = await server((req, res) => {
+      if (req.url !== '/slow') return void res.end('ok')
+      res.writeHead(200)
+      res.flushHeaders()
+      void held.then(() => res.end('late'))
+    })
+    const pool = pooled.createConnectionPool()
+    const slow = await pooled.httpsRequest(test.origin, { path: '/slow', pin: test.pin, pool })
+    pool.retire()
+    release()
+    expect(await read(slow)).toBe('late')
+    await new Promise(done => setImmediate(done))
+    expect(pool.sockets()).toMatchObject({ idle: 0, active: 0 })
+  })
+
+  it('sends a request beyond the limit over a connection of its own rather than waiting, and keeps at most the limit', async () => {
+    let release!: () => void
+    const held = new Promise<void>(resolve => (release = resolve))
+    const test = await server((req, res) => (req.url === '/pin' ? res.end('ok') : void held.then(() => res.end('ok'))))
+    const pool = pooled.createConnectionPool({ maxSockets: 2 })
+    const answers = Promise.all(['/1', '/2', '/3'].map(path => pooled.httpsRequest(test.origin, { path, pin: test.pin, pool })))
+    // All three reach the Host while the first two hold the pool's connections.
+    await vi.waitFor(() => expect(test.seen).toHaveLength(3))
+    expect(pool.sockets().busy).toBe(2)
+    release()
+    for (const answer of await answers) expect(await read(answer)).toBe('ok')
+    await vi.waitFor(() => expect(pool.sockets()).toMatchObject({ busy: 0, idle: 2 }))
+    pool.close()
+  })
+
+  it('sends a read once more over a new connection when the Host closed the kept one as it was picked, but never replays a write', async () => {
+    const served = new WeakSet<object>()
+    const test = await server((req, res) => {
+      if (served.has(req.socket)) {
+        req.socket.destroy()
+        return
+      }
+      served.add(req.socket)
+      res.end('ok')
+    })
+    const pool = pooled.createConnectionPool()
+    await read(await pooled.httpsRequest(test.origin, { path: '/a', pin: test.pin, pool }))
+    await new Promise(done => setImmediate(done))
+    const before = test.connections()
+    expect(await read(await pooled.httpsRequest(test.origin, { path: '/b', pin: test.pin, pool }))).toBe('ok')
+    expect(test.connections() - before).toBe(1)
+    expect(test.seen.filter(item => item.url === '/b')).toHaveLength(2)
+    // Put a fresh served connection back in the pool, then verify a POST write is never replayed when it resets.
+    expect(await read(await pooled.httpsRequest(test.origin, { path: '/c', pin: test.pin, pool }))).toBe('ok')
+    await new Promise(done => setImmediate(done))
+    await expect(
+      pooled.httpsRequest(test.origin, { method: 'POST', path: '/write', pin: test.pin, pool, body: Buffer.from('{}') }),
+    ).rejects.toThrow()
+    expect(test.seen.filter(item => item.url === '/write').length).toBeLessThanOrEqual(1)
+    pool.close()
+  })
+})
+
+describe('another computer’s Host over an SSH tunnel without HTTPS', () => {
+  /** A local Unix domain socket forwarding to `127.0.0.1:remotePort`, just like `ssh -L <sock>:127.0.0.1:<port>`. */
+  async function unixForwarder(remotePort: number): Promise<SshTunnel> {
+    const { connect } = await import('node:net')
+    const socketPath = join(await directory(), 't.sock')
+    const server = createNetServer(client => {
+      const upstream = connect({ host: '127.0.0.1', port: remotePort })
+      client.pipe(upstream)
+      upstream.pipe(client)
+      client.on('error', () => upstream.destroy())
+      upstream.on('error', () => client.destroy())
+    })
+    await new Promise<void>(done => server.listen(socketPath, done))
+    const stop = () =>
+      new Promise<void>(done => {
+        server.close(() => done())
+      })
+    cleanups.push(stop)
+    return {
+      connect: async () => socketPath,
+      close: () => {
+        void stop()
+      },
+    }
+  }
+
+  it('pairs in one step without HTTPS or a remote confirmation, grants dataScope all, and keeps remote device isolation', async () => {
+    const linux = await startTestHost()
+    cleanups.push(() => linux.close())
+    expect(linux.host.tlsOrigin).toBeUndefined()
+    const key = credentials.generateDeviceKey()
+    const pairedRes = await linux.raw('unix', 'api/pairings', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        target: 'ssh',
+        publicKey: key.publicKey,
+        scopes: ['view', 'run', 'approve:standard', 'approve:elevated'],
+      }),
+    })
+    expect(pairedRes.status).toBe(201)
+    const paired = (await pairedRes.json()) as {
+      invitation: { url: string; code: string }
+      sshTunnelInvitation?: { url: string; code: string }
+    }
+    expect(paired.sshTunnelInvitation).toBeUndefined()
+    const link = remote.parseSshTunnelLink(paired.invitation.url)!
+    expect(link).toMatchObject({ hostId: linux.host.hostId, origin: linux.host.loopbackOrigin })
+
+    const tunnel = await unixForwarder(link.port)
+    const request = remote.createSshRequest(tunnel)
+    let waited = false
+    const enrolled = await remote.enrollRemote({
+      link,
+      name: 'studio 上的 Latch',
+      key,
+      transport: 'ssh',
+      request,
+      onWaiting: () => {
+        waited = true
+      },
+    })
+    expect(waited).toBe(false)
+    expect(enrolled.hostId).toBe(linux.host.hostId)
+
+    const safeStorage = fakeSafeStorage()
+    const storeDir = await directory()
+    const store = await credentials.openCredentialStore({
+      directory: storeDir,
+      hostId: enrolled.hostId,
+      safeStorage,
+    })
+    await store.commit({
+      ...enrolled,
+      binding: { kind: 'ssh', sshTarget: 'ubuntu@10.0.0.12:2222', origin: link.origin },
+    })
+    const reopened = await credentials.openCredentialStore({
+      directory: storeDir,
+      hostId: enrolled.hostId,
+      safeStorage,
+    })
+    expect(reopened.binding()).toEqual({
+      kind: 'ssh',
+      sshTarget: 'ubuntu@10.0.0.12:2222',
+      origin: link.origin,
+    })
+
+    const proxy = remote.createRemoteProxy({
+      hostId: linux.host.hostId,
+      origin: link.origin,
+      kind: 'ssh',
+      store: reopened,
+      request,
+    })
+    cleanups.push(async () => proxy.close())
+    const snapRes = await proxy.handle(new Request(`latch://h-${linux.host.hostId}/link/api/snapshot`))
+    expect(snapRes.status).toBe(200)
+    const snap = (await snapRes.json()) as { device: { id: string; dataScope: string; scopes: string[] } }
+    expect(snap.device).toMatchObject({
+      id: enrolled.deviceId,
+      dataScope: 'all',
+      scopes: ['view', 'run', 'approve:standard', 'approve:elevated'],
+    })
+    expect((await proxy.probe()).state).toBe('online')
+    expect(await proxy.renew()).toBe(true)
+
+    // Tunneling to loopback-tcp never grants host.sock privileges.
+    for (const [method, path] of [
+      ['POST', 'pairings'],
+      ['POST', 'folder-grants'],
+      ['POST', 'host/state'],
+      ['GET', 'presence/pending'],
+      ['POST', 'presence/decide'],
+    ]) {
+      const response = await proxy.handle(
+        new Request(`latch://h-${linux.host.hostId}/link/api/${path}`, {
+          method,
+          ...(method === 'POST' ? { headers: { 'content-type': 'application/json' }, body: '{}' } : {}),
+        }),
+      )
+      expect([403, 404]).toContain(response.status)
+    }
+
+    // Without an encrypted SSH binding in the credential store, passing `kind: 'ssh'` (e.g. from a tampered computers.json)
+    // fails closed and never sends the credential over unpinned HTTP.
+    const unboundStore = await credentials.openCredentialStore({
+      directory: await directory(),
+      hostId: enrolled.hostId,
+      safeStorage,
+    })
+    await unboundStore.commit({ key: enrolled.key, deviceId: enrolled.deviceId, credential: enrolled.credential })
+    let leakedCookie = false
+    const unpinnedProxy = remote.createRemoteProxy({
+      hostId: linux.host.hostId,
+      origin: link.origin,
+      kind: 'ssh',
+      store: unboundStore,
+      request: (origin, init) => {
+        if (init.headers?.cookie) leakedCookie = true
+        return request(origin, init)
+      },
+    })
+    cleanups.push(async () => unpinnedProxy.close())
+    expect((await unpinnedProxy.probe()).state).toBe('cert-error')
+    expect(leakedCookie).toBe(false)
+
+    expect(await proxy.revokeSelf()).toBe(true)
+  })
+
+  it('falls back from unreachable or untrusted HTTPS to the SSH tunnel and invalidates the sibling TLS invitation', async () => {
+    const local = await startTestHost()
+    const remoteHost = await startTestHost({ tls: true })
+    cleanups.push(async () => {
+      await Promise.all([local.close(), remoteHost.close()])
+    })
+    const key = credentials.generateDeviceKey()
+    let paired!: {
+      invitation: { url: string; code: string }
+      sshTunnelInvitation: { url: string; code: string }
+    }
+    const tunnels = new Map<number, Send>()
+    const getTunnelRequest = async (remotePort: number) => {
+      let existing = tunnels.get(remotePort)
+      if (!existing) {
+        const tunnel = await unixForwarder(remotePort)
+        existing = remote.createSshRequest({
+          connect: signal => tunnel.connect(signal),
+          close: () => {},
+        })
+        tunnels.set(remotePort, existing)
+      }
+      return existing
+    }
+
+    // Pre-open the forwarder for remoteHost's loopback port so synchronous `openTunnel` can return a Send immediately.
+    const loopbackPort = Number(new URL(remoteHost.host.loopbackOrigin).port)
+    const sshRequest = await getTunnelRequest(loopbackPort)
+
+    const userData = await directory()
+    const registry = computers.createComputers({
+      directory: userData,
+      localHostId: local.host.hostId,
+      local: () => ({ name: 'studio', state: 'online' }),
+      openStore: (hostId: string) =>
+        credentials.openCredentialStore({ directory: join(userData, 'latch-devices'), hostId, safeStorage: fakeSafeStorage() }),
+      makeProxy: (input: {
+        hostId: string
+        origin: string
+        kind?: 'https' | 'ssh'
+        store: Store
+        onStatus: (event: { kind: string }) => void
+      }) =>
+        remote.createRemoteProxy({
+          ...input,
+          ...(input.kind === 'ssh' ? { request: sshRequest } : {}),
+        }),
+      enroll: (
+        link: { origin: string; code: string },
+        hooks: {
+          key?: unknown
+          transport?: 'https' | 'ssh'
+          request?: Send
+          onWaiting?: (state: { fingerprint: string }) => void
+        },
+      ) =>
+        remote.enrollRemote({
+          link,
+          name: 'studio 上的 Latch',
+          ...hooks,
+        }),
+      parseLink: (text: string) => remote.parseComputerLink(text),
+    })
+    cleanups.push(async () => {
+      registry.stop()
+      await registry.settled()
+    })
+    await registry.start()
+    const added = await registry.add(undefined, {
+      sshTarget: 'ubuntu@10.0.0.12:2222',
+      generateKey: () => key,
+      parseTunnelLink: (text: string) => remote.parseSshTunnelLink(text),
+      openTunnel: () => sshRequest,
+      read: async (_signal: AbortSignal, publicKey?: string) => {
+        const pairedRes = await remoteHost.raw('unix', 'api/pairings', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            target: 'ssh',
+            publicKey,
+            scopes: ['view', 'run', 'approve:standard', 'approve:elevated'],
+          }),
+        })
+        paired = (await pairedRes.json()) as typeof paired
+        return { primary: paired.invitation.url, tunnel: paired.sshTunnelInvitation.url }
+      },
+    } as never)
+    expect(added).toEqual({ ok: true, hostId: remoteHost.host.hostId })
+    await registry.settled()
+    const saved = JSON.parse(await readFile(join(userData, 'computers.json'), 'utf8')) as {
+      computers: Array<Record<string, unknown>>
+    }
+    expect(saved.computers[0]).toMatchObject({
+      hostId: remoteHost.host.hostId,
+      kind: 'ssh',
+      sshTarget: 'ubuntu@10.0.0.12:2222',
+      origin: remoteHost.host.loopbackOrigin,
+    })
+    expect(registry.view({ full: true }).computers[1]).toMatchObject({
+      hostId: remoteHost.host.hostId,
+      state: 'online',
+      sshTarget: 'ubuntu@10.0.0.12:2222',
+    })
+    expect(registry.view({ full: true }).computers[1]).not.toHaveProperty('origin')
+    // Remote computer windows never learn sshTarget or origin.
+    expect(registry.view().computers[1]).not.toHaveProperty('sshTarget')
+    expect(registry.view().computers[1]).not.toHaveProperty('origin')
+
+    // Spending the SSH tunnel invitation atomically consumed the sibling HTTPS invitation too.
+    const original = remote.tlsOptions
+    remote.tlsOptions = () => ({ ca: [remoteHost.tlsCa!], lookup: localhostLookup })
+    try {
+      await expect(
+        remote.enrollRemote({
+          link: remote.parseComputerLink(paired.invitation.url)!,
+          name: 'replay',
+        }),
+      ).rejects.toMatchObject({ code: 'invitation-invalid' })
+    } finally {
+      remote.tlsOptions = original
+    }
+    await registry.remove(remoteHost.host.hostId)
   })
 })
 

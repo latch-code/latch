@@ -14,9 +14,18 @@ import {
   type Bridge,
   type FileTrackingInput,
   type FileTrackingResult,
+  type WorkProposalInput,
 } from '@latch-code/sdk'
-import { APPROVAL_OPTIONS, HIGH_RISK_APPROVAL_OPTIONS, createRuntime, createSnapshotStore, type RuntimeState } from '@latch-code/core'
+import {
+  APPROVAL_OPTIONS,
+  HIGH_RISK_APPROVAL_OPTIONS,
+  createRuntime,
+  createSnapshotStore,
+  SNAPSHOT_STORE_DIRECTORY,
+  type RuntimeState,
+} from '@latch-code/core'
 import { standardHarnessDriver } from '@latch-code/host/plugins/standard'
+import { storedRuntime, storedRuntimeText } from './helpers/snapshot.ts'
 
 const cleanups: Array<() => Promise<void>> = []
 afterEach(async () => {
@@ -95,6 +104,277 @@ async function waitStatus(bridge: Bridge, id: string, status: string) {
 }
 
 describe('independent harness runtime', () => {
+  it('hands the Host every item of one split with its size and originating user message', async () => {
+    const dataDir = await directory()
+    const proposed = vi.fn<(input: WorkProposalInput) => Promise<void>>(async () => {})
+    const items = [
+      { name: 'API', title: 'Add routes', prompt: 'Implement the routes.', specialist: 's2' },
+      { name: 'Tests', title: 'Add tests', prompt: 'Test the route behavior.', after: ['API'] },
+    ]
+    const provider: ModelProvider = {
+      ...textProvider(),
+      async *stream({ messages }) {
+        if (messages.at(-1)?.role === 'tool') {
+          yield { type: 'text', text: '分工已提交' }
+          yield { type: 'finish', reason: 'stop' }
+        } else {
+          yield { type: 'tool-call', call: { id: 'split-1', name: 'propose_todos', arguments: { goal: 'Add an API', items } } }
+          yield { type: 'finish', reason: 'tool-calls' }
+        }
+      },
+    }
+    const bridge = own(
+      createRuntime({ dataDir, workspaceRoot: dataDir, registry: registry(provider), providerId: provider.id, proposeWork: proposed }),
+    )
+    const { sessionId } = await bridge.createTask({ prompt: 'Split this work', requestId: 'split-turn', workProposals: true })
+    await waitStatus(bridge, sessionId, 'idle')
+    const userMessageId = (await bridge.detail(sessionId)).messages.find(message => message.role === 'user')!.id
+    const proposals = proposed.mock.calls.map(([proposal]) => proposal)
+    const label = proposals[0]?.todo?.group?.label
+    expect(label).toBeTruthy()
+    expect(proposals).toEqual(
+      items.map((item, index) => ({
+        sessionId,
+        messageId: userMessageId,
+        external: false,
+        key: `${label}:${index}`,
+        todo: { ...item, group: { label, goal: 'Add an API', size: items.length } },
+      })),
+    )
+  })
+
+  it('offers lead tools on an unattended team review only when the Host marks the turn', async () => {
+    const dataDir = await directory()
+    const seen: string[][] = []
+    const provider: ModelProvider = {
+      ...textProvider(),
+      async *stream({ tools }) {
+        seen.push(tools.map(tool => tool.name))
+        yield { type: 'text', text: '完成' }
+        yield { type: 'finish', reason: 'stop' }
+      },
+    }
+    const bridge = own(
+      createRuntime({
+        dataDir,
+        workspaceRoot: dataDir,
+        registry: registry(provider),
+        providerId: provider.id,
+        proposeWork: async () => {},
+        teamRoster: () => ({ members: [], open: false }),
+        dispatchTeam: async () => ({ round: 2 }),
+      }),
+    )
+    const { sessionId } = await bridge.createTask({ prompt: 'Team started', requestId: 'team-start', workProposals: true })
+    await waitStatus(bridge, sessionId, 'idle')
+    await bridge.prompt(sessionId, 'Unattended message', 'unattended-turn', { unattended: true })
+    await waitStatus(bridge, sessionId, 'idle')
+    await bridge.prompt(sessionId, 'Team results', 'team-review', { unattended: true, teamReview: true })
+    await waitStatus(bridge, sessionId, 'idle')
+    expect(seen.map(tools => tools.filter(name => name === 'list_members' || name === 'send_to_members'))).toEqual([
+      ['list_members', 'send_to_members'],
+      [],
+      ['list_members', 'send_to_members'],
+    ])
+  })
+
+  it('plans repeated teams from only their own task, without losing history or its outside-content mark', async () => {
+    const dataDir = await directory()
+    const proposed = vi.fn<(input: WorkProposalInput) => Promise<void>>(async () => {})
+    const externalTool = tool(async () => ({ text: 'Text acquired earlier from outside the conversation.' }), false)
+    const modelInputs: Array<{ current: string; messages: ModelMessage[]; tools: string[] }> = []
+    const provider: ModelProvider = {
+      ...textProvider(),
+      async *stream({ messages, tools }) {
+        const current = messages.findLast(message => message.role === 'user')?.content as string
+        modelInputs.push({ current, messages: structuredClone(messages), tools: tools.map(tool => tool.name) })
+        if (messages.at(-1)?.role === 'tool') {
+          yield { type: 'text', text: `Finished ${current}` }
+          yield { type: 'finish', reason: 'stop' }
+        } else {
+          const name =
+            current === 'Read old material' ? externalTool.name : current === 'Ordinary follow-up' ? 'propose_todo' : 'propose_todos'
+          const items = [
+            { title: 'First', prompt: 'Do the first part.' },
+            { title: 'Second', prompt: 'Do the second part.' },
+          ]
+          const args = name === 'propose_todos' ? { goal: current, items } : items[0]
+          yield { type: 'tool-call', call: { id: `call-${modelInputs.length}`, name, arguments: args } }
+          yield { type: 'finish', reason: 'tool-calls' }
+        }
+      },
+    }
+    const agentContext = { instructions: 'Private instructions for this session.', revision: 'a'.repeat(64) }
+    const bridge = own(
+      createRuntime({
+        dataDir,
+        workspaceRoot: dataDir,
+        registry: registry(provider, [externalTool]),
+        providerId: provider.id,
+        proposeWork: proposed,
+      }),
+    )
+    const { sessionId } = await bridge.createTask({
+      prompt: 'Read old material',
+      requestId: 'old-material',
+      workProposals: true,
+      agentContext,
+    })
+    await waitStatus(bridge, sessionId, 'idle')
+    await bridge.markOutsideContent!(sessionId)
+    for (const task of ['Plan task one', 'Plan task two']) {
+      await bridge.prompt(sessionId, task, task.replaceAll(' ', '-'), {
+        agentContext,
+        teamPlanning: true,
+        turnGuide: 'Split the current task.',
+      })
+      await waitStatus(bridge, sessionId, 'idle')
+    }
+    await bridge.prompt(sessionId, 'Ordinary follow-up', 'ordinary-follow-up', { agentContext })
+    await waitStatus(bridge, sessionId, 'idle')
+    const plans = modelInputs.filter(input => input.current.startsWith('Plan task'))
+    expect(plans).toHaveLength(4)
+    for (const plan of plans) {
+      expect(plan.tools).toEqual(['propose_todos'])
+      expect(plan.messages.filter(message => message.role === 'user').map(message => message.content)).toEqual([plan.current])
+      expect(JSON.stringify(plan.messages)).not.toMatch(/Private instructions|Read old material|Text acquired earlier/u)
+    }
+    const ordinary = modelInputs.find(input => input.current === 'Ordinary follow-up')!
+    expect(JSON.stringify(ordinary.messages)).toContain('Text acquired earlier')
+    expect(JSON.stringify(ordinary.messages)).toContain('Private instructions')
+    expect(ordinary.tools).toContain(externalTool.name)
+    expect(proposed.mock.calls.map(([input]) => input.external)).toEqual([false, false, false, false, true])
+  })
+
+  it('persists exact device-bound planning receipts and refuses their reuse for different requests', async () => {
+    const dataDir = await directory()
+    const provider = textProvider()
+    const open = () =>
+      own(
+        createRuntime({
+          dataDir,
+          workspaceRoot: dataDir,
+          registry: registry(provider),
+          providerId: provider.id,
+          proposeWork: async () => {},
+        }),
+      )
+    const original = open()
+    const deviceId = `dev_${'a'.repeat(22)}`
+    const create = {
+      prompt: 'Plan the first task',
+      requestId: 'plan-first',
+      teamPlanning: true,
+      teamPlanningRequest: { deviceId, bodyHash: 'b'.repeat(64) },
+      workProposals: true,
+    } as const
+    const prompt = { teamPlanning: true, teamPlanningRequest: { deviceId, bodyHash: 'c'.repeat(64) } } as const
+    const { sessionId } = await original.createTask(create)
+    await waitStatus(original, sessionId, 'idle')
+    await original.prompt(sessionId, 'Plan the next task', 'plan-next', prompt)
+    await waitStatus(original, sessionId, 'idle')
+    await original.close()
+
+    const restarted = open()
+    expect(await restarted.teamPlanningReceipt!('plan-first')).toEqual({ sessionId, ...create.teamPlanningRequest })
+    expect(await restarted.teamPlanningReceipt!('plan-next', sessionId)).toEqual({ sessionId, ...prompt.teamPlanningRequest })
+    expect(await restarted.teamPlanningReceipt!('plan-next')).toBeUndefined()
+    expect(await restarted.teamPlanningReceipt!('plan-first', sessionId)).toBeUndefined()
+    await expect(
+      restarted.createTask({ ...create, teamPlanningRequest: { ...create.teamPlanningRequest, deviceId: `dev_${'b'.repeat(22)}` } }),
+    ).rejects.toMatchObject({ code: 'request-conflict' })
+    await expect(
+      restarted.prompt(sessionId, 'Plan the next task', 'plan-next', { ...prompt, teamPlanningRequest: create.teamPlanningRequest }),
+    ).rejects.toMatchObject({ code: 'request-conflict' })
+    await expect(restarted.createTask({ ...create, teamPlanning: undefined })).rejects.toMatchObject({ code: 'team-planning-request' })
+    await expect(restarted.createTask({ ...create, teamPlanningRequest: { deviceId, bodyHash: 'invalid' } })).rejects.toMatchObject({
+      code: 'team-planning-request',
+    })
+    await restarted.remove!(sessionId)
+    expect(await restarted.teamPlanningReceipt!('plan-first')).toBeUndefined()
+    expect(await restarted.teamPlanningReceipt!('plan-next', sessionId)).toBeUndefined()
+  })
+
+  it('scopes automatic team edits to approved R1 file tools and honors later permission changes', async () => {
+    const dataDir = await directory()
+    const written = vi.fn()
+    const write: ToolDefinition['execute'] = async (_args, { authorizeFileWrite }) => {
+      authorizeFileWrite?.()
+      written()
+      return { text: 'written' }
+    }
+    const other = vi.fn(async () => ({ text: 'unexpected write' }))
+    const provider: ModelProvider = {
+      ...textProvider(),
+      async *stream({ messages }) {
+        if (messages.at(-1)?.role === 'tool') {
+          yield { type: 'text', text: '已回应' }
+          yield { type: 'finish', reason: 'stop' }
+        } else {
+          const name = messages.findLast(message => message.role === 'user')?.content as string
+          yield { type: 'tool-call', call: { id: `call-${messages.length}`, name, arguments: {} } }
+          yield { type: 'finish', reason: 'tool-calls' }
+        }
+      },
+    }
+    const authorize = vi.fn()
+    const teamFileEdits = { authorize, permits: (name: string) => name === 'write_note' || name === 'risky_write' }
+    const tools = [tool(write), { ...tool(other), name: 'plugin_write' }, { ...tool(other), name: 'risky_write' }]
+    const bridge = own(
+      createRuntime({
+        dataDir,
+        workspaceRoot: dataDir,
+        registry: registry(provider, tools),
+        providerId: provider.id,
+        classifyToolCall: async ({ toolName }) => (toolName === 'risky_write' ? 'R2' : 'R1'),
+      }),
+    )
+    const { sessionId } = await bridge.createTask({ prompt: 'write_note', requestId: 'team-member', teamFileEdits })
+    await waitStatus(bridge, sessionId, 'idle')
+    expect(written).toHaveBeenCalledTimes(1)
+    expect(authorize).toHaveBeenCalledTimes(3)
+
+    await bridge.prompt(sessionId, 'write_note', 'ordinary-prompt')
+    await waitStatus(bridge, sessionId, 'waiting-approval')
+    await bridge.decide(bridge.approvals()[0]!.id, 'reject')
+    await waitStatus(bridge, sessionId, 'idle')
+
+    await bridge.setConfig!(sessionId, 'mode', 'never')
+    for (const [name, risk] of [
+      ['plugin_write', 'R1'],
+      ['risky_write', 'R2'],
+    ]) {
+      await bridge.prompt(sessionId, name!, `verification-${name}`, { teamFileEdits })
+      await waitStatus(bridge, sessionId, 'waiting-approval')
+      expect(bridge.approvals()[0]?.risk).toBe(risk)
+      await bridge.decide(bridge.approvals()[0]!.id, 'reject')
+      await waitStatus(bridge, sessionId, 'idle')
+    }
+    await bridge.prompt(sessionId, 'write_note', 'allowed-verification', { teamFileEdits })
+    await waitStatus(bridge, sessionId, 'idle')
+    expect(written).toHaveBeenCalledTimes(2)
+
+    const revoked = vi
+      .fn()
+      .mockImplementationOnce(() => {})
+      .mockImplementationOnce(() => {})
+      .mockImplementation(() => {
+        throw new AppError(403, 'revoked', '权限已撤销')
+      })
+    await bridge.prompt(sessionId, 'write_note', 'revoked-before-publish', { teamFileEdits: { ...teamFileEdits, authorize: revoked } })
+    await waitStatus(bridge, sessionId, 'idle')
+    expect(revoked).toHaveBeenCalledTimes(3)
+    expect(written).toHaveBeenCalledTimes(2)
+
+    await bridge.setConfig!(sessionId, 'mode', 'ask')
+    await bridge.prompt(sessionId, 'write_note', 'narrowed-verification', { teamFileEdits })
+    await waitStatus(bridge, sessionId, 'waiting-approval')
+    await bridge.decide(bridge.approvals()[0]!.id, 'reject')
+    await waitStatus(bridge, sessionId, 'idle')
+    expect(written).toHaveBeenCalledTimes(2)
+    expect(other).not.toHaveBeenCalled()
+  })
+
   it('updates model and tool state without copying another session or changing previously committed state', async () => {
     const dataDir = await directory()
     const saved: RuntimeState[] = []
@@ -136,6 +416,102 @@ describe('independent harness runtime', () => {
     expect(settled.tasks[sessionId]).toMatchObject({ summary: { status: 'idle', runOutcome: 'completed' } })
     expect(settled.tasks[sessionId].messages.find(message => message.role === 'tool')?.state).toBe('completed')
     for (const snapshot of saved.slice(1)) expect(snapshot.tasks.history).toBe(initial.tasks.history)
+  })
+
+  it('shares an earlier turn’s rows between snapshots, frozen, and shows them in the detail as they are', async () => {
+    const dataDir = await directory()
+    const disk = createSnapshotStore(dataDir)
+    const saved: RuntimeState[] = []
+    const provider = toolProvider('write_note')
+    const bridge = own(
+      createRuntime({
+        dataDir,
+        workspaceRoot: dataDir,
+        registry: registry(provider, [tool(async () => ({ text: 'saved' }), false)]),
+        providerId: provider.id,
+        store: {
+          ...disk,
+          async commit(state, options) {
+            saved.push(state)
+            await disk.commit(state, options)
+          },
+        },
+      }),
+    )
+    const { sessionId } = await bridge.createTask({ prompt: 'first', requestId: 'first-turn' })
+    await waitStatus(bridge, sessionId, 'idle')
+    const before = await bridge.detail(sessionId)
+    await bridge.prompt(sessionId, 'second', 'second-turn')
+    await waitStatus(bridge, sessionId, 'idle')
+    const after = await bridge.detail(sessionId)
+    const earlier = before.messages.length
+    // The first turn's rows: one copy after the second turn's start, then the same objects in every snapshot.
+    const second = saved.slice(saved.findIndex(state => state.tasks[sessionId]!.messages.some(message => message.text === 'second')) + 1)
+    expect(second.length).toBeGreaterThan(2)
+    for (const state of second.slice(1))
+      for (let index = 0; index < earlier; index++)
+        expect(state.tasks[sessionId]!.messages[index]).toBe(second[0]!.tasks[sessionId]!.messages[index])
+    for (const message of second.at(-1)!.tasks[sessionId]!.messages.slice(0, earlier)) expect(Object.isFrozen(message)).toBe(true)
+    expect(after.messages.slice(0, earlier)).toEqual(before.messages)
+    const again = await bridge.detail(sessionId)
+    for (let index = 0; index < after.messages.length; index++) expect(again.messages[index]).toBe(after.messages[index])
+    for (const message of after.messages) expect(Object.isFrozen(message)).toBe(true)
+    // What reached the disk is the whole state, the earlier rows included.
+    await bridge.close()
+    const reader = createSnapshotStore(dataDir)
+    expect((await reader.load()).tasks[sessionId]!.messages).toEqual(after.messages)
+    await reader.close()
+  })
+
+  it('writes an answered approval with the call’s start, never alone, and keeps every record across a restart', async () => {
+    const dataDir = await directory()
+    const disk = createSnapshotStore(dataDir)
+    const saved: string[] = []
+    const provider = toolProvider('write_note')
+    const write = vi.fn(async () => ({ text: 'saved' }))
+    const open = (store = createSnapshotStore(dataDir)) =>
+      own(createRuntime({ dataDir, workspaceRoot: dataDir, registry: registry(provider, [tool(write)]), providerId: provider.id, store }))
+    const bridge = open({
+      ...disk,
+      async commit(state, options) {
+        saved.push(JSON.stringify(state))
+        await disk.commit(state, options)
+      },
+    })
+    const { sessionId } = await bridge.createTask({ prompt: 'write a note', requestId: 'approved-write' })
+    await waitStatus(bridge, sessionId, 'waiting-approval')
+    const [approval] = (await bridge.detail(sessionId)).approvals
+    expect(await bridge.decide(approval!.id, 'allow')).toBe(true)
+    await waitStatus(bridge, sessionId, 'idle')
+    const states = saved.map(json => JSON.parse(json) as RuntimeState)
+    const row = (state: RuntimeState) => state.tasks[sessionId]!.messages.find(message => message.role === 'tool')
+    // Each snapshot either still asks, or has the answer and the start together.
+    for (const state of states) if (row(state)?.tool?.decision) expect(['running', 'completed']).toContain(row(state)!.state)
+    expect(states.some(state => row(state)?.state === 'running' && row(state)?.tool?.decision?.outcome === 'allowed')).toBe(true)
+    await bridge.close()
+    const restarted = open()
+    const detail = await restarted.detail(sessionId)
+    expect(detail.summary.status).toBe('idle')
+    expect(detail.messages.find(message => message.role === 'tool')).toMatchObject({
+      state: 'completed',
+      tool: { decision: { outcome: 'allowed' } },
+    })
+    expect(write).toHaveBeenCalledOnce()
+  })
+
+  it('writes a status that nothing waits on by itself soon after, and the next record with it', async () => {
+    const dataDir = await directory()
+    const answered = deferred<{ text: string }>()
+    const provider = toolProvider('write_note')
+    const asking: ToolDefinition = { ...tool(() => answered.promise, false), waitsForUser: true }
+    const bridge = own(createRuntime({ dataDir, workspaceRoot: dataDir, registry: registry(provider, [asking]), providerId: provider.id }))
+    const { sessionId } = await bridge.createTask({ prompt: 'ask me', requestId: 'waits-for-user' })
+    await waitStatus(bridge, sessionId, 'waiting-approval')
+    const onDisk = async () => ((await storedRuntime(dataDir)) as RuntimeState).tasks[sessionId]!.summary.status
+    await vi.waitFor(async () => expect(await onDisk()).toBe('waiting-approval'), { timeout: 3000 })
+    answered.resolve({ text: 'yes' })
+    await waitStatus(bridge, sessionId, 'idle')
+    expect(await onDisk()).toBe('idle')
   })
 
   it('delivers steering after the current tool batch, preserves the run, and replays the receipts after a restart', async () => {
@@ -311,7 +687,7 @@ describe('independent harness runtime', () => {
     const { sessionId } = await bridge.createTask({ prompt: 'original', requestId: 'original' })
     await entered.promise
     await expect(bridge.steer!(sessionId, 'interrupted steer', 'interrupted-steer')).resolves.toBe('injected')
-    const crashImage = JSON.parse(await readFile(join(dataDir, 'runtime.json'), 'utf8')) as RuntimeState
+    const crashImage = (await storedRuntime(dataDir)) as RuntimeState
     await bridge.cancel(sessionId)
     expect((await bridge.detail(sessionId)).messages.at(-1)?.text).toContain('可能还没读到')
     await bridge.close()
@@ -726,7 +1102,7 @@ describe('independent harness runtime', () => {
       waitsForUser: true,
       execute: () => response.promise,
       resultCommitted: async context => {
-        const stored = JSON.parse(await readFile(join(dataDir, 'runtime.json'), 'utf8')) as RuntimeState
+        const stored = (await storedRuntime(dataDir)) as RuntimeState
         expect(stored.tasks[context.sessionId]?.messages.find(message => message.id === `tool:${context.callId}`)).toMatchObject({
           state: 'completed',
           text: '用户选择了 TypeScript',
@@ -903,14 +1279,14 @@ describe('independent harness runtime', () => {
     const signatures = (messages: ModelMessage[] | undefined) =>
       messages?.flatMap(message => message.toolCalls?.map(call => call.signature?.value ?? null) ?? [])
     expect(signatures(seen[2])).toEqual(['layout-1', 'thought-2'])
-    expect(await readFile(join(dataDir, 'runtime.json'), 'utf8')).toContain('layout-1')
+    expect(await storedRuntimeText(dataDir)).toContain('layout-1')
     await bridge.close()
     const reopened = own(createRuntime({ dataDir, workspaceRoot: dataDir, registry: backend, providerId: provider.id }))
     await reopened.prompt(sessionId, 'again', 'turn-2')
     await waitStatus(reopened, sessionId, 'idle')
     expect(signatures(seen[3])).toEqual([null, 'thought-2'])
     expect(signatures(seen[4])).toEqual([null, 'thought-2', 'layout-4'])
-    const stored = await readFile(join(dataDir, 'runtime.json'), 'utf8')
+    const stored = await storedRuntimeText(dataDir)
     expect(stored).not.toContain('layout-1')
     expect(stored).toContain('layout-4')
   })
@@ -1180,7 +1556,7 @@ describe('independent harness runtime', () => {
     const live = await bridge.detail(sessionId)
     expect(live.liveText).toBe('partial response')
     expect(live.contextSteps).toMatchObject([{ sequence: 1, status: 'running' }])
-    const crashImage = JSON.parse(await readFile(join(dataDir, 'runtime.json'), 'utf8')) as RuntimeState
+    const crashImage = (await storedRuntime(dataDir)) as RuntimeState
     expect(live.activity?.phase).toBe('model')
     expect(live.liveMessageId).toBeTruthy()
     await bridge.cancel(sessionId)
@@ -1236,7 +1612,7 @@ describe('independent harness runtime', () => {
       if (mode === 'waiting-approval') await waitStatus(original, created.sessionId, 'waiting-approval')
       else await entered.promise
       // Capture bytes that were already durably committed at the simulated crash cut.
-      const crashImage = JSON.parse(await readFile(join(dataDir, 'runtime.json'), 'utf8')) as RuntimeState
+      const crashImage = (await storedRuntime(dataDir)) as RuntimeState
       const oldApproval = original.approvals()[0]?.id
       await original.close()
       const store = createSnapshotStore(dataDir)
@@ -1251,7 +1627,7 @@ describe('independent harness runtime', () => {
       expect(nextRegistry.acquire).not.toHaveBeenCalled()
       expect(restarted.approvals()).toEqual([])
       if (oldApproval) expect(await restarted.decide(oldApproval, 'allow')).toBe(false)
-      const recovered = JSON.parse(await readFile(join(dataDir, 'runtime.json'), 'utf8')) as RuntimeState
+      const recovered = (await storedRuntime(dataDir)) as RuntimeState
       const outcomes = recovered.tasks[created.sessionId]!.history.filter(message => message.role === 'tool')
       expect(outcomes).toHaveLength(1)
       expect(outcomes[0]!.isError).toBe(true)
@@ -2105,7 +2481,7 @@ describe('sessions with chosen models, workspaces, and structured output', () =>
       code: 'task-deleted',
     })
     expect(restartedBackend.acquire).not.toHaveBeenCalled()
-    const stored = JSON.parse(await readFile(join(dataDir, 'runtime.json'), 'utf8')) as RuntimeState
+    const stored = (await storedRuntime(dataDir)) as RuntimeState
     expect(Object.keys(stored.tombstones ?? {})).toEqual([sessionId])
     expect(Object.values(stored.receipts).map(receipt => receipt.taskId)).toEqual([sessionId, sessionId])
     expect(execute).not.toHaveBeenCalled()
@@ -2208,6 +2584,8 @@ describe('sessions with chosen models, workspaces, and structured output', () =>
       { ...state, tombstones: {} },
       { ...state, tombstones: { ...state.tombstones, 'task-1': { deletedAt: requestedAt } } },
     ]) {
+      // Through the single file of earlier versions, which is checked as a whole before it is migrated.
+      await rm(join(dataDir, SNAPSHOT_STORE_DIRECTORY), { recursive: true, force: true })
       await writeFile(join(dataDir, 'runtime.json'), JSON.stringify(broken))
       await expect(createSnapshotStore(dataDir).load()).rejects.toMatchObject({ code: 'store-corrupt' })
     }
@@ -2375,7 +2753,7 @@ describe('sessions in a project of several folders', () => {
       workspaceId: 'default',
       folders: [{ id: 'default', path: p.home }],
     })
-    const stored = JSON.parse(await readFile(join(p.dataDir, 'runtime.json'), 'utf8')) as RuntimeState
+    const stored = (await storedRuntime(p.dataDir)) as RuntimeState
     const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
     expect(Object.values(stored.receipts)).toContainEqual({
       taskId: single.sessionId,
@@ -2503,7 +2881,7 @@ describe('Host risk classification', () => {
       await waitStatus(bridge, sessionId, 'idle')
     }
     expect(execute).toHaveBeenCalledTimes(3)
-    const stored = JSON.parse(await readFile(join(dataDir, 'runtime.json'), 'utf8')) as RuntimeState
+    const stored = (await storedRuntime(dataDir)) as RuntimeState
     expect(stored.tasks[sessionId]!.allowedTools).toEqual(['write_note'])
   })
 
@@ -2571,7 +2949,7 @@ describe('Host risk classification', () => {
     await original.prompt(sessionId, 'write again', 'pending-r2')
     await waitStatus(original, sessionId, 'waiting-approval')
     const pending = original.approvals()[0]!
-    const stored = JSON.parse(await readFile(join(dataDir, 'runtime.json'), 'utf8')) as RuntimeState
+    const stored = (await storedRuntime(dataDir)) as RuntimeState
     expect(stored.tasks[sessionId]!.approval).toMatchObject({ id: pending.id, risk: 'R2', options: HIGH_RISK_APPROVAL_OPTIONS })
     await original.close()
     // Restore the bytes committed at the crash cut, as a crash would leave them.
@@ -2658,6 +3036,13 @@ describe('what a run is really doing', () => {
     // A usage report is a sign of life, not output.
     expect(waiting.live?.lastOutputAt).toBeUndefined()
     expect(bridge.liveRuns?.()).toEqual([{ sessionId, live: waiting.live }])
+    expect(await bridge.taskSummary!(sessionId)).toEqual(waiting)
+    expect(await bridge.taskMessage!(sessionId, 0)).toMatchObject({ summary: waiting, count: 1, message: { role: 'user', text: 'go' } })
+    expect(await bridge.taskMessage!(sessionId, 1)).not.toHaveProperty('message')
+    expect((await bridge.conversationText!(sessionId, 'prompt')).messages).toMatchObject([
+      { role: 'user', text: 'go', turnId: waiting.runId },
+    ])
+    expect(await bridge.taskSummary!('__proto__')).toBeUndefined()
     next.resolve()
     await running.promise
     expect((await bridge.listTasks())[0]?.live).toMatchObject({ activity: 'command', commandName: '运行测试' })
@@ -2665,7 +3050,7 @@ describe('what a run is really doing', () => {
     await vi.waitFor(async () => expect((await bridge.detail(sessionId)).summary.status).toBe('idle'))
     expect((await bridge.detail(sessionId)).summary.live).toBeUndefined()
     expect(bridge.liveRuns?.()).toEqual([])
-    const stored = JSON.parse(await readFile(join(dataDir, 'runtime.json'), 'utf8')) as { tasks: Record<string, { summary: object }> }
+    const stored = (await storedRuntime(dataDir)) as { tasks: Record<string, { summary: object }> }
     expect(stored.tasks[sessionId]?.summary).not.toHaveProperty('live')
   })
 
@@ -2846,7 +3231,7 @@ describe('Standard file observation', () => {
     await waitStatus(bridge, sessionId, 'idle')
     const latest = (await bridge.detail(sessionId)).summary
     inputs[0]!.onChange({ files: [{ root: 'default', path: 'wrong.txt', change: 'modified' }] })
-    finishes[0]!.resolve({ files: [{ root: 'default', path: 'first.txt', change: 'modified' }] })
+    finishes[0]!.resolve({ files: [{ root: 'default', path: 'first.txt', change: 'modified', fresh: true, creationVerified: true }] })
     await vi.waitFor(async () =>
       expect((await bridge.detail(sessionId)).messages.find(message => message.id === old.id)?.outputsPending).toBeUndefined(),
     )
@@ -2854,12 +3239,43 @@ describe('Standard file observation', () => {
     expect(settled.summary).toEqual(latest)
     expect(settled.fileChanges?.runId).toBe(inputs[1]!.runId)
     expect(settled.messages.find(message => message.id === old.id)?.outputs).toMatchObject([{ path: 'first.txt' }])
-    finishes[1]!.resolve({ files: [{ root: 'default', path: 'second.txt', change: 'modified' }], truncated: true })
+    finishes[1]!.resolve({ files: [{ root: 'default', path: 'second.txt', change: 'modified' }], truncated: true, reason: 'path-limit' })
     await vi.waitFor(async () => expect((await bridge.detail(sessionId)).fileChanges).toBeUndefined())
     await bridge.close()
     const loaded = await create().detail(sessionId)
-    expect(loaded.messages.find(message => message.id === old.id)?.outputs).toMatchObject([{ path: 'first.txt' }])
-    expect(loaded.messages.findLast(message => message.role === 'assistant')?.outputsTruncated).toBe(true)
+    expect(loaded.messages.find(message => message.id === old.id)?.outputs).toMatchObject([{ path: 'first.txt', creationVerified: true }])
+    expect(loaded.messages.findLast(message => message.role === 'assistant')).toMatchObject({
+      outputsTruncated: true,
+      outputsReason: 'path-limit',
+    })
+  })
+})
+
+describe('recording the project folders before a turn', () => {
+  it('says so until it is done, then waits on the model, while the summary still reads as waiting on the model', async () => {
+    const dataDir = await directory()
+    const provider = textProvider()
+    const gate = deferred()
+    const bridge = own(
+      createRuntime({
+        dataDir,
+        workspaceRoot: dataDir,
+        registry: registry(provider),
+        providerId: provider.id,
+        trackFiles: async () => {
+          await gate.promise
+          return { finish: async () => ({ files: [] }), dispose: () => {} }
+        },
+      }),
+    )
+    const { sessionId } = await bridge.createTask({ prompt: 'first', requestId: 'tracking-1' })
+    await vi.waitFor(async () => expect((await bridge.detail(sessionId)).activity?.phase).toBe('tracking'))
+    const tracking = await bridge.detail(sessionId)
+    expect(tracking.summary.live?.activity).toBe('model')
+    expect(tracking.messages.some(message => message.role === 'assistant')).toBe(false)
+    gate.resolve()
+    await waitStatus(bridge, sessionId, 'idle')
+    expect((await bridge.detail(sessionId)).messages.findLast(message => message.role === 'assistant')?.text).toBeTruthy()
   })
 })
 
@@ -2888,8 +3304,78 @@ describe('file observation recovery', () => {
     const bridge = own(createRuntime({ dataDir, workspaceRoot: dataDir, registry: registry(provider), providerId: provider.id }))
     const detail = await bridge.detail('idle')
     expect(detail.summary).toEqual(state.tasks['idle']!.summary)
-    expect(detail.messages[0]).toMatchObject({ outputs: [{ path: 'result.txt' }], outputsTruncated: true })
+    expect(detail.messages[0]).toMatchObject({ outputs: [{ path: 'result.txt' }], outputsTruncated: true, outputsReason: 'interrupted' })
     expect(detail.messages[0]!.outputsPending).toBeUndefined()
     expect(detail.cursor).toBe(2)
+  })
+})
+
+describe('incremental snapshot store serialization', () => {
+  it('reuses cached JSON for unchanged tasks under immutableTasks while persisting modified and deleted tasks identically', async () => {
+    const dataDir = await directory()
+    const store = createSnapshotStore(dataDir)
+    const state = await store.load()
+    const taskA = {
+      summary: { id: 'a', title: 'A', mode: 'chat' as const, status: 'idle' as const, updatedAt: '2026-12-01T00:00:00.000Z' },
+      messages: [{ id: 'm1', role: 'user' as const, text: 'hello A' }],
+      history: [],
+      revision: 1,
+    }
+    const taskB = {
+      summary: { id: 'b', title: 'B', mode: 'chat' as const, status: 'idle' as const, updatedAt: '2026-12-01T00:00:00.000Z' },
+      messages: [{ id: 'm2', role: 'user' as const, text: 'hello B' }],
+      history: [],
+      revision: 1,
+    }
+    const first = { ...state, tasks: { a: taskA, b: taskB } }
+    await store.commit(first, { immutableTasks: true })
+    const updatedB = {
+      ...taskB,
+      summary: { ...taskB.summary, title: 'B2' },
+      messages: [...taskB.messages, { id: 'm3', role: 'assistant' as const, text: 'reply B' }],
+      revision: 2,
+    }
+    const second = { ...first, tasks: { a: taskA, b: updatedB } }
+    await store.commit(second, { immutableTasks: true })
+    await store.close()
+
+    const reader = createSnapshotStore(dataDir)
+    try {
+      const loaded = await reader.load()
+      expect(loaded).toEqual(second)
+    } finally {
+      await reader.close()
+    }
+  })
+  it('writes replaced receipts and tombstones under immutableTasks, and the same ones again unchanged', async () => {
+    const dataDir = await directory()
+    const store = createSnapshotStore(dataDir)
+    const state = await store.load()
+    const task = {
+      summary: { id: 'a', title: 'A', mode: 'chat' as const, status: 'idle' as const, updatedAt: '2026-12-01T00:00:00.000Z' },
+      messages: [],
+      history: [],
+      revision: 1,
+    }
+    const first = { ...state, tasks: { a: task }, receipts: { one: { taskId: 'a', payloadHash: 'h1' } } }
+    await store.commit(first, { immutableTasks: true })
+    const second = { ...first, tasks: { a: { ...task, revision: 2 } } }
+    await store.commit(second, { immutableTasks: true })
+    const raw = async () => (await storedRuntime(dataDir)) as RuntimeState
+    expect(await raw()).toEqual(second)
+    const third = {
+      ...second,
+      receipts: { ...second.receipts, two: { taskId: 'gone', payloadHash: 'h2' } },
+      tombstones: { gone: { deletedAt: '2026-12-02T00:00:00.000Z' } },
+    }
+    await store.commit(third, { immutableTasks: true })
+    expect(await raw()).toEqual(third)
+    await store.close()
+    const reader = createSnapshotStore(dataDir)
+    try {
+      expect(await reader.load()).toEqual(third)
+    } finally {
+      await reader.close()
+    }
   })
 })

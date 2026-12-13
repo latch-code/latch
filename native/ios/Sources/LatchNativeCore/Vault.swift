@@ -72,7 +72,14 @@ struct NativeSnapshotWrite: Sendable {
     let order: UInt64
     let instance: String
     let revision: UInt64
-    let bytes: Data
+    var bytes: Data? = nil
+    var projection: NativeJSON = .null
+    /** The projection without `hostTime`, which every read changes: equal content means the stored copy still holds. */
+    var content: NativeJSON = .null
+    func encodedBytes() throws -> Data {
+        if let bytes { return bytes }
+        return try projection.encoded()
+    }
 }
 
 /** Authenticated ciphertext only. Body reads require the original, live App-opening lease, including offline reads. */
@@ -80,6 +87,8 @@ public actor EncryptedVault {
     private static let maximumFile = 8 * 1024 * 1024
     private static let maximumTotal = 256 * 1024 * 1024
     private static let maximumFiles = 256
+    private static let maximumAssetFiles = 512
+    private static let maximumAssetBytes = 64 * 1024 * 1024
     private let directory: URL
     private let fd: Int32
     private let device: Int32
@@ -90,6 +99,14 @@ public actor EncryptedVault {
     private var storedSnapshotOrder: UInt64 = 0
     private var snapshotFloor: (instance: String, revision: UInt64)?
     private var snapshotFloorLoaded = false
+    /** What the stored snapshot says and when it was written, by this actor; nil when it may differ from the file. */
+    private var storedSnapshot: (content: NativeJSON, at: ContinuousClock.Instant)?
+    /** A stored copy with unchanged content is rewritten after this, so its `hostTime` (offline 「上次确认」) stays recent. */
+    static let snapshotRefreshInterval = Duration.seconds(300)
+    /** In-memory directory index validated against the vault directory's nanosecond mtime. */
+    private var fileIndex: [String: Int]?
+    private var assetOrder: [String] = []
+    private var indexedMtime: (Int, Int)?
 
     public init(directory: URL, key: Data, binding: String) throws {
         guard directory.isFileURL, directory.path.hasPrefix("/"), key.count == 32,
@@ -117,13 +134,26 @@ public actor EncryptedVault {
         self.key = SymmetricKey(data: key)
     }
     deinit { Darwin.close(fd) }
-    public func lock() { key = nil }
+    public func lock() { key = nil; storedSnapshot = nil }
 
     public func storeMetadata(_ data: Data, name: String) throws { try store(data, name: name, body: false) }
     public func metadata(name: String) throws -> Data? { try read(name: name, body: false) }
 
+    func projectMarks() throws -> PhoneProjectMarks {
+        try metadata(name: "project-session-marks").map(PhoneProjectMarks.decode) ?? PhoneProjectMarks()
+    }
+
+    func markProjectViewed(_ project: String, at timestamp: String, transport: NativeTransportEpoch, lease: BodyLease) throws -> PhoneProjectMarks {
+        let previous = try projectMarks()
+        guard let next = previous.marking(project, at: timestamp) else { throw NativeFailure.invalidRecord }
+        try lease.requireValid()
+        guard transport.valid else { throw NativeFailure.contextChanged }
+        if next != previous { try storeMetadata(JSONEncoder().encode(next), name: "project-session-marks") }
+        return next
+    }
+
     /** The actor can receive newer writes before older callers cross their await. Check and replace in one turn. */
-    func storeSnapshot(_ write: NativeSnapshotWrite) throws {
+    func storeSnapshot(_ write: NativeSnapshotWrite, force: Bool = false) throws {
         guard write.order >= snapshotOrder, write.order != storedSnapshotOrder else { return }
         snapshotOrder = write.order
         if !snapshotFloorLoaded {
@@ -136,15 +166,20 @@ public actor EncryptedVault {
         if let floor = snapshotFloor, floor.instance == write.instance, floor.revision > write.revision {
             throw NativeFailure.invalidRecord
         }
+        if !force, write.content != .null, let stored = storedSnapshot, let floor = snapshotFloor,
+           floor.instance == write.instance, floor.revision == write.revision,
+           stored.at.duration(to: .now) < Self.snapshotRefreshInterval, stored.content == write.content { return }
         do {
-            try store(write.bytes, name: "snapshot", body: false)
+            try store(write.encodedBytes(), name: "snapshot", body: false)
         } catch {
             // A known superseded public projection must not serve as the fallback for a failed save.
+            storedSnapshot = nil
             try? remove(name: "snapshot", body: false)
             throw error
         }
         snapshotFloor = (write.instance, write.revision)
         storedSnapshotOrder = write.order
+        storedSnapshot = write.content == .null ? nil : (write.content, .now)
     }
     public func storeBody(_ data: Data, name: String, lease: BodyLease) throws {
         try lease.requireValid(); try store(data, name: name, body: true); try lease.requireValid()
@@ -152,15 +187,43 @@ public actor EncryptedVault {
     public func body(name: String, lease: BodyLease) throws -> Data? {
         try lease.requireValid(); let value = try read(name: name, body: true); try lease.requireValid(); return value
     }
+    /** Encrypted LRU asset cache (thumbnails, avatars, previews): separate budget with automatic eviction, live lease required. */
+    public func storeAsset(_ data: Data, name: String, lease: BodyLease) throws {
+        try lease.requireValid()
+        guard data.count <= Self.maximumFile, data.count <= Self.maximumAssetBytes else { return }
+        let file = try assetFilename(name)
+        try storeAssetFile(data, filename: file)
+        try lease.requireValid()
+    }
+    public func asset(name: String, lease: BodyLease) throws -> Data? {
+        try lease.requireValid()
+        let file = try assetFilename(name)
+        let value = try readFile(file)
+        if value != nil {
+            assetOrder.removeAll { $0 == file }
+            assetOrder.append(file)
+        }
+        try lease.requireValid()
+        return value
+    }
     public func remove(name: String, body: Bool) throws {
         let path = try filename(name, body: body)
+        if path == "meta-snapshot.lcache" { storedSnapshot = nil }
         try validate()
         if unlinkat(fd, path, 0) != 0 && errno != ENOENT { throw NativeFailure.storageUnavailable }
         guard fsync(fd) == 0 else { throw NativeFailure.storageUnavailable }
+        if fileIndex != nil {
+            fileIndex?.removeValue(forKey: path)
+            refreshMtime()
+        }
     }
     private func filename(_ value: String, body: Bool) throws -> String {
         guard LinkBytes.matches(value, "[A-Za-z0-9_-]{1,100}") else { throw NativeFailure.invalidRecord }
         return (body ? "body-" : "meta-") + value + ".lcache"
+    }
+    private func assetFilename(_ value: String) throws -> String {
+        guard LinkBytes.matches(value, "[A-Za-z0-9_-]{1,100}") else { throw NativeFailure.invalidRecord }
+        return "asset-" + value + ".lcache"
     }
     private func validate() throws {
         guard key != nil else { throw NativeFailure.storageUnavailable }
@@ -168,33 +231,72 @@ public actor EncryptedVault {
         guard fstat(fd, &current) == 0, lstat(directory.path, &named) == 0,
               current.st_dev == device, current.st_ino == inode, named.st_dev == device, named.st_ino == inode,
               current.st_uid == geteuid(), current.st_mode & 0o077 == 0, named.st_mode & S_IFMT == S_IFDIR else { throw NativeFailure.storageUnavailable }
+        if let expected = indexedMtime,
+           (current.st_mtimespec.tv_sec, current.st_mtimespec.tv_nsec) != expected {
+            // Directory changed outside this actor: force a fresh verified scan on the next write.
+            fileIndex = nil
+            indexedMtime = nil
+        }
+    }
+    private func refreshMtime() {
+        var current = stat()
+        if fstat(fd, &current) == 0 {
+            indexedMtime = (current.st_mtimespec.tv_sec, current.st_mtimespec.tv_nsec)
+        } else {
+            fileIndex = nil
+            indexedMtime = nil
+        }
     }
     private func aad(_ filename: String) -> Data { Data("latch-ios-cache-v1\0".utf8) + binding + Data([0]) + Data(filename.utf8) }
-    private func usage(replacing: String) throws -> (Int, Int) {
+    private func ensureIndex() throws -> [String: Int] {
+        if let existing = fileIndex { return existing }
         let copy = dup(fd)
         guard copy >= 0 else { throw NativeFailure.storageUnavailable }
         guard let stream = fdopendir(copy) else { Darwin.close(copy); throw NativeFailure.storageUnavailable }
         defer { closedir(stream) }
         rewinddir(stream)
-        var files = 0, bytes = 0, visited = 0
+        var index: [String: Int] = [:], coreFiles = 0, coreBytes = 0, assetFiles = 0, assetBytes = 0, visited = 0
+        var assetsWithMtime: [(String, Int)] = []
+        let maxTotalEntries = Self.maximumFiles + Self.maximumAssetFiles + 32
         while true {
             errno = 0
             guard let entry = readdir(stream) else {
                 guard errno == 0 else { throw NativeFailure.storageUnavailable }; break
             }
             visited += 1
-            guard visited <= Self.maximumFiles + 32 else { throw NativeFailure.storageUnavailable }
+            guard visited <= maxTotalEntries else { throw NativeFailure.storageUnavailable }
             let name = withUnsafePointer(to: &entry.pointee.d_name) { pointer in
                 pointer.withMemoryRebound(to: CChar.self, capacity: Int(MAXNAMLEN) + 1) { String(validatingCString: $0) }
             }
             guard let name else { throw NativeFailure.storageUnavailable }
-            if name == "." || name == ".." || name == replacing { continue }
+            if name == "." || name == ".." { continue }
             var value = stat()
             guard fstatat(fd, name, &value, AT_SYMLINK_NOFOLLOW) == 0, value.st_mode & S_IFMT == S_IFREG,
                   value.st_nlink == 1, value.st_uid == geteuid(), value.st_size >= 0,
                   value.st_size <= Self.maximumFile + 64 else { throw NativeFailure.storageUnavailable }
-            files += 1; bytes += Int(value.st_size)
-            guard files <= Self.maximumFiles, bytes <= Self.maximumTotal else { throw NativeFailure.storageUnavailable }
+            let size = Int(value.st_size)
+            index[name] = size
+            if name.hasPrefix("asset-") {
+                assetFiles += 1; assetBytes += size
+                assetsWithMtime.append((name, value.st_mtimespec.tv_sec))
+            } else {
+                coreFiles += 1; coreBytes += size
+                guard coreFiles <= Self.maximumFiles, coreBytes <= Self.maximumTotal else { throw NativeFailure.storageUnavailable }
+            }
+        }
+        guard assetFiles <= Self.maximumAssetFiles + 16, assetBytes <= Self.maximumAssetBytes + Self.maximumFile else {
+            throw NativeFailure.storageUnavailable
+        }
+        assetOrder = assetsWithMtime.sorted { $0.1 < $1.1 }.map(\.0)
+        fileIndex = index
+        refreshMtime()
+        return index
+    }
+    private func usage(replacing: String) throws -> (Int, Int) {
+        let index = try ensureIndex()
+        var files = 0, bytes = 0
+        for (name, size) in index where name != replacing && !name.hasPrefix("asset-") {
+            files += 1; bytes += size
         }
         return (files, bytes)
     }
@@ -208,6 +310,51 @@ public actor EncryptedVault {
         let data = Data([1]) + combined
         let (files, bytes) = try usage(replacing: name)
         guard files < Self.maximumFiles, bytes + data.count <= Self.maximumTotal else { throw NativeFailure.storageUnavailable }
+        try writeSealed(data, filename: name, syncDirectory: !Self.replaceable(name))
+    }
+    /**
+     * Files whose rename may be lost in a crash, leaving the previous copy: an older event cursor only replays from further
+     * back, and an older or missing body copy is read again. Pending writes, profiles and the list copy stay durable; a
+     * removal always syncs the directory, which also makes these renames durable.
+     */
+    static func replaceable(_ filename: String) -> Bool {
+        filename == "meta-event-cursors.lcache" || filename.hasPrefix("body-detail-")
+    }
+    private func storeAssetFile(_ plaintext: Data, filename name: String) throws {
+        try validate()
+        guard let key else { throw NativeFailure.storageUnavailable }
+        let sealed = try AES.GCM.seal(plaintext, using: key, authenticating: aad(name))
+        guard let combined = sealed.combined else { throw NativeFailure.storageUnavailable }
+        let data = Data([1]) + combined
+        var index = try ensureIndex()
+        var assetFiles = 0, assetBytes = 0
+        for (existing, size) in index where existing != name && existing.hasPrefix("asset-") {
+            assetFiles += 1; assetBytes += size
+        }
+        var evicted = false
+        while (assetFiles >= Self.maximumAssetFiles || assetBytes + data.count > Self.maximumAssetBytes), !assetOrder.isEmpty {
+            let victim = assetOrder.removeFirst()
+            guard victim != name else { continue }
+            if let victimSize = index.removeValue(forKey: victim) {
+                if unlinkat(fd, victim, 0) == 0 || errno == ENOENT {
+                    assetFiles = max(0, assetFiles - 1)
+                    assetBytes = max(0, assetBytes - victimSize)
+                    evicted = true
+                }
+            }
+        }
+        if evicted {
+            _ = fsync(fd)
+            fileIndex = index
+            refreshMtime()
+        }
+        guard assetFiles < Self.maximumAssetFiles, assetBytes + data.count <= Self.maximumAssetBytes else { return }
+        // A lost asset rename only means fetching the picture again.
+        try writeSealed(data, filename: name, syncDirectory: false)
+        assetOrder.removeAll { $0 == name }
+        assetOrder.append(name)
+    }
+    private func writeSealed(_ data: Data, filename name: String, syncDirectory: Bool) throws {
         let temporary = ".cache-" + UUID().uuidString
         let file = openat(fd, temporary, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
         guard file >= 0 else { throw NativeFailure.storageUnavailable }
@@ -226,11 +373,15 @@ public actor EncryptedVault {
         }
         guard fsync(file) == 0 else { throw NativeFailure.storageUnavailable }
         try validate()
-        guard renameat(fd, temporary, fd, name) == 0, fsync(fd) == 0 else { throw NativeFailure.storageUnavailable }
+        guard renameat(fd, temporary, fd, name) == 0, !syncDirectory || fsync(fd) == 0 else { throw NativeFailure.storageUnavailable }
+        fileIndex?[name] = data.count
+        refreshMtime()
         try validate()
     }
     private func read(name: String, body: Bool) throws -> Data? {
-        let name = try filename(name, body: body)
+        try readFile(try filename(name, body: body))
+    }
+    private func readFile(_ name: String) throws -> Data? {
         try validate()
         let file = openat(fd, name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
         if file < 0 && errno == ENOENT { return nil }

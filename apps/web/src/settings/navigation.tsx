@@ -5,6 +5,7 @@ import { IconButton, MOTION, ChevronLeftGlyph } from '@latch-code/ui'
 import { defineCopy } from '../core/i18n.ts'
 import { useBackLayer } from '../hooks/backStack.ts'
 import { BackLink } from './common.tsx'
+import type { SectionMemory } from './sectionMemory.ts'
 
 /**
  * How a section shows the pages inside it (an agent's page, a list of the projects other devices may use). From
@@ -22,6 +23,8 @@ export interface SettingsNavigation {
    * wide window names the section above its content only while none is open: a page names itself under its way back.
    */
   setDepth: (depth: number, back: (() => void) | undefined) => void
+  /** What each section last read in this visit (`useSectionRead`). */
+  memory?: SectionMemory
 }
 
 export const NavigationContext = createContext<SettingsNavigation>({

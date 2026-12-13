@@ -95,6 +95,12 @@ const LOCKED_SOURCES: ReadonlyArray<[file: string, what: string, needle: RegExp]
     '设置 › 设备',
     /data-lock=\{panel === 'devices' \? '' : undefined\}[\s\S]+data-lock=\{panel === 'devices' \? '' : undefined\}/u,
   ],
+  ['settings/PluginToolTrustGroup.tsx', '插件工具权限组（锁令牌、不遮挡设置页）', /<SettingsGroup\s+title=\{COPY\.title\}\s+locked\b/u],
+  [
+    'agents/AgentWorkbench.tsx',
+    'Agent 主页的后台仅内置警告',
+    /agent-wb-posture[\s\S]{0,160}data-lock=\{agent\?\.available && !agent\.canAutomate \? '' : undefined\}/u,
+  ],
 ]
 
 describe('the places that say it in their own words', () => {

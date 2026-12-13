@@ -26,13 +26,13 @@ function agent(change: Partial<CustomAgent>): CustomAgent {
 /** Plans over one saved Agent and two Harnesses, with a project whose default model both can use. */
 function plans(saved: CustomAgent) {
   const harnesses: Record<string, HarnessInfo> = {
-    standard: { ...testHarness('standard', { kind: 'builtin', label: 'Latch 内置' }), agentContext: 'private' },
-    codex: { ...testHarness('codex', { kind: 'agent', label: 'Codex' }), agentContext: 'first-turn' },
+    standard: { ...testHarness('standard', { kind: 'builtin', label: 'Latch 内置' }), agentContext: 'private', skills: 'native' },
+    codex: { ...testHarness('codex', { kind: 'agent', label: 'Codex' }), agentContext: 'first-turn', skills: 'server' },
   }
   return new AgentPlans({
     agents: {
-      get: () => saved,
-      general: () => ({ instructions: '', skills: undefined }),
+      record: () => saved,
+      general: () => undefined,
       memories: () => [],
       definitionHash: () => 'definition',
     } as never,
@@ -69,6 +69,18 @@ describe("the model of an Agent's scheduled run", () => {
     expect(run(agent({}), { projectId: undefined }).model).toBeUndefined()
   })
 
+  it('keeps wider Standard defaults in foreground Agent chats and preserves read-only automations', () => {
+    const saved = agent({ harnessId: 'standard', engineOptions: { '~mode': 'never' } })
+    const configured = plans(saved)
+    expect(configured.selection(saved, {}).config).toEqual([{ configId: 'mode', value: 'never' }])
+    expect(configured.selection(saved, { mode: 'chat' }).config).toBeUndefined()
+    for (const trigger of ['manual', 'schedule'] as const) {
+      expect(configured.automation({ customAgentId: saved.id }, trigger).config).toBeUndefined()
+    }
+    const readOnly = { ...saved, engineOptions: { mode: 'plan' } }
+    expect(plans(readOnly).automation({ customAgentId: saved.id }).config).toEqual([{ configId: 'mode', value: 'plan' }])
+  })
+
   it("leaves an Agent's own picks for its Harness alone: a model among them is the Agent's choice, before the project's default", () => {
     const picked = agent({ engineOptions: { model: 'gpt-own', thought_level: 'high' } })
     const plan = run(picked)
@@ -83,4 +95,20 @@ describe("the model of an Agent's scheduled run", () => {
       model: 'own-model',
     })
   })
+})
+
+it('delivers a personal procedure only to its owner through the selected Harness', () => {
+  const skill = {
+    id: '00000000-0000-4000-8000-000000000001',
+    name: 'Weekly notes',
+    description: 'When preparing a weekly brief',
+    content: 'Start with the decisions from Friday.',
+  }
+  const owner = agent({ ownSkills: [skill] })
+  const acp = run(owner).agentContext!
+  expect(acp.skillBodies).toEqual([{ ...skill, id: `agent/${owner.id}/${skill.id}` }])
+  expect(acp.brief?.segments.map(item => item.text).join(' ')).toContain(skill.name)
+  expect(run(agent({ ownSkills: [skill], harnessId: 'standard' })).agentContext?.instructions).toContain(skill.content)
+  expect(run(agent({})).agentContext?.skillBodies).toBeUndefined()
+  expect(run(agent({ harnessId: 'standard' })).agentContext?.instructions).not.toContain(skill.content)
 })

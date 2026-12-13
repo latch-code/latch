@@ -306,12 +306,13 @@ function finishMember(member, text, status, error) {
   notify('turn/completed', { threadId: member.id, turn: terminal })
 }
 
-async function reply(text) {
+async function reply(text, phase, startPhase = phase) {
   const id = `msg-${randomUUID()}`
   // Codex times its items itself: when the message began and ended.
   const startedAtMs = Date.now()
-  const end = item({ type: 'agentMessage', id, text: '', startedAtMs }, () => ({
+  const end = item({ type: 'agentMessage', id, text: '', phase: startPhase, startedAtMs }, () => ({
     type: 'agentMessage',
+    phase,
     id,
     text,
     startedAtMs,
@@ -345,6 +346,17 @@ async function play(text) {
     await reply('Previous usage arrived.')
     while (!turn.cancelled && !existsSync(join(thread.cwd, 'release-token-usage'))) await sleep(10)
     return turn.cancelled ? 'interrupted' : undefined
+  }
+  if (word === 'reply-phases') {
+    await reply('Working', 'commentary')
+    await reply('Partial', undefined, 'partial_answer')
+    await reply('Unclassified')
+    const id = 'streamed-' + randomUUID()
+    const completed = { type: 'agentMessage', id, text: 'Different body', phase: 'final_answer' }
+    notify('item/agentMessage/delta', { threadId: thread.id, turnId: turn.id, itemId: id, delta: 'Streamed body' })
+    notify('item/completed', { threadId: thread.id, turnId: turn.id, item: completed })
+    notify('item/completed', { threadId: thread.id, turnId: turn.id, item: { ...completed, id: randomUUID(), text: 'Completion only' } })
+    return reply('Finished', 'final_answer')
   }
   if (word === 'echo') return reply(`echo: ${text}`)
   // `image <result|saved|failed|big|bad|two> [WxH]`: Codex's image tool as 0.170 reports it (`imageGeneration`). Each
@@ -466,6 +478,31 @@ async function play(text) {
     })
     end()
     return reply('thought')
+  }
+  if (word === 'shell-results') {
+    for (const [command, delta, aggregatedOutput, exitCode] of [
+      ['check-stream', 'detailed failure', '', 7],
+      ['early-output', 'before start', '', 10],
+      ['missing-start', 'before end', '', 11],
+      ['check-silent', '', null, 2],
+      ['check-ok', '', '', 0],
+      ['check-complete', 'partial', 'complete output lmg1.' + 'X'.repeat(43), 0],
+    ]) {
+      const id = `cmd-${randomUUID()}`
+      const shape = { type: 'commandExecution', id, command, cwd: thread.cwd }
+      const finished = { ...shape, status: 'completed', aggregatedOutput, exitCode }
+      const envelope = { threadId: thread.id, turnId: turn.id }
+      const stream = () => notify('item/commandExecution/outputDelta', { ...envelope, itemId: id, delta })
+      const early = command === 'early-output' || command === 'missing-start'
+      if (early) stream()
+      if (command !== 'missing-start') notify('item/started', { ...envelope, item: { ...shape, status: 'inProgress' } })
+      notify('item/commandExecution/outputDelta', { threadId: thread.id, turnId: 'old-turn', itemId: id, delta: 'wrong turn' })
+      if (delta && !early) stream()
+      notify('item/completed', { ...envelope, item: finished })
+      notify('item/commandExecution/outputDelta', { threadId: thread.id, turnId: turn.id, itemId: id, delta: 'late output' })
+      turn.items.push(finished)
+    }
+    return reply('checked')
   }
   if (word === 'look') {
     // Commands with the actions Codex 0.167 parses for them (shapes recorded from the real binary): a read, a listing,
@@ -714,6 +751,12 @@ async function play(text) {
         // Tool item IDs are scoped to their native threads. Maple's same-named tool completing leaves Cedar's live.
         notify('item/started', { threadId: a.id, turnId: memberTurn(a), item: call })
         notify('item/started', { threadId: b.id, turnId: memberTurn(b), item: call })
+        for (const member of [a, b]) {
+          const sample = env.FAKE_CODEX_MEMBER_OUTPUT ?? ''
+          const pieces = sample ? [member.agentNickname + ' ' + sample.slice(0, 5), sample.slice(5)] : [member.agentNickname]
+          for (const delta of pieces)
+            notify('item/commandExecution/outputDelta', { threadId: member.id, turnId: memberTurn(member), itemId: call.id, delta })
+        }
         notify('item/completed', { threadId: b.id, turnId: memberTurn(b), item: { ...call, status: 'completed' } })
       }
       finishMember(b, 'Maple finished before the lead', 'completed')
@@ -1233,6 +1276,18 @@ function announceMcp(threadId) {
   }, 10)
 }
 
+let memoryRateLimits = env.FAKE_CODEX_RATE_LIMITS ? JSON.parse(env.FAKE_CODEX_RATE_LIMITS) : undefined
+function readRateLimitsState() {
+  if (env.FAKE_CODEX_RATE_LIMITS_FILE) {
+    return existsSync(env.FAKE_CODEX_RATE_LIMITS_FILE) ? JSON.parse(readFileSync(env.FAKE_CODEX_RATE_LIMITS_FILE, 'utf8')) : undefined
+  }
+  return memoryRateLimits
+}
+function writeRateLimitsState(state) {
+  if (env.FAKE_CODEX_RATE_LIMITS_FILE) writeFileSync(env.FAKE_CODEX_RATE_LIMITS_FILE, JSON.stringify(state))
+  else memoryRateLimits = state
+}
+
 async function handle(method, params) {
   switch (method) {
     case 'mcpServerStatus/list': {
@@ -1351,10 +1406,49 @@ async function handle(method, params) {
     case 'account/logout':
       if (env.FAKE_ACP_LOGIN_FILE && existsSync(env.FAKE_ACP_LOGIN_FILE)) rmSync(env.FAKE_ACP_LOGIN_FILE)
       return {}
-    case 'account/rateLimits/read':
+    case 'account/rateLimits/read': {
       log('rate-limits-read', { params })
-      if (!env.FAKE_CODEX_RATE_LIMITS) throw Object.assign(new Error(`Method not found: ${method}`), { code: -32601 })
-      return JSON.parse(env.FAKE_CODEX_RATE_LIMITS)
+      const state = readRateLimitsState()
+      if (!state) throw Object.assign(new Error(`Method not found: ${method}`), { code: -32601 })
+      return state
+    }
+    case 'account/rateLimitResetCredit/consume': {
+      log('rate-limit-reset-consume', { params })
+      const state = readRateLimitsState()
+      if (!state) throw Object.assign(new Error(`Method not found: ${method}`), { code: -32601 })
+      if (state._consumeDelayMs) await sleep(Number(state._consumeDelayMs))
+      if (state._consumeError) {
+        throw Object.assign(new Error(state._consumeError.message ?? 'consume failed'), {
+          code: state._consumeError.code ?? -32603,
+        })
+      }
+      state._redeemedKeys ??= []
+      if (typeof params?.idempotencyKey === 'string' && state._redeemedKeys.includes(params.idempotencyKey)) {
+        return { outcome: 'alreadyRedeemed' }
+      }
+      const available = Number(state.rateLimitResetCredits?.availableCount ?? 0)
+      if (!(available > 0)) return { outcome: 'noCredit' }
+      const bucket = state.rateLimitsByLimitId?.codex ?? state.rateLimits
+      const needsReset =
+        (bucket?.primary?.usedPercent ?? 0) > 0 || (bucket?.secondary?.usedPercent ?? 0) > 0 || bucket?.rateLimitReachedType != null
+      if (!needsReset) return { outcome: 'nothingToReset' }
+      if (typeof params?.idempotencyKey === 'string') state._redeemedKeys.push(params.idempotencyKey)
+      state.rateLimitResetCredits.availableCount = available - 1
+      if (Array.isArray(state.rateLimitResetCredits.credits)) {
+        const credit = state.rateLimitResetCredits.credits.find(
+          item => (item.status == null || item.status === 'available') && (item.resetType == null || item.resetType === 'codexRateLimits'),
+        )
+        if (credit) credit.status = 'redeemed'
+      }
+      for (const target of [state.rateLimits, state.rateLimitsByLimitId?.codex]) {
+        if (!target) continue
+        if (target.primary) target.primary.usedPercent = 0
+        if (target.secondary) target.secondary.usedPercent = 0
+        target.rateLimitReachedType = null
+      }
+      writeRateLimitsState(state)
+      return { outcome: 'reset' }
+    }
     case 'account/read':
       if (provider) return { account: null, requiresOpenaiAuth: false }
       return env.FAKE_CODEX_LOGGED_OUT === '1' || (env.FAKE_ACP_LOGIN_FILE && !existsSync(env.FAKE_ACP_LOGIN_FILE))

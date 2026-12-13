@@ -23,6 +23,7 @@ import {
   projectOf,
   rowMeta,
   rowStatus,
+  sessionBranch,
   showsUnread,
   waitsOnYou,
   type SessionFilter,
@@ -30,6 +31,7 @@ import {
   type Space,
 } from '../sessions.ts'
 import { MarkTile } from './BrandTile.tsx'
+import { BranchName } from './MiddleEllipsis.tsx'
 import { ActionSheet, type MenuSection } from './overlays.tsx'
 import { SessionStatus, statusLabel, useLastConfirmed } from './SessionStatus.tsx'
 import { taskHarness, type TaskHarness } from './Sidebar.tsx'
@@ -170,9 +172,10 @@ const PhoneRow = memo(function PhoneRow({
   const time = relativeTime(task.updatedAt, new Date(now))
   const status = rowStatus(task, { unread, stopping, frozen: frozen !== null })
   const engine = harness.label
-  const meta = [rowMeta(task, status, inWaitingShelf ? (project ?? COPY.noProject) : undefined), from && COPY.fromPage(from)]
-    .filter(Boolean)
-    .join(' · ')
+  const word = rowMeta(task, status, inWaitingShelf ? (project ?? COPY.noProject) : undefined)
+  // A branch keeps the end that tells worktrees apart: its middle gives way first.
+  const branch = word !== undefined && word === sessionBranch(task) ? word : undefined
+  const meta = [branch === undefined && word, from && COPY.fromPage(from)].filter(Boolean).join(' · ')
   // While the connection is down the row says less, not that what it last knew stopped mattering.
   const strong =
     status.kind === 'waiting' || status.kind === 'failed' || showsUnread(status) || (status.kind === 'frozen' && waitsOnYou(task))
@@ -231,7 +234,15 @@ const PhoneRow = memo(function PhoneRow({
           <span className="session-mark">
             <MarkTile mark={harness.mark} size={16} bare />
           </span>
-          <span className="phone-row-meta-text">{[engine, meta].filter(Boolean).join(' · ')}</span>
+          {branch === undefined ? (
+            <span className="phone-row-meta-text">{[engine, meta].filter(Boolean).join(' · ')}</span>
+          ) : (
+            <span className="phone-row-meta-text phone-row-meta-branch">
+              {engine && <span className="phone-row-meta-part">{`${engine} · `}</span>}
+              <BranchName branch={branch} />
+              {meta && <span className="phone-row-meta-part">{` · ${meta}`}</span>}
+            </span>
+          )}
           {handoffWaits && <span className="session-handoff">{COPY.returnPending}</span>}
           {status.kind === 'frozen' && <span className="session-frozen">{frozen}</span>}
         </span>
@@ -402,13 +413,16 @@ export function PhoneSessionList({
   onMarketplace,
   onNewIn,
   onEditProject,
+  onBrowseProjects,
   sessionMenu,
   now,
   banners,
   host,
+  notifications,
   reviews,
   onReview,
 }: ProjectNavigationActions & {
+  onBrowseProjects?: () => void
   /** Rows whose changes wait on the person, with the words of their 「复核 N 处改动」. */
   reviews?: ReadonlyMap<string, string>
   onReview?: (id: string) => void
@@ -440,6 +454,8 @@ export function PhoneSessionList({
   banners?: ReactNode
   /** The computer's name heading the page, as the computer popover's trigger (`PhoneComputer`). */
   host?: ReactNode
+  /** Notification Center trigger rendered in the phone header. */
+  notifications?: ReactNode
   /** Code's tab where the Host has 我的 Agent: its own sessions, though a search finds delegations too. */
   space?: Space | undefined
 }) {
@@ -457,7 +473,7 @@ export function PhoneSessionList({
   const archived = filter === 'archived'
   const listed = search.trim() ? undefined : space
   const own = inSpace(snapshot.tasks, listed)
-  const visible = filterSessions(snapshot.tasks, filter, search, listed)
+  const visible = filterSessions(snapshot.tasks, filter, search, listed, snapshot.catalog?.workspaces)
   const browsing = !search && !archived
   const projectSections = snapshot.catalog?.projectFolders !== undefined && browsing
   const groups = groupSessions(visible, snapshot.catalog?.workspaces, {
@@ -483,9 +499,11 @@ export function PhoneSessionList({
         ))}
       <header className="phone-list-head">
         <h1>{COPY.sessions}</h1>
+        {onBrowseProjects && <IconButton size="lg" label={COPY.browseProjects} icon={FolderGit2} onClick={onBrowseProjects} />}
         {onMarketplace && (
           <IconButton size="lg" label={SHELL_COPY.marketplace} icon={Store} data-marketplace-nav="" onClick={onMarketplace} />
         )}
+        {notifications}
         <IconButton size="lg" label={COPY.create} icon={NewSessionGlyph} onClick={onNew} />
       </header>
       <div className="phone-search" data-searching={searching ? '' : undefined}>

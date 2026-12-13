@@ -71,7 +71,7 @@ describe('model scheduling in the page', () => {
 
   const servicePage = async (page: Page, name: string) => {
     const settings = await openSettings(page)
-    await openSection(settings, '模型')
+    await openSection(settings, '模型服务')
     await settings.getByRole('button', { name: `编辑 ${name}`, exact: true }).click()
     await settings.getByRole('heading', { name, exact: true }).waitFor()
     return settings

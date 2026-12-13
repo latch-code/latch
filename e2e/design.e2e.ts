@@ -10,6 +10,7 @@ import {
   closeSettings,
   composerEntry,
   noHorizontalOverflow,
+  openAppearanceFold,
   openSection,
   openSettings,
   permissionControl,
@@ -196,6 +197,7 @@ describe('responsive workspace controls', () => {
       await noHorizontalOverflow(page, settings)
       await openSection(settings, '外观')
       await page.emulateMedia({ reducedMotion: 'no-preference' })
+      await openAppearanceFold(settings)
       const motion = settings.getByRole('radiogroup', { name: '动效', exact: true })
       const reduce = motion.getByRole('radio', { name: '减弱', exact: true })
       const followSystem = motion.getByRole('radio', { name: '跟随系统', exact: true })
@@ -211,7 +213,7 @@ describe('responsive workspace controls', () => {
       await expect.poll(() => page.locator('html').getAttribute('data-motion')).toBeNull()
       await expect.poll(shown).toBe(true)
 
-      await openSection(settings, '模型')
+      await openSection(settings, '模型服务')
       await reachable(settings.getByRole('button', { name: '添加模型服务', exact: true }))
       await settings.getByRole('button', { name: '添加模型服务', exact: true }).click()
       const sheet = page.getByRole('dialog', { name: '添加模型服务', exact: true })

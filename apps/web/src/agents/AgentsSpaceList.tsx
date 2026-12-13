@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react'
 
-import { GENERAL_AGENT_ID, type AutomationSummary, type CustomAgentSummary, type TaskSummary } from '@latch-code/protocol'
+import type { AutomationSummary, CustomAgentSummary, TaskSummary } from '@latch-code/protocol'
 import {
   Button,
   Count,
@@ -12,6 +12,7 @@ import {
   BlockedGlyph,
   IconButton,
   MoreGlyph,
+  OverviewGlyph,
   SettingsGlyph,
   TrashGlyph,
   RunningGlyph,
@@ -20,7 +21,6 @@ import {
 import { useLastConfirmed } from '../components/SessionStatus.tsx'
 import { Menu, rowOf } from '../components/overlays.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
-import { startBlock } from '../composerChoice.ts'
 import { defineCopy, formatNumber } from '../core/i18n.ts'
 import { relativeTime } from '../format.ts'
 import { AgentDeleteDialog } from './AgentDeleteDialog.tsx'
@@ -28,53 +28,54 @@ import type { ShellState } from '../shell/useShellLayout.tsx'
 import { WriteNotice } from './AgentForm.tsx'
 import { AgentAvatar } from './AgentAvatar.tsx'
 import type { AvatarState } from './avatarFace.ts'
-import { ownerName, topicOwner } from './chat.ts'
-import { agentDelegatedHandoffs, generalChoice, readsAgents } from './model.ts'
+import { ownerName, personalChat, topicOwner } from './chat.ts'
+import { agentDelegatedHandoffs, listedAgents, readsAgents } from './model.ts'
 import { LockedAgents } from './parts.tsx'
 import { rosterRows, waitingTopic, type RosterRow, type RosterState } from './roster.ts'
 import { whenWords } from './scheduleModel.ts'
 import { AGENT_SPACE_COPY } from './spaceCopy.ts'
+import { reachesHost } from './connection.ts'
 
 const COPY = defineCopy(
   {
     state: { waiting: '等你点头', running: '在工作', failed: '失败' },
     unavailable: (message: string) => `不可用：${message}`,
     previous: (state: string) => `上次状态：${state}`,
-    untitled: '未命名会话',
+    untitled: '未命名聊天',
     noChats: '还没聊过',
     act: '去处理',
     next: (time: string) => `下次 ${time}`,
     actions: (name: string) => `${name} 的操作`,
+    home: '主页',
     settings: '设置',
     deleteAgent: '删除 Agent',
     moreActions: (name: string) => `更多操作：${name}`,
-    archivedCount: (count: number) => `已归档的话题（${formatNumber(count)}）`,
+    archivedCount: (count: number) => `已归档的聊天（${formatNumber(count)}）`,
     archived: '已归档',
-    delegatedActive: (count: number) => `派出的代码任务（${formatNumber(count)}）`,
+    delegatedActive: (count: number) => `派出的代码会话（${formatNumber(count)}）`,
   },
   {
     state: { waiting: 'Waiting for you', running: 'Working', failed: 'Failed' },
     unavailable: (message: string) => `Unavailable. ${message}`,
     previous: (state: string) => `Last status: ${state}`,
-    untitled: 'Untitled session',
+    untitled: 'Untitled chat',
     noChats: 'No chats yet',
     act: 'Review',
     next: (time: string) => `Next run ${time}`,
     actions: (name: string) => `Actions for ${name}`,
+    home: 'Home',
     settings: 'Settings',
     deleteAgent: 'Delete Agent',
     moreActions: (name: string) => `More actions for ${name}`,
-    archivedCount: (count: number) => `Archived topics (${formatNumber(count)})`,
+    archivedCount: (count: number) => `Archived chats (${formatNumber(count)})`,
     archived: 'Archived',
     delegatedActive: (count: number) => `Active delegated code tasks (${formatNumber(count)})`,
   },
 )
 
-/** The roster as the shell's snapshot gives it: your Agents, 通用 where this device reads Agents, and deleted ones with topics. */
-export function shellRoster(shell: Pick<ShellState, 'snapshot' | 'catalog'>): RosterRow[] {
-  const general = readsAgents(shell.snapshot)
-  const blocked = general ? startBlock(shell.snapshot, generalChoice(shell.catalog ?? undefined)) : null
-  return rosterRows(shell.snapshot, { general, generalBlocked: blocked?.message })
+/** The roster as the shell's snapshot gives it: the Host's Agents, and deleted ones with topics. */
+export function shellRoster(shell: Pick<ShellState, 'snapshot'>): RosterRow[] {
+  return rosterRows(shell.snapshot)
 }
 
 /** The Agent in view: the open topic's, or the one whose new topic is open. */
@@ -162,7 +163,7 @@ export function helperLine(row: Pick<RosterRow, 'state' | 'word' | 'unavailable'
 /** The next time one of this helper's schedules that is on will run, when any will. */
 function nextRun(automations: readonly AutomationSummary[] | undefined, owner: string): string | undefined {
   return (automations ?? [])
-    .filter(item => item.enabled && item.nextRunAt && (owner === GENERAL_AGENT_ID ? !item.customAgentId : item.customAgentId === owner))
+    .filter(item => item.enabled && item.nextRunAt && item.customAgentId === owner)
     .map(item => item.nextRunAt!)
     .toSorted()[0]
 }
@@ -214,18 +215,22 @@ function Roster({
             handoff.status === 'starting'
             || (handoff.status === 'started' && (target?.status === 'running' || target?.status === 'waiting-approval')),
         ).length
+        const chat = personalChat(shell.snapshot, row.id)
+        const prefetchTaskId =
+          continuing?.id ?? (row.gone || row.confirming ? row.topics[0]?.id : chat?.state === 'ready' ? chat.sessionId : undefined)
         return (
           <li key={row.id} className="agent-row">
             <button
               type="button"
               className="space-agent"
               data-agent-id={row.id}
+              data-prefetch-task-id={prefetchTaskId}
               data-gone={row.gone || row.confirming ? '' : undefined}
               data-unavailable={row.unavailable && row.state === 'idle' ? '' : undefined}
               data-state={page && !frozen ? row.state : undefined}
               aria-current={row.id === current ? 'page' : undefined}
               onClick={() => {
-                if (continuing && shell.delegation.pending?.customAgentId !== row.id) shell.choose(continuing.id)
+                if (continuing && shell.delegation.pendingFor(row.id) === null) shell.choose(continuing.id)
                 else openRow(shell, row)
               }}>
               <AgentAvatar avatar={row.avatar} size={page ? 36 : 22} state={faceState(row, frozen)} />
@@ -279,12 +284,14 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
   const locked = !readsAgents(snapshot)
   const rows = locked ? [] : shellRoster(shell)
   const canRun = shell.access.scopes.has('run') && !locked
-  const offline = connection === 'offline'
+  const offline = !reachesHost(connection)
   const archived = snapshot.tasks.filter(task => task.archived && topicOwner(task)).length
   const [removal, setRemoving] = useState<Pick<RosterRow, 'id' | 'name'> | null>(null)
   const writes = shell.agentRemovals
   const canDelete = canRun && shell.access.scopes.has('view')
-  const removing = removal && snapshot.customAgents?.every(agent => agent.id !== removal.id) !== true ? removal : null
+  const removing = removal && listedAgents(snapshot)?.every(agent => agent.id !== removal.id) !== true ? removal : null
+  // The sidebar draws no heading over nothing: 新建 Agent stands right above it.
+  const empty = !page && !locked && !rows.length && snapshot.customAgents !== undefined
   const menu: AgentRowMenu = row => {
     if (row.gone || row.confirming) return null
     return (
@@ -297,12 +304,18 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
             id: 'agent',
             items: [
               {
+                id: 'home',
+                label: COPY.home,
+                leading: <Icon icon={OverviewGlyph} size={14} />,
+                onSelect: () => shell.openMyAgent({ id: row.id, tab: 'home' }),
+              },
+              {
                 id: 'settings',
                 label: COPY.settings,
                 leading: <Icon icon={SettingsGlyph} size={14} />,
                 onSelect: () => shell.openMyAgent({ id: row.id, tab: 'settings' }),
               },
-              ...(row.id !== GENERAL_AGENT_ID && canDelete
+              ...(canDelete
                 ? [
                     {
                       id: 'delete',
@@ -328,25 +341,27 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
   }
   return (
     <nav className="space-list" aria-label={AGENT_SPACE_COPY.myAgents} data-people="roster" data-page={page ? '' : undefined}>
-      <section className="space-group" aria-label="Agent">
-        {!page && (
-          <h2 className="space-head">
-            <span>{AGENT_SPACE_COPY.myAgents}</span>
-          </h2>
-        )}
-        {locked ? (
-          <LockedAgents />
-        ) : (
-          <>
-            <Roster shell={shell} rows={rows} frozen={frozen} menu={menu} page={page} resume={resume} />
-            {snapshot.customAgents === undefined && (
-              <p className="space-quiet" role="status">
-                {AGENT_SPACE_COPY.confirming}
-              </p>
-            )}
-          </>
-        )}
-      </section>
+      {!empty && (
+        <section className="space-group" aria-label="Agent">
+          {!page && (
+            <h2 className="space-head">
+              <span>{AGENT_SPACE_COPY.myAgents}</span>
+            </h2>
+          )}
+          {locked ? (
+            <LockedAgents />
+          ) : (
+            <>
+              <Roster shell={shell} rows={rows} frozen={frozen} menu={menu} page={page} resume={resume} />
+              {snapshot.customAgents === undefined && (
+                <p className="space-quiet" role="status">
+                  {AGENT_SPACE_COPY.confirming}
+                </p>
+              )}
+            </>
+          )}
+        </section>
+      )}
       {!locked && archived > 0 && (
         <button
           type="button"
@@ -379,7 +394,7 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
   )
 }
 
-/** A conversation's Agent by name: 通用, or one of yours; one deleted since keeps its sessions, under 「已删除的 Agent」. */
+/** A conversation's Agent by name; one deleted since keeps its sessions, under 「已删除的 Agent」. `agents`: `listedAgents`. */
 export function delegationAgent(
   agents: readonly CustomAgentSummary[] | undefined,
   task: Pick<TaskSummary, 'agent' | 'generalChat'>,

@@ -107,3 +107,48 @@ export function grantedText(device: Pick<Device, 'scopes'>, manageSwitch: boolea
     'unit',
   )
 }
+
+const PUSH_COPY = defineCopy(
+  {
+    title: '锁屏提醒',
+    on: '已开启',
+    off: '未开启',
+    offDetail: '在手机 Latch 的 设置 › 通知 里打开「这台电脑的锁屏提醒」。',
+    notConfigured: '未配置',
+    notConfiguredDetail: (computer: string) =>
+      `${computer} 还没有 Apple 推送凭据，手机只在打开 Latch 时收到提醒。在 Latch 服务数据目录的 identity/apns.json 配置后重启 Latch。`,
+    unusable: '配置无法使用',
+    unusableDetail: '请核对 identity/apns.json 的内容和权限，host.log 里写了原因。改好后重启 Latch。',
+  },
+  {
+    title: 'Lock-screen alerts',
+    on: 'On',
+    off: 'Off',
+    offDetail: 'Turn on lock-screen alerts for this computer in Settings › Notifications in Latch on the phone.',
+    notConfigured: 'Not set up',
+    notConfiguredDetail: (computer: string) =>
+      `${computer} has no Apple push credentials, so the phone is alerted only while Latch is open. Add identity/apns.json in the Latch service's data folder, then restart Latch.`,
+    unusable: "Setup can't be used",
+    unusableDetail: 'Check the contents and permissions of identity/apns.json; host.log says why. Then restart Latch.',
+  },
+)
+
+export const LOCK_SCREEN_PUSH_TITLE = PUSH_COPY.title
+
+/**
+ * 锁屏提醒 on a phone's page: whether this Host can send Apple push at all (`HostView.native.attentionPushState`), and
+ * whether this phone subscribed (`Device.native.lockScreenPush`). Undefined for a device that is not a phone, or an
+ * older Host that says neither.
+ */
+export function lockScreenPushWords(
+  host: Pick<AppSnapshot['host'], 'native'>,
+  device: Pick<Device, 'listener' | 'native'>,
+  computer: string,
+): { value: string; detail?: string; tone?: 'warn' } | undefined {
+  if (!isPhoneDevice(device)) return undefined
+  const state = host.native?.attentionPushState ?? (host.native?.attentionPush ? 'ready' : undefined)
+  if (state === 'not-configured') return { value: PUSH_COPY.notConfigured, detail: PUSH_COPY.notConfiguredDetail(computer) }
+  if (state === 'unusable') return { value: PUSH_COPY.unusable, detail: PUSH_COPY.unusableDetail, tone: 'warn' }
+  if (state !== 'ready') return undefined
+  return device.native?.lockScreenPush ? { value: PUSH_COPY.on } : { value: PUSH_COPY.off, detail: PUSH_COPY.offDetail }
+}

@@ -4,6 +4,16 @@ import Security
 
 /** Reads synthetic Host JSON through the App's own projections, and answers in plain values the test can compare. */
 func phoneProjectionFixture(_ input: [String: Any]) throws -> [String: Any] {
+    if let cases = input["nativeJsonCases"] as? [String] {
+        return ["decoded": cases.map { (try? NativeJSON.decode(Data($0.utf8))) != nil }]
+    }
+    if let cases = input["storedSizes"] as? [String] {
+        return ["stored": cases.map { (try? NativeJSON.decode(Data($0.utf8)).stored().count) ?? -1 }]
+    }
+    // Each piece is a whole Host answer, so the script as a whole may be larger than one answer.
+    if let script = input["earlierScript"] as? [String: Any] { return try earlierMessagesFixture(script) }
+    if input["invariantsProperty"] != nil { return try invariantsPropertyFixture() }
+    if let probe = input["transportCompression"] as? [String: Any] { return try transportCompressionFixture(probe) }
     let value = try NativeJSON.decode(JSONSerialization.data(withJSONObject: input))
     if case let .array(cases) = value["forkAccountCases"] {
         let fork = PhoneForkDraft(taskId: "source", upToMessageId: "turn", title: "Source", turn: 1)
@@ -11,6 +21,32 @@ func phoneProjectionFixture(_ input: [String: Any]) throws -> [String: Any] {
             let catalog = item["catalog"]
             let choice = fork.choice(catalog, source: item["source"])
             return ["harnessId": choice.harnessId ?? "", "blocker": PhoneStart.blocker(catalog, choice: choice) ?? ""]
+        }]
+    }
+    if case let .array(cases) = value["startPermissionCases"] {
+        return ["answers": try cases.map { item -> [String: Any] in
+            let catalog = item["catalog"], harness = PhoneStart.harness(catalog, item["harnessId"].string)
+            var choice = PhoneStartChoice(harnessId: item["harnessId"].string, workspaceId: item["workspaceId"].string)
+            if let value = item["ownModel"].string { choice.ownModel = PhoneStart.ownModels(harness).first { $0.value == value } }
+            if let service = item["service"].string { choice.model = PhoneStart.models(catalog).first { $0.model == service } }
+            choice.permission = item["permission"].string
+            let view = PhoneStart.permission(catalog, choice: choice, carried: item["carried"].string,
+                standard: item["standard"].bool, elevated: item["elevated"].bool)
+            var sent = choice
+            sent.permission = view.chosen
+            var answer: [String: Any] = [
+                "label": view.label, "amber": view.amber, "own": view.ownSetting ?? "", "chosen": view.chosen ?? "",
+                "rows": (view.control?.rows ?? []).map { [$0.value, $0.name, view.unavailable[$0.value] ?? "", $0.current ? "current" : $0.more ? "more" : ""] },
+                "fields": try JSONSerialization.jsonObject(with: NativeJSON.object(PhoneStart.newSessionFields(catalog, choice: sent, prompt: "x")).encoded()),
+                "commands": try JSONSerialization.jsonObject(with: NativeJSON.object(PhoneStart.commandCatalogueFields(catalog, choice: sent)).encoded()),
+            ]
+            if item["source"] != .null {
+                let fork = PhoneForkDraft(taskId: "source", upToMessageId: "turn", title: "Source", turn: 1)
+                let plan = fork.plan(catalog, source: item["source"], choice: sent)
+                answer["fork"] = try JSONSerialization.jsonObject(with: NativeJSON.object(fork.fields(catalog, plan: plan, prompt: "x")).encoded())
+                answer["forkMissed"] = plan.missed
+            }
+            return answer
         }]
     }
     if let id = value["accountHarness"].string {
@@ -39,6 +75,61 @@ func phoneProjectionFixture(_ input: [String: Any]) throws -> [String: Any] {
             "projectRoutes": [id, choice.harnessId].map { PhoneStart.newSessionModel(catalog, harnessId: $0, workspaceId: "project")?.model ?? "own" },
             "limits": PhoneUsage.quotaPage(catalog, now: Date()).blocks.map { [$0.id, $0.name] },
             "widget": PhoneQuotaWidget.shelf(catalog, now: Date())["harnesses"].array.map { [$0["id"].string ?? "", PhoneStart.engineName($0)] }]
+    }
+    if value["newSessionDraftCases"] != .null {
+        let catalog = value["catalog"]
+        let models = PhoneStart.models(catalog)
+        let reasoner = models.first { $0.model == "deepseek-reasoner" }!
+        let reasonerHigh = reasoner.withEffort("high")
+        let chat = models.first { $0.model == "deepseek-chat" }!
+        let claude = models.first { $0.model == "claude-sonnet" }!
+        let switchedCompat = PhoneStart.switchServiceModel(catalog, from: reasonerHigh, to: claude)
+        let switchedIncompat = PhoneStart.switchServiceModel(catalog, from: reasonerHigh, to: chat)
+
+        // Start in chat-only mode on built-in Harness, then switch to project-only Codex, then back to built-in.
+        var standardChoice = PhoneStartChoice(harnessId: "standard", workspaceId: nil, model: reasonerHigh)
+        standardChoice.permission = "standard"
+        let toCodex = PhoneStart.reconciledChoice(catalog, current: standardChoice, remembered: nil, to: "codex")
+        var customizedCodex = toCodex
+        let codexHarness = PhoneStart.harness(catalog, "codex")
+        customizedCodex.ownModel = PhoneStart.ownModels(codexHarness).first { $0.value == "gpt-5" }
+        customizedCodex.ownThinking = PhoneStart.ownThinking(codexHarness, model: customizedCodex.ownModel).first { $0.value == "high" }
+        customizedCodex.permission = "read-only"
+
+        let backToStandard = PhoneStart.reconciledChoice(catalog, current: customizedCodex, remembered: standardChoice, to: "standard")
+        let backToCodex = PhoneStart.reconciledChoice(catalog, current: backToStandard, remembered: customizedCodex, to: "codex")
+
+        // Stale effort on a model that does not declare it must be stripped by newSessionFields.
+        var staleEffortChoice = PhoneStartChoice(harnessId: "standard", workspaceId: "proj-a", model: chat.withEffort("high"))
+        let sanitizedFields = PhoneStart.newSessionFields(catalog, choice: staleEffortChoice, prompt: "hello")
+        staleEffortChoice.model = reasonerHigh
+        let validEffortFields = PhoneStart.newSessionFields(catalog, choice: staleEffortChoice, prompt: "hello")
+
+        // Default thinking label on external Harness.
+        let codexDefaultThinking = PhoneStart.ownThinkingDefaultName(codexHarness, model: nil) ?? ""
+
+        // Stale remembered choice against reduced catalog must drop removed model/thinking cleanly.
+        let reducedCatalog = value["reducedCatalog"]
+        let reconciledReduced = PhoneStart.reconciledChoice(reducedCatalog, current: backToStandard, remembered: customizedCodex, to: "codex")
+
+        return [
+            "sameModelIgnoresEffort": reasoner.sameModel(as: reasonerHigh),
+            "serviceThinking": PhoneStart.serviceThinking(catalog, model: reasoner),
+            "serviceThinkingLabels": PhoneStart.serviceThinking(catalog, model: reasoner).map(PhoneStart.serviceThinkingLabel),
+            "switchedCompatEffort": switchedCompat.effort ?? "",
+            "switchedIncompatEffort": switchedIncompat.effort ?? "",
+            "toCodexWorkspace": toCodex.workspaceId ?? "",
+            "backToStandardModel": backToStandard.model?.model ?? "",
+            "backToStandardEffort": backToStandard.model?.effort ?? "",
+            "backToCodexModel": backToCodex.ownModel?.value ?? "",
+            "backToCodexThinking": backToCodex.ownThinking?.value ?? "",
+            "backToCodexPermission": backToCodex.permission ?? "",
+            "codexDefaultThinking": codexDefaultThinking,
+            "sanitizedFields": try JSONSerialization.jsonObject(with: NativeJSON.object(sanitizedFields).encoded()),
+            "validEffortFields": try JSONSerialization.jsonObject(with: NativeJSON.object(validEffortFields).encoded()),
+            "reconciledReducedModel": reconciledReduced.ownModel?.value ?? "",
+            "reconciledReducedThinking": reconciledReduced.ownThinking?.value ?? "",
+        ]
     }
     if case let .array(cases) = value["inboxAttentionCases"] {
         return ["answers": cases.map { item -> [String: Any] in
@@ -123,6 +214,21 @@ func phoneProjectionFixture(_ input: [String: Any]) throws -> [String: Any] {
         }
         return ["positions": positions]
     }
+    if case let .string(text) = value["pageText"], let length = value["pageLength"].integer, length > 0 && length <= 16_000 {
+        let limit = Int(length)
+        func pages(from cursor: PhoneTranscriptTextPage.Cursor, backwards: Bool) -> [String] {
+            var page = PhoneTranscriptTextPage(text, at: cursor, limit: limit), result = [String(page.text)]
+            while let next = backwards ? page.earlier : page.later {
+                page = PhoneTranscriptTextPage(text, at: next, limit: limit)
+                result.append(String(page.text))
+            }
+            return result
+        }
+        let last = PhoneTranscriptTextPage(text, at: .last, limit: limit)
+        let anchored = last.earlier.map { PhoneTranscriptTextPage(text + "!", at: $0, limit: limit).text }
+        return ["forwards": pages(from: .first, backwards: false), "backwards": pages(from: .last, backwards: true),
+                "afterAppend": String(anchored ?? "")]
+    }
     if case let .array(cases) = value["conversationFindCases"] {
         var finder = PhoneConversationFinder()
         return ["hits": cases.map { item in
@@ -132,6 +238,50 @@ func phoneProjectionFixture(_ input: [String: Any]) throws -> [String: Any] {
                 return ["message": message ?? "", "turn": hit.turnId, "number": hit.turnNumber, "prompt": hit.prompt,
                     "before": hit.before, "match": hit.match, "after": hit.after]
             }
+        }]
+    }
+    if let session = value["chatHistorySession"].string {
+        let turns = PhoneConversation.turns(value["messages"].array)
+        return ["sources": PhoneConversation.historySources(turns, session: session).mapValues { rows in
+            rows.map { ["id": $0.id, "turn": $0.turnId, "excerpt": $0.excerpt] }
+        }]
+    }
+    if case let .array(cases) = value["projectViewMarks"] {
+        var records = PhoneProjectMarks()
+        return ["marks": cases.map { item -> [String: Any] in
+            let snapshot = item["snapshot"], project = item["project"].string ?? ""
+            let proof = PhoneProjectActivity.markTimestamp(snapshot, project: project)
+            if let proof, let marked = records.marking(project, at: proof) { records = marked }
+            let mark = records.time(for: project)
+            let view = PhoneProjectActivity.view(snapshot, project: project, filter: .marked,
+                hostNow: PhoneTime.parse(snapshot["hostTime"]) ?? Date(), mark: mark)
+            return ["proof": proof ?? "", "mark": mark.map { ISO8601DateFormatter().string(from: $0) } ?? "",
+                "rows": view.rows.map(\.id)]
+        }]
+    }
+    if case let .array(cases) = value["projectActivity"] {
+        return ["activity": cases.map { item -> [String: Any] in
+            let snapshot = item["snapshot"]
+            let filter = item["filter"].string.flatMap(PhoneProjectActivity.Filter.init) ?? .all
+            let view = PhoneProjectActivity.view(snapshot, project: item["project"].string ?? "", filter: filter,
+                hostNow: PhoneTime.parse(item["now"]) ?? .distantPast, page: Int(clamping: item["page"].integer ?? 0))
+            var cache = PhoneProjectActivity.SourceCache()
+            let previous = item["previous"]
+            cache.observe(previous["messages"], replacing: .null)
+            _ = cache.sources(previous["snapshot"])
+            cache.observe(item["messages"], replacing: previous["messages"])
+            cache.updateList(snapshot, replacing: previous["snapshot"])
+            let sources = cache.sources(snapshot)
+            return [
+                "rows": view.rows.map(\.id),
+                "hasMore": view.hasMore,
+                "sources": sources.mapValues { source in ["titles": source.rows.map(\.title), "partial": source.partial, "missing": source.hasMissing] }
+            ]
+        }]
+    }
+    if case let .array(snapshots) = value["projectQuestionRecipients"] {
+        return ["recipients": snapshots.map { snapshot in
+            PhoneProjectActivity.questionRecipients(snapshot).map { [$0.id, $0.name] }
         }]
     }
     if case let .array(cases) = value["bodyAvailability"] {
@@ -146,8 +296,9 @@ func phoneProjectionFixture(_ input: [String: Any]) throws -> [String: Any] {
     if case let .array(cases) = value["projectedSummaryCases"] {
         return ["projected": cases.map { item -> [String: Any] in
             let snapshot = PhoneSessions.projectingCurrentSummary(snapshot: item["snapshot"], detail: item["detail"], sessionId: item["sessionId"].string, cached: item["cached"].bool)
+            let changed = PhoneSessions.projectedCurrentSummary(snapshot: item["snapshot"], detail: item["detail"], sessionId: item["sessionId"].string, cached: item["cached"].bool) != nil
             return ["revision": snapshot["revision"].integer ?? 0, "tasks": snapshot["tasks"].array.compactMap { $0["title"].string },
-                "face": "\(PhoneAgents.face(snapshot, id: "helper", available: true))"]
+                "face": "\(PhoneAgents.face(snapshot, id: "helper", available: true))", "changed": changed]
         }]
     }
     if case let .array(steps) = value["shelfDisclosure"] {
@@ -173,7 +324,7 @@ func phoneProjectionFixture(_ input: [String: Any]) throws -> [String: Any] {
         switch work {
         case let .tool(message): let label = PhoneConversation.toolLabel(message); return [label.verb, label.object].compactMap { $0 }.joined(separator: " ")
         case .thinking: return "thinking"
-        case let .reads(messages): return "reads:\(messages.count)"
+        case let .run(items): return "run:" + PhoneWorkRuns.words(PhoneWorkRuns.tools(items))
         }
     }
     func block(_ value: PhoneTurnBlock) -> Any {
@@ -227,6 +378,16 @@ func phoneProjectionFixture(_ input: [String: Any]) throws -> [String: Any] {
             return ["blocks": PhoneConversation.blocks(turn, settled: true).map(block), "folds": PhoneConversation.workFolds(turn, outcome: outcome),
                 "fold": PhoneConversation.foldWords(turn), "files": summary.files.map(\.path), "add": summary.add ?? -1, "del": summary.del ?? -1]
         },
+        "keys": turns.map { turn -> [String: Any] in
+            func ids(_ settled: Bool) -> [[String: Any]] {
+                PhoneConversation.keyed(PhoneConversation.blocks(turn, settled: settled), key: \.key).map { entry -> [String: Any] in
+                    guard case let .work(_, items) = entry.element else { return ["id": entry.id] }
+                    return ["id": entry.id, "rows": PhoneConversation.keyed(PhoneSubagents.gather(items), key: \.key).map(\.id)]
+                }
+            }
+            return ["live": ids(false), "settled": ids(true)]
+        },
+        "fallbackKeys": PhoneConversation.keyed(["tool:a", "tool:", "tool:a", "", "prose:b"], key: { $0 }).map(\.id),
         "dividers": turns.map { PhoneConversation.divider($0) ?? "" },
         "switches": PhoneConversation.switches(PhoneConversation.turns(value["switching"].array)),
         "cleared": [detail, value["delivered"]].map { PhoneConversation.clearedNote($0, engine: "Codex").map { [$0.title, $0.line] } ?? [] },
@@ -245,4 +406,34 @@ func phoneProjectionFixture(_ input: [String: Any]) throws -> [String: Any] {
         "blocker": PhoneStart.blocker(catalog, choice: choice) ?? "",
         "fields": try fieldValue(.object(PhoneStart.fields(catalog, choice: choice, prompt: "开始"))),
     ]
+}
+
+/** A window, the ranges read above it, and later reads of the window: what stays held and how it joins. */
+private func earlierMessagesFixture(_ script: [String: Any]) throws -> [String: Any] {
+    func json(_ key: String) throws -> NativeJSON {
+        guard let piece = script[key] else { return .null }
+        return try NativeJSON.decode(JSONSerialization.data(withJSONObject: piece))
+    }
+    let session = script["session"] as? String ?? "", instance = script["instance"] as? String ?? ""
+    let tail = try json("tail")
+    var held: PhoneEarlierMessages?, refused: [String] = []
+    for item in script["ranges"] as? [[String: Any]] ?? [] {
+        guard let next = PhoneEarlierMessages.next(detail: tail, held: held), let body = item["value"] else { break }
+        do {
+            let value = try NativeJSON.decode(JSONSerialization.data(withJSONObject: body))
+            let range = try NativeMessageRange(value, session: session, instance: instance, before: next.before,
+                following: item["following"] as? String ?? next.following)
+            held = PhoneEarlierMessages.adding(range, to: held, detail: tail)
+        } catch { refused.append((error as? NativeFailure)?.rawValue ?? "other") }
+    }
+    func carried(_ key: String) throws -> [Int] {
+        try held?.carried(from: tail, into: json(key)).map { [$0.start, $0.messages.count] } ?? []
+    }
+    var turns = PhoneTranscriptTurns()
+    turns.update(tail, earlier: held?.messages ?? [])
+    let ids = (held?.messages ?? []).compactMap { $0["id"].string } + tail["messages"].array.compactMap { $0["id"].string }
+    return ["held": held.map { [$0.start, $0.messages.count] } ?? [], "refused": refused, "next": try carried("next"),
+        "moved": try carried("moved"), "rewound": try carried("rewound"), "whole": try carried("whole"),
+        "contiguous": ids == (0..<ids.count).map { "m\($0)" }, "turns": turns.turns.count,
+        "more": PhoneEarlierMessages.next(detail: tail, held: held)?.before ?? -1]
 }

@@ -160,6 +160,13 @@
 .file-chip-note {
   padding: 0 var(--sp-4) 0 var(--sp-10);
 }
+.file-chip-pending {
+  display: inline-block;
+  width: 8ch;
+  height: 1em;
+  vertical-align: -0.15em;
+  border-radius: var(--r-4);
+}
 /* A file a person chose with @, in a message they sent: the message input's chip (composer.css), still a button. */
 .file-chip.prompt-chip {
   height: calc(1lh - 4px);

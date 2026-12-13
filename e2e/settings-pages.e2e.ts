@@ -121,18 +121,19 @@ describe('settings pages', () => {
           .getByRole('radiogroup', { name: '主题', exact: true })
           .getByRole('radio', { name: '跟随系统', exact: true })
           .waitFor()
-        await settings.getByRole('radiogroup', { name: '动效', exact: true }).waitFor()
+        await settings.getByRole('button', { name: '材质、背景与动效', exact: true }).waitFor()
         await noHorizontalOverflow(page, settings)
         await shot('appearance')
 
-        await openSection(settings, '模型')
-        await settings.getByRole('heading', { name: '模型服务', exact: true }).waitFor()
+        await openSection(settings, '模型服务')
+        const services = settings.getByRole('region', { name: '模型服务', exact: true })
+        await services.getByRole('heading', { name: '模型服务', exact: true }).waitFor()
         // Every service starts 检测中, and more than one may still be at it when the page is first drawn.
-        await settings.getByText('检测中', { exact: true }).first().waitFor()
-        await settings.getByText('已连接', { exact: true }).waitFor()
-        await settings.getByText('密钥无效', { exact: true }).waitFor()
+        await services.getByText('检测中', { exact: true }).first().waitFor()
+        await services.getByText('已连接', { exact: true }).waitFor()
+        await services.getByText('密钥无效', { exact: true }).waitFor()
         // A browser cannot take a key: the way out is drawn, disabled, and says where to go.
-        await settings.getByRole('button', { name: '更新密钥', exact: true }).waitFor()
+        await services.getByRole('button', { name: '更新密钥', exact: true }).waitFor()
         await settings.getByRole('heading', { name: '显示的模型', exact: true }).waitFor()
         await noHorizontalOverflow(page, settings)
         await shot('models')
@@ -150,6 +151,8 @@ describe('settings pages', () => {
         await openSection(settings, 'Harness')
         await settings.getByRole('heading', { name: '已安装', exact: true }).waitFor()
         await settings.getByRole('heading', { name: '可以安装', exact: true }).waitFor()
+        // The not-installed list is folded after five rows; Antigravity sits behind the fold.
+        await settings.getByRole('button', { name: '全部', exact: true }).click()
         const how = settings.getByRole('button', { name: '怎么装 Antigravity', exact: true })
         await how.click()
         const install = 'curl -fsSL https://antigravity.google/cli/install.sh | bash'
@@ -212,7 +215,7 @@ describe('settings pages', () => {
     const page = await context.newPage()
     await enrollBrowser(page, testHost, { name: 'row-and-sheet', scopes: ['view', 'run', 'approve:standard', 'admin'] })
     const settings = await openSettings(page)
-    await openSection(settings, '模型')
+    await openSection(settings, '模型服务')
     const row = settings.locator('.provider-row', { hasText: '后来拒绝的服务' })
     await row.getByText('已连接', { exact: true }).waitFor()
 
@@ -259,7 +262,7 @@ describe('settings pages', () => {
     const page = await context.newPage()
     await enrollBrowser(page, testHost, { name: 'protocols', scopes: ['view', 'run', 'approve:standard', 'admin'] })
     const settings = await openSettings(page)
-    await openSection(settings, '模型')
+    await openSection(settings, '模型服务')
 
     // OpenAI starts on Responses and still offers Chat Completions; a preset that speaks one protocol has no choice.
     await settings.getByRole('button', { name: '添加模型服务', exact: true }).click()
@@ -307,7 +310,7 @@ describe('settings pages', () => {
     // A reload reads the protocol back from the Host, on the list and on the page.
     await page.reload()
     const reloaded = await openSettings(page)
-    await openSection(reloaded, '模型')
+    await openSection(reloaded, '模型服务')
     const after = reloaded.locator('.provider-row', { hasText: '换协议的服务' })
     await after.getByText('Responses · 1 个模型', { exact: true }).waitFor()
     await after.getByRole('button', { name: '编辑 换协议的服务' }).click()

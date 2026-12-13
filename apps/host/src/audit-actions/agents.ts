@@ -55,17 +55,19 @@ export const AGENT_ACTIONS = {
     executionId: hex64,
   }),
   'agent.mentioned': z.strictObject({
-    sourceAgentId: opaqueId,
+    /** Absent on a person's delivery from a device, sent from no Agent's chat. */
+    sourceAgentId: opaqueId.optional(),
     targetAgentId: opaqueId,
     initiator: z.enum(['agent', 'person']),
     consultationMode: z.enum(['text-only', 'own-permissions']).optional(),
     textHash: hex64,
   }),
+  'agent.side-question.asked': z.strictObject({ requestHash: hex64 }),
   /**
    * The Agent's one chat can never run again because its home is under another start directory than the Host's now:
    * the chat stays to read and the person's message that found this starts the new chat (`sessionId` is the old one).
    */
-  'agent.chat.retired': z.strictObject({ customAgentId: opaqueId, sessionId: opaqueId, reason: z.enum(['home-moved']) }),
+  'agent.chat.retired': z.strictObject({ customAgentId: opaqueId, sessionId: opaqueId, reason: z.enum(['home-moved', 'harness-changed']) }),
   /** The retire above did not happen after all: the new chat's start was refused before it began, so `sessionId` is back. */
   'agent.chat.restored': z.strictObject({
     customAgentId: opaqueId,
@@ -83,6 +85,18 @@ export const AGENT_ACTIONS = {
   }),
   /** An Agent written to a file for the person, and one created from such a file: IDs and counts only. */
   'agent.exported': z.strictObject({ customAgentId: opaqueId, memories: count, schedules: count }),
+  /**
+   * `github_read`, before `gh` runs: which repository (`repoHash`, of its lower-case `host/owner/name`), which number,
+   * and whether it needed nobody's answer (`watched`, `named`) or was approved. Never what it read.
+   */
+  'github.read': z.strictObject({
+    customAgentId: opaqueId,
+    sessionId: opaqueId,
+    repoHash: hex64,
+    number: count,
+    kind: z.enum(['issue', 'pull', 'either']),
+    grant: z.enum(['watched', 'named', 'approved']),
+  }),
   'agent.imported': z.strictObject({ customAgentId: opaqueId, memories: count, schedules: count, fileHash: hex64 }),
   /** A memory proposal kept pending for the person; never its text. */
   'agent.memory.proposed': z.strictObject({
@@ -111,6 +125,12 @@ export const AGENT_ACTIONS = {
   'agent.login.checked': z.strictObject({ agentId: opaqueId, status: z.enum(['authenticated', 'unauthenticated', 'unknown']) }),
   /** A login opened in this computer's terminal: `harness`, one the harness advertised; otherwise the preset's command. */
   'agent.login.opened': z.strictObject({ agentId: opaqueId, source: z.enum(['harness', 'service']).optional() }),
+  /** A Harness update opened in this computer's terminal: only IDs and count, never command text. */
+  'agent.update.opened': z.strictObject({
+    agentId: opaqueId,
+    count: z.number().int().min(1).max(32),
+    workspaceId: opaqueId,
+  }),
   /**
    * The Host read a preset CLI's own key and is about to ask the vendor's official endpoint for its balance
    * (`cli-quota.ts`). Which Harness only: never the key, the balance or the account.
@@ -118,6 +138,8 @@ export const AGENT_ACTIONS = {
   'agent.quota.read': z.strictObject({ agentId: opaqueId, presetId: z.literal('dsh') }),
   /** Someone looked at the limits and the harness is about to be asked: its command, a request, or the Host's own read. */
   'agent.quota.requested': z.strictObject({ agentId: opaqueId }),
+  /** Someone asked to redeem one rate-limit reset pass on this Harness. */
+  'agent.quota.reset': z.strictObject({ agentId: opaqueId, requestHash: hex64 }),
   /** The harness is about to be asked to log out. */
   'agent.logout': z.strictObject({ agentId: opaqueId }),
   /** `sharedSessions`: a Codex or Claude account added to keep the default account's session history (true) or its own. */

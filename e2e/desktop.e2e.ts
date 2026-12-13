@@ -23,7 +23,16 @@ import { desktopShellEnvironment } from '@latch-code/host/desktop-host'
 import { latchEnv } from '@latch-code/host/env'
 import { expectUnmovedByInjectedStyles } from './helpers/security.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
-import { closeSettings, layersInWindow, openSection, openSettings, reachable, settleShell, tooltipText } from './helpers/layout.ts'
+import {
+  closeSettings,
+  layersInWindow,
+  openAppearanceFold,
+  openSection,
+  openSettings,
+  reachable,
+  settleShell,
+  tooltipText,
+} from './helpers/layout.ts'
 
 const MARK_TOOL = 'mark_release'
 const R2_PROMPT = '标记发布版本'
@@ -319,6 +328,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
           resolve('apps/desktop/src/main.cjs'),
           `--latch-host-state=${join(testHost.dataDir, 'host.json')}`,
           `--latch-user-data=${join(root, 'electron')}`,
+          '--latch-onboarding=done',
           '--use-mock-keychain',
           ...SYSTEM_LANGUAGE,
         ],
@@ -383,6 +393,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
           resolve('apps/desktop/src/main.cjs'),
           `--latch-host-state=${join(testHost.dataDir, 'host.json')}`,
           `--latch-user-data=${join(root, 'electron')}`,
+          '--latch-onboarding=done',
           '--use-mock-keychain',
           ...SYSTEM_LANGUAGE,
         ],
@@ -407,6 +418,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
         await click('settings')
         await settings.waitFor()
         await settings.getByText('外观', { exact: true }).first().click()
+        await openAppearanceFold(settings)
         await settings.getByRole('radiogroup', { name: '背景样式' }).waitFor()
       }
       await appearance()
@@ -508,6 +520,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
 
       // The effects can be enabled from settings.
       await palettes.getByRole('radio', { name: '黑白', exact: true }).click()
+      await openAppearanceFold(settings)
       const effects = settings.getByRole('radiogroup', { name: '背景效果' })
       expect(await effects.getByRole('radio', { name: '关', exact: true }).getAttribute('aria-checked')).toBe('true')
       await shot(page, 'settings-appearance')
@@ -574,6 +587,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
           resolve('apps/desktop/src/main.cjs'),
           `--latch-host-state=${join(testHost.dataDir, 'host.json')}`,
           `--latch-user-data=${userData}`,
+          '--latch-onboarding=done',
           '--use-mock-keychain',
           ...SYSTEM_LANGUAGE,
           // A failed network-isolation check still reaches only the local counter.
@@ -602,6 +616,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
             folders: Object.keys(shell.folders as object),
             files: Object.keys(shell.files as object),
             notifications: Object.keys(shell.notifications as object),
+            onboarding: Object.keys(shell.onboarding as object),
             browser: Object.keys(shell.browser as object),
             openInBrowser: typeof shell.openInBrowser,
             copyComputerLink: typeof shell.copyComputerLink,
@@ -640,13 +655,22 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
         ],
         openInBrowser: 'function',
         copyComputerLink: 'function',
-        lifecycle: { get: 'function', setLoginItem: 'function', setKeepAwake: 'function', restartHost: 'function', subscribe: 'function' },
+        lifecycle: {
+          get: 'function',
+          setLoginItem: 'function',
+          setKeepAwake: 'function',
+          restartHost: 'function',
+          showLog: 'function',
+          subscribe: 'function',
+          onResume: 'function',
+        },
         files: ['protocolVersion', 'inspect', 'known', 'reveal', 'quickLook', 'open', 'editor'],
         diagnostics: ['export'],
         dictation: ['available', 'start', 'stop', 'cancel', 'subscribe'],
         editors: ['protocolVersion', 'list', 'choose'],
         harnessAccounts: ['chooseConfigDirectory'],
-        notifications: ['get', 'set', 'subscribeState', 'subscribe'],
+        notifications: ['get', 'set', 'test', 'openSettings', 'subscribeState', 'subscribe', 'subscribeWorkItem'],
+        onboarding: ['get', 'finish'],
         updates: ['get', 'check', 'download', 'install', 'cancelWaiting', 'setAutoDownload', 'onChange', 'onShow'],
         computers: [
           'list',
@@ -665,6 +689,9 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
           'openWorkPost',
           'add',
           'cancelAdd',
+          'sshHosts',
+          'addOverSsh',
+          'answerSshPrompt',
           'trustCertificate',
           'remove',
         ],
@@ -1021,13 +1048,16 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
         model: { providerId: 'e2e-desktop', model: 'e2e' },
       })
       await waitFor(() => host.bridge.approvals().some(approval => approval.sessionId === sessionId))
-      // ⌘1 moves from the current session to the first row in the sidebar.
-      const firstSession = page.locator('#session-navigation [data-task-id]').first()
-      const runningSession = page.locator(`#session-navigation [data-task-id="${longTask.id}"]`)
-      await expect.poll(() => firstSession.getAttribute('data-task-id')).toBe(sessionId)
+      // Pin the approval session so activity in the running session cannot change the ⌘1 target.
+      await host.bridge.updateMeta(sessionId, { pinned: true })
+      const sidebar = page.locator('#session-navigation')
+      const approvalSession = sidebar.locator(`[data-shelf="pinned"] [data-task-id="${sessionId}"]`)
+      const runningSession = sidebar.locator(`[data-task-id="${longTask.id}"]`)
+      await approvalSession.waitFor()
+      expect(await sidebar.locator('[data-task-id]').first().getAttribute('data-task-id')).toBe(sessionId)
       expect(await runningSession.getAttribute('aria-current')).toBe('page')
       await runningSession.press('Meta+Digit1')
-      await expect.poll(() => firstSession.getAttribute('aria-current'), { timeout: 5000 }).toBe('page')
+      await expect.poll(() => approvalSession.getAttribute('aria-current'), { timeout: 5000 }).toBe('page')
       await page.locator('[data-approval-id] .approval-clause').waitFor()
       const card = page.locator('[data-approval-id]')
       // The buttons arm a moment after the card shows and then fade in: compare the armed card.
@@ -1153,46 +1183,42 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
       expect(await advisory.getByRole('button', { name: '允许', exact: true }).locator('.ui-button-keys').count()).toBe(0)
       await captureThemes(page, 'native-desktop-advisory')
 
-      // While it waits for an answer, a confirmation that would outlive the session is held back, and the dock where it
-      // was asked for names the session: 查看 leaves settings for it.
-      const advisoryTitle = (await host.bridge.detail(advisoryId)).summary.title
+      // While it waits for an answer, an anonymous/CLI-invited enrollment is still refused with 409 presence-blocked
+      // without leaking session info, whereas an authenticated local Desktop confirmation proceeds to the system sheet
+      // with an active-L3 warning shown inline.
+      const activeL3Warning = '当前有 1 个完全访问会话正在运行或等待审批，请确认这项操作由你本人发起。'
       const confirmationsBefore = testHost.presence.requests.length
+      const blockedInvite = await testHost.invite(['view'])
+      const blockedEnroll = await testHost.raw('tls', 'api/enrollments', {
+        method: 'POST',
+        body: { publicKey: testDeviceKey().spki, name: '受限手机', invitation: blockedInvite.code },
+      })
+      expect(blockedEnroll.status).toBe(409)
+      const blockedEnrollBody = (await blockedEnroll.json()) as { error?: string; action?: string; blockingTasks?: unknown }
+      expect(blockedEnrollBody).toMatchObject({ error: 'presence-blocked', action: 'device.enroll' })
+      expect(blockedEnrollBody.blockingTasks).toBeUndefined()
+      expect(testHost.presence.requests.length).toBe(confirmationsBefore)
+
       await page.getByRole('navigation', { name: '主导航', exact: true }).getByRole('button', { name: '设置', exact: true }).click()
       const heldBack = page.locator('.settings-page')
       await openSection(heldBack, '设备')
       await page.locator(`[data-device-id="${phone.device.id}"] .settings-row-main`).click()
       const manage = heldBack.getByRole('switch', { name: '可以管理这台 Mac', exact: true })
       await manage.click()
-      const blockedDock = page.locator('.inline-confirm[data-confirmation-phase="paused"]')
-      await blockedDock.waitFor()
-      expect(await blockedDock.getAttribute('data-paused-reason')).toBe('blocked')
-      // Every session holding it back gets its own row: the Harness, the title, whether it runs or waits for you.
-      expect(await blockedDock.locator('.ui-notice-title').innerText()).toBe(
-        '有外部 Harness 的会话正在运行或等你处理，结束后才能为设备增加权限。',
-      )
-      const advisoryRow = blockedDock.locator(`.blocked-row[data-session-id="${advisoryId}"]`)
-      expect(await advisoryRow.locator('.blocked-row-title').innerText()).toBe(advisoryTitle)
-      expect(await advisoryRow.locator('.blocked-row-agent').innerText()).toBe('Fake Agent')
-      await advisoryRow.getByText('等你处理', { exact: true }).waitFor()
-      expect(await blockedDock.getByRole('button').count()).toBe(3)
-      for (const name of ['查看', '停止', '关闭']) await blockedDock.getByRole('button', { name, exact: true }).waitFor()
-      expect(testHost.presence.requests.length).toBe(confirmationsBefore)
-      await captureThemes(page, 'native-desktop-confirmation-blocked')
-      await expectUnmovedByInjectedStyles(page, [
-        '.inline-confirm',
-        '.inline-confirm .ui-notice',
-        '.inline-confirm .ui-button',
-        '.blocked-rows',
-        '.blocked-row',
-        '.blocked-row-text',
-        '.blocked-row-title',
-        '.blocked-row-agent',
-        '.blocked-row .ui-status-word',
-        '.blocked-row-actions',
-      ])
-      await blockedDock.getByRole('button', { name: '查看', exact: true }).click()
-      await blockedDock.waitFor({ state: 'detached' })
-      await heldBack.waitFor({ state: 'detached' })
+      const l3Raise = await testHost.presence.waitForRequest(15_000)
+      expect(l3Raise.preview.action).toBe('device.grant')
+      expect(l3Raise.preview.requester.listener).toBe('unix')
+      expect(l3Raise.preview.warnings).toContain(activeL3Warning)
+      const waitingDock = page.locator('.inline-confirm[data-confirmation-phase="waiting"]')
+      await waitingDock.waitFor()
+      await waitingDock.locator('.confirm-warnings li', { hasText: activeL3Warning }).waitFor()
+      expect(await page.locator('.presence-dock').count()).toBe(0)
+      await captureThemes(page, 'native-desktop-confirmation-l3-warning')
+      await expectUnmovedByInjectedStyles(page, ['.inline-confirm', '.confirm-warnings li'])
+      testHost.presence.denyNext()
+      await waitingDock.waitFor({ state: 'detached' })
+      expect(host.security.devices.get(phone.device.id)?.scopes).toEqual(['view'])
+      await closeSettings(heldBack)
       await advisory.locator('.approval-note').waitFor()
 
       await advisory.getByRole('button', { name: '拒绝', exact: true }).click()
@@ -1206,14 +1232,15 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
       expect(second.status).toBe(201)
       const { agent: secondAgent }: { agent: AgentSettings } = await second.json()
       await page.getByRole('button', { name: '新建会话', exact: true }).first().click()
-      await page.getByRole('button', { name: /^Harness：/ }).click()
+      const newSession = page.getByRole('region', { name: '新会话', exact: true })
+      await newSession.getByRole('button', { name: /^Harness：/u }).click()
       await page.getByRole('menuitemradio', { name: /Second Agent/ }).click()
-      await page.getByRole('textbox', { name: '新会话消息' }).fill('echo 开始')
-      await page.getByRole('button', { name: '发送', exact: true }).click()
+      await newSession.getByRole('textbox', { name: '新会话消息' }).fill('echo 开始')
+      await newSession.getByRole('button', { name: '发送', exact: true }).click()
       expect(await page.locator('.composer-confirm .inline-confirm').count()).toBe(0)
-      await waitFor(async () => (await host.bridge.listTasks()).some(task => task.harnessId === secondAgent.id))
-      // A running agent holds a raise back too; 停止 ends it (this one stops at once when asked), and the
-      // raise then asks for confirmation.
+      await waitFor(async () => (await host.bridge.listTasks()).some(task => task.harnessId === secondAgent.id && task.status === 'idle'))
+      // While a full-access agent runs, Desktop phone pairing still issues a QR (no preemptive lockout) and local
+      // confirmations proceed to the system sheet with the active-L3 warning.
       const hanging = await helper.confirmed('tasks', {
         method: 'POST',
         body: { prompt: 'endturn', requestId: randomUUID(), mode: 'agent', harnessId: agent.id },
@@ -1221,52 +1248,33 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
       expect(hanging.status).toBe(201)
       const { sessionId: hangId }: { sessionId: string } = await hanging.json()
       await waitFor(async () => (await host.bridge.detail(hangId)).summary.status === 'running')
-      const hangTitle = (await host.bridge.detail(hangId)).summary.title
 
       await page.getByRole('navigation', { name: '主导航', exact: true }).getByRole('button', { name: '设置', exact: true }).click()
       const computer = page.locator('.settings-page')
-      // Pairing starts here, so the sheet names the running agent that would hold a phone back.
       await openSection(computer, '设备')
       await page.locator('.device-connect').click()
-      await page
-        .locator('.pair-sheet')
-        .getByText(`Fake Agent 正在运行「${hangTitle}」，结束后才能配对新设备。`, {
-          exact: true,
-        })
-        .waitFor()
-      // One sentence, and both ways out: open the session, or stop it.
-      const pairingBlocked = page.locator('.pair-sheet .ui-notice', { hasText: `正在运行「${hangTitle}」` })
-      expect(await pairingBlocked.getByRole('button').allInnerTexts()).toEqual(['查看', '停止'])
-      await captureThemes(page, 'native-desktop-pairing-blocked')
-      await page.locator('.pair-sheet').getByRole('button', { name: '关闭', exact: true }).click()
+      const pairingDuringL3 = page.locator('.pair-sheet')
+      const qrDuringL3 = pairingDuringL3.getByRole('img', { name: '原生客户端配对二维码', exact: true })
+      await qrDuringL3.waitFor()
+      expect(await pairingDuringL3.locator('.ui-notice').count()).toBe(0)
+      await pairingDuringL3.getByRole('button', { name: '关闭', exact: true }).click()
+      await qrDuringL3.waitFor({ state: 'detached' })
+      await waitFor(() => !host.security.enrollments.nativePairingOpen())
       await page.locator(`[data-device-id="${phone.device.id}"] .settings-row-main`).click()
       const manageRaise = computer.getByRole('switch', { name: '可以管理这台 Mac', exact: true })
-      await manageRaise.click()
-      await blockedDock.waitFor()
-      expect(await blockedDock.getAttribute('data-paused-reason')).toBe('blocked')
-      const hangRow = blockedDock.locator(`.blocked-row[data-session-id="${hangId}"]`)
-      expect(await hangRow.locator('.blocked-row-title').innerText()).toBe(hangTitle)
-      await hangRow.getByText('正在运行', { exact: true }).waitFor()
-      await hangRow.getByRole('button', { name: '停止', exact: true }).click()
-      await expect
-        .poll(async () => ({ status: (await host.bridge.detail(hangId)).summary.status, text: await blockedDock.innerText() }), {
-          timeout: 15_000,
-        })
-        .toMatchObject({ status: 'cancelled', text: expect.stringContaining(`「${hangTitle}」已经结束，可以再试一次了。`) })
-      await blockedDock.getByText(/可以再试一次了。$/u).waitFor()
-      expect(await blockedDock.getByRole('button').allInnerTexts()).toEqual(['好'])
-      await captureThemes(page, 'native-desktop-confirmation-blocked-ended')
-      await blockedDock.getByRole('button', { name: '好', exact: true }).click()
-      await blockedDock.waitFor({ state: 'detached' })
       await manageRaise.click()
       const raise = await testHost.presence.waitForRequest(15_000)
       expect(raise.preview.action).toBe('device.grant')
       expect(raise.preview.requester.listener).toBe('unix')
-      // The control that asked shows it waits; there is no card and no dock.
-      await page.locator('.inline-confirm[data-confirmation-phase="waiting"]').waitFor({ state: 'attached' })
+      expect(raise.preview.warnings).toContain(activeL3Warning)
+      // The control that asked shows it waits with the active-L3 warning inline; there is no dock.
+      await waitingDock.waitFor()
+      await waitingDock.locator('.confirm-warnings li', { hasText: activeL3Warning }).waitFor()
       expect(await page.locator('.presence-dock').count()).toBe(0)
       testHost.presence.denyNext()
-      await page.locator('.inline-confirm[data-confirmation-phase="waiting"]').waitFor({ state: 'detached' })
+      await waitingDock.waitFor({ state: 'detached' })
+      await host.bridge.cancel(hangId)
+      await waitFor(async () => (await host.bridge.detail(hangId)).summary.status === 'cancelled')
       // A browser connected here reads project files from the start; 也能看私有内容 takes the same one confirmation,
       // whose fixed sentence says 查看全部数据, and turning either off asks nothing.
       const files = computer.getByRole('switch', { name: '可以看项目文件', exact: true })
@@ -1293,7 +1301,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
       const models = await localModels()
       try {
         const asked = testHost.presence.requests.length
-        await openSection(computer, '模型')
+        await openSection(computer, '模型服务')
         const addService = computer.getByRole('button', { name: '添加模型服务', exact: true })
         const sheet = page.getByRole('dialog', { name: '添加模型服务', exact: true })
         await addService.click()
@@ -1314,7 +1322,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
         await computer.getByText('只发往 https://api.deepseek.com/v1', { exact: true }).waitFor()
         await captureThemes(page, 'native-desktop-provider-preset')
 
-        await computer.getByRole('button', { name: '模型', exact: true }).click()
+        await computer.getByRole('button', { name: '模型服务', exact: true }).click()
         await addService.click()
         await sheet.getByRole('button', { name: 'Ollama', exact: true }).click()
         await sheet.getByLabel('地址', { exact: true }).fill(models.baseURL)
@@ -1348,9 +1356,9 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
         // picker, confirms the new address once, and selects the saved model without opening settings.
         await closeSettings(computer)
         await page.getByRole('button', { name: '新建会话', exact: true }).first().click()
-        await page.getByRole('button', { name: /^Harness：/ }).click()
+        await newSession.getByRole('button', { name: /^Harness：/u }).click()
         await page.getByRole('menuitemradio', { name: /Latch 内置/ }).click()
-        await page.getByRole('button', { name: /^模型：/ }).click()
+        await newSession.getByRole('button', { name: /^模型：/u }).click()
         await page.getByRole('menuitem', { name: '添加模型服务…', exact: true }).click()
         await page
           .getByRole('region', { name: '添加模型服务', exact: true })
@@ -1374,7 +1382,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
         testHost.presence.approveNext()
         await custom.waitFor({ state: 'detached' })
         expect(await page.locator('.settings-page').count()).toBe(0)
-        await page.getByRole('button', { name: '模型：local-custom', exact: true }).waitFor()
+        await newSession.getByRole('button', { name: '模型：local-custom', exact: true }).waitFor()
         expect(host.config.providers().find(provider => provider.name === '本机自定义模型')).toMatchObject({
           baseURL: customURL,
           models: ['local-custom'],
@@ -1526,7 +1534,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
         .click()
       await page.getByRole('button', { name: '家的桌面入口 的资料', exact: true }).filter({ visible: true }).click()
       const homeProfile = page.getByRole('region', { name: '家的桌面入口 的资料', exact: true })
-      await homeProfile.getByRole('button', { name: '设置', exact: true }).click()
+      await homeProfile.getByRole('tab', { name: '资料库', exact: true }).click()
       await homeProfile.getByRole('button', { name: '在访达中显示', exact: true }).click()
       await waitFor(async () => (await folderRecord()).shown.length === 3)
       expect((await folderRecord()).shown.at(-1)).toBe(await realpath(homeInfo.path))
@@ -1637,8 +1645,8 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
       expect((await folderRecord()).opened).toEqual([])
       await page.screenshot({ path: 'test-results/native-desktop-projects.png', animations: 'disabled' })
 
-      // While a full-access session runs, a raise is refused where it was asked for, without reaching the system sheet:
-      // the card names the session and offers to stop it or open it.
+      // While a full-access session runs, an authenticated local raise reaches the system sheet with the active-L3
+      // warning and succeeds once approved; lowering it back still requires no confirmation.
       const running = await helper.confirmed('tasks', {
         method: 'POST',
         body: { prompt: 'endturn', requestId: randomUUID(), mode: 'agent', harnessId: agent.id },
@@ -1646,26 +1654,27 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
       expect(running.status).toBe(201)
       const { sessionId: runningId }: { sessionId: string } = await running.json()
       await waitFor(async () => (await host.bridge.detail(runningId)).summary.status === 'running')
-      const runningTitle = (await host.bridge.detail(runningId)).summary.title
       const beforeRunningConfirmation = testHost.presence.requests.length
       await openSection(computer, '设备')
       await page.locator(`[data-device-id="${phone.device.id}"] .settings-row-main`).click()
-      await computer.getByRole('switch', { name: '可以管理这台 Mac', exact: true }).click()
-      const refused = page.locator('.inline-confirm[data-confirmation-phase="paused"]')
-      await refused.waitFor()
-      await refused.getByText('有外部 Harness 的会话正在运行或等你处理，结束后才能为设备增加权限。', { exact: true }).waitFor()
-      await refused.locator(`.blocked-row[data-session-id="${runningId}"]`).getByText('正在运行', { exact: true }).waitFor()
-      expect(testHost.presence.requests.length).toBe(beforeRunningConfirmation)
+      const manageDuringRunning = computer.getByRole('switch', { name: '可以管理这台 Mac', exact: true })
+      await manageDuringRunning.click()
+      const runningRaise = await testHost.presence.waitForRequest(15_000)
+      expect(runningRaise.preview.action).toBe('device.grant')
+      expect(runningRaise.preview.warnings).toContain(activeL3Warning)
+      await waitingDock.waitFor()
+      await waitingDock.locator('.confirm-warnings li', { hasText: activeL3Warning }).waitFor()
+      expect(testHost.presence.requests.length).toBe(beforeRunningConfirmation + 1)
       expect(await page.locator('.presence-dock').count()).toBe(0)
-      await captureThemes(page, 'native-desktop-confirmation-blocked')
-      await refused.getByRole('button', { name: '停止', exact: true }).click()
-      await expect
-        .poll(async () => ({ status: (await host.bridge.detail(runningId)).summary.status, text: await refused.innerText() }), {
-          timeout: 15_000,
-        })
-        .toMatchObject({ status: 'cancelled', text: expect.stringContaining(`「${runningTitle}」已经结束，可以再试一次了。`) })
-      await refused.getByRole('button', { name: '好', exact: true }).click()
-      await refused.waitFor({ state: 'detached' })
+      testHost.presence.approveNext()
+      await waitFor(() => host.security.devices.get(phone.device.id)?.scopes.includes('admin') === true)
+      await expect.poll(() => manageDuringRunning.getAttribute('aria-checked')).toBe('true')
+      const beforeManageLower = testHost.presence.requests.length
+      await manageDuringRunning.click()
+      await waitFor(() => host.security.devices.get(phone.device.id)?.scopes.includes('admin') === false)
+      expect(testHost.presence.requests.length).toBe(beforeManageLower)
+      await host.bridge.cancel(runningId)
+      await waitFor(async () => (await host.bridge.detail(runningId)).summary.status === 'cancelled')
       await closeSettings(computer)
       await page.locator(`[data-task-id="${runningId}"]`).click()
       await page.locator(`[data-task-id="${runningId}"][aria-current="page"]`).waitFor()
@@ -1782,6 +1791,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
           resolve('apps/desktop/src/main.cjs'),
           `--latch-host-state=${join(testHost.dataDir, 'host.json')}`,
           `--latch-user-data=${join(root, 'electron')}`,
+          '--latch-onboarding=done',
           '--use-mock-keychain',
           ...SYSTEM_LANGUAGE,
         ],
@@ -1925,6 +1935,102 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
         fallbackCopies: 0,
       })
       await captureThemes(page, 'desktop-copy-reply')
+      // User-activated video fullscreen is allowed on the top-level app page (without rounded corners or light backdrop),
+      // while automatic fullscreen without user activation and subframe fullscreen stay refused.
+      const fullscreen = await application.evaluate(async ({ BrowserWindow }) => {
+        const window = BrowserWindow.getAllWindows()[0]!
+        const contents = window.webContents
+        const settle = (expr: string, ms = 1500) =>
+          `Promise.race([(${expr}).then(() => 'granted', error => error?.name ?? 'rejected'), new Promise(done => setTimeout(() => done('unanswered'), ${ms}))])`
+        const onceWindow = (event: 'enter-full-screen' | 'leave-full-screen') =>
+          new Promise<void>(resolve => {
+            const done = () => {
+              clearTimeout(timer)
+              resolve()
+            }
+            const timer = setTimeout(() => {
+              if (event === 'enter-full-screen') window.removeListener('enter-full-screen', done)
+              else window.removeListener('leave-full-screen', done)
+              resolve()
+            }, 3000)
+            if (event === 'enter-full-screen') window.once('enter-full-screen', done)
+            else window.once('leave-full-screen', done)
+          })
+        const enteredNative = onceWindow('enter-full-screen')
+        const entered = (await contents.executeJavaScript(
+          `(async () => {
+            const video = document.createElement('video')
+            video.id = 'latch-e2e-video'
+            video.className = 'inline-media inline-media-video'
+            video.controls = true
+            video.playsInline = true
+            document.body.append(video)
+            const result = await ${settle('video.requestFullscreen()', 5000)}
+            const style = getComputedStyle(video)
+            return {
+              result,
+              active: document.fullscreenElement === video,
+              borderRadius: style.borderRadius,
+              backgroundColor: style.backgroundColor,
+            }
+          })()`,
+          true,
+        )) as { result: string; active: boolean; borderRadius: string; backgroundColor: string }
+        await enteredNative
+        const leftNative = window.isFullScreen() ? onceWindow('leave-full-screen') : Promise.resolve()
+        const exited = (await contents.executeJavaScript(
+          `(async () => {
+            const result = document.fullscreenElement ? await ${settle('document.exitFullscreen()', 3000)} : 'none'
+            return { result, afterEl: document.fullscreenElement?.id ?? null }
+          })()`,
+          false,
+        )) as { result: string; afterEl: string | null }
+        await leftNative
+        // requestFullscreen above consumed transient user activation; a second call without a gesture asks for
+        // automatic-fullscreen, which main refuses.
+        const withoutGesture = (await contents.executeJavaScript(
+          `(async () => {
+            const video = document.getElementById('latch-e2e-video')
+            try {
+              return {
+                userActive: navigator.userActivation.isActive,
+                result: await ${settle('video.requestFullscreen()')},
+                active: Boolean(document.fullscreenElement),
+              }
+            } finally {
+              video?.remove()
+            }
+          })()`,
+          false,
+        )) as { userActive: boolean; result: string; active: boolean }
+        const subframe = (await contents.executeJavaScript(
+          `(async () => {
+            const frame = document.createElement('iframe')
+            frame.allow = 'fullscreen'
+            document.body.append(frame)
+            try {
+              const result = await ${settle('frame.contentDocument.documentElement.requestFullscreen()')}
+              return { result, active: Boolean(document.fullscreenElement || frame.contentDocument.fullscreenElement) }
+            } finally {
+              frame.remove()
+            }
+          })()`,
+          true,
+        )) as { result: string; active: boolean }
+        return { entered, exited, withoutGesture, subframe }
+      })
+      expect(fullscreen.entered).toEqual({
+        result: 'granted',
+        active: true,
+        borderRadius: '0px',
+        backgroundColor: 'rgba(0, 0, 0, 0)',
+      })
+      expect(fullscreen.exited).toEqual({ result: 'granted', afterEl: null })
+      expect(fullscreen.withoutGesture.userActive).toBe(false)
+      expect(fullscreen.withoutGesture.result).not.toBe('granted')
+      expect(fullscreen.withoutGesture.active).toBe(false)
+      expect(fullscreen.subframe.result).not.toBe('granted')
+      expect(fullscreen.subframe.active).toBe(false)
     } finally {
       await application?.close()
       await testHost.close()
@@ -1958,6 +2064,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
           resolve('apps/desktop/src/main.cjs'),
           `--latch-host-state=${join(testHost.dataDir, 'host.json')}`,
           `--latch-user-data=${join(root, 'electron')}`,
+          '--latch-onboarding=done',
           '--use-mock-keychain',
           ...SYSTEM_LANGUAGE,
         ],
@@ -2133,6 +2240,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
           resolve('apps/desktop/src/main.cjs'),
           `--latch-host-state=${join(testHost.dataDir, 'host.json')}`,
           `--latch-user-data=${join(root, 'electron')}`,
+          '--latch-onboarding=done',
           '--use-mock-keychain',
           ...SYSTEM_LANGUAGE,
         ],
@@ -2146,9 +2254,15 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
       // way in: its intro points to the code, and nothing on it promises Touch ID.
       await page.getByRole('heading', { name: 'Latch', exact: true }).waitFor()
       await page.getByText('用离线连接码连接', { exact: true }).waitFor()
-      await page
-        .getByText(/^Mac 现在不能确认：.*在 Mac 上运行 pnpm latch device enroll --offline，把生成的离线连接码填在下面。$/u)
-        .waitFor()
+      await page.getByText(/^这台电脑现在不能确认：.*。按下面的步骤用离线连接码连接。$/u).waitFor()
+      // The way to a code, in order: stop Latch, make the code, start Latch again, paste it.
+      expect(await page.locator('.enroll-steps > li > span:first-child').allTextContents()).toEqual([
+        '停止 Latch',
+        '生成离线连接码',
+        '再启动 Latch',
+        '把离线连接码粘贴到下面，15 分钟内有效',
+      ])
+      await page.locator('.enroll-steps code', { hasText: / device enroll --offline$/u }).waitFor()
       expect(await page.getByText(/Touch ID/u).count()).toBe(0)
       expect(await page.getByRole('button', { name: '继续', exact: true }).count()).toBe(0)
       const submit = page.getByRole('button', { name: '使用离线连接码', exact: true })
@@ -2202,8 +2316,11 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
           resolve('apps/desktop/src/main.cjs'),
           `--latch-host-state=${join(testHost.dataDir, 'host.json')}`,
           `--latch-user-data=${join(root, 'electron')}`,
+          '--latch-onboarding=done',
           '--use-mock-keychain',
           ...SYSTEM_LANGUAGE,
+          // Exercise the permission handler without waiting for macOS microphone discovery.
+          '--use-fake-device-for-media-stream',
           // An internet name for the local site, so a page "on the internet" can try to reach this Mac.
           '--host-resolver-rules=MAP site.test 127.0.0.1',
         ],
@@ -2341,6 +2458,8 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
           }
         }, guestId),
       ).toEqual({ persistent: false, storage: null, appSession: false, preloads: 0, webrtc: 'disable_non_proxied_udp' })
+      // Let Chromium resolve site.test to the fixture locally, even on Macs using a system proxy.
+      await app.evaluate(({ webContents }, id) => webContents.fromId(id)!.session.setProxy({ mode: 'direct' }), guestId)
       expect(await inGuest(guestId, '[typeof latchShell, typeof require, typeof process, typeof module, typeof Buffer]')).toEqual([
         'undefined',
         'undefined',

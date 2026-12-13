@@ -61,7 +61,7 @@ LATCH_DATA_DIR=<临时目录> pnpm dev:web  # 仅开发；打开 Vite 打印的 
 **会话与界面**
 
 - Host 是会话状态的唯一权威；网络连接、任务执行与客户端阅读位置分别建模。
-- 我的 Agent 与通用由 Host 持久确定一条聊天；首条消息可重试，历史会话和定时运行保留。
+- 我的 Agent 各自由 Host 持久确定一条聊天；首条消息可重试，历史会话和定时运行保留。
 - 取消须等执行端真实结算后才确认；写请求超时保持「结果未知」并复用原 `requestId`，只由 Host 的证据或人放弃结束，审批与取消回执随会话持久化。
 - 流式消息在完成、失败、取消时沿用同一 ID；切换会话、重连与迟到响应不得回滚新状态或重复追加历史。
 - 真实 Provider 失败必须报错，不得回退到演示模型；演示模式须显式启用并在界面标注。
@@ -74,15 +74,15 @@ LATCH_DATA_DIR=<临时目录> pnpm dev:web  # 仅开发；打开 Vite 打印的 
 - **秘密不外泄。** 设备凭据、邀请码、离线连接码、模型密钥、MCP 秘密值与令牌不进标准输出、日志、环境变量、命令行参数、URL、SSE、错误信息、Git 或截图。URL 里的邀请码只在配对链接的 `#pair=` 片段，页面读后即从地址栏移除；`pnpm latch` 只把邀请与离线码显示在交互终端，或写入新建的 0600 `--code-file`。Host 每行日志经 `redactKnownSecrets`，新增秘密格式时补充模式。网关凭据 `lmg1.`、`lbt1.` 与 OpenCode 口令只给所属 Agent 进程，`lst1.` 只给所属服务与网关对它的调用，不进参数、URL、日志与 SSE。
 - **磁盘上只存哈希。** 凭据与离线连接码只保存 SHA-256；邀请只在内存、只存哈希。模型密钥与 MCP 秘密值只在数据目录的 0600 文件中，不返回设备；`LATCH_API_KEY` 只在内存使用。
 - **本机确认只经 `PresenceService`。** 测试确认后端（testkit）只经 `startServer({ presence })` 注入。只有测试（`tests/`、`e2e/` 与各项目的 `test/`）导入 testkit 与测试目录的文件，其他用法由 `pnpm check:boundaries`、`pnpm lint` 与 Host 构建拒绝；构建后 `dist/` 不含测试代码。
-- **信任在连接时建立一次。** 设备凭 scope 工作：开始会话、放宽模式、批准 R2、预设模型地址与 Harness 命令（预设表原样命令与参数、无变量、在 PATH、未另绑）不弹确认，只留审计；审批是看管程度，不是边界。`PRESENCE_ACTIONS` 只留新设备与扩权、自填模型或出站地址、插件代码与页面能力变宽、新增或放宽 MCP 与其他 Harness 命令；只由 `host.sock` 发起（`isLocalListener`，登记例外），L3 运行或等待时全部拒绝。
+- **信任在连接时建立一次。** 设备凭 scope 工作：开始会话、放宽模式、批准 R2、预设模型与 Harness 命令不弹确认，只留审计；审批是看管程度，不是边界。`PRESENCE_ACTIONS` 只留新设备与扩权、自填地址、插件变宽、MCP 与自定义命令；仅由 `host.sock` 发起（登记例外）。L3 活跃时匿名/CLI 邀请与首次登记仍拒（409），桌面端及桌面邀请带 L3 警告经系统确认（预设快路径亦升确认）。
 - **Host 不运行仓库里的程序，交付除外。** Host 的 Git 经受限运行器（钩子含配置钩子、filter、传输全关）；只有人按下的提交、推送、带 filter 的暂存及关钩子的获取、克隆以你的账户运行：先审计并复查权限，远端只取仓库配置，不强制推送（[文档](docs/ARCHITECTURE.md#git-与工作树)）。
 - **插件页面只凭已批准的能力行事。** 隔离框无凭据，草稿只经 Host 固定工具沙箱构建；Host 按已应用清单核对（`via`）；会话用默认权限、无私有上下文，人放宽后不能继续；只用本插件方法与普通选项，秘密与路径只在本机由 Latch 改（[文档](docs/APP-PAGES.md)）。
 - **自定义是数据。** 只写允许的令牌，安全界面不可改（[文档](docs/CUSTOMIZATION.md)）。
-- **CLI 目录与配置。** Latch 可以读 CLI 自己的目录与配置（如生成的图片、额度用的密钥、会话日志的 tokens 数，见 [HARNESSES](docs/HARNESSES.md#额度)），Claude 的登录凭据除外；尽量不做侵入式改动。外部会话只经 ACP、直连或 SDK（Cursor 只用定义的密钥），均私有；删除时连同 Latch 开的 Harness 会话一起删，接入会话的原会话只在人这次勾选并先写审计后才删。
+- **CLI 目录与配置。** Latch 可以读 CLI 自己的目录与配置（如生成的图片、额度用的密钥、会话日志的 tokens），Claude 的登录凭据除外；尽量不做侵入式改动。外部会话只经 ACP、直连或 SDK（Cursor 只用定义的密钥），均私有；删除时连同 Latch 开的 Harness 会话一起删，接入会话的原会话只在人这次勾选并先写审计后才删。
 - **其他电脑互不相通。** 桌面端经各自来源与分区，凭据按来源选取，绑定证书与身份（[文档](docs/ARCHITECTURE.md#桌面端与其他电脑)）。
 - **Host 与 `pnpm latch` 不响应 SIGUSR1。** 启动 Host 的脚本、桌面端与 `pnpm latch` 都带 `--disable-sigusr1`，否则同用户进程能用 `process._debugProcess` 让持有秘密的进程打开调试端口；新增启动 Host 或处理秘密的入口同样加上。
 - **依赖供应链。** 依赖以精确版本写在 `pnpm-workspace.yaml` 的 `catalog`，`package.json` 只写 `catalog:`；新版本须发布满 7 天。放宽 `pnpm-workspace.yaml` 的供应链设置、新增例外（[格式](docs/TESTING.md#供应链金丝雀)）或 `allowBuilds` 条目都要所有者同意；改依赖、`pnpm-workspace.yaml` 或 `packageManager` 后跑 `pnpm check:supply`。
-- **共享安全编码。** 改 base32、指纹、`canonicalJson`、确认预览与 previewHash、`hashDisplay`、`escapeSecurityText` 或签名文本时，同时更新 `packages/testkit/vectors/security-v1.json`、`native/macos/LatchPresence.swift` 与各处实现（`apps/host/src/crypto.ts`、`auth.ts`（签名文本）、`presence*.ts`（确认预览）、`packages/core/src/node-kit/digest.ts`、`packages/protocol/src/text.ts`、`apps/web/src/core/deviceKey.ts`、`contentHash.ts`、`apps/desktop/src/credentials.cjs`），再 `pnpm build:presence` 并运行 `presence.test.ts`（自检用例对旧组件失败）。
+- **共享安全编码。** 改 base32、指纹、`canonicalJson`、确认预览与 previewHash、`hashDisplay`、`escapeSecurityText` 或签名文本时，同时更新 `packages/testkit/vectors/security-v1.json`、`native/macos/LatchPresence.swift` 与各处实现（`apps/host/src/crypto.ts`、`auth.ts`（签名文本）、`presence*.ts`（确认预览）、`packages/core/src/node-kit/digest.ts`、`packages/protocol/src/text.ts`、`apps/web/src/core/deviceKey.ts`、`contentHash.ts`、`apps/desktop/src/credentials.cjs`），再 `pnpm build:presence` 并运行 `presence.test.ts`。
 
 ## 本机运行安全
 
@@ -109,24 +109,24 @@ LATCH_DATA_DIR=<临时目录> pnpm dev:web  # 仅开发；打开 Vite 打印的 
 
 ## 产品规则
 
-- 默认黑白，配色可选。主色给执行与勾选；琥珀标警告与待处理，红标风险与失败，均配文字。令牌只在 `packages/ui/src/tokens.css`；应用图标不改图形（[DESIGN](docs/DESIGN.md)）。
-- 模型密钥只在这台 Mac 填写，不返回任何设备；其他事设备凭 scope 都能做。Latch 不替人预选宽松档位。
+- 默认黑白，配色可选。主色给执行与勾选；琥珀标警告与待处理，红标风险与失败，均配文字。令牌只在 `packages/ui/src/tokens.css`；应用图标不改图形。
+- 模型密钥只在这台 Mac 填写，不返回任何设备；其他事设备凭 scope 都能做。Latch 自己不预选宽松档位：亲手开的会话用 CLI 自己配置的默认档，读不到、不允许时用最严询问档；无人值守只用显式设置。
 - Harness 只收录开源或厂商官方命令，记录许可，不下载修改程序。接入不改原 CLI 配置或注册全局 hooks；覆盖只经请求、进程或 Latch 私有配置。登录只给原生命令，Claude 除外。
-- 界面与文档只展示真实功能、集成与隔离能力。缺失的写明「尚未实现」及原因。
+- 界面与文档只展示真实功能、集成与隔离能力；缺失的写明「尚未实现」及原因。
 
 ## 完成标准
 
-1. 每项改动只验证受影响的部分：按 `pnpm check -- --plan` 与 `latch-verify` 跑 `check:quick`、运行这段代码的项目单测、覆盖它的 e2e 文件与[定向安全用例](docs/TESTING.md#按改动选择回归)，不跑全量单测与 e2e。
+1. 每项改动只验证受影响部分：按 `pnpm check -- --plan` 与 `latch-verify` 跑 `check:quick`、运行这段代码的项目单测、覆盖它的 e2e 文件与[定向安全用例](docs/TESTING.md#按改动选择回归)，不跑全量单测与 e2e。
 2. `pnpm check -- --plan --full`（`pnpm build`、`pnpm check`、全部 e2e、Electron、`check:supply`，`dist/` 无测试代码）只在所有者要求时跑，整批合入也不跑。
 3. 改了布局或交互，在手机、平板、桌面宽度与深色下看真实渲染（`latch-ui-check`）；共享 UI 由计划加上 `e2e/design.e2e.ts`、`e2e/visual.e2e.ts`。夹具、测试确认和演示模型无法替代真实模型、Touch ID 或真机验证。系统确认只由本人用 `pnpm latch presence test` 检查。
-4. 行为变化时运行 `pnpm docs:affected`，更新对应 `docs/` 机制文档与 `AGENTS.md`。
+4. 行为变化时运行 `pnpm docs:affected`，更新 `docs/` 机制文档与 `AGENTS.md`。
 5. 汇报时区分已执行与未执行的检查。
 
 ## 约定
 
 - 测试只用 Vitest（Playwright 仅作驱动）；为新行为添加聚焦用例；不为配置、清单或文档的字面内容写测试。
 - 代码风格：严格 TypeScript，边界处用 zod 校验，错误用 `AppError(status, code, 中文消息)`；标识符与注释用英文，注释只写不显而易见的原因。只用作类型的导入写 `import type`。格式以 `pnpm fmt` 为准；只改格式的提交单独提交，完整哈希加入 `.git-blame-ignore-revs`。
-- 运行环境：每个项目在 `package.json` 声明 `latch.env`，只用该环境的全局变量与模块；`apps/desktop/src/*.cjs` 是 CommonJS，其余是 ES 模块。新增目录时加入对应 `tsconfig.*.json` 与 `.oxlintrc.json` 覆盖规则；新增 workspace 项目时另写 `latch.env` 并登记到 `PROJECTS`，规则与上层不同时写 `AGENTS.md` 与内容为 `@AGENTS.md` 的 `CLAUDE.md`。
+- 运行环境：每个项目在 `package.json` 声明 `latch.env`，只用该环境的全局变量与模块；`apps/desktop/src/*.cjs` 是 CommonJS，其余是 ES 模块。新增目录时加入 `tsconfig.*.json` 与 `.oxlintrc.json` 覆盖规则；新增 workspace 项目另写 `latch.env` 并登记到 `PROJECTS`，规则与上层不同时写 `AGENTS.md` 与内容为 `@AGENTS.md` 的 `CLAUDE.md`。
 - workspace 项目只经包名导入（不用相对路径进入 `apps/`、`packages/`、`e2e/`），依赖写成 `workspace:*`；只有 `packages/core/src/registry.ts` 导入 `cordis`。用例放在所测项目的 `test/`，由 `vitest.config.ts` 的 project 运行。
 - 工程技能只写在 `.agents/skills/<名称>/SKILL.md`，改动后运行 `pnpm agents:sync`；技能只调用脚本，规则以脚本为准。包示例放 `examples/<包>/SKILL.md`。
 - Git 只跟踪产品代码与机制文档：分析报告、设计稿、工作记录与安全分析不进 Git，不引用其他产品作设计参考。提交信息与 PR 标题、正文用英文（引用改动里的中文除外），只写改动与原因，用 Conventional Commits，scope 为项目名。

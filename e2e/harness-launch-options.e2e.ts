@@ -16,8 +16,9 @@ const viewports = [
   { width: 390, theme: 'dark' },
 ] as const
 const cases = [
-  { id: 'cursor', choice: 'Agent --force', value: 'agent-force', flag: '--force', ordinary: 'Agent', mode: 'agent' },
-  { id: 'antigravity', choice: '不再询问', value: 'turbo', flag: '--dangerously-skip-permissions', ordinary: '默认', mode: 'default' },
+  // Latch builds both wide rows from a launch flag, so each is titled by its tier, not by a name of the Harness's.
+  { id: 'cursor', choice: '不再询问', value: 'agent-force', flag: '--force', ordinary: 'Agent', mode: 'agent' },
+  { id: 'antigravity', choice: '不再询问', value: 'turbo', flag: '--dangerously-skip-permissions', ordinary: 'Default', mode: 'default' },
 ].flatMap(harness => viewports.map(viewport => ({ ...harness, ...viewport })))
 const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`
 const row = (page: Page, name: string | RegExp) =>
@@ -137,7 +138,7 @@ it.each(cases)('$id launch settings keep their provenance in a $width $theme men
       .toContain('启动设置 · 未独立读回')
     await chip(control).click()
     await row(page, ordinary).waitFor()
-    if (id === 'antigravity') await row(page, '由模型判断').waitFor()
+    if (id === 'antigravity') await row(page, 'Auto').waitFor()
     await noHorizontalOverflow(page)
     await page.screenshot({ path: `${output}/${id}-${width}-${theme}.png`, animations: 'disabled' })
     await row(page, ordinary).click()

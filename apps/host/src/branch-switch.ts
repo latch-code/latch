@@ -141,7 +141,7 @@ export class BranchSwitcher {
   }
 
   private async run(caller: SwitchCaller, input: { requestId: string; branch: string }): Promise<BranchSwitchResult> {
-    if (this.closing) throw new AppError(503, 'host-closing', '运行节点正在关闭')
+    if (this.closing) throw new AppError(503, 'host-closing', 'Latch 服务正在关闭')
     const git = this.git()
     const layout = await this.layout(caller.folder)
     const target = input.branch

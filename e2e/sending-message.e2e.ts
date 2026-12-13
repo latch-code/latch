@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path'
 import { chromium } from '@playwright/test'
 import { expect, test } from 'vitest'
 import type { AppSnapshot, TaskDetail } from '@latch-code/protocol'
+import type { HarnessPlugin } from '@latch-code/sdk'
 import { FAKE_ACP_AGENT } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost } from './helpers/host.ts'
@@ -90,7 +91,7 @@ test('shows immediate text, delays delivery wording and retries an uncertain inp
   }
 }, 60_000)
 
-test('an unconfirmed message says so in another session, opens from there and is retried at home', async () => {
+test('a slow or unconfirmed message stays isolated to its own session, lets another session send concurrently, and syncs across windows', async () => {
   const host = await startTestHost({ uiDir: resolve('dist/web') }),
     browser = await chromium.launch(browserLaunchOptions())
   try {
@@ -108,31 +109,55 @@ test('an unconfirmed message says so in another session, opens from there and is
     const context = await browser.newContext({ viewport: { width: 1280, height: 860 }, reducedMotion: 'reduce' }),
       page = await context.newPage()
     await enrollBrowser(page, host, { name: '未确认' })
+    let releaseFirst!: () => void
+    const holdFirst = new Promise<void>(resolve => {
+      releaseFirst = resolve
+    })
     let aborted = false
     await page.route(`**/link/api/tasks/${home}/prompt`, async route => {
       if (aborted) return route.continue()
       aborted = true
+      await holdFirst
       return route.abort('failed')
     })
     await page.locator(`[data-task-id="${home}"]`).first().click()
     const input = page.getByRole('textbox', { name: '继续对话', exact: true })
     await input.fill('断线的消息')
     await input.press('Enter')
-    const row = page.locator('.pending-submission').filter({ visible: true })
-    await row.getByRole('button', { name: '重试这次提交', exact: true }).waitFor()
+    const sendingBubble = page.locator('.sending-message').filter({ visible: true })
+    await expect.poll(() => sendingBubble.isVisible()).toBe(true)
 
-    // Another window of this device reads the same record, and lets go of it when this one settles it.
+    // Switch to another session while home is still in flight: no lock, no pending placeholder, and sending works immediately.
+    await page.locator(`[data-task-id="${elsewhere}"]`).first().click()
+    await page.locator('.user-bubble').getByText('另一个会话', { exact: true }).waitFor()
+    const row = page.locator('.pending-submission').filter({ visible: true })
+    expect(await row.count()).toBe(0)
+    expect(await input.getAttribute('placeholder')).not.toBe('等待确认上一条提交…')
+    await input.fill('并发发送的消息')
+    await input.press('Enter')
+    await expect
+      .poll(
+        async () =>
+          (await owner.json<TaskDetail>(`tasks/${elsewhere}`)).messages.filter(message => message.text === '并发发送的消息').length,
+      )
+      .toBe(1)
+    await expect.poll(async () => (await owner.json<TaskDetail>(`tasks/${elsewhere}`)).summary.status).toBe('idle')
+
+    // Now the in-flight request for home fails uncertainly: elsewhere stays completely unaffected.
+    releaseFirst()
+    await page.waitForTimeout(200)
+    expect(await row.count()).toBe(0)
+    expect(await input.getAttribute('placeholder')).not.toBe('等待确认上一条提交…')
+
+    // Returning to home shows its own unconfirmed card, and another window opened to home mirrors and clears it together.
+    await page.locator(`[data-task-id="${home}"]`).first().click()
+    await row.getByRole('button', { name: '重试这次提交', exact: true }).waitFor()
     const other = await context.newPage()
     await other.goto(page.url())
+    await other.locator(`[data-task-id="${home}"]`).first().click()
     const otherRow = other.locator('.pending-submission').filter({ visible: true })
     await otherRow.waitFor()
 
-    await page.locator(`[data-task-id="${elsewhere}"]`).first().click()
-    await row.getByText('另一个会话有消息未确认送达', { exact: true }).waitFor()
-    expect(await row.getByRole('button', { name: '重试这次提交', exact: true }).count()).toBe(0)
-
-    await row.getByRole('button', { name: '打开', exact: true }).click()
-    await page.locator('.user-bubble').getByText('发出去的会话', { exact: true }).waitFor()
     await row.getByRole('button', { name: '重试这次提交', exact: true }).click()
     await expect
       .poll(async () => (await owner.json<TaskDetail>(`tasks/${home}`)).messages.filter(message => message.text === '断线的消息').length)
@@ -151,7 +176,7 @@ test('an unconfirmed message says so in another session, opens from there and is
 // Acceptance screenshots go where the person running it says, else beside the other test results.
 const SHOTS = resolve(process.env.LATCH_PENDING_SHOTS ?? 'test-results/pending-escape')
 
-test('a retry that stays unconfirmed says why, and 放弃这次提交 lets go of it here or from another session', async () => {
+test('a retry that stays unconfirmed says why, leaves another session unlocked, and 放弃这次提交 restores its draft at home', async () => {
   const host = await startTestHost({ uiDir: resolve('dist/web') }),
     browser = await chromium.launch(browserLaunchOptions())
   try {
@@ -225,18 +250,20 @@ test('a retry that stays unconfirmed says why, and 放弃这次提交 lets go of
         await expect.poll(() => card.count()).toBe(0)
         expect(await promptValue(input)).toBe(text)
       } else {
-        // From another session: the card offers it there too, and the text waits as the home session's draft.
+        // Another session stays completely unlocked while home is unconfirmed; returning home still lets the person abandon and resend.
         await open(`旁边的会话 ${width}`)
-        await card.getByText('另一个会话有消息未确认送达', { exact: true }).waitFor()
+        expect(await card.count()).toBe(0)
+        expect(await input.getAttribute('placeholder')).not.toBe('等待确认上一条提交…')
         for (const scheme of ['light', 'dark'] as const) {
           await page.emulateMedia({ colorScheme: scheme })
           await page.screenshot({ path: `${SHOTS}/elsewhere--${scheme}--${width}.png` })
         }
         await page.emulateMedia({ colorScheme: 'light' })
-        await card.getByRole('button', { name: '放弃这次提交', exact: true }).click()
-        await expect.poll(() => card.count()).toBe(0)
         expect(await promptValue(input)).toBe('')
         await open(`卡住的会话 ${width}`)
+        await card.getByRole('button', { name: '放弃这次提交', exact: true }).waitFor()
+        await card.getByRole('button', { name: '放弃这次提交', exact: true }).click()
+        await expect.poll(() => card.count()).toBe(0)
         await expect.poll(() => promptValue(input)).toBe(text)
       }
       failing = false
@@ -374,7 +401,7 @@ test('only a message the Host lists by this requestId counts as delivered, from 
     expect(await page.getByText('已送达', { exact: true }).count()).toBe(0)
     expect(await texts('同样的文字')).toBe(1)
 
-    // The Host has it, the answer is lost, and 放弃 is pressed from another session: its fresh read finds it.
+    // The Host has it, the answer is lost while viewing another session: other stays clean, and returning home settles it automatically.
     mode = 'lose'
     await input.fill('丢了答复的消息')
     await input.press('Enter')
@@ -382,12 +409,12 @@ test('only a message the Host lists by this requestId counts as delivered, from 
     await page.locator(`[data-task-id="${other}"]`).first().click()
     await page.locator('.user-bubble').getByText('别处', { exact: true }).waitFor()
     release()
-    await card.getByText('另一个会话有消息未确认送达', { exact: true }).waitFor()
-    await card.getByRole('button', { name: '放弃这次提交', exact: true }).click()
-    await page.getByText('已送达', { exact: true }).waitFor()
-    await expect.poll(() => card.count()).toBe(0)
+    await page.waitForTimeout(200)
+    expect(await card.count()).toBe(0)
     await page.locator(`[data-task-id="${home}"]`).first().click()
     await page.locator('.user-bubble').getByText('丢了答复的消息', { exact: true }).waitFor()
+    await page.getByText('已送达', { exact: true }).waitFor()
+    await expect.poll(() => card.count()).toBe(0)
     // The draft that still held the delivered text went with it.
     expect(await promptValue(input)).toBe('')
     expect(await texts('丢了答复的消息')).toBe(1)
@@ -579,3 +606,381 @@ test('opens the new-session transcript on send, keeps the lost receipt, and open
     await rm(bin, { recursive: true, force: true })
   }
 }, 100_000)
+
+test('keeps conversation, backdrop, composer, header height, bubble position and connection steady across Home start to confirmed session', async () => {
+  const host = await startTestHost({ uiDir: resolve('dist/web') })
+  const browser = await chromium.launch(browserLaunchOptions())
+  const projectDir = await mkdtemp(join(tmpdir(), 'latch-send-steady-'))
+  try {
+    const owner = await host.enroll({ listener: 'unix' })
+    await owner.addFolders({ name: '稳态项目', paths: [projectDir] })
+    const context = await browser.newContext({
+      viewport: { width: 1440, height: 900 },
+      colorScheme: 'dark',
+      deviceScaleFactor: 1,
+    })
+    let release = () => {}
+    try {
+      const page = await context.newPage()
+      await enrollBrowser(page, host, { name: '稳态发送' })
+      await connected(page)
+      // Enable the standard backdrop so we verify the canvas stays mounted seamlessly across start -> confirmed session.
+      await page.evaluate(() => {
+        const key = 'latch.preferences'
+        const current = JSON.parse(localStorage.getItem(key) ?? '{}') as Record<string, unknown>
+        localStorage.setItem(key, JSON.stringify({ ...current, backdrop: 'standard' }))
+      })
+      await page.reload()
+      await connected(page)
+      await homeInput(page).waitFor()
+      await page
+        .locator('.workbench-home')
+        .getByRole('button', { name: /^项目：/u })
+        .click()
+      await page.getByRole('menuitemradio', { name: '稳态项目', exact: true }).click()
+
+      const held = new Promise<void>(resolve => {
+        release = resolve
+      })
+      const detailGets: string[] = []
+      await page.route('**/link/api/tasks', async route => {
+        if (route.request().method() !== 'POST') return route.continue()
+        await held
+        await route.continue()
+      })
+      page.on('request', request => {
+        if (request.method() === 'GET' && /^\/link\/api\/tasks\/[^/]+$/u.test(new URL(request.url()).pathname))
+          detailGets.push(new URL(request.url()).pathname)
+      })
+      // Observe every data-connection value on .app-shell from send through confirmation.
+      await page.evaluate(() => {
+        const shell = document.querySelector('.app-shell')!
+        const states = [shell.getAttribute('data-connection')]
+        ;(window as unknown as Record<string, unknown>).__connStates = states
+        new MutationObserver(() => states.push(shell.getAttribute('data-connection'))).observe(shell, {
+          attributes: true,
+          attributeFilter: ['data-connection'],
+        })
+      })
+
+      const prompt = '稳态发送不能闪动或跳位'
+      await homeInput(page).fill(prompt)
+      await homeInput(page).press('Enter')
+
+      const sending = page.locator('main.workspace[data-pending-start]:not([inert])')
+      await sending.locator('.sending-message .user-bubble').getByText(prompt, { exact: true }).waitFor()
+
+      // Composer form stays visible and empty/locked during active sending; Home-only footer does not leak into composer-dock.
+      const sendingForm = sending.locator('.composer-dock form.composer:not([hidden])')
+      expect(await sendingForm.isVisible()).toBe(true)
+      expect(await sending.locator('.composer-dock .home-place').count()).toBe(0)
+      const sendingInput = sendingForm.locator('.composer-input [role="textbox"]')
+      expect(await sendingInput.isDisabled()).toBe(true)
+      expect(await promptValue(sendingInput)).toBe('')
+
+      // Capture exact DOM identities and settled geometry while sending (after the one-time rise animation finishes).
+      const before = await page.evaluate(async () => {
+        const workspace = document.querySelector('main.workspace:not([inert])')!
+        const bubbleEl = workspace.querySelector('.sending-message .user-bubble')!
+        await Promise.all(bubbleEl.getAnimations().map(animation => animation.finished.catch(() => {})))
+        const conversation = workspace.querySelector('.conversation')!
+        const transcript = workspace.querySelector('.transcript')!
+        const backdrop = workspace.querySelector('canvas.workbench-backdrop')
+        const editor = workspace.querySelector('.composer-dock .cm-editor')!
+        const topbar = workspace.querySelector('.topbar')!.getBoundingClientRect()
+        const bubble = bubbleEl.getBoundingClientRect()
+        ;(window as unknown as Record<string, unknown>).__sendNodes = { conversation, transcript, backdrop, editor }
+        return {
+          hasBackdrop: backdrop !== null,
+          topbarHeight: topbar.height,
+          bubbleY: bubble.y,
+        }
+      })
+      expect(before.hasBackdrop).toBe(true)
+      const shotDir = resolve('test-results/send-steady')
+      await mkdir(shotDir, { recursive: true })
+      await page.screenshot({ path: join(shotDir, 'sending-dark-1440.png'), animations: 'disabled' })
+
+      release()
+      await sending.waitFor({ state: 'detached' })
+      const confirmedBubble = page.locator('main.workspace:not([inert]) .transcript .turn .user-bubble').getByText(prompt, { exact: true })
+      await confirmedBubble.waitFor()
+      await page.locator('.sending-message').waitFor({ state: 'detached' })
+      await page.screenshot({ path: join(shotDir, 'confirmed-dark-1440.png'), animations: 'disabled' })
+
+      const after = await page.evaluate(() => {
+        const workspace = document.querySelector('main.workspace:not([inert])')!
+        const nodes = (window as unknown as Record<string, Record<string, Element | null>>).__sendNodes!
+        const topbar = workspace.querySelector('.topbar')!.getBoundingClientRect()
+        const bubble = workspace.querySelector('.turn .user-bubble')!.getBoundingClientRect()
+        const userRow = workspace.querySelector('.turn .message-user')!
+        return {
+          sameConversation: workspace.querySelector('.conversation') === nodes.conversation,
+          sameTranscript: workspace.querySelector('.transcript') === nodes.transcript,
+          sameBackdrop: workspace.querySelector('canvas.workbench-backdrop') === nodes.backdrop,
+          sameEditor: workspace.querySelector('.composer-dock .cm-editor') === nodes.editor,
+          topbarHeight: topbar.height,
+          bubbleY: bubble.y,
+          replayedArrived: userRow.matches('[data-arrived]:not([data-arrived-settled])'),
+          connStates: (window as unknown as Record<string, Array<string | null>>).__connStates!,
+        }
+      })
+
+      expect(after.sameConversation).toBe(true)
+      expect(after.sameTranscript).toBe(true)
+      expect(after.sameBackdrop).toBe(true)
+      expect(after.sameEditor).toBe(true)
+      expect(Math.abs(after.topbarHeight - before.topbarHeight)).toBeLessThanOrEqual(2)
+      expect(Math.abs(after.bubbleY - before.bubbleY)).toBeLessThanOrEqual(2)
+      expect(after.replayedArrived).toBe(false)
+      expect(after.connStates.every(state => state === 'connected')).toBe(true)
+      expect(await promptValue(page.getByRole('textbox', { name: '继续对话', exact: true }))).toBe('')
+    } finally {
+      release()
+      await context.close()
+    }
+  } finally {
+    await browser.close()
+    await host.close()
+    await rm(projectDir, { recursive: true, force: true })
+  }
+}, 60_000)
+
+test('clears sent text from the composer even after switching away and returning while POST is in flight', async () => {
+  const host = await startTestHost({ uiDir: resolve('dist/web') })
+  const browser = await chromium.launch(browserLaunchOptions())
+  try {
+    const owner = await host.enroll({ listener: 'unix' })
+    const { sessionId: sessionA } = await owner.json<{ sessionId: string }>('tasks', {
+      method: 'POST',
+      body: { prompt: '会话甲', requestId: randomUUID() },
+    })
+    const { sessionId: sessionB } = await owner.json<{ sessionId: string }>('tasks', {
+      method: 'POST',
+      body: { prompt: '会话乙', requestId: randomUUID() },
+    })
+    await expect.poll(async () => (await owner.json<TaskDetail>(`tasks/${sessionA}`)).summary.status).toBe('idle')
+    await expect.poll(async () => (await owner.json<TaskDetail>(`tasks/${sessionB}`)).summary.status).toBe('idle')
+
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' })
+    let release = () => {}
+    try {
+      const page = await context.newPage()
+      await enrollBrowser(page, host, { name: '切走返回清草稿' })
+      await connected(page)
+      await openSession(page, sessionA)
+
+      const held = new Promise<void>(resolve => {
+        release = resolve
+      })
+      await page.route(`**/link/api/tasks/${sessionA}/prompt`, async route => {
+        await held
+        await route.continue()
+      })
+
+      const input = page.getByRole('textbox', { name: '继续对话', exact: true })
+      const sentText = '切走再切回来发送后不能有文本残留'
+      await input.fill(sentText)
+      await input.press('Enter')
+      await page.locator('.sending-message').getByText(sentText, { exact: true }).waitFor()
+
+      // Switch to session B and return to session A while POST /prompt is still in flight.
+      await openSession(page, sessionB)
+      await openSession(page, sessionA)
+
+      release()
+      await page.locator('main.workspace:not([inert]) .turn .user-bubble').getByText(sentText, { exact: true }).waitFor()
+      await page.locator('.sending-message').waitFor({ state: 'detached' })
+
+      expect(await promptValue(input)).toBe('')
+
+      // Reloading must not resurrect the already-sent text from sessionDrafts.
+      await page.reload()
+      await connected(page)
+      await openSession(page, sessionA)
+      expect(await promptValue(input)).toBe('')
+    } finally {
+      release()
+      await context.close()
+    }
+  } finally {
+    await browser.close()
+    await host.close()
+  }
+}, 60_000)
+
+test('draws image attachment tiles immediately during sending without a count placeholder or skeleton flash on confirmation', async () => {
+  const visionPlugin: HarnessPlugin = {
+    id: 'sending-attachment-ui',
+    name: '发送态附件测试',
+    version: '1.0.0',
+    description: '测试',
+    activate(context) {
+      context.registerProvider({
+        id: 'vision',
+        name: 'Fixture vision',
+        model: 'fixture',
+        modelCapabilities: { fixture: { vision: true } },
+        async *stream(input) {
+          const count = input.messages.at(-1)?.attachments?.length ?? 0
+          yield { type: 'text', text: `已收到 ${count} 个附件。` }
+          yield { type: 'finish', reason: 'stop' }
+        },
+      })
+    },
+  }
+  const host = await startTestHost({ uiDir: resolve('dist/web'), demo: false, plugins: [visionPlugin] })
+  const browser = await chromium.launch(browserLaunchOptions())
+  try {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: 'dark', locale: 'zh-CN' })
+    let releaseStart = () => {}
+    let releaseFollowUp = () => {}
+    try {
+      const page = await context.newPage()
+      await enrollBrowser(page, host, { name: '发送态附件', scopes: ['admin'] })
+      await connected(page)
+
+      const shotDir = resolve('test-results/send-steady')
+      await mkdir(shotDir, { recursive: true })
+      const sampleImage = await page.screenshot({ animations: 'disabled' })
+
+      const home = page.locator('.workbench-home')
+      await expect.poll(() => home.getByRole('button', { name: '添加文件', exact: true }).isEnabled()).toBe(true)
+      await home.getByLabel('选择附件', { exact: true }).setInputFiles({
+        name: 'preview-shot.png',
+        mimeType: 'image/png',
+        buffer: sampleImage,
+      })
+      const drafts = home.getByLabel('消息附件', { exact: true })
+      await expect.poll(() => drafts.locator('[data-state="ready"]').count()).toBe(1)
+      await expect.poll(() => drafts.locator('img').evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0)).toBe(true)
+
+      const startHeld = new Promise<void>(resolve => {
+        releaseStart = resolve
+      })
+      await page.route('**/link/api/tasks', async route => {
+        if (route.request().method() !== 'POST') return route.continue()
+        await startHeld
+        await route.continue()
+      })
+
+      const prompt = '发送中直接展示附件图片，不出现计数占位或闪烁'
+      await homeInput(page).fill(prompt)
+      await homeInput(page).press('Enter')
+
+      const sending = page.locator('main.workspace[data-pending-start]:not([inert]) .sending-message')
+      await sending.locator('.user-bubble').getByText(prompt, { exact: true }).waitFor()
+      expect(await sending.locator('.sending-attachments').count()).toBe(0)
+      expect(await sending.locator('.attachment-tile-skeleton').count()).toBe(0)
+      await expect
+        .poll(() => sending.locator('.message-attachments img').evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0))
+        .toBe(true)
+
+      await expect.poll(() => sending.getByText('发送中…', { exact: true }).isVisible()).toBe(true)
+      await page.screenshot({ path: join(shotDir, 'attachment-sending-dark-1440.png'), animations: 'disabled' })
+
+      const before = await page.evaluate(async () => {
+        const row = document.querySelector('main.workspace:not([inert]) .sending-message .message-user')!
+        const attachmentsEl = row.querySelector('.message-attachments')!
+        const bubbleEl = row.querySelector('.user-bubble')!
+        await Promise.all(
+          [...attachmentsEl.getAnimations(), ...bubbleEl.getAnimations()].map(animation => animation.finished.catch(() => {})),
+        )
+        const skeletonsSeen: number[] = []
+        ;(window as unknown as Record<string, unknown>).__skeletonsSeen = skeletonsSeen
+        const workspace = document.querySelector('main.workspace:not([inert])')!
+        new MutationObserver(() => {
+          const count = workspace.querySelectorAll('.message-user .attachment-tile-skeleton').length
+          if (count > 0) skeletonsSeen.push(count)
+        }).observe(workspace, { childList: true, subtree: true })
+        return {
+          attachmentsY: attachmentsEl.getBoundingClientRect().y,
+          bubbleY: bubbleEl.getBoundingClientRect().y,
+        }
+      })
+
+      releaseStart()
+      await page.locator('.sending-message').waitFor({ state: 'detached' })
+      const confirmedTurn = page.locator('main.workspace:not([inert]) .transcript .turn').first()
+      await confirmedTurn.locator('.user-bubble').getByText(prompt, { exact: true }).waitFor()
+      await page.getByText('已收到 1 个附件。', { exact: true }).waitFor()
+      const after = await page.evaluate(() => {
+        const userRow = document.querySelector('main.workspace:not([inert]) .turn .message-user')!
+        const attachmentsEl = userRow.querySelector('.message-attachments')!
+        const bubbleEl = userRow.querySelector('.user-bubble')!
+        const img = attachmentsEl.querySelector<HTMLImageElement>('img')!
+        const hasPlaceholder = attachmentsEl.querySelector('.attachment-tile-placeholder') !== null
+        return {
+          attachmentsY: attachmentsEl.getBoundingClientRect().y,
+          bubbleY: bubbleEl.getBoundingClientRect().y,
+          replayedArrived: userRow.matches('[data-arrived]:not([data-arrived-settled])'),
+          visiblyPainted: (img.complete && img.naturalWidth > 0) || hasPlaceholder,
+          skeletonsSeen: (window as unknown as Record<string, number[]>).__skeletonsSeen!,
+        }
+      })
+      expect(Math.abs(after.attachmentsY - before.attachmentsY)).toBeLessThanOrEqual(2)
+      expect(Math.abs(after.bubbleY - before.bubbleY)).toBeLessThanOrEqual(2)
+      expect(after.replayedArrived).toBe(false)
+      expect(after.visiblyPainted).toBe(true)
+      expect(after.skeletonsSeen).toEqual([])
+      await expect
+        .poll(() =>
+          confirmedTurn.locator('.message-attachments img').evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0),
+        )
+        .toBe(true)
+      expect(await confirmedTurn.locator('.attachment-tile-placeholder').count()).toBe(0)
+      await page.screenshot({ path: join(shotDir, 'attachment-confirmed-dark-1440.png'), animations: 'disabled' })
+
+      // Image-only follow-up on mobile width in light mode also shows the picture tile directly while sending.
+      await page.setViewportSize({ width: 390, height: 844 })
+      await page.emulateMedia({ colorScheme: 'light' })
+      await noHorizontalOverflow(page)
+
+      const followUpHeld = new Promise<void>(resolve => {
+        releaseFollowUp = resolve
+      })
+      await page.route('**/link/api/tasks/*/prompt', async route => {
+        await followUpHeld
+        await route.continue()
+      })
+
+      const composer = page.locator('.composer').filter({ visible: true }).first()
+      await composer.getByLabel('选择附件', { exact: true }).setInputFiles({
+        name: 'mobile-only.png',
+        mimeType: 'image/png',
+        buffer: sampleImage,
+      })
+      const sessionDrafts = composer.getByLabel('消息附件', { exact: true })
+      await expect.poll(() => sessionDrafts.locator('[data-state="ready"]').count()).toBe(1)
+      await expect
+        .poll(() => sessionDrafts.locator('img').evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0))
+        .toBe(true)
+
+      await composer.getByRole('button', { name: '发送', exact: true }).click()
+      const followSending = page.locator('.sending-message').filter({ visible: true })
+      await followSending.locator('.message-attachments img').waitFor()
+      expect(await followSending.locator('.sending-attachments').count()).toBe(0)
+      expect(await followSending.locator('.attachment-tile-skeleton').count()).toBe(0)
+      await expect
+        .poll(() =>
+          followSending.locator('.message-attachments img').evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0),
+        )
+        .toBe(true)
+      await expect.poll(() => followSending.getByText('发送中…', { exact: true }).isVisible()).toBe(true)
+      await page.screenshot({ path: join(shotDir, 'attachment-only-sending-light-390.png'), animations: 'disabled' })
+
+      releaseFollowUp()
+      await page.locator('.sending-message').waitFor({ state: 'detached' })
+      await expect.poll(() => page.locator('.turn .message-user .message-attachments').count()).toBe(2)
+      await noHorizontalOverflow(page)
+      await page.screenshot({ path: join(shotDir, 'attachment-only-confirmed-light-390.png'), animations: 'disabled' })
+    } finally {
+      releaseStart()
+      releaseFollowUp()
+      await context.close()
+    }
+  } finally {
+    await browser.close()
+    await host.close()
+  }
+}, 60_000)

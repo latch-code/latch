@@ -1,0 +1,505 @@
+import { copyFile, mkdtemp, open, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join, relative } from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
+import { sessionFileName, type AtomicWriteFs } from '@latch-code/core/node-kit'
+import { createAcpStore, emptyAcpState, type AcpState, type AcpTask } from '../src/store.ts'
+
+const roots: string[] = []
+afterEach(async () => {
+  for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true })
+})
+
+async function directory(): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), 'latch-acp-store-'))
+  roots.push(root)
+  return root
+}
+
+function task(id: string, text = id): AcpTask {
+  return {
+    summary: { id, title: id, status: 'idle', updatedAt: '2026-12-01T00:00:00.000Z' },
+    messages: [{ id: `${id}-user`, role: 'user', text, requestId: `${id}-request` }],
+    revision: 1,
+    acp: { cwd: '/work', turnSeq: 1 },
+  }
+}
+
+/** Two sessions, each with its creation and prompt receipt, and a removed session's receipt. */
+function twoSessions(): AcpState {
+  const state = emptyAcpState()
+  for (const id of ['session-one', 'session-two']) {
+    state.tasks[id] = task(id)
+    state.receipts[`create-${id}`] = { taskId: id, payloadHash: 'c', kind: 'create' }
+    state.receipts[`prompt-${id}`] = { taskId: id, payloadHash: 'p', kind: 'prompt' }
+  }
+  state.receipts['create-gone'] = { taskId: 'gone', payloadHash: 'g', kind: 'create', deleted: true }
+  state.customModels = ['typed-model']
+  return state
+}
+
+/** Records every rename into the store and throws, as a crash would stop the write there, on the first that `crash` names. */
+function recording(dataDir: string, crash?: (target: string) => boolean): { fs: AtomicWriteFs; renamed: string[] } {
+  const renamed: string[] = []
+  return {
+    renamed,
+    fs: {
+      open: (path, flags, mode) => open(path, flags, mode),
+      async rename(from, to) {
+        const target = relative(join(dataDir, 'acp-store'), to)
+        if (crash?.(target)) throw new Error(`Crashed before ${target}`)
+        await rename(from, to)
+        renamed.push(target)
+      },
+    },
+  }
+}
+
+const sessionPath = (id: string) => join('sessions', sessionFileName(id))
+
+async function written(dataDir: string, state: AcpState, options: Parameters<typeof createAcpStore>[1] = {}): Promise<void> {
+  const store = createAcpStore(dataDir, options)
+  try {
+    await store.load()
+    await store.write(state, { sessions: 'all', header: true })
+  } finally {
+    await store.close()
+  }
+}
+
+async function loaded(dataDir: string, log?: (text: string) => void): Promise<AcpState> {
+  const store = createAcpStore(dataDir, log ? { log } : {})
+  try {
+    return await store.load()
+  } finally {
+    await store.close()
+  }
+}
+
+describe('the ACP store, one file per session', () => {
+  it('reads back what it wrote, each session with its own receipts and the index with the rest', async () => {
+    const dataDir = await directory()
+    const state = twoSessions()
+    // A short ID is named by its hash, never by itself.
+    state.tasks.t1 = task('t1')
+    await written(dataDir, state)
+    expect(await loaded(dataDir)).toEqual(state)
+    expect((await readdir(join(dataDir, 'acp-store', 'sessions'))).sort()).toEqual(
+      ['session-one', 'session-two', 't1'].map(sessionFileName).sort(),
+    )
+    const index = JSON.parse(await readFile(join(dataDir, 'acp-store', 'index.json'), 'utf8'))
+    expect(index.order).toEqual(['session-one', 'session-two', 't1'])
+    expect(Object.keys(index.state.receipts).sort()).toEqual(['create-gone', 'create-session-one', 'create-session-two'])
+    const one = JSON.parse(await readFile(join(dataDir, 'acp-store', sessionPath('session-one')), 'utf8'))
+    expect(Object.keys(one.state.receipts)).toEqual(['prompt-session-one'])
+  })
+
+  it('writes only the sessions that changed, and the index only when it changed', async () => {
+    const dataDir = await directory()
+    const { fs, renamed } = recording(dataDir)
+    const store = createAcpStore(dataDir, { fs })
+    try {
+      const state = await store.load()
+      Object.assign(state, twoSessions())
+      await store.write(state, { sessions: 'all', header: true })
+      // An empty index first, then the sessions, then the index that lists them.
+      expect([renamed[0], renamed.slice(1, -1).sort(), renamed.at(-1)]).toEqual([
+        'index.json',
+        [sessionPath('session-one'), sessionPath('session-two')].sort(),
+        'index.json',
+      ])
+      renamed.length = 0
+
+      state.tasks['session-one']!.messages.push({ id: 'answer', role: 'assistant', text: 'done' })
+      await store.write(state, { sessions: new Set(['session-one']), header: false })
+      expect(renamed).toEqual([sessionPath('session-one')])
+      renamed.length = 0
+
+      // A prompt: the user message and its receipt, in the session's file alone.
+      state.tasks['session-two']!.messages.push({ id: 'again', role: 'user', text: 'again', requestId: 'r2' })
+      state.receipts['prompt-again'] = { taskId: 'session-two', payloadHash: 'q', kind: 'prompt' }
+      await store.write(state, {
+        sessions: new Set(['session-two']),
+        header: false,
+        receipts: new Map([['prompt-again', 'session-two']]),
+      })
+      expect(renamed).toEqual([sessionPath('session-two')])
+      renamed.length = 0
+
+      // A steer changes the session file even when it has no new message yet.
+      state.receipts['steer-one'] = { taskId: 'session-one', payloadHash: 's', kind: 'steer', steer: 'sending' }
+      await store.write(state, { sessions: new Set(), header: false, receipts: new Map([['steer-one', 'session-one']]) })
+      expect(renamed).toEqual([sessionPath('session-one')])
+      renamed.length = 0
+
+      // Every session compared again, none changed: nothing written.
+      await store.write(state, { sessions: 'all', header: true })
+      expect(renamed).toEqual([])
+
+      state.catalogueRead = { definitionHash: 'a'.repeat(64), at: '2026-12-01T00:00:00.000Z', ok: true }
+      await store.write(state, { sessions: new Set(), header: true })
+      expect(renamed).toEqual(['index.json'])
+      renamed.length = 0
+
+      // A removal: the index first, then the file goes.
+      delete state.tasks['session-two']
+      for (const [key, receipt] of Object.entries(state.receipts)) {
+        if (receipt.taskId !== 'session-two') continue
+        if (receipt.kind === 'create') receipt.deleted = true
+        else delete state.receipts[key]
+      }
+      await store.write(state, { sessions: new Set(['session-two']), header: true })
+      expect(renamed).toEqual(['index.json'])
+      expect(await readdir(join(dataDir, 'acp-store', 'sessions'))).toEqual([sessionFileName('session-one')])
+    } finally {
+      await store.close()
+    }
+    const back = await loaded(dataDir)
+    expect(Object.keys(back.tasks)).toEqual(['session-one'])
+    expect(back.receipts['steer-one']).toMatchObject({ steer: 'sending' })
+    expect(back.receipts['create-session-two']).toMatchObject({ deleted: true })
+  })
+
+  it('reads only changed receipt keys for session, metadata, and prompt or steer writes', async () => {
+    const dataDir = await directory()
+    const initial = twoSessions()
+    for (let i = 0; i < 128; i++) initial.receipts[`other-${i}`] = { taskId: 'session-two', payloadHash: 'p', kind: 'prompt' }
+    await written(dataDir, initial)
+    const { fs, renamed } = recording(dataDir)
+    const store = createAcpStore(dataDir, { fs })
+    try {
+      const state = await store.load()
+      let enumerations = 0
+      const reads: string[] = []
+      state.receipts = new Proxy(state.receipts, {
+        ownKeys(target) {
+          enumerations++
+          return Reflect.ownKeys(target)
+        },
+        get(target, key, receiver) {
+          if (typeof key === 'string') reads.push(key)
+          return Reflect.get(target, key, receiver)
+        },
+      })
+      state.tasks['session-one']!.revision++
+      await store.write(state, { sessions: new Set(['session-one']), header: false })
+      state.customModels = ['updated-model']
+      await store.write(state, { sessions: new Set(), header: true })
+      expect(reads).toEqual([])
+
+      state.receipts['steer-one'] = { taskId: 'session-one', payloadHash: 's', kind: 'steer', steer: 'sending' }
+      const steer = { sessions: new Set<string>(), header: false, receipts: new Map([['steer-one', 'session-one']]) }
+      await store.write(state, steer)
+      const file = join(dataDir, 'acp-store', sessionPath('session-one'))
+      expect(JSON.parse(await readFile(file, 'utf8')).state.receipts['steer-one']).toMatchObject({ steer: 'sending' })
+
+      delete state.receipts['steer-one']
+      await store.write(state, steer)
+      expect(reads).toEqual(['steer-one'])
+      expect(enumerations).toBe(0)
+      expect(renamed).toEqual([sessionPath('session-one'), 'index.json', sessionPath('session-one'), sessionPath('session-one')])
+    } finally {
+      await store.close()
+    }
+    const back = await loaded(dataDir)
+    expect(back.receipts).toEqual(initial.receipts)
+    expect(back.customModels).toEqual(['updated-model'])
+  })
+
+  it('retries a receipt-only write that failed before replacing its session file', async () => {
+    const dataDir = await directory()
+    await written(dataDir, twoSessions())
+    const path = sessionPath('session-one')
+    let fail = true
+    const { fs, renamed } = recording(dataDir, target => fail && target === path)
+    const store = createAcpStore(dataDir, { fs })
+    try {
+      const state = await store.load()
+      state.receipts['steer-retry'] = { taskId: 'session-one', payloadHash: 's', kind: 'steer', steer: 'sending' }
+      const changes = { sessions: new Set<string>(), header: false, receipts: new Map([['steer-retry', 'session-one']]) }
+      await expect(store.write(state, changes)).rejects.toThrow(`Crashed before ${path}`)
+      expect(renamed).toEqual([])
+
+      fail = false
+      await store.write(state, changes)
+      expect(renamed).toEqual([path])
+    } finally {
+      await store.close()
+    }
+    expect((await loaded(dataDir)).receipts['steer-retry']).toMatchObject({ steer: 'sending' })
+  })
+
+  it('retains a failed header change for a retry that only supplies session changes', async () => {
+    const dataDir = await directory()
+    await written(dataDir, twoSessions())
+    let fail = true
+    const { fs, renamed } = recording(dataDir, target => fail && target === 'index.json')
+    const store = createAcpStore(dataDir, { fs })
+    try {
+      const state = await store.load()
+      state.customModels = ['new-model']
+      await expect(store.write(state, { sessions: new Set(), header: true })).rejects.toThrow('Crashed before index.json')
+      fail = false
+      state.tasks['session-one']!.revision++
+      await store.write(state, { sessions: new Set(['session-one']), header: false })
+      expect(renamed).toEqual([sessionPath('session-one'), 'index.json'])
+    } finally {
+      await store.close()
+    }
+    expect((await loaded(dataDir)).customModels).toEqual(['new-model'])
+  })
+
+  it('migrates acp.json on the first load and deletes it once the layout reads back as it', async () => {
+    const dataDir = await directory()
+    const state = twoSessions()
+    const legacy = JSON.stringify(state)
+    await writeFile(join(dataDir, 'acp.json'), legacy)
+    // Backups an earlier version kept beside its migration hold sessions removed since: they go too.
+    await writeFile(join(dataDir, 'acp.json.migrated'), legacy)
+    await writeFile(join(dataDir, 'acp.json.migrated.2'), legacy)
+    const said: string[] = []
+    expect(await loaded(dataDir, text => void said.push(text))).toEqual(state)
+    expect((await readdir(dataDir)).filter(name => name.startsWith('acp.json'))).toEqual([])
+    expect(said).toEqual([expect.stringContaining('已删除原来的单个文件')])
+    // Opened again, it reads the layout.
+    expect(await loaded(dataDir)).toEqual(state)
+  })
+
+  it('refuses a corrupt acp.json as before and keeps it, writing nothing', async () => {
+    const dataDir = await directory()
+    await writeFile(join(dataDir, 'acp.json'), '{broken')
+    await expect(loaded(dataDir)).rejects.toMatchObject({ status: 500, code: 'store-corrupt' })
+    expect(await readFile(join(dataDir, 'acp.json'), 'utf8')).toBe('{broken')
+    await expect(readdir(join(dataDir, 'acp-store', 'sessions'))).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('finishes a migration that a crash stopped before its index, and one stopped before the old file went', async () => {
+    const dataDir = await directory()
+    const state = twoSessions()
+    const legacy = JSON.stringify(state)
+    await writeFile(join(dataDir, 'acp.json'), legacy)
+    // A crash before the migration's index: both sessions are on disk, the old file is where it was.
+    const { fs } = recording(dataDir, target => target === 'index.json')
+    await expect(createAcpStore(dataDir, { fs }).load()).rejects.toMatchObject({ code: 'store-corrupt' })
+    expect((await readdir(join(dataDir, 'acp-store', 'sessions'))).length).toBe(2)
+    await expect(readFile(join(dataDir, 'acp-store', 'index.json'))).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(await readFile(join(dataDir, 'acp.json'), 'utf8')).toBe(legacy)
+    expect(await loaded(dataDir)).toEqual(state)
+    await expect(readFile(join(dataDir, 'acp.json'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })
+
+    // A crash after the index, before the old file went: the index records this very file, which then goes.
+    await writeFile(join(dataDir, 'acp.json'), legacy)
+    expect(await loaded(dataDir)).toEqual(state)
+    await expect(readFile(join(dataDir, 'acp.json'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })
+    // Unless the layout no longer reads back as its migration: then both stay as they are.
+    await writeFile(join(dataDir, 'acp.json'), legacy)
+    await writeFile(join(dataDir, 'acp-store', sessionPath('session-one')), '{}')
+    await expect(loaded(dataDir)).rejects.toMatchObject({ code: 'store-corrupt' })
+    expect(await readFile(join(dataDir, 'acp.json'), 'utf8')).toBe(legacy)
+    expect(await readFile(join(dataDir, 'acp-store', sessionPath('session-one')), 'utf8')).toBe('{}')
+  })
+
+  it('refuses an acp.json written after the migration, changing neither copy', async () => {
+    const dataDir = await directory()
+    await writeFile(join(dataDir, 'acp.json'), JSON.stringify(twoSessions()))
+    await loaded(dataDir)
+    // An older version ran here again: it found no acp.json and started one of its own.
+    const older = JSON.stringify({ ...emptyAcpState(), tasks: { 'session-new': task('session-new') } })
+    await writeFile(join(dataDir, 'acp.json'), older)
+    const index = await readFile(join(dataDir, 'acp-store', 'index.json'), 'utf8')
+    await expect(loaded(dataDir)).rejects.toMatchObject({ status: 409, code: 'store-conflict' })
+    expect(await readFile(join(dataDir, 'acp.json'), 'utf8')).toBe(older)
+    expect(await readFile(join(dataDir, 'acp-store', 'index.json'), 'utf8')).toBe(index)
+  })
+
+  it('after a crash between the session files and the index, loads the last index with every session at a complete version', async () => {
+    const dataDir = await directory()
+    const before = twoSessions()
+    await written(dataDir, before)
+    const { fs } = recording(dataDir, target => target === 'index.json')
+    const store = createAcpStore(dataDir, { fs })
+    const state = await store.load()
+    // A prompt to one session and a new session with its creation receipt, in one write.
+    state.tasks['session-one']!.messages.push({ id: 'later', role: 'user', text: 'later', requestId: 'later' })
+    state.receipts['prompt-later'] = { taskId: 'session-one', payloadHash: 'l', kind: 'prompt' }
+    state.tasks['session-new'] = task('session-new')
+    state.receipts['create-new'] = { taskId: 'session-new', payloadHash: 'n', kind: 'create' }
+    await expect(store.write(state, { sessions: new Set(['session-one', 'session-new']), header: true })).rejects.toThrow(
+      'Crashed before index.json',
+    )
+    await store.close()
+    expect(await readdir(join(dataDir, 'acp-store', 'sessions'))).toContain(sessionFileName('session-new'))
+    const back = await loaded(dataDir)
+    // The new session was never acknowledged: no index lists it, and its file is moved aside, not loaded and not deleted.
+    // No receipt lacks its session.
+    expect(Object.keys(back.tasks)).toEqual(['session-one', 'session-two'])
+    expect(back.receipts['create-new']).toBeUndefined()
+    expect(await readdir(join(dataDir, 'acp-store', 'sessions'))).not.toContain(sessionFileName('session-new'))
+    expect(await readdir(join(dataDir, 'acp-store', 'unlisted'))).toEqual([sessionFileName('session-new')])
+    // The prompt landed with its receipt, in the session's own file.
+    expect(back.tasks['session-one']!.messages.at(-1)).toMatchObject({ id: 'later', requestId: 'later' })
+    expect(back.receipts['prompt-later']).toMatchObject({ taskId: 'session-one' })
+    expect(back.tasks['session-two']).toEqual(before.tasks['session-two'])
+  })
+
+  it('after a crash past the index of a removal, removes the session file left behind', async () => {
+    const dataDir = await directory()
+    await written(dataDir, twoSessions())
+    const kept = join(await directory(), 'kept.json')
+    await copyFile(join(dataDir, 'acp-store', sessionPath('session-two')), kept)
+    const store = createAcpStore(dataDir)
+    const state = await store.load()
+    delete state.tasks['session-two']
+    state.receipts['create-session-two']!.deleted = true
+    delete state.receipts['prompt-session-two']
+    await store.write(state, { sessions: new Set(['session-two']), header: true })
+    await store.close()
+    // As if the unlink after the index had not happened.
+    await copyFile(kept, join(dataDir, 'acp-store', sessionPath('session-two')))
+    const back = await loaded(dataDir)
+    expect(Object.keys(back.tasks)).toEqual(['session-one'])
+    expect(back.receipts['create-session-two']).toMatchObject({ deleted: true })
+    expect(await readdir(join(dataDir, 'acp-store', 'sessions'))).toEqual([sessionFileName('session-one')])
+  })
+
+  it('holds back a session whose file does not read, keeps the file as it is, and opens the others', async () => {
+    const dataDir = await directory()
+    await written(dataDir, twoSessions())
+    const broken = join(dataDir, 'acp-store', sessionPath('session-two'))
+    await writeFile(broken, '{"id":"session-two","state":{"task":')
+    const said: string[] = []
+    const store = createAcpStore(dataDir, { log: text => void said.push(text) })
+    try {
+      const state = await store.load()
+      expect(Object.keys(state.tasks)).toEqual(['session-one'])
+      // Its creation receipt stays in the index: a retried create is still answered.
+      expect(state.receipts['create-session-two']).toMatchObject({ taskId: 'session-two' })
+      expect(said).toEqual([expect.stringContaining('session-two')])
+      state.tasks['session-one']!.messages.push({ id: 'more', role: 'assistant', text: 'more' })
+      state.customModels = ['another']
+      await store.write(state, { sessions: 'all', header: true })
+    } finally {
+      await store.close()
+    }
+    expect(await readFile(broken, 'utf8')).toBe('{"id":"session-two","state":{"task":')
+    const index = JSON.parse(await readFile(join(dataDir, 'acp-store', 'index.json'), 'utf8'))
+    expect(index.order).toEqual(['session-one', 'session-two'])
+    // A session file that does not match the schema is held back the same way.
+    await writeFile(broken, JSON.stringify({ id: 'session-two', state: { task: { summary: { id: 'session-two' } } } }))
+    expect(Object.keys((await loaded(dataDir)).tasks)).toEqual(['session-one'])
+  })
+
+  it('saves a readable session when a held session came first in the index', async () => {
+    const dataDir = await directory()
+    await written(dataDir, twoSessions())
+    const broken = join(dataDir, 'acp-store', sessionPath('session-one'))
+    await writeFile(broken, 'broken')
+    const store = createAcpStore(dataDir, { log: () => {} })
+    try {
+      const state = await store.load()
+      const task = state.tasks['session-two']!
+      task.revision++
+      await store.write(state, { sessions: new Set(['session-two']), header: false })
+    } finally {
+      await store.close()
+    }
+    expect(await readFile(broken, 'utf8')).toBe('broken')
+    const back = await loaded(dataDir, () => {})
+    expect(back.tasks['session-two']?.revision).toBe(2)
+    expect(back.receipts['create-session-one']).toMatchObject({ taskId: 'session-one' })
+  })
+
+  it('refuses a missing index beside session files instead of starting empty', async () => {
+    const dataDir = await directory()
+    await written(dataDir, twoSessions())
+    await rm(join(dataDir, 'acp-store', 'index.json'))
+    await expect(loaded(dataDir)).rejects.toMatchObject({ code: 'store-corrupt' })
+    expect((await readdir(join(dataDir, 'acp-store', 'sessions'))).length).toBe(2)
+  })
+
+  it('refuses an index that lost a session its creation receipt names, before tidying anything, and keeps the file', async () => {
+    const dataDir = await directory()
+    await written(dataDir, twoSessions())
+    const indexPath = join(dataDir, 'acp-store', 'index.json')
+    const index = JSON.parse(await readFile(indexPath, 'utf8'))
+    // Damage: the order lost session-two while its creation receipt, kept in the index, still names it.
+    await writeFile(indexPath, JSON.stringify({ ...index, order: ['session-one'] }))
+    const file = join(dataDir, 'acp-store', sessionPath('session-two'))
+    const before = await readFile(file, 'utf8')
+    await expect(loaded(dataDir)).rejects.toMatchObject({ status: 500, code: 'store-corrupt' })
+    expect(await readFile(file, 'utf8')).toBe(before)
+    await expect(readdir(join(dataDir, 'acp-store', 'unlisted'))).rejects.toMatchObject({ code: 'ENOENT' })
+    // Put right, it opens as before.
+    await writeFile(indexPath, JSON.stringify(index))
+    expect(Object.keys((await loaded(dataDir)).tasks)).toEqual(['session-one', 'session-two'])
+  })
+
+  it('reports the sessions it holds back', async () => {
+    const dataDir = await directory()
+    await written(dataDir, twoSessions())
+    await writeFile(join(dataDir, 'acp-store', sessionPath('session-two')), 'not json')
+    const store = createAcpStore(dataDir, { log: () => {} })
+    try {
+      await store.load()
+      expect(store.held()).toEqual(['session-two'])
+    } finally {
+      await store.close()
+    }
+  })
+
+  it('after migrating acp.json, removing a session leaves none of its content in any file of the data directory', async () => {
+    const dataDir = await directory()
+    const state = twoSessions()
+    state.tasks['session-two']!.messages.push({ id: 'tool', role: 'tool', text: 'the secret tool output' })
+    state.tasks['session-two']!.messages[0]!.text = 'the secret conversation'
+    // A session with no creation receipt (one brought in from the agent's own record): only the layout records its removal.
+    state.tasks['session-imported'] = task('session-imported', 'the imported secret')
+    await writeFile(join(dataDir, 'acp.json'), JSON.stringify(state))
+    const store = createAcpStore(dataDir, { log: () => {} })
+    const back = await store.load()
+    const leftovers: Record<string, string> = {}
+    for (const id of ['session-two', 'session-imported']) {
+      leftovers[id] = await readFile(join(dataDir, 'acp-store', sessionPath(id)), 'utf8')
+      delete back.tasks[id]
+      for (const [key, receipt] of Object.entries(back.receipts)) {
+        if (receipt.taskId !== id) continue
+        if (receipt.kind === 'create') receipt.deleted = true
+        else delete back.receipts[key]
+      }
+    }
+    await store.write(back, { sessions: new Set(['session-two', 'session-imported']), header: true })
+    await store.close()
+    const everyFile = async () =>
+      Promise.all(
+        (await readdir(dataDir, { recursive: true, withFileTypes: true }))
+          .filter(entry => entry.isFile())
+          .map(async entry => ({
+            path: relative(dataDir, join(entry.parentPath, entry.name)),
+            text: await readFile(join(entry.parentPath, entry.name), 'utf8'),
+          })),
+      )
+    const check = async () => {
+      const files = await everyFile()
+      expect(files.filter(file => file.text.includes('secret'))).toEqual([])
+      // The IDs stay only in the index: in the creation receipt marked deleted, which answers a retried create, and in its
+      // record of the removal until the index is next written.
+      for (const id of ['session-two', 'session-imported'])
+        expect(files.filter(file => file.text.includes(id)).map(file => file.path)).toEqual([join('acp-store', 'index.json')])
+    }
+    await check()
+    // As if the unlinks after the index had not happened: the next open removes them, by the receipt or by the layout's
+    // own record of the removal, and moves nothing aside.
+    for (const [id, text] of Object.entries(leftovers)) await writeFile(join(dataDir, 'acp-store', sessionPath(id)), text)
+    expect(Object.keys((await loaded(dataDir)).tasks)).toEqual(['session-one'])
+    await check()
+    // The next index written drops the removals that are complete.
+    const later = createAcpStore(dataDir)
+    const again = await later.load()
+    again.customModels = ['another']
+    await later.write(again, { sessions: new Set(), header: true })
+    await later.close()
+    const index = await readFile(join(dataDir, 'acp-store', 'index.json'), 'utf8')
+    expect(index).not.toContain('session-imported')
+    expect(JSON.parse(index)).not.toHaveProperty('removed')
+  })
+})

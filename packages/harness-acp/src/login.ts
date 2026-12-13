@@ -1,16 +1,20 @@
 /** Whether a harness is logged in, and how a person logs in: its own commands, run in its own environment. */
 import { spawn } from 'node:child_process'
+import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { AGENT_PRESETS, isReservedAgentEnvName, type AgentRecord, type HarnessLogin } from '@latch-code/protocol'
+import { join } from 'node:path'
+import { AGENT_PRESETS, isReservedAgentEnvName, runsPresetFallback, type AgentRecord, type HarnessLogin } from '@latch-code/protocol'
 import { AppError } from '@latch-code/sdk'
-import { redactSecrets } from '@latch-code/core/node-kit'
+import { redactKnownSecrets, redactSecrets } from '@latch-code/core/node-kit'
 import { authFacts, CURSOR_SDK_SIGN_IN, type TerminalLogin } from './auth.ts'
-import { redactor, resolveCommand } from './command.ts'
+import { cachedResolveCommand, redactor, resolveCommand } from './command.ts'
 import { accountEnvironment, agentEnvironment } from './environment.ts'
 import { ALWAYS_INHERITED } from './login-shell.ts'
-import { routeCommand, selectProfile } from './permission.ts'
-import type { LoginCheck, QuotaCommand, QuotaCommandOutcome } from './profiles/index.ts'
+import { commandName, routeCommand, selectProfile } from './permission.ts'
+import type { HarnessProfile, LoginCheck, QuotaCommand, QuotaCommandOutcome } from './profiles/index.ts'
 import { QWEN_ACCOUNT_MINIMUM } from './profiles/qwen.ts'
+import { clientCapabilities, initializeResult, PROTOCOL_VERSION, RPC, RpcError } from './protocol.ts'
+import { openWire } from './wires/index.ts'
 
 const STATUS_TIMEOUT_MS = 10_000
 const MAX_OUTPUT = 16 * 1024
@@ -18,6 +22,8 @@ const MAX_OUTPUT = 16 * 1024
 const EXIT_CLOSE_MS = 500
 
 let locate: ((command: string) => string | undefined) | undefined
+const LOGIN_LOCATE_TTL_MS = 15_000
+const loginLocateCache = new Map<string, { at: number; path: string | undefined }>()
 
 /**
  * How login commands and version reads find the person's programs. Off until the start script turns it on, so that a
@@ -26,17 +32,38 @@ let locate: ((command: string) => string | undefined) | undefined
  */
 export function setLoginPrograms(locator: ((command: string) => string | undefined) | undefined): void {
   locate = locator
+  loginLocateCache.clear()
+}
+
+/** Drops cached display-only login program lookups when PATH or agent definitions change. */
+export function clearLoginLocateCache(): void {
+  loginLocateCache.clear()
+}
+
+function displayLocate(command: string): string | undefined {
+  if (!locate) return undefined
+  if (locate === resolveCommand) return cachedResolveCommand(command)
+  const at = Date.now()
+  const cached = loginLocateCache.get(command)
+  if (cached && at - cached.at < LOGIN_LOCATE_TTL_MS) return cached.path
+  const path = locate(command)
+  if (loginLocateCache.size >= 256) loginLocateCache.clear()
+  loginLocateCache.set(command, { at, path })
+  return path
 }
 
 /** The preset's program when installed; otherwise the adapter's own copy, or nothing to run. */
-function loginProgram(record: AgentRecord): { command: string; args: readonly string[]; path: string; bundled: boolean } | undefined {
+function loginProgram(
+  record: AgentRecord,
+  find: ((command: string) => string | undefined) | undefined = locate,
+): { command: string; args: readonly string[]; path: string; bundled: boolean } | undefined {
   const preset = selectProfile(record).preset
   if (record.accountDirectory !== undefined && preset?.id === 'antigravity') return undefined
   const login = preset?.login
-  if (!login || !locate) return undefined
-  const path = locate(login.command)
+  if (!login || !find) return undefined
+  const path = find(login.command)
   if (path) return { command: login.command, args: login.args, path, bundled: false }
-  const adapter = login.bundled && locate(login.bundled.command)
+  const adapter = login.bundled && find(login.bundled.command)
   return adapter ? { command: login.bundled!.command, args: login.bundled!.args, path: adapter, bundled: true } : undefined
 }
 
@@ -45,32 +72,66 @@ function loginProgram(record: AgentRecord): { command: string; args: readonly st
  * login arguments that confirmation showed. Only once the start script lets the Host's logins reach the person's
  * programs, and only while the command still resolves to that program.
  */
-function ownLogin(record: AgentRecord): { path: string; args: readonly string[] } | undefined {
+function ownLogin(record: AgentRecord, resolveCmd = resolveCommand): { path: string; args: readonly string[] } | undefined {
   if (!record.login || !locate || record.accountDirectory !== undefined || record.confirmedCommand === undefined) return undefined
-  return resolveCommand(record.command) === record.confirmedCommand ? { path: record.confirmedCommand, args: record.login.args } : undefined
+  return resolveCmd(record.command) === record.confirmedCommand ? { path: record.confirmedCommand, args: record.login.args } : undefined
+}
+
+/** Normalizes a profile's `loginRequest` into its RPC method and any env keys that suppress an `unauthenticated` verdict. */
+export function loginRequestSpec(
+  profile: Pick<HarnessProfile, 'loginRequest'> | undefined,
+): { readonly method: string; readonly ignoreUnauthWithEnv?: readonly string[] } | undefined {
+  const request = profile?.loginRequest
+  if (!request) return undefined
+  return typeof request === 'string' ? { method: request } : request
+}
+
+/** Whether the definition explicitly sets a non-empty value for `name` (case-insensitive). */
+export function hasConfiguredEnv(env: Readonly<Record<string, string>>, name: string): boolean {
+  const target = name.toUpperCase()
+  return Object.entries(env).some(([key, value]) => key.toUpperCase() === target && value !== '')
 }
 
 /** The program and arguments a profile's status command runs, when the Host may run it. */
-function statusProgram(record: AgentRecord): { path: string; args: readonly string[] } | undefined {
+function statusProgram(
+  record: AgentRecord,
+  find: ((command: string) => string | undefined) | undefined = locate,
+): { path: string; args: readonly string[] } | undefined {
   const { preset, profile } = selectProfile(record)
   const status = profile?.loginStatus
-  if (!status || !preset || !locate) return undefined
+  if (!status || !preset || !find) return undefined
   // The adapter's own, or for a harness with no login command (its vendor's own flow), the preset's program.
   if (status.program === 'adapter' || !preset.login) {
-    const path = locate(routeCommand(record, preset))
+    const path = find(routeCommand(record, preset))
     return path ? { path, args: status.args } : undefined
   }
-  const program = loginProgram(record)
+  const program = loginProgram(record, find)
   const args = program?.bundled ? status.bundledArgs : status.args
   return program && args ? { path: program.path, args } : undefined
+}
+
+/** The preset's program and fixed arguments for a profile's no-session `loginRequest`, when the Host may run it. */
+function requestProgram(
+  record: AgentRecord,
+  find: ((command: string) => string | undefined) | undefined = locate,
+): { path: string; args: readonly string[]; wire?: HarnessProfile['wire'] } | undefined {
+  const { preset, profile } = selectProfile(record)
+  if (!loginRequestSpec(profile) || !preset || !find) return undefined
+  const path = find(routeCommand(record, preset))
+  if (!path) return undefined
+  const fallback = preset.fallback && runsPresetFallback(preset, commandName(record.command), record.args)
+  return { path, args: fallback ? preset.fallback!.args : preset.args, ...(profile?.wire ? { wire: profile.wire } : {}) }
 }
 
 /**
  * The logins the harness advertised, by the program it runs now. None for a harness whose vendor leaves signing in to
  * its own flow: Latch does not ask it for them, and does not run one it lists anyway.
  */
-function advertised(record: AgentRecord): { path: string; logins: TerminalLogin[]; logout: boolean } | undefined {
-  const path = resolveCommand(record.command)
+function advertised(
+  record: AgentRecord,
+  resolveCmd = resolveCommand,
+): { path: string; logins: TerminalLogin[]; logout: boolean } | undefined {
+  const path = resolveCmd(record.command)
   const known = path === undefined ? undefined : authFacts(record)?.advertisedBy(path)
   if (!path || !known || (record.accountDirectory !== undefined && record.presetId === 'antigravity')) return undefined
   return {
@@ -96,23 +157,27 @@ function loginLine(record: AgentRecord, login: TerminalLogin): string {
 export function harnessLogin(record: AgentRecord): HarnessLogin | undefined {
   const { preset, profile } = selectProfile(record)
   if (profile?.wire === 'cursor') return { note: CURSOR_SDK_SIGN_IN }
-  const known = advertised(record)
+  const find = locate ? displayLocate : undefined
+  const known = advertised(record, cachedResolveCommand)
   const methods = known?.logins ?? []
-  const program = methods.length ? undefined : loginProgram(record)
-  const own = methods.length || program ? undefined : ownLogin(record)
+  const program = methods.length ? undefined : loginProgram(record, find)
+  const own = methods.length || program ? undefined : ownLogin(record, cachedResolveCommand)
   const note =
     program && record.accountDirectory !== undefined
       ? [preset?.login?.note, '请在 Host 电脑上使用这个账号的配置目录登录。'].filter(Boolean).join(' ')
       : program
         ? preset?.login?.note
         : preset?.signIn
-  const checkable = statusProgram(record) !== undefined
-  const reported = authFacts(record)?.reported()
+  const checkable = statusProgram(record, find) !== undefined || requestProgram(record, find) !== undefined
+  const verifyByRead = !checkable && profile?.sessionAuth === true
+  const facts = authFacts(record)
+  const reported = facts?.reported() ?? (!checkable ? facts?.observed() : undefined)
   const login: HarnessLogin = {
     ...(program ? { command: [program.command, ...program.args].join(' ') } : {}),
     ...(own ? { command: [record.command, ...own.args].map(typed).join(' ') } : {}),
     ...(note ? { note } : {}),
     ...(checkable ? { checkable: true as const } : {}),
+    ...(verifyByRead ? { verifyByRead: true as const } : {}),
     ...(methods.length
       ? {
           methods: methods.map(method => ({
@@ -126,12 +191,13 @@ export function harnessLogin(record: AgentRecord): HarnessLogin | undefined {
     ...(known?.logout ? { logout: true as const } : {}),
     ...(reported ? { reported } : {}),
   }
-  return login.command || login.methods || login.checkable || login.logout || login.reported ? login : undefined
+  return login.command || login.methods || login.checkable || login.verifyByRead || login.logout || login.reported ? login : undefined
 }
 
 interface RunOptions {
   signal?: AbortSignal
   timeoutMs?: number
+  env?: Readonly<Record<string, string>>
   /** A read that is not a status check: its own ceiling for the wait and the output, variables and working directory. */
   limits?: { timeoutMs: number; maxOutput: number; env?: Readonly<Record<string, string>>; cwd?: string }
 }
@@ -156,6 +222,7 @@ function runProgram(
       account: record,
       sessionTmpDir: tmpdir(),
     }),
+    ...options.env,
     ...options.limits?.env,
   }
   const ceiling = options.limits?.timeoutMs ?? STATUS_TIMEOUT_MS
@@ -223,16 +290,113 @@ export function loginCheckAddsDate(record: AgentRecord): boolean {
 }
 
 /**
- * Runs the profile's status command and reads only its verdict. Three states, like the rest of the page: a command that
- * times out, crashes or says anything else is `unknown`, which no client presents as logged out.
+ * Runs a profile's no-session `loginRequest` (`initialize` + `request.method`) in a private empty directory and always
+ * stops the process. Nothing of the handshake or response leaves this function.
+ */
+async function runLoginRequest(
+  record: AgentRecord,
+  program: { path: string; args: readonly string[]; wire?: HarnessProfile['wire'] },
+  request: { readonly method: string; readonly ignoreUnauthWithEnv?: readonly string[] },
+  options: RunOptions,
+): Promise<LoginCheck> {
+  if (options.signal?.aborted) return { status: 'unknown' }
+  const { preset, profile } = selectProfile(record)
+  const deadline = Date.now() + Math.min(options.timeoutMs ?? STATUS_TIMEOUT_MS, STATUS_TIMEOUT_MS)
+  const cwd = await mkdtemp(join(tmpdir(), 'latch-login-check-'))
+  let connection: ReturnType<typeof openWire> | undefined
+  const abort = () => {
+    void connection?.stop('kill', 0)
+  }
+  try {
+    const env = agentEnvironment({
+      resolvedCommand: program.path,
+      profile: profile?.permission,
+      definitionEnv: record.env,
+      account: record,
+      sessionTmpDir: cwd,
+    })
+    const mask = redactor({ ...record.env, ...(record.accountDirectory ? { accountDirectory: record.accountDirectory } : {}) })
+    connection = openWire(
+      program.wire,
+      {
+        command: program.path,
+        args: [...program.args],
+        cwd,
+        env,
+        maxLineBytes: 1024 * 1024,
+        redact: text => redactKnownSecrets(mask(text)),
+      },
+      {
+        request: async () => {
+          throw new RpcError(RPC.methodNotFound, 'Unsupported during login status check')
+        },
+        notification: () => {},
+        exit: () => {},
+      },
+    )
+    options.signal?.addEventListener('abort', abort, { once: true })
+    if (options.signal?.aborted) return { status: 'unknown' }
+    const init = initializeResult.safeParse(
+      await connection.request(
+        'initialize',
+        {
+          protocolVersion: PROTOCOL_VERSION,
+          clientCapabilities: clientCapabilities(preset?.signIn === undefined),
+          clientInfo: { name: 'latch', title: 'Latch', version: '0.1.0' },
+        },
+        Math.max(1, deadline - Date.now()),
+        options.signal,
+      ),
+    )
+    if (!init.success || init.data.protocolVersion !== PROTOCOL_VERSION) return { status: 'unknown' }
+    const left = deadline - Date.now()
+    if (left <= 0 || options.signal?.aborted) return { status: 'unknown' }
+    await connection.request(request.method, {}, left, options.signal)
+    return { status: 'authenticated' }
+  } catch (error) {
+    if (error instanceof RpcError && error.code === RPC.authRequired) {
+      if (request.ignoreUnauthWithEnv?.some(name => hasConfiguredEnv(record.env, name))) return { status: 'unknown' }
+      return { status: 'unauthenticated' }
+    }
+    return { status: 'unknown' }
+  } finally {
+    options.signal?.removeEventListener('abort', abort)
+    await connection?.stop('kill', 0)
+    await rm(cwd, { recursive: true, force: true }).catch(() => {})
+  }
+}
+
+/** Clears what a session or catalogue read observed of a definition's login (e.g. when a login terminal runs). */
+export function forgetObservedLogin(record: AgentRecord): boolean {
+  return authFacts(record)?.forgetObserved() ?? false
+}
+
+/**
+ * Runs the profile's status command (or no-session `loginRequest`) and reads only its verdict. Three states, like the
+ * rest of the page: a check that times out, crashes or says anything else is `unknown`, which no client presents as
+ * logged out.
  */
 export async function checkLogin(record: AgentRecord, options: RunOptions = {}): Promise<LoginCheck> {
-  const status = selectProfile(record).profile?.loginStatus
+  const { profile } = selectProfile(record)
+  const status = profile?.loginStatus
   const program = statusProgram(record)
-  if (!status || !program) return { status: 'unknown' }
-  const result = await runProgram(record, program.path, program.args, options)
-  const read = result ? status.read(result) : 'unknown'
-  return typeof read === 'string' ? { status: read } : read
+  if (status && program) {
+    let result: { code: number | null; output: string; stdout: string } | undefined
+    try {
+      result = await runProgram(record, program.path, program.args, {
+        ...options,
+        ...(status.env ? { env: { ...status.env, ...options.env } } : {}),
+      })
+    } catch {
+      return { status: 'unknown' }
+    }
+    const read = result ? status.read(result) : 'unknown'
+    return typeof read === 'string' ? { status: read } : read
+  }
+  const request = loginRequestSpec(profile)
+  const reqProgram = requestProgram(record)
+  if (request && reqProgram) return runLoginRequest(record, reqProgram, request, options)
+  return { status: 'unknown' }
 }
 
 /**

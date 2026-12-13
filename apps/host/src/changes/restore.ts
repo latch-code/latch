@@ -10,7 +10,7 @@ import { AppError } from '@latch-code/sdk'
 import { syncDirectory } from '@latch-code/core/node-kit'
 import type { FileRoot } from '../files/resolve.ts'
 import { isInsidePath } from '../paths.ts'
-import type { ProtectedIndex } from './walk.ts'
+import { signature, type ProtectedIndex } from './walk.ts'
 
 const NOFOLLOW = constants.O_NOFOLLOW ?? 0
 const CHUNK = 1024 * 1024
@@ -126,6 +126,7 @@ export async function removeFrom(
   path: string,
   guard: ProtectedIndex,
   check: (handle: FileHandle, info: BigIntStats) => Promise<boolean>,
+  beforeUnlink?: () => void,
 ): Promise<boolean> {
   const { parts, name } = split(path, root.id)
   const chain = await walkDown(root, parts, guard, false)
@@ -146,7 +147,8 @@ export async function removeFrom(
   await unchanged(root, chain, target)
   const now = await lstat(target, { bigint: true }).catch(() => undefined)
   if (!now) return false
-  if (!same(now, before)) throw refused()
+  if (signature(now) !== signature(before)) throw refused()
+  beforeUnlink?.()
   await unlink(target)
   await syncDirectory(chain.directory).catch(() => {})
   return true

@@ -564,6 +564,13 @@ describe('appearance writes', () => {
     manager.abandon(owner)
     expect(manager.read(owner)).toBeUndefined()
   })
+
+  it('hands back the Host state from the receipt, so the page can show the save before the next snapshot', async () => {
+    const state = { revision: 9, doc: { schema: 1 as const, appearance: { radius: 'round' as const } } }
+    const manager = new CustomizationWrites(vi.fn().mockResolvedValueOnce(state))
+    await expect(manager.submit(owner, { kind: 'apply', doc: state.doc }, 8)).resolves.toEqual({ kind: 'done', state })
+    expect(manager.read(owner)).toBeUndefined()
+  })
 })
 
 describe('the safe mode banner and the settings', () => {

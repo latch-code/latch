@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { AppSnapshot, CustomAgentList, TaskDetail, UiPanelDocument } from '@latch-code/protocol'
+import type { AppSnapshot, TaskDetail, UiPanelDocument } from '@latch-code/protocol'
 import type { UiPanelDefinition } from '@latch-code/sdk'
 import { startTestHost } from './helpers/host.ts'
 
 const cleanups: Array<() => Promise<void>> = []
 afterEach(async () => {
+  vi.restoreAllMocks()
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
 })
 
@@ -148,18 +149,13 @@ describe('session UI panel API', () => {
     const { t, admin, sessionId, path } = await fixture({ id: 'summary', title: 'Summary', render })
     const reader = await t.enroll({ scopes: ['view'], dataScope: 'work' })
     await expect.poll(async () => (await admin.json<TaskDetail>(`tasks/${sessionId}`)).summary.status).toBe('idle')
-    const agents = await admin.json<CustomAgentList>('custom-agents')
-    await admin.json('custom-agents/general', {
-      method: 'PATCH',
-      body: { requestId: randomUUID(), baseRevision: agents.general.revision, instructions: 'Private test instructions' },
-    })
     const pending = reader.request(path)
     try {
       await started
-      await admin.json(`tasks/${sessionId}/prompt`, {
-        method: 'POST',
-        body: { prompt: 'Continue this conversation', requestId: randomUUID() },
-      })
+      // No route turns a started session private any more; one an earlier version marked so keeps that mark, which
+      // this stands in for while the render is in flight.
+      const before = t.host.bridge.agentPrivate.bind(t.host.bridge)
+      vi.spyOn(t.host.bridge, 'agentPrivate').mockImplementation(id => id === sessionId || before(id))
       expect((await admin.json<TaskDetail>(`tasks/${sessionId}`)).summary.agentPrivate).toBe(true)
     } finally {
       finish()

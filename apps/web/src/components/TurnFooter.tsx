@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { useMemo, type ReactNode } from 'react'
 import { GitFork, RotateCcw } from 'lucide-react'
 import { modelIdKey, type RoutedModel } from '@latch-code/protocol'
 import { turnRoute, turnText, turnTimes, turnTimeTip, turnUsage, type Turn, type TurnOutcome, type TurnRoute } from '../conversation.ts'
@@ -43,7 +43,7 @@ const COPY = defineCopy(
     retry: '重试',
     fork: '从这里分叉',
     actions: '这一轮的操作',
-    handoff: '交给代码任务…',
+    handoff: '交给代码会话…',
     transcript: '复制到这里为止的记录',
     moreActions: '这一轮的更多操作',
   },
@@ -122,13 +122,11 @@ function SettledFacts({
   turn,
   outcome,
   context,
-  worked,
   person,
 }: {
   turn: Turn
   outcome: TurnOutcome
   context?: number
-  worked: boolean
   /** A helper's turn: when and how long only; tokens, requests and the context are the model's, kept to 额度与用量. */
   person: boolean
 }) {
@@ -156,8 +154,7 @@ function SettledFacts({
           <TimeLabel at={times.sentAt} tip={now => turnTimeTip(times, outcome, now)} />
         </span>
       )}
-      {/* A phone leaves out how long it worked when the fold above says it. */}
-      {spent && <span className={worked ? 'turn-fact turn-fact-worked' : 'turn-fact'}>{spent}</span>}
+      {spent && <span className="turn-fact">{spent}</span>}
       {/* A phone drops the unit, which 输入 and 输出 already imply, so the pair fits beside the buttons. */}
       {usage && (
         <Fact>
@@ -220,7 +217,8 @@ export function TurnFooter({
   outcome = 'completed',
   pinned = false,
   context,
-  worked = false,
+  liveReply,
+  copyText,
   person = false,
   onRetry,
   actions,
@@ -230,8 +228,9 @@ export function TurnFooter({
   outcome?: TurnOutcome
   /** A helper's turn: no tokens. */
   person?: boolean
-  /** The turn shows its 「已工作 …」 fold, which says how long it worked. */
-  worked?: boolean
+  /** The uncommitted reply, appended to what the turn already said. */
+  liveReply?: string | undefined
+  copyText?: string | undefined
   /** Always visible: the newest turn on a touch screen, or one the person tapped. */
   pinned?: boolean
   /** The context an agent last reported, for the newest turn of a session without per-turn tokens. */
@@ -239,14 +238,15 @@ export function TurnFooter({
   onRetry?: () => void
   actions?: { onFork?: () => void; onCopy: () => void; onHandoff?: () => void }
 }) {
-  const text = turnText(turn)
+  const committedText = useMemo(() => turnText(turn), [turn])
+  const text = copyText ?? (liveReply?.trim() ? (committedText ? `${committedText}\n\n${liveReply}` : liveReply) : committedText)
   if (live && !text) return null
   return (
     <div className="turn-footer" data-pinned={pinned ? '' : undefined}>
       <div className="turn-footer-row">
         {!live && (
           <span className="turn-facts">
-            <SettledFacts turn={turn} outcome={outcome} context={context} worked={worked} person={person} />
+            <SettledFacts turn={turn} outcome={outcome} context={context} person={person} />
           </span>
         )}
         {text && <CopyButton text={text} label={COPY.copy} size="xs" />}
@@ -256,7 +256,7 @@ export function TurnFooter({
           <Menu
             label={COPY.actions}
             placement="top-end"
-            sections={[
+            sections={() => [
               {
                 id: 'turn-actions',
                 items: [

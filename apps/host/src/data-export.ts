@@ -169,7 +169,7 @@ export class DataExports {
    * `parent` is taken by its real path.
    */
   async start(input: { deviceId: string; parent: string; hooks: ExportHooks }): Promise<DataExportState> {
-    if (this.closing) throw new AppError(503, 'host-closing', '运行节点正在关闭')
+    if (this.closing) throw new AppError(503, 'host-closing', 'Latch 服务正在关闭')
     this.forgetOld()
     if (this.starting || [...this.jobs.values()].some(job => job.state.state === 'running'))
       throw new AppError(409, 'export-busy', '另一次导出还在进行，等它结束后再试。')

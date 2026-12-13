@@ -9,7 +9,7 @@ import { manualClock } from './helpers/manual-clock.ts'
 type Step = 'answer' | 'silent' | 'headers-then-think' | 'permit-then-answer' | 'provider-timeout' | { status: number; message?: string }
 
 /** The built-in harness's providers behind the scheduler, on a clock the test moves. */
-function setup(steps: Record<string, Step[]>, current: { a: string } = { a: 'a1' }) {
+function setup(steps: Record<string, Step[]>, current: { a: string } = { a: 'a1' }, privateSession?: string) {
   const time = manualClock()
   const scheduler = new ModelScheduler({ clock: time.clock as SchedulerClock, fingerprint: id => (id === 'a' ? current.a : `${id}1`) })
   const calls: Array<{ id: string; model: string | undefined; effort: string | undefined }> = []
@@ -42,11 +42,12 @@ function setup(steps: Record<string, Step[]>, current: { a: string } = { a: 'a1'
     scheduler,
     fallbacks: () => [{ providerId: 'b', model: 'other', fingerprint: 'b1', provider: () => providers.b }],
     fingerprint: () => current.a,
+    privateRequest: id => id === privateSession,
     fallback: async event => {
       switches.push({ providerId: event.providerId, candidate: event.candidate, reason: event.reason })
     },
   })
-  const run = async (options: { runId?: string; effort?: string } = {}) => {
+  const run = async (options: { sessionId?: string; runId?: string; effort?: string } = {}) => {
     const deltas: ModelDelta[] = []
     for await (const delta of provider.stream({
       messages: [],
@@ -54,7 +55,7 @@ function setup(steps: Record<string, Step[]>, current: { a: string } = { a: 'a1'
       signal: new AbortController().signal,
       model: 'model',
       ...(options.effort ? { effort: options.effort } : {}),
-      run: { sessionId: 'session', runId: options.runId ?? 'run' },
+      run: { sessionId: options.sessionId ?? 'session', runId: options.runId ?? 'run' },
     }))
       deltas.push(delta)
     return deltas
@@ -87,6 +88,17 @@ describe("the built-in harness's requests through the scheduler", () => {
     expect(calls.map(call => call.id)).toEqual(['a'])
     const refused = setup({ a: [{ status: 401 }], b: [{ status: 400 }] })
     await expect(refused.run()).rejects.toMatchObject({ code: 'http-error', status: 401 })
+  })
+
+  it('keeps a private request at its selected service and keeps upstream echoes out of later errors', async () => {
+    const excerpt = 'PRIVATE QUESTION ECHO'
+    const failures = Array.from({ length: 4 }, () => ({ status: 500, message: excerpt }))
+    const { run, calls, switches, provider } = setup({ a: failures }, undefined, 'private')
+    for (let i = 0; i < 4; i++) await expect(run({ sessionId: 'private', runId: `${i}` })).rejects.toMatchObject({ status: 500 })
+    expect(calls.map(call => call.id)).toEqual(['a', 'a', 'a', 'a'])
+    expect(switches).toEqual([])
+    const later = provider.stream({ messages: [], tools: [], signal: new AbortController().signal })[Symbol.asyncIterator]().next()
+    await expect(later).rejects.toMatchObject({ code: 'provider-circuit-open', message: expect.not.stringContaining(excerpt) })
   })
 
   it('leaves a service that says nothing for 60 seconds for the fallback at once', async () => {

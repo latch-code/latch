@@ -196,7 +196,8 @@ public enum PhoneScheduleProposals {
         guard !prompt.isEmpty, !name.isEmpty else { throw NativeFailure.invalidRecord }
         var fields: [String: NativeJSON] = ["name": .string(name), "prompt": .string(prompt), "schedule": schedule.plan, "notify": .bool(notify),
             "proposalId": .string(proposal.id)]
-        if owner != PhoneAgents.generalId { fields["customAgentId"] = .string(owner) }
+        // Every schedule names its Agent, 通用 included.
+        fields["customAgentId"] = .string(owner)
         if !enabled { fields["enabled"] = .bool(false) }
         if location != "default" {
             guard LinkBytes.matches(location, "[A-Za-z0-9_-]{1,160}") else { throw NativeFailure.invalidRecord }
@@ -251,7 +252,7 @@ public enum PhoneAgentWrites {
         guard PhonePending.kind(write) == .scheduleCreate else { return nil }
         return (try? NativeJSON.decode(write.body))?["proposalId"].string.flatMap { PhoneProposals.validId($0) ? $0 : nil }
     }
-    /** Whose proposals a schedule save is checked against: its Agent, or 通用. */
+    /** Whose proposals a schedule save is checked against: the Agent it names (通用 for a save written before each named one). */
     public static func owner(_ write: NativePendingWrite) -> String? {
         guard PhonePending.kind(write) == .scheduleCreate else { return nil }
         return (try? NativeJSON.decode(write.body))?["customAgentId"].string ?? PhoneAgents.generalId
@@ -365,7 +366,7 @@ public enum PhoneActivity {
             switch kind {
             case "topic":
                 guard let session = item["sessionId"].string else { return nil }
-                let title = item["title"].string.flatMap { $0.isEmpty ? nil : $0 } ?? "未命名会话"
+                let title = item["title"].string.flatMap { $0.isEmpty ? nil : $0 } ?? "未命名聊天"
                 return PhoneActivityRow(id: id, at: at, kind: kind, lead: "新话题", subject: visible(title), state: nil, tone: .neutral, target: .session(session))
             case "run":
                 let state = item["state"].string ?? ""
@@ -405,7 +406,7 @@ public enum PhoneActivity {
                 default: return nil
                 }
             }
-            let title = group["title"].string.flatMap { $0.isEmpty ? nil : $0 } ?? "未命名会话"
+            let title = group["title"].string.flatMap { $0.isEmpty ? nil : $0 } ?? "未命名聊天"
             return PhoneLibraryGroup(sessionId: session, title: PhoneConversation.visible(title), at: at, run: group["automationId"].string != nil,
                 files: files, more: Int(group["more"].integer ?? 0))
         }

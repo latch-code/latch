@@ -40,7 +40,7 @@ export function createToolsPlugin(): HarnessPlugin {
   const report: ToolDefinition = {
     name: 'write_report',
     title: '写入报告',
-    description: '经用户审批后写入当前会话的报告。仅接受可选 content，最多 64 KiB；路径由执行节点固定。',
+    description: '经用户审批后写入当前会话的报告。仅接受可选 content，最多 64 KiB；路径由 Latch 服务固定。',
     requiresApproval: true,
     kind: 'edit',
     parameters: { type: 'object', properties: { content: { type: 'string', maxLength: CONTENT_LIMIT } }, additionalProperties: false },
@@ -70,7 +70,7 @@ export function createToolsPlugin(): HarnessPlugin {
     id: 'safe-tools',
     name: '安全文件工具',
     version: '1.0.0',
-    description: '需要审批的报告写入，以及固定 30 秒的可取消任务；文件只能写入执行节点的 artifacts 目录。',
+    description: '需要审批的报告写入，以及固定 30 秒的可取消任务；文件只能写入Latch 服务的 artifacts 目录。',
     activate(context) {
       context.registerTool(report)
       context.registerTool(longTask)

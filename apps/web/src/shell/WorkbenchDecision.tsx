@@ -65,9 +65,9 @@ const COPY = defineCopy(
     readOnly: '这台设备只能看',
     decideOffline: '连接恢复后可以处理',
     unconfirmed: '执行结果尚未确认',
-    topicFailure: '这一轮失败了，打开话题看原因',
+    topicFailure: '这一轮失败了，打开聊天看原因',
     sessionFailure: '本轮失败，打开会话查看原因',
-    viewTopic: '查看话题',
+    viewTopic: '查看聊天',
   },
   {
     excerpt: 'Proposed content · excerpt',
@@ -100,9 +100,9 @@ const COPY = defineCopy(
     readOnly: 'This device can only view',
     decideOffline: 'Respond when connected',
     unconfirmed: 'Execution outcome is still unknown',
-    topicFailure: 'This turn failed. Open the topic for details.',
+    topicFailure: 'This turn failed. Open the chat for details.',
     sessionFailure: 'This turn failed. Open the session for details.',
-    viewTopic: 'View topic',
+    viewTopic: 'View chat',
   },
 )
 
@@ -169,7 +169,7 @@ export function WorkbenchDecision({
    * A topic of 我的 Agent: the card is the helper's. Its title carries the name (「小满想改 …」), the source line is the face
    * and the name, and no project, Harness or model is said.
    */
-  person?: { name: string; avatar: AgentAvatarValue | 'general' } | undefined
+  person?: { name: string; avatar: AgentAvatarValue | 'unknown' } | undefined
   emphasis?: boolean
   expanded?: boolean
   onExpand?: () => void
@@ -449,6 +449,9 @@ export function WorkbenchDecision({
           onDecide={shell.onDecide}
           canRetry={shell.canRetryApproval}
           onCheck={shell.checkApproval}
+          canTrustPluginTool={enabled && shell.canTrustPluginTool}
+          onTrustPluginTool={shell.trustPluginTool}
+          {...(shell.access.admin ? { onOpenDevices: () => shell.openSettings('devices') } : {})}
         />
       ) : asked ? (
         <QuestionDrawer

@@ -18,6 +18,8 @@ it('offers the one next step a failure code names, and 重试 for any other', ()
   expect(failureAction('harness-session-lost')).toBe('continue')
   // The project recovery panel already says what to do.
   expect(failureAction('workspace-changed')).toBe('none')
+  // A deleted Agent's chat cannot be sent to again: nothing to retry.
+  expect(failureAction('agent-deleted')).toBe('none')
 })
 
 it('shows a failed note with its reason and its own step, and an interrupted note as no failure', () => {

@@ -1,8 +1,95 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { sep } from 'node:path'
+import { brotliCompress, brotliCompressSync, constants as zlibConstants, gzip, gzipSync } from 'node:zlib'
+import { promisify } from 'node:util'
 import { AppError } from '@latch-code/sdk'
 
+const brotliCompressAsync = promisify(brotliCompress)
+const gzipAsync = promisify(gzip)
+
 export const KIB = 1024
+
+export type ResponseEncoding = 'br' | 'gzip'
+
+const COMPRESS_MIN_BYTES = 1024
+/** Auth, enrollment, pairing, device-credential, provider and MCP config routes stay uncompressed (BREACH hygiene). */
+const NO_COMPRESS_PREFIXES = [
+  '/link/api/enrollments',
+  '/link/api/enrollment-info',
+  '/link/api/credentials',
+  '/link/api/native/',
+  '/link/api/devices',
+  '/link/api/providers',
+  '/link/api/mcp',
+]
+
+export function canCompressPath(url: string | undefined): boolean {
+  if (!url) return false
+  const path = url.split('?', 1)[0] ?? ''
+  return !NO_COMPRESS_PREFIXES.some(prefix => path === prefix || path.startsWith(prefix))
+}
+
+/** The encodings `accept-encoding` takes, of the two the Host writes, ignoring disabled (`q=0`) tokens. */
+export function acceptedEncodings(req: IncomingMessage | undefined): ReadonlySet<ResponseEncoding> {
+  const accepted = new Set<ResponseEncoding>()
+  const raw = req?.headers['accept-encoding']
+  if (typeof raw !== 'string' || !raw) return accepted
+  for (const part of raw.split(',')) {
+    const [tokenRaw, ...params] = part.split(';')
+    const token = tokenRaw?.trim().toLowerCase()
+    if (token !== 'br' && token !== 'gzip') continue
+    let disabled = false
+    for (const param of params) {
+      const [key, value] = param.split('=')
+      if (key?.trim().toLowerCase() === 'q') {
+        const q = Number(value?.trim())
+        if (Number.isFinite(q) && q <= 0) disabled = true
+      }
+    }
+    if (!disabled) accepted.add(token)
+  }
+  return accepted
+}
+
+/** Negotiates `br` over `gzip` from `accept-encoding`, ignoring disabled (`q=0`) tokens. */
+export function chooseEncoding(req: IncomingMessage | undefined): ResponseEncoding | undefined {
+  const accepted = acceptedEncodings(req)
+  return accepted.has('br') ? 'br' : accepted.has('gzip') ? 'gzip' : undefined
+}
+
+/**
+ * Below this size a body is compressed on the event loop; from it on, every other request would wait for it as it
+ * grows, so `jsonText` compresses it off the loop.
+ */
+const SYNC_MAX_BYTES = 64 * KIB
+
+function compressBuffer(raw: Buffer, encoding: ResponseEncoding): Buffer {
+  if (encoding === 'br') {
+    return brotliCompressSync(raw, {
+      params: {
+        [zlibConstants.BROTLI_PARAM_QUALITY]: 2,
+        [zlibConstants.BROTLI_PARAM_SIZE_HINT]: raw.length,
+      },
+    })
+  }
+  return gzipSync(raw, { level: 4 })
+}
+
+export async function compressBufferAsync(raw: Buffer, encoding: ResponseEncoding): Promise<Buffer> {
+  if (encoding === 'br') {
+    return (await brotliCompressAsync(raw, {
+      params: {
+        [zlibConstants.BROTLI_PARAM_QUALITY]: 2,
+        [zlibConstants.BROTLI_PARAM_SIZE_HINT]: raw.length,
+      },
+    })) as Buffer
+  }
+  return (await gzipAsync(raw, { level: 4 })) as Buffer
+}
+
+function isUnixSocketRequest(req: IncomingMessage | undefined): boolean {
+  return req?.headers?.host === 'latch.unix'
+}
 
 export async function jsonBody(req: IncomingMessage, limit = 32 * KIB): Promise<unknown> {
   if (!req.headers['content-type']?.startsWith('application/json')) throw new AppError(415, 'content-type', '请使用 JSON 请求')
@@ -33,10 +120,102 @@ export async function optionalJsonBody(req: IncomingMessage, limit = 32 * KIB): 
 
 /** Returns the body's size in bytes. */
 export function json(res: ServerResponse, value: unknown, status = 200): number {
-  const body = JSON.stringify(value)
+  return jsonText(res, JSON.stringify(value), status)
+}
+
+/** Writes an already serialized JSON response without a second pass over its contents, compressing eligible payloads when requested. */
+export function jsonText(res: ServerResponse, body: string, status = 200): number {
+  const bytes = Buffer.byteLength(body, 'utf8')
+  const req = res.req
+  if (
+    status >= 200
+    && status < 300
+    && bytes >= COMPRESS_MIN_BYTES
+    && req?.method !== 'HEAD'
+    && !isUnixSocketRequest(req)
+    && canCompressPath(req?.url)
+  ) {
+    const encoding = chooseEncoding(req)
+    if (encoding && bytes >= SYNC_MAX_BYTES) {
+      // Off the event loop, as `jsonTextAsync` does, for a caller that does not wait. The headers go now, so the response
+      // counts as answered at once (a later failure destroys it instead of writing a second answer); its length is not
+      // known yet, so the body goes chunked. JSON this large always comes out smaller.
+      res.writeHead(status, {
+        'content-type': 'application/json; charset=utf-8',
+        'cache-control': 'no-store',
+        'content-encoding': encoding,
+        vary: 'accept-encoding',
+      })
+      compressBufferAsync(Buffer.from(body, 'utf8'), encoding).then(
+        compressed => {
+          if (!res.destroyed && !res.writableEnded) res.end(compressed)
+        },
+        () => res.destroy(),
+      )
+      return bytes
+    }
+    if (encoding) {
+      const compressed = compressBuffer(Buffer.from(body, 'utf8'), encoding)
+      if (compressed.length + 32 < bytes) {
+        res.writeHead(status, {
+          'content-type': 'application/json; charset=utf-8',
+          'cache-control': 'no-store',
+          'content-encoding': encoding,
+          vary: 'accept-encoding',
+          'content-length': compressed.length,
+        })
+        res.end(compressed)
+        return compressed.length
+      }
+    }
+  }
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
   res.end(body)
-  return Buffer.byteLength(body)
+  return bytes
+}
+
+/**
+ * Async variant of `jsonText` for large responses (`snapshot`, `tasks/:id`): offloads Brotli/gzip compression to
+ * libuv's threadpool so the Host event loop never freezes, and skips compression on local sockets (`host.sock`/loopback).
+ */
+export async function jsonTextAsync(
+  res: ServerResponse,
+  body: string,
+  status = 200,
+  options: { skipCompression?: boolean } = {},
+): Promise<number> {
+  const bytes = Buffer.byteLength(body, 'utf8')
+  const req = res.req
+  if (
+    !options.skipCompression
+    && status >= 200
+    && status < 300
+    && bytes >= COMPRESS_MIN_BYTES
+    && req?.method !== 'HEAD'
+    && !isUnixSocketRequest(req)
+    && canCompressPath(req?.url)
+  ) {
+    const encoding = chooseEncoding(req)
+    if (encoding) {
+      const compressed = await compressBufferAsync(Buffer.from(body, 'utf8'), encoding)
+      if (res.destroyed || res.writableEnded) return 0
+      if (compressed.length + 32 < bytes) {
+        res.writeHead(status, {
+          'content-type': 'application/json; charset=utf-8',
+          'cache-control': 'no-store',
+          'content-encoding': encoding,
+          vary: 'accept-encoding',
+          'content-length': compressed.length,
+        })
+        res.end(compressed)
+        return compressed.length
+      }
+    }
+  }
+  if (res.destroyed || res.writableEnded) return 0
+  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+  res.end(body)
+  return bytes
 }
 
 export function safeDecode(value: string): string {

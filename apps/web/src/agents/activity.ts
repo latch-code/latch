@@ -8,6 +8,7 @@ import type {
   ScheduleResultOutcome,
 } from '@latch-code/protocol'
 import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
+import { topicOwner } from './chat.ts'
 import { RUN_WORDS, scheduleWords } from './model.ts'
 import { NEW_SCHEDULE, type ScheduleDraft } from './scheduleModel.ts'
 
@@ -21,7 +22,7 @@ const COPY = defineCopy(
     proposal: { pending: '等你决定', saved: '已保存', dismissed: '不要了' } satisfies Record<MemoryProposal['state'], string>,
     memory: { added: '记忆 +1', updated: '记忆已修改', deleted: '记忆 −1' },
     chat: '开始聊天',
-    untitled: '未命名会话',
+    untitled: '未命名聊天',
     scheduled: '定时',
     result: '定时结果',
     recall: '查记忆',
@@ -39,7 +40,7 @@ const COPY = defineCopy(
     proposal: { pending: 'Needs a decision', saved: 'Saved', dismissed: 'Dismissed' },
     memory: { added: 'Memory added', updated: 'Memory edited', deleted: 'Memory removed' },
     chat: 'Started a chat',
-    untitled: 'Untitled session',
+    untitled: 'Untitled chat',
     scheduled: 'Scheduled run',
     result: 'Scheduled result',
     recall: 'Memory lookup',
@@ -218,9 +219,8 @@ export function activityVersion(
   const topics = snapshot.tasks
     .filter(
       task =>
-        (task.agent?.customAgentId ?? (task.generalChat ? 'general' : undefined)) === owner
-        || (task.automationId
-          && snapshot.automations?.some(item => item.id === task.automationId && (item.customAgentId ?? 'general') === owner)),
+        topicOwner(task) === owner
+        || (task.automationId && snapshot.automations?.some(item => item.id === task.automationId && item.customAgentId === owner)),
     )
     // A topic that is streaming changes all the time: read again when it settles, not on every token.
     .map(task => `${task.id}:${task.status === 'running' || task.status === 'waiting-approval' ? 'live' : task.updatedAt}`)

@@ -223,12 +223,12 @@ describe("choosing a Harness's own options before the first message", () => {
     const agent = async () => (await readFile(log, 'utf8').catch(() => '')).split('\n').filter(Boolean)
     // The known ladder is available before the prefetch settles, even though Codex's model/list reports no modes.
     await openEntry(page)
-    await row(page, /先问你/u).waitFor()
-    await row(page, /由模型判断/u).waitFor()
-    await row(page, /不再询问/u).waitFor()
-    await row(page, /按规则放行/u).click()
+    await row(page, /Read Only/u).waitFor()
+    await row(page, /Auto Review/u).waitFor()
+    await row(page, /Full Access/u).waitFor()
+    await row(page, /Workspace Write/u).click()
     // The popover stays open on the choice: the control follows it.
-    await expect.poll(() => permissionWords(page)).toContain('按规则放行')
+    await expect.poll(() => permissionWords(page)).toContain('Workspace Write')
     await shot(page, 'permission-before-read-1440-light')
     await page.keyboard.press('Escape')
     releaseRead()
@@ -242,9 +242,9 @@ describe("choosing a Harness's own options before the first message", () => {
     expect((await agent()).filter(line => line.includes('"model/list"')).length).toBe(1)
     await page.keyboard.press('Escape')
     // A late catalogue must keep the earlier draft choice.
-    await expect.poll(() => permissionWords(page)).toContain('按规则放行')
+    await expect.poll(() => permissionWords(page)).toContain('Workspace Write')
     await openEntry(page)
-    await row(page, /先问你/u).click()
+    await row(page, /Read Only/u).click()
     await page.keyboard.press('Escape')
     // Opening it again reads nothing more.
     await chip(page, '模型').click()
@@ -256,7 +256,7 @@ describe("choosing a Harness's own options before the first message", () => {
     // What the first session offered, before anything is sent.
     await expect.poll(() => chip(page, '模型').innerText()).toContain('Small')
     await expect.poll(() => chip(page, '思考').innerText()).toContain('Low')
-    await expect.poll(() => permissionWords(page)).toContain('先问你')
+    await expect.poll(() => permissionWords(page)).toContain('Read Only')
     await chip(page, '模型').click()
     await row(page, /Large/u).waitFor()
     await refreshModels(page).waitFor()
@@ -270,6 +270,7 @@ describe("choosing a Harness's own options before the first message", () => {
     await openThinking(page)
     await row(page, /^Max/u).waitFor()
     await shot(page, 'large-thinking-1440-light')
+    await row(page, /^Max/u).click()
     await page.keyboard.press('Escape')
 
     // Four modes, one segment each, tightest first: moving previews a mode's name and line, choosing takes Enter.
@@ -281,29 +282,61 @@ describe("choosing a Harness's own options before the first message", () => {
           .filter({ visible: true })
           .evaluateAll(nodes => nodes.map(node => node.getAttribute('aria-label'))),
       )
-      .toEqual(['先问你', '按规则放行', '由模型判断', '不再询问'])
-    await expect.poll(() => page.locator('.ui-mode-strip-name').filter({ visible: true }).innerText()).toBe('先问你')
+      .toEqual(['Read Only', 'Workspace Write', 'Auto Review', 'Full Access'])
+    await expect.poll(() => page.locator('.ui-mode-strip-name').filter({ visible: true }).innerText()).toBe('Read Only')
     // The strip is the popover's one tab stop: from there the arrows preview.
     await page.locator('.permission-panel [role="radio"][aria-checked="true"]').filter({ visible: true }).first().focus()
     await page.keyboard.press('ArrowRight')
-    await expect.poll(() => page.locator('.ui-mode-strip-name').filter({ visible: true }).innerText()).toBe('按规则放行')
-    expect(await permissionWords(page)).toContain('先问你')
+    await expect.poll(() => page.locator('.ui-mode-strip-name').filter({ visible: true }).innerText()).toBe('Workspace Write')
+    expect(await permissionWords(page)).toContain('Read Only')
     await shot(page, 'permission-strip-1440-light')
     await page.keyboard.press('Enter')
-    await expect.poll(() => permissionWords(page)).toContain('按规则放行')
+    await expect.poll(() => permissionWords(page)).toContain('Workspace Write')
     await shot(page, 'picked-1440-light')
 
-    await send(page, '第二轮')
+    // Record each state actually drawn between selecting the session and the first reply, including the time the
+    // Harness takes to apply each choice. Checking the final chip alone misses a flash of its initial defaults.
+    const readLabels = await page.evaluateHandle(() => {
+      const seen = new Set<string>()
+      const observer = new MutationObserver(() => {
+        const thinking = document.querySelector('.transcript .thinking-line')
+        if (!thinking) return
+        const authorModel = thinking.closest('.turn-reply')?.querySelector('.assistant-meta-model')?.textContent ?? ''
+        const model = document.querySelector<HTMLElement>('[data-composer-control="model"] button.entry-picker')?.innerText ?? ''
+        const permission = document.querySelector('[data-composer-control="permission"] button')?.getAttribute('aria-label') ?? ''
+        seen.add([authorModel, model.replace(/\s+/gu, ' ').trim(), permission].join(' / '))
+      })
+      observer.observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true })
+      return () => {
+        observer.disconnect()
+        return [...seen]
+      }
+    })
+    const answer = join(directory, 'config-answer')
+    await writeFile(answer, 'slow:750')
+    try {
+      await Promise.all([
+        send(page, '第二轮'),
+        page
+          .locator('.transcript .thinking-line')
+          .waitFor()
+          .then(() => shot(page, 'starting-1440-light')),
+      ])
+    } finally {
+      await rm(answer)
+    }
+    expect(await readLabels.evaluate(read => read())).toEqual(['Large / Large Max / 权限：Workspace Write'])
     const second = await latest()
     expect(current(second, 'model')).toBe('large')
+    expect(current(second, 'reasoning_effort')).toBe('max')
     expect(current(second, 'mode')).toBe('workspace-write')
     expect((await agent()).filter(line => line.includes('"session/set_config_option"')).length).toBeGreaterThanOrEqual(2)
 
     // The model, its thinking and the mode the person picked stay picked for the next draft.
     await startNew(page)
     await expect.poll(() => chip(page, '模型').innerText()).toContain('Large')
-    await expect.poll(() => chip(page, '思考').innerText()).toContain('Low')
-    await expect.poll(() => permissionWords(page)).toContain('按规则放行')
+    await expect.poll(() => chip(page, '思考').innerText()).toContain('Max')
+    await expect.poll(() => permissionWords(page)).toContain('Workspace Write')
     await openThinking(page)
     // Routine descriptions stay out of the list; every level remains reachable by its own name.
     for (const level of ['Low', 'High', 'Max']) await row(page, new RegExp(`^${level}`, 'u')).waitFor()
@@ -319,27 +352,27 @@ describe("choosing a Harness's own options before the first message", () => {
     await startNew(page)
     await expect.poll(() => chip(page, '模型').innerText()).toContain('Large')
     await expect.poll(() => chip(page, '思考').innerText()).toContain('High')
-    await expect.poll(() => permissionWords(page)).toContain('按规则放行')
+    await expect.poll(() => permissionWords(page)).toContain('Workspace Write')
     await noHorizontalOverflow(page)
     await page.context().close()
   })
 
   it('fails the turn with the model it no longer offers, and goes on once another is picked', async () => {
     await writeFile(models, 'small')
-    // Another browser: its own picks. The list still has Large, from the last session.
+    // A fresh browser sees the Large model and Max level reported by the preceding session.
     const page = await open(1440, 'dark')
     await chip(page, '模型').click()
     await shot(page, 'listed-1440-dark')
     await row(page, /Large/u).click()
     await page.keyboard.press('Escape')
     await expect.poll(() => chip(page, '模型').innerText()).toContain('Large')
-    await expect.poll(() => chip(page, '思考').innerText()).toContain('Low')
+    await expect.poll(() => chip(page, '思考').innerText()).toContain('Max')
     await openThinking(page)
     await row(page, /^High/u).click()
     await page.keyboard.press('Escape')
     await expect.poll(() => chip(page, '思考').innerText()).toContain('High')
     await openEntry(page)
-    await row(page, /按规则放行/u).click()
+    await row(page, /Workspace Write/u).click()
     await page.keyboard.press('Escape')
     await input(page).fill('第三轮')
     await input(page).press('Meta+Enter')
@@ -362,7 +395,7 @@ describe("choosing a Harness's own options before the first message", () => {
     // The session shows what it runs on now, the rest of the draft with it, and a retry runs on that.
     await expect.poll(() => chip(page, '模型').innerText()).toContain('Small')
     await expect.poll(() => chip(page, '思考').innerText()).toContain('High')
-    await expect.poll(() => permissionWords(page)).toContain('按规则放行')
+    await expect.poll(() => permissionWords(page)).toContain('Workspace Write')
     await page.getByRole('button', { name: '重试', exact: true }).first().click()
     await page.locator('.transcript').getByText('echo: 第三轮', { exact: true }).first().waitFor({ timeout: 20_000 })
     const retried = await latest()
@@ -469,7 +502,7 @@ describe("choosing a Harness's own options before the first message", () => {
       })
       await openSession(page, sessionId)
       await page.locator('.transcript').getByText('working', { exact: true }).waitFor()
-      await expect.poll(() => permissionWords(page)).toContain('不再询问')
+      await expect.poll(() => permissionWords(page)).toContain('Full Access')
       await owner.json(`tasks/${sessionId}/prompt`, {
         method: 'POST',
         body: { requestId: randomUUID(), prompt: '排队的消息', queue: true },
@@ -501,7 +534,7 @@ describe("choosing a Harness's own options before the first message", () => {
         )
         await openEntry(page)
         const response = page.waitForResponse(`**/tasks/${sessionId}/config`)
-        await row(page, /先问你/u).click()
+        await row(page, /Read Only/u).click()
         await page.keyboard.press('Escape')
         expect(await resume.isEnabled()).toBe(false)
         expect(await queue.getByRole('button', { name: '编辑', exact: true }).isEnabled()).toBe(true)
@@ -515,7 +548,7 @@ describe("choosing a Harness's own options before the first message", () => {
         if (outcome === 'unsupported') {
           await openEntry(page)
           await expect.poll(() => permissionControl(page).getAttribute('aria-busy')).toBeNull()
-          await row(page, /先问你/u).click()
+          await row(page, /Read Only/u).click()
           await page.keyboard.press('Escape')
         } else {
           const check = page.locator('[data-config-unknown]').getByRole('button', { name: '核对', exact: true })
@@ -526,7 +559,7 @@ describe("choosing a Harness's own options before the first message", () => {
           await check.click()
           await check.waitFor({ state: 'hidden' })
         }
-        await expect.poll(() => permissionWords(page)).toContain('先问你')
+        await expect.poll(() => permissionWords(page)).toContain('Read Only')
         await expect.poll(() => resume.isEnabled()).toBe(true)
         expect(sent).toEqual([])
         expect(await promptValue(next)).toBe('切换权限后继续')
@@ -560,7 +593,7 @@ describe("choosing a Harness's own options before the first message", () => {
       })
       await openSession(page, sessionId)
       await page.locator('.transcript').getByText('echo: 第一轮', { exact: true }).waitFor()
-      await expect.poll(() => permissionWords(page)).toContain('不再询问')
+      await expect.poll(() => permissionWords(page)).toContain('Full Access')
 
       const answer = join(directory, 'config-answer')
       let release!: () => void
@@ -596,7 +629,7 @@ describe("choosing a Harness's own options before the first message", () => {
         await writeFile(answer, outcome)
         await openEntry(page)
         const changed = page.waitForResponse(`**/tasks/${sessionId}/config`)
-        await row(page, /先问你/u).click()
+        await row(page, /Read Only/u).click()
         await page.keyboard.press('Escape')
         const check = composer.locator('[data-config-unknown]').getByRole('button', { name: '核对', exact: true })
         expect((await changed).ok()).toBe(false)
@@ -614,10 +647,10 @@ describe("choosing a Harness's own options before the first message", () => {
           await check.waitFor({ state: 'hidden' })
         } else {
           await openEntry(page)
-          await row(page, /先问你/u).click()
+          await row(page, /Read Only/u).click()
           await page.keyboard.press('Escape')
         }
-        await expect.poll(() => permissionWords(page)).toContain('先问你')
+        await expect.poll(() => permissionWords(page)).toContain('Read Only')
         expect(prompts).toEqual([])
         expect(await promptValue(next)).toBe('带附件继续')
         expect(
@@ -680,7 +713,7 @@ describe("choosing a Harness's own options before the first message", () => {
       await openThinking(page)
       await row(page, /^High/u).click()
       await openEntry(page)
-      await row(page, /不再询问/u).click()
+      await row(page, /Full Access/u).click()
       await page.keyboard.press('Escape')
       const logStart = (await readFile(log, 'utf8')).length
       await writeFile(answer, 'exit-before-take')
@@ -700,12 +733,12 @@ describe("choosing a Harness's own options before the first message", () => {
       const session = await latest()
       expect(current(session, 'mode')).toBe('read-only')
       await writeFile(answer, '')
-      await expect.poll(() => permissionWords(page)).toContain('先问你')
+      await expect.poll(() => permissionWords(page)).toContain('Read Only')
       await openEntry(page)
       const accepted = page.waitForResponse(
         response => response.request().method() === 'POST' && /\/tasks\/[^/]+\/config$/u.test(response.url()),
       )
-      await row(page, /先问你/u).click()
+      await row(page, /Read Only/u).click()
       await page.keyboard.press('Escape')
       expect((await accepted).ok()).toBe(true)
       const next = page.getByRole('textbox', { name: '继续对话', exact: true })
@@ -742,12 +775,12 @@ describe("choosing a Harness's own options before the first message", () => {
       await shot(page, `chips-390-${theme}`)
       await permission.click()
       // The same segments in the sheet, larger.
-      await row(page, '由模型判断').waitFor()
-      expect((await row(page, '按规则放行').boundingBox())!.height).toBeGreaterThanOrEqual(44)
+      await row(page, /^Auto Review$/u).waitFor()
+      expect((await row(page, /^Workspace Write$/u).boundingBox())!.height).toBeGreaterThanOrEqual(44)
       await shot(page, `sheet-permission-390-${theme}`)
-      await row(page, '按规则放行').click()
+      await row(page, /^Workspace Write$/u).click()
       await page.keyboard.press('Escape')
-      await expect.poll(() => permissionWords(page)).toContain('按规则放行')
+      await expect.poll(() => permissionWords(page)).toContain('Workspace Write')
       await noHorizontalOverflow(page)
       await page.context().close()
     })
@@ -965,15 +998,15 @@ describe('prefetching composer options and keeping a choice made while reading',
           .getAttribute('aria-label'),
       ).toBe('Harness：Qwen Code')
       const chip = permissionControl(page)
-      await expect.poll(() => permissionWords(page)).toBe('权限：先问你')
+      await expect.poll(() => permissionWords(page)).toBe('权限：Default')
       await chip.click()
       const rule = page
-        .getByRole('menuitemradio', { name: /由模型判断/u })
-        .or(page.getByRole('radio', { name: /由模型判断/u }))
+        .getByRole('menuitemradio', { name: /^Auto$/u })
+        .or(page.getByRole('radio', { name: /^Auto$/u }))
         .first()
       await rule.waitFor({ timeout: 20_000 })
       await rule.click()
-      await expect.poll(() => permissionWords(page)).toBe('权限：由模型判断')
+      await expect.poll(() => permissionWords(page)).toBe('权限：Auto')
       await shot('permission-request-1280-dark')
       releaseInitial()
       await expect.poll(sent).toHaveLength(1)
@@ -1003,7 +1036,7 @@ describe('prefetching composer options and keeping a choice made while reading',
       expect(modelReads).toBe(1)
       await shot('qwen-picked-model-levels-1280-dark')
       await page.keyboard.press('Escape')
-      await expect.poll(() => permissionWords(page)).toBe('权限：由模型判断')
+      await expect.poll(() => permissionWords(page)).toBe('权限：Auto')
       expect(await page.getByText('发第一条消息后可以换', { exact: false }).count()).toBe(0)
       await shot('permission-read-1280-dark')
       await noHorizontalOverflow(page)
@@ -1249,8 +1282,40 @@ describe("choosing one of Codex's own models in a draft", () => {
           await page.screenshot({ path: `${OUTPUT}/accounts-session-${width}-${scheme}.png`, animations: 'disabled' })
           await page.keyboard.press('Escape')
         }
+      // Clicking another account's tab in an open session shows its cached thinking levels right away and moves on pick.
       await page.setViewportSize({ width: 1440, height: 900 })
       await page.emulateMedia({ colorScheme: 'light' })
+      await chip(page, '模型').click()
+      await page.getByRole('tab', { name: 'Codex', exact: true }).filter({ visible: true }).click()
+      await row(page, /^GPT Fake 默认/u).focus()
+      await row(page, /^High/u).waitFor()
+      await page.screenshot({ path: `${OUTPUT}/accounts-session-other-1440-light.png`, animations: 'disabled' })
+      await page.emulateMedia({ colorScheme: 'dark' })
+      await page.screenshot({ path: `${OUTPUT}/accounts-session-other-1440-dark.png`, animations: 'disabled' })
+      await page.emulateMedia({ colorScheme: 'light' })
+      await row(page, /^High/u).click()
+      await expect.poll(() => chip(page, 'Harness').innerText()).toBe('Codex')
+      await expect.poll(() => chip(page, '模型').innerText()).toContain('High')
+      await page.keyboard.press('Escape')
+      // The first turn in the separate store carries the text record. The next one reports an automatic compaction.
+      const followUp = page.getByRole('textbox', { name: '继续对话', exact: true })
+      await followUp.fill('接着做')
+      await followUp.press('Meta+Enter')
+      await page
+        .locator('.transcript')
+        .getByText(/echo:.*接着做/su)
+        .first()
+        .waitFor()
+      await followUp.fill('auto-compact-complete')
+      await followUp.press('Meta+Enter')
+      await page.locator('.transcript').getByText('Codex 已压缩上下文', { exact: true }).waitFor()
+      const selected = await page.locator('.session-item-main[aria-current="page"]:visible > .sr-only').textContent()
+      expect(selected).toContain('Codex')
+      expect(selected).not.toContain('Codex · 工作')
+      await page.locator('.vitals-item[data-item="tokens"]:visible').hover()
+      await page.getByRole('tooltip').getByText('Codex 报告', { exact: true }).waitFor()
+      await page.emulateMedia({ colorScheme: 'dark' })
+      await shot('session-compaction')
       await openNew(page)
       await expect.poll(() => chip(page, 'Harness').innerText()).toContain('Codex · 工作')
       await input.fill('保留原来的草稿')

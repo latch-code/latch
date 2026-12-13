@@ -107,6 +107,7 @@ describe.skipIf(!electronE2E || !device)('native desktop shell: 设备', () => {
           resolve('apps/desktop/src/main.cjs'),
           `--latch-host-state=${join(testHost.dataDir, 'host.json')}`,
           `--latch-user-data=${join(root, 'electron')}`,
+          '--latch-onboarding=done',
           '--use-mock-keychain',
         ],
         cwd: process.cwd(),
@@ -253,6 +254,7 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop s
           resolve('apps/desktop/src/main.cjs'),
           `--latch-host-state=${join(testHost.dataDir, 'host.json')}`,
           `--latch-user-data=${join(root, `electron-${xcode}`)}`,
+          '--latch-onboarding=done',
           '--use-mock-keychain',
         ],
         cwd: process.cwd(),
@@ -363,6 +365,7 @@ async function launchDesktop(testHost: Awaited<ReturnType<typeof startTestHost>>
       resolve('apps/desktop/src/main.cjs'),
       `--latch-host-state=${join(testHost.dataDir, 'host.json')}`,
       `--latch-user-data=${userData}`,
+      '--latch-onboarding=done',
       '--use-mock-keychain',
     ],
     cwd: process.cwd(),
@@ -405,7 +408,7 @@ const TOOLBAR_TYPE = 'com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro'
 const TOOLBAR_RUNTIME = 'com.apple.CoreSimulator.SimRuntime.iOS-27-2'
 
 /** Stand-ins for simctl, devicectl and the toolbar's long children. */
-function toolbarFakes(booted = true) {
+function toolbarFakes(booted = true, name = 'latch-toolbar') {
   const calls: string[][] = []
   let orientation = 'portrait'
   let showOther = false
@@ -419,7 +422,7 @@ function toolbarFakes(booted = true) {
         JSON.stringify({
           devices: {
             [TOOLBAR_RUNTIME]: [
-              { udid: TOOLBAR_UDID, name: 'latch-toolbar', state: booted ? 'Booted' : 'Shutdown', isAvailable: true },
+              { udid: TOOLBAR_UDID, name, state: booted ? 'Booted' : 'Shutdown', isAvailable: true },
               ...(showOther ? [{ udid: OTHER_UDID, name: 'latch-other', state: 'Booted', isAvailable: true }] : []),
             ],
           },
@@ -602,6 +605,83 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop s
       await rm(root, { recursive: true, force: true })
     }
   }, 300_000)
+
+  it('truncates a long simulator name in the toolbar without overlapping status or zoom controls', async () => {
+    const longName = 'latch-screens-iphone-narrow-1796806258570'
+    const root = await mkdtemp(join(tmpdir(), 'latch-electron-device-long-name-'))
+    await mkdir(OUT, { recursive: true })
+    const fake = toolbarFakes(true, longName)
+    const testHost = await startTestHost({
+      demo: true,
+      hostName: '验收电脑',
+      uiDir: resolve(latchEnv(process.env, 'E2E_UI_DIR') ?? 'dist/web'),
+      simulators: { run: fake.run, devicectl: fake.devicectl, spawn: fake.spawn, idleMs: 0 },
+    })
+    let application: ElectronApplication | undefined
+    try {
+      const { app, page } = await launchDesktop(testHost, join(root, 'electron'))
+      application = app
+      const panel = await openDevicePanel(page, testHost)
+      await panel.locator('img.sim-screen').waitFor()
+      await panel.getByText('运行中', { exact: true }).waitFor()
+      const picker = panel.locator('.sim-picker')
+      expect(await picker.getAttribute('title')).toBe(`${longName} · iOS 27.2`)
+
+      for (const width of [1100, 1440]) {
+        await app.evaluate(({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0]!.setContentSize(size, 900), width)
+        await expect.poll(() => page.evaluate(() => innerWidth)).toBe(width)
+        await noHorizontalOverflow(page)
+        const layout = await panel.locator('.sim-toolbar').evaluate(toolbar => {
+          const rect = (selector: string) => toolbar.querySelector(selector)?.getBoundingClientRect()
+          const label = toolbar.querySelector('.sim-picker-label')
+          const power = toolbar.querySelectorAll('.ui-icon-button')
+          const toolbarBox = toolbar.getBoundingClientRect()
+          const pickerBox = rect('.sim-picker')
+          const iconBox = rect('.sim-picker .ui-icon')
+          const labelBox = label?.getBoundingClientRect()
+          const dotBox = rect('.sim-picker .sim-on')
+          const stateBox = rect('.sim-state')
+          const zoomBox = rect('.sim-zoom')
+          const powerBox = power[power.length - 1]?.getBoundingClientRect()
+          return {
+            toolbar: toolbarBox.toJSON(),
+            picker: pickerBox?.toJSON(),
+            icon: iconBox?.toJSON(),
+            label: labelBox?.toJSON(),
+            labelScrollWidth: label?.scrollWidth ?? 0,
+            labelClientWidth: label?.clientWidth ?? 0,
+            dot: dotBox?.toJSON(),
+            state: stateBox?.toJSON(),
+            zoom: zoomBox?.toJSON(),
+            power: powerBox?.toJSON(),
+          }
+        })
+        expect(layout.picker).toBeDefined()
+        expect(layout.icon).toBeDefined()
+        expect(layout.label).toBeDefined()
+        expect(layout.dot).toBeDefined()
+        expect(layout.state).toBeDefined()
+        expect(layout.zoom).toBeDefined()
+        expect(layout.power).toBeDefined()
+        // The picker stays inside the toolbar, keeps its leading icon and status dot inside its box, and yields to siblings.
+        expect(layout.picker.left).toBeGreaterThanOrEqual(layout.toolbar.left)
+        expect(layout.icon.left).toBeGreaterThanOrEqual(layout.picker.left)
+        expect(layout.label.left).toBeGreaterThanOrEqual(layout.icon.right)
+        expect(layout.dot.left).toBeGreaterThanOrEqual(layout.label.right)
+        expect(layout.dot.right).toBeLessThanOrEqual(layout.picker.right + 0.5)
+        expect(layout.picker.right).toBeLessThanOrEqual(layout.state.left + 0.5)
+        expect(layout.state.right).toBeLessThanOrEqual(layout.zoom.left + 0.5)
+        expect(layout.zoom.right).toBeLessThanOrEqual(layout.power.left + 0.5)
+        expect(layout.power.right).toBeLessThanOrEqual(layout.toolbar.right + 0.5)
+        expect(layout.labelScrollWidth).toBeGreaterThan(layout.labelClientWidth)
+        await capture(page, `toolbar-long-name-${width}`)
+      }
+    } finally {
+      await application?.close()
+      await testHost.close()
+      await rm(root, { recursive: true, force: true })
+    }
+  }, 180_000)
 })
 
 describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop shell: 设备 live picture and input', () => {
@@ -1045,6 +1125,98 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop s
     expect(idb.running()).toBe(0)
     expect(live.closed).toBe(live.attached.length)
   }, 300_000)
+
+  it('auto-opens the 设备 panel when an Agent acts on a simulator, shows activity banner, tap ripple, and multi-device switcher', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'ld-auto-'))
+    await mkdir(OUT, { recursive: true })
+    const fake = toolbarFakes()
+    fake.showOther()
+    const idb = fakeIdbCompanion()
+    const live = fakeSimulatorLive()
+    const testHost = await startTestHost({
+      demo: false,
+      hostName: '验收电脑',
+      uiDir: resolve(latchEnv(process.env, 'E2E_UI_DIR') ?? 'dist/web'),
+      simulators: {
+        run: fake.run,
+        devicectl: fake.devicectl,
+        spawn: fake.spawn,
+        idleMs: 0,
+        live: live.attach,
+        idb: { locate: idb.locate, spawn: idb.spawn, tempDir: root },
+      },
+    })
+    const { host } = testHost
+    let application: ElectronApplication | undefined
+    try {
+      await writeHostState(testHost.dataDir, {
+        version: 2,
+        pid: process.pid,
+        hostId: host.hostId,
+        instanceId: host.instanceId,
+        socketPath: host.socketPath,
+        loopbackOrigin: host.loopbackOrigin,
+        tlsOrigin: host.tlsOrigin ?? null,
+        startedAt: new Date().toISOString(),
+        dataDir: testHost.dataDir,
+      })
+      application = await _electron.launch({
+        args: [
+          resolve('apps/desktop/src/main.cjs'),
+          `--latch-host-state=${join(testHost.dataDir, 'host.json')}`,
+          `--latch-user-data=${join(root, 'electron')}`,
+          '--latch-onboarding=done',
+          '--use-mock-keychain',
+        ],
+        cwd: process.cwd(),
+        env: shellEnvironment(),
+        timeout: 30_000,
+      })
+      const app = application
+      const page = await app.firstWindow()
+      page.setDefaultTimeout(30_000)
+      await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setContentSize(1440, 900))
+      await page.getByRole('button', { name: '继续', exact: true }).click()
+      await page.locator('.app-shell[data-connection="connected"]').waitFor()
+      const admin = await testHost.enroll({ listener: 'unix', name: '另一台本机客户端' })
+      await admin.confirmedJson('agents', {
+        body: { id: 'device-agent', name: '设备验收', command: process.execPath, args: [FAKE_ACP_AGENT], env: { FAKE_ACP_MCP: 'dsh' } },
+      })
+      const { sessionId } = await admin.confirmedJson<{ sessionId: string }>('tasks', {
+        body: { requestId: randomUUID(), harnessId: 'device-agent', prompt: 'echo hi' },
+      })
+      await expect.poll(async () => (await testHost.host.bridge.detail(sessionId)).summary.status, { timeout: 15_000 }).toBe('idle')
+      // Wait for the desktop app's browser/device provider stream to register after window enrollment.
+      await expect
+        .poll(async () => (await admin.json<{ available: boolean }>(`tasks/${sessionId}/browser-tabs`)).available, { timeout: 15_000 })
+        .toBe(true)
+      await page.locator(`[data-task-id="${sessionId}"]`).click()
+      // Ensure the right panel starts CLOSED before the Agent acts.
+      const rightToggle = page
+        .getByRole('group', { name: '工作台面板', exact: true })
+        .getByRole('button', { name: '侧边面板', exact: true })
+      if ((await rightToggle.getAttribute('aria-pressed')) === 'true') await rightToggle.click()
+      await expect.poll(() => rightToggle.getAttribute('aria-pressed')).toBe('false')
+
+      // Trigger a long-press tap on OTHER_UDID; the 设备 panel should open automatically, follow OTHER_UDID, show the
+      // Agent activity bar, and render the multi-device running strip with both booted simulators.
+      const steps = [{ tool: 'device_tap', args: { udid: OTHER_UDID, x: 200, y: 400, holdMs: 4000 } }]
+      await admin.json(`tasks/${sessionId}/prompt`, { body: { requestId: randomUUID(), prompt: `browser ${JSON.stringify(steps)}` } })
+      const panel = page.getByRole('region', { name: '设备', exact: true })
+      await panel.waitFor({ timeout: 20_000 })
+      await panel.locator('.sim-agent-bar').waitFor({ timeout: 15_000 })
+      expect(await panel.locator('.sim-agent-bar').innerText()).toContain('点按')
+      await panel.locator('.sim-running-strip').waitFor()
+      expect(await panel.locator('.sim-running-pill').count()).toBe(2)
+      await expect.poll(() => panel.locator('.sim-running-pill[aria-selected="true"]').innerText()).toContain('latch-other')
+      await captureDeviceWidths(app, page, 'auto-open-agent')
+      await expect.poll(async () => (await testHost.host.bridge.detail(sessionId)).summary.status, { timeout: 20_000 }).toBe('idle')
+    } finally {
+      await application?.close()
+      await testHost.close()
+      await rm(root, { recursive: true, force: true })
+    }
+  }, 180_000)
 
   it('shows 输入不可用 with the install command in its hover when idb_companion is not installed', async () => {
     const root = await mkdtemp(join(tmpdir(), 'ld-'))

@@ -25,11 +25,6 @@ import { agentTopics, topicOwner } from './chat.ts'
 import { personActivity, WAITS_ON_YOU } from './personWords.ts'
 import { AGENT_SPACE_COPY } from './spaceCopy.ts'
 
-/** One entry of 我的 Agent's list: 通用 first, then the Host's own order. */
-export type AgentEntry =
-  | { kind: 'general'; id: typeof GENERAL_AGENT_ID; name: string; memoryCount: number }
-  | { kind: 'custom'; id: string; name: string; summary: CustomAgentSummary }
-
 const COPY = defineCopy(
   {
     removedService: (model: string) => `${model}（服务已移除）`,
@@ -59,29 +54,24 @@ const COPY = defineCopy(
   },
 )
 
-export function agentEntries(list: { general: { memoryCount: number }; agents: readonly CustomAgentSummary[] } | undefined): AgentEntry[] {
-  if (!list) return []
-  return [
-    { kind: 'general', id: GENERAL_AGENT_ID, name: AGENT_SPACE_COPY.general, memoryCount: list.general.memoryCount },
-    ...list.agents.map(summary => ({ kind: 'custom' as const, id: summary.id, name: summary.name, summary })),
-  ]
+/**
+ * The Host's Agents as one list: yours, then a 通用 an earlier version left, which the Host sends apart
+ * (`generalAgent`) but which is an ordinary Agent in every other way. Absent while the Host withholds the list.
+ */
+export function listedAgents(snapshot: Pick<AppSnapshot, 'customAgents' | 'generalAgent'>): readonly CustomAgentSummary[] | undefined {
+  if (snapshot.customAgents === undefined || !snapshot.generalAgent) return snapshot.customAgents
+  return [...snapshot.customAgents, snapshot.generalAgent]
+}
+
+/** One of the Host's Agents by ID, a kept 通用 included; undefined once it is gone or while the list is withheld. */
+export function findAgent(snapshot: Pick<AppSnapshot, 'customAgents' | 'generalAgent'>, id: string): CustomAgentSummary | undefined {
+  if (id === GENERAL_AGENT_ID) return snapshot.customAgents === undefined ? undefined : snapshot.generalAgent
+  return snapshot.customAgents?.find(agent => agent.id === id)
 }
 
 /** The Harnesses an Agent can run on now: ready, saved, and able to receive an Agent's instructions. */
 export function agentHarnesses(catalog: HostCatalog | undefined): HarnessInfo[] {
   return (catalog?.harnesses ?? []).filter(harness => harness.status === 'ready' && harness.agentContext !== undefined && !harness.offer)
-}
-
-/**
- * New 通用 topics use Standard Agent in their fixed home, independently of Code's current default Harness.
- */
-export function generalChoice(catalog: HostCatalog | undefined): ComposerChoice {
-  return {
-    mode: 'agent',
-    workspaceId: 'default',
-    harnessId: 'standard',
-    ...(catalog?.defaults.model ? { model: catalog.defaults.model } : {}),
-  }
 }
 
 /** Whether the Harness runs on Latch's model services, so an Agent's model applies to it. */
@@ -111,20 +101,19 @@ export function worksIn(catalog: HostCatalog | undefined, projectId: string | un
   return project ? projectName(project) : COPY.removedProject
 }
 
-/** This Agent's topics that are not archived, newest first; 通用's are the conversations marked as its. */
+/** This Agent's topics that are not archived, newest first. */
 export function agentSessions(tasks: readonly TaskSummary[], id: string): TaskSummary[] {
   return agentTopics(tasks, id).open
 }
 
-/** The Agent a session belongs to in 我的 Agent, by its summary: one of yours, or 通用 for a conversation with it. */
+/** The Agent a session belongs to in 我的 Agent, by its summary: one of yours, a kept 通用 included. */
 export function sessionAgent(
-  snapshot: Pick<AppSnapshot, 'customAgents'>,
+  snapshot: Pick<AppSnapshot, 'customAgents' | 'generalAgent'>,
   task: Pick<TaskSummary, 'agent' | 'generalChat'> | undefined,
 ): { id: string; name: string; avatar?: AgentAvatar } | undefined {
   const id = topicOwner(task)
   if (!id) return undefined
-  if (id === GENERAL_AGENT_ID) return { id, name: AGENT_SPACE_COPY.general }
-  const found = snapshot.customAgents?.find(agent => agent.id === id)
+  const found = findAgent(snapshot, id)
   return {
     id,
     name: found?.name ?? (snapshot.customAgents ? AGENT_SPACE_COPY.deletedAgent : 'Agent'),
@@ -133,15 +122,15 @@ export function sessionAgent(
 }
 
 /**
- * Who answers in a session of 我的 Agent: the helper's face and name (通用's own; a deleted one's neutral face). Code's
- * sessions have none, so their author line keeps the Harness and the model.
+ * Who answers in a session of 我的 Agent: the helper's face and name (a deleted one's neutral face). Code's sessions have
+ * none, so their author line keeps the Harness and the model.
  */
 export function speakerOf(
-  snapshot: Pick<AppSnapshot, 'customAgents'>,
+  snapshot: Pick<AppSnapshot, 'customAgents' | 'generalAgent'>,
   task: Pick<TaskSummary, 'agent' | 'generalChat'> | undefined,
-): { name: string; avatar: AgentAvatar | 'general' } | undefined {
+): { name: string; avatar: AgentAvatar | 'unknown' } | undefined {
   const named = sessionAgent(snapshot, task)
-  return named ? { name: named.name, avatar: named.avatar ?? 'general' } : undefined
+  return named ? { name: named.name, avatar: named.avatar ?? 'unknown' } : undefined
 }
 
 /** Whether this device may read Agents at all: their contents are private to a device with the full data scope. */
@@ -207,7 +196,7 @@ export function agentLiveWord(
 export type ConsultationScope = ReturnType<typeof consultationScope>
 
 /** The current settings screen grants local peers. Older, narrower scopes survive unrelated edits. */
-export function consultationPatch(scope: ConsultationScope) {
+function consultationPatch(scope: ConsultationScope) {
   if (scope === 'off') return { canConsultAgents: false }
   if (scope === 'local') return { canConsultAgents: true, canConsultLocalAgents: true }
   return { canConsultAgents: true, canConsultLocalAgents: false, canConsultDeepSeek: scope === 'legacy-dsh' }
@@ -224,9 +213,14 @@ export interface AgentDraft {
   engineOptions?: Record<string, string>
   defaultProjectId?: string
   skills: string[]
+  ownSkills?: CustomAgentDetail['agent']['ownSkills']
   consultation?: ConsultationScope
   useOwnPermissionsForConsultations?: boolean
   canDispatchCode?: boolean
+  canSearchWeb?: boolean
+  canUseGitHub?: boolean
+  /** As stored: `owner/name`, or `host/owner/name` off github.com. */
+  githubRepos?: string[]
   /** Absent: every enabled plugin (no extra limit). */
   tools?: string[]
 }
@@ -242,9 +236,13 @@ export function draftOf(agent: CustomAgentDetail['agent']): AgentDraft {
     ...(agent.engineOptions ? { engineOptions: { ...agent.engineOptions } } : {}),
     ...(agent.defaultProjectId ? { defaultProjectId: agent.defaultProjectId } : {}),
     skills: agent.skills,
+    ownSkills: agent.ownSkills ?? [],
     consultation: consultationScope(agent),
     useOwnPermissionsForConsultations: !!agent.useOwnPermissionsForConsultations,
     canDispatchCode: !!agent.canDispatchCode,
+    canSearchWeb: !!agent.canSearchWeb,
+    canUseGitHub: !!agent.canUseGitHub,
+    githubRepos: agent.githubRepos ?? [],
     ...(agent.tools ? { tools: agent.tools } : {}),
   }
 }
@@ -271,7 +269,10 @@ export function agentDefaultChoice(catalog: HostCatalog, draft: AgentDraft): Com
     workspaceId: draft.defaultProjectId ?? 'default',
     mode: draft.mode,
     ...(usesHostModels(harness)
-      ? { model: draft.model ?? catalog.defaults.model }
+      ? {
+          model: draft.model ?? catalog.defaults.model,
+          ...(draft.engineOptions && Object.keys(draft.engineOptions).length ? { config: { ...draft.engineOptions } } : {}),
+        }
       : {
           config: withServicePick(
             draft.engineOptions,
@@ -285,7 +286,11 @@ export function agentDefaultChoice(catalog: HostCatalog, draft: AgentDraft): Com
 export function withAgentDefaultChoice(catalog: HostCatalog, draft: AgentDraft, patch: Partial<ComposerChoice>): AgentDraft {
   const harness = catalog.harnesses.find(item => item.id === draft.harnessId)
   const choice = { ...agentDefaultChoice(catalog, draft), ...patch }
-  if (usesHostModels(harness)) return { ...draft, model: choice.model }
+  if (usesHostModels(harness)) {
+    const engineOptions = choice.config && Object.keys(choice.config).length ? { ...choice.config } : undefined
+    const { engineOptions: _prev, ...rest } = draft
+    return { ...rest, model: 'model' in patch ? patch.model : draft.model, ...(engineOptions ? { engineOptions } : {}) }
+  }
   const prior = draft.model && withServicePick(undefined, draft.model)
   const retained = prior && Object.entries(prior).every(([key, value]) => choice.config?.[key] === value)
   return {
@@ -308,11 +313,15 @@ export function patchOf(base: AgentDraft, next: AgentDraft): Omit<CustomAgentPat
   if (!!base.useOwnPermissionsForConsultations !== !!next.useOwnPermissionsForConsultations)
     patch.useOwnPermissionsForConsultations = !!next.useOwnPermissionsForConsultations
   if (!!base.canDispatchCode !== !!next.canDispatchCode) patch.canDispatchCode = !!next.canDispatchCode
+  if (!!base.canSearchWeb !== !!next.canSearchWeb) patch.canSearchWeb = !!next.canSearchWeb
+  if (!!base.canUseGitHub !== !!next.canUseGitHub) patch.canUseGitHub = !!next.canUseGitHub
+  if (!same(base.githubRepos ?? [], next.githubRepos ?? [])) patch.githubRepos = next.githubRepos ?? []
   if (base.mode !== next.mode) patch.mode = next.mode
   if (!same(base.model, next.model)) patch.model = next.model ?? null
   if (!same(base.engineOptions, next.engineOptions)) patch.engineOptions = next.engineOptions ?? null
   if (!same(base.defaultProjectId, next.defaultProjectId)) patch.defaultProjectId = next.defaultProjectId ?? null
   if (!same(base.skills, next.skills)) patch.skills = next.skills
+  if (!same(base.ownSkills ?? [], next.ownSkills ?? [])) patch.ownSkills = next.ownSkills ?? []
   if (!same(base.tools, next.tools)) patch.tools = next.tools ?? null
   return patch
 }
@@ -329,6 +338,9 @@ const DRAFT_FIELDS = [
   'consultation',
   'useOwnPermissionsForConsultations',
   'canDispatchCode',
+  'canSearchWeb',
+  'canUseGitHub',
+  'githubRepos',
   'skills',
   'tools',
 ] as const
@@ -369,7 +381,11 @@ export type WriteOutcome =
 export function writeOutcome(error: unknown): WriteOutcome {
   if (
     error instanceof ApiError
-    && (error.code === 'agent-changed' || error.code === 'agent-memory-deleted' || error.code === 'automation-changed')
+    && (error.code === 'agent-changed'
+      || error.code === 'agent-memory-deleted'
+      || error.code === 'automation-changed'
+      || error.code === 'plugin-reply-changed'
+      || error.code === 'plugin-reply-expired')
   )
     return { kind: 'conflict', message: error.message }
   if (error instanceof ApiError && error.code === 'agent-write-unknown') return { kind: 'unknown', message: error.message }
@@ -382,6 +398,13 @@ export function writeOutcome(error: unknown): WriteOutcome {
   if (error instanceof ClientError) return { kind: 'refused', message: error.message }
   return { kind: 'refused', message: COPY.refused }
 }
+
+/**
+ * A refused start that says the list this device holds is behind: the chat exists or is starting elsewhere, or the
+ * Agent was deleted, so the list is read again and the person picks from what the Host now has.
+ */
+export const refusalChangesList = (code: string | undefined) =>
+  code === 'agent-chat-exists' || code === 'agent-chat-starting' || code === 'agent-not-found' || code === 'agent-deleted'
 
 /** A read that a smaller data scope cannot make, as opposed to one that failed. */
 export const lockedRead = (error: unknown) => error instanceof ApiError && error.code === 'agent-scope-required'
@@ -439,6 +462,64 @@ export function agentDelegatedHandoffs(
     .filter(item => ownIds.has(item.sourceSessionId) && item.status !== 'withdrawn' && item.status !== 'closed')
     .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.id.localeCompare(a.id))
     .map(handoff => ({ handoff, target: handoff.targetSessionId ? byId.get(handoff.targetSessionId) : undefined }))
+}
+
+const DELIVERY_COPY = defineCopy(
+  {
+    waiting: '正在交给 Agent',
+    carry: '等你下次发消息时带给 Agent',
+    sent: 'Agent 已收到',
+    dropped: '没有交给 Agent',
+    reasons: {
+      stale: '对话忙了一天还没空出来',
+      'hourly-limit': '这个对话一小时内收到的结果已到上限',
+      unattended: '你不在时 Agent 不能自己开始这一轮',
+      refused: '对话没有接下这一轮',
+      gone: 'Agent 或它的对话已不在',
+    },
+    handNow: '现在交给 Agent',
+    handNowDraft: '看看刚交回的代码会话结果。',
+  },
+  {
+    waiting: 'Passing to the Agent',
+    carry: 'Goes to the Agent with your next message',
+    sent: 'The Agent has it',
+    dropped: 'Not passed to the Agent',
+    reasons: {
+      stale: 'The chat stayed busy for a day',
+      'hourly-limit': 'This chat took its share of results this hour',
+      unattended: 'The Agent cannot start this turn while you are away',
+      refused: 'The chat did not take the turn',
+      gone: 'The Agent or its chat is gone',
+    },
+    handNow: 'Give to the Agent now',
+    handNowDraft: 'Take a look at the code task result that just came back.',
+  },
+)
+export { DELIVERY_COPY as AGENT_DELIVERY_COPY }
+
+/**
+ * Whether the Agent that dispatched a Code session has its returned result, in words: a returned handoff the Host hands
+ * on as a turn of its own, or with the person's next message when no turn may run for it. Undefined before the result is
+ * back, and for a handoff no Agent dispatched.
+ */
+export function agentDeliveryWords(
+  handoff: Pick<HandoffSummary, 'status' | 'agentDelivery'>,
+): { word: string; tone: 'running' | 'warn' | 'done' | 'failed'; reason?: string; carry: boolean } | undefined {
+  const delivery = handoff.status === 'returned' ? handoff.agentDelivery : undefined
+  if (!delivery) return undefined
+  const reason = delivery.reason ? DELIVERY_COPY.reasons[delivery.reason] : undefined
+  switch (delivery.state) {
+    case 'waiting':
+      return { word: DELIVERY_COPY.waiting, tone: 'running', carry: false }
+    case 'carry':
+      return { word: DELIVERY_COPY.carry, tone: 'warn', ...(reason ? { reason } : {}), carry: true }
+    case 'sent':
+    case 'carried':
+      return { word: DELIVERY_COPY.sent, tone: 'done', carry: false }
+    case 'dropped':
+      return { word: DELIVERY_COPY.dropped, tone: 'failed', ...(reason ? { reason } : {}), carry: false }
+  }
 }
 
 /** 定时任务's schedule in words: 每天 09:00, 工作日 09:00, 每周一 09:00. */

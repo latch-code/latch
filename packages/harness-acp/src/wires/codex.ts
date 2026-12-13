@@ -13,10 +13,11 @@ import {
   simulatorInputName,
   type HarnessMcpServer,
   type HarnessMcpState,
+  type QuotaResetOutcome,
   type SessionSkill,
 } from '@latch-code/protocol'
 import { isAbsolute } from 'node:path'
-import { redactKnownSecrets } from '@latch-code/core/node-kit'
+import { redactKnownSecrets, redactKnownSecretsAppended, type AppendedRedaction } from '@latch-code/core/node-kit'
 import {
   CODEX_EFFORT_ID,
   CODEX_MODEL_ID,
@@ -42,6 +43,7 @@ import {
   IMAGE_GENERATION_META,
   MCP_STATUS_METHOD,
   QUOTA_READ_METHOD,
+  QUOTA_RESET_METHOD,
   MCP_STATUS_UPDATE,
   RPC,
   RpcError,
@@ -219,21 +221,16 @@ const sessionParams = z.object({
 /** Pages and servers of Codex's own MCP servers Latch reads at most. */
 const MCP_PAGES = 4
 const MCP_MAX = 200
-/** A cursor of `session/list`: where each of its two `thread/list` queries goes on (`null`: that one is done). */
-const LIST_CURSOR = 'latch-list:'
-const listCursor = z.object({ interactive: text.max(1800).nullable(), exec: text.max(1800).nullable() })
-function listPlaces(cursor: string | undefined): { interactive?: string | null; exec?: string | null } {
-  if (cursor === undefined) return {}
-  if (!cursor.startsWith(LIST_CURSOR)) throw new RpcError(RPC.invalidParams, 'Invalid cursor')
-  let value: unknown
-  try {
-    value = JSON.parse(cursor.slice(LIST_CURSOR.length))
-  } catch {
-    throw new RpcError(RPC.invalidParams, 'Invalid cursor')
-  }
-  const read = listCursor.safeParse(value)
-  if (!read.success) throw new RpcError(RPC.invalidParams, 'Invalid cursor')
-  return read.data
+interface ThreadRow {
+  sessionId: string
+  cwd: string
+  title?: string
+  updatedAt?: string
+}
+interface ThreadPage {
+  /** The newest remaining thread is at the end, ready to pop. */
+  rows: ThreadRow[]
+  cursor?: string
 }
 /** A name `codex mcp login <name>` can be given as one word that no shell, nor Codex, reads as anything else (no leading `-`). */
 const LOGIN_NAME = /^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$/u
@@ -451,14 +448,33 @@ interface Pending {
   cleanup(): void
 }
 
-/**
- * The prompt being run: answered once Codex reports the turn completed, and, when it was stopped, once every command it
- * started has ended too (`ending` holds the answer meanwhile).
- */
+interface ChildEvent {
+  method: string
+  params: Record<string, unknown>
+  /** Output received after this command started, while its thread's parentage is still being checked. */
+  output?: string
+}
+
 function commandKey(threadId: string | undefined, itemId: string): string {
   return JSON.stringify([threadId ?? null, itemId])
 }
 
+/**
+ * Keep the uncut prefix private so credentials crossing two deltas can be matched as a whole; `redacted` is its
+ * redaction so far, of which only the lines still open are redacted again (`redactKnownSecretsAppended`).
+ */
+function bufferCommandOutput(text: string, redacted?: AppendedRedaction): { text: string; redacted?: AppendedRedaction; shown: string } {
+  const masked = redactKnownSecretsAppended(text, redacted)
+  if (text.length <= TOOL_TEXT_LIMIT)
+    return { text, ...(masked.state ? { redacted: masked.state } : {}), shown: clip(masked.text, TOOL_TEXT_LIMIT) }
+  const head = clip(masked.text, TOOL_TEXT_LIMIT)
+  return { text: head, shown: head }
+}
+
+/**
+ * The prompt being run: answered once Codex reports the turn completed, and, when it was stopped, once every command it
+ * started has ended too (`ending` holds the answer meanwhile).
+ */
 interface Turn {
   id?: string
   messageId?: string
@@ -513,6 +529,65 @@ interface McpCall {
   ended: boolean
 }
 
+/**
+ * Codex's `WebSearchItem` (`{ query, action, results }`): at `item/started` `query` is often empty and `action` null; at
+ * `item/completed` `action` names the search queries, opened URL or in-page find, and standalone web search may carry
+ * structured `results`.
+ */
+export function webSearchView(
+  item: Record<string, unknown>,
+  done: boolean,
+): {
+  title: string
+  rawInput?: Record<string, unknown>
+  output?: string
+} {
+  const action = isRecord(item.action) ? item.action : undefined
+  const actionType = typeof action?.type === 'string' ? action.type : undefined
+  const queries = Array.isArray(action?.queries)
+    ? action.queries.filter((value): value is string => typeof value === 'string' && value.trim() !== '').slice(0, 8)
+    : []
+  const query =
+    (typeof item.query === 'string' && item.query.trim()) || (typeof action?.query === 'string' && action.query.trim()) || queries[0] || ''
+  const url = typeof action?.url === 'string' && action.url.trim() ? action.url.trim() : ''
+  const pattern = typeof action?.pattern === 'string' && action.pattern.trim() ? action.pattern.trim() : ''
+  const title =
+    actionType === 'open_page' && url
+      ? `open ${url}`
+      : actionType === 'find_in_page' && (pattern || url)
+        ? `find ${[pattern, url].filter(Boolean).join(' in ')}`
+        : query
+          ? `search ${query}`
+          : 'search'
+  const rawInput: Record<string, unknown> = {}
+  if (query) rawInput.query = query
+  if (queries.length > 1) rawInput.queries = queries
+  if (url) rawInput.url = url
+  if (pattern) rawInput.pattern = pattern
+  let output: string | undefined
+  if (Array.isArray(item.results) && item.results.length > 0) {
+    const lines = item.results.slice(0, 12).map((entry, index) => {
+      if (isRecord(entry)) {
+        const heading = [entry.title, entry.url].filter(part => typeof part === 'string' && part.trim()).join(' — ')
+        const snippet = typeof entry.snippet === 'string' && entry.snippet.trim() ? `\n  ${clip(entry.snippet.trim(), 240)}` : ''
+        if (heading) return `${index + 1}. ${heading}${snippet}`
+      }
+      return `${index + 1}. ${clip(JSON.stringify(entry), 300)}`
+    })
+    output = lines.join('\n')
+  } else if (done) {
+    if (actionType === 'open_page' && url) output = `已打开网页：${url}`
+    else if (actionType === 'find_in_page' && (pattern || url)) output = `已在页面查找：${[pattern, url].filter(Boolean).join(' · ')}`
+    else if (queries.length > 0) output = `已完成搜索：${queries.join('；')}`
+    else if (query) output = `已完成搜索：${query}`
+  }
+  return {
+    title,
+    ...(Object.keys(rawInput).length ? { rawInput } : {}),
+    ...(output ? { output } : {}),
+  }
+}
+
 export class CodexWire implements AgentWire {
   readonly exited: Promise<ExitInfo>
   readonly idleCommands = new Set([COMPACT.name])
@@ -526,6 +601,7 @@ export class CodexWire implements AgentWire {
   private policy?: CodexPolicy
   readonly commandsWithoutContext = new Set([COMPACT.name, 'review'])
   private listedFor?: string
+  private initialSkillRead?: Promise<void>
   private readonly skillPaths = new Map<string, { name: string; path: string }>()
   private readonly ambiguousSkills = new Set<string>()
   private skillCatalogue?: SessionSkill[]
@@ -536,6 +612,9 @@ export class CodexWire implements AgentWire {
   private readonly process: AgentProcess
   private nextId = 0
   private readonly pending = new Map<number, Pending>()
+  /** One scan per dedicated listing process. Only the next cursor can consume its buffered rows. */
+  private threadList?: { cursor: string; interactive: ThreadPage; exec: ThreadPage; seen: Set<string> }
+  private listSequence = 0
   /** The thread this process runs, which is the session's ID on this wire. */
   private threadId?: string
   private team?: CodexTeam
@@ -544,7 +623,7 @@ export class CodexWire implements AgentWire {
   private teamTurnGeneration = 0
   private readonly teamItems: Array<{ turnId: string; item: CodexTeamItem }> = []
   private readonly checkingChildren = new Map<string, Promise<boolean>>()
-  private readonly childEvents = new Map<string, Array<{ method: string; params: Record<string, unknown> }>>()
+  private readonly childEvents = new Map<string, ChildEvent[]>()
   private cwd = ''
   private folders: string[] = []
   private servers: Array<z.infer<typeof mcpServer>> = []
@@ -564,10 +643,15 @@ export class CodexWire implements AgentWire {
   private attributedContext = false
   /** Items whose text arrived in pieces, so their completion does not repeat it. */
   private readonly streamed = new Set<string>()
+  /** Some model backends supply a phase when the item starts but omit it when it completes. */
+  private readonly progressItems = new Map<string, 'commentary' | 'partial_answer'>()
   /** The summary part a reasoning item last streamed: a new part is a new section of the thought. */
   private readonly summaryPart = new Map<string, number>()
   /** Command output so far, per item. */
-  private readonly output = new Map<string, string>()
+  private readonly output = new Map<
+    string,
+    { text: string; redacted?: AppendedRedaction; turnId?: string; phase: 'delta' | 'started' | 'settled' }
+  >()
   /** Calls a person answered: what Codex then reports declined was their choice, not Codex's refusal. */
   private readonly answered = new Set<string>()
   /** Commands a person allowed: they run from then on, whether or not they ever print anything. */
@@ -659,6 +743,8 @@ export class CodexWire implements AgentWire {
         return this.mcpStatus(params, timeoutMs, signal)
       case QUOTA_READ_METHOD:
         return this.readQuota(timeoutMs, signal)
+      case QUOTA_RESET_METHOD:
+        return this.resetQuota(params, timeoutMs, signal)
       default:
         return Promise.reject(new RpcError(RPC.methodNotFound, `Method not found: ${clip(method, 200)}`))
     }
@@ -858,13 +944,23 @@ export class CodexWire implements AgentWire {
     this.folders = parsed.data.additionalDirectories ?? []
     // A session on a route runs on Latch's provider with the gateway's token: Codex's own account is not what answers,
     // so its absence refuses nothing.
-    if (!this.route) await this.assertLogin(timeoutMs, signal)
     if (this.route) {
       this.models = { models: this.route.models.slice(0, 500).map(id => ({ id, displayName: id })) }
       this.model ??= this.route.model
       this.route.setThinking?.(this.route.model, this.routeEffort ?? null)
-    } else await this.readModels(timeoutMs, signal)
-    this.policy = await this.readPolicy(timeoutMs, signal)
+      this.policy = await this.readPolicy(timeoutMs, signal)
+    } else {
+      // Independent startup reads run in parallel while preserving error priority (login -> models -> policy).
+      const [login, models, policy] = await Promise.allSettled([
+        this.assertLogin(timeoutMs, signal),
+        this.readModels(timeoutMs, signal),
+        this.readPolicy(timeoutMs, signal),
+      ])
+      if (login.status === 'rejected') throw login.reason
+      if (models.status === 'rejected') throw models.reason
+      if (policy.status === 'rejected') throw policy.reason
+      this.policy = policy.value
+    }
     const settings = threadSettings(this.mode, this.cwd, this.servers, this.policy)
     if (this.route) {
       // Refused here, with why, rather than by Codex when the thread opens or its first turn starts.
@@ -989,11 +1085,17 @@ export class CodexWire implements AgentWire {
     this.effort = this.route?.setThinking && this.routeEffort !== undefined ? this.routeEffort : (read.data.reasoningEffort ?? this.effort)
     // A route's turns run on a model service, which has no tier of Codex's plan.
     if (!this.route && !this.tierPicked) this.tier = tierValue(read.data.serviceTier)
-    await this.readSkills(timeoutMs, signal)
+    // Skills are only reported and resolved once a turn starts, so start reading in the background without blocking open.
+    this.initialSkillRead = this.readSkills(timeoutMs)
     this.update({ sessionUpdate: 'available_commands_update', availableCommands: [COMPACT] })
     this.reportMcp(timeoutMs)
     this.reportQuota(timeoutMs)
-    return { sessionId: this.threadId, configOptions: this.options() }
+    const perModel = this.perModelOptions()
+    return {
+      sessionId: this.threadId,
+      configOptions: this.options(),
+      ...(perModel.length ? { _meta: { latch: { perModel } } } : {}),
+    }
   }
 
   get codexTeam(): AgentWire['codexTeam'] {
@@ -1367,8 +1469,49 @@ export class CodexWire implements AgentWire {
     const read = account.safeParse(who)
     if (read.success && read.data.account == null && read.data.requiresOpenaiAuth === true)
       throw new RpcError(RPC.authRequired, 'Codex is not logged in')
-    const limits = await this.send('account/rateLimits/read', { excludeResetCreditDetails: true }, timeoutMs, signal)
+    const limits = await this.send('account/rateLimits/read', {}, timeoutMs, signal)
     return codexQuota(limits, who, Date.now()) ?? null
+  }
+
+  /**
+   * Redeems one subscription rate-limit reset pass without starting a thread or turn, passing `idempotencyKey`, then
+   * re-reads limits best-effort so a post-consume read failure never discards a committed `outcome`.
+   */
+  private async resetQuota(params: unknown, timeoutMs?: number, signal?: AbortSignal): Promise<unknown> {
+    if (this.route) throw new RpcError(RPC.invalidRequest, 'Codex is routed through a model service')
+    const parsedParams = z.object({ idempotencyKey: z.string().min(1).max(128) }).safeParse(params)
+    if (!parsedParams.success) throw new RpcError(RPC.invalidParams, 'Invalid quota reset parameters')
+    const started = Date.now()
+    const budget = () => (timeoutMs === undefined ? undefined : Math.max(1, timeoutMs - (Date.now() - started)))
+    const who = await this.send('account/read', {}, budget(), signal)
+    const read = account.safeParse(who)
+    if (read.success && read.data.account == null && read.data.requiresOpenaiAuth === true)
+      throw new RpcError(RPC.authRequired, 'Codex is not logged in')
+    if (timeoutMs !== undefined && Date.now() - started >= timeoutMs) throw new RequestTimeout('account/rateLimitResetCredit/consume')
+    const consumed = await this.send(
+      'account/rateLimitResetCredit/consume',
+      { idempotencyKey: parsedParams.data.idempotencyKey },
+      budget(),
+      signal,
+    )
+    const parsedOutcome = z.object({ outcome: z.enum(['reset', 'nothingToReset', 'noCredit', 'alreadyRedeemed']) }).safeParse(consumed)
+    if (!parsedOutcome.success)
+      throw new RpcError(RPC.internal, 'Codex answered account/rateLimitResetCredit/consume in a shape Latch does not read')
+    const outcomeMap: Record<'reset' | 'nothingToReset' | 'noCredit' | 'alreadyRedeemed', QuotaResetOutcome> = {
+      reset: 'reset',
+      nothingToReset: 'nothing-to-reset',
+      noCredit: 'no-credit',
+      alreadyRedeemed: 'already-redeemed',
+    }
+    const outcome = outcomeMap[parsedOutcome.data.outcome]
+    const remaining = timeoutMs === undefined ? undefined : timeoutMs - (Date.now() - started)
+    const limits =
+      remaining === undefined || remaining > 0
+        ? await this.send('account/rateLimits/read', {}, remaining, signal).catch(() => undefined)
+        : undefined
+    const report = limits ? codexQuota(limits, who, Date.now()) : undefined
+    if (this.threadId && report) this.update({ sessionUpdate: QUOTA_UPDATE, ...report })
+    return { outcome, ...(report ? { report } : {}) }
   }
 
   /** A thread's turns as the updates a session would have had: what the person said, Codex's replies and its calls. */
@@ -1376,6 +1519,7 @@ export class CodexWire implements AgentWire {
     const answer = await this.send('thread/read', { threadId, includeTurns: true }, timeoutMs, signal).catch(notFound)
     const read = z.object({ thread }).safeParse(answer)
     if (!read.success) throw new RpcError(RPC.internal, 'Codex answered thread/read in a shape Latch does not read')
+    let inputs = 0
     for (const turn of read.data.thread.turns ?? []) {
       const items = isRecord(turn) && Array.isArray(turn.items) ? turn.items.filter(isRecord) : []
       for (const item of items) {
@@ -1383,7 +1527,13 @@ export class CodexWire implements AgentWire {
           const said = (Array.isArray(item.content) ? item.content : [])
             .flatMap(part => (isRecord(part) && part.type === 'text' && typeof part.text === 'string' ? [part.text] : []))
             .join('\n')
-          if (said) this.emit(threadId, { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: said } })
+          // Every item is a complete input, including consecutive ones after an interruption or without native IDs.
+          if (said)
+            this.emit(threadId, {
+              sessionUpdate: 'user_message_chunk',
+              messageId: `user-${++inputs}`,
+              content: { type: 'text', text: said },
+            })
         } else this.item(threadId, item, 'completed')
       }
     }
@@ -1394,37 +1544,62 @@ export class CodexWire implements AgentWire {
    * (its terminal, editors and app-server clients, Latch among them, and the `atlas`/`chatgpt` ones a named `sourceKinds`
    * would leave out) and `codex exec` runs, which only a named `sourceKinds: ["exec"]` lists. Every provider's: Codex
    * lists only the process's provider's by default, so those started through Latch and those on the person's own login
-   * both show. The cursor carries both queries' places; an older Codex that refuses the second gives the first alone.
+   * both show. Fetch at most one page per source per call so the runtime controls the deadline and scan limit.
    */
   private async list(params: unknown, timeoutMs?: number, signal?: AbortSignal): Promise<unknown> {
     const given = isRecord(params) && typeof params.cursor === 'string' ? params.cursor : undefined
-    const places = listPlaces(given)
-    const query = (extra: Record<string, unknown>, cursor: string | null | undefined) =>
-      this.send(
-        'thread/list',
-        { ...(cursor ? { cursor } : {}), limit: MAX_THREADS, modelProviders: [], sortKey: 'updated_at', ...extra },
-        timeoutMs,
-        signal,
-      )
+    const previous = given === undefined ? undefined : this.threadList
+    if (given !== previous?.cursor) throw new RpcError(RPC.invalidParams, 'Invalid cursor')
+    this.threadList = undefined
     const [interactive, exec] = await Promise.all([
-      places.interactive === null ? undefined : query({}, places.interactive),
-      places.exec === null
-        ? undefined
-        : query({ sourceKinds: ['exec'] }, places.exec).catch((error: unknown) => {
-            if (error instanceof RpcError && error.code === RPC.cancelled) throw error
-            return undefined
-          }),
+      this.threadPage('interactive', previous?.interactive, timeoutMs, signal),
+      this.threadPage('exec', previous?.exec, timeoutMs, signal),
     ])
-    const first = interactive === undefined ? undefined : listing.safeParse(interactive)
-    if (first && !first.success) throw new RpcError(RPC.internal, 'Codex answered thread/list in a shape Latch does not read')
-    const second = exec === undefined ? undefined : listing.safeParse(exec)
-    const rows = [...(first?.data?.data ?? []), ...(second?.success ? second.data.data : [])]
-    const seen = new Set<string>()
-    const sessions = rows
+    const seen = previous?.seen ?? new Set<string>()
+    const sessions: ThreadRow[] = []
+    while (sessions.length < MAX_THREADS) {
+      const a = interactive.rows.at(-1)
+      const b = exec.rows.at(-1)
+      // The next page of a depleted source may still precede the other source's newest remaining thread.
+      if ((!a && interactive.cursor) || (!b && exec.cursor) || (!a && !b)) break
+      const page = !b || (a && (a.updatedAt ?? '') >= (b.updatedAt ?? '')) ? interactive : exec
+      const row = page.rows.pop()!
+      if (seen.has(row.sessionId)) continue
+      seen.add(row.sessionId)
+      sessions.push(row)
+    }
+    if (!interactive.cursor && !exec.cursor && !interactive.rows.length && !exec.rows.length) return { sessions }
+    const nextCursor = `latch-list:${++this.listSequence}`
+    this.threadList = { cursor: nextCursor, interactive, exec, seen }
+    return { sessions, nextCursor }
+  }
+
+  private async threadPage(
+    kind: 'interactive' | 'exec',
+    previous?: ThreadPage,
+    timeoutMs?: number,
+    signal?: AbortSignal,
+  ): Promise<ThreadPage> {
+    if (previous && (previous.rows.length || !previous.cursor)) return previous
+    const cursor = previous?.cursor
+    const extra = kind === 'exec' ? { sourceKinds: ['exec'] } : {}
+    const answer = await this.send(
+      'thread/list',
+      { ...(cursor ? { cursor } : {}), limit: MAX_THREADS, modelProviders: [], sortKey: 'updated_at', ...extra },
+      timeoutMs,
+      signal,
+    ).catch((error: unknown) => {
+      // Older Codex versions reject the initial exec query. Once it works, failures must not silently drop a page.
+      if (kind === 'exec' && !cursor && error instanceof RpcError && error.code !== RPC.cancelled) return { data: [] }
+      throw error
+    })
+    const page = listing.safeParse(answer)
+    if (!page.success || page.data.data.length > MAX_THREADS || (cursor && cursor === page.data.nextCursor))
+      throw new RpcError(RPC.internal, 'Codex answered thread/list in a shape Latch does not read')
+    const rows = page.data.data
       .flatMap(row => {
         const parsed = thread.safeParse(row)
-        if (!parsed.success || !parsed.data.cwd || seen.has(parsed.data.id)) return []
-        seen.add(parsed.data.id)
+        if (!parsed.success || !parsed.data.cwd) return []
         const { id, cwd, name, preview, updatedAt } = parsed.data
         const title = (name || preview || '').trim()
         // Codex counts seconds since the epoch.
@@ -1439,12 +1614,8 @@ export class CodexWire implements AgentWire {
         ]
       })
       .sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''))
-    const next = {
-      interactive: first?.data?.nextCursor ?? null,
-      exec: second?.success ? (second.data.nextCursor ?? null) : null,
-    }
-    const nextCursor = next.interactive === null && next.exec === null ? undefined : `${LIST_CURSOR}${JSON.stringify(next)}`
-    return { sessions, ...(nextCursor && nextCursor.length <= 4096 ? { nextCursor } : {}) }
+      .reverse()
+    return { rows, cursor: page.data.nextCursor ?? undefined }
   }
 
   /**
@@ -1502,6 +1673,27 @@ export class CodexWire implements AgentWire {
       await this.send('fs/remove', { path: `${folder}/${entry.fileName}`, recursive: false, force: true }, timeoutMs).catch(() => {})
     }
     if (entries.length) await this.send('fs/remove', { path: folder, recursive: false, force: true }, timeoutMs).catch(() => {})
+  }
+
+  private perModelOptions(): Array<{ model: string; options: unknown[] }> {
+    if (this.route) return []
+    const listed = codexOptions(
+      {
+        models: this.models.models,
+        ...(this.model ? { model: this.model } : {}),
+        ...(this.effort ? { effort: this.effort } : {}),
+        ...(this.tier ? { tier: this.tier } : {}),
+      },
+      true,
+    )
+    const byModel = new Map(listed.perModel.map(entry => [entry.model, entry.options]))
+    return this.models.models
+      .filter(entry => !entry.hidden)
+      .slice(0, 32)
+      .map(entry => ({
+        model: entry.id,
+        options: (byModel.get(entry.id) ?? []).map(option => ({ type: 'select', ...option })),
+      }))
   }
 
   private options(): unknown[] {
@@ -1615,6 +1807,10 @@ export class CodexWire implements AgentWire {
     this.assertSession(parsed.data.sessionId)
     if (this.turn) throw new RpcError(RPC.internal, 'A turn is already running')
     if (this.listedFor !== this.threadId) {
+      await this.initialSkillRead
+      if (this.stopping) throw new ConnectionStopping()
+      this.assertSession(parsed.data.sessionId)
+      if (this.turn) throw new RpcError(RPC.internal, 'A turn is already running')
       this.listedFor = this.threadId
       this.reportSkills()
     }
@@ -1798,6 +1994,7 @@ export class CodexWire implements AgentWire {
     this.turn = undefined
     this.teamItems.length = 0
     this.streamed.clear()
+    this.progressItems.clear()
     this.summaryPart.clear()
     this.output.clear()
     this.answered.clear()
@@ -1911,6 +2108,40 @@ export class CodexWire implements AgentWire {
     if (this.threadId) this.emit(this.threadId, update)
   }
 
+  private commandOutput(params: Record<string, unknown>, child?: string): void {
+    if (typeof params.delta !== 'string' || typeof params.itemId !== 'string') return
+    const toolCallId = clip(params.itemId, 512)
+    const call = commandKey(child ?? this.threadId, toolCallId)
+    const previous = this.output.get(call)
+    const turnId = typeof params.turnId === 'string' ? params.turnId : undefined
+    if (!this.turn || previous?.phase === 'settled' || (child && !previous)) return
+    const current = child ? previous?.turnId : this.turn.id
+    if (turnId && (turnId === this.previousNativeTurnId || (current && turnId !== current))) return
+    // Past the limit the kept text is its redacted head, which more output no longer changes and which was sent with
+    // the delta that passed it: the turn still hears that the command runs, without 64 KB more to mask, parse and
+    // compare per delta. (Under the limit the lines still open are redacted again each time, with the ones before as
+    // they were redacted: a secret's shape can run on without bound within a line, so no part of a line is redacted alone.)
+    const full = previous !== undefined && previous.text.length > TOOL_TEXT_LIMIT
+    if (full) {
+      if (previous.turnId === undefined && turnId !== undefined) this.output.set(call, { ...previous, turnId })
+      this.update(this.marked({ sessionUpdate: 'tool_call_update', toolCallId, status: 'in_progress' }, child))
+      return
+    }
+    const { shown: text, ...output } = bufferCommandOutput((previous?.text ?? '') + params.delta, previous?.redacted)
+    this.output.set(call, { ...output, turnId: previous?.turnId ?? turnId, phase: previous?.phase ?? 'delta' })
+    this.update(
+      this.marked(
+        {
+          sessionUpdate: 'tool_call_update',
+          toolCallId,
+          status: 'in_progress',
+          content: [{ type: 'content', content: { type: 'text', text } }],
+        },
+        child,
+      ),
+    )
+  }
+
   /** A subagent's update or ask, marked so that the runtime shows it as the subagent's (`profiles/codex.ts`). */
   private marked<T extends Record<string, unknown>>(value: T, child: string | undefined): T {
     if (!child || !this.threadId) return value
@@ -1924,7 +2155,14 @@ export class CodexWire implements AgentWire {
    * allows it: one Codex refuses first (its review model, its rules) never ran, and its refusal says so
    * (`latch/codexDenied`). Every command started in a turn is waited for when the turn is stopped (`endCommands`).
    */
-  private item(sessionId: string, item: Record<string, unknown>, phase: 'started' | 'completed', child?: string, mcp?: McpCall): void {
+  private item(
+    sessionId: string,
+    item: Record<string, unknown>,
+    phase: 'started' | 'completed',
+    child?: string,
+    mcp?: McpCall,
+    nativeTurn?: unknown,
+  ): void {
     const id = typeof item.id === 'string' ? clip(item.id, 512) : undefined
     if (!id) return
     const done = phase === 'completed'
@@ -1951,7 +2189,12 @@ export class CodexWire implements AgentWire {
           const ms = item.completedAtMs - item.startedAtMs
           if (Number.isFinite(ms) && ms > 0 && ms < 86_400_000) this.turn.call = { ...this.turn.call, ms: (this.turn.call?.ms ?? 0) + ms }
         }
-        if (child || !done || this.streamed.has(id)) return
+        if (child) return
+        const progress = item.phase === 'commentary' || item.phase === 'partial_answer' ? item.phase : undefined
+        if (!done) {
+          if (item.type === 'agentMessage' && progress && this.turn && nativeTurn === this.turn.id) this.progressItems.set(id, progress)
+          return
+        }
         const text =
           item.type === 'agentMessage'
             ? typeof item.text === 'string'
@@ -1959,42 +2202,62 @@ export class CodexWire implements AgentWire {
               : ''
             : // Each part of a summary is a section of its own: a title line and what was thought under it.
               (Array.isArray(item.summary) ? item.summary : []).filter(part => typeof part === 'string').join('\n\n')
-        if (text)
+        if (text && !this.streamed.has(id))
           emit({
             sessionUpdate: item.type === 'agentMessage' ? 'agent_message_chunk' : 'agent_thought_chunk',
             messageId: id,
             content: { type: 'text', text },
           })
+        if (item.type === 'agentMessage' && this.turn?.id && nativeTurn === this.turn.id) {
+          const reported = progress ?? this.progressItems.get(id) ?? (item.phase === 'final_answer' ? 'final_answer' : 'unknown')
+          this.progressItems.delete(id)
+          emit({ sessionUpdate: 'latch/codex-message-completed', messageId: id, phase: reported, text })
+        }
         return
       }
       case 'commandExecution': {
+        const turnId = typeof nativeTurn === 'string' ? nativeTurn : undefined
+        const cached = this.output.get(call)
+        const sameTurn = !cached?.turnId || !turnId || cached.turnId === turnId
+        if (done && !sameTurn) return
+        const prior = sameTurn ? cached : undefined
+        if (!done && prior?.phase === 'settled') return
         const command = typeof item.command === 'string' ? item.command : 'command'
         const actions = commandActions(item.commandActions)
         if (!done && item.status === 'inProgress' && !this.notRun.has(call)) this.turn?.commands.add(call)
         if (child) this.turn?.threads.add(child)
-        if (!done || !this.output.has(call))
+        if (!done || !prior || prior.phase === 'delta')
           emit({
             sessionUpdate: 'tool_call',
             toolCallId: id,
             title: clip(command, 500),
             kind: 'execute',
-            status: this.allowed.has(call) ? 'in_progress' : 'pending',
+            status: prior?.phase === 'delta' || this.allowed.has(call) ? 'in_progress' : 'pending',
             rawInput: { command, ...(typeof item.cwd === 'string' ? { cwd: item.cwd } : {}) },
             ...(actions ? { actions } : {}),
           })
         if (!done) {
-          this.output.set(call, '')
+          this.output.set(call, {
+            text: prior?.text ?? '',
+            ...(prior?.redacted ? { redacted: prior.redacted } : {}),
+            turnId: turnId ?? prior?.turnId,
+            phase: 'started',
+          })
           return
         }
-        const output = typeof item.aggregatedOutput === 'string' ? item.aggregatedOutput : (this.output.get(call) ?? '')
-        const status = itemStatus(item.status, item.exitCode) ?? 'completed'
-        if (item.status === 'completed' || (item.status === 'failed' && (output || typeof item.exitCode === 'number')))
+        const reported = typeof item.aggregatedOutput === 'string' && item.aggregatedOutput ? item.aggregatedOutput : (prior?.text ?? '')
+        const output = clip(redactKnownSecrets(reported), TOOL_TEXT_LIMIT)
+        if (this.turn) this.output.set(call, { text: output, turnId: turnId ?? prior?.turnId, phase: 'settled' })
+        const exitCode = typeof item.exitCode === 'number' && Number.isSafeInteger(item.exitCode) ? item.exitCode : undefined
+        const status = itemStatus(item.status, exitCode) ?? 'completed'
+        if (item.status === 'completed' || (item.status === 'failed' && (output || exitCode !== undefined)))
           emit({ sessionUpdate: 'tool_call_update', toolCallId: id, status: 'in_progress' })
         emit({
           sessionUpdate: 'tool_call_update',
           toolCallId: id,
           status,
-          content: output ? [{ type: 'content', content: { type: 'text', text: clip(output, TOOL_TEXT_LIMIT) } }] : [],
+          ...(exitCode !== undefined ? { exitCode } : {}),
+          content: output ? [{ type: 'content', content: { type: 'text', text: output } }] : [],
           // The finished item's parse is the last word: an empty list clears what its start reported.
           actions: actions ?? [],
           ...this.refusal(call, item.status),
@@ -2026,32 +2289,57 @@ export class CodexWire implements AgentWire {
           ...this.refusal(call, item.status),
         })
       }
-      case 'mcpToolCall':
-      case 'webSearch': {
-        const title =
-          item.type === 'webSearch'
-            ? `search ${typeof item.query === 'string' ? item.query : ''}`.trim()
-            : `${typeof item.server === 'string' ? item.server : 'mcp'}.${typeof item.tool === 'string' ? item.tool : 'tool'}`
+      case 'mcpToolCall': {
+        const title = `${typeof item.server === 'string' ? item.server : 'mcp'}.${typeof item.tool === 'string' ? item.tool : 'tool'}`
         // Codex starts an MCP call before it asks about it: pending until it is seen to have run.
-        const input = item.type === 'mcpToolCall' ? nativeSimulatorInputName(item.server, item.tool) : undefined
+        const input = nativeSimulatorInputName(item.server, item.tool)
         if (!done)
           return emit({
             sessionUpdate: 'tool_call',
             toolCallId: id,
             title: clip(title, 500),
             ...(input ? { name: input } : {}),
-            kind: item.type === 'webSearch' ? 'fetch' : 'other',
+            kind: 'other',
             status: 'pending',
             ...(item.arguments !== undefined ? { rawInput: item.arguments } : {}),
           })
-        const ran = item.type === 'webSearch' || item.result != null || (item.error != null && item.status !== 'declined')
+        const ran = item.result != null || (item.error != null && item.status !== 'declined')
         if (ran && item.status !== 'declined') emit({ sessionUpdate: 'tool_call_update', toolCallId: id, status: 'in_progress' })
-        const asked = item.type === 'mcpToolCall' && mcp?.answered
+        const asked = mcp?.answered
+        const mcpText =
+          typeof item.error === 'string'
+            ? item.error
+            : isRecord(item.error) && typeof item.error.message === 'string'
+              ? item.error.message
+              : undefined
         return emit({
           sessionUpdate: 'tool_call_update',
           toolCallId: id,
           status: item.error ? 'failed' : (itemStatus(item.status) ?? 'completed'),
+          ...(mcpText ? { content: [{ type: 'content', content: { type: 'text', text: clip(mcpText, TOOL_TEXT_LIMIT) } }] } : {}),
           ...(asked ? {} : this.refusal(id, item.status)),
+        })
+      }
+      case 'webSearch': {
+        const view = webSearchView(item, done)
+        if (!done)
+          return emit({
+            sessionUpdate: 'tool_call',
+            toolCallId: id,
+            title: clip(view.title, 500),
+            kind: 'fetch',
+            status: 'pending',
+            ...(view.rawInput ? { rawInput: view.rawInput } : {}),
+          })
+        if (item.status !== 'declined') emit({ sessionUpdate: 'tool_call_update', toolCallId: id, status: 'in_progress' })
+        return emit({
+          sessionUpdate: 'tool_call_update',
+          toolCallId: id,
+          title: clip(view.title, 500),
+          status: item.error ? 'failed' : (itemStatus(item.status) ?? 'completed'),
+          ...(view.rawInput ? { rawInput: view.rawInput } : {}),
+          ...(view.output ? { content: [{ type: 'content', content: { type: 'text', text: clip(view.output, TOOL_TEXT_LIMIT) } }] } : {}),
+          ...this.refusal(id, item.status),
         })
       }
       case 'imageGeneration':
@@ -2308,16 +2596,36 @@ export class CodexWire implements AgentWire {
     if (method === 'item/completed') this.observeTeamItem(params)
     const source = typeof params.threadId === 'string' ? params.threadId : undefined
     if (source && source !== this.threadId && this.team && !this.team.owns(source)) {
-      if (method !== 'item/started' && method !== 'item/completed' && method !== 'turn/started' && method !== 'turn/completed') return
       const queued = this.childEvents.get(source)
+      if (method === 'item/commandExecution/outputDelta') {
+        if (typeof params.delta !== 'string' || typeof params.itemId !== 'string') return
+        // A burst of output cannot evict the command or turn's completion from the bounded event queue.
+        const command = queued?.findLast(
+          ({ params: event }) =>
+            event.turnId === params.turnId
+            && isRecord(event.item)
+            && event.item.type === 'commandExecution'
+            && event.item.id === params.itemId,
+        )
+        // Past the limit the kept text is its redacted head, which more output no longer changes.
+        if (command?.method === 'item/started' && !(command.output && command.output.length > TOOL_TEXT_LIMIT))
+          command.output = bufferCommandOutput((command.output ?? '') + params.delta).text
+        return
+      }
+      if (method !== 'item/started' && method !== 'item/completed' && method !== 'turn/started' && method !== 'turn/completed') return
       if (queued) {
         if (queued.length < 12) queued.push({ method, params })
       } else if (this.childEvents.size < 8) {
-        const events = [{ method, params }]
+        const events: ChildEvent[] = [{ method, params }]
         this.childEvents.set(source, events)
         void this.codexChild(source).then(accepted => {
           this.childEvents.delete(source)
-          if (accepted && !this.stopping) for (const event of events) this.onNotification(event.method, event.params)
+          if (!accepted || this.stopping) return
+          for (const event of events) {
+            this.onNotification(event.method, event.params)
+            if (event.output && isRecord(event.params.item))
+              this.commandOutput({ itemId: event.params.item.id, turnId: event.params.turnId, delta: event.output }, source)
+          }
         })
       }
       return
@@ -2360,7 +2668,8 @@ export class CodexWire implements AgentWire {
       )
         this.team?.output(child, params.turnId, params.item.text)
       if ((method === 'item/started' || method === 'item/completed') && isRecord(params.item))
-        this.item(this.threadId, params.item, method === 'item/started' ? 'started' : 'completed', child, mcp)
+        this.item(this.threadId, params.item, method === 'item/started' ? 'started' : 'completed', child, mcp, params.turnId)
+      if (method === 'item/commandExecution/outputDelta') this.commandOutput(params, child)
       // Its review model's decisions on the subagent's calls are rows of the subagent's, recorded as any review is.
       if (method === 'item/autoApprovalReview/started' || method === 'item/autoApprovalReview/completed')
         this.review(params, method.endsWith('completed'), child)
@@ -2420,25 +2729,14 @@ export class CodexWire implements AgentWire {
         })
         return
       }
-      case 'item/commandExecution/outputDelta': {
-        if (typeof params.delta !== 'string' || typeof params.itemId !== 'string') return
-        const call = commandKey(this.threadId, clip(params.itemId, 512))
-        const so = clip((this.output.get(call) ?? '') + params.delta, TOOL_TEXT_LIMIT)
-        this.output.set(call, so)
-        // Output is the first sign it runs.
-        this.update({
-          sessionUpdate: 'tool_call_update',
-          toolCallId: clip(params.itemId, 512),
-          status: 'in_progress',
-          content: [{ type: 'content', content: { type: 'text', text: so } }],
-        })
+      case 'item/commandExecution/outputDelta':
+        this.commandOutput(params)
         return
-      }
       case 'item/started':
       case 'item/completed':
         if (isRecord(params.item) && params.item.type === 'contextCompaction' && (!turn?.id || params.turnId !== turn.id)) return
         if (isRecord(params.item) && this.threadId)
-          this.item(this.threadId, params.item, method === 'item/started' ? 'started' : 'completed', undefined, mcp)
+          this.item(this.threadId, params.item, method === 'item/started' ? 'started' : 'completed', undefined, mcp, params.turnId)
         return
       case 'item/autoApprovalReview/started':
       case 'item/autoApprovalReview/completed':

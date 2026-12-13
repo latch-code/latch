@@ -31,7 +31,8 @@ export function EmptyState({
 
 /**
  * Loading. inline: a 14px spinner in muted ink next to what loads. page: the 20px spinner and its line centred in the
- * area, as while the first connection to the host computer is made (「正在连接执行端…」). Announced politely.
+ * area, as while the first connection to the host computer is made (「正在连接执行端…」). Announced politely from the
+ * start; it fades in only after a moment, so a load that answers at once never flashes (at once under `[data-secure]`).
  */
 export function Loading({ label, variant = 'inline', className }: { label: ReactNode; variant?: 'inline' | 'page'; className?: string }) {
   return (

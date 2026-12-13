@@ -214,7 +214,7 @@ it('renders delegated worktree Code tasks, Code-space jump, L3 interval schedule
         await page.getByRole('button', { name: '研发总管 的资料', exact: true }).first().click()
       }
       const profile = page.getByRole('region', { name: '研发总管 的资料', exact: true }).last()
-      const delegated = profile.getByRole('group', { name: '派出的代码任务' })
+      const delegated = profile.getByRole('group', { name: '派出的代码会话' })
       await delegated.waitFor({ state: 'visible' })
       await profile.getByText(/每 4 小时/u).waitFor({ state: 'visible' })
       await still(page)
@@ -242,7 +242,7 @@ it('renders delegated worktree Code tasks, Code-space jump, L3 interval schedule
 
       const reopenProfile = page.getByRole('region', { name: '研发总管 的资料', exact: true }).last()
       await reopenProfile.getByRole('button', { name: '设置', exact: true }).click()
-      const dispatchLabel = reopenProfile.getByText('允许派出代码任务')
+      const dispatchLabel = reopenProfile.getByText('允许派出代码会话')
       await dispatchLabel.waitFor({ state: 'visible' })
       await dispatchLabel.scrollIntoViewIfNeeded()
       await still(page)
@@ -306,7 +306,7 @@ it('renders delegated worktree Code tasks, Code-space jump, L3 interval schedule
       await page
         .getByRole('region', { name: '研发总管 的资料', exact: true })
         .last()
-        .getByRole('group', { name: '派出的代码任务' })
+        .getByRole('group', { name: '派出的代码会话' })
         .waitFor({ state: 'visible' })
       await still(page)
       await noHorizontalOverflow(page)

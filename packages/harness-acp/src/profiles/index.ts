@@ -2,6 +2,7 @@ import { antigravityProfile } from './antigravity.ts'
 import { claudeAgentProfile, claudeProfile } from './claude-agent.ts'
 import { codexAcpProfile } from './codex-acp.ts'
 import { codexProfile } from './codex.ts'
+import { copilotProfile } from './copilot.ts'
 import { cursorProfile } from './cursor.ts'
 import { cursorSdkProfile } from './cursor-sdk.ts'
 import { dshProfile } from './dsh.ts'
@@ -39,6 +40,7 @@ export const HARNESS_PROFILES: ReadonlyMap<string, HarnessProfile> = new Map(
     cursorProfile,
     antigravityProfile,
     grokProfile,
+    copilotProfile,
   ].map(profile => [profile.presetId, profile]),
 )
 

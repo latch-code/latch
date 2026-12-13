@@ -7,7 +7,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AppSnapshot, TaskSummary } from '@latch-code/protocol'
 import { scrollMovesAnchor, type MenuSection } from '../src/components/overlays.tsx'
 import { SessionHeader } from '../src/shell/ConversationHeader.tsx'
+import { changesClearance } from '../src/shell/Overlays.tsx'
 import { placeName } from '../src/shell/SessionComposers.tsx'
+import { LaunchNotice, launchNoticeText, stopCommand } from '../src/shell/LaunchNotice.tsx'
 import { reservedLabel } from '../src/settings/devices/ReservedAttachments.tsx'
 import { ComputerChip } from '../src/components/Computers.tsx'
 import { Sidebar } from '../src/components/Sidebar.tsx'
@@ -153,7 +155,7 @@ describe('top bar', () => {
       }),
     )
     expect(html).toMatch(/^<header class="topbar" data-phone=""><button[^>]*aria-label="返回会话列表"/)
-    expect(html).toContain('<h1 title="新会话"><span class="topbar-title-text">新会话</span></h1>')
+    expect(html).toContain('<h1><span class="topbar-title-text">新会话</span></h1>')
     expect(html).not.toContain('topbar-subline')
     expect(html).not.toContain('侧边面板')
   })
@@ -179,6 +181,17 @@ describe('popover anchoring', () => {
   })
 })
 
+describe('the toast above the composer', () => {
+  const at = (inTranscript: boolean) =>
+    ({ target: { closest: (selector: string) => (inTranscript && selector === '.transcript' ? {} : null) } }) as unknown as MutationRecord
+  it('measures again for changes outside the transcript, never for a reply streaming inside it', () => {
+    expect(changesClearance([at(true), at(true), at(true)])).toBe(false)
+    expect(changesClearance([at(true), at(false)])).toBe(true)
+    expect(changesClearance([{ target: {} } as unknown as MutationRecord])).toBe(true)
+    expect(changesClearance([])).toBe(false)
+  })
+})
+
 describe('shell routes', () => {
   it('draws 设置 when this device can use any of its sections, and nothing else beside the sessions', () => {
     expect(visibleEntries(['general', 'about'], false)).toEqual(['sessions', 'settings'])
@@ -194,6 +207,7 @@ describe('shell routes', () => {
       'shortcuts',
       'providers',
       'engines',
+      'teams',
       'mcp',
       'extensions',
       'plugins',
@@ -262,6 +276,8 @@ it('shows the configured local Host name and the registered remote name in the d
   }
   const render = (hostname: string, hostName: string, listed = true) => {
     vi.stubGlobal('window', { location: { protocol: 'latch:', hostname } })
+    // The page's own computer is a Mac here; off a Mac it says 这台电脑 (core/securityCopy.ts `onMac`).
+    vi.stubGlobal('navigator', { platform: 'MacIntel', userAgent: '' })
     return renderToStaticMarkup(
       createElement(ComputerChip, {
         snapshot: { ...snapshot, hostName },
@@ -275,7 +291,7 @@ it('shows the configured local Host name and the registered remote name in the d
   }
   const local = render('app', '本机演示 Mac')
   expect(local).toContain('>本机演示 Mac</button>')
-  expect(local).toContain('class="computer-pop-name" title="本机演示 Mac"')
+  expect(local).toContain('<span class="computer-pop-name">本机演示 Mac</span>')
   expect(local).not.toContain('system-hostname')
   expect(render('app', '')).toContain('>system-hostname</button>')
   expect(render('app', '', false)).toContain('>这台 Mac</button>')
@@ -336,7 +352,7 @@ describe('the sidebar foot and the computer name', () => {
         ...(onCreateProject ? { onCreateProject } : {}),
       }),
     )
-  const phoneList = (snapshot: AppSnapshot) =>
+  const phoneList = (snapshot: AppSnapshot, search = '') =>
     renderToStaticMarkup(
       createElement(PhoneSessionList, {
         snapshot,
@@ -344,7 +360,7 @@ describe('the sidebar foot and the computer name', () => {
         selectedId: null,
         isUnread: () => false,
         cancelling: new Set<string>(),
-        search: '',
+        search,
         onSearch: noop,
         searchRef: { current: null },
         searching: false,
@@ -376,6 +392,28 @@ describe('the sidebar foot and the computer name', () => {
     expect(phone).not.toContain('同步最新状态')
   })
 
+  it('finds phone rows by project and branch, and draws a branch keeping the end that tells worktrees apart', () => {
+    const base = snapshotOf('unix')
+    const snapshot: AppSnapshot = {
+      ...base,
+      catalog: { ...base.catalog!, workspaces: [{ id: 'site', name: 'website', path: '/Users/me/site' }] },
+      tasks: [
+        session({ id: 'tree', title: '修侧栏', worktree: { branch: 'fix/sidebar-history-scroll' } }),
+        session({ id: 'site', title: '改首页', workspaceId: 'site' }),
+        session({ id: 'other', title: '别的' }),
+      ],
+    }
+    const byBranch = phoneList(snapshot, 'history-scroll')
+    expect(byBranch).toContain('修侧栏')
+    expect(byBranch).not.toContain('改首页')
+    expect(byBranch).toMatch(
+      /<span class="middle-ellipsis branch-name"><span class="middle-ellipsis-head">fix\/sidebar<\/span><span class="middle-ellipsis-tail">-history-scroll<\/span><\/span>/u,
+    )
+    const byProject = phoneList(snapshot, 'WEBSITE')
+    expect(byProject).toContain('改首页')
+    expect(byProject).not.toContain('修侧栏')
+  })
+
   it('does not name it in the Latch app on that Mac', () => {
     vi.stubGlobal('window', { latchShell: { kind: 'electron', platform: 'darwin' } })
     expect(sidebar(snapshotOf('unix'), noop)).not.toContain('sidebar-host')
@@ -392,6 +430,63 @@ describe('the sidebar foot and the computer name', () => {
     vi.stubGlobal('window', { latchShell: { kind: 'electron', platform: 'darwin' } })
     const local = foot(sidebar(snapshotOf('unix'), noop))
     expect(local.indexOf('添加项目')).toBeLessThan(local.indexOf('设置'))
+  })
+
+  it('cuts a shelf to its first five sessions with 展开显示, in the wide window’s list only', () => {
+    const base = snapshotOf('unix')
+    const snapshot: AppSnapshot = {
+      ...base,
+      catalog: { ...base.catalog!, workspaces: [{ id: 'agent', name: 'agent', path: '/Users/me/agent' }] },
+      tasks: Array.from({ length: 7 }, (_, index) =>
+        session({
+          id: `s${index + 1}`,
+          title: `会话 ${index + 1}`,
+          workspaceId: 'agent',
+          updatedAt: `2026-10-${20 - index}T12:00:00.000Z`,
+        }),
+      ),
+    }
+    const tree = (selectedId: string | null = null) =>
+      renderToStaticMarkup(
+        createElement(Sidebar, {
+          snapshot,
+          selectedId,
+          isUnread: () => false,
+          cancelling: new Set<string>(),
+          filter: 'all',
+          onFilter: noop,
+          onSelect: noop,
+          onNew: noop,
+          onSearch: noop,
+          drawer: false,
+          onClose: noop,
+          connection: 'connected',
+          onRefresh: noop,
+          sessionMenu: () => [],
+          now: 0,
+          hostProblem: null,
+          projectTree: true,
+        }),
+      )
+    const rows = (html: string) => [...new Set(html.match(/data-task-id="s\d"/gu))].map(row => row.slice(14, -1))
+    const cut = tree()
+    expect(rows(cut)).toEqual(['s1', 's2', 's3', 's4', 's5'])
+    expect(cut).toMatch(/<button[^>]*class="session-more"[^>]*aria-expanded="false"[^>]*><span>展开显示<\/span><\/button>/u)
+    expect(cut).toContain('aria-label="整理与排序"')
+    // The open session stays in view after the first five; a list that is not the wide window's tree is whole.
+    expect(rows(tree('s7'))).toEqual(['s1', 's2', 's3', 's4', 's5', 's7'])
+    expect(rows(sidebar(snapshot))).toHaveLength(7)
+    expect(sidebar(snapshot)).not.toContain('session-more')
+
+    const stored = new Map<string, string>([[`latch.shelves.http://127.0.0.1:4317.${snapshot.device.id}`, '["more:project:agent"]']])
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => stored.get(key) ?? null,
+      setItem: (key: string, value: string) => stored.set(key, value),
+      removeItem: (key: string) => stored.delete(key),
+    })
+    const whole = tree()
+    expect(rows(whole)).toEqual(['s1', 's2', 's3', 's4', 's5', 's6', 's7'])
+    expect(whole).toMatch(/class="session-more"[^>]*aria-expanded="true"[^>]*><span>收起<\/span>/u)
   })
 
   it('draws a pinned session in the 置顶 shelf above 项目 and at the head of its project shelf', () => {
@@ -496,5 +591,49 @@ describe('保留的附件', () => {
   it('says the size only of what is still held', () => {
     expect(reservedLabel({ count: 0, bytes: 0 })).toBe('0 个')
     expect(reservedLabel({ count: 1, bytes: 2048 })).toBe('1 个 · 2 KB')
+  })
+})
+
+describe('the notice of a launch that reused the running Host', () => {
+  it('names the flags that did not apply, by name only, and says what makes them apply', () => {
+    expect(launchNoticeText(undefined)).toBeUndefined()
+    expect(launchNoticeText({ at: 'a', flags: [] })).toBeUndefined()
+    expect(launchNoticeText({ at: 'a', flags: ['--demo'] })).toBe(
+      '这次启动的 --demo 没有生效，因为 Latch 服务已经在运行。先运行 pnpm stop，再启动 Latch，新的设置才会生效。',
+    )
+    expect(launchNoticeText({ at: 'a', flags: ['--demo', '--workspace'], environment: true })).toMatch(
+      /^这次启动的 --demo、--workspace 和环境变量里的 Latch 服务设置没有生效，/u,
+    )
+    expect(launchNoticeText({ at: 'a', flags: [], environment: true })).toMatch(/^这次启动时环境变量里的 Latch 服务设置没有生效，/u)
+  })
+
+  it("names the stop of this launch's data directory, so another Latch 服务 beside it keeps running", () => {
+    expect(launchNoticeText({ at: 'a', flags: ['--demo'], dataDir: '/tmp/latch-a' })).toBe(
+      '这次启动的 --demo 没有生效，因为 Latch 服务已经在运行。先运行 pnpm stop -- --data-dir /tmp/latch-a，再启动 Latch，新的设置才会生效。',
+    )
+    expect(stopCommand('/Users/me/My Latch')).toBe("pnpm stop -- --data-dir '/Users/me/My Latch'")
+    expect(stopCommand("/tmp/it's")).toBe("pnpm stop -- --data-dir '/tmp/it'\\''s'")
+    expect(stopCommand('/tmp/$(rm)')).toBe("pnpm stop -- --data-dir '/tmp/$(rm)'")
+    expect(stopCommand(undefined)).toBe('pnpm stop')
+  })
+
+  it('shows on this computer only, until closed for that launch', () => {
+    const values = new Map<string, string>()
+    vi.stubGlobal('location', { origin: 'http://127.0.0.1:4317' })
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => values.set(key, value),
+      removeItem: (key: string) => values.delete(key),
+    })
+    const snapshot = (listener: string) =>
+      ({
+        host: { hostId: 'h1', ignoredLaunch: { at: '2026-12-09T10:00:00.000Z', flags: ['--demo'] } },
+        device: { id: 'd1', listener },
+      }) as unknown as AppSnapshot
+    const render = (listener: string) => renderToStaticMarkup(createElement(LaunchNotice, { snapshot: snapshot(listener) }))
+    expect(render('unix')).toContain('--demo 没有生效')
+    expect(render('tls')).not.toContain('--demo')
+    values.set('latch.launch-notice.http://127.0.0.1:4317.h1', '2026-12-09T10:00:00.000Z')
+    expect(render('unix')).not.toContain('--demo')
   })
 })

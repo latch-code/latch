@@ -8,6 +8,7 @@ import type {
   AgentImportResult,
   AgentMention,
   ChangedFile,
+  CustomAgent,
   CustomAgentDetail,
   CustomAgentList,
   GeneralAgentDetail,
@@ -57,6 +58,9 @@ export interface AgentRouteDeps {
   /** The archive's name for an Agent: its own name, made safe for a file name. */
   archiveLabel: (owner: string) => string
 }
+
+// A definition can include both the Agent's instructions and its own Markdown skills.
+const AGENT_DEFINITION_BYTES = 2 * CONFIG_BODY_LIMIT
 
 const deletion = z.strictObject({ requestId: z.string().regex(/^[A-Za-z0-9_-]{8,128}$/u) })
 /**
@@ -126,6 +130,9 @@ function mentionReference(mention: AgentMention) {
   }
 }
 const MENTIONS = /^\/link\/api\/custom-agents\/(agt_[a-f0-9-]{36}|general)\/mentions$/u
+/** A person's message to one Agent from a device, sent from no Agent's chat: a 待办 handed to another computer. */
+const DELIVERIES = '/link/api/agent-deliveries'
+const DELIVERY_RECEIPT = /^\/link\/api\/agent-deliveries\/by-request\/([A-Za-z0-9_-]{8,128})$/u
 const EXPORT = /^\/link\/api\/custom-agents\/(agt_[a-f0-9-]{36})\/export(\/preview)?$/u
 const IMPORT = /^\/link\/api\/custom-agents\/import(\/preview)?$/u
 /** Short enough that each schedule's own request, derived from it, still fits a request ID. */
@@ -133,6 +140,23 @@ const importSchema = z.strictObject({ requestId: z.string().regex(/^[A-Za-z0-9_-
 const previewSchema = z.strictObject({ file: z.unknown() })
 /** The file, and room for the request around it. */
 const IMPORT_BODY_LIMIT = AGENT_FILE_BYTES + 64 * 1024
+
+/**
+ * The 通用 patch body of a page written before 通用 became an ordinary Agent: its Harness is dropped where it only
+ * repeats the Agent's own (and refused by `patch` where it differs), and `skills: null`, which meant 「every enabled
+ * skill」, is refused: an Agent names the skills it takes.
+ */
+function generalPatch(body: unknown, agent: CustomAgent): unknown {
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) return body
+  const { harnessId, skills, ...rest } = body as { harnessId?: unknown; skills?: unknown }
+  if (skills === null) throw new AppError(400, 'agent-skills-required', '请选择这个 Agent 可以使用的技能。')
+  const named = typeof harnessId === 'string' && harnessId ? harnessId : harnessId === null ? 'standard' : undefined
+  return {
+    ...rest,
+    ...(skills !== undefined ? { skills } : {}),
+    ...(named !== undefined && named !== agent.harnessId ? { harnessId: named } : {}),
+  }
+}
 
 /** 我的 Agent and 通用. `/link/api/agents` keeps meaning engine definitions. */
 export function createAgentRoutes(context: RouteContext, deps: AgentRouteDeps): RouteModule {
@@ -160,10 +184,45 @@ export function createAgentRoutes(context: RouteContext, deps: AgentRouteDeps): 
     context.log(`启动时没有清除不再使用的 Agent 头像：${String(error)}`),
   )
   return {
-    features: () => ({ customAgents: true, agentWorkComputer: true, agentMentions: true, agentMentionLookup: true }) satisfies HostFeatures,
+    features: () =>
+      ({
+        customAgents: true,
+        agentWorkComputer: true,
+        agentMentions: true,
+        agentMentionLookup: true,
+        agentDelivery: true,
+        sourceReplies: true,
+        larkConversations: true,
+      }) satisfies HostFeatures,
     async route({ req, res, caller, path, method }) {
-      if (path !== '/link/api/custom-agents' && !path.startsWith('/link/api/custom-agents/')) return false
+      const delivery = path === DELIVERIES || path.startsWith(DELIVERIES + '/')
+      if (!delivery && path !== '/link/api/custom-agents' && !path.startsWith('/link/api/custom-agents/')) return false
       const actor = deps.access(caller, method !== 'GET')
+      /** `?receipt=reference` answers only the delivery evidence, and any failure as one code a paired computer can act on. */
+      const send = async (device: DeviceCaller, source: string | undefined) => {
+        const body = await jsonBody(req, CONFIG_BODY_LIMIT)
+        const reference = new URL(req.url ?? '/', 'http://latch.invalid').searchParams.get('receipt') === 'reference'
+        const reader = reference ? deps.access(device, false) : undefined
+        try {
+          const mention = await deps.mentions().send(device, source, body, undefined, res)
+          reader?.authorize()
+          json(res, reference ? mentionReference(mention) : mention)
+        } catch (cause) {
+          if (!reference) throw cause
+          const status = cause instanceof AppError ? cause.status : cause instanceof z.ZodError ? 400 : 500
+          const expired = cause instanceof AppError && cause.code === 'agent-mention-expired'
+          throw new AppError(status, expired ? 'agent-mention-expired' : 'agent-mention-unavailable', '工作电脑未返回可用回执。')
+        }
+      }
+      if (delivery) {
+        context.requireDevice(caller)
+        res.setHeader('cache-control', 'no-store')
+        const receipt = method === 'GET' && DELIVERY_RECEIPT.exec(path)
+        if (receipt) json(res, mentionReference(await deps.mentions().deliveryByRequest(caller, receipt[1]!)))
+        else if (path === DELIVERIES && method === 'POST') await send(caller, undefined)
+        else throw new AppError(404, 'not-found', '接口不存在。')
+        return true
+      }
       const receipt = method === 'GET' && MENTION_RECEIPT.exec(path)
       if (receipt) {
         context.requireDevice(caller)
@@ -176,21 +235,8 @@ export function createAgentRoutes(context: RouteContext, deps: AgentRouteDeps): 
         context.requireDevice(caller)
         res.setHeader('cache-control', 'no-store')
         if (method === 'GET') json(res, { mentions: await deps.mentions().list(caller, mentions[1]!) })
-        else if (method === 'POST') {
-          const body = await jsonBody(req, CONFIG_BODY_LIMIT)
-          const reference = new URL(req.url ?? '/', 'http://latch.invalid').searchParams.get('receipt') === 'reference'
-          const reader = reference ? deps.access(caller, false) : undefined
-          try {
-            const mention = await deps.mentions().send(caller, mentions[1]!, body, undefined, res)
-            reader?.authorize()
-            json(res, reference ? mentionReference(mention) : mention)
-          } catch (cause) {
-            if (!reference) throw cause
-            const status = cause instanceof AppError ? cause.status : cause instanceof z.ZodError ? 400 : 500
-            const expired = cause instanceof AppError && cause.code === 'agent-mention-expired'
-            throw new AppError(status, expired ? 'agent-mention-expired' : 'agent-mention-unavailable', '工作电脑未返回可用回执。')
-          }
-        } else throw new AppError(404, 'not-found', '接口不存在。')
+        else if (method === 'POST') await send(caller, mentions[1]!)
+        else throw new AppError(404, 'not-found', '接口不存在。')
         return true
       }
       const checkWorkComputer = (body: unknown) => {
@@ -208,10 +254,7 @@ export function createAgentRoutes(context: RouteContext, deps: AgentRouteDeps): 
       }
       /** A change to what an agent's sessions and automations receive. */
       const edit = async <T>(owner: string, save: (pauseForMove: () => Promise<void>) => Promise<AgentMutation<T>>, code = 200) =>
-        reply(
-          await deps.automations().edit(owner === GENERAL_AGENT_ID ? undefined : owner, actor, save, () => agents.definitionHash(owner)),
-          code,
-        )
+        reply(await deps.automations().edit(owner, actor, save, () => agents.definitionHash(owner)), code)
       /** As `edit`, without the answer: the caller answers once the pictures on disk match. */
       const saveAvatar = <T>(owner: string, save: () => Promise<AgentMutation<T>>) =>
         deps.automations().edit(owner, actor, save, () => agents.definitionHash(owner))
@@ -220,8 +263,14 @@ export function createAgentRoutes(context: RouteContext, deps: AgentRouteDeps): 
         if (method === 'GET') {
           const tasks = await deps.sessions()
           actor.authorize()
+          const general = agents.general()
+          const generalList = general && { ...general }
+          if (generalList) delete generalList.ownSkills
           const list: CustomAgentList = {
-            general: { ...agents.general(), memoryCount: agents.memories(GENERAL_AGENT_ID).length },
+            // Apart from the list and from its cap, so older pages keep reading it where it exists.
+            ...(generalList
+              ? { general: { ...generalList, id: GENERAL_AGENT_ID, memoryCount: agents.memories(GENERAL_AGENT_ID).length } }
+              : {}),
             agents: agents.list().map(agent => plans.summary(agent, tasks)),
             plugins: deps.plugins(),
           }
@@ -229,7 +278,7 @@ export function createAgentRoutes(context: RouteContext, deps: AgentRouteDeps): 
           return true
         }
         if (method === 'POST') {
-          const body = await jsonBody(req, CONFIG_BODY_LIMIT)
+          const body = await jsonBody(req, AGENT_DEFINITION_BYTES)
           checkWorkComputer(body)
           reply(await agents.create(body as Parameters<CustomAgents['create']>[0], actor), 201)
           return true
@@ -242,8 +291,14 @@ export function createAgentRoutes(context: RouteContext, deps: AgentRouteDeps): 
         const hash = picture[1]!
         // Only what an Agent shows now, and only to a device that may read Agents (the access above).
         if (!agents.avatarImages().has(hash)) throw new AppError(404, 'agent-avatar-missing', '找不到这张头像。')
+        const tag = `"${hash.slice(0, 32)}"`
         const bytes = await (await images()).read(hash)
         actor.authorize()
+        if (req.headers['if-none-match'] === tag) {
+          res.writeHead(304, { etag: tag, 'cache-control': 'private, no-store' })
+          res.end()
+          return true
+        }
         // Always the Host's own PNG, said as such; never guessed from the bytes, never run as a page.
         res.writeHead(200, {
           'content-type': 'image/png',
@@ -253,6 +308,7 @@ export function createAgentRoutes(context: RouteContext, deps: AgentRouteDeps): 
           'content-security-policy': "sandbox; default-src 'none'",
           'cross-origin-resource-policy': 'same-origin',
           'cache-control': 'private, no-store',
+          etag: tag,
         })
         res.end(bytes)
         return true
@@ -575,36 +631,37 @@ export function createAgentRoutes(context: RouteContext, deps: AgentRouteDeps): 
         return true
       }
       if (method === 'GET') {
-        if (general) {
-          const detail: GeneralAgentDetail = {
-            general: agents.general(),
-            memories: agents.memories(GENERAL_AGENT_ID),
-            memoryChanges: agents.memoryChanges(GENERAL_AGENT_ID),
-          }
-          json(res, detail)
-          return true
-        }
         const tasks = await deps.sessions()
         actor.authorize()
-        const agent = agents.get(id),
-          { instructions, skills, tools, createdAt, updatedAt } = agent
-        const detail: CustomAgentDetail = {
-          agent: { ...plans.summary(agent, tasks), instructions, skills, ...(tools ? { tools } : {}), createdAt, updatedAt },
+        const agent = agents.record(id),
+          { instructions, skills, ownSkills, tools, createdAt, updatedAt } = agent
+        const detail: CustomAgentDetail & Partial<GeneralAgentDetail> = {
+          agent: {
+            ...plans.summary(agent, tasks),
+            instructions,
+            skills,
+            ...(ownSkills?.length ? { ownSkills } : {}),
+            ...(tools ? { tools } : {}),
+            createdAt,
+            updatedAt,
+          },
+          // The same record where an older page reads it; its chat records no `agent`, so it has no sessions of its own there.
+          ...(general ? { general: { ...agent, id: GENERAL_AGENT_ID } } : {}),
           memories: agents.memories(id),
           memoryChanges: agents.memoryChanges(id),
           sessions: tasks.filter(task => task.agent?.customAgentId === id),
         }
         json(res, detail)
       } else if (method === 'PATCH') {
-        const body = await jsonBody(req, CONFIG_BODY_LIMIT)
-        if (general) await edit(id, () => agents.patchGeneral(body as Parameters<CustomAgents['patchGeneral']>[0], actor))
-        else {
-          checkWorkComputer(body)
-          await edit(id, pauseForMove => agents.patch(id, body as Parameters<CustomAgents['patch']>[1], actor, pauseForMove))
-          // A face chosen in a picture's place leaves that picture unused.
-          sweepAvatars()
-        }
-      } else if (method === 'DELETE' && !general) {
+        const body = await jsonBody(req, AGENT_DEFINITION_BYTES)
+        checkWorkComputer(body)
+        // The 通用 patch an older page sends: its Harness may only repeat the Agent's own, and it no longer takes
+        // 「every enabled skill」 by leaving the skills out.
+        const patch = general ? generalPatch(body, agents.record(GENERAL_AGENT_ID)) : body
+        await edit(id, pauseForMove => agents.patch(id, patch as Parameters<CustomAgents['patch']>[1], actor, pauseForMove))
+        // A face chosen in a picture's place leaves that picture unused.
+        sweepAvatars()
+      } else if (method === 'DELETE') {
         const { requestId, folder, seen } = agentDeletion.parse(await jsonBody(req, CONFIG_BODY_LIMIT))
         // A home being exported is not removed under that export: nothing happens, the Agent included.
         if (folder === 'delete') deps.folders.assertIdle(id)

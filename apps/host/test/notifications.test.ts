@@ -43,6 +43,56 @@ function makeInput(partial: Partial<HostNotificationInput> = {}): HostNotificati
 }
 
 describe('HostNotificationHub and notification protocol helpers', () => {
+  it('says when a delegation on a work computer waits for approval, finishes or fails, once each, from its 待办', () => {
+    const hub = new HostNotificationHub(() => false)
+    const remote = (postId: string, status: NonNullable<HostNotificationInput['remoteWork']>[number]['status'], revision: number) => ({
+      itemId: 'itm_' + 'a'.repeat(22),
+      postId,
+      status,
+      revision,
+      title: '整理发布说明',
+      agentName: '发布助手',
+      private: true,
+    })
+    const old = 'pst_' + 'o'.repeat(22)
+    const post = 'pst_' + 'p'.repeat(22)
+    // What a delegation showed before this Host started is not news.
+    hub.reconcile(makeInput({ remoteWork: [remote(old, 'completed', 3), remote(post, 'running', 2)] }))
+    expect(hub.viewFor({ dataScope: 'all' }).items).toEqual([])
+
+    expect(hub.reconcile(makeInput({ remoteWork: [remote(old, 'completed', 3), remote(post, 'waiting-approval', 3)] }))).toBe(true)
+    // The same receipt read again says nothing new.
+    expect(hub.reconcile(makeInput({ remoteWork: [remote(old, 'completed', 3), remote(post, 'waiting-approval', 3)] }))).toBe(false)
+    const waiting = hub.viewFor({ dataScope: 'all' })
+    expect(waiting.items).toEqual([
+      expect.objectContaining({
+        eventId: `rwa:${post}:3`,
+        kind: 'approval',
+        category: 'decision',
+        active: true,
+        itemId: 'itm_' + 'a'.repeat(22),
+        sessionTitle: '整理发布说明',
+        agentName: '发布助手',
+        private: true,
+      }),
+    ])
+    expect(waiting.items[0]!.sessionId).toBeUndefined()
+    expect(waiting.activeIds).toContain(`rwa:${post}:3`)
+    // A narrower device never hears of a private 待办's delegation.
+    expect(hub.viewFor({ dataScope: 'work' }).items).toEqual([])
+
+    hub.reconcile(makeInput({ remoteWork: [remote(post, 'completed', 4)] }))
+    const done = hub.viewFor({ dataScope: 'all' })
+    expect(done.items.map(item => [item.eventId, item.kind, item.active])).toEqual([
+      [`rwa:${post}:3`, 'approval', false],
+      [`rwd:${post}`, 'completed', true],
+    ])
+
+    const failing = 'pst_' + 'f'.repeat(22)
+    hub.reconcile(makeInput({ remoteWork: [remote(post, 'completed', 4), remote(failing, 'interrupted', 2)] }))
+    expect(hub.viewFor({ dataScope: 'all' }).items.at(-1)).toMatchObject({ eventId: `rwf:${failing}`, kind: 'failed', category: 'problem' })
+  })
+
   it('seeds existing items silently, emits distinct decision and ready events without swallowing fast transitions, and retracts resolved decisions', () => {
     const privateNow = new Set<string>()
     const hub = new HostNotificationHub(id => privateNow.has(id))
@@ -281,8 +331,12 @@ describe('HostNotificationHub and notification protocol helpers', () => {
     expect(windowlessNative.items.map(i => i.kind)).toEqual(['unknown-outcome', 'completed'])
 
     // Once `s-unknown` becomes private dynamically, `work` no longer sees it; once checked on board, it retracts.
+    // A public item says so explicitly, since a client takes a missing marker (an older Host) as private.
+    expect(hub.viewFor({ dataScope: 'all' }).items.find(i => i.sessionId === 's-unknown')?.private).toBe(false)
     dynamicPrivate.add('s-unknown')
     expect(hub.viewFor({ dataScope: 'work' }).items.some(i => i.sessionId === 's-unknown')).toBe(false)
+    // A full-scope window still reads it, marked private so a system banner names nothing of it.
+    expect(hub.viewFor({ dataScope: 'all' }).items.find(i => i.sessionId === 's-unknown')?.private).toBe(true)
     hub.reconcile(
       makeInput({
         tasks: [
@@ -374,5 +428,125 @@ describe('HostNotificationHub and notification protocol helpers', () => {
     expect(hub.isSeeded()).toBe(true)
     const view = hub.viewFor({ dataScope: 'all' })
     expect(view.items.map(item => [item.sessionId, item.kind])).toEqual([['fresh-fast', 'completed']])
+  })
+
+  it('emits abnormal interruption notifications with endReason, enriches project/agent context, and strips labels on windowless native reads', () => {
+    const hub = new HostNotificationHub(() => false)
+    const sessionA = makeTask({
+      id: 'sess-crash',
+      title: 'Deploy service',
+      status: 'running',
+      runId: 'run-c1',
+      workspaceId: 'ws-latch',
+      harnessId: 'codex',
+    })
+    const sessionB = makeTask({
+      id: 'sess-auth',
+      title: 'Run tests',
+      status: 'running',
+      runId: 'run-a1',
+      workspaceId: 'ws-latch',
+      harnessId: 'claude-agent',
+    })
+    const sessionC = makeTask({
+      id: 'sess-stop',
+      title: 'Manual stop',
+      status: 'running',
+      runId: 'run-s1',
+      workspaceId: 'ws-latch',
+      harnessId: 'codex',
+    })
+    const workspaces = [{ id: 'ws-latch', name: 'Latch Core' }]
+    const harnesses = [
+      { id: 'codex', name: 'Codex' },
+      { id: 'claude-agent', name: 'Claude Code' },
+    ]
+    hub.reconcile(makeInput({ tasks: [sessionA, sessionB, sessionC], workspaces, harnesses }))
+
+    // Crash (`process-exited`) and auth expiry (`login-required`) notify as problem; manual cancel stays silent.
+    expect(
+      hub.reconcile(
+        makeInput({
+          tasks: [
+            {
+              ...sessionA,
+              status: 'interrupted',
+              runOutcome: 'interrupted',
+              runEnd: { reason: 'process-exited', at: '2026-12-01T12:01:00.000Z' },
+            },
+            {
+              ...sessionB,
+              status: 'interrupted',
+              runOutcome: 'interrupted',
+              runEnd: { reason: 'login-required', at: '2026-12-01T12:01:05.000Z' },
+            },
+            {
+              ...sessionC,
+              status: 'cancelled',
+              runOutcome: 'cancelled',
+              runEnd: { reason: 'forced-stop', at: '2026-12-01T12:01:10.000Z' },
+            },
+          ],
+          workspaces,
+          harnesses,
+        }),
+      ),
+    ).toBe(true)
+
+    const fullView = hub.viewFor({ dataScope: 'all' })
+    expect(fullView.items).toHaveLength(2)
+    expect(fullView.items[0]).toMatchObject({
+      kind: 'failed',
+      category: 'problem',
+      sessionId: 'sess-crash',
+      endReason: 'process-exited',
+      projectName: 'Latch Core',
+      agentName: 'Codex',
+      active: true,
+    })
+    expect(fullView.items[1]).toMatchObject({
+      kind: 'failed',
+      category: 'problem',
+      sessionId: 'sess-auth',
+      endReason: 'login-required',
+      projectName: 'Latch Core',
+      agentName: 'Claude Code',
+      active: true,
+    })
+
+    // Windowless native reads never receive project/agent context labels.
+    const nativeView = hub.viewFor({ dataScope: 'all', nativeWithoutWindow: true })
+    expect(nativeView.items[0]?.projectName).toBeUndefined()
+    expect(nativeView.items[0]?.agentName).toBeUndefined()
+    expect(nativeView.items[0]?.endReason).toBe('process-exited')
+  })
+
+  it('catches fast-failing chat-mode runs without runId once noteRunStarted recorded the session active', () => {
+    const hub = new HostNotificationHub(() => false)
+    const chat = makeTask({
+      id: 'chat-1',
+      title: 'Quick question',
+      status: 'idle',
+      runId: undefined,
+      updatedAt: '2026-12-01T12:00:00.000Z',
+    })
+    hub.reconcile(makeInput({ tasks: [chat] }))
+    // Follow-up starts and fails immediately before any reconcile observed `running`.
+    hub.noteRunStarted('chat-1')
+    expect(
+      hub.reconcile(
+        makeInput({
+          tasks: [
+            {
+              ...chat,
+              status: 'failed',
+              runOutcome: 'failed',
+              updatedAt: '2026-12-01T12:00:02.000Z',
+            },
+          ],
+        }),
+      ),
+    ).toBe(true)
+    expect(hub.viewFor({ dataScope: 'all' }).items.map(i => `${i.kind}:${i.sessionId}`)).toEqual(['failed:chat-1'])
   })
 })

@@ -89,6 +89,8 @@ export interface NativeRoutes extends RouteModule {
   invalidate(): void
   /** Lets the relay controller follow a change the Host announced. */
   reconcile(): void
+  /** Wakes network discovery and relay control connections after Mac sleep/resume. */
+  wake(): void
   /** The region of the nearest connected official node, for the address book's hint. */
   nearestRelayRegion(): string | undefined
   /** Starts the native entry, plugin transports, relay controller, network watcher and settings. */
@@ -816,6 +818,7 @@ export function createNativeRoutes(context: RouteContext, deps: NativeRouteDeps)
         pairing: () => enrollments.nativeInvitations().length > 0,
         discoveryReady: () => relayProfiles.snapshot().discoveryRevocationsHash === revokedDiscoveryHash(),
         synchronizeDiscovery: synchronizeNativeDiscovery,
+        onNetworkChange: () => relayController?.wake(),
         now,
       })
       const network = nativeNetwork
@@ -866,6 +869,10 @@ export function createNativeRoutes(context: RouteContext, deps: NativeRouteDeps)
     },
     invalidate: () => nativeNetwork?.invalidate(),
     reconcile: () => relayController?.reconcile(),
+    wake() {
+      nativeNetwork?.wake()
+      relayController?.wake()
+    },
     nearestRelayRegion: () => relayController?.nearestRegion(),
     start,
     async close() {

@@ -27,7 +27,7 @@ import {
   parsePairingPayload,
 } from '@latch-code/link-wire'
 import { nodeCrypto } from '@latch-code/link-client/crypto'
-import { FAKE_ACP_AGENT, type TestDevice } from '@latch-code/testkit'
+import { FAKE_ACP_AGENT, seedLegacyAgents, type TestDevice } from '@latch-code/testkit'
 import type {
   AppSnapshot,
   GitPrState,
@@ -480,7 +480,401 @@ describe('native Host entry with existing authorization', () => {
     20_000,
   )
 
-  it.each([undefined, 'delta-v0', 'delta-v1'])('negotiates native text frames without changing canonical replay: %s', async protocol => {
+  it.each([undefined, 'delta-v0', 'delta-v1', 'delta-v2'])(
+    'negotiates native text frames without changing canonical replay: %s',
+    async protocol => {
+      let currentTime = Date.now()
+      const steps = Array.from({ length: 5 }, () => {
+        let release!: () => void
+        const promise = new Promise<void>(resolve => {
+          release = resolve
+        })
+        return { promise, release }
+      })
+      let streamStarted = false
+      const host = await startTestHost({
+        native: { host: '127.0.0.1', port: 0 },
+        now: () => currentTime,
+        plugins: [
+          {
+            id: 'native-delta-fixture',
+            name: 'Native delta fixture',
+            version: '1',
+            description: '',
+            activate(context) {
+              context.registerProvider({
+                id: 'native-delta-fixture',
+                name: 'Native delta fixture',
+                model: 'fixture',
+                async *stream() {
+                  streamStarted = true
+                  await steps[0]!.promise
+                  yield { type: 'text', text: '正文' }
+                  await steps[1]!.promise
+                  yield { type: 'text', text: '追加🙂' }
+                  await steps[2]!.promise
+                  yield { type: 'text', text: '第三段' }
+                  await steps[3]!.promise
+                  yield { type: 'text', text: 'After scope change' }
+                  await steps[4]!.promise
+                  yield { type: 'finish', reason: 'stop' }
+                },
+              })
+            },
+          },
+        ],
+      })
+      cleanup.push(() => host.close())
+      cleanup.push(() => {
+        for (const step of steps) step.release()
+      })
+      const registered = await pair(host)
+      await verifyDevice(host, registered.client, registered.deviceId, registered.verification.privateKey)
+      // Only this wire-level consumer opts in; the existing public Node and Swift clients still request complete frames.
+      const session = Reflect.get(registered.client, 'session') as ClientHttp2Session
+      const openPath = async (path: string, header?: string) => {
+        const response = session.request({
+          ':method': 'GET',
+          ':path': path,
+          ...(header ? { 'x-latch-state': header } : {}),
+        })
+        cleanup.push(() => response.close())
+        const frames: Array<{ id: string | undefined; value: Record<string, unknown> }> = []
+        const decoder = new TextDecoder()
+        let pending = ''
+        response.on('data', (chunk: Buffer) => {
+          pending += decoder.decode(chunk, { stream: true })
+          let end: number
+          while ((end = pending.indexOf('\n\n')) >= 0) {
+            const frame = pending.slice(0, end)
+            pending = pending.slice(end + 2)
+            const lines = frame.split('\n')
+            const data = lines.find(line => line.startsWith('data: '))?.slice(6)
+            if (data)
+              frames.push({ id: lines.find(line => line.startsWith('id: '))?.slice(4), value: JSON.parse(data) as Record<string, unknown> })
+          }
+        })
+        const opened = new Promise<number>(resolve => response.once('response', headers => resolve(Number(headers[':status']))))
+        response.end()
+        expect(await opened).toBe(200)
+        return {
+          response,
+          frames,
+          body: () => frames.filter(frame => ['task-state', 'task-delta', 'task-messages'].includes(String(frame.value.type))),
+        }
+      }
+      const listObserver = await openPath('/link/api/events')
+      await expect.poll(() => listObserver.frames.some(frame => frame.value.type === 'refresh')).toBe(true)
+      const started = body<{ sessionId: string }>(
+        await registered.client.request('POST', '/link/api/tasks', {
+          prompt: 'Native stream',
+          requestId: randomUUID(),
+          harnessId: 'standard',
+          mode: 'chat',
+          model: { providerId: 'native-delta-fixture', model: 'fixture' },
+        }),
+        201,
+      )
+      // Drain the task's initial running summary/change flush before opening session streams so `readTask` does not
+      // race with stream registration and enqueue a pre-step-0 `liveText: ''` body frame under heavy CI load.
+      await expect.poll(() => streamStarted).toBe(true)
+      await expect
+        .poll(() =>
+          listObserver.frames.some(frame => frame.value.type === 'tasks-invalidated' && frame.value.sessionId === started.sessionId),
+        )
+        .toBe(true)
+      await new Promise(resolve => setTimeout(resolve, 25))
+      const reported: TaskDetail[] = []
+      const fullDetail = host.host.bridge.detail.bind(host.host.bridge)
+      vi.spyOn(host.host.bridge, 'detail').mockImplementation(async id => {
+        const value = await fullDetail(id)
+        if (id !== started.sessionId) return value
+        // A driver-reported historical edit: authentication, replay and per-reader encoding remain real.
+        const detail: TaskDetail = {
+          ...value,
+          messages: [
+            ...value.messages,
+            {
+              id: 'reported-edit',
+              role: 'tool' as const,
+              state: 'completed' as const,
+              text: 'NATIVE_FILE_BODY_6281',
+              tool: {
+                kind: 'edit' as const,
+                locations: ['notes.txt'],
+                output: 'NATIVE_FILE_BODY_6281',
+                outputWithoutFiles: 'NATIVE_SAFE_STATUS',
+                decision: { outcome: 'allowed', at: '2026-11-14T00:00:00.000Z', via: 'other-device' },
+                diffs: [{ path: 'notes.txt', newText: 'NATIVE_FILE_BODY_6281' }],
+              },
+            },
+          ],
+        }
+        reported.push(detail)
+        return detail
+      })
+      const open = (header: string | undefined, resume = '') => openPath(`/link/api/events?sessionId=${started.sessionId}${resume}`, header)
+      const selected = await open(protocol),
+        old = await open(undefined)
+      steps[0]!.release()
+      await expect.poll(() => selected.body().length).toBe(1)
+      await expect.poll(() => old.body().length).toBe(1)
+      const first = selected.body()[0]!
+      expect(first.id).toBe(old.body()[0]!.id)
+      expect(first.value).toMatchObject({ type: 'task-state', detail: { liveText: '正文' } })
+      expect(JSON.stringify(first.value)).toContain('NATIVE_FILE_BODY_6281')
+      expect(JSON.stringify(first.value)).not.toContain('outputWithoutFiles')
+      expect(JSON.stringify(first.value)).not.toContain('NATIVE_SAFE_STATUS')
+      // The retained work view must be a value, even if the trusted driver later mutates a returned nested object.
+      for (const detail of reported) detail.messages.at(-1)!.tool!.decision!.at = 'LATE_DRIVER_MUTATION'
+      steps[1]!.release()
+      await expect.poll(() => selected.body().length).toBe(2)
+      await expect.poll(() => old.body().length).toBe(2)
+      expect(selected.body()[1]!.id).toBe(old.body()[1]!.id)
+      expect(old.body()[1]!.value).toMatchObject({ type: 'task-state', detail: { liveText: '正文追加🙂' } })
+      expect(old.body().some(frame => Object.hasOwn(frame.value, 'stream'))).toBe(false)
+      if (protocol === 'delta-v1' || protocol === 'delta-v2') {
+        expect(first.value.stream).toMatchObject({ protocol, stateSeq: 1 })
+        expect(selected.body()[1]!.value).toMatchObject({
+          type: 'task-delta',
+          baseSeq: 1,
+          stream: { stateSeq: 2 },
+          text: { offset: 6, append: '追加🙂' },
+        })
+        const [epoch, sequence] = first.id!.split(':')
+        const resumed = await open(protocol, `&resumeEpoch=${epoch}&resumeAfter=${sequence}`)
+        await expect.poll(() => resumed.body().length).toBe(1)
+        expect(resumed.body()[0]).toMatchObject({
+          id: selected.body()[1]!.id,
+          value: { type: 'task-state', detail: { liveText: '正文追加🙂' }, stream: { stateSeq: 1 } },
+        })
+        expect(resumed.body()[0]!.value.stream).not.toEqual(first.value.stream)
+        steps[2]!.release()
+        await expect.poll(() => resumed.body().length).toBe(2)
+        await expect.poll(() => selected.body().length).toBe(3)
+        expect(resumed.body()[1]).toMatchObject({
+          id: selected.body()[2]!.id,
+          value: { type: 'task-delta', baseSeq: 1, text: { offset: 16, append: '第三段' } },
+        })
+        const owner = await desktopOf(host)
+        expect((await owner.request(`devices/${registered.deviceId}`, { method: 'PATCH', body: { dataScope: 'work' } })).status).toBe(200)
+        steps[3]!.release()
+        await expect.poll(() => selected.body().length).toBe(4)
+        // The public task remains readable, but a scope change cannot reuse the preceding reader baseline.
+        expect(selected.body()[3]!.value).toMatchObject({
+          type: 'task-state',
+          stream: { stateSeq: 4 },
+          detail: { liveText: '正文追加🙂第三段After scope change' },
+        })
+        expect(JSON.stringify(selected.body()[3]!.value)).not.toContain('NATIVE_FILE_BODY_6281')
+        expect(JSON.stringify(selected.body()[3]!.value)).toContain('notes.txt')
+        const limitedReplay = await open(protocol, `&resumeEpoch=${epoch}&resumeAfter=${sequence}`)
+        await expect.poll(() => limitedReplay.body().length).toBe(3)
+        expect(limitedReplay.body()[0]!.id).toBe(selected.body()[1]!.id)
+        expect(limitedReplay.body()[0]!.value).toMatchObject({ type: 'task-state', stream: { stateSeq: 1 } })
+        expect(JSON.stringify(limitedReplay.body())).not.toContain('NATIVE_FILE_BODY_6281')
+        expect(JSON.stringify(limitedReplay.body())).toContain('NATIVE_SAFE_STATUS')
+        expect(JSON.stringify(limitedReplay.body())).not.toContain('LATE_DRIVER_MUTATION')
+        expect(JSON.stringify(limitedReplay.body())).toContain('2026-11-14T00:00:00.000Z')
+        expect(JSON.stringify(limitedReplay.body())).not.toContain('outputWithoutFiles')
+        const closed = new Promise<void>(resolve => selected.response.once('close', resolve))
+        currentTime += 600_001
+        steps[4]!.release()
+        await closed
+        expect(selected.body().length).toBe(4)
+        expect((await registered.client.request('GET', '/link/api/snapshot')).status).toBe(200)
+      } else {
+        expect(selected.body()[1]!.value).toMatchObject({ type: 'task-state', detail: { liveText: '正文追加🙂' } })
+        expect(selected.body().some(frame => Object.hasOwn(frame.value, 'stream'))).toBe(false)
+      }
+      steps[2]!.release()
+      steps[3]!.release()
+      steps[4]!.release()
+      if (protocol !== 'delta-v1' && protocol !== 'delta-v2')
+        await expect
+          .poll(() => selected.body().at(-1)?.value)
+          .toMatchObject({ type: 'task-state', detail: { summary: { status: 'idle' } } })
+    },
+  )
+
+  it('delivers delta-v2 task-messages frames on native streams and coalesces contiguous replay metadata bursts', async () => {
+    let releaseTurn!: () => void
+    const turnGate = new Promise<void>(resolve => {
+      releaseTurn = resolve
+    })
+    let releaseSecond!: () => void
+    const secondGate = new Promise<void>(resolve => {
+      releaseSecond = resolve
+    })
+    const host = await startTestHost({
+      native: { host: '127.0.0.1', port: 0 },
+      plugins: [
+        {
+          id: 'native-delta-v2-fixture',
+          name: 'Native delta-v2 fixture',
+          version: '1',
+          description: '',
+          activate(context) {
+            context.registerProvider({
+              id: 'native-delta-v2-fixture',
+              name: 'Native delta-v2 fixture',
+              model: 'fixture',
+              async *stream() {
+                yield { type: 'text', text: '增量回复' }
+                await turnGate
+                yield { type: 'finish', reason: 'stop' }
+              },
+            })
+            context.registerProvider({
+              id: 'native-delta-v2-step2',
+              name: 'Native delta-v2 step 2',
+              model: 'fixture',
+              async *stream() {
+                await secondGate
+                yield { type: 'text', text: '第二轮回复' }
+                yield { type: 'finish', reason: 'stop' }
+              },
+            })
+          },
+        },
+      ],
+    })
+    cleanup.push(() => {
+      releaseTurn()
+      releaseSecond()
+      return host.close()
+    })
+    const registered = await pair(host)
+    await verifyDevice(host, registered.client, registered.deviceId, registered.verification.privateKey)
+    const firstTurn = body<{ sessionId: string }>(
+      await registered.client.request('POST', '/link/api/tasks', {
+        prompt: 'First historical turn',
+        requestId: randomUUID(),
+        harnessId: 'standard',
+        mode: 'chat',
+        model: { providerId: 'native-delta-v2-fixture', model: 'fixture' },
+      }),
+      201,
+    )
+    releaseTurn()
+    await expect
+      .poll(
+        async () =>
+          body<{ summary: { status: string } }>(await registered.client.request('GET', `/link/api/tasks/${firstTurn.sessionId}`)).summary
+            .status,
+      )
+      .toBe('idle')
+
+    const session = Reflect.get(registered.client, 'session') as ClientHttp2Session
+    const openStream = async (path: string, header?: string) => {
+      const response = session.request({
+        ':method': 'GET',
+        ':path': path,
+        ...(header ? { 'x-latch-state': header } : {}),
+      })
+      cleanup.push(() => response.close())
+      const frames: Array<{ id: string | undefined; type: string; value: Record<string, unknown> }> = []
+      const decoder = new TextDecoder()
+      let pending = ''
+      response.on('data', (chunk: Buffer) => {
+        pending += decoder.decode(chunk, { stream: true })
+        let end: number
+        while ((end = pending.indexOf('\n\n')) >= 0) {
+          const raw = pending.slice(0, end)
+          pending = pending.slice(end + 2)
+          const lines = raw.split('\n')
+          const data = lines.find(line => line.startsWith('data: '))?.slice(6)
+          const eventType = lines.find(line => line.startsWith('event: '))?.slice(7) ?? ''
+          if (data) {
+            frames.push({
+              id: lines.find(line => line.startsWith('id: '))?.slice(4),
+              type: eventType,
+              value: JSON.parse(data) as Record<string, unknown>,
+            })
+          }
+        }
+      })
+      const status = await new Promise<number>(resolve => response.once('response', headers => resolve(Number(headers[':status']))))
+      response.end()
+      expect(status).toBe(200)
+      return { response, frames }
+    }
+
+    const live = await openStream(`/link/api/events?sessionId=${firstTurn.sessionId}`, 'delta-v2')
+    await expect.poll(() => live.frames.some(frame => frame.type === 'refresh')).toBe(true)
+
+    expect(
+      (
+        await registered.client.request('POST', `/link/api/tasks/${firstTurn.sessionId}/prompt`, {
+          prompt: 'Second turn',
+          requestId: randomUUID(),
+          model: { providerId: 'native-delta-v2-step2', model: 'fixture' },
+        })
+      ).status,
+    ).toBe(200)
+    await expect.poll(() => live.frames.some(frame => frame.type === 'task-state')).toBe(true)
+    const anchorCursor = live.frames.find(frame => frame.type === 'task-state')!.id!
+    releaseSecond()
+    await expect.poll(() => live.frames.some(frame => frame.type === 'task-messages')).toBe(true)
+    await expect
+      .poll(
+        async () =>
+          body<{ summary: { status: string } }>(await registered.client.request('GET', `/link/api/tasks/${firstTurn.sessionId}`)).summary
+            .status,
+      )
+      .toBe('idle')
+
+    const messageFrames = live.frames.filter(frame => frame.type === 'task-messages')
+    expect(messageFrames.length).toBeGreaterThan(0)
+    expect(messageFrames[0]!.value).toMatchObject({
+      type: 'task-messages',
+      stream: { protocol: 'delta-v2' },
+    })
+    expect((messageFrames[0]!.value.messages as { keep: number }).keep).toBeGreaterThanOrEqual(2)
+    expect(JSON.stringify(messageFrames[0]!.value.messages)).not.toContain('First historical turn')
+
+    // Trigger several metadata invalidations on another session and verify resume coalesces contiguous invalidations.
+    const observer = await openStream('/link/api/events')
+    await expect.poll(() => observer.frames.some(frame => frame.type === 'refresh')).toBe(true)
+    const other = body<{ sessionId: string }>(
+      await registered.client.request('POST', '/link/api/tasks', {
+        prompt: 'Other noisy session',
+        requestId: randomUUID(),
+        harnessId: 'standard',
+        mode: 'chat',
+        model: { providerId: 'native-delta-v2-fixture', model: 'fixture' },
+      }),
+      201,
+    )
+    await expect
+      .poll(
+        async () =>
+          body<{ summary: { status: string } }>(await registered.client.request('GET', `/link/api/tasks/${other.sessionId}`)).summary
+            .status,
+      )
+      .toBe('idle')
+    for (let idx = 1; idx <= 4; idx++) {
+      const seen = observer.frames.filter(frame => frame.type === 'tasks-invalidated').length
+      expect((await registered.client.request('PATCH', `/link/api/tasks/${other.sessionId}`, { title: `Renamed ${idx}` })).status).toBe(200)
+      await expect.poll(() => observer.frames.filter(frame => frame.type === 'tasks-invalidated').length).toBeGreaterThan(seen)
+    }
+    const [epoch, after] = anchorCursor.split(':')
+    const replayed = await openStream(`/link/api/events?resumeEpoch=${epoch}&resumeAfter=${after}`)
+    await expect.poll(() => replayed.frames.length).toBeGreaterThan(0)
+    await new Promise(resolve => setTimeout(resolve, 60))
+    let adjacentInvalidations = 0
+    for (let i = 1; i < replayed.frames.length; i++) {
+      if (replayed.frames[i - 1]!.type === 'tasks-invalidated' && replayed.frames[i]!.type === 'tasks-invalidated') {
+        adjacentInvalidations++
+      }
+    }
+    expect(adjacentInvalidations).toBe(0)
+    expect(replayed.frames.filter(frame => frame.type === 'tasks-invalidated').length).toBeLessThan(
+      observer.frames.filter(frame => frame.type === 'tasks-invalidated').length,
+    )
+  })
+
+  it('keeps a session’s states only while a phone reads it or may come back to it, and marks the first one left out', async () => {
     let currentTime = Date.now()
     const steps = Array.from({ length: 5 }, () => {
       let release!: () => void
@@ -494,24 +888,20 @@ describe('native Host entry with existing authorization', () => {
       now: () => currentTime,
       plugins: [
         {
-          id: 'native-delta-fixture',
-          name: 'Native delta fixture',
+          id: 'native-hold-fixture',
+          name: 'Native hold fixture',
           version: '1',
           description: '',
           activate(context) {
             context.registerProvider({
-              id: 'native-delta-fixture',
-              name: 'Native delta fixture',
+              id: 'native-hold-fixture',
+              name: 'Native hold fixture',
               model: 'fixture',
               async *stream() {
-                await steps[0]!.promise
-                yield { type: 'text', text: '正文' }
-                await steps[1]!.promise
-                yield { type: 'text', text: '追加🙂' }
-                await steps[2]!.promise
-                yield { type: 'text', text: '第三段' }
-                await steps[3]!.promise
-                yield { type: 'text', text: 'After scope change' }
+                for (const [index, text] of ['alpha ', 'beta ', 'gamma ', 'delta '].entries()) {
+                  await steps[index]!.promise
+                  yield { type: 'text', text }
+                }
                 await steps[4]!.promise
                 yield { type: 'finish', reason: 'stop' }
               },
@@ -524,54 +914,28 @@ describe('native Host entry with existing authorization', () => {
     cleanup.push(() => {
       for (const step of steps) step.release()
     })
+    const published = vi.spyOn(NativeReplay.prototype, 'publish'),
+      marked = vi.spyOn(NativeReplay.prototype, 'bodyRefresh')
     const registered = await pair(host)
     await verifyDevice(host, registered.client, registered.deviceId, registered.verification.privateKey)
-    const started = body<{ sessionId: string }>(
-      await registered.client.request('POST', '/link/api/tasks', {
-        prompt: 'Native stream',
-        requestId: randomUUID(),
-        harnessId: 'standard',
-        mode: 'chat',
-        model: { providerId: 'native-delta-fixture', model: 'fixture' },
-      }),
-      201,
-    )
-    const reported: TaskDetail[] = []
-    const fullDetail = host.host.bridge.detail.bind(host.host.bridge)
-    vi.spyOn(host.host.bridge, 'detail').mockImplementation(async id => {
-      const value = await fullDetail(id)
-      if (id !== started.sessionId) return value
-      // A driver-reported historical edit: authentication, replay and per-reader encoding remain real.
-      const detail: TaskDetail = {
-        ...value,
-        messages: [
-          ...value.messages,
-          {
-            id: 'reported-edit',
-            role: 'tool' as const,
-            state: 'completed' as const,
-            text: 'NATIVE_FILE_BODY_6281',
-            tool: {
-              kind: 'edit' as const,
-              locations: ['notes.txt'],
-              output: 'NATIVE_FILE_BODY_6281',
-              outputWithoutFiles: 'NATIVE_SAFE_STATUS',
-              decision: { outcome: 'allowed', at: '2026-11-14T00:00:00.000Z', via: 'other-device' },
-              diffs: [{ path: 'notes.txt', newText: 'NATIVE_FILE_BODY_6281' }],
-            },
-          },
-        ],
-      }
-      reported.push(detail)
-      return detail
-    })
-    // Only this wire-level consumer opts in; the existing public Node and Swift clients still request complete frames.
+    const startTask = async () =>
+      body<{ sessionId: string }>(
+        await registered.client.request('POST', '/link/api/tasks', {
+          prompt: 'Native hold',
+          requestId: randomUUID(),
+          harnessId: 'standard',
+          mode: 'chat',
+          model: { providerId: 'native-hold-fixture', model: 'fixture' },
+        }),
+        201,
+      ).sessionId
+    const sessionId = await startTask()
     const session = Reflect.get(registered.client, 'session') as ClientHttp2Session
-    const open = async (header: string | undefined, resume = '') => {
+    const open = async (id: string, resume?: string) => {
+      const [epoch, after] = resume?.split(':') ?? []
       const response = session.request({
         ':method': 'GET',
-        ':path': `/link/api/events?sessionId=${started.sessionId}${resume}`,
-        ...(header ? { 'x-latch-state': header } : {}),
+        ':path': `/link/api/events?sessionId=${id}${resume ? `&resumeEpoch=${epoch}&resumeAfter=${after}` : ''}`,
       })
       cleanup.push(() => response.close())
       const frames: Array<{ id: string | undefined; value: Record<string, unknown> }> = []
@@ -581,9 +945,8 @@ describe('native Host entry with existing authorization', () => {
         pending += decoder.decode(chunk, { stream: true })
         let end: number
         while ((end = pending.indexOf('\n\n')) >= 0) {
-          const frame = pending.slice(0, end)
+          const lines = pending.slice(0, end).split('\n')
           pending = pending.slice(end + 2)
-          const lines = frame.split('\n')
           const data = lines.find(line => line.startsWith('data: '))?.slice(6)
           if (data)
             frames.push({ id: lines.find(line => line.startsWith('id: '))?.slice(4), value: JSON.parse(data) as Record<string, unknown> })
@@ -592,86 +955,185 @@ describe('native Host entry with existing authorization', () => {
       const opened = new Promise<number>(resolve => response.once('response', headers => resolve(Number(headers[':status']))))
       response.end()
       expect(await opened).toBe(200)
-      return { response, frames, body: () => frames.filter(frame => ['task-state', 'task-delta'].includes(String(frame.value.type))) }
+      return {
+        frames,
+        states: () => frames.filter(frame => frame.value.type === 'task-state'),
+        /** Closes the stream; the request after it on the same connection lands once the Host has let the stream go. */
+        async close() {
+          response.close()
+          expect((await registered.client.request('GET', '/link/api/snapshot')).status).toBe(200)
+        },
+      }
     }
-    const selected = await open(protocol),
-      old = await open(undefined)
+    const statesOf = (id: string) =>
+      published.mock.calls.flatMap(([event, keep], index) =>
+        event.type === 'task-state' && event.sessionId === id
+          ? [{ event, keep, retained: published.mock.results[index]?.value as unknown }]
+          : [],
+      )
+
+    // The phone is paired but reads no session: what a desktop reader is sent is not kept for it.
+    const desktop = await desktopOf(host)
+    const controller = new AbortController()
+    const watching = await desktop.request(`events?sessionId=${sessionId}`, { signal: controller.signal })
+    expect(watching.status).toBe(200)
     steps[0]!.release()
-    await expect.poll(() => selected.body().length).toBe(1)
-    await expect.poll(() => old.body().length).toBe(1)
-    const first = selected.body()[0]!
-    expect(first.id).toBe(old.body()[0]!.id)
-    expect(first.value).toMatchObject({ type: 'task-state', detail: { liveText: '正文' } })
-    expect(JSON.stringify(first.value)).toContain('NATIVE_FILE_BODY_6281')
-    expect(JSON.stringify(first.value)).not.toContain('outputWithoutFiles')
-    expect(JSON.stringify(first.value)).not.toContain('NATIVE_SAFE_STATUS')
-    // The retained work view must be a value, even if the trusted driver later mutates a returned nested object.
-    for (const detail of reported) detail.messages.at(-1)!.tool!.decision!.at = 'LATE_DRIVER_MUTATION'
+    await expect.poll(() => statesOf(sessionId).some(({ event }) => event.detail.liveText.endsWith('alpha '))).toBe(true)
+    controller.abort()
+    expect(statesOf(sessionId).every(({ event, keep, retained }) => keep === false && retained === event)).toBe(true)
+    expect(marked).not.toHaveBeenCalled()
+
+    const stateWith = (reader: Awaited<ReturnType<typeof open>>, liveText: string) =>
+      reader.states().find(frame => (frame.value.detail as TaskDetail).liveText === liveText)
+    const sequenceOf = (id: string | undefined) => Number(id?.split(':')[1])
+
+    // A phone back within the hold resumes from its cursor.
+    const first = await open(sessionId)
     steps[1]!.release()
-    await expect.poll(() => selected.body().length).toBe(2)
-    await expect.poll(() => old.body().length).toBe(2)
-    expect(selected.body()[1]!.id).toBe(old.body()[1]!.id)
-    expect(old.body()[1]!.value).toMatchObject({ type: 'task-state', detail: { liveText: '正文追加🙂' } })
-    expect(old.body().some(frame => Object.hasOwn(frame.value, 'stream'))).toBe(false)
-    if (protocol === 'delta-v1') {
-      expect(first.value.stream).toMatchObject({ protocol: 'delta-v1', stateSeq: 1 })
-      expect(selected.body()[1]!.value).toMatchObject({
-        type: 'task-delta',
-        baseSeq: 1,
-        stream: { stateSeq: 2 },
-        text: { offset: 6, append: '追加🙂' },
-      })
-      const [epoch, sequence] = first.id!.split(':')
-      const resumed = await open(protocol, `&resumeEpoch=${epoch}&resumeAfter=${sequence}`)
-      await expect.poll(() => resumed.body().length).toBe(1)
-      expect(resumed.body()[0]).toMatchObject({
-        id: selected.body()[1]!.id,
-        value: { type: 'task-state', detail: { liveText: '正文追加🙂' }, stream: { stateSeq: 1 } },
-      })
-      expect(resumed.body()[0]!.value.stream).not.toEqual(first.value.stream)
-      steps[2]!.release()
-      await expect.poll(() => resumed.body().length).toBe(2)
-      await expect.poll(() => selected.body().length).toBe(3)
-      expect(resumed.body()[1]).toMatchObject({
-        id: selected.body()[2]!.id,
-        value: { type: 'task-delta', baseSeq: 1, text: { offset: 16, append: '第三段' } },
-      })
-      const owner = await desktopOf(host)
-      expect((await owner.request(`devices/${registered.deviceId}`, { method: 'PATCH', body: { dataScope: 'work' } })).status).toBe(200)
-      steps[3]!.release()
-      await expect.poll(() => selected.body().length).toBe(4)
-      // The public task remains readable, but a scope change cannot reuse the preceding reader baseline.
-      expect(selected.body()[3]!.value).toMatchObject({
-        type: 'task-state',
-        stream: { stateSeq: 4 },
-        detail: { liveText: '正文追加🙂第三段After scope change' },
-      })
-      expect(JSON.stringify(selected.body()[3]!.value)).not.toContain('NATIVE_FILE_BODY_6281')
-      expect(JSON.stringify(selected.body()[3]!.value)).toContain('notes.txt')
-      const limitedReplay = await open(protocol, `&resumeEpoch=${epoch}&resumeAfter=${sequence}`)
-      await expect.poll(() => limitedReplay.body().length).toBe(3)
-      expect(limitedReplay.body()[0]!.id).toBe(selected.body()[1]!.id)
-      expect(limitedReplay.body()[0]!.value).toMatchObject({ type: 'task-state', stream: { stateSeq: 1 } })
-      expect(JSON.stringify(limitedReplay.body())).not.toContain('NATIVE_FILE_BODY_6281')
-      expect(JSON.stringify(limitedReplay.body())).toContain('NATIVE_SAFE_STATUS')
-      expect(JSON.stringify(limitedReplay.body())).not.toContain('LATE_DRIVER_MUTATION')
-      expect(JSON.stringify(limitedReplay.body())).toContain('2026-11-14T00:00:00.000Z')
-      expect(JSON.stringify(limitedReplay.body())).not.toContain('outputWithoutFiles')
-      const closed = new Promise<void>(resolve => selected.response.once('close', resolve))
-      currentTime += 600_001
-      steps[4]!.release()
-      await closed
-      expect(selected.body().length).toBe(4)
-      expect((await registered.client.request('GET', '/link/api/snapshot')).status).toBe(200)
-    } else {
-      expect(selected.body()[1]!.value).toMatchObject({ type: 'task-state', detail: { liveText: '正文追加🙂' } })
-      expect(selected.body().some(frame => Object.hasOwn(frame.value, 'stream'))).toBe(false)
-    }
+    await expect.poll(() => stateWith(first, 'alpha beta ')).toBeDefined()
+    await first.close()
     steps[2]!.release()
+    // With no stream open, a state that follows a kept one by less than half a second is kept when its timer runs.
+    await expect
+      .poll(() => statesOf(sessionId).some(({ event, keep }) => keep && event.detail.liveText.endsWith('gamma ')), { timeout: 5_000 })
+      .toBe(true)
+    const second = await open(sessionId, stateWith(first, 'alpha beta ')!.id)
+    await expect.poll(() => stateWith(second, 'alpha beta gamma ')).toBeDefined()
+    expect(second.frames.some(frame => frame.value.resumeRequired)).toBe(false)
+    await second.close()
+
+    // After the hold, the first state left out is marked once, and a phone resuming from before it reads the session again.
+    currentTime += 90_001
     steps[3]!.release()
+    await expect.poll(() => marked.mock.calls.length).toBe(1)
+    expect(marked.mock.calls[0]![2]).toBe(sessionId)
+    const resumeFrom = stateWith(second, 'alpha beta gamma ')!.id
+    const third = await open(sessionId, resumeFrom)
+    const marker = () =>
+      third.frames.find(frame => frame.value.type === 'refresh' && !('discoveryEpoch' in frame.value) && !frame.value.resumeRequired)
+    await expect.poll(marker).toBeDefined()
+    expect(sequenceOf(marker()!.id)).toBeGreaterThan(sequenceOf(resumeFrom))
     steps[4]!.release()
-    if (protocol !== 'delta-v1')
-      await expect.poll(() => selected.body().at(-1)?.value).toMatchObject({ type: 'task-state', detail: { summary: { status: 'idle' } } })
+    await expect.poll(() => third.states().at(-1)?.value).toMatchObject({ detail: { summary: { status: 'idle' } } })
+    expect(JSON.stringify(third.states().at(-1)!.value)).toContain('alpha beta gamma delta')
+    expect(marked).toHaveBeenCalledTimes(1)
+    const cursor = third.states().at(-1)!.id!
+    await third.close()
+
+    // A cursor from before the session's record began, or for a session without one, gets a checkpoint.
+    const older = await open(sessionId, `${cursor.split(':')[0]}:0`)
+    await expect.poll(() => older.frames.length).toBeGreaterThan(0)
+    expect(older.frames[0]!.value).toMatchObject({ type: 'refresh', resumeRequired: true })
+    const other = await open(await startTask(), cursor)
+    await expect.poll(() => other.frames.length).toBeGreaterThan(0)
+    expect(other.frames[0]!.value).toMatchObject({ type: 'refresh', resumeRequired: true })
+  })
+
+  it('gives a checkpoint to a cursor at or past a left-out session’s mark, which no stream of that session handed out', async () => {
+    let currentTime = Date.now()
+    const host = await startTestHost({
+      native: { host: '127.0.0.1', port: 0 },
+      now: () => currentTime,
+      plugins: [
+        {
+          id: 'native-mark-fixture',
+          name: 'Native mark fixture',
+          version: '1',
+          description: '',
+          activate(context) {
+            context.registerProvider({
+              id: 'native-mark-fixture',
+              name: 'Native mark fixture',
+              model: 'fixture',
+              async *stream() {
+                yield { type: 'text', text: 'reply ' }
+                yield { type: 'finish', reason: 'stop' }
+              },
+            })
+          },
+        },
+      ],
+    })
+    cleanup.push(() => host.close())
+    const marked = vi.spyOn(NativeReplay.prototype, 'bodyRefresh')
+    const registered = await pair(host)
+    await verifyDevice(host, registered.client, registered.deviceId, registered.verification.privateKey)
+    const statusOf = async (id: string) => body<TaskDetail>(await registered.client.request('GET', `/link/api/tasks/${id}`)).summary.status
+    const startTask = async () => {
+      const { sessionId } = body<{ sessionId: string }>(
+        await registered.client.request('POST', '/link/api/tasks', {
+          prompt: 'Native mark',
+          requestId: randomUUID(),
+          harnessId: 'standard',
+          mode: 'chat',
+          model: { providerId: 'native-mark-fixture', model: 'fixture' },
+        }),
+        201,
+      )
+      await expect.poll(() => statusOf(sessionId)).toBe('idle')
+      return sessionId
+    }
+    const again = async (id: string) => {
+      const sent = await registered.client.request('POST', `/link/api/tasks/${id}/prompt`, { prompt: 'Again', requestId: randomUUID() })
+      expect(sent.status).toBeLessThan(300)
+      await expect.poll(() => statusOf(id)).toBe('idle')
+    }
+    const session = Reflect.get(registered.client, 'session') as ClientHttp2Session
+    const open = async (query: string) => {
+      const response = session.request({ ':method': 'GET', ':path': `/link/api/events${query}` })
+      cleanup.push(() => response.close())
+      const frames: Array<{ id: string | undefined; value: Record<string, unknown> }> = []
+      let pending = ''
+      response.setEncoding('utf8')
+      response.on('data', (chunk: string) => {
+        pending += chunk
+        let end: number
+        while ((end = pending.indexOf('\n\n')) >= 0) {
+          const lines = pending.slice(0, end).split('\n')
+          pending = pending.slice(end + 2)
+          const data = lines.find(line => line.startsWith('data: '))?.slice(6)
+          if (data)
+            frames.push({ id: lines.find(line => line.startsWith('id: '))?.slice(4), value: JSON.parse(data) as Record<string, unknown> })
+        }
+      })
+      const opened = new Promise<number>(resolve => response.once('response', headers => resolve(Number(headers[':status']))))
+      response.end()
+      expect(await opened).toBe(200)
+      return {
+        frames,
+        async close() {
+          response.close()
+          expect((await registered.client.request('GET', '/link/api/snapshot')).status).toBe(200)
+        },
+      }
+    }
+    const sequenceOf = (id: string | undefined) => Number(id?.split(':')[1])
+
+    // The phone reads the session, leaves, and stays away past the hold: its next state is left out and marked once.
+    const sessionId = await startTask()
+    const reader = await open(`?sessionId=${sessionId}`)
+    await expect.poll(() => reader.frames.length).toBeGreaterThan(0)
+    await reader.close()
+    currentTime += 90_001
+    await again(sessionId)
+    expect(marked).toHaveBeenCalledTimes(1)
+    const replay = marked.mock.contexts[0] as NativeReplay
+    const mark = sequenceOf(replay.cursorOf(marked.mock.results[0]!.value as Parameters<NativeReplay['cursorOf']>[0]))
+
+    // A list stream sees another session start, so it holds a cursor past the mark; the session changes again unmarked.
+    const list = await open('')
+    await startTask()
+    await expect.poll(() => list.frames.filter(frame => sequenceOf(frame.id) > mark).length).toBeGreaterThan(0)
+    const foreign = list.frames.findLast(frame => sequenceOf(frame.id) > mark)!.id!
+    await list.close()
+    await again(sessionId)
+    expect(marked).toHaveBeenCalledTimes(1)
+
+    // That cursor never saw the mark: answered from it, the phone would hear nothing of the session.
+    const [epoch, after] = foreign.split(':')
+    const resumed = await open(`?sessionId=${sessionId}&resumeEpoch=${epoch}&resumeAfter=${after}`)
+    await expect.poll(() => resumed.frames.length).toBeGreaterThan(0)
+    expect(resumed.frames[0]!.value).toMatchObject({ type: 'refresh', resumeRequired: true })
   })
 
   it('grants the fixed phone scopes and all data through exactly one confirmation', async () => {
@@ -2240,7 +2702,9 @@ describe('native Host entry with existing authorization', () => {
   })
   it('guards private work items and checks the window again after reading an exact reply', async () => {
     let now = Date.now()
-    const host = await startTestHost({ demo: true, native: { host: '127.0.0.1', port: 0 }, now: () => now })
+    // 通用 exists only on a data directory an earlier version left with one in it.
+    const seed = seedLegacyAgents({ general: { instructions: '先说结论', skills: [] } })
+    const host = await startTestHost({ demo: true, native: { host: '127.0.0.1', port: 0 }, now: () => now, seed })
     cleanup.push(() => host.close())
     const owner = await desktopOf(host)
     const registered = await pair(host, owner)

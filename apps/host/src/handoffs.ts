@@ -10,6 +10,7 @@ import {
   MODEL_EFFORT,
   type FileMention,
   type Handoff,
+  type HandoffAgentDelivery,
   type HandoffEvidence,
   type HandoffLocale,
   type HandoffMaterial,
@@ -28,6 +29,8 @@ import type { AuditActor, AuditLog } from './audit.ts'
 import { checkedFileMentions } from './file-mentions.ts'
 import { ProtectedPaths, realRoots, resolveRecorded, type FileRoot } from './files/resolve.ts'
 import { isInsidePath } from './paths.ts'
+import { MESSAGE_LIMIT } from './git-delivery.ts'
+import { BODY_LIMIT, validTitle } from './git-pr.ts'
 import type { DeviceCaller } from './routes/registry.ts'
 
 export const MAX_HANDOFFS = 256
@@ -92,6 +95,74 @@ const evidenceItem = z.discriminatedUnion('kind', [
 ])
 const summary = z.string().min(1).max(HANDOFF_LIMITS.summaryChars).refine(plain, '摘要含有控制字符')
 const status = z.enum(['starting', 'started', 'start-unknown', 'start-failed', 'returned', 'withdrawn', 'closed'])
+/**
+ * Where handing an Agent its returned result stands. `pending`: to be sent to its chat as a turn; `sending`: on its way,
+ * on record first so a restart looks in the chat before sending again; `carry`: no turn may run, so the person's next
+ * turn in that chat takes it; `sent`, `carried`, `dropped` (the Agent or its chat is gone, or works elsewhere): done.
+ */
+const deliveryState = z.enum(['pending', 'sending', 'sent', 'carry', 'carried', 'dropped'])
+export type HandoffDeliveryState = z.infer<typeof deliveryState>
+/**
+ * A person's turn takes what is held for it (`carry`) in steps, so it reads as the Agent's only once the chat accepted
+ * that very message: `claim` puts the turn's request ID on record (`turn`, still `carry`, taken by no other turn);
+ * `taken` makes it `carried`; `back` frees it again. A restart finds the claim and asks the chat whether it holds that
+ * message before it says either.
+ */
+export type CarryStep = 'claim' | 'taken' | 'back'
+/** Why a result waits for the person's turn (`carry`) or was dropped, as the snapshot tells the person. */
+const deliveryReason = z.enum(['stale', 'hourly-limit', 'unattended', 'refused', 'gone'])
+export type HandoffDeliveryReason = z.infer<typeof deliveryReason>
+/** One line, no control characters: what sits outside a fence in a turn the Host writes. */
+const oneLine = (value: string) => !/[\u0000-\u001f\u007f\u2028\u2029]/u.test(value)
+/**
+ * News of the pull request of an Agent's dispatched Code session (`AgentCodeReturns`), as the Host keeps it until it is
+ * handed on: redacted and cut before it is written. `revision` and `urlHash` name the follow it was read under.
+ */
+const prNewsSchema = z.strictObject({
+  noticeAt: at,
+  revision: rid,
+  urlHash: hash,
+  number: z.number().int().positive(),
+  url: z.string().min(1).max(2048).refine(oneLine),
+  prState: z.enum(['open', 'closed', 'merged']),
+  title: z.string().min(1).max(200).refine(oneLine).optional(),
+  comments: z.number().int().nonnegative(),
+  failures: z.number().int().nonnegative(),
+  checks: z.array(z.string().min(1).max(200).refine(oneLine)).max(15),
+  bodies: z
+    .array(
+      z.strictObject({
+        author: z.string().min(1).max(100).refine(oneLine),
+        kind: z.enum(['review', 'comment', 'line']),
+        body: z.string().max(850).refine(plain),
+      }),
+    )
+    .max(8),
+  outcome: z.enum(['sent', 'busy', 'policy', 'changed', 'unknown']).optional(),
+})
+export type PrNews = z.infer<typeof prNewsSchema>
+/**
+ * The commit message and pull request an Agent drafted for its dispatched Code session (`draft_delivery`): text only,
+ * delivered by nobody but a person's press. Bounded as the commit and create-PR routes bound them.
+ */
+const deliveryDraftSchema = z.strictObject({
+  commitMessage: z
+    .string()
+    .min(1)
+    .refine(value => bytes(value) <= MESSAGE_LIMIT)
+    .refine(plain),
+  prTitle: z.string().min(1).refine(validTitle),
+  prBody: z
+    .string()
+    .refine(value => bytes(value) <= BODY_LIMIT)
+    .refine(plain),
+  at,
+  hash,
+})
+
+/** Turns a chat was sent this way, for the hourly bound: kept an hour, at most this many. */
+const MAX_SENT_STAMPS = 1024
+const SENT_WINDOW_MS = 60 * 60_000
 
 const createSchema = z.strictObject({
   requestId: rid,
@@ -152,8 +223,25 @@ const record = z.strictObject({
       at,
       requestId: rid,
       deviceId: z.string().min(1).max(256),
+      /** Built and returned by the Host when the target settled, not by a person. */
+      byHost: z.literal(true).optional(),
     })
     .optional(),
+  /**
+   * The Agent whose `start_code_session` made this handoff (set by the Host only, never from a request body): the Host
+   * returns the result itself when the target settles, and hands it to this Agent's chat (`sourceSessionId`).
+   */
+  agentId: z.string().min(1).max(128).optional(),
+  /** `turn`: the request ID of the person's turn that claimed it while `carry` (`CarryStep`). */
+  delivery: z.strictObject({ state: deliveryState, at, reason: deliveryReason.optional(), turn: rid.optional() }).optional(),
+  /**
+   * PR news for `agentId`, in the same states as `delivery`: at most one not yet sent, a newer notice merged into it.
+   * `next`: a notice that came while this one was `sending` or claimed by a turn, merged in or sent after it once that
+   * settles. `turn` as for `delivery`.
+   */
+  prNews: z.strictObject({ state: deliveryState, at, news: prNewsSchema, next: prNewsSchema.optional(), turn: rid.optional() }).optional(),
+  /** The Agent's draft of this target's delivery: one per handoff, the newest replacing the last; gone when it closes. */
+  deliveryDraft: deliveryDraftSchema.optional(),
   /** The first message exactly as sent, kept until the start has an answer, so a retry sends the same. */
   pending: z
     .strictObject({
@@ -184,6 +272,8 @@ const stateSchema = z
     receipts: z.record(hash, z.strictObject({ hash, id: handoffId })),
     /** Hashes of start request IDs given up on: a session carrying one is never bound to anything. */
     voidStarts: z.array(hash).max(MAX_VOID_STARTS),
+    /** Results sent to an Agent's chat as a turn, by chat, in the last hour. */
+    sent: z.array(z.strictObject({ sessionId, at })).max(MAX_SENT_STAMPS).default([]),
   })
   .superRefine((state, ctx) => {
     if (new Set(state.handoffs.map(item => item.id)).size !== state.handoffs.length)
@@ -195,6 +285,58 @@ type Material = z.infer<typeof material>
 type Target = z.infer<typeof target>
 
 const digest = (value: unknown) => sha256Hex(canonicalJson(value))
+/** A result's delivery as the snapshot shows it: the steps on its way read as one `waiting`. */
+function agentDeliveryOf(delivery: { state: HandoffDeliveryState; at: string; reason?: HandoffDeliveryReason }): HandoffAgentDelivery {
+  const state = delivery.state === 'pending' || delivery.state === 'sending' ? 'waiting' : delivery.state
+  return {
+    state,
+    ...(delivery.reason && (state === 'carry' || state === 'dropped') ? { reason: delivery.reason } : {}),
+    since: delivery.at,
+  }
+}
+/** How the target's run ended, as the Host's return records it. */
+export type HostReturnOutcome = 'completed' | 'failed' | 'cancelled' | 'interrupted'
+/** One returned result on its way to the Agent that dispatched it. */
+export interface HandoffDelivery {
+  id: string
+  agentId: string
+  /** The device whose turn dispatched it: the one an unattended turn runs as, as a schedule runs as its owner. */
+  deviceId: string
+  sourceSessionId: string
+  targetSessionId?: string
+  locale: HandoffLocale
+  summary: string
+  state: HandoffDeliveryState
+  /** When it entered this state. */
+  since: string
+  /** While `carry`: the person's turn that claimed it, not yet known to be accepted (`CarryStep`). */
+  turn?: string
+}
+/** PR news on its way to the Agent whose dispatched Code session it is about. */
+export interface HandoffPrNews extends Omit<HandoffDelivery, 'summary' | 'targetSessionId'> {
+  targetSessionId: string
+  news: PrNews
+}
+/** A newer notice of the same follow adds to an older one not yet sent; one of another follow or PR replaces it. */
+function mergedNews(older: PrNews, newer: PrNews): PrNews {
+  if (older.revision !== newer.revision || older.urlHash !== newer.urlHash) return newer
+  return {
+    ...newer,
+    ...(newer.title || older.title ? { title: (newer.title ?? older.title)! } : {}),
+    comments: older.comments + newer.comments,
+    failures: older.failures + newer.failures,
+    checks: [...new Set([...older.checks, ...newer.checks])].slice(0, 15),
+    bodies: [...older.bodies, ...newer.bodies].slice(-8),
+  }
+}
+/** An Agent handoff that expects a result: the Host returns it itself. */
+function returnsItself(item: Pick<HandoffRecord, 'agentId' | 'returnScope'>): boolean {
+  return item.agentId !== undefined && item.returnScope !== 'none'
+}
+/** The Host's return has no request of a device: a fixed ID per handoff, in the format a device's would have. */
+function hostRequestId(id: string): string {
+  return `host-${sha256Hex(id).slice(0, 32)}`
+}
 /**
  * Whether a stored message is this handoff's first message: exactly it, or it after the note the Host puts ahead of an
  * input to a session with an undo pending (`${note}\n\n${prompt}`, hub.ts `withNote`).
@@ -205,8 +347,15 @@ function carriesPrompt(text: string, item: Pick<HandoffRecord, 'promptHash' | 'p
   return sha256Hex(text.slice(text.length - item.promptLength)) === item.promptHash
 }
 
-/** Nothing more can happen to it, so it may be pruned. */
+/** Nothing more can happen to it, so it may be pruned. A result still on its way to an Agent is not done. */
 function finished(item: HandoffRecord): boolean {
+  if (
+    item.delivery?.state === 'pending'
+    || item.delivery?.state === 'sending'
+    || item.prNews?.state === 'pending'
+    || item.prNews?.state === 'sending'
+  )
+    return item.contentRemoved === true
   return (
     item.contentRemoved === true
     || item.status === 'returned'
@@ -263,7 +412,7 @@ const TEMPLATE: Record<
 }
 
 /** A fence longer than any run of backticks in the text, so material can never close it. */
-function fenced(text: string): string {
+export function fenced(text: string): string {
   const longest = Math.max(0, ...[...text.matchAll(/`+/gu)].map(match => match[0].length))
   const fence = '`'.repeat(Math.max(3, longest + 1))
   return `${fence}\n${text}\n${fence}`
@@ -422,7 +571,7 @@ export class Handoffs {
       options.dataDir,
       'handoffs.json',
       stateSchema,
-      { version: 1, handoffs: [], receipts: {}, voidStarts: [] },
+      { version: 1, handoffs: [], receipts: {}, voidStarts: [], sent: [] },
       { directory: 'handoffs', maximumBytes: 32 * 1024 * 1024, ...(options.atomicFs ? { atomicFs: options.atomicFs } : {}) },
     )
     const service = new Handoffs(options, journal)
@@ -457,6 +606,15 @@ export class Handoffs {
         ...(item.targetSessionId ? { targetSessionId: item.targetSessionId } : {}),
         status: item.status,
         returnScope: item.returnScope,
+        ...(returnsItself(item) ? { autoReturn: true as const } : {}),
+        ...(item.deliveryDraft
+        && !item.contentRemoved
+        && (item.status === 'started' || item.status === 'returned')
+        && item.targetSessionId !== undefined
+        && visible.has(item.targetSessionId)
+          ? { hasDeliveryDraft: true as const }
+          : {}),
+        ...(item.agentId && item.delivery && !item.contentRemoved ? { agentDelivery: agentDeliveryOf(item.delivery) } : {}),
         updatedAt: item.updatedAt,
       }))
   }
@@ -498,7 +656,7 @@ export class Handoffs {
     caller: DeviceCaller,
     body: unknown,
     res?: ServerResponse,
-    options?: { withoutDeviceGrant?: boolean },
+    options?: { withoutDeviceGrant?: boolean; agentId?: string },
   ): Promise<{ value: Handoff; created: boolean }> {
     const input = createSchema.parse(body)
     const authorize = () => this.options.recheck(caller, 'run')
@@ -596,6 +754,7 @@ export class Handoffs {
           requirements: input.requirements,
           decisions: input.decisions,
           returnScope: input.returnScope,
+          ...(options?.agentId ? { agentId: options.agentId } : {}),
           locale: language,
           status: 'starting',
           pending: {
@@ -686,6 +845,8 @@ export class Handoffs {
         const stamp = this.stamp()
         item.result = { summary: input.summary, evidence, at: stamp, requestId: input.requestId, deviceId: caller.device.id }
         item.status = 'returned'
+        // A person returned it before the target settled: the Agent that dispatched it gets it all the same.
+        if (item.agentId) item.delivery = { state: 'pending', at: stamp }
         item.targetPrivate ||= targetPrivate
         item.sourcePrivate ||= sourcePrivate
         item.updatedAt = stamp
@@ -749,6 +910,7 @@ export class Handoffs {
         } catch {
           audited = false
         }
+        delete item.deliveryDraft
         if (from === 'started') item.status = 'closed'
         else {
           item.status = 'withdrawn'
@@ -766,6 +928,344 @@ export class Handoffs {
     )
     this.options.changed([current.sourceSessionId, ...(current.targetSessionId ? [current.targetSessionId] : [])])
     return { value: this.visibleView(caller, this.find(this.journal.read(), id), await this.live()), audited }
+  }
+
+  /** Whether this Agent previously dispatched `targetSessionId` and the handoff record is still intact. */
+  wasDispatchedByAgent(agentId: string, targetSessionId: string): boolean {
+    if (this.journal.hasPending()) return false
+    return this.journal
+      .read()
+      .handoffs.some(
+        item =>
+          item.agentId === agentId
+          && item.targetSessionId === targetSessionId
+          && !item.contentRemoved
+          && (item.status === 'started' || item.status === 'returned'),
+      )
+  }
+
+  /** Agent handoffs whose target started and has no result yet: the Host returns each once its target settles. */
+  awaitingReturn(): Array<{
+    id: string
+    requestId: string
+    startRequestId: string
+    targetSessionId: string
+    returnScope: HandoffRecord['returnScope']
+    locale: HandoffLocale
+  }> {
+    if (this.journal.hasPending()) return []
+    return this.journal
+      .read()
+      .handoffs.filter(item => returnsItself(item) && item.status === 'started' && !item.result && !item.contentRemoved)
+      .flatMap(item =>
+        item.targetSessionId
+          ? [
+              {
+                id: item.id,
+                requestId: item.requestId,
+                startRequestId: item.startRequestId,
+                targetSessionId: item.targetSessionId,
+                returnScope: item.returnScope,
+                locale: item.locale,
+              },
+            ]
+          : [],
+      )
+  }
+
+  /**
+   * The Host's own return of an Agent handoff whose target settled: the record a person's 交回结果 makes, with the Host
+   * as its author, on record once (the audit first, inside the same write). Nothing when a person returned it first, or
+   * it is no longer started. Whether this call made the record.
+   */
+  async returnByHost(
+    id: string,
+    input: { summary: string; evidence: Array<z.infer<typeof evidenceItem>>; outcome: HostReturnOutcome },
+  ): Promise<boolean> {
+    handoffId.parse(id)
+    const summaryText = summary.parse(input.summary)
+    await this.journal.recover()
+    const current = this.find(this.journal.read(), id)
+    if (!current.targetSessionId) return false
+    const targetPrivate = this.options.isPrivate(current.targetSessionId),
+      sourcePrivate = this.options.isPrivate(current.sourceSessionId)
+    const made = await this.journal.change(`host-return:${id}`, digest(['host-return', id]), async draft => {
+      const item = this.find(draft, id)
+      if (!returnsItself(item) || item.status !== 'started' || item.result || item.contentRemoved || !item.targetSessionId)
+        return { value: false, changed: false }
+      const evidence = item.returnScope === 'summary' ? [] : input.evidence.slice(0, HANDOFF_LIMITS.evidence)
+      this.prune(draft, false, id)
+      await this.options.audit.append({
+        action: 'handoff.returned',
+        actor: { listener: 'host' },
+        target: id,
+        detail: {
+          handoffId: id,
+          sourceSessionId: item.sourceSessionId,
+          targetSessionId: item.targetSessionId,
+          evidence: evidence.length,
+          summaryHash: sha256Hex(summaryText),
+          by: 'host',
+          outcome: input.outcome,
+        },
+      })
+      const stamp = this.stamp()
+      item.result = { summary: summaryText, evidence, at: stamp, requestId: hostRequestId(id), deviceId: 'host', byHost: true }
+      item.status = 'returned'
+      item.delivery = { state: 'pending', at: stamp }
+      item.targetPrivate ||= targetPrivate
+      item.sourcePrivate ||= sourcePrivate
+      item.updatedAt = stamp
+      return { value: true }
+    })
+    if (made) this.options.changed([current.sourceSessionId, current.targetSessionId])
+    return made
+  }
+
+  /** Returned results on their way to the Agent that dispatched them, oldest first. */
+  deliveries(): HandoffDelivery[] {
+    if (this.journal.hasPending()) return []
+    return this.journal
+      .read()
+      .handoffs.filter(item => item.agentId && item.result && item.delivery && !item.contentRemoved)
+      .filter(item => ['pending', 'sending', 'carry'].includes(item.delivery!.state))
+      .map(item => ({
+        id: item.id,
+        agentId: item.agentId!,
+        deviceId: item.deviceId,
+        sourceSessionId: item.sourceSessionId,
+        ...(item.targetSessionId ? { targetSessionId: item.targetSessionId } : {}),
+        locale: item.locale,
+        summary: item.result!.summary,
+        state: item.delivery!.state,
+        since: item.delivery!.at,
+        ...(item.delivery!.turn ? { turn: item.delivery!.turn } : {}),
+      }))
+      .toSorted((a, b) => a.since.localeCompare(b.since))
+  }
+
+  /**
+   * Moves a delivery from one of `from` to `to`, with why when it is held for the person or dropped; false when it was
+   * not in one of them (another write got there first).
+   */
+  async moveDelivery(
+    id: string,
+    from: readonly HandoffDeliveryState[],
+    to: HandoffDeliveryState,
+    reason?: HandoffDeliveryReason,
+  ): Promise<boolean> {
+    handoffId.parse(id)
+    await this.journal.recover()
+    let source: string | undefined
+    const moved = await this.journal.change(`delivery:${id}`, digest(['delivery', id, from, to, reason ?? null]), draft => {
+      const item = draft.handoffs.find(entry => entry.id === id)
+      if (!item?.delivery || !from.includes(item.delivery.state) || item.contentRemoved) return { value: false, changed: false }
+      const stamp = this.stamp()
+      // Only what the snapshot shows tells clients to read again: `pending` and `sending` both read as waiting.
+      if (agentDeliveryOf(item.delivery).state !== agentDeliveryOf({ state: to, at: stamp }).state) source = item.sourceSessionId
+      item.delivery = { state: to, at: stamp, ...(reason && (to === 'carry' || to === 'dropped') ? { reason } : {}) }
+      if (to === 'sent') {
+        const since = Date.parse(stamp) - SENT_WINDOW_MS
+        draft.sent = [...draft.sent.filter(entry => Date.parse(entry.at) > since), { sessionId: item.sourceSessionId, at: stamp }].slice(
+          -MAX_SENT_STAMPS,
+        )
+      }
+      return { value: true }
+    })
+    if (moved && source) this.options.changed([source])
+    return moved
+  }
+
+  /** One `CarryStep` of a held result for the person's turn `requestId`; false when it is not in that step's state. */
+  async carryDelivery(id: string, requestId: string, step: CarryStep): Promise<boolean> {
+    handoffId.parse(id)
+    rid.parse(requestId)
+    await this.journal.recover()
+    let source: string | undefined
+    const moved = await this.journal.change(`delivery-carry:${id}`, digest(['delivery-carry', id, requestId, step]), draft => {
+      const item = draft.handoffs.find(entry => entry.id === id)
+      const current = item?.delivery
+      if (!item || !current || current.state !== 'carry' || item.contentRemoved) return { value: false, changed: false }
+      if (step === 'claim' ? current.turn !== undefined : current.turn !== requestId) return { value: false, changed: false }
+      if (step === 'claim') current.turn = requestId
+      else if (step === 'back') delete current.turn
+      else {
+        item.delivery = { state: 'carried', at: this.stamp() }
+        source = item.sourceSessionId
+      }
+      return { value: true }
+    })
+    if (moved && source) this.options.changed([source])
+    return moved
+  }
+
+  /**
+   * The Agent handoff whose target this session is, and that Agent: the newest one started or returned, with its content.
+   * Undefined for any other session.
+   */
+  agentTarget(session: string): { id: string; agentId: string } | undefined {
+    if (this.journal.hasPending()) return undefined
+    const item = this.journal
+      .read()
+      .handoffs.findLast(
+        entry =>
+          entry.targetSessionId === session
+          && entry.agentId !== undefined
+          && !entry.contentRemoved
+          && (entry.status === 'started' || entry.status === 'returned'),
+      )
+    return item && { id: item.id, agentId: item.agentId! }
+  }
+
+  /**
+   * Keeps `agentId`'s draft of the delivery of `session` on the handoff that made it (`draft_delivery`), replacing any
+   * earlier draft: only the newest started or returned handoff whose target is that session, dispatched by this very
+   * Agent. Anything else is refused alike, saying nothing of which. `audit` runs inside the write, before anything is
+   * kept: when it throws, nothing is. `authorize` checks the Agent's switches again at the write.
+   */
+  async saveDeliveryDraft(input: {
+    session: string
+    agentId: string
+    draft: { commitMessage: string; prTitle: string; prBody: string; hash: string }
+    authorize: () => void
+    audit: (handoff: { id: string; sourceSessionId: string; targetSessionId: string }) => Promise<void>
+    refused: () => AppError
+  }): Promise<{ id: string; sourceSessionId: string }> {
+    if (!sessionId.safeParse(input.session).success) throw input.refused()
+    await this.journal.recover()
+    await this.sweepDeletions()
+    const at = this.stamp()
+    const draft = deliveryDraftSchema.parse({
+      commitMessage: input.draft.commitMessage,
+      prTitle: input.draft.prTitle,
+      prBody: input.draft.prBody,
+      hash: input.draft.hash,
+      at,
+    })
+    const written = await this.journal.change(
+      `delivery-draft:${input.session}:${draft.hash}`,
+      digest(['delivery-draft', input.session, input.agentId, draft.hash, at]),
+      async state => {
+        const item = state.handoffs.findLast(
+          entry =>
+            entry.targetSessionId === input.session
+            && entry.agentId !== undefined
+            && !entry.contentRemoved
+            && (entry.status === 'started' || entry.status === 'returned'),
+        )
+        if (!item || item.agentId !== input.agentId || !item.targetSessionId) throw input.refused()
+        await input.audit({ id: item.id, sourceSessionId: item.sourceSessionId, targetSessionId: item.targetSessionId })
+        item.deliveryDraft = draft
+        item.updatedAt = at
+        return { value: { id: item.id, sourceSessionId: item.sourceSessionId } }
+      },
+      input.authorize,
+    )
+    this.options.changed([written.sourceSessionId, input.session])
+    return written
+  }
+
+  /**
+   * Keeps PR news for the Agent a handoff belongs to: new when none waits, merged into one not yet sent, held as `next`
+   * behind one on its way. Whether anything changed.
+   */
+  async queuePrNews(id: string, input: PrNews): Promise<boolean> {
+    handoffId.parse(id)
+    const news = prNewsSchema.parse(input)
+    await this.journal.recover()
+    return this.journal.change(`pr-news:${id}:${news.noticeAt}`, digest(['pr-news', id, news]), draft => {
+      const item = draft.handoffs.find(entry => entry.id === id)
+      if (!item?.agentId || item.contentRemoved) return { value: false, changed: false }
+      const current = item.prNews
+      const seen = (value: PrNews | undefined) => value?.noticeAt === news.noticeAt
+      if (seen(current?.news) || seen(current?.next)) return { value: false, changed: false }
+      if (!current || current.state === 'sent' || current.state === 'carried' || current.state === 'dropped')
+        item.prNews = { state: 'pending', at: this.stamp(), news }
+      else if (current.state === 'sending' || current.turn)
+        // On its way, or claimed by a turn: what that turn carries stays what it was built from.
+        current.next = current.next ? mergedNews(current.next, news) : news
+      else current.news = mergedNews(current.news, news)
+      return { value: true }
+    })
+  }
+
+  /** PR news on its way to an Agent, oldest first. */
+  prNewsDeliveries(): HandoffPrNews[] {
+    if (this.journal.hasPending()) return []
+    return this.journal
+      .read()
+      .handoffs.filter(item => item.agentId && item.targetSessionId && item.prNews && !item.contentRemoved)
+      .filter(item => ['pending', 'sending', 'carry'].includes(item.prNews!.state))
+      .map(item => ({
+        id: item.id,
+        agentId: item.agentId!,
+        deviceId: item.deviceId,
+        sourceSessionId: item.sourceSessionId,
+        targetSessionId: item.targetSessionId!,
+        locale: item.locale,
+        news: item.prNews!.news,
+        state: item.prNews!.state,
+        since: item.prNews!.at,
+        ...(item.prNews!.turn ? { turn: item.prNews!.turn } : {}),
+      }))
+      .toSorted((a, b) => a.since.localeCompare(b.since))
+  }
+
+  /**
+   * Moves the PR news of this notice from one of `from` to `to`; false when it is another notice's, or in another state.
+   * News held behind a send that settles is sent next (`sent`), dropped with it (`dropped`), or merged into it.
+   */
+  async movePrNews(id: string, noticeAt: string, from: readonly HandoffDeliveryState[], to: HandoffDeliveryState): Promise<boolean> {
+    handoffId.parse(id)
+    await this.journal.recover()
+    return this.journal.change(`pr-news-move:${id}`, digest(['pr-news-move', id, noticeAt, from, to]), draft => {
+      const item = draft.handoffs.find(entry => entry.id === id)
+      const current = item?.prNews
+      if (!item || !current || current.news.noticeAt !== noticeAt || !from.includes(current.state) || item.contentRemoved)
+        return { value: false, changed: false }
+      const stamp = this.stamp()
+      if (to === 'sent') {
+        const since = Date.parse(stamp) - SENT_WINDOW_MS
+        draft.sent = [...draft.sent.filter(entry => Date.parse(entry.at) > since), { sessionId: item.sourceSessionId, at: stamp }].slice(
+          -MAX_SENT_STAMPS,
+        )
+      }
+      const next = current.next
+      if (next && to === 'sent') item.prNews = { state: 'pending', at: stamp, news: next }
+      else if (next && to !== 'dropped') item.prNews = { state: to, at: stamp, news: mergedNews(current.news, next) }
+      else item.prNews = { state: to, at: stamp, news: current.news }
+      return { value: true }
+    })
+  }
+
+  /**
+   * One `CarryStep` of held PR news of this notice for the person's turn `requestId`; false when it is another notice's
+   * or not in that step's state. News that came meanwhile (`next`) is sent next once this is `carried`, or joins it.
+   */
+  async carryPrNews(id: string, noticeAt: string, requestId: string, step: CarryStep): Promise<boolean> {
+    handoffId.parse(id)
+    rid.parse(requestId)
+    await this.journal.recover()
+    return this.journal.change(`pr-news-carry:${id}`, digest(['pr-news-carry', id, noticeAt, requestId, step]), draft => {
+      const item = draft.handoffs.find(entry => entry.id === id)
+      const current = item?.prNews
+      if (!item || !current || current.news.noticeAt !== noticeAt || current.state !== 'carry' || item.contentRemoved)
+        return { value: false, changed: false }
+      if (step === 'claim' ? current.turn !== undefined : current.turn !== requestId) return { value: false, changed: false }
+      const { next } = current
+      if (step === 'claim') current.turn = requestId
+      else if (step === 'back') item.prNews = { state: 'carry', at: current.at, news: next ? mergedNews(current.news, next) : current.news }
+      else
+        item.prNews = next ? { state: 'pending', at: this.stamp(), news: next } : { state: 'carried', at: this.stamp(), news: current.news }
+      return { value: true }
+    })
+  }
+
+  /** Results sent to this chat as a turn within the last hour. */
+  sentWithinHour(session: string): number {
+    if (this.journal.hasPending()) return Number.POSITIVE_INFINITY
+    const since = (this.options.now ?? Date.now)() - SENT_WINDOW_MS
+    return this.journal.read().sent.filter(entry => entry.sessionId === session && Date.parse(entry.at) > since).length
   }
 
   /**
@@ -806,6 +1306,8 @@ export class Handoffs {
           delete item.result
           delete item.pending
           delete item.failure
+          delete item.prNews
+          delete item.deliveryDraft
           item.contentRemoved = true
           item.updatedAt = this.stamp()
           changed = true
@@ -1081,10 +1583,22 @@ export class Handoffs {
         ? { materials: item.materials as HandoffMaterial[], requirements: item.requirements, decisions: item.decisions }
         : {}),
       returnScope: item.returnScope,
+      ...(returnsItself(item) ? { autoReturn: true as const } : {}),
       locale: item.locale,
       status: item.status,
       ...(item.contentRemoved ? { contentRemoved: true as const } : {}),
       ...(item.failure ? { failure: item.failure } : {}),
+      ...(targetReadable && item.deliveryDraft && !item.contentRemoved && (item.status === 'started' || item.status === 'returned')
+        ? {
+            deliveryDraft: {
+              commitMessage: item.deliveryDraft.commitMessage,
+              prTitle: item.deliveryDraft.prTitle,
+              prBody: item.deliveryDraft.prBody,
+              hash: item.deliveryDraft.hash,
+              at: item.deliveryDraft.at,
+            },
+          }
+        : {}),
       ...(item.result
         ? {
             result: {

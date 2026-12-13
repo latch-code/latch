@@ -1,6 +1,6 @@
 ---
 import { pluginArtwork } from '../../../../examples/marketplace/artwork.ts'
-import { checklistSample, contextSample, featuredCover, historySample } from '../../../../examples/marketplace/feature-covers.ts'
+import { bridgeSample, checklistSample, contextSample, featuredCover, historySample } from '../../../../examples/marketplace/feature-covers.ts'
 import '../../../../examples/marketplace/cover-patterns.css'
 import '../../../../examples/marketplace/feature-covers.css'
 import { COPY, type Lang } from '../i18n'
@@ -58,6 +58,25 @@ const t = COPY[lang].marketplace.cover
           <span class="market-context-label">{t.toolSchemas} <strong>{contextSample.shares[0]}%</strong></span>
         </>
       )}
+      {cover === 'bridge' && (
+        <div class="market-bridge">
+          <div class="market-bridge-bubble" data-dir="in">
+            <div class="market-bridge-head">
+              <span class="market-bridge-mention">{bridgeSample.handle}</span>
+              <span>{t.bridgeChannel}</span>
+            </div>
+            <span class="market-bridge-line"></span>
+          </div>
+          <div class="market-bridge-bubble" data-dir="out">
+            <div class="market-bridge-head">
+              <span class="market-bridge-mode">{t.bridgeDirect}</span>
+              <span class="market-feature-check"></span>
+            </div>
+            <span class="market-bridge-line"></span>
+            <span class="market-bridge-line" data-short></span>
+          </div>
+        </div>
+      )}
     </div>
   </div>
 ) : (
@@ -78,6 +97,7 @@ const t = COPY[lang].marketplace.cover
     --feature-checklist: #8ccfb4;
     --feature-history: #9db4cc;
     --feature-context: #b9a2f0;
+    --feature-bridge: #7fc4cc;
   }
   .market-pattern-cover {
     --plugin-art-stroke: var(--color-rule-strong);

@@ -1,22 +1,32 @@
-import { Fragment, memo, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { Fragment, memo, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { TranscriptHydrationContext, type TranscriptHydration } from './transcriptHydration.ts'
+import { WINDOW_FROM_TURNS, turnHeights, turnIndexOf } from './transcriptWindow.ts'
+import { TurnSlotContext, useTranscriptWindow } from '../hooks/useTranscriptWindow.ts'
 import { Eraser, RotateCcw } from 'lucide-react'
 import {
   type Approval,
   type HarnessInfo,
   type HarnessLogin,
   type Message,
+  type RunLive,
   type TaskDetail,
   type TeamSummary,
   type TurnChanges,
 } from '@latch-code/protocol'
+import { FeishuIncoming, FeishuInternalAnswer, feishuAnswerAnchor, useFeishuTurn } from '../agents/FeishuConversationTurn.tsx'
+import { THOUGHT_WORDS } from '../agents/personWords.ts'
+import { FileOpenContext } from '../preview/fileContext.ts'
+import { clearPlainFileMedia } from '../preview/mediaCache.ts'
+import { prewarmSessionMedia } from '../preview/prewarmMedia.ts'
+import { wasSendingBubblePainted } from './SendingMessage.tsx'
 import { TeamResults } from '../teams/TeamResults.tsx'
 import { returnOf } from '../teams/model.ts'
 import {
+  appendLiveReasoning,
+  capRows,
   deliveryWords,
-  foldWords,
   planStepActivity,
-  quietGroupWords,
-  rowKind,
+  reasoningSections,
   isBlocked,
   isPictureRow,
   isLive,
@@ -34,27 +44,47 @@ import {
   turnRoute,
   turnOutcome,
   turnTimes,
-  workFolds,
+  workSectionSummary,
   type TranscriptProjection,
   type Turn,
+  type TurnBlock,
   type TurnOutcome,
   type WorkItem,
+  type WorkStep,
 } from '../conversation.ts'
 import { useTranscriptProjection } from '../conversation/useTranscriptProjection.ts'
-import { ReplyViewport, TurnPictured } from '../MessageContent.tsx'
+import { CodeSideAnswers } from '../conversation/CodeSideQuestions.tsx'
+import { DeliveredMarkdown, ReplyViewport, TurnPictured } from '../MessageContent.tsx'
 import { PictureGroup } from './PictureViewer.tsx'
 import type { LoginSurface } from '../panel/terminal/loginRuns.ts'
 import { TurnCards } from '../conversation/TurnCards.tsx'
 import { RunEndNote, StatusLine, type StatusLineProps } from '../conversation/StatusLine.tsx'
 import { FAILURE_ACTION_LABEL, failureAction, type FailureStep } from '../conversation/failureAction.ts'
+import { ChatHistorySources, isChatHistoryResult } from '../conversation/ChatHistorySources.tsx'
+import {
+  ProjectSessionContext,
+  ProjectSessionSources,
+  isProjectSessionResult,
+  type ProjectSessionContextValue,
+} from '../conversation/ProjectSessionSources.tsx'
 import { PlanRow } from '../conversation/PlanRow.tsx'
 import { TurnSummaryOptions, type TurnSummaryOptionsValue } from '../conversation/summaryOptions.ts'
 import { announceChangesWrite, useChangesRevision, useTurnChanges } from '../conversation/useTurnChanges.ts'
 import { isActive, messageTime } from '../format.ts'
-import { usePreferences } from '../preferences.ts'
 import { FileSession } from './FileChip.tsx'
 import { FileReferences } from './FileReferences.tsx'
-import { AuthorLine, MessageRow, SpeakerLine, ThinkingRow, TurnEditLocked, type LiveReasoning, type Speaker } from './MessageRow.tsx'
+import {
+  AuthorLine,
+  MessageRow,
+  SpeakerLine,
+  ThinkingRow,
+  ThinkingBody,
+  settledThoughtWords,
+  TurnEditLocked,
+  type LiveReasoning,
+  type Speaker,
+} from './MessageRow.tsx'
+import { MESSAGE_COPY } from './messageRow.copy.ts'
 import { ToolCard } from './ToolCard.tsx'
 import { GeneratedImage } from './GeneratedImage.tsx'
 import { KindGlyph } from '../conversation/KindGlyph.tsx'
@@ -63,17 +93,28 @@ import { QuestionResultCard } from '../composer/QuestionDrawer.tsx'
 import { TurnFooter, type TurnRetry } from './TurnFooter.tsx'
 import { VisibleText } from './VisibleText.tsx'
 import { transcriptMarkdown } from '../exportMarkdown.ts'
+import { wholeDetail } from '../core/sessionHistory.ts'
 import { useStableCallback } from '../hooks/useStableCallback.ts'
-import { Button, Collapse, ICON_STROKE, StatusWord, useLivePrevious, ChevronRightGlyph, CloseGlyph, writeClipboard } from '@latch-code/ui'
-import { ThinkingLine } from './SessionStatus.tsx'
+import { useLiveDetail, type LiveDetail } from '../core/liveDetail.ts'
+import {
+  Button,
+  Collapse,
+  ICON_STROKE,
+  Spinner,
+  StatusWord,
+  useLivePrevious,
+  ChevronRightGlyph,
+  CloseGlyph,
+  writeClipboard,
+} from '@latch-code/ui'
+import { parseDuration, parseTime } from '../core/hostClock.ts'
+import { RunClock, ThinkingLine } from './SessionStatus.tsx'
 import { defineCopy, formatNumber, plural, useLocale } from '../core/i18n.ts'
 
 const COPY = defineCopy(
   {
     forkBegin: '从「',
     forkEnd: (turn: number) => `」第 ${formatNumber(turn)} 轮分叉`,
-    steps: (count: number) => `工作过程 · ${formatNumber(count)} 步`,
-    trace: '工作过程',
     retry: '重试',
     cleared: '清空了上下文',
     cancel: '取消',
@@ -81,12 +122,12 @@ const COPY = defineCopy(
     speakerStarted: (value1: string | number) => `${value1} 已开始`,
     otherService: '另一个模型服务',
     sourceSession: '返回来源会话',
+    restSteps: (count: number) => `显示其余 ${formatNumber(count)} 步`,
+    hideRestSteps: (count: number) => `收起其余 ${formatNumber(count)} 步`,
   },
   {
     forkBegin: 'Forked from “',
     forkEnd: (turn: number) => `”, turn ${formatNumber(turn)}`,
-    steps: (count: number) => `Work trace · ${plural(count, { one: '{n} step', other: '{n} steps' })}`,
-    trace: 'Work trace',
     retry: 'Retry',
     cleared: 'Context cleared',
     cancel: 'Cancel',
@@ -94,6 +135,8 @@ const COPY = defineCopy(
     speakerStarted: (value1: string | number) => `${value1} started`,
     otherService: 'Another model service',
     sourceSession: 'Back to source session',
+    restSteps: (count: number) => plural(count, { one: 'Show {n} more step', other: 'Show {n} more steps' }),
+    hideRestSteps: (count: number) => plural(count, { one: 'Hide {n} extra step', other: 'Hide {n} extra steps' }),
   },
 )
 
@@ -115,6 +158,8 @@ interface RowContext {
   observeStream?: boolean
   liveReasoning?: LiveReasoning
   coarse: boolean
+  /** The Host reports this turn is executing and its connection is live. */
+  running: boolean
   /** The connection is down: rows stop spinning and ticking. */
   frozen: boolean
   /** A helper's conversation: its reasoning reads 「在想」 and 「想了 N 秒」. */
@@ -135,81 +180,193 @@ function QuestionRow({ message, context }: { message: Message; context: RowConte
   return <ToolRow message={message} context={context} />
 }
 
-/** A run of finished reads, listings and searches as one row; opening it lists them as the rows they were. */
-function ReadsRow({ messages, context }: { messages: Message[]; context: RowContext }) {
-  const [open, setOpen] = useState(false)
+/**
+ * Large closed process disclosures defer mounting their inner rows until opened, searched (`FindBar`), or targeted by
+ * `reveal`, eliminating hundreds of hidden DOM nodes and tool-card parses on heavy multi-step turns while keeping small
+ * disclosures mounted for instant find and context-panel inspection.
+ */
+const DEFER_WORK_STEPS = 24
+const DEFER_REST_STEPS = 16
+
+type Disclosure = 'unopened' | 'open' | 'closed'
+
+function messageContainsId(message: Pick<Message, 'id' | 'subagent'>, id: string): boolean {
+  if (message.id === id) return true
+  return message.subagent?.steps.some(step => messageContainsId(step, id)) === true
+}
+
+function containsStep(rows: readonly WorkStep[], id: string | undefined): boolean {
+  return id !== undefined && rows.some(item => messageContainsId(item.message, id))
+}
+
+/**
+ * The first steps in a section, with a second disclosure for the rest. Find and reveal can mount both disclosures.
+ */
+function StepList({
+  rows,
+  context,
+  visible,
+  rest,
+  setRest,
+}: {
+  rows: readonly WorkStep[]
+  context: RowContext
+  visible: boolean
+  rest: Disclosure
+  setRest: (rest: Disclosure) => void
+}) {
+  const all = rest === 'open'
+  const restId = useId()
+  const hydration = useContext(TranscriptHydrationContext)
+  const capped = useMemo(() => capRows(rows), [rows])
+  const lazyRest =
+    rest === 'unopened'
+    && !hydration.forceMount
+    && capped.rest.length > DEFER_REST_STEPS
+    && !containsStep(capped.rest, hydration.revealMessageId)
+  return (
+    <div className="reads-rows">
+      <StepRows rows={capped.shown} context={context} visible={visible} />
+      {capped.count > 0 && (
+        <>
+          <button
+            type="button"
+            className="process-row steps-rest"
+            aria-expanded={all}
+            aria-controls={restId}
+            onClick={() => {
+              setRest(all ? 'closed' : 'open')
+            }}>
+            <span className="kind-glyph" aria-hidden="true" />
+            <span className="process-label">
+              <span className="process-object">{all ? COPY.hideRestSteps(capped.count) : COPY.restSteps(capped.count)}</span>
+            </span>
+          </button>
+          <Collapse
+            id={restId}
+            className="steps-rest-body"
+            open={all}
+            lazy={lazyRest}
+            onReveal={() => {
+              setRest('open')
+            }}>
+            {!lazyRest && <StepRows rows={capped.rest} context={context} visible={visible && all} />}
+          </Collapse>
+        </>
+      )}
+    </div>
+  )
+}
+
+// Collapse can defer this component's render, including the allocation of every row element.
+function StepRows({ rows, context, visible }: { rows: readonly WorkStep[]; context: RowContext; visible: boolean }) {
+  return rows.map(item => <WorkRow key={workItemKey(item)} item={item} context={context} visible={visible} />)
+}
+
+const workItemKey = (item: WorkStep): string => `${item.kind}:${item.message.id}`
+
+type WorkSection = Extract<WorkItem, { kind: 'steps' }>
+
+interface SectionView {
+  key: number
+  body: Disclosure
+  rest: Disclosure
+}
+
+interface StepsRowProps {
+  items: readonly WorkStep[]
+  context: RowContext
+  view: SectionView
+  onDisclosure: (key: number, part: 'body' | 'rest', value: Disclosure) => void
+  clock?: RunLive | undefined
+  /** The turn ends with this section and its next step has not arrived. */
+  between?: boolean
+}
+
+/** One disclosure at the section’s original position, from its first activity through the settled reply. */
+const StepsRow = memo(function StepsRow({ items, context, view, onDisclosure, clock, between = false }: StepsRowProps) {
   const locale = useLocale()
-  const words = useMemo(() => quietGroupWords(messages), [locale, messages])
+  const bodyId = useId()
+  const last = items.at(-1)
+  // A reply can start reasoning again after prose. A reported duration closes the span before more text arrives.
+  const thinkingId =
+    last?.kind === 'thinking'
+    && context.liveReasoning?.ms === undefined
+    && (!last.hasProse || parseTime(context.liveReasoning?.startedAt) !== undefined)
+      ? context.streamingId
+      : undefined
+  const summary = useMemo(() => workSectionSummary(items, thinkingId, context.running), [items, thinkingId, context.running, locale])
+  const thinking = summary.running && summary.words === undefined
+  // The turn's last section between two steps: the Harness is still at work and nothing of this section runs. It keeps
+  // the turn's indicator and clock, so they do not leave for a line below and come back with every step.
+  const waiting = between && clock !== undefined && !summary.running
+  const active = summary.running || waiting
+  const thought = items.length === 1 && last?.kind === 'thinking' ? last.message : undefined
+  const liveThought = thought !== undefined && thought.id === context.streamingId
+  const duration = parseDuration(liveThought ? context.liveReasoning?.ms : thought?.reasoningMs)
+  const words =
+    summary.words
+    ?? (thinking || waiting ? (context.person ? THOUGHT_WORDS.live : MESSAGE_COPY.thinking) : settledThoughtWords(duration, context.person))
+  const text = thought?.reasoning
+  const sections = useMemo(() => (text ? reasoningSections(text, thinking) : undefined), [text, thinking])
+  const open = view.body === 'open'
+  const hydration = useContext(TranscriptHydrationContext)
+  // An unopened live section can grow beyond the mounting budget. Keep its contents after the reader opens it.
+  const lazy =
+    view.body === 'unopened' && !hydration.forceMount && items.length > DEFER_WORK_STEPS && !containsStep(items, hydration.revealMessageId)
+  // An open group shows activity on the step itself. A lone thought owns its body and keeps the indicator here.
+  const showSpinner = waiting || (summary.running && (!open || thought !== undefined))
   return (
-    <div className="reads-row" data-open={open ? '' : undefined}>
+    <div
+      className={`reads-row steps-row${thought ? ' thinking' : ''}${thought && thinking ? ' is-live' : ''}`}
+      data-open={open ? '' : undefined}>
       <button
         type="button"
-        className="process-row"
+        className={thought ? 'process-row thinking-toggle' : 'process-row'}
         aria-expanded={open}
+        aria-controls={bodyId}
         onClick={() => {
-          setOpen(!open)
+          onDisclosure(view.key, 'body', open ? 'closed' : 'open')
         }}>
-        <KindGlyph kind={messages.every(message => rowKind(message) === 'read') ? 'read' : 'search'} />
+        {showSpinner ? (
+          <span className="kind-glyph" aria-hidden="true">
+            <Spinner size={12} />
+          </span>
+        ) : (
+          <KindGlyph kind={thought ? 'think' : 'steps'} />
+        )}
         <span className="process-label">
-          <span className="process-object">{words}</span>
+          <span className="process-object">
+            <VisibleText text={words} />
+          </span>
         </span>
+        {active && clock && <RunClock live={clock} named />}
         <ChevronRightGlyph className="process-chevron" size={12} nonScalingStroke strokeWidth={ICON_STROKE[12]} aria-hidden="true" />
       </button>
       <Collapse
+        id={bodyId}
         open={open}
+        lazy={lazy}
         onReveal={() => {
-          setOpen(true)
+          onDisclosure(view.key, 'body', 'open')
         }}>
-        <div className="reads-rows">
-          {messages.map(message => (
-            <ToolRow key={message.id} message={message} context={context} />
-          ))}
-        </div>
+        {sections ? (
+          <ThinkingBody sections={sections} open={open} streaming={thinking} observe={context.observeStream === true && !context.frozen} />
+        ) : !thought && !lazy ? (
+          <StepList
+            rows={items}
+            context={context}
+            visible={open}
+            rest={view.rest}
+            setRest={value => {
+              onDisclosure(view.key, 'rest', value)
+            }}
+          />
+        ) : null}
       </Collapse>
     </div>
   )
-}
-
-const workItemKey = (item: WorkItem): string =>
-  item.kind === 'reads'
-    ? `reads:${item.messages[0]!.id}`
-    : item.kind === 'steps'
-      ? `steps:${workItemKey(item.items[0]!)}`
-      : `${item.kind}:${item.message.id}`
-
-/** The work a reader keeps folded: one row that says how many steps it holds and opens to them. */
-function StepsRow({ items, count, context }: { items: WorkItem[]; count: number; context: RowContext }) {
-  const [open, setOpen] = useState(false)
-  return (
-    <div className="reads-row steps-row" data-open={open ? '' : undefined}>
-      <button
-        type="button"
-        className="process-row"
-        aria-expanded={open}
-        onClick={() => {
-          setOpen(!open)
-        }}>
-        <KindGlyph kind="steps" />
-        <span className="process-label">
-          {/* Only tool steps are counted; a fold that holds nothing but thoughts says no number. */}
-          <span className="process-object">{count > 0 ? COPY.steps(count) : COPY.trace}</span>
-        </span>
-        <ChevronRightGlyph className="process-chevron" size={12} nonScalingStroke strokeWidth={ICON_STROKE[12]} aria-hidden="true" />
-      </button>
-      <Collapse
-        open={open}
-        onReveal={() => {
-          setOpen(true)
-        }}>
-        <div className="reads-rows">
-          {items.map(item => (
-            <WorkRow key={workItemKey(item)} item={item} context={context} />
-          ))}
-        </div>
-      </Collapse>
-    </div>
-  )
-}
+}, sameStepsProps)
 
 /** Work items in order, with subagents a turn started one after another gathered into one block. */
 function gathered(items: WorkItem[]): Array<WorkItem | { kind: 'team'; messages: Message[] }> {
@@ -224,16 +381,24 @@ function gathered(items: WorkItem[]): Array<WorkItem | { kind: 'team'; messages:
   return rows.map(row => (row.kind === 'team' && row.messages.length === 1 ? { kind: 'tool' as const, message: row.messages[0]! } : row))
 }
 
-function WorkRow({ item, context, onRetry }: { item: WorkItem; context: RowContext; onRetry?: (() => void) | undefined }) {
-  if (item.kind === 'steps') return <StepsRow items={item.items} count={item.count} context={context} />
-  if (item.kind === 'reads') return <ReadsRow messages={item.messages} context={context} />
+function WorkRow({
+  item,
+  context,
+  onRetry,
+  visible = true,
+}: {
+  item: WorkStep
+  context: RowContext
+  onRetry?: (() => void) | undefined
+  visible?: boolean
+}) {
   if (item.kind === 'tool' && item.message.subagent) return <SubagentRow message={item.message} frozen={context.frozen} />
   if (item.kind === 'tool') return <ToolRow message={item.message} context={context} onRetry={onRetry} />
-  const streaming = item.message.id === context.streamingId
+  const streaming = visible && item.message.id === context.streamingId
   return (
     <ThinkingRow
       text={item.message.reasoning ?? ''}
-      live={streaming && !item.message.text}
+      live={streaming && !item.hasProse}
       streaming={streaming}
       observeStream={context.observeStream === true}
       reasoningMs={item.message.reasoningMs}
@@ -244,8 +409,126 @@ function WorkRow({ item, context, onRetry }: { item: WorkItem; context: RowConte
   )
 }
 
+type WorkBlock = Extract<TurnBlock, { kind: 'work' }>
+
+interface WorkSections {
+  items: readonly WorkItem[]
+  views: ReadonlyMap<string, SectionView>
+  nextKey: number
+}
+
+const sectionHead = (section: WorkSection): string => workItemKey(section.items[0]!)
+
+function inheritedDisclosure(views: readonly SectionView[], part: 'body' | 'rest'): Disclosure {
+  if (views.some(view => view[part] === 'open')) return 'open'
+  return views.some(view => view[part] === 'closed') ? 'closed' : 'unopened'
+}
+
+/** An exception can split a section. Its surviving steps keep the disclosure, and the focused part keeps the section key. */
+function workSections(items: readonly WorkItem[], previous?: WorkSections, focusedId?: string): WorkSections {
+  const sections = items.filter(item => item.kind === 'steps')
+  // Appended steps and streamed reasoning usually leave every section head in place. Keep the latest items for when
+  // a head does change, and only then match the individual steps across sections.
+  if (previous && sections.length === previous.views.size && sections.every(section => previous.views.has(sectionHead(section))))
+    return { ...previous, items }
+
+  const previousByStep = new Map<string, SectionView>()
+  if (previous) {
+    for (const item of previous.items) {
+      if (item.kind !== 'steps') continue
+      const view = previous.views.get(sectionHead(item))!
+      for (const step of item.items) previousByStep.set(workItemKey(step), view)
+    }
+  }
+  const focusedKey = focusedId === undefined ? undefined : `tool:${focusedId}`
+  const focusedView = focusedKey === undefined ? undefined : previousByStep.get(focusedKey)
+  const focused =
+    focusedView === undefined ? undefined : sections.find(section => section.items.some(step => workItemKey(step) === focusedKey))
+  const ordered = focused ? [focused, ...sections.filter(section => section !== focused)] : sections
+  const views = new Map<string, SectionView>()
+  const used = new Set<number>()
+  let nextKey = previous?.nextKey ?? 0
+  for (const section of ordered) {
+    const inherited = previousByStep.size
+      ? section.items.map(step => previousByStep.get(workItemKey(step))).filter(view => view !== undefined)
+      : NONE
+    const kept = (section === focused ? focusedView : undefined) ?? inherited.find(view => !used.has(view.key))
+    const key = kept?.key ?? nextKey++
+    used.add(key)
+    const body = inheritedDisclosure(inherited, 'body')
+    const rest = inheritedDisclosure(inherited, 'rest')
+    views.set(sectionHead(section), kept?.body === body && kept.rest === rest ? kept : { key, body, rest })
+  }
+  return { items, views, nextKey }
+}
+
+interface WorkBlockProps {
+  block: WorkBlock
+  context: RowContext
+  clock?: RunLive | undefined
+  clockStep?: WorkStep | undefined
+  between?: boolean | undefined
+  retryId?: string | undefined
+  onRetry?: (() => void) | undefined
+}
+
+const WorkBlockView = memo(function WorkBlockView({ block, context, clock, clockStep, between, retryId, onRetry }: WorkBlockProps) {
+  const [focusedId, setFocusedId] = useState<string>()
+  const [seenSections, setSections] = useState(() => workSections(block.items))
+  const sections = seenSections.items === block.items ? seenSections : workSections(block.items, seenSections, focusedId)
+  if (sections !== seenSections) setSections(sections)
+  const disclose = useCallback((key: number, part: 'body' | 'rest', value: Disclosure) => {
+    setSections(previous => {
+      for (const [section, view] of previous.views) {
+        if (view.key !== key || view[part] === value) continue
+        return { ...previous, views: new Map(previous.views).set(section, { ...view, [part]: value }) }
+      }
+      return previous
+    })
+  }, [])
+  return (
+    <SubagentApprovals.Provider value={context.approvals}>
+      <div
+        className="work-rows"
+        onFocus={event => {
+          setFocusedId(event.target.closest<HTMLElement>('[data-message-id]')?.dataset.messageId)
+        }}
+        onBlur={event => {
+          if (!event.currentTarget.contains(event.relatedTarget)) setFocusedId(undefined)
+        }}>
+        {gathered(block.items).map(item => {
+          if (item.kind === 'team')
+            return <SubagentGroup key={`team:${item.messages[0]!.id}`} messages={item.messages} frozen={context.frozen} />
+          if (item.kind === 'steps') {
+            const view = sections.views.get(sectionHead(item))!
+            const ownsClock = item.items[0] === clockStep
+            return (
+              <StepsRow
+                key={view.key}
+                items={item.items}
+                context={context}
+                view={view}
+                onDisclosure={disclose}
+                clock={ownsClock ? clock : undefined}
+                between={ownsClock && between === true}
+              />
+            )
+          }
+          return (
+            <WorkRow key={workItemKey(item)} item={item} context={context} onRetry={item.message.id === retryId ? onRetry : undefined} />
+          )
+        })}
+      </div>
+    </SubagentApprovals.Provider>
+  )
+}, sameWorkBlockProps)
+
 interface TurnViewProps {
   turn: Turn
+  /** The last projected turn when `turn` also carries an uncommitted streaming reply. */
+  committedTurn?: Turn | undefined
+  sourceMessages?: readonly Message[]
+  onRevealSource?: (messageId: string) => void
   context: RowContext
   replyViewport?: RefObject<Element | null>
   /** Stands in for the Harness in what the status says, and beside it on the author line: only the demo model does. */
@@ -271,6 +554,8 @@ interface TurnViewProps {
   teamReturn?: TeamSummary | true
   /** The page saw this turn arrive: its prompt rises in. */
   arrived: boolean
+  /** True when `SendingMessage` already animated the user prompt, so confirmation keeps `data-arrived` without replaying `message-rise`. */
+  userArrivedSettled?: boolean
   /** The model or thinking changed from the turn before: what changed, as `from → to`. */
   switched?: string
   status?: StatusLineProps
@@ -298,8 +583,57 @@ interface TurnViewProps {
   changesRevision: string
   changesEnabled: boolean
   onChangesError?: (error: unknown) => void
-  /** A context contributor points to this tool row even when the device shows only failures. */
+  /** Keep this tool row from the context contributor visible, including plan-update calls. */
   contextToolMessageId?: string
+}
+
+function sameShallowObject(a: object | undefined, b: object | undefined): boolean {
+  if (a === b) return true
+  if (a === undefined || b === undefined) return false
+  const left = a as Record<string, unknown>,
+    right = b as Record<string, unknown>
+  const keys = Object.keys(left)
+  return keys.length === Object.keys(right).length && keys.every(key => Object.hasOwn(right, key) && Object.is(left[key], right[key]))
+}
+
+function sameRowContext(left: RowContext, right: RowContext): boolean {
+  if (left === right) return true
+  const fields = Object.keys(left) as Array<keyof RowContext>
+  if (fields.length !== Object.keys(right).length) return false
+  return fields.every(
+    field =>
+      Object.is(left[field], right[field])
+      || ((field === 'approvals' || field === 'questions' || field === 'liveReasoning') && sameData(left[field], right[field])),
+  )
+}
+
+/** The header clock reads only the run's start and the time spent waiting for approval. */
+function sameClock(left: RunLive | undefined, right: RunLive | undefined): boolean {
+  return (
+    left === right
+    || (left !== undefined
+      && right !== undefined
+      && left.runStartedAt === right.runStartedAt
+      && left.runWaitMs === right.runWaitMs
+      && left.runWaitingSince === right.runWaitingSince)
+  )
+}
+
+function sameStepsProps(left: StepsRowProps, right: StepsRowProps): boolean {
+  return (
+    left.items === right.items
+    && left.view === right.view
+    && left.onDisclosure === right.onDisclosure
+    && sameClock(left.clock, right.clock)
+    && left.between === right.between
+    && sameRowContext(left.context, right.context)
+  )
+}
+
+function sameWorkBlockProps(left: WorkBlockProps, right: WorkBlockProps): boolean {
+  const { context: leftContext, clock: leftClock, ...leftProps } = left
+  const { context: rightContext, clock: rightClock, ...rightProps } = right
+  return sameShallowObject(leftProps, rightProps) && sameClock(leftClock, rightClock) && sameRowContext(leftContext, rightContext)
 }
 
 /**
@@ -311,26 +645,31 @@ function sameTurnProps(a: TurnViewProps, b: TurnViewProps): boolean {
   if (keys.length !== Object.keys(b).length) return false
   return keys.every(key => {
     if (Object.is(a[key], b[key])) return true
+    if (key === 'retry') return a.retry !== undefined && b.retry !== undefined && a.retry.warning === b.retry.warning
+    if (key === 'chosen')
+      return (
+        a.chosen !== undefined && b.chosen !== undefined && a.chosen.model === b.chosen.model && a.chosen.reported === b.chosen.reported
+      )
+    if (key === 'status') return sameShallowObject(a.status, b.status)
     if (key === 'harness' || key === 'changes' || key === 'plan' || key === 'login' || key === 'speaker' || key === 'teamReturn')
       return sameData(a[key], b[key])
-    if (key !== 'context') return false
-    const left = a.context,
-      right = b.context
-    const fields = Object.keys(left) as Array<keyof RowContext>
-    if (fields.length !== Object.keys(right).length) return false
-    return fields.every(
-      field =>
-        Object.is(left[field], right[field])
-        || ((field === 'approvals' || field === 'questions' || field === 'liveReasoning') && sameData(left[field], right[field])),
-    )
+    return key === 'context' && sameRowContext(a.context, b.context)
   })
 }
 
 const NONE: readonly never[] = []
 
-/** Only body-frame fields are omitted; a new detail or summary field remains part of the history key. */
+/** Only body-frame fields and committed messages (already tracked by `projection`) are omitted; new fields stay in the key. */
 function historyDetail(detail: TaskDetail): Record<string, unknown> {
-  const { liveText: _text, liveReasoning: _reasoning, cursor: _cursor, sync: _sync, lastOutputAt: _output, ...rest } = detail
+  const {
+    liveText: _text,
+    liveReasoning: _reasoning,
+    cursor: _cursor,
+    sync: _sync,
+    lastOutputAt: _output,
+    messages: _messages,
+    ...rest
+  } = detail
   const { updatedAt: _updated, live, ...summary } = detail.summary
   const { lastEventAt: _event, lastOutputAt: _liveOutput, ...phase } = live ?? {}
   return { ...rest, summary: { ...summary, ...(live ? { live: phase } : {}) } }
@@ -387,6 +726,41 @@ function groupTurns(turns: readonly Turn[], previous: TurnGroups | undefined): T
 const TurnGroup = memo(function TurnGroup({ rows }: { rows: ReactNode[] }) {
   return rows
 })
+
+/**
+ * A settled turn far from the viewport of a long conversation: an empty box of the height the turn last measured, with
+ * the turn's own spacing, so the scrollbar and everything below stay where they were (`useTranscriptWindow`).
+ */
+const TurnPlaceholder = memo(function TurnPlaceholder({
+  turnKey,
+  height,
+  hasInsert,
+}: {
+  turnKey: string
+  height: number
+  hasInsert: boolean
+}) {
+  const slot = useContext(TurnSlotContext)
+  const ref = useCallback((element: HTMLDivElement | null) => (element && slot ? slot(turnKey, element) : undefined), [slot, turnKey])
+  return (
+    <div
+      ref={ref}
+      className="turn turn-slot"
+      data-turn-slot={turnKey}
+      data-settled=""
+      data-has-insert={hasInsert ? '' : undefined}
+      aria-hidden="true"
+      style={{ blockSize: `${height}px` }}
+    />
+  )
+})
+
+/** Which of a group's turns are mounted, as one character each. */
+function groupMask(start: number, end: number, mounted: (index: number) => boolean): string {
+  let mask = ''
+  for (let index = start; index < end; index++) mask += mounted(index) ? '1' : '0'
+  return mask
+}
 
 /** A line across the conversation where the session itself changed between two turns. */
 function TimelineDivider({ icon: Glyph, text }: { icon?: typeof Eraser; text: string }) {
@@ -450,6 +824,9 @@ function OutcomeRecord({ turn, outcome, onRetry }: { turn: Turn; outcome: TurnOu
 const TurnView = memo(function TurnView({
   login,
   turn,
+  committedTurn,
+  onRevealSource,
+  sourceMessages,
   replyViewport,
   engine,
   harnessName,
@@ -465,6 +842,7 @@ const TurnView = memo(function TurnView({
   outcome,
   teamReturn,
   arrived,
+  userArrivedSettled = false,
   status,
   delivery,
   summary,
@@ -488,17 +866,30 @@ const TurnView = memo(function TurnView({
   contextToolMessageId,
 }: TurnViewProps) {
   const locale = useLocale()
+  const slot = useContext(TurnSlotContext)
+  const turnKey = turn.key
+  const slotRef = useCallback((element: HTMLDivElement | null) => (element && slot ? slot(turnKey, element) : undefined), [slot, turnKey])
   const [tapped, setTapped] = useState(false)
   const [confirming, setConfirming] = useState(false)
-  const [foldChoice, setFoldChoice] = useState<boolean | null>(null)
-  // 工作过程, this device's choice: what always shows (approvals, failures, unknown results) is never among what it hides.
-  const workDisplay = usePreferences().workDisplay
-  const level = contextToolMessageId && workDisplay === 'failures' ? 'folded' : workDisplay
-  const blocks = useMemo(() => turnBlocks(turn, level, contextToolMessageId), [turn, level, contextToolMessageId])
+  const committed = committedTurn ?? turn
+  const liveReply = committedTurn ? turn.replies.at(-1)! : undefined
+  const committedBlocks = useMemo(() => turnBlocks(committed, contextToolMessageId), [committed, contextToolMessageId])
+  const liveReplyId = liveReply?.id
+  const liveReasoning = liveReply?.reasoning
+  const liveHasProse = Boolean(liveReply?.text)
+  // Reasoning stays on the reply after prose starts. Only the prose row redraws as more text arrives.
+  const workBlocks = useMemo(
+    () =>
+      liveReplyId !== undefined && liveReasoning
+        ? appendLiveReasoning(committedBlocks, { id: liveReplyId, reasoning: liveReasoning }, liveHasProse)
+        : committedBlocks,
+    [committedBlocks, liveReplyId, liveReasoning, liveHasProse],
+  )
+  const blocks: readonly TurnBlock[] = liveReply?.text ? [...workBlocks, { kind: 'prose', message: liveReply }] : workBlocks
   // What the turn's generated pictures measure, so the reply's 「下载原图」 to the same file is not shown again.
   const pictured = useMemo(
     () =>
-      blocks.flatMap(block =>
+      committedBlocks.flatMap(block =>
         block.kind === 'picture'
           ? (block.message.attachments ?? [])
               .filter(item => item.kind === 'image')
@@ -509,28 +900,59 @@ const TurnView = memo(function TurnView({
               }))
           : [],
       ),
-    [blocks],
+    [committedBlocks],
   )
-  const folds = !trailingLive && workFolds(turn, outcome)
-  const hasWork = blocks.some(block => block.kind === 'work' && block.items.some(item => item.kind !== 'thinking'))
-  // The rows stay in one tree from the first to the last, so the fold is seen to happen when the turn settles.
-  const workOpen = trailingLive || (foldChoice ?? !folds)
   const end = turn.replies.at(-1) ?? turn.user
-  const recorded = [...(turn.user ? [turn.user] : []), ...turn.replies].findLast(
-    message => message.outputs !== undefined || message.outputsTruncated || message.outputsUnavailable,
-  )
+  const recorded = useMemo(() => {
+    const hasRecordedOutputs = (message: Message) => message.outputs !== undefined || message.outputsTruncated || message.outputsUnavailable
+    return (
+      committed.replies.findLast(hasRecordedOutputs) ?? (committed.user && hasRecordedOutputs(committed.user) ? committed.user : undefined)
+    )
+  }, [committed])
   const outputs = recorded && !recorded.outputsPending ? recorded : undefined
   const hasOutputs = !!(recorded?.outputs?.length || recorded?.outputsTruncated || recorded?.outputsUnavailable)
-  const hasReply = turn.replies.length > 0 || trailingLive || hasOutputs || Boolean(plan?.length)
+  const source = useFeishuTurn()
+  const outbound = source?.outgoing
+  const presented = feishuAnswerAnchor(turn.replies, outbound)
+  const hasReply = turn.replies.length > 0 || trailingLive || hasOutputs || Boolean(plan?.length) || outbound !== undefined
   const planActive = trailingLive && !rowContext.frozen
-  const planActivity = useMemo(() => planStepActivity(turn, planActive), [turn, planActive, locale])
+  const planVisible = Boolean(plan?.length)
+  const planActivity = useMemo(() => planStepActivity(committed, planActive && planVisible), [committed, planActive, planVisible, locale])
+  const personal = speaker !== undefined
+  const hasProjectSources = useMemo(() => personal && committed.replies.some(isProjectSessionResult), [personal, committed])
   // The reply's author line and first block fade in when the page saw them appear, not after a load or a switch.
   const replyBefore = useLivePrevious(hasReply)
   const replyArrived = hasReply && (arrived || replyBefore === false)
   // A helper speaks for itself; only a login, which the person must do in the Harness, names the Harness.
   // After a tool the next answer is still pending. Streaming reasoning or a recorded answer already fills that place.
   const hasAnswer = end?.role === 'assistant' && (end.text || end.attachments?.length || end.id === rowContext.streamingId)
-  const thinking = trailingLive && !hasAnswer && summary?.status === 'running' ? summary.live : undefined
+  const live = trailingLive && !rowContext.frozen && summary?.status === 'running' ? summary.live : undefined
+  const queued = live?.harnessQueue !== undefined || live?.queued === true
+  const activeStepId = live && !queued ? (status?.messageFacts?.trailing?.id ?? rowContext.streamingId) : undefined
+  const clockLive = live !== undefined && !queued
+  const committedActiveId = activeStepId === liveReply?.id ? undefined : activeStepId
+  const committedClock = useMemo(() => {
+    if (committedActiveId === undefined) return undefined
+    for (const block of committedBlocks) {
+      if (block.kind !== 'work') continue
+      for (const item of block.items) {
+        if (item.kind === 'steps' && item.items.some(step => step.message.id === committedActiveId))
+          return { blockKey: block.key, step: item.items[0] }
+      }
+    }
+    return undefined
+  }, [committedBlocks, committedActiveId])
+  const reasoningNow = Boolean(liveReply?.reasoning && liveReply.id === activeStepId)
+  // The active synthetic thought may directly precede the prose. Otherwise a section gets the fallback clock only at the end.
+  const lastBlock = blocks.at(reasoningNow && liveReply?.text ? -2 : -1)
+  const lastItem = lastBlock?.kind === 'work' ? lastBlock.items.at(-1) : undefined
+  const clockPlace =
+    committedClock
+    ?? (clockLive && lastBlock?.kind === 'work' && lastItem?.kind === 'steps'
+      ? { blockKey: lastBlock.key, step: lastItem.items[0] }
+      : undefined)
+  const between = !committedClock && !reasoningNow
+  const thinking = (queued || !hasAnswer) && !clockPlace ? live : undefined
   const voice = speaker?.name ?? engine ?? harnessName
   const endVoice = summary?.runEnd?.reason === 'login-required' ? harnessName : voice
   const runEnd = summary && !trailingLive && latest ? runEndLine(summary, endVoice) : undefined
@@ -540,33 +962,50 @@ const TurnView = memo(function TurnView({
   })
   const onRetry = retry ? pressRetry : undefined
   // One 重试 in the turn's reading order: on what failed last. A call the harness refused itself did not fail.
-  const failedHere = (message: Message) =>
-    (message.role === 'tool' || message.role === 'system') && message.state === 'failed' && !isBlocked(message)
-  // A picture that was not made says so in its own place, with no 重试 of its own.
-  const lastFailed = turn.replies.findLast(message => failedHere(message) && !isPictureRow(message))?.id
-  // A failure says itself once: a failed note or row already has the words, and the run's end note has its own.
-  const speaksFailure = turn.replies.some(failedHere)
+  const { lastFailed, speaksFailure } = useMemo(() => {
+    const failedHere = (message: Message) =>
+      (message.role === 'tool' || message.role === 'system') && message.state === 'failed' && !isBlocked(message)
+    return {
+      // A picture that was not made says so in its own place, with no 重试 of its own.
+      lastFailed: committed.replies.findLast(message => failedHere(message) && !isPictureRow(message))?.id,
+      speaksFailure: committed.replies.some(failedHere),
+    }
+  }, [committed])
+  const userRow = turn.user && (
+    <MessageRow
+      message={turn.user}
+      sourceText={source?.incoming}
+      coarse={rowContext.coarse}
+      arrived={arrived}
+      arrivedSettled={userArrivedSettled}
+      harness={speaker ? speaker.name : harnessName}
+      {...(speaker ? { voice: speaker.name } : {})}
+      {...(delivery ? { delivery } : {})}
+      {...(onEdit && !source ? { onEdit } : {})}
+      {...(onHandoff ? { onHandoff } : {})}
+    />
+  )
   const showOutcome = outcome !== undefined && outcome !== 'completed' && !runEnd && !(outcome === 'failed' && speaksFailure)
   return (
-    <div className="turn" data-turn={turn.key} data-settled={latest ? undefined : ''} data-has-insert={hasInsert ? '' : undefined}>
+    <div
+      ref={slotRef}
+      className="turn"
+      data-turn={turn.key}
+      data-settled={latest ? undefined : ''}
+      data-has-insert={hasInsert ? '' : undefined}>
       {turn.user?.freshContext && <TimelineDivider icon={Eraser} text={COPY.cleared} />}
       {switched && !speaker && <TimelineDivider text={switched} />}
       {turn.user && teamReturn ? (
         <TeamResults message={turn.user} team={teamReturn === true ? undefined : teamReturn} />
+      ) : source && turn.user ? (
+        <FeishuIncoming source={source} message={turn.user}>
+          {userRow}
+        </FeishuIncoming>
       ) : (
-        turn.user && (
-          <MessageRow
-            message={turn.user}
-            coarse={rowContext.coarse}
-            arrived={arrived}
-            harness={speaker ? speaker.name : harnessName}
-            {...(speaker ? { voice: speaker.name } : {})}
-            {...(delivery ? { delivery } : {})}
-            {...(onEdit ? { onEdit } : {})}
-            {...(onHandoff ? { onHandoff } : {})}
-          />
-        )
+        userRow
       )}
+      {source && !hasReply && source.delivery}
+      {turn.user && <CodeSideAnswers match={anchor => anchor.kind === 'session' && anchor.messageId === turn.user?.id} />}
       {hasReply && (
         <div
           className="turn-reply"
@@ -576,7 +1015,8 @@ const TurnView = memo(function TurnView({
             rowContext.coarse && !latest
               ? event => {
                   // On touch a tap on the reply shows its footer, a second tap hides it.
-                  const control = event.target instanceof Element && event.target.closest('button, a, [tabindex], pre, summary')
+                  const control =
+                    event.target instanceof Element && event.target.closest('button, a, [tabindex], pre, summary, .message-user')
                   if (!control || !event.currentTarget.contains(control)) setTapped(shown => !shown)
                 }
               : undefined
@@ -594,28 +1034,18 @@ const TurnView = memo(function TurnView({
               fallback={fallback}
             />
           )}
-          {!trailingLive && hasWork && (
-            <button
-              type="button"
-              className="work-fold"
-              aria-expanded={workOpen}
-              onClick={() => {
-                setFoldChoice(!workOpen)
-              }}>
-              <span>{foldWords(turn)}</span>
-              <ChevronRightGlyph className="process-chevron" size={12} nonScalingStroke strokeWidth={ICON_STROKE[12]} aria-hidden="true" />
-            </button>
-          )}
           {/* The turn's pictures share one viewer, stepping from one to the next. */}
           <PictureGroup>
             {blocks.map(block => {
               if (block.kind === 'prose') {
                 const streaming = block.message.id === rowContext.streamingId
-                return (
+                const delivered = block.message.id === presented?.id
+                if (delivered && !block.message.attachments?.length) return null
+                const prose = (
                   <ReplyViewport.Provider key={block.message.id} value={replyViewport}>
                     <TurnPictured.Provider value={pictured}>
                       <MessageRow
-                        message={block.message}
+                        message={delivered ? { ...block.message, text: '' } : block.message}
                         streaming={streaming}
                         observeStream={rowContext.observeStream === true}
                         frozen={rowContext.frozen}
@@ -623,6 +1053,11 @@ const TurnView = memo(function TurnView({
                       />
                     </TurnPictured.Provider>
                   </ReplyViewport.Provider>
+                )
+                return source && block.message.role === 'assistant' ? (
+                  <FeishuInternalAnswer key={block.message.id}>{prose}</FeishuInternalAnswer>
+                ) : (
+                  prose
                 )
               }
               if (block.kind === 'picture')
@@ -645,37 +1080,40 @@ const TurnView = memo(function TurnView({
                   />
                 )
               }
+              const ownsClock = block.key === clockPlace?.blockKey
               return (
-                <Collapse
+                <WorkBlockView
                   key={block.key}
-                  className="work-group"
-                  open={workOpen}
-                  onReveal={() => {
-                    setFoldChoice(true)
-                  }}>
-                  <SubagentApprovals.Provider value={rowContext.approvals}>
-                    <div className="work-rows">
-                      {gathered(block.items).map(item =>
-                        item.kind === 'team' ? (
-                          <SubagentGroup key={`team:${item.messages[0]!.id}`} messages={item.messages} frozen={rowContext.frozen} />
-                        ) : (
-                          <WorkRow
-                            key={workItemKey(item)}
-                            item={item}
-                            context={rowContext}
-                            onRetry={!runEnd && item.kind === 'tool' && item.message.id === lastFailed ? onRetry : undefined}
-                          />
-                        ),
-                      )}
-                    </div>
-                  </SubagentApprovals.Provider>
-                </Collapse>
+                  block={block}
+                  context={rowContext}
+                  clock={ownsClock ? live : undefined}
+                  clockStep={ownsClock ? clockPlace?.step : undefined}
+                  between={ownsClock && between}
+                  retryId={lastFailed}
+                  onRetry={runEnd ? undefined : onRetry}
+                />
               )
             })}
           </PictureGroup>
+          {sourceMessages && onRevealSource && (
+            <ChatHistorySources
+              replies={committed.replies}
+              messages={sourceMessages}
+              sessionId={rowContext.sessionId}
+              turnKey={turn.key}
+              onReveal={onRevealSource}
+            />
+          )}
+          {hasProjectSources && <ProjectSessionSources replies={committed.replies} />}
           {plan && plan.length > 0 && (
             <PlanRow plan={plan} active={planActive} defaultOpen={trailingLive || latest} activity={planActivity} />
           )}
+          {source && outbound !== undefined && (
+            <div className="source-chat-outgoing" data-message-id={!presented?.attachments?.length ? presented?.id : undefined}>
+              {source.markdown ? <DeliveredMarkdown text={outbound} /> : <VisibleText text={outbound} />}
+            </div>
+          )}
+          {source?.delivery}
           {thinking && <ThinkingLine live={thinking} person={speaker !== undefined} />}
           {!trailingLive && (
             <TurnCards
@@ -741,12 +1179,13 @@ const TurnView = memo(function TurnView({
           )}
           <TurnFooter
             key={turn.key}
-            turn={turn}
+            turn={committed}
+            copyText={source ? (outbound ?? '') : undefined}
+            liveReply={liveReply?.text}
             live={trailingLive}
             outcome={outcome}
             pinned={tapped || (latest && rowContext.coarse)}
             context={reportedContext}
-            worked={hasWork}
             person={speaker !== undefined}
             {...(onRetry ? { onRetry } : {})}
             actions={
@@ -784,13 +1223,18 @@ const TurnView = memo(function TurnView({
 }, sameTurnProps)
 
 /**
- * The conversation as turns: each prompt, then what answered it under one author line. The work folds into one line once
- * the turn has settled, but prose never does; a footer follows the last row. The latest turn of a running session ends
- * with the status line instead.
+ * The conversation as turns: each prompt, then what answered it under one author line. Folded sections sit among the
+ * replies in reading order. A footer follows the last row of a settled turn, and a status line follows a live turn.
  */
 interface TranscriptProps {
   detail: TaskDetail
+  /** The open conversation's newest text, drawn here ahead of `detail` while a reply streams (`useHarness`). */
+  live?: LiveDetail | undefined
   projection?: TranscriptProjection
+  /** Earlier turns still on screen while their rows are revalidated are not targets for record actions. */
+  refreshingHistory?: boolean
+  /** The row to mount before the reading position restores a returning session. */
+  getReadingMessageId?: (sessionId: string) => string | null
   /** The known nearest scrollport for ordinary reply Markdown. */
   replyViewport?: RefObject<Element | null>
   approvals: Approval[]
@@ -809,13 +1253,15 @@ interface TranscriptProps {
   demo?: boolean
   /** The session is running; its latest turn is not finished. */
   active?: boolean
+  /** This device's model selection while the Harness applies the first turn's settings. */
+  startingModel?: string | undefined
   /** A stop was requested from this page. */
   cancelling?: boolean
   /** Touch: no hover, so the newest turn's footer stays shown and a tap shows another's. */
   coarse?: boolean
   providerName?: (id: string) => string | undefined
-  /** An older Host's run: the time since this page saw it start. */
-  fallbackElapsed?: number
+  /** An older Host's run: when this page saw it start (`Date.now()`). */
+  fallbackStart?: number
   /** When the connection was last known to be up, while it is down. */
   frozenAt?: number
   /** The reply is exposed on the front conversation surface, even when the session is retained under another page. */
@@ -839,8 +1285,8 @@ interface TranscriptProps {
   onCopyError?: (error: unknown) => void
   /** Stops one subagent that can be stopped alone, by its row's ID; rejects when that failed, after saying so. */
   onStopSubagent?: (subagentId: string) => Promise<void>
-  /** Opens a subagent in the right-panel inspector (`概要 › 子 Agent`). */
-  onInspectSubagent?: (subagentId: string) => void
+  /** Opens the child conversation, remembering its trigger for the return. */
+  onInspectSubagent?: (subagentId: string, opener?: HTMLElement) => void
   /** Brings a row into view, for what the status line points at. */
   onReveal?: (messageId: string) => void
   contextToolMessageId?: string | undefined
@@ -852,16 +1298,23 @@ interface TranscriptProps {
    * Records that sit in the timeline by when they arrived (a handoff's returned result): each after the last turn that
    * began before it, '' before every turn. Given the turns' keys and start times, it answers what goes where.
    */
+  wrapSourceTurn?: ((turn: Turn, node: ReactNode) => ReactNode) | undefined
   placed?: (turns: ReadonlyArray<{ key: string; at: number | undefined }>) => ReadonlyMap<string, ReactNode>
   /** The teams this session started: a message that is one's results shows as its members' results, not as a bubble. */
   teams?: readonly TeamSummary[] | undefined
+  /** True while in-session find is open so any deferred closed disclosures mount on demand for search. */
+  findOpen?: boolean | undefined
+  /** A message ID currently being revealed so its enclosing deferred disclosure mounts immediately. */
+  revealMessageId?: string | undefined
 }
 
-export function Transcript(props: TranscriptProps) {
+export const Transcript = memo(function Transcript({
+  projectSessionContext,
+  ...props
+}: TranscriptProps & { projectSessionContext?: ProjectSessionContextValue }) {
   const locale = useLocale()
   const {
     login,
-    detail,
     replyViewport,
     approvals,
     harnessName,
@@ -869,10 +1322,11 @@ export function Transcript(props: TranscriptProps) {
     harness,
     demo = false,
     active = false,
+    startingModel,
     cancelling = false,
     coarse = false,
     providerName,
-    fallbackElapsed,
+    fallbackStart,
     frozenAt,
     observeStream,
     retry,
@@ -891,18 +1345,36 @@ export function Transcript(props: TranscriptProps) {
     failureSteps,
     onFailureStep,
     checkUnknown,
+    findOpen = false,
+    revealMessageId,
   } = props
+  const detail = useLiveDetail(props.detail, props.live)
   const ownProjection = useTranscriptProjection(props.projection ? null : detail)
   const projection = props.projection ?? ownProjection
   const tail = liveTurn(projection, detail)
+  const committedTail = projection.turns.at(-1)
+  const tailModel = useMemo(() => (committedTail ? turnModel(committedTail) : undefined), [committedTail])
+  const showSourceLinks = Boolean(onReveal && speaker)
+  const tailHasSourceLinks = useMemo(
+    () => showSourceLinks && committedTail?.replies.some(isChatHistoryResult),
+    [showSourceLinks, committedTail],
+  )
+  const tailIncludesContextTool = useMemo(
+    () => contextToolMessageId !== undefined && committedTail?.replies.some(message => message.id === contextToolMessageId),
+    [contextToolMessageId, committedTail],
+  )
   const switches = projection.switches
   const liveId = isLive(detail) ? liveMessageId(detail) : undefined
+  const revealSource = useStableCallback((id: string) => onReveal?.(id))
   const forkFrom = useStableCallback((messageId: string) => onFork?.(messageId))
   const copyUpTo = useStableCallback((messageId: string) => {
-    const index = detail.messages.findIndex(message => message.id === messageId)
-    writeClipboard(transcriptMarkdown({ ...detail, messages: detail.messages.slice(0, index + 1), liveText: '' })).catch(error =>
-      onCopyError?.(error),
-    )
+    // Everything up to here, older history the pages held do not reach included.
+    wholeDetail(detail)
+      .then(whole => {
+        const index = whole.messages.findIndex(message => message.id === messageId)
+        return writeClipboard(transcriptMarkdown({ ...whole, messages: whole.messages.slice(0, index + 1), liveText: '' }))
+      })
+      .catch(error => onCopyError?.(error))
   })
   const editFrom = useStableCallback((message: Message) => {
     if (active) return
@@ -926,10 +1398,26 @@ export function Transcript(props: TranscriptProps) {
   const turnIndex = useMemo(() => (leadKey ? [{ key: leadKey, at: undefined }] : projection.index), [projection, leadKey])
   // Legacy/plugin details may settle a synthetic reply before committing any message; keep its run-record target.
   const recordTurns = useMemo<Turn[]>(() => (leadKey ? [{ key: leadKey, replies: [] }] : projection.turns), [projection, leadKey])
-  const inserts = useMemo(() => placed?.(turnIndex), [placed, turnIndex])
+  const rawInserts = useMemo(() => placed?.(turnIndex), [placed, turnIndex])
+  const inserts = rawInserts && rawInserts.size > 0 ? rawInserts : undefined
+  const openFile = useContext(FileOpenContext)
+  // Pre-warm tail attachments and Markdown media in one batch so visible turns draw on Frame 0.
+  const detailSessionId = detail.summary.id
+  const detailMessageCount = detail.messages.length
+  const latestDetailRef = useRef(detail)
+  latestDetailRef.current = detail
+  useEffect(() => {
+    if (!openFile) return
+    prewarmSessionMedia(latestDetailRef.current)
+  }, [openFile, detailSessionId, detailMessageCount])
+  const wasActiveRef = useRef(active)
+  useEffect(() => {
+    if (wasActiveRef.current && !active) clearPlainFileMedia(detailSessionId)
+    wasActiveRef.current = active
+  }, [active, detailSessionId])
   // Stable, so the subagent rows under it do not draw again with every render of the page.
   const stopSubagent = useStableCallback((subagentId: string) => onStopSubagent!(subagentId))
-  const inspectSubagent = useStableCallback((subagentId: string) => onInspectSubagent!(subagentId))
+  const inspectSubagent = useStableCallback((subagentId: string, opener?: HTMLElement) => onInspectSubagent!(subagentId, opener))
   const lastKey = tail?.key ?? ''
   // The latest turn before the last change the page saw happen ('' for none): a different latest turn arrived live.
   const previousLast = useLivePrevious(lastKey)
@@ -968,6 +1456,42 @@ export function Transcript(props: TranscriptProps) {
   )
   const frozen = frozenAt !== undefined
   const engine = demo ? COPY.demo : undefined
+  const resendLatest = useStableCallback(() => {
+    if (tail?.user && retry) retry.onResend(resendText(tail.user), tail.user.teamRequest)
+  })
+  const hasRetry = Boolean(retry)
+  const tailResend = useMemo(
+    () => (!active && hasRetry && tail?.user ? { warning: resendWarning(sideEffects(tail)), onResend: resendLatest } : undefined),
+    [active, hasRetry, tail, resendLatest, locale],
+  )
+  const effectiveRevealId = revealMessageId ?? contextToolMessageId
+  const hydration = useMemo<TranscriptHydration>(
+    () => ({ forceMount: findOpen, ...(effectiveRevealId ? { revealMessageId: effectiveRevealId } : {}) }),
+    [findOpen, effectiveRevealId],
+  )
+  // A long conversation mounts the settled turns near the viewport; find needs every turn in the document.
+  const historyKeys = useMemo(() => projection.history.map(turn => turn.key), [projection.history])
+  const indexOfMessage = useMemo(() => turnIndexOf(projection.history), [projection.history])
+  const questions = detail.questions
+  const keepIds = useMemo(() => {
+    const ids = [revealMessageId, contextToolMessageId].filter(id => id !== undefined)
+    for (const approval of approvals) {
+      const row = toolRowId(approval)
+      if (row) ids.push(row)
+      if (approval.subagentId) ids.push(approval.subagentId)
+    }
+    for (const question of questions ?? []) ids.push(`tool:${question.toolCallId}`)
+    return ids
+  }, [revealMessageId, contextToolMessageId, approvals, questions])
+  const windowing = useTranscriptWindow({
+    scroller: replyViewport,
+    sessionId,
+    getReadingMessageId: props.getReadingMessageId,
+    keys: historyKeys,
+    enabled: !findOpen && historyKeys.length > WINDOW_FROM_TURNS,
+    keepIds,
+    indexOf: indexOfMessage,
+  })
   const statusProps: StatusLineProps = {
     detail,
     messageFacts: projection.messageFacts,
@@ -975,12 +1499,19 @@ export function Transcript(props: TranscriptProps) {
     ...(speaker ? { person: true } : {}),
     cancelling,
     approvals: approvals.length,
-    ...(fallbackElapsed !== undefined ? { fallbackElapsed } : {}),
+    ...(fallbackStart !== undefined ? { fallbackStart } : {}),
     ...(frozenAt !== undefined ? { frozenAt } : {}),
-    ...(onReveal ? { onView: onReveal } : {}),
+    ...(onReveal ? { onView: revealSource } : {}),
   }
-  const hasTurnPlan = projection.turns.some(item => (item.user?.turn?.plan?.length ?? 0) > 0)
-  const renderTurn = (turn: Turn, index: number, latest: boolean) => {
+  const hasTurnPlan = useMemo(() => projection.turns.some(item => (item.user?.turn?.plan?.length ?? 0) > 0), [projection.turns])
+  const confirmed = useMemo(
+    () => (props.refreshingHistory ? new Set(detail.messages.map(message => message.id)) : null),
+    [props.refreshingHistory, detail.messages],
+  )
+  const renderTurn = (turn: Turn, latest: boolean) => {
+    const verified = !confirmed || confirmed.has(turn.key)
+    const committed = latest && committedTail ? committedTail : turn
+    const synthetic = latest && committed !== turn
     // A resumed run is announced before its prompt is recorded. Its predecessor keeps its settled reply and footer.
     const runId = detail.summary.runId ?? detail.summary.live?.runId
     const previousRun = turn.user?.turnId !== undefined && runId !== undefined && turn.user.turnId !== runId
@@ -988,16 +1519,8 @@ export function Transcript(props: TranscriptProps) {
       latest && active && isActive(detail.summary.status) && !previousRun && !turn.user?.turn?.endedAt && !turn.user?.imported
     const outcome = trailingLive
       ? undefined
-      : turnOutcome(turn, latest && !isActive(detail.summary.status) ? detail.summary.status : undefined)
-    const resend =
-      latest && !active && retry && turn.user
-        ? {
-            warning: resendWarning(sideEffects(turn)),
-            onResend: () => {
-              retry.onResend(resendText(turn.user!), turn.user!.teamRequest)
-            },
-          }
-        : undefined
+      : turnOutcome(committed, latest && !isActive(detail.summary.status) ? detail.summary.status : undefined)
+    const resend = latest ? tailResend : undefined
     const rowIds = new Set<string>()
     const collectRowIds = (rows: readonly Message[]) => {
       for (const message of rows) {
@@ -1005,15 +1528,20 @@ export function Transcript(props: TranscriptProps) {
         if (message.subagent) collectRowIds(message.subagent.steps)
       }
     }
-    collectRowIds(turn.replies)
+    if (approvals.length || detail.questions?.length) collectRowIds(committed.replies)
     const ownApprovals = approvals.length
       ? approvals.filter(
           approval => rowIds.has(toolRowId(approval) ?? '') || (approval.subagentId ? rowIds.has(approval.subagentId) : false),
         )
       : NONE
     const ownQuestions = detail.questions?.length ? detail.questions.filter(question => rowIds.has(`tool:${question.toolCallId}`)) : NONE
-    const streaming = liveId !== undefined && turn.replies.some(message => message.id === liveId)
-    const stamped = turnModel(turn)
+    const streaming = liveId !== undefined && (synthetic || turn.replies.some(message => message.id === liveId))
+    const stamped = latest ? tailModel : turnModel(turn)
+    const hasSourceLinks = latest ? tailHasSourceLinks : showSourceLinks && committed.replies.some(isChatHistoryResult)
+    const includesContextTool = latest
+      ? tailIncludesContextTool
+      : contextToolMessageId !== undefined && committed.replies.some(message => message.id === contextToolMessageId)
+    const liveModel = trailingLive ? (startingModel ?? detail.summary.model) : undefined
     const route = trailingLive ? undefined : turnRoute(turn)
     const providerId = stamped?.model ? stamped.providerId : trailingLive ? detail.summary.providerId : undefined
     const said = trailingLive && !frozen ? deliveryWords(detail, turn) : undefined
@@ -1028,62 +1556,71 @@ export function Transcript(props: TranscriptProps) {
       : latest && !hasTurnPlan && detail.plan?.length
         ? detail.plan
         : undefined
+    const row = (
+      <TurnView
+        key={turn.key}
+        turn={turn}
+        {...(synthetic ? { committedTurn: committed } : {})}
+        {...(hasSourceLinks ? { onRevealSource: revealSource, sourceMessages: detail.messages } : {})}
+        replyViewport={replyViewport}
+        context={{
+          sessionId,
+          approvals: ownApprovals,
+          questions: ownQuestions,
+          ...(streaming ? { streamingId: liveId } : {}),
+          ...(streaming && observeStream ? { observeStream: true } : {}),
+          ...(streaming ? { liveReasoning: { startedAt: detail.liveReasoningStartedAt, ms: detail.liveReasoningMs } } : {}),
+          coarse,
+          running:
+            trailingLive
+            && detail.summary.status === 'running'
+            && !frozen
+            && !detail.summary.live?.harnessQueue
+            && !detail.summary.live?.queued,
+          frozen: frozen && trailingLive,
+          person: speaker !== undefined,
+        }}
+        {...(engine ? { engine } : {})}
+        harnessName={harnessName}
+        {...(speaker ? { speaker } : {})}
+        login={login}
+        harness={harness}
+        model={route?.fallback?.model ?? (route?.differs && !route.direct ? route.answered : (stamped?.model ?? liveModel))}
+        provider={providerId ? providerName?.(providerId) : undefined}
+        {...(route?.differs && !route.fallback && !route.direct ? { chosen: { model: route.chosen!, reported: route.reported } } : {})}
+        {...(route?.fallback ? { fallback: providerName?.(route.fallback.providerId) ?? COPY.otherService } : {})}
+        latest={latest}
+        hasInsert={Boolean(insert)}
+        trailingLive={trailingLive}
+        outcome={outcome}
+        {...(teamReturn ? { teamReturn } : {})}
+        arrived={latest && previousLast !== undefined && previousLast !== lastKey}
+        userArrivedSettled={Boolean(turn.user?.requestId && wasSendingBubblePainted(turn.user.requestId))}
+        {...(switches.has(turn.key) ? { switched: switches.get(turn.key)! } : {})}
+        {...(trailingLive ? { status: statusProps } : {})}
+        {...(delivery ? { delivery } : {})}
+        {...(latest ? { summary: detail.summary } : {})}
+        {...(turnPlan ? { plan: turnPlan } : {})}
+        retry={resend}
+        reportedContext={latest ? detail.usageReport?.contextUsed : undefined}
+        onForkFrom={verified && !trailingLive && onFork ? forkFrom : undefined}
+        onCopyUpTo={verified && !trailingLive ? copyUpTo : undefined}
+        {...(verified && onEditFrom ? { onEdit: editFrom } : {})}
+        {...(onFork ? { onContinue: continueRun } : {})}
+        {...(latest && checkUnknown ? { checkUnknown: true } : {})}
+        {...(steps ? { onFailureStep: steps } : {})}
+        {...(record ? { changes: record } : {})}
+        sessionActive={active && hasChangeRecord}
+        changesRevision={hasChangeRecord ? cardsRevision : ''}
+        changesEnabled={changes?.enabled === true}
+        onChangesError={changesError}
+        {...(includesContextTool && contextToolMessageId ? { contextToolMessageId } : {})}
+        {...(verified && onHandoff && !trailingLive ? { onHandoff: handoff } : {})}
+      />
+    )
     return (
       <Fragment key={turn.key}>
-        <TurnView
-          key={turn.key}
-          turn={turn}
-          replyViewport={replyViewport}
-          context={{
-            sessionId,
-            approvals: ownApprovals,
-            questions: ownQuestions,
-            ...(streaming ? { streamingId: liveId } : {}),
-            ...(streaming && observeStream ? { observeStream: true } : {}),
-            ...(streaming ? { liveReasoning: { startedAt: detail.liveReasoningStartedAt, ms: detail.liveReasoningMs } } : {}),
-            coarse,
-            frozen: frozen && trailingLive,
-            person: speaker !== undefined,
-          }}
-          {...(engine ? { engine } : {})}
-          harnessName={harnessName}
-          {...(speaker ? { speaker } : {})}
-          login={login}
-          harness={harness}
-          model={
-            route?.fallback?.model
-            ?? (route?.differs && !route.direct ? route.answered : (stamped?.model ?? (trailingLive ? detail.summary.model : undefined)))
-          }
-          provider={providerId ? providerName?.(providerId) : undefined}
-          {...(route?.differs && !route.fallback && !route.direct ? { chosen: { model: route.chosen!, reported: route.reported } } : {})}
-          {...(route?.fallback ? { fallback: providerName?.(route.fallback.providerId) ?? COPY.otherService } : {})}
-          latest={latest}
-          hasInsert={Boolean(insert)}
-          trailingLive={trailingLive}
-          outcome={outcome}
-          {...(teamReturn ? { teamReturn } : {})}
-          arrived={latest && previousLast !== undefined && previousLast !== lastKey}
-          {...(switches.has(turn.key) ? { switched: switches.get(turn.key)! } : {})}
-          {...(trailingLive ? { status: statusProps } : {})}
-          {...(delivery ? { delivery } : {})}
-          {...(latest ? { summary: detail.summary } : {})}
-          {...(turnPlan ? { plan: turnPlan } : {})}
-          retry={resend}
-          reportedContext={latest ? detail.usageReport?.contextUsed : undefined}
-          onForkFrom={!trailingLive && onFork ? forkFrom : undefined}
-          onCopyUpTo={!trailingLive ? copyUpTo : undefined}
-          {...(onEditFrom ? { onEdit: editFrom } : {})}
-          {...(onFork ? { onContinue: continueRun } : {})}
-          {...(latest && checkUnknown ? { checkUnknown: true } : {})}
-          {...(steps ? { onFailureStep: steps } : {})}
-          {...(record ? { changes: record } : {})}
-          sessionActive={active && hasChangeRecord}
-          changesRevision={hasChangeRecord ? cardsRevision : ''}
-          changesEnabled={changes?.enabled === true}
-          onChangesError={changesError}
-          {...(contextToolMessageId && turn.replies.some(message => message.id === contextToolMessageId) ? { contextToolMessageId } : {})}
-          {...(onHandoff && !trailingLive ? { onHandoff: handoff } : {})}
-        />
+        {props.wrapSourceTurn ? props.wrapSourceTurn(turn, row) : row}
         {insert}
       </Fragment>
     )
@@ -1092,7 +1629,9 @@ export function Transcript(props: TranscriptProps) {
     ...props,
     locale,
     detail: historyDetail(detail),
-    fallbackElapsed: undefined,
+    fallbackStart: undefined,
+    placed: undefined,
+    live: undefined,
     onFork: !!onFork,
     onEditFrom: !!onEditFrom,
     onSource: !!onSource,
@@ -1115,6 +1654,10 @@ export function Transcript(props: TranscriptProps) {
         inputs: Record<string, unknown>
         sessionId: string
         grouping: TurnGroups
+        /** Each settled turn's element, drawn the first time it is mounted with these inputs. */
+        elements: ReactNode[]
+        built: Map<number, { start: number; end: number; mask: string; node: ReactNode }>
+        signature?: string
         groups: ReactNode[]
         remainder: ReactNode[]
       }
@@ -1122,18 +1665,39 @@ export function Transcript(props: TranscriptProps) {
   >(undefined)
   if (!history.current || !sameHistoryInputs(history.current.inputs, historyInputs)) {
     const grouping = groupTurns(projection.turns, history.current?.sessionId === sessionId ? history.current.grouping : undefined)
-    const elements = projection.history.map((turn, index) => renderTurn(turn, index, false))
-    const groups = grouping.starts
-      .slice(0, -1)
-      .map(({ id, index }, group) => <TurnGroup key={id} rows={elements.slice(index, grouping.starts[group + 1]!.index)} />)
-    history.current = { inputs: historyInputs, sessionId, grouping, groups, remainder: elements.slice(grouping.starts.at(-1)?.index ?? 0) }
+    history.current = { inputs: historyInputs, sessionId, grouping, elements: [], built: new Map(), groups: [], remainder: [] }
   }
-  const { groups, remainder, grouping } = history.current
+  const current = history.current
+  if (current.signature !== windowing.signature) {
+    const { elements, built, grouping } = current
+    const row = (index: number) => {
+      const turn = projection.history[index]!
+      if (windowing.mounted(index)) return (elements[index] ??= renderTurn(turn, false))
+      const insert = inserts?.get(turn.key)
+      return (
+        <Fragment key={turn.key}>
+          <TurnPlaceholder turnKey={turn.key} height={turnHeights.height(sessionId, turn.key)} hasInsert={Boolean(insert)} />
+          {insert}
+        </Fragment>
+      )
+    }
+    const rows = (start: number, end: number) => Array.from({ length: Math.max(0, end - start) }, (_, offset) => row(start + offset))
+    // A group whose turns are mounted as before keeps its element, so React skips it.
+    current.groups = grouping.starts.slice(0, -1).map(({ id, index: start }, group) => {
+      const end = grouping.starts[group + 1]!.index
+      const mask = groupMask(start, end, windowing.mounted)
+      const kept = built.get(id)
+      if (kept && kept.start === start && kept.end === end && kept.mask === mask) return kept.node
+      const node = <TurnGroup key={id} rows={rows(start, end)} />
+      built.set(id, { start, end, mask, node })
+      return node
+    })
+    current.remainder = rows(grouping.starts.at(-1)?.index ?? 0, projection.history.length)
+    current.signature = windowing.signature
+  }
+  const { groups, remainder, grouping } = current
   const rows = tail
-    ? [
-        ...groups,
-        <TurnGroup key={grouping.starts.at(-1)?.id ?? 0} rows={[...remainder, renderTurn(tail, projection.history.length, true)]} />,
-      ]
+    ? [...groups, <TurnGroup key={grouping.starts.at(-1)?.id ?? 0} rows={[...remainder, renderTurn(tail, true)]} />]
     : groups
 
   return (
@@ -1157,11 +1721,17 @@ export function Transcript(props: TranscriptProps) {
                 </p>
               )}
               {inserts?.get('')}
-              <TurnEditLocked.Provider value={active}>{rows}</TurnEditLocked.Provider>
+              <ProjectSessionContext.Provider value={projectSessionContext}>
+                <TranscriptHydrationContext.Provider value={hydration}>
+                  <TurnSlotContext.Provider value={windowing.slot}>
+                    <TurnEditLocked.Provider value={active}>{rows}</TurnEditLocked.Provider>
+                  </TurnSlotContext.Provider>
+                </TranscriptHydrationContext.Provider>
+              </ProjectSessionContext.Provider>
             </FileReferences>
           </TurnSummaryOptions.Provider>
         </SubagentInspect.Provider>
       </SubagentStop.Provider>
     </FileSession.Provider>
   )
-}
+})

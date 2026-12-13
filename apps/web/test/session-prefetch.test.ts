@@ -1,0 +1,459 @@
+// @vitest-environment happy-dom
+import { act, createElement } from 'react'
+import { createRoot } from 'react-dom/client'
+import { afterEach, expect, it, vi } from 'vitest'
+import type { AppSnapshot, TaskDetail, TaskSummary } from '@latch-code/protocol'
+import { emptyHistoryFacts } from '@latch-code/protocol'
+import { api, ApiError } from '../src/core/api.ts'
+import { loadOlderHistory, useHistoryLoad } from '../src/core/sessionHistory.ts'
+import { connectEventStream, type EventStreamHandlers } from '../src/core/eventStream.ts'
+import { useHarness } from '../src/core/useHarness.ts'
+import { ROW_REST_MS, useRowPrefetch } from '../src/hooks/useRowPrefetch.ts'
+import { useOlderHistory } from '../src/shell/OlderHistory.tsx'
+
+vi.mock('../src/core/api.ts', async original => ({ ...(await original<typeof import('../src/core/api.ts')>()), api: vi.fn() }))
+vi.mock('../src/core/eventStream.ts', async original => ({
+  ...(await original<typeof import('../src/core/eventStream.ts')>()),
+  connectEventStream: vi.fn(),
+}))
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
+  vi.mocked(api).mockReset()
+})
+
+const time = '2026-12-05T00:00:00.000Z'
+const summary = (id: string): TaskSummary => ({ harnessId: 'standard', id, title: id, status: 'idle', updatedAt: time })
+const detail = (id: string): TaskDetail => ({
+  summary: summary(id),
+  messages: [{ id: `${id}-ask`, role: 'user', text: `Question ${id}` }],
+  approvals: [],
+  liveText: '',
+  cursor: 1,
+  sync: { instanceId: 'host', revision: 1 },
+})
+const snapshot = (): AppSnapshot => ({
+  instanceId: 'host',
+  host: { hostId: 'host', devMode: false, presence: { status: 'unavailable' }, tls: null },
+  demo: true,
+  hostName: 'test',
+  revision: 1,
+  tasks: [summary('open'), summary('next'), summary('third')],
+  tasksComplete: true,
+  approvals: [],
+  device: {
+    id: 'reader',
+    name: 'Reader',
+    current: true,
+    listener: 'loopback-tcp',
+    scopes: ['view'],
+    status: 'active',
+    dataScope: 'all',
+    renewAfter: '',
+    createdAt: '',
+    lastSeenAt: '',
+    credentialExpiresAt: '',
+    fingerprint: '',
+    pairedBy: { method: 'invitation' },
+  },
+})
+
+it('reads a session ahead of its opening, one at a time and never on a hidden page, and opens on what it read', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const container = document.createElement('div')
+  document.body.append(container)
+  const root = createRoot(container)
+  const reads: Array<{ path: string; signal: AbortSignal | undefined; answer: (value: TaskDetail) => void }> = []
+  vi.mocked(api).mockImplementation((path, options) => {
+    if (path === 'snapshot') return Promise.resolve(snapshot())
+    if (path === 'tasks/open?history=tail') return Promise.resolve(detail('open'))
+    return new Promise(resolve => {
+      reads.push({ path, signal: options?.signal, answer: resolve as (value: TaskDetail) => void })
+    })
+  })
+  let handlers!: EventStreamHandlers
+  vi.mocked(connectEventStream).mockImplementation((_url, next) => {
+    handlers = next
+    return { open: true, close() {}, reconnect() {}, repair: () => false, suspend() {}, deferReconnect() {} }
+  })
+  let harness!: ReturnType<typeof useHarness>
+  function App() {
+    harness = useHarness(true)
+    return null
+  }
+  try {
+    await act(async () => root.render(createElement(App)))
+    await act(async () => handlers.onOpen())
+    await act(async () => harness.select('open'))
+    await act(async () => handlers.onOpen())
+    expect(harness.detail?.summary.id).toBe('open')
+
+    // The open session and an unlisted one are never read ahead; a second row stops the first row's read.
+    await act(async () => harness.prefetch('open'))
+    await act(async () => harness.prefetch('missing'))
+    expect(reads).toEqual([])
+    await act(async () => harness.prefetch('third'))
+    await act(async () => harness.prefetch('next'))
+    expect(reads.map(read => read.path)).toEqual(['tasks/third?history=tail', 'tasks/next?history=tail'])
+    expect(reads[0]!.signal?.aborted).toBe(true)
+    expect(reads[1]!.signal?.aborted).toBe(false)
+    await act(async () => reads[1]!.answer(detail('next')))
+
+    // Opening it draws what was read at once, marked as not yet confirmed, while the selection reads it again.
+    await act(async () => harness.select('next'))
+    expect(harness.detail?.summary.id).toBe('next')
+    expect(harness.cachedDetail).toBe(true)
+    expect(reads.at(-1)?.path).toBe('tasks/next?history=tail')
+
+    // Leaving a row stops its read; a hidden page reads nothing ahead.
+    await act(async () => harness.prefetch('third'))
+    const leaving = reads.at(-1)!
+    await act(async () => harness.prefetch(null))
+    expect(leaving.signal?.aborted).toBe(true)
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+    const count = reads.length
+    await act(async () => harness.prefetch('third'))
+    expect(reads.length).toBe(count)
+  } finally {
+    await act(async () => root.unmount())
+    container.remove()
+  }
+})
+
+it('starts a read once the pointer has rested on a sidebar row, stops it on leaving, and leaves touch alone', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const container = document.createElement('div')
+  container.innerHTML =
+    '<aside><button class="session-item-main" data-task-id="a"><span>A</span></button><button class="session-item-main" data-task-id="b">B</button></aside>'
+  document.body.append(container)
+  const aside = { current: container.querySelector('aside') }
+  const prefetch = vi.fn()
+  const root = createRoot(document.createElement('div'))
+  function Probe() {
+    useRowPrefetch(aside, prefetch, true)
+    return null
+  }
+  const [a, b] = [...container.querySelectorAll('button')]
+  const pointer = (type: string, target: Element, pointerType = 'mouse', relatedTarget: Element | null = null) =>
+    target.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerType, relatedTarget }))
+  try {
+    await act(async () => root.render(createElement(Probe)))
+    pointer('pointerover', a!.querySelector('span')!)
+    vi.advanceTimersByTime(ROW_REST_MS - 1)
+    expect(prefetch).not.toHaveBeenCalled()
+    // Moving within the row keeps the wait.
+    pointer('pointerout', a!.querySelector('span')!, 'mouse', a!)
+    pointer('pointerover', a!)
+    vi.advanceTimersByTime(1)
+    expect(prefetch).toHaveBeenLastCalledWith('a')
+    pointer('pointerout', a!, 'mouse', b!)
+    expect(prefetch).toHaveBeenLastCalledWith(null)
+    // Passing over a row stops before its read begins.
+    pointer('pointerover', b!)
+    pointer('pointerout', b!, 'mouse', null)
+    vi.advanceTimersByTime(ROW_REST_MS)
+    expect(prefetch.mock.calls.map(([id]) => id)).toEqual(['a', null, null])
+    pointer('pointerover', b!, 'touch')
+    vi.advanceTimersByTime(ROW_REST_MS)
+    expect(prefetch).toHaveBeenCalledTimes(3)
+
+    // Desktop primary-button pointerdown prefetches immediately with zero hover delay, for both sidebar rows and My Agent rows.
+    const agent = document.createElement('button')
+    agent.className = 'space-agent'
+    agent.dataset.prefetchTaskId = 'agent-chat-1'
+    aside.current!.append(agent)
+    b!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 2, pointerType: 'mouse' }))
+    expect(prefetch).toHaveBeenCalledTimes(3)
+    b!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, pointerType: 'touch' }))
+    expect(prefetch).toHaveBeenCalledTimes(3)
+    b!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, pointerType: 'mouse' }))
+    expect(prefetch).toHaveBeenLastCalledWith('b')
+    agent.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, pointerType: 'mouse' }))
+    expect(prefetch).toHaveBeenLastCalledWith('agent-chat-1')
+  } finally {
+    await act(async () => root.unmount())
+    container.remove()
+    vi.useRealTimers()
+  }
+})
+
+it('adopts the selected prefetch and lets a newer selection proceed while the previous subscription is opening', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const container = document.createElement('div')
+  document.body.append(container)
+  const root = createRoot(container)
+  const reads: Array<{ path: string; signal: AbortSignal | undefined; answer: (value: TaskDetail) => void }> = []
+  let holdSnapshot = false
+  let resolveHeldSnapshot: ((value: AppSnapshot) => void) | undefined
+  vi.mocked(api).mockImplementation((path, options) => {
+    if (path === 'snapshot') {
+      if (!holdSnapshot) return Promise.resolve(snapshot())
+      return new Promise<AppSnapshot>(resolve => {
+        resolveHeldSnapshot = resolve
+      })
+    }
+    if (path === 'tasks/open?history=tail') return Promise.resolve(detail('open'))
+    return new Promise((resolve, reject) => {
+      reads.push({ path, signal: options?.signal, answer: resolve as (value: TaskDetail) => void })
+      options?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true })
+    })
+  })
+  let handlers!: EventStreamHandlers
+  let open = false
+  vi.mocked(connectEventStream).mockImplementation((_url, next) => {
+    handlers = next
+    open = false
+    return {
+      get open() {
+        return open
+      },
+      close() {},
+      reconnect() {},
+      repair: () => false,
+      suspend() {},
+      deferReconnect() {},
+    }
+  })
+  let harness!: ReturnType<typeof useHarness>
+  function App() {
+    harness = useHarness(true)
+    return null
+  }
+  try {
+    await act(async () => root.render(createElement(App)))
+    open = true
+    await act(async () => handlers.onOpen())
+    await act(async () => harness.select('open'))
+    open = true
+    await act(async () => handlers.onOpen())
+    expect(harness.detail?.summary.id).toBe('open')
+
+    // Start prefetch (e.g. on pointerdown), then immediately open before the prefetch resolves.
+    await act(async () => harness.prefetch('next'))
+    expect(reads.map(read => read.path)).toEqual(['tasks/next?history=tail'])
+    holdSnapshot = true
+    await act(async () => harness.select('next'))
+    // The in-flight prefetch is adopted rather than aborted and duplicated.
+    expect(reads.map(read => read.path)).toEqual(['tasks/next?history=tail'])
+    expect(reads[0]!.signal?.aborted).toBe(false)
+
+    // Resolving the adopted detail still waits for the matching snapshot before publishing.
+    await act(async () => reads[0]!.answer(detail('next')))
+    expect(harness.detail?.summary.id).not.toBe('next')
+
+    await act(async () => resolveHeldSnapshot?.(snapshot()))
+    expect(harness.detail?.summary.id).toBe('next')
+    expect(harness.cachedDetail).toBe(false)
+
+    // Keep the replacement streams opening while the person advances through two more rows.
+    holdSnapshot = false
+    await act(async () => harness.prefetch('third'))
+    await act(async () => harness.select('third'))
+    expect(harness.connection).toBe('connected')
+    const abandoned = reads.at(-1)!
+    expect(abandoned.path).toBe('tasks/third?history=tail')
+    expect(abandoned.signal?.aborted).toBe(false)
+    await act(async () => harness.select('open'))
+    expect(abandoned.signal?.aborted).toBe(true)
+    expect(harness.detail?.summary.id).toBe('open')
+    expect(harness.cachedDetail).toBe(false)
+    expect(harness.connection).toBe('connected')
+  } finally {
+    await act(async () => root.unmount())
+    container.remove()
+  }
+})
+
+it.each(['updated', 'failed', 'switched', 'revoked', 'following', 'offscreen'] as const)(
+  'keeps revalidated history separate from the live tail: %s',
+  async outcome => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const root = createRoot(document.createElement('div'))
+    const first = { id: 'first', role: 'user' as const, text: 'earlier' }
+    const latest = detail('open')
+    const initial = { ...latest, messages: [first, ...latest.messages] }
+    const tail: TaskDetail = {
+      ...latest,
+      history: {
+        start: 1,
+        total: 2,
+        cursor: 'before',
+        previousId: first.id,
+        hasOlder: true,
+        earlier: emptyHistoryFacts(),
+        earlierSince: 2,
+      },
+      sync: { instanceId: 'host', revision: 2 },
+    }
+    const listing = snapshot()
+    let finish!: (value: unknown) => void
+    let fail!: (cause: Error) => void
+    const page = new Promise<unknown>((resolve, reject) => {
+      finish = resolve
+      fail = reject
+    })
+    let signal: AbortSignal | undefined
+    let requests = 0
+    vi.mocked(api).mockImplementation(async (path, options) => {
+      if (path === 'snapshot') return { ...listing, device: { ...listing.device } }
+      if (path === 'tasks/open/history?before=before') {
+        signal = options?.signal
+        requests++
+        return page
+      }
+      if (path === 'tasks/open?history=tail') return listing.device.dataScope === 'all' ? initial : tail
+      return detail('next')
+    })
+    vi.mocked(connectEventStream).mockImplementation(() => ({
+      open: true,
+      close() {},
+      reconnect() {},
+      repair: () => false,
+      suspend() {},
+      deferReconnect() {},
+    }))
+    let harness!: ReturnType<typeof useHarness>
+    let rows!: string[]
+    const following = outcome === 'following' || outcome === 'offscreen'
+    const reading = {
+      containerRef: { current: null },
+      getReadingMessageId: () => (following ? null : first.id),
+      holdAnchor: (trimming: boolean) => (trimming && following ? (outcome === 'offscreen' ? latest.messages[0]!.id : first.id) : null),
+    }
+    function App() {
+      harness = useHarness(true)
+      const { detail, snapshot } = harness
+      const { refresh } = useOlderHistory(detail, reading, true, snapshot?.device.dataScope ?? '')
+      rows = (refresh?.messages ?? detail?.messages ?? []).map(row => row.text)
+      return null
+    }
+    try {
+      await act(async () => root.render(createElement(App)))
+      await act(async () => harness.select('open'))
+      await act(async () => {
+        harness.adoptDetail(tail)
+      })
+      const next = { ...tail, messages: [{ ...latest.messages[0]!, text: 'new tail' }], sync: { instanceId: 'host', revision: 3 } }
+      await act(async () => {
+        harness.adoptDetail(next)
+      })
+      if (outcome === 'offscreen') {
+        expect(requests).toBe(0)
+        expect(rows).toEqual(['new tail'])
+        return
+      }
+      expect(requests).toBe(1)
+      expect(rows).toEqual(['earlier', 'new tail'])
+      expect(harness.detail?.messages).toEqual(next.messages)
+      if (outcome === 'switched') await act(async () => harness.select('next'))
+      if (outcome === 'revoked') {
+        listing.device.dataScope = 'work'
+        await act(async () => harness.refresh())
+      }
+      if (outcome === 'switched' || outcome === 'revoked') expect(signal?.aborted).toBe(true)
+      await act(async () => {
+        if (outcome === 'failed') fail(new Error('unavailable'))
+        else
+          finish({
+            sessionId: 'open',
+            messages: [{ ...first, text: 'corrected' }],
+            sync: next.sync,
+            history: { start: 0, total: 2, hasOlder: false, earlier: emptyHistoryFacts() },
+          })
+      })
+      expect(rows).toEqual(
+        {
+          updated: ['corrected', 'new tail'],
+          following: ['corrected', 'new tail'],
+          failed: ['new tail'],
+          switched: ['Question next'],
+          revoked: ['Question open'],
+        }[outcome],
+      )
+    } finally {
+      act(() => root.unmount())
+    }
+  },
+)
+
+it.each(['unchanged', 'updated', 'switched'] as const)('holds a stale history cursor through its %s refresh', async outcome => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const root = createRoot(document.createElement('div'))
+  let enter!: () => void
+  const entered = new Promise<void>(resolve => (enter = resolve))
+  let finishListing!: (value: AppSnapshot) => void
+  const listing = new Promise<AppSnapshot>(resolve => (finishListing = resolve))
+  let recovering = false
+  let polls = 0
+  let pages = 0
+  vi.mocked(api).mockImplementation(async path => {
+    if (path === 'snapshot') {
+      if (recovering) {
+        enter()
+        return listing
+      }
+      return snapshot()
+    }
+    if (path === 'tasks/open?history=tail') {
+      const revision = ++polls
+      return {
+        ...detail('open'),
+        sync: { instanceId: 'host', revision },
+        history: {
+          start: 2,
+          total: 3,
+          hasOlder: true,
+          earlier: emptyHistoryFacts(),
+          cursor: outcome === 'updated' && revision > 1 ? 'new' : 'old',
+        },
+      }
+    }
+    if (path === 'tasks/open/history?before=old') {
+      pages++
+      recovering = true
+      throw new ApiError(409, 'history-cursor-stale', 'Reload the history')
+    }
+    return detail('next')
+  })
+  vi.mocked(connectEventStream).mockImplementation(() => ({
+    open: true,
+    close() {},
+    reconnect() {},
+    repair: () => false,
+    suspend() {},
+    deferReconnect() {},
+  }))
+  let harness!: ReturnType<typeof useHarness>
+  let state!: ReturnType<typeof useHistoryLoad>
+  function App() {
+    harness = useHarness(true)
+    state = useHistoryLoad(harness.selectedId)
+    return null
+  }
+  try {
+    await act(async () => root.render(createElement(App)))
+    await act(async () => harness.select('open'))
+    let first!: Promise<boolean>
+    await act(async () => {
+      first = loadOlderHistory('open')
+      await entered
+    })
+    expect(state.loading).toBe(true)
+    expect(loadOlderHistory('open')).toBe(first)
+    expect(pages).toBe(1)
+    if (outcome === 'switched') await act(async () => harness.select('next'))
+    await act(async () => {
+      recovering = false
+      finishListing(snapshot())
+      expect(await first).toBe(outcome === 'updated')
+    })
+    expect(state.loading).toBe(false)
+    expect(state.failed).toBe(outcome === 'unchanged')
+    expect(harness.selectedId).toBe(outcome === 'switched' ? 'next' : 'open')
+  } finally {
+    finishListing(snapshot())
+    await act(async () => root.unmount())
+  }
+})

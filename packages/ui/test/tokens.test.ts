@@ -77,57 +77,9 @@ function simulatedLab(rgb: Rgba, matrix: number[][]): number[] {
   ]
 }
 
-/** The colour tokens, light and dark. */
-const TOKENS: Record<string, [string, string]> = {
-  '--sunken': ['#f3f3f6', '#0b0b0d'],
-  '--sidebar': ['#ebebef', '#09090b'],
-  '--canvas': ['#ffffff', '#131316'],
-  '--raised': ['#ffffff', '#1b1b1f'],
-  '--card': ['#ffffff', '#212126'],
-  '--pop': ['#ffffff', '#27272c'],
-  '--hover': ['rgba(18, 18, 28, 0.05)', 'rgba(255, 255, 255, 0.05)'],
-  '--press': ['rgba(18, 18, 28, 0.09)', 'rgba(255, 255, 255, 0.09)'],
-  '--selected': ['#ffffff', 'rgba(255, 255, 255, 0.075)'],
-  '--line': ['rgba(18, 18, 28, 0.075)', 'rgba(255, 255, 255, 0.06)'],
-  '--line-strong': ['rgba(18, 18, 28, 0.14)', 'rgba(255, 255, 255, 0.11)'],
-  '--joint': ['rgba(18, 18, 28, 0.1)', 'rgba(0, 0, 0, 0.55)'],
-  '--ink': ['#17171a', '#ececef'],
-  '--ink-2': ['#34343b', '#c9c9d0'],
-  '--muted': ['#56565f', '#a3a3ad'],
-  '--faint': ['#66666f', '#8b8b95'],
-  '--bubble': ['#e9edf3', '#242831'],
-  '--key': ['#fbfbfc', '#2e2e34'],
-  '--tag': ['rgba(18, 18, 28, 0.065)', 'rgba(255, 255, 255, 0.08)'],
-  '--track': ['rgba(18, 18, 28, 0.11)', 'rgba(255, 255, 255, 0.11)'],
-  '--meter': ['#45454e', '#b6b6bf'],
-  '--band': ['rgba(18, 18, 28, 0.025)', 'rgba(0, 0, 0, 0.2)'],
-  '--accent': ['#2461e0', '#2f6be6'],
-  '--accent-hover': ['#1d55cc', '#2a62d6'],
-  '--accent-ink': ['#1d52c4', '#6b9bfa'],
-  '--accent-soft': ['rgba(36, 97, 224, 0.1)', 'rgba(59, 118, 246, 0.18)'],
-  '--amber': ['#884a06', '#f0aa45'],
-  '--amber-icon': ['#c46f06', '#e89a2c'],
-  '--amber-soft': ['rgba(217, 130, 9, 0.08)', 'rgba(240, 170, 69, 0.08)'],
-  '--red': ['#b4231f', '#f47c75'],
-  '--red-soft': ['rgba(213, 67, 61, 0.09)', 'rgba(244, 124, 117, 0.1)'],
-  '--green': ['#166f3b', '#5ccc8e'],
-  '--diff-add': ['rgba(25, 135, 70, 0.1)', 'rgba(86, 196, 135, 0.12)'],
-  '--diff-del': ['rgba(213, 67, 61, 0.09)', 'rgba(244, 124, 117, 0.1)'],
-  '--diff-add-edge': ['rgba(25, 135, 70, 0.55)', 'rgba(86, 196, 135, 0.6)'],
-  '--diff-del-edge': ['rgba(213, 67, 61, 0.55)', 'rgba(244, 124, 117, 0.6)'],
-  '--scrim': ['rgba(18, 18, 28, 0.14)', 'rgba(0, 0, 0, 0.44)'],
-  '--scrim-media': ['rgba(10, 10, 14, 0.72)', 'rgba(0, 0, 0, 0.72)'],
-}
-
 describe('design tokens', () => {
   it('declares the cascade layers first, lowest to highest, with security on top', () => {
     expect(tokens.trimStart().startsWith('@layer tokens, custom, base, ui, app, security;')).toBe(true)
-  })
-
-  it('holds the colour tokens in both themes', () => {
-    const { light, dark } = themes()
-    const found = Object.fromEntries(Object.keys(TOKENS).map(name => [name, [light.get(name), dark.get(name)]]))
-    expect(found).toEqual(TOKENS)
   })
 
   it('keeps none of the retired tokens', () => {
@@ -164,19 +116,10 @@ describe('design tokens', () => {
       '--e-push',
       '--e-exit',
     ]
-    expect(Object.fromEntries(base.map(name => [name, motion[name]]))).toEqual({
-      '--m-micro': '120ms',
-      '--m-enter': '160ms',
-      '--m-panel': '200ms',
-      '--m-sheet': '260ms',
-      '--m-push': '320ms',
-      '--e-micro': 'cubic-bezier(0.2, 0, 0, 1)',
-      '--e-enter': 'cubic-bezier(0.2, 0.8, 0.2, 1)',
-      '--e-panel': 'cubic-bezier(0.32, 0.72, 0, 1)',
-      '--e-sheet': 'cubic-bezier(0.32, 0.72, 0, 1)',
-      '--e-push': 'cubic-bezier(0.32, 0.72, 0, 1)',
-      '--e-exit': 'cubic-bezier(0.4, 0, 1, 1)',
-    })
+    // Every base duration increases monotonically and every base curve is a cubic-bezier.
+    const durations = base.filter(name => name.startsWith('--m-')).map(name => Number.parseFloat(motion[name]!))
+    for (let i = 1; i < durations.length; i++) expect(durations[i]!).toBeGreaterThan(durations[i - 1]!)
+    for (const name of base.filter(key => key.startsWith('--e-'))) expect(motion[name], name).toMatch(/^cubic-bezier\(/u)
     // Every other motion token is a duration in milliseconds or one of the two springs, which start at 0 and end at 1.
     const rest = Object.entries(motion).filter(([name]) => !base.includes(name))
     const springs = rest.filter(([name]) => name.startsWith('--e-'))

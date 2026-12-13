@@ -190,6 +190,17 @@ const clock = (date: Date) => `${pad(date.getHours())}:${pad(date.getMinutes())}
 /** Calendar days from `then` to `now`, by the local calendar. */
 const daysBetween = (then: Date, now: Date) => Math.round((startOfDay(now) - startOfDay(then)) / 86_400_000)
 
+/** Conversation lists with a dedicated date column show the local time today, then a calendar date. */
+export function conversationDate(iso: string, now: Date): string {
+  const at = parse(iso)
+  if (at === null) return ''
+  const date = new Date(at)
+  const days = daysBetween(date, now)
+  if (days <= 0) return clock(date)
+  if (days === 1) return TIME_COPY.yesterday
+  return calendarDay(date, date.getFullYear() !== now.getFullYear())
+}
+
 /** When a message was sent: 「14:32」 today, 「昨天 14:32」, 「10月3日 14:32」 this year, 「2025年10月3日 14:32」 earlier. */
 export function messageTime(at: number, now: number): string {
   const date = new Date(at)
@@ -284,9 +295,19 @@ export function hostOf(url: string): string {
 export type ArgumentView = { kind: 'empty' } | { kind: 'entries'; entries: Array<[string, string]> } | { kind: 'text'; text: string }
 
 /** Tool arguments as a key–value list; `{}` and blanks become "无参数" instead of an empty box. */
+const ARGUMENT_VIEW_CACHE_LIMIT = 512
+const ARGUMENT_VIEW_MAX_CHARS = 16_384
+const EMPTY_ARGUMENT_VIEW: ArgumentView = { kind: 'empty' }
+const argumentViewCache = new Map<string, ArgumentView>()
+
 export function argumentView(text: string | undefined): ArgumentView {
   const trimmed = text?.trim() ?? ''
-  if (!trimmed || trimmed === '{}' || trimmed === 'null') return { kind: 'empty' }
+  if (!trimmed || trimmed === '{}' || trimmed === 'null') return EMPTY_ARGUMENT_VIEW
+  if (trimmed.length <= ARGUMENT_VIEW_MAX_CHARS) {
+    const cached = argumentViewCache.get(trimmed)
+    if (cached !== undefined) return cached
+  }
+  let view: ArgumentView = { kind: 'text', text: trimmed }
   try {
     const value: unknown = JSON.parse(trimmed)
     if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
@@ -299,12 +320,19 @@ export function argumentView(text: string | undefined): ArgumentView {
             ? item.join('\n')
             : JSON.stringify(item, null, 2),
       ])
-      return entries.length === 0 ? { kind: 'empty' } : { kind: 'entries', entries }
+      view = entries.length === 0 ? EMPTY_ARGUMENT_VIEW : { kind: 'entries', entries }
     }
   } catch {
     /* Plain-text arguments are shown as written. */
   }
-  return { kind: 'text', text: trimmed }
+  if (trimmed.length <= ARGUMENT_VIEW_MAX_CHARS) {
+    argumentViewCache.set(trimmed, view)
+    if (argumentViewCache.size > ARGUMENT_VIEW_CACHE_LIMIT) {
+      const oldest = argumentViewCache.keys().next().value
+      if (oldest !== undefined) argumentViewCache.delete(oldest)
+    }
+  }
+  return view
 }
 
 /** Short device glyph choice from the name the user gave it. */

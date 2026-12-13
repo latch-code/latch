@@ -243,7 +243,10 @@ export function launchHash(input: {
   )
 }
 
-/** How `value` relates to `expected`: unknown modes and an unknown baseline count as wider. */
+/**
+ * How `value` relates to `expected`: a mode off the ladder, 未归类 or not, and an unknown baseline count as wider, in
+ * both directions.
+ */
 export function classifyMode(profile: AcpPermissionProfile | undefined, expected: string | undefined, value: string): ConfigChangeClass {
   if (value === expected) return 'neutral'
   const ladder = profile?.modeLadder
@@ -252,6 +255,15 @@ export function classifyMode(profile: AcpPermissionProfile | undefined, expected
   const to = ladder.indexOf(value)
   if (from < 0 || to < 0) return 'wider'
   return to < from ? 'stricter' : 'wider'
+}
+
+/**
+ * Every mode the profile knows: its ladder, its tiers and its glyphs. A mode the harness reports outside them is 未归类
+ * (`SessionPermission.knownModes`). Undefined for a profile with no tiers, whose modes are all the harness's own.
+ */
+export function knownModes(profile: AcpPermissionProfile | undefined): string[] | undefined {
+  if (!profile?.modeTiers) return undefined
+  return [...new Set([...(profile.modeLadder ?? []), ...Object.keys(profile.modeTiers), ...Object.keys(profile.modeGlyphs ?? {})])]
 }
 
 const KNOWN_KINDS = new Set(['allow_once', 'allow_always', 'reject_once', 'reject_always'])

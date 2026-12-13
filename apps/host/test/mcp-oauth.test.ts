@@ -892,7 +892,7 @@ describe('confirming a login again', () => {
     expect(await test(w)).toMatchObject({ status: 'ok' })
   })
 
-  it('holds a login that needs a confirmation back while a full-access session runs or waits', async () => {
+  it('requires Touch ID with an active-L3 warning for a login while a full-access session runs or waits', async () => {
     const w = await world()
     await w.desktop.confirmedJson('agents', {
       body: {
@@ -906,18 +906,16 @@ describe('confirming a login again', () => {
     const created = await w.desktop.confirmedJson<{ sessionId: string }>('tasks', {
       body: { prompt: 'delegate stop', requestId: randomUUID(), harnessId: 'fake' },
     })
-    let blocked: { error?: string; blockingTasks?: Array<{ id: string }> } = {}
-    await vi.waitFor(
-      async () => {
-        blocked = (await (
-          await w.desktop.request(`mcp/servers/${w.id}/oauth/login`, { body: { requestId: randomUUID() } })
-        ).json()) as typeof blocked
-        expect(blocked.error).toBe('presence-blocked')
-      },
-      { timeout: 10_000 },
+    await expect.poll(() => w.t.host.bridge.approvals().some(item => item.sessionId === created.sessionId), { timeout: 10_000 }).toBe(true)
+    const stepped = (await (await w.desktop.request(`mcp/servers/${w.id}/oauth/login`, { body: { requestId: randomUUID() } })).json()) as {
+      error?: string
+      confirmation?: { action: string }
+    }
+    expect(stepped).toMatchObject({ error: 'stepup-required', confirmation: { action: 'mcp.server.apply' } })
+    expect(w.t.presence.requests.at(-1)?.preview.warnings).toContain(
+      '当前有 1 个完全访问会话正在运行或等待审批，请确认这项操作由你本人发起。',
     )
-    expect(blocked.blockingTasks).toMatchObject([{ id: created.sessionId }])
-    // Nothing was bound, nothing was sent to the authorization server.
+    // Nothing was bound, nothing was sent to the authorization server before confirmation.
     expect(JSON.parse(await readFile(join(w.t.dataDir, 'mcp', 'servers.json'), 'utf8')).servers[0].oauth).toBeUndefined()
     expect(w.auth.requests).toEqual([])
   })

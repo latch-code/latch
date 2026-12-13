@@ -14,7 +14,17 @@ import { useViewport } from '../breakpoints.ts'
 import { defineCopy } from '../core/i18n.ts'
 import { CONNECTION_DETAILS_COPY, ENROLLMENT_COPY, ENROLLMENT_REASON_TEXT, NOTICE_COPY } from '../core/securityCopy.ts'
 import type { AuthState } from '../core/useHarness.ts'
-import { Button, ICON_STROKE, InlineNotice, Loading, TextField, type ButtonSize, LaptopGlyph, RefreshGlyph } from '@latch-code/ui'
+import {
+  Button,
+  CopyButton,
+  ICON_STROKE,
+  InlineNotice,
+  Loading,
+  TextField,
+  type ButtonSize,
+  LaptopGlyph,
+  RefreshGlyph,
+} from '@latch-code/ui'
 import { ConnectionDetails } from './ConnectionDetails.tsx'
 import { BrandMark } from './ui.tsx'
 
@@ -27,6 +37,25 @@ const COPY = ENROLLMENT_COPY
 function unavailableText(message: string | undefined, offline: boolean): string {
   const reason = (message ?? '').trim().replace(/[。.]+$/, '')
   return offline ? COPY.unavailable(reason) : COPY.unavailableRemote(reason)
+}
+
+/** Numbered steps to an offline code, each command with its own copy button. */
+function OfflineSteps() {
+  return (
+    <ol className="enroll-steps">
+      {COPY.offlineSteps().map(step => (
+        <li key={step.text}>
+          <span>{step.text}</span>
+          {step.command && (
+            <span className="enroll-step-command">
+              <code>{step.command}</code>
+              <CopyButton text={step.command} size="xs" />
+            </span>
+          )}
+        </li>
+      ))}
+    </ol>
+  )
 }
 
 /** Buttons on this page: lg (44) on phones, md (32) from 768 up. */
@@ -302,6 +331,7 @@ export function EnrollmentPage({ auth, onEnrolled }: { auth: AuthState; onEnroll
             error={chosenName === null ? NOTICE_COPY.deviceNameInvalid : undefined}
           />
         )}
+        {offlineOffered && (offlineOnly || showOffline) && <OfflineSteps />}
         {offlineOffered && (offlineOnly || showOffline) && (
           <TextField
             label={COPY.offlineField}
@@ -358,7 +388,7 @@ export function EnrollmentPage({ auth, onEnrolled }: { auth: AuthState; onEnroll
                   onClick={() => {
                     setShowOffline(true)
                   }}>
-                  {COPY.offlineSubmit}
+                  {COPY.offlineToggle}
                 </Button>
               ))}
           </>

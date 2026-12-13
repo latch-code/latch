@@ -1,46 +1,32 @@
 import type { HostCatalog } from '@latch-code/protocol'
 import { Button } from '@latch-code/ui'
-import { DraftModelControl, DraftThinkingControl, SessionModelControl, SessionThinkingControl } from '../composer/ModelPanel.tsx'
-import { ConfigFeedback } from '../composer/ThinkingControl.tsx'
+import { DraftModelControl } from '../composer/ModelPanel.tsx'
 import { PermissionChip } from '../composer/PermissionChip.tsx'
-import { draftPermission, draftRead, permissionView } from '../composer/permission.ts'
+import { draftPermission, draftRead } from '../composer/permission.ts'
 import { readOnSelect, readsOnPermission, useReading } from '../composer/harnessCatalogue.tsx'
 import { draftConfig, withLadderMode, type ComposerChoice } from '../composerChoice.ts'
 import type { DeviceAccess } from '../core/permissions.ts'
-import type { ShellState } from '../shell/useShellLayout.tsx'
-import { isPersonalChat, topicOwner } from './chat.ts'
 import { agentDefaultChoice, usesHostModels, withAgentDefaultChoice, type AgentDraft } from './model.ts'
-import { CONNECTION_COPY } from '../core/hostState.ts'
 import { defineCopy } from '../core/i18n.ts'
 
 const COPY = defineCopy(
   {
     model: '模型',
-    thinking: '思考',
-    beforeActing: '做事前',
+    beforeActing: '默认执行权限',
     confirmingWrite: '正在确认修改结果',
-    defaultModel: '用默认模型',
+    resetDefaults: '恢复默认模型和权限',
     defaultHarness: '用 Harness 默认',
-    viewOnly: '这台设备只能查看',
-    afterTurn: '这一轮结束后可用',
-    confirmingOptions: '正在确认会话选项',
-    currentChat: '当前聊天',
   },
   {
     model: 'Model',
-    thinking: 'Thinking',
-    beforeActing: 'Before acting',
+    beforeActing: 'Default permission',
     confirmingWrite: 'Confirming the change',
-    defaultModel: 'Use default model',
+    resetDefaults: 'Restore default model and permissions',
     defaultHarness: 'Use Harness default',
-    viewOnly: 'This device is read only',
-    afterTurn: 'Available after this turn',
-    confirmingOptions: 'Confirming session options',
-    currentChat: 'Current chat',
   },
 )
 
-/** The same controls as a new Code session, saved as defaults without writing to any existing topic. */
+/** The same controls as a new Code session, saved as defaults and synced to an idle active chat on save. */
 export function AgentDefaults({
   catalog,
   draft,
@@ -56,17 +42,17 @@ export function AgentDefaults({
   disabled: boolean
   onDraft(draft: AgentDraft): void
   onRead?: () => void | Promise<void>
-  onManage?: () => void
+  onManage?: (providerId?: string) => void
 }) {
   const harness = catalog.harnesses.find(item => item.id === draft.harnessId)
   const choice = agentDefaultChoice(catalog, draft)
   const reading = useReading(harness)
-  // Latch 内置's levels are a session's, chosen in Code: an Agent on it starts at 先问你.
   const permission = draftPermission(
     harness,
     draft.mode,
-    harness?.level === 'L3' ? withLadderMode(harness, draftConfig(harness, choice.config)?.config, choice.config) : undefined,
+    withLadderMode(harness, draftConfig(harness, choice.config)?.config, choice.config),
     draftRead(harness, access, reading),
+    access.scopes,
   )
   const update = (patch: Partial<ComposerChoice>) => {
     if (!disabled) onDraft(withAgentDefaultChoice(catalog, draft, patch))
@@ -76,18 +62,7 @@ export function AgentDefaults({
       <dt>{COPY.model}</dt>
       <dd>
         <DraftModelControl
-          catalog={catalog}
-          choice={choice}
-          onChoice={update}
-          access={access}
-          disabled={disabled}
-          onRead={onRead}
-          onManageModels={onManage}
-        />
-      </dd>
-      <dt>{COPY.thinking}</dt>
-      <dd>
-        <DraftThinkingControl
+          withLevel
           catalog={catalog}
           choice={choice}
           onChoice={update}
@@ -106,7 +81,9 @@ export function AgentDefaults({
                 ? { ...permission, rows: permission.rows?.map(row => ({ ...row, disabledReason: COPY.confirmingWrite })) }
                 : permission
             }
-            onChoose={(option, value) => update({ config: { ...choice.config, [option.id]: value } })}
+            onChoose={(option, value) =>
+              update({ config: usesHostModels(harness) ? { [option.id]: value } : { ...choice.config, [option.id]: value } })
+            }
             onOpenChange={open => {
               if (open && !disabled && readsOnPermission(harness, access)) readOnSelect(harness, onRead)
             }}
@@ -114,89 +91,22 @@ export function AgentDefaults({
         )}
       </dd>
       {(draft.model || draft.engineOptions) && (
-        <dd>
-          <Button
-            variant="ghost"
-            size="sm"
-            disabled={disabled}
-            onClick={() => {
-              const { model: _model, engineOptions: _options, ...rest } = draft
-              onDraft(rest)
-            }}>
-            {usesHostModels(harness) ? COPY.defaultModel : COPY.defaultHarness}
-          </Button>
-        </dd>
+        <>
+          <dt aria-hidden="true" />
+          <dd>
+            <Button
+              variant="ghost"
+              size="xs"
+              disabled={disabled}
+              onClick={() => {
+                const { model: _model, engineOptions: _options, ...rest } = draft
+                onDraft(rest)
+              }}>
+              {usesHostModels(harness) ? COPY.resetDefaults : COPY.defaultHarness}
+            </Button>
+          </dd>
+        </>
       )}
     </>
-  )
-}
-
-/** Live options for the currently bound external Harness, with the same receipts as Code. */
-export function CurrentAgentOptions({ shell, owner }: { shell: ShellState; owner: string }) {
-  const { current, catalog, harnessInfo, access } = shell
-  if (
-    !current
-    || !catalog
-    || harnessInfo?.level !== 'L3'
-    || topicOwner(current.summary) !== owner
-    || !isPersonalChat(shell.snapshot, current.summary)
-  )
-    return null
-  const id = current.summary.id
-  const busy = shell.configBusy.get(id) ?? null
-  const feedback = shell.configFeedback.get(id)
-  const config = current.config ?? []
-  if (!config.length && !feedback) return null
-  const locked = !access.scopes.has('run')
-    ? COPY.viewOnly
-    : shell.connection === 'offline'
-      ? CONNECTION_COPY.offline
-      : shell.active
-        ? COPY.afterTurn
-        : busy
-          ? COPY.confirmingOptions
-          : undefined
-  const permission = permissionView({
-    harness: harnessInfo,
-    mode: current.summary.mode,
-    permission: current.permission,
-    config,
-    access,
-    ...(locked ? { locked } : {}),
-  })
-  const options = {
-    catalog,
-    harness: harnessInfo,
-    model: shell.effectiveModel,
-    current: shell.currentModel,
-    config,
-    busy,
-    ...(feedback ? { feedback } : {}),
-    ...(locked ? { locked } : {}),
-    onModel: (model: ShellState['effectiveModel']) => shell.submission.setOverride(id, model),
-    onConfig: shell.setConfig,
-    onRefresh: shell.refreshConfig,
-  }
-  return (
-    <section className="agent-form-section" aria-label={COPY.currentChat}>
-      <header>
-        <h3>{COPY.currentChat}</h3>
-      </header>
-      {config.length > 0 && (
-        <div className="agent-current-options">
-          <SessionModelControl {...options} reported={current.summary.model} route={current.summary.modelRoute} />
-          <SessionThinkingControl {...options} reported={current.summary.model} route={current.summary.modelRoute} />
-          {permission?.option && (
-            <PermissionChip
-              view={permission}
-              onChoose={(option, value) => {
-                void shell.setConfig(option.id, value)
-              }}
-            />
-          )}
-        </div>
-      )}
-      {feedback && <ConfigFeedback feedback={feedback} onRefresh={shell.refreshConfig} />}
-    </section>
   )
 }

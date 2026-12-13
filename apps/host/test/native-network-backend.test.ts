@@ -124,7 +124,7 @@ it.skipIf(process.platform !== 'darwin')('bounds pending requests, times out stu
   const pending = Array.from({ length: 8 }, () => backend.snapshot())
   const rejected = Promise.all(pending.map(promise => expect(promise).rejects.toThrow('unavailable')))
   await expect(backend.snapshot()).rejects.toThrow('busy')
-  await vi.advanceTimersByTimeAsync(3001)
+  await vi.advanceTimersByTimeAsync(8001)
   await rejected
   expect(kills).toHaveBeenCalledTimes(1)
   await backend.close()

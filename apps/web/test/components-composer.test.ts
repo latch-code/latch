@@ -89,6 +89,18 @@ const approvalCard = (extra: Partial<Approval>, status?: ApprovalStatus, gate?: 
 const offersMore = (html: string) =>
   /<button[^>]*class="ui-button approval-more"[^>]*>更多<svg/u.test(html) && html.includes(`data-label="${APPROVAL_COPY.allowSession}"`)
 /** The words on a card's buttons, in order. */
+/** A card's title as read: its action and path are spanned apart, the words are one string. */
+function titleOf(html: string): string | undefined {
+  const start = html.indexOf('<span class="approval-object"')
+  if (start < 0) return undefined
+  let depth = 0
+  for (const tag of html.slice(start).matchAll(/<(\/?)span\b[^>]*>/gu)) {
+    depth += tag[1] ? -1 : 1
+    if (depth === 0) return html.slice(start, start + tag.index + tag[0].length).replace(/<[^>]+>/gu, '')
+  }
+  return undefined
+}
+
 const buttonLabels = (html: string) =>
   [...html.matchAll(/<button[^>]*class="ui-button"[^>]*>(?:<svg.*?<\/svg>)?([^<]+)<\/button>/g)].map(match => match[1])
 
@@ -385,12 +397,12 @@ describe('approval cards', () => {
     try {
       setLocale('en')
       expect(card(true)).toContain('Result of “Deny” unknown')
-      expect(card(true)).toContain('Write file docs/发布.md')
-      expect(card(false)).toContain('写入文件 docs/发布.md')
+      expect(titleOf(card(true))).toBe('Write file docs/发布.md')
+      expect(titleOf(card(false))).toBe('写入文件 docs/发布.md')
       expect(card(false)).toContain('Result of “拒绝” unknown')
       setLocale('zh-CN')
       expect(card(true)).toContain('「拒绝」的结果未知')
-      expect(card(true)).toContain('写入文件 docs/发布.md')
+      expect(titleOf(card(true))).toBe('写入文件 docs/发布.md')
     } finally {
       setLocale('zh-CN')
     }
@@ -447,7 +459,7 @@ describe('approval cards', () => {
     expect(html).not.toContain('>Reject</button>')
   })
 
-  it('shows no card of its own while the sheet is open: only the warnings the sheet leaves out, never its sentence or details', () => {
+  it('says where to confirm, with 取消, while the sheet is open, and the warnings it leaves out, never its sentence or details', () => {
     const actions: ConfirmationActions = { cancel: () => {}, dismiss: () => {} }
     const render = (view: ConfirmationView) => renderToStaticMarkup(createElement(ConfirmationContent, { view, actions }))
     const ticket = {
@@ -464,9 +476,19 @@ describe('approval cards', () => {
     }
     const waiting = render({ phase: 'waiting', ticket })
     for (const warning of ticket.warnings) expect(waiting).toContain(warning)
-    for (const hidden of [ticket.reason, ticket.title, ticket.lines[0]!.value, ticket.hashDisplay, '确认详情', '系统表单', '取消'])
+    expect(waiting).toContain('在系统窗口中确认')
+    expect(waiting.match(/<button[^>]*>[^<]*<\/button>/gu)).toEqual([expect.stringMatching(/>取消<\/button>$/u)])
+    for (const hidden of [ticket.reason, ticket.title, ticket.lines[0]!.value, ticket.hashDisplay, '确认详情', '系统表单'])
       expect(waiting).not.toContain(hidden)
-    expect(render({ phase: 'waiting', ticket: { ...ticket, warnings: [] } })).toBe('')
+    const bare = render({ phase: 'waiting', ticket: { ...ticket, warnings: [] } })
+    expect(bare).toContain('在系统窗口中确认')
+    expect(bare).not.toContain('confirm-warnings')
+    // A place that says where to confirm itself gets only 取消.
+    const quiet = renderToStaticMarkup(
+      createElement(ConfirmationContent, { view: { phase: 'waiting', ticket }, actions, waitingWords: false }),
+    )
+    expect(quiet).not.toContain('在系统窗口中确认')
+    expect(quiet.match(/<button[^>]*>[^<]*<\/button>/gu)).toEqual([expect.stringMatching(/>取消<\/button>$/u)])
     expect(render({ phase: 'sending', ticket })).toBe('')
     const failed = render({ phase: 'failed', ticket, message: CONFIRMATION_RESULT_TEXT.denied, reason: 'denied' })
     expect(failed).toContain(CONFIRMATION_RESULT_TEXT.denied)
@@ -497,8 +519,8 @@ describe('approval cards', () => {
       lines: [{ label: '地址', value: 'https://not-the-service.a-very-long-subdomain-of-the-service.example.com' }],
     }
     expect(render({ phase: 'waiting', ticket: cut })).toContain(cut.lines[0]!.value)
-    expect(render({ phase: 'waiting', ticket: { ...cut, reason: '允许 Latch 连接 service.example.com' } })).toBe('')
-    expect(render({ phase: 'waiting', ticket: { ...ticket, lines: [] } })).toBe('')
+    expect(render({ phase: 'waiting', ticket: { ...cut, reason: '允许 Latch 连接 service.example.com' } })).not.toContain('确认详情')
+    expect(render({ phase: 'waiting', ticket: { ...ticket, lines: [] } })).not.toContain('确认详情')
     expect(render({ phase: 'sending', ticket })).toBe('')
   })
 
@@ -560,8 +582,24 @@ describe('approval cards', () => {
       },
     })
     expect(html).toMatch(
-      /<div class="approval-title"><span class="approval-kind" aria-hidden="true"><svg[^>]*latch-glyph-edit[^>]*>.*?<\/svg><\/span><span class="approval-object">写入文件 docs\/notes\.md<\/span><span class="approval-stat"><span class="stat-add">\+2<\/span>/u,
+      /<div class="approval-title"><span class="approval-kind" aria-hidden="true"><svg[^>]*latch-glyph-edit[^>]*>.*?<\/svg><\/span><span class="approval-object" data-split="">.*?<\/span><span class="approval-stat"><span class="stat-add">\+2<\/span>/u,
     )
+    // The action reads as words and the path as code, its folder apart from its name; the title is the same string.
+    expect(html).toContain(
+      '<span class="approval-action">写入文件</span> <span class="approval-path"><span class="approval-path-folder">docs/</span><wbr/><span class="approval-path-name">notes.md</span></span>',
+    )
+    expect(titleOf(html)).toBe('写入文件 docs/notes.md')
+    // A deep folder may wrap only after a separator.
+    const deep = approvalCard({
+      risk: 'R1',
+      tool: {
+        toolTitle: '写入文件',
+        input: JSON.stringify({ path: 'apps/web/notes.md', content: 'a\n' }),
+        diffs: [{ path: 'apps/web/notes.md', oldText: '', newText: 'a\n' }],
+      },
+    })
+    expect(deep).toContain('<span class="approval-path-folder">apps/<wbr/>web/</span><wbr/>')
+    expect(titleOf(deep)).toBe('写入文件 apps/web/notes.md')
     // No word of waiting stands in for the title, and the tool's ID and 查看改动 sit on the line under it.
     expect(html).not.toMatch(/等你处理|需要你允许/u)
     expect(html).toMatch(
@@ -658,7 +696,7 @@ describe('approval cards', () => {
       )
     try {
       const known = draw()
-      expect(known).toContain('写入文件 release.md')
+      expect(titleOf(known)).toBe('写入文件 release.md')
       expect(known).toContain('验收说明')
       expect(known).toContain('<div class="ui-menu-header" aria-hidden="true"><span>write_file</span>')
       expect(known).not.toContain('class="workbench-tool-name"')
@@ -675,7 +713,7 @@ describe('approval cards', () => {
         locations: ['release.md'],
       } satisfies NonNullable<Approval['tool']>
       const work = draw({ arguments: workInput, tool: workTool })
-      expect(work).toContain('写入文件 release.md')
+      expect(titleOf(work)).toBe('写入文件 release.md')
       expect(work).toContain('<div class="ui-menu-header" aria-hidden="true"><span>write_file</span>')
       expect(work).not.toMatch(/workbench-tool-name|data-single-file|diff-file-header/u)
       const severalPaths = draw({ arguments: workInput, tool: { ...workTool, locations: ['release.md', 'other.md'] } })
@@ -951,7 +989,9 @@ describe('composer', () => {
   })
 
   it('puts stop in the send slot, and steps it back while an approval waits', () => {
-    const html = renderToStaticMarkup(createElement(Composer, { ...base, variant: 'session', run: { cancel: 'idle', onCancel: noop } }))
+    const html = renderToStaticMarkup(
+      createElement(Composer, { ...base, draft: '', variant: 'session', run: { cancel: 'idle', onCancel: noop } }),
+    )
     // Stop takes the send slot and is never red.
     expect(html).toContain('aria-label="停止"')
     expect(html).not.toContain('data-step-back')
@@ -985,6 +1025,7 @@ describe('composer', () => {
     const html = renderToStaticMarkup(
       createElement(Composer, {
         ...base,
+        draft: '',
         variant: 'session',
         run: { cancel: 'uncertain', onCancel: noop },
       }),

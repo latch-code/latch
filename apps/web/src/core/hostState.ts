@@ -1,5 +1,6 @@
 import { HOST_STATE_REASONS, type HostStateEvent, type HostStateReason } from '@latch-code/protocol'
 import { ApiError } from './api.ts'
+import { computerName } from './securityCopy.ts'
 import { currentLocale, defineCopy } from './i18n.ts'
 
 export const CONNECTION_COPY = defineCopy(
@@ -15,6 +16,8 @@ export const CONNECTION_COPY = defineCopy(
     start: 'Latch 启动后自动重连',
     error: (computer: string, status: number) => `${computer} 上的 Latch 出错（HTTP ${status}）`,
     reconnecting: (computer: string) => `连不上 ${computer}，正在重连…`,
+    streamInterrupted: '实时更新已中断，正在重连…',
+    syncFailed: '会话状态同步失败，正在重试…',
   },
   {
     offline: 'This device is offline',
@@ -28,6 +31,8 @@ export const CONNECTION_COPY = defineCopy(
     start: 'Reconnecting when Latch starts',
     error: (computer: string, status: number) => `Latch on ${computer} returned an error (HTTP ${status})`,
     reconnecting: (computer: string) => `Can’t reach ${computer}. Reconnecting…`,
+    streamInterrupted: 'Live updates were interrupted. Reconnecting…',
+    syncFailed: 'Couldn’t sync session state. Retrying…',
   },
 )
 
@@ -78,9 +83,9 @@ function clock(at: string): string {
 
 /**
  * The state line shown while the Host does not answer, instead of a generic reconnecting message. `computer` is
- * `computerLabel`: 「这台 Mac」 in the Latch app there, the computer's name on any other device.
+ * `computerLabel`: 「这台 Mac」 (「这台电脑」 off a Mac) in the Latch app there, the computer's name on any other device.
  */
-export function hostNoticeCopy(notice: HostNotice, computer = 'Mac'): { title: string; body: string } {
+export function hostNoticeCopy(notice: HostNotice, computer = computerName()): { title: string; body: string } {
   if (notice.state === 'sleeping') return { title: CONNECTION_COPY.sleeping(computer, clock(notice.at)), body: CONNECTION_COPY.wake }
   switch (notice.reason) {
     case 'restart':
@@ -94,11 +99,26 @@ export function hostNoticeCopy(notice: HostNotice, computer = 'Mac'): { title: s
 }
 
 /** Why the last read of the Host failed, as far as the page can tell. */
-export type ConnectionFailure = { kind: 'unreachable' } | { kind: 'host-error'; status: number } | { kind: 'refused'; message: string }
+export type ConnectionFailure =
+  | { kind: 'unreachable' | 'sync-failed' }
+  | { kind: 'host-error'; status: number }
+  | { kind: 'refused'; message: string }
+
+const REMOTE_REFUSED_CODES = new Set(['cert-error', 'cert-changed', 'wrong-host', 'outdated'])
+const UNREACHABLE_5XX_CODES = new Set(['host-unavailable', 'host-closing', 'host-stopping'])
 
 /** A failed read: no answer at all (or none in time), the Host answering with an error of its own, or a refusal it explained. */
-export function connectionFailure(cause: unknown): ConnectionFailure {
-  if (!(cause instanceof ApiError)) return { kind: 'unreachable' }
+export function connectionFailure(cause: unknown, hostAnswered = false): ConnectionFailure {
+  if (!(cause instanceof ApiError) || ((cause.status === 502 || cause.status === 503) && UNREACHABLE_5XX_CODES.has(cause.code)))
+    return { kind: hostAnswered ? 'sync-failed' : 'unreachable' }
+  if (cause.status === 502 && REMOTE_REFUSED_CODES.has(cause.code)) {
+    return {
+      kind: 'refused',
+      get message() {
+        return cause.message
+      },
+    }
+  }
   if (cause.status >= 500) return { kind: 'host-error', status: cause.status }
   return {
     kind: 'refused',
@@ -106,6 +126,23 @@ export function connectionFailure(cause: unknown): ConnectionFailure {
       return cause.message
     },
   }
+}
+
+/**
+ * Whether a failed read concerns only the open session, so it is shown there and the connection stays as it is: the
+ * listing on the same pass was answered, and the Host itself then refused or failed that session's read. No answer, a
+ * lapsed credential (401, which signs out) or a gateway's word on the Host (502–504) is the connection's.
+ */
+export function refusesOnlySession(cause: unknown, listingAnswered: boolean): boolean {
+  return (
+    listingAnswered
+    && cause instanceof ApiError
+    && cause.status >= 400
+    && cause.status !== 401
+    && cause.status !== 502
+    && cause.status !== 503
+    && cause.status !== 504
+  )
 }
 
 /**
@@ -126,5 +163,7 @@ export function connectionWords(
   if (notice) return { title: notice.title, text: notice.body }
   if (failure?.kind === 'host-error') return { title: CONNECTION_COPY.error(computer, failure.status), text: '' }
   if (failure?.kind === 'refused') return { title: failure.message, text: '' }
-  return { title: CONNECTION_COPY.reconnecting(computer), text: '' }
+  if (failure?.kind === 'unreachable') return { title: CONNECTION_COPY.reconnecting(computer), text: '' }
+  if (failure?.kind === 'sync-failed') return { title: CONNECTION_COPY.syncFailed, text: '' }
+  return { title: CONNECTION_COPY.streamInterrupted, text: '' }
 }

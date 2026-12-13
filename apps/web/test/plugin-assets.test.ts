@@ -12,6 +12,7 @@ import {
 } from '@latch-code/protocol'
 import { setLocale } from '../src/core/i18n.ts'
 import { setAuthHooks } from '../src/core/api.ts'
+import { beforeHan, hereComputer } from '../src/core/securityCopy.ts'
 import {
   addPluginSource,
   editPluginSource,
@@ -319,7 +320,8 @@ it('separates locally installed plugins sharing a bundled ID from confirmed bund
       [...parent.querySelectorAll('.plugin-market-versions > span')].map(element => element.textContent)
     const card = (title: string) =>
       [...element.querySelectorAll('.plugin-market-card')].find(item => item.querySelector('h3')?.textContent === title)!
-    const collision = ['v1.0.0', '这台 Mac 上的同标识插件 · v2.0.0']
+    // Off a Mac (this test's browser), the same row says 「这台电脑」.
+    const collision = ['v1.0.0', `${beforeHan(hereComputer())}上的同标识插件 · v2.0.0`]
     expect(versions(card('交接清单'))).toEqual(collision)
     expect(versions(card('发布清单面板'))).toEqual(['v1.0.0', '已安装 v2.0.0', '本地修改待确认 v3.0.0'])
     const explicitConflict = card('上下文')

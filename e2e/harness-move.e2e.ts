@@ -145,6 +145,7 @@ describe('a conversation that moved to another Harness', () => {
     await pending.waitFor()
     expect(await pending.innerText()).toMatch(/Second Agent[\s\S]*First Agent[\s\S]*下一条消息起换过去[\s\S]*取消/u)
     await home.locator('.move-history').getByText('said on the second', { exact: false }).first().waitFor()
+    await home.getByRole('button', { name: '读取更早的记录' }).click()
     await home.locator('.move-history').getByText('said on the first', { exact: false }).first().waitFor()
     expect(await home.locator('.home-headline').count()).toBe(0)
     expect(await home.locator('.fork-notice').count()).toBe(0)
@@ -168,6 +169,7 @@ describe('a conversation that moved to another Harness', () => {
     expect(moved.forkOf).toMatchObject({ taskId: second, moved: { from: 'fake-two' } })
     expect(moved.title).toBe('换过 Harness 的会话')
     // Both lines, each over what was said before it, and still one row in the list.
+    await page.getByRole('button', { name: '读取更早的记录' }).click()
     await expect.poll(() => page.locator('.move-line').count()).toBe(2)
     const lines = await page.locator('.move-line').allInnerTexts()
     expect(lines[0]).toMatch(/First Agent[\s\S]*Second Agent/u)
@@ -286,9 +288,17 @@ describe('a conversation that came back to a Harness it had left', () => {
     browser = await chromium.launch(browserLaunchOptions())
     for (const [width, height, theme] of [
       [1440, 900, 'light'],
+      [1440, 900, 'dark'],
+      [820, 1100, 'light'],
+      [820, 1100, 'dark'],
+      [390, 844, 'light'],
       [390, 844, 'dark'],
     ] as const) {
       const page = await browser.newPage({ viewport: { width, height }, locale: 'zh-CN', reducedMotion: 'reduce', colorScheme: theme })
+      const olderReads: string[] = []
+      page.on('request', request => {
+        if (request.method() === 'GET' && new URL(request.url()).pathname === `/link/api/tasks/${first}`) olderReads.push(first)
+      })
       await enrollBrowser(page, host)
       await connected(page)
       await page.keyboard.press('Meta+k')
@@ -296,7 +306,16 @@ describe('a conversation that came back to a Harness it had left', () => {
       await palette.getByRole('searchbox').fill('换回来的会话')
       await palette.getByRole('option', { name: '换回来的会话', exact: true }).click()
       const lines = page.locator('.move-line')
+      const earlier = page.getByRole('button', { name: '读取更早的记录' })
+      await earlier.scrollIntoViewIfNeeded()
+      expect(await lines.count()).toBe(1)
+      expect(olderReads).toHaveLength(0)
+      await noHorizontalOverflow(page)
+      await page.screenshot({ path: `${OUTPUT}/earlier--${width}--${theme}.png`, animations: 'disabled' })
+      await earlier.press('Enter')
       await expect.poll(() => lines.count(), { timeout: 15_000 }).toBe(2)
+      await page.locator('.move-history').first().getByText('said to Codex first', { exact: true }).waitFor()
+      expect(olderReads).toHaveLength(1)
       // The earlier move carried the record; the one back says whose earlier session went on.
       expect(await lines.first().innerText()).toMatch(/Codex[\s\S]*Second Agent[\s\S]*带着前 1 轮的记录/u)
       expect(await lines.last().innerText()).toMatch(/Second Agent[\s\S]*Codex[\s\S]*Codex 接上它之前的会话/u)

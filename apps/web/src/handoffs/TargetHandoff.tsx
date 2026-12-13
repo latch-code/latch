@@ -19,6 +19,8 @@ import {
 import { fileHash, type SessionHandoffs } from './useHandoffs.ts'
 import { CONNECTION_COPY } from '../core/hostState.ts'
 import { defineCopy, formatList } from '../core/i18n.ts'
+import { useWholeHistory } from '../core/sessionHistory.ts'
+import { computerName } from '../core/securityCopy.ts'
 
 const COPY = defineCopy(
   {
@@ -28,11 +30,11 @@ const COPY = defineCopy(
     untitled: '未命名会话',
     evidenceUnreadable: '读不到选中的证据',
     handoff: '交接',
-    returnHeader: '交接 · 回传',
+    returnHeader: '交接 · 交回',
     ready: '等你交回',
     afterTurn: '这一轮结束后可交回',
     returnResult: '交回结果',
-    returnLabel: '回传',
+    returnLabel: '交回',
     close: '关闭',
     summary: '结论',
     evidence: '证据',
@@ -40,7 +42,7 @@ const COPY = defineCopy(
     failed: '没有交回',
     changed: (value1: string | number) => `${value1}已经变化了，请重新勾选`,
     unknown: '交回结果未知',
-    offline: 'Mac 不在线',
+    offline: (computer: string) => `${computer} 不在线`,
     afterReconnect: ' · 恢复后再交回',
     retrySame: '重试同一请求',
     cancel: '取消',
@@ -66,7 +68,7 @@ const COPY = defineCopy(
     failed: "Couldn't return result",
     changed: (value1: string | number) => `${value1} changed. Select the evidence again.`,
     unknown: 'Return outcome unknown',
-    offline: 'Mac offline',
+    offline: (computer: string) => `Can’t reach ${computer}`,
     afterReconnect: ' · Try again when connected',
     retrySame: 'Retry same request',
     cancel: 'Cancel',
@@ -77,8 +79,10 @@ const COPY = defineCopy(
 
 /**
  * The target side, above the composer: once a handoff that expects a result has started here and the turn has ended,
- * 交回结果 opens a small card. The summary starts as the last reply; evidence is ticked from this session's files and
- * messages where the agreed scope keeps it. A return without an answer keeps its request for 重试同一请求.
+ * 交回结果 opens a small card. The Host returns an Agent's handoff itself when this session settles, so no status word
+ * asks the person to; the button stays for returning it first. The summary starts as the last reply; evidence is ticked
+ * from this session's files and messages where the agreed scope keeps it. A return without an answer keeps its request
+ * for 重试同一请求.
  */
 export function TargetHandoffDock({ shell, handoffs }: { shell: ShellState; handoffs: SessionHandoffs }) {
   const { current, snapshot, access, connection, catalog } = shell
@@ -89,6 +93,8 @@ export function TargetHandoffDock({ shell, handoffs }: { shell: ShellState; hand
   const [failure, setFailure] = useState<(WriteFailure & { named?: string[] }) | null>(null)
   const pending = useRef<{ id: string; body: HandoffReturn } | undefined>(undefined)
   const busy = useRef(false)
+  // The evidence offered is the whole session's files: with the card open, older turns not yet read are read.
+  useWholeHistory(current, open)
   if (!current || !catalog?.features?.handoffs) return null
   const here = current.summary.id
   const incoming = handoffs.handoffs
@@ -134,7 +140,7 @@ export function TargetHandoffDock({ shell, handoffs }: { shell: ShellState; hand
       handoffs.merge(handoff)
       setOpen(false)
     } catch (error) {
-      const outcome = writeFailure(error)
+      const outcome = writeFailure(error, snapshot.hostName)
       if (outcome.kind !== 'unknown') pending.current = undefined
       const chosen = choices.filter(choice => ticked.has(choice.key))
       setFailure({
@@ -188,7 +194,11 @@ export function TargetHandoffDock({ shell, handoffs }: { shell: ShellState; hand
               {COPY.returnHeader}
               {scopeWords(incoming.returnScope)}
             </span>
-            {ready ? <StatusWord tone="waiting">{COPY.ready}</StatusWord> : <StatusWord tone="running">{COPY.afterTurn}</StatusWord>}
+            {incoming.autoReturn ? null : ready ? (
+              <StatusWord tone="waiting">{COPY.ready}</StatusWord>
+            ) : (
+              <StatusWord tone="running">{COPY.afterTurn}</StatusWord>
+            )}
             <span className="handoff-spacer" />
             <Button size="xs" variant="primary" icon={EnterGlyph} disabled={!ready || !canRun || offline} onClick={begin}>
               {COPY.returnResult}
@@ -255,7 +265,7 @@ export function TargetHandoffDock({ shell, handoffs }: { shell: ShellState; hand
           )}
           {offline && (
             <p className="handoff-offline">
-              {connection === 'offline' ? CONNECTION_COPY.offline : COPY.offline}
+              {connection === 'offline' ? CONNECTION_COPY.offline : COPY.offline(computerName(snapshot.hostName))}
               {COPY.afterReconnect}
             </p>
           )}

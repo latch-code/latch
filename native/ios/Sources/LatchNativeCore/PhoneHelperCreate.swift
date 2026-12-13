@@ -32,6 +32,21 @@ public struct PhoneHelperModel: Sendable, Identifiable {
 public enum PhoneHelperCreate {
     private static let base = "/link/api/custom-agents"
     private static let abilities = ["files", "commands", "mcp", "ask", "memory", "schedule"]
+    public static func permissionModes(_ harness: NativeJSON) -> [String] {
+        let modes = harness["permission"]["modes"].array.compactMap(\.string)
+        if harness["level"].string == "L3" { return modes }
+        guard harness["id"].string == "standard", harness["modes"].array.contains(.string("agent")) else { return [] }
+        return modes.filter { PhoneSessionConfig.allowsBuiltinMode($0, standard: true, elevated: true) }
+    }
+    public static func selectedPermission(_ options: [String: String], harnessId: String) -> String? {
+        (harnessId == "standard" ? options["mode"] : nil) ?? options["~mode"]
+    }
+    public static func selectPermission(_ mode: String?, harnessId: String, options: inout [String: String]) {
+        if harnessId == "standard" {
+            options["~mode"] = nil
+            options["mode"] = mode
+        } else { options["~mode"] = mode }
+    }
     private static func same(_ left: String?, _ right: String?) -> Bool {
         guard let left, let right else { return false }; return left.utf8.elementsEqual(right.utf8)
     }
@@ -118,6 +133,12 @@ public enum PhoneHelperCreate {
     }
     /** Offered values only. A creation never imports Code's last mode or guesses a permissive default. */
     private static func validateOptions(_ options: [String: String], harness: NativeJSON, service: Bool) throws {
+        if harness["id"].string == "standard" {
+            guard options.allSatisfy({ ["mode", "~mode"].contains($0.key) && permissionModes(harness).contains($0.value) }) else {
+                throw NativeFailure.invalidRecord
+            }
+            return
+        }
         guard options.count <= 8, !PhoneStart.usesServices(harness) || options.isEmpty else { throw NativeFailure.invalidRecord }
         var offered = harness["catalogue"]["options"].array
         if let model = offered.first(where: { $0["category"].string == "model" }), let key = model["id"].string, let selected = options[key],
@@ -163,8 +184,8 @@ public enum PhoneHelperCreate {
         return try NativePendingWrite(method: .post, path: base, fields: fields, requestId: requestId)
     }
     public static func isCreation(_ write: NativePendingWrite) -> Bool { write.method == "POST" && write.path == base }
-    public static func defaults(_ agent: NativeJSON) -> PhoneHelperDraft {
-        var draft = PhoneHelperDraft(harnessId: agent["harnessId"].string ?? "")
+    public static func defaults(_ agent: NativeJSON, general: Bool = false) -> PhoneHelperDraft {
+        var draft = PhoneHelperDraft(harnessId: agent["harnessId"].string ?? (general ? "standard" : ""))
         draft.model = agent["model"] == .null ? nil : agent["model"]
         draft.engineOptions = agent["engineOptions"].object.compactMapValues(\.string)
         draft.defaultProjectId = agent["defaultProjectId"].string
@@ -193,15 +214,29 @@ public enum PhoneHelperCreate {
               let revision = agent["revision"].integer, revision > 0, same(agent["harnessId"].string, draft.harnessId),
               let selected = harness(catalog, id: draft.harnessId) else { throw NativeFailure.invalidRecord }
         if let model = draft.model { try validateModel(model, catalog: catalog, harnessId: draft.harnessId) }
-        try validateOptions(draft.engineOptions, harness: selected, service: draft.model != nil)
+        let savedOptions = agent["engineOptions"].object.compactMapValues(\.string)
+        let preserveBuiltin = draft.harnessId == "standard" && !savedOptions.isEmpty && draft.engineOptions == savedOptions
+        if !preserveBuiltin { try validateOptions(draft.engineOptions, harness: selected, service: draft.model != nil) }
         let project = draft.defaultProjectId == "default" ? nil : draft.defaultProjectId
         if let project {
             guard projects(catalog, harnessId: draft.harnessId).contains(where: { $0.id == project && $0.unavailable == nil }) else { throw NativeFailure.invalidRecord }
         }
-        return try NativePendingWrite(method: .patch, path: base + "/" + id,
-            fields: ["baseRevision": .number(Double(revision)), "model": draft.model ?? .null,
-                "engineOptions": draft.engineOptions.isEmpty ? .null : .object(draft.engineOptions.mapValues(NativeJSON.string)),
-                "defaultProjectId": project.map(NativeJSON.string) ?? .null], requestId: requestId)
+        var fields: [String: NativeJSON] = ["baseRevision": .number(Double(revision)), "model": draft.model ?? .null,
+            "defaultProjectId": project.map(NativeJSON.string) ?? .null]
+        if !preserveBuiltin { fields["engineOptions"] = draft.engineOptions.isEmpty ? .null : .object(draft.engineOptions.mapValues(NativeJSON.string)) }
+        return try NativePendingWrite(method: .patch, path: base + "/" + id, fields: fields, requestId: requestId)
+    }
+    /** 通用 has its own permission default. This editor writes only that setting. */
+    public static func changeGeneralPermission(_ catalog: NativeJSON, general: NativeJSON, draft: PhoneHelperDraft,
+        requestId: String = UUID().uuidString) throws -> NativePendingWrite {
+        guard draft.harnessId == "standard", (general["harnessId"].string ?? "standard") == draft.harnessId,
+              let revision = general["revision"].integer, revision > 0, let selected = harness(catalog, id: draft.harnessId) else {
+            throw NativeFailure.invalidRecord
+        }
+        try validateOptions(draft.engineOptions, harness: selected, service: false)
+        return try NativePendingWrite(method: .patch, path: base + "/" + PhoneAgents.generalId,
+            fields: ["baseRevision": .number(Double(revision)),
+                "engineOptions": draft.engineOptions.isEmpty ? .null : .object(draft.engineOptions.mapValues(NativeJSON.string))], requestId: requestId)
     }
     /** A held request is returned unchanged; none of today's catalog or defaults rewrites its bytes. */
     public static func pending(_ writes: [NativePendingWrite]) throws -> NativePendingWrite? {

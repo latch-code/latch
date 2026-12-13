@@ -123,7 +123,9 @@ describe('streaming render', () => {
   const show = (value: TaskDetail) => page.evaluate(next => window.showDetail(next), value)
   const scrollTop = (top: number) =>
     page.evaluate(value => {
-      document.querySelector('.transcript')!.scrollTop = value
+      const element = document.querySelector('.transcript')!
+      element.dispatchEvent(new WheelEvent('wheel', { deltaY: value - element.scrollTop, bubbles: true }))
+      element.scrollTop = value
     }, top)
 
   beforeAll(async () => {
@@ -195,8 +197,13 @@ describe('streaming render', () => {
     const near = await coloured()
     expect(near).toBeLessThan(40)
     expect(await page.locator('[class^="syn-"]').count()).toBeLessThan(40 * 60)
+    const initial = await viewport.jsonValue()
+    expect(initial.observed).toBeGreaterThanOrEqual(near)
+    expect(initial.observed).toBeLessThan(600)
+    expect(await page.locator('[data-turn-slot="user-0"]').count()).toBe(1)
     for (const top of [0, 60_000, 30_000]) {
       await scrollTop(top)
+      if (top === 0) await page.locator('[data-message-id="reply-0"] .syn-keyword').first().waitFor()
       await expect
         .poll(
           () =>
@@ -214,7 +221,8 @@ describe('streaming render', () => {
     }
     expect(await coloured()).toBeLessThan(600)
     const counts = await viewport.jsonValue()
-    expect(counts.observed).toBe(600)
+    expect(counts.observed).toBeGreaterThan(initial.observed)
+    expect(counts.observed).toBeLessThan(600)
     expect(counts.wrongRoot).toBe(0)
     expect(counts.lookups).toBe(0)
     await viewport.dispose()
@@ -260,9 +268,12 @@ describe('streaming render', () => {
     await page.evaluate(({ value, count }) => window.watchHistory(value, count), { value, count: past.length })
     const live = page.locator('[data-message-id="reply-live"]')
     await expect.poll(() => live.textContent()).toContain('正在回复')
-    expect(await page.locator('[data-message-id]').count()).toBe(602)
-    const first = page.locator('[data-message-id="user-0"]')
-    await first.evaluate(element => element.setAttribute('data-owned-node', 'history'))
+    const mounted = page.locator('[data-message-id]')
+    // Far history stays in slots. The settled row beside the active turn is mounted throughout.
+    expect(await page.locator('[data-turn-slot="user-0"]').count()).toBe(1)
+    expect(await mounted.count()).toBeLessThan(past.length)
+    const settled = page.locator('[data-message-id="reply-299"]')
+    await settled.evaluate(element => element.setAttribute('data-owned-node', 'history'))
     expect(await page.evaluate(() => window.takeHistoryReads())).toBeGreaterThan(0)
     const railRenders = await page.evaluate(() => window.renders.ConversationRail)
     expect(railRenders).toBeGreaterThan(0)
@@ -272,9 +283,9 @@ describe('streaming render', () => {
       await expect.poll(() => live.textContent()).toContain(`新片段${frame}`)
       counts.push(await page.evaluate(() => window.takeHistoryReads()))
     }
-    expect(await first.getAttribute('data-owned-node')).toBe('history')
-    expect(await page.locator('[data-message-id]').count()).toBe(602)
-    expect(await page.locator('[data-message-id="reply-299"]').textContent()).toContain('word299x0')
+    expect(await settled.getAttribute('data-owned-node')).toBe('history')
+    expect(await mounted.count()).toBeLessThan(past.length)
+    expect(await settled.textContent()).toContain('word299x0')
     expect(counts, 'settled history field reads in three actual DOM commits').toEqual([0, 0, 0])
     expect(await page.evaluate(() => window.renders.ConversationRail)).toBe(railRenders)
     for (let frame = 1; frame <= 3; frame++) {
@@ -284,6 +295,193 @@ describe('streaming render', () => {
     }
     expect(await page.evaluate(() => window.renders.ConversationRail)).toBe(railRenders)
   })
+
+  it.each(['Code', 'personal Agent'])(
+    'keeps a large folded section out of the DOM while prose grows in the same turn (%s)',
+    async surface => {
+      await open()
+      const person = surface === 'personal Agent' ? { name: '夹具助手', avatar: 'unknown' as const } : undefined
+      if (person) await page.evaluate(speaker => window.showTranscriptOptions({ speaker }), person)
+      const count = 240
+      const output = '唯一的编译输出标记'
+      const tools: Message[] = Array.from({ length: count }, (_, index) => ({
+        id: `tool-${index}`,
+        role: 'tool',
+        state: 'completed',
+        text: '',
+        toolName: 'execute',
+        tool: { kind: 'execute', input: JSON.stringify({ command: `echo step-${index}` }), output: index === count - 1 ? output : '' },
+      }))
+      const value = detail([{ id: 'user', role: 'user', text: '检查编译结果。' }, ...tools], {
+        running: true,
+        liveId: 'reply-live',
+        liveText: '正在整理编译结果。',
+      })
+      const section = page.locator('.steps-row')
+      const heading = section.locator('> .process-row')
+      const cards = section.locator('.tool-card')
+      // An untouched fold also defers its body when tools arrive one at a time on a live turn.
+      for (const received of [1, 12]) {
+        await show(detail(value.messages.slice(0, received + 1), { running: true, cursor: received }))
+        await expect.poll(() => heading.innerText()).toBe(`运行 ${received} 条命令`)
+        expect(await heading.getAttribute('aria-expanded')).toBe('false')
+        expect(await cards.count()).toBe(received)
+      }
+      await heading.evaluate(button => button.setAttribute('data-owned-node', 'section'))
+
+      await page.evaluate(next => window.watchHistory(next, next.messages.length), {
+        ...value,
+        cursor: count,
+        ...(person ? { liveReasoning: '先核对每条命令的结果。', liveReasoningMs: 4000 } : {}),
+      })
+      const summary = section.getByRole('button', { name: `运行 ${count} 条命令`, exact: true })
+      const answer = page.locator('[data-message-id="reply-live"]')
+      await summary.waitFor()
+      await expect.poll(() => answer.textContent()).toContain('正在整理编译结果。')
+      if (person) await page.locator('.assistant-meta-person').getByText(person.name, { exact: true }).waitFor()
+      expect(await cards.count()).toBe(0)
+      expect(await summary.getAttribute('data-owned-node')).toBe('section')
+      expect(await page.evaluate(() => window.takeHistoryReads())).toBeGreaterThan(0)
+      const reads: number[] = []
+      for (let frame = 1; frame <= 3; frame++) {
+        const text = ` 第 ${frame} 条结果。`
+        await page.evaluate(chunk => window.appendLive(chunk), text)
+        await expect.poll(() => answer.textContent()).toContain(text)
+        reads.push(await page.evaluate(() => window.takeHistoryReads()))
+      }
+      expect(Math.max(...reads), `committed fields read in three prose updates: ${reads.join(', ')}`).toBeLessThanOrEqual(16)
+      expect(await summary.getAttribute('data-owned-node')).toBe('section')
+      expect(await summary.getAttribute('aria-expanded')).toBe('false')
+      expect(await cards.count()).toBe(0)
+
+      await summary.click()
+      const rest = section.getByRole('button', { name: `显示其余 ${count - 8} 步`, exact: true })
+      await rest.waitFor()
+      expect(await cards.count()).toBe(8)
+      const first = cards.first().locator('.tool-card-header')
+      await first.click()
+      await summary.click()
+      await section.locator('> .ui-collapse[data-state="closed"]').waitFor({ state: 'attached' })
+      expect(await cards.filter({ visible: true }).count()).toBe(0)
+      await summary.click()
+      expect(await first.getAttribute('aria-expanded')).toBe('true')
+      await summary.click()
+      await section.locator('> .ui-collapse[data-state="closed"]').waitFor({ state: 'attached' })
+
+      await page.evaluate(() => window.openFind())
+      await page.getByRole('searchbox').fill(output)
+      await expect.poll(() => page.getByRole('search').getByRole('status').textContent()).toBe('1/1')
+      const match = section.locator(`[data-message-id="tool-${count - 1}"] .tool-output`)
+      await match.waitFor()
+      expect(await match.textContent()).toBe(output)
+      expect(await summary.getAttribute('aria-expanded')).toBe('true')
+      expect(await section.locator('.steps-rest').getAttribute('aria-expanded')).toBe('true')
+      await expect
+        .poll(() => page.evaluate(() => [...(CSS.highlights.get('latch-find-current') ?? [])].map(range => range.toString())))
+        .toEqual([output])
+    },
+  )
+
+  it('keeps only the open head mounted when more steps arrive behind the other disclosure', async () => {
+    await open()
+    const start: Message[] = [
+      { id: 'user', role: 'user', text: '检查每一步的编译结果。' },
+      ...Array.from({ length: 36 }, (_, index): Message => ({
+        id: `tool-${index}`,
+        role: 'tool',
+        state: index === 35 ? 'running' : 'completed',
+        text: '',
+        toolName: 'execute',
+        tool: { kind: 'execute', input: JSON.stringify({ command: `echo step-${index}` }), output: `step-${index}` },
+      })),
+    ]
+    await show(detail(start.slice(0, 13), { running: true }))
+    const section = page.locator('.steps-row')
+    const heading = section.locator('> .process-row')
+    await heading.click()
+    const rest = section.locator('.steps-rest')
+    await expect.poll(() => rest.innerText()).toBe('显示其余 4 步')
+    const cards = section.locator('.tool-card')
+    expect(await cards.count()).toBe(12)
+    expect(await cards.filter({ visible: true }).count()).toBe(8)
+    const first = cards.first().locator('.tool-card-header')
+    await first.click()
+    await cards.first().locator('.tool-output').waitFor()
+    expect(await first.getAttribute('aria-expanded')).toBe('true')
+    await rest.focus()
+
+    await show(detail(start, { running: true, cursor: 2 }))
+    await expect.poll(() => rest.innerText()).toBe('显示其余 28 步')
+    expect(await heading.innerText()).toContain('echo step-35')
+    expect(await cards.count()).toBe(8)
+    expect(await first.getAttribute('aria-expanded')).toBe('true')
+    expect(await rest.evaluate(button => button === document.activeElement)).toBe(true)
+    await rest.press('Enter')
+    const latest = section.locator('[data-message-id="tool-35"]')
+    await latest.waitFor()
+    expect(await latest.locator('.ui-spinner').isVisible()).toBe(true)
+    expect(await cards.count()).toBe(36)
+    expect(await rest.evaluate(button => button === document.activeElement)).toBe(true)
+  })
+
+  it.each(['leading step', 'middle step', 'leading step with more open'] as const)(
+    'keeps the next displayed work steps visible when a %s fails',
+    async scenario => {
+      const split = scenario === 'middle step'
+      const more = scenario === 'leading step with more open'
+      await open(split ? 390 : more ? 768 : 1440, 900, { colorScheme: split ? 'dark' : 'light' })
+      const command = (id: string, state: Message['state']): Message => ({
+        id,
+        role: 'tool',
+        text: '',
+        state,
+        toolName: 'execute',
+        tool: { kind: 'execute', input: JSON.stringify({ command: `echo ${id}` }) },
+      })
+      const user: Message = { id: 'user', role: 'user', text: '检查这两条命令。' }
+      const unrelated = [command('unrelated-command', 'completed'), command('earlier-failure', 'failed')]
+      const earlier = split ? [command('earlier-command', 'completed')] : []
+      const first = command('active-command', 'running')
+      const upcoming = Array.from({ length: more ? 10 : 1 }, (_, index) => command(`next-command-${index}`, 'queued'))
+      const next = upcoming[more ? 7 : 0]!
+      const before = [user, ...unrelated, ...earlier]
+      await show(detail([...before, first], { running: true }))
+      const folds = page.locator('.steps-row > .process-row')
+      await folds.last().click()
+      await show(detail([...before, first, ...upcoming], { running: true, cursor: 2 }))
+      const rest = page.locator('.steps-rest')
+      if (more) {
+        await rest.click()
+        await page.locator(`.steps-rest-body [data-message-id="${next.id}"]`).waitFor()
+      }
+      const nextRow = page.locator(`[data-message-id="${next.id}"]`)
+      await nextRow.waitFor()
+      const nextControl = nextRow.locator('.tool-card-header')
+      await nextControl.focus()
+      await nextControl.evaluate(button => button.setAttribute('data-owned-node', 'next-command'))
+
+      // While the turn keeps running, the failed command moves to the visible exception row. This must not close the
+      // disclosure the reader just opened for the neighbouring work.
+      await show(detail([...before, { ...first, state: 'failed' }, ...upcoming], { running: true, cursor: 3 }))
+      await page.locator('.work-rows > [data-message-id="active-command"].tool-failed').waitFor()
+      expect(await nextRow.isVisible()).toBe(true)
+      if (more) {
+        expect(await rest.getAttribute('aria-expanded')).toBe('true')
+        expect(await page.locator(`.steps-rest-body [data-message-id="${next.id}"]`).count()).toBe(0)
+      } else {
+        expect(await nextControl.getAttribute('data-owned-node')).toBe('next-command')
+        expect(await nextControl.evaluate(button => button === document.activeElement)).toBe(true)
+      }
+      expect(await folds.first().getAttribute('aria-expanded')).toBe('false')
+      const workRows = page.locator('.work-rows .tool-card').filter({ visible: true })
+      expect(await workRows.evaluateAll(rows => rows.map(row => row.getAttribute('data-message-id')))).toEqual([
+        'earlier-failure',
+        ...earlier.map(message => message.id),
+        'active-command',
+        ...upcoming.map(message => message.id),
+      ])
+    },
+  )
 
   it("stands a thinking mark where the live turn's text will be, and takes it away when text arrives", async () => {
     await open()
@@ -360,6 +558,122 @@ describe('streaming render', () => {
     expect(await page.evaluate(() => window.transcriptEdits)).toEqual([{ messageId: 'user-298', before: 'reply-297' }])
   })
 
+  it('keeps each work segment at its own paragraph as tools arrive and the turn finishes', async () => {
+    // Tall enough that the running turn, the place kept for its status line included, still fits when the fold is opened.
+    await open(768, 680)
+    const command = (id: string, state: Message['state'] = 'completed'): Message => ({
+      id,
+      role: 'tool',
+      text: '',
+      state,
+      toolName: 'execute',
+      tool: { kind: 'execute', input: JSON.stringify({ command: `echo ${id}` }) },
+    })
+    const current: Message[] = [
+      { id: 'user', role: 'user', text: '检查最近的改动。' },
+      { id: 'intro', role: 'assistant', text: '我先查看改动记录。' },
+      ...Array.from({ length: 18 }, (_, index) => command(`first-${index}`)),
+      { id: 'update', role: 'assistant', text: '记录已经核对，接下来检查工作区。' },
+      command('second', 'running'),
+    ]
+    const since = new Date(Date.now() - 10_000).toISOString()
+    const live = { runId: 'run', activity: 'command' as const, since, runStartedAt: since, lastEventAt: since }
+    const workingTurn = detail(current, { running: true })
+    workingTurn.summary.live = live
+    await show(workingTurn)
+    const groups = page.locator('.steps-row > .process-row')
+    await expect.poll(() => groups.count()).toBe(2)
+    expect(await groups.first().getAttribute('aria-expanded')).toBe('false')
+    expect(await groups.last().innerText()).toContain('second')
+    const working = groups.last().locator('.ui-spinner')
+    await working.waitFor()
+    await expect.poll(() => groups.last().locator('.thinking-clock').innerText()).toMatch(/^本轮 0:\d{2}$/u)
+    expect(await page.locator('.thinking-line').count()).toBe(0)
+    expect(await groups.first().locator('.ui-spinner').count()).toBe(0)
+    await groups.last().click()
+    await page.locator('[data-message-id="second"] .ui-spinner').waitFor()
+    expect(await working.count()).toBe(0)
+    expect(await groups.last().locator('.thinking-clock').isVisible()).toBe(true)
+    await groups.last().click()
+    await working.waitFor()
+    await page.locator('[data-message-id="second"]').waitFor({ state: 'hidden' })
+    await page.locator('[data-message-id="update"]').waitFor()
+    const y = () => groups.first().evaluate(button => button.getBoundingClientRect().top)
+    const transcript = page.locator('.transcript')
+    const scrolled = () => transcript.evaluate(element => element.scrollTop)
+    const before = await y()
+    const scrolledBefore = await scrolled()
+    await groups.first().focus()
+    await groups.first().press('Enter')
+    await page.locator('[data-message-id="first-0"]').waitFor()
+    await expect.poll(y).toBeCloseTo(before, 0)
+    const finished: Message[] = [
+      ...current.slice(0, -1),
+      command('second'),
+      command('check-failed', 'failed'),
+      { id: 'answer', role: 'assistant', text: '有一项检查需要处理。' },
+    ]
+    await show(detail(finished, { cursor: 2 }))
+    await page.locator('[data-message-id="answer"]').waitFor()
+    expect(await groups.first().getAttribute('aria-expanded')).toBe('true')
+    expect(await groups.last().getAttribute('aria-expanded')).toBe('false')
+    expect(await groups.locator('.ui-spinner').count()).toBe(0)
+    expect(await page.locator('[data-message-id="check-failed"]').isVisible()).toBe(true)
+    expect(await page.locator('[data-message-id="second"]').isVisible()).toBe(false)
+    expect(await groups.first().evaluate(button => button === document.activeElement)).toBe(true)
+    // Opened while the transcript still fit, the fold keeps following the bottom as the answer arrives: the view moves by
+    // exactly that scroll, nothing above the fold shifts, and its heading stays in view.
+    expect(await transcript.evaluate(element => element.scrollHeight - element.clientHeight - element.scrollTop)).toBeLessThanOrEqual(1)
+    expect(await y()).toBeCloseTo(before - ((await scrolled()) - scrolledBefore), 0)
+    expect(await y()).toBeGreaterThanOrEqual(await transcript.evaluate(element => element.getBoundingClientRect().top))
+  })
+
+  it('animates the current folded thought only while its turn is live and motion is allowed', async () => {
+    await open()
+    const user: Message = { id: 'user', role: 'user', text: '核对改动。' }
+    const read: Message = { id: 'read', role: 'tool', text: 'done', state: 'completed', toolName: 'read' }
+    const thought = { ...detail([user], { running: true, liveId: 'reply' }), liveReasoning: '正在核对。' }
+    await show(thought)
+    const heading = page.locator('.steps-row > .process-row').filter({ hasText: '思考中' })
+    const spinner = heading.locator('.ui-spinner')
+    const hasLoop = () =>
+      spinner.evaluate(element =>
+        element
+          .getAnimations()
+          .some(animation => animation.playState === 'running' && animation.effect?.getTiming().iterations === Infinity),
+      )
+    await spinner.waitFor()
+    expect(await heading.evaluate(button => document.getElementById(button.getAttribute('aria-controls') ?? '')?.textContent)).toContain(
+      '正在核对。',
+    )
+    expect(await spinner.getAttribute('aria-hidden')).toBe('true')
+    expect(await hasLoop()).toBe(false)
+    await page.emulateMedia({ reducedMotion: 'no-preference' })
+    await expect.poll(hasLoop).toBe(true)
+    await page.evaluate(() => document.documentElement.setAttribute('data-motion', 'reduce'))
+    await expect.poll(hasLoop).toBe(false)
+    await page.evaluate(() => document.documentElement.removeAttribute('data-motion'))
+    await expect.poll(hasLoop).toBe(true)
+    await heading.click()
+    await page.getByText('正在核对。', { exact: true }).waitFor()
+    expect(await spinner.count()).toBe(1)
+
+    // In a mixed segment the same summary can say 思考中 after an earlier tool has finished.
+    await show({ ...thought, messages: [user, read] })
+    await expect.poll(() => heading.getAttribute('aria-expanded')).toBe('false')
+    await expect.poll(hasLoop).toBe(true)
+    await page.evaluate(() => window.showTranscriptOptions({ frozenAt: Date.now() }))
+    await expect.poll(() => spinner.count()).toBe(0)
+    await page.evaluate(() => window.showTranscriptOptions({}))
+    await expect.poll(hasLoop).toBe(true)
+    // A stale running tool in a settled snapshot also has no live activity to animate.
+    await show(
+      detail([user, { ...read, state: 'running' }, { id: 'reply', role: 'assistant', reasoning: '正在核对。', text: '核对完毕。' }]),
+    )
+    await page.getByText('核对完毕。', { exact: true }).waitFor()
+    expect(await page.locator('.steps-row > .process-row .ui-spinner').count()).toBe(0)
+  })
+
   it.each([2, 23])('keeps the old tail DOM, work expansion and text selection after %i earlier turns', async rounds => {
     await open()
     // The second case starts a new group when the old tail becomes history.
@@ -379,7 +693,7 @@ describe('streaming render', () => {
     ]
     await show(detail(current))
     const turn = page.locator('[data-turn="user-tail"]')
-    const fold = turn.locator('button.work-fold')
+    const fold = turn.locator('.steps-row > .process-row')
     await fold.click()
     expect(await fold.getAttribute('aria-expanded')).toBe('true')
     await page.locator('[data-message-id="reply-tail"]').evaluate(element => {
@@ -431,7 +745,7 @@ describe('streaming render', () => {
     await first.hover()
     await fork.click()
     expect(await page.evaluate(() => window.transcriptActions)).toEqual(['new:reply-0'])
-    await page.evaluate(() => window.showTranscriptOptions({ harnessName: '更新的执行端', speaker: { name: '小雨', avatar: 'general' } }))
+    await page.evaluate(() => window.showTranscriptOptions({ harnessName: '更新的执行端', speaker: { name: '小雨', avatar: 'unknown' } }))
     await expect.poll(() => first.locator('.assistant-meta').textContent()).toBe('小雨')
     expect(await fork.count()).toBe(0)
     expect(await first.locator('.assistant-meta-model').count()).toBe(0)
@@ -986,6 +1300,7 @@ describe('streaming render', () => {
       ]),
     )
     await page.evaluate(() => window.revealMessage('search'))
+    await page.locator('[data-turn="search"] .steps-row > .process-row').click()
     const row = page.locator('[data-message-id="result"]')
     await row.locator('.tool-card-header').click()
     if (mode === 'expanded') await row.getByRole('button', { name: /展开全部/u }).click()
@@ -1005,32 +1320,6 @@ describe('streaming render', () => {
     expect(await chatTop()).toBe(reading)
     await page.mouse.wheel(0, 60)
     await expect.poll(chatTop).toBeGreaterThan(reading)
-  })
-
-  it('keeps a match in a tool output current when a block colours', async () => {
-    await open()
-    await show(
-      detail([
-        ...history(40),
-        { id: 'user-tool', role: 'user', text: '读取' },
-        { id: 'tool', role: 'tool', text: 'the needle here', toolName: 'read_file', state: 'completed' },
-        { id: 'reply-tool', role: 'assistant', model: 'fixture', text: '完成' },
-      ]),
-    )
-    await page.locator('.message-code').last().locator('.syn-keyword').first().waitFor()
-    await page.evaluate(() => window.openFind())
-    await page.getByRole('searchbox').fill('needle')
-    const current = () =>
-      page.evaluate(() => {
-        const highlight = CSS.highlights.get('latch-find-current')
-        return highlight ? [...highlight.values()].map(range => (range as Range).toString()) : []
-      })
-    await expect.poll(current).toEqual(['needle'])
-    await page.locator('.transcript').hover()
-    await page.mouse.wheel(0, -100_000)
-    await page.locator('.message-code').first().locator('.syn-keyword').first().waitFor()
-    await page.waitForTimeout(200)
-    expect(await current()).toEqual(['needle'])
   })
 
   it('finds the lines a plain open block brings back when expanded', async () => {
@@ -1115,9 +1404,12 @@ describe('streaming render', () => {
         { running: true },
       ),
     )
+    await page.locator('.steps-row > .process-row').click()
     await page.locator('[data-message-id="tool-live"] .tool-card-header').click()
     const box = page.locator('.tool-output-scroll.is-live')
     const latest = page.getByRole('button', { name: /回到最新/u })
+    // Opening the work section pauses following; rejoin the stream before scrolling its command output.
+    if (await latest.isVisible()) await latest.click()
     await box.hover()
     await page.mouse.wheel(0, -100)
     await expect.poll(() => box.evaluate(element => element.scrollTop)).toBeLessThan(0)
@@ -1533,14 +1825,15 @@ describe('streaming render', () => {
           const current = [...CSS.highlights.get('latch-find-current')!.values()][0] as Range,
             view = document.querySelector('.transcript')!.getBoundingClientRect(),
             top = current.getBoundingClientRect().top
-          return top >= view.top && top < view.top + 200
+          // A distant match is positioned one third down the pane, including its offset within the message.
+          return Math.abs(top - (view.top + view.height / 3)) <= 1
         })
       await expect.poll(seen).toBe(true)
       await page.waitForTimeout(800)
       expect(await seen()).toBe(true)
     })
 
-    it('returns to the same paragraph after visiting another session', async () => {
+    it('returns to the same paragraph on the first frame after visiting another session', async () => {
       await open()
       const past = detail(prose(40, paragraphs))
       await show(past)
@@ -1551,24 +1844,49 @@ describe('streaming render', () => {
         await page.waitForTimeout(200)
       }
       await page.waitForTimeout(1000)
-      const reading = () =>
-        page.evaluate(() => {
-          const view = document.querySelector('.transcript')!.getBoundingClientRect()
-          for (let y = 300; y < 600; y += 20) {
-            const paragraph = document.elementFromPoint(view.left + view.width / 2, view.top + y)?.closest('.message-content p')
-            if (paragraph) return { text: paragraph.textContent, at: Math.round(paragraph.getBoundingClientRect().top - view.top) }
-          }
-          return null
-        })
-      const before = await reading()
+      const reading = () => {
+        const view = document.querySelector('.transcript')!.getBoundingClientRect()
+        for (let y = 300; y < 600; y += 20) {
+          const paragraph = document.elementFromPoint(view.left + view.width / 2, view.top + y)?.closest('.message-content p')
+          if (paragraph) return { text: paragraph.textContent, at: Math.round(paragraph.getBoundingClientRect().top - view.top) }
+        }
+        return null
+      }
+      const before = await page.evaluate(reading)
       expect(before).not.toBeNull()
       await show(detail(prose(3, 5, 'other-'), { id: 'other' }))
-      await page.waitForTimeout(300)
-      await show(past)
-      await page.waitForTimeout(1000)
-      const after = await reading()
-      expect(after?.text).toBe(before!.text)
-      expect(Math.abs(after!.at - before!.at)).toBeLessThanOrEqual(1)
+      await page.locator('[data-message-id="other-user-2"]').waitFor()
+      // Earlier history arrived while away. A saved pixel offset alone would now show another paragraph.
+      const earlier = prose(3, paragraphs, 'older-')
+      const samples = await page.evaluate(
+        async value => {
+          const frames: (number | null)[] = []
+          const channel = new MessageChannel()
+          const next = () => requestAnimationFrame(() => channel.port2.postMessage(0))
+          return new Promise<(number | null)[]>(done => {
+            channel.port1.onmessage = () => {
+              if (!document.querySelector('[data-message-id="other-user-2"]')) {
+                const view = document.querySelector('.transcript')!.getBoundingClientRect()
+                const paragraph = document.elementFromPoint(view.left + view.width / 2, view.top + value.y)?.closest('.message-content p')
+                frames.push(paragraph?.textContent === value.text ? Math.round(paragraph.getBoundingClientRect().top - view.top) : null)
+              }
+              if (frames.length < 12) next()
+              else {
+                channel.port1.close()
+                channel.port2.close()
+                done(frames)
+              }
+            }
+            window.showDetail(value.detail)
+            next()
+          })
+        },
+        { detail: detail([...earlier, ...past.messages]), text: before!.text, y: before!.at + 2 },
+      )
+      expect(
+        samples.every(at => at !== null && Math.abs(at - before!.at) <= 1),
+        JSON.stringify(samples),
+      ).toBe(true)
     })
   })
 
@@ -1669,8 +1987,8 @@ describe('streaming render', () => {
     await open()
     const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString()
     const live = { runId: 'r', activity: 'model', since: ago(5), lastEventAt: ago(3) }
-    const withSummary = (extra: object, running: boolean): TaskDetail => {
-      const base = detail(prose(1, 2), { running })
+    const withSummary = (extra: object, running: boolean, messages = prose(1, 2)): TaskDetail => {
+      const base = detail(messages, { running })
       return { ...base, summary: { ...base.summary, ...extra } } as TaskDetail
     }
 
@@ -1687,9 +2005,30 @@ describe('streaming render', () => {
     await line.getByRole('button', { name: '查看', exact: true }).waitFor()
     expect(await line.getByRole('button').allTextContents()).toEqual(['查看'])
 
-    await show(withSummary({ runEnd: { reason: 'process-exited', unknownResultCount: 1, unknownResults: [{ name: 'pnpm test' }] } }, false))
+    const command = (id: string, cmd: string, state: Message['state'], output: string): Message => ({
+      id,
+      role: 'tool',
+      text: '',
+      state,
+      toolName: 'execute',
+      tool: { kind: 'execute', input: JSON.stringify({ command: cmd }), output },
+    })
+    await show(
+      withSummary({ runEnd: { reason: 'process-exited', unknownResultCount: 1, unknownResults: [{ name: 'pnpm test' }] } }, false, [
+        { id: 'user-0', role: 'user', text: '运行测试' },
+        command('done', 'pwd', 'completed', '/workspace'),
+        command('unknown', 'pnpm test', 'failed', '已开始运行\nTOOL_OUTCOME_UNKNOWN'),
+      ]),
+    )
     const end = page.locator('.run-end')
     await end.filter({ hasText: '已退出 · 这一轮没有完成 · 这 1 条命令结果未知，请核对' }).waitFor()
     await end.getByText('pnpm test', { exact: true }).waitFor()
+    const ordinary = page.locator('.steps-row > .process-row')
+    expect(await ordinary.getAttribute('aria-expanded')).toBe('false')
+    const unknown = page.locator('[data-message-id="unknown"].tool-unknown')
+    await unknown.locator('.tool-card-state', { hasText: '结果未知' }).waitFor()
+    await unknown.locator('.tool-card-header').click()
+    await expect.poll(() => unknown.locator('.tool-output').textContent()).toContain('已开始运行')
+    expect(await ordinary.getAttribute('aria-expanded')).toBe('false')
   })
 })

@@ -53,6 +53,33 @@ function declarations(): Declaration[] {
   return found
 }
 
+/** The inside of the block whose `{` is at `open`. */
+const body = (text: string, open: number) => {
+  let depth = 0
+  let end = open
+  do {
+    if (text[end] === '{') depth++
+    else if (text[end] === '}') depth--
+    end++
+  } while (depth > 0)
+  return text.slice(open + 1, end - 1)
+}
+/** A comma-separated list split at its top level (commas inside parentheses stay), each item tidied. */
+const list = (selector: string) => {
+  const parts: string[] = []
+  let depth = 0
+  let part = ''
+  for (const char of selector) {
+    if (char === '(') depth++
+    if (char === ')') depth--
+    if (char === ',' && depth === 0) {
+      parts.push(part)
+      part = ''
+    } else part += char
+  }
+  return [...parts, part].map(item => item.replace(/\s+/gu, ' ').replaceAll('"', "'").trim()).filter(Boolean)
+}
+
 const where = ({ file, selector, property, value }: Declaration) => `${file} ${selector} { ${property}: ${value} }`
 
 /** The first hex value a token takes in `text`. */
@@ -185,6 +212,60 @@ describe('page stylesheets', () => {
         .filter(item => item.property === 'transition-duration' && /^0s/u.test(item.value))
         .map(where),
     ).toEqual([])
+  })
+
+  it('writes every reduced-motion rule a second time for 减弱 on the root', () => {
+    const pending = new Set<string>()
+    // A mirror may group its subjects as `:is(…)`; each one in it counts.
+    const spread = (selector: string): string[] => {
+      const at = selector.indexOf(':is(')
+      if (at < 0) return [selector]
+      let depth = 0
+      let end = at + 3
+      do {
+        if (selector[end] === '(') depth++
+        else if (selector[end] === ')') depth--
+        end++
+      } while (depth > 0)
+      return list(selector.slice(at + 4, end - 1)).flatMap(item => spread(selector.slice(0, at) + item + selector.slice(end)))
+    }
+    const missing: string[] = []
+    for (const [file, text] of sheets) {
+      if (pending.has(file)) continue
+      const mirrored = new Set(
+        [...text.matchAll(/([^{};]+)\{/gu)]
+          .map(match => match[1].trim())
+          .filter(head => !head.startsWith('@'))
+          .flatMap(head => list(head).flatMap(spread)),
+      )
+      // The subjects of the rules in a block, @starting-style included; @keyframes there are redefinitions, not rules.
+      const subjects = (block: string) =>
+        [...block.replace(/@keyframes[^{]*\{(?:[^{}]*\{[^{}]*\})*[^{}]*\}/gu, '').matchAll(/([^{};]+)\{/gu)]
+          .map(match => match[1].trim())
+          .filter(head => !head.startsWith('@'))
+          .flatMap(list)
+      for (const media of text.matchAll(/@media[^{]*prefers-reduced-motion: reduce[^{]*\{/gu)) {
+        for (const subject of new Set(subjects(body(text, (media.index ?? 0) + media[0].length - 1)))) {
+          if (!mirrored.has(`:root[data-motion='reduce'] ${subject}`) && !mirrored.has(`:where(:root[data-motion='reduce']) ${subject}`))
+            missing.push(`${file} ${subject}`)
+        }
+      }
+    }
+    expect(missing).toEqual([])
+  })
+
+  it('times the pairing chip, the team drawing and the upload bar on the motion tokens', () => {
+    const files = new Set(['security-devices.css', 'teams.css', 'attachments.css'])
+    // A time written inside calc() or var() is not a literal.
+    const literal = (value: string) => {
+      let flat = value
+      while (/\w*\([^()]*\)/u.test(flat)) flat = flat.replace(/\w*\([^()]*\)/gu, 'X')
+      return flat.split(/[\s,]+/u).some(word => /^\d*\.?\d+m?s$/u.test(word) && !/^0m?s$/u.test(word))
+    }
+    const raw = declarations().filter(
+      item => files.has(item.file) && /^(?:animation|transition)(?:-duration)?$/u.test(item.property) && literal(item.value),
+    )
+    expect(raw.map(where)).toEqual([])
   })
 
   it('balances headings and keeps the sticky search row of a menu opaque, so rows do not show through', () => {

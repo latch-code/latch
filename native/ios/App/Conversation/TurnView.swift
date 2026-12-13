@@ -2,9 +2,22 @@ import LatchNativeCore
 import SwiftUI
 import UIKit
 
+@MainActor @Observable fileprivate final class WorkDisclosureBox {
+    var state = PhoneWorkDisclosure()
+}
+
+extension EnvironmentValues {
+    @Entry fileprivate var workDisclosure: WorkDisclosureBox? = nil
+}
+
 /** One prompt and its answer. Prose never folds; a turn's work folds away only once it has answered. */
 struct TurnView: View, Equatable {
-    @EnvironmentObject private var model: PhoneModel
+    @Environment(\.phoneContentWindow) private var window
+    @Environment(\.phoneModel) private var phone
+    @Environment(\.larkReplyTurns) private var larkReplyTurns
+    @Environment(\.codeSideQuestions) private var side
+    @Environment(\.scrollStabilizer) private var scrollStabilizer
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let session: String
     let turn: PhoneTurn
     let latest: Bool
@@ -21,23 +34,44 @@ struct TurnView: View, Equatable {
     var fileScope = PhoneFileScope()
     /** The prompt is a team's results the Host sent: drawn as their card, not as the person's words. */
     var teamCard: PhoneTeamReturn.Card? = nil
+    /** Agent's structured checklist (`TaskDetail.plan`) shown on the active/latest turn. */
+    var plan: [PhonePlanEntry] = []
     /** The run's own line says how it ended, so the footer does not say it twice. */
     let endSaid: Bool
     /** 复制, 重试 and 从这里分叉, and where the turn is in the session. */
     var actions = PhoneTurnActions.none
+    /** Keeps TurnActionBar space reserved while revalidating cached detail without allowing premature taps. */
+    var actionsDisabled = false
     var index = 0
+    /** A settled reply's words may be quoted into the draft (`ReplyCitation`). */
+    var canCite = false
+    /** The note that offers to start again with the transcript, and whether that is held back for now. */
+    var reseedNote: String? = nil
+    var reseedBlocked = false
     let open: (String, String?) -> Void
     @State private var unfolded = false
     /** An earlier turn shows its actions once its author line is tapped, as the web's touch layout does. */
     @State private var tapped = false
+    @State private var workDisclosure = WorkDisclosureBox()
     nonisolated static func == (a: TurnView, b: TurnView) -> Bool {
         a.session == b.session && a.turn == b.turn && a.latest == b.latest && a.status == b.status && a.running == b.running && a.frozen == b.frozen && a.delivery == b.delivery
             && a.switched == b.switched && a.mark == b.mark && a.engine == b.engine && a.fileScope == b.fileScope
-            && a.endSaid == b.endSaid && a.actions == b.actions && a.index == b.index && a.helper == b.helper && a.teamCard == b.teamCard
+            && a.endSaid == b.endSaid && a.actions == b.actions && a.actionsDisabled == b.actionsDisabled && a.helper == b.helper && a.teamCard == b.teamCard
+            && a.plan == b.plan && a.canCite == b.canCite && a.reseedNote == b.reseedNote && a.reseedBlocked == b.reseedBlocked
     }
     private var outcome: String { PhoneConversation.outcome(turn, latestStatus: status) }
     var body: some View {
+        #if LATCH_SCREENS
+        let _ = RenderProbe.note(running ? "turn.live" : "turn.settled")
+        let _ = WindowProbe.turn(open: window.open)
+        #endif
         let blocks = PhoneConversation.blocks(turn, settled: !running)
+        let external = turn.user?["requestId"].string.flatMap { larkReplyTurns[$0] }
+        let delivered = external?.deliveredToLark == true ? external?.target : nil
+        let deliveredAnchor = delivered == nil ? nil : blocks.compactMap { block -> String? in
+            if case let .prose(message) = block { return message["id"].string }
+            return nil
+        }.last
         let folds = !running && PhoneConversation.workFolds(turn, outcome: outcome)
         VStack(alignment: .leading, spacing: 12) {
             if let words = PhoneConversation.divider(turn) { TimelineDivider(words: words, symbol: "eraser") }
@@ -46,77 +80,136 @@ struct TurnView: View, Equatable {
                 Text(words).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).frame(maxWidth: .infinity, alignment: .trailing)
             }
             if let user = turn.user {
-                if let teamCard { TeamResultsView(message: user, card: teamCard) } else { UserBubble(message: user, delivery: delivery, open: open) }
+                if let teamCard { TeamResultsView(message: user, card: teamCard) }
+                else if external != nil { LarkIncomingBubble(message: user) }
+                else {
+                    UserBubble(message: user, delivery: delivery, open: open)
+                        .environment(\.codeSideTextSelection, messageSelection(user))
+                }
+                messageCards(user)
             }
-            if !turn.replies.isEmpty || running {
+            if !turn.replies.isEmpty || running || delivered != nil {
                 let author = AuthorLine(mark: mark, engine: engine, model: PhoneConversation.turnModel(turn), helper: helper)
                 if !latest && !actions.isEmpty {
-                    Button { withAnimation(.easeOut(duration: 0.15)) { tapped.toggle() } } label: {
+                    Button { withAnimation(PhoneMotion.moving(.micro, reduce: reduceMotion)) { tapped.toggle() } } label: {
                         author.frame(minHeight: 44).contentShape(Rectangle())
                     }.buttonStyle(.plain).accessibilityHint(tapped ? "收起回复操作" : "显示回复操作")
                 } else { author }
             }
+            if !plan.isEmpty {
+                let liveStep = running ? turn.replies.last(where: { $0["role"].string == "tool" && $0["state"].string == "running" })
+                    .map { let label = PhoneConversation.toolLabel($0); return [label.verb, label.object].compactMap { $0 }.joined(separator: " ") } : nil
+                PlanCardView(plan: plan, active: running && !frozen, activity: liveStep)
+            }
             if folds {
-                Button { withAnimation(.easeOut(duration: 0.2)) { unfolded.toggle() } } label: {
+                Button {
+                    scrollStabilizer?.noteDisclosure(expanding: !unfolded)
+                    withAnimation(PhoneMotion.moving(.panel, reduce: reduceMotion)) { unfolded.toggle() }
+                } label: {
                     HStack(spacing: 4) {
                         Text(PhoneConversation.foldWords(turn))
-                        Image(systemName: unfolded ? "chevron.down" : "chevron.right").font(.system(size: 10, weight: .semibold))
+                        Image(systemName: unfolded ? "chevron.down" : "chevron.right").scaledFont(10, weight: .semibold)
                     }.font(.subheadline).foregroundStyle(PhoneTheme.ink2)
                         .frame(minHeight: 44).contentShape(Rectangle())
                 }.buttonStyle(.plain)
             }
-            ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
-                switch block {
-                case let .work(_, items):
-                    if !folds || unfolded {
-                        let gathered = PhoneSubagents.gather(items)
-                        VStack(alignment: .leading, spacing: 8) {
-                            ForEach(Array(gathered.enumerated()), id: \.offset) { _, entry in
-                                switch entry {
-                                case let .group(messages):
-                                    SubagentGroupView(messages: messages, frozen: frozen)
-                                case let .work(item):
-                                    WorkRow(item: item, frozen: frozen, person: helper != nil, open: open)
+            // By what each block shows, so a settling turn's rows keep their own state (`WorkRow.expanded`).
+            ForEach(PhoneConversation.keyed(blocks, key: \.key)) { entry in
+                Group {
+                    switch entry.element {
+                    case let .work(_, items):
+                        if !folds || unfolded {
+                            let gathered = PhoneSubagents.gather(items)
+                            VStack(alignment: .leading, spacing: 0) {
+                                ForEach(PhoneConversation.keyed(gathered, key: \.key)) { row in
+                                    switch row.element {
+                                    case let .group(messages):
+                                        SubagentGroupView(messages: messages, frozen: frozen)
+                                    case let .work(item):
+                                        WorkRow(session: session, item: item, frozen: frozen, person: helper != nil, open: open, scope: fileScope)
+                                    }
                                 }
+                                ClippedWorkButtons(session: session, items: items)
+                            }
+                        }
+                    case let .prose(message):
+                        VStack(alignment: .leading, spacing: 10) {
+                            if let delivered, message["id"].string == deliveredAnchor {
+                                DeliveredLarkReply(target: delivered, original: message["text"].string).id(delivered)
+                            } else if running && message["state"].string == "streaming" {
+                                LiveProseMarkdown(session: session, messageId: message["id"].string,
+                                    initialText: message["text"].string ?? "", open: open)
+                                    .environment(\.replyCitation, citation(for: message))
+                                    .environment(\.codeSideTextSelection, messageSelection(message))
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            } else if !(message["text"].string ?? "").isEmpty {
+                                ReplyMarkdown(session: session, text: message["text"].string ?? "", streaming: running, open: open)
+                                    .environment(\.replyCitation, citation(for: message))
+                                    .environment(\.codeSideTextSelection, messageSelection(message))
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            messageCards(message)
+                            ReplyAttachments(message: message, open: open)
+                        }
+                    case let .note(message) where message["steered"].bool:
+                        VStack(alignment: .trailing, spacing: 4) {
+                            Text("已追加到本轮").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+                            UserBubble(message: message, delivery: nil, open: open)
+                                .environment(\.codeSideTextSelection, messageSelection(message))
+                            messageCards(message)
+                        }.frame(maxWidth: .infinity, alignment: .trailing)
+                    case let .note(message):
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(message["text"].string ?? "").font(PhoneTheme.caption).foregroundStyle(message["state"].string == "failed" ? PhoneTheme.red : PhoneTheme.muted)
+                            if !running, let id = message["id"].string, reseedNote == id {
+                                Button("带文字记录重新开始") { Task { await phone.model?.reseedSession() } }
+                                    .buttonStyle(PhoneActionStyle(.secondary))
+                                    .disabled(reseedBlocked)
                             }
                         }
                     }
-                case let .prose(message):
-                    VStack(alignment: .leading, spacing: 10) {
-                        if !(message["text"].string ?? "").isEmpty { ReplyMarkdown(session: session, text: message["text"].string ?? "", streaming: running, open: open)
-                            .environment(\.replyCitation, citation(for: message)).frame(maxWidth: .infinity, alignment: .leading) }
-                        ReplyAttachments(message: message, open: open)
-                    }
-                case let .note(message) where message["steered"].bool:
-                    VStack(alignment: .trailing, spacing: 4) {
-                        Text("已追加到本轮").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
-                        UserBubble(message: message, delivery: nil, open: open)
-                    }.frame(maxWidth: .infinity, alignment: .trailing)
-                case let .note(message):
-                    Text(message["text"].string ?? "").font(PhoneTheme.caption).foregroundStyle(message["state"].string == "failed" ? PhoneTheme.red : PhoneTheme.muted)
-                    if !running, model.canRun, let id = message["id"].string,
-                       PhoneSessionAccounts.reseedNote(turn, latest: latest, detail: model.detail, harnesses: model.snapshot["catalog"]["harnesses"].array) == id {
-                        Button("带文字记录重新开始") { Task { await model.reseedSession() } }
-                            .buttonStyle(PhoneActionStyle(.secondary))
-                            .disabled(model.busy || !model.pending.isEmpty || !model.connected)
-                    }
                 }
+                .background(TurnAnchorMarker(turnId: "\(turn.id)#\(entry.id)"))
             }
-            if !running { footer }
+            if let delivered, deliveredAnchor == nil {
+                DeliveredLarkReply(target: delivered, original: nil).id(delivered)
+            }
+            if !running { footer(copyInActionBar: delivered == nil) }
+        }
+        .environment(\.workDisclosure, workDisclosure)
+        .modifier(LarkTurnReceipt(row: external))
+    }
+    private func messageSelection(_ message: NativeJSON) -> CodeSideTextSelection? {
+        guard let side, side.session == session, side.canAsk, !side.targets.isEmpty,
+              let raw = message["text"].string, let id = message["id"].string else { return nil }
+        return CodeSideTextSelection(raw: raw, fields: ["kind": .string("message"), "messageId": .string(id)], askLabel: side.askLabel, ask: side.ask)
+    }
+
+    @ViewBuilder private func messageCards(_ message: NativeJSON) -> some View {
+        if message["clipped"] != .null { ClippedMessageButton(session: session, message: message) }
+        if let side, side.session == session, let id = message["id"].string {
+            CodeSideQuestionInline { $0["kind"].string == "message" && $0["messageId"].string == id }
+            let rows = side.rows.filter {
+                let anchor = $0["anchor"]
+                return (anchor["kind"].string == "message" || anchor["kind"].string == "session")
+                    && anchor["messageId"].string == id
+            }
+            if !rows.isEmpty { CodeSideQuestionTurns(rows: rows, session: session) }
         }
     }
+
     private func citation(for message: NativeJSON) -> ReplyCitation? {
-        guard !running, model.canRun, model.hasContentWindow, !model.currentSummary["archived"].bool, model.currentSummary["personal"] == .null, !model.detailCached, let row = message["id"].string else { return nil }
-        let generation = model.generation, reading = model.contentGeneration
+        guard !running, canCite, window.open, let generation = window.host, let reading = window.selection, let row = message["id"].string else { return nil }
+        let phone = phone
         return ReplyCitation { selected, block, offset in
-            guard model.generation == generation, model.contentGeneration == reading, model.sessionId == session, model.canRun, model.hasContentWindow,
+            guard let model = phone.model, model.generation == generation, model.contentGeneration == reading, model.sessionId == session, model.canRun, model.hasContentWindow,
                   let current = model.detail["messages"].array.first(where: { $0["id"].string == row && $0["role"].string == "assistant" }),
                   let body = current["text"].string, body == message["text"].string,
                   let text = PhoneReplyQuote.create(session: session, message: row, selected: selected, body: body, block: block, blockOffset: offset) else { return }
             model.addToDraft(text + "\n\n", session: session)
         }
     }
-    @ViewBuilder private var footer: some View {
+    @ViewBuilder private func footer(copyInActionBar: Bool) -> some View {
         let outputs = turn.replies.flatMap { $0["outputs"].array }
         let summary = PhoneConversation.summary(turn, outputs: outputs, scope: fileScope)
         if !summary.files.isEmpty {
@@ -131,14 +224,45 @@ struct TurnView: View, Equatable {
         case "interrupted": Text("回复中断").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber)
         default: EmptyView()
         }
-        if !actions.isEmpty && (latest || tapped) { TurnActionBar(actions: actions, index: index, turn: turn).padding(.leading, -8) }
+        if !actions.isEmpty && (latest || tapped) {
+            TurnActionBar(actions: actions, index: index, turn: turn, showsCopy: copyInActionBar)
+                .disabled(actionsDisabled)
+                .opacity(actionsDisabled ? 0.5 : 1)
+                .padding(.leading, -8)
+        }
     }
 }
 
 extension NativeJSON { var path: String { self["path"].string ?? "" } }
 
+/** Leaf view observing only `PhoneLiveStream.text` so streaming deltas redraw this reply without touching ConversationView. */
+private struct LiveProseMarkdown: View {
+    @Environment(\.phoneModel) private var phone
+    let session: String
+    let messageId: String?
+    let initialText: String
+    let open: (String, String?) -> Void
+
+    var body: some View {
+        let text: String = {
+            if let stream = phone.model?.liveStream,
+               stream.sessionId == session,
+               stream.messageId == messageId,
+               !stream.text.isEmpty {
+                return stream.text
+            }
+            return initialText
+        }()
+        if !text.isEmpty {
+            ReplyMarkdown(session: session, text: text, streaming: true, open: open)
+        }
+    }
+}
+
 struct UserBubble: View {
-    @EnvironmentObject private var model: PhoneModel
+    @Environment(\.phoneContentWindow) private var window
+    @Environment(\.scrollStabilizer) private var scrollStabilizer
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var original: PhoneReplyQuote?
     let message: NativeJSON
     let delivery: String?
@@ -146,6 +270,9 @@ struct UserBubble: View {
     /** A text rebuild's first message: the rebuilt conversation shown only when asked for. */
     @State private var unfolded = false
     var body: some View {
+        #if LATCH_SCREENS
+        let _ = RenderProbe.note("bubble")
+        #endif
         let fold = PhoneHistory.fold(message)
         let all = PhoneAttachments.chips(message), pictures = all.filter(\.drawn), chips = all.filter { !$0.drawn }
         VStack(alignment: .trailing, spacing: 4) {
@@ -157,11 +284,14 @@ struct UserBubble: View {
             if !text.isEmpty || fold != nil || !chips.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     if let fold {
-                        Button { withAnimation(.easeOut(duration: 0.2)) { unfolded.toggle() } } label: {
+                        Button {
+                            scrollStabilizer?.noteDisclosure(expanding: !unfolded)
+                            withAnimation(PhoneMotion.moving(.panel, reduce: reduceMotion)) { unfolded.toggle() }
+                        } label: {
                             HStack(spacing: 5) {
-                                Image(systemName: "clock.arrow.circlepath").font(.system(size: 12))
+                                Image(systemName: "clock.arrow.circlepath").font(.caption)
                                 Text(PhoneConversation.visible(fold.summary))
-                                Image(systemName: unfolded ? "chevron.down" : "chevron.right").font(.system(size: 10, weight: .semibold))
+                                Image(systemName: unfolded ? "chevron.down" : "chevron.right").scaledFont(10, weight: .semibold)
                             }.font(.subheadline).foregroundStyle(PhoneTheme.ink2)
                                 .frame(minHeight: 44).contentShape(Rectangle())
                         }.buttonStyle(.plain).accessibilityValue(unfolded ? "已展开" : "已折叠")
@@ -175,7 +305,7 @@ struct UserBubble: View {
                             case .reply(let quote):
                                 VStack(alignment: .leading, spacing: 4) {
                                     ConversationText(text: PhoneConversation.visible(quote.text))
-                                    if quote.session == model.sessionId {
+                                    if quote.session == window.session {
                                         Button { original = quote } label: {
                                             Label("查看引用原文", systemImage: "quote.bubble").font(.subheadline)
                                                 .foregroundStyle(PhoneTheme.ink2).frame(minHeight: 44).contentShape(Rectangle())
@@ -196,10 +326,89 @@ struct UserBubble: View {
             }
             let time = PhoneTime.parse(message["createdAt"]).map { PhoneTime.message($0) }
             let line = [time, delivery].compactMap { $0 }.joined(separator: " · ")
-            if !line.isEmpty { Text(line).font(.system(size: 12)).foregroundStyle(PhoneTheme.faint) }
+            if !line.isEmpty { Text(line).font(.caption).foregroundStyle(PhoneTheme.faint) }
         }.frame(maxWidth: .infinity, alignment: .trailing)
         .sheet(item: $original) { OriginalReplyPassage(quote: $0) }
-        .onChange(of: model.contentGeneration) { _, _ in original = nil }
+        .onChange(of: window.selection) { _, _ in original = nil }
+    }
+}
+
+struct ConsultationQuestion: View {
+    let title: String
+    let text: String
+    let isPerson: Bool
+    var excerpt: String? = nil
+
+    var body: some View {
+        VStack(alignment: isPerson ? .trailing : .leading, spacing: 4) {
+            Text(PhoneConversation.visible(title))
+                .font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+                .multilineTextAlignment(isPerson ? .trailing : .leading)
+            if isPerson {
+                question.padding(.horizontal, 14).padding(.vertical, 9)
+                    .background(PhoneTheme.bubble, in: RoundedRectangle(cornerRadius: 18))
+            } else { question }
+        }
+        .containerRelativeFrame(.horizontal, alignment: isPerson ? .trailing : .leading) { width, _ in width * 0.86 }
+        .frame(maxWidth: .infinity, alignment: isPerson ? .trailing : .leading)
+    }
+
+    private var question: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let excerpt {
+                Text(PhoneConversation.visible(excerpt)).font(.system(.footnote, design: .monospaced))
+                    .lineLimit(4).foregroundStyle(PhoneTheme.muted)
+                    .padding(.leading, 8)
+                    .overlay(alignment: .leading) { Rectangle().fill(PhoneTheme.lineStrong).frame(width: 2) }
+            }
+            Text(PhoneConversation.visible(text)).font(PhoneTheme.body).foregroundStyle(PhoneTheme.ink)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+struct ConsultationReply: View {
+    let name: String
+    let avatar: PhoneAgentAvatar
+    let text: String
+    @Environment(\.scrollStabilizer) private var scrollStabilizer
+    @State private var expanded = false
+
+    var body: some View {
+        let prefix = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).prefix(24).joined(separator: "\n").prefix(1800)
+        let shortened = prefix.utf8.count < text.utf8.count
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                AgentFace(avatar: avatar, size: 16)
+                Text(PhoneConversation.visible(name)).font(.subheadline.weight(.medium)).foregroundStyle(PhoneTheme.ink)
+            }
+            MarkdownView(text: PhoneConversation.visible(expanded || !shortened ? text : String(prefix)), cacheParsedText: true)
+                .environment(\.codeSideTextSelection, nil)
+                .environment(\.replyCitation, nil)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if shortened {
+                Button(expanded ? "收起回复" : "展开回复",
+                       systemImage: expanded ? "chevron.up" : "chevron.down") {
+                    scrollStabilizer?.noteDisclosure(expanding: !expanded)
+                    expanded.toggle()
+                }
+                    .buttonStyle(PhoneActionStyle(.quiet))
+                    .accessibilityValue(expanded ? "已展开" : "已折叠")
+            }
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+struct ConsultationStatus: View {
+    let label: String
+    var detail: String? = nil
+    var failed = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(label)
+            if let detail, !detail.isEmpty, detail != label { Text(PhoneConversation.visible(detail)) }
+        }.font(PhoneTheme.caption).foregroundStyle(failed ? PhoneTheme.red : PhoneTheme.muted)
     }
 }
 
@@ -222,31 +431,95 @@ private struct AuthorLine: View {
     let engine: String
     let model: String?
     let helper: PhoneAgentEntry?
+    @ScaledMetric(relativeTo: .subheadline) private var markSize: CGFloat = 16
     var body: some View {
         HStack(spacing: 8) {
-            if let helper { AgentFace(avatar: helper.avatar, size: 16) }
-            else { EngineTile(mark: mark, size: 16) }
-            Text(helper?.name ?? engine).font(.system(size: 14, weight: .medium)).foregroundStyle(PhoneTheme.ink)
-            if helper == nil, let model { Text(model).font(.system(size: 12)).foregroundStyle(PhoneTheme.muted).lineLimit(1) }
+            if let helper { AgentFace(avatar: helper.avatar, size: markSize) }
+            else { EngineTile(mark: mark, size: markSize) }
+            Text(helper?.name ?? engine).scaledFont(14, weight: .medium).foregroundStyle(PhoneTheme.ink)
+            if helper == nil, let model { Text(model).font(.caption).foregroundStyle(PhoneTheme.muted).lineLimit(1) }
         }
     }
 }
 
 private struct WorkRow: View {
+    /** One line per step with the whole row width to tap; adjacent steps sit with no gap. */
+    static let pitch: CGFloat = 36
+    static let icon: CGFloat = 16
+    static let indent: CGFloat = icon + 8
+    @Environment(\.codeSideQuestions) private var side
+    @Environment(\.workDisclosure) private var disclosure
+    @Environment(\.scrollStabilizer) private var scrollStabilizer
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let session: String
     let item: PhoneWorkItem
     let frozen: Bool
     let person: Bool
     let open: (String, String?) -> Void
-    @State private var expanded = false
-    var body: some View {
+    var scope = PhoneFileScope()
+    var inRun = false
+    @State private var fallbackExpanded = false
+
+    private var expanded: Bool {
         switch item {
-        case let .thinking(message):
-            row(icon: "brain", words: Text(thinkingWords(message)), detail: message["reasoning"].string, stat: nil, tail: nil, thought: true)
-        case let .reads(messages):
-            row(icon: "doc.text", words: Text("读取 \(messages.count) 个文件"), detail: nil, stat: nil, tail: nil, places: messages.flatMap { $0["tool"]["locations"].array.compactMap(\.string) })
+        case let .run(items):
+            return disclosure?.state.isRunOpen(items) ?? fallbackExpanded
         case let .tool(message):
-            if case .object = message["subagent"] { SubagentRowView(message: message) } else { tool(message) }
+            return disclosure?.state.isStepOpen(message["id"].string) ?? fallbackExpanded
+        case .thinking:
+            return fallbackExpanded
         }
+    }
+
+    private func setExpanded(_ open: Bool) {
+        if let disclosure {
+            switch item {
+            case let .run(items):
+                disclosure.state.setRunOpen(items, open: open)
+            case let .tool(message):
+                disclosure.state.setStepOpen(message["id"].string, open: open, inRun: inRun)
+            case .thinking:
+                fallbackExpanded = open
+            }
+        } else {
+            fallbackExpanded = open
+        }
+    }
+
+    var body: some View {
+        #if LATCH_SCREENS
+        let _ = RenderProbe.note("workrow")
+        #endif
+        Group {
+            switch item {
+            case let .thinking(message):
+                ThinkingRowView(session: session, message: message, frozen: frozen, person: person, inRun: inRun)
+            case let .run(items):
+                let tools = PhoneWorkRuns.tools(items)
+                row(icon: runIcon(tools), words: Text(PhoneWorkRuns.words(tools)), detail: nil, stat: nil, tail: nil, steps: items)
+                    // A side question asked about one of its steps opens the run, so the thread is not hidden behind it.
+                    .onChange(of: anchored(tools), initial: true) { _, anchored in if anchored { setExpanded(true) } }
+                    .onChange(of: PhoneWorkDisclosure.memberIds(items), initial: true) { _, _ in
+                        disclosure?.state.syncOpenRun(items)
+                    }
+            case let .tool(message):
+                if case .object = message["subagent"] { SubagentRowView(message: message) }
+                else if PhoneConversation.toolKind(message) == "execute", PhoneConversation.blocked(message) == nil {
+                    CommandRowView(message: message, frozen: frozen, open: open, scope: scope, selection: toolSelection(message), inRun: inRun)
+                } else { tool(message) }
+            }
+        }
+        #if LATCH_SCREENS
+        .onAppear { if ScreensStage.opensWork(item) { setExpanded(true) } }
+        #endif
+    }
+    private func runIcon(_ tools: [NativeJSON]) -> String {
+        switch PhoneWorkRuns.glyph(tools) { case .read: "doc.text"; case .search: "magnifyingglass"; case .steps: "list.bullet" }
+    }
+    private func anchored(_ tools: [NativeJSON]) -> Bool {
+        guard let side else { return false }
+        let ids = Set(tools.compactMap { $0["id"].string })
+        return side.rows.contains { $0["anchor"]["kind"].string == "tool" && ids.contains($0["anchor"]["messageId"].string ?? "") }
     }
     private func thinkingWords(_ message: NativeJSON) -> String {
         if person {
@@ -260,8 +533,8 @@ private struct WorkRow: View {
     @ViewBuilder private func tool(_ message: NativeJSON) -> some View {
         let label = PhoneConversation.toolLabel(message), state = message["state"].string, unrun = PhoneConversation.unrun(message)
         let verb = label.verb.map { Text($0 + " ") } ?? Text("")
-        let object = label.mono ? Text(label.object).font(PhoneTheme.mono) : Text(label.object)
-        let output = (message["tool"]["output"].string ?? message["text"].string ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let object = label.mono ? Text(label.object).font(PhoneTheme.caption.monospaced()) : Text(label.object)
+        let output = message["tool"]["output"].string ?? message["text"].string ?? ""
         let diffs = message["tool"]["diffs"].array
         let judged = PhoneConversation.judgement(message), blocked = PhoneConversation.blocked(message)
         let tail: (String, Color)? = {
@@ -274,9 +547,23 @@ private struct WorkRow: View {
             return nil
         }()
         // A refused call says who stopped it and why above what it reported.
-        let detail = [blocked?.line, diffs.isEmpty && !output.isEmpty ? output : nil].compactMap { $0 }.joined(separator: "\n\n")
-        row(icon: icon(message), words: verb + object, detail: detail.isEmpty ? nil : detail, stat: blocked == nil ? PhoneConversation.diffStat(message["tool"]) : nil, tail: tail,
-            running: state == "running" && !frozen, diff: blocked == nil ? diffs : [], open: blocked == nil && diffs.count == 1 ? diffs.first?["path"].string : nil, places: diffs.isEmpty ? message["tool"]["locations"].array.compactMap(\.string) : [])
+        let detail = blocked.map { reason in expanded && !output.isEmpty ? reason.line + "\n\n" + output : reason.line }
+            ?? (output.isEmpty ? nil : output)
+        let places = diffs.isEmpty ? message["tool"]["locations"].array.compactMap(\.string) : []
+        // An edit reported only as patch text is drawn as a diff; it never stands in for the structured diffs approvals use.
+        let patch = expanded && diffs.isEmpty && blocked == nil && ["edit", "delete", "move"].contains(message["tool"]["kind"].string ?? "")
+            ? PhonePatchText.parse(output, paths: places) : nil
+        row(icon: icon(message), words: verb + object, detail: patch == nil ? detail : nil, stat: blocked == nil ? PhoneConversation.diffStat(message["tool"]) : nil, tail: tail,
+            running: state == "running" && !frozen, diff: blocked == nil ? diffs : [], open: blocked == nil && diffs.count == 1 ? diffs.first?["path"].string : nil,
+            places: patch == nil ? places : [], patch: patch, expandable: patch != nil || !(detail ?? "").isEmpty || !places.isEmpty || message["tool"]["plan"].string != nil, message: message)
+        if !message["attachments"].array.isEmpty {
+            ReplyAttachments(message: message, open: open).padding(.leading, Self.indent).padding(.bottom, 6)
+        }
+        if let side, let id = message["id"].string {
+            CodeSideQuestionInline { $0["kind"].string == "tool" && $0["messageId"].string == id }
+            CodeSideQuestionTurns(rows: side.rows.filter { $0["anchor"]["kind"].string == "tool"
+                && $0["anchor"]["messageId"].string == id }, session: side.session)
+        }
     }
     private func icon(_ message: NativeJSON) -> String {
         if PhoneConversation.judgement(message)?.review == true { return "scale.3d" }
@@ -286,14 +573,14 @@ private struct WorkRow: View {
         case "search": "magnifyingglass"; case "execute": "terminal"; case "fetch": "globe"; default: "wrench"
         }
     }
-    private func row(icon: String, words: Text, detail: String?, stat: PhoneDiffStat?, tail: (String, Color)?, running: Bool = false, diff: [NativeJSON] = [], open path: String? = nil, places: [String] = [], thought: Bool = false) -> some View {
-        let expandable = !(detail ?? "").isEmpty || !diff.isEmpty || !places.isEmpty
+    private func row(icon: String, words: Text, detail: String?, stat: PhoneDiffStat?, tail: (String, Color)?, running: Bool = false, diff: [NativeJSON] = [], open path: String? = nil, places: [String] = [], thought: Bool = false, steps: [PhoneWorkItem] = [], patch: PhonePatch? = nil, expandable opens: Bool = false, message: NativeJSON? = nil) -> some View {
+        let expandable = opens || !(detail ?? "").isEmpty || !diff.isEmpty || !places.isEmpty || !steps.isEmpty
         let heading = HStack(spacing: 8) {
             Group {
                 if running { ProgressView().controlSize(.mini).tint(PhoneTheme.accent) }
-                else { Image(systemName: icon).font(.system(size: 13)).foregroundStyle(PhoneTheme.muted) }
-            }.frame(width: 18).accessibilityHidden(true)
-            words.font(.system(size: 14)).foregroundStyle(PhoneTheme.ink2).lineLimit(expanded ? nil : 1)
+                else { Image(systemName: icon).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
+            }.frame(width: Self.icon).accessibilityHidden(true)
+            words.font(PhoneTheme.caption).foregroundStyle(PhoneTheme.ink2).lineLimit(expanded ? nil : 1)
             if let stat { DiffStatText(add: stat.add, del: stat.del) }
             if expandable {
                 Image(systemName: expanded ? "chevron.down" : "chevron.right").font(.footnote).foregroundStyle(PhoneTheme.muted)
@@ -301,50 +588,761 @@ private struct WorkRow: View {
             }
             Spacer(minLength: 0)
         }
-        return VStack(alignment: .leading, spacing: 6) {
+        return VStack(alignment: .leading, spacing: 0) {
             if expandable {
-                Button { withAnimation(.easeOut(duration: 0.15)) { expanded.toggle() } } label: {
-                    heading.frame(minHeight: 44).contentShape(Rectangle())
+                Button {
+                    let next = !expanded
+                    scrollStabilizer?.noteDisclosure(expanding: next)
+                    withAnimation(PhoneMotion.moving(.panel, reduce: reduceMotion)) { setExpanded(next) }
+                } label: {
+                    heading.frame(minHeight: Self.pitch).contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityValue(expanded ? "已展开" : "已收起")
-            } else { heading }
-            if let tail { Text(tail.0).font(PhoneTheme.caption).foregroundStyle(tail.1).lineLimit(2).padding(.leading, 26) }
-            if expanded {
-                ForEach(Array(places.enumerated()), id: \.offset) { _, place in
-                    Button { self.open(place, nil) } label: {
-                        Text(place).font(.subheadline).foregroundStyle(PhoneTheme.ink).underline().lineLimit(1).truncationMode(.head)
-                            .frame(minHeight: 44).contentShape(Rectangle())
-                    }.buttonStyle(.plain).padding(.leading, 26)
+            } else { heading.frame(minHeight: Self.pitch) }
+            if let tail { Text(tail.0).font(PhoneTheme.caption).foregroundStyle(tail.1).lineLimit(2).padding(.leading, Self.indent).padding(.top, -6).padding(.bottom, 6) }
+            if expanded && !steps.isEmpty {
+                StepList(session: session, items: steps, frozen: frozen, person: person, open: open, scope: scope).padding(.leading, Self.indent)
+            } else if expanded {
+                VStack(alignment: .leading, spacing: 6) {
+                    if let patch { PatchPreview(patch: patch, scope: scope, open: open).padding(.leading, Self.indent) }
+                    opened(detail: detail, diff: diff, path: path, places: places, thought: thought, message: message)
                 }
-                if !diff.isEmpty { ForEach(Array(diff.enumerated()), id: \.offset) { _, entry in DiffPreview(diff: entry) }.padding(.leading, 26)
-                    if let path {
-                        Button("打开文件", systemImage: "doc.text") { self.open(path, nil) }
-                            .buttonStyle(PhoneActionStyle(.quiet)).padding(.leading, 26)
-                    }
-                } else if let detail, thought {
-                    MarkdownView(text: String(detail.suffix(16_000)), size: 14, inert: true, ink: UIColor(PhoneTheme.ink2))
-                        .padding(.leading, 26).frame(maxWidth: .infinity, alignment: .leading)
-                } else if let detail {
-                    ConversationText(text: String(detail.suffix(16_000)), monospaced: true, size: 14).padding(10).frame(maxWidth: .infinity, alignment: .leading)
-                        .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 10)).padding(.leading, 26)
-                }
+                    .padding(.bottom, 8)
             }
         }
+    }
+    @ViewBuilder private func opened(detail: String?, diff: [NativeJSON], path: String?, places: [String], thought: Bool, message: NativeJSON?) -> some View {
+        ForEach(Array(places.enumerated()), id: \.offset) { _, place in
+            Button { self.open(place, nil) } label: {
+                Text(place).font(.subheadline).foregroundStyle(PhoneTheme.ink).underline().lineLimit(1).truncationMode(.head)
+                    .frame(minHeight: Self.pitch).contentShape(Rectangle())
+            }.buttonStyle(.plain).padding(.leading, Self.indent)
+        }
+        if let toolPlan = message?["tool"]["plan"].string, !toolPlan.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            BoundedScroll(limit: 260) {
+                MarkdownView(text: toolPlan, size: 14, inert: true, cacheParsedText: false)
+                    .padding(10).frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10).stroke(PhoneTheme.line, lineWidth: 0.5))
+            .padding(.leading, Self.indent)
+        }
+        if !diff.isEmpty { ForEach(Array(diff.enumerated()), id: \.offset) { index, entry in
+            DiffPreview(diff: entry, messageId: message?["id"].string, diffIndex: index)
+        }.padding(.leading, Self.indent)
+            if let path {
+                Button("打开文件", systemImage: "doc.text") { self.open(path, nil) }
+                    .buttonStyle(PhoneActionStyle(.quiet)).padding(.leading, Self.indent)
+            }
+            if let detail {
+                DisclosureGroup("工具输出") {
+                    PagedConversationText(text: detail, initial: .last, selection: toolSelection(message))
+                }.font(PhoneTheme.caption).padding(.leading, Self.indent)
+            }
+        } else if let detail {
+            let codeLang: String? = (!thought && message.map { PhoneConversation.toolKind($0) == "read" } == true)
+                ? places.first.flatMap { PreviewTextFormat.language(for: $0) }
+                : nil
+            if let codeLang, detail.utf16.count <= 48_000 {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    ConversationText(rich: CodeHighlight.attributed(PhoneConversation.visible(detail), language: codeLang, size: 13), wraps: false)
+                        .padding(10)
+                }
+                .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 10))
+                .overlay(RoundedRectangle(cornerRadius: 10).stroke(PhoneTheme.line, lineWidth: 0.5))
+                .padding(.leading, Self.indent)
+            } else {
+                PagedConversationText(text: detail, initial: .last, thought: thought, selection: toolSelection(message))
+                    .padding(thought ? 0 : 10)
+                    .background { if !thought { RoundedRectangle(cornerRadius: 10).fill(PhoneTheme.sunken) } }
+                    .padding(.leading, Self.indent)
+            }
+        }
+    }
+    private func toolSelection(_ message: NativeJSON?) -> CodeSideTextSelection? {
+        guard let side, side.canAsk, !side.targets.isEmpty, let message, let id = message["id"].string,
+              let raw = message["tool"]["output"].string ?? message["text"].string else { return nil }
+        return CodeSideTextSelection(raw: raw, fields: ["kind": .string("tool"), "messageId": .string(id)], askLabel: side.askLabel, ask: side.ask)
+    }
+
+}
+
+/** Structured agent plan checklist matching PC's PlanRow/PlanCard. */
+struct PlanCardView: View {
+    let plan: [PhonePlanEntry]
+    var active: Bool = false
+    var activity: String? = nil
+    @State private var userChoice: Bool?
+    @Environment(\.scrollStabilizer) private var scrollStabilizer
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var open: Bool { userChoice ?? true }
+
+    var body: some View {
+        let progress = PhoneConversation.planProgress(plan)
+        VStack(alignment: .leading, spacing: 0) {
+            Button {
+                let next = !open
+                scrollStabilizer?.noteDisclosure(expanding: next)
+                withAnimation(PhoneMotion.moving(.panel, reduce: reduceMotion)) { userChoice = next }
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "checklist")
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(active ? PhoneTheme.accent : PhoneTheme.muted)
+                    Text("计划")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(PhoneTheme.ink)
+                    Text("\(progress.done)/\(progress.total)")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(PhoneTheme.muted)
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(PhoneTheme.bubble, in: Capsule())
+                    Spacer(minLength: 4)
+                    Image(systemName: open ? "chevron.down" : "chevron.right")
+                        .scaledFont(10, weight: .semibold)
+                        .foregroundStyle(PhoneTheme.muted)
+                }
+                .padding(.horizontal, 12).frame(minHeight: 42)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(open ? "已展开" : "已收起")
+            if open {
+                Rectangle().fill(PhoneTheme.line).frame(height: 0.5)
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(plan) { entry in
+                        HStack(alignment: .top, spacing: 8) {
+                            stepIcon(entry.status)
+                                .frame(width: 16, height: 18)
+                                .padding(.top, 1)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(PhoneConversation.visible(entry.content))
+                                    .font(.subheadline)
+                                    .foregroundStyle(entry.status == .completed || entry.status == .skipped ? PhoneTheme.muted : PhoneTheme.ink)
+                                    .strikethrough(entry.status == .completed || entry.status == .skipped, color: PhoneTheme.faint)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                if let note = entry.note, !note.isEmpty {
+                                    Text(PhoneConversation.visible(note))
+                                        .font(PhoneTheme.caption)
+                                        .foregroundStyle(PhoneTheme.muted)
+                                }
+                                if entry.status == .inProgress, active, let activity, !activity.isEmpty {
+                                    Text(PhoneConversation.visible(activity))
+                                        .font(.system(.caption, design: .monospaced))
+                                        .foregroundStyle(PhoneTheme.accent)
+                                        .lineLimit(1).truncationMode(.tail)
+                                }
+                            }
+                            Spacer(minLength: 0)
+                        }
+                        // One element per step: its words, then its state, which the icon and strikethrough only show.
+                        .accessibilityElement(children: .combine)
+                        .accessibilityValue(Self.statusWords(entry.status))
+                    }
+                }
+                .padding(12)
+            }
+        }
+        .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(PhoneTheme.line, lineWidth: 1))
+    }
+
+    static func statusWords(_ status: PhonePlanEntry.Status) -> String {
+        switch status {
+        case .completed: "已完成"
+        case .inProgress: "进行中"
+        case .failed: "失败"
+        case .skipped: "已跳过"
+        case .pending: "待做"
+        }
+    }
+
+    @ViewBuilder private func stepIcon(_ status: PhonePlanEntry.Status) -> some View {
+        switch status {
+        case .completed:
+            Image(systemName: "checkmark.circle.fill").font(.footnote).foregroundStyle(PhoneTheme.accent).accessibilityHidden(true)
+        case .inProgress:
+            if active { ProgressView().controlSize(.mini).tint(PhoneTheme.accent).accessibilityHidden(true) }
+            else { Image(systemName: "circle.inset.filled").font(.footnote).foregroundStyle(PhoneTheme.accent).accessibilityHidden(true) }
+        case .failed:
+            Image(systemName: "xmark.circle.fill").font(.footnote).foregroundStyle(PhoneTheme.red).accessibilityHidden(true)
+        case .skipped:
+            Image(systemName: "minus.circle").font(.footnote).foregroundStyle(PhoneTheme.faint).accessibilityHidden(true)
+        case .pending:
+            Image(systemName: "circle").font(.footnote).foregroundStyle(PhoneTheme.faint).accessibilityHidden(true)
+        }
+    }
+}
+
+/** Agent thinking block matching PC's ThinkingRow: auto-opens while live, shows section title + timer, folds on prose. */
+private struct ThinkingRowView: View {
+    let session: String
+    let message: NativeJSON
+    let frozen: Bool
+    let person: Bool
+    var inRun = false
+    @State private var fallbackChoice: Bool?
+    @Environment(\.workDisclosure) private var disclosure
+    @Environment(\.scrollStabilizer) private var scrollStabilizer
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.phoneModel) private var phone
+
+    private var streaming: Bool { message["state"].string == "streaming" }
+    private var live: Bool { streaming && (message["text"].string ?? "").isEmpty && message["reasoningMs"] == .null }
+    private var rawReasoning: String {
+        if live, let stream = phone.model?.liveStream,
+           stream.sessionId == session, stream.messageId == message["id"].string, !stream.reasoning.isEmpty {
+            return stream.reasoning
+        }
+        return message["reasoning"].string ?? ""
+    }
+    private var userChoice: Bool? { disclosure?.state.thoughtChoice(message["id"].string) ?? fallbackChoice }
+    private var expanded: Bool { userChoice ?? live }
+    private var startedAt: Date? { PhoneTime.parse(message["reasoningStartedAt"]) }
+
+    var body: some View {
+        let sections = PhoneConversation.reasoningSections(rawReasoning, streaming: live)
+        let activeTitle = live ? sections.last?.title : nil
+        VStack(alignment: .leading, spacing: 0) {
+            Button {
+                let next = !expanded
+                scrollStabilizer?.noteDisclosure(expanding: next)
+                withAnimation(PhoneMotion.moving(.panel, reduce: reduceMotion)) {
+                    if let disclosure, let id = message["id"].string, !id.isEmpty {
+                        disclosure.state.setThoughtChoice(id, open: next, keepRunOpen: !live, inRun: inRun)
+                    } else {
+                        fallbackChoice = next
+                    }
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    Group {
+                        if live && !frozen {
+                            ProgressView().controlSize(.mini).tint(PhoneTheme.accent)
+                        } else {
+                            Image(systemName: "brain").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+                        }
+                    }
+                    .frame(width: WorkRow.icon)
+                    .accessibilityHidden(true)
+
+                    Text(headerLabel)
+                        .font(PhoneTheme.caption.weight(live ? .medium : .regular))
+                        .foregroundStyle(live ? PhoneTheme.ink : PhoneTheme.ink2)
+
+                    if let activeTitle, !activeTitle.isEmpty {
+                        Text("· " + PhoneConversation.visible(activeTitle))
+                            .font(PhoneTheme.caption)
+                            .foregroundStyle(PhoneTheme.muted)
+                            .lineLimit(1).truncationMode(.tail)
+                    }
+
+                    if live && !frozen, let startedAt {
+                        TimelineView(.periodic(from: .now, by: 1)) { context in
+                            let elapsed = max(0, context.date.timeIntervalSince(startedAt))
+                            if let formatted = PhoneTime.duration(seconds: elapsed) {
+                                Text(formatted)
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(PhoneTheme.faint)
+                            }
+                        }
+                    }
+
+                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                        .scaledFont(10, weight: .semibold)
+                        .foregroundStyle(PhoneTheme.muted)
+                        .accessibilityHidden(true)
+                    Spacer(minLength: 0)
+                }
+                .frame(minHeight: WorkRow.pitch)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(expanded ? "已展开" : "已收起")
+
+            if expanded && !rawReasoning.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                let bodyContent = VStack(alignment: .leading, spacing: 8) {
+                    if sections.contains(where: { $0.title != nil }) {
+                        ForEach(Array(sections.enumerated()), id: \.element.id) { index, section in
+                            let sectionLive = live && index == sections.count - 1
+                            if let title = section.title {
+                                Text(PhoneConversation.visible(title))
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(PhoneTheme.ink2)
+                            }
+                            if !section.body.isEmpty {
+                                MarkdownView(text: section.body, streaming: sectionLive, size: 13.5, inert: true,
+                                    ink: UIColor(PhoneTheme.muted), cacheParsedText: !sectionLive)
+                            }
+                        }
+                    } else {
+                        MarkdownView(text: rawReasoning, streaming: live, size: 13.5, inert: true,
+                            ink: UIColor(PhoneTheme.muted), cacheParsedText: !live)
+                    }
+                }
+                .padding(.leading, 10)
+                .padding(.vertical, 4)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .overlay(alignment: .leading) {
+                    RoundedRectangle(cornerRadius: 1).fill(PhoneTheme.lineStrong).frame(width: 2)
+                }
+
+                Group {
+                    if live {
+                        BoundedScroll(limit: 220) { bodyContent }
+                    } else {
+                        BoundedScroll(limit: 360) { bodyContent }
+                    }
+                }
+                .padding(.leading, WorkRow.indent)
+                .padding(.bottom, 8)
+            }
+        }
+    }
+
+    private var headerLabel: String {
+        if live { return person ? "在想" : "思考中" }
+        let ms = message["reasoningMs"].integer ?? 0
+        if ms > 0, let spent = PhoneTime.duration(seconds: Double(ms) / 1000) {
+            return person ? "想了 \(spent)" : "思考了 \(spent)"
+        }
+        return person ? "想法" : "思考过程"
+    }
+}
+
+/** Dedicated shell/command tool view matching PC's ShellLine + CommandEvidence + AnsiText. */
+private struct CommandRowView: View {
+    @Environment(\.codeSideQuestions) private var side
+    @Environment(\.workDisclosure) private var disclosure
+    @Environment(\.scrollStabilizer) private var scrollStabilizer
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let message: NativeJSON
+    let frozen: Bool
+    let open: (String, String?) -> Void
+    let scope: PhoneFileScope
+    let selection: CodeSideTextSelection?
+    var inRun = false
+    @State private var fallbackExpanded = false
+    @State private var copiedCommand = false
+    @State private var copiedOutput = false
+    @State private var runningLongEnough = false
+
+    private var expanded: Bool { disclosure?.state.isStepOpen(message["id"].string) ?? fallbackExpanded }
+    private var state: String { message["state"].string ?? "" }
+    private var running: Bool { state == "running" && !frozen }
+    private var failed: Bool { state == "failed" && PhoneConversation.unrun(message) == nil }
+    private var output: String { message["tool"]["output"].string ?? message["text"].string ?? "" }
+
+    var body: some View {
+        let info = PhoneConversation.commandInfo(message, scope: scope)
+        let command = info?.command ?? PhoneConversation.toolLabel(message).object
+        let firstLine = info?.firstLine ?? command
+        let cleanOutput = PhoneAnsi.strip(output)
+        let hasOutput = !cleanOutput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let exitCode = info?.exitCode
+        let duration = info?.durationMs.flatMap { $0 >= 100 ? PhoneTime.duration(seconds: Double($0) / 1000) : nil }
+        let unrun = PhoneConversation.unrun(message)
+
+        VStack(alignment: .leading, spacing: 0) {
+            Button {
+                let next = !expanded
+                scrollStabilizer?.noteDisclosure(expanding: next)
+                withAnimation(PhoneMotion.moving(.panel, reduce: reduceMotion)) {
+                    if let disclosure, let id = message["id"].string, !id.isEmpty {
+                        disclosure.state.setStepOpen(id, open: next, inRun: inRun)
+                    } else {
+                        fallbackExpanded = next
+                    }
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    Group {
+                        if running { ProgressView().controlSize(.mini).tint(PhoneTheme.accent) }
+                        else {
+                            Image(systemName: "terminal")
+                                .font(PhoneTheme.caption)
+                                .foregroundStyle(failed ? PhoneTheme.red : PhoneTheme.muted)
+                        }
+                    }
+                    .frame(width: WorkRow.icon)
+                    .accessibilityHidden(true)
+
+                    Text("$ " + PhoneConversation.visible(firstLine))
+                        .font(.system(.footnote, design: .monospaced))
+                        .foregroundStyle(PhoneTheme.ink2)
+                        .lineLimit(1).truncationMode(.tail)
+
+                    Spacer(minLength: 4)
+
+                    if let unrun {
+                        Text(unrun == "rejected" ? "已拒绝" : unrun == "expired" ? "已过期" : "已取消")
+                            .font(.caption2).foregroundStyle(PhoneTheme.muted)
+                    } else if let exitCode, exitCode != 0 {
+                        Text("退出 \(exitCode)")
+                            .font(.caption2.monospacedDigit().weight(.medium))
+                            .foregroundStyle(PhoneTheme.red)
+                            .padding(.horizontal, 5).padding(.vertical, 1)
+                            .background(PhoneTheme.red.opacity(0.12), in: Capsule())
+                    } else if failed {
+                        Text("失败").font(.caption2.weight(.medium)).foregroundStyle(PhoneTheme.red)
+                    } else if state == "cancelled" {
+                        Text("已停止").font(.caption2).foregroundStyle(PhoneTheme.muted)
+                    } else if let duration {
+                        Text(duration).font(.caption2.monospacedDigit()).foregroundStyle(PhoneTheme.faint)
+                    }
+
+                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                        .scaledFont(10, weight: .semibold)
+                        .foregroundStyle(PhoneTheme.muted)
+                        .accessibilityHidden(true)
+                }
+                .frame(minHeight: WorkRow.pitch)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(expanded ? "已展开" : "已收起")
+
+            // Live 4-line terminal tail while running >= ~1 s even when collapsed (avoids sub-second pop-and-snap jumps).
+            if running && runningLongEnough && !expanded && hasOutput {
+                let tailLines = cleanOutput.components(separatedBy: "\n").filter { !$0.isEmpty }.suffix(4).joined(separator: "\n")
+                if !tailLines.isEmpty {
+                    Text(PhoneConversation.visible(tailLines))
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .foregroundStyle(PhoneTheme.muted)
+                        .lineLimit(4)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 10).padding(.vertical, 6)
+                        .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 8))
+                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(PhoneTheme.line, lineWidth: 0.5))
+                        .padding(.leading, WorkRow.indent)
+                        .padding(.bottom, 6)
+                }
+            }
+
+            if expanded {
+                VStack(alignment: .leading, spacing: 0) {
+                    // Header bar: optional working directory + copy command/output buttons.
+                    HStack(spacing: 8) {
+                        if let cwd = info?.cwd {
+                            HStack(spacing: 4) {
+                                Image(systemName: "folder").font(.caption2)
+                                Text(PhoneConversation.visible(cwd)).lineLimit(1).truncationMode(.head)
+                            }
+                            .font(.system(.caption2, design: .monospaced))
+                            .foregroundStyle(PhoneTheme.muted)
+                        } else {
+                            Text("命令").font(.caption2).foregroundStyle(PhoneTheme.muted)
+                        }
+                        Spacer(minLength: 4)
+                        Button {
+                            LocalClipboard.copy(command)
+                            copiedCommand = true
+                            Task { try? await Task.sleep(for: .seconds(2)); copiedCommand = false }
+                        } label: {
+                            Label(copiedCommand ? "已复制" : "复制命令", systemImage: copiedCommand ? "checkmark" : "doc.on.doc")
+                                .font(.caption2).foregroundStyle(copiedCommand ? PhoneTheme.accent : PhoneTheme.muted)
+                                .padding(.horizontal, 6).frame(minHeight: 32).contentShape(Rectangle())
+                        }.buttonStyle(.plain)
+                        if hasOutput {
+                            Button {
+                                LocalClipboard.copy(cleanOutput)
+                                copiedOutput = true
+                                Task { try? await Task.sleep(for: .seconds(2)); copiedOutput = false }
+                            } label: {
+                                Label(copiedOutput ? "已复制" : "输出", systemImage: copiedOutput ? "checkmark" : "doc.text")
+                                    .font(.caption2).foregroundStyle(copiedOutput ? PhoneTheme.accent : PhoneTheme.muted)
+                                    .padding(.horizontal, 6).frame(minHeight: 32).contentShape(Rectangle())
+                            }.buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 10).padding(.vertical, 4)
+                    .background(PhoneTheme.bubble.opacity(0.6))
+
+                    Rectangle().fill(PhoneTheme.line).frame(height: 0.5)
+
+                    // Highlighted full command
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(alignment: .top, spacing: 6) {
+                            Text("$").font(.system(size: 13, weight: .semibold, design: .monospaced)).foregroundStyle(PhoneTheme.accent)
+                            ConversationText(rich: CodeHighlight.shellLine(PhoneConversation.visible(command), size: 13), wraps: false)
+                        }
+                        .padding(10)
+                    }
+
+                    if hasOutput {
+                        Rectangle().fill(PhoneTheme.line).frame(height: 0.5)
+                        if output.utf16.count <= 48_000 {
+                            BoundedScroll(limit: 320) {
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    ConversationText(rich: CodeHighlight.ansi(output, size: 12.5), wraps: false)
+                                        .padding(10)
+                                        .environment(\.codeSideTextSelection, selection)
+                                }
+                            }
+                        } else {
+                            PagedConversationText(text: cleanOutput, initial: .last, selection: selection)
+                                .padding(10)
+                        }
+                    }
+                }
+                .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 10))
+                .overlay(RoundedRectangle(cornerRadius: 10).stroke(PhoneTheme.line, lineWidth: 0.75))
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+                .padding(.leading, WorkRow.indent)
+                .padding(.bottom, 8)
+            }
+
+            if !message["attachments"].array.isEmpty {
+                ReplyAttachments(message: message, open: open).padding(.leading, WorkRow.indent).padding(.bottom, 6)
+            }
+
+            if let side, let id = message["id"].string {
+                CodeSideQuestionInline { $0["kind"].string == "tool" && $0["messageId"].string == id }
+                CodeSideQuestionTurns(rows: side.rows.filter { $0["anchor"]["kind"].string == "tool"
+                    && $0["anchor"]["messageId"].string == id }, session: side.session)
+            }
+        }
+        .task(id: running) {
+            guard running else { runningLongEnough = false; return }
+            if let started = PhoneTime.parse(message["createdAt"]), Date().timeIntervalSince(started) >= 0.85 {
+                runningLongEnough = true
+                return
+            }
+            runningLongEnough = false
+            do { try await Task.sleep(for: .milliseconds(850)) } catch { return }
+            if !Task.isCancelled { runningLongEnough = true }
+        }
+    }
+}
+private struct StepList: View {
+    let session: String
+    let items: [PhoneWorkItem]
+    let frozen: Bool
+    let person: Bool
+    let open: (String, String?) -> Void
+    let scope: PhoneFileScope
+    @Environment(\.codeSideQuestions) private var side
+    @Environment(\.workDisclosure) private var disclosure
+    @Environment(\.scrollStabilizer) private var scrollStabilizer
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var fallbackAll = false
+    private var all: Bool { disclosure?.state.isRestOpen(items) ?? fallbackAll }
+    var body: some View {
+        let capped = PhoneWorkRuns.cap(items)
+        VStack(alignment: .leading, spacing: 0) {
+            rows(capped.count == 0 ? items : capped.shown)
+            if capped.count > 0 {
+                if all || anchored(capped.rest) { rows(capped.rest) } else {
+                    Button {
+                        scrollStabilizer?.noteDisclosure(expanding: true)
+                        withAnimation(PhoneMotion.moving(.panel, reduce: reduceMotion)) {
+                            if let disclosure {
+                                disclosure.state.setRestOpen(items, open: true)
+                            } else {
+                                fallbackAll = true
+                            }
+                        }
+                    } label: {
+                        Text("显示其余 \(capped.count) 步").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+                            .padding(.leading, WorkRow.indent)
+                            .frame(maxWidth: .infinity, minHeight: WorkRow.pitch, alignment: .leading).contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                }
+                rows(capped.tail)
+            }
+        }
+        .onChange(of: PhoneWorkDisclosure.memberIds(items), initial: true) { _, _ in
+            disclosure?.state.syncOpenRest(items)
+        }
+    }
+    /** A step with a side question is never hidden behind 「显示其余 N 步」. */
+    private func anchored(_ items: [PhoneWorkItem]) -> Bool {
+        guard let side else { return false }
+        let ids = Set(PhoneWorkRuns.tools(items).compactMap { $0["id"].string })
+        return side.rows.contains { $0["anchor"]["kind"].string == "tool" && ids.contains($0["anchor"]["messageId"].string ?? "") }
+    }
+    private func rows(_ items: [PhoneWorkItem]) -> some View {
+        ForEach(PhoneConversation.keyed(items, key: \.key)) { row in
+            WorkRow(session: session, item: row.element, frozen: frozen, person: person, open: open, scope: scope, inRun: true)
+        }
+    }
+}
+
+struct PagedConversationText: View {
+    let text: String
+    let initial: PhoneTranscriptTextPage.Cursor
+    var thought = false
+    var selection: CodeSideTextSelection?
+    @State private var cursor: PhoneTranscriptTextPage.Cursor?
+    var body: some View {
+        let page = PhoneTranscriptTextPage(text, at: cursor ?? initial)
+        VStack(alignment: .leading, spacing: 4) {
+            if let earlier = page.earlier { PageButton(earlier: true) { cursor = earlier } }
+            if thought && page.earlier == nil && page.later == nil {
+                MarkdownView(text: text, size: 14, inert: true, ink: UIColor(PhoneTheme.ink2))
+            } else {
+                // A slice can start inside a Markdown fence. Keep its projected source readable on every page.
+                ConversationText(text: String(page.text), monospaced: !thought, size: 14)
+                    .environment(\.codeSideTextSelection, pageSelection(page.text))
+            }
+            if let later = page.later { PageButton(earlier: false) { cursor = later } }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+    /** Work in this page's UTF-16 coordinates, excluding any Host-supplied refusal heading before the raw output. */
+    private func pageSelection(_ slice: Substring) -> CodeSideTextSelection? {
+        guard let selection, text.hasSuffix(selection.raw) else { return nil }
+        let rawStart = text.utf16.count - selection.raw.utf16.count
+        let start = slice.startIndex.utf16Offset(in: text)
+        let decoration = max(0, rawStart - start)
+        guard decoration < slice.utf16.count else { return nil }
+        let raw = String(decoding: slice.utf16.dropFirst(decoration), as: UTF16.self)
+        return CodeSideTextSelection(raw: raw, fields: selection.fields, askLabel: selection.askLabel,
+                                     ask: selection.ask, sourceOffset: max(0, start - rawStart), decorationLength: decoration)
+    }
+
+}
+
+private struct PageButton: View {
+    let earlier: Bool
+    let action: () -> Void
+    var body: some View {
+        Button(earlier ? "查看上一段" : "查看下一段", systemImage: earlier ? "chevron.up" : "chevron.down", action: action)
+            .buttonStyle(PhoneActionStyle(.quiet))
     }
 }
 
 /** A unified diff, never split: a phone has no room for two columns. */
 struct DiffPreview: View {
+    @Environment(\.codeSideQuestions) private var side
     let diff: NativeJSON
-    private static let limit = 400
-    var body: some View {
-        let lines = PhoneConversation.diffLines(old: diff["oldText"].string, new: diff["newText"].string ?? "").filter { $0.kind != .context }
-        VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(lines.prefix(Self.limit).enumerated()), id: \.offset) { _, line in
-                Text((line.kind == .add ? "+ " : "- ") + line.text).font(.system(size: 12, design: .monospaced))
-                    .foregroundStyle(line.kind == .add ? PhoneTheme.green : PhoneTheme.red).frame(maxWidth: .infinity, alignment: .leading)
+    var messageId: String? = nil
+    var diffIndex: Int = 0
+    private var changedLines: [DiffRow] {
+        let old = diff["oldText"].string, new = diff["newText"].string ?? ""
+        func lineStarts(_ text: String) -> [Int] {
+            [0] + text.utf16.enumerated().compactMap { index, unit in unit == 10 ? index + 1 : nil }
+        }
+        let oldStarts = lineStarts(old ?? ""), newStarts = lineStarts(new)
+        var oldLine = 0, newLine = 0
+        return PhoneConversation.diffLines(old: old, new: new).compactMap { line in
+            switch line.kind {
+            case .context:
+                oldLine += 1; newLine += 1
+                return nil
+            case .remove:
+                defer { oldLine += 1 }
+                return DiffRow(kind: .remove, text: line.text, offset: oldStarts[oldLine])
+            case .add:
+                defer { newLine += 1 }
+                return DiffRow(kind: .add, text: line.text, offset: newStarts[newLine])
             }
-            if lines.count > Self.limit { Text("还有 \(lines.count - Self.limit) 行").font(.system(size: 12)).foregroundStyle(PhoneTheme.muted).padding(.top, 4) }
+        }
+    }
+    var body: some View {
+        DiffLinesPage(lines: changedLines, language: diff["path"].string.flatMap(PhonePatchText.language), messageId: messageId, diffIndex: diffIndex)
+    }
+}
+
+/** An edit reported only as patch text, drawn as `DiffPreview` draws one: each file's path once, then its lines. Display only. */
+private struct PatchPreview: View {
+    let patch: PhonePatch
+    let scope: PhoneFileScope
+    let open: (String, String?) -> Void
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(Array(patch.files.enumerated()), id: \.offset) { _, file in
+                VStack(alignment: .leading, spacing: 0) {
+                    Button { open(file.path, nil) } label: {
+                        Text(PhoneConversation.visible(scope.display(file.path))).font(PhoneTheme.caption.monospaced()).foregroundStyle(PhoneTheme.ink2).underline()
+                            .lineLimit(1).truncationMode(.head)
+                            .frame(maxWidth: .infinity, minHeight: WorkRow.pitch, alignment: .leading).contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                    if !file.lines.isEmpty {
+                        DiffLinesPage(lines: file.lines.map { DiffRow(kind: $0.kind, text: $0.text) }, language: PhonePatchText.language(file.path))
+                    }
+                }
+            }
+            if let rest = patch.rest {
+                Text(PhoneConversation.visible(rest)).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+            }
+            if patch.truncated { Text("…（内容过长，已截断）").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
+        }
+    }
+}
+
+/** One drawn diff line, and for a structured diff where it starts in that side's text. */
+private struct DiffRow: Equatable {
+    let kind: PhonePatchFile.Kind
+    let text: String
+    var offset: Int? = nil
+}
+
+private struct DiffLinesPage: View {
+    @Environment(\.codeSideQuestions) private var side
+    let lines: [DiffRow]
+    var language: String? = nil
+    var messageId: String? = nil
+    var diffIndex: Int = 0
+    private static let limit = 400
+    @State private var start = 0
+    var body: some View {
+        let last = max(0, lines.count - 1) / Self.limit * Self.limit
+        let first = min(start, last), end = min(first + Self.limit, lines.count)
+        VStack(alignment: .leading, spacing: 0) {
+            if first > 0 { PageButton(earlier: true) { start = first - Self.limit } }
+            ForEach(first..<end, id: \.self) { index in line(lines[index]) }
+            if end < lines.count { PageButton(earlier: false) { start = end } }
+            if let side, let messageId {
+                CodeSideQuestionInline {
+                    $0["kind"].string == "tool-diff" && $0["messageId"].string == messageId
+                        && $0["diffIndex"].integer == UInt64(diffIndex)
+                }
+                let rows = side.rows.filter { $0["anchor"]["kind"].string == "tool-diff" && $0["anchor"]["messageId"].string == messageId
+                    && $0["anchor"]["diffIndex"].integer == UInt64(diffIndex) }
+                if !rows.isEmpty { CodeSideQuestionTurns(rows: rows, session: side.session) }
+            }
         }.padding(10).background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 10))
+    }
+    @ViewBuilder private func line(_ row: DiffRow) -> some View {
+        switch row.kind {
+        case .hunk, .note:
+            Text(PhoneConversation.visible(row.text)).font(.system(size: 12, design: .monospaced)).foregroundStyle(PhoneTheme.faint)
+                .lineLimit(1).truncationMode(.tail).padding(.vertical, 2).frame(maxWidth: .infinity, alignment: .leading)
+        case .context, .add, .remove:
+            let tint: Color? = row.kind == .add ? PhoneTheme.green : row.kind == .remove ? PhoneTheme.red : nil
+            let rich = Self.rich(row, language: language, tint: tint)
+            Group {
+                if let side, side.canAsk, !side.targets.isEmpty, let messageId, let offset = row.offset {
+                    ConversationText(rich: rich)
+                        .environment(\.codeSideTextSelection, CodeSideTextSelection(raw: row.text, fields: ["kind": .string("tool-diff"),
+                            "messageId": .string(messageId), "diffIndex": .number(Double(diffIndex)), "side": .string(row.kind == .add ? "new" : "old")],
+                            askLabel: side.askLabel, ask: side.ask, sourceOffset: offset, decorationLength: 2))
+                } else {
+                    Text(Self.styled(rich)).font(.system(size: 12, design: .monospaced))
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(tint?.opacity(0.1) ?? Color.clear)
+        }
+    }
+    /** The same runs for a plain `Text`: a row nobody can ask about needs no text view. */
+    private static func styled(_ rich: NSAttributedString) -> AttributedString {
+        var out = AttributedString()
+        rich.enumerateAttribute(.foregroundColor, in: NSRange(location: 0, length: rich.length)) { value, range, _ in
+            var part = AttributedString(rich.attributedSubstring(from: range).string)
+            if let color = value as? UIColor { part.foregroundColor = Color(uiColor: color) }
+            out.append(part)
+        }
+        return out
+    }
+    /** The sign in a two-column gutter, then the line in the language's colours. */
+    private static func rich(_ row: DiffRow, language: String?, tint: Color?) -> NSAttributedString {
+        let sign = row.kind == .add ? "+ " : row.kind == .remove ? "- " : "  "
+        let out = NSMutableAttributedString(string: sign, attributes: [.font: UIFont.monospacedSystemFont(ofSize: 12, weight: .regular),
+            .foregroundColor: UIColor(tint ?? PhoneTheme.faint)])
+        out.append(CodeHighlight.attributed(PhoneConversation.visible(row.text), language: language, size: 12))
+        return out
     }
 }
 
@@ -352,23 +1350,28 @@ private struct ChangedFilesCard: View {
     let summary: PhoneTurnSummary
     let partial: Bool
     let open: (String, String?) -> Void
+    @Environment(\.scrollStabilizer) private var scrollStabilizer
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var expanded = false
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Button { withAnimation(.easeOut(duration: 0.2)) { expanded.toggle() } } label: {
+            Button {
+                scrollStabilizer?.noteDisclosure(expanding: !expanded)
+                withAnimation(PhoneMotion.moving(.panel, reduce: reduceMotion)) { expanded.toggle() }
+            } label: {
                 HStack(spacing: 8) {
-                    Text("改动了 \(summary.files.count) 个文件").font(.system(size: 14, weight: .medium)).foregroundStyle(PhoneTheme.ink)
+                    Text("改动了 \(summary.files.count) 个文件").scaledFont(14, weight: .medium).foregroundStyle(PhoneTheme.ink)
                     DiffStatText(add: summary.add, del: summary.del)
-                    Image(systemName: expanded ? "chevron.up" : "chevron.down").font(.system(size: 10, weight: .semibold)).foregroundStyle(PhoneTheme.muted)
+                    Image(systemName: expanded ? "chevron.up" : "chevron.down").scaledFont(10, weight: .semibold).foregroundStyle(PhoneTheme.muted)
                     Spacer(minLength: 4)
                 }.padding(.horizontal, 12).frame(minHeight: 44).contentShape(Rectangle())
             }.buttonStyle(.plain)
-            if partial { Text("可能还有没列出的文件").font(.system(size: 12)).foregroundStyle(PhoneTheme.amber).padding(.horizontal, 12).padding(.bottom, 8) }
+            if partial { Text("可能还有没列出的文件").font(.caption).foregroundStyle(PhoneTheme.amber).padding(.horizontal, 12).padding(.bottom, 8) }
             if expanded {
                 Divider().overlay(PhoneTheme.line)
                 ForEach(summary.files) { file in
                     Button { if !file.deleted { open(file.path, file.root) } } label: {
-                        FileRowLabel(file: file).padding(.horizontal, 12).padding(.vertical, 8).frame(minHeight: 44).contentShape(Rectangle())
+                        FileRowLabel(file: file).padding(.horizontal, 12).padding(.vertical, 6).frame(minHeight: WorkRow.pitch).contentShape(Rectangle())
                     }
                         .buttonStyle(.plain).disabled(file.deleted)
                 }
@@ -401,7 +1404,7 @@ private struct FileCard: View {
         Button { open(file.path, file["root"].string) } label: {
             HStack(spacing: 10) {
                 Image(systemName: "doc").foregroundStyle(PhoneTheme.muted)
-                Text(file.path.split(separator: "/").last.map(String.init) ?? file.path).font(.system(size: 14)).foregroundStyle(PhoneTheme.ink).lineLimit(1)
+                Text(file.path.split(separator: "/").last.map(String.init) ?? file.path).scaledFont(14).foregroundStyle(PhoneTheme.ink).lineLimit(1)
                 Spacer()
                 Text("打开").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
             }.padding(12).background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 12)).overlay(RoundedRectangle(cornerRadius: 12).stroke(PhoneTheme.line))

@@ -117,6 +117,30 @@ describe('button width while work is pending', () => {
     expect(button.style.minWidth).toBe('max-content')
   })
 
+  it('keeps an icon-less button at the exact same width when loading without a loadingLabel', async () => {
+    const content = (loading: boolean) => (
+      <div style={{ display: 'flex', gap: 8 }}>
+        <Button loading={loading}>检查更新</Button>
+        <Button>管理</Button>
+      </div>
+    )
+    const screen = await render(content(false))
+    await painted()
+    const check = screen.getByRole('button', { name: '检查更新' }).element()
+    const sibling = screen.getByRole('button', { name: '管理' }).element()
+    const beforeWidth = width(check)
+    const beforeSiblingLeft = sibling.getBoundingClientRect().left
+    await screen.rerender(content(true))
+    await painted()
+    expect(Math.abs(width(check) - beforeWidth)).toBeLessThan(1)
+    expect(Math.abs(sibling.getBoundingClientRect().left - beforeSiblingLeft)).toBeLessThan(1)
+    expect(check.querySelector('.ui-spinner')).not.toBeNull()
+    await screen.rerender(content(false))
+    await painted()
+    expect(Math.abs(width(check) - beforeWidth)).toBeLessThan(1)
+    expect(Math.abs(sibling.getBoundingClientRect().left - beforeSiblingLeft)).toBeLessThan(1)
+  })
+
   it('keeps the widest running label through pending and done, then restores the natural idle width', async () => {
     const screen = await render(<Button icon={PlusGlyph}>保存设置</Button>)
     const button = screen.getByRole('button').element()

@@ -1,6 +1,13 @@
-import { Fragment, memo, useContext, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, memo, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Camera, CircleDashed, FolderOpen, RotateCcw, TimerOff } from 'lucide-react'
-import type { Approval, FileDiff, Message, ToolDecision, ToolDetail } from '@latch-code/protocol'
+import {
+  sideQuestionToolOutput,
+  type Approval,
+  type FileDiff,
+  type Message,
+  type ToolDecision,
+  type ToolDetail,
+} from '@latch-code/protocol'
 import { previousState } from '../diff.ts'
 import {
   appliedDiffs,
@@ -34,6 +41,7 @@ import { FileChip, FileRootContext, FileSession, type FileSessionInfo } from './
 import { toolFileTargets, useKnownFiles } from './FileReferences.tsx'
 import { DecisionRecord, DecisionWords } from './DecisionRecord.tsx'
 import { MessageAttachments } from './MessageAttachments.tsx'
+import { useHeightTransition } from '../hooks/useHeightTransition.ts'
 import { JUDGED_COPY } from '../core/securityCopy.ts'
 import {
   Button,
@@ -58,14 +66,17 @@ import {
 } from '@latch-code/ui'
 import { bypassesComputer } from '../conversation/computerBypass.ts'
 import { SyntaxLine, useHighlightedTokens } from '../preview/HighlightedCode.tsx'
+import { canHighlight } from '../preview/highlight-protocol.ts'
 import { useSeen } from '../preview/viewportGate.ts'
+import { TranscriptHydrationContext } from './transcriptHydration.ts'
 import { colouredRowCount, outputGrammar, readOutputLanguage, sourceView } from './toolOutputCode.ts'
 import { VisibleText } from './VisibleText.tsx'
 import { stripAnsi } from '../conversation/ansi.ts'
-import { AnsiText, ShellLine } from '../conversation/CommandText.tsx'
-import { commandFolder, reportedFolder } from '../conversation/commandView.ts'
+import { AnsiText, CommandHeading, compactCommandHeading, ShellLine } from '../conversation/CommandText.tsx'
+import { commandFolder, redirectedOutput, reportedFolder } from '../conversation/commandView.ts'
 import { KindGlyph, type RowKind } from '../conversation/KindGlyph.tsx'
 import { ToolDiffOpenContext } from '../conversation/changesLink.ts'
+import { CodeSideAnswers, CodeSideTextQuestion } from '../conversation/CodeSideQuestions.tsx'
 import { defineCopy, useLocale, formatNumber, plural } from '../core/i18n.ts'
 
 const COPY = defineCopy(
@@ -77,12 +88,19 @@ const COPY = defineCopy(
     copyOutput: '复制输出',
     less: '收起',
     allLines: (count: number) => `展开全部 ${formatNumber(count)} 行`,
+    hiddenLines: (count: number) => `${formatNumber(count)} 行已收起`,
+    moreLines: (count: number) => `+${formatNumber(count)} 行`,
     copyRaw: (value1: string | number) => `复制原始命令：${value1}`,
     copiedRaw: '已复制原始命令',
     copyUnavailable: '复制不可用',
     done: '完成',
     failed: '失败',
     noOutput: '没有输出',
+    noRecordedOutput: '导入的记录未包含文本输出',
+    noFailureDetail: '工具未返回错误详情',
+    stdout: (path: string) => `命令将标准输出重定向到 ${path}`,
+    stderr: (path: string) => `命令将错误输出重定向到 ${path}`,
+    both: (path: string) => `命令将标准输出和错误输出重定向到 ${path}`,
     copyCommand: '复制命令',
     outsideControl: '直接运行 Cua，没有经过「操控这台 Mac」的开关与记录',
     bypassedMac: '绕过操控这台 Mac',
@@ -101,12 +119,19 @@ const COPY = defineCopy(
     copyOutput: 'Copy output',
     less: 'Show less',
     allLines: (count: number) => `Show all ${plural(count, { one: '{n} line', other: '{n} lines' })}`,
+    hiddenLines: (count: number) => plural(count, { one: '{n} line collapsed', other: '{n} lines collapsed' }),
+    moreLines: (count: number) => plural(count, { one: '+{n} line', other: '+{n} lines' }),
     copyRaw: (value1: string | number) => `Copy original command: ${value1}`,
     copiedRaw: 'Original command copied',
     copyUnavailable: 'Can’t copy',
     done: 'Done',
     failed: 'Failed',
     noOutput: 'No output',
+    noRecordedOutput: 'The imported record contains no text output',
+    noFailureDetail: 'The tool returned no error details',
+    stdout: (path: string) => `The command redirects standard output to ${path}`,
+    stderr: (path: string) => `The command redirects standard error to ${path}`,
+    both: (path: string) => `The command redirects standard output and standard error to ${path}`,
     copyCommand: 'Copy command',
     outsideControl: 'Cua ran directly, outside the Control this Mac switch and activity log.',
     bypassedMac: 'Bypassed Control this Mac',
@@ -121,10 +146,12 @@ const COPY = defineCopy(
 )
 
 type ToolState = NonNullable<Message['state']>
+type ToolQuestionSource = { messageId: string; raw: string; terminal?: string | undefined }
+
 /**
  * Words for the states a row names; a running or finished tool says it through its icon and duration instead. A call its
  * approval kept from running is not a failure: it reads by its record (「已拒绝 · 14:32」), never red, and so does one the
- * harness refused itself (拦下, who and why on the line under it). A failed row says why on the line under it.
+ * harness refused itself (拦下, who and why on the line under it).
  */
 const stateWords: Partial<Record<ShownToolState, string>> = {
   get cancelled() {
@@ -170,6 +197,7 @@ const sameTool = (a: ToolDetail | undefined, b: ToolDetail | undefined) =>
     && a.toolTitle === b.toolTitle
     && a.input === b.input
     && a.output === b.output
+    && a.exitCode === b.exitCode
     && a.locations?.join('\n') === b.locations?.join('\n')
     && sameActions(a.actions, b.actions)
     && sameDiffs(a.diffs, b.diffs)
@@ -226,6 +254,9 @@ export function commandTail(output: string, lines = COMMAND_TAIL_LINES): string 
     .join('\n')
 }
 
+/** How long a command runs as a row before it is drawn as a well with its output's tail. */
+const WELL_AFTER_MS = 1000
+
 /** How long the tool ran, ticking every second while it runs and frozen once it settles; nothing under a second. */
 function ToolTime({ message, frozen }: { message: Message; frozen: boolean }) {
   useTicker(message.state === 'running' && !frozen ? 'second' : false)
@@ -237,29 +268,92 @@ function ToolTime({ message, frozen }: { message: Message; frozen: boolean }) {
 
 /** The lines an output shows before 展开全部: about a dozen, so a long one never pushes the answer away. */
 const OUTPUT_LINES = 12
+/** Past this many lines a settled output's box draws only its first and last lines until it is opened whole. */
+const CUT_LINES = 400
+const CUT_HEAD_LINES = 200
+const CUT_TAIL_LINES = 100
+
+/**
+ * The first `headLines` and last `tailLines` lines of an output, and how many lie between, when any do. Cut at line
+ * ends, so no colour code is split; trailing blank lines are not counted, as the box's line count does not.
+ */
+export function outputCut(
+  text: string,
+  headLines = CUT_HEAD_LINES,
+  tailLines = CUT_TAIL_LINES,
+): { head: string; tail: string; hidden: number } | undefined {
+  let headEnd = -1
+  for (let line = 0; line < headLines; line++) {
+    headEnd = text.indexOf('\n', headEnd + 1)
+    if (headEnd === -1) return undefined
+  }
+  let end = text.length
+  while (end > 0 && text.charCodeAt(end - 1) === 0x0a) end--
+  let tailStart = end
+  for (let line = 0; line < tailLines; line++) {
+    tailStart = text.lastIndexOf('\n', tailStart - 1)
+    if (tailStart <= headEnd) return undefined
+  }
+  let hidden = 1
+  for (let at = text.indexOf('\n', headEnd + 1); at !== -1 && at < tailStart; at = text.indexOf('\n', at + 1)) hidden++
+  return { head: text.slice(0, headEnd), tail: text.slice(tailStart + 1), hidden }
+}
 
 /**
  * Live output keeps its newest lines in view while it streams without writing a scroll position: the box is laid out
  * from its end (column-reverse), so it stays at the bottom until the reader scrolls up inside it, and stays where the
  * reader left it after that. Settled, a long output shows its first dozen lines and opens whole; all of it stays in
- * the page, to be found and selected. A command's terminal colours are kept, and its copy is the text without them.
+ * the page, to be found and selected, except that a very long one draws only its first and last lines until it is
+ * opened or in-session find is open. A command's terminal colours are kept, and its copy is the whole text without them.
  */
-function ToolOutput({ text, running, language, flush = false }: { text: string; running: boolean; language?: string; flush?: boolean }) {
+function ToolOutput({
+  text,
+  running,
+  language,
+  flush = false,
+  question,
+}: {
+  text: string
+  running: boolean
+  language?: string
+  flush?: boolean
+  question?: ToolQuestionSource | undefined
+}) {
   const box = useRef<HTMLDivElement>(null)
+  const prepareHeight = useHeightTransition(box)
   const seen = useSeen(box)
+  const source = useRef<HTMLPreElement>(null)
   const id = useId()
   const [expanded, setExpanded] = useState(false)
+  const { forceMount } = useContext(TranscriptHydrationContext)
   const plain = useMemo(() => stripAnsi(text), [text])
   const lines = useMemo(() => plain.replace(/\n+$/u, '').split('\n').length, [plain])
   const long = !running && lines > OUTPUT_LINES
+  const cut = useMemo(
+    () => (long && !expanded && !forceMount && lines > CUT_LINES ? outputCut(text) : undefined),
+    [long, expanded, forceMount, lines, text],
+  )
+  // The ends of an output too large to colour stay plain, as the whole of it is once opened.
+  const colour = seen && (!cut || canHighlight(text))
+  const draw = (part: string) => (language ? <SourceOutput text={part} language={language} enabled={colour} /> : <AnsiText text={part} />)
   return (
     <div className={`tool-output-box${flush ? ' is-flush' : ''}`}>
       <div ref={box} id={id} className={`tool-output-scroll${running ? ' is-live' : ''}${long && !expanded ? ' is-capped' : ''}`}>
-        <pre className="tool-pre tool-output">
-          {language ? <SourceOutput text={text} language={language} enabled={seen} /> : <AnsiText text={text} />}
+        <pre ref={source} className="tool-pre tool-output">
+          {cut ? (
+            <>
+              {draw(cut.head)}
+              {/* Its words are drawn by CSS, so the text that find, selection and copy read stays the output's own. */}
+              <span className="tool-output-gap" data-gap={COPY.hiddenLines(cut.hidden)} />
+              {draw(cut.tail)}
+            </>
+          ) : (
+            draw(text)
+          )}
         </pre>
         {!running && <CopyButton text={plain} label={COPY.copyOutput} size="xs" className="tool-output-copy" />}
       </div>
+      {question && <CodeSideTextQuestion kind="tool" {...question} source={source} answers={false} />}
       {long && (
         <button
           type="button"
@@ -267,6 +361,7 @@ function ToolOutput({ text, running, language, flush = false }: { text: string; 
           aria-expanded={expanded}
           aria-controls={id}
           onClick={() => {
+            prepareHeight(!expanded)
             setExpanded(!expanded)
           }}>
           {expanded ? COPY.less : COPY.allLines(lines)}
@@ -278,6 +373,66 @@ function ToolOutput({ text, running, language, flush = false }: { text: string; 
         </button>
       )}
     </div>
+  )
+}
+
+/** Prepare the complete output on the first expansion; a running row shows just its tail until then. */
+function ReportedOutput({
+  message,
+  running,
+  command,
+  question,
+}: {
+  message: Message
+  running: boolean
+  command?: string
+  question?: ToolQuestionSource | undefined
+}) {
+  const output = message.state === 'running' ? (message.tool?.output ?? '') : shownToolOutput(message)
+  const flush = command !== undefined
+  if (!output) {
+    const state = shownToolState(message)
+    if ((state !== 'completed' && state !== 'failed') || message.attachments?.length) return null
+    const redirect = command && redirectedOutput(command)
+    const text = redirect
+      ? COPY[redirect.stream](redirect.path)
+      : message.imported
+        ? COPY.noRecordedOutput
+        : state === 'failed'
+          ? COPY.noFailureDetail
+          : COPY.noOutput
+    return (
+      <p className={flush ? 'command-empty' : 'muted-line'}>
+        <VisibleText text={text} />
+      </p>
+    )
+  }
+  const language = !flush && (message.state ?? 'completed') === 'completed' ? readOutputLanguage(message) : undefined
+  return <ToolOutput text={output} running={running} language={language} flush={flush} question={question} />
+}
+
+function ToolFailure({ message, onRetry }: { message: Message; onRetry?: () => void }) {
+  return (
+    <p className="tool-failure">
+      <VisibleText text={failureReason(message)} />
+      {onRetry && (
+        <Button size="xs" variant="ghost" icon={RotateCcw} onClick={onRetry}>
+          {COPY.retry}
+        </Button>
+      )}
+    </p>
+  )
+}
+
+function ToolFiles({ message, settled, rootId }: { message: Message; settled: boolean; rootId?: string }) {
+  const files = useKnownFiles(toolFileTargets(message), settled, rootId)
+  if (files.length === 0) return null
+  return (
+    <p className="tool-files">
+      {files.map(path => (
+        <FileChip key={path} path={path} />
+      ))}
+    </p>
   )
 }
 
@@ -346,7 +501,8 @@ function CommandEvidence({
   state,
   settled,
   running,
-  output,
+  outputMessage,
+  question,
 }: {
   line: CommandLine
   showLine: boolean
@@ -354,7 +510,8 @@ function CommandEvidence({
   state: ShownToolState
   settled: boolean
   running: boolean
-  output: string | undefined
+  outputMessage: Message | null
+  question: ToolQuestionSource | undefined
 }) {
   const ended =
     state === 'completed' ? (
@@ -384,8 +541,7 @@ function CommandEvidence({
           <ShellLine command={line.command} wraps />
         </pre>
       )}
-      {output !== undefined
-        && (output ? <ToolOutput text={output} running={running} flush /> : !running && <p className="command-empty">{COPY.noOutput}</p>)}
+      {outputMessage && <ReportedOutput message={outputMessage} running={running} command={line.command} question={question} />}
       {settled && (
         <div className="command-foot">
           {ended}
@@ -404,11 +560,13 @@ function ToolDiff({ diffs, messageId, rootId }: { diffs: FileDiff[]; messageId?:
   const openToolDiff = useContext(ToolDiffOpenContext)
   const [full, setFull] = useState(false)
   const canOpenSidePanel = openToolDiff !== null && messageId !== undefined
-  if (full || (!canOpenSidePanel && diffs.length > 1)) return <DiffView diffs={diffs} mode="full" />
+  const source = messageId ? { toolSource: { messageId } } : {}
+  if (full || (!canOpenSidePanel && diffs.length > 1)) return <DiffView diffs={diffs} mode="full" {...source} />
   return (
     <DiffView
       diffs={diffs}
       mode="compact"
+      {...source}
       fileActions={(diff, index) => (
         <Button
           size="xs"
@@ -429,10 +587,9 @@ function ToolDiff({ diffs, messageId, rootId }: { diffs: FileDiff[]; messageId?:
  * One tool call as a work row on the turn's rail: its kind's glyph, the verb, the object (a file's path in mono with its
  * folder quieter than its name), the lines it changed, and at the row's end its state (a spinner while it runs, a red ✕
  * when it failed) and its duration under the pointer. A command whose command line is known shows the command a shell
- * wrapper carried, coloured as shell (the reported line in its tooltip). Settled, it is a row like any other and its
- * output opens with it. While it runs, and once it failed or its result is unknown, it is a block: the last lines of the
- * output the tool reported under it, none wrapped, with a block caret only while it still runs and a red rail on its
- * left when it failed. A failed row says why on one line, with 重试 when this device may resend the turn. Opening a row
+ * wrapper carried, with the first program accented (the reported line in its tooltip). Settled, it is a row like any other and its
+ * output opens with it. A running, interrupted or unknown command previews its last lines, with a caret only while running.
+ * A failed command shows its reason and any retry action inside its details. Opening a row
  * shows what it did under its words: the diff this call reported, a command's evidence, or its arguments and output.
  * A pending approval is decided in the drawer above the composer; here the row only says what it is.
  */
@@ -455,6 +612,7 @@ export const ToolCard = memo(
   }) {
     useLocale()
     const bodyId = useId()
+    const tailRef = useRef<HTMLPreElement>(null)
     const session = useContext(FileSession)
     const state: ToolState = message?.state ?? (approval ? 'awaiting-approval' : 'completed')
     const facts = message ? { ...message, state } : undefined
@@ -471,9 +629,6 @@ export const ToolCard = memo(
     // A command its Harness classified as reads, listings or searches is drawn as one of those rows.
     const kind = rowKind({ tool, toolName, state })
     const diffs = message && !approval ? appliedDiffs(message) : []
-    // While a call runs its plain-text form is still its input; only what it reported is output.
-    const output = state === 'running' ? (tool?.output ?? '') : facts ? shownToolOutput(facts) : ''
-    const language = state === 'completed' && message ? readOutputLanguage(message) : undefined
     const running = state === 'running' && !frozen
     const [expanded, setExpanded] = useState(false)
     const applied = diffs.length > 0
@@ -486,23 +641,33 @@ export const ToolCard = memo(
     const input = argumentView(tool?.input)
     const folder = input.kind === 'entries' ? input.entries.find(([key]) => key === 'folder')?.[1] : undefined
     const rootId = folder && /^[A-Za-z0-9_-]{1,32}$/u.test(folder) ? folder : undefined
-    const files = useKnownFiles(!applied && message ? toolFileTargets(message) : [], state === 'completed' || state === 'failed', rootId)
     const failed = shown === 'failed'
+    const failedCommand = failed && kind === 'execute'
     const block = shown === 'blocked' ? tool?.blocked : undefined
     const wholeReason = block ? blockedReason(block) : undefined
     const judged = tool?.judged
     const review = isReview(tool)
-    // A command whose command line is known: a block with its last lines in view while it runs or after it went wrong,
-    // one row once it settled.
+    // Show a known command in place of the verb and object used by other work rows.
     const command = kind === 'execute' && label.mono && label.verb !== undefined && !review && !inline
     const line = kind === 'execute' && label.mono && label.verb !== undefined ? commandLine(tool) : undefined
     const object = label.object
+    const abbreviated =
+      command && !approval && state !== 'awaiting-approval' && state !== 'queued' && line?.command === object
+        ? compactCommandHeading(object)
+        : undefined
     // What an opened command shows: its line, or a command on several lines whole, as its approval card would.
     const evidence = review ? undefined : (line ?? (kind === 'execute' ? approvalCommand(tool) : undefined))
+    const cwd = evidence ? reportedFolder(input) : undefined
     // Whether the row shows the command whole: it is the row's object, on one line, and not cut at the row's end.
     const objectRef = useRef<HTMLSpanElement>(null)
+    const trayRef = useRef<HTMLDivElement>(null)
+    const prepareTray = useHeightTransition(trayRef)
     const [cut, setCut] = useState(false)
-    const headed = evidence !== undefined && object === evidence.command && !evidence.command.includes('\n')
+    const headed = evidence !== undefined && !abbreviated && object === evidence.command && !evidence.command.includes('\n')
+    const syncCut = () => {
+      const element = objectRef.current
+      if (headed && element) setCut(element.scrollWidth > element.clientWidth + 1)
+    }
     useLayoutEffect(() => {
       const element = objectRef.current
       if (!open || !headed || !element) return undefined
@@ -516,7 +681,24 @@ export const ToolCard = memo(
         observer.disconnect()
       }
     }, [open, headed, object])
-    const well = command && (state === 'running' || shown === 'failed' || shown === 'interrupted' || shown === 'unknown')
+    // Most commands end within a moment: one drawn as a well and then as a row again moved every row under it twice.
+    // A running command is a row first, and a well once the Host's clock says it has run a second.
+    const ranMs = command && state === 'running' && message?.startedAt !== undefined ? toolDuration(message, hostNow())?.ms : undefined
+    const wellIn = ranMs === undefined ? 0 : Math.max(0, WELL_AFTER_MS - ranMs)
+    const rowId = message?.id
+    const [waitedFor, setWaitedFor] = useState<string>()
+    useEffect(() => {
+      if (wellIn <= 0) return undefined
+      const timer = setTimeout(() => {
+        setWaitedFor(rowId)
+      }, wellIn)
+      return () => {
+        clearTimeout(timer)
+      }
+    }, [wellIn, rowId])
+    const brief = wellIn > 0 && waitedFor !== rowId
+    const well = command && ((state === 'running' && !brief) || shown === 'interrupted' || shown === 'unknown')
+    const swapsTail = well && Boolean(tool?.output)
     // A judgement's words, once its call settled: the review's verdict, or that the call ran without an ask.
     // Latch 内置's own judgement says 放行 only; a call its model left to the person reads as the person's decision.
     const judgedWords =
@@ -540,8 +722,8 @@ export const ToolCard = memo(
     ) : null
     // The row's tooltip: the call's full heading when the row shortens it, a titled tool's ID, and an allowance's record.
     const tooltip = [
-      title !== label.object ? title : undefined,
-      line && line.reported !== title && line.reported !== object ? line.reported : undefined,
+      title !== (abbreviated ?? object) ? title : undefined,
+      line && line.reported !== title && line.reported !== (abbreviated ?? object) ? line.reported : undefined,
       tool?.toolTitle && toolName && toolName !== label.object ? toolName : undefined,
       decision?.outcome === 'allowed' ? decisionLine(decision, 0).full : undefined,
       // Latch 内置's model judged this call: who decided and why.
@@ -568,7 +750,7 @@ export const ToolCard = memo(
       <>
         <KindGlyph kind={glyphKind} />
         <StatusWords state={label.verb ? 'row' : 'title'} className="process-label">
-          <span className={command ? 'process-verb sr-only' : 'process-verb'}>{label.verb}</span>
+          {label.verb ? <span className={command ? 'process-verb sr-only' : 'process-verb'}>{label.verb}</span> : null}
           {path ? (
             <span className="process-object is-path">
               {path.folder && (
@@ -582,9 +764,15 @@ export const ToolCard = memo(
             </span>
           ) : (
             <span ref={objectRef} className={label.mono ? 'process-object is-mono' : 'process-object'}>
-              {line && object === line.command ? <ShellLine command={object} /> : <VisibleText text={object} />}
+              {abbreviated && '… '}
+              {(line && line.command === object) || (command && label.more) ? (
+                <CommandHeading command={abbreviated ?? object} />
+              ) : (
+                <VisibleText text={object} />
+              )}
             </span>
           )}
+          {label.more !== undefined && <span className="process-more">{COPY.moreLines(label.more)}</span>}
         </StatusWords>
         {stat && (
           <span className="process-stat">
@@ -619,6 +807,11 @@ export const ToolCard = memo(
         {/* An allowance is on record in the row's tooltip; the slot says only a call its approval kept from running. */}
         {state === 'awaiting-approval' ? null : decision && unrun ? (
           <DecisionWords decision={decision} />
+        ) : failedCommand ? (
+          <>
+            {COPY.failed}
+            {judgedWords && <span className="tool-card-state">{judgedWords}</span>}
+          </>
         ) : (
           (primaryStateWords ?? judgedWords)
         )}
@@ -626,9 +819,12 @@ export const ToolCard = memo(
     )
     // Only what the tool itself reported is output: a command's plain-text form is not.
     const tail = well && !open && tool?.output ? commandTail(withoutToolCode(tool.output)) : ''
-    // The tail shows the last lines; the reason is the first one that says something, which a long output scrolls off.
-    const reason = failed ? failureReason(message ?? { text: '' }) : ''
-    const reasonInTail = tail !== '' && reason !== '' && tail.includes(reason)
+    const rawQuestionOutput = message && !inline && (open || tail) ? sideQuestionToolOutput(message) : undefined
+    const question =
+      message && rawQuestionOutput
+        ? { messageId: message.id, raw: rawQuestionOutput, terminal: sideQuestionToolOutput(message, 'terminal') }
+        : undefined
+    const failure = failed && message && <ToolFailure message={message} onRetry={onRetry} />
     return (
       <FileRootContext.Provider value={rootId}>
         <article
@@ -636,7 +832,7 @@ export const ToolCard = memo(
           data-kind={newFile ? 'new' : kind}
           data-open={open ? '' : undefined}
           {...(message ? { 'data-message-id': message.id } : {})}>
-          <div className="tool-tray">
+          <div ref={trayRef} className="tool-tray">
             <button
               type="button"
               className="tool-card-header"
@@ -644,6 +840,8 @@ export const ToolCard = memo(
               aria-controls={bodyId}
               title={tooltip || undefined}
               onClick={() => {
+                syncCut()
+                if (swapsTail) prepareTray(!open)
                 setExpanded(!open)
               }}>
               {heading}
@@ -659,11 +857,12 @@ export const ToolCard = memo(
             </button>
             {/* The folded tail repeats the output the opened body holds whole, so find and readers take it from there. */}
             {tail && (
-              <pre className="command-tail" aria-hidden="true">
+              <pre ref={tailRef} className="command-tail" aria-hidden="true">
                 <VisibleText text={tail} />
                 {running && <span className="command-caret" />}
               </pre>
             )}
+            {tail && question && <CodeSideTextQuestion kind="tool" {...question} source={tailRef} answers={false} />}
             {/* A tool's pictures (the browser's screenshots): opened as attachments are, on any device that may read the session. */}
             {message?.attachments?.length ? (
               <div className="tool-images">
@@ -678,43 +877,34 @@ export const ToolCard = memo(
                 <VisibleText text={blockedLine(block)} />
               </p>
             )}
-            {/* Where the tail already shows the reason, the failure line is only 重试. */}
-            {failed && !(reasonInTail && !onRetry) && (
-              <p className="tool-failure">
-                {!reasonInTail && <VisibleText text={reason} />}
-                {onRetry && (
-                  <Button size="xs" variant="ghost" icon={RotateCcw} onClick={onRetry}>
-                    {COPY.retry}
-                  </Button>
-                )}
-              </p>
-            )}
+            {!failedCommand && failure}
             <Collapse
               id={bodyId}
               open={open}
               lazy
+              immediate={swapsTail}
               onReveal={() => {
+                syncCut()
+                if (swapsTail) prepareTray(true)
                 setExpanded(true)
               }}>
               <div className="tool-card-body">
+                {failedCommand && failure}
                 {evidence && (
                   <CommandEvidence
                     line={evidence}
                     showLine={!headed || cut}
-                    folder={commandFolder(reportedFolder(tool?.input), sessionRoots(session))}
+                    folder={commandFolder(cwd, sessionRoots(session))}
                     state={shown}
                     settled={state !== 'awaiting-approval' && state !== 'queued'}
                     running={running}
-                    output={showOutput ? output : undefined}
+                    outputMessage={showOutput ? message : null}
+                    question={question}
                   />
                 )}
                 {applied && <ToolDiff diffs={diffs} {...(message ? { messageId: message.id } : {})} {...(rootId ? { rootId } : {})} />}
-                {!applied && files.length > 0 && (
-                  <p className="tool-files">
-                    {files.map(path => (
-                      <FileChip key={path} path={path} />
-                    ))}
-                  </p>
+                {!applied && message && (
+                  <ToolFiles message={message} settled={state === 'completed' || state === 'failed'} rootId={rootId} />
                 )}
                 {wholeReason && (
                   <p className="tool-block-reason">
@@ -733,24 +923,15 @@ export const ToolCard = memo(
                 {!review && !applied && (
                   <ArgumentList
                     text={tool?.input}
-                    covered={[
-                      ...(evidence ? [evidence.reported, reportedFolder(tool?.input) ?? ''] : [label.object]),
-                      ...(tool?.plan ? [tool.plan] : []),
-                    ]}
+                    covered={[...(evidence ? [evidence.reported, cwd ?? ''] : [label.object]), ...(tool?.plan ? [tool.plan] : [])]}
                     quiet
                   />
                 )}
-                {showOutput
-                  && !applied
-                  && !evidence
-                  && (output ? (
-                    <ToolOutput text={output} running={running} language={language} />
-                  ) : (
-                    !running && <p className="muted-line">{COPY.noOutput}</p>
-                  ))}
+                {showOutput && !applied && !evidence && <ReportedOutput message={message} running={running} question={question} />}
               </div>
             </Collapse>
           </div>
+          {message && !inline && <CodeSideAnswers match={anchor => anchor.kind === 'tool' && anchor.messageId === message.id} />}
           {/* A call the agent reports as run after it was not allowed: one line under the row says so. */}
           {contradicted && <DecisionRecord decision={contradicted} />}
         </article>
@@ -768,6 +949,7 @@ export const ToolCard = memo(
         && a.message.id === b.message.id
         && a.message.text === b.message.text
         && a.message.state === b.message.state
+        && a.message.imported === b.message.imported
         && a.message.toolName === b.message.toolName
         && a.message.createdAt === b.message.createdAt
         && a.message.startedAt === b.message.startedAt

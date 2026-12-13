@@ -35,6 +35,7 @@ export function ModelVisibilitySettings({ catalog }: { catalog: HostCatalog }) {
   return (
     <SettingsGroup
       title={VISIBILITY_COPY.title}
+      anchor="visible-models"
       meta={models.length >= 6 ? <SearchField label={VISIBILITY_COPY.search} value={query} onValueChange={setQuery} /> : undefined}
       caption={VISIBILITY_COPY.caption}
       captionIcon={null}>

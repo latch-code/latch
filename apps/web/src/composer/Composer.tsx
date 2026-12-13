@@ -9,7 +9,7 @@ import type { MenuSection } from '../components/overlays.tsx'
 import { AttachmentButton, AttachmentDrafts, pasteAttachments, dropAttachments } from './AttachmentDrafts.tsx'
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { AtSign, ListPlus, Slash } from 'lucide-react'
-import type { PromptTemplate, SessionCommand, SessionSkill } from '@latch-code/protocol'
+import type { PromptTemplate, SessionCommand, SessionSkill, ShortcutChord } from '@latch-code/protocol'
 import { fromInput, type PendingSubmission } from '../core/api.ts'
 import type { FollowUpDefault, SendKey } from '../preferences.ts'
 import { clientKind, useShortcutBindings } from '../core/shortcutBindings.ts'
@@ -20,6 +20,7 @@ import { SlashCommands, useSlashCommands, type CommandListSource, type SlashActi
 import { promptLengthError } from './promptLength.ts'
 import { latchActionOf } from './latchActions.ts'
 import { PromptEditor, type PromptInput } from './PromptEditor.tsx'
+import { promptStep, promptWalkAfterOlder, type PromptWalk } from './promptHistory.ts'
 import {
   CancelDictationButton,
   ComposerDictationStatus,
@@ -58,6 +59,9 @@ const COPY = defineCopy(
     waitForSubmit: '等待这次提交完成',
     writeFirst: '输入内容后发送',
     sendAfterTurn: '本轮完成后发送',
+    heldAfterTurn: '本轮结束后才能发送',
+    refsAfterTurn: '本轮结束后才能发送文件引用',
+    attachmentsAfterTurn: '本轮结束后才能发送附件',
     insertCommand: '插入命令',
     cancelSend: '取消发送',
     steerHint: '追加到正在运行的这一轮',
@@ -102,6 +106,9 @@ const COPY = defineCopy(
     waitForSubmit: 'Wait for this submission',
     writeFirst: 'Enter a message to send',
     sendAfterTurn: 'Send after this turn',
+    heldAfterTurn: 'Can be sent after this turn',
+    refsAfterTurn: 'File references can be sent after this turn',
+    attachmentsAfterTurn: 'Attachments can be sent after this turn',
     insertCommand: 'Insert command',
     cancelSend: 'Cancel send',
     steerHint: 'Add to the running turn',
@@ -172,9 +179,9 @@ export interface ConfigUnknownState {
  * and the status line as its last row. It starts one line high. The input stays editable while a run is active so the next message can be drafted; a Host that supports queues
  * accepts the next input for later. Its ring turns line-strong with focus inside, never blue. The send slot is a neutral
  * ink key, never blue: an arrow (a soft fill while there is nothing to send, still focusable with its reason as its
- * tooltip), the chosen delivery action while a run can take the draft, or the stop
- * circle, which is never red and steps back while an
- * approval waits. A device that may only watch sees a dashed, sunken frame with a lock and the reason instead of the
+ * tooltip), the chosen delivery action while a run can take the draft, that arrow held with why while a run cannot (a
+ * file reference, attachments it does not take, a Harness that does not queue), or the stop circle, which is never red
+ * and steps back while an approval waits. A device that may only watch sees a dashed, sunken frame with a lock and the reason instead of the
  * input; the drawers and the stop button stay.
  */
 export function Composer({
@@ -222,6 +229,7 @@ export function Composer({
   readOnly,
   readOnlyReason,
   answer,
+  approvalWaits = false,
   meta,
   usage,
   drawers,
@@ -235,22 +243,32 @@ export function Composer({
   over,
   queueable = false,
   steerable = false,
+  attachmentsHeld = false,
   queueTray,
-  queueEditForm,
+  inPlaceForm,
   attachments,
   attachmentMenu,
   fileMentions,
   agentMentions,
+  sideQuestionMentions,
+  sideQuestionEditor,
   members,
-  lastPrompt,
+  prompts,
+  onOlderPrompts,
+  onPage,
   dictationScope,
 }: {
   queueable?: boolean
   /** The running turn can take this draft immediately. */
   steerable?: boolean
+  /** The running turn would take this draft without its attachments: why it waits, when it does. */
+  attachmentsHeld?: boolean
   queueTray?: ReactNode
-  queueEditForm?: ReactNode
+  /** A form in the input's place, over the draft it leaves untouched: a queued message's edit, or a rejection's note. */
+  inPlaceForm?: ReactNode
   agentMentions?: AgentMentions | undefined
+  sideQuestionMentions?: MentionMembers | undefined
+  sideQuestionEditor?: ReactNode
   fileMentions?: FileMentionChoice
   /**
    * The open session leads a team: its members after `@`, their chips drawn as marks, and, while the draft names any,
@@ -263,7 +281,15 @@ export function Composer({
     sending: boolean
     sendLabel: string
   }
-  lastPrompt?: string
+  /** What the person sent in this session, oldest first (`sentPrompts`): ↑ and ↓ on an empty input walk through it. */
+  prompts?: readonly string[]
+  /**
+   * The session holds only its newest pages: ↑ past the oldest prompt held reads the page before and walks on into it.
+   * Resolves whether a page was read.
+   */
+  onOlderPrompts?: () => Promise<boolean>
+  /** PageUp and PageDown from the input page the conversation above it. */
+  onPage?: (direction: -1 | 1) => void
   /** Identity of the visible draft that may accept dictated text. */
   dictationScope?: string | undefined
   attachments?: AttachmentDraftController
@@ -331,11 +357,15 @@ export function Composer({
   /** Why it only reads, behind the label's Hint. */
   readOnlyReason?: string
   /**
-   * The input answers what a drawer waits on, so what is written goes there and not to the queue. `reject`: an approval;
-   * the slot stays the stop circle, and Enter sends only with text. `question`: with text the slot is send; with none it
-   * stays the stop circle, since nothing else stops a run that waits on a question.
+   * The input answers what a drawer waits on, so what is written goes there and not to the queue: a question, whose slot
+   * is send with text; with none it stays the stop circle, since nothing else stops a run that waits on a question.
    */
-  answer?: { kind: 'reject' | 'question'; onSubmit: () => void }
+  answer?: { kind: 'question'; onSubmit: () => void }
+  /**
+   * An approval waits in the drawer above: Esc is its (it refuses once, and never over written text), so here Esc never
+   * counts toward stopping and the stop button does not offer it.
+   */
+  approvalWaits?: boolean
   /** The footer's right side, before send: 「⋯」. */
   meta?: ReactNode
   /**
@@ -416,7 +446,10 @@ export function Composer({
     textareaRef,
     fileMentions,
     commandAnchor,
-    peerMenu ?? members?.mention,
+    peerMenu
+      ?? (sideQuestionMentions && members
+        ? { ...members.mention, items: [...sideQuestionMentions.items, ...members.mention.items] }
+        : (sideQuestionMentions ?? members?.mention)),
   )
   const peerHeld = peers?.attempt?.state === 'unknown' || peers?.attempt?.state === 'sending'
   const peerBlock = !addressed
@@ -448,8 +481,11 @@ export function Composer({
   // One unconfirmed write per device: nothing else is sent meanwhile, but only the input that holds its text is held.
   const textLocked =
     sending || roundSending || peerHeld || (pending !== null && onOpenPending === undefined) || attachments?.preparing === true
+  // Keep the docked composer visible and locked while a new start is actively sending; only hide it when delivery
+  // stays unknown and the recovery bar takes the dock's place.
+  const hideFormForPending = pendingInTranscript && pending !== null && !sending
   const showDictation =
-    dictationScope !== undefined && readOnly === undefined && answer === undefined && !queueEditForm && !pendingInTranscript
+    dictationScope !== undefined && readOnly === undefined && answer === undefined && !inPlaceForm && !hideFormForPending
   const dictation = useComposerDictation(textareaRef, dictationScope, showDictation && !locked)
   const dictating = dictation.phase !== undefined
   const deferDeliveryPreview = useRef(false)
@@ -463,7 +499,7 @@ export function Composer({
   // Once an input submission is in flight (or shown in the session transcript), clear its visual copy from the editor;
   // `draft` keeps the text until acceptance so definite refusals and 放弃 restore it intact.
   const sendingFromInput =
-    !pendingInTranscript && onOpenPending === undefined && pending !== null && fromInput(pending) && (sending || outgoingInTranscript)
+    !hideFormForPending && onOpenPending === undefined && pending !== null && fromInput(pending) && (sending || outgoingInTranscript)
   const shownDraft = sendingFromInput ? '' : draft
   const dictationPreview = dictation.preview(shownDraft)
   const empty = shownDraft.trim().length === 0 && (!attachments?.items.length || sendingFromInput)
@@ -482,6 +518,16 @@ export function Composer({
     && answer === undefined
     && typedAction === undefined
     && readOnly === undefined
+  // A draft the running turn cannot take now: its send stands in the slot, held, with why, and the draft stays.
+  const heldDraft =
+    !sending && !rounding && !!run && !empty && !queueDraft && answer === undefined && typedAction === undefined && readOnly === undefined
+  const heldReason = !heldDraft
+    ? undefined
+    : fileMentions?.refs.length
+      ? COPY.refsAfterTurn
+      : attachmentsHeld && attachments?.items.length
+        ? COPY.attachmentsAfterTurn
+        : COPY.heldAfterTurn
   const localAction = typedAction && actions?.find(action => action.name === typedAction.name)
   const actionBlock = typedAction ? (localAction?.unavailable ?? (!localAction?.run ? COPY.actionUnavailable : undefined)) : undefined
   const sendable =
@@ -504,6 +550,60 @@ export function Composer({
   useShortcutBindings()
   const desktop = clientKind() === 'desktop'
   const chords = queueDraft && followUpShortcuts(followUpDefault, desktop, { sendKey, coarse })
+  // While a modifier is held in the input, the send button names what Enter with it would do, when that is the other way.
+  const [heldAction, setHeldAction] = useState<FollowUpDefault | null>(null)
+  const previewChords = chooseDelivery && !coarse && chords ? chords : null
+  const steerChord = previewChords?.steer ?? null
+  const queueChord = previewChords?.queue ?? null
+  const previewingHeld = heldAction !== null
+  useEffect(() => {
+    setHeldAction(null)
+    if (steerChord === null && queueChord === null) return
+    const update = (event: KeyboardEvent) => {
+      setHeldAction(
+        box.current?.contains(document.activeElement) === true && !event.isComposing
+          ? matchHeldFollowUp(keyModifiers(event), steerChord, queueChord)
+          : null,
+      )
+    }
+    const clear = () => setHeldAction(null)
+    const onFocusOut = (event: FocusEvent) => {
+      if (!(event.relatedTarget instanceof Node && box.current?.contains(event.relatedTarget))) clear()
+    }
+    const onVisibility = () => {
+      if (document.hidden) clear()
+    }
+    window.addEventListener('keydown', update, true)
+    window.addEventListener('keyup', update, true)
+    window.addEventListener('focusout', onFocusOut, true)
+    window.addEventListener('compositionstart', clear, true)
+    window.addEventListener('blur', clear)
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      window.removeEventListener('keydown', update, true)
+      window.removeEventListener('keyup', update, true)
+      window.removeEventListener('focusout', onFocusOut, true)
+      window.removeEventListener('compositionstart', clear, true)
+      window.removeEventListener('blur', clear)
+      document.removeEventListener('visibilitychange', onVisibility)
+    }
+  }, [steerChord, queueChord])
+  useEffect(() => {
+    if (!previewingHeld) return
+    // OS shortcuts (IME switch, screenshots, native menus) can swallow a modifier keyup without blurring the window;
+    // reconcile against the next pointer event's real hardware modifier flags.
+    const reconcile = (event: PointerEvent) => {
+      setHeldAction(
+        box.current?.contains(document.activeElement) === true ? matchHeldFollowUp(modifiers(event), steerChord, queueChord) : null,
+      )
+    }
+    window.addEventListener('pointermove', reconcile, { capture: true, passive: true })
+    window.addEventListener('pointerdown', reconcile, { capture: true, passive: true })
+    return () => {
+      window.removeEventListener('pointermove', reconcile, true)
+      window.removeEventListener('pointerdown', reconcile, true)
+    }
+  }, [previewingHeld, steerChord, queueChord])
   const submit = () => {
     if (dictation.active()) return
     if (answer) answer.onSubmit()
@@ -530,6 +630,33 @@ export function Composer({
       submit()
   }, [draft, sendable, submit, textareaRef, slashSendRevision, run, answer])
   const escapeAt = useRef({ at: 0, run: run?.id })
+  const promptWalk = useRef<PromptWalk | null>(null)
+  const recalled = useRef<{ draft: string; caret: number } | null>(null)
+  // ↑ past the oldest prompt held, while the page before it is read: where the walk stood, over how many prompts.
+  const olderPrompts = useRef<{ walk: PromptWalk | null; length: number; draft: string } | null>(null)
+  useEffect(() => {
+    const waiting = olderPrompts.current
+    if (!waiting || !prompts || prompts.length <= waiting.length) return
+    olderPrompts.current = null
+    // The person typed meanwhile: the walk is theirs to start again.
+    if (draft !== waiting.draft) return
+    const step = promptStep(prompts, promptWalkAfterOlder(prompts, waiting.walk, waiting.length), draft, -1)
+    if (!step) return
+    promptWalk.current = step.walk
+    recalled.current = { draft: step.draft, caret: step.draft.includes('\n') ? 0 : step.draft.length }
+    onDraft(step.draft)
+  }, [prompts, draft, onDraft])
+  // After the input took a recalled prompt (its own layout effect runs first): the caret goes where the walk needs it.
+  useLayoutEffect(() => {
+    const target = recalled.current
+    if (!target) return
+    recalled.current = null
+    const input = textareaRef.current
+    if (target.draft !== draft || !input) return
+    input.setSelectionRange(target.caret, target.caret)
+    // A recalled command or mention is text to send again, not a word being typed: no menu opens over the walk.
+    setCompletion({ draft, at: null })
+  }, [draft, textareaRef])
   const slash = useSlashCommands({
     draft,
     caret: completionCaret,
@@ -590,7 +717,10 @@ export function Composer({
     }
     if (event.key === 'Escape' && escapeIsLeftover(event)) return
     // Esc belongs to the approval drawer while one waits (it refuses once), or to the text just written.
-    if (event.key === 'Escape' && answer?.kind === 'reject') return
+    if (event.key === 'Escape' && approvalWaits) {
+      escapeAt.current.at = 0
+      return
+    }
     if (event.key === 'Escape' && run?.cancel === 'idle') {
       const now = performance.now()
       if (escapeAt.current.at && escapeAt.current.run === run.id && now - escapeAt.current.at <= 500) {
@@ -601,20 +731,49 @@ export function Composer({
       return
     }
     escapeAt.current.at = 0
-    if (
-      event.key === 'ArrowUp'
-      && !draft
-      && lastPrompt
-      && !locked
-      && readOnly === undefined
-      && !event.altKey
-      && !event.ctrlKey
-      && !event.metaKey
-      && !event.shiftKey
-    ) {
-      event.preventDefault()
-      onDraft(lastPrompt)
-      return
+    const plain = !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey
+    // Only from the first line upwards or the last line downwards, so the keys still move the caret inside a longer text.
+    const edge = (direction: -1 | 1) => {
+      if (!input || input.selectionStart !== input.selectionEnd) return !input && !draft
+      return direction < 0 ? !draft.slice(0, input.selectionStart).includes('\n') : !draft.slice(input.selectionEnd).includes('\n')
+    }
+    if ((event.key === 'PageUp' || event.key === 'PageDown') && plain && onPage && !slash.open && !mentions.open) {
+      const direction = event.key === 'PageUp' ? -1 : 1
+      if (edge(direction)) {
+        event.preventDefault()
+        onPage(direction)
+        return
+      }
+    }
+    if ((event.key === 'ArrowUp' || event.key === 'ArrowDown') && plain && prompts && !locked && readOnly === undefined) {
+      const direction = event.key === 'ArrowUp' ? -1 : 1
+      const step = !slash.open && !mentions.open && edge(direction) ? promptStep(prompts, promptWalk.current, draft, direction) : undefined
+      if (step) {
+        event.preventDefault()
+        promptWalk.current = step.walk
+        // Upwards into a text of several lines the caret starts on its first line, so the next ↑ goes on back.
+        recalled.current = { draft: step.draft, caret: direction < 0 && step.draft.includes('\n') ? 0 : step.draft.length }
+        onDraft(step.draft)
+        return
+      }
+      const walk = promptWalk.current
+      const atOldest =
+        walk !== null && draft === walk.text && prompts[walk.index] === walk.text ? walk.index === 0 : draft === '' && prompts.length === 0
+      if (direction < 0 && onOlderPrompts && atOldest && !slash.open && !mentions.open && edge(direction)) {
+        event.preventDefault()
+        if (olderPrompts.current) return
+        const waiting = { walk: walk !== null && draft === walk.text ? walk : null, length: prompts.length, draft }
+        olderPrompts.current = waiting
+        void onOlderPrompts().then(
+          read => {
+            if (!read && olderPrompts.current === waiting) olderPrompts.current = null
+          },
+          () => {
+            if (olderPrompts.current === waiting) olderPrompts.current = null
+          },
+        )
+        return
+      }
     }
     if (variant === 'session' && chords && sendable && !slash.open && !mentions.open && !(event.metaKey && event.ctrlKey)) {
       const stroke = {
@@ -655,12 +814,12 @@ export function Composer({
     ?? peerBlock
     ?? (addressed ? undefined : blockReason)
     ?? round?.reason
-    ?? (locked ? COPY.waitForSubmit : empty ? COPY.writeFirst : queueDraft && !steerable ? COPY.sendAfterTurn : undefined)
+    ?? (locked ? COPY.waitForSubmit : empty ? COPY.writeFirst : (heldReason ?? (queueDraft && !steerable ? COPY.sendAfterTurn : undefined)))
 
   // The toolbar has one action slot. A draft replaces Stop with its send action until it is cleared.
   const answering = answer?.kind === 'question' && !empty
   const choosing = typedAction !== undefined
-  const stopInSlot = !!run && !sending && !queueDraft && !answering && !choosing && !rounding
+  const stopInSlot = !!run && !sending && !queueDraft && !heldDraft && !answering && !choosing && !rounding
   const slot = attachments?.preparing
     ? 'cancel-prepare'
     : stopInSlot
@@ -763,10 +922,11 @@ export function Composer({
           {COPY.cancelSend}
         </Button>
       ) : slot === 'stop' && run ? (
-        <StopButton run={run} stepBack={stepBack} />
+        <StopButton run={run} stepBack={stepBack} escapeStops={!approvalWaits} />
       ) : chords ? (
         <FollowUpButton
           defaultQueue={defaultQueue}
+          held={heldAction === null ? undefined : heldAction === 'queue'}
           sendable={sendable}
           coarse={coarse}
           tip={sendTip}
@@ -818,7 +978,7 @@ export function Composer({
   const peerAction = peerMenu?.items.length ? mentions.openPeople : undefined
   const recipientChip = addressed && (
     <span className="agent-mention-chip composer-peer-chip">
-      <AgentAvatar avatar={recipient?.avatar ?? 'general'} size={20} still />
+      <AgentAvatar avatar={recipient?.avatar ?? 'unknown'} size={20} still />
       <VisibleText text={peerLabel} />
       <IconButton
         icon={CloseGlyph}
@@ -881,48 +1041,55 @@ export function Composer({
       <SlashCommands menu={slash} anchorRef={commandAnchor} />
     </>
   )
+  const errorNotice = error ? (
+    <InlineNotice
+      key="error"
+      tone="error"
+      {...(errorActions?.length
+        ? {
+            action: (
+              <>
+                {errorActions.map(item => (
+                  <Button key={item.label} size="xs" variant="secondary" onClick={item.run}>
+                    {item.label}
+                  </Button>
+                ))}
+              </>
+            ),
+          }
+        : {})}>
+      {error}
+    </InlineNotice>
+  ) : null
+  const peerNotice =
+    peers?.attempt && peers.attempt.state !== 'sending' ? (
+      <InlineNotice
+        key="peer"
+        tone={peers.attempt.state === 'unknown' ? 'warn' : 'error'}
+        title={peers.attempt.state === 'unknown' ? MENTION_COPY.unknown : undefined}
+        action={
+          peers.attempt.state === 'unknown' ? (
+            <>
+              <Button size="xs" disabled={!peers.online || !peers.attempt.request.body.text} onClick={() => void sendPeer(true)}>
+                {MENTION_COPY.retry}
+              </Button>
+              <Button size="xs" onClick={peers.abandon}>
+                {MENTION_COPY.abandon}
+              </Button>
+            </>
+          ) : undefined
+        }>
+        {peers.attempt.reason}
+      </InlineNotice>
+    ) : null
+  // Notices that only report share one card with a fine line between them, the send's failure first; decisions (the
+  // confirmation, the unknown submission) keep their own.
+  const notices = [errorNotice, peerNotice].filter(notice => notice !== null)
   return (
     <div className={`composer-stack composer-${variant}`} ref={box}>
-      {error && (
-        <InlineNotice
-          tone="error"
-          {...(errorActions?.length
-            ? {
-                action: (
-                  <>
-                    {errorActions.map(item => (
-                      <Button key={item.label} size="xs" variant="secondary" onClick={item.run}>
-                        {item.label}
-                      </Button>
-                    ))}
-                  </>
-                ),
-              }
-            : {})}>
-          {error}
-        </InlineNotice>
-      )}
+      {notices.length > 1 ? <div className="composer-notices">{notices}</div> : notices[0]}
       {confirmation}
       {over}
-      {peers?.attempt && peers.attempt.state !== 'sending' && (
-        <InlineNotice
-          tone={peers.attempt.state === 'unknown' ? 'warn' : 'error'}
-          title={peers.attempt.state === 'unknown' ? MENTION_COPY.unknown : undefined}
-          action={
-            peers.attempt.state === 'unknown' ? (
-              <>
-                <Button size="xs" disabled={!peers.online || !peers.attempt.request.body.text} onClick={() => void sendPeer(true)}>
-                  {MENTION_COPY.retry}
-                </Button>
-                <Button size="xs" onClick={peers.abandon}>
-                  {MENTION_COPY.abandon}
-                </Button>
-              </>
-            ) : undefined
-          }>
-          {peers.attempt.reason}
-        </InlineNotice>
-      )}
       {pending !== null && !sending && (
         <div className="pending-submission" data-tint="warn" role="status">
           <div className="pending-submission-text">
@@ -954,10 +1121,10 @@ export function Composer({
       )}
       <DrawerStack className="composer-drawers">{drawers}</DrawerStack>
       {dictating && run && <VoiceRunBar run={run} />}
-      {queueEditForm ?? (
+      {inPlaceForm ?? (
         <form
           ref={commandAnchor}
-          hidden={pendingInTranscript}
+          hidden={hideFormForPending || !!sideQuestionEditor}
           className={`composer ${run ? 'is-running' : ''}`}
           data-inline={inline ? '' : undefined}
           data-variant={readOnly !== undefined ? 'read-only' : undefined}
@@ -1013,6 +1180,7 @@ export function Composer({
           {status}
         </form>
       )}
+      {sideQuestionEditor}
       {below}
       {/* The limit is not a choice: it stands at the end of the line under the input, with what the session used. */}
       {usage ? (
@@ -1038,6 +1206,7 @@ export function Composer({
 
 function FollowUpButton({
   defaultQueue,
+  held,
   sendable,
   coarse,
   tip,
@@ -1048,6 +1217,8 @@ function FollowUpButton({
   choices,
 }: {
   defaultQueue: boolean
+  /** A modifier is held: what Enter with it does, queue (`true`) or send now; the button's name stays the default. */
+  held?: boolean | undefined
   sendable: boolean
   coarse: boolean
   tip: string | undefined
@@ -1057,7 +1228,9 @@ function FollowUpButton({
   deferPointerPreview: RefObject<boolean>
   choices: { queue(): void; steer(): void } | undefined
 }) {
-  const Glyph = defaultQueue ? ListPlus : SendGlyph
+  const shownQueue = held ?? defaultQueue
+  const Glyph = shownQueue ? ListPlus : SendGlyph
+  const DefaultGlyph = defaultQueue ? ListPlus : SendGlyph
   const button = (menu?: MenuTriggerProps) => (
     <button
       {...menu}
@@ -1078,8 +1251,17 @@ function FollowUpButton({
           menu.onClick()
         } else if (menu['aria-expanded']) menu.onClick()
       }}>
-      <Glyph size={16} nonScalingStroke strokeWidth={ICON_STROKE[16]} aria-hidden="true" />
-      {defaultQueue ? COPY.queue : COPY.sendNow}
+      <span className="queue-button-face">
+        <Glyph size={16} nonScalingStroke strokeWidth={ICON_STROKE[16]} aria-hidden="true" />
+        <span className="queue-button-label">{shownQueue ? COPY.queue : COPY.sendNow}</span>
+      </span>
+      {/* The default's face keeps its room, so a held key centers the alternate face without shifting the row. */}
+      {shownQueue !== defaultQueue && (
+        <span className="queue-button-face queue-button-sizer" aria-hidden="true">
+          <DefaultGlyph size={16} nonScalingStroke strokeWidth={ICON_STROKE[16]} aria-hidden="true" />
+          <span className="queue-button-label">{defaultQueue ? COPY.queue : COPY.sendNow}</span>
+        </span>
+      )}
     </button>
   )
   if (!choices || !sendable)
@@ -1137,10 +1319,14 @@ function FollowUpButton({
  * an approval waits. While the stop is being confirmed it turns and takes no presses. When its outcome is unknown it
  * stays the square and stops again when pressed; the bar above says so, with 重试, once.
  */
-function StopButton({ run, stepBack }: { run: RunState; stepBack: boolean }) {
+function StopButton({ run, stepBack, escapeStops }: { run: RunState; stepBack: boolean; escapeStops: boolean }) {
   const cancelling = run.cancel === 'cancelling'
   return (
-    <Tooltip side="bottom" content={cancelling ? COPY.stopping : COPY.stop} shortcut={cancelling ? undefined : 'Esc Esc'} describe={false}>
+    <Tooltip
+      side="bottom"
+      content={cancelling ? COPY.stopping : COPY.stop}
+      shortcut={cancelling || !escapeStops ? undefined : 'Esc Esc'}
+      describe={false}>
       <button
         type="button"
         className="send-button stop-button"
@@ -1148,8 +1334,9 @@ function StopButton({ run, stepBack }: { run: RunState; stepBack: boolean }) {
         aria-label={COPY.stop}
         aria-disabled={cancelling || undefined}
         aria-busy={cancelling || undefined}
-        onClick={() => {
-          if (!cancelling) run.onCancel()
+        onClick={event => {
+          // The send button turns into this one as the turn starts: the second press of a double click is not a stop.
+          if (!cancelling && event.detail < 2) run.onCancel()
         }}>
         <Swap value={cancelling ? 'cancelling' : 'idle'}>
           {cancelling ? <Spinner size={14} /> : <span className="stop-glyph" aria-hidden="true" />}
@@ -1251,5 +1438,36 @@ function RunBar({ run }: { run?: RunState }) {
         </span>
       </div>
     </Collapse>
+  )
+}
+
+type ModifierState = Pick<KeyboardEvent, 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey'>
+
+const modifiers = (event: ModifierState): ModifierState => ({
+  metaKey: event.metaKey,
+  ctrlKey: event.ctrlKey,
+  altKey: event.altKey,
+  shiftKey: event.shiftKey,
+})
+
+const keyModifiers = (event: KeyboardEvent): ModifierState =>
+  event.type === 'keyup'
+    ? {
+        metaKey: event.metaKey && event.key !== 'Meta',
+        ctrlKey: event.ctrlKey && event.key !== 'Control',
+        altKey: event.altKey && event.key !== 'Alt',
+        shiftKey: event.shiftKey && event.key !== 'Shift',
+      }
+    : modifiers(event)
+
+const matchHeldFollowUp = (
+  mods: ModifierState,
+  steerChord: ShortcutChord | null,
+  queueChord: ShortcutChord | null,
+): FollowUpDefault | null => {
+  if (!(mods.metaKey || mods.ctrlKey || mods.altKey || mods.shiftKey)) return null
+  const stroke = { key: 'Enter', code: 'Enter', ...mods, typing: true }
+  return (
+    [['steer', steerChord] as const, ['queue', queueChord] as const].find(([, chord]) => shortcutChordMatches(stroke, chord))?.[0] ?? null
   )
 }

@@ -5,10 +5,13 @@ import { GitFork, RotateCcw } from 'lucide-react'
 import { splitChangeNote, type HarnessInfo, type Message } from '@latch-code/protocol'
 import { MessageContent, ReasoningContent } from '../MessageContent.tsx'
 import { KindGlyph } from '../conversation/KindGlyph.tsx'
-import { ownTextStart, reasoningSections } from '../conversation.ts'
+import { CodeSideTextQuestion } from '../conversation/CodeSideQuestions.tsx'
+import { ownTextStart, reasoningSections, type ReasoningSection } from '../conversation.ts'
 import { hostNow, parseDuration, parseTime, useTicker } from '../core/hostClock.ts'
 import { useLocale } from '../core/i18n.ts'
 import { absoluteTime, formatDuration, messageTime } from '../format.ts'
+import { useHeightTransition } from '../hooks/useHeightTransition.ts'
+import { observeSize } from '../hooks/sharedResize.ts'
 import { usePacedText } from '../hooks/usePacedText.ts'
 import { MarkTile } from './BrandTile.tsx'
 import { AgentAvatar } from '../agents/AgentAvatar.tsx'
@@ -98,19 +101,11 @@ export function ThinkingRow({
   const started = parseTime(liveTimes?.startedAt)
   // A reply can begin another visible reasoning span after its first prose.
   const reasoningStreaming = live || (streaming && started !== undefined && liveTimes?.ms === undefined)
-  const stream = useRef<HTMLDivElement>(null)
-  useStreamingLayer(stream, observeStream && reasoningStreaming && open && !frozen && !!text)
   const sections = useMemo(() => reasoningSections(text, reasoningStreaming), [text, reasoningStreaming])
   const title = live ? sections.at(-1)?.title : undefined
-  // Parsed once it has been open here, and kept from then on so folding it does not redraw it.
-  const [rich, setRich] = useState(false)
-  if (open && !rich) setRich(true)
   // Re-renders every second while the live reasoning counts up.
   useTicker(live && !frozen && started !== undefined ? 'second' : false)
   const settledMs = streaming ? parseDuration(liveTimes?.ms) : parseDuration(reasoningMs)
-  // A helper says whole seconds, as a person would: 想了 3 秒.
-  const thought =
-    settledMs === undefined ? undefined : formatDuration(person ? Math.max(1000, Math.round(settledMs / 1000) * 1000) : settledMs)
   const elapsed = live && !frozen && started !== undefined ? formatDuration(hostNow() - started, true) : undefined
   const liveWord = person ? THOUGHT_WORDS.live : COPY.thinking
   return (
@@ -125,23 +120,7 @@ export function ThinkingRow({
         <KindGlyph kind="think" />
         {/* When the answer starts the label cross-fades from the live one to the time it took. */}
         <Swap value={live ? 'live' : 'settled'} effect="fade" className="thinking-label">
-          {live ? (
-            frozen ? (
-              liveWord
-            ) : (
-              <Shimmer>{liveWord}</Shimmer>
-            )
-          ) : thought ? (
-            person ? (
-              THOUGHT_WORDS.settled(thought)
-            ) : (
-              COPY.thought(thought)
-            )
-          ) : person ? (
-            THOUGHT_WORDS.untimed
-          ) : (
-            COPY.reasoning
-          )}
+          {live ? frozen ? liveWord : <Shimmer>{liveWord}</Shimmer> : settledThoughtWords(settledMs, person)}
         </Swap>
         {title && (
           <span className="thinking-title">
@@ -160,30 +139,59 @@ export function ThinkingRow({
         onReveal={() => {
           setChoice(true)
         }}>
-        <div className="thinking-body">
-          <div ref={stream} className="thinking-scroll">
-            <div className="thinking-sections">
-              {sections.map((section, index) => (
-                <Fragment key={index}>
-                  {section.title !== undefined && (
-                    <p className="reasoning-heading">
-                      <VisibleText text={section.title} />
-                    </p>
-                  )}
-                  {section.body
-                    && (rich ? (
-                      <ReasoningContent text={section.body} streaming={reasoningStreaming && index === sections.length - 1} />
-                    ) : (
-                      <p className="reasoning-text">
-                        <VisibleText text={section.body} />
-                      </p>
-                    ))}
-                </Fragment>
-              ))}
-            </div>
-          </div>
-        </div>
+        <ThinkingBody sections={sections} open={open} streaming={reasoningStreaming} observe={observeStream && !frozen && !!text} />
       </Collapse>
+    </div>
+  )
+}
+
+/** The helper says whole seconds, as a person would: 想了 3 秒. */
+export function settledThoughtWords(ms: number | undefined, person: boolean): string {
+  const time = ms === undefined ? undefined : formatDuration(person ? Math.max(1000, Math.round(ms / 1000) * 1000) : ms)
+  if (person) return time ? THOUGHT_WORDS.settled(time) : THOUGHT_WORDS.untimed
+  return time ? COPY.thought(time) : COPY.reasoning
+}
+
+/** The same thought body in the full trace or directly behind its section header. */
+export function ThinkingBody({
+  sections,
+  open,
+  streaming,
+  observe,
+}: {
+  sections: ReasoningSection[]
+  open: boolean
+  streaming: boolean
+  observe: boolean
+}) {
+  const stream = useRef<HTMLDivElement>(null)
+  useStreamingLayer(stream, observe && streaming && open)
+  // Parsed once it has been open here, and kept from then on so folding it does not redraw it.
+  const [rich, setRich] = useState(false)
+  if (open && !rich) setRich(true)
+  return (
+    <div className="thinking-body">
+      <div ref={stream} className="thinking-scroll">
+        <div className="thinking-sections">
+          {sections.map((section, index) => (
+            <Fragment key={index}>
+              {section.title !== undefined && (
+                <p className="reasoning-heading">
+                  <VisibleText text={section.title} />
+                </p>
+              )}
+              {section.body
+                && (rich ? (
+                  <ReasoningContent text={section.body} streaming={streaming && index === sections.length - 1} />
+                ) : (
+                  <p className="reasoning-text">
+                    <VisibleText text={section.body} />
+                  </p>
+                ))}
+            </Fragment>
+          ))}
+        </div>
+      </div>
     </div>
   )
 }
@@ -191,7 +199,7 @@ export function ThinkingRow({
 /** Who answers in a conversation of 我的 Agent: the helper's face and name, which stand in for the Harness and the model. */
 export interface Speaker {
   name: string
-  avatar: AgentAvatarValue | 'general'
+  avatar: AgentAvatarValue | 'unknown'
 }
 
 /** A helper's turn opens with its face and name, and nothing of the Harness or the model that ran it. */
@@ -295,8 +303,10 @@ function EditTurnButton({ message, onEdit }: { message: Message; onEdit: (messag
 
 function UserMessage({
   message,
+  sourceText,
   coarse,
   arrived,
+  arrivedSettled = false,
   delivery,
   harness,
   voice,
@@ -304,8 +314,10 @@ function UserMessage({
   onHandoff,
 }: {
   message: Message
+  sourceText?: string | undefined
   coarse: boolean
   arrived: boolean
+  arrivedSettled?: boolean
   delivery?: string
   harness?: string
   voice?: string | undefined
@@ -316,10 +328,12 @@ function UserMessage({
   const queuedAt = parseTime(message.queuedAt)
   const [shown, setShown] = useState(false)
   const bubble = useRef<HTMLDivElement>(null)
+  const prompt = useRef<HTMLDivElement>(null)
+  const prepareBubble = useHeightTransition(bubble)
   const [tall, setTall] = useState(false)
   const [whole, setWhole] = useState(false)
   // What an undo told the engine sits in front of the words the person wrote; it is a record, not part of the bubble.
-  const { note, text } = splitChangeNote(message.text.slice(ownTextStart(message)))
+  const { note, text } = sourceText !== undefined ? { text: sourceText } : splitChangeNote(message.text.slice(ownTextStart(message)))
   // Even one plain character per line fits: the largest prose line height is 28px.
   const alwaysFits =
     text.length <= 6
@@ -332,18 +346,16 @@ function UserMessage({
     const element = bubble.current
     if (!element || alwaysFits) return
     setTall(element.scrollHeight > BUBBLE_CLAMP + 1)
-    const observer = new ResizeObserver(([entry]) => {
-      if (entry && entry.contentRect.height > 0)
-        setTall(entry.contentRect.height >= BUBBLE_CLAMP && element.scrollHeight > BUBBLE_CLAMP + 1)
+    return observeSize(element, entry => {
+      if (entry.contentRect.height > 0) setTall(entry.contentRect.height >= BUBBLE_CLAMP && element.scrollHeight > BUBBLE_CLAMP + 1)
     })
-    observer.observe(element)
-    return () => observer.disconnect()
-  }, [alwaysFits, message.text])
+  }, [alwaysFits, message.text, sourceText])
   return (
     <article
       className="message message-user"
       data-message-id={message.id}
       data-arrived={arrived ? '' : undefined}
+      data-arrived-settled={arrived && arrivedSettled ? '' : undefined}
       data-shown={shown ? '' : undefined}
       onClick={
         coarse
@@ -372,17 +384,17 @@ function UserMessage({
       {/* The Host handed the agent another conversation's messages during this turn. */}
       {message.origin === 'conversation-reference' && <p className="message-change-note">{COPY.readReference}</p>}
       <MessageAttachments attachments={message.attachments} />
-      {message.text && (
+      {(sourceText ?? message.text) && (
         <div className="user-bubble" data-clamped={!alwaysFits && tall && !whole ? '' : undefined}>
           <div className="user-bubble-text" ref={bubble}>
-            {message.forkContext && message.nativeFork && !message.forkContext.moved && (
+            {sourceText === undefined && message.forkContext && message.nativeFork && !message.forkContext.moved && (
               // The harness forked its own record: the text record was not sent, so there is none to show.
               <p className="fork-context">
                 <GitFork size={14} nonScalingStroke strokeWidth={ICON_STROKE[14]} aria-hidden="true" />
                 <VisibleText text={COPY.nativeFork(harness ?? 'Harness', message.forkContext.title, message.forkContext.turn)} />
               </p>
             )}
-            {message.forkContext && !message.nativeFork && !message.forkContext.moved && (
+            {sourceText === undefined && message.forkContext && !message.nativeFork && !message.forkContext.moved && (
               <details className="fork-context">
                 <summary>
                   <GitFork size={14} nonScalingStroke strokeWidth={ICON_STROKE[14]} aria-hidden="true" />
@@ -393,7 +405,7 @@ function UserMessage({
                 </pre>
               </details>
             )}
-            {message.importContext && (
+            {sourceText === undefined && message.importContext && (
               // A text rebuild: what went to the model with these words, folded, and named for what it is.
               <details className="fork-context">
                 <summary>
@@ -405,7 +417,7 @@ function UserMessage({
                 </pre>
               </details>
             )}
-            {message.accountSeed && !message.forkContext && !message.importContext && (
+            {sourceText === undefined && message.accountSeed && !message.forkContext && !message.importContext && (
               // An account move that could not take the agent's own session along: the Host's text record went first.
               <details className="fork-context">
                 <summary>
@@ -417,19 +429,26 @@ function UserMessage({
                 </pre>
               </details>
             )}
-            <UserText text={text} refs={message.fileRefs} />
+            <div ref={prompt} className="user-side-source">
+              {sourceText !== undefined ? <VisibleText text={text} /> : <UserText text={text} refs={message.fileRefs} />}
+            </div>
           </div>
           {!alwaysFits && tall && (
             <button
               type="button"
               className="user-bubble-more"
+              aria-expanded={whole}
               onClick={() => {
+                prepareBubble(!whole)
                 setWhole(!whole)
               }}>
               {whole ? COPY.less : COPY.more}
             </button>
           )}
         </div>
+      )}
+      {sourceText === undefined && text && (
+        <CodeSideTextQuestion kind="message" messageId={message.id} raw={message.text} source={prompt} />
       )}
       {delivery ? (
         <p className="message-delivery" role="status">
@@ -535,6 +554,7 @@ function AssistantMessage({
           <MessageContent text={text} streaming={streaming} />
         </div>
       )}
+      {message.text && <CodeSideTextQuestion kind="message" messageId={message.id} raw={message.text} source={stream} ask={!frozen} />}
     </article>
   )
 }
@@ -546,11 +566,13 @@ function AssistantMessage({
 export const MessageRow = memo(
   function MessageRow({
     message,
+    sourceText,
     streaming = false,
     observeStream = false,
     frozen = false,
     coarse = false,
     arrived = false,
+    arrivedSettled = false,
     delivery,
     harness,
     voice,
@@ -560,6 +582,8 @@ export const MessageRow = memo(
     onHandoff,
   }: {
     message: Message
+    /** The private source binding supplies text in the sender’s own words. Offsets in the local prompt do not apply. */
+    sourceText?: string | undefined
     streaming?: boolean
     observeStream?: boolean
     /** The connection is down: the caret stops saying more is coming. */
@@ -568,6 +592,8 @@ export const MessageRow = memo(
     coarse?: boolean
     /** The page saw the prompt arrive: its bubble rises in. */
     arrived?: boolean
+    /** True when `SendingMessage` already animated the rise, so `data-arrived` stays without replaying CSS keyframes. */
+    arrivedSettled?: boolean
     /** How far this prompt has got, while the agent has not answered. */
     delivery?: string
     /** The session's Harness by name, for what its first prompt says about a fork. */
@@ -588,8 +614,10 @@ export const MessageRow = memo(
       return (
         <UserMessage
           message={message}
+          sourceText={sourceText}
           coarse={coarse}
           arrived={arrived}
+          arrivedSettled={arrivedSettled}
           delivery={delivery}
           harness={harness}
           voice={voice}
@@ -601,11 +629,13 @@ export const MessageRow = memo(
     return <AssistantMessage message={message} streaming={streaming} frozen={frozen} observeStream={observeStream} />
   },
   (a, b) =>
-    a.streaming === b.streaming
+    a.sourceText === b.sourceText
+    && a.streaming === b.streaming
     && a.observeStream === b.observeStream
     && a.frozen === b.frozen
     && a.coarse === b.coarse
     && a.arrived === b.arrived
+    && a.arrivedSettled === b.arrivedSettled
     && a.delivery === b.delivery
     && a.harness === b.harness
     && a.voice === b.voice

@@ -5,6 +5,63 @@ import LatchNativeCore
 func phoneAgentsFixture(_ input: [String: Any]) throws -> [String: Any] {
     let value = try NativeJSON.decode(JSONSerialization.data(withJSONObject: input))
     let snapshot = value["snapshot"], catalog = snapshot["catalog"]
+    let general = PhoneAgents.record(snapshot, id: PhoneAgents.generalId)
+    if let row = PhoneSourceReply(value["sourceReply"], session: "topic") {
+        let draft = try row.write(.save("修改后的全文"))
+        let approve = try row.write(.approve)
+        let route = PhoneSourceReply.Write(approve)!
+        var acknowledged = value["sourceReply"].object
+        acknowledged["status"] = .string("unknown")
+        acknowledged["revision"] = .number(Double(row.revision + 1))
+        func receipt(_ id: String, _ reply: [String: NativeJSON]) -> NativeJSON {
+            .object(["requestId": .string(id), "reply": .object(reply)])
+        }
+        var other = acknowledged
+        other["sessionId"] = .string("other")
+        let indexPath = PhoneSourceReply.listPath(row.target.session)!
+        var summary = value["sourceReply"].object
+        for key in ["account", "message", "text"] { summary[key] = nil }
+        let deliveredFormats = value["deliveries"].array.map { item in
+            [PhoneSourceReply.Summary(item, session: row.target.session)?.deliveredToLark ?? false,
+             PhoneSourceReply(item, session: row.target.session)?.deliveredMarkdown ?? false]
+        }
+        let originals = value["draftTexts"].array.map { row.differingDraft($0.string) ?? "" }
+        let revoke = try row.requireReview()
+        let revokeRoute = PhoneSourceReply.Write(revoke)!
+        var after = acknowledged
+        after["policy"] = .object(["mode": .string("review"), "revision": .number(2), "audience": .string("private")])
+        return ["draftTexts": originals, "deliveredFormats": deliveredFormats, "conversations": PhoneSourceReply.conversations(value["inbox"], snapshot: snapshot).map { [$0.id, $0.title, $0.preview] },
+            "revokeAllowed": revokeRoute.permitted(revoke, in: snapshot),
+            "viewerRevoke": revokeRoute.permitted(revoke, in: value["viewer"]),
+            "revokeConfirmed": revokeRoute.confirms(receipt(revoke.requestId, after), request: revoke),
+            "stalePolicy": revokeRoute.confirms(receipt(revoke.requestId, acknowledged), request: revoke),
+            "attention": PhoneSourceReply.attention(snapshot).map(\.id),
+            "listPath": indexPath, "detailPath": row.target.path, "queryAllowed": NativeWorkspace.readable(indexPath),
+            "indexIsNotBody": PhoneSourceReply.Summary(.object(summary), session: row.target.session)?.target == row.target && PhoneSourceReply(.object(summary), session: row.target.session) == nil,
+            "withdrawn": PhoneAgents.withoutPrivate(snapshot)["sourceReplyAttention"] == .null,
+            "oldHost": PhoneSourceReply.attention(value["oldHost"]).isEmpty,
+            "elevated": route.permitted(approve, in: snapshot),
+            "viewer": route.permitted(approve, in: value["viewer"]),
+            "draft": (try NativeJSON.decode(draft.body))["text"].string ?? "",
+            "decisionPath": approve.path, "unknownAcknowledged": route.confirms(receipt(approve.requestId, acknowledged), request: approve),
+            "wrongRequest": route.confirms(receipt("wrong", acknowledged), request: approve),
+            "wrongSession": route.confirms(receipt(approve.requestId, other), request: approve)]
+    }
+    if value["delegatedProbe"].bool {
+        let source = value["sourceId"].string
+        let stopping = Set(value["stopping"].array.compactMap(\.string))
+        func rows(_ snapshot: NativeJSON, sourceId: String?) -> [PhoneDelegatedTask] {
+            PhoneHandoffs.delegatedAttention(snapshot, sourceId: sourceId) { stopping.contains($0) }
+        }
+        let tasks = rows(snapshot, sourceId: nil)
+        return [
+            "all": tasks.map { [$0.id, $0.ownerName, $0.action, $0.approval?.id ?? ""] },
+            "source": rows(snapshot, sourceId: source).map(\.id),
+            "after": rows(value["after"], sourceId: nil).map(\.id),
+            "closed": rows(PhoneAgents.withoutPrivate(snapshot), sourceId: nil).map(\.id),
+            "records": value["details"].array.map { detail in tasks.first?.approval?.record(in: detail)?["id"].string ?? "" },
+        ]
+    }
     if case let .array(receipts) = value["consultations"], let owner = value["owner"].string {
         return ["receipts": receipts.compactMap { raw -> [String: String]? in
             guard let row = PhoneAgentConsultation(raw, owner: owner) else { return nil }
@@ -123,24 +180,33 @@ func phoneAgentsFixture(_ input: [String: Any]) throws -> [String: Any] {
         },
         "topicWords": snapshot["tasks"].array.map { PhoneAgentChat.topicWords($0, frozen: false) ?? "" },
         "placeholder": PhoneAgentChat.placeholder("代码审阅"),
-        "generalChoice": { let choice = PhoneAgentChat.generalChoice(catalog); return [choice.harnessId ?? "", choice.workspaceId ?? "", choice.model?.model ?? ""] }(),
+        "generalChoice": { let choice = PhoneAgents.choice(catalog, agent: general); return [choice.harnessId ?? "", choice.workspaceId ?? "", choice.model?.model ?? ""] }(),
         "generalDefaults": value["generalCatalogs"].array.map { alternate -> [String: Any] in
-            let choice = PhoneAgentChat.generalChoice(alternate)
-            return ["harness": choice.harnessId ?? "", "block": PhoneAgentChat.generalBlocker(alternate, choice: choice, connected: true, canRun: true) ?? "",
-                "fields": (try? fieldValue(.object(PhoneAgentChat.generalFields(alternate, choice: choice, prompt: "你好")))) ?? NSNull()]
+            let choice = PhoneAgents.choice(alternate, agent: general)
+            return ["harness": choice.harnessId ?? "", "block": PhoneAgents.blocker(alternate, agent: general, choice: choice, connected: true, canRun: true) ?? "",
+                "fields": (try? fieldValue(.object(PhoneAgents.fields(alternate, agent: general, choice: choice, prompt: "你好")))) ?? NSNull()]
         },
         "generalFields": PhoneAgents.harnesses(catalog).map { harness -> Any in
             let choice = PhoneStartChoice(harnessId: harness.id, workspaceId: "latch", model: PhoneStart.models(catalog).first)
-            return (try? fieldValue(.object(PhoneAgentChat.generalFields(catalog, choice: choice, prompt: "你好")))) ?? NSNull()
+            return (try? fieldValue(.object(PhoneAgents.fields(catalog, agent: general, choice: choice, prompt: "你好")))) ?? NSNull()
         },
-        "generalBlockers": [PhoneAgentChat.generalBlocker(catalog, choice: PhoneAgentChat.generalChoice(catalog), connected: true, canRun: true) ?? "",
-            PhoneAgentChat.generalBlocker(catalog, choice: PhoneStartChoice(harnessId: "gone"), connected: true, canRun: true) ?? "",
-            PhoneAgentChat.generalBlocker(catalog, choice: PhoneAgentChat.generalChoice(catalog), connected: false, canRun: true) ?? ""],
+        "generalBlockers": [PhoneAgents.blocker(catalog, agent: general, choice: PhoneAgents.choice(catalog, agent: general), connected: true, canRun: true) ?? "",
+            PhoneAgents.blocker(catalog, agent: general, choice: PhoneStartChoice(harnessId: "gone"), connected: true, canRun: true) ?? "",
+            PhoneAgents.blocker(catalog, agent: general, choice: PhoneAgents.choice(catalog, agent: general), connected: false, canRun: true) ?? ""],
+        // Without a kept 通用 there is no record to start one from, and no row or name made up for it.
+        "withoutGeneral": { () -> [String: Any] in
+            let none = value["withoutGeneral"]
+            let record = PhoneAgents.record(none, id: PhoneAgents.generalId)
+            return ["record": record == .null, "entries": PhoneAgents.entries(none).map(\.id),
+                "fields": (try? PhoneAgents.fields(none["catalog"], agent: record, choice: PhoneAgents.choice(none["catalog"], agent: record), prompt: "你好")) == nil,
+                "owner": PhoneAgents.ownerName(none, task: .object(["id": .string("g"), "generalChat": .bool(true)])) ?? ""]
+        }(),
         "kits": agents.map { PhoneAgentChat.kitWords(catalog, agent: $0) },
         "owners": snapshot["tasks"].array.map { PhoneAgents.ownerName(snapshot, task: $0) ?? "" },
         "closedWindow": [PhoneAgents.entries(snapshot, windowOpen: false).count, PhoneAgents.automations(snapshot, id: PhoneAgents.generalId, windowOpen: false) == nil ? 0 : 1,
             PhoneAgents.withoutPrivate(snapshot)["customAgents"] == .null && PhoneAgents.withoutPrivate(snapshot)["automations"] == .null
-                && PhoneAgents.withoutPrivate(snapshot)["agentProposals"] == .null ? 0 : 1],
+                && PhoneAgents.withoutPrivate(snapshot)["agentProposals"] == .null
+                && PhoneAgents.withoutPrivate(snapshot)["pluginTopics"] == .null ? 0 : 1],
         "ownersClosed": snapshot["tasks"].array.map { PhoneAgents.ownerName(snapshot, task: $0, windowOpen: false) ?? "" },
         "automations": agents.map { PhoneAgents.automations(snapshot, id: $0["id"].string ?? "")?.compactMap { $0["name"].string } ?? [] },
         "generalAutomations": PhoneAgents.automations(snapshot, id: PhoneAgents.generalId)?.compactMap { $0["name"].string } ?? [],
@@ -282,7 +348,7 @@ private func deliveredCases() throws -> [Bool] {
         guard windowRequired else { throw NativeFailure.identityMismatch }
         _ = try await workspace.verify()
         let snapshot = try await workspace.snapshot(), catalog = snapshot["catalog"]
-        guard PhoneAgents.access(snapshot) == .ready, PhoneAgents.entries(snapshot).map(\.id) == [PhoneAgents.generalId, agentId] else { throw NativeFailure.invalidRecord }
+        guard PhoneAgents.access(snapshot) == .ready, PhoneAgents.entries(snapshot).map(\.id) == [agentId, PhoneAgents.generalId] else { throw NativeFailure.invalidRecord }
         guard let agent = snapshot["customAgents"].array.first(where: { $0["id"].string == agentId }) else { throw NativeFailure.invalidRecord }
         let choice = PhoneAgents.choice(catalog, agent: agent)
         guard PhoneAgents.blocker(catalog, agent: agent, choice: choice, connected: true, canRun: true) == nil else { throw NativeFailure.invalidRecord }
@@ -375,7 +441,8 @@ private func deliveredCases() throws -> [Bool] {
         guard staleSwitch, try await workspace.snapshot()["automations"].array.first(where: { $0["id"].string == automationId })?["enabled"].bool == false else { throw NativeFailure.invalidRecord }
         // 通用: its first message starts a conversation without a project, marked as 通用's.
         let generalStart = try NativePendingWrite(method: .post, path: "/link/api/tasks",
-            fields: PhoneAgentChat.generalFields(catalog, choice: PhoneAgentChat.generalChoice(catalog), prompt: "你好"))
+            fields: PhoneAgents.fields(catalog, agent: PhoneAgents.record(before, id: PhoneAgents.generalId),
+                choice: PhoneAgents.choice(catalog, agent: PhoneAgents.record(before, id: PhoneAgents.generalId)), prompt: "你好"))
         guard PhonePending.kind(generalStart) == .topic(owner: PhoneAgents.generalId),
               let generalSession = try await workspace.submit(generalStart)["sessionId"].string else { throw NativeFailure.invalidRecord }
         _ = try await settle(generalSession)

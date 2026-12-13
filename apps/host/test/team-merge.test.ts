@@ -235,6 +235,30 @@ describe('the check of the members’ work', () => {
     expect(mergeFresh({ ...record, members: [{ ...members[0]!, endedAt: '2026-11-28T11:00:00.000Z' }] })).toBe(false)
   })
 
+  it('tells the person whom Git left out of the check while it stands, to a device that reads them and their files', () => {
+    const record = team(members, { state: 'returned', merge })
+    const view = teamSummary(record, () => true)
+    expect(view.members.map(one => one.unchecked)).toEqual([
+      undefined,
+      undefined,
+      { reason: 'uncommitted', count: 2 },
+      { reason: 'no-branch' },
+    ])
+    expect(teamSummary(record, sessionId => sessionId !== 'ses_C').members[2]!.unchecked).toBeUndefined()
+    expect(teamSummary(record, () => true, undefined, false).members.every(one => !one.unchecked)).toBe(true)
+    // Sent more since: what the check said of it no longer holds.
+    const later = team([...members.slice(0, 2), { ...members[2]!, state: 'running', endedAt: undefined }, members[3]!], {
+      state: 'running',
+      merge,
+    })
+    expect(teamSummary(later, () => true).members.map(one => one.unchecked)).toEqual([
+      undefined,
+      undefined,
+      undefined,
+      { reason: 'no-branch' },
+    ])
+  })
+
   it('shows 「可能卡住」 only for a session the device reads', () => {
     const record = team([member('A', '前端', { state: 'running', stuck: 'failing', endedAt: undefined })], { state: 'running' })
     expect(teamSummary(record, () => true).members[0]!.stuck).toBe('failing')

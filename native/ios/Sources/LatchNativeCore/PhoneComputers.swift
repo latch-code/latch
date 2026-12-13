@@ -99,6 +99,18 @@ public enum PhoneComputers {
         case .connecting?, nil: "正在连接"
         }
     }
+    /**
+     * Why the selected computer is offline, as far as this phone can tell: no network here, or no relay and nothing on
+     * this network that answers for it. Nil when a relay exists or nothing narrower is known; the row then shows only
+     * when it was last online.
+     */
+    public static func offlineReason(networkDown: Bool, onLocalNetwork: Bool, seenNearby: Bool, hasRelay: Bool, device: String) -> String? {
+        if networkDown { return "这台 \(device) 没有联网" }
+        guard !hasRelay else { return nil }
+        if !onLocalNetwork { return "不在同一网络，也没有配置中继" }
+        if !seenNearby { return "这个网络里没找到它，也没有配置中继" }
+        return "未配置中继，只能在同一网络直连"
+    }
     /** The menu row's second line: state, then how many wait there now, or how many waited before it went away. */
     public static func menuLine(state: NativeComputerState?, lastSeen: Date?, waiting: Int) -> String {
         let words = stateWords(state, lastSeen: lastSeen)

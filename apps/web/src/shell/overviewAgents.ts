@@ -8,8 +8,8 @@ export interface ObservedAgent {
   agent: Subagent
   parent?: string | undefined
   parentId?: string | undefined
+  rootId: string
   siblingIds: readonly string[]
-  request?: Message | undefined
   approval?: Approval | undefined
 }
 
@@ -37,17 +37,18 @@ export function overviewAgents(
     team.members.map(member => ({ kind: 'session' as const, member, id: member.itemId, at: team.createdAt })),
   )
   const children: Array<OverviewAgent & ObservedAgent> = []
-  const requests = new Map(messages.filter(message => message.role === 'user').map(message => [message.id, message]))
   const pending = new Map<string, Approval>()
   for (const approval of approvals) {
     if (approval.subagentId && !pending.has(approval.subagentId)) pending.set(approval.subagentId, approval)
   }
-  function visit(rows: readonly Message[], parent?: string, parentId?: string) {
-    const peerIds = rows.filter(message => Boolean(message.subagent)).map(message => message.id)
+  function visit(rows: readonly Message[], parent?: string, parentId?: string, rootId?: string) {
+    let peerIds: string[] = []
     for (const message of rows) {
+      // Root members share a delegation turn. A user step inside a child is a follow-up from its parent.
+      if (!parentId && message.role === 'user' && !message.steered) peerIds = []
       const agent = message.subagent
       if (!agent) continue
-      const request = agent.team?.userMessageId ? requests.get(agent.team.userMessageId) : undefined
+      peerIds.push(message.id)
       // Team members are Latch's own sessions; whatever a Harness spawns itself is a subagent, marked turn or not.
       children.push({
         kind: 'subagent',
@@ -57,11 +58,11 @@ export function overviewAgents(
         agent,
         parent,
         parentId,
+        rootId: rootId ?? message.id,
         siblingIds: peerIds,
-        request,
         approval: pending.get(message.id),
       })
-      visit(agent.steps, agent.title, message.id)
+      visit(agent.steps, agent.title, message.id, rootId ?? message.id)
     }
   }
   visit(messages)

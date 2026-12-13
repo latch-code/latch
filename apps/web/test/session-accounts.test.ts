@@ -134,6 +134,93 @@ describe('the accounts an open session can run as', () => {
     expect(onAccount).not.toHaveBeenCalled()
   })
 
+  it('shows another account’s cached thinking levels immediately and chains account move + level pick', async () => {
+    const withLevels = account('codex-b', 'Codex · 工作', 'store-a', ['gpt-5.5', 'gpt-5.5-mini'], {
+      account: true,
+      catalogue: {
+        options: [
+          {
+            id: 'model',
+            name: 'Model',
+            category: 'model',
+            currentValue: 'gpt-5.5',
+            options: [
+              { value: 'gpt-5.5', name: 'GPT-5.5' },
+              { value: 'gpt-5.5-mini', name: 'GPT-5.5-MINI' },
+            ],
+          },
+          {
+            id: 'reasoning_effort',
+            name: 'Reasoning',
+            category: 'thought_level',
+            currentValue: 'medium',
+            options: [
+              { value: 'low', name: '低' },
+              { value: 'medium', name: '中' },
+              { value: 'high', name: '高' },
+            ],
+          },
+        ],
+        perModel: [
+          {
+            model: 'gpt-5.5-mini',
+            options: [
+              {
+                id: 'reasoning_effort',
+                name: 'Reasoning',
+                category: 'thought_level',
+                currentValue: 'low',
+                options: [
+                  { value: 'low', name: '低' },
+                  { value: 'medium', name: '中' },
+                ],
+              },
+            ],
+          },
+        ],
+        reportedAt: '2026-12-07T00:00:00.000Z',
+        source: 'check',
+      },
+    })
+    const onAccount = vi.fn(async () => true)
+    const onLevel = vi.fn()
+    const scoped = sessionAccountBoard(ownBoard(['gpt-5.5']), owner, [owner, withLevels], {
+      modelId: 'model',
+      routed: false,
+      blocked: undefined,
+      onAccount,
+      onLevel,
+    })
+    const miniKey = scoped.groups[1]!.options[1]!.value
+    expect(scoped.levels(miniKey)).toEqual({
+      value: 'low',
+      options: [
+        { value: 'low', label: '低' },
+        { value: 'medium', label: '中' },
+      ],
+    })
+    expect(scoped.staysOn?.(miniKey)).toBe(true)
+    scoped.onLevel(miniKey, 'medium')
+    await Promise.resolve()
+    expect(onAccount).toHaveBeenCalledWith('codex-b', 'model', 'gpt-5.5-mini')
+    expect(onLevel).toHaveBeenCalledWith('reasoning_effort', 'medium')
+
+    // A failed account move does not send the chained thinking write.
+    const refused = vi.fn(async () => false)
+    const skipped = vi.fn()
+    const failedBoard = sessionAccountBoard(ownBoard(['gpt-5.5']), owner, [owner, withLevels], {
+      modelId: 'model',
+      routed: false,
+      blocked: undefined,
+      onAccount: refused,
+      onLevel: skipped,
+    })
+    failedBoard.onLevel(failedBoard.groups[1]!.options[1]!.value, 'medium')
+    await Promise.resolve()
+    expect(refused).toHaveBeenCalledTimes(1)
+    expect(skipped).not.toHaveBeenCalled()
+  })
+
   it('leaves accounts that switch in place out of 「换到 X 继续」, and the other Harnesses in', () => {
     expect(moveTargets(catalog, summary(), owner).map(item => item.id)).toEqual(['claude-agent'])
     const fixed = testHarness('codex', { presetId: 'codex' })

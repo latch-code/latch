@@ -79,6 +79,7 @@ const COPY = defineCopy(
     modified: '已改动',
     namesOnly: { label: '只有名字', detail: '开一个会话后才有状态' },
     read: '读取',
+    readWhenReady: 'Harness 就绪后才能读取',
     reading: '正在读取…',
     readAt: (at: string, truncated: boolean) => `读取于 ${at}${truncated ? ' · 只列出一部分' : ''}`,
     reportAt: (at: string, truncated: boolean) => `会话报告于 ${at}${truncated ? ' · 只列出一部分' : ''}`,
@@ -148,6 +149,7 @@ const COPY = defineCopy(
     modified: 'Changed',
     namesOnly: { label: 'Names only', detail: 'Open a session to see status' },
     read: 'Read',
+    readWhenReady: 'Available once the Harness is ready',
     reading: 'Reading…',
     readAt: (at: string, truncated: boolean) => `Read at ${at}${truncated ? ' · Partial list' : ''}`,
     reportAt: (at: string, truncated: boolean) => `Session report at ${at}${truncated ? ' · Partial list' : ''}`,
@@ -239,6 +241,7 @@ export function HarnessMcpGroup({
                 size="xs"
                 loading={reading}
                 disabled={reading || harness.status !== 'ready'}
+                {...(!reading && harness.status !== 'ready' ? { tooltip: COPY.readWhenReady } : {})}
                 onClick={() => {
                   void read()
                 }}>

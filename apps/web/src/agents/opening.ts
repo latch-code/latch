@@ -17,7 +17,16 @@ const COPY = defineCopy(
     steps: '拆解下一步',
     stepsPrompt: '帮我把这件事拆成三个可以开始的步骤：',
     project: (name: string) => `梳理「${name}」的材料`,
+    progress: (name: string) => `看看「${name}」的进展`,
     remember: '记住一件事',
+    dispatchProject: (name: string) => `在「${name}」派一个代码会话`,
+    dispatchProjectPrompt: (name: string) => `帮我在「${name}」里拆出第一步，并派出一个独立工作树代码会话来实现：`,
+    dispatchAny: '派一个代码会话',
+    dispatchAnyPrompt: '帮我选一个项目并派出一个独立工作树代码会话，先跟我确认目标和范围：',
+    githubReview: '查看一个 PR 或 Issue',
+    githubReviewPrompt: '帮我读取这个 GitHub PR 或 Issue，先给结论，再列出最需要处理的项：',
+    webResearch: '联网调研一个问题',
+    webResearchPrompt: '帮我联网调研下面这个主题，先给结论，再附关键依据和来源链接：',
   },
   {
     scheduleLast: (name: string) => `How did “${name}” go?`,
@@ -34,7 +43,16 @@ const COPY = defineCopy(
     steps: 'Plan my next steps',
     stepsPrompt: 'Break this task down into three steps I can start today: ',
     project: (name: string) => `Summarize “${name}”`,
+    progress: (name: string) => `Progress in “${name}”`,
     remember: 'Remember something',
+    dispatchProject: (name: string) => `Start a code task in “${name}”`,
+    dispatchProjectPrompt: (name: string) => `Break down the first step in “${name}” and dispatch an isolated worktree code task for: `,
+    dispatchAny: 'Dispatch a code task',
+    dispatchAnyPrompt: 'Pick a project with me, confirm the scope, and dispatch an isolated worktree code task for: ',
+    githubReview: 'Check a PR or issue',
+    githubReviewPrompt: 'Read this GitHub PR or issue, start with a verdict, and list the top priorities: ',
+    webResearch: 'Research a topic online',
+    webResearchPrompt: 'Search public sources on the topic below, start with the recommendation, and include primary links: ',
   },
 )
 
@@ -49,7 +67,6 @@ export interface OpeningAction {
 }
 
 export interface OpeningInput {
-  general: boolean
   description: string | undefined
   /** The abilities its Harness really has here (`helperCandidates`): files, commands, memory, schedule… */
   abilities: readonly HelperAbility[]
@@ -60,6 +77,12 @@ export interface OpeningInput {
   canAutomate: boolean
   /** The name of its default project, when it has one; else it works in its own folder. */
   project: string | undefined
+  /** A question about the saved project that changed last, when its chat can look up project sessions. */
+  projectProgress?: { project: string; text: string } | undefined
+  /** Explicit capabilities turned on for this Agent. */
+  canDispatchCode?: boolean
+  canUseGitHub?: boolean
+  canSearchWeb?: boolean
 }
 
 const clip = (text: string, limit: number) => {
@@ -80,13 +103,26 @@ export function openingActions(input: OpeningInput): OpeningAction[] {
         : { id: 'schedule-next', label: COPY.scheduleNext(name), text: COPY.scheduleNextPrompt(latest.name) },
     )
   }
-  const duty = input.general
-    ? undefined
-    : input.description
-        ?.replace(/\s+/gu, ' ')
-        .trim()
-        .replace(/[。.！!？?]+$/u, '')
-  if (duty) actions.push({ id: 'duty', label: clip(duty, 24), text: COPY.dutyPrompt(duty) })
+  if (input.projectProgress)
+    actions.push({ id: 'progress', label: COPY.progress(clip(input.projectProgress.project, 12)), text: input.projectProgress.text })
+  const duty = input.description
+    ?.replace(/\s+/gu, ' ')
+    .trim()
+    .replace(/[。.！!？?]+$/u, '')
+  if (input.canDispatchCode) {
+    actions.push(
+      input.project
+        ? {
+            id: 'dispatch-code',
+            label: COPY.dispatchProject(clip(input.project, 12)),
+            text: COPY.dispatchProjectPrompt(input.project),
+          }
+        : { id: 'dispatch-code', label: COPY.dispatchAny, text: COPY.dispatchAnyPrompt },
+    )
+  }
+  if (input.canUseGitHub) actions.push({ id: 'github-read', label: COPY.githubReview, text: COPY.githubReviewPrompt })
+  if (input.canSearchWeb) actions.push({ id: 'web-research', label: COPY.webResearch, text: COPY.webResearchPrompt })
+  if (duty) actions.push({ id: 'duty', label: clip(duty, 18), text: COPY.dutyPrompt(duty) })
   else actions.push({ id: 'summarize', label: COPY.summarize, text: COPY.summarizePrompt })
   if (input.mode !== 'chat' && can('files') && input.project)
     actions.push({ id: 'folder', label: COPY.project(clip(input.project, 12)), text: COPY.projectPrompt(input.project) })

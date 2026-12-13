@@ -21,10 +21,12 @@ export interface TerminalLogin {
   env: Record<string, string>
 }
 
-/** What the harness last pushed about its login. `label`: its own words for the kind of credential, such as a plan. */
+/** What the harness last said about its login. `label`: its own words for the kind of credential, such as a plan. */
 export interface ReportedLogin {
   status: LoginStatus
   label?: string
+  /** Observed from a session or catalogue read on its own login, for a harness with no status command. */
+  observed?: true
 }
 
 const MAX_METHODS = 8
@@ -93,6 +95,7 @@ export function reportedLogin(params: unknown): ReportedLogin | undefined {
 export class AuthFacts {
   private advertised?: { path: string; logins: TerminalLogin[]; logout: boolean }
   private readonly reports = new Map<object, ReportedLogin & { at: number }>()
+  private observedLogin?: { status: 'authenticated' | 'unauthenticated'; observed: true }
   private clock = 0
 
   /** From a handshake of the program at `path`. */
@@ -122,6 +125,26 @@ export class AuthFacts {
 
   forgetReports(): void {
     this.reports.clear()
+    delete this.observedLogin
+  }
+
+  /** Observed from a session or catalogue read on this definition's own login (uncheckable harnesses). */
+  observe(status: 'authenticated' | 'unauthenticated'): boolean {
+    if (this.observedLogin?.status === status) return false
+    this.observedLogin = { status, observed: true }
+    return true
+  }
+
+  /** Clears what a session or catalogue read observed, e.g. when a login terminal opens or ends. */
+  forgetObserved(): boolean {
+    if (!this.observedLogin) return false
+    delete this.observedLogin
+    return true
+  }
+
+  /** The last observed login verdict for a harness that cannot be checked directly. */
+  observed(): ReportedLogin | undefined {
+    return this.observedLogin && { ...this.observedLogin }
   }
 
   /** The newest report of a process still running. */

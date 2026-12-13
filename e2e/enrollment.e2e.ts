@@ -399,7 +399,7 @@ describe('device enrollment in the browser', () => {
     const testHost = await host({ presenceMode: 'unavailable' })
     const page = await (await context()).newPage()
     await page.goto((await testHost.invite(undefined, 'loopback-tcp')).url)
-    await page.getByText(/^Mac 现在不能确认：.*要等它能确认后才能连接/).waitFor()
+    await page.getByText(/^Latch 现在不能确认：.*要等它能确认后才能连接/).waitFor()
     // Offline codes work only in the desktop app; submitting here would only use the invitation up.
     expect(await page.getByLabel('离线连接码', { exact: true }).count()).toBe(0)
     expect(await page.getByRole('button', { name: '使用离线连接码', exact: true }).count()).toBe(0)

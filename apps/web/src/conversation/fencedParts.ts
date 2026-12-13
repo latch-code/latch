@@ -14,16 +14,21 @@ export function fencedParts(text: string): TextPart[] {
     offset += line.length + 1
     return from
   })
+  // Precompute the widest closing-only backtick run at or after each line so unclosed fences skip in O(1),
+  // keeping total work strictly O(N) even on thousands of unclosed fence lines.
+  const closingLen = lines.map(line => {
+    const end = line.trimEnd()
+    return end.length >= 3 && /^`+$/u.test(end) ? end.length : 0
+  })
+  const maxClosingFrom = new Array<number>(lines.length + 1).fill(0)
+  for (let i = lines.length - 1; i >= 0; i--) maxClosingFrom[i] = Math.max(closingLen[i]!, maxClosingFrom[i + 1]!)
   const parts: TextPart[] = []
   let plainStart = 0
   for (let index = 0; index < lines.length; index++) {
     const fence = /^(`{3,})[^`]*$/u.exec(lines[index]!)?.[1]
-    if (!fence) continue
+    if (!fence || maxClosingFrom[index + 1]! < fence.length) continue
     let close = index + 1
-    for (; close < lines.length; close++) {
-      const end = lines[close]!.trimEnd()
-      if (end.length >= fence.length && /^`+$/u.test(end)) break
-    }
+    while (close < lines.length && closingLen[close]! < fence.length) close++
     if (close === lines.length) continue
     if (plainStart < index) parts.push({ kind: 'text', text: lines.slice(plainStart, index).join('\n'), from: starts[plainStart]! })
     parts.push({ kind: 'code', text: lines.slice(index + 1, close).join('\n'), from: starts[index + 1]! })

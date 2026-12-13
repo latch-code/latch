@@ -282,6 +282,11 @@ export interface SessionDefaults {
   gatewayUnavailable?: true
   /** The engine and model were set on the Host computer as where every new session starts, not only a first-use fallback. */
   pinned?: true
+  /**
+   * The Harness pinned on the Host computer while it or its model cannot start: the pin is kept but not applied, so
+   * `harnessId` is the fallback and new sessions start from each device's own last choice until it can.
+   */
+  pinnedUnavailable?: string
 }
 
 /**
@@ -367,6 +372,18 @@ export interface ProviderSettings {
   unusable?: { reason: 'key-missing' | 'offer-stopped' | 'offer-moved'; baseURL?: string }
 }
 
+/** Approval trust level a person chose for one tool of a third-party plugin. Absent / `ask` keeps the R2 fallback. */
+export type PluginToolTrust = 'ask' | 'session' | 'auto'
+
+/** One tool of a third-party plugin (or a saved trust entry for one no longer registered), for 设置 › 插件. */
+export interface PluginToolTrustItem {
+  name: string
+  title?: string
+  description?: string
+  trust: PluginToolTrust
+  registered: boolean
+}
+
 export interface PluginInfo {
   id: string
   name: string
@@ -386,4 +403,6 @@ export interface PluginInfo {
   settings?: true
   /** It declares services the Host runs (`GET /plugins/:id/services`). */
   services?: true
+  /** Non-built-in plugin exposing tools or saved tool-approval trust (`GET /plugins/:id/tool-trust`). */
+  toolTrust?: true
 }

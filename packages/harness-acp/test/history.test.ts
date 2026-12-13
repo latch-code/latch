@@ -23,8 +23,10 @@ import {
   type AcpAgentOptions,
   type AgentRecord,
 } from '../src/index.ts'
-import { adoptedMessages, CAPTURE_MESSAGES } from '../src/history.ts'
+import { adoptedMessages, CAPTURE_MESSAGES, LIST_MAX } from '../src/history.ts'
 import { sessionList } from '../src/protocol.ts'
+import * as stores from '../src/store.ts'
+import { storedState, storedText } from './helpers/stored.ts'
 
 const FAST: AcpAgentOptions = { cancelGraceMs: 300, stopGraceMs: 200, restartDelayMs: 0, requestTimeoutMs: 5_000, log: () => {} }
 const CODEX = {
@@ -254,6 +256,20 @@ describe('bringing in an earlier session of the agent', () => {
     expect(existsSync(start.cwd!)).toBe(false)
   })
 
+  it('reports a cut inside the last page even when the agent returns no further cursor', async () => {
+    const test = await fixture({ FAKE_ACP_LIST_PAGE: '1000' })
+    const bridge = await test.open()
+    const rows = Array.from({ length: LIST_MAX }, (_, i) => ({ sessionId: 's' + i, cwd: test.main, updates: [] }))
+    await writeFakeHistory(test.root, rows)
+    const full = await bridge.listExternalSessions!()
+    expect(full.sessions).toHaveLength(LIST_MAX)
+    expect(full.truncated).toBe(false)
+    await writeFakeHistory(test.root, [...rows, { sessionId: 'extra', cwd: test.main, updates: [] }])
+    const cut = await bridge.listExternalSessions!()
+    expect(cut.sessions).toEqual(full.sessions)
+    expect(cut.truncated).toBe(true)
+  })
+
   it('binds before loading and keeps the replay: text and tools, output redacted, no thinking, nothing prompted', async () => {
     const test = await fixture()
     const bridge = await test.open()
@@ -391,9 +407,8 @@ describe('bringing in an earlier session of the agent', () => {
     // A new context opens a session Latch owns; removing deletes that one only.
     await bridge.prompt(sessionId, 'echo fresh', `request-${randomUUID()}`, { freshContext: true })
     await settled(bridge, sessionId)
-    const fresh = (
-      JSON.parse(await readFile(join(test.dataDir, 'acp.json'), 'utf8')) as { tasks: Record<string, { acp: { acpSessionId: string } }> }
-    ).tasks[sessionId]!.acp.acpSessionId
+    const fresh = ((await storedState(test.dataDir)) as { tasks: Record<string, { acp: { acpSessionId: string } }> }).tasks[sessionId]!.acp
+      .acpSessionId
     expect(fresh).not.toBe('ext-main')
     await bridge.remove!(sessionId)
     await vi.waitFor(async () => expect(received(await test.log(), 'session/delete').length).toBeGreaterThan(0))
@@ -419,14 +434,62 @@ describe('bringing in an earlier session of the agent', () => {
     expect(await readdir(test.tmpRoot)).toEqual([])
   })
 
+  it.each(['native', 'text'])('keeps a %s import out of notifications and reads until the first write finishes', async mode => {
+    const test = await fixture()
+    const factory = vi.spyOn(stores, 'createAcpStore')
+    const bridge = await test.open()
+    const result = factory.mock.results[0]
+    factory.mockRestore()
+    if (result?.type !== 'return') throw new Error('store not created')
+    const store = result.value
+    const { launchHash } = await bridge.launchPreview!({ cwd: test.main })
+    const notify = vi.fn()
+    const unsubscribe = bridge.subscribe(notify)
+    let resume!: () => void
+    const writing = new Promise<void>(resolve => (resume = resolve))
+    let id: string | undefined
+    const write = store.write.bind(store)
+    const spy = vi.spyOn(store, 'write').mockImplementation(async (state, changes) => {
+      const task = Object.keys(state.tasks)[0]
+      if (task) {
+        id = task
+        await writing
+      }
+      return write(state, changes)
+    })
+    const creating =
+      mode === 'native'
+        ? bridge.adoptExternalSession!({ ...test.place('ext-main'), sessionId: newId(), title: 'Test' })
+        : bridge.createTask({ prompt: '', seed: 'History', requestId: newId(), cwd: test.main, expectedLaunchHash: launchHash })
+    try {
+      await vi.waitFor(() => expect(id).toBeDefined(), { timeout: 5_000 })
+      expect(notify).not.toHaveBeenCalledWith(id)
+      expect(await bridge.listTasks()).toEqual([])
+      expect(await bridge.taskSummary!(id!)).toBeUndefined()
+      await expect(bridge.detail(id!)).rejects.toMatchObject({ code: 'task-not-found' })
+    } finally {
+      resume()
+      spy.mockRestore()
+    }
+    expect((await creating).sessionId).toBe(id)
+    expect(notify).toHaveBeenCalledWith(id)
+    unsubscribe()
+    expect((await bridge.listTasks()).map(task => task.id)).toEqual([id])
+  })
+
   it('records a seeded start with no turn and sends the seed only with the person’s first message', async () => {
     const test = await fixture()
     const bridge = await test.open()
     const { launchHash } = await bridge.launchPreview!({ cwd: test.main })
     const requestId = `request-${randomUUID()}`
-    const start = { prompt: '', seed: 'SEED TEXT\n\n', requestId, cwd: test.main, expectedLaunchHash: launchHash }
+    const beforeSeededStart = vi.fn(async (id: string) => {
+      expect(await bridge.taskSummary!(id)).toBeUndefined()
+      expect((await bridge.listTasks()).some(task => task.id === id)).toBe(false)
+    })
+    const start = { prompt: '', seed: 'SEED TEXT\n\n', requestId, cwd: test.main, expectedLaunchHash: launchHash, beforeSeededStart }
     const { sessionId } = await bridge.createTask(start)
     expect((await bridge.createTask(start)).sessionId).toBe(sessionId)
+    expect(beforeSeededStart).toHaveBeenCalledExactlyOnceWith(sessionId)
     const waiting = await bridge.detail(sessionId)
     expect(waiting.summary.status).toBe('idle')
     expect(waiting.messages).toEqual([])
@@ -454,7 +517,7 @@ describe('bringing in an earlier session of the agent', () => {
     const sessionId = newId()
     const web = join(test.main, 'packages', 'web')
     await bridge.adoptExternalSession!({ ...test.place('ext-link', join(test.main, 'link')), sessionId, title: 'Through a link' })
-    const stored = JSON.parse(await readFile(join(test.dataDir, 'acp.json'), 'utf8')) as {
+    const stored = (await storedState(test.dataDir)) as {
       tasks: Record<string, { summary: { cwd: string }; acp: { cwd: string; imported: { cwd: string } } }>
     }
     expect(stored.tasks[sessionId]!.acp).toMatchObject({ cwd: web, imported: { cwd: web } })
@@ -505,7 +568,7 @@ describe('bringing in an earlier session of the agent', () => {
     const sessionId = newId()
     await bridge.adoptExternalSession!({ ...test.place('ext-split'), sessionId, loadId: load.loadId, title: 'Split key' })
     expect(JSON.stringify((await bridge.detail(sessionId)).messages)).not.toContain(secret.slice(14))
-    expect(await readFile(join(test.dataDir, 'acp.json'), 'utf8')).not.toContain(secret.slice(14))
+    expect(await storedText(test.dataDir)).not.toContain(secret.slice(14))
   })
 
   it('counts a tool call’s diffs in what a session keeps', () => {
@@ -663,9 +726,8 @@ describe('bringing in an earlier OpenCode session', () => {
     await bridge.adoptExternalSession!({ ...test.place('ext-main'), sessionId, loadId: load.loadId, title: 'Fix the login bug' })
     await bridge.prompt(sessionId, 'echo fresh', `request-${randomUUID()}`, { freshContext: true })
     await settled(bridge, sessionId)
-    const fresh = (
-      JSON.parse(await readFile(join(test.dataDir, 'acp.json'), 'utf8')) as { tasks: Record<string, { acp: { acpSessionId: string } }> }
-    ).tasks[sessionId]!.acp.acpSessionId
+    const fresh = ((await storedState(test.dataDir)) as { tasks: Record<string, { acp: { acpSessionId: string } }> }).tasks[sessionId]!.acp
+      .acpSessionId
     await bridge.remove!(sessionId)
     await vi.waitFor(async () => expect(received(await test.log(), '_x.ai/session/delete').length).toBeGreaterThan(0))
     await bridge.close()
@@ -730,9 +792,8 @@ describe('bringing in an earlier OpenCode session', () => {
     await bridge.adoptExternalSession!({ ...test.place(importedUuid), sessionId: keptTask, loadId: load.loadId, title: 'Kept' })
     await bridge.prompt(keptTask, 'echo fresh', `request-${randomUUID()}`, { freshContext: true })
     await settled(bridge, keptTask)
-    const freshUuid = (
-      JSON.parse(await readFile(join(test.dataDir, 'acp.json'), 'utf8')) as { tasks: Record<string, { acp: { acpSessionId: string } }> }
-    ).tasks[keptTask]!.acp.acpSessionId
+    const freshUuid = ((await storedState(test.dataDir)) as { tasks: Record<string, { acp: { acpSessionId: string } }> }).tasks[keptTask]!
+      .acp.acpSessionId
     await bridge.remove!(keptTask)
     await vi.waitFor(async () => expect(await readFile(cleaned, 'utf8')).toContain(`conversations clean --yes ${freshUuid}|true`))
     expect(await readFile(cleaned, 'utf8')).not.toContain(importedUuid)

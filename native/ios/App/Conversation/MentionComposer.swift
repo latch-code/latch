@@ -32,8 +32,11 @@ struct MentionContext: Equatable {
     @Published fileprivate var picks: [PhoneFileMatches.Hit] = []
     fileprivate var pickedIn: MentionContext?
 
+    func clearSearch() {
+        loaded = nil; dismissed = nil; highlighted = nil; previousToken = nil
+    }
     func clear() {
-        loaded = nil; dismissed = nil; highlighted = nil; previousToken = nil; picks = []; pickedIn = nil
+        clearSearch(); picks = []; pickedIn = nil
     }
 }
 
@@ -52,6 +55,11 @@ struct MentionContext: Equatable {
         let select: (PhoneAgentEntry) -> Void
     }
     var personal: Personal?
+    struct Consultation {
+        let targets: [NativeJSON]
+        let select: (String) -> Void
+    }
+    var consultation: Consultation?
     var handlesToken: Bool { search != nil }
 
     static func project(_ choice: PhoneStartChoice) -> PhoneMentionScope? {
@@ -59,10 +67,18 @@ struct MentionContext: Equatable {
         return .project(workspace: project, harness: harness)
     }
 
+    private var mentionStoreKey: String { context.owner ?? "\u{0}new" }
     var references: [PhoneFileMatches.Hit] {
-        guard state.pickedIn == context else { return [] }
         let draft = sourceText ?? text.wrappedValue
-        return state.picks.filter { PhoneFileMentionToken.contains(root: $0.root, path: $0.path, in: draft) }
+        let stored: [PhoneFileMatches.Hit]
+        if let entry = model.heldMentions[mentionStoreKey], entry.context == context {
+            stored = entry.picks
+        } else if state.pickedIn == context {
+            stored = state.picks
+        } else {
+            return []
+        }
+        return stored.filter { PhoneFileMentionToken.contains(root: $0.root, path: $0.path, in: draft) }
     }
     private var current: Bool {
         context == MentionContext(model, scope: context.scope, owner: context.owner)
@@ -88,7 +104,7 @@ struct MentionContext: Equatable {
               let token = PhoneFileMentionToken.active(in: text.wrappedValue, selection: editor.selection, continuing: state.previousToken), current else { return nil }
         if case let .session(id) = scope, model.sessionId != id { return nil }
         let team = team?.teamId
-        guard team != nil || scope.supported(in: model.snapshot) else { return nil }
+        guard team != nil || consultation?.targets.isEmpty == false || scope.supported(in: model.snapshot) else { return nil }
         return .init(context: context, reading: model.contentGeneration, transport: model.installedTransport, team: team, token: token)
     }
     fileprivate var openSearch: MentionState.Search? {
@@ -105,7 +121,12 @@ struct MentionContext: Equatable {
         let members = team?.matching(search.token.query).map(MentionOption.member) ?? []
         let picked = references
         let agents = personal?.entries.map { MentionOption.agent($0, blocked: personal?.blocked) } ?? []
-        return agents + members + (page(search)?.files ?? []).map { file in
+        let consultants = (consultation?.targets ?? []).compactMap { target -> MentionOption? in
+            guard let id = target["id"].string, let name = target["name"].string,
+                  search.token.query.isEmpty || name.localizedCaseInsensitiveContains(search.token.query) else { return nil }
+            return .consultant(id, name)
+        }
+        return consultants + agents + members + (page(search)?.files ?? []).map { file in
             .file(file, limited: picked.count >= 32 && !picked.contains(where: { $0.id == file.id }))
         }
     }
@@ -116,22 +137,32 @@ struct MentionContext: Equatable {
     fileprivate func choose(_ option: MentionOption, search: MentionState.Search) {
         guard openSearch == search, let row = options(search).first(where: { $0.id == option.id }), !row.disabled else { return }
         let edit: (text: String, selection: NSRange)?
+        var chosenConsultant: String?
         switch row {
         case let .agent(entry, _):
             personal?.select(entry)
             return
+        case let .consultant(id, _):
+            let length = search.token.query.utf16.count + 1, start = editor.selection.location - length
+            guard start >= 0 else { return }
+            edit = ((text.wrappedValue as NSString).replacingCharacters(in: NSRange(location: start, length: length), with: ""),
+                    NSRange(location: start, length: 0))
+            chosenConsultant = id
         case let .member(member):
             edit = search.token.inserting(marker: member.token, in: text.wrappedValue, selection: editor.selection)
         case let .file(file, _):
             edit = search.token.inserting(root: file.root, path: file.path, in: text.wrappedValue, selection: editor.selection)
             guard edit != nil else { return }
             let kept = references.filter { $0.id != file.id }
-            state.pickedIn = context; state.picks = kept + [file]
+            let updated = kept + [file]
+            state.pickedIn = context; state.picks = updated
+            model.heldMentions[mentionStoreKey] = (context, updated)
         }
         guard let edit else { return }
         text.wrappedValue = edit.text
         editor.selection = edit.selection
         editor.selectionRequest = EditorSelectionRequest(text: edit.text, range: edit.selection)
+        if let chosenConsultant { consultation?.select(chosenConsultant) }
     }
     var isOpen: Bool { openSearch != nil }
     private func waiting(for search: MentionState.Search) -> Bool {
@@ -161,17 +192,18 @@ struct MentionContext: Equatable {
 }
 
 private enum MentionOption: Identifiable {
-    enum ID: Hashable { case agent(String), member(String), file(Data) }
+    enum ID: Hashable { case agent(String), consultant(String), member(String), file(Data) }
     case agent(PhoneAgentEntry, blocked: String?)
+    case consultant(String, String)
     case member(PhoneMemberMentions.Member)
     case file(PhoneFileMatches.Hit, limited: Bool)
     var id: ID {
-        switch self { case let .agent(entry, _): .agent(entry.id); case let .member(member): .member(member.id); case let .file(file, _): .file(file.id) }
+        switch self { case let .agent(entry, _): .agent(entry.id); case let .consultant(id, _): .consultant(id); case let .member(member): .member(member.id); case let .file(file, _): .file(file.id) }
     }
     var disabled: Bool {
-        switch self { case let .agent(entry, blocked): !entry.available || blocked != nil; case let .member(member): member.disabled != nil; case let .file(_, limited): limited }
+        switch self { case let .agent(entry, blocked): !entry.available || blocked != nil; case .consultant: false; case let .member(member): member.disabled != nil; case let .file(_, limited): limited }
     }
-    var isAgent: Bool { if case .agent = self { return true }; return false }
+    var isAgent: Bool { switch self { case .agent, .consultant: true; default: false } }
     var isMember: Bool { if case .member = self { return true }; return false }
 }
 
@@ -187,13 +219,16 @@ struct MentionSuggestions: View {
                     .task(id: search) { await load(search) }
                     .id(retry)
                     .accessibilityElement(children: .contain)
-                    .accessibilityLabel(input.personal != nil ? "选择协作 Agent 或引用" : search.team == nil ? "引用项目文件" : "提到成员或文件")
+                    .accessibilityLabel(input.consultation != nil ? "问助手或引用" : input.personal != nil ? "选择协作 Agent 或引用" : search.team == nil ? "引用项目文件" : "提到成员或文件")
             }
         }
         .onChange(of: input.search) { _, now in
             input.state.previousToken = now?.token
             if input.state.dismissed != now { input.state.dismissed = nil }
-            if input.state.loaded?.search != now { input.state.loaded = nil; input.state.highlighted = nil }
+            // Keep prior results visible (SWR) across keystrokes in the same scope so the dropdown never collapses to 44pt per character.
+            if now == nil || input.state.loaded?.search.context != now?.context {
+                input.state.loaded = nil; input.state.highlighted = nil
+            }
         }
     }
 
@@ -210,10 +245,13 @@ struct MentionSuggestions: View {
         }
     }
     private func notice(_ search: MentionState.Search, choices: [MentionOption]) -> String? {
-        if !input.offersFiles { return choices.isEmpty ? "没有匹配的成员" : nil }
+        if !input.offersFiles {
+            return choices.isEmpty ? (input.consultation != nil ? "没有匹配的 Agent 或成员" : "没有匹配的成员") : nil
+        }
         if !input.canReadFiles { return choices.isEmpty ? "这台设备看不到项目文件。可在 Mac 的「设置 › 设备」中开启权限。" : nil }
         if search.token.query.utf16.count > 512 { return "请缩短搜索词" }
-        guard let loaded = input.state.loaded, loaded.search == search else { return "正在查找文件…" }
+        guard let loaded = input.state.loaded else { return "正在查找文件…" }
+        if loaded.search != search { return choices.isEmpty ? "正在查找文件…" : nil }
         if case .failed = loaded.result { return "暂时无法搜索项目文件" }
         if input.references.count >= 32 { return "每条消息最多引用 32 个文件" }
         if input.page(search)?.truncated == true { return "继续输入可缩小范围" }
@@ -230,7 +268,7 @@ struct MentionSuggestions: View {
         return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    if !agents.isEmpty { header("选择协作 Agent") }
+                    if !agents.isEmpty { header(input.consultation != nil ? "问助手" : "选择协作 Agent") }
                     ForEach(agents) { row($0, search: search, active: active) }
                     if !members.isEmpty { header("成员") }
                     ForEach(members) { row($0, search: search, active: active) }
@@ -264,6 +302,9 @@ struct MentionSuggestions: View {
                 case let .agent(entry, blocked):
                     AgentFace(avatar: entry.avatar, size: 28, face: entry.face)
                     title(entry.name, detail: blocked ?? (entry.available ? entry.duty : "不可用"))
+                case let .consultant(_, name):
+                    Image(systemName: "bubble.left").foregroundStyle(PhoneTheme.muted).accessibilityHidden(true)
+                    title("@" + name, detail: "")
                 case let .member(member):
                     EngineTile(mark: input.model.engineMark(member.harnessId), size: 18)
                     title(member.name, detail: member.disabled ?? (member.title == member.name ? input.model.engineName(member.harnessId) : member.title))
@@ -281,7 +322,7 @@ struct MentionSuggestions: View {
     }
     private func title(_ name: String, detail: String, file: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(PhoneConversation.visible(name)).font(.system(size: 14, design: file ? .monospaced : .default))
+            Text(PhoneConversation.visible(name)).scaledFont(14, design: file ? .monospaced : .default)
             if !detail.isEmpty { Text(PhoneConversation.visible(detail)).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
         }.lineLimit(1).truncationMode(.middle)
     }

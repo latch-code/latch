@@ -1,9 +1,10 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   containsSecret,
   NPM_OFFICIAL_PLUGIN_REGISTRY,
   pluginNpmRegistryAvailable as registryAvailable,
   pluginNpmRegistryDisabled as registryDisabled,
+  type PluginCatalogUpdateStatus,
   type PluginNpmPreview,
   type PluginNpmStage,
   type PluginNpmRegistrySettings,
@@ -17,6 +18,7 @@ import { VisibleText } from '../components/VisibleText.tsx'
 import { api, ApiError, inlineError, newRequestId, type ApiOptions } from '../core/api.ts'
 import { withConfirmation } from '../core/confirmations.ts'
 import { defineCopy } from '../core/i18n.ts'
+import { beforeHan, hereComputer } from '../core/securityCopy.ts'
 import { Loading, SettingsFold, SettingsGroup, SettingsRow } from '../settings/common.tsx'
 import { isPluginPackageReview, PluginRiskFacts, PluginSourceText } from '../settings/PluginMutationReview.tsx'
 import { downloadPluginBundle, pendingPluginChange } from '../settings/pluginAssets.ts'
@@ -45,7 +47,7 @@ const COPY = defineCopy(
     findHint:
       '例如 @team/plugin@1.2.3、https://git.example.com/team/plugins.git、git@git.example.com:team/plugins.git 或 ~/Projects/plugins。',
     npmFindHint: '例如 @team/plugin@1.2.3。省略版本时查找最新稳定版。',
-    inputInvalid: '输入 npm 包名、Git 仓库的 HTTPS 或 SSH 地址，或这台 Mac 上的绝对路径。',
+    inputInvalid: () => `输入 npm 包名、Git 仓库的 HTTPS 或 SSH 地址，或${hereComputer()}上的绝对路径。`,
     inputNpmInvalid: '输入 npm 包名，可在包名后加确切版本。',
     npmUnavailable: '当前工作台无法从 npm 添加插件。',
     configure: '配置 npm 源',
@@ -81,7 +83,7 @@ const COPY = defineCopy(
     replaces: (version: string, name: string) =>
       `用 npm 上的 ${name} ${version} 替换当前草稿会丢弃这份草稿的本地修改。已经应用的版本会继续使用。`,
     switchSource: '切换回下载此插件时使用的 npm 源，即可检查更新。',
-    conflict: '这台 Mac 上的另一份插件已使用此标识。',
+    conflict: () => `${beforeHan(hereComputer())}上的另一份插件已使用此标识。`,
     active: '已启用',
     earlierActive: '较早版本仍在使用',
     disabled: '已停用',
@@ -90,9 +92,10 @@ const COPY = defineCopy(
     preview: '版本预览',
     identity: '安装标识',
     digest: '仓库提供的包摘要',
-    savedVersion: '这台 Mac 上保存的版本',
+    savedVersion: () => `${beforeHan(hereComputer())}上保存的版本`,
     install: '审阅并安装',
     stageUpdate: '审阅更新',
+    reviewRelease: (version: string) => `审阅 v${version} 更新`,
     reviewLocal: '查看已有插件',
     unknown: '暂时不知道这次操作是否完成。可重试同一请求。',
     retrySame: '重试同一请求',
@@ -106,7 +109,7 @@ const COPY = defineCopy(
     findHint:
       'For example, @team/plugin@1.2.3, https://git.example.com/team/plugins.git, git@git.example.com:team/plugins.git, or ~/Projects/plugins.',
     npmFindHint: 'For example, @team/plugin@1.2.3. Omit the version for the latest stable release.',
-    inputInvalid: 'Enter an npm package name, a Git repository HTTPS or SSH address, or an absolute path on this Mac.',
+    inputInvalid: () => `Enter an npm package name, a Git repository HTTPS or SSH address, or an absolute path on ${hereComputer()}.`,
     inputNpmInvalid: 'Enter an npm package name. You can append an exact version.',
     npmUnavailable: 'This workbench can’t add plugins from npm.',
     configure: 'Configure npm registry',
@@ -142,7 +145,7 @@ const COPY = defineCopy(
     replaces: (version: string, name: string) =>
       `Replacing the draft with ${name} ${version} from npm discards its local edits. The applied version stays active.`,
     switchSource: 'Switch back to the registry this plugin was downloaded from to check for updates.',
-    conflict: 'Another local plugin already uses this ID.',
+    conflict: () => 'Another local plugin already uses this ID.',
     active: 'Enabled',
     earlierActive: 'Earlier version is still active',
     disabled: 'Disabled',
@@ -151,15 +154,31 @@ const COPY = defineCopy(
     preview: 'Version preview',
     identity: 'Plugin ID',
     digest: 'Registry package digest',
-    savedVersion: 'Version saved on this Mac',
+    savedVersion: () => `Version saved on ${hereComputer()}`,
     install: 'Review and install',
     stageUpdate: 'Review update',
+    reviewRelease: (version: string) => `Review v${version} update`,
     reviewLocal: 'View local plugin',
     unknown: 'The outcome is unknown. You can retry the same request.',
     retrySame: 'Retry same request',
   },
 )
 
+export interface InstalledPluginUpdateControl {
+  status?: PluginCatalogUpdateStatus | undefined
+  version?: string | undefined
+  error?: string | undefined
+  actions: ReactNode
+}
+
+interface NpmUpdateCheck {
+  registry: string
+  revision: string
+  status: 'available' | 'current' | 'failed'
+  version?: string
+  preview?: PluginNpmPreview
+  error?: string
+}
 interface Lookup {
   name: string
   registry: string
@@ -283,10 +302,12 @@ export function usePluginAddMarketplace({
   const needle = pluginAddInput(searchText)
   const [preview, setPreview] = useState<{ value: PluginNpmPreview; lookup: Lookup } | null>(null)
   const [lastLookup, setLastLookup] = useState<Lookup | null>(null)
-  const [checkedUpdates, setCheckedUpdates] = useState<Record<string, { registry: string; revision: string; version: string }>>({})
+  const [checkedUpdates, setCheckedUpdates] = useState<Record<string, NpmUpdateCheck>>({})
   const [loading, setLoading] = useState(false)
+  const [checkingId, setCheckingId] = useState<string | null>(null)
   const [lookupError, setLookupError] = useState('')
   const [stageBusy, setStageBusy] = useState(false)
+  const [stagingId, setStagingId] = useState<string | null>(null)
   const [stagePending, setStagePending] = useMarketReceipt(stageKey, editable && npmEnabled, validStage)
   const [stageError, setStageError] = useState('')
   const [replacement, setReplacement] = useState<PluginNpmStage | null>(null)
@@ -296,7 +317,7 @@ export function usePluginAddMarketplace({
   const heading = useRef<HTMLHeadingElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
   const registryTrigger = useRef('configure')
-  const afterRegistry = useRef<Lookup>(undefined)
+  const afterRegistry = useRef<{ lookup: Lookup; inline: boolean }>(undefined)
   const list = active ? (installedView ? 'installed' : 'add') : null
   const currentList = useRef(list)
   useLayoutEffect(() => {
@@ -313,6 +334,8 @@ export function usePluginAddMarketplace({
     storageKey: storageKey + ':external-stage',
     onStage: reviewSaved,
   })
+  const externalClear = useRef(external.clear)
+  externalClear.current = external.clear
   const view = configuring ? 'registry' : preview ? 'preview' : 'browse'
   const lastView = useRef(view)
   const previewRequest = useRef<AbortController | null>(null)
@@ -322,17 +345,21 @@ export function usePluginAddMarketplace({
     if (previousInstalledView.current === installedView) return
     previousInstalledView.current = installedView
     previewRequest.current?.abort()
-    external.clear()
+    externalClear.current()
     setPreview(null)
     setLastLookup(null)
     setLoading(false)
+    setCheckingId(null)
     setLookupError('')
     setStageError('')
     setReplacement(null)
     setConfiguring(false)
     afterRegistry.current = undefined
     lastView.current = 'browse'
-  })
+  }, [installedView])
+  useEffect(() => {
+    setCheckedUpdates({})
+  }, [editable, storageKey])
   useEffect(() => {
     if (active && lastView.current !== view) {
       const trigger =
@@ -350,6 +377,7 @@ export function usePluginAddMarketplace({
     if (active && connected && editable && npmEnabled) return
     previewRequest.current?.abort()
     setLoading(false)
+    setCheckingId(null)
   }, [active, connected, editable, npmEnabled])
   useEffect(() => {
     mounted.current = true
@@ -409,7 +437,8 @@ export function usePluginAddMarketplace({
         setStageError('')
         const queued = afterRegistry.current
         afterRegistry.current = undefined
-        if (queued?.registry === result.registry && list && currentList.current === list) void lookup(queued)
+        if (queued?.lookup.registry === result.registry && list && currentList.current === list)
+          void lookup(queued.lookup, { inline: queued.inline })
       }
     } catch (cause) {
       const uncertain = signal.aborted || receiptUnsettled(cause, sourcePending?.requestId === change.requestId)
@@ -424,16 +453,28 @@ export function usePluginAddMarketplace({
     }
   }
 
-  const lookup = async (input: Lookup) => {
+  const lookup = async (input: Lookup, options?: { inline?: boolean; revision?: string }) => {
     if (!active || !editable || !npmEnabled || !connected) return
+    const inline = options?.inline === true && input.pluginId !== undefined
     external.clear()
     previewRequest.current?.abort()
     const abort = new AbortController()
     previewRequest.current = abort
     setLastLookup(input)
-    setPreview(null)
-    setLookupError('')
+    if (!inline) {
+      setPreview(null)
+      setLookupError('')
+    } else if (input.pluginId) {
+      const targetId = input.pluginId
+      setCheckedUpdates(current => {
+        if (current[targetId]?.status !== 'failed') return current
+        const next = { ...current }
+        delete next[targetId]
+        return next
+      })
+    }
     setStageError('')
+    setCheckingId(input.pluginId ?? null)
     setLoading(true)
     try {
       const value = await api<PluginNpmPreview>(`${ROUTE}/preview`, {
@@ -443,26 +484,57 @@ export function usePluginAddMarketplace({
         timeoutMs: 45_000,
       })
       if (!abort.signal.aborted) {
-        setPreview({ value, lookup: input })
         const { installed, release } = value
         const pluginId = input.pluginId
         if (pluginId && installed && installed.id === pluginId) {
-          setCheckedUpdates(current => {
-            const next = { ...current }
-            if (value.updateAvailable)
-              next[pluginId] = { registry: release.registry, revision: installed.revision, version: release.version }
-            else delete next[pluginId]
-            return next
-          })
+          setCheckedUpdates(current => ({
+            ...current,
+            [pluginId]: value.updateAvailable
+              ? {
+                  registry: release.registry,
+                  revision: installed.revision,
+                  status: 'available',
+                  version: release.version,
+                  preview: value,
+                }
+              : {
+                  registry: release.registry,
+                  revision: installed.revision,
+                  status: 'current',
+                  version: release.version,
+                },
+          }))
+          // In the installed grid, keep up-to-date and clean updates inline on the card instead of jumping views.
+          // Modified local drafts open the preview so the person can export or explicitly replace local edits.
+          if (inline && !installed.modified) return
         }
+        setPreview({ value, lookup: input })
       }
     } catch (cause) {
       if (!abort.signal.aborted) {
-        setLookupError(inlineError(cause))
-        if (cause instanceof ApiError && cause.code === 'plugin-npm-registry-changed') setSourceRetry(current => current + 1)
+        const message = inlineError(cause)
+        const registryChanged = cause instanceof ApiError && cause.code === 'plugin-npm-registry-changed'
+        if (inline && input.pluginId && !registryChanged) {
+          const targetId = input.pluginId
+          setCheckedUpdates(current => ({
+            ...current,
+            [targetId]: {
+              registry: input.registry,
+              revision: options?.revision ?? '',
+              status: 'failed',
+              error: message,
+            },
+          }))
+        } else {
+          setLookupError(message)
+        }
+        if (registryChanged) setSourceRetry(current => current + 1)
       }
     } finally {
-      if (!abort.signal.aborted) setLoading(false)
+      if (!abort.signal.aborted) {
+        setLoading(false)
+        setCheckingId(null)
+      }
     }
   }
   const changeRegistry = (next: string | null) => {
@@ -475,10 +547,11 @@ export function usePluginAddMarketplace({
     })
   }
 
-  const stage = async (input: PluginNpmStage) => {
+  const stage = async (input: PluginNpmStage, pluginId?: string) => {
     const signal = writeSignal()
     if (!active || !signal || !npmEnabled || stageBusy) return
     setStageBusy(true)
+    setStagingId(pluginId ?? null)
     setStageError('')
     rememberPending(stageKey, input)
     try {
@@ -492,6 +565,12 @@ export function usePluginAddMarketplace({
         setStagePending(null)
         setPreview(null)
         setSearchText('')
+        setCheckedUpdates(current => {
+          if (!current[record.id]) return current
+          const next = { ...current }
+          delete next[record.id]
+          return next
+        })
         reviewSaved(record)
       }
     } catch (cause) {
@@ -500,19 +579,38 @@ export function usePluginAddMarketplace({
       if (mounted.current) {
         setStagePending(uncertain ? input : null)
         if (!signal.aborted) {
-          setStageError(inlineError(cause))
+          const message = inlineError(cause)
+          if (pluginId) {
+            setCheckedUpdates(current => ({
+              ...current,
+              [pluginId]: {
+                registry: input.release.registry,
+                revision: input.update?.baseRevision ?? '',
+                status: 'failed',
+                error: message,
+              },
+            }))
+          } else {
+            setStageError(message)
+          }
           if (cause instanceof ApiError && cause.code === 'plugin-npm-registry-changed') setSourceRetry(current => current + 1)
         }
       }
     } finally {
-      if (mounted.current) setStageBusy(false)
+      if (mounted.current) {
+        setStageBusy(false)
+        setStagingId(null)
+      }
     }
   }
 
   const locked =
     !connected || loading || stageBusy || stagePending !== null || external.loading || external.busy || external.pending !== null
-  const npmRecords = npmEnabled ? records.filter(record => record.npm !== undefined) : []
-  const externalRecords = externalEnabled ? records.filter(record => record.external !== undefined) : []
+  const npmRecords = useMemo(() => (npmEnabled ? records.filter(record => record.npm !== undefined) : []), [npmEnabled, records])
+  const externalRecords = useMemo(
+    () => (externalEnabled ? records.filter(record => record.external !== undefined) : []),
+    [externalEnabled, records],
+  )
   const installed = preview?.value.installed
   const manifest = preview?.value.bundle.manifest
   const release = preview?.value.release
@@ -535,7 +633,15 @@ export function usePluginAddMarketplace({
     }
   }
 
-  if (!editable) return { sourceBusy: false, browsing: true, controls: null, content: null, updateAction: () => null }
+  if (!editable)
+    return {
+      sourceBusy: false,
+      browsing: true,
+      controls: null,
+      content: null,
+      updateAction: () => null,
+      updateControl: (): InstalledPluginUpdateControl | null => null,
+    }
   const download = preview && review && release && registryAvailable(registryState, release.registry) && (!installed || newerRelease) && (
     <Button
       variant={installed?.modified ? 'outline' : 'primary'}
@@ -572,43 +678,115 @@ export function usePluginAddMarketplace({
     setSourceFailure('')
     setConfiguring(true)
   }
-  const findNpm = (input: Lookup, trigger = 'find') => {
-    if (registryAvailable(registryState, input.registry)) void lookup(input)
+  const findNpm = (input: Lookup, trigger = 'find', options?: { inline?: boolean; revision?: string }) => {
+    if (registryAvailable(registryState, input.registry)) void lookup(input, options)
     else {
       askRegistry(input.registry, trigger)
-      afterRegistry.current = input
+      afterRegistry.current = { lookup: input, inline: options?.inline === true }
       changeRegistry(input.registry)
     }
   }
-  const updateAction = (record: PluginPackageSummary, disabled = false) => {
+  const stageNpmPreview = (item: PluginNpmPreview, pluginId: string) => {
+    if (!item.installed || item.updateAvailable !== true || item.installed.modified || stagePending !== null) return
+    void stage(
+      {
+        release: item.release,
+        revision: item.revision,
+        requestId: newRequestId(),
+        update: {
+          pluginId: item.installed.id,
+          baseRevision: item.installed.revision,
+          installId: item.installed.installId,
+        },
+      },
+      pluginId,
+    )
+  }
+  const updateControl = (record: PluginPackageSummary, disabled = false, hasDraft = false): InstalledPluginUpdateControl | null => {
     if (record.npm && npmEnabled) {
       const { name, registry: origin } = record.npm
       const current = registryAvailable(registryState, origin)
       const switchRegistry = registryState !== undefined && !current
-      return (
-        <Button
-          id={controlId + '-update-' + record.id}
-          disabled={disabled || locked || (!current && !switchRegistry)}
-          onClick={() => findNpm({ name, registry: origin, pluginId: record.id }, 'update-' + record.id)}>
-          {switchRegistry ? COPY.switchRegistry : COPY.checkUpdate}
-        </Button>
-      )
+      const rawChecked = checkedUpdates[record.id]
+      const checked =
+        rawChecked && rawChecked.registry === origin && (!rawChecked.revision || rawChecked.revision === record.revision)
+          ? rawChecked
+          : undefined
+      const checkingThis = loading && checkingId === record.id
+      const stagingThis = stageBusy && stagingId === record.id
+      const canReview = current && checked?.status === 'available' && checked.preview !== undefined
+      return {
+        status: checked && checked.status !== 'failed' && current ? checked.status : undefined,
+        version: checked?.version,
+        error: checked?.status === 'failed' ? checked.error : undefined,
+        actions: (
+          <>
+            <Button
+              id={controlId + '-update-' + record.id}
+              loading={checkingThis}
+              disabled={disabled || locked || (!current && !switchRegistry)}
+              onClick={() =>
+                findNpm({ name, registry: origin, pluginId: record.id }, 'update-' + record.id, {
+                  inline: installedView,
+                  revision: record.revision,
+                })
+              }>
+              {switchRegistry ? COPY.switchRegistry : COPY.checkUpdate}
+            </Button>
+            {canReview && checked.preview && (
+              <Button
+                variant={hasDraft ? 'outline' : 'primary'}
+                loading={stagingThis}
+                disabled={disabled || locked}
+                aria-haspopup="dialog"
+                onClick={() => stageNpmPreview(checked.preview!, record.id)}>
+                {hasDraft && checked.version ? <VisibleText text={COPY.reviewRelease(checked.version)} /> : COPY.stageUpdate}
+              </Button>
+            )}
+          </>
+        ),
+      }
     }
-    if (record.external && externalEnabled)
-      return (
-        <Button
-          id={controlId + '-external-update-' + record.id}
-          disabled={disabled || locked}
-          onClick={() => {
-            setLookupError('')
-            setStageError('')
-            external.lookup({ pluginId: record.id })
-          }}>
-          {COPY.checkUpdate}
-        </Button>
-      )
+    if (record.external && externalEnabled) {
+      const rawChecked = external.checkedUpdates[record.id]
+      const checked = rawChecked && (!rawChecked.baseRevision || rawChecked.baseRevision === record.revision) ? rawChecked : undefined
+      const checkingThis = external.loading && external.checkingId === record.id
+      const stagingThis = external.busy && external.stagingId === record.id
+      const canReview = checked?.status === 'available' && checked.preview !== undefined
+      return {
+        status: checked && checked.status !== 'failed' ? checked.status : undefined,
+        version: checked?.version,
+        error: checked?.status === 'failed' ? checked.error : undefined,
+        actions: (
+          <>
+            <Button
+              id={controlId + '-external-update-' + record.id}
+              loading={checkingThis}
+              disabled={disabled || locked}
+              onClick={() => {
+                setLookupError('')
+                setStageError('')
+                external.lookup({ pluginId: record.id }, { inline: installedView })
+              }}>
+              {COPY.checkUpdate}
+            </Button>
+            {canReview && checked.preview && (
+              <Button
+                variant={hasDraft ? 'outline' : 'primary'}
+                loading={stagingThis}
+                disabled={disabled || locked}
+                aria-haspopup="dialog"
+                onClick={() => external.stagePreview(checked.preview!, record.id)}>
+                {hasDraft && checked.version ? <VisibleText text={COPY.reviewRelease(checked.version)} /> : COPY.stageUpdate}
+              </Button>
+            )}
+          </>
+        ),
+      }
+    }
     return null
   }
+  const updateAction = (record: PluginPackageSummary, disabled = false) => updateControl(record, disabled)?.actions ?? null
   const recordAction = (record: PluginPackageSummary) => {
     const change = pendingPluginChange(record)
     return (
@@ -681,13 +859,18 @@ export function usePluginAddMarketplace({
           />
         )}
         <div className="plugin-market-actions">
-          <Button id={controlId + '-find'} type="submit" variant="primary" disabled={!canFind || locked}>
+          <Button
+            id={controlId + '-find'}
+            type="submit"
+            variant="primary"
+            loading={(loading && checkingId === null) || (external.loading && external.checkingId === null)}
+            disabled={!canFind || locked}>
             {COPY.lookup}
           </Button>
         </div>
       </form>
       {searchText.trim() && (!needle || (needle.kind === 'external' && !externalEnabled)) && (
-        <p className="plugin-market-note">{externalEnabled ? COPY.inputInvalid : COPY.inputNpmInvalid}</p>
+        <p className="plugin-market-note">{externalEnabled ? COPY.inputInvalid() : COPY.inputNpmInvalid}</p>
       )}
       {needle?.kind === 'npm' && !npmEnabled && <p className="plugin-market-note">{COPY.npmUnavailable}</p>}
       {registryShown && !wantedRegistry && <p className="plugin-market-note">{COPY.invalidRegistry}</p>}
@@ -806,7 +989,6 @@ export function usePluginAddMarketplace({
               {registryError}
             </InlineNotice>
           )}
-          {loading && <Loading label={COPY.loading} />}
           {lookupError && (
             <InlineNotice tone="error" action={lastLookup && <Button onClick={() => findNpm(lastLookup)}>{COPY.retry}</Button>}>
               {lookupError}
@@ -844,7 +1026,7 @@ export function usePluginAddMarketplace({
                   installed?.version
                   && installed.version !== release.version
                   && !preview.value.review.comparison && (
-                    <SettingsRow title={COPY.savedVersion} description={<VisibleText text={installed.version} />} />
+                    <SettingsRow title={COPY.savedVersion()} description={<VisibleText text={installed.version} />} />
                   )
                 }
               />
@@ -853,7 +1035,7 @@ export function usePluginAddMarketplace({
                   {installed.modified
                     ? COPY.modified
                     : !checkingUpdate
-                      ? COPY.conflict
+                      ? COPY.conflict()
                       : !preview.value.updateAvailable
                         ? COPY.same
                         : undefined}
@@ -905,7 +1087,9 @@ export function usePluginAddMarketplace({
                 const current = registryAvailable(registryState, origin.registry)
                 const checked = checkedUpdates[record.id]
                 const available =
-                  current && checked?.registry === origin.registry && checked.revision === record.revision ? checked.version : undefined
+                  current && checked?.status === 'available' && checked.registry === origin.registry && checked.revision === record.revision
+                    ? checked.version
+                    : undefined
                 const applied = record.appliedVersion ?? (record.revision === record.appliedRevision ? record.version : undefined)
                 const draft = record.revision !== record.appliedRevision ? record.version : undefined
                 const status = !record.appliedRevision
@@ -991,5 +1175,5 @@ export function usePluginAddMarketplace({
       )}
     </div>
   )
-  return { sourceBusy: sourceBusy || external.loading, browsing, controls, content, updateAction }
+  return { sourceBusy, browsing, controls, content, updateAction, updateControl }
 }

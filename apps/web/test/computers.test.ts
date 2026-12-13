@@ -49,11 +49,11 @@ describe('other computers on this Mac’s page', () => {
     const remote = computer({ waiting: [item], version: '0.9.0' })
     // From this Mac's page: the remote one, its waiting count and an older version against this Mac's Host.
     expect(otherComputerRows({ computers: [local, remote] }, HOST_A, '1.0.0')).toEqual([
-      { hostId: HOST_B, name: 'build-mini', state: 'online', text: '在线', count: 1, older: true },
+      { hostId: HOST_B, name: 'build-mini', state: 'online', text: '在线', count: 1, older: true, detail: '0.9.0' },
     ])
     // From the remote computer's window: this Mac is 「这台 Mac」 and never older; a gone computer says what waited.
     expect(otherComputerRows({ computers: [local, remote] }, HOST_B, undefined)).toEqual([
-      { hostId: HOST_A, name: '这台 Mac', state: 'online', text: '在线', count: 0, older: false },
+      { hostId: HOST_A, name: '这台 Mac', state: 'online', text: '在线', count: 0, older: false, detail: '' },
     ])
     const gone = otherComputerRows({ computers: [local, computer({ state: 'offline', waiting: [item] })] }, HOST_A, undefined)
     expect(gone[0]).toMatchObject({ text: '离线 · 离线前 1 项', count: 0 })

@@ -192,7 +192,7 @@ export function BoardSurface({ shell }: { shell: ShellState }) {
       return sessions.includes(sessionId) ? previous : new Map(previous).set(itemId, [...sessions, sessionId])
     })
   }, [])
-  const startReceipt = shell.submission.sendingMessage
+  const startReceipt = shell.submission.acceptedStartMessage
   useEffect(() => {
     if (startReceipt?.state === 'accepted' && startReceipt.itemOutside && startReceipt.sessionId && startReceipt.submission.itemId)
       noteStartedOutside(startReceipt.submission.itemId, startReceipt.sessionId)
@@ -386,14 +386,14 @@ export function BoardSurface({ shell }: { shell: ShellState }) {
     beforeNew.current = shell.route
     shell.startNew()
     setNewMode(mode)
-    setNewSince(shell.submission.sendingMessage)
+    setNewSince(shell.submission.acceptedStartMessage)
   }
   const startItem = useCallback(
     (item: WorkItemSummary) => {
       beforeNew.current = shell.route
       shell.startNew()
       setNewMode({ kind: 'start', item })
-      setNewSince(shell.submission.sendingMessage)
+      setNewSince(shell.submission.acceptedStartMessage)
     },
     [shell],
   )

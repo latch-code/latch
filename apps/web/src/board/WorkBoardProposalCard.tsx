@@ -53,7 +53,7 @@ export function ProposedBy({
   const who = proposerName(proposal, shell.snapshot)
   const label = COPY.from(escapeSecurityText(who.name))
   const title = details && who.session?.title ? escapeSecurityText(who.session.title) : undefined
-  const face = who.agent ? <AgentAvatar avatar={who.agent === 'general' ? 'general' : who.agent.avatar} size={14} still /> : null
+  const face = who.agent ? <AgentAvatar avatar={who.agent.avatar} size={14} still /> : null
   const words = (
     <>
       {face}

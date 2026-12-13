@@ -37,6 +37,22 @@ function state(text = '正文🙂', revision = 1): TaskStateEvent {
 const stream = (cache = new TaskDeltaCache()) => new TaskDeltaStream('subscription-a', cache)
 
 describe('scoped text delta encoding', () => {
+  it('keeps a bounded baseline for multi-megabyte settled history and sends an earlier edit in full', () => {
+    const cache = new TaskDeltaCache()
+    const encoder = stream(cache)
+    const history = 'x'.repeat(2_200_000)
+    const first = state()
+    first.detail.messages[0]!.text = history
+    expect(encoder.encode(first)).toMatchObject({ type: 'task-state', detail: { messages: [{ text: history }] } })
+    expect(cache.bytes).toBeLessThan(2048)
+    const next = state('正文🙂续', 2)
+    next.detail.messages[0]!.text = history
+    const delta = encoder.encode(next)
+    expect(delta).toMatchObject({ type: 'task-delta', text: { append: '续' } })
+    expect(Buffer.byteLength(JSON.stringify(delta))).toBeLessThan(1024)
+    next.detail.messages[0]!.text = 'y' + history.slice(1)
+    expect(encoder.encode(next).type).toBe('task-state')
+  })
   it('keeps full states when the live projection cannot confirm the current run identity', () => {
     const encoder = stream()
     const first = state(),
@@ -219,6 +235,43 @@ describe('scoped text delta encoding', () => {
     mutable.detail.messages[0]!.text = 'Bridge changed the previous object'
     mutable.detail.liveText += 'added'
     expect(encoder.encode(mutable).type).toBe('task-state')
+  })
+
+  it('reuses cached digests for frozen messages during streaming and detects replacement with a new frozen message', () => {
+    const encoder = stream()
+    const frozenHistory = Array.from({ length: 120 }, (_, i) =>
+      Object.freeze({ id: `step-${i}`, role: 'tool' as const, name: 'read', text: `body-${i}`, state: 'completed' as const }),
+    )
+    const first = state('正文🙂', 1)
+    first.detail.messages = [...frozenHistory]
+    expect(encoder.encode(first).type).toBe('task-state')
+
+    const next = state('正文🙂追加', 2)
+    next.detail.messages = [...frozenHistory]
+    expect(encoder.encode(next)).toMatchObject({ type: 'task-delta', text: { append: '追加' } })
+
+    const updated = state('正文🙂追加更多', 3)
+    updated.detail.messages = [
+      ...frozenHistory.slice(0, 60),
+      Object.freeze({ ...frozenHistory[60]!, text: 'changed-body-60' }),
+      ...frozenHistory.slice(61),
+    ]
+    expect(encoder.encode(updated).type).toBe('task-state')
+  })
+
+  it.each(['delta-v1', 'delta-v2'] as const)('sees a nested tool update behind a shallow-frozen row in %s', protocol => {
+    const encoder = new TaskDeltaStream('subscription-a', new TaskDeltaCache(), protocol)
+    const tool = { title: 'Check', output: 'before' }
+    const message = Object.freeze({ id: 'old', role: 'tool' as const, text: 'check', tool })
+    const first = state()
+    first.detail.messages = [message]
+    encoder.encode(first)
+    const next = state('正文🙂追加', 2)
+    tool.output = 'after'
+    next.detail.messages = [message]
+    const frame = encoder.encode(next)
+    if (protocol === 'delta-v1') expect(frame).toMatchObject({ type: 'task-state', detail: { messages: [message] } })
+    else expect(frame).toMatchObject({ type: 'task-messages', messages: { update: [{ index: 0, message }] } })
   })
 
   it('keeps absent reasoning distinct from an empty present string', () => {

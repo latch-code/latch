@@ -15,6 +15,7 @@ import {
   pushTicket,
   pushToken,
   readPushFile,
+  type AlertDetail,
   type AppleSend,
   type ApprovalPreview,
 } from './apple-push.ts'
@@ -32,13 +33,16 @@ const enable = z.strictObject({
   start: pushToken.optional(),
   previewKey: previewKey.optional(),
   completions: z.boolean().optional(),
+  failures: z.boolean().optional(),
 })
 const activity = z.strictObject({ route: pushRoute, ticket: pushTicket, update: pushToken })
 const lookup = z.strictObject({ route: pushRoute, ticket: pushTicket })
+const itemsOf = (pending: PendingPush[] | PartialPending): PendingPush[] => (Array.isArray(pending) ? pending : pending.items)
 export const pushActivity = activity
 export const pushChange = z.union([enable, activity, z.strictObject({ disabled: z.literal(true) })])
 export const pushLookup = lookup
-const slotRecord = z.strictObject({ update: pushToken.optional() })
+/** `session`: a keyed tag of the decision's session (`sessionTag`), so a partial list can still end what it knows is over. */
+const slotRecord = z.strictObject({ update: pushToken.optional(), session: pushTicket.optional() })
 const settledTicketRecord = z.strictObject({
   ticket: pushTicket,
   sessionId: z.string().min(1).max(256),
@@ -63,6 +67,7 @@ export interface PendingPush {
   kind: 'approval' | 'question'
   private: boolean
   scope: DeviceScope
+  detail?: AlertDetail
   approvalPreview?: ApprovalPreview
   sessionPreview?: { title: string; fileName?: string | undefined }
 }
@@ -73,6 +78,8 @@ export interface SettlementPush {
   kind: 'completed' | 'failed'
   private: boolean
   scope: DeviceScope
+  active?: boolean
+  detail?: AlertDetail
 }
 export interface ResolvedPushTarget {
   sessionId: string
@@ -87,9 +94,25 @@ interface PushOptions {
   active(deviceId: string): { private: boolean; scopes: DeviceScope[] } | undefined
   privateNow?(sessionId: string): boolean
   settledApproval(id: string): boolean
-  pending(): Promise<PendingPush[]>
+  /**
+   * The decisions waiting. A list that may leave some out (a session a Harness could not read, a Harness not listed) is
+   * `partial`: what it has is pushed, and a notification ends for being absent from it only where the list speaks for
+   * its session (`PartialPending`).
+   */
+  pending(): Promise<PendingPush[] | PartialPending>
   settlements?(): { sequence: number; items: SettlementPush[] }
 }
+/**
+ * `present`: the sessions the list has. `held`, when the sessions a Harness could not read are all it leaves out: those
+ * sessions, so the list speaks for every other one, listed or gone. Without `held` it speaks only for `present`.
+ */
+export interface PartialPending {
+  partial: true
+  items: PendingPush[]
+  present: ReadonlySet<string>
+  held?: ReadonlySet<string>
+}
+type Slot = { update?: string; session?: string }
 const refused = () => new AppError(409, 'push-unavailable', '这台电脑未配置 Apple 推送，或推送登记暂时不可用。')
 
 const fileOperations = { read: 'readFile', edit: 'editFile', delete: 'deleteFile', move: 'moveFile' } as const
@@ -353,11 +376,18 @@ export class NativePush {
       .digest('hex')
       .slice(0, 32)
   }
-  private getSlots(sub: Subscription): Record<string, { update?: string }> {
-    const slots: Record<string, { update?: string }> = {}
+  /** A keyed tag of `sessionId` for this phone, as a slot keeps it: never the ID itself. */
+  private sessionTag(deviceId: string, route: string, sessionId: string): string {
+    return createHmac('sha256', this.key)
+      .update(JSON.stringify(['session', deviceId, route, sessionId]))
+      .digest('hex')
+      .slice(0, 32)
+  }
+  private getSlots(sub: Subscription): Record<string, Slot> {
+    const slots: Record<string, Slot> = {}
     if (sub.active) {
       for (const [ticket, slot] of Object.entries(sub.active)) {
-        slots[ticket] = slot.update ? { update: slot.update } : {}
+        slots[ticket] = { ...(slot.update ? { update: slot.update } : {}), ...(slot.session ? { session: slot.session } : {}) }
       }
     }
     if (sub.current && !(sub.current in slots)) {
@@ -365,7 +395,7 @@ export class NativePush {
     }
     return slots
   }
-  private setSlots(sub: Subscription, slots: Record<string, { update?: string }>): void {
+  private setSlots(sub: Subscription, slots: Record<string, Slot>): void {
     delete sub.current
     delete sub.update
     if (Object.keys(slots).length > 0) sub.active = slots
@@ -388,6 +418,19 @@ export class NativePush {
     if (!access) return false
     const priv = item.private || this.options.privateNow?.(item.sessionId) === true
     return access.scopes.includes(item.scope) && (access.private || !priv)
+  }
+  private wantsSettlement(sub: Subscription, kind: 'completed' | 'failed'): boolean {
+    if (kind === 'completed') return sub.completions === true
+    return sub.failures !== undefined ? sub.failures : sub.completions === true
+  }
+  private badgeCount(deviceId: string, visiblePendingCount: number, feed?: { items: SettlementPush[] }): number {
+    let problems = 0
+    if (feed) {
+      for (const item of feed.items) {
+        if (item.kind === 'failed' && item.active !== false && this.visibleSettlement(deviceId, item)) problems += 1
+      }
+    }
+    return Math.min(999, visiblePendingCount + problems)
   }
   private isPrivate(item: PendingPush): boolean {
     return item.private || this.options.privateNow?.(item.sessionId) === true
@@ -412,7 +455,7 @@ export class NativePush {
       const slots = this.getSlots(old)
       if (!(input.ticket in slots)) throw refused()
       const next: Subscription = structuredClone(old)
-      slots[input.ticket] = { update: input.update }
+      slots[input.ticket] = { ...slots[input.ticket], update: input.update }
       this.setSlots(next, slots)
       this.entries[deviceId] = next
     } else {
@@ -421,10 +464,11 @@ export class NativePush {
       const same = old?.route === input.route
       if (old && (!same || old.previewKey !== input.previewKey)) this.sending.get(deviceId)?.abort.abort()
       const preservedSlots = same && old ? this.getSlots(old) : {}
+      const wantsAnySettlement = Boolean(input.completions || input.failures)
       const initialWatermark =
         same && old?.settlementWatermark !== undefined
           ? old.settlementWatermark
-          : input.completions
+          : wantsAnySettlement
             ? (this.options.settlements?.().sequence ?? 0)
             : undefined
       const next: Subscription = {
@@ -453,6 +497,10 @@ export class NativePush {
     }
     this.schedule()
   }
+  /** Whether this phone has a subscription: it turned on 这台电脑的锁屏提醒 and has not turned it off or been removed. */
+  subscribed(deviceId: string): boolean {
+    return Object.hasOwn(this.entries, deviceId)
+  }
   async remove(deviceId: string) {
     this.sending.get(deviceId)?.abort.abort()
     delete this.entries[deviceId]
@@ -463,7 +511,7 @@ export class NativePush {
     authorize()
     const sub = this.entries[deviceId]
     if (sub?.route !== hint.route || !this.options.active(deviceId)) return undefined
-    const all = await this.options.pending()
+    const all = itemsOf(await this.options.pending())
     authorize()
     if (this.entries[deviceId] !== sub || this.changing.has(deviceId)) return undefined
     const decision = this.visible(deviceId, all).find(item => this.ticket(deviceId, sub.route, item) === hint.ticket)
@@ -481,7 +529,8 @@ export class NativePush {
       scope: 'view',
     }
   }
-  schedule() {
+  /** Withdraws an in-flight send whose phone or decision is no longer eligible, without planning another pass. */
+  sweep() {
     for (const [id, flight] of this.sending) {
       if (
         !this.options.active(id)
@@ -489,6 +538,9 @@ export class NativePush {
       )
         flight.abort.abort()
     }
+  }
+  schedule() {
+    this.sweep()
     if (this.closed || !Object.keys(this.entries).length) return
     if (this.running) {
       this.again = true
@@ -510,7 +562,9 @@ export class NativePush {
     this.soon = false
     this.running = true
     try {
-      const all = await this.options.pending()
+      const pending = await this.options.pending()
+      const all = itemsOf(pending)
+      const partial = Array.isArray(pending) ? undefined : pending
       for (const [id, sub] of Object.entries(this.entries)) {
         if (this.closed) break
         if (this.changing.has(id) || !this.options.active(id) || this.entries[id] !== sub || (this.delayedUntil.get(id) ?? 0) > Date.now())
@@ -518,17 +572,26 @@ export class NativePush {
         const slots = this.getSlots(sub)
         const visible = this.visible(id, all)
         const visibleByTicket = new Map(visible.map(item => [this.ticket(id, sub.route, item), item]))
+        // From a partial list, a notification is over only where the list speaks for its session.
+        let tags: Set<string> | undefined
+        const over = (ticket: string, slot: Slot): boolean => {
+          if (visibleByTicket.has(ticket)) return false
+          if (!partial) return true
+          if (!slot.session) return false
+          tags ??= new Set([...(partial.held ?? partial.present)].map(sessionId => this.sessionTag(id, sub.route, sessionId)))
+          return partial.held ? !tags.has(slot.session) : tags.has(slot.session)
+        }
 
         let dirty = sub.current !== undefined || sub.update !== undefined
         for (const [ticket, slot] of Object.entries(slots)) {
-          if (!visibleByTicket.has(ticket) && !slot.update) {
+          if (!slot.update && over(ticket, slot)) {
             delete slots[ticket]
             dirty = true
           }
         }
 
         // 1. End any settled Live Activity that registered an `update` token.
-        const endingEntry = Object.entries(slots).find(([ticket, slot]) => !visibleByTicket.has(ticket) && Boolean(slot.update))
+        const endingEntry = Object.entries(slots).find(([ticket, slot]) => Boolean(slot.update) && over(ticket, slot))
         if (endingEntry) {
           const [endingTicket, endingSlot] = endingEntry
           const abort = new AbortController()
@@ -572,8 +635,10 @@ export class NativePush {
             sub.previewKey && publicApproval?.sessionPreview
               ? sealSessionPreview(sub.previewKey, sub.route, ticket, publicApproval.sessionPreview)
               : undefined
+          const safeDetail = !this.isPrivate(candidate) ? candidate.detail : undefined
+          const badge = kind === 'alert' ? this.badgeCount(id, visible.length, this.options.settlements?.()) : undefined
           const abort = new AbortController()
-          this.sending.set(id, { abort, item: candidate, publicPreview: !!(preview || session) })
+          this.sending.set(id, { abort, item: candidate, publicPreview: !!(preview || session || safeDetail) })
           try {
             const outcome = await this.send(
               {
@@ -582,6 +647,8 @@ export class NativePush {
                 route: sub.route,
                 ticket,
                 attention: candidate.kind,
+                ...(safeDetail ? { detail: safeDetail } : {}),
+                ...(badge !== undefined ? { badge } : {}),
                 approvalPreview: preview,
                 approvalSession: session,
               },
@@ -593,7 +660,7 @@ export class NativePush {
               continue
             }
             if (outcome === 'accepted') {
-              slots[ticket] = {}
+              slots[ticket] = { session: this.sessionTag(id, sub.route, candidate.sessionId) }
               this.setSlots(sub, slots)
             } else if (sub.start) {
               delete sub.start
@@ -609,8 +676,9 @@ export class NativePush {
           continue
         }
 
-        // 3. Deliver edge-triggered `Session Ready` and failure APNs alerts when the phone opted into `completions`.
-        if (sub.completions && this.options.settlements) {
+        // 3. Deliver edge-triggered `Session Ready` and failure APNs alerts when the phone opted into `completions` or `failures`.
+        const wantsAnySettlement = Boolean(sub.completions || sub.failures)
+        if (wantsAnySettlement && this.options.settlements) {
           const feed = this.options.settlements()
           const now = Date.now()
           if (sub.settledTickets?.some(entry => now - entry.at > SETTLED_TICKET_TTL_MS)) {
@@ -627,7 +695,7 @@ export class NativePush {
           let nextSettlement: SettlementPush | undefined
           for (const item of feed.items) {
             if (item.seq <= watermark) continue
-            if (this.visibleSettlement(id, item)) {
+            if (this.wantsSettlement(sub, item.kind) && this.visibleSettlement(id, item)) {
               nextSettlement = item
               break
             }
@@ -640,8 +708,11 @@ export class NativePush {
               kind: nextSettlement.kind,
               id: nextSettlement.eventId,
             })
+            const isPriv = nextSettlement.private || this.options.privateNow?.(nextSettlement.sessionId) === true
+            const safeDetail = !isPriv ? nextSettlement.detail : undefined
+            const badge = this.badgeCount(id, visible.length, feed)
             const abort = new AbortController()
-            this.sending.set(id, { abort, publicPreview: false })
+            this.sending.set(id, { abort, publicPreview: Boolean(safeDetail) })
             try {
               const outcome = await this.send(
                 {
@@ -650,6 +721,8 @@ export class NativePush {
                   route: sub.route,
                   ticket,
                   attention: nextSettlement.kind,
+                  ...(safeDetail ? { detail: safeDetail } : {}),
+                  badge,
                 },
                 abort.signal,
               )

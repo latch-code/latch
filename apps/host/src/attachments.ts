@@ -140,6 +140,8 @@ export interface AttachmentStoreOptions {
 export class AttachmentStore {
   private state: z.infer<typeof indexSchema> = { version: 1, entries: {} }
   private serial: Promise<unknown> = Promise.resolve()
+  private writersPending = 0
+  private activeReaders = new Set<Promise<unknown>>()
   private uploads = new Map<string, { count: number; bytes: number }>()
   private reservedBytes = 0
   /** By attachment ID: the identity of the file last checked whole against its ref (`reader`). */
@@ -188,9 +190,44 @@ export class AttachmentStore {
   }
   /** Binding must not unlink a draft during a finite content read: even an open descriptor's ctime changes. */
   private mutate<T>(action: () => Promise<T>): Promise<T> {
-    const next = this.serial.then(action, action)
-    this.serial = next.catch(() => {})
+    this.writersPending += 1
+    const run = async (): Promise<T> => {
+      while (this.activeReaders.size > 0) await Promise.all([...this.activeReaders])
+      return action()
+    }
+    const next = this.serial.then(run, run)
+    this.serial = next
+      .finally(() => {
+        this.writersPending -= 1
+      })
+      .catch(() => {})
     return next
+  }
+  /** Multiple concurrent readers run in parallel with each other while staying mutually exclusive with `mutate()`. */
+  private readShared<T>(action: () => Promise<T>): Promise<T> {
+    const start = (): Promise<T> => {
+      const reading = action()
+      const tracked = reading.then(
+        () => {},
+        () => {},
+      )
+      this.activeReaders.add(tracked)
+      void tracked.finally(() => this.activeReaders.delete(tracked))
+      return reading
+    }
+    if (this.writersPending === 0) return start()
+    let release!: () => void
+    const gate = new Promise<void>(resolve => {
+      release = resolve
+    })
+    return this.serial.then(() => {
+      this.activeReaders.add(gate)
+      const reading = action()
+      return reading.finally(() => {
+        this.activeReaders.delete(gate)
+        release()
+      })
+    })
   }
   /** The name, request and size an upload names: one size limit for every entrance. */
   checkInput(input: { name: string; requestId: string; size: number }): string {
@@ -651,9 +688,10 @@ export class AttachmentStore {
   /**
    * Opens a stored attachment for reading ranges, without holding it whole. Its whole content is checked against its
    * ref the first time, and again whenever the file is no longer the one checked (another inode, size or time).
+   * Concurrent readers run in parallel while staying mutually exclusive with mutations (`bind`, `remove`, etc.).
    */
   reader(ref: AttachmentRef): Promise<AttachmentReader> {
-    return this.mutate(() => this.openReader(ref))
+    return this.readShared(() => this.openReader(ref))
   }
   private async openReader(ref: AttachmentRef): Promise<AttachmentReader> {
     const entry = this.entryOf(ref)

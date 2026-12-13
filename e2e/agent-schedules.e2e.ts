@@ -296,6 +296,11 @@ it('opens the exact scheduled result from the desktop and phone overviews', asyn
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' })
     page.setDefaultTimeout(15_000)
     await agentBrowser(page, host, owner, '回访结果')
+    // Every schedule names its Agent: there is no built-in one to leave it to.
+    const agent = await owner.json<{ id: string }>('custom-agents', {
+      method: 'POST',
+      body: { requestId: randomUUID(), name: '回访', description: '', harnessId: 'standard', mode: 'agent', skills: [] },
+    })
     const due = new Date(Date.now() + 120_000)
     due.setSeconds(0, 0)
     const scheduledFor = { kind: 'daily', time: `${pad(due.getHours())}:${pad(due.getMinutes())}` }
@@ -307,6 +312,7 @@ it('opens the exact scheduled result from the desktop and phone overviews', asyn
         method: 'POST',
         body: {
           requestId: randomUUID(),
+          customAgentId: agent.id,
           name,
           prompt,
           model: { providerId: 'schedule-fixture', model: 'fixture' },

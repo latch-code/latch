@@ -26,12 +26,55 @@ it('replays the actual immutable event projection and filters each selected stre
   expect(log.resume('boot-a', 0, 'selected')).toEqual({ kind: 'events', events: [retained] })
   expect(log.frame(retained)).toContain('retained')
   expect(log.frame(retained)).not.toContain('mutated')
+  expect(log.frameBytes(retained)).toBe(Buffer.byteLength(log.frame(retained)!))
   expect(log.cursorOf(retained)).toBe('boot-a:1')
   expect(log.cursor()).toBe('boot-a:2')
   expect(log.cursorOf(source)).toBeUndefined()
   expect(log.cursorOf({ ...retained })).toBeUndefined()
   expect(log.resume('boot-a', 0, undefined)).toMatchObject({ kind: 'events', events: [{ type: 'tasks-invalidated' }] })
   expect(log.resume('old-boot', 0, 'selected')).toEqual({ kind: 'checkpoint' })
+})
+it('keeps frozen messages by identity and writes the frame and value a JSON round trip would', () => {
+  const freeze = <T>(value: T): T => {
+    if (value && typeof value === 'object') for (const child of Object.values(value)) freeze(child)
+    return Object.freeze(value)
+  }
+  const message = freeze({ id: 'm1', role: 'assistant' as const, text: 'kept', tool: { kind: 'edit' as const, locations: ['a.txt'] } })
+  const source = event(1, 'live')
+  source.detail.messages = [message, { id: 'm2', role: 'user', text: 'copied' }]
+  const loose = source.detail as unknown as Record<string, unknown>
+  loose.skipped = undefined
+  loose.callback = () => 'dropped'
+  loose.notANumber = Number.NaN
+  loose.holes = [undefined, () => 1, Symbol('gone'), Number.POSITIVE_INFINITY]
+  loose.at = new Date(0)
+  loose.custom = { toJSON: () => 'serialized' }
+  Object.defineProperty(loose, '__proto__', { value: { own: true }, enumerable: true, writable: true, configurable: true })
+  const payload = JSON.stringify(source)
+  const log = new NativeReplay('boot-a'),
+    retained = log.publish(source)
+  expect(log.frame(retained)).toBe(`id: boot-a:1\nevent: task-state\ndata: ${payload}\n\n`)
+  expect(retained).toStrictEqual(JSON.parse(payload))
+  expect(retained.type === 'task-state' && retained.detail.messages[0]).toBe(message)
+  expect(retained.type === 'task-state' && retained.detail.messages[1]).not.toBe(source.detail.messages[1])
+  source.detail.messages[1]!.text = 'mutated'
+  source.detail.liveText = 'mutated'
+  expect(retained).toStrictEqual(JSON.parse(payload))
+})
+it('marks a state left out for its own session only, and keeps nothing for a session no phone reads', () => {
+  const log = new NativeReplay('boot-a'),
+    skipped = event(1, 'not kept')
+  expect(log.publish(skipped, false)).toBe(skipped)
+  expect(log.sequence()).toBe(0)
+  expect(log.cursorOf(skipped)).toBeUndefined()
+  const marker = log.bodyRefresh('boot-a', 2, 'selected')
+  expect(marker).toEqual({ type: 'refresh', instanceId: 'boot-a', revision: 2 })
+  expect(log.bodyRefreshSession(marker)).toBe('selected')
+  expect(log.sequence()).toBe(1)
+  expect(log.frame(marker)).toBe(`id: boot-a:1\nevent: refresh\ndata: ${JSON.stringify(marker)}\n\n`)
+  expect(log.resume('boot-a', 0, 'selected')).toEqual({ kind: 'events', events: [marker] })
+  expect(log.resume('boot-a', 0, 'other')).toEqual({ kind: 'events', events: [] })
+  expect(log.resume('boot-a', 0, undefined)).toEqual({ kind: 'events', events: [] })
 })
 it('requires a checkpoint after count or byte compaction and records an explicit refresh for oversized body events', () => {
   const log = new NativeReplay('boot-a')
@@ -42,5 +85,26 @@ it('requires a checkpoint after count or byte compaction and records an explicit
   expect(bytes.resume('boot-a', 0, 'selected')).toEqual({ kind: 'checkpoint' })
   const refresh = bytes.publish(event(4, 'x'.repeat(1100000)))
   expect(refresh).toEqual({ type: 'refresh', instanceId: 'boot-a', revision: 4 })
-  expect(bytes.cursor()).toBe('boot-a:4')
+  expect(bytes.resume('boot-a', 3, 'selected')).toEqual({ kind: 'events', events: [refresh] })
+  expect(bytes.resume('boot-a', 3, undefined)).toEqual({ kind: 'events', events: [] })
+  expect(bytes.resume('boot-a', 3, 'other')).toEqual({ kind: 'events', events: [] })
+  const global = bytes.publish({ type: 'refresh', instanceId: 'boot-a', revision: 5 })
+  expect(bytes.resume('boot-a', 3, 'other')).toEqual({ kind: 'events', events: [global] })
+  expect(bytes.cursor()).toBe('boot-a:5')
+})
+it('writes a kept state with the given writer, once, so the caller can reuse the same text', () => {
+  const source = event(1, 'shared')
+  const written: string[] = []
+  const json = (value: Parameters<NativeReplay['publish']>[0]) => {
+    const text = JSON.stringify(value)
+    written.push(text)
+    return text
+  }
+  const log = new NativeReplay('boot-a'),
+    retained = log.publish(source, true, json)
+  expect(written).toEqual([JSON.stringify(source)])
+  expect(log.frame(retained)).toBe(`id: boot-a:1\nevent: task-state\ndata: ${written[0]}\n\n`)
+  // A state that is not kept is not written at all.
+  expect(log.publish(event(2), false, json)).toEqual(event(2))
+  expect(written).toHaveLength(1)
 })

@@ -7,6 +7,7 @@ import bailian from './assets/brands/bailian.svg?no-inline'
 import antigravity from './assets/brands/antigravity.svg?no-inline'
 import claude from './assets/brands/claude.svg?no-inline'
 import codex from './assets/brands/codex.png?no-inline'
+import copilot from './assets/brands/copilot.svg?no-inline'
 import cursorDark from './assets/brands/cursor-dark.svg?no-inline'
 import cursorLight from './assets/brands/cursor-light.svg?no-inline'
 import deepseekHarness from './assets/brands/deepseek-harness.svg?no-inline'
@@ -46,6 +47,7 @@ export const HARNESS_MARKS: Record<string, TileMark> = {
   qwen: { src: qwenCode },
   goose: { src: goose, mono: true },
   grok: { src: grokDark, dark: grokLight, margin: true },
+  copilot: { src: copilot, mono: true },
 }
 
 /**

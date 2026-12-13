@@ -1,3 +1,4 @@
+import { MOTION, usePresence } from '@latch-code/ui'
 import { useShortcutBindings } from '../core/shortcutBindings.ts'
 import { fileContextKey } from '../preview/fileContext.ts'
 import { readsProjectFiles } from '@latch-code/protocol'
@@ -20,12 +21,14 @@ import { projectOf } from '../sessions.ts'
 import { switchWorkView } from '../preferences.ts'
 import { SessionFacts, SessionFolders, frozenFolders, liveFolder } from './SessionEnvironment.tsx'
 import type { ShellState } from './useShellLayout.tsx'
+import { SubagentConversationPanel } from './SubagentConversationPanel.tsx'
 import { SessionOverview } from './SessionOverview.tsx'
 import { SessionTerminal } from './TerminalDock.tsx'
 import type { PanelKey } from '../panel/panelTabs.ts'
 import { currentShell } from '../core/shell.ts'
 import { sessionReadOnly } from '../core/permissions.ts'
 import { shortcutKeys } from '../workbenchShortcuts.ts'
+import { useWholeHistory } from '../core/sessionHistory.ts'
 
 const COPY = defineCopy(
   {
@@ -81,6 +84,21 @@ export function SessionDraftEntry({ shell, creator = false }: { shell: ShellStat
 
 /** The session's panels: the same surfaces in the column beside the conversation and in the page over it. */
 export function RightPanel({ shell, stagingWrites }: { shell: ShellState; stagingWrites: ReturnType<typeof useStagingWrites> }) {
+  // Keep an exiting workspace for its transition without mounting one just to open or close a child.
+  const workspace = usePresence(shell.workspacePanelOpen, shell.pageMode ? MOTION.pushExit : MOTION.panelExit)
+  return (
+    <>
+      {shell.inspectedSubagentId && <SubagentConversationPanel shell={shell} id={shell.inspectedSubagentId} />}
+      {workspace.present && (
+        <div className="session-panel-host" hidden={!!shell.inspectedSubagentId}>
+          <WorkspacePanel shell={shell} stagingWrites={stagingWrites} />
+        </div>
+      )}
+    </>
+  )
+}
+
+function WorkspacePanel({ shell, stagingWrites }: { shell: ShellState; stagingWrites: ReturnType<typeof useStagingWrites> }) {
   useShortcutBindings()
   const {
     current,
@@ -127,7 +145,6 @@ export function RightPanel({ shell, stagingWrites }: { shell: ShellState; stagin
     emptyTakesFocus,
     panelShown,
     panelSelected,
-    panelVisible,
     changesTarget,
     outputsTarget,
     changesTotals,
@@ -137,6 +154,9 @@ export function RightPanel({ shell, stagingWrites }: { shell: ShellState; stagin
     phone,
     topHarness,
   } = shell
+  // Changes and outputs list the whole session's turns and files: shown, they read older turns not yet read.
+  const panelVisible = shell.workspacePanelOpen && !shell.inspectedSubagentId
+  useWholeHistory(current, panelVisible && (panelSelected === 'changes' || panelSelected === 'outputs'))
   if (!(summary || filesVisible)) return null
   if (shell.profileColumn && shell.profileShown) return <ProfileSlot owner={shell.profileShown.owner} />
   const folderShell = access.local && access.admin ? shellFolders() : null
@@ -266,6 +286,10 @@ export function RightPanel({ shell, stagingWrites }: { shell: ShellState; stagin
                   }}
                   onCompose={canCompose ? compose : undefined}
                   sync={catalog?.features?.gitSync === true}
+                  agentDraft={
+                    shell.handoffs.handoffs.find(item => item.targetSessionId === summary.id && !item.contentRemoved && item.deliveryDraft)
+                      ?.deliveryDraft
+                  }
                 />
               </FillPlace.Provider>
             ),
@@ -305,6 +329,8 @@ export function RightPanel({ shell, stagingWrites }: { shell: ShellState; stagin
             device: (
               <DevicePanel
                 shown={showing('device')}
+                {...(shell.deviceAgentActivity ? { agentActivity: shell.deviceAgentActivity } : {})}
+                devicesRevision={shell.simulatorDevicesRevision}
                 onAttach={
                   canCompose && catalog?.features?.attachments === true
                     ? files => {
@@ -317,6 +343,8 @@ export function RightPanel({ shell, stagingWrites }: { shell: ShellState; stagin
             ),
           }
         : {})}
+      browserActive={shell.browserAgentActive}
+      deviceActive={shell.deviceAgentActive}
       {...(summary && shell.terminalInPanel
         ? { terminal: <SessionTerminal shell={shell} shown={showing('terminal')} place="panel" /> }
         : {})}
@@ -389,7 +417,7 @@ export function RightPanel({ shell, stagingWrites }: { shell: ShellState; stagin
         fileTabs.resolved(id, file)
         if (!fileContext) return
         const quote = quoteSnapshots.current.get(fileContextKey(fileContext) + '\n' + file.root + '\n' + file.path)
-        if (quote && quote.etag !== file.etag && submission.draft.includes(quote.marker)) {
+        if (quote && quote.etag !== file.etag && submission.readDraft().includes(quote.marker)) {
           setToast({ text: RIGHT_PANEL_COPY.quoteStale(file.name), tone: 'ok' })
           quote.etag = file.etag
         }

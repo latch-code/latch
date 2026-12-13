@@ -1,15 +1,15 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
-import { consultationScope } from '@latch-code/protocol'
-import type { CustomAgent, CustomAgentDetail, CustomAgentList, GeneralAgentDetail, HostCatalog } from '@latch-code/protocol'
+import type { CustomAgent, CustomAgentDetail, CustomAgentList, CustomAgentPatch, HostCatalog } from '@latch-code/protocol'
 import {
   Button,
   Checkbox,
+  Collapse,
+  FoldHeader,
   SwitchRow,
   Hint,
   ICON_STROKE,
   InlineNotice,
-  StatusWord,
   TextAreaField,
   TextField,
   ShieldGlyph,
@@ -21,39 +21,40 @@ import { harnessName } from '../composerChoice.ts'
 import { AgentDeleteDialog } from './AgentDeleteDialog.tsx'
 import { defineCopy } from '../core/i18n.ts'
 import type { DeviceAccess } from '../core/permissions.ts'
-import {
-  consultationPatch,
-  type ConsultationScope,
-  draftOf,
-  normalizedDraft,
-  patchOf,
-  rebaseDraft,
-  saveWaits,
-  type AgentDraft,
-} from './model.ts'
+import { type ConsultationScope, draftOf, normalizedDraft, patchOf, rebaseDraft, saveWaits, type AgentDraft } from './model.ts'
 import { isolationBrief } from './helpers.ts'
 import { writeFor, type AgentWrites, type WriteState } from './useAgentWrites.ts'
+import { PersonalSkills, personalSkillProblem, type SkillChatSource } from './PersonalSkills.tsx'
 import { AgentDefaults } from './AgentDefaults.tsx'
+import { GitHubSetting } from './GitHubSetting.tsx'
 import { BudgetControl, useModelSpend } from '../settings/ModelSpend.tsx'
-import { AGENT_SPACE_COPY } from './spaceCopy.ts'
 
 const COPY = defineCopy(
   {
     consult: '允许主动联系其他 Agent',
+    consultBrief: '你发消息时，每轮一位',
     consultDetail: '你直接发消息时，它每轮可联系同一台电脑上的一位 Agent。对方使用自己的模型和接单设置。',
     consultLegacy: '当前沿用之前授权的联系范围。扩大后，它也可以联系同一台电脑上按自身权限接单的 Agent。',
     consultUpgrade: '允许联系同一台电脑上的其他 Agent',
     consultUnavailable: '当前运行方式不支持主动联系其他 Agent。',
     receive: '允许按自身权限接单',
+    receiveBrief: '默认只回复文字',
     receiveDetail: '默认只回复文字。开启后，这位 Agent 接到委托时可以使用自己聊天中的工具和权限。',
     receiveTextExternal: '这个 Harness 以你的电脑账户运行。默认只回复文字，开启后可使用聊天中允许的工具。',
     receiveExternal: '这个 Harness 无法保证只回复文字。开启后，它可以接收委托，以你的电脑账户运行并使用聊天中允许的工具。',
-    dispatchCode: '允许派出代码任务',
-    dispatchCodeDetail: '你直接发消息时，它可以在已保存的项目中开启独立工作树代码任务，并在聊天和资料页附上入口。每轮最多派出 3 个。',
-    dispatchCodeUnavailable: '当前运行方式不支持派出代码任务。',
+    dispatchCode: '允许派出代码会话',
+    dispatchCodeBrief: '每轮最多 3 个',
+    dispatchCodeDetail:
+      '你直接发消息时，它可以在已保存的项目中开启独立工作树代码会话、按团队编制派发多角色协作或追问已派出会话，并在聊天和主页附上入口。每轮最多派出 3 个。',
+    dispatchCodeUnavailable: '当前运行方式不支持派出代码会话。',
+    webSearch: '允许使用 Latch 联网搜索与读取网页',
+    webSearchBrief: '搜索词发往搜索服务',
+    webSearchDetail: 'Agent 可以把搜索词发给「设置 › 模型服务」中配置的搜索服务，也可以读取公开网页的正文。结果会标记为外部资料。',
+    webSearchExternal: 'Agent 可以把搜索词发给 Latch 配置的搜索服务，也可以读取公开网页的正文。Harness 自带的联网工具由它自己管理。',
+    openSearchSettings: '打开搜索服务设置…',
     effect: '何时生效',
     effectDetail:
-      '内置 Harness 从下一轮起读取所选模型、指令和记忆。外部 Harness 在首次聊天或清空上下文后读取指令和记忆。要修改外部 Harness 的模型或权限，请使用当前聊天中的可用选项。',
+      '保存后，空闲中的当前聊天会自动同步新的模型和默认权限；对话输入框旁也可随时切换。外部 Harness 的指令与记忆在首次聊天或清空上下文后重新读取。',
     unknown: '结果未知',
     retry: '重试同一请求',
     abandon: '放弃等待',
@@ -61,7 +62,6 @@ const COPY = defineCopy(
     latest: '载入最新',
     notSaved: '没有保存',
     noSkills: '没有已启用的技能',
-    allSkills: '全部已启用的技能',
     pluginDisabled: '插件已停用',
     nameRequired: '先填名称',
     settings: (name: string) => `${name} 的设置`,
@@ -76,8 +76,10 @@ const COPY = defineCopy(
     fixedHarness: '建好后不能换 Harness，要用别的就新建一个 Agent。',
     boundary: (label: string, detail?: string) => (detail ? ` ${label}。${detail}` : ` ${label}`),
     budget: '本月预算',
-    project: '默认项目',
+    project: '工作位置',
     home: { label: '家', description: '没有选项目时，在家里做' },
+    collaboration: '协作与外部能力',
+    advanced: '高级权限与边界',
     skills: '技能',
     skillsUnavailable: '这个 Harness 收不到技能',
     skillsUnavailableDetail: '技能经内置加载或技能服务送达；这个 Harness 两种都不接受，所选技能不会发送。',
@@ -94,6 +96,7 @@ const COPY = defineCopy(
   },
   {
     consult: 'Allow this Agent to contact other Agents',
+    consultBrief: 'One per turn, on your messages',
     consultDetail:
       'When you message this Agent directly, it can contact one Agent on this computer per turn. The recipient uses its own model and consultation settings.',
     consultLegacy:
@@ -101,19 +104,28 @@ const COPY = defineCopy(
     consultUpgrade: 'Allow contacting other local Agents',
     consultUnavailable: 'The current mode or Harness does not support contacting other Agents.',
     receive: 'Accept requests with this Agent’s own permissions',
+    receiveBrief: 'Text-only by default',
     receiveDetail:
       'Replies are text-only by default. Turn this on to let this Agent use the tools and permissions available in its chat when another Agent asks.',
     receiveTextExternal:
       'This Harness runs under your computer account. It replies in text by default. Turn this on to allow the tools available in its chat.',
     receiveExternal:
       'This Harness cannot enforce a text-only reply. Turn this on to let it accept requests, run under your computer account, and use the tools allowed in its chat.',
-    dispatchCode: 'Allow dispatching code tasks',
+    dispatchCode: 'Allow dispatching code sessions',
+    dispatchCodeBrief: 'Up to 3 per turn',
     dispatchCodeDetail:
-      'When you message this Agent directly, it can start isolated worktree Code sessions in saved projects and link them in the chat and profile (up to 3 per turn).',
+      'When you message this Agent directly, it can start isolated worktree Code sessions, dispatch saved Team Presets, or send follow-ups to sessions it started (up to 3 per turn).',
     dispatchCodeUnavailable: 'The current mode or Harness does not support dispatching code tasks.',
+    webSearch: 'Allow Latch web search and page reading',
+    webSearchBrief: 'Terms go to the search service',
+    webSearchDetail:
+      'The Agent can send search terms to the service in Settings › Model services and read public web pages. Results are marked as external material.',
+    webSearchExternal:
+      'The Agent can send search terms to the service configured in Latch and read public web pages. The Harness manages any web tools of its own.',
+    openSearchSettings: 'Open search service settings…',
     effect: 'When changes take effect',
     effectDetail:
-      'The built-in Harness reads the selected model, instructions, and memory from the next turn. An external Harness reads instructions and memory when you first start a chat or clear its context. Use the options in the current chat to change an external Harness’s model or permissions.',
+      'Saving syncs updated model and permission defaults to an idle current chat automatically, and you can also switch them directly from the chat input bar. External Harnesses re-read instructions and memory when starting a chat or after clearing context.',
     unknown: 'Outcome unknown',
     retry: 'Retry the same request',
     abandon: 'Stop waiting',
@@ -121,7 +133,6 @@ const COPY = defineCopy(
     latest: 'Load latest',
     notSaved: 'Changes weren’t saved',
     noSkills: 'No enabled skills',
-    allSkills: 'All enabled skills',
     pluginDisabled: 'Plugin disabled',
     nameRequired: 'Enter a name first',
     settings: (name: string) => `Settings for ${name}`,
@@ -136,8 +147,10 @@ const COPY = defineCopy(
     fixedHarness: 'To use a different Harness, create a new Agent.',
     boundary: (label: string, detail?: string) => (detail ? ` ${label}. ${detail}` : ` ${label}`),
     budget: 'Monthly budget',
-    project: 'Default project',
+    project: 'Work location',
     home: { label: 'Home', description: 'Work in the Agent’s home folder when no project is selected' },
+    collaboration: 'Collaboration & external capabilities',
+    advanced: 'Advanced permissions & limits',
     skills: 'Skills',
     skillsUnavailable: 'This Harness cannot receive skills',
     skillsUnavailableDetail:
@@ -159,35 +172,53 @@ const COPY = defineCopy(
 function ConsultationSetting({
   scope,
   supported = true,
-  textOnly,
   external = false,
-  ownPermissions,
   canDispatchCode,
+  canSearchWeb,
   disabled,
   onChange,
-  onReceiveChange,
   onCodeDispatchChange,
+  onSearchWebChange,
+  onManageSearch,
 }: {
   scope: ConsultationScope
   supported?: boolean
-  textOnly: boolean
   external?: boolean
-  ownPermissions: boolean
   canDispatchCode: boolean
+  canSearchWeb: boolean
   disabled: boolean
   onChange(scope: ConsultationScope): void
-  onReceiveChange(value: boolean): void
   onCodeDispatchChange(value: boolean): void
+  onSearchWebChange(value: boolean): void
+  onManageSearch?: () => void
 }) {
   const legacy = scope === 'builtin' || scope === 'legacy-dsh'
-  const receiveDetail = external ? COPY.receiveTextExternal : COPY.receiveDetail
   return (
     <>
+      {(supported || canDispatchCode) && (
+        <SwitchRow
+          title={COPY.dispatchCode}
+          description={supported ? <Hint label={COPY.dispatchCodeBrief}>{COPY.dispatchCodeDetail}</Hint> : COPY.dispatchCodeUnavailable}
+          checked={canDispatchCode}
+          disabled={disabled}
+          onCheckedChange={onCodeDispatchChange}
+        />
+      )}
       {(supported || scope !== 'off') && (
         <div>
           <SwitchRow
             title={COPY.consult}
-            description={supported ? (legacy ? COPY.consultLegacy : COPY.consultDetail) : COPY.consultUnavailable}
+            description={
+              supported ? (
+                legacy ? (
+                  COPY.consultLegacy
+                ) : (
+                  <Hint label={COPY.consultBrief}>{COPY.consultDetail}</Hint>
+                )
+              ) : (
+                COPY.consultUnavailable
+              )
+            }
             checked={scope !== 'off'}
             disabled={disabled}
             onCheckedChange={on => onChange(on ? 'local' : 'off')}
@@ -199,21 +230,21 @@ function ConsultationSetting({
           )}
         </div>
       )}
-      <SwitchRow
-        title={COPY.receive}
-        description={textOnly ? receiveDetail : COPY.receiveExternal}
-        checked={ownPermissions}
-        disabled={disabled}
-        onCheckedChange={onReceiveChange}
-      />
-      {(supported || canDispatchCode) && (
-        <SwitchRow
-          title={COPY.dispatchCode}
-          description={supported ? COPY.dispatchCodeDetail : COPY.dispatchCodeUnavailable}
-          checked={canDispatchCode}
-          disabled={disabled}
-          onCheckedChange={onCodeDispatchChange}
-        />
+      {(supported || canSearchWeb) && (
+        <div>
+          <SwitchRow
+            title={COPY.webSearch}
+            description={<Hint label={COPY.webSearchBrief}>{external ? COPY.webSearchExternal : COPY.webSearchDetail}</Hint>}
+            checked={canSearchWeb}
+            disabled={disabled}
+            onCheckedChange={onSearchWebChange}
+          />
+          {canSearchWeb && onManageSearch && (
+            <Button type="button" size="xs" variant="ghost" onClick={onManageSearch}>
+              {COPY.openSearchSettings}
+            </Button>
+          )}
+        </div>
       )}
     </>
   )
@@ -276,46 +307,33 @@ function Section({ title, children, aside }: { title: string; children: ReactNod
   )
 }
 
-/** 技能: the enabled skills to load. `undefined` (通用 only): all of them. */
+/** 技能: the enabled skills to load. */
 function SkillChoice({
   catalog,
   value,
   onChange,
-  allowAll,
   disabled,
 }: {
   catalog: HostCatalog
-  value: string[] | undefined
-  onChange: (value: string[] | undefined) => void
-  allowAll: boolean
+  value: string[]
+  onChange: (value: string[]) => void
   disabled: boolean
 }) {
   const skills = catalog.skills ?? []
   // A chosen skill whose plugin is off now is kept, and said to be off.
-  const missing = (value ?? []).filter(id => !skills.some(skill => skill.id === id))
+  const missing = value.filter(id => !skills.some(skill => skill.id === id))
   if (!skills.length && !missing.length) return <p className="agent-form-empty">{COPY.noSkills}</p>
   return (
     <div className="agent-checks">
-      {allowAll && (
-        <Checkbox
-          label={COPY.allSkills}
-          checked={value === undefined}
-          disabled={disabled}
-          onChange={event => {
-            onChange(event.target.checked ? undefined : skills.map(skill => skill.id))
-          }}
-        />
-      )}
       {skills.map(skill => (
         <Checkbox
           key={skill.id}
           label={skill.name}
           description={skill.pluginName}
-          checked={value === undefined || value.includes(skill.id)}
-          disabled={disabled || value === undefined}
+          checked={value.includes(skill.id)}
+          disabled={disabled}
           onChange={event => {
-            const current = value ?? []
-            onChange(event.target.checked ? [...current, skill.id] : current.filter(id => id !== skill.id))
+            onChange(event.target.checked ? [...value, skill.id] : value.filter(id => id !== skill.id))
           }}
         />
       ))}
@@ -327,7 +345,7 @@ function SkillChoice({
           checked
           disabled={disabled}
           onChange={() => {
-            onChange((value ?? []).filter(item => item !== id))
+            onChange(value.filter(item => item !== id))
           }}
         />
       ))}
@@ -344,6 +362,7 @@ export function AgentCapabilities({
   tools,
   disabled,
   onSkills,
+  personalSkills,
   onTools,
 }: {
   catalog: HostCatalog
@@ -354,6 +373,7 @@ export function AgentCapabilities({
   tools: string[] | undefined
   disabled: boolean
   onSkills: (skills: string[]) => void
+  personalSkills?: ReactNode
   onTools: (tools: string[] | undefined) => void
 }) {
   const toolPlugins = plugins?.filter(plugin => plugin.capabilities.some(item => item.startsWith('tool:'))) ?? []
@@ -362,15 +382,8 @@ export function AgentCapabilities({
       <Section
         title={COPY.skills}
         aside={!acceptsSkills ? <Hint label={COPY.skillsUnavailable}>{COPY.skillsUnavailableDetail}</Hint> : undefined}>
-        <SkillChoice
-          catalog={catalog}
-          value={skills}
-          allowAll={false}
-          disabled={disabled}
-          onChange={skills => {
-            onSkills(skills ?? [])
-          }}
-        />
+        <SkillChoice catalog={catalog} value={skills} disabled={disabled} onChange={onSkills} />
+        {acceptsSkills && personalSkills}
       </Section>
       {builtIn && (
         <Section
@@ -430,27 +443,45 @@ export function AgentForm({
   onReload,
   onManageProviders,
   onOptionsRead,
+  projectless = false,
+  chatSource,
 }: {
   catalog: HostCatalog
   access: DeviceAccess
   agent: CustomAgentDetail['agent']
+  /** A kept 通用: the Host keeps its chat out of projects, so there is no default project to choose. */
+  projectless?: boolean
+  chatSource?: SkillChatSource | undefined
   plugins: CustomAgentList['plugins']
   writes: AgentWrites
   /** Offline or held by another write. */
   disabled: boolean
-  onSaved: (agent: CustomAgent) => void
+  onSaved: (agent: CustomAgent, patch?: Partial<CustomAgentPatch>) => void | Promise<void>
   /** After the deletion; `notice` when its folder stayed where it was. */
   onDeleted?: (notice?: string) => void
   onCancel?: () => void
   onReload?: () => void
-  onManageProviders?: () => void
+  onManageProviders?: (providerId?: string) => void
   onOptionsRead?: () => void | Promise<void>
 }) {
   const base = useMemo(() => draftOf(agent), [agent])
   // The Agent's monthly budget is kept beside its definition, not in it: it saves on its own and needs no 保存 here.
   const spending = useModelSpend(catalog.features?.modelUsage === true, agent.id)
   const [draft, setDraft] = useState<AgentDraft>(base)
+  const [copied, setCopied] = useState<{ source: string; ids: string[] }>()
+  // Discard unsaved excerpts before rendering or saving under another chat or permission window.
+  if (copied && copied.source !== chatSource?.key) {
+    setCopied(undefined)
+    setDraft(current => ({
+      ...current,
+      ownSkills:
+        current.ownSkills?.filter(skill => !copied.ids.includes(skill.id) || base.ownSkills?.some(saved => saved.id === skill.id)) ?? [],
+    }))
+  }
   const [deleting, setDeleting] = useState(false)
+  const [advancedOpen, setAdvancedOpen] = useState(() =>
+    Boolean(base.defaultProjectId || base.useOwnPermissionsForConsultations || base.tools !== undefined),
+  )
   // A new revision from the Host (a save, a new avatar, an edit elsewhere) keeps what the person is in the middle of
   // changing, laid over the new definition; a field changed both here and there says so.
   const revision = agent.revision
@@ -470,7 +501,7 @@ export function AgentForm({
   const harness = catalog.harnesses.find(item => item.id === draft.harnessId)
   const canInitiateConsultation = draft.mode === 'agent' && (draft.harnessId === 'standard' || harness?.skills === 'server')
   // The Harness is fixed, so one that cannot run now does not hold back a new name or instructions.
-  const problem = draft.name.trim() ? undefined : COPY.nameRequired
+  const problem = draft.name.trim() ? personalSkillProblem(draft.ownSkills ?? []) : COPY.nameRequired
   const normalized = normalizedDraft(catalog, draft)
   const changes = patchOf(draftOf(agent), normalized)
   const changed = Object.keys(changes).length > 0
@@ -488,15 +519,23 @@ export function AgentForm({
     })
     if (saved) {
       setConflicts([])
-      onSaved(saved)
+      setCopied(undefined)
+      await onSaved(saved, changes)
     }
   }
   const retry = async () => {
     const saved = await writes.retry<CustomAgent>()
-    if (saved) onSaved(saved)
+    if (saved) {
+      setCopied(undefined)
+      await onSaved(saved, changes)
+    }
   }
   const isolation = harness ? isolationBrief(harness) : undefined
   const builtIn = harness?.agentContext === 'private'
+  const textOnlyReceive = harness?.textOnlyConsultations === true
+  const externalHarness = harness?.level === 'L3'
+  const receiveDetail = externalHarness ? COPY.receiveTextExternal : <Hint label={COPY.receiveBrief}>{COPY.receiveDetail}</Hint>
+  const toolPlugins = plugins?.filter(plugin => plugin.capabilities.some(item => item.startsWith('tool:'))) ?? []
   return (
     <form
       className="agent-form"
@@ -505,38 +544,40 @@ export function AgentForm({
         event.preventDefault()
         void save()
       }}>
-      <TextField
-        label={COPY.name}
-        value={draft.name}
-        maxLength={80}
-        placeholder={COPY.namePrompt}
-        disabled={locked}
-        onChange={event => {
-          update({ name: event.target.value })
-        }}
-      />
-      <TextField
-        label={COPY.duty}
-        value={draft.description}
-        maxLength={200}
-        placeholder={COPY.dutyPrompt}
-        disabled={locked}
-        onChange={event => {
-          update({ description: event.target.value.replaceAll('\n', ' ') })
-        }}
-      />
-      <TextAreaField
-        label={COPY.instructions}
-        value={draft.instructions}
-        rows={6}
-        maxLength={32_000}
-        disabled={locked}
-        onChange={event => {
-          update({ instructions: event.target.value })
-        }}
-      />
+      <div className="agent-form-identity">
+        <TextField
+          label={COPY.name}
+          value={draft.name}
+          maxLength={80}
+          placeholder={COPY.namePrompt}
+          disabled={locked}
+          onChange={event => {
+            update({ name: event.target.value })
+          }}
+        />
+        <TextField
+          label={COPY.duty}
+          value={draft.description}
+          maxLength={200}
+          placeholder={COPY.dutyPrompt}
+          disabled={locked}
+          onChange={event => {
+            update({ description: event.target.value.replaceAll('\n', ' ') })
+          }}
+        />
+        <TextAreaField
+          label={COPY.instructions}
+          value={draft.instructions}
+          rows={6}
+          maxLength={32_000}
+          disabled={locked}
+          onChange={event => {
+            update({ instructions: event.target.value })
+          }}
+        />
+      </div>
       <Section title={COPY.execution} aside={<TakesEffect />}>
-        <dl className="agent-facts">
+        <dl className="agent-facts is-controls">
           <dt>{COPY.runner}</dt>
           <dd>
             {/* Fixed at creation: another Harness is another Agent. Latch does not isolate it either way. */}
@@ -556,70 +597,149 @@ export function AgentForm({
             {...(onOptionsRead ? { onRead: onOptionsRead } : {})}
             {...(onManageProviders ? { onManage: onManageProviders } : {})}
           />
-          {catalog.features?.modelUsage && (
-            <>
-              <dt>{COPY.budget}</dt>
-              <dd>
-                <BudgetControl
-                  scope="agent"
-                  id={agent.id}
-                  spend={spending.spend}
-                  admin={access.admin}
-                  disabled={disabled}
-                  onChanged={spending.reload}
-                />
-              </dd>
-            </>
-          )}
         </dl>
       </Section>
 
-      <Section title={COPY.project}>
-        <div className="agent-form-pickers">
-          <ProjectPicker
-            catalog={catalog}
-            defaultLocation={COPY.home}
-            harness={harness}
-            access={access}
-            value={draft.defaultProjectId ?? 'default'}
-            disabled={locked}
-            onChange={id => {
-              if (id === 'default') {
-                const { defaultProjectId: _project, ...rest } = draft
-                setDraft(rest)
-              } else update({ defaultProjectId: id })
-            }}
-          />
-        </div>
-      </Section>
-      {catalog.features?.agentMentions && !agent.workComputer && (
-        <ConsultationSetting
-          supported={canInitiateConsultation}
-          scope={draft.consultation ?? 'off'}
-          textOnly={harness?.textOnlyConsultations === true}
-          external={harness?.level === 'L3'}
-          ownPermissions={!!draft.useOwnPermissionsForConsultations}
-          canDispatchCode={!!draft.canDispatchCode}
-          onReceiveChange={value => update({ useOwnPermissionsForConsultations: value })}
-          onCodeDispatchChange={value => update({ canDispatchCode: value })}
-          disabled={locked}
-          onChange={scope => update({ consultation: scope })}
-        />
+      {!agent.workComputer && (
+        <Section title={COPY.collaboration}>
+          <div className="agent-switch-card">
+            {catalog.features?.agentMentions && (
+              <ConsultationSetting
+                supported={canInitiateConsultation}
+                scope={draft.consultation ?? 'off'}
+                external={externalHarness}
+                canDispatchCode={!!draft.canDispatchCode}
+                canSearchWeb={!!draft.canSearchWeb}
+                onCodeDispatchChange={value => update({ canDispatchCode: value })}
+                onSearchWebChange={value => update({ canSearchWeb: value })}
+                {...(onManageProviders ? { onManageSearch: onManageProviders } : {})}
+                disabled={locked}
+                onChange={scope => update({ consultation: scope })}
+              />
+            )}
+            <GitHubSetting
+              on={!!draft.canUseGitHub}
+              repos={draft.githubRepos ?? []}
+              disabled={locked}
+              onChange={value => update({ canUseGitHub: value })}
+              onReposChange={githubRepos => update({ githubRepos })}
+            />
+          </div>
+        </Section>
       )}
-      <AgentCapabilities
-        catalog={catalog}
-        acceptsSkills={Boolean(harness?.skills)}
-        builtIn={builtIn}
-        plugins={plugins}
-        skills={draft.skills}
-        tools={draft.tools}
-        disabled={locked}
-        onSkills={skills => update({ skills })}
-        onTools={tools => {
-          const { tools: _previous, ...rest } = draft
-          setDraft(tools === undefined ? rest : { ...rest, tools })
-        }}
-      />
+
+      <Section
+        title={COPY.skills}
+        aside={!harness?.skills ? <Hint label={COPY.skillsUnavailable}>{COPY.skillsUnavailableDetail}</Hint> : undefined}>
+        <SkillChoice catalog={catalog} value={draft.skills} disabled={locked} onChange={skills => update({ skills })} />
+        {Boolean(harness?.skills) && !agent.workComputer && (
+          <PersonalSkills
+            key={agent.id}
+            skills={draft.ownSkills ?? []}
+            disabled={locked}
+            chatSource={chatSource}
+            copiedReplies={copied?.ids}
+            onCopyReply={id => {
+              if (chatSource) setCopied(known => ({ source: chatSource.key, ids: [...(known?.ids ?? []), id] }))
+            }}
+            onChange={ownSkills => update({ ownSkills })}
+          />
+        )}
+      </Section>
+
+      <div className="helper-fold agent-advanced-fold">
+        <FoldHeader open={advancedOpen} onOpenChange={setAdvancedOpen}>
+          {COPY.advanced}
+        </FoldHeader>
+        <Collapse open={advancedOpen}>
+          <div className="helper-more-stack">
+            {!projectless && (
+              <Section title={COPY.project}>
+                <div className="agent-form-pickers">
+                  <ProjectPicker
+                    catalog={catalog}
+                    defaultLocation={COPY.home}
+                    harness={harness}
+                    access={access}
+                    value={draft.defaultProjectId ?? 'default'}
+                    disabled={locked}
+                    onChange={id => {
+                      if (id === 'default') {
+                        const { defaultProjectId: _project, ...rest } = draft
+                        setDraft(rest)
+                      } else update({ defaultProjectId: id })
+                    }}
+                  />
+                </div>
+              </Section>
+            )}
+            {!agent.workComputer && catalog.features?.agentMentions && (
+              <div className="agent-switch-card">
+                <SwitchRow
+                  title={COPY.receive}
+                  description={textOnlyReceive ? receiveDetail : COPY.receiveExternal}
+                  checked={!!draft.useOwnPermissionsForConsultations}
+                  disabled={locked}
+                  onCheckedChange={value => update({ useOwnPermissionsForConsultations: value })}
+                />
+              </div>
+            )}
+            {builtIn && (
+              <Section
+                title={COPY.tools}
+                aside={
+                  <Hint label={COPY.restrict} lead={<ShieldGlyph size={12} nonScalingStroke strokeWidth={ICON_STROKE[12]} />}>
+                    {COPY.restrictDetail}
+                  </Hint>
+                }>
+                {plugins === undefined ? (
+                  <p className="agent-form-empty">{COPY.toolsPending}</p>
+                ) : (
+                  <div className="agent-checks">
+                    <Checkbox
+                      label={COPY.allPlugins}
+                      checked={draft.tools === undefined}
+                      disabled={locked}
+                      onChange={event => {
+                        const { tools: _previous, ...rest } = draft
+                        setDraft(event.target.checked ? rest : { ...rest, tools: toolPlugins.map(plugin => plugin.id) })
+                      }}
+                    />
+                    {toolPlugins.map(plugin => (
+                      <Checkbox
+                        key={plugin.id}
+                        label={plugin.name}
+                        checked={draft.tools === undefined || draft.tools.includes(plugin.id)}
+                        disabled={locked || draft.tools === undefined}
+                        onChange={event => {
+                          const current = draft.tools ?? []
+                          const nextTools = event.target.checked ? [...current, plugin.id] : current.filter(id => id !== plugin.id)
+                          setDraft({ ...draft, tools: nextTools })
+                        }}
+                      />
+                    ))}
+                  </div>
+                )}
+              </Section>
+            )}
+            {catalog.features?.modelUsage && (
+              <dl className="agent-facts is-controls">
+                <dt>{COPY.budget}</dt>
+                <dd>
+                  <BudgetControl
+                    scope="agent"
+                    id={agent.id}
+                    spend={spending.spend}
+                    admin={access.admin}
+                    disabled={disabled}
+                    onChanged={spending.reload}
+                  />
+                </dd>
+              </dl>
+            )}
+          </div>
+        </Collapse>
+      </div>
       <WriteNotice state={state} onRetry={() => void retry()} {...(onReload ? { onReload } : {})} />
       {elsewhere && !(state && 'kind' in state) && (
         <InlineNotice
@@ -674,100 +794,6 @@ export function AgentForm({
           onDeleted={onDeleted}
         />
       )}
-    </form>
-  )
-}
-
-/** 通用's settings: its instructions and which skills its sessions load. */
-export function GeneralForm({
-  catalog,
-  detail,
-  writes,
-  disabled,
-  onReload,
-}: {
-  catalog: HostCatalog
-  detail: GeneralAgentDetail
-  writes: AgentWrites
-  disabled: boolean
-  onReload: () => void
-}) {
-  const general = detail.general
-  const [instructions, setInstructions] = useState(general.instructions)
-  const [canConsult, setCanConsult] = useState(consultationScope(general))
-  const [ownPermissions, setOwnPermissions] = useState(!!general.useOwnPermissionsForConsultations)
-  const [canDispatchCode, setCanDispatchCode] = useState(!!general.canDispatchCode)
-  const [skills, setSkills] = useState<string[] | undefined>(general.skills)
-  useEffect(() => {
-    setInstructions(general.instructions)
-    setCanConsult(consultationScope(general))
-    setOwnPermissions(!!general.useOwnPermissionsForConsultations)
-    setCanDispatchCode(!!general.canDispatchCode)
-    setSkills(general.skills)
-  }, [general.revision])
-  const state = writeFor(writes.state, 'agent:general')
-  const locked = disabled || writes.saving || writes.held
-  const consultChanged = canConsult !== consultationScope(general)
-  const receiveChanged = ownPermissions !== !!general.useOwnPermissionsForConsultations
-  const codeDispatchChanged = canDispatchCode !== !!general.canDispatchCode
-  const changed =
-    consultChanged
-    || receiveChanged
-    || codeDispatchChanged
-    || instructions !== general.instructions
-    || JSON.stringify(skills ?? null) !== JSON.stringify(general.skills ?? null)
-  return (
-    <form
-      className="agent-form"
-      aria-label={COPY.settings(AGENT_SPACE_COPY.general)}
-      onSubmit={event => {
-        event.preventDefault()
-        if (locked || !changed) return
-        void writes.run('agent:general', 'custom-agents/general', 'PATCH', {
-          baseRevision: general.revision,
-          ...(consultChanged ? consultationPatch(canConsult) : {}),
-          ...(receiveChanged ? { useOwnPermissionsForConsultations: ownPermissions } : {}),
-          ...(codeDispatchChanged ? { canDispatchCode } : {}),
-          ...(instructions !== general.instructions ? { instructions } : {}),
-          ...(JSON.stringify(skills ?? null) !== JSON.stringify(general.skills ?? null) ? { skills: skills ?? null } : {}),
-        })
-      }}>
-      <TextAreaField
-        label={COPY.instructions}
-        value={instructions}
-        rows={6}
-        maxLength={32_000}
-        disabled={locked}
-        onChange={event => {
-          setInstructions(event.target.value)
-        }}
-      />
-      {catalog.features?.agentMentions && (
-        <ConsultationSetting
-          scope={canConsult}
-          onChange={setCanConsult}
-          textOnly
-          ownPermissions={ownPermissions}
-          canDispatchCode={canDispatchCode}
-          onReceiveChange={setOwnPermissions}
-          onCodeDispatchChange={setCanDispatchCode}
-          disabled={locked}
-        />
-      )}
-      <Section title={COPY.skills} aside={<TakesEffect />}>
-        <SkillChoice catalog={catalog} value={skills} allowAll disabled={locked} onChange={setSkills} />
-      </Section>
-      <WriteNotice state={state} onRetry={() => void writes.retry()} onReload={onReload} />
-      <div className="agent-form-actions">
-        <span className="agent-form-spacer" />
-        <Button
-          type="submit"
-          variant="primary"
-          disabled={locked || !changed}
-          loading={state !== null && 'phase' in state && state.phase === 'saving'}>
-          {COPY.save}
-        </Button>
-      </div>
     </form>
   )
 }

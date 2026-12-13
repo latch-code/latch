@@ -18,19 +18,25 @@ struct AgentMentionVisit: Hashable {
         guard let path = PhoneAgentMentions.path(owner), model.agentAccess == .ready,
               PhoneAgentMentions.supports(model.snapshot, owner: owner), model.connected, model.tab == .agents else { return }
         let window = model.privateSnapshot.epoch, host = model.generation
+        if rows.isEmpty, let cached = model.cachedAgentPart(path), case let .array(items) = cached["mentions"] {
+            let seeded = items.compactMap { PhoneAgentConsultation($0, owner: owner) }
+            if !seeded.isEmpty { rows = seeded }
+        }
         repeat {
             let read = await model.readAgentPart(path)
             guard !Task.isCancelled, model.privateSnapshot.accepts(window), model.generation == host, model.agentAccess == .ready,
                   model.tab == .agents, model.agentPath.first == owner else { return }
             if case let .ready(value) = read, case let .array(items) = value["mentions"] {
-                rows = items.compactMap { PhoneAgentConsultation($0, owner: owner) }; readError = nil
+                let next = items.compactMap { PhoneAgentConsultation($0, owner: owner) }
+                if next != rows { rows = next }
+                if readError != nil { readError = nil }
             } else if read != .loading {
                 readError = "协作记录暂时无法读取"
                 if read == .locked || read == .closed { rows = [] }
                 return
             }
             let active = rows.contains { ["sending", "running", "waiting-approval"].contains($0.status) }
-            do { try await Task.sleep(for: .seconds(active ? 2 : 10)) } catch { return }
+            do { try await Task.sleep(for: .seconds(active ? 2 : 25)) } catch { return }
         } while !Task.isCancelled
     }
 }
@@ -40,33 +46,39 @@ struct AgentConsultations: View {
     @ObservedObject var consultation: AgentMentionSession
 
     var body: some View {
-        let entries = PhoneAgents.entries(model.snapshot, windowOpen: model.hasContentWindow)
+        let entries = consultation.rows.isEmpty ? [] : PhoneAgents.entries(model.snapshot, windowOpen: model.hasContentWindow)
         ForEach(consultation.rows) { row in
-            let entry = entries.first { $0.id == row.target }
-            VStack(alignment: .leading, spacing: 9) {
-                HStack(spacing: 8) {
-                    AgentFace(avatar: entry?.avatar ?? .general, size: 26)
-                    Text(entry.map { PhoneConversation.visible($0.name) } ?? "已移除的 Agent").font(.subheadline.weight(.semibold))
-                    Spacer()
-                    Text(row.words).font(.caption).foregroundStyle(row.status == "failed" ? PhoneTheme.red : PhoneTheme.muted)
+            let recipient = entries.first { $0.id == row.target }
+            let recipientName = recipient?.name ?? "已移除的 Agent"
+            let senderName = entries.first { $0.id == row.source }?.name ?? "原 Agent"
+            VStack(alignment: .leading, spacing: 10) {
+                ConsultationQuestion(title: row.autonomous ? "\(senderName) 问 \(recipientName)" : "你问 \(recipientName)",
+                    text: row.text, isPerson: !row.autonomous)
+                if let mode = row.mode {
+                    Text(mode.words).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
                 }
-                Text([row.autonomous ? "Agent 发起" : "你发起", row.mode?.words, PhoneConversation.visible(row.text)].compactMap { $0 }.joined(separator: " · ")).font(.subheadline).foregroundStyle(PhoneTheme.ink2)
+                let label = row.chatAction(in: model.snapshot, entry: recipient)
                 if let reply = row.reply, !reply.isEmpty {
-                    Divider()
-                    Text(PhoneConversation.visible(reply)).font(.body).foregroundStyle(PhoneTheme.ink)
+                    ConsultationReply(name: recipientName, avatar: recipient?.avatar ?? .unknown, text: reply)
                 }
-                if let failure = row.failure { Text(PhoneConversation.visible(failure)).font(.caption).foregroundStyle(PhoneTheme.red) }
-                if let label = row.chatAction(in: model.snapshot, entry: entry) {
+                if row.status != "completed" {
+                    ConsultationStatus(label: row.words, detail: row.failure, failed: row.status == "failed")
+                }
+                if let label {
+                    let title = row.more || row.status != "completed" ? label : "查看原对话"
                     Button {
                         guard model.agentAccess == .ready, model.agentPath.first == row.source,
-                              row.chatAction(in: model.snapshot, entry: entry) == label,
-                              let destination = row.destination(in: model.snapshot, entry: entry) else { return }
+                              row.chatAction(in: model.snapshot, entry: recipient) == label,
+                              let destination = row.destination(in: model.snapshot, entry: recipient) else { return }
                         consultation.visit = AgentMentionVisit(source: row.source, destination: destination)
-                    } label: { PhoneNavigationLabel { Text(label).font(.subheadline) } }
-                        .buttonStyle(.plain).foregroundStyle(PhoneTheme.ink)
+                    } label: {
+                        HStack(spacing: 5) {
+                            Text(title)
+                            Image(systemName: "chevron.forward").font(.caption.weight(.semibold)).accessibilityHidden(true)
+                        }
+                    }.buttonStyle(PhoneActionStyle(.quiet)).accessibilityHint(label)
                 }
-            }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
-                .background(PhoneTheme.bubble, in: RoundedRectangle(cornerRadius: 14))
+            }.frame(maxWidth: .infinity, alignment: .leading)
         }
         if let error = consultation.readError {
             HStack {
@@ -94,7 +106,7 @@ struct AgentMentionVisitPage: View {
     var body: some View {
         Group {
             if !accessible {
-                ContentUnavailableView("原会话暂不可查看", systemImage: "bubble.left")
+                PhoneStateView(title: "原会话暂不可查看", symbol: "bubble.left")
             } else if destination.focus == .chat {
                 // Hosts with no message anchor can still open the original, currently readable conversation.
                 AgentConversationPage(sessionId: destination.session, owner: visit.source)
@@ -120,7 +132,7 @@ struct AgentMentionVisitPage: View {
                                 case .chat: EmptyView()
                                 }
                             } else { Text("这条消息或审批已不可用").foregroundStyle(PhoneTheme.muted) }
-                        case .loading: ProgressView()
+                        case .loading: PhoneStateView.loading("正在读取原回合", fill: false)
                         default:
                             Text("暂时无法读取原回合").foregroundStyle(PhoneTheme.muted)
                             Button("重试") { revision += 1 }.buttonStyle(PhoneActionStyle(.secondary))
@@ -133,9 +145,15 @@ struct AgentMentionVisitPage: View {
         }
         .task(id: [model.privateSnapshot.epoch.uuidString, model.generation.uuidString, String(accessible), String(revision)]) {
             let window = model.privateSnapshot.epoch
-            detail = .loading; observedWindow = window
+            observedWindow = window
+            let path = "/link/api/tasks/" + destination.session
+            if let cached = model.cachedAgentPart(path) {
+                detail = .ready(cached)
+            } else {
+                detail = .loading
+            }
             guard accessible, destination.focus != .chat else { return }
-            let result = await model.readAgentPart("/link/api/tasks/" + destination.session)
+            let result = await model.readAgentPart(path)
             guard accessible, model.privateSnapshot.accepts(window), !Task.isCancelled else { return }
             detail = result
         }
@@ -369,7 +387,7 @@ struct AgentMentionField<Content: View>: View {
                     target = PhoneAgents.entry(model.snapshot, id: id); previous = text; message = input["text"].string ?? ""
                 }
                 failure = PhoneConversation.visible(reason.message)
-                if target == nil { model.error = failure }
+                if target == nil, let failure { model.notify(failure) }
             case .unknown: break
             case .failed: failure = "暂时无法发送，请再试一次。"
             }

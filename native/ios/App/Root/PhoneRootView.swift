@@ -9,35 +9,43 @@ struct PhoneRootView: View {
     @Environment(\.scenePhase) private var pushPhase
     /** 额度与用量, asked for by a quota widget. */
     @State private var quota = false
+    /** The last time hearing the Mac re-checked background alerts; a streamed reply hears it every 100 ms. */
+    @State private var heardAt = Date.distantPast
     private var hasComputers: Bool {
         #if LATCH_SCREENS
         if model.staged { return true }
         #endif
         return !(model.hosts.isEmpty && model.selectedHost == nil)
     }
+    private var removedTitle: LocalizedStringKey { "这台 Mac 已移除这台 \(model.thisDevice)" }
     var body: some View {
         Group {
             switch model.storeState {
             case .opening:
-                ProgressView("正在打开 Latch…").font(PhoneTheme.body).foregroundStyle(PhoneTheme.muted).tint(PhoneTheme.muted)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity).background(PhoneTheme.canvas)
-            case let .unavailable(failure):
-                ContentUnavailableView {
-                    Label("无法打开安全存储", systemImage: "lock.circle")
-                } description: {
-                    VStack(spacing: 8) {
-                        #if targetEnvironment(simulator)
-                        Text("请在 iPhone 或 iPad 真机上打开 Latch。连接电脑需要设备的安全存储。")
-                        #else
-                        Text(failure.advice)
-                        #endif
-                        Text(failure.code).font(.caption.monospaced()).foregroundStyle(PhoneTheme.muted)
-                    }
-                } actions: {
-                    Button("重试") { Task { await model.open() } }
+                if model.reopening {
+                    // Back after a lock: the outline of where the person was, not a blank screen; the session reopens itself.
+                    PhoneLoadingSkeleton(style: model.resumingSessionAfterLock ? .conversation : .list, label: "正在重新连接…", immediate: true)
+                        .background(PhoneTheme.canvas)
+                } else {
+                    PhoneStateView.loading("正在打开 Latch").background(PhoneTheme.canvas)
                 }
+            case let .unavailable(failure):
+                #if targetEnvironment(simulator)
+                let advice = "请在 iPhone 或 iPad 真机上打开"
+                #else
+                let advice = failure.advice
+                #endif
+                PhoneStateView(title: "无法打开安全存储", detail: advice, symbol: "lock.circle",
+                    action: ("重试", { Task { await model.open() } }), tone: .failure, hint: failure.code)
+                    .background(PhoneTheme.canvas)
             case .ready:
-                if hasComputers { RootTabs(addComputer: { scan = true }).modifier(PhoneQuestionReminders()) }
+                if hasComputers {
+                    RootTabs(addComputer: { scan = true }).modifier(PhoneQuestionReminders())
+                        .overlay(alignment: .top) { if push.hint != nil && model.pairing == nil { PushOpeningBanner(push: push) } }
+                        // Going to another tab is the answer to a notification still waiting: it does not pull the person back.
+                        // Sessions are left alone, since reconnecting reopens one by itself.
+                        .onChange(of: model.tab) { _, _ in if push.hint != nil && !push.opening { push.hint = nil } }
+                }
                 else { PairingWelcome { scan = true }.padding(32).frame(maxWidth: 460) }
             }
         }
@@ -52,8 +60,21 @@ struct PhoneRootView: View {
             PairingView { scan = false }.environmentObject(model)
         }
         .modifier(QuestionLiveActivityObserver())
+        // Ordinary failures and undo pass at the top, above sheets too; what needs a decision stays an alert below.
+        .background(PhoneNoticeWindow(notices: model.notices))
+        // A decision is felt when the Host's receipt arrives, and a failed tap when it fails; nothing streamed is felt.
+        .sensoryFeedback(trigger: model.actionFeedback) { _, feedback in feedback?.sensory }
         .onChange(of: push.revision, initial: true) { _, _ in pushChanged() }
-        .onChange(of: model.lastConfirmed) { _, _ in pushChanged() }
+        // Hearing the Mac is when a refused registration retries (after 30 s) and a token not yet acknowledged is sent again;
+        // that needs no more than one check every few seconds. Connecting and the Host's own flags check at once.
+        .onChange(of: model.lastConfirmed) { _, _ in
+            let now = Date()
+            guard now.timeIntervalSince(heardAt) >= PhonePush.heartbeat else { return }
+            heardAt = now; pushChanged()
+        }
+        .onChange(of: model.connected) { _, _ in pushChanged() }
+        .onChange(of: model.selectedHost?.id) { _, _ in pushChanged() }
+        .onChange(of: PhonePush.offered(model.snapshot)) { _, _ in pushChanged() }
         .onChange(of: model.hasContentWindow) { _, _ in pushChanged() }
         .onChange(of: pushPhase) { _, _ in pushChanged() }
         .alert("后台提醒", isPresented: Binding(get: { push.message != nil }, set: { if !$0 { push.message = nil } })) {
@@ -62,12 +83,16 @@ struct PhoneRootView: View {
         .onOpenURL { url in
             let parts = url.pathComponents.filter { $0 != "/" }
             if url.scheme == LatchLink.scheme && url.host == "pending" && parts.count == 3,
-               parts[2] == "review" || parts[2] == "reject", let hint = PhonePushHint(route: parts[0], ticket: parts[1], reject: parts[2] == "reject") {
+               let intent = PhonePushHint.Intent(pathComponent: parts[2]), let hint = PhonePushHint(route: parts[0], ticket: parts[1], intent: intent) {
                 #if LATCH_SCREENS
                 if model.staged { ScreensStage.notePendingLink(hint) }
                 #endif
                 push.visit(hint)
-            } else if url == LatchQuestionAttributes.link {
+            } else if url == LatchQuestionAttributes.listLink {
+                model.openPendingList()
+            } else if url == LatchQuestionAttributes.runningLink {
+                Task { await model.openPendingRunning() }
+            } else if url == LatchQuestionAttributes.decisionLink || url == LatchQuestionAttributes.link {
                 Task { await model.requestPendingQuestion() }
             } else if url == LatchLink.quota {
                 // A cold start is still opening its store; the sheet shows what arrives.
@@ -77,7 +102,7 @@ struct PhoneRootView: View {
             }
         }
         .sheet(isPresented: $quota) { UsageSheet().environmentObject(model) }
-        .alert("这台 Mac 已移除这台 iPhone", isPresented: $model.removedByMac) {
+        .alert(removedTitle, isPresented: $model.removedByMac) {
             Button("好") {}
         } message: { Text("需要时在 Mac 上重新扫码。") }
         .alert("暂时无法完成", isPresented: Binding(get: { model.error != nil }, set: { if !$0 { model.error = nil } })) {
@@ -100,6 +125,49 @@ struct PhoneRootView: View {
         }
     }
 
+}
+
+/**
+ * A tapped notification waiting for its computer: said, with 取消, rather than the App jumping somewhere later without
+ * warning. After a while it says it is still waiting, and opens once the computer is there.
+ */
+private struct PushOpeningBanner: View {
+    @EnvironmentObject private var model: PhoneModel
+    @ObservedObject var push: PhonePush
+    @State private var waitedLong = false
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private var computer: String {
+        let host = push.hint.flatMap { hint in model.hosts.first { push.route($0) == hint.route } }
+        return host.map(model.computerName) ?? model.currentComputerName
+    }
+    var body: some View {
+        HStack(spacing: 10) {
+            if waitedLong { Image(systemName: "clock").foregroundStyle(PhoneTheme.muted).accessibilityHidden(true) }
+            else { ProgressView().controlSize(.small).accessibilityHidden(true) }
+            Text(waitedLong ? "提醒会在 \(computer) 连上后打开" : "正在打开提醒 · 连接 \(computer) 中")
+                .font(.subheadline).foregroundStyle(PhoneTheme.ink).lineLimit(typeSize.isAccessibilitySize ? 4 : 2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button { push.hint = nil } label: {
+                Text("取消").font(.subheadline.weight(.semibold)).padding(.horizontal, 6)
+                    .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+            }.buttonStyle(.plain).foregroundStyle(PhoneTheme.accent).accessibilityHint("不再打开这条提醒")
+        }
+        .padding(.leading, 14).padding(.trailing, 4)
+        .background {
+            RoundedRectangle(cornerRadius: 16).fill(PhoneTheme.raised).shadow(color: .black.opacity(0.14), radius: 8, y: 2)
+                .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(PhoneTheme.lineStrong, lineWidth: 0.5) }
+        }
+        .frame(maxWidth: 460).padding(.horizontal, 16).padding(.top, 52)
+        .opacity(waitedLong ? 0.9 : 1)
+        .transition(PhoneMotion.rise(reduce: reduceMotion))
+        .accessibilityElement(children: .contain)
+        .task(id: push.hint) {
+            waitedLong = false
+            try? await Task.sleep(for: .seconds(15))
+            if !Task.isCancelled { waitedLong = true }
+        }
+    }
 }
 
 /** A stop or a rejection whose result never came back; it keeps its request identity until the Host answers. */
@@ -129,7 +197,9 @@ private struct RootTabs: View {
         let dot = PhoneTabs.codeDot(model.snapshot, current: shown), agentsDot = PhoneTabs.agentsDot(model.snapshot, current: shown)
         TabView(selection: Binding(get: { shown }, set: { next in
             // Code shows Code's sessions: a topic of 我的 Agent left open there is closed on the way back, as the web's switch does.
-            if next != .code && model.workItemsShown { model.setWorkPath([]) }
+            if next != .code, model.workItemsShown, model.workPath.contains(where: { $0.openedSession != nil }) {
+                model.setWorkPath(model.workPath.filter { $0.openedSession == nil })
+            }
             if next == .code, PhoneSpaces.belongsElsewhere(model.snapshot, sessionId: model.sessionId, from: .code) { model.closeSession() }
             model.tab = next
         })) {
@@ -193,12 +263,24 @@ private struct RootTabs: View {
         return image
     }()
 
-    /** The tab's symbol in the bar's unselected ink with an amber dot at its corner; drawn, since a tab item takes one image. */
-    private static func dotted(_ symbol: String, scheme: ColorScheme) -> Image {
-        dotted(UIImage(systemName: symbol, withConfiguration: barSymbol) ?? UIImage(), scheme: scheme)
+    /** The tab's symbol in the bar's unselected ink with an amber dot at its corner; cached per scheme to avoid per-render bitmap allocation. */
+    private static let dottedAgentsLight = renderDotted(agentsImage, dark: false)
+    private static let dottedAgentsDark = renderDotted(agentsImage, dark: true)
+    @MainActor private static var dottedSymbolCache: [String: Image] = [:]
+
+    @MainActor private static func dotted(_ symbol: String, scheme: ColorScheme) -> Image {
+        let key = "\(symbol)|\(scheme == .dark ? "d" : "l")"
+        if let hit = dottedSymbolCache[key] { return hit }
+        let rendered = renderDotted(UIImage(systemName: symbol, withConfiguration: barSymbol) ?? UIImage(), dark: scheme == .dark)
+        dottedSymbolCache[key] = rendered
+        return rendered
     }
     private static func dotted(_ base: UIImage, scheme: ColorScheme) -> Image {
-        let traits = UITraitCollection(userInterfaceStyle: scheme == .dark ? .dark : .light)
+        if base === agentsImage { return scheme == .dark ? dottedAgentsDark : dottedAgentsLight }
+        return renderDotted(base, dark: scheme == .dark)
+    }
+    private static func renderDotted(_ base: UIImage, dark: Bool) -> Image {
+        let traits = UITraitCollection(userInterfaceStyle: dark ? .dark : .light)
         let ink = UIColor.label.resolvedColor(with: traits), amber = UIColor(PhoneTheme.amberIcon).resolvedColor(with: traits)
         let dot: CGFloat = 7, size = CGSize(width: base.size.width + dot / 2, height: base.size.height + dot / 2)
         let image = UIGraphicsImageRenderer(size: size).image { _ in

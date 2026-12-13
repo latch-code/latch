@@ -53,7 +53,7 @@ interface DialogOptions {
 type InvitationResult = { ok: true; url: string } | { ok: false; status: number; error: string; message: string; retryAfter?: number }
 interface ShellProxy {
   handle(request: Request, options?: { shell?: boolean }): Promise<Response>
-  shellRequest(method: string, path: string, body?: unknown): Promise<{ status: number; json: unknown }>
+  shellRequest(method: string, path: string, body?: unknown, options?: { timeoutMs?: number }): Promise<{ status: number; json: unknown }>
   renew(): Promise<boolean>
   browserInvitation(): Promise<InvitationResult>
   computerInvitation(): Promise<InvitationResult>
@@ -72,6 +72,7 @@ interface RouteInfo {
 const proxy = require('../src/proxy.cjs') as {
   HTML_CSP: string
   REQUEST_BODY_LIMIT: number
+  STREAM_HIGH_WATER_BYTES: number
   RENEW_RETRY_MS: number
   RENEW_RETRY_MAX_MS: number
   EXTERNAL_URL_LIMIT: number
@@ -80,6 +81,7 @@ const proxy = require('../src/proxy.cjs') as {
   isAppUrl(url: string): boolean
   externalUrl(url: string, userGesture?: boolean): string | undefined
   LOCAL_NETWORK_SETTINGS: string
+  NOTIFICATION_SETTINGS: string
   externalLinkDialog(url: string): DialogOptions
   createDialogGate(): { enter(): boolean; leave(): void }
   createExternalGesture(now?: () => number): {
@@ -128,11 +130,38 @@ const proxy = require('../src/proxy.cjs') as {
     hostId: string
     store: CredentialStore
     resolveSocket(): Promise<string>
-    invalidateSocket?(): void
+    socketGeneration?(): number
+    invalidateSocket?(expectedGeneration?: number): void
     hostTransitioning?(): boolean
+    hostInstance?(): string | undefined
+    assetCache?: AssetCache
     log?(text: string): void
     now?(): number
   }): ShellProxy
+  createAssetCache(options?: { maxBytes?: number; maxEntryBytes?: number }): AssetCache
+  streamedResponse(
+    upstream: {
+      request: { destroy(): void }
+      response: {
+        statusCode: number
+        headers: Record<string, string | string[] | undefined>
+        errored?: Error | null
+        destroyed?: boolean
+        readableEnded?: boolean
+        on(event: string, listener: (chunk: Buffer) => void): void
+        once(event: string, listener: (error?: Error) => void): void
+        pause(): void
+        resume(): void
+        destroy(): void
+      }
+    },
+    method: string,
+  ): Response
+}
+interface AssetCache {
+  get(instance: string | undefined, path: string): { bytes: Buffer } | undefined
+  put(instance: string | undefined, path: string, entry: { status: number; headers: Array<[string, string]>; bytes: Buffer }): void
+  stats(): { entries: number; bytes: number }
 }
 const credentials = require('../src/credentials.cjs') as {
   NO_SECURE_STORAGE: string
@@ -156,6 +185,12 @@ const credentials = require('../src/credentials.cjs') as {
 const hostModule = require('../src/host.cjs') as {
   parseHostState(value: unknown): Record<string, unknown> | undefined
   readHostStateFile(path: string): Promise<Record<string, unknown> | undefined>
+  socketRequest(
+    socketPath: string,
+    options?: { method?: string; path?: string; headers?: Record<string, string>; body?: Buffer; signal?: AbortSignal; timeoutMs?: number },
+  ): Promise<{ request: import('node:http').ClientRequest; response: import('node:http').IncomingMessage }>
+  resetSocketPool(): void
+  readBody(stream: import('node:http').IncomingMessage, limit: number): Promise<Buffer>
   inspectHostState(
     state: unknown,
     options?: { timeoutMs?: number },
@@ -323,7 +358,7 @@ async function fakeHost(now: () => number = Date.now) {
       }
       if (req.method === 'POST' && url === '/link/api/credentials/challenge') {
         if (state.failChallenge) {
-          sendJson(res, 503, { error: 'host-closing', message: '运行节点正在关闭' })
+          sendJson(res, 503, { error: 'host-closing', message: 'Latch 服务正在关闭' })
           return
         }
         const auth = authenticate(req, true)
@@ -343,7 +378,7 @@ async function fakeHost(now: () => number = Date.now) {
           return
         }
         if (state.failRenew) {
-          sendJson(res, 503, { error: 'host-closing', message: '运行节点正在关闭' })
+          sendJson(res, 503, { error: 'host-closing', message: 'Latch 服务正在关闭' })
           return
         }
         const input = JSON.parse(body) as { nonce: string; signature: string }
@@ -532,6 +567,10 @@ describe('desktop shell policy', () => {
     expect(proxy.LOCAL_NETWORK_SETTINGS).toBe('x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork')
     expect(proxy.externalUrl(proxy.LOCAL_NETWORK_SETTINGS, true)).toBe(proxy.LOCAL_NETWORK_SETTINGS)
     expect(proxy.externalUrl(proxy.LOCAL_NETWORK_SETTINGS)).toBeUndefined()
+    expect(proxy.NOTIFICATION_SETTINGS).toBe('x-apple.systempreferences:com.apple.Notifications-Settings.extension')
+    expect(proxy.externalUrl(proxy.NOTIFICATION_SETTINGS, true)).toBe(proxy.NOTIFICATION_SETTINGS)
+    expect(proxy.externalUrl(proxy.NOTIFICATION_SETTINGS)).toBeUndefined()
+    expect(proxy.externalUrl(`${proxy.NOTIFICATION_SETTINGS}?id=other`, true)).toBeUndefined()
     for (const url of [
       'x-apple.systempreferences:com.apple.preference.security?Privacy_FullDisk',
       'x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork&x',
@@ -890,6 +929,11 @@ describe('desktop shell policy', () => {
   it('accepts only the shell arguments, once each, for packaged builds', () => {
     expect(proxy.unexpectedArguments([])).toEqual([])
     expect(proxy.unexpectedArguments(['--latch-host-state=/data/host.json', '--latch-user-data=/user'])).toEqual([])
+    expect(proxy.unexpectedArguments(['--latch-host-state=/data/host.json', '--latch-onboarding=done'])).toEqual([])
+    expect(proxy.unexpectedArguments(['--latch-onboarding=', '--latch-onboarding=open'])).toEqual([
+      '--latch-onboarding',
+      '--latch-onboarding',
+    ])
     expect(
       proxy.unexpectedArguments([
         '--latch-host-state=/data/host.json',
@@ -1820,6 +1864,91 @@ describe('desktop shell proxy', () => {
     expect(context.handler.state().renewAfter).toBeGreaterThan(Date.now() + 86_000_000)
   })
 
+  it('buffers multi-chunk event-stream bursts up to STREAM_HIGH_WATER_BYTES without per-chunk socket pauses, and pauses past the budget', async () => {
+    const listeners = new Map<string, Array<(arg?: unknown) => void>>()
+    let pauses = 0
+    let resumes = 0
+    const upstreamResponse = {
+      statusCode: 200,
+      headers: { 'content-type': 'text/event-stream' },
+      errored: null,
+      destroyed: false,
+      readableEnded: false,
+      on(event: string, listener: (chunk: Buffer) => void) {
+        const list = listeners.get(event) ?? []
+        list.push(listener as (arg?: unknown) => void)
+        listeners.set(event, list)
+      },
+      once(event: string, listener: (error?: Error) => void) {
+        const list = listeners.get(event) ?? []
+        list.push(listener as (arg?: unknown) => void)
+        listeners.set(event, list)
+      },
+      pause() {
+        pauses++
+      },
+      resume() {
+        resumes++
+      },
+      destroy() {
+        this.destroyed = true
+      },
+    }
+    const response = proxy.streamedResponse(
+      {
+        request: { destroy() {} },
+        response: upstreamResponse,
+      },
+      'GET',
+    )
+    const emitChunk = (bytes: number) => {
+      const chunk = Buffer.alloc(bytes, 0x61)
+      for (const listener of listeners.get('data') ?? []) listener(chunk)
+    }
+    // 48 * 8 KiB = 384 KiB (typical large SSE frame over macOS 8 KiB host.sock): must not pause once.
+    for (let i = 0; i < 48; i++) emitChunk(8 * 1024)
+    expect(pauses).toBe(0)
+    expect(proxy.STREAM_HIGH_WATER_BYTES).toBe(512 * 1024)
+
+    // Pushing past 512 KiB while unread pauses the upstream socket; pulling drains and resumes.
+    for (let i = 0; i < 20; i++) emitChunk(8 * 1024)
+    expect(pauses).toBeGreaterThan(0)
+    const reader = response.body!.getReader()
+    let readBytes = 0
+    while (readBytes < 68 * 8 * 1024) {
+      const { value, done } = await reader.read()
+      if (done) break
+      readBytes += value.byteLength
+    }
+    expect(readBytes).toBe(68 * 8 * 1024)
+    expect(resumes).toBeGreaterThan(0)
+    await reader.cancel()
+  })
+
+  it('joins an in-flight startup renewal when renewAfter is still 0 so event streams open on the fresh credential', async () => {
+    const context = await shell()
+    await enroll(context)
+    const initial = context.store.current()!
+    // Simulate a fresh desktop launch loading a stored credential (`renewAfter === 0`).
+    const freshProxy = proxy.createShellProxy({
+      hostId: HOST_ID,
+      store: context.store,
+      resolveSocket: async () => context.host.socketPath,
+      log: () => {},
+    })
+    expect(freshProxy.state().renewAfter).toBe(0)
+    const [renewed, eventsResponse] = await Promise.all([
+      freshProxy.renew(),
+      freshProxy.handle(new Request('latch://app/link/api/snapshot', { headers: { accept: 'application/json' } })),
+    ])
+    expect(renewed).toBe(true)
+    expect(eventsResponse.status).toBe(200)
+    const rotated = context.store.current()!
+    expect(rotated.credential).not.toBe(initial.credential)
+    const snapshotSeen = context.host.seen.filter(item => item.url === '/link/api/snapshot').at(-1)!
+    expect(snapshotSeen.headers.authorization).toBe(`Latch-Device ${rotated.credential}`)
+  })
+
   it('renews before forwarding once renewAfter has passed', async () => {
     let time = Date.now()
     const context = await shell({ now: () => time })
@@ -2102,6 +2231,107 @@ describe('desktop shell proxy', () => {
   })
 })
 
+describe('the page’s hashed assets', () => {
+  async function assetHost(control: { immutable: boolean } = { immutable: true }) {
+    const socketPath = join(await directory(), 'host.sock')
+    const asked: string[] = []
+    const server = createServer((req, res) => {
+      asked.push(`${req.method} ${req.url}`)
+      const name = (req.url ?? '').split('/').pop() ?? ''
+      res.writeHead(name.startsWith('missing') ? 404 : 200, {
+        'content-type': 'text/javascript',
+        'cache-control':
+          control.immutable && (req.url ?? '').startsWith('/link/assets/') ? 'public, max-age=31536000, immutable' : 'no-cache',
+      })
+      res.end(req.method === 'HEAD' ? undefined : `// ${name} ${'x'.repeat(name.startsWith('big') ? 4096 : 10)}`)
+    })
+    await new Promise<void>(resolve => server.listen(socketPath, resolve))
+    cleanups.push(async () => {
+      server.closeAllConnections()
+      await new Promise<void>(resolve => server.close(() => resolve()))
+    })
+    return { socketPath, asked }
+  }
+
+  async function shell(socketPath: string, instance: { id: string | undefined }, assetCache?: AssetCache) {
+    const store = await credentials.openCredentialStore({
+      directory: join(await directory(), 'd'),
+      hostId: HOST_ID,
+      safeStorage: fakeSafeStorage(),
+    })
+    return proxy.createShellProxy({
+      hostId: HOST_ID,
+      store,
+      log: () => {},
+      resolveSocket: async () => socketPath,
+      hostInstance: () => instance.id,
+      ...(assetCache ? { assetCache } : {}),
+    })
+  }
+  const asset = 'latch://app/link/assets/index-AbCdEf12.js'
+
+  it('answers an immutable hashed asset from main once the Host served it whole, per Host instance', async () => {
+    const host = await assetHost()
+    const instance: { id: string | undefined } = { id: randomUUID() }
+    const handler = await shell(host.socketPath, instance)
+    const first = await handler.handle(new Request(asset))
+    const text = await first.text()
+    expect(first.headers.get('cache-control')).toContain('immutable')
+    const second = await handler.handle(new Request(asset))
+    expect(await second.text()).toBe(text)
+    expect(second.headers.get('content-type')).toBe('text/javascript')
+    expect((await handler.handle(new Request(asset, { method: 'HEAD' }))).status).toBe(200)
+    expect(host.asked).toEqual(['GET /link/assets/index-AbCdEf12.js'])
+    // A restarted Host is a new instance: its assets are read from it again.
+    instance.id = randomUUID()
+    expect(await (await handler.handle(new Request(asset))).text()).toBe(text)
+    expect(host.asked).toHaveLength(2)
+    // While the instance is unknown (the Host is being verified again), nothing is answered from main's copy.
+    instance.id = undefined
+    await (await handler.handle(new Request(asset))).text()
+    await (await handler.handle(new Request(asset))).text()
+    expect(host.asked).toHaveLength(4)
+  })
+
+  it('keeps only immutable, hashed, whole 200 answers to plain requests', async () => {
+    const control = { immutable: false }
+    const host = await assetHost(control)
+    const handler = await shell(host.socketPath, { id: randomUUID() })
+    const twice = async (url: string, init?: RequestInit) => {
+      for (let i = 0; i < 2; i++) await (await handler.handle(new Request(url, init))).text()
+    }
+    await twice(asset)
+    control.immutable = true
+    await twice('latch://app/link/assets/missing-AbCdEf12.js')
+    await twice('latch://app/link/assets/index.js')
+    await twice('latch://app/link/assets/index-AbCdEf12.js?v=1')
+    await twice('latch://app/link/assets/other-AbCdEf12.js', { headers: { range: 'bytes=0-1' } })
+    await twice('latch://app/link/index.html')
+    expect(host.asked).toHaveLength(12)
+    // Cancelled part way: nothing kept.
+    const cancelled = await handler.handle(new Request('latch://app/link/assets/big-AbCdEf12.js'))
+    await cancelled.body?.cancel()
+    await twice('latch://app/link/assets/big-AbCdEf12.js')
+    expect(host.asked.filter(line => line.includes('big-'))).toHaveLength(2)
+  })
+
+  it('bounds main’s copy by bytes, dropping the least recently used first', () => {
+    const cache = proxy.createAssetCache({ maxBytes: 10, maxEntryBytes: 6 })
+    const entry = (size: number) => ({ status: 200, headers: [] as Array<[string, string]>, bytes: Buffer.alloc(size) })
+    cache.put('i', '/a', entry(4))
+    cache.put('i', '/b', entry(4))
+    expect(cache.get('i', '/a')).toBeDefined()
+    cache.put('i', '/c', entry(4))
+    expect(cache.get('i', '/b')).toBeUndefined()
+    expect(cache.get('i', '/a')).toBeDefined()
+    cache.put('i', '/big', entry(7))
+    expect(cache.get('i', '/big')).toBeUndefined()
+    expect(cache.stats()).toEqual({ entries: 2, bytes: 8 })
+    expect(cache.get('j', '/a')).toBeUndefined()
+    expect(cache.stats()).toEqual({ entries: 0, bytes: 0 })
+  })
+})
+
 /**
  * Passes host.sock traffic through unchanged, except that while `dropRenewAnswer` is set the answer to a renewal is
  * thrown away after the Host has sent it, as when the connection breaks at the wrong moment.
@@ -2376,5 +2606,224 @@ describe('desktop Host verification (CommonJS)', () => {
         reason: '无法通过 host.sock 读取 Host 信息',
       })
     }
+  })
+
+  it('retries GET once on a reused keep-alive Unix socket ECONNRESET, but never blindly retries POST', async () => {
+    const dir = await directory()
+    const socketPath = join(dir, 'ka.sock')
+    let connections = 0
+    let resets = 0
+    let postAttempts = 0
+    const counts = new WeakMap<import('node:net').Socket, number>()
+    const server = createServer((req, res) => {
+      const n = (counts.get(req.socket) ?? 0) + 1
+      counts.set(req.socket, n)
+      if (req.url === '/mutate') postAttempts++
+      // Drop the second request on any reused keep-alive connection, and drop /mutate mid-request, to trigger ECONNRESET.
+      if (n === 2 || req.url === '/mutate') {
+        resets++
+        req.socket.destroy()
+        return
+      }
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ method: req.method, path: req.url, connection: connections }))
+    })
+    server.on('connection', () => {
+      connections++
+    })
+    await new Promise<void>(resolve => server.listen(socketPath, resolve))
+    cleanups.push(async () => {
+      hostModule.resetSocketPool()
+      server.closeAllConnections()
+      await new Promise<void>(resolve => server.close(() => resolve()))
+    })
+    // Warm up pooled connection #1, then send GET which hits the reused-socket ECONNRESET and transparently retries on #2.
+    const first = await hostModule.socketRequest(socketPath, { method: 'GET', path: '/first' })
+    expect(JSON.parse((await hostModule.readBody(first.response, 4096)).toString('utf8'))).toEqual({
+      method: 'GET',
+      path: '/first',
+      connection: 1,
+    })
+    const second = await hostModule.socketRequest(socketPath, { method: 'GET', path: '/second' })
+    expect(JSON.parse((await hostModule.readBody(second.response, 4096)).toString('utf8'))).toEqual({
+      method: 'GET',
+      path: '/second',
+      connection: 2,
+    })
+    expect(resets).toBe(1)
+    expect(connections).toBe(2)
+
+    // Connection #2 is now warm in the keep-alive pool (its next request would hit n === 2 and reset).
+    // Non-idempotent POST bypasses the pool so a stale pooled socket never causes an unretryable ECONNRESET.
+    const post = await hostModule.socketRequest(socketPath, { method: 'POST', path: '/mutate-fresh', body: Buffer.from('{}') })
+    expect(JSON.parse((await hostModule.readBody(post.response, 4096)).toString('utf8'))).toEqual({
+      method: 'POST',
+      path: '/mutate-fresh',
+      connection: 3,
+    })
+    expect(resets).toBe(1)
+    // If a POST's own socket drops mid-request, socketRequest must reject and never blindly replay the mutation.
+    await expect(hostModule.socketRequest(socketPath, { method: 'POST', path: '/mutate', body: Buffer.from('{}') })).rejects.toMatchObject({
+      code: expect.stringMatching(/^ECONNRESET|EPIPE$/u),
+    })
+    expect(resets).toBe(2)
+    expect(postAttempts).toBe(1)
+    expect(connections).toBe(4)
+  })
+
+  it('re-resolves once when a Host restarts on a new socket path, and does not invalidate on caller abort', async () => {
+    const store = await credentials.openCredentialStore({
+      directory: join(await directory(), 'd'),
+      hostId: HOST_ID,
+      safeStorage: fakeSafeStorage(),
+    })
+    const stale = join(await directory(), 'stale.sock')
+    const fresh = join(await directory(), 'fresh.sock')
+    let abortedOnServer = false
+    let holdNext = false
+    let holdResponse!: () => void
+    const server = createServer((req, res) => {
+      if (holdNext) {
+        holdNext = false
+        req.once('close', () => {
+          abortedOnServer = true
+        })
+        void new Promise<void>(resolve => {
+          holdResponse = resolve
+        }).then(() => {
+          if (!res.destroyed) {
+            res.writeHead(200, { 'content-type': 'application/json' })
+            res.end(JSON.stringify({ ok: true }))
+          }
+        })
+        return
+      }
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ hostId: HOST_ID, ok: true }))
+    })
+    await new Promise<void>(resolve => server.listen(fresh, resolve))
+    cleanups.push(async () => {
+      holdResponse?.()
+      hostModule.resetSocketPool()
+      server.closeAllConnections()
+      await new Promise<void>(resolve => server.close(() => resolve()))
+    })
+    let current = stale
+    let invalidated = 0
+    const logs: string[] = []
+    const handler = proxy.createShellProxy({
+      hostId: HOST_ID,
+      store,
+      log: text => logs.push(text),
+      resolveSocket: async () => current,
+      invalidateSocket: () => {
+        invalidated++
+        current = fresh
+      },
+    })
+    // First request hits stale ENOENT socket -> invalidates once, resolves new socket path, and succeeds without 502.
+    const ok = await handler.handle(new Request('latch://app/link/api/enrollment-info'))
+    expect(ok.status).toBe(200)
+    expect(invalidated).toBe(1)
+
+    // Caller aborting an in-flight forwarded request must propagate to host.sock without invalidating or logging an outage.
+    holdNext = true
+    const abort = new AbortController()
+    const slow = handler.handle(new Request('latch://app/link/api/enrollment-info', { signal: abort.signal }))
+    await vi.waitFor(() => expect(holdResponse).toBeTypeOf('function'))
+    abort.abort()
+    const aborted = await slow
+    expect(aborted.status).toBe(499)
+    await vi.waitFor(() => expect(abortedOnServer).toBe(true))
+    expect(invalidated).toBe(1)
+    expect(logs).toEqual([])
+  })
+
+  it('retries same-path restarts via socketGeneration, ignores stale invalidations, and keeps socket on ETIMEDOUT', async () => {
+    const store = await credentials.openCredentialStore({
+      directory: join(await directory(), 'd'),
+      hostId: HOST_ID,
+      safeStorage: fakeSafeStorage(),
+    })
+    const samePath = join(await directory(), 'host.sock')
+    let server: ReturnType<typeof createServer> | undefined
+    const startFresh = async () => {
+      server = createServer((_req, res) => {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ hostId: HOST_ID, ok: true }))
+      })
+      await new Promise<void>(resolve => server!.listen(samePath, resolve))
+    }
+    cleanups.push(async () => {
+      hostModule.resetSocketPool()
+      if (server) {
+        server.closeAllConnections()
+        await new Promise<void>(resolve => server!.close(() => resolve()))
+      }
+    })
+    let gen = 1
+    const invalidatedGens: Array<number | undefined> = []
+    // First attempt hits ENOENT on samePath (gen 1); invalidateSocket bumps gen to 2 and resolveSocket starts listening
+    // on the exact same path -> upstream() retries once and succeeds without surfacing 502.
+    const resolveWithStart = proxy.createShellProxy({
+      hostId: HOST_ID,
+      store,
+      socketGeneration: () => gen,
+      resolveSocket: async () => {
+        if (gen === 2 && !server) await startFresh()
+        return samePath
+      },
+      invalidateSocket: expectedGen => {
+        invalidatedGens.push(expectedGen)
+        if (expectedGen !== undefined && expectedGen !== gen) return
+        gen++
+      },
+    })
+    const ok = await resolveWithStart.handle(new Request('latch://app/link/api/enrollment-info'))
+    expect(ok.status).toBe(200)
+    expect(invalidatedGens).toEqual([1])
+    expect(gen).toBe(2)
+
+    // Simulate a slow handler timing out via shellRequest with a tiny timeout: ETIMEDOUT must NOT invalidate the socket.
+    const slowPath = join(await directory(), 'slow.sock')
+    let releaseSlow!: () => void
+    const slowServer = createServer((_req, res) => {
+      void new Promise<void>(resolve => {
+        releaseSlow = resolve
+      }).then(() => {
+        if (!res.destroyed) {
+          res.writeHead(200, { 'content-type': 'application/json' })
+          res.end('{}')
+        }
+      })
+    })
+    await new Promise<void>(resolve => slowServer.listen(slowPath, resolve))
+    cleanups.push(async () => {
+      releaseSlow?.()
+      slowServer.closeAllConnections()
+      await new Promise<void>(resolve => slowServer.close(() => resolve()))
+    })
+    let slowInvalidated = 0
+    const slowStore = await credentials.openCredentialStore({
+      directory: join(await directory(), 'slow-cred'),
+      hostId: HOST_ID,
+      safeStorage: fakeSafeStorage(),
+    })
+    await slowStore.commit({
+      key: credentials.generateDeviceKey(),
+      deviceId: 'dev_aaaaaaaaaaaaaaaaaaaaaa',
+      credential: newCredential('dev_aaaaaaaaaaaaaaaaaaaaaa'),
+    })
+    const slowProxy = proxy.createShellProxy({
+      hostId: HOST_ID,
+      store: slowStore,
+      resolveSocket: async () => slowPath,
+      invalidateSocket: () => {
+        slowInvalidated++
+      },
+    })
+    const timedOut = await slowProxy.shellRequest('GET', '/link/api/host-info', undefined, { timeoutMs: 80 })
+    expect(timedOut.status).toBe(499)
+    expect(slowInvalidated).toBe(0)
   })
 })

@@ -25,6 +25,12 @@ export const BROWSER_ACTIONS = {
     /** From an external harness's `latch-browser` server, through the tool gateway; absent for the built-in harness. */
     via: z.literal('mcp').optional(),
   }),
+  'browser.origin.changed': z.strictObject({
+    sessionId: opaqueId,
+    originHash: hex64,
+    allowed: z.boolean(),
+    via: z.enum(['panel', 'prompt']),
+  }),
   'browser.provider.registered': z.strictObject({}),
   'browser.provider.ended': z.strictObject({}),
 } as const satisfies Record<string, ZodType>

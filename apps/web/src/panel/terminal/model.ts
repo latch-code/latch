@@ -30,8 +30,12 @@ export interface TerminalTab {
   summary: TerminalSummary
 }
 
-/** A tab's name: the Harness whose login command runs in it, else 终端 N. */
-export const tabName = (tab: Pick<TerminalTab, 'number' | 'summary'>) => tab.summary.login?.name ?? COPY.tab(tab.number)
+/**
+ * A tab's name: the Harness whose login command runs in it, else the title this page gave a terminal it opened to run
+ * a command (检查更新's 「更新」, `runs.ts`), else 终端 N.
+ */
+export const tabName = (tab: Pick<TerminalTab, 'number' | 'summary'>, title?: string) =>
+  tab.summary.login?.name ?? title ?? COPY.tab(tab.number)
 
 /**
  * The Host's list in tab order. A terminal keeps the number it was first shown with; a new one takes the lowest number

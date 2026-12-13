@@ -16,9 +16,12 @@ afterEach(async () => {
   for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true })
 })
 const actor: AgentActor = { actor: { deviceId: 'dev_owner', listener: 'unix' }, authorize: () => {} }
+/** Every schedule names an Agent: Latch has no built-in one to fall back to. */
+const OWNER = 'agt_00000000-0000-4000-8000-000000000001'
 const definition = (overrides: Partial<AutomationConfig> = {}) => ({
   requestId: randomUUID(),
   name: '每日依赖检查',
+  customAgentId: OWNER,
   prompt: '检查依赖',
   schedule: { kind: 'daily' as const, time: '09:00' },
   notify: true,
@@ -62,7 +65,14 @@ async function fixture(atomicFs?: Parameters<typeof Automations.open>[0]['atomic
           f.triggers.push(trigger)
           f.onPlan?.()
           if (f.planFailure) throw f.planFailure
-          return { basis: f.basis, persistent: true, harnessId: 'standard', mode: 'agent', model: { providerId: 'p', model: 'm' } }
+          return {
+            owner: _config.customAgentId ?? OWNER,
+            basis: f.basis,
+            persistent: true,
+            harnessId: 'standard',
+            mode: 'agent',
+            model: { providerId: 'p', model: 'm' },
+          }
         },
         authorize: (_device, _config, trigger) => {
           f.onAuthorize?.(trigger)
@@ -185,7 +195,7 @@ test('missed times across a restart are each reported once and nothing runs in a
     ['missed', '2026-11-02T09:00:00.000Z'],
   ])
   expect(again.get(value.id).nextRunAt).toBe('2026-11-06T09:00:00.000Z')
-  expect(again.missedOf('general').map(item => item.at)).toEqual([
+  expect(again.missedOf(OWNER).map(item => item.at)).toEqual([
     '2026-11-05T09:00:00.000Z',
     '2026-11-04T09:00:00.000Z',
     '2026-11-03T09:00:00.000Z',
@@ -243,7 +253,7 @@ test('a sleep gap seen by the running scheduler records every time it covered, a
       dataDir: f.dataDir,
       audit: f.audit,
       timeZone: () => 'UTC',
-      plan: () => ({ basis: f.basis, persistent: true, harnessId: 'standard', mode: 'agent' }),
+      plan: config => ({ owner: config.customAgentId ?? OWNER, basis: f.basis, persistent: true, harnessId: 'standard', mode: 'agent' }),
       authorize: () => {},
       start: f.start,
       detail: f.detail,
@@ -282,7 +292,7 @@ test('the keep-awake times name only the asked owners, and a run counts only wit
   const agent = `agt_${randomUUID()}`
   f.detail.mockImplementation(async (id: string) => summary(id, { status: 'running' }))
   const { value } = await service.create(definition({ customAgentId: agent }), actor)
-  await service.create(definition({ schedule: { kind: 'daily', time: '08:30' } }), actor)
+  await service.create(definition({ customAgentId: 'general', schedule: { kind: 'daily', time: '08:30' } }), actor)
   expect(service.wakeFor(new Set([agent]), 30 * 60_000)).toEqual({ next: '2026-11-02T09:00:00.000Z', running: 0 })
   expect(service.wakeFor(new Set(['general']), 30 * 60_000)).toEqual({ next: '2026-11-02T08:30:00.000Z', running: 0 })
   expect(service.wakeFor(new Set(), 30 * 60_000)).toEqual({ running: 0 })

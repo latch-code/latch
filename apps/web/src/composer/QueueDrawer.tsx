@@ -1,10 +1,25 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { PromptQueueItem, QueuedPromptContent } from '@latch-code/protocol'
 import { ArrowDown, ArrowUp, GripVertical } from 'lucide-react'
-import { Button, Collapse, Drawer, EditGlyph, IconButton, InlineNotice, Menu, MOTION, SendGlyph, TrashGlyph } from '@latch-code/ui'
+import {
+  Button,
+  Collapse,
+  Drawer,
+  EditGlyph,
+  IconButton,
+  InlineNotice,
+  Menu,
+  MOTION,
+  SendGlyph,
+  Tooltip,
+  TrashGlyph,
+  type MenuSection,
+} from '@latch-code/ui'
 import { api, inlineError } from '../core/api.ts'
 import { defineCopy, formatNumber } from '../core/i18n.ts'
 import { VisibleText, escapeHiddenCharacters } from '../components/VisibleText.tsx'
+import { rowOf } from '../components/overlays.tsx'
+import { useClipped } from '../components/useClipped.ts'
 
 const COPY = defineCopy(
   {
@@ -24,6 +39,7 @@ const COPY = defineCopy(
     steerAttachmentsUnavailable: '本轮不能接收附件',
     steerItemUnavailable: '本轮不能接收这条消息',
     order: '调整顺序',
+    actions: '排队消息操作',
     up: '上移',
     down: '下移',
     edit: '编辑',
@@ -46,12 +62,25 @@ const COPY = defineCopy(
     steerAttachmentsUnavailable: 'This turn cannot receive attachments',
     steerItemUnavailable: 'This turn cannot receive this message',
     order: 'Reorder',
+    actions: 'Queued message actions',
     up: 'Move up',
     down: 'Move down',
     edit: 'Edit',
     remove: 'Remove',
   },
 )
+
+/** A queued message on one line; when it is cut off, its whole text is the tooltip, and the line takes focus for it. */
+function QueueText({ text, children }: { text: string; children: ReactNode }) {
+  const [ref, clipped] = useClipped<HTMLSpanElement>(text)
+  return (
+    <Tooltip content={clipped ? escapeHiddenCharacters(text) : undefined} describe={false}>
+      <span ref={ref} className="prompt-queue-text" tabIndex={clipped ? 0 : undefined}>
+        {children}
+      </span>
+    </Tooltip>
+  )
+}
 
 function QueueRow({ open, arrived, children }: { open: boolean; arrived: boolean; children: ReactNode }) {
   const [entered, setEntered] = useState(!arrived)
@@ -231,6 +260,38 @@ export function QueueDrawer({
               { target: items[index - 1], label: COPY.up, icon: ArrowUp },
               { target: items[index + 1], label: COPY.down, icon: ArrowDown },
             ]
+            const idle = !editing && busy === null
+            const editable = canSend && !!onEdit && item.state !== 'dropped' && !item.delivery
+            const remove = () => {
+              void change(item.id + '/remove', async () => {
+                const result = await api<{ deliveryUnknown?: boolean }>(itemPath, { method: 'DELETE' })
+                if (result.deliveryUnknown) onRemovedUnknown(COPY.removedUnknown)
+              })
+            }
+            // One list of the row's actions: the grip opens it, and so do a right click and a press and hold on the row.
+            const sections: MenuSection[] = idle
+              ? [
+                  {
+                    id: 'order',
+                    items:
+                      canOrder && index >= 0
+                        ? neighbors.flatMap(({ target, label, icon }) =>
+                            target ? [{ id: target.id, label, icon, onSelect: () => move(item.id, target.id) }] : [],
+                          )
+                        : [],
+                  },
+                  {
+                    id: 'item',
+                    items: [
+                      ...(editable
+                        ? [{ id: 'edit', label: COPY.edit, icon: EditGlyph, onSelect: () => void openEditor(item, itemPath) }]
+                        : []),
+                      ...(canRemove ? [{ id: 'remove', label: COPY.remove, icon: TrashGlyph, onSelect: remove }] : []),
+                    ],
+                  },
+                ]
+              : []
+            const hasMenu = sections.some(section => section.items.length > 0)
             return (
               <div
                 className="prompt-queue-row"
@@ -250,9 +311,10 @@ export function QueueDrawer({
                   move(drag.id, item.id, drag.order, drag.revision)
                   setDrag(null)
                 }}>
-                {canOrder && index >= 0 && (
+                {canOrder && index >= 0 ? (
                   <Menu
-                    label={COPY.order}
+                    label={COPY.actions}
+                    context={rowOf('.prompt-queue-row')}
                     trigger={props => (
                       <IconButton
                         {...props}
@@ -260,7 +322,7 @@ export function QueueDrawer({
                         label={COPY.order}
                         icon={GripVertical}
                         size="xs"
-                        disabled={editing || busy !== null}
+                        disabled={!idle}
                         draggable={busy === null}
                         onDragStart={event => {
                           if (changing.current) {
@@ -274,17 +336,12 @@ export function QueueDrawer({
                         onDragEnd={() => setDrag(null)}
                       />
                     )}
-                    sections={[
-                      {
-                        id: 'order',
-                        items: neighbors.flatMap(({ target, label, icon }) =>
-                          target ? [{ id: target.id, label, icon, onSelect: () => move(item.id, target.id) }] : [],
-                        ),
-                      },
-                    ]}
+                    sections={sections}
                   />
+                ) : (
+                  hasMenu && <Menu label={COPY.actions} context={rowOf('.prompt-queue-row')} sections={sections} />
                 )}
-                <span className="prompt-queue-text" title={escapeHiddenCharacters(item.text)}>
+                <QueueText text={item.text}>
                   <VisibleText text={item.text} />
                   {item.attachmentCount && <span className="prompt-queue-reason">{COPY.attachments(item.attachmentCount)}</span>}
                   {item.state === 'dropped' && (
@@ -302,7 +359,7 @@ export function QueueDrawer({
                       {steerAttachmentsBlocked ? COPY.steerAttachmentsUnavailable : COPY.steerItemUnavailable}
                     </span>
                   )}
-                </span>
+                </QueueText>
                 <span className="prompt-queue-actions">
                   {(canSteer || canResume) && canSend && (
                     <Button
@@ -325,29 +382,26 @@ export function QueueDrawer({
                       {canSteer ? COPY.steer : COPY.send}
                     </Button>
                   )}
-                  {canSend && onEdit && item.state !== 'dropped' && !item.delivery && (
+                  {editable && (
                     <IconButton
+                      className="prompt-queue-hover"
                       size="xs"
                       label={COPY.edit}
                       icon={EditGlyph}
-                      disabled={editing || busy !== null}
+                      disabled={!idle}
                       busy={busy === item.id + '/edit'}
                       onClick={() => void openEditor(item, itemPath)}
                     />
                   )}
                   {canRemove && (
                     <IconButton
+                      className="prompt-queue-hover"
                       size="xs"
                       icon={TrashGlyph}
                       label={COPY.remove}
                       busy={busy === item.id + '/remove'}
-                      disabled={editing || busy !== null}
-                      onClick={() => {
-                        void change(item.id + '/remove', async () => {
-                          const result = await api<{ deliveryUnknown?: boolean }>(itemPath, { method: 'DELETE' })
-                          if (result.deliveryUnknown) onRemovedUnknown(COPY.removedUnknown)
-                        })
-                      }}
+                      disabled={!idle}
+                      onClick={remove}
                     />
                   )}
                 </span>

@@ -53,15 +53,16 @@ const COPY = defineCopy(
     addFeedback: (count: number) => `将 ${formatNumber(count)} 项加入草稿`,
     open: '打开',
     refresh: '刷新',
-    draft: '草稿',
+    /** GitHub's draft pull request; 草稿 alone is the input's draft (加入草稿). */
+    draft: '草稿 PR',
     reading: '正在读取 PR…',
     retry: '重试',
-    unknownInfo:
-      '没有收到答复，PR 可能已经建好。重试沿用同一请求，电脑会先按分支查找，不会建两个。放弃这次结果只在这个页面上放下它，电脑上的记录仍是结果未知；之后再创建 PR 时，电脑同样先按分支查找，找到就绑定它。',
+    unknownInfo: '没有收到答复。放弃只在这个页面上放下它，电脑上的记录仍是结果未知；之后再创建 PR 时，电脑同样先按分支查找，找到就绑定它。',
     checking: '核对中…',
     retrySame: '重试同一请求',
     abandon: '放弃这次结果',
-    unknown: 'PR 结果未知',
+    /** The conclusion first: what may have happened and that 重试 is safe; the rest behind ⓘ. */
+    unknown: 'PR 结果未知 · 可能已建好，重试会先核对，不会建两个',
     checks: '检查',
     oldCheck: '检查对应的不是这里最新的提交',
     oldCommit: '旧提交',
@@ -87,15 +88,15 @@ const COPY = defineCopy(
     addFeedback: (count: number) => plural(count, { one: 'Add 1 item to draft', other: 'Add {n} items to draft' }),
     open: 'Open',
     refresh: 'Refresh',
-    draft: 'Draft',
+    draft: 'Draft PR',
     reading: 'Reading PR…',
     retry: 'Retry',
     unknownInfo:
-      'No reply arrived. The PR may already exist. Retrying reuses the request and checks the branch first to avoid creating a duplicate. Stopping the wait dismisses the result on this page. The computer keeps the outcome as unknown. A later request checks the branch again and links an existing PR if it finds one.',
+      'No reply arrived. Stopping the wait dismisses the result on this page only; the computer keeps it as unknown. A later request checks the branch again and links an existing PR if it finds one.',
     checking: 'Checking…',
     retrySame: 'Retry same request',
     abandon: 'Stop waiting for this outcome',
-    unknown: 'PR outcome unknown',
+    unknown: 'PR outcome unknown · It may exist; retrying checks first and never makes two',
     checks: 'Checks',
     oldCheck: 'These checks ran against an earlier commit',
     oldCommit: 'Older commit',
@@ -506,31 +507,7 @@ export function PullRequestSection(props: PullRequestSectionProps) {
           {copy?.label ?? read.text}
         </Line>
       )}
-      {unknown && (
-        <Line
-          locked
-          tone="muted"
-          icon={CircleHelp}
-          detail={COPY.unknownInfo}
-          action={
-            <>
-              <Button
-                size="xs"
-                variant="outline"
-                loading={creating}
-                loadingLabel={COPY.checking}
-                disabled={props.retryDisabled}
-                onClick={props.onRetry}>
-                {COPY.retrySame}
-              </Button>
-              <Button size="xs" variant="ghost" disabled={creating} onClick={props.onAbandon}>
-                {COPY.abandon}
-              </Button>
-            </>
-          }>
-          {COPY.unknown}
-        </Line>
-      )}
+      {unknown && <PrUnknownLine creating={creating} disabled={props.retryDisabled} onRetry={props.onRetry} onAbandon={props.onAbandon} />}
       {failure && <PrFailureLine failure={failure} />}
       {pr && (
         <>
@@ -621,7 +598,40 @@ export function PullRequestSection(props: PullRequestSectionProps) {
   )
 }
 
-function PrFailureLine({ failure }: { failure: PrFailure }) {
+/** A creation whose answer never came: retry the same request, or let go of it on this page. */
+export function PrUnknownLine({
+  creating,
+  disabled,
+  onRetry,
+  onAbandon,
+}: {
+  creating: boolean
+  disabled: boolean
+  onRetry: () => void
+  onAbandon: () => void
+}) {
+  return (
+    <Line
+      locked
+      tone="muted"
+      icon={CircleHelp}
+      detail={COPY.unknownInfo}
+      action={
+        <>
+          <Button size="xs" variant="outline" loading={creating} loadingLabel={COPY.checking} disabled={disabled} onClick={onRetry}>
+            {COPY.retrySame}
+          </Button>
+          <Button size="xs" variant="ghost" disabled={creating} onClick={onAbandon}>
+            {COPY.abandon}
+          </Button>
+        </>
+      }>
+      {COPY.unknown}
+    </Line>
+  )
+}
+
+export function PrFailureLine({ failure }: { failure: PrFailure }) {
   const copy = failureCopy(failure.code)
   if (failure.code === 'pr-create-failed' && failure.tail)
     return (

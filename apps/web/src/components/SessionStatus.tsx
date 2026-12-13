@@ -14,6 +14,7 @@ const COPY = defineCopy(
   {
     stopping: '正在停止',
     thinking: '思考中',
+    turnTime: (clock: string) => `本轮 ${clock}`,
     queued: '排队中',
     queuedAt: (position: number) => `排队中 · 第 ${position} 位`,
     waiting: '等你处理',
@@ -27,6 +28,7 @@ const COPY = defineCopy(
   {
     stopping: 'Stopping',
     thinking: 'Thinking',
+    turnTime: (clock: string) => `Turn ${clock}`,
     queued: 'Queued',
     queuedAt: (position: number) => `Queued · #${position}`,
     waiting: 'Needs you',
@@ -50,6 +52,15 @@ export function RunningWords({ live, person = false }: { live: RunLive | undefin
   return <>{said ? words.replace(activityWords(live), said) : words}</>
 }
 
+/** The whole turn's working time, including earlier tools and excluding approval waits. Only this leaf ticks. */
+export function RunClock({ live, named = false }: { live: RunLive; named?: boolean }) {
+  useTicker(live.runStartedAt ? 'second' : false)
+  const ms = runElapsed(live, hostNow())
+  if (ms === undefined) return null
+  const clock = runClock(ms)
+  return <span className="thinking-clock">{named ? COPY.turnTime(clock) : clock}</span>
+}
+
 /**
  * The live turn before its words arrive, where they will be: a small grey turning ring and how long it has run. It says nothing of what the Harness waits on; a tool's own row says that when there is one.
  * 我的 Agent says what it is doing as a person does (在准备, 在想, 在跑命令), never 思考中.
@@ -57,8 +68,6 @@ export function RunningWords({ live, person = false }: { live: RunLive | undefin
  * program's own words only on hover.
  */
 export function ThinkingLine({ live, person = false }: { live: RunLive | undefined; person?: boolean }) {
-  useTicker('second')
-  const ms = live && runElapsed(live, hostNow())
   const queue = live?.harnessQueue
   const words = queue
     ? queue.position === undefined
@@ -71,7 +80,7 @@ export function ThinkingLine({ live, person = false }: { live: RunLive | undefin
     <div className="thinking-line" role="status">
       <Spinner size={12} />
       <span {...(queue?.message ? { title: queue.message } : {})}>{words}</span>
-      {ms !== undefined && <span className="thinking-clock">{runClock(ms)}</span>}
+      {live && <RunClock live={live} />}
     </div>
   )
 }

@@ -7,7 +7,9 @@ import type { Approval, RunLive, TaskSummary } from '@latch-code/protocol'
 import { AppError, type HarnessDriver, type ModelProvider, type Bridge } from '@latch-code/sdk'
 import { createRuntime } from '@latch-code/core'
 import { harnessPromptSource } from '@latch-code/harness-acp'
-import { HarnessHub, listSignature, type HarnessMount } from '../src/hub.ts'
+import { HarnessHub, type HarnessMount } from '../src/hub.ts'
+import { listSignature } from '../src/session-observations.ts'
+import { BranchReader } from '../src/branch-reader.ts'
 
 const cleanups: Array<() => Promise<void>> = []
 afterEach(async () => {
@@ -38,7 +40,7 @@ function external(tasks: TaskSummary[] = [], approvals: Approval[] = [], extra: 
     start: vi.fn(async () => {}),
     close: vi.fn(async () => {}),
     listTasks: vi.fn(async () => structuredClone(tasks)),
-    detail: vi.fn(async (sessionId: string) => {
+    detail: vi.fn<Bridge['detail']>(async (sessionId: string) => {
       const found = tasks.find(task => task.id === sessionId)
       if (!found) throw new AppError(404, 'task-not-found', 'missing')
       return {
@@ -87,6 +89,37 @@ function mount(bridge: Bridge, extra: Partial<HarnessMount> = {}): HarnessMount 
 function approval(id: string, sessionId: string): Approval {
   return { id, sessionId, toolName: 'write', reason: 'fixture', requestedAt: new Date().toISOString() }
 }
+
+it('reads one summary list per driver for a project and never reads target details or warms branches', async () => {
+  const source = external([
+    summary('source'),
+    { ...summary('member'), workspaceId: 'project', cwd: '/fixture/project' },
+    { ...summary('neighbor'), workspaceId: 'other', cwd: '/fixture/project' },
+  ])
+  const unavailable = external([])
+  const { hub: value } = await hub()
+  await value.attach(driver('source'), mount(source.bridge))
+  await value.attach(driver('unavailable'), mount(unavailable.bridge))
+  source.bridge.listTasks.mockClear()
+  unavailable.bridge.listTasks.mockClear()
+  unavailable.bridge.listTasks.mockRejectedValueOnce(new Error('fixture driver unavailable'))
+  const branch = vi.spyOn(BranchReader.prototype, 'decorate')
+  try {
+    const result = await value.listTasksProven({ projectId: 'project', sourceSessionId: 'source' })
+    expect(result.complete).toBe(false)
+    expect(result.tasks.map(task => task.id)).toEqual(['source', 'member'])
+    expect(source.bridge.listTasks).toHaveBeenCalledOnce()
+    expect(unavailable.bridge.listTasks).toHaveBeenCalledOnce()
+    expect(source.bridge.detail).not.toHaveBeenCalled()
+    expect(unavailable.bridge.detail).not.toHaveBeenCalled()
+    expect(branch).not.toHaveBeenCalled()
+    const chooser = await value.listTasksProven({ sourceSessionId: 'source' })
+    expect(chooser.tasks.map(task => task.id)).toEqual(['source'])
+    expect(unavailable.bridge.listTasks).toHaveBeenCalledOnce()
+  } finally {
+    branch.mockRestore()
+  }
+})
 
 describe('run silence', () => {
   const T0 = Date.parse('2026-10-31T06:00:00.000Z')
@@ -252,6 +285,25 @@ describe('run silence', () => {
     const request = { count: 1, at: iso(1000) }
     expect(summary(iso(1000), request)).not.toBe(summary(iso(2000), request))
     expect(summary(iso(2000), request)).toBe(summary(iso(3000), request))
+  })
+
+  it('ignores running sub-minute updatedAt ticks and usage counters in listSignature, while reacting to status and minute changes', () => {
+    const base: TaskSummary = {
+      harnessId: 'standard',
+      id: 's1',
+      title: 'Run',
+      status: 'running',
+      updatedAt: iso(1_000),
+      usage: { inputTokens: 100, outputTokens: 20 },
+      live: { runId: 'r', activity: 'tool', since: iso(0), lastEventAt: iso(1_000) },
+    }
+    const sig = (patch: Partial<TaskSummary>) => JSON.stringify(listSignature({ ...base, ...patch }))
+    // Same-minute updatedAt bumps and token usage updates during a running turn do not churn other sessions' lists.
+    expect(sig({ updatedAt: iso(15_000), usage: { inputTokens: 9000, outputTokens: 400 } })).toBe(sig({}))
+    // Crossing a minute boundary updates relative time in the list.
+    expect(sig({ updatedAt: iso(65_000) })).not.toBe(sig({}))
+    // Finishing a run immediately changes the signature even within the same minute.
+    expect(sig({ status: 'idle', live: undefined })).not.toBe(sig({}))
   })
 
   it('notices a silent run moving on without a notification, and its next silence', async () => {
@@ -468,6 +520,55 @@ describe('harness hub routing', () => {
     expect(outside.bridge.prompt).toHaveBeenLastCalledWith('ext-1', 'switch', 'request-2', { model: { providerId: 'p', model: 'm' } })
     await expect(value.detail('nowhere')).rejects.toMatchObject({ status: 404, code: 'task-not-found' })
     await expect(value.createTask({ ...input, harnessId: 'missing' })).rejects.toMatchObject({ status: 409, code: 'harness-unavailable' })
+  })
+
+  it('reads a routed summary without enumerating sessions or loading messages, retaining the list projection', async () => {
+    const at = new Date().toISOString()
+    const row = {
+      ...summary('chosen', 'running'),
+      live: { runId: 'run', activity: 'command' as const, commandName: 'working', since: at, lastEventAt: at },
+    }
+    const taskSummary = vi.fn(async (id: string) => (id === row.id ? structuredClone(row) : undefined))
+    const source = external([row], [], { taskSummary })
+    const { hub: value } = await hub()
+    await value.attach(driver('ext'), mount(source.bridge))
+    await value.listTasks()
+    source.bridge.listTasks.mockClear()
+
+    expect((await value.listedTask(row.id))?.live).not.toHaveProperty('commandName')
+    expect((await value.detailSummary(row.id)).live?.commandName).toBe('working')
+    expect((await value.runSummary('ext', row.id))?.id).toBe(row.id)
+    expect(await value.updateMeta(row.id, { pinned: true })).toMatchObject({ id: row.id, pinned: true })
+    expect(source.bridge.listTasks).not.toHaveBeenCalled()
+    expect(source.bridge.detail).not.toHaveBeenCalled()
+    taskSummary.mockResolvedValue({ ...row, id: 'another' })
+    await expect(value.summary(row.id)).rejects.toMatchObject({ status: 404 })
+    expect(await value.runSummary('ext', row.id)).toBeUndefined()
+    expect((await value.listedTask(row.id))?.id).toBe(row.id)
+  })
+
+  it('continues to read detail-only summary fields from a driver without the optional lookup', async () => {
+    const row = summary('chosen')
+    const source = external([row])
+    source.bridge.detail.mockResolvedValue({
+      summary: { ...row, title: 'Detailed title' },
+      messages: [
+        { id: 'u', role: 'user', text: 'earlier', reasoning: 'private detail' },
+        { id: 't', role: 'tool', text: 'large tool output' },
+      ],
+      approvals: [],
+      liveText: '',
+      cursor: 1,
+    })
+    const { hub: value } = await hub()
+    await value.attach(driver('ext'), mount(source.bridge))
+    expect((await value.listedTask(row.id))?.title).toBe(row.title)
+    expect((await value.detailSummary(row.id)).title).toBe('Detailed title')
+    const projected = await value.conversationText(row.id, 'all')
+    expect(projected.summary.title).toBe('Detailed title')
+    expect(projected.messages).toHaveLength(1)
+    expect(projected.messages[0]).toMatchObject({ id: 'u', text: 'earlier' })
+    expect(projected.messages[0]).not.toHaveProperty('reasoning')
   })
 
   it('discovers routes for sessions it has not seen, such as after a restart', async () => {
@@ -868,6 +969,29 @@ describe('harness hub isolation and lifecycle', () => {
     await value.attach(driver('second'), mounts[1]!)
     await expect(value.close()).rejects.toThrow('Harness hub cleanup failed')
     expect(order).toEqual(['second', 'first'])
+    for (const item of mounts) expect(item.release).toHaveBeenCalledOnce()
+  })
+
+  it('stops every driver at once, so drivers waiting out a cancel grace do not wait one after another', async () => {
+    const started: string[] = []
+    let finish!: () => void
+    const graces = new Promise<void>(resolve => (finish = resolve))
+    const slow = (id: string) =>
+      external([], [], {
+        close: vi.fn(async () => {
+          started.push(id)
+          await graces
+        }),
+      })
+    const value = await HarnessHub.open({ dataDir: await directory(), defaultId: () => 'first', log: vi.fn() })
+    const mounts = [mount(slow('first').bridge), mount(slow('second').bridge)]
+    await value.attach(driver('first'), mounts[0]!)
+    await value.attach(driver('second'), mounts[1]!)
+    const closing = value.close()
+    expect(started).toEqual(['second', 'first'])
+    for (const item of mounts) expect(item.release).not.toHaveBeenCalled()
+    finish()
+    await closing
     for (const item of mounts) expect(item.release).toHaveBeenCalledOnce()
   })
 })

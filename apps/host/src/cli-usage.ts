@@ -11,7 +11,9 @@
  *    ends the read before anything is opened.
  * 2. Every directory on the way is a real directory owned by this user; the file is opened without following a link,
  *    must be a regular file owned by this user and at most 64 MiB, and is decompressed and split into lines a chunk at
- *    a time, giving up past 256 MiB of text or a line past 16 MiB (`BOUNDS`).
+ *    a time, giving up past 256 MiB of text or a line past 16 MiB (`BOUNDS`). dsh only appends whole frames, so what a
+ *    read took from the file's whole frames (numbers only) is kept, and the next read of the same file goes on after
+ *    them; a file replaced, cut or rewritten in place (its first and last bytes there differ) is read from its start.
  * 3. The header must name this ID, this folder and format 4. Of the events only `turn/start`, `turn/end`,
  *    `assistant/message` and `subagent/catalog` are looked at; an assistant message is parsed for its `turn`, `time` and
  *    `usage` numbers, and its text is dropped with the line. Only token counts are returned.
@@ -20,8 +22,9 @@
  * crossing either edge, no complete turn, an assistant message without usage, a subagent in the session (its usage is
  * in a child's log Latch holds no ID for), a line of another shape, or a failed read. Failures say nothing.
  */
+import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
-import { lstat, open } from 'node:fs/promises'
+import { lstat, open, type FileHandle } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import { createZstdDecompress } from 'node:zlib'
@@ -110,6 +113,172 @@ interface Facts {
   subagentAt?: number
 }
 
+/** A copy to go on adding to; the messages themselves are never changed. */
+function copyFacts(facts: Facts): Facts {
+  return {
+    starts: new Map(facts.starts),
+    ends: new Map(facts.ends),
+    messages: facts.messages.slice(),
+    ...(facts.subagentAt !== undefined ? { subagentAt: facts.subagentAt } : {}),
+  }
+}
+
+const ZSTD_FRAME = 0xfd2fb528
+/** A skippable frame's magic number, its low four bits any value; its size follows. */
+const SKIPPABLE_FRAME = 0x184d2a50
+const MAX_BLOCK = 128 * 1024
+
+/**
+ * Where the last whole Zstandard frame of the bytes fed so far ends (absolute), read from the frames' and blocks'
+ * headers alone (RFC 8878 §3.1); `end` is undefined once the bytes are not frames this reads. The decompressor ends
+ * quietly at a frame cut short, so this is what says the bytes read were whole frames.
+ */
+class FrameEnds {
+  end: number | undefined
+  private offset: number
+  private state: 'magic' | 'skippable' | 'header' | 'block' = 'magic'
+  /** The bytes of the header being read, and how many it needs so far. */
+  private head: number[] = []
+  private want = 4
+  /** Content to pass over before the next header; `closing` when the frame ends after it. */
+  private skip = 0
+  private closing = false
+  private checksum = false
+
+  constructor(offset: number) {
+    this.offset = offset
+    this.end = offset
+  }
+
+  feed(chunk: Uint8Array): void {
+    let at = 0
+    while (at < chunk.length && this.end !== undefined) {
+      if (this.skip > 0) {
+        const passed = Math.min(this.skip, chunk.length - at)
+        this.skip -= passed
+        at += passed
+        this.offset += passed
+        if (this.skip === 0) this.closed()
+        continue
+      }
+      this.head.push(chunk[at]!)
+      at++
+      this.offset++
+      if (this.head.length >= this.want) this.read()
+    }
+  }
+
+  private read(): void {
+    const head = this.head
+    switch (this.state) {
+      case 'magic': {
+        const magic = (head[0]! | (head[1]! << 8) | (head[2]! << 16) | (head[3]! << 24)) >>> 0
+        if (magic === ZSTD_FRAME) {
+          this.state = 'header'
+          this.want = 5
+        } else if ((magic & 0xfffffff0) >>> 0 === SKIPPABLE_FRAME) {
+          this.state = 'skippable'
+          this.want = 8
+        } else this.end = undefined
+        return
+      }
+      case 'skippable':
+        this.closing = true
+        this.pass((head[4]! | (head[5]! << 8) | (head[6]! << 16) | (head[7]! << 24)) >>> 0, 'magic', 4)
+        return
+      case 'header': {
+        const descriptor = head[4]!
+        // The reserved bit: a frame of another version.
+        if (descriptor & 0x08) {
+          this.end = undefined
+          return
+        }
+        const single = (descriptor & 0x20) !== 0
+        const size = 5 + (single ? 0 : 1) + [0, 1, 2, 4][descriptor & 3]! + [single ? 1 : 0, 2, 4, 8][descriptor >> 6]!
+        if (head.length < size) {
+          this.want = size
+          return
+        }
+        this.checksum = (descriptor & 0x04) !== 0
+        this.pass(0, 'block', 3)
+        return
+      }
+      case 'block': {
+        const header = head[0]! | (head[1]! << 8) | (head[2]! << 16)
+        const type = (header >> 1) & 3
+        const size = header >>> 3
+        if (type === 3 || size > MAX_BLOCK) {
+          this.end = undefined
+          return
+        }
+        // An RLE block holds one byte, repeated `size` times.
+        const content = type === 1 ? 1 : size
+        if (header & 1) {
+          this.closing = true
+          this.pass(content + (this.checksum ? 4 : 0), 'magic', 4)
+        } else this.pass(content, 'block', 3)
+      }
+    }
+  }
+
+  private pass(bytes: number, state: 'magic' | 'block', want: number): void {
+    this.state = state
+    this.want = want
+    this.head = []
+    this.skip = bytes
+    if (bytes === 0) this.closed()
+  }
+
+  private closed(): void {
+    if (!this.closing) return
+    this.closing = false
+    this.end = this.offset
+  }
+}
+
+/**
+ * What a read took from a log's whole frames: the next read of the same file goes on at `offset`. Facts are numbers
+ * only; `seal` digests the file's first and last bytes before `offset`, so a file rewritten in place is read anew.
+ */
+interface Checkpoint {
+  dev: number
+  ino: number
+  offset: number
+  /** Decompressed bytes before `offset`, counted against `bounds.text` as one read of the whole file would. */
+  text: number
+  seal: string
+  bounds: Bounds
+  facts: Facts
+}
+const checkpoints = new Map<string, Checkpoint>()
+const MAX_CHECKPOINTS = 16
+const SEAL_BYTES = 4096
+
+async function sealOf(handle: FileHandle, offset: number): Promise<string | undefined> {
+  const length = Math.min(SEAL_BYTES, offset)
+  const first = Buffer.alloc(length)
+  const last = Buffer.alloc(length)
+  try {
+    if ((await handle.read(first, 0, length, 0)).bytesRead !== length) return undefined
+    if ((await handle.read(last, 0, length, offset - length)).bytesRead !== length) return undefined
+  } catch {
+    return undefined
+  }
+  return createHash('sha256').update(`${offset}\n`).update(first).update(last).digest('hex')
+}
+
+/** The checkpoint of this file, when it still holds the bytes the checkpoint was taken from. */
+async function resumable(
+  handle: FileHandle,
+  saved: Checkpoint | undefined,
+  info: { dev: number; ino: number; size: number },
+  bounds: Bounds,
+): Promise<Checkpoint | undefined> {
+  if (!saved || saved.dev !== info.dev || saved.ino !== info.ino || info.size < saved.offset) return undefined
+  if (saved.bounds.file !== bounds.file || saved.bounds.text !== bounds.text || saved.bounds.line !== bounds.line) return undefined
+  return (await sealOf(handle, saved.offset)) === saved.seal ? saved : undefined
+}
+
 /** The record's facts, line by line; undefined when the file or any line is not what format 4 writes. */
 async function readFacts(
   path: string,
@@ -124,7 +293,8 @@ async function readFacts(
   } catch {
     return undefined
   }
-  const facts: Facts = { starts: new Map(), ends: new Map(), messages: [] }
+  const key = JSON.stringify([path, expect.id, expect.cwd])
+  let facts: Facts = { starts: new Map(), ends: new Map(), messages: [] }
   let first = true
   const take = (line: string): boolean => {
     if (first) {
@@ -170,15 +340,32 @@ async function readFacts(
   try {
     const info = await handle.stat()
     if (!info.isFile() || info.uid !== uid || info.size > bounds.file) return undefined
-    const source = handle.createReadStream({ start: 0, end: Math.max(0, info.size - 1), autoClose: false })
+    const saved = await resumable(handle, checkpoints.get(key), info, bounds)
+    checkpoints.delete(key)
+    if (saved) {
+      checkpoints.set(key, saved)
+      // Nothing appended since: the facts as they were.
+      if (saved.offset === info.size) return saved.facts
+      facts = copyFacts(saved.facts)
+      first = false
+    }
+    const start = saved?.offset ?? 0
+    const frames = new FrameEnds(start)
+    const source = handle.createReadStream({ start, end: Math.max(start, info.size - 1), autoClose: false })
     let readFailed = false
     source.once('error', () => void (readFailed = true))
-    let text = 0
+    let text = saved?.text ?? 0
     let pending: Buffer[] = []
     let pendingBytes = 0
     // One chain: an abort, a failed read or a stop here ends every part of it, so nothing waits on a stream left open.
     const outcome = await pipeline(
       source,
+      async function* (compressed: AsyncIterable<Buffer>) {
+        for await (const chunk of compressed) {
+          frames.feed(chunk)
+          yield chunk
+        }
+      },
       createZstdDecompress(),
       async (decoded: AsyncIterable<Buffer>) => {
         for await (const chunk of decoded) {
@@ -210,8 +397,16 @@ async function readFacts(
       // failed read is no such frame.
       signal.aborted || readFailed ? 'stop' : 'torn',
     )
-    if (outcome === 'stop') return undefined
-    return first ? undefined : facts
+    if (outcome === 'stop' || first) return undefined
+    // Whole frames of whole lines to the end: the next read goes on from here.
+    if (outcome === 'done' && pendingBytes === 0 && frames.end === info.size) {
+      const seal = await sealOf(handle, info.size)
+      if (seal) {
+        checkpoints.set(key, { dev: info.dev, ino: info.ino, offset: info.size, text, seal, bounds, facts })
+        while (checkpoints.size > MAX_CHECKPOINTS) checkpoints.delete(checkpoints.keys().next().value!)
+      }
+    }
+    return facts
   } catch {
     return undefined
   } finally {

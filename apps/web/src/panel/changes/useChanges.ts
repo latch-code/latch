@@ -12,6 +12,8 @@ import type {
 } from '@latch-code/protocol'
 import { announceChangesWrite, onChangesWrite } from '../../conversation/useTurnChanges.ts'
 import { api, ApiError, errorMessage, isUncertain, newRequestId } from '../../core/api.ts'
+import { changeListCache, fetchChangeListShared, fetchTurnChangesShared, turnListCache } from '../../core/sessionCache.ts'
+import { sameJson } from '../../core/structuralShare.ts'
 import { fileId, queryOf, type ScopeChoice } from './model.ts'
 import { CHANGE_WRITE_COPY } from './write.copy.ts'
 
@@ -54,17 +56,28 @@ export interface ChangesActions {
  */
 const RECHECK_MS = [300, 600, 1200, 2400, 5000, 5000, 5000, 5000]
 
+/** While a turn runs, a list someone is looking at reads again at this pace, quietly. */
+export const FOLLOW_MS = 8000
+
+const EMPTY_TURNS: TurnChanges[] = []
+
 /**
  * The scope's list and the session's turns. A running turn keeps the last list on screen: the list refreshes when the
- * turn ends, on returning to the window and on a press, never with a skeleton. A list is only ever answered for the
- * scope that asked for it, so nothing of another scope, least of all its actions, stands under this scope's label.
+ * turn ends, on returning to the window and on a press, never with a skeleton. With `follow` (a list in front of the
+ * person) it also reads again every `FOLLOW_MS` while the turn runs and the page is visible: quietly, so an answer that
+ * is the same changes nothing and one that fails leaves the last list without a word. A list is only ever answered for
+ * the scope that asked for it, so nothing of another scope, least of all its actions, stands under this scope's label.
  */
-export function useChanges(summary: Pick<TaskSummary, 'id' | 'status' | 'runId' | 'branch'>, choice: ScopeChoice, offline = false) {
+export function useChanges(
+  summary: Pick<TaskSummary, 'id' | 'status' | 'runId' | 'branch'>,
+  choice: ScopeChoice,
+  offline = false,
+  follow = false,
+) {
   const sessionId = summary.id
   const running = ACTIVE.has(summary.status)
   const [answer, setAnswer] = useState<{ key: string; list: ChangeList }>()
-  const [turns, setTurns] = useState<TurnChanges[]>([])
-  const [turnsRead, setTurnsRead] = useState(false)
+  const [turnsState, setTurnsState] = useState<{ sessionId: string; turns: TurnChanges[] }>()
   const [refused, setRefused] = useState<{ key: string; failure: ChangesFailure }>()
   const [busy, setBusy] = useState<'undo' | 'redo' | 'file' | 'discard' | undefined>()
   const [actionFailure, setActionError] = useState<{ cause: unknown }>()
@@ -80,39 +93,58 @@ export function useChanges(summary: Pick<TaskSummary, 'id' | 'status' | 'runId' 
   const base = `tasks/${encodeURIComponent(sessionId)}/changes`
   const query = queryOf(choice)
   const search = new URLSearchParams({ scope: query.scope, ...(query.turnId ? { turn: query.turnId } : {}) }).toString()
-  const list = answer?.key === scopeKey ? answer.list : undefined
+  const cacheKey = `${sessionId}\0${search}`
   const failure = refused?.key === scopeKey ? refused.failure : undefined
+  const cachedList = failure && failure.kind !== 'failed' ? undefined : changeListCache.get(cacheKey)
+  const cachedTurns = turnListCache.get(sessionId)
+  const list = answer?.key === scopeKey ? answer.list : cachedList
+  const turns = turnsState?.sessionId === sessionId ? turnsState.turns : (cachedTurns ?? EMPTY_TURNS)
+  const turnsRead = turnsState?.sessionId === sessionId || cachedTurns !== undefined
+  /** What the last answer said, to tell a quiet read that found nothing new. */
+  const lastRead = useRef<{ key: string; turns: TurnChanges[]; list: ChangeList }>(undefined)
+  const refusedNow = useRef(refused)
+  refusedNow.current = refused
 
   const load = useCallback(
-    async (signal?: AbortSignal) => {
+    async (signal?: AbortSignal, quiet = false) => {
       const mine = ++asked.current
       reading.current = mine
       let nextTurns: TurnChanges[] | undefined
       try {
         // Turns first: a list read after them is never older, so a settled turn cannot come with a running list.
-        nextTurns = (await api<{ turns: TurnChanges[] }>(`${base}/turns`, signal ? { signal } : {})).turns
-        const nextList = await api<ChangeList>(`${base}?${search}`, signal ? { signal } : {})
+        nextTurns = await fetchTurnChangesShared(sessionId, signal)
+        const nextList = await fetchChangeListShared(sessionId, search, signal)
         if (mine !== asked.current) return
+        // Compared part for part, stopping at the first difference: a long list is not serialised on every quiet read.
+        const last = lastRead.current
+        const same = quiet && last?.key === scopeKey && sameJson(last.turns, nextTurns) && sameJson(last.list, nextList)
+        lastRead.current = { key: scopeKey, turns: nextTurns, list: nextList }
+        // Nothing new: the open files keep their reading, and nothing on screen draws again.
+        if (same) {
+          if (refusedNow.current !== undefined) setRefused(undefined)
+          return
+        }
         setAnswer({ key: scopeKey, list: nextList })
-        setTurns(nextTurns)
-        setTurnsRead(true)
+        setTurnsState({ sessionId, turns: nextTurns })
         setRefused(undefined)
         setRevision(value => value + 1)
       } catch (cause) {
-        if (mine !== asked.current || signal?.aborted) return
+        if (mine !== asked.current || signal?.aborted || quiet) return
+        // What is shown is no longer the last answer: the next read draws whatever it finds.
+        lastRead.current = undefined
         const next = failureOf(cause)
         setRefused({ key: scopeKey, failure: next })
         // A refresh that failed keeps the list it was refreshing; a refusal means there is nothing to show.
-        if (next.kind !== 'failed') setAnswer(undefined)
-        if (nextTurns) {
-          setTurns(nextTurns)
-          setTurnsRead(true)
+        if (next.kind !== 'failed') {
+          changeListCache.delete(cacheKey)
+          setAnswer(undefined)
         }
+        if (nextTurns) setTurnsState({ sessionId, turns: nextTurns })
       } finally {
         if (reading.current === mine) reading.current = 0
       }
     },
-    [base, search, scopeKey],
+    [sessionId, search, scopeKey, cacheKey],
   )
   /** A write outlives the scope it was pressed in, and must not read that scope back over the one now shown. */
   const latestLoad = useRef(load)
@@ -121,13 +153,12 @@ export function useChanges(summary: Pick<TaskSummary, 'id' | 'status' | 'runId' 
   }, [load])
 
   const readTurns = useCallback(() => {
-    void api<{ turns: TurnChanges[] }>(`${base}/turns`)
+    void fetchTurnChangesShared(sessionId)
       .then(next => {
-        setTurns(next.turns)
-        setTurnsRead(true)
+        setTurnsState({ sessionId, turns: next })
       })
       .catch(() => {})
-  }, [base])
+  }, [sessionId])
 
   const shownKey = useRef('')
   useEffect(() => {
@@ -204,6 +235,17 @@ export function useChanges(summary: Pick<TaskSummary, 'id' | 'status' | 'runId' 
     if (pickedTurnKnown && turnWasGone && running) void load()
   }, [pickedTurnKnown, turnWasGone, running, load])
 
+  useEffect(() => {
+    if (!follow || !running || offline) return undefined
+    const timer = setInterval(() => {
+      if (document.visibilityState !== 'visible' || reading.current) return
+      void load(undefined, true)
+    }, FOLLOW_MS)
+    return () => {
+      clearInterval(timer)
+    }
+  }, [follow, running, offline, load])
+
   const wasOffline = useRef(offline)
   useEffect(() => {
     if (wasOffline.current && !offline) void load()
@@ -211,8 +253,13 @@ export function useChanges(summary: Pick<TaskSummary, 'id' | 'status' | 'runId' 
   }, [offline, load])
 
   useEffect(() => {
+    let lastBackAt = 0
     const returned = () => {
-      if (document.visibilityState === 'visible') void load()
+      if (document.visibilityState !== 'visible') return
+      const now = Date.now()
+      if (now - lastBackAt < 1_500) return
+      lastBackAt = now
+      void load()
     }
     window.addEventListener('focus', returned)
     return () => {

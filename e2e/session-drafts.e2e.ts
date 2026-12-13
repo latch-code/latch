@@ -198,15 +198,19 @@ it.each([
       if (reload) {
         await page.reload()
         await connected(page)
-        await page.getByRole('button', { name: '打开', exact: true }).waitFor()
         // Kept in this device's browser storage across the reload.
-        expect(await promptValue(input)).toBe('Draft B stays with B')
+        await expect.poll(() => promptValue(input)).toBe('Draft B stays with B')
       }
       const expectedB = 'Draft B stays with B'
+      const bMessage = b.messages.find(message => message.role === 'user')!.id
       if (unknown) {
-        // The row in B points home; the retry happens there, and B's draft stays with B.
+        // A's unconfirmed message is A's alone: B shows no card for it and B's own send stays free.
+        await page.locator('.transcript [data-message-id="' + bMessage + '"]').waitFor({ state: 'visible' })
+        expect(await page.locator('.pending-submission').filter({ visible: true }).count()).toBe(0)
+        expect(await page.getByRole('button', { name: '发送', exact: true }).isEnabled()).toBe(true)
+        // The retry happens in A under the same request, and B's draft stays with B.
         accepted = false
-        await page.getByRole('button', { name: '打开', exact: true }).click()
+        await choose(a.summary.title)
         await page.getByRole('button', { name: '重试这次提交', exact: true }).click()
         await expect.poll(() => accepted).toBe(true)
         await choose(b.summary.title)
@@ -214,7 +218,6 @@ it.each([
       release()
       await expect.poll(() => input.isEnabled()).toBe(true)
       expect(routeFailed).toBe(false)
-      const bMessage = b.messages.find(message => message.role === 'user')!.id
       await page.locator('.transcript [data-message-id="' + bMessage + '"]').waitFor({ state: 'visible' })
       expect(await promptValue(input)).toBe(expectedB)
       expect(await page.getByRole('button', { name: '发送', exact: true }).isEnabled()).toBe(expectedB.length > 0)

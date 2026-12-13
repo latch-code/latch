@@ -294,6 +294,7 @@
 }
 
 .outputs-thumb-tile {
+  position: relative;
   flex: none;
   display: inline-flex;
   align-items: center;
@@ -306,10 +307,27 @@
   overflow: hidden;
 }
 
+.outputs-thumb-skeleton {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+}
+
 .outputs-thumb-tile img {
   width: 100%;
   height: 100%;
   object-fit: cover;
+  opacity: 0;
+  transition: opacity var(--m-micro) var(--e-micro);
+}
+
+.outputs-thumb-tile img[data-loaded] {
+  opacity: 1;
+}
+
+.outputs-thumb-tile img[data-instant] {
+  transition: none;
 }
 
 .outputs-icon-tile {
@@ -455,6 +473,7 @@
 }
 
 .outputs-card-media {
+  position: relative;
   width: 100%;
   height: 100%;
   display: flex;
@@ -478,6 +497,28 @@
   width: 100%;
   height: 100%;
   object-fit: cover;
+  opacity: 0;
+  transition: opacity var(--m-micro) var(--e-micro);
+}
+
+.outputs-card-media img[data-loaded] {
+  opacity: 1;
+}
+
+.outputs-card-media img[data-instant] {
+  transition: none;
+}
+
+:root[data-motion='reduce'] .outputs-thumb-tile img,
+:root[data-motion='reduce'] .outputs-card-media img {
+  transition: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .outputs-thumb-tile img,
+  .outputs-card-media img {
+    transition: none;
+  }
 }
 
 .outputs-card-check {

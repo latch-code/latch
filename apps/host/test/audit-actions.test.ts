@@ -46,6 +46,8 @@ const SAMPLES: Record<AuditAction, Record<string, unknown>> = {
     approvalId: 'approval-1',
   },
   'browser.provider.registered': {},
+  'browser.origin.changed': { sessionId, originHash: hex, allowed: true, via: 'panel' },
+  'web.search.configured': { preset: 'tavily', enabled: true, keyChanged: true, cleared: false },
   'simulator.action': { action: 'open-url', udid: '3767D0E9-F4D5-49E4-8023-F85C6FB82B13', scheme: 'https', originHash: hex },
   'simulator.call': {
     sessionId,
@@ -201,6 +203,23 @@ const SAMPLES: Record<AuditAction, Record<string, unknown>> = {
   'file.edit': { sessionId, pathHash: hex, type: 'other', protection: 'none', before: 10, after: 12 },
   'file.list': { workspaceId: 'ws-1', rootHash: hex, dirHash: hex, hidden: false, count: 3, truncated: false },
   'action.failed': { refSeq: 7 },
+  'plugin.reply.edited': { sessionId, textHash: hex },
+  'plugin.reply.rejected': { sessionId },
+  'plugin.reply.policy': { sessionId, pluginId: 'lark', scopeHash: hex, mode: 'direct' },
+  'plugin.reply.direct': {
+    sessionId,
+    pluginId: 'lark',
+    operationId: 'a895bc11-8294-445a-a1ae-f9afe18298dc',
+    sourceHash: hex,
+    textHash: hex,
+  },
+  'plugin.reply.approved': {
+    sessionId,
+    pluginId: 'connector',
+    operationId: '00000000-0000-4000-8000-000000000000',
+    sourceHash: hex,
+    textHash: hex,
+  },
   'plugin.agent.triggered': {
     pluginId: 'webhook-connector',
     agentId: 'agt_1',
@@ -239,6 +258,8 @@ const SAMPLES: Record<AuditAction, Record<string, unknown>> = {
   'team.member.released': { teamId: `tem_${'A'.repeat(22)}`, itemId: `itm_${'A'.repeat(22)}` },
   'team.member.started': { teamId: `tem_${'A'.repeat(22)}`, itemId: `itm_${'A'.repeat(22)}`, by: 'dependency' },
   'team.acceptance.changed': { teamId: `tem_${'A'.repeat(22)}`, cleared: false },
+  'team.preset.saved': { presetId: `tpr_${'A'.repeat(22)}`, roles: 3, created: true },
+  'team.preset.deleted': { presetId: `tpr_${'A'.repeat(22)}` },
   'task.prompt.queued': { sessionId, itemId: 'item-1' },
   'task.prompt.sent': { sessionId, itemId: 'item-1' },
   'task.prompt.edited': { sessionId, itemId: 'item-1' },
@@ -318,13 +339,16 @@ const SAMPLES: Record<AuditAction, Record<string, unknown>> = {
   'agent.login.requested': { agentId: 'codex' },
   'agent.login.checked': { agentId: 'codex', status: 'unauthenticated' },
   'agent.login.opened': { agentId: 'codex', source: 'harness' },
+  'agent.update.opened': { agentId: 'codex', count: 2, workspaceId: 'default' },
   'agent.logout': { agentId: 'codex' },
   'agent.quota.read': { agentId: 'dsh', presetId: 'dsh' },
   'agent.quota.requested': { agentId: 'codex' },
+  'agent.quota.reset': { agentId: 'codex', requestHash: hex },
   'agent.defined': { agentId: 'codex', definitionHash: hex, created: true, sharedSessions: true },
   'agent.deleted': { agentId: 'codex', directoryRemoval: true },
   'session.account.changed': { sessionId, from: 'codex', to: 'codex-work', sameStore: true },
   'agent.changed': { kind: 'agent', operation: 'update', before: hex, after: hex, customAgentId: 'agt_1' },
+  'github.read': { customAgentId: 'agt_1', sessionId, repoHash: hex, number: 12, kind: 'pull', grant: 'watched' },
   'agent.home.assigned': { homeHash: hex, recreated: true },
   'agent.folder.removing': { customAgentId: 'agt_1', homeHash: hex, rootHash: hex },
   'agent.folder.removed': { customAgentId: 'agt_1', homeHash: hex, rootHash: hex, outcome: 'deleted', entries: 4 },
@@ -340,6 +364,7 @@ const SAMPLES: Record<AuditAction, Record<string, unknown>> = {
   },
   'agent.consultation.guard-verified': { harnessId: 'dsh', sessionId, runId: 'run-1', version: 1, executionId: hex },
   'agent.mentioned': { sourceAgentId: 'general', targetAgentId: 'agt_1', initiator: 'person', textHash: hex },
+  'agent.side-question.asked': { requestHash: hex },
   'agent.chat.retired': { customAgentId: 'general', sessionId: 'task-1', reason: 'home-moved' },
   'agent.chat.restored': { customAgentId: 'general', sessionId: 'task-1', reason: 'start-refused' },
   'agent.exported': { customAgentId: 'agt_1', memories: 3, schedules: 1 },
@@ -348,6 +373,8 @@ const SAMPLES: Record<AuditAction, Record<string, unknown>> = {
   'automation.changed': { operation: 'create', before: hex, after: hex },
   'automation.ran': { trigger: 'schedule', attempt: hex },
   'task.conversation-reference.created': { source: sessionId, target: 'target' },
+  'agent.chat.history-searched': { sessionId },
+  'agent.chat.project-sessions-read': { sessionId, projectId: 'default' },
   'task.conversation-reference.read': { source: sessionId, target: 'target' },
   'handoff.created': {
     handoffId: 'hof_1',
@@ -361,6 +388,25 @@ const SAMPLES: Record<AuditAction, Record<string, unknown>> = {
   },
   'handoff.returned': { handoffId: 'hof_1', sourceSessionId: sessionId, targetSessionId: 'session-2', evidence: 1, summaryHash: hex },
   'handoff.withdrawn': { handoffId: 'hof_1', from: 'started' },
+  'handoff.delivered': { handoffId: 'hof_1', sessionId, via: 'turn', promptHash: hex },
+  'handoff.pr-news': {
+    handoffId: 'hof_1',
+    customAgentId: 'agt_1',
+    sessionId,
+    targetSessionId: 'session-2',
+    via: 'person',
+    comments: 2,
+    failures: 1,
+    urlHash: hex,
+    promptHash: hex,
+  },
+  'handoff.delivery-drafted': {
+    handoffId: 'hof_1',
+    customAgentId: 'agt_1',
+    sessionId,
+    targetSessionId: 'session-2',
+    draftHash: hex,
+  },
 }
 
 describe('audit actions', () => {
@@ -396,6 +442,11 @@ describe('audit actions', () => {
     }
     // A subagent asking for more than the session's mode is refused on record under its own reason.
     expect(AUDIT_DETAIL['task.approval-auto-rejected'].safeParse({ sessionId, reason: 'subagent-wider' }).success).toBe(true)
+    const grant = AUDIT_DETAIL['task.conversation-reference.created']
+    expect(grant.safeParse({ source: sessionId, target: 'target', history: 'all-settled' }).success).toBe(true)
+    expect(grant.safeParse({ source: sessionId, target: 'target', history: 'free text' }).success).toBe(false)
+    // A person's delivery from a device names no source Agent.
+    expect(AUDIT_DETAIL['agent.mentioned'].safeParse({ targetAgentId: 'agt_1', initiator: 'person', textHash: hex }).success).toBe(true)
   })
 
   it('writes each action through the log and refuses unknown actions and extra fields', async () => {

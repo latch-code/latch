@@ -1,5 +1,19 @@
+import { types } from 'node:util'
 import { simulatorInputDetail, simulatorInputOptions, simulatorInputTool } from '@latch-code/protocol'
-import type { Approval, Message, TaskDetail, ToolDetail } from '@latch-code/protocol'
+import type { Approval, DataScope, Message, TaskDetail, ToolDetail } from '@latch-code/protocol'
+import type { ConversationText } from '@latch-code/sdk'
+
+// UTF-16 code units are a lower bound for JSON's UTF-8 bytes, including escaping. Avoid serializing an entire
+// long transcript just to conclude that a bounded native response cannot carry it.
+export function taskTextExceeds(detail: TaskDetail, limit: number): boolean {
+  let size = detail.liveText.length + (detail.liveReasoning?.length ?? 0)
+  for (const message of detail.messages) {
+    size +=
+      message.text.length + (message.reasoning?.length ?? 0) + (message.tool?.input?.length ?? 0) + (message.tool?.output?.length ?? 0)
+    if (size > limit) return true
+  }
+  return size > limit
+}
 
 const PATH_KEYS = new Set([
   'path',
@@ -141,30 +155,35 @@ function isFileEdit(tool: ToolDetail | undefined, name: string | undefined): boo
   return tool?.kind === 'edit' || !!tool?.diffs?.length || name === 'write_file'
 }
 
+function workToolOutput(tool: ToolDetail, name: string | undefined): string | undefined {
+  const { output, outputWithoutFiles } = tool
+  if (output === undefined || (outputWithoutFiles === undefined && !isFileEdit(tool, name))) return output
+  return outputWithoutFiles !== undefined && encodedSize(outputWithoutFiles) <= encodedSize(output)
+    ? outputWithoutFiles
+    : oldFileOutput(output, name)
+}
+
 function shownTool(tool: ToolDetail, name: string | undefined): ToolDetail {
   const editing = isFileEdit(tool, name)
   if (!editing && tool.outputWithoutFiles === undefined) return tool
-  const { diffs, input, output, outputWithoutFiles, ...rest } = tool
+  const { diffs, input, output, outputWithoutFiles: _source, ...rest } = tool
   const paths = [...new Set([...(rest.locations ?? []), ...(diffs?.map(diff => diff.path) ?? [])])]
   const shownInput = input === undefined || !editing ? input : filePayload(input)
   return {
     ...rest,
     ...(paths.length ? { locations: paths } : {}),
     ...(shownInput !== undefined ? { input: shownInput } : {}),
-    ...(output !== undefined
-      ? {
-          output:
-            outputWithoutFiles !== undefined && encodedSize(outputWithoutFiles) <= encodedSize(output)
-              ? outputWithoutFiles
-              : oldFileOutput(output, name),
-        }
-      : {}),
+    ...(output !== undefined ? { output: workToolOutput(tool, name) } : {}),
   }
 }
 
 function projectedItems<T>(items: T[], project: (item: T) => T): T[] {
-  const shown = items.map(item => project(item))
-  return shown.every((item, index) => item === items[index]) ? items : shown
+  let shown: T[] | undefined
+  items.forEach((item, index) => {
+    const projected = project(item)
+    if (projected !== item) (shown ??= items.slice())[index] = projected
+  })
+  return shown ?? items
 }
 
 function projectedChild(message: Message, project: (message: Message) => Message) {
@@ -206,20 +225,65 @@ function simulatorInputApproval(approval: Approval): Approval | undefined {
   }
 }
 
+const DEEP_FROZEN_MESSAGES = new WeakSet<object>()
+const ALL_MESSAGE_CACHE = new WeakMap<Message, Message>()
+const SHOWN_MESSAGE_CACHE = new WeakMap<Message, Message>()
+
+function isPlainObject(value: object): boolean {
+  const proto: unknown = Object.getPrototypeOf(value)
+  return proto === Object.prototype || proto === null
+}
+
+/** Frozen plain data all the way down: nothing can change it, so what is derived from it may be kept by identity. */
+export function isDeepFrozen(value: unknown, depth = 0): boolean {
+  if (value === null || typeof value !== 'object') return typeof value !== 'function'
+  if (DEEP_FROZEN_MESSAGES.has(value)) return true
+  if (depth > 32 || types.isProxy(value) || !Object.isFrozen(value)) return false
+  if (Array.isArray(value) ? Object.getPrototypeOf(value) !== Array.prototype : !isPlainObject(value)) return false
+  // Freezing a getter does not freeze the value it will return the next time.
+  for (const property of Object.values(Object.getOwnPropertyDescriptors(value)))
+    if (!('value' in property) || !isDeepFrozen(property.value, depth + 1)) return false
+  DEEP_FROZEN_MESSAGES.add(value)
+  return true
+}
+
+function deepFreezePlain<T>(value: T): T {
+  if (value === null || typeof value !== 'object' || DEEP_FROZEN_MESSAGES.has(value)) return value
+  if (!Array.isArray(value) && !isPlainObject(value)) return value
+  const children = Array.isArray(value) ? value : Object.values(value)
+  for (const child of children) deepFreezePlain(child)
+  Object.freeze(value)
+  DEEP_FROZEN_MESSAGES.add(value)
+  return value
+}
+
 function shownMessage(message: Message, child: (message: Message) => Message = shownMessage): Message {
+  const useCache = child === shownMessage && isDeepFrozen(message)
+  if (useCache) {
+    const cached = SHOWN_MESSAGE_CACHE.get(message)
+    if (cached) return cached
+  }
   const simulator = simulatorInputMessage(message, child)
-  if (simulator) return simulator
+  if (simulator) {
+    if (useCache) SHOWN_MESSAGE_CACHE.set(message, deepFreezePlain(simulator))
+    return simulator
+  }
   const tool = message.tool && shownTool(message.tool, message.toolName)
   const editing = isFileEdit(message.tool, message.toolName)
   let text = message.text
   if (message.role === 'tool' && (editing || tool !== message.tool)) {
     if (message.text === message.tool?.output) text = tool?.output ?? ''
     else if (message.text === message.tool?.input) text = tool?.input ?? ''
-    else if (message.text !== message.tool?.title && editing) text = oldFileOutput(message.text, message.toolName)
+    else if (message.text !== message.tool?.title && (editing || message.tool?.outputWithoutFiles !== undefined))
+      text = oldFileOutput(message.text, message.toolName)
   }
   const subagent = projectedChild(message, child)
-  if (text === message.text && tool === message.tool && subagent === message.subagent) return message
-  return { ...message, text, ...(tool ? { tool } : {}), ...(subagent ? { subagent } : {}) }
+  const next =
+    text === message.text && tool === message.tool && subagent === message.subagent
+      ? message
+      : { ...message, text, ...(tool ? { tool } : {}), ...(subagent ? { subagent } : {}) }
+  if (useCache) SHOWN_MESSAGE_CACHE.set(message, next === message ? message : deepFreezePlain(next))
+  return next
 }
 
 /** Provenance remains Host-side even when the device may see every original file byte. */
@@ -230,12 +294,24 @@ function allTool(tool: ToolDetail): ToolDetail {
 }
 
 function allMessage(message: Message, child: (message: Message) => Message = allMessage): Message {
+  const useCache = child === allMessage && isDeepFrozen(message)
+  if (useCache) {
+    const cached = ALL_MESSAGE_CACHE.get(message)
+    if (cached) return cached
+  }
   const simulator = simulatorInputMessage(message, child)
-  if (simulator) return simulator
+  if (simulator) {
+    if (useCache) ALL_MESSAGE_CACHE.set(message, deepFreezePlain(simulator))
+    return simulator
+  }
   const tool = message.tool && allTool(message.tool),
     subagent = projectedChild(message, child)
-  if (tool === message.tool && subagent === message.subagent) return message
-  return { ...message, ...(tool ? { tool } : {}), ...(subagent ? { subagent } : {}) }
+  const next =
+    tool === message.tool && subagent === message.subagent
+      ? message
+      : { ...message, ...(tool ? { tool } : {}), ...(subagent ? { subagent } : {}) }
+  if (useCache) ALL_MESSAGE_CACHE.set(message, next === message ? message : deepFreezePlain(next))
+  return next
 }
 
 export function allApproval(approval: Approval): Approval {
@@ -288,40 +364,57 @@ const FILE_KEYS = new Set([
   'absolute_path',
 ])
 
-function namedPaths(text: string | undefined): string[] {
-  if (!text) return []
+function namedPaths(text: string | undefined): { paths: string[]; incomplete: boolean } {
+  if (!text) return { paths: [], incomplete: false }
   let parsed: unknown
   try {
     parsed = JSON.parse(text)
   } catch {
-    return []
+    return { paths: [], incomplete: true }
   }
   const found: string[] = []
+  let incomplete = false
   const visit = (value: unknown, key: string, depth: number) => {
-    if (depth > 32 || found.length > 256) return
+    if (depth > 32 || found.length >= 256) {
+      incomplete = true
+      return
+    }
     if (typeof value === 'string') {
       if (FILE_KEYS.has(key)) found.push(value)
     } else if (Array.isArray(value)) for (const item of value) visit(item, key, depth + 1)
     else if (value && typeof value === 'object') for (const [name, item] of Object.entries(value)) visit(item, name, depth + 1)
   }
   visit(parsed, '', 0)
-  return found
+  return { paths: found, incomplete }
 }
 
 /**
  * Whether a tool carries file bytes from somewhere `inside` does not cover: file content (an edit, or output Latch knows
- * holds a file) where any path it names lies outside, or where it names none.
+ * holds a file) where any path it names lies outside, where it names none, or where its arguments could not be fully
+ * inspected.
  */
 function bytesOutside(tool: ToolDetail | undefined, name: string | undefined, inside: (path: string) => boolean, args?: string) {
   const editing = isFileEdit(tool, name)
   if (!editing && tool?.outputWithoutFiles === undefined) return false
-  const paths = [
-    ...(tool?.locations ?? []),
-    ...(tool?.diffs?.map(diff => diff.path) ?? []),
-    ...namedPaths(tool?.input),
-    ...namedPaths(args),
-  ]
+  const own = toolPaths(tool)
+  const argPaths = namedPaths(args)
+  if (own.incomplete || argPaths.incomplete) return true
+  const paths = [...own.paths, ...argPaths.paths]
   return paths.length === 0 || paths.some(path => !inside(path))
+}
+
+/** The paths a frozen tool names, read once. Whether each lies inside is asked again every time: links can change. */
+const TOOL_PATHS = new WeakMap<ToolDetail, { paths: readonly string[]; incomplete: boolean }>()
+function toolPaths(tool: ToolDetail | undefined): { paths: readonly string[]; incomplete: boolean } {
+  const known = tool && TOOL_PATHS.get(tool)
+  if (known) return known
+  const input = namedPaths(tool?.input)
+  const found = {
+    paths: [...(tool?.locations ?? []), ...(tool?.diffs?.map(diff => diff.path) ?? []), ...input.paths],
+    incomplete: input.incomplete,
+  }
+  if (tool && isDeepFrozen(tool)) TOOL_PATHS.set(tool, found)
+  return found
 }
 
 /**
@@ -329,11 +422,41 @@ function bytesOutside(tool: ToolDetail | undefined, name: string | undefined, in
  * (`inside` resolves symlinks); otherwise what `work` gets, the row without content.
  */
 export function filesTaskContent(detail: TaskDetail, inside: (path: string) => boolean): TaskDetail {
-  const message = (value: Message): Message =>
-    bytesOutside(value.tool, value.toolName, inside) ? shownMessage(value, message) : allMessage(value, message)
+  const message = (value: Message): Message => {
+    const outside = bytesOutside(value.tool, value.toolName, inside)
+    // Without subagent steps the row depends on this decision alone, so the shared rows (the same object each time a
+    // frozen message is shown) serve. Steps are decided one by one.
+    if (!value.subagent) return outside ? shownMessage(value) : allMessage(value)
+    return outside ? shownMessage(value, message) : allMessage(value, message)
+  }
   return projectedDetail(detail, message, approval => filesApproval(approval, inside))
 }
 
 export function filesApproval(approval: Approval, inside: (path: string) => boolean): Approval {
   return bytesOutside(approval.tool, approval.toolName, inside, approval.arguments) ? workApproval(approval) : allApproval(approval)
+}
+
+/** Only the output field is shared. Apply the same protections as the device view without formatting tool inputs or diffs. */
+export function referenceOutputRows(
+  messages: readonly ConversationText[],
+  scope: DataScope,
+  inside: (path: string) => boolean,
+): ConversationText[] {
+  const rows: ConversationText[] = []
+  for (const message of messages) {
+    if (message.role !== 'tool') {
+      rows.push(message)
+      continue
+    }
+    const tool = message.tool
+    if (!tool?.output || tool.kind === 'think') continue
+    const input = simulatorInputTool(message.toolName, tool.kind, tool.input, tool.title)
+    const text = input
+      ? simulatorInputDetail(input, tool.input, tool).output
+      : scope === 'work' || (scope === 'files' && bytesOutside(tool, message.toolName, inside))
+        ? workToolOutput(tool, message.toolName)
+        : tool.output
+    if (text) rows.push({ id: message.id, index: message.index, role: 'tool', state: message.state, text })
+  }
+  return rows
 }

@@ -196,6 +196,7 @@ describe('opaque HTML previews', () => {
             resolve('apps/desktop/src/main.cjs'),
             `--latch-host-state=${join(host.dataDir, 'host.json')}`,
             `--latch-user-data=${join(root, 'electron')}`,
+            '--latch-onboarding=done',
             '--use-mock-keychain',
           ],
           cwd: process.cwd(),

@@ -25,11 +25,14 @@ function parentOf(relativePath: string): string {
   return cut < 0 ? '' : relativePath.slice(0, cut)
 }
 
-function ancestorsOf(relativePath: string): string[] {
-  const parts = relativePath.split('/')
-  const dirs: string[] = []
-  for (let index = 1; index < parts.length; index++) dirs.push(parts.slice(0, index).join('/'))
-  return dirs
+function addAncestors(trackedDirs: Set<string>, relativePath: string): void {
+  let cut = relativePath.lastIndexOf('/')
+  while (cut > 0) {
+    const dir = relativePath.slice(0, cut)
+    if (trackedDirs.has(dir)) break
+    trackedDirs.add(dir)
+    cut = dir.lastIndexOf('/')
+  }
 }
 
 export async function openRootGitIgnore(
@@ -46,11 +49,16 @@ export async function openRootGitIgnore(
   const trackedDirs = new Set<string>()
   if (options?.git) {
     const layout = await readGitLayout(root.path).catch(() => undefined)
-    const listing = layout ? await options.git.index(layout, options.entryLimit ?? 100_000).catch(() => undefined) : undefined
+    // Only index membership (tracked + skip-worktree) is needed; avoid walking untracked worktree directories.
+    const listing = layout ? await options.git.tracked(layout, options.entryLimit ?? 100_000).catch(() => undefined) : undefined
     if (listing) {
-      for (const path of [...listing.tracked, ...listing.skipped]) {
+      for (const path of listing.tracked) {
         tracked.add(path)
-        for (const dir of ancestorsOf(path)) trackedDirs.add(dir)
+        addAncestors(trackedDirs, path)
+      }
+      for (const path of listing.skipped) {
+        tracked.add(path)
+        addAncestors(trackedDirs, path)
       }
     }
   }

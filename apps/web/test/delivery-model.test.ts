@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import type { GitDeliveryState } from '@latch-code/protocol'
 import { panelChoices } from '../src/panel/panelTabs.ts'
+import { noticeWords } from '../src/panel/delivery/PrFollow.tsx'
 import {
+  commitParts,
+  draftCommitMessage,
   canPush,
   checkDuration,
   checkExcerpt,
@@ -23,6 +26,8 @@ import {
   primaryAction,
   runningLabel,
   stageAllPaths,
+  stagedCut,
+  stagedTotal,
   unknownAfter,
   writeEnd,
 } from '../src/panel/delivery/model.ts'
@@ -307,5 +312,54 @@ describe('the delivery tab', () => {
     expect(commentExcerpt({ number: 3, comment: { kind: 'review', author: 'pat', review: 'approved', body: '' } })).toContain(
       '（没有正文）',
     )
+  })
+})
+
+describe('drafting a commit message and following a PR', () => {
+  it('drafts a subject from the staged files, and lists every file once there are more than three', () => {
+    expect(draftCommitMessage([])).toBe('')
+    expect(draftCommitMessage([{ path: 'src/a.ts', status: 'M' }])).toBe('Update a.ts')
+    expect(
+      draftCommitMessage([
+        { path: 'src/a.ts', status: 'A' },
+        { path: 'b.ts', status: 'A' },
+      ]),
+    ).toBe('Add a.ts and b.ts')
+    const many = draftCommitMessage([
+      { path: 'a.ts', status: 'A' },
+      { path: 'b.ts', status: 'D' },
+      { path: 'c.ts', status: 'M' },
+      { path: 'docs/d.md', status: 'M' },
+    ])
+    expect(many).toBe('Update a.ts, b.ts, c.ts and 1 more file\n\nA a.ts\nD b.ts\nM c.ts\nM docs/d.md')
+    expect(commitParts(many)).toEqual({ subject: 'Update a.ts, b.ts, c.ts and 1 more file', body: 'A a.ts\nD b.ts\nM c.ts\nM docs/d.md' })
+    expect(commitParts('  Fix it  ')).toEqual({ subject: 'Fix it', body: '' })
+  })
+
+  it('says only the counts a PR reminder has, never 「0 条」', () => {
+    expect(noticeWords({ comments: 0, failures: 2 })).toEqual({ failures: '2 项检查失败' })
+    expect(noticeWords({ comments: 3, failures: 0 })).toEqual({ comments: '3 条评审或评论' })
+    expect(noticeWords({ comments: 0, failures: 0 })).toEqual({})
+  })
+})
+
+describe('staged files past the listed 2,000', () => {
+  const listed = Array.from({ length: 2_000 }, (_, index) => ({ path: `f${index}.ts`, status: 'A' as const }))
+
+  it('counts what the commit takes, not what the list names', () => {
+    const cut = state({ staged: listed, stagedCount: 2_001, more: 1 })
+    expect(stagedTotal(cut)).toBe(2_001)
+    expect(stagedCut(cut)).toEqual({ known: true })
+    expect(primaryAction(cut)).toEqual({ kind: 'commit', label: '提交 2,001 个文件' })
+    // Every listed slot taken by other files: the commit still has its staged ones.
+    expect(deliveryStep(state({ unstaged: listed, stagedCount: 3, more: 3 }))).toBe('commit')
+  })
+
+  it('goes by the list with an older Host, marking it cut when entries were left out', () => {
+    expect(stagedTotal(state({ staged: listed.slice(0, 2) }))).toBe(2)
+    expect(stagedCut(state({ staged: listed.slice(0, 2) }))).toBeUndefined()
+    expect(stagedCut(state({ staged: listed, more: 5 }))).toEqual({ known: false })
+    // A count from a newer Host that names no more staged files than the list: not cut, whatever else was left out.
+    expect(stagedCut(state({ staged: listed.slice(0, 2), stagedCount: 2, more: 9 }))).toBeUndefined()
   })
 })

@@ -14,13 +14,16 @@ import {
   type HostNotificationsView,
   type NotificationCategory,
   type NotificationKind,
+  type RunEnd,
   type TaskSummary,
   type TeamSummary,
+  type WorkPostRemote,
   type WorkProposalSummary,
 } from '@latch-code/protocol'
 
 const MAX_RETAINED_ITEMS = 64
 const MAX_ACTIVE_ITEMS = 256
+const ABNORMAL_END_REASONS = new Set<RunEnd['reason']>(['process-exited', 'login-required', 'turn-ended'])
 
 export interface PendingQuestionSummary {
   id: string
@@ -33,6 +36,23 @@ export interface PrFollowNoticeInput {
   outcome?: string
 }
 
+/**
+ * One delegation to another computer's Agent, as this Host last recorded it (a 待办 post's `remote`): the desktop app
+ * reads the work computer and writes what it saw back here, in the background too.
+ */
+export interface RemoteWorkNoticeInput {
+  itemId: string
+  postId: string
+  status: WorkPostRemote['status']
+  /** Moves on every recorded change, so one stretch of waiting is one decision. */
+  revision: number
+  /** The 待办's title. */
+  title?: string
+  /** This computer's Agent shortcut that names the work computer's Agent. */
+  agentName?: string
+  private: boolean
+}
+
 export interface HostNotificationInput {
   tasks: readonly TaskSummary[]
   approvals: readonly Approval[]
@@ -43,14 +63,18 @@ export interface HostNotificationInput {
   teams: readonly TeamSummary[]
   isTeamPrivate: (teamId: string) => boolean
   automations: readonly AutomationSummary[]
-  customAgents: readonly Pick<CustomAgentSummary, 'id' | 'notifications'>[]
+  customAgents: readonly (Pick<CustomAgentSummary, 'id' | 'notifications'> & { name?: string })[]
+  workspaces?: readonly { id: string; name: string }[]
+  harnesses?: readonly { id: string; name: string }[]
   prNotices: readonly PrFollowNoticeInput[]
+  /** Delegations to a work computer's Agent; absent where the Host has none to say. */
+  remoteWork?: readonly RemoteWorkNoticeInput[]
   isPrivateSession: (task: TaskSummary) => boolean
   settledApproval: (approvalId: string) => boolean
   nowIso: () => string
 }
 
-interface StoredNotification extends HostNotificationItem {
+interface StoredNotification extends Omit<HostNotificationItem, 'private'> {
   private: boolean
   requiredScope: DeviceScope
 }
@@ -66,9 +90,9 @@ interface ObservedTask {
 
 const isLive = (task: Pick<TaskSummary, 'status'>): boolean => task.status === 'running' || task.status === 'waiting-approval'
 
-function sanitizedTitle(raw: string | undefined): string | undefined {
+function sanitizedTitle(raw: string | undefined, limit = 80): string | undefined {
   if (!raw) return undefined
-  const cleaned = cleanNotificationTitle(redactKnownSecrets(raw), 80)
+  const cleaned = cleanNotificationTitle(redactKnownSecrets(raw), limit)
   return cleaned || undefined
 }
 
@@ -97,6 +121,7 @@ export class HostNotificationHub {
   private readonly baselineStuck = new Set<string>()
   private readonly baselinePaused = new Set<string>()
   private readonly baselinePrNotices = new Set<string>()
+  private readonly baselineRemote = new Set<string>()
   private readonly teamSettledRounds = new Set<string>()
 
   constructor(private readonly isPrivateNow: (sessionId: string) => boolean) {}
@@ -126,9 +151,27 @@ export class HostNotificationHub {
     const nowMs = Date.parse(now)
     const tasksById = new Map(input.tasks.map(task => [task.id, task]))
     const automationsById = new Map(input.automations.map(item => [item.id, item]))
+    const workspaceNames = new Map((input.workspaces ?? []).map(item => [item.id, item.name]))
+    const harnessNames = new Map((input.harnesses ?? []).map(item => [item.id, item.name]))
     const agentPrefs = new Map<string, AgentNotifications>()
+    const agentNames = new Map<string, string>()
     for (const agent of input.customAgents) {
       if (agent.notifications) agentPrefs.set(agent.id, agent.notifications)
+      if (agent.name) agentNames.set(agent.id, agent.name)
+    }
+
+    const contextOf = (task: TaskSummary | undefined, automationId?: string): { projectName?: string; agentName?: string } => {
+      const workspaceId = task?.workspaceId
+      const projectName = workspaceId && workspaceId !== 'default' ? sanitizedTitle(workspaceNames.get(workspaceId), 60) : undefined
+      const ownerId = task?.agent?.customAgentId ?? (automationId ? automationsById.get(automationId)?.customAgentId : undefined)
+      const agentName = sanitizedTitle(
+        ownerId ? agentNames.get(ownerId) : task?.harnessId ? harnessNames.get(task.harnessId) : undefined,
+        60,
+      )
+      return {
+        ...(projectName ? { projectName } : {}),
+        ...(agentName ? { agentName } : {}),
+      }
     }
 
     const silenced = (task: TaskSummary | undefined, automationId: string | undefined, category: NotificationCategory): boolean => {
@@ -188,6 +231,7 @@ export class HostNotificationHub {
         targetId: approval.id,
         ...(approval.risk === 'R2' && !approval.advisory ? { risk: 'elevated' as const } : {}),
         ...(sanitizedTitle(task.title) ? { sessionTitle: sanitizedTitle(task.title)! } : {}),
+        ...contextOf(task, task.automationId),
         private: input.isPrivateSession(task),
         requiredScope: approvalScope(approval),
       }))
@@ -196,8 +240,8 @@ export class HostNotificationHub {
     // 2. Pending Agent questions.
     for (const task of input.tasks) {
       if (task.archived || !isLive(task) || task.live?.activity === 'cancelling') continue
-      for (const question of input.questions(task.id)) {
-        if (question.state !== 'pending') continue
+      const pendingQuestions = input.questions(task.id).filter(question => question.state === 'pending')
+      for (const question of pendingQuestions) {
         const eventId = `qst:${question.id}`
         if (silenced(task, task.automationId, 'decision')) continue
         upsertStateful(eventId, this.baselineQuestions, () => ({
@@ -208,7 +252,9 @@ export class HostNotificationHub {
           ...(task.teamOf ? { teamId: task.teamOf.teamId } : {}),
           ...(task.automationId ? { automationId: task.automationId } : {}),
           targetId: question.id,
+          ...(pendingQuestions.length > 0 ? { questionCount: pendingQuestions.length } : {}),
           ...(sanitizedTitle(task.title) ? { sessionTitle: sanitizedTitle(task.title)! } : {}),
+          ...contextOf(task, task.automationId),
           private: input.isPrivateSession(task),
           requiredScope: 'run',
         }))
@@ -231,6 +277,7 @@ export class HostNotificationHub {
             ...(task.itemId ? { itemId: task.itemId } : {}),
             ...(task.teamOf ? { teamId: task.teamOf.teamId } : {}),
             ...(sanitizedTitle(task.title) ? { sessionTitle: sanitizedTitle(task.title)! } : {}),
+            ...contextOf(task, task.automationId),
             private: input.isPrivateSession(task),
             requiredScope: 'run',
           }))
@@ -258,6 +305,7 @@ export class HostNotificationHub {
             sessionId: targetSessionId,
             teamId: team.id,
             ...(sanitizedTitle(member.title || lead?.title) ? { sessionTitle: sanitizedTitle(member.title || lead?.title)! } : {}),
+            ...contextOf(lead),
             private: isPrivate,
             requiredScope: 'run',
           }))
@@ -280,6 +328,7 @@ export class HostNotificationHub {
                 sessionId: team.leadSessionId,
                 teamId: team.id,
                 ...(sanitizedTitle(lead?.title ?? team.goal) ? { sessionTitle: sanitizedTitle(lead?.title ?? team.goal)! } : {}),
+                ...contextOf(lead),
                 private: isPrivate,
                 requiredScope: 'view',
               })
@@ -308,6 +357,7 @@ export class HostNotificationHub {
         ...(sanitizedTitle(proposal.goal ?? sourceTask?.title)
           ? { sessionTitle: sanitizedTitle(proposal.goal ?? sourceTask?.title)! }
           : {}),
+        ...contextOf(sourceTask, sourceTask?.automationId),
         private: input.isProposalPrivate(proposal.id) || (sourceTask ? input.isPrivateSession(sourceTask) : false),
         requiredScope: 'run',
       }))
@@ -324,6 +374,7 @@ export class HostNotificationHub {
         automationId: automation.id,
         ...(automation.lastRun?.sessionId ? { sessionId: automation.lastRun.sessionId } : {}),
         ...(sanitizedTitle(automation.name) ? { sessionTitle: sanitizedTitle(automation.name)! } : {}),
+        ...contextOf(undefined, automation.id),
         private: true,
         requiredScope: 'run',
       }))
@@ -347,9 +398,35 @@ export class HostNotificationHub {
         sessionId: task.id,
         ...(task.itemId ? { itemId: task.itemId } : {}),
         ...(sanitizedTitle(task.title) ? { sessionTitle: sanitizedTitle(task.title)! } : {}),
+        ...contextOf(task, task.automationId),
         private: input.isPrivateSession(task),
         requiredScope: 'view',
       })
+      changed = true
+    }
+
+    // 7b. Delegations on a work computer: its approval waits for the person there; its end is news here. Each is keyed by
+    // the post, so the same receipt read again says nothing new. Without a session here, they carry the 待办's ID.
+    for (const remote of input.remoteWork ?? []) {
+      const base = {
+        at: now,
+        itemId: remote.itemId,
+        ...(sanitizedTitle(remote.title) ? { sessionTitle: sanitizedTitle(remote.title)! } : {}),
+        ...(sanitizedTitle(remote.agentName, 60) ? { agentName: sanitizedTitle(remote.agentName, 60)! } : {}),
+        private: remote.private,
+        requiredScope: 'view' as const,
+      }
+      if (remote.status === 'waiting-approval') {
+        upsertStateful(`rwa:${remote.postId}:${remote.revision}`, this.baselineRemote, () => ({ ...base, kind: 'approval' }))
+        continue
+      }
+      const kind =
+        remote.status === 'completed' ? 'completed' : remote.status === 'failed' || remote.status === 'interrupted' ? 'failed' : undefined
+      if (!kind) continue
+      const eventId = `${kind === 'completed' ? 'rwd' : 'rwf'}:${remote.postId}`
+      stillActive.add(eventId)
+      if (this.baselineRemote.has(eventId) || this.byEventId.has(eventId)) continue
+      this.append({ ...base, kind, eventId, category: notificationCategoryOf(kind), active: true })
       changed = true
     }
 
@@ -387,7 +464,16 @@ export class HostNotificationHub {
       }
       const failedEventId = settle ? `err:${task.id}:${settle}` : undefined
       const isFailed = task.status === 'failed' || (task.status === 'idle' && task.runOutcome === 'failed')
-      if (failedEventId && isFailed && (task.board === undefined || task.board.group === 'attention')) {
+      const abnormalEndReason = task.runEnd?.reason && ABNORMAL_END_REASONS.has(task.runEnd.reason) ? task.runEnd.reason : undefined
+      const isAbnormalInterrupted =
+        !isFailed
+        && (task.status === 'interrupted' || (task.status === 'idle' && task.runOutcome === 'interrupted'))
+        && abnormalEndReason !== undefined
+      if (
+        failedEventId
+        && ((isFailed && (task.board === undefined || task.board.group === 'attention'))
+          || (isAbnormalInterrupted && this.byEventId.get(failedEventId)?.active))
+      ) {
         stillActive.add(failedEventId)
       }
 
@@ -395,7 +481,8 @@ export class HostNotificationHub {
       const startedSinceSeed =
         previous?.wasLive === true
         || (previous !== undefined && task.runId !== undefined && task.runId !== previous.runId)
-        || (previous === undefined && Number.isFinite(createdMs) && createdMs >= this.seededAtMs)
+        || (previous !== undefined && this.startedInInstance.has(task.id) && settle !== undefined && settle !== previous.settle)
+        || (previous === undefined && (this.startedInInstance.has(task.id) || (Number.isFinite(createdMs) && createdMs >= this.seededAtMs)))
 
       const nextObserved: ObservedTask = {
         status: task.status,
@@ -424,6 +511,9 @@ export class HostNotificationHub {
                 ...(task.teamOf ? { teamId: task.teamOf.teamId } : {}),
                 ...(task.automationId ? { automationId: task.automationId } : {}),
                 ...(sanitizedTitle(task.title) ? { sessionTitle: sanitizedTitle(task.title)! } : {}),
+                ...contextOf(task, task.automationId),
+                ...(task.runEnd?.reason ? { endReason: task.runEnd.reason } : {}),
+                unknownCount,
                 private: input.isPrivateSession(task),
                 requiredScope: 'run',
               })
@@ -431,26 +521,29 @@ export class HostNotificationHub {
               changed = true
             }
           }
-        } else if (isFailed) {
+        } else if (isFailed || isAbnormalInterrupted) {
           const problemKey = `err:${settle}`
           if (previous?.problemKey !== problemKey && failedEventId && !this.byEventId.has(failedEventId)) {
             nextObserved.problemKey = problemKey
             if (!silenced(task, task.automationId, 'problem')) {
+              const active = isFailed ? task.board === undefined || task.board.group === 'attention' : true
               this.append({
                 eventId: failedEventId,
                 category: 'problem',
                 kind: 'failed',
-                at: task.updatedAt || now,
-                active: task.board === undefined || task.board.group === 'attention',
+                at: task.runEnd?.at ?? task.updatedAt ?? now,
+                active,
                 sessionId: task.id,
                 ...(task.itemId ? { itemId: task.itemId } : {}),
                 ...(task.teamOf ? { teamId: task.teamOf.teamId } : {}),
                 ...(task.automationId ? { automationId: task.automationId } : {}),
                 ...(sanitizedTitle(task.title) ? { sessionTitle: sanitizedTitle(task.title)! } : {}),
+                ...contextOf(task, task.automationId),
+                ...(task.runEnd?.reason ? { endReason: task.runEnd.reason } : {}),
                 private: input.isPrivateSession(task),
                 requiredScope: 'view',
               })
-              if (task.board === undefined || task.board.group === 'attention') stillActive.add(failedEventId)
+              if (active) stillActive.add(failedEventId)
               changed = true
             }
           }
@@ -484,6 +577,7 @@ export class HostNotificationHub {
                 ...(task.itemId ? { itemId: task.itemId } : {}),
                 ...(task.automationId ? { automationId: task.automationId } : {}),
                 ...(title ? { sessionTitle: title } : {}),
+                ...contextOf(task, task.automationId),
                 private: input.isPrivateSession(task),
                 requiredScope: 'view',
               })
@@ -504,6 +598,7 @@ export class HostNotificationHub {
     for (const id of [...this.baselineStuck]) if (!stillActive.has(id)) this.baselineStuck.delete(id)
     for (const id of [...this.baselinePaused]) if (!stillActive.has(id)) this.baselinePaused.delete(id)
     for (const id of [...this.baselinePrNotices]) if (!stillActive.has(id)) this.baselinePrNotices.delete(id)
+    for (const id of [...this.baselineRemote]) if (!stillActive.has(id)) this.baselineRemote.delete(id)
 
     for (const item of this.byEventId.values()) {
       if (item.active && !stillActive.has(item.eventId)) {
@@ -526,8 +621,10 @@ export class HostNotificationHub {
 
   /** Projects the notification feed for one caller, hiding private items from narrower data scopes and windowless native reads. */
   viewFor(options: { dataScope: DataScope; nativeWithoutWindow?: boolean }): HostNotificationsView {
+    const privateItem = (item: StoredNotification): boolean =>
+      item.private || (item.sessionId !== undefined && this.isPrivateNow(item.sessionId))
     const canSee = (item: StoredNotification): boolean => {
-      const isPrivate = item.private || (item.sessionId !== undefined && this.isPrivateNow(item.sessionId))
+      const isPrivate = privateItem(item)
       if (isPrivate && (options.dataScope !== 'all' || options.nativeWithoutWindow)) return false
       if (options.nativeWithoutWindow && (item.kind === 'proposal-ready' || item.kind === 'team-ready' || item.kind === 'pr-feedback')) {
         return false
@@ -542,7 +639,10 @@ export class HostNotificationHub {
       if (activeIds.length >= MAX_ACTIVE_ITEMS) break
     }
 
-    const items = this.history.filter(canSee).slice(-MAX_RETAINED_ITEMS).map(toPublicItem)
+    const items = this.history
+      .filter(canSee)
+      .slice(-MAX_RETAINED_ITEMS)
+      .map(item => toPublicItem(item, options.nativeWithoutWindow === true, privateItem(item)))
     return {
       sequence: this.seq,
       activeIds,
@@ -567,6 +667,7 @@ export class HostNotificationHub {
     private: boolean
     requiredScope: DeviceScope
     sessionTitle?: string
+    endReason?: RunEnd['reason']
   }> {
     return this.history
       .filter(item => item.category === 'ready' || item.category === 'problem')
@@ -582,6 +683,7 @@ export class HostNotificationHub {
         private: item.private || (item.sessionId !== undefined && this.isPrivateNow(item.sessionId)),
         requiredScope: item.requiredScope,
         ...(item.sessionTitle ? { sessionTitle: item.sessionTitle } : {}),
+        ...(item.endReason ? { endReason: item.endReason } : {}),
       }))
   }
 
@@ -641,6 +743,12 @@ export class HostNotificationHub {
     for (const notice of input.prNotices) {
       this.baselinePrNotices.add(`prf:${notice.sessionId}:${notice.at}`)
     }
+    // What a delegation already showed before this Host started is not news.
+    for (const remote of input.remoteWork ?? []) {
+      if (remote.status === 'waiting-approval') this.baselineRemote.add(`rwa:${remote.postId}:${remote.revision}`)
+      else if (remote.status === 'completed') this.baselineRemote.add(`rwd:${remote.postId}`)
+      else if (remote.status === 'failed' || remote.status === 'interrupted') this.baselineRemote.add(`rwf:${remote.postId}`)
+    }
   }
 
   private append(entry: Omit<StoredNotification, 'seq'>): void {
@@ -661,7 +769,7 @@ export class HostNotificationHub {
   }
 }
 
-function toPublicItem(item: StoredNotification): HostNotificationItem {
+function toPublicItem(item: StoredNotification, nativeWithoutWindow = false, isPrivate = false): HostNotificationItem {
   return {
     seq: item.seq,
     eventId: item.eventId,
@@ -676,5 +784,12 @@ function toPublicItem(item: StoredNotification): HostNotificationItem {
     ...(item.targetId ? { targetId: item.targetId } : {}),
     ...(item.risk ? { risk: item.risk } : {}),
     ...(item.sessionTitle ? { sessionTitle: item.sessionTitle } : {}),
+    ...(!nativeWithoutWindow && item.projectName ? { projectName: item.projectName } : {}),
+    ...(!nativeWithoutWindow && item.agentName ? { agentName: item.agentName } : {}),
+    // Always explicit: a client treats a missing marker (an older Host) as private.
+    private: isPrivate,
+    ...(item.endReason ? { endReason: item.endReason } : {}),
+    ...(item.unknownCount !== undefined ? { unknownCount: item.unknownCount } : {}),
+    ...(item.questionCount !== undefined ? { questionCount: item.questionCount } : {}),
   }
 }

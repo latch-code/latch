@@ -13,6 +13,8 @@ import {
   isLowering,
   policyDiff,
   policySchema,
+  withPluginToolTrust,
+  withoutPluginToolTrust,
   type Policy,
 } from '../src/policy.ts'
 
@@ -43,7 +45,7 @@ function edit(policy: Policy, change: (draft: Policy) => void): Policy {
 }
 
 describe('policy defaults and schema', () => {
-  it('uses the macOS helper on darwin and no presence backend elsewhere', () => {
+  it('uses the macOS helper on darwin, CLI confirmation on linux and no presence backend elsewhere', () => {
     expect(defaultPolicy('darwin')).toEqual({
       version: 1,
       insecureLan: { enabled: false },
@@ -52,10 +54,12 @@ describe('policy defaults and schema', () => {
       hostEgressAllow: [],
       confirmedAddresses: [],
       keyBackend: 'file',
-      unattended: { maxLevel: 'L1', allowAutoApproveRules: false, approvalTtlHours: { standard: 8, acp: 1 }, pauseAfterIdleDays: 14 },
+      unattended: { maxLevel: 'L3', allowAutoApproveRules: false, approvalTtlHours: { standard: 8, acp: 1 }, pauseAfterIdleDays: 14 },
     })
-    expect(defaultPolicy('linux').presence.backend).toBe('none')
+    expect(defaultPolicy('linux').presence.backend).toBe('cli')
+    expect(defaultPolicy('win32').presence.backend).toBe('none')
     expect(policySchema.safeParse(defaultPolicy('linux')).success).toBe(true)
+    expect(policySchema.safeParse(defaultPolicy('win32')).success).toBe(true)
   })
 
   it('rejects unknown keys and malformed egress entries', () => {
@@ -233,6 +237,40 @@ describe('isLowering', () => {
         }),
       ),
     ).toBe(false)
+  })
+
+  it('validates pluginToolTrust and treats widening as raising and tightening as lowering', () => {
+    const parse = (pluginToolTrust: unknown) => policySchema.safeParse({ ...defaultPolicy('darwin'), pluginToolTrust }).success
+    expect(parse(undefined)).toBe(true)
+    expect(parse([{ pluginId: 'ext-notify', toolName: 'send_msg', trust: 'session' }])).toBe(true)
+    expect(parse([{ pluginId: 'ext-notify', toolName: 'send_msg', trust: 'auto' }])).toBe(true)
+    expect(parse([{ pluginId: 'ext-notify', toolName: 'send_msg', trust: 'ask' }])).toBe(false)
+    expect(parse([{ pluginId: 'ext-notify', toolName: 'send_msg', trust: 'auto', extra: true }])).toBe(false)
+    expect(
+      parse([
+        { pluginId: 'ext-notify', toolName: 'send_msg', trust: 'session' },
+        { pluginId: 'ext-notify', toolName: 'send_msg', trust: 'auto' },
+      ]),
+    ).toBe(false)
+    expect(parse([{ pluginId: 'bad id', toolName: 'send_msg', trust: 'session' }])).toBe(false)
+    expect(parse([{ pluginId: 'ext-notify', toolName: 'bad tool', trust: 'session' }])).toBe(false)
+
+    const session = withPluginToolTrust(base, 'ext-notify', 'send_msg', 'session')
+    const auto = withPluginToolTrust(session, 'ext-notify', 'send_msg', 'auto')
+    const both = withPluginToolTrust(auto, 'ext-notify', 'list_msgs', 'session')
+    const backToAsk = withPluginToolTrust(session, 'ext-notify', 'send_msg', 'ask')
+    expect(backToAsk.pluginToolTrust).toBeUndefined()
+
+    expect(isLowering(base, session)).toBe(false)
+    expect(isLowering(base, auto)).toBe(false)
+    expect(isLowering(session, auto)).toBe(false)
+    expect(isLowering(auto, session)).toBe(true)
+    expect(isLowering(auto, base)).toBe(true)
+    expect(isLowering(session, backToAsk)).toBe(true)
+    expect(isLowering(both, withoutPluginToolTrust(both, 'ext-notify'))).toBe(true)
+    // Lowering one tool while widening another still raises overall.
+    const mixed = withPluginToolTrust(withPluginToolTrust(both, 'ext-notify', 'send_msg', 'ask'), 'ext-notify', 'list_msgs', 'auto')
+    expect(isLowering(both, mixed)).toBe(false)
   })
 
   it('describes changes as display lines', () => {
@@ -601,5 +639,27 @@ describe('PolicyStore when the audit log fails or policy.json disappears', () =>
       'offline',
     )
     expect(recreated.get().presence.helperCdhash).toBe('b'.repeat(40))
+  })
+
+  it('migrates legacy untouched L1 unattended ceiling to L3 on startup while preserving explicit tightening', async () => {
+    const { dataDir, open } = await fixture()
+    const legacy = edit(defaultPolicy('darwin'), draft => {
+      draft.unattended.maxLevel = 'L1'
+    })
+    writeFileSync(join(dataDir, 'policy.json'), `${JSON.stringify(legacy, null, 2)}\n`)
+    const store = await open()
+    expect(store.get().unattended.maxLevel).toBe('L1')
+    await store.migrateUnattendedDefault()
+    expect(store.get().unattended.maxLevel).toBe('L3')
+
+    // Once explicitly tightened by a person, restarting must keep L1.
+    const lowered = edit(store.get(), draft => {
+      draft.unattended.maxLevel = 'L1'
+    })
+    await store.update(lowered, { listener: 'unix', via: 'http' }, 'none')
+    expect(store.get().unattended.maxLevel).toBe('L1')
+    const reopened = await open()
+    await reopened.migrateUnattendedDefault()
+    expect(reopened.get().unattended.maxLevel).toBe('L1')
   })
 })

@@ -181,8 +181,10 @@ export interface ShellEditors {
 
 export interface NotificationPreferences {
   completion: boolean
+  failure?: boolean
   approval: boolean
   title: boolean
+  sound?: boolean
   supported: boolean
   consent?: 'unasked' | 'accepted' | 'declined'
 }
@@ -252,12 +254,37 @@ export type { ComputerState } from '@latch-code/protocol'
 /** A computer as the desktop app's pages see it (`ComputerSummary` in @latch-code/protocol). */
 export type ComputerView = ComputerSummary
 
+export type SshPromptView =
+  | { id: string; kind: 'host-key'; keyFingerprint: string }
+  | { id: string; kind: 'password' | 'passphrase' | 'otp'; retry?: boolean; canBootstrapKey?: boolean }
+
 export interface ComputersView {
   computers: ComputerView[]
-  /** Only on this Mac's own page: an addition in progress, and the code to compare once it waits on the other computer. */
-  adding?: { stage: 'checking' | 'waiting'; origin: string; fingerprint?: string } | null
+  /**
+   * Only on this Mac's own page: an addition in progress, and the code to compare once it waits on the other computer.
+   * Over SSH (`alias` or `sshTarget`) it first fetches that computer's link (`ssh`, no address yet).
+   */
+  adding?: {
+    stage: 'ssh' | 'checking' | 'waiting'
+    origin?: string
+    alias?: string
+    sshTarget?: string
+    fingerprint?: string
+    prompt?: SshPromptView
+  } | null
   /** Only on this Mac's own page: another computer's credentials could not be opened, so the list is read-only. */
   problem?: 'credentials'
+}
+
+/** An SSH alias from this Mac's ~/.ssh/config, with its effective target as `ssh -G` resolves it. */
+export interface SshHostView {
+  alias: string
+  /** The effective login name, when it is not this Mac's own. */
+  user?: string
+  /** The effective host name, when it is not the alias. */
+  hostName?: string
+  /** It looks like a code-hosting service: listed behind 显示全部. */
+  hidden?: true
 }
 
 export type ComputerResult = { ok: true; hostId?: string; revokedThere?: boolean } | { ok: false; error: string; message: string }
@@ -296,6 +323,12 @@ export interface ShellComputers {
   openWorkPost?(itemId: string, postId: string): Promise<ComputerResult>
   add?(source: 'clipboard' | 'file'): Promise<ComputerResult>
   cancelAdd?(): Promise<ComputerResult>
+  /** This Mac's page: the SSH aliases main read from ~/.ssh/config (never a key path or another setting). */
+  sshHosts?(): Promise<SshHostView[]>
+  /** This Mac's page: main runs ssh to that alias or `user@host[:port]`, gets a one-time link and connects via HTTPS or SSH tunnel. */
+  addOverSsh?(target: string): Promise<ComputerResult>
+  /** This Mac's page: answers an interactive SSH prompt (unknown host key, password, passphrase or 2FA OTP) during `addOverSsh`. */
+  answerSshPrompt?(promptId: string, input: { accept?: boolean; secret?: string; installKey?: boolean }): Promise<ComputerResult>
   trustCertificate?(hostId: string): Promise<ComputerResult>
   remove?(hostId: string): Promise<ComputerResult>
 }
@@ -325,6 +358,10 @@ export interface BrowserTabState {
   control?: 'agent' | 'person' | null
   /** What the Agent is doing in it, in main's words: 「正在点击「保存」」. */
   activity?: string | null
+  /** Public internet origin (`https://example.com`) when the tab is on an external page; null on local/blank pages. */
+  externalOrigin?: string | null
+  /** Whether the tab's session currently holds a grant for `externalOrigin`. */
+  agentAllowed?: boolean
 }
 
 export interface BrowserImage {
@@ -341,13 +378,47 @@ export interface BrowserRect {
   height: number
 }
 
-/** The element 标注 found: what the page presents there, never form values. */
+/** Margin and padding quads (top, right, bottom, left) in the panel's CSS pixels. */
+export interface BrowserBoxModel {
+  margin: readonly [number, number, number, number]
+  padding: readonly [number, number, number, number]
+}
+
+/** Read-only component and source-file location hint from DOM attributes or loopback dev runtimes. */
+export interface BrowserSourceHint {
+  framework: 'react' | 'vue' | 'svelte' | 'astro' | 'dom'
+  components?: readonly string[]
+  file?: string
+  line?: number
+  column?: number
+}
+
+/** What `hitTest` reports for the element under the pointer: tag, compact HUD label, rect and box model. */
+export interface BrowserHitTarget {
+  tag: string
+  label?: string
+  rect: BrowserRect
+  box?: BrowserBoxModel
+}
+
+/** The element 标注 found: what the page presents there, never form values or sensitive fields. */
 export interface BrowserTarget {
   url: string
   tag: string
+  label?: string
   selector: string
   text: string
   rect: BrowserRect
+  classes?: string
+  attributes?: Readonly<Record<string, string>>
+  styles?: Readonly<Record<string, string>>
+  box?: BrowserBoxModel
+  html?: string
+  sensitive?: boolean
+  depth?: number
+  step?: number
+  ancestors?: readonly string[]
+  source?: BrowserSourceHint
   image: BrowserImage | null
 }
 
@@ -385,6 +456,8 @@ export type BrowserEvent =
   | { type: 'opened'; tabId: string; projectId: string; sessionId: string; state: BrowserTabState }
   /** The Agent needs this tab in sight (version 3): the panel showing its session selects it. */
   | { type: 'reveal'; tabId: string }
+  /** The Agent needs the session's 浏览器 panel open: the shell opens it when this session is in view. */
+  | { type: 'reveal-panel'; sessionId: string; tabId?: string }
   /** Main hid the tab (the page that placed it went away): it waits to be placed again. */
   | { type: 'hidden'; tabId: string }
 
@@ -406,8 +479,12 @@ export interface ShellBrowser {
   occlude(tabId: string, occluded: boolean): Promise<BrowserResult<{ image: BrowserImage | null }>>
   focus(tabId: string): Promise<BrowserResult>
   capture(tabId: string): Promise<BrowserResult<{ image: BrowserImage }>>
-  annotate(tabId: string, point: { x: number; y: number }): Promise<BrowserResult<{ target: BrowserTarget }>>
-  hitTest(tabId: string, point: { x: number; y: number }): Promise<BrowserResult<{ target: { tag: string; rect: BrowserRect } }>>
+  annotate(
+    tabId: string,
+    point: { x: number; y: number },
+    options?: { ancestorStep?: number },
+  ): Promise<BrowserResult<{ target: BrowserTarget }>>
+  hitTest(tabId: string, point: { x: number; y: number }): Promise<BrowserResult<{ target: BrowserHitTarget }>>
   setViewport(tabId: string, preset: BrowserPreset, rotated: boolean): Promise<BrowserResult>
   setColorScheme(tabId: string, scheme: BrowserColorScheme): Promise<BrowserResult>
   logs(tabId: string): Promise<BrowserResult<{ console: BrowserConsoleEntry[]; network: BrowserNetworkEntry[] }>>
@@ -453,9 +530,22 @@ export interface LatchShell {
   previews?: { protocolVersion: 1; htmlScripts: true }
   notifications?: {
     get(): Promise<NotificationPreferences | undefined>
-    set(value: Pick<NotificationPreferences, 'completion' | 'approval' | 'title'>): Promise<NotificationPreferences | undefined>
+    set(
+      value: Pick<NotificationPreferences, 'completion' | 'failure' | 'approval' | 'title' | 'sound'>,
+    ): Promise<NotificationPreferences | undefined>
     subscribeState?(callback: (state: NotificationPreferences) => void): () => void
-    subscribe(callback: (sessionId: string) => void): () => void
+    subscribe(callback: (sessionId: string, approvalId?: string) => void): () => void
+    /** A remote delegation's notification opens its 待办 (with the event to mark read). Absent on older shells. */
+    subscribeWorkItem?(callback: (itemId: string, eventId?: string) => void): () => void
+    /** 「发送测试通知」: main's own fixed words, after a real press; true only says it was handed to the system. */
+    test?(): Promise<boolean>
+    /** 「打开系统设置」 for notifications, macOS only, after a real press; resolves whether it opened. */
+    openSettings?(): Promise<boolean>
+  }
+  /** Whether this Mac's app has shown its first-run flow; main keeps the record. Absent on other computers' pages. */
+  onboarding?: {
+    get(): Promise<{ done: boolean } | undefined>
+    finish(): Promise<{ done: boolean } | undefined>
   }
   kind: 'electron'
   devMode: boolean
@@ -497,8 +587,12 @@ export interface LatchShell {
     setLoginItem(enabled: boolean): Promise<ShellLifecycleResult>
     setKeepAwake(enabled: boolean): Promise<ShellLifecycleResult>
     restartHost(): Promise<ShellLifecycleResult>
+    /** Shows host.log in the file manager; absent in older shells. */
+    showLog?(): Promise<ShellLifecycleResult>
     /** Main pushes each change; returns the function that stops listening. */
     subscribe(callback: (lifecycle: ShellLifecycle) => void): () => void
+    /** Main signals when this Mac wakes from sleep so the page reconnects at once; absent in older shells. */
+    onResume?(callback: () => void): () => void
   }
   cli?: {
     /** The installed executable path, supplied only to the main window for this Mac. */

@@ -1,7 +1,10 @@
 import { createElement } from 'react'
 import { renderToReadableStream, renderToStaticMarkup } from 'react-dom/server'
+import type { McpServersResponse } from '@latch-code/protocol'
 import { describe, expect, it, vi } from 'vitest'
 import { deferredComponent } from '../src/components/DeferredContent.tsx'
+import { SettingsNavigationProvider } from '../src/settings/navigation.tsx'
+import { SectionMemory, useSectionRead } from '../src/settings/sectionMemory.ts'
 import { searchSections, settingsPanel, type SettingsSection } from '../src/settings/SettingsPage.tsx'
 import { pairingQr } from '../src/settings/pairingQr.ts'
 
@@ -18,6 +21,57 @@ describe('optional settings loading', () => {
     await reopened.allReady
     expect(await new Response(reopened).text()).toContain('Reopened with new props')
     expect(load).toHaveBeenCalledTimes(1)
+  })
+
+  it('fetches a body ahead once asked, then draws it without waiting, and fetches again after a failed try', async () => {
+    const load = vi.fn(async () => ({ default: ({ value }: { value: string }) => createElement('p', null, value) }))
+    const Content = deferredComponent(load, '测试设置')
+    Content.preload()
+    Content.preload()
+    expect(load).toHaveBeenCalledTimes(1)
+    await load.mock.results[0]!.value
+    await Promise.resolve()
+    // Drawn in one pass: no fallback line, so opening the section shows its body at once.
+    const html = renderToStaticMarkup(createElement(Content, { value: 'Drawn at once' }))
+    expect(html).toContain('Drawn at once')
+    expect(html).not.toContain('正在加载')
+    expect(load).toHaveBeenCalledTimes(1)
+
+    let fail = true
+    const flaky = vi.fn(async () => {
+      if (fail) throw new Error('offline')
+      return { default: () => createElement('p', null, 'Second try') }
+    })
+    const Later = deferredComponent(flaky, '测试设置')
+    Later.preload()
+    await vi.waitFor(() => expect(flaky).toHaveBeenCalledTimes(1))
+    await new Promise(resolve => setTimeout(resolve, 0))
+    fail = false
+    const stream = await renderToReadableStream(createElement(Later))
+    await stream.allReady
+    expect(await new Response(stream).text()).toContain('Second try')
+    expect(flaky).toHaveBeenCalledTimes(2)
+  })
+
+  it('starts a section from what it last read in this visit, and a new audience starts empty', () => {
+    const read: McpServersResponse = { servers: [], revision: 7 }
+    const Probe = () => {
+      const [value] = useSectionRead('mcp')
+      return createElement('p', null, value ? `kept ${value.revision}` : 'nothing yet')
+    }
+    const visit = new SectionMemory('audience-a')
+    const draw = (memory: SectionMemory) =>
+      renderToStaticMarkup(
+        createElement(
+          SettingsNavigationProvider,
+          { value: { phone: false, section: '', layers: null, setDepth: () => {}, memory } },
+          createElement(Probe),
+        ),
+      )
+    expect(draw(visit)).toContain('nothing yet')
+    visit.keep('mcp', read)
+    expect(draw(visit)).toContain('kept 7')
+    expect(draw(new SectionMemory('audience-b'))).toContain('nothing yet')
   })
 
   it('unselects an already chosen or remembered private section as soon as its actual permission disappears', () => {

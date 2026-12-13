@@ -526,21 +526,24 @@ describe('a team of sessions, in the page', () => {
       }
     }
     await agents.getByRole('button', { name: /Linter/u }).click()
-    await agents.getByRole('button', { name: '查看工作记录', exact: true }).click()
+    const child = page.getByRole('region', { name: '子 Agent 对话', exact: true })
+    await child.getByRole('heading', { name: 'Linter', exact: true }).waitFor()
+    await child.getByText('lint clean', { exact: true }).waitFor()
+    await child.getByRole('button', { name: '定位到对话位置', exact: true }).click()
     await overview.waitFor({ state: 'hidden' })
-    const nested = page.locator('.transcript .subagent-name').filter({ hasText: /^Linter$/u })
-    await nested.waitFor()
-    const nestedControl = nested.locator('xpath=ancestor::button[1]')
+    // The parent transcript contains the top-level delegation. The nested Linter lives inside Test runner's conversation.
+    const delegation = page.locator('.transcript .subagent-toggle').filter({ hasText: 'Test runner' })
+    await delegation.waitFor()
     await expect
       .poll(() =>
-        nestedControl.evaluate(button => {
+        delegation.evaluate(button => {
           const bounds = button.getBoundingClientRect()
           const transcript = button.closest('.transcript')!.getBoundingClientRect()
           return bounds.top >= transcript.top && bounds.bottom <= transcript.bottom
         }),
       )
       .toBe(true)
-    await reachable(nestedControl)
+    await reachable(delegation)
     await page.getByRole('button', { name: '侧边面板', exact: true }).filter({ visible: true }).click()
     await agents.getByRole('button', { name: /子 Agent/u }).click()
     expect(await agents.getByRole('listitem').count()).toBe(0)

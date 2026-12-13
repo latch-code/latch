@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { sha256Hex } from '@latch-code/core/node-kit'
-import type { PluginExternalEntry, PluginExternalSource, PluginPackageManifest } from '@latch-code/protocol'
+import type { PluginCatalogListing, PluginExternalEntry, PluginExternalSource, PluginPackageManifest } from '@latch-code/protocol'
 import { AppError } from '@latch-code/sdk'
 import { matchesFamily } from './files/sniff.ts'
 import { releaseVersionSchema } from './npm-source.ts'
@@ -38,6 +38,25 @@ const sourceEntry = z.object({
   manifest: rootManifest,
   files: z.array(sourcePath).max(MAX_FILES),
 })
+const officialFacet = z.enum(['skill', 'panel', 'app', 'tool'])
+const officialLocaleListing = z.strictObject({
+  name: z.string().trim().min(1).max(120),
+  kind: z.string().trim().min(1).max(120),
+  summary: z.string().trim().min(1).max(600),
+  use: z.string().trim().min(1).max(1200),
+  agent: z.string().trim().min(1).max(1200),
+  access: z.string().trim().min(1).max(1200),
+})
+const officialListingSchema = z.strictObject({
+  facets: z
+    .array(officialFacet)
+    .min(1)
+    .max(4)
+    .refine(items => new Set(items).size === items.length),
+  zh: officialLocaleListing,
+  en: officialLocaleListing,
+})
+const officialEntryKeys = new Set(['id', 'folder', 'manifest', 'files', 'facets', 'zh', 'en'])
 const bundleEntry = z.object({
   id: pluginId,
   bundle: sourcePath.refine(path => path.endsWith('.latch-plugin.json')),
@@ -345,6 +364,39 @@ export async function readCatalogFolders(files: ReadableFiles, folders: Readonly
     return entry
   })
   return Promise.all(official.map(entry => readCatalogEntry(files, entry)))
+}
+
+/** Read every official plugin declared in `latch-code/plugin-market`, requiring listing copy for non-bundled entries. */
+export async function readOfficialCatalog(
+  files: ReadableFiles,
+  requiredIds: ReadonlySet<string>,
+): Promise<Array<{ checked: CheckedBundle; listing?: PluginCatalogListing }>> {
+  const bytes = await requiredFile(files, CATALOG, MAX_CATALOG)
+  const raw = catalogSchema.safeParse(encodedJson(bytes))
+  if (!raw.success) throw invalidContent()
+  const entries = parseCatalog(bytes)
+  const seen = new Set<string>()
+  const official = entries.map((entry, index) => {
+    const item = raw.data.plugins[index]!
+    if (!('folder' in entry) || !/^[a-z0-9-]{1,64}$/u.test(entry.id) || entry.folder !== `plugins/${entry.id}`) throw invalidContent()
+    if (Object.keys(item).some(key => !officialEntryKeys.has(key))) throw invalidContent()
+    seen.add(entry.id)
+    const hasListing = Object.hasOwn(item, 'facets') || Object.hasOwn(item, 'zh') || Object.hasOwn(item, 'en')
+    if (!hasListing) {
+      if (!requiredIds.has(entry.id)) throw invalidContent()
+      return { entry }
+    }
+    const parsedListing = officialListingSchema.safeParse({ facets: item.facets, zh: item.zh, en: item.en })
+    if (!parsedListing.success) throw invalidContent()
+    return { entry, listing: parsedListing.data }
+  })
+  for (const id of requiredIds) if (!seen.has(id)) throw invalidContent()
+  return Promise.all(
+    official.map(async ({ entry, listing }) => ({
+      checked: await readCatalogEntry(files, entry),
+      ...(listing ? { listing } : {}),
+    })),
+  )
 }
 
 export async function readExternalPlugin(

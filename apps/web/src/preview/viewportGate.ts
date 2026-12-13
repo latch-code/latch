@@ -1,4 +1,7 @@
-import { useEffect, useState, type RefObject } from 'react'
+import { createContext, useContext, useEffect, useState, type RefObject } from 'react'
+
+/** Direct replies share the transcript's scrollport. Other Markdown surfaces find their own. */
+export const ReplyViewport = createContext<RefObject<Element | null> | undefined>(undefined)
 
 /** Far enough ahead of a scroll that a block is coloured before it arrives. */
 const AHEAD = '800px 0px'
@@ -16,7 +19,8 @@ function scrollParent(element: Element): Element | null {
 
 const observers = new Map<Element | null, { observer: IntersectionObserver; waiting: Map<Element, () => void> }>()
 
-function onceSeen(element: Element, root: Element | null, seen: () => void): () => void {
+export function onceNearViewport(element: Element, knownRoot: Element | null | undefined, seen: () => void): () => void {
+  const root = knownRoot?.contains(element) ? knownRoot : scrollParent(element)
   let entry = observers.get(root)
   if (!entry) {
     const waiting = new Map<Element, () => void>()
@@ -41,7 +45,7 @@ function onceSeen(element: Element, root: Element | null, seen: () => void): () 
   return () => {
     waiting.delete(element)
     observer.unobserve(element)
-    if (waiting.size === 0) {
+    if (waiting.size === 0 && observers.get(root) === entry) {
       observer.disconnect()
       observers.delete(root)
     }
@@ -50,15 +54,15 @@ function onceSeen(element: Element, root: Element | null, seen: () => void): () 
 
 /** Whether the element has come near the view; it stays true once it has. */
 export function useSeen(ref: RefObject<Element | null>, viewport?: RefObject<Element | null>): boolean {
+  const inheritedViewport = useContext(ReplyViewport)
+  const effectiveViewport = viewport ?? inheritedViewport
   const [seen, setSeen] = useState(false)
   useEffect(() => {
     const element = ref.current
     if (seen || !element) return
-    const knownRoot = viewport?.current
-    const root = knownRoot?.contains(element) ? knownRoot : scrollParent(element)
-    return onceSeen(element, root, () => {
+    return onceNearViewport(element, effectiveViewport?.current, () => {
       setSeen(true)
     })
-  }, [seen, ref, viewport])
+  }, [seen, ref, effectiveViewport])
   return seen
 }

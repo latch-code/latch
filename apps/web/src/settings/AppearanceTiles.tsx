@@ -35,7 +35,6 @@ const COPY = defineCopy(
     accent: '设备主色',
     floatingMaterial: '浮层材质',
     send: '发送',
-    onlyHere: '仅此设备',
     backdrop: '背景效果',
     backdropStyle: '背景样式',
     density: '密度',
@@ -46,7 +45,6 @@ const COPY = defineCopy(
     accent: 'Device accent',
     floatingMaterial: 'Floating panel material',
     send: 'Send',
-    onlyHere: 'This device only',
     backdrop: 'Background effects',
     backdropStyle: 'Background style',
     density: 'Density',
@@ -63,10 +61,7 @@ export function FloatingMaterialChoice({
 }) {
   return (
     <div className="appearance-material">
-      <div className="layout-choice-head">
-        <span>{COPY.floatingMaterial}</span>
-        <span>{COPY.onlyHere}</span>
-      </div>
+      <div className="layout-choice-head">{COPY.floatingMaterial}</div>
       <SegmentedControl<FloatingMaterialPreference>
         label={COPY.floatingMaterial}
         value={value}
@@ -89,10 +84,7 @@ export function AccentTiles({ value, onValueChange }: { value: AccentPreference;
     : undefined
   return (
     <>
-      <div className="layout-choice-head">
-        <span>{COPY.accent}</span>
-        <span>{COPY.onlyHere}</span>
-      </div>
+      <div className="layout-choice-head">{COPY.accent}</div>
       <TileChoice
         className="appearance-tiles appearance-tiles-four"
         label={COPY.accent}
@@ -125,10 +117,7 @@ export function AccentTiles({ value, onValueChange }: { value: AccentPreference;
 export function PaletteTiles({ value, onValueChange }: { value: PalettePreference; onValueChange: (value: PalettePreference) => void }) {
   return (
     <>
-      <div className="layout-choice-head">
-        <span>{COPY.palette}</span>
-        <span>{COPY.onlyHere}</span>
-      </div>
+      <div className="layout-choice-head">{COPY.palette}</div>
       <TileChoice
         className="appearance-tiles appearance-tiles-four"
         label={COPY.palette}

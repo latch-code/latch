@@ -147,7 +147,7 @@ export function WorkBoardNew({
   onKept: (itemId: string) => void
 }) {
   const { submission } = shell
-  const { setStay, sendingMessage } = submission
+  const { setStay, acceptedStartMessage } = submission
   // The input sends a new session only while 对话 stands on its start screen; anything that moves it away closes this.
   const ready = shell.inputTarget === 'new'
   const starting = mode.kind === 'start' ? mode.item : undefined
@@ -182,11 +182,16 @@ export function WorkBoardNew({
   }, [open])
   const prefilled = usePrefill(shell, open && ready ? starting : undefined)
   useEffect(() => {
-    if (!open || !sendingMessage || sendingMessage === since) return
-    if (sendingMessage.state !== 'accepted' || sendingMessage.submission.sessionId !== undefined || !sendingMessage.sessionId) return
-    onStarted(sendingMessage.sessionId)
+    if (!open || !acceptedStartMessage || acceptedStartMessage === since) return
+    if (
+      acceptedStartMessage.state !== 'accepted'
+      || acceptedStartMessage.submission.sessionId !== undefined
+      || !acceptedStartMessage.sessionId
+    )
+      return
+    onStarted(acceptedStartMessage.sessionId)
     onClose()
-  }, [open, since, sendingMessage, onStarted, onClose])
+  }, [open, since, acceptedStartMessage, onStarted, onClose])
 
   const sendCreate = async (body: WorkItemCreateInput) => {
     setHeld({ body, state: 'sending', reason: '' })
@@ -210,7 +215,7 @@ export function WorkBoardNew({
   }
   const keep = async () => {
     if (held) return
-    const prompt = submission.draft.trim()
+    const prompt = submission.readDraft().trim()
     if (!prompt) return
     if (shell.attachmentDraft.items.length > 0 || shell.mentionChoice.refs.length > 0) {
       setError(COPY.attachments)
@@ -317,7 +322,7 @@ function usePrefill(shell: ShellState, item: WorkItemSummary | undefined): boole
     if (!id) return undefined
     const { submission } = latest.current
     const before = {
-      draft: submission.draft,
+      draft: submission.readDraft(),
       worktree: submission.worktree,
       choice: {
         workspaceId: submission.choice.workspaceId,

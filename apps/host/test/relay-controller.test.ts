@@ -221,3 +221,88 @@ it('revokes each role socket by its own origin and locked address', async () => 
   expect(leases!.map(lease => lease.revoked.aborted)).toEqual([false, true, true])
   expect(leases![0]!.permitted()).toBe(true)
 })
+
+it('wakes backed-off relay nodes immediately and probes open control connections on wake()', async () => {
+  const profile = relayProfile()
+  const probe = vi.fn()
+  let attempts = 0
+  let finish!: (error: Error) => void
+  const closed = new Promise<Error>(resolve => {
+    finish = resolve
+  })
+  vi.spyOn(RelayControl, 'connect').mockImplementation(async () => {
+    attempts++
+    if (attempts === 1) throw new Error('network sleeping')
+    return {
+      close: () => finish(new RelayClosed(1000)),
+      closed,
+      isClosed: () => false,
+      permitted: () => true,
+      probe,
+      accept: () => closed.then(error => Promise.reject(error)),
+      register: async () => ({ token: randomBytes(32) }),
+    } as unknown as RelayControl
+  })
+  controller = new HostRelayController({
+    profiles: { snapshot: () => ({ profiles: [profile] }) },
+    devices: { nativeReachable: () => true, nativeRevocations: () => [] },
+    audit: { append: async () => {} },
+  } as unknown as RelayControllerOptions)
+
+  // First dial fails and enters backoff wait; wake() interrupts it at once instead of waiting out the timer.
+  await vi.waitFor(() => expect(controller!.status()[0]?.status).toBe('waiting'))
+  controller.wake()
+  await vi.waitFor(() => expect(controller!.status()[0]?.status).toBe('connected'))
+  expect(attempts).toBe(2)
+
+  // Calling wake() while connected probes the live control socket for half-open sleep breakage.
+  controller.wake()
+  expect(probe).toHaveBeenCalledOnce()
+})
+
+it('keeps CONTROL alive when a single DATA accept fails and sends depart(1) on close()', async () => {
+  const profile = relayProfile()
+  let connects = 0
+  let accepts = 0
+  const order: string[] = []
+  let finish!: (error: Error) => void
+  const closed = new Promise<Error>(resolve => {
+    finish = resolve
+  })
+  let isClosed = false
+  vi.spyOn(RelayControl, 'connect').mockImplementation(async () => {
+    connects++
+    return {
+      close: () => {
+        order.push('close')
+        isClosed = true
+        finish(new RelayClosed(1000))
+      },
+      closed,
+      isClosed: () => isClosed,
+      permitted: () => true,
+      depart: vi.fn(async (scope: number) => {
+        order.push(`depart:${scope}`)
+      }),
+      accept: () => {
+        accepts++
+        if (accepts === 1) return Promise.reject(new RelayClosed(4100))
+        return closed.then(error => Promise.reject(error))
+      },
+      register: async () => ({ token: randomBytes(32) }),
+    } as unknown as RelayControl
+  })
+  controller = new HostRelayController({
+    profiles: { snapshot: () => ({ profiles: [profile] }) },
+    devices: { nativeReachable: () => true, nativeRevocations: () => [] },
+    audit: { append: async () => {} },
+  } as unknown as RelayControllerOptions)
+
+  await vi.waitFor(() => expect(accepts).toBeGreaterThanOrEqual(2))
+  expect(connects).toBe(1)
+  expect(controller.status()[0]?.status).toBe('connected')
+
+  await controller.close()
+  controller = undefined
+  expect(order.slice(0, 2)).toEqual(['depart:1', 'close'])
+})

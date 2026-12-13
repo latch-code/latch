@@ -41,6 +41,7 @@ async function openDesktop({ onTestFinished }: TestContext, plugin?: HarnessPlug
       resolve('apps/desktop/src/main.cjs'),
       `--latch-host-state=${join(fixture.dataDir, 'host.json')}`,
       `--latch-user-data=${join(root, 'electron')}`,
+      '--latch-onboarding=done',
       '--use-mock-keychain',
     ],
     cwd: process.cwd(),

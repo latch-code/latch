@@ -118,3 +118,32 @@ it.each(['file-search-expired', 'file-roots-changed', 'file-folder-removed'])(
     }
   },
 )
+
+it('keeps the files already listed until the Host answers, and forgets them when access is withdrawn', async () => {
+  const kept: FileContext = { kind: 'workspace', workspaceId: 'kept', harnessId: 'standard' }
+  const answers: Array<{ resolve(value: unknown): void; reject(reason: Error): void }> = []
+  const pending = () => new Promise<unknown>((resolve, reject) => answers.push({ resolve, reject }))
+  search.mockResolvedValueOnce({ files: [file('one.ts'), file('two.ts')], truncated: false })
+  const list = picker()
+  try {
+    await list.update('', kept)
+    expect(list.state()).toMatchObject({ loading: false, provisional: false, files: [file('one.ts'), file('two.ts')] })
+
+    search.mockImplementation(pending)
+    await list.update('TW', kept)
+    expect(list.state()).toMatchObject({ loading: true, provisional: true, files: [file('two.ts')] })
+    await act(async () => vi.advanceTimersByTime(100))
+    await act(async () => answers.shift()!.resolve({ files: [file('twelve.ts'), file('two.ts')], truncated: false }))
+    expect(list.state()).toMatchObject({ loading: false, provisional: false, files: [file('twelve.ts'), file('two.ts')] })
+
+    // A bare @ shows its own last list, not the files of the words typed since.
+    await list.update('', kept)
+    expect(list.state()).toMatchObject({ loading: true, provisional: true, files: [file('one.ts'), file('two.ts')] })
+    await act(async () => answers.shift()!.reject(new ApiError(403, 'file-scope', 'refused')))
+    expect(list.state()).toMatchObject({ loading: false, provisional: false, files: [] })
+    await list.update('t', kept)
+    expect(list.state()).toMatchObject({ loading: true, provisional: false, files: [] })
+  } finally {
+    await list.close()
+  }
+})

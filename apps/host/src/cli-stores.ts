@@ -35,6 +35,11 @@ const GOOSE_ID = /^[A-Za-z0-9_.-]{1,128}$/u
 /** Past these, a turn is not one this reads: the session is treated as one that might resume. */
 const GOOSE_BOUNDS = { rows: 20_000, bytes: 64 * 1024 * 1024 }
 const MAX_CHILDREN = 1000
+/**
+ * How long a read waits on goose's lock (a reader rarely meets one under WAL, never with `immutable`). The read blocks
+ * the Host's event loop, so it gives up soon: a busy database reads as not certain, as any failed read does.
+ */
+const GOOSE_BUSY_MS = 100
 
 /**
  * goose's database, by its own rules (1.57.0 `config/paths.rs`): `GOOSE_PATH_ROOT` when absolute, else the XDG data
@@ -63,7 +68,7 @@ function openGooseDb(path: string, uid: number): DatabaseSync | undefined {
     // Loaded here, not at import: a runtime without SQLite then only refuses to read, and the Host still starts.
     const sqlite = process.getBuiltinModule('node:sqlite') as typeof import('node:sqlite') | undefined
     if (!sqlite) return undefined
-    return new sqlite.DatabaseSync(target, { readOnly: true, timeout: 2000 })
+    return new sqlite.DatabaseSync(target, { readOnly: true, timeout: GOOSE_BUSY_MS })
   } catch {
     return undefined
   }

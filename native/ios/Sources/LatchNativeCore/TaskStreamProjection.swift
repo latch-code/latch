@@ -9,6 +9,19 @@ public struct NativeTaskCandidate: Sendable, Equatable {
     fileprivate init(detail: NativeJSON, instanceId: String, sessionId: String, revision: UInt64) {
         self.detail = detail; self.instanceId = instanceId; self.sessionId = sessionId; self.revision = revision
     }
+
+    /** Checked once off the App's main actor. This candidate stays immutable through publication. */
+    init(http detail: NativeJSON, storedBound: Int? = nil) throws {
+        guard let session = detail["summary"]["id"].string, TaskStreamCheck.detail(detail, sessionId: session),
+              let instance = detail["sync"]["instanceId"].string,
+              let next = detail["sync"]["revision"].integer else { throw NativeFailure.invalidRecord }
+        if let storedBound, storedBound <= NativeJSON.maximumBytes, detail.object.count <= NativeJSON.maximumKeys {
+            // `NativeJSON.measured` already proved depth, container width, string length and total stored byte bounds.
+        } else {
+            guard TaskStreamCheck.bounded(detail) else { throw NativeFailure.invalidRecord }
+        }
+        self.init(detail: detail, instanceId: instance, sessionId: session, revision: next)
+    }
 }
 
 public enum NativeTaskStreamResult: Sendable, Equatable {
@@ -41,22 +54,37 @@ private enum TaskStreamCheck {
               case .array = value["approvals"], value["liveText"].string != nil else { return false }
         return true
     }
+    static func boundedData(_ value: NativeJSON) -> Data? {
+        guard let data = try? value.stored(), (try? NativeJSON.decode(data)) != nil else { return nil }
+        return data
+    }
     static func bounded(_ value: NativeJSON) -> Bool {
-        // Keep every NativeJSON bound, including object width after adding sync/clock fields. This round trip visits
-        // the whole detail; this correctness checkpoint does not claim constant CPU cost for a native delta.
-        guard let data = try? value.encoded() else { return false }
-        return (try? NativeJSON.decode(data)) != nil
+        boundedData(value) != nil
+    }
+    /** Upper bound on JSON-encoded byte growth when appending `text` into a JSON string field. */
+    static func jsonStringGrowth(_ text: String) -> Int {
+        var extra = 0
+        for byte in text.utf8 {
+            switch byte {
+            case 0x22, 0x5C, 0x2F, 0x08, 0x09, 0x0A, 0x0C, 0x0D: extra += 1
+            case 0x00..<0x20: extra += 5
+            default: break
+            }
+        }
+        return text.utf8.count + extra
     }
 }
 
 private struct TaskStreamStamp: Sendable {
+    let proto: String
     let subscriptionId: String
     let sequence: UInt64
     init?(_ value: NativeJSON) {
         guard TaskStreamCheck.keys(value, ["protocol", "subscriptionId", "stateSeq"]),
-              value["protocol"].string == "delta-v1", let id = value["subscriptionId"].string,
+              let proto = value["protocol"].string, (proto == "delta-v1" || proto == "delta-v2"),
+              let id = value["subscriptionId"].string,
               LinkBytes.matches(id, "[A-Za-z0-9_-]{8,128}"), let sequence = value["stateSeq"].integer, sequence > 0 else { return nil }
-        self.subscriptionId = id; self.sequence = sequence
+        self.proto = proto; self.subscriptionId = id; self.sequence = sequence
     }
 }
 
@@ -109,6 +137,72 @@ private struct TaskDelta: Sendable {
     }
 }
 
+private struct TaskMessages: Sendable {
+    let instanceId: String
+    let sessionId: String
+    let revision: UInt64
+    let hostTime: String
+    let stamp: TaskStreamStamp
+    let base: UInt64
+    let setFields: [String: NativeJSON]
+    let unsetFields: [String]
+    let from: Int
+    let keep: Int
+    let update: [(index: Int, message: NativeJSON)]
+    let append: [NativeJSON]
+
+    private static func validField(_ key: String) -> Bool {
+        !key.isEmpty && key.utf16.count <= 128 && key.utf8.count <= 256 && key != "messages" && key != "sync"
+    }
+    private static func validMessage(_ item: NativeJSON) -> Bool {
+        guard case .object = item, TaskStreamCheck.id(item["id"]) != nil, item["role"].string != nil else { return false }
+        return true
+    }
+
+    init?(_ value: NativeJSON) {
+        guard TaskStreamCheck.keys(value, ["type", "instanceId", "sessionId", "revision", "hostTime", "stream", "baseSeq", "set", "unset", "messages"]),
+              value["type"].string == "task-messages",
+              let instance = TaskStreamCheck.id(value["instanceId"]),
+              let session = TaskStreamCheck.id(value["sessionId"]),
+              let revision = value["revision"].integer,
+              let stamp = TaskStreamStamp(value["stream"]), stamp.proto == "delta-v2",
+              let base = value["baseSeq"].integer, base > 0, base < LinkBytes.maximumInteger, stamp.sequence == base + 1,
+              TaskStreamCheck.time(value["hostTime"]), let hostTime = value["hostTime"].string,
+              case let .object(setFields) = value["set"],
+              case let .array(unsetRaw) = value["unset"],
+              TaskStreamCheck.keys(value["messages"], ["from", "keep", "update", "append"]),
+              let fromRaw = value["messages"]["from"].integer, fromRaw <= 1_000_000,
+              let keepRaw = value["messages"]["keep"].integer, keepRaw <= fromRaw,
+              case let .array(updateRaw) = value["messages"]["update"],
+              case let .array(appendRaw) = value["messages"]["append"] else { return nil }
+        guard setFields.keys.allSatisfy(Self.validField) else { return nil }
+        var unsetFields: [String] = []
+        unsetFields.reserveCapacity(unsetRaw.count)
+        var seenUnset = Set<String>()
+        for item in unsetRaw {
+            guard let key = item.string, Self.validField(key), !setFields.keys.contains(key),
+                  seenUnset.insert(key).inserted else { return nil }
+            unsetFields.append(key)
+        }
+        guard appendRaw.allSatisfy(Self.validMessage) else { return nil }
+        let keep = Int(keepRaw)
+        var updates: [(index: Int, message: NativeJSON)] = []
+        updates.reserveCapacity(updateRaw.count)
+        var lastIndex = -1
+        for entry in updateRaw {
+            guard TaskStreamCheck.keys(entry, ["index", "message"]),
+                  let idxRaw = entry["index"].integer, idxRaw < UInt64(keep),
+                  Int(idxRaw) > lastIndex, Self.validMessage(entry["message"]) else { return nil }
+            let idx = Int(idxRaw)
+            updates.append((idx, entry["message"]))
+            lastIndex = idx
+        }
+        self.instanceId = instance; self.sessionId = session; self.revision = revision; self.hostTime = hostTime
+        self.stamp = stamp; self.base = base; self.setFields = setFields; self.unsetFields = unsetFields
+        self.from = Int(fromRaw); self.keep = keep; self.update = updates; self.append = appendRaw
+    }
+}
+
 /** One network subscription's immutable shadow. HTTP has no entry point here; reset on a new connection or lost lease. */
 public struct NativeTaskStreamProjection: Sendable {
     private struct Baseline: Sendable {
@@ -116,6 +210,7 @@ public struct NativeTaskStreamProjection: Sendable {
         let stamp: TaskStreamStamp
         let textBytes: Int
         let reasoningBytes: Int?
+        let encodedBytes: Int
     }
     private let instanceId: String
     private let sessionId: String
@@ -124,13 +219,16 @@ public struct NativeTaskStreamProjection: Sendable {
     public mutating func reset() { baseline = nil }
 
     public mutating func receive(type: String, data: Data) -> NativeTaskStreamResult {
-        guard type == "task-state" || type == "task-delta" else { return .ignore }
+        guard type == "task-state" || type == "task-delta" || type == "task-messages" else { return .ignore }
         // JSONDecoder rejects invalid UTF-8 and unpaired surrogate escapes; no replacement character becomes a baseline.
-        guard let value = try? NativeJSON.decode(data) else { return .repair }
-        if type == "task-state" { return full(value) }
+        guard let read = try? NativeJSON.measured(data) else { return .repair }
+        let value = read.value
+        if type == "task-state" { return full(value, storedBound: read.storedBound) }
+        if type == "task-messages" { return applyMessages(value, storedBound: read.storedBound, rawBytes: data.count) }
         guard let delta = TaskDelta(value) else { return .repair }
         guard TaskStreamCheck.same(delta.instanceId, instanceId), TaskStreamCheck.same(delta.sessionId, sessionId) else { return .ignore }
-        guard let previous = baseline, TaskStreamCheck.same(delta.stamp.subscriptionId, previous.stamp.subscriptionId) else { return .repair }
+        guard let previous = baseline, delta.stamp.proto == previous.stamp.proto,
+              TaskStreamCheck.same(delta.stamp.subscriptionId, previous.stamp.subscriptionId) else { return .repair }
         if delta.stamp.sequence <= previous.stamp.sequence { return .ignore }
         let old = previous.candidate.detail
         guard delta.base == previous.stamp.sequence, delta.revision >= previous.candidate.revision,
@@ -165,14 +263,30 @@ public struct NativeTaskStreamProjection: Sendable {
         sync["instanceId"] = .string(instanceId); sync["revision"] = .number(Double(delta.revision)); sync["hostTime"] = delta.value["hostTime"]
         detail["sync"] = .object(sync)
         let next = NativeJSON.object(detail)
-        guard TaskStreamCheck.bounded(next) else { return .repair }
+        let nextTextBytes = previous.textBytes + delta.text.bytes
+        let nextReasoningBytes = delta.reasoning.map { (previous.reasoningBytes ?? 0) + $0.bytes }
+        let addedBytes = TaskStreamCheck.jsonStringGrowth(delta.text.text)
+            + (delta.reasoning.map { TaskStreamCheck.jsonStringGrowth($0.text) } ?? 0)
+            + 192
+        let estimatedBytes = previous.encodedBytes + addedBytes
+        let nextEncodedBytes: Int
+        if detail.count <= NativeJSON.maximumKeys, summary.count <= NativeJSON.maximumKeys,
+           sync.count <= NativeJSON.maximumKeys,
+           nextTextBytes <= NativeJSON.maximumStringBytes,
+           (nextReasoningBytes ?? 0) <= NativeJSON.maximumStringBytes,
+           estimatedBytes <= NativeJSON.maximumBytes - 4096 {
+            nextEncodedBytes = estimatedBytes
+        } else {
+            guard let exact = TaskStreamCheck.boundedData(next) else { return .repair }
+            nextEncodedBytes = exact.count
+        }
         let candidate = NativeTaskCandidate(detail: next, instanceId: instanceId, sessionId: sessionId, revision: delta.revision)
-        baseline = Baseline(candidate: candidate, stamp: delta.stamp, textBytes: previous.textBytes + delta.text.bytes,
-            reasoningBytes: delta.reasoning.map { (previous.reasoningBytes ?? 0) + $0.bytes })
+        baseline = Baseline(candidate: candidate, stamp: delta.stamp, textBytes: nextTextBytes,
+            reasoningBytes: nextReasoningBytes, encodedBytes: nextEncodedBytes)
         return .candidate(candidate)
     }
 
-    private mutating func full(_ value: NativeJSON) -> NativeTaskStreamResult {
+    private mutating func full(_ value: NativeJSON, storedBound: Int?) -> NativeTaskStreamResult {
         guard value["type"].string == "task-state", let instance = value["instanceId"].string,
               let session = value["sessionId"].string, let revision = value["revision"].integer,
               TaskStreamCheck.detail(value["detail"], sessionId: session) else { return .repair }
@@ -182,17 +296,88 @@ public struct NativeTaskStreamProjection: Sendable {
         if let time = value["hostTime"].string { sync["hostTime"] = .string(time) }
         detail["sync"] = .object(sync)
         let next = NativeJSON.object(detail)
-        guard TaskStreamCheck.bounded(next) else { return .repair }
+        // The envelope's type, instanceId, sessionId, revision and hostTime outweigh the `sync` made from them, so the
+        // stored detail is no longer than the bound on the whole event. Every other bound held when the event was read,
+        // except the key added to `detail`. Only near the size limit is the detail encoded and read back.
+        let encodedBytes: Int
+        if let storedBound, storedBound <= NativeJSON.maximumBytes, detail.count <= NativeJSON.maximumKeys {
+            encodedBytes = storedBound
+        } else {
+            guard let exact = TaskStreamCheck.boundedData(next) else { return .repair }
+            encodedBytes = exact.count
+        }
         let candidate = NativeTaskCandidate(detail: next, instanceId: instance, sessionId: session, revision: revision)
         guard let acknowledged = value.object["stream"] else { reset(); return .candidate(candidate) }
         guard let stamp = TaskStreamStamp(acknowledged) else { return .repair }
         if let previous = baseline {
-            guard TaskStreamCheck.same(stamp.subscriptionId, previous.stamp.subscriptionId) else { return .repair }
+            guard stamp.proto == previous.stamp.proto,
+                  TaskStreamCheck.same(stamp.subscriptionId, previous.stamp.subscriptionId) else { return .repair }
             if stamp.sequence <= previous.stamp.sequence { return .ignore }
             guard revision >= previous.candidate.revision else { return .repair }
         }
         baseline = Baseline(candidate: candidate, stamp: stamp, textBytes: next["liveText"].string!.utf8.count,
-            reasoningBytes: next["liveReasoning"].string.map { $0.utf8.count })
+            reasoningBytes: next["liveReasoning"].string.map { $0.utf8.count }, encodedBytes: encodedBytes)
+        return .candidate(candidate)
+    }
+
+    private mutating func applyMessages(_ value: NativeJSON, storedBound: Int?, rawBytes: Int) -> NativeTaskStreamResult {
+        guard let frame = TaskMessages(value) else { return .repair }
+        guard TaskStreamCheck.same(frame.instanceId, instanceId), TaskStreamCheck.same(frame.sessionId, sessionId) else { return .ignore }
+        guard let previous = baseline, previous.stamp.proto == "delta-v2",
+              TaskStreamCheck.same(frame.stamp.subscriptionId, previous.stamp.subscriptionId) else { return .repair }
+        if frame.stamp.sequence <= previous.stamp.sequence { return .ignore }
+        guard frame.base == previous.stamp.sequence, frame.revision >= previous.candidate.revision else { return .repair }
+        let old = previous.candidate.detail
+        guard case let .array(oldRows) = old["messages"], oldRows.count == frame.from,
+              frame.keep + frame.append.count <= 10_000 else { return .repair }
+        let nextMessages: NativeJSON
+        if frame.keep == frame.from && frame.update.isEmpty && frame.append.isEmpty {
+            nextMessages = old["messages"]
+        } else {
+            var rows = Array(oldRows.prefix(frame.keep))
+            rows.reserveCapacity(frame.keep + frame.append.count)
+            for entry in frame.update {
+                guard TaskStreamCheck.same(rows[entry.index]["id"].string, entry.message["id"].string) else { return .repair }
+                rows[entry.index] = entry.message
+            }
+            rows.append(contentsOf: frame.append)
+            nextMessages = .array(rows)
+        }
+        var detail = old.object
+        for key in frame.unsetFields { detail.removeValue(forKey: key) }
+        for (key, item) in frame.setFields { detail[key] = item }
+        detail["messages"] = nextMessages
+        detail["sync"] = .object(["instanceId": .string(instanceId), "revision": .number(Double(frame.revision)), "hostTime": .string(frame.hostTime)])
+        let next = NativeJSON.object(detail)
+        guard TaskStreamCheck.detail(next, sessionId: sessionId), detail.count <= NativeJSON.maximumKeys else { return .repair }
+        let nextTextBytes: Int
+        if frame.setFields.keys.contains("liveText") || frame.unsetFields.contains("liveText") {
+            nextTextBytes = next["liveText"].string?.utf8.count ?? 0
+        } else {
+            nextTextBytes = previous.textBytes
+        }
+        let nextReasoningBytes: Int?
+        if frame.setFields.keys.contains("liveReasoning") || frame.unsetFields.contains("liveReasoning") {
+            nextReasoningBytes = next["liveReasoning"].string.map { $0.utf8.count }
+        } else {
+            nextReasoningBytes = previous.reasoningBytes
+        }
+        guard nextTextBytes <= TaskStreamCheck.textLimit,
+              nextTextBytes <= NativeJSON.maximumStringBytes,
+              (nextReasoningBytes ?? 0) <= TaskStreamCheck.textLimit,
+              (nextReasoningBytes ?? 0) <= NativeJSON.maximumStringBytes else { return .repair }
+        let frameGrowth = storedBound ?? (rawBytes * 2)
+        let estimatedBytes = previous.encodedBytes + frameGrowth + 256
+        let nextEncodedBytes: Int
+        if estimatedBytes <= NativeJSON.maximumBytes - 8192 {
+            nextEncodedBytes = estimatedBytes
+        } else {
+            guard let exact = TaskStreamCheck.boundedData(next) else { return .repair }
+            nextEncodedBytes = exact.count
+        }
+        let candidate = NativeTaskCandidate(detail: next, instanceId: instanceId, sessionId: sessionId, revision: frame.revision)
+        baseline = Baseline(candidate: candidate, stamp: frame.stamp, textBytes: nextTextBytes,
+            reasoningBytes: nextReasoningBytes, encodedBytes: nextEncodedBytes)
         return .candidate(candidate)
     }
 }
@@ -222,12 +407,11 @@ public struct NativeTaskPublicationGate: Sendable {
     }
     public mutating func acceptHTTP(_ data: Data, ticket: NativeTaskPublicationTicket) throws -> NativeJSON? {
         guard ticket.generation == generation else { return nil }
-        let value = try NativeJSON.decode(data)
-        guard let session = value["summary"]["id"].string, TaskStreamCheck.detail(value, sessionId: session),
-              let instance = value["sync"]["instanceId"].string,
-              let next = value["sync"]["revision"].integer, TaskStreamCheck.bounded(value) else { throw NativeFailure.invalidRecord }
-        let candidate = NativeTaskCandidate(detail: value, instanceId: instance, sessionId: session, revision: next)
-        return accept(candidate, priority: 1, ticket: ticket) ? value : nil
+        let read = try NativeJSON.measured(data)
+        return acceptHTTP(try NativeTaskCandidate(http: read.value, storedBound: read.storedBound), ticket: ticket)
+    }
+    mutating func acceptHTTP(_ value: NativeTaskCandidate, ticket: NativeTaskPublicationTicket) -> NativeJSON? {
+        accept(value, priority: 1, ticket: ticket) ? value.detail : nil
     }
     private mutating func accept(_ value: NativeTaskCandidate, priority nextPriority: Int, ticket: NativeTaskPublicationTicket) -> Bool {
         guard ticket.generation == generation, TaskStreamCheck.same(value.instanceId, instanceId),

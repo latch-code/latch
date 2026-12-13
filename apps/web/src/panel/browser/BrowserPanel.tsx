@@ -1,10 +1,11 @@
 import { shortcutMatches } from '../../workbenchShortcuts.ts'
-import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type MouseEvent as ReactMouseEvent } from 'react'
-import { Camera, Hand, Monitor, Moon, RotateCw, Smartphone, SquareDashedMousePointer, Sun, SunMoon, Tablet } from 'lucide-react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
+import { Camera, Hand, RotateCw, SquareDashedMousePointer } from 'lucide-react'
 import type { TerminalSummary } from '@latch-code/protocol'
 import {
   Button,
   ConfirmDialog,
+  Badge,
   Icon,
   IconButton,
   InlineNotice,
@@ -27,7 +28,7 @@ import {
   Tooltip,
 } from '@latch-code/ui'
 import { AgentsGlyph } from '../../agents/AgentAvatar.tsx'
-import { api, MessageError } from '../../core/api.ts'
+import { api, errorMessage, MessageError } from '../../core/api.ts'
 import type {
   BrowserColorScheme,
   BrowserConsoleEntry,
@@ -47,8 +48,9 @@ import {
   SCHEMES,
   consoleLine,
   cropBox,
+  designBatchDraft,
+  drawDesignOverview,
   pointInside,
-  elementDraft,
   failedRequest,
   footerParts,
   hostLabel,
@@ -67,7 +69,9 @@ import {
   tabTitle,
   troubleOf,
   withRecent,
+  type DesignPin,
 } from './model.ts'
+import { DesignOverlay } from './DesignOverlay.tsx'
 import { useBrowserTabs } from './useBrowserTabs.ts'
 import { defineCopy, formatNumber, plural } from '../../core/i18n.ts'
 
@@ -81,7 +85,6 @@ const COPY = defineCopy(
     noScreenshot: '没有截到画面，请重试',
     viewport: '视口',
     fit: '适应面板',
-    current: '当前',
     rotate: '旋转',
     pickSize: '先选一个尺寸',
     appearance: '外观',
@@ -110,9 +113,6 @@ const COPY = defineCopy(
     reload: '重新载入',
     address: '地址',
     addressHint: '网址或 localhost 端口',
-    viewportFit: '视口：适应面板',
-    viewportSelected: (value1: string | number) => `视口：${value1}`,
-    appearanceSelected: (value1: string | number) => `外观：${value1}`,
     screenshot: '截图',
     screenshotInfo: '截图放进草稿 · 发送后交给模型服务',
     noAttachment: '现在不能添加附件',
@@ -127,7 +127,12 @@ const COPY = defineCopy(
     takeOver: '接手',
     personControl: '你在操作',
     handBack: '交还给 Agent',
-    selectHelp: '选取元素 · 点按一个元素，⇧ 点按可多选，esc 结束',
+    selectHelp: '点按元素或拖框选区 · ⌥ 量间距 · ↑↓ 调层级 · Esc 结束',
+    clearPins: '清空',
+    addPins: (count: number) => `加入对话 (${formatNumber(count)})`,
+    pinLimit: (limit: number) => `最多暂存 ${formatNumber(limit)} 个锚点`,
+    regionPin: '区域',
+    removePin: (label: string) => `移除 ${label}`,
     clearTitle: '清除这个项目的浏览数据？',
     clearMessage: '这个项目在浏览器里的登录、Cookie、存储与缓存都会清除。',
     clear: '清除',
@@ -148,6 +153,10 @@ const COPY = defineCopy(
     reading: '正在读取…',
     emptyConsole: '没有控制台消息',
     emptyRequests: '没有请求',
+    allowAgentOrigin: (host: string) => `允许 Agent 操作 ${host}`,
+    agentAllowedOrigin: (host: string) => `Agent 可操作 ${host}`,
+    revokeAgentOrigin: '收回',
+    originGrantFailed: '未能更新站点操作许可，请重试',
   },
   {
     partition: 'This project’s website logins live in memory and clear when Latch quits. The partition doesn’t provide sandboxing.',
@@ -158,7 +167,6 @@ const COPY = defineCopy(
     noScreenshot: 'Couldn’t capture the screen. Try again.',
     viewport: 'Viewport',
     fit: 'Fit to panel',
-    current: 'Current',
     rotate: 'Rotate',
     pickSize: 'Choose a size first',
     appearance: 'Appearance',
@@ -187,9 +195,6 @@ const COPY = defineCopy(
     reload: 'Reload',
     address: 'Address',
     addressHint: 'URL or localhost port',
-    viewportFit: 'Viewport: Fit to panel',
-    viewportSelected: (value1: string | number) => `Viewport: ${value1}`,
-    appearanceSelected: (value1: string | number) => `Appearance: ${value1}`,
     screenshot: 'Screenshot',
     screenshotInfo: 'Add a screenshot to the draft. It goes to the model service when sent.',
     noAttachment: 'Attachments aren’t available right now',
@@ -204,7 +209,12 @@ const COPY = defineCopy(
     takeOver: 'Take over',
     personControl: 'You’re in control',
     handBack: 'Return control to agent',
-    selectHelp: 'Select element · Shift-click for multiple · Esc to finish',
+    selectHelp: 'Click element or drag region · ⌥ measure · ↑↓ step · Esc to finish',
+    clearPins: 'Clear',
+    addPins: (count: number) => `Add to chat (${formatNumber(count)})`,
+    pinLimit: (limit: number) => `Up to ${plural(limit, { one: '{n} pin', other: '{n} pins' })}`,
+    regionPin: 'Region',
+    removePin: (label: string) => `Remove ${label}`,
     clearTitle: 'Clear this project’s browsing data?',
     clearMessage: 'This clears website logins, cookies, storage and cache for this project.',
     clear: 'Clear',
@@ -225,25 +235,18 @@ const COPY = defineCopy(
     reading: 'Reading…',
     emptyConsole: 'No console messages',
     emptyRequests: 'No requests',
+    allowAgentOrigin: (host: string) => `Allow agent on ${host}`,
+    agentAllowedOrigin: (host: string) => `Agent allowed on ${host}`,
+    revokeAgentOrigin: 'Revoke',
+    originGrantFailed: 'Couldn’t update site access. Try again.',
   },
 )
 
-/** Below this the viewport and appearance menus fold into ⋯. */
+/** Below this the network log keeps to its essentials. */
 const NARROW = 480
-const HIT_EVERY_MS = 80
 const LOGS_EVERY_MS = 1_000
 
 const LoadingGlyph = (({ className }: { className?: string }) => <Spinner size={12} className={className} />) as unknown as IconComponent
-
-const presetIcon = (preset: BrowserPreset): IconComponent =>
-  preset === 'phone' || preset === 'phone-small' || preset === 'phone-large' || preset === 'android'
-    ? Smartphone
-    : preset === 'tablet'
-      ? Tablet
-      : preset === 'desktop'
-        ? Monitor
-        : GlobeGlyph
-const schemeIcon = (scheme: BrowserColorScheme): IconComponent => (scheme === 'light' ? Sun : scheme === 'dark' ? Moon : SunMoon)
 
 export interface BrowserPanelProps {
   shell: ShellBrowser
@@ -264,8 +267,6 @@ export interface BrowserPanelProps {
   /** Puts images into the draft's attachments. */
   onAttach?: ((files: File[]) => void) | undefined
 }
-
-type Picked = { rect: BrowserRect; tag: string }
 
 /**
  * Whether something of the page's lies over the canvas, where the tab's view would hide it: a menu, a dialog or a
@@ -368,28 +369,51 @@ function useCanvasRect(canvas: React.RefObject<HTMLElement | null>, active: bool
       }
       step()
     }
+    const LAYOUT_PROPS = new Set([
+      'grid-template-columns',
+      'grid-template-rows',
+      'width',
+      'height',
+      'max-width',
+      'max-height',
+      'left',
+      'right',
+      'top',
+      'bottom',
+      'transform',
+      'margin-left',
+      'margin-right',
+      'padding-left',
+      'padding-right',
+    ])
+    const onTransition = (event: TransitionEvent) => {
+      if (!LAYOUT_PROPS.has(event.propertyName)) return
+      const target = event.target
+      const element = canvas.current
+      if (
+        !(target instanceof Element)
+        || !element
+        || (!target.contains(element) && !target.matches('.app-shell, .workspace, .inspector-column, .terminal-dock'))
+      )
+        return
+      follow()
+    }
     const observer = new ResizeObserver(follow)
     if (canvas.current) observer.observe(canvas.current)
     observer.observe(document.documentElement)
     window.addEventListener('resize', follow)
-    document.addEventListener('transitionrun', follow, true)
-    document.addEventListener('transitionend', follow, true)
+    document.addEventListener('transitionrun', onTransition, true)
+    document.addEventListener('transitionend', onTransition, true)
     follow()
     return () => {
       cancelAnimationFrame(frame)
       observer.disconnect()
       window.removeEventListener('resize', follow)
-      document.removeEventListener('transitionrun', follow, true)
-      document.removeEventListener('transitionend', follow, true)
+      document.removeEventListener('transitionrun', onTransition, true)
+      document.removeEventListener('transitionend', onTransition, true)
     }
   }, [active, canvas])
   return rect
-}
-
-/** A point of the frozen frame, from its top-left corner in CSS pixels of the page. */
-function pointOf(event: ReactMouseEvent<HTMLElement>) {
-  const box = event.currentTarget.getBoundingClientRect()
-  return { x: Math.max(0, event.clientX - box.left), y: Math.max(0, event.clientY - box.top) }
 }
 
 /**
@@ -446,17 +470,52 @@ async function imageFile(image: BrowserImage, name: string): Promise<File> {
   return new File([image.data.slice().buffer], name, { type: 'image/png' })
 }
 
-/** A part of a frame as a PNG file, cut by the page from the frame it froze. */
-async function cropFile(frame: BrowserImage, box: BrowserRect, name: string): Promise<File | undefined> {
+/** Crops a box from an already-decoded frozen frame bitmap (avoids decoding the frame PNG once per pin). */
+async function cropBitmap(bitmap: ImageBitmap, box: BrowserRect, name: string): Promise<File | undefined> {
   try {
-    const bitmap = await createImageBitmap(new Blob([frame.data.slice().buffer], { type: 'image/png' }))
     const canvas = document.createElement('canvas')
     canvas.width = box.width
     canvas.height = box.height
     canvas.getContext('2d')?.drawImage(bitmap, box.x, box.y, box.width, box.height, 0, 0, box.width, box.height)
-    bitmap.close()
     const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/png'))
     return blob ? new File([blob], name, { type: 'image/png' }) : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** Renders a monochrome numbered overview PNG onto a copy of the decoded frozen frame. */
+async function overviewBitmap(
+  bitmap: ImageBitmap,
+  rects: readonly BrowserRect[],
+  frame: { width: number; height: number },
+  viewWidth: number,
+  name: string,
+): Promise<File | undefined> {
+  try {
+    const canvas = document.createElement('canvas')
+    canvas.width = frame.width
+    canvas.height = frame.height
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return undefined
+    ctx.drawImage(bitmap, 0, 0)
+    drawDesignOverview(ctx, rects, frame, viewWidth)
+    const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/png'))
+    return blob ? new File([blob], name, { type: 'image/png' }) : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** A part of a frame as a PNG file, cut by the page from the frame it froze. */
+async function cropFile(frame: BrowserImage, box: BrowserRect, name: string): Promise<File | undefined> {
+  try {
+    const bitmap = await createImageBitmap(new Blob([frame.data.slice().buffer], { type: 'image/png' }))
+    try {
+      return await cropBitmap(bitmap, box, name)
+    } finally {
+      bitmap.close()
+    }
   } catch {
     return undefined
   }
@@ -495,11 +554,29 @@ export function BrowserPanel({ shell, sessionId, projectId, deviceId, shown, ter
   const [address, setAddress] = useState<string>()
   const [frame, setFrame] = useState<BrowserImage | null>(null)
   const [picking, setPicking] = useState(false)
-  const [hover, setHover] = useState<Picked>()
-  const [picked, setPicked] = useState<Picked[]>([])
+  const [pins, setPins] = useState<DesignPin[]>([])
+  const [activePin, setActivePin] = useState<DesignPin | null>(null)
+  const [editingPinId, setEditingPinId] = useState<number | null>(null)
+  const nextPinId = useRef(1)
+  const regionProbeSeq = useRef(0)
   const [drawer, setDrawer] = useState(false)
   const [busy, setBusy] = useState<'capture' | 'pick'>()
   const [clearing, setClearing] = useState(false)
+  const [originBusy, setOriginBusy] = useState(false)
+  const toggleOriginGrant = async (origin: string, allowed: boolean) => {
+    if (originBusy) return
+    setOriginBusy(true)
+    try {
+      await api(`tasks/${encodeURIComponent(sessionId)}/browser-origins`, {
+        method: 'POST',
+        body: { origin, allowed },
+      })
+    } catch (cause) {
+      browser.say(() => errorMessage(cause) || COPY.originGrantFailed)
+    } finally {
+      setOriginBusy(false)
+    }
+  }
   const [recent, setRecent] = useState(() => readRecent(deviceId, projectId))
   const [services, setServices] = useState<string[]>([])
   const canvasRect = useCanvasRect(canvas, shown)
@@ -520,7 +597,8 @@ export function BrowserPanel({ shell, sessionId, projectId, deviceId, shown, ter
   }, [])
 
   // Each tab of this session goes where the panel says: the shown one over the canvas, the rest hidden.
-  useEffect(() => {
+  // Layout-effect so bounds and `showing` reach main before paint, eliminating a full frame delay on auto-open.
+  useLayoutEffect(() => {
     for (const tab of tabs) {
       const bounds = tab.tabId === current?.tabId && showsView && placed && placed.rect.width > 0 ? placed.rect : null
       const key = JSON.stringify(bounds)
@@ -530,7 +608,7 @@ export function BrowserPanel({ shell, sessionId, projectId, deviceId, shown, ter
     }
   })
   // Main hears which session's panel is in sight: the Agent works only in a tab the person can see.
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!shell.showing) return
     void shell.showing(shown ? sessionId : null)
     return () => {
@@ -634,75 +712,184 @@ export function BrowserPanel({ shell, sessionId, projectId, deviceId, shown, ter
 
   const stopPicking = () => {
     setPicking(false)
-    setHover(undefined)
-    setPicked([])
+    setPins([])
+    setActivePin(null)
+    setEditingPinId(null)
+    regionProbeSeq.current += 1
   }
   useEffect(() => {
     if (!showsView) stopPicking()
   }, [showsView, current?.tabId])
 
-  // ⇧⌘S picks while the panel shows; Esc ends it.
+  // ⇧⌘S toggles inspection mode; Esc dismisses an open popover first, then exits inspection mode.
   useEffect(() => {
     if (!shown) return
     const keys = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && picking) {
         event.preventDefault()
-        stopPicking()
+        if (activePin) {
+          setActivePin(null)
+          setEditingPinId(null)
+        } else {
+          stopPicking()
+        }
         return
       }
       if (shortcutMatches(event, 'pick', true) && showsView && onCompose) {
         event.preventDefault()
-        setPicking(value => !value)
+        if (picking) stopPicking()
+        else setPicking(true)
       }
     }
     window.addEventListener('keydown', keys)
     return () => window.removeEventListener('keydown', keys)
-  }, [shown, picking, showsView, onCompose])
+  }, [shown, picking, activePin, showsView, onCompose])
 
-  const lastHit = useRef(0)
-  const hit = (event: ReactMouseEvent<HTMLElement>) => {
-    if (!current) return
-    const time = performance.now()
-    if (time - lastHit.current < HIT_EVERY_MS) return
-    lastHit.current = time
-    const tabId = current.tabId
-    void shell.hitTest(tabId, pointOf(event)).then(answer => {
-      if (answer.ok) setHover({ rect: answer.target.rect, tag: answer.target.tag })
-    })
-  }
-  const pick = async (event: ReactMouseEvent<HTMLElement>) => {
+  const pickPoint = async (point: { x: number; y: number }) => {
     if (!current || !onCompose || busy) return
-    const many = event.shiftKey
-    const point = pointOf(event)
     setBusy('pick')
     try {
-      const answer = await shell.annotate(current.tabId, point)
+      const answer = await shell.annotate(current.tabId, point, { ancestorStep: 0 })
       if (!answer.ok) {
         browser.say(() => COPY.noElement)
         return
       }
       const { target } = answer
-      const name = imageName('元素', target.url)
-      // The words come from the live page at the click; the picture from the frozen frame. When the element the page
-      // names no longer covers the point clicked on the frame, only the picture around the point goes in.
       const matches = pointInside(target.rect, point, 2)
-      const area = matches ? target.rect : { x: point.x - 60, y: point.y - 30, width: 120, height: 60 }
-      const box = frame && placed ? cropBox(area, frame, placed.rect.width) : null
-      const crop =
-        (frame && box ? await cropFile(frame, box, name) : undefined)
-        ?? (matches && target.image ? await imageFile(target.image, name) : undefined)
-      if (crop) onAttach?.([crop])
       if (!matches) {
+        const name = imageName('元素', target.url)
+        const area = { x: point.x - 60, y: point.y - 30, width: 120, height: 60 }
+        const box = frame && placed ? cropBox(area, frame, placed.rect.width) : null
+        const crop = frame && box ? await cropFile(frame, box, name) : undefined
+        if (crop) onAttach?.([crop])
         browser.say(() => COPY.pageChanged)
         stopPicking()
         return
       }
-      const draft = elementDraft(target)
-      onCompose(draft.text)
-      const next = [...picked, { rect: target.rect, tag: target.tag }]
-      if (draft.redacted) browser.say(() => COPY.redacted)
-      if (many && next.length < PICK_LIMIT) setPicked(next)
-      else stopPicking()
+      const id = nextPinId.current++
+      setEditingPinId(null)
+      setActivePin({ id, kind: 'element', point, target, note: '' })
+    } finally {
+      setBusy(undefined)
+    }
+  }
+
+  const pickRegion = (rect: BrowserRect) => {
+    if (!current || !onCompose || busy) return
+    const id = nextPinId.current++
+    const url = state?.url ?? ''
+    setEditingPinId(null)
+    setActivePin({ id, kind: 'region', url, rect, note: '' })
+    // Best-effort non-blocking probe at region center to enrich region draft with source/selector context.
+    const seq = ++regionProbeSeq.current
+    const center = { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 }
+    void shell.annotate(current.tabId, center, { ancestorStep: 0 }).then(answer => {
+      if (seq !== regionProbeSeq.current || !answer.ok) return
+      setActivePin(prev => (prev && prev.id === id && prev.kind === 'region' ? { ...prev, target: answer.target } : prev))
+      setPins(prev => prev.map(item => (item.id === id && item.kind === 'region' ? { ...item, target: answer.target } : item)))
+    })
+  }
+
+  const stepAncestor = async (delta: 1 | -1) => {
+    if (!current || !activePin || activePin.kind !== 'element' || busy) return
+    const currentStep = activePin.target.step ?? 0
+    const maxStep = activePin.target.depth ?? 0
+    const nextStep = Math.max(0, Math.min(maxStep, currentStep + delta))
+    if (nextStep === currentStep) return
+    setBusy('pick')
+    try {
+      const answer = await shell.annotate(current.tabId, activePin.point, { ancestorStep: nextStep })
+      if (!answer.ok) return
+      const updated: DesignPin = { ...activePin, target: answer.target }
+      setActivePin(updated)
+      if (editingPinId === activePin.id) {
+        setPins(prev => prev.map(item => (item.id === activePin.id ? updated : item)))
+      }
+    } finally {
+      setBusy(undefined)
+    }
+  }
+
+  const stageActivePin = () => {
+    if (!activePin) return
+    if (editingPinId !== null) {
+      setPins(prev => prev.map(item => (item.id === editingPinId ? activePin : item)))
+      setActivePin(null)
+      setEditingPinId(null)
+      return
+    }
+    if (pins.length >= PICK_LIMIT) {
+      browser.say(() => COPY.pinLimit(PICK_LIMIT))
+      return
+    }
+    setPins(prev => [...prev, activePin])
+    setActivePin(null)
+  }
+
+  const openStagedPin = (pinId: number) => {
+    const found = pins.find(item => item.id === pinId)
+    if (!found) return
+    setEditingPinId(pinId)
+    setActivePin(found)
+  }
+
+  const removePin = (pinId: number) => {
+    setPins(prev => prev.filter(item => item.id !== pinId))
+    if (activePin?.id === pinId) {
+      setActivePin(null)
+      setEditingPinId(null)
+    }
+  }
+
+  const commitPins = async (includeActive: boolean) => {
+    if (!onCompose || busy) return
+    let batch: DesignPin[] = pins
+    if (includeActive && activePin) {
+      if (editingPinId !== null) batch = pins.map(item => (item.id === editingPinId ? activePin : item))
+      else batch = [...pins, activePin]
+    }
+    if (batch.length === 0) return
+    setBusy('pick')
+    try {
+      const viewWidth = placed?.rect.width ?? 0
+      const scale = placed?.scale ?? 1
+      const files: File[] = []
+      let bitmap: ImageBitmap | undefined
+      if (frame && viewWidth > 0) {
+        try {
+          bitmap = await createImageBitmap(new Blob([frame.data.slice().buffer], { type: 'image/png' }))
+        } catch {
+          bitmap = undefined
+        }
+      }
+      try {
+        const rects = batch.map(item => (item.kind === 'element' ? item.target.rect : item.rect))
+        const firstUrl = batch[0]!.kind === 'element' ? batch[0]!.target.url : batch[0]!.url
+        // Multi-pin batches or dragged regions get a numbered full-frame overview image so spatial layout is clear.
+        if (bitmap && frame && viewWidth > 0 && (batch.length > 1 || batch.some(item => item.kind === 'region'))) {
+          const overview = await overviewBitmap(bitmap, rects, frame, viewWidth, imageName('标注总览', firstUrl))
+          if (overview) files.push(overview)
+        }
+        for (const pin of batch) {
+          const rect = pin.kind === 'element' ? pin.target.rect : pin.rect
+          const url = pin.kind === 'element' ? pin.target.url : pin.url
+          const name = imageName(pin.kind === 'region' ? '区域' : '元素', url)
+          const box = frame && viewWidth > 0 ? cropBox(rect, frame, viewWidth) : null
+          const cropped =
+            (bitmap && box ? await cropBitmap(bitmap, box, name) : undefined)
+            ?? (pin.kind === 'element' && pin.target.image ? await imageFile(pin.target.image, name) : undefined)
+          if (cropped) files.push(cropped)
+        }
+      } finally {
+        bitmap?.close()
+      }
+      if (files.length > 0) onAttach?.(files)
+      const draft = designBatchDraft(batch, scale)
+      if (draft) {
+        onCompose(draft.text)
+        if (draft.redacted) browser.say(() => COPY.redacted)
+      }
+      stopPicking()
     } finally {
       setBusy(undefined)
     }
@@ -740,29 +927,25 @@ export function BrowserPanel({ shell, sessionId, projectId, deviceId, shown, ter
   const rotated = state?.viewport.rotated ?? false
   const scheme = state?.colorScheme ?? 'system'
   const full = browser.total >= BROWSER_TAB_LIMIT
-  const viewportSection: MenuSection = {
-    id: 'viewport',
-    label: narrow ? COPY.viewport : undefined,
+  const presetLabel = PRESETS.find(item => item.id === preset)?.label
+  const schemeLabel = SCHEMES.find(item => item.id === scheme)?.label
+  const viewSection: MenuSection = {
+    id: 'view',
     items: [
       {
-        id: 'fit',
-        label: COPY.fit,
-        checked: preset === 'fit',
-        ...(narrow && preset === 'fit' ? { meta: COPY.current } : {}),
-        onSelect: () => void setViewport('fit', false),
+        id: 'viewport',
+        label: COPY.viewport,
+        choices: [
+          { id: 'fit', label: COPY.fit, checked: preset === 'fit', onSelect: () => void setViewport('fit', false) },
+          ...PRESETS.map(item => ({
+            id: item.id,
+            label: item.label,
+            meta: `${item.width} × ${item.height}${item.ratio !== 1 ? ` @${item.ratio}x` : ''}`,
+            checked: preset === item.id,
+            onSelect: () => void setViewport(item.id, rotated),
+          })),
+        ],
       },
-      ...PRESETS.map(item => ({
-        id: item.id,
-        label: item.label,
-        meta: narrow && preset === item.id ? COPY.current : `${item.width} × ${item.height}${item.ratio !== 1 ? ` @${item.ratio}x` : ''}`,
-        checked: preset === item.id,
-        onSelect: () => void setViewport(item.id, rotated),
-      })),
-    ],
-  }
-  const rotateSection: MenuSection = {
-    id: 'rotate',
-    items: [
       {
         id: 'rotate',
         label: COPY.rotate,
@@ -770,27 +953,28 @@ export function BrowserPanel({ shell, sessionId, projectId, deviceId, shown, ter
         ...(preset === 'fit' ? { disabledReason: COPY.pickSize } : {}),
         onSelect: () => void setViewport(preset, !rotated),
       },
+      {
+        id: 'scheme',
+        label: COPY.appearance,
+        choices: SCHEMES.map(item => ({
+          id: item.id,
+          label: item.label,
+          checked: scheme === item.id,
+          onSelect: () => {
+            if (current) void browser.colorScheme(current.tabId, item.id)
+          },
+        })),
+      },
     ],
   }
-  const schemeSection: MenuSection = {
-    id: 'scheme',
-    label: narrow ? COPY.appearance : undefined,
-    items: SCHEMES.map(item => ({
-      id: item.id,
-      label: item.label,
-      checked: scheme === item.id,
-      ...(narrow && scheme === item.id ? { meta: COPY.current } : {}),
-      onSelect: () => {
-        if (current) void browser.colorScheme(current.tabId, item.id)
-      },
-    })),
-  }
+  // Set apart from the defaults, the page is not what a plain window shows: the address bar says how.
+  const viewTag = [preset !== 'fit' ? presetLabel : undefined, scheme !== 'system' ? schemeLabel : undefined].filter(Boolean).join(' · ')
   const setViewport = async (next: BrowserPreset, turn: boolean) => {
     if (current) await browser.viewport(current.tabId, next, next === 'fit' ? false : turn)
   }
   const pageUrl = state && !isBlank(state) ? state.url : undefined
   const moreSections: MenuSection[] = [
-    ...(narrow ? [viewportSection, rotateSection, schemeSection] : []),
+    viewSection,
     {
       id: 'zoom',
       label: state ? COPY.zoomValue(Math.round(state.zoom * 100)) : COPY.zoom,
@@ -941,53 +1125,8 @@ export function BrowserPanel({ shell, sessionId, projectId, deviceId, shown, ter
               }
             }}
           />
+          {viewTag && <Badge className="browser-address-tag">{viewTag}</Badge>}
         </form>
-        {!narrow && (
-          <>
-            <Menu
-              label={COPY.viewport}
-              selection
-              align="end"
-              sections={[viewportSection]}
-              trigger={props => (
-                <IconButton
-                  {...props}
-                  size="xs"
-                  icon={presetIcon(preset)}
-                  label={preset === 'fit' ? COPY.viewportFit : COPY.viewportSelected(PRESETS.find(item => item.id === preset)?.label ?? '')}
-                  pressed={preset !== 'fit'}
-                  disabled={!current}
-                />
-              )}
-            />
-            {preset !== 'fit' && (
-              <IconButton
-                size="xs"
-                icon={RotateCw}
-                label={COPY.rotate}
-                pressed={rotated}
-                disabled={!current}
-                onClick={() => void setViewport(preset, !rotated)}
-              />
-            )}
-            <Menu
-              label={COPY.appearance}
-              selection
-              align="end"
-              sections={[schemeSection]}
-              trigger={props => (
-                <IconButton
-                  {...props}
-                  size="xs"
-                  icon={schemeIcon(scheme)}
-                  label={COPY.appearanceSelected(SCHEMES.find(item => item.id === scheme)?.label ?? '')}
-                  pressed={scheme !== 'system'}
-                  disabled={!current}
-                />
-              )}
-            />
-          </>
-        )}
         <IconButton
           size="xs"
           icon={Camera}
@@ -1003,7 +1142,7 @@ export function BrowserPanel({ shell, sessionId, projectId, deviceId, shown, ter
           shortcut="⇧⌘S"
           pressed={picking}
           disabled={!showsView || !onCompose}
-          onClick={() => setPicking(value => !value)}
+          onClick={() => (picking ? stopPicking() : setPicking(true))}
         />
         <Menu
           label={COPY.more}
@@ -1073,25 +1212,31 @@ export function BrowserPanel({ shell, sessionId, projectId, deviceId, shown, ter
                 style={{ left: viewRect.x, top: viewRect.y, width: viewRect.width, height: viewRect.height }}
               />
             )}
-            {viewRect && picking && (
-              <div
-                className="browser-pick"
-                role="application"
-                aria-label={COPY.selectAria}
-                style={{ left: viewRect.x, top: viewRect.y, width: viewRect.width, height: viewRect.height }}
-                onMouseMove={hit}
-                onMouseLeave={() => setHover(undefined)}
-                onClick={event => void pick(event)}>
-                {[...picked, ...(hover ? [hover] : [])].map((item, index) => (
-                  <span
-                    key={index}
-                    className="browser-pick-box"
-                    data-hover={item === hover ? '' : undefined}
-                    style={{ left: item.rect.x, top: item.rect.y, width: item.rect.width, height: item.rect.height }}
-                  />
-                ))}
-                {busy === 'pick' && <Spinner size={14} className="browser-pick-busy" />}
-              </div>
+            {viewRect && picking && current && (
+              <DesignOverlay
+                shell={shell}
+                tabId={current.tabId}
+                viewRect={viewRect}
+                scale={placed?.scale ?? 1}
+                busy={busy === 'pick'}
+                pins={pins}
+                active={activePin}
+                editingExisting={editingPinId !== null}
+                onPickPoint={point => void pickPoint(point)}
+                onPickRegion={pickRegion}
+                onStepAncestor={delta => void stepAncestor(delta)}
+                onOpenPin={openStagedPin}
+                onChangeNote={note => setActivePin(prev => (prev ? { ...prev, note } : prev))}
+                onStageActive={stageActivePin}
+                onDeleteActive={() => {
+                  if (activePin) removePin(activePin.id)
+                }}
+                onDismissActive={() => {
+                  setActivePin(null)
+                  setEditingPinId(null)
+                }}
+                onCommit={() => void commitPins(true)}
+              />
             )}
           </>
         )}
@@ -1126,7 +1271,39 @@ export function BrowserPanel({ shell, sessionId, projectId, deviceId, shown, ter
             )}
           </span>
         ) : picking ? (
-          <span className="browser-foot-pick">{COPY.selectHelp}</span>
+          pins.length > 0 ? (
+            <div className="browser-foot-pins">
+              <div className="browser-pin-strip">
+                {pins.map((pin, index) => {
+                  const label =
+                    pin.kind === 'region' ? COPY.regionPin : pin.target.source?.components?.at(-1) || pin.target.label || pin.target.tag
+                  return (
+                    <span key={pin.id} className="browser-pin-chip" data-active={editingPinId === pin.id ? '' : undefined}>
+                      <button type="button" className="browser-pin-chip-open" onClick={() => openStagedPin(pin.id)}>
+                        <span className="browser-pin-chip-num">{index + 1}</span>
+                        <span className="browser-pin-chip-label">{label}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="browser-pin-chip-del"
+                        aria-label={COPY.removePin(label)}
+                        onClick={() => removePin(pin.id)}>
+                        <Icon icon={CloseGlyph} size={12} />
+                      </button>
+                    </span>
+                  )
+                })}
+              </div>
+              <Button size="xs" variant="ghost" disabled={busy === 'pick'} onClick={() => setPins([])}>
+                {COPY.clearPins}
+              </Button>
+              <Button size="xs" variant="primary" disabled={busy === 'pick'} onClick={() => void commitPins(false)}>
+                {COPY.addPins(pins.length)}
+              </Button>
+            </div>
+          ) : (
+            <span className="browser-foot-pick">{COPY.selectHelp}</span>
+          )
         ) : (
           // Where the project's logins live is the foot's tooltip: it takes no room beside the page's state.
           <Tooltip content={COPY.partition}>
@@ -1146,6 +1323,31 @@ export function BrowserPanel({ shell, sessionId, projectId, deviceId, shown, ter
           </Tooltip>
         )}
         <span className="browser-space" />
+        {current && current.sessionId === sessionId && !blank && state?.externalOrigin && control === null && !picking && (
+          <span className="browser-foot-origin">
+            {state.agentAllowed ? (
+              <>
+                <span className="browser-foot-origin-host">{COPY.agentAllowedOrigin(hostLabel(state.externalOrigin))}</span>
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  disabled={originBusy}
+                  onClick={() => void toggleOriginGrant(state.externalOrigin!, false)}>
+                  {COPY.revokeAgentOrigin}
+                </Button>
+              </>
+            ) : (
+              <Button
+                size="xs"
+                variant="ghost"
+                icon={AgentsGlyph}
+                disabled={originBusy}
+                onClick={() => void toggleOriginGrant(state.externalOrigin!, true)}>
+                {COPY.allowAgentOrigin(hostLabel(state.externalOrigin))}
+              </Button>
+            )}
+          </span>
+        )}
       </footer>
       {clearing && (
         <ConfirmDialog

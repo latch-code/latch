@@ -79,4 +79,46 @@ describe('workbench delivery reads', () => {
     await Promise.all([one, two])
     expect(read).toHaveBeenCalledTimes(9)
   })
+
+  it('aborts an individual caller immediately while keeping shared reads alive until the last waiter leaves', async () => {
+    const signals: AbortSignal[] = []
+    let release!: () => void
+    const gate = new Promise<void>(resolve => {
+      release = resolve
+    })
+    const reader = new WorkbenchDeliveryReader({
+      now,
+      state: async (_folder, signal) => {
+        if (signal) signals.push(signal)
+        await gate
+        return state
+      },
+      pr: async () => ({ checks: [] }),
+    })
+    const c1 = new AbortController()
+    const c2 = new AbortController()
+    const p1 = reader.read([{ sessionId: 's1', folder: '/shared', boundPr: false }], c1.signal)
+    const p2 = reader.read([{ sessionId: 's2', folder: '/shared', boundPr: false }], c2.signal)
+    c1.abort()
+    expect((await p1).entries).toEqual([])
+    expect(signals[0]?.aborted).toBe(false)
+    release()
+    expect((await p2).entries).toHaveLength(1)
+
+    // Sole waiter aborting cancels the underlying source signal.
+    const c3 = new AbortController()
+    const stalled = new WorkbenchDeliveryReader({
+      now,
+      state: async (_folder, signal) => {
+        if (signal) signals.push(signal)
+        await new Promise(() => {})
+        return state
+      },
+      pr: async () => ({ checks: [] }),
+    })
+    const p3 = stalled.read([{ sessionId: 's3', folder: '/solo', boundPr: false }], c3.signal)
+    c3.abort()
+    expect((await p3).entries).toEqual([])
+    expect(signals.at(-1)?.aborted).toBe(true)
+  })
 })

@@ -1,4 +1,4 @@
-import { Fragment, useMemo, useState, type CSSProperties, type ReactNode } from 'react'
+import { Fragment, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react'
 
 import type { ChangeHunk, FileDiff } from '@latch-code/protocol'
 import {
@@ -21,6 +21,8 @@ import { escapeHiddenCharacters, hasHiddenCharacters, VisibleText } from './Visi
 import { useHighlightedTokens, SyntaxLine } from '../preview/HighlightedCode.tsx'
 import { languageForPath, type SyntaxLines } from '../preview/highlight-protocol.ts'
 import { defineCopy, plural, formatNumber } from '../core/i18n.ts'
+import { CodeSideAnswers, CodeSideAsk, useCodeSideQuestions } from '../conversation/CodeSideQuestions.tsx'
+import { selectedDiffRows, diffRangeExcerpt } from '../conversation/codeSideSelection.ts'
 
 const COPY = defineCopy(
   {
@@ -83,7 +85,11 @@ export type DiffViewFile = FileDiff & {
   binary?: boolean
 }
 
+type DiffSide = 'old' | 'new'
+type DiffSourceLine = (line: DiffLine, side: DiffSide) => string | undefined
+
 interface LineSlots {
+  sourceLine?: DiffSourceLine
   /** The slot over a line's number, for adding a comment. */
   gutter?: (line: DiffLine, diff: DiffViewFile) => ReactNode
   /** Under a line, for a comment on it. */
@@ -173,7 +179,7 @@ function SplitSides({ rows, tools, titled }: { rows: SplitRows; tools: RowTools;
                 <span className="diff-sign" aria-hidden="true">
                   {line?.kind === 'add' ? '+' : line?.kind === 'remove' ? '−' : ' '}
                 </span>
-                <span className="diff-text">
+                <span className="diff-text" data-code-side-line={line && tools.sourceLine?.(line, side.key === 'before' ? 'old' : 'new')}>
                   {line?.text ? (
                     <LineText text={line.text} tokens={number ? side.tokens?.[number - 1] : undefined} ranges={marks?.get(line)} />
                   ) : (
@@ -237,7 +243,7 @@ function UnifiedRows({ lines, tools }: { lines: DiffLine[]; tools?: RowTools }) 
         <span className="diff-sign" aria-hidden="true">
           {line.kind === 'add' ? '+' : line.kind === 'remove' ? '−' : ' '}
         </span>
-        <span className="diff-text">
+        <span className="diff-text" data-code-side-line={tools?.sourceLine?.(line, line.kind === 'remove' ? 'old' : 'new')}>
           {line.kind === 'add' && <span className="sr-only">{COPY.added}</span>}
           {line.kind === 'remove' && <span className="sr-only">{COPY.removed}</span>}
           {line.text ? <LineText text={line.text} tokens={tools && lineTokens(line, tools)} ranges={tools?.marks?.get(line)} /> : ' '}
@@ -308,14 +314,56 @@ function GapBand({ gap, hunks, tools, layout }: { gap: DiffGap; hunks: number; t
   )
 }
 
+const toolSourceLine: DiffSourceLine = (line, side) => {
+  const number = side === 'old' ? line.oldLine : line.newLine
+  return number === undefined ? undefined : `${side}:${number - 1}`
+}
+
+function ToolDiffQuestion({
+  toolSource,
+  diff,
+  source,
+}: {
+  toolSource: { messageId: string; diffIndex: number }
+  diff: DiffViewFile
+  source: RefObject<HTMLElement | null>
+}) {
+  return (
+    <>
+      <CodeSideAsk
+        source={source}
+        anchor={range => {
+          if (!source.current) return undefined
+          const selected = selectedDiffRows(source.current, range)
+          const first = selected[0]?.dataset.codeSideLine
+          if (!first) return undefined
+          const side = first.startsWith('old:') ? 'old' : 'new'
+          const start = Number(first.slice(4))
+          if (!selected.every((row, offset) => row.dataset.codeSideLine === `${side}:${start + offset}`)) return undefined
+          const raw = side === 'old' ? diff.oldText : diff.newText
+          const quote = raw && diffRangeExcerpt(raw.split('\n'), start, selected, range)
+          return quote ? { kind: 'tool-diff', ...toolSource, side, ...quote } : undefined
+        }}
+      />
+      <CodeSideAnswers
+        match={anchor =>
+          anchor.kind === 'tool-diff' && anchor.messageId === toolSource.messageId && anchor.diffIndex === toolSource.diffIndex
+        }
+      />
+    </>
+  )
+}
+
 /** The conversation's preview: no head, one line each, and a foot with what is left and what the caller offers. */
 function CompactDiff({
   diff,
   index,
   fileActions,
+  toolSource,
 }: {
   diff: DiffViewFile
   index: number
+  toolSource?: { messageId: string; diffIndex: number } | undefined
   fileActions?: (diff: DiffViewFile, index: number) => ReactNode
 }) {
   const view = useMemo(() => diffLines(diff.oldText, diff.newText), [diff.oldText, diff.newText])
@@ -328,16 +376,22 @@ function CompactDiff({
   const marks = useMemo(() => (whole ? undefined : wordHighlights(lines)), [lines, whole])
   const actions = fileActions?.(diff, index)
   const note = whole ? undefined : PREVIOUS_NOTES[previous]
+  const source = useRef<HTMLDivElement>(null)
+  const controls = useCodeSideQuestions()
   return (
-    <div className="diff-compact" data-whole={whole}>
+    <div className="diff-compact" data-whole={whole} ref={source}>
       {note && <p className="diff-note">{note}</p>}
       {diff.binary ? (
         <p className="diff-empty">{COPY.binary}</p>
       ) : lines.length === 0 ? (
         <p className="diff-empty">{COPY.noChange}</p>
       ) : (
-        <UnifiedRows lines={lines} tools={{ diff, marks, before, after }} />
+        <UnifiedRows
+          lines={lines}
+          tools={{ diff, marks, before, after, ...(toolSource && controls?.targets.length ? { sourceLine: toolSourceLine } : {}) }}
+        />
       )}
+      {toolSource && !diff.binary && lines.length > 0 && <ToolDiffQuestion toolSource={toolSource} diff={diff} source={source} />}
       {((remaining > 0 && !diff.binary) || actions) && (
         <div className="diff-compact-foot">
           <span>{remaining > 0 && !diff.binary ? (whole === 'new' ? COPY.moreLines(remaining) : COPY.moreChanged(remaining)) : ''}</span>
@@ -354,10 +408,12 @@ function CompactDiffFile({
   index,
   initiallyOpen,
   fileActions,
+  toolSource,
 }: {
   diff: DiffViewFile
   index: number
   initiallyOpen: boolean
+  toolSource?: { messageId: string; diffIndex: number } | undefined
   fileActions?: (diff: DiffViewFile, index: number) => ReactNode
 }) {
   const view = useMemo(() => diffLines(diff.oldText, diff.newText), [diff.oldText, diff.newText])
@@ -408,7 +464,7 @@ function CompactDiffFile({
           setOpen(true)
         }}>
         <div className="diff-paper">
-          <CompactDiff diff={diff} index={index} fileActions={fileActions} />
+          <CompactDiff diff={diff} index={index} fileActions={fileActions} toolSource={toolSource} />
         </div>
       </Collapse>
     </section>
@@ -481,6 +537,7 @@ function DiffFile({
   layout: wanted,
   mode,
   fileActions,
+  toolSource,
   gutter,
   annotation,
 }: LineSlots & {
@@ -490,6 +547,7 @@ function DiffFile({
   fold: number | undefined
   layout: 'unified' | 'split'
   mode: 'hunks' | 'full'
+  toolSource?: { messageId: string; diffIndex: number } | undefined
   fileActions?: (diff: DiffViewFile, index: number) => ReactNode
 }) {
   const view = useMemo(() => diffLines(diff.oldText, diff.newText), [diff.oldText, diff.newText])
@@ -516,7 +574,18 @@ function DiffFile({
   const path = escapeHiddenCharacters(diff.path)
   const shown = middleEllipsis(diff.path, 64)
   const { folder, name } = splitPath(shown)
-  const tools: RowTools = { diff, marks, before: oldTokens, after: newTokens, gutter, annotation, indent: full }
+  const source = useRef<HTMLDivElement>(null)
+  const controls = useCodeSideQuestions()
+  const tools: RowTools = {
+    diff,
+    marks,
+    before: oldTokens,
+    after: newTokens,
+    gutter,
+    annotation,
+    indent: full,
+    ...(toolSource && controls?.targets.length ? { sourceLine: toolSourceLine } : {}),
+  }
   const gapBefore = (index: number) => (full ? view.gaps.find(gap => gap.before === index) : undefined)
   const trailing = gapBefore(view.hunks.length)
   const actions = fileActions?.(diff, index)
@@ -575,7 +644,7 @@ function DiffFile({
           setOpen(true)
         }}>
         <div className="diff-paper">
-          <div className="diff-body" role="region" tabIndex={0} aria-label={COPY.changes(path)}>
+          <div className="diff-body" ref={source} role="region" tabIndex={0} aria-label={COPY.changes(path)}>
             {note && !whole && <p className="diff-note">{note}</p>}
             {diff.binary ? (
               <p className="diff-empty">{COPY.binary}</p>
@@ -612,6 +681,7 @@ function DiffFile({
               </div>
             )}
           </div>
+          {toolSource && !diff.binary && lineCount > 0 && <ToolDiffQuestion toolSource={toolSource} diff={diff} source={source} />}
           {folded && (
             <button
               type="button"
@@ -649,7 +719,9 @@ export function DiffLines({
   gutter,
   annotation,
   lineMark,
-}: LineSlots & { diff: DiffViewFile; view: LineDiff; layout?: 'unified' | 'split' }) {
+  sourceLine,
+  sourceRef,
+}: LineSlots & { diff: DiffViewFile; view: LineDiff; sourceRef?: RefObject<HTMLDivElement | null>; layout?: 'unified' | 'split' }) {
   const whole = wholeFile(diff, previousState(diff))
   const layout = whole ? 'unified' : wanted
   const language = languageForPath(diff.path)
@@ -657,12 +729,12 @@ export function DiffLines({
   const after = useHighlightedTokens(diff.newText, language, true)
   const marks = useMemo(() => (whole ? undefined : wordHighlights(view.hunks.flatMap(hunk => hunk.lines))), [whole, view])
   const [all, setAll] = useState(false)
-  const tools: RowTools = { diff, marks, before, after, gutter, annotation, lineMark, indent: true }
+  const tools: RowTools = { diff, marks, before, after, gutter, annotation, lineMark, sourceLine, indent: true }
   const lineCount = view.hunks.reduce((sum, hunk) => sum + hunk.lines.length, 0)
   let budget = all ? Infinity : VISIBLE_LINES
   const trailing = view.gaps.find(gap => gap.before === view.hunks.length)
   return (
-    <div className="diff-lines" data-layout={layout} data-whole={whole}>
+    <div className="diff-lines" ref={sourceRef} data-layout={layout} data-whole={whole}>
       <div className="diff-table">
         {view.hunks.map((hunk, index) => {
           if (budget <= 0) return null
@@ -705,6 +777,7 @@ export function DiffView({
   initiallyOpen,
   mode = 'hunks',
   fileActions,
+  toolSource,
   gutter,
   annotation,
 }: LineSlots & {
@@ -713,13 +786,15 @@ export function DiffView({
   layout?: 'unified' | 'split'
   initiallyOpen?: boolean
   mode?: DiffMode
+  toolSource?: { messageId: string; diffIndex?: number }
   fileActions?: (diff: DiffViewFile, index: number) => ReactNode
 }) {
   if (diffs.length === 0) return null
   return (
     <div className="diff-view" data-mode={mode}>
-      {diffs.map((diff, index) =>
-        mode === 'compact' ? (
+      {diffs.map((diff, index) => {
+        const question = toolSource && { messageId: toolSource.messageId, diffIndex: toolSource.diffIndex ?? index }
+        return mode === 'compact' ? (
           diffs.length > 1 ? (
             <CompactDiffFile
               key={`${diff.path}:${index}`}
@@ -727,9 +802,10 @@ export function DiffView({
               index={index}
               initiallyOpen={initiallyOpen ?? false}
               fileActions={fileActions}
+              toolSource={question}
             />
           ) : (
-            <CompactDiff key={`${diff.path}:${index}`} diff={diff} index={index} fileActions={fileActions} />
+            <CompactDiff key={`${diff.path}:${index}`} diff={diff} index={index} fileActions={fileActions} toolSource={question} />
           )
         ) : (
           <DiffFile
@@ -741,11 +817,12 @@ export function DiffView({
             layout={layout}
             mode={mode}
             fileActions={fileActions}
+            toolSource={question}
             gutter={gutter}
             annotation={annotation}
           />
-        ),
-      )}
+        )
+      })}
     </div>
   )
 }

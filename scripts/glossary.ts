@@ -166,6 +166,13 @@ export const GLOSSARY_SCOPE = { directories: ['apps/web/src'] } as const
 
 export const GLOSSARY_ALLOWANCES: readonly GlossaryAllowance[] = [
   {
+    file: 'apps/web/src/agents/chat.ts',
+    key: 'COPY.ask',
+    words: ['助手'],
+    text: '问助手',
+    why: 'The generic ask action uses this exact label before the person chooses an Agent.',
+  },
+  {
     file: 'apps/web/src/settings/PluginsSettings.tsx',
     key: 'BUILTIN_NAMES.browser.description',
     words: ['本机'],
@@ -203,15 +210,15 @@ export const GLOSSARY_ALLOWANCES: readonly GlossaryAllowance[] = [
     why: 'Never drawn: someone searching the other common name still finds 定时任务.',
   },
   {
-    file: 'apps/web/src/settings/SettingsPage.tsx',
-    key: 'SEARCH_TERMS.data',
+    file: 'apps/web/src/settings/search.ts',
+    key: 'SECTION_TERMS.data',
     words: ['审计'],
     text: '数据目录 保留 多久 大小 安全记录 审计 记录 导出 隐私',
     why: 'Search aliases only. The setting displays its section label and never renders these words.',
   },
   {
-    file: 'apps/web/src/settings/SettingsPage.tsx',
-    key: 'SEARCH_TERMS.relays',
+    file: 'apps/web/src/settings/search.ts',
+    key: 'SECTION_TERMS.relays',
     words: ['中继', '直连'],
     text: '转发服务 中继 直连 直接连接 自建 cloudflare workers linux 服务器 配置文件 中继文件 添加中继',
     why: 'Search aliases only. The setting displays its section label and never renders these words.',

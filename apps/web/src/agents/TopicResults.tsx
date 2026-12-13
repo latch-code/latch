@@ -1,4 +1,4 @@
-import { useCallback, type ReactNode } from 'react'
+import { useCallback, useMemo, useRef, type ReactNode } from 'react'
 import type { ScheduleResult, TaskDetail } from '@latch-code/protocol'
 import { failureAction, FAILURE_ACTION_LABEL } from '../conversation/failureAction.ts'
 import { placeByTime } from '../handoffs/model.ts'
@@ -8,6 +8,7 @@ import { WriteNotice } from './AgentForm.tsx'
 import { ResultCard } from './ResultCard.tsx'
 import { useAgentWrites, writeFor, type AgentWrites } from './useAgentWrites.ts'
 import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
+import { reachesHost } from './connection.ts'
 
 const COPY = defineCopy(
   {
@@ -80,7 +81,7 @@ export function ResultStack({
 function nextStepOf(shell: ResultShell, result: ScheduleResult, writes: AgentWrites) {
   if (result.outcome !== 'failed' && result.outcome !== 'interrupted') return undefined
   const action = failureAction(result.failure?.code)
-  const offline = shell.connection === 'offline'
+  const offline = !reachesHost(shell.connection)
   if (action === 'retry') {
     const schedule = shell.snapshot.automations?.find(item => item.id === result.automationId)
     if (!schedule || !shell.access.scopes.has('run') || offline || schedule.state === 'running') return undefined
@@ -127,14 +128,18 @@ export function useTopicResults(
 ): ((turns: ReadonlyArray<{ key: string; at: number | undefined }>) => ReadonlyMap<string, ReactNode>) | undefined {
   const { refresh } = shell
   const writes = useAgentWrites(useCallback(() => void refresh(), [refresh]))
-  const results = detail?.results ?? []
-  const owner = results[0]?.owner
-  if (!results.length || owner === undefined) return undefined
-  return turns =>
-    new Map(
-      [...placeByTime(turns, results)].map(([key, items]) => [
-        key,
-        <ResultStack key={`results:${key}`} shell={shell} owner={owner} results={items} writes={writes} />,
-      ]),
-    )
+  const results = detail?.results
+  const owner = results?.[0]?.owner
+  const shellRef = useRef(shell)
+  shellRef.current = shell
+  return useMemo(() => {
+    if (!results?.length || owner === undefined) return undefined
+    return (turns: ReadonlyArray<{ key: string; at: number | undefined }>) =>
+      new Map(
+        [...placeByTime(turns, results)].map(([key, items]) => [
+          key,
+          <ResultStack key={`results:${key}`} shell={shellRef.current} owner={owner} results={items} writes={writes} />,
+        ]),
+      )
+  }, [results, owner, writes])
 }

@@ -63,7 +63,7 @@ export function McpSection({
   builtin: boolean
   access: Pick<DeviceAccess, 'local' | 'admin' | 'scopes'>
   disabled: boolean
-  /** 通用 receives servers scoped to every session; it is not a custom Agent scope. */
+  /** False for a kept 通用: a server's scope names only `agt_` IDs, so it receives the servers scoped to every session. */
   assignable?: boolean
 }) {
   const [data, setData] = useState<McpServersResponse | null>(null)

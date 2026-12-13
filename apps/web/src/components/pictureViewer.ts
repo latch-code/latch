@@ -4,6 +4,8 @@ export interface ViewerPicture {
   id: string
   /** An authorized, same-origin handle (`trustedMediaUrl`). */
   url: string
+  /** Optional already-loaded thumbnail URL to display immediately while the full-resolution image loads. */
+  previewUrl?: string
   /** What the message calls it: the viewer's label. */
   name: string
   /** The file's own name, for a download. */

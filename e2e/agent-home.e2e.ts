@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import type { AppSnapshot, TaskDetail, TerminalSummary } from '@latch-code/protocol'
+import { seedLegacyAgents } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost } from './helpers/host.ts'
 import { noHorizontalOverflow } from './helpers/layout.ts'
@@ -37,7 +38,7 @@ const launch = (spec: { cwd: string }, onEvent: (event: { type: string; [key: st
   }
 }
 
-it('talks to 通用 on a fresh data directory, sets its deleted home up again, and never asks for a folder', async () => {
+it('talks to a kept 通用 with no folder yet, sets its deleted home up again, and never asks for a folder', async () => {
   await mkdir(OUT, { recursive: true })
   const base = await realpath(await mkdtemp(join(tmpdir(), 'latch-agent-home-e2e-')))
   // No start directory yet: the Host makes it, then 通用's home inside it.
@@ -45,6 +46,8 @@ it('talks to 通用 on a fresh data directory, sets its deleted home up again, a
   const host = await startTestHost({
     hostName: '工作 Mac',
     workspaceRoot,
+    // Latch has no built-in 通用: this data directory is one an earlier version left a used 通用 in.
+    seed: seedLegacyAgents({ general: { instructions: '先说结论', skills: [] } }),
     terminal: { launch: launch as never, shell: { file: '/bin/sh', argv: ['sh'] } },
   })
   const browser = await chromium.launch(browserLaunchOptions())
@@ -171,7 +174,8 @@ it('moves 通用’s chat to the home under a new start directory, and the page 
     })
   })
   const dataDir = join(base, 'data')
-  let host = await startTestHost({ hostName: '工作 Mac', port, dataDir, workspaceRoot: join(base, 'first') })
+  const seed = seedLegacyAgents({ general: { instructions: '先说结论', skills: [] } })
+  let host = await startTestHost({ hostName: '工作 Mac', port, dataDir, workspaceRoot: join(base, 'first'), seed })
   const browser = await chromium.launch(browserLaunchOptions())
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' })
   try {

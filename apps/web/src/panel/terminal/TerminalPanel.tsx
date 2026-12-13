@@ -25,6 +25,7 @@ import {
   type MenuItem,
   type PanelTab,
   GlobeGlyph,
+  MoreGlyph,
   PlusGlyph,
   TerminalGlyph,
 } from '@latch-code/ui'
@@ -32,7 +33,8 @@ import { errorMessage, MessageError } from '../../core/api.ts'
 import { readStorage } from '../../core/storageKeys.ts'
 import { VisibleText } from '../../components/VisibleText.tsx'
 import { isTerminalPaneKey, shortcutKeys, type TerminalPaneAction } from '../../workbenchShortcuts.ts'
-import { draftText, endedText, keyLeavesTerminal, serviceLabel, tabName, type TerminalTab } from './model.ts'
+import { draftText, endedText, keyLeavesTerminal, serviceLabel, tabName as plainTabName, type TerminalTab } from './model.ts'
+import { useCommandRuns } from './runs.ts'
 import {
   evenPanes,
   paneMinShare,
@@ -71,7 +73,7 @@ const COPY = defineCopy(
     terminal: '终端',
     noOutput: '没有可以加入的输出',
     errorToDraft: '把最近报错加入草稿',
-    quoteError: '引用报错',
+    more: '更多终端操作',
     noDiagnostic: '没有识别到报错。可以选中输出，再点「加入对话」。',
     errorLabel: (name: string) => `${name} · 最近报错`,
     find: '查找终端输出',
@@ -111,7 +113,7 @@ const COPY = defineCopy(
     terminal: 'Terminal',
     noOutput: 'No output to add',
     errorToDraft: 'Add latest error to draft',
-    quoteError: 'Quote error',
+    more: 'More terminal actions',
     noDiagnostic: 'No error found. Select some output and choose Add to chat.',
     errorLabel: (name: string) => `${name} · Latest error`,
     find: 'Find terminal output',
@@ -307,6 +309,8 @@ export function TerminalPanel({
     successor: closing => siblingPane(entries.current, closing),
   })
   const { tabs, active, read, opening, failure, list, setActive } = terminals
+  const runs = useCommandRuns()
+  const tabName = (tab: TerminalTab) => plainTabName(tab, runs.title(tab.id))
   const fill = useTerminalFill({
     place: fillPlace,
     tabs,
@@ -622,18 +626,6 @@ export function TerminalPanel({
                 </a>
               </Tooltip>
             ))}
-            {onCompose && current && !current.summary.login && (
-              <Button
-                size="xs"
-                variant="ghost"
-                icon={AlertGlyph}
-                aria-label={COPY.errorToDraft}
-                tooltip={COPY.errorToDraft}
-                disabled={attaching}
-                onClick={() => void attach(current.id, true)}>
-                <span className="terminal-error-label">{COPY.quoteError}</span>
-              </Button>
-            )}
             {current && !current.summary.login && (
               <IconButton size="xs" icon={SearchGlyph} label={COPY.find} onClick={() => setFindIn(current.id)} />
             )}
@@ -648,22 +640,34 @@ export function TerminalPanel({
                 {COPY.attach}
               </Button>
             )}
-            {(['row', 'column'] as const).map(direction => {
-              const refusal = splitRefusal(active, direction)
-              const keys = shortcutKeys(SPLIT[direction].shortcut, true)
-              return (
-                <IconButton
-                  key={direction}
-                  size="xs"
-                  icon={SPLIT[direction].icon}
-                  label={SPLIT[direction].label}
-                  {...(keys && !refusal ? { shortcut: keys } : {})}
-                  {...(refusal && active !== undefined && !blocked ? { tooltip: refusal } : {})}
-                  disabled={refusal !== undefined}
-                  onClick={() => split(direction)}
-                />
-              )
-            })}
+            {current && (
+              // Quoting the latest error and the two splits are set once in a while; the row keeps what is used each time.
+              <Menu
+                label={COPY.more}
+                align="end"
+                sections={() => [
+                  ...(onCompose && !current.summary.login
+                    ? [
+                        {
+                          id: 'quote',
+                          items: [
+                            {
+                              id: 'quote-error',
+                              label: COPY.errorToDraft,
+                              icon: AlertGlyph,
+                              onSelect: () => {
+                                if (!attaching) void attach(current.id, true)
+                              },
+                            },
+                          ],
+                        },
+                      ]
+                    : []),
+                  { id: 'split', items: splitItems(active) },
+                ]}
+                trigger={props => <IconButton {...props} size="xs" icon={MoreGlyph} label={COPY.more} />}
+              />
+            )}
             <IconButton
               size="xs"
               icon={PlusGlyph}

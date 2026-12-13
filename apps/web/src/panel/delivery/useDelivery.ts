@@ -9,6 +9,7 @@ import type {
   GitStageResult,
 } from '@latch-code/protocol'
 import { api, ApiError, errorMessage, isUncertain, newRequestId } from '../../core/api.ts'
+import { deliveryStateCache, workbenchDeliveryCache } from '../../core/sessionCache.ts'
 import { failureDetails, unknownAfter, writeEnd, type FailureDetails, type WriteEnd } from './model.ts'
 
 /** The Host gives a commit with its hooks 10 minutes, a push and a stage 2; the page waits a little longer than that. */
@@ -58,7 +59,7 @@ export interface DeliveryWrites {
   stage(paths: string[]): void
   unstage(paths: string[]): void
   commit(message: string, skipHooks: boolean): Promise<WriteEnd>
-  push(): Promise<void>
+  push(): Promise<WriteEnd>
   fetch(): Promise<'done' | 'failed'>
   pull(): Promise<'done' | 'failed'>
   abort(operation: GitAbortResult['operation']): Promise<'done' | 'failed'>
@@ -88,39 +89,85 @@ export function useDelivery(input: {
 }) {
   const { sessionId, status, revision, open, offline } = input
   const base = `tasks/${encodeURIComponent(sessionId)}/git`
-  const [read, setRead] = useState<DeliveryRead>({ kind: 'loading' })
+  const [readState, setReadState] = useState<{ sessionId: string; read: DeliveryRead }>(() => {
+    const cached = deliveryStateCache.get(sessionId)
+    return { sessionId, read: cached ? { kind: 'ready', state: cached } : { kind: 'loading' } }
+  })
+  const cachedState = deliveryStateCache.get(sessionId)
+  const read: DeliveryRead =
+    readState.sessionId === sessionId ? readState.read : cachedState ? { kind: 'ready', state: cachedState } : { kind: 'loading' }
+  const setRead = useCallback(
+    (next: DeliveryRead | ((previous: DeliveryRead) => DeliveryRead)) => {
+      setReadState(current => {
+        const previous =
+          current.sessionId === sessionId
+            ? current.read
+            : (() => {
+                const hit = deliveryStateCache.get(sessionId)
+                return hit ? ({ kind: 'ready', state: hit } as const) : ({ kind: 'loading' } as const)
+              })()
+        return { sessionId, read: typeof next === 'function' ? next(previous) : next }
+      })
+    },
+    [sessionId],
+  )
   const [queue, setQueue] = useState<Queued[]>([])
   const [writing, setWriting] = useState<'commit' | 'push' | SyncKind | undefined>()
   const [failure, setFailure] = useState<DeliveryFailure>()
   const [unknown, setUnknown] = useState<UnknownWrite>()
   const [outcome, setOutcome] = useState<DeliveryOutcome>()
   const asked = useRef(0)
+  const inflight = useRef<AbortController | null>(null)
   const openRef = useRef(open)
   useEffect(() => {
     openRef.current = open
   }, [open])
 
-  const load = useCallback(async () => {
-    const mine = ++asked.current
-    try {
-      const state = await api<GitDeliveryState>(base)
-      if (mine === asked.current) setRead({ kind: 'ready', state })
-    } catch (cause) {
-      if (mine !== asked.current) return
-      if (cause instanceof ApiError && cause.code === 'file-scope') setRead({ kind: 'denied' })
-      // A refresh that failed keeps the state it was refreshing.
-      else
-        setRead(previous =>
-          previous.kind === 'ready' || previous.kind === 'denied'
-            ? previous
-            : { kind: 'failed', code: cause instanceof ApiError ? cause.code : 'request-failed', text: errorMessage(cause) },
-        )
-    }
-  }, [base])
+  /** The state as read now, for a caller that goes on from it; undefined when the read failed. */
+  const load = useCallback(
+    async (signal?: AbortSignal): Promise<GitDeliveryState | undefined> => {
+      const mine = ++asked.current
+      if (!signal) {
+        inflight.current?.abort()
+        inflight.current = new AbortController()
+      }
+      const activeSignal = signal ?? inflight.current?.signal
+      try {
+        const state = await api<GitDeliveryState>(base, activeSignal ? { signal: activeSignal } : {})
+        if (mine === asked.current && !activeSignal?.aborted) {
+          deliveryStateCache.set(sessionId, state)
+          setRead({ kind: 'ready', state })
+        }
+        return state
+      } catch (cause) {
+        if (mine !== asked.current || activeSignal?.aborted) return undefined
+        if (cause instanceof ApiError && cause.code === 'file-scope') {
+          deliveryStateCache.delete(sessionId)
+          setRead({ kind: 'denied' })
+        }
+        // A refresh that failed keeps the state it was refreshing.
+        else
+          setRead(previous =>
+            previous.kind === 'ready' || previous.kind === 'denied'
+              ? previous
+              : { kind: 'failed', code: cause instanceof ApiError ? cause.code : 'request-failed', text: errorMessage(cause) },
+          )
+        return undefined
+      }
+    },
+    [base, sessionId, setRead],
+  )
 
   // Opening the tab reads it; so does coming back to it.
   useEffect(() => {
-    if (open) void load()
+    if (!open) return undefined
+    const controller = new AbortController()
+    void load(controller.signal)
+    return () => {
+      controller.abort()
+      inflight.current?.abort()
+      inflight.current = null
+    }
   }, [open, load])
 
   const running = ACTIVE.has(status)
@@ -137,12 +184,29 @@ export function useDelivery(input: {
   }, [offline, load])
 
   useEffect(() => {
+    let lastBackAt = 0
+    let later: ReturnType<typeof setTimeout> | undefined
     const back = () => {
-      if (document.visibilityState === 'visible' && openRef.current) void load()
+      if (document.visibilityState !== 'visible' || !openRef.current) return
+      const now = Date.now()
+      if (now - lastBackAt < 1_500) {
+        // A second return this soon is not dropped: what changed while away is read once the pause is over.
+        later ??= setTimeout(
+          () => {
+            later = undefined
+            back()
+          },
+          lastBackAt + 1_500 - now,
+        )
+        return
+      }
+      lastBackAt = now
+      void load()
     }
     window.addEventListener('focus', back)
     document.addEventListener('visibilitychange', back)
     return () => {
+      clearTimeout(later)
       window.removeEventListener('focus', back)
       document.removeEventListener('visibilitychange', back)
     }
@@ -190,6 +254,7 @@ export function useDelivery(input: {
         // Staging is safe to repeat and the state read next shows what took; a refusal says why.
         if (!uncertainWrite(cause)) setFailure(failureOf(next.kind, cause))
       }
+      workbenchDeliveryCache.forgetSession(sessionId)
       await load()
       draining.current = false
       setQueue(previous => previous.filter(item => item !== next))
@@ -282,9 +347,7 @@ export function useDelivery(input: {
     },
     commit: (message, skipHooks) =>
       send({ kind: 'commit', requestId: newRequestId(), body: { message, ...(skipHooks ? { skipHooks: true } : {}) } }),
-    async push() {
-      await send({ kind: 'push', requestId: newRequestId(), body: {} })
-    },
+    push: () => send({ kind: 'push', requestId: newRequestId(), body: {} }),
     fetch: () => sync('fetch'),
     pull: () => sync('pull'),
     abort: operation => sync('abort', { operation }),

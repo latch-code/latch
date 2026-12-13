@@ -43,6 +43,11 @@ const COPY = defineCopy(
     shortMinutes: (count: number) => `${count} 分钟`,
     part: (name: string, figure: string) => `${name} ${figure}`,
     reads: (part: string, reset: string) => `${part}，${reset}`,
+    expiresSoon: '即将到期',
+    expiresAfter: (span: string) => `${span}后到期`,
+    passesAvailable: (count: number) => plural(count, { other: '可用重置卡 {n} 张' }),
+    windowExhausted: (harness: string, window: string) => `${harness} ${window}额度已用尽`,
+    accountExhausted: (harness: string) => `${harness} 额度已用尽`,
   },
   {
     used: (percent: string) => `${percent} used`,
@@ -75,6 +80,11 @@ const COPY = defineCopy(
     shortMinutes: (count: number) => `${count}m`,
     part: (name: string, figure: string) => `${name} ${figure}`,
     reads: (part: string, reset: string) => `${part}, ${reset}`,
+    expiresSoon: 'Expires soon',
+    expiresAfter: (span: string) => `Expires in ${span}`,
+    passesAvailable: (count: number) => plural(count, { one: '{n} reset pass available', other: '{n} reset passes available' }),
+    windowExhausted: (harness: string, window: string) => `${harness} ${window} limit reached`,
+    accountExhausted: (harness: string) => `${harness} limit reached`,
   },
 )
 
@@ -171,6 +181,21 @@ function windowLength(window: QuotaWindow): number | undefined {
   }
 }
 
+function spanWords(until: string | undefined, now: number, brief = false): string | 'soon' | undefined {
+  if (until === undefined) return undefined
+  const left = Date.parse(until) - now
+  if (!Number.isFinite(left) || left <= 0) return left > -MINUTE && left <= 0 ? 'soon' : undefined
+  if (left < MINUTE) return 'soon'
+  const days = Math.floor(left / DAY)
+  const hours = Math.floor((left % DAY) / HOUR)
+  const minutes = Math.floor((left % HOUR) / MINUTE)
+  return days > 0
+    ? [COPY.days(days), hours && !brief ? COPY.hours(hours) : ''].filter(Boolean).join(' ')
+    : hours > 0
+      ? [COPY.hours(hours), minutes && !brief ? COPY.minutes(minutes) : ''].filter(Boolean).join(' ')
+      : COPY.minutes(minutes)
+}
+
 /**
  * 「5 天 23 小时后重置」: two units at most, down to the minute; `brief` keeps the larger one alone. Undefined without a
  * reset time.
@@ -180,16 +205,15 @@ export function resetWords(resetsAt: string | undefined, now: number, brief = fa
   const left = Date.parse(resetsAt) - now
   if (!Number.isFinite(left)) return undefined
   if (left < MINUTE) return COPY.resetSoon
-  const days = Math.floor(left / DAY)
-  const hours = Math.floor((left % DAY) / HOUR)
-  const minutes = Math.floor((left % HOUR) / MINUTE)
-  const span =
-    days > 0
-      ? [COPY.days(days), hours && !brief ? COPY.hours(hours) : ''].filter(Boolean).join(' ')
-      : hours > 0
-        ? [COPY.hours(hours), minutes && !brief ? COPY.minutes(minutes) : ''].filter(Boolean).join(' ')
-        : COPY.minutes(minutes)
-  return COPY.resetAfter(span)
+  const span = spanWords(resetsAt, now, brief)
+  return span === undefined || span === 'soon' ? COPY.resetSoon : COPY.resetAfter(span)
+}
+
+/** 「3 天后到期」: single leading unit for a reset pass's expiry. */
+export function expiryWords(expiresAt: string | undefined, now: number): string | undefined {
+  const span = spanWords(expiresAt, now, true)
+  if (span === undefined) return undefined
+  return span === 'soon' ? COPY.expiresSoon : COPY.expiresAfter(span)
 }
 
 /**
@@ -274,6 +298,13 @@ function windowView(window: QuotaWindow, now: number): LimitView {
   }
 }
 
+/** Subscription rate-limit reset passes reported for a Harness. */
+export interface ResetPassView {
+  availableCount: number
+  /** Soonest expiry in plain words (「3 天后到期」), when an available pass has a future expiry. */
+  expires?: string
+}
+
 /** What a Harness's limits show at `now`; undefined when nothing it said still holds. */
 export interface HarnessLimits {
   state: QuotaState
@@ -288,6 +319,10 @@ export interface HarnessLimits {
   shown: LimitView[]
   /** The Harness said the account is at a limit that none of its windows shows. */
   account: boolean
+  /** At least one window has non-zero usage or warning/limit status, so redeeming a reset pass has something to clear. */
+  hasUsage: boolean
+  /** Reported rate-limit reset passes (`0` or more). Absent when the Harness does not report passes. */
+  resetPasses?: ResetPassView
   /** Plan, masked account and a prepaid balance above zero, each only when the Harness said it. */
   facts: string[]
   /** Of `facts`, the masked account: the one that gives way when the line is short. */
@@ -298,16 +333,25 @@ export function harnessLimits(quota: HarnessQuota | undefined, now: number, mode
   const held = quota && currentQuota(quota, now)
   const scoped = held ? modelWindows(held.windows, model) : undefined
   const lead = scoped && leadingQuotaWindow(scoped)
-  if (!held || (!lead && held.balanceCents === undefined)) return undefined
+  if (!held || (!lead && held.balanceCents === undefined && held.resetCredits === undefined)) return undefined
   const anyWindowLimited = held.windows.some(window => quotaWindowState(window) === 'limited')
   const account = held.state === 'limited' && !anyWindowLimited
   const state: QuotaState = account ? 'limited' : lead ? quotaWindowState(lead) : held.state
+  const hasUsage =
+    account
+    || held.windows.some(window => (window.usedPercent !== undefined && window.usedPercent > 0) || quotaWindowState(window) !== 'ok')
+  const expires = held.resetCredits && held.resetCredits.availableCount > 0 ? expiryWords(held.resetCredits.expiresAt, now) : undefined
+  const resetPasses: ResetPassView | undefined = held.resetCredits
+    ? { availableCount: held.resetCredits.availableCount, ...(expires ? { expires } : {}) }
+    : undefined
   return {
     state,
     windows: held.windows.map(window => windowView(window, now)),
     ...(lead ? { tightest: windowView(lead, now) } : {}),
     shown: lead && scoped ? markWindows(scoped, lead).map(window => windowView(window, now)) : [],
     account,
+    hasUsage,
+    ...(resetPasses ? { resetPasses } : {}),
     ...(held.account ? { who: held.account } : {}),
     facts: [
       ...(held.plan ? [PLANS[held.plan]] : []),
@@ -326,6 +370,27 @@ export function harnessLimits(quota: HarnessQuota | undefined, now: number, mode
         : []),
     ],
   }
+}
+
+/** 「可用重置卡 2 张」, with optional expiry for tooltips and screen readers. */
+export function passWords(passes: ResetPassView): string {
+  const count = COPY.passesAvailable(passes.availableCount)
+  return passes.expires ? `${count} · ${passes.expires}` : count
+}
+
+/** Summary line when a session's Harness is at a limit and has a reset pass to recover with. */
+export function exhaustedNoticeWords(harnessLabel: string, limits: HarnessLimits): string {
+  const blocked =
+    limits.windows.find(window => window.state === 'limited') ?? (limits.tightest?.state === 'limited' ? limits.tightest : undefined)
+  const headline = blocked
+    ? COPY.windowExhausted(harnessLabel, blocked.group ? `${blocked.group} · ${blocked.name}` : blocked.name)
+    : COPY.accountExhausted(harnessLabel)
+  const parts = [headline]
+  if (blocked?.reset) parts.push(blocked.reset)
+  if (limits.resetPasses && limits.resetPasses.availableCount > 0) {
+    parts.push(COPY.passesAvailable(limits.resetPasses.availableCount))
+  }
+  return parts.join(' · ')
 }
 
 /** 「已用 68%」, or the state's words for a limit without a figure. */

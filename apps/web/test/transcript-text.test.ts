@@ -2,11 +2,11 @@ import { readFileSync } from 'node:fs'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import { AnsiText, ShellLine } from '../src/conversation/CommandText.tsx'
+import { AnsiText, CommandHeading, compactCommandHeading, ShellLine } from '../src/conversation/CommandText.tsx'
 import { VisibleText } from '../src/components/VisibleText.tsx'
 import { hasAnsi, parseAnsi, stripAnsi } from '../src/conversation/ansi.ts'
 import { shellTokens } from '../src/conversation/shellTokens.ts'
-import { commandFolder } from '../src/conversation/commandView.ts'
+import { commandFolder, redirectedOutput } from '../src/conversation/commandView.ts'
 import { unwrapShell } from '../src/core/shellUnwrap.ts'
 import { DIAGRAM_THEMES, mermaidThemeVariables } from '../src/preview/diagramTheme.ts'
 
@@ -14,6 +14,29 @@ const ESC = '\u001b'
 const roles = (line: string) => shellTokens(line).map(token => `${token.role}:${token.text}`)
 
 describe('a command line in parts', () => {
+  it('accents the literal program in a heading and preserves its surroundings, including hidden-character markers', () => {
+    const heading = (command: string) => renderToStaticMarkup(createElement(CommandHeading, { command }))
+    const plain = (text: string) => renderToStaticMarkup(createElement(VisibleText, { text }))
+    const prefix = '  TMPDIR=/tmp CI=1 /usr/bin/'
+    const tail = ' --files | head -10 # x\u202Ey'
+    expect(heading(prefix + 'rg' + tail)).toBe(prefix + '<span class="command-program">rg</span>' + plain(tail))
+    for (const line of ['"$RUNNER" test', 'git\u200B status', 'CI=1', 'echo"$SUFFIX" arg']) expect(heading(line)).toBe(plain(line))
+  })
+
+  it('shortens only long literal assignments before an unambiguous program', () => {
+    const path = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+    const command = 'pnpm exec vitest run > web.log 2>&1'
+    for (const value of [`'${path}'`, `"${path}"`]) {
+      const prefix = `  TMPDIR=/tmp LATCH_BROWSER_PATH=${value}`
+      expect(compactCommandHeading(`${prefix} /usr/bin/${command}`)).toBe(`/usr/bin/${command}`)
+      for (const line of [prefix, `${prefix}; ${command}`, `${prefix}\n${command}`, `${prefix} "$RUNNER" test`])
+        expect(compactCommandHeading(line)).toBeUndefined()
+    }
+    for (const value of [`"${path}$NAME"`, `'${path}\u202e'`, `'${path}`])
+      expect(compactCommandHeading(`CHROME=${value} ${command}`)).toBeUndefined()
+    expect(compactCommandHeading(`CI=1 ${command}`)).toBeUndefined()
+  })
+
   it('joins back to the line exactly, whatever it holds', () => {
     for (const line of [
       "pwd; rg --files -g 'AGENTS.md' -g '!node_modules' /Users/me/work 2>/dev/null | head -50",
@@ -136,6 +159,37 @@ describe('the folder a command ran in', () => {
     expect(commandFolder('/Users/me/Latch/workspace/20261113-5699/apps/web', roots)).toBe('apps/web')
     expect(commandFolder('/Users/me/Desktop', roots)).toBe('/Users/me/Desktop')
     expect(commandFolder('/Users/me/a/very/deep/folder/that/goes/on', roots)).toBe('…/folder/that/goes/on')
+  })
+})
+
+describe('the output destination shown on a command row', () => {
+  it('recognizes a literal trailing redirection and the stream it affects', () => {
+    const run = "TMPDIR=/tmp LATCH_BROWSER_PATH='/Applications/Google Chrome.app' pnpm exec vitest run"
+    for (const tail of ['> /tmp/out.log 2>&1', '1>>/tmp/out.log 2>&1', '&>/tmp/out.log', '&>> /tmp/out.log', '2>/tmp/out.log 1>&2'])
+      expect(redirectedOutput(`${run} ${tail}`), tail).toEqual({ path: '/tmp/out.log', stream: 'both' })
+    expect(redirectedOutput('test-runner 1> "tmp/test output.log"')).toEqual({ path: 'tmp/test output.log', stream: 'stdout' })
+    expect(redirectedOutput("test-runner 2>> '错误 日志'")).toEqual({ path: '错误 日志', stream: 'stderr' })
+  })
+
+  it('leaves compounded, expanded and ambiguous text alone', () => {
+    for (const line of [
+      'echo "> /tmp/fake"',
+      'echo "unfinished > /tmp/fake',
+      'cmd # > /tmp/fake',
+      'a | b > b.log',
+      'a && b > b.log',
+      'cmd > a.log > b.log',
+      'cmd 2>&1 > b.log',
+      'cmd > b.log 1>&2',
+      'a\nb > b.log',
+      'cmd > "$DIR/log"',
+      'cmd > logs/*.txt',
+      'cmd > file; next',
+      'ENV=1 > file',
+      'cmd > $(guess)',
+      'cmd --arg > file # later',
+    ])
+      expect(redirectedOutput(line), line).toBeUndefined()
   })
 })
 

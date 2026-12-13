@@ -27,6 +27,10 @@
   --feature-accent: var(--feature-context);
 }
 
+.market-feature[data-preview='bridge'] {
+  --feature-accent: var(--feature-bridge, #7fc4cc);
+}
+
 .market-feature-content {
   width: min(100%, 230px);
   min-width: 0;
@@ -307,4 +311,63 @@
 
 .market-context-label strong {
   color: var(--feature-ink);
+}
+
+.market-bridge {
+  display: grid;
+  gap: 10px;
+}
+
+.market-bridge-bubble {
+  display: grid;
+  gap: 6px;
+  padding: 9px 11px;
+  border: 1px solid var(--feature-line);
+  border-radius: var(--feature-radius);
+  background: var(--feature-tile);
+}
+
+.market-bridge-bubble[data-dir='in'] {
+  width: 82%;
+  justify-self: start;
+}
+
+.market-bridge-bubble[data-dir='out'] {
+  width: 88%;
+  justify-self: end;
+  border-color: color-mix(in srgb, var(--feature-accent) 42%, var(--feature-line));
+}
+
+.market-bridge-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: var(--feature-small);
+}
+
+.market-bridge-mention {
+  color: var(--feature-accent);
+  font-weight: 600;
+}
+
+.market-bridge-mode {
+  padding: 1px 6px;
+  border-radius: var(--feature-radius);
+  background: color-mix(in srgb, var(--feature-accent) 18%, var(--feature-tile));
+  color: var(--feature-accent);
+  font-size: var(--feature-small);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.market-bridge-line {
+  display: block;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--feature-line);
+}
+
+.market-bridge-line[data-short] {
+  width: 66%;
 }

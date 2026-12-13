@@ -37,7 +37,8 @@
 .app-shell[data-terminal-dock] :is(.sidebar, .workbench-tablet-rail, .inspector-column) {
   grid-row-end: 4;
 }
-.app-shell[data-inspector='sheet'][data-terminal-dock] :is(.inspector-column, .inspector-resize) {
+.app-shell[data-inspector='sheet'][data-terminal-dock] :is(.inspector-column, .inspector-resize),
+.app-shell[data-terminal-dock] .inspector-column[data-leaving] {
   bottom: calc(var(--sp-8) + var(--dock-height));
 }
 .app-shell {
@@ -137,8 +138,29 @@
   font-size: var(--fs-meta);
   line-height: var(--lh-meta);
 }
+.project-browser-link {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-4);
+  padding: 0;
+  background: transparent;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.project-browser-link:hover,
+.project-browser-link:focus-visible {
+  color: var(--ink);
+}
 .sidebar-group-label + .session-group {
   margin-top: var(--sp-2);
+}
+/* The menu that arranges and orders the list, then the + that adds a project. */
+.sidebar-group-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
 }
 .shelf-lead {
   flex-shrink: 0;
@@ -154,13 +176,46 @@
   font-family: var(--font);
 }
 .sidebar .session-list {
-  padding-top: var(--sp-12);
+  --session-list-top: var(--sp-8);
+  padding-top: var(--session-list-top);
 }
 .sidebar .session-group {
   margin-top: var(--sp-12);
 }
+.sidebar .session-list > :is(.session-group, .sidebar-group-label):first-child {
+  margin-top: 0;
+}
 .sidebar .shelf-head {
   height: 30px;
+}
+/*
+ * While a shelf scrolls, its name stays at the top of the list until the next shelf pushes it off: no rule, no shadow.
+ * Once the list has scrolled past its top padding the names take the sidebar's own ground, so rows pass under them
+ * unseen; before that they paint nothing. A focused row never stops under the name.
+ */
+.sidebar .session-group {
+  --shelf-head-height: 30px;
+}
+.sidebar .session-group > .shelf-head {
+  position: sticky;
+  /* Sticky offsets count from inside the list's padding; the name sits at the list's visible top edge. */
+  top: calc(-1 * var(--session-list-top));
+  z-index: 1;
+}
+.sidebar .session-list[data-shelf-held] .session-group > .shelf-head {
+  background: var(--sidebar);
+}
+.sidebar .session-item-main {
+  scroll-margin-top: var(--shelf-head-height, 0px);
+}
+/* The arrow keys stop on a shelf's name as on a row: its focus ring goes round the whole head, inside its box. */
+.sidebar .session-group > .shelf-head:has(.shelf-toggle:focus-visible) {
+  border-radius: var(--r-6);
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.sidebar .session-group > .shelf-head .shelf-toggle:focus-visible {
+  outline: none;
 }
 .sidebar .shelf-toggle {
   font-size: var(--fs-ui);
@@ -169,6 +224,47 @@
 .sidebar .session-group > .ui-collapse {
   margin-left: var(--sp-12);
   border-left: 1px solid var(--line);
+}
+/*
+ * 展开显示 and 收起 under a shelf cut to its first sessions: a quiet row whose words start where the titles do (the row's
+ * padding, the 16px mark and the gap after it). The sessions past the cut open under the first ones as one fold.
+ */
+.sidebar .session-rest ul {
+  padding-top: 1px;
+}
+.sidebar .session-more {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-6);
+  width: 100%;
+  min-height: 28px;
+  margin-top: 1px;
+  padding: var(--sp-4) var(--sp-8) var(--sp-4) calc(var(--sp-8) + 16px + var(--sp-8));
+  border: 0;
+  border-radius: var(--r-8);
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: var(--fs-ui);
+  line-height: var(--lh-ui);
+  text-align: start;
+  scroll-margin-top: var(--shelf-head-height, 0px);
+  transition:
+    background-color var(--m-micro) var(--e-micro),
+    color var(--m-micro) var(--e-micro);
+}
+@media (hover: hover) {
+  .sidebar .session-more:hover {
+    background: var(--hover);
+    color: var(--ink-2);
+  }
+}
+.sidebar .session-more:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.sidebar .session-group[data-shelf='pinned'] {
+  --shelf-head-height: 24px;
 }
 .sidebar .session-group[data-shelf='pinned'] .shelf-head {
   height: 24px;
@@ -327,13 +423,14 @@
 .workbench-home-composer .composer-stack > .ui-collapse {
   margin-top: 0;
 }
-.workbench-home-composer .composer-stack > :is(.pending-submission, .ui-notice) {
+.workbench-home-composer .composer-stack > :is(.pending-submission, .ui-notice, .composer-notices) {
   margin-bottom: var(--sp-8);
 }
 .workbench-home-composer .composer {
   border-radius: var(--r-16);
   box-shadow: var(--work-card-shadow);
   padding-top: var(--sp-12);
+  --composer-notice-top: 0px;
 }
 /*
  * The start page asks over its input, in the question role (centred, 500): 「想在 〈项目〉 里做什么？」, the project's
@@ -603,6 +700,7 @@
   opacity: 0.45;
 }
 .session-overview-path {
+  display: flex;
   flex: 1;
   min-width: 0;
   overflow: hidden;
@@ -669,9 +767,13 @@
   margin-inline-start: auto;
   font-weight: 400;
 }
-.overview-agents-heading[aria-expanded='true'] > .ui-icon,
-.overview-agent-line[aria-expanded='true'] > .overview-agent-chevron {
+.overview-agents-heading > .ui-icon,
+.overview-agent-chevron {
+  transition: transform calc(var(--m-panel) * 0.7) var(--e-exit);
+}
+.overview-agents-heading[aria-expanded='true'] > .ui-icon {
   transform: rotate(90deg);
+  transition: transform var(--m-panel) var(--e-panel);
 }
 .overview-agent-line {
   display: grid;
@@ -686,8 +788,7 @@
 button.overview-agent-line {
   cursor: pointer;
 }
-button.overview-agent-line:hover,
-.overview-agent-line[aria-expanded='true'] {
+button.overview-agent-line:hover {
   background: var(--hover);
 }
 .overview-agent-name,
@@ -713,48 +814,11 @@ button.overview-agent-line:hover,
 .overview-agent-chevron {
   color: var(--muted);
 }
-.overview-agent-detail {
-  min-width: 0;
-  margin: var(--sp-4) var(--sp-4) var(--sp-8) var(--sp-12);
-  padding-inline-start: var(--sp-12);
-  border-inline-start: 1px solid var(--line);
-  font-size: var(--fs-caption);
-  overflow-wrap: anywhere;
-}
 @media (pointer: coarse) {
   .overview-agents-heading,
   .overview-agent-line {
     min-height: 44px;
   }
-}
-.overview-agent-detail p {
-  margin-block: var(--sp-4);
-}
-.overview-agent-detail > p,
-.overview-agent-detail > details p {
-  white-space: pre-wrap;
-}
-.overview-agent-detail summary {
-  padding-block: var(--sp-4);
-  color: var(--muted);
-  cursor: pointer;
-}
-.overview-agent-error {
-  color: var(--red);
-}
-.overview-agent-report {
-  max-height: 16rem;
-  overflow: auto;
-}
-.overview-agent-report > strong {
-  color: var(--muted);
-  font-weight: 500;
-}
-.overview-agent-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--sp-4);
-  padding-block: var(--sp-4);
 }
 .subagent-inspector {
   display: grid;
@@ -846,30 +910,15 @@ button.overview-agent-line:hover,
   font-size: var(--fs-caption);
   line-height: var(--lh-caption-para);
 }
-.subagent-inspector-section {
-  display: grid;
-  gap: var(--sp-6);
-  min-width: 0;
-  padding-block-start: var(--sp-10);
+.subagent-inspector-approval {
+  padding: var(--sp-8) var(--sp-12);
+  border-inline-start: 2px solid var(--amber);
+  background: var(--amber-soft);
+  border-radius: var(--r-6);
+}
+.subagent-inspector > .subagent-conversation {
+  padding-block-start: var(--sp-16);
   border-top: 1px solid var(--line);
-}
-.subagent-inspector-section > h5 {
-  margin: 0;
-  color: var(--muted);
-  font-size: var(--fs-caption);
-  line-height: var(--lh-caption);
-  font-weight: 500;
-}
-.subagent-inspector-steps {
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-2);
-  min-width: 0;
-}
-.subagent-inspector-section > .subagent-result {
-  margin-block-start: 0;
-  padding-block-start: 0;
-  border-top: 0;
 }
 .subagent-inspector-actions {
   display: flex;
@@ -1063,6 +1112,12 @@ button.overview-agent-line:hover,
   letter-spacing: var(--ls-work-title);
   font-weight: 600;
 }
+.workspace .topbar-title-line h1 > .topbar-title-text {
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
+  padding-block: var(--sp-2);
+}
 .workspace .topbar-title-button {
   font-size: inherit;
   font-weight: 600;
@@ -1132,6 +1187,7 @@ button.overview-agent-line:hover,
 /* Under the title, after its meta: the title keeps the head's whole width. */
 .workspace .topbar-title > .topbar-actions {
   align-self: center;
+  min-height: 28px;
   margin-inline-start: auto;
 }
 .workspace.is-new .topbar:has(.topbar-title:empty):not(:has(.ui-status-word, .connection-pill)) {
@@ -1144,7 +1200,7 @@ button.overview-agent-line:hover,
   padding-bottom: var(--sp-24);
 }
 .workspace .composer-stack {
-  gap: var(--sp-12);
+  --stack-gap: var(--sp-12);
 }
 .agent-chat-main > .topbar-frame {
   height: auto;
@@ -1530,6 +1586,7 @@ button.overview-agent-line:hover,
   }
   .workbench-home-composer .composer {
     padding-top: 0;
+    --composer-notice-top: var(--sp-12);
   }
   .workbench-home-composer .composer-stack {
     gap: 0;
@@ -1684,4 +1741,24 @@ button.overview-agent-line:hover,
   width: min(100%, var(--content-width));
   max-height: none;
   padding-inline: var(--gutter);
+}
+/* A worktree session's branch, on a second line under the title: the row grows to hold it. */
+.sidebar .session-item-main:has(.session-branch-line) {
+  height: auto;
+  min-height: max(var(--touch), calc(2 * var(--density-row) + var(--sp-10)));
+}
+.session-branch-line {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  padding-inline-start: var(--sp-24);
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.session-branch-line[data-removed] {
+  text-decoration: line-through;
 }

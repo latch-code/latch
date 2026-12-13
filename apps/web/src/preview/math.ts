@@ -6,6 +6,7 @@ interface MathTree {
 }
 /** Preserve code verbatim while accepting the common escaped TeX delimiters. */
 export function normalizeMathDelimiters(text: string): string {
+  if (!text.includes('\\(') && !text.includes('\\[')) return text
   let output = '',
     index = 0,
     fence = '',

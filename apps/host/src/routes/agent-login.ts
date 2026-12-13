@@ -24,7 +24,7 @@ import {
   type HarnessLoginTerminalResponse,
 } from '@latch-code/protocol'
 import { AppError } from '@latch-code/sdk'
-import { checkLogin, loginCheckAddsDate, loginTerminalScript } from '@latch-code/harness-acp'
+import { checkLogin, forgetObservedLogin, loginCheckAddsDate, loginTerminalScript } from '@latch-code/harness-acp'
 import { json, jsonBody, safeDecode } from '../http-util.ts'
 import type { TerminalService } from '../terminal/service.ts'
 import { CONFIG_BODY_LIMIT, type Caller, type DeviceCaller, type RouteContext, type RouteModule } from './registry.ts'
@@ -40,6 +40,8 @@ export interface AgentLoginDeps {
   openTerminal?: (script: string) => Promise<void>
   /** Latch's own terminals, where a login runs when the page asks for one. */
   terminals?: TerminalService
+  /** Called when an observed login state is cleared so connected clients receive a fresh snapshot. */
+  onLoginChanged?: () => void
 }
 
 const STATUS_TTL_MS = 30_000
@@ -145,11 +147,12 @@ export function createAgentLoginRoutes(context: RouteContext, deps: AgentLoginDe
     if (terminal) mayUseTerminal()
     let id: string
     let name: string
+    let record: AgentRecord | undefined
     let script: string | undefined
     let detail: { agentId: string; source?: 'harness' | 'service' }
     if ('harness' in target) {
       id = target.harness
-      const record = deps.record(id, caller)
+      record = deps.record(id, caller)
       name = record?.name ?? id
       script = record && loginTerminalScript(record, target.method, terminal ? { inLatch: true } : {})
       if (!script) throw new AppError(404, 'harness-no-login', 'Latch 不知道这个 Harness 的登录命令。')
@@ -160,6 +163,10 @@ export function createAgentLoginRoutes(context: RouteContext, deps: AgentLoginDe
       name = login.title
       script = serviceLoginScript(login, terminal !== undefined)
       detail = { agentId: id, source: 'service' }
+    }
+    const clearKnown = () => {
+      forget(id)
+      if (record && forgetObservedLogin(record)) deps.onLoginChanged?.()
     }
     await context.audit.append({ action: 'agent.login.opened', actor: context.actorOf(caller), target: id, stepup: 'none', detail })
     context.recheck(caller, 'run')
@@ -183,7 +190,7 @@ export function createAgentLoginRoutes(context: RouteContext, deps: AgentLoginDe
             // However it ended, what was known before is what the person just set out to change.
             onEnd() {
               discard()
-              forget(id)
+              clearKnown()
             },
           },
         )
@@ -191,7 +198,7 @@ export function createAgentLoginRoutes(context: RouteContext, deps: AgentLoginDe
           discard()
           throw error
         })
-      forget(id)
+      clearKnown()
       return { opened: true, terminal: opened }
     }
     await (deps.openTerminal ?? openInSystemTerminal)(script).catch((error: unknown) => {
@@ -199,7 +206,7 @@ export function createAgentLoginRoutes(context: RouteContext, deps: AgentLoginDe
       throw new AppError(502, 'terminal-open-failed', '没有打开终端。请自己在终端里运行这条命令。')
     })
     // What was known before is what the person is now changing.
-    forget(id)
+    clearKnown()
     return { opened: true }
   }
 
@@ -254,10 +261,10 @@ export function createAgentLoginRoutes(context: RouteContext, deps: AgentLoginDe
       const { fresh } = statusBody.parse(await jsonBody(req, CONFIG_BODY_LIMIT))
       const record = deps.record(id, caller)
       if (!record) throw new AppError(404, 'harness-not-found', '找不到这个 Harness。')
-      // A running harness's own report is current, and nothing runs for it, unless the program says what the report does
-      // not; then the newer of the two decides.
+      // A running harness's own live push is current, and nothing runs for it, unless the program says what the report
+      // does not; then the newer of the two decides. An observed verdict from a past session never skips a check.
       const reported = deps.login(id)?.reported
-      if (reported && !loginCheckAddsDate(record)) {
+      if (reported && !reported.observed && !loginCheckAddsDate(record)) {
         json(res, reported)
         return true
       }

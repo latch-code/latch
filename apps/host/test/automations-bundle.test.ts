@@ -5,7 +5,7 @@ import { pathToFileURL } from 'node:url'
 import { build } from 'esbuild'
 import { afterEach, expect, onTestFinished, test } from 'vitest'
 import type { Automation, AutomationDetail } from '@latch-code/protocol'
-import { FAKE_ACP_AGENT, startHostFixture } from '@latch-code/testkit'
+import { FAKE_ACP_AGENT, seedLegacyAgents, startHostFixture } from '@latch-code/testkit'
 import { hostBundleOptions } from '../scripts/host-bundle.ts'
 import type { TestHost } from './helpers/host.ts'
 
@@ -48,7 +48,8 @@ test('with an engine enabled, a production bundle keeps a 通用 automation on a
           // The runtime's event times and the Host's silence checks must use the same clock.
           clock: () => clock,
         }),
-      { dataDir, workspaceRoot },
+      // A 通用 an earlier version left behind, kept as an Agent the schedule can name; a restart keeps the file it wrote.
+      { dataDir, workspaceRoot, seed: seedLegacyAgents({ general: { instructions: '先说结论', skills: [] } }) },
     )
   const first = await launch()
   hosts.push(first)
@@ -63,6 +64,7 @@ test('with an engine enabled, a production bundle keeps a 通用 automation on a
     body: {
       requestId: randomUUID(),
       name: 'Daily',
+      customAgentId: 'general',
       prompt: 'Do it',
       schedule: { kind: 'daily', time: '09:00' },
       notify: false,

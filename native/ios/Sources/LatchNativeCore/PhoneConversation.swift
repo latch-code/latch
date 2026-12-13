@@ -31,6 +31,12 @@ public struct PhoneTurn: Equatable, Sendable, Identifiable {
     public let user: NativeJSON?
     public var replies: [NativeJSON]
 }
+
+public struct PhoneChatHistorySource: Equatable, Sendable, Identifiable {
+    public let id: String
+    public let turnId: String
+    public let excerpt: String
+}
 /** A local send only until the Host echoes this exact request in this session. */
 public struct PhoneSubmittingPrompt: Sendable {
     public let requestId: String
@@ -54,11 +60,35 @@ public struct PhoneSubmittingPrompt: Sendable {
     public var showsDraft: Bool { newTurn && awaitingEcho }
 }
 public enum PhoneWorkItem: Equatable, Sendable {
-    case tool(NativeJSON), thinking(NativeJSON), reads([NativeJSON])
+    /** `run`: consecutive finished steps as one counted row (`PhoneWorkRuns`). */
+    case tool(NativeJSON), thinking(NativeJSON), run([PhoneWorkItem])
 }
 public enum PhoneTurnBlock: Equatable, Sendable {
     case work(key: String, items: [PhoneWorkItem])
     case prose(NativeJSON), note(NativeJSON)
+    /** What the block shows, not where: a growing run keeps its key, and a row's own state stays with its message. */
+    public var key: String {
+        switch self {
+        case let .work(key, _): key
+        case let .prose(message): "prose:" + (message["id"].string ?? "")
+        case let .note(message): "note:" + (message["id"].string ?? "")
+        }
+    }
+}
+extension PhoneWorkItem {
+    /** A run is keyed by its first step, so it keeps its row, and whether it is open, as it grows. */
+    public var key: String {
+        switch self {
+        case let .tool(message): "tool:" + (message["id"].string ?? "")
+        case let .thinking(message): "thinking:" + (message["id"].string ?? "")
+        case let .run(items): "tool:" + (PhoneWorkRuns.tools(items).first?["id"].string ?? "")
+        }
+    }
+}
+/** A row with the identity it is drawn by. */
+public struct PhoneKeyed<Element>: Identifiable {
+    public let id: String
+    public let element: Element
 }
 public struct PhoneToolLabel: Equatable, Sendable {
     public let verb: String?
@@ -124,8 +154,122 @@ public struct PhoneApprovalGate: Equatable, Sendable {
     public var hidden = false
 }
 
+/**
+ * A detail's turns (`turns(rendered(detail))`) and model switches, rebuilt only when its committed messages change. A
+ * streaming delta shares the previous message array, so it only replaces the live reply at the end of the last turn and
+ * every settled turn keeps the same storage, which `TurnView`'s equality compares at once.
+ */
+public struct PhoneTranscriptTurns: Sendable {
+    public private(set) var turns: [PhoneTurn] = []
+    public private(set) var switches: [String: String] = [:]
+    /** Counts rebuilds of the settled turns; a streaming delta leaves it alone. */
+    public private(set) var settledGeneration = 0
+    private var messages: [NativeJSON] = []
+    private var earlier: [NativeJSON] = []
+    private var settled: [PhoneTurn] = []
+    public init() {}
+    /** `earlier`: messages loaded above a windowed detail (`PhoneEarlierMessages`), which join its first message. */
+    public mutating func update(_ detail: NativeJSON, earlier held: [NativeJSON] = []) {
+        let next = detail["messages"].array
+        let sameNext = Self.shared(next, messages) || Self.equalMessages(next, messages)
+        let sameHeld = Self.shared(held, earlier) || Self.equalMessages(held, earlier)
+        if !sameNext || !sameHeld {
+            let previousSettled = settled
+            messages = next; earlier = held
+            var rebuilt = PhoneConversation.turns(held.isEmpty ? next : held + next)
+            let common = min(previousSettled.count, rebuilt.count)
+            for index in 0..<common {
+                if previousSettled[index].id == rebuilt[index].id, previousSettled[index] == rebuilt[index] {
+                    // Keep the previous turn's backing `[NativeJSON]` buffer so SwiftUI `TurnView.==` short-circuits in O(1).
+                    rebuilt[index] = previousSettled[index]
+                }
+            }
+            settled = rebuilt
+            settledGeneration += 1
+            // The streamed reply has no model of its own, so it never moves a switch.
+            switches = PhoneConversation.switches(settled)
+        }
+        guard let live = PhoneConversation.liveMessage(detail, committed: messages) else { turns = settled; return }
+        var result = settled
+        if result.isEmpty { result.append(PhoneTurn(id: "lead:" + (live["id"].string ?? ""), user: nil, replies: [live])) }
+        else { result[result.count - 1].replies.append(live) }
+        turns = result
+    }
+    /** The same array storage: a delta that left the messages alone. */
+    private static func shared(_ a: [NativeJSON], _ b: [NativeJSON]) -> Bool {
+        guard a.count == b.count else { return false }
+        if a.isEmpty { return true }
+        return a.withUnsafeBufferPointer { first in b.withUnsafeBufferPointer { first.baseAddress == $0.baseAddress } }
+    }
+    /** Fast-path structural check so revalidation with identical decoded messages keeps turn storage intact. */
+    private static func equalMessages(_ a: [NativeJSON], _ b: [NativeJSON]) -> Bool {
+        guard a.count == b.count else { return false }
+        if a.isEmpty { return true }
+        // Check tail first: live commits almost always append or mutate the newest message.
+        guard a[a.count - 1] == b[b.count - 1], a[0] == b[0] else { return false }
+        return a == b
+    }
+}
+
 public enum PhoneConversation {
     public static func isLive(_ detail: NativeJSON) -> Bool { !(detail["liveText"].string ?? "").isEmpty || !(detail["liveReasoning"].string ?? "").isEmpty }
+    /**
+     * True when `after` differs from `before` only in fields a pure text/reasoning streaming delta changes (`liveText`,
+     * `liveReasoning`, `cursor`, `sync`, `lastOutputAt`, `summary.updatedAt`, `summary.live.lastEventAt/lastOutputAt`).
+     * Starting or ending live prose or reasoning, or changing messages, status, tools, approvals or plan, returns false.
+     */
+    public static func isBodyOnlyChange(from before: NativeJSON, to after: NativeJSON) -> Bool {
+        guard case let .object(a) = before, case let .object(b) = after else { return false }
+        let aId = a["summary"]?["id"].string, bId = b["summary"]?["id"].string
+        guard let aId, aId == bId else { return false }
+        guard a["sync"]?["instanceId"] == b["sync"]?["instanceId"] else { return false }
+        let aHasText = !(a["liveText"]?.string ?? "").isEmpty
+        let bHasText = !(b["liveText"]?.string ?? "").isEmpty
+        guard aHasText == bHasText else { return false }
+        let aHasReasoningKey = a["liveReasoning"] != nil && a["liveReasoning"] != .null
+        let bHasReasoningKey = b["liveReasoning"] != nil && b["liveReasoning"] != .null
+        let aHasReasoning = !(a["liveReasoning"]?.string ?? "").isEmpty
+        let bHasReasoning = !(b["liveReasoning"]?.string ?? "").isEmpty
+        guard aHasReasoningKey == bHasReasoningKey, aHasReasoning == bHasReasoning else { return false }
+        guard a["liveMessageId"] == b["liveMessageId"] else { return false }
+        guard aHasText || aHasReasoning else { return false }
+
+        let bodyKeys: Set<String> = ["liveText", "liveReasoning", "cursor", "sync", "lastOutputAt", "summary"]
+        for (key, lhs) in a where !bodyKeys.contains(key) {
+            guard let rhs = b[key] else { return false }
+            if key == "messages", case let .array(ma) = lhs, case let .array(mb) = rhs {
+                if ma.count != mb.count { return false }
+                let sameStorage = ma.isEmpty || ma.withUnsafeBufferPointer { p1 in
+                    mb.withUnsafeBufferPointer { p2 in p1.baseAddress == p2.baseAddress }
+                }
+                if !sameStorage && ma != mb { return false }
+            } else if lhs != rhs {
+                return false
+            }
+        }
+        for key in b.keys where !bodyKeys.contains(key) && a[key] == nil { return false }
+
+        guard case let .object(sa) = a["summary"], case let .object(sb) = b["summary"] else { return false }
+        let summaryBodyKeys: Set<String> = ["updatedAt", "live"]
+        for (key, lhs) in sa where !summaryBodyKeys.contains(key) {
+            if sb[key] != lhs { return false }
+        }
+        for key in sb.keys where !summaryBodyKeys.contains(key) && sa[key] == nil { return false }
+
+        switch (sa["live"], sb["live"]) {
+        case (nil, nil), (.null?, .null?), (nil, .null?), (.null?, nil):
+            return true
+        case let (.object(la)?, .object(lb)?):
+            let liveBodyKeys: Set<String> = ["lastEventAt", "lastOutputAt"]
+            for (key, lhs) in la where !liveBodyKeys.contains(key) {
+                if lb[key] != lhs { return false }
+            }
+            for key in lb.keys where !liveBodyKeys.contains(key) && la[key] == nil { return false }
+            return true
+        default:
+            return false
+        }
+    }
     /** ACP may announce a new run before its prompt is recorded. Earlier and imported turns stay settled. */
     public static func liveTurn(last: PhoneTurn?, running: Bool, summary: NativeJSON, submitting: PhoneSubmittingPrompt?) -> PhoneTurn? {
         guard running, let last, submitting?.showsDraft != true, last.user?["turn"]["endedAt"].string == nil, last.user?["imported"].bool != true else { return nil }
@@ -135,13 +279,29 @@ public enum PhoneConversation {
     /** Committed messages plus the streaming reply under the ID it will keep once committed. */
     public static func rendered(_ detail: NativeJSON) -> [NativeJSON] {
         var messages = detail["messages"].array
-        guard isLive(detail) else { return messages }
-        let id = detail["liveMessageId"].string ?? "live:" + (detail["summary"]["id"].string ?? "")
-        if messages.contains(where: { $0["id"].string == id }) { return messages }
-        var live: [String: NativeJSON] = ["id": .string(id), "role": .string("assistant"), "text": detail["liveText"]]
-        if !(detail["liveReasoning"].string ?? "").isEmpty { live["reasoning"] = detail["liveReasoning"] }
-        messages.append(.object(live))
+        if let live = liveMessage(detail, committed: messages) { messages.append(live) }
         return messages
+    }
+    /** The streaming reply as a message, unless the committed messages already hold it. */
+    static func liveMessage(_ detail: NativeJSON, committed messages: [NativeJSON]) -> NativeJSON? {
+        guard isLive(detail) else { return nil }
+        let id = detail["liveMessageId"].string ?? "live:" + (detail["summary"]["id"].string ?? "")
+        if messages.contains(where: { $0["id"].string == id }) { return nil }
+        var live: [String: NativeJSON] = ["id": .string(id), "role": .string("assistant"), "text": detail["liveText"], "state": .string("streaming")]
+        if !(detail["liveReasoning"].string ?? "").isEmpty { live["reasoning"] = detail["liveReasoning"] }
+        if detail["liveReasoningStartedAt"] != .null { live["reasoningStartedAt"] = detail["liveReasoningStartedAt"] }
+        if detail["liveReasoningMs"] != .null { live["reasoningMs"] = detail["liveReasoningMs"] }
+        return .object(live)
+    }
+    /**
+     * A detail the phone did not read whole: how many earlier messages it leaves out, of how many in all. `start` is 0
+     * when only fields or a message were shortened. Nil for a whole detail, or for a window whose counts do not add up.
+     */
+    public static func messageWindow(_ detail: NativeJSON) -> (start: Int, total: Int)? {
+        let window = detail["messageWindow"]
+        guard window != .null, let start = window["start"].integer, let total = window["total"].integer,
+              start <= total, Int(total) - Int(start) == detail["messages"].array.count else { return nil }
+        return (Int(start), Int(total))
     }
     public static func turns(_ messages: [NativeJSON]) -> [PhoneTurn] {
         var result: [PhoneTurn] = []
@@ -152,6 +312,40 @@ public enum PhoneConversation {
             else { result[result.count - 1].replies.append(message) }
         }
         return result
+    }
+    private static let chatHistoryTools: Set<String> = [
+        "search_own_chat", "mcp__latch-browser__search_own_chat", "latch-browser.search_own_chat", "latch-browser: search_own_chat"
+    ]
+    /** Only excerpts verified against an earlier visible user or assistant message in this session. */
+    public static func historySources(_ turns: [PhoneTurn], session: String) -> [String: [PhoneChatHistorySource]] {
+        var visible = [String: (turnId: String, role: String, text: String)]()
+        var sources = [String: [PhoneChatHistorySource]]()
+        for turn in turns {
+            var used = Set<String>()
+            for row in turn.replies {
+                guard row["role"].string == "tool", row["state"].string == "completed",
+                      let tool = row["toolName"].string, chatHistoryTools.contains(tool),
+                      let output = row["tool"]["output"].string ?? row["text"].string, output.utf8.count <= 32_768,
+                      let decoded = try? NativeJSON.decode(Data(output.utf8)),
+                      decoded["source"].string == "Current personal chat: historical material",
+                      decoded["sessionId"].string == session else { continue }
+                for match in decoded["matches"].array.prefix(8) {
+                    guard let id = match["messageId"].string, !id.isEmpty, id.utf16.count <= 256,
+                          let source = visible[id], match["role"].string == source.role,
+                          let excerpt = match["excerpt"].string, excerpt.utf16.count <= 480,
+                          !excerpt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                          source.text.range(of: excerpt, options: .literal) != nil,
+                          used.insert(id).inserted else { continue }
+                    sources[turn.id, default: []].append(PhoneChatHistorySource(id: id, turnId: source.turnId, excerpt: excerpt))
+                }
+            }
+            for message in [turn.user].compactMap({ $0 }) + turn.replies {
+                guard let id = message["id"].string, let role = message["role"].string,
+                      role == "user" || role == "assistant", let text = message["text"].string else { continue }
+                visible[id] = (turn.id, role, text)
+            }
+        }
+        return sources
     }
     public static func toolKind(_ message: NativeJSON) -> String {
         if let kind = message["tool"]["kind"].string { return kind }
@@ -166,31 +360,22 @@ public enum PhoneConversation {
         return "other"
     }
     private static func isQuestion(_ message: NativeJSON) -> Bool { message["toolName"].string == "ask_user" }
-    private static func plainRead(_ message: NativeJSON) -> Bool { message["state"].string == "completed" && toolKind(message) == "read" && message["tool"]["decision"] == .null }
-    private static func joinReads(_ items: [PhoneWorkItem]) -> [PhoneWorkItem] {
-        var result: [PhoneWorkItem] = [], reads: [NativeJSON] = []
-        func flush() {
-            if reads.count > 1 { result.append(.reads(reads)) } else if let only = reads.first { result.append(.tool(only)) }
-            reads = []
-        }
-        for item in items {
-            if case let .tool(message) = item, plainRead(message) { reads.append(message) } else { flush(); result.append(item) }
-        }
-        flush()
-        return result
-    }
-    /** A settled turn joins its consecutive reads; a live one keeps each on its own row, so rows do not jump as they finish. */
+    /**
+     * Each block's finished steps joined into runs, live as settled (`PhoneWorkRuns`). In a running turn the last reply,
+     * a thought whose answer has not begun, is still streaming and stays out of a run until it settles.
+     */
     public static func blocks(_ turn: PhoneTurn, settled: Bool) -> [PhoneTurnBlock] {
         var blocks: [PhoneTurnBlock] = [], work: [PhoneWorkItem] = []
-        func key(_ item: PhoneWorkItem) -> String {
-            switch item {
-            case let .tool(message), let .thinking(message): return message["id"].string ?? ""
-            case let .reads(messages): return messages.first?["id"].string ?? ""
-            }
-        }
+        let last = turn.replies.last
+        let liveId = !settled && last?["role"].string == "assistant" ? last?["id"].string : nil
         func flush() {
             guard let first = work.first else { return }
-            blocks.append(.work(key: "work:" + key(first), items: settled ? joinReads(work) : work)); work = []
+            let id: String
+            switch first {
+            case let .tool(message), let .thinking(message): id = message["id"].string ?? ""
+            case .run: id = ""
+            }
+            blocks.append(.work(key: "work:" + id, items: PhoneWorkRuns.join(work, liveId: liveId))); work = []
         }
         for message in turn.replies {
             let role = message["role"].string
@@ -204,6 +389,21 @@ public enum PhoneConversation {
         }
         flush()
         return blocks
+    }
+    /**
+     * Rows identified by what they show. A missing or repeated key falls back to its place, so every id stays unique:
+     * SwiftUI would otherwise drop rows or move one row's state onto another.
+     */
+    public static func keyed<Element>(_ elements: [Element], key: (Element) -> String) -> [PhoneKeyed<Element>] {
+        var seen = Set<String>()
+        return elements.enumerated().map { offset, element in
+            var id = key(element)
+            if id.isEmpty || id.hasSuffix(":") || !seen.insert(id).inserted {
+                id += "#\(offset)"
+                seen.insert(id)
+            }
+            return PhoneKeyed(id: id, element: element)
+        }
     }
     public static func turnText(_ turn: PhoneTurn) -> String {
         turn.replies.filter { $0["role"].string == "assistant" && !($0["text"].string ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -366,7 +566,9 @@ public enum PhoneConversation {
         let kind = toolKind(message), verb = verbs[kind]
         var object: String?, mono = true
         switch kind {
-        case "execute": object = argument(tool["input"], ["command", "cmd"])
+        case "execute":
+            // Only a command the call reported is run: a title alone is shown by itself below, as the web does.
+            if reportedCommand(tool).command != nil { object = commandInfo(message)?.firstLine }
         case "read", "edit", "delete", "move":
             object = (tool["locations"].array.first?.string ?? argument(tool["input"], ["path", "file", "file_path", "filePath"])).map(basename); mono = false
         case "search": object = argument(tool["input"], ["query", "pattern", "q"])
@@ -374,6 +576,13 @@ public enum PhoneConversation {
         default: break
         }
         if let object, let verb { return PhoneToolLabel(verb: verb, object: object, mono: mono) }
+        // Codex execute tools may report structured `actions` (`[{ type, path, query, command }]`) without a flat command.
+        if let firstAction = tool["actions"].array.first {
+            let actionType = firstAction["type"].string ?? ""
+            if actionType == "read", let path = firstAction["path"].string { return PhoneToolLabel(verb: "读取", object: basename(path), mono: false) }
+            if actionType == "search", let q = firstAction["query"].string { return PhoneToolLabel(verb: "搜索", object: q, mono: true) }
+            if actionType == "list_files", let path = firstAction["path"].string { return PhoneToolLabel(verb: "列出", object: basename(path), mono: false) }
+        }
         if let title = tool["title"].string, title != message["toolName"].string { return PhoneToolLabel(verb: nil, object: title, mono: false) }
         if let name = message["toolName"].string { return PhoneToolLabel(verb: nil, object: name, mono: true) }
         return PhoneToolLabel(verb: nil, object: "工具调用", mono: false)
@@ -403,12 +612,51 @@ public enum PhoneConversation {
         if result.last == "" { result.removeLast() }
         return result
     }
+    private final class DiffCacheEntry: NSObject {
+        let old: String
+        let new: String
+        let requireComplete: Bool
+        let lines: [PhoneDiffLine]
+        init(old: String, new: String, requireComplete: Bool, lines: [PhoneDiffLine]) {
+            self.old = old; self.new = new; self.requireComplete = requireComplete; self.lines = lines
+        }
+    }
+    private final class DiffCacheStore: @unchecked Sendable {
+        let cache: NSCache<NSString, DiffCacheEntry> = {
+            let value = NSCache<NSString, DiffCacheEntry>()
+            value.countLimit = 256
+            return value
+        }()
+    }
+    private static let diffCache = DiffCacheStore()
     /** Line diff. Above a million LCS cells the changed middle reads as a full replacement, as the desktop draws it. */
     public static func diffLines(old: String?, new: String) -> [PhoneDiffLine] {
         lineDiff(old: old, new: new, requireComplete: false) ?? []
     }
+    /** Pre-warms `diffCache` off the main thread for every edit diff in a turn so `TurnView` renders without LCS stalls. */
+    public static func warmDiffs(for turn: PhoneTurn) {
+        for message in turn.replies where message["role"].string == "tool" {
+            for diff in applied(message) where diff["path"].string != nil {
+                _ = lineDiff(old: diff["oldText"].string, new: diff["newText"].string ?? "", requireComplete: false)
+            }
+        }
+    }
     private static func lineDiff(old: String?, new: String, requireComplete: Bool) -> [PhoneDiffLine]? {
-        let a = lines(old ?? ""), b = lines(new)
+        let oldText = old ?? ""
+        var hasher = Hasher()
+        hasher.combine(requireComplete)
+        hasher.combine(oldText.utf8.count)
+        hasher.combine(new.utf8.count)
+        hasher.combine(oldText)
+        hasher.combine(new)
+        let cacheKey = "\(requireComplete ? 1 : 0):\(oldText.utf8.count):\(new.utf8.count):\(hasher.finalize())" as NSString
+        if let hit = diffCache.cache.object(forKey: cacheKey),
+           hit.requireComplete == requireComplete,
+           hit.old.utf8.elementsEqual(oldText.utf8),
+           hit.new.utf8.elementsEqual(new.utf8) {
+            return hit.lines
+        }
+        let a = lines(oldText), b = lines(new)
         var start = 0
         while start < a.count, start < b.count, a[start] == b[start] { start += 1 }
         var endA = a.count, endB = b.count
@@ -438,6 +686,9 @@ public enum PhoneConversation {
             result += midA[i...].map { PhoneDiffLine(kind: .remove, text: $0) } + midB[j...].map { PhoneDiffLine(kind: .add, text: $0) }
         }
         result += a[endA...].map { PhoneDiffLine(kind: .context, text: $0) }
+        if oldText.utf8.count + new.utf8.count <= 262_144 {
+            diffCache.cache.setObject(DiffCacheEntry(old: oldText, new: new, requireComplete: requireComplete, lines: result), forKey: cacheKey)
+        }
         return result
     }
     /** An explicit empty old side is a new file. Missing or clipped sides cannot support a comparative preview. */
@@ -604,7 +855,12 @@ public enum PhoneConversation {
     /** The text with each hidden character drawn as `\u{XXXX}`, as the web marks them. */
     public static func visible(_ text: String) -> String { visible(text, preservingLayout: true) }
     public static func visible(_ text: String, preservingLayout: Bool) -> String {
+        let needsEscape = text.unicodeScalars.contains { scalar in
+            hidden(scalar) || (!preservingLayout && (scalar == "\n" || scalar == "\t" || scalar == "\r"))
+        }
+        guard needsEscape else { return text }
         var result = ""
+        result.reserveCapacity(text.utf8.count)
         for scalar in text.unicodeScalars {
             let layoutControl = !preservingLayout && (scalar == "\n" || scalar == "\t" || scalar == "\r")
             if hidden(scalar) || layoutControl { result += "\\u{" + String(scalar.value, radix: 16, uppercase: true) + "}" } else { result.unicodeScalars.append(scalar) }
@@ -682,22 +938,46 @@ public enum PhoneConversation {
         if !canRun { return "这台手机不能发送消息" }
         return nil
     }
-    /** Latch's word for each tier of a Harness's modes, as the web menu titles them. */
+    /** Latch's word for each tier of a Harness's modes, which titles a row only where the Harness has no name of its own. */
     public static let tierTitles = ["plan": "只看不改", "ask": "先问你", "rule": "按规则放行", "model": "由模型判断", "never": "不再询问"]
-    /** Harness, a 权限 away from the default, branch, and usage from half the context up. */
-    public static func subtitle(_ detail: NativeJSON, engine: String) -> (parts: [String], neverAsks: Bool) {
+    /** A mode the Harness reports that Latch's profile of it does not know: counted as the widest. */
+    public static let unclassifiedWord = "未归类"
+    /** What Latch hands the program for a mode it implements itself (`ModeTier.sets`), as the web says it. */
+    public static func modeSets(_ sets: String) -> String { "Latch 设置 " + sets }
+    /**
+     * A mode's title, as the web's `modeTitle`: the Harness's own name for it, the one it reported (a name that only
+     * repeats the ID says nothing) or else the one its profile writes. A mode Latch implements itself (`sets`) has no
+     * native name, so it keeps the tier's title.
+     */
+    public static func modeTitle(_ value: String, reported: String?, tier: NativeJSON) -> String {
+        let title = tier["name"].string, word = tier["tier"].string.flatMap { tierTitles[$0] }
+        if tier["sets"].string != nil { return title ?? word ?? value }
+        if let reported, reported != value { return reported }
+        return title ?? word ?? reported ?? value
+    }
+    /**
+     * Harness, a 权限 away from the default, branch, and usage from half the context up. `neverAsks`: that 权限 part is
+     * one that may not ask, so the header draws it in amber; it is always the last part appended before the branch.
+     */
+    public static func subtitle(_ detail: NativeJSON, engine: String) -> (parts: [String], neverAsks: Bool, amber: String?) {
         let summary = detail["summary"], permission = detail["permission"]
-        var parts = [engine], neverAsks = false
+        var parts = [engine], neverAsks = false, amber: String?
         let level = permission["level"].string ?? summary["level"].string
         if level == "L3" {
             let mode = detail["config"].array.first { $0["category"].string == "mode" }
             if let mode, let current = mode["currentValue"].string {
                 let tier = permission["modeTiers"][current]["tier"].string
                 let standing = permission["defaultMode"].string ?? permission["expectedMode"].string
-                if tier == "never" { neverAsks = true; parts.append(tierTitles["never"]!) }
-                else if current != standing {
-                    parts.append(tier.flatMap { tierTitles[$0] } ?? mode["options"].array.first { $0["value"].string == current }?["name"].string ?? current)
+                let known = permission["knownModes"].array.compactMap { $0.string }
+                let stray = permission["knownModes"] != .null && !known.contains(current)
+                let title = modeTitle(current, reported: mode["options"].array.first { $0["value"].string == current }?["name"].string,
+                    tier: permission["modeTiers"][current])
+                if tier == "never" || stray {
+                    neverAsks = true
+                    amber = stray ? title + " · " + unclassifiedWord : title
+                    parts.append(amber!)
                 }
+                else if current != standing { parts.append(title) }
             } else if permission["approvals"].string == "none" { parts.append("由 " + engine + " 决定") }
             else if permission != .null, permission["readback"].string != "mode" { parts.append("权限无法确认") }
         }
@@ -706,7 +986,7 @@ public enum PhoneConversation {
             let percent = Int((Double(used) / Double(size) * 100).rounded())
             if percent >= 50 { parts.append("\(percent)%") }
         }
-        return (parts, neverAsks)
+        return (parts, neverAsks, amber)
     }
     /** The line drawn above a turn whose prompt began a new context. */
     public static func divider(_ turn: PhoneTurn) -> String? { turn.user?["freshContext"].bool == true ? "清空了上下文" : nil }
@@ -749,5 +1029,464 @@ public enum PhoneConversation {
             thinking = nextThinking ?? (modelChanged ? nil : thinking)
         }
         return result
+    }
+
+    // MARK: - Plan Mode, Thinking Sections, Shell Command & ANSI
+
+    /** One checklist step from `TaskDetail.plan`. */
+    public static func plan(_ detail: NativeJSON) -> [PhonePlanEntry] {
+        detail["plan"].array.enumerated().compactMap { index, entry in
+            guard let content = entry["content"].string, !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            let status = PhonePlanEntry.Status(rawValue: entry["status"].string ?? "") ?? .pending
+            return PhonePlanEntry(id: "\(index):\(content.prefix(64))", content: content, status: status,
+                priority: entry["priority"].string, note: entry["note"].string)
+        }
+    }
+
+    public static func planProgress(_ plan: [PhonePlanEntry]) -> (done: Int, total: Int, current: PhonePlanEntry?) {
+        let done = plan.filter { $0.status == .completed || $0.status == .skipped }.count
+        let current = plan.first { $0.status == .inProgress }
+        return (done, plan.count, current)
+    }
+
+    /** Plan markdown carried on an `ExitPlanMode` / plan approval request. */
+    public static func approvalPlan(_ approval: NativeJSON) -> String? {
+        let text = approval["plan"].string ?? approval["tool"]["plan"].string
+        guard let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return text
+    }
+
+    /**
+     * Splits model reasoning into titled sections (e.g. Codex's `**Checking relay latency**` headers), matching web's
+     * `reasoningSections`.
+     */
+    public static func reasoningSections(_ text: String, streaming: Bool = false) -> [PhoneReasoningSection] {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        let lines = trimmed.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
+        var sections: [PhoneReasoningSection] = []
+        var currentTitle: String? = nil
+        var bodyLines: [String] = []
+        func flush() {
+            let body = bodyLines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+            if currentTitle != nil || !body.isEmpty {
+                sections.append(PhoneReasoningSection(id: "\(sections.count)", title: currentTitle, body: body))
+            }
+            bodyLines = []
+        }
+        for line in lines {
+            let clean = line.trimmingCharacters(in: .whitespaces)
+            if clean.hasPrefix("**"), clean.hasSuffix("**"), clean.count > 4 {
+                let inner = String(clean.dropFirst(2).dropLast(2)).trimmingCharacters(in: .whitespaces)
+                if !inner.isEmpty && !inner.contains("**") && inner.count <= 140 {
+                    flush()
+                    currentTitle = inner
+                    continue
+                }
+            }
+            if streaming, currentTitle == nil, clean.hasPrefix("**"), !clean.dropFirst(2).contains("**"), clean.count > 4, clean.count <= 140 {
+                let inner = String(clean.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+                if !inner.isEmpty {
+                    flush()
+                    currentTitle = inner
+                    continue
+                }
+            }
+            bodyLines.append(line)
+        }
+        flush()
+        return sections
+    }
+
+    /** Unwraps a single outer shell wrapper (`/bin/zsh -lc "..."`, `bash -c '...'`, `sh -c '...'`) for clean display. */
+    public static func unwrapShell(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let range = trimmed.range(of: #"^(?:/usr/bin/env\s+)?(?:/bin/|/usr/bin/)?(?:zsh|bash|sh)\s+-(?:l?c|cl)\s+"#, options: .regularExpression) else {
+            return trimmed
+        }
+        let rest = String(trimmed[range.upperBound...])
+        guard rest.count >= 2, let first = rest.first, (first == "'" || first == "\""), rest.last == first else {
+            return trimmed
+        }
+        let inner = String(rest.dropFirst().dropLast())
+        if first == "'" {
+            return inner.replacingOccurrences(of: "'\\''", with: "'")
+        }
+        var out = ""
+        var i = inner.startIndex
+        while i < inner.endIndex {
+            let ch = inner[i]
+            if ch == "\\" {
+                let next = inner.index(after: i)
+                if next < inner.endIndex, ["\"", "\\", "$", "`", "\n"].contains(inner[next]) {
+                    out.append(inner[next]); i = inner.index(after: next); continue
+                }
+            }
+            out.append(ch); i = inner.index(after: i)
+        }
+        return out
+    }
+
+    /** Full command metadata for an `execute` tool step, preserving multiline commands, cwd, exit code and duration. */
+    public static func commandInfo(_ message: NativeJSON, scope: PhoneFileScope = PhoneFileScope()) -> PhoneCommandInfo? {
+        guard toolKind(message) == "execute" else { return nil }
+        let tool = message["tool"], reported = reportedCommand(tool)
+        let title = tool["title"].string.flatMap { !$0.isEmpty && $0 != message["toolName"].string ? $0 : nil }
+        guard let raw = reported.command ?? title else { return nil }
+        let unwrapped = unwrapShell(raw)
+        let firstLine = unwrapped
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .components(separatedBy: "\n")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .first(where: { !$0.isEmpty && !$0.hasPrefix("#") }) ?? unwrapped
+        let compactFirst = firstLine.count > 160 ? String(firstLine.prefix(160)) + "…" : firstLine
+        let folder = reported.cwd.map { shortenFolder($0, scope: scope) }
+        let exitCode: Int? = {
+            if case let .number(value) = tool["exitCode"], value.isFinite, value.rounded() == value { return Int(value) }
+            return nil
+        }()
+        let durationMs: UInt64? = {
+            if let started = PhoneTime.parse(message["startedAt"]), let done = PhoneTime.parse(message["completedAt"]) {
+                let delta = done.timeIntervalSince(started)
+                if delta >= 0 { return UInt64((delta * 1000).rounded()) }
+            }
+            return nil
+        }()
+        return PhoneCommandInfo(rawCommand: raw, command: unwrapped, firstLine: compactFirst, cwd: folder, exitCode: exitCode, durationMs: durationMs)
+    }
+
+    /** The command and folder a call's input reports, on any number of lines. */
+    private static func reportedCommand(_ tool: NativeJSON) -> (command: String?, cwd: String?) {
+        guard let text = tool["input"].string, text.utf8.count <= 65_536,
+              let parsed = try? NativeJSON.decode(Data(text.utf8)), case .object = parsed else { return (nil, nil) }
+        let command = ["command", "cmd"].lazy.compactMap { parsed[$0].string }
+            .first { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        let cwd = ["cwd", "workdir", "directory"].lazy.compactMap { parsed[$0].string }
+            .first { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !$0.contains("\n") }
+        return (command, cwd)
+    }
+
+    private static func shortenFolder(_ cwd: String, scope: PhoneFileScope) -> String {
+        var cleaned = cwd.trimmingCharacters(in: .whitespacesAndNewlines)
+        while cleaned.count > 1 && cleaned.hasSuffix("/") { cleaned.removeLast() }
+        let parts = cleaned.split(separator: "/")
+        if parts.count > 4 { return "…/" + parts.suffix(3).joined(separator: "/") }
+        return cleaned
+    }
+}
+
+public struct PhonePlanEntry: Identifiable, Equatable, Sendable {
+    public enum Status: String, Equatable, Sendable {
+        case pending, inProgress = "in_progress", completed, skipped, failed
+    }
+    public let id: String
+    public let content: String
+    public let status: Status
+    public let priority: String?
+    public let note: String?
+}
+
+public struct PhoneReasoningSection: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let title: String?
+    public let body: String
+}
+
+public struct PhoneCommandInfo: Equatable, Sendable {
+    public let rawCommand: String
+    public let command: String
+    public let firstLine: String
+    public let cwd: String?
+    public let exitCode: Int?
+    public let durationMs: UInt64?
+}
+
+public enum PhoneAnsiColor: Equatable, Sendable { case red, green, yellow, blue, magenta, cyan, grey }
+
+public struct PhoneAnsiSegment: Equatable, Sendable {
+    public var text: String
+    public var color: PhoneAnsiColor?
+    public var bold: Bool
+    public var dim: Bool
+    public init(text: String, color: PhoneAnsiColor? = nil, bold: Bool = false, dim: Bool = false) {
+        self.text = text; self.color = color; self.bold = bold; self.dim = dim
+    }
+}
+
+/** Terminal escape cleaner and SGR parser matching web's `ansi.ts`. */
+public enum PhoneAnsi {
+    private static let basic: [PhoneAnsiColor?] = [.grey, .red, .green, .yellow, .blue, .magenta, .cyan, nil]
+
+    public static func hasEscapes(_ text: String) -> Bool {
+        text.utf8.contains(0x1B) || text.utf8.contains(0x9B) || text.utf8.contains(0x0D)
+    }
+
+    /** Resolves bare `\r` progress-bar overwrites on each line while normalizing `\r\n` to `\n`. */
+    private static func lastWrite(_ text: String) -> String {
+        guard text.utf8.contains(0x0D) else { return text }
+        let normalized = text.replacingOccurrences(of: "\r\n", with: "\n")
+        guard normalized.utf8.contains(0x0D) else { return normalized }
+        return normalized.components(separatedBy: "\n").map { line in
+            guard line.utf8.contains(0x0D) else { return line }
+            let parts = line.components(separatedBy: "\r")
+            return parts.last(where: { !$0.isEmpty }) ?? ""
+        }.joined(separator: "\n")
+    }
+
+    public static func strip(_ text: String) -> String {
+        guard hasEscapes(text) else { return text }
+        return parse(text).map(\.text).joined()
+    }
+
+    public static func parse(_ text: String) -> [PhoneAnsiSegment] {
+        let source = lastWrite(text)
+        guard source.utf8.contains(0x1B) || source.utf8.contains(0x9B) else {
+            return source.isEmpty ? [] : [PhoneAnsiSegment(text: source)]
+        }
+        var segments: [PhoneAnsiSegment] = []
+        var color: PhoneAnsiColor? = nil
+        var bold = false
+        var dim = false
+        func push(_ part: Substring) {
+            guard !part.isEmpty else { return }
+            let str = String(part)
+            if var last = segments.last, last.color == color, last.bold == bold, last.dim == dim {
+                last.text += str
+                segments[segments.count - 1] = last
+            } else {
+                segments.append(PhoneAnsiSegment(text: str, color: color, bold: bold, dim: dim))
+            }
+        }
+        var index = source.startIndex
+        var runStart = index
+        while index < source.endIndex {
+            let ch = source[index]
+            if ch == "\u{1B}" || ch == "\u{9B}" {
+                push(source[runStart..<index])
+                let next = source.index(after: index)
+                if ch == "\u{1B}", next < source.endIndex {
+                    let intro = source[next]
+                    if intro == "[" {
+                        // CSI sequence: parameters (0x30-0x3F), intermediates (0x20-0x2F), final (0x40-0x7E)
+                        var cursor = source.index(after: next)
+                        let paramStart = cursor
+                        while cursor < source.endIndex, let ascii = source[cursor].asciiValue, ascii >= 0x30 && ascii <= 0x3F {
+                            cursor = source.index(after: cursor)
+                        }
+                        let paramEnd = cursor
+                        while cursor < source.endIndex, let ascii = source[cursor].asciiValue, ascii >= 0x20 && ascii <= 0x2F {
+                            cursor = source.index(after: cursor)
+                        }
+                        if cursor < source.endIndex {
+                            let finalChar = source[cursor]
+                            let hasIntermediates = paramEnd != cursor
+                            if finalChar == "m", !hasIntermediates {
+                                applySGR(source[paramStart..<paramEnd], color: &color, bold: &bold, dim: &dim)
+                            }
+                            index = source.index(after: cursor)
+                            runStart = index
+                            continue
+                        }
+                    } else if intro == "]" {
+                        // OSC sequence terminated by BEL (\u{07}) or ST (ESC \)
+                        var cursor = source.index(after: next)
+                        while cursor < source.endIndex {
+                            if source[cursor] == "\u{07}" { cursor = source.index(after: cursor); break }
+                            if source[cursor] == "\u{1B}" {
+                                let afterEsc = source.index(after: cursor)
+                                if afterEsc < source.endIndex && source[afterEsc] == "\\" {
+                                    cursor = source.index(after: afterEsc); break
+                                }
+                            }
+                            cursor = source.index(after: cursor)
+                        }
+                        index = cursor
+                        runStart = index
+                        continue
+                    } else {
+                        // Single-byte ESC sequence (e.g. ESC ( B)
+                        index = source.index(after: next)
+                        runStart = index
+                        continue
+                    }
+                } else if ch == "\u{9B}" {
+                    var cursor = next
+                    let paramStart = cursor
+                    while cursor < source.endIndex, let ascii = source[cursor].asciiValue, ascii >= 0x30 && ascii <= 0x3F {
+                        cursor = source.index(after: cursor)
+                    }
+                    let paramEnd = cursor
+                    if cursor < source.endIndex {
+                        if source[cursor] == "m" { applySGR(source[paramStart..<paramEnd], color: &color, bold: &bold, dim: &dim) }
+                        index = source.index(after: cursor)
+                        runStart = index
+                        continue
+                    }
+                }
+                index = next
+                runStart = index
+                continue
+            }
+            index = source.index(after: index)
+        }
+        push(source[runStart..<source.endIndex])
+        return segments
+    }
+
+    private static func applySGR(_ params: Substring, color: inout PhoneAnsiColor?, bold: inout Bool, dim: inout Bool) {
+        let raw = params.isEmpty ? ["0"] : params.split(separator: ";", omittingEmptySubsequences: false).map { $0.isEmpty ? "0" : String($0) }
+        let codes = raw.compactMap(Int.init)
+        var i = 0
+        while i < codes.count {
+            let code = codes[i]
+            switch code {
+            case 0: color = nil; bold = false; dim = false
+            case 1: bold = true
+            case 2: dim = true
+            case 22: bold = false; dim = false
+            case 30...37, 90...97: color = basic[code % 10]
+            case 39: color = nil
+            case 38, 48:
+                let mode = i + 1 < codes.count ? codes[i + 1] : 0
+                if code == 38, mode == 5, i + 2 < codes.count {
+                    let n = codes[i + 2]
+                    color = (0..<16).contains(n) ? basic[n % 8] : nil
+                } else if code == 38 {
+                    color = nil
+                }
+                i += mode == 5 ? 2 : mode == 2 ? 4 : 0
+            default: break
+            }
+            i += 1
+        }
+    }
+}
+
+public enum PhoneShellRole: Equatable, Sendable { case command, flag, string, path, variable, `operator`, comment, plain }
+
+public struct PhoneShellToken: Equatable, Sendable {
+    public var text: String
+    public let role: PhoneShellRole
+    public init(text: String, role: PhoneShellRole) { self.text = text; self.role = role }
+}
+
+/** Shell command tokenizer matching web's `shellTokens.ts`. Joining every token's `text` equals the input exactly. */
+public enum PhoneShellTokens {
+    public static func tokenize(_ line: String) -> [PhoneShellToken] {
+        var tokens: [PhoneShellToken] = []
+        func push(_ text: String, _ role: PhoneShellRole) {
+            if role == .plain, let last = tokens.last, last.role == .plain {
+                tokens[tokens.count - 1].text += text
+            } else {
+                tokens.append(PhoneShellToken(text: text, role: role))
+            }
+        }
+        let chars = Array(line)
+        let count = chars.count
+        var index = 0
+        var expectsCommand = true
+        var afterRedirect = false
+        while index < count {
+            let ch = chars[index]
+            if ch.isWhitespace {
+                let start = index
+                var sawNewline = false
+                while index < count, chars[index].isWhitespace {
+                    if chars[index] == "\n" { sawNewline = true }
+                    index += 1
+                }
+                push(String(chars[start..<index]), .plain)
+                if sawNewline { expectsCommand = true }
+                continue
+            }
+            if ch == "#", index == 0 || chars[index - 1].isWhitespace {
+                let start = index
+                while index < count, chars[index] != "\n" { index += 1 }
+                push(String(chars[start..<index]), .comment)
+                continue
+            }
+            if let (opLen, isRedirect) = matchOperator(chars, at: index), !(opLen == 1 && chars[index] == "(" && !expectsCommand) {
+                push(String(chars[index..<(index + opLen)]), .operator)
+                index += opLen
+                afterRedirect = isRedirect
+                expectsCommand = !isRedirect
+                continue
+            }
+            let start = index
+            while index < count {
+                let c = chars[index]
+                if c.isWhitespace { break }
+                if index > start, let (opLen, _) = matchOperator(chars, at: index), opLen > 0, !c.isNumber { break }
+                if c == "\\" { index = min(count, index + 2); continue }
+                if c == "'" || c == "\"" {
+                    let quote = c; index += 1
+                    while index < count {
+                        if quote == "\"", chars[index] == "\\" { index = min(count, index + 2); continue }
+                        if chars[index] == quote { index += 1; break }
+                        index += 1
+                    }
+                    continue
+                }
+                index += 1
+            }
+            let end = max(index, start + 1)
+            index = end
+            let word = String(chars[start..<end])
+            if expectsCommand, isAssignment(word) {
+                push(word, .variable)
+            } else {
+                let role: PhoneShellRole
+                if afterRedirect, !(word.hasPrefix("'") || word.hasPrefix("\"") || word.hasPrefix("$")) {
+                    role = .path
+                } else if word.hasPrefix("'") || word.hasPrefix("\"") {
+                    role = .string
+                } else if word.hasPrefix("$") {
+                    role = .variable
+                } else if expectsCommand {
+                    role = .command
+                } else if word.hasPrefix("-"), word.count >= 2, (word.dropFirst().first?.isLetter == true || word.dropFirst().first?.isNumber == true || word.hasPrefix("--")) {
+                    role = .flag
+                } else if isPathLike(word) {
+                    role = .path
+                } else {
+                    role = .plain
+                }
+                push(word, role)
+                expectsCommand = false
+            }
+            afterRedirect = false
+        }
+        return tokens
+    }
+
+    private static func matchOperator(_ chars: [Character], at i: Int) -> (Int, Bool)? {
+        let c = chars[i]
+        let next: Character? = i + 1 < chars.count ? chars[i + 1] : nil
+        switch (c, next) {
+        case ("|", "|"), ("&", "&"), (";", ";"), ("|", "&"), ("$", "("): return (2, false)
+        case (">", ">"), ("<", "<"), ("&", ">"): return (2, true)
+        case (let d, ">") where d.isNumber:
+            if i + 2 < chars.count, chars[i + 2] == ">" { return (3, true) }
+            return (2, true)
+        case (">", _), ("<", _): return (1, true)
+        case ("|", _), (";", _), ("&", _), ("(", _), (")", _), ("`", _): return (1, false)
+        default: return nil
+        }
+    }
+
+    private static func isAssignment(_ word: String) -> Bool {
+        guard let eq = word.firstIndex(of: "="), eq > word.startIndex else { return false }
+        let name = word[..<eq]
+        guard let first = name.first, first.isLetter || first == "_" else { return false }
+        return name.allSatisfy { $0.isLetter || $0.isNumber || $0 == "_" }
+    }
+
+    private static func isPathLike(_ word: String) -> Bool {
+        if word == "." || word == ".." || word == "~" || word.contains("/") { return true }
+        if let dot = word.lastIndex(of: "."), dot > word.startIndex, dot < word.index(before: word.endIndex) {
+            let ext = word[word.index(after: dot)...].split(separator: ":").first ?? ""
+            return (1...8).contains(ext.count) && ext.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber) }
+        }
+        return false
     }
 }

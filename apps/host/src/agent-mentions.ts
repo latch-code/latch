@@ -25,7 +25,8 @@ const request = z.strictObject({
 const record = z.strictObject({
   id: z.string().uuid(),
   requestId: request.shape.requestId,
-  sourceAgentId: owner,
+  /** Absent: a person's delivery from a device, sent from no Agent's chat. It is listed in no source chat. */
+  sourceAgentId: owner.optional(),
   /** Fixed when accepted so renaming the source cannot change a replay. Older exchanges delivered their text alone. */
   sourceLabel: z.string().min(1).max(800).optional(),
   sourceSessionId: z.string().optional(),
@@ -109,7 +110,7 @@ export class AgentMentions {
     const service = new AgentMentions(journal, deps)
     // A prior Host may have stopped between deleting an Agent and disposing of its private exchanges.
     const live = deps.owners()
-    await service.removeWhere(row => !live.has(row.targetAgentId) || !live.has(row.sourceAgentId))
+    await service.removeWhere(row => !live.has(row.targetAgentId) || (row.sourceAgentId !== undefined && !live.has(row.sourceAgentId)))
     // A crash may have interrupted a deferred outcome write. Check its target lazily before replacing the evidence.
     for (const row of journal.read().records) {
       if (!row.outcome && !row.refusal) service.trackOutcome(row)
@@ -236,6 +237,19 @@ export class AgentMentions {
     return this.findReceipt(caller, sourceAgentId, row => row.id === id)
   }
 
+  /**
+   * A person's delivery sent by this device. A row sent through a source Agent's chat before deliveries existed is found
+   * too, without requiring that source Agent still to exist.
+   */
+  deliveryByRequest(caller: DeviceCaller, requestId: string): Promise<AgentMention> {
+    return this.findReceipt(
+      caller,
+      undefined,
+      row => row.deviceId === caller.device.id && row.initiator === 'person' && row.requestId === requestId,
+      true,
+    )
+  }
+
   byRequest(caller: DeviceCaller, sourceAgentId: string, requestId: string): Promise<AgentMention> {
     return this.findReceipt(
       caller,
@@ -245,43 +259,48 @@ export class AgentMentions {
     )
   }
 
+  /** Without a source, `matches` alone selects the row: a person's delivery, whatever chat an older one came from. */
   private async findReceipt(
     caller: DeviceCaller,
-    sourceAgentId: string,
+    sourceAgentId: string | undefined,
     matches: (row: MentionRecord) => boolean,
     requireRun = false,
   ): Promise<AgentMention> {
     const authorize = () => {
       this.deps.access(caller, false)
       if (requireRun) this.deps.access(caller, true)
+      if (sourceAgentId !== undefined) this.deps.owner(sourceAgentId, false)
     }
     authorize()
-    this.deps.owner(sourceAgentId, false)
     await this.journal.recover()
     authorize()
-    const item = this.journal.read().records.find(row => row.sourceAgentId === sourceAgentId && matches(row))
+    const item = this.journal
+      .read()
+      .records.find(row => (sourceAgentId === undefined || row.sourceAgentId === sourceAgentId) && matches(row))
     if (!item) throw missing()
     const value = await this.present(caller, item, new Map())
     authorize()
-    this.deps.owner(sourceAgentId, false)
     this.deps.owner(item.targetAgentId, false)
     const current = this.journal.read().records.find(row => row.id === item.id)
     if (!current) throw missing()
     return withRecordedOutcome(value, current.outcome)
   }
 
+  /** No `sourceAgentId`: a person's delivery from a device, sent from no Agent's chat. */
   async send(
     caller: DeviceCaller,
-    sourceAgentId: string,
+    sourceAgentId: string | undefined,
     body: unknown,
     byAgent?: AgentOrigin,
     res?: ServerResponse,
   ): Promise<AgentMention> {
     const input = request.parse(body)
     const targetAgentId = input.target.customAgentId
+    // A delivery's retry of a row sent through an Agent's chat before deliveries existed still answers to that Agent.
+    let source = sourceAgentId
     const authorize = () => {
       this.deps.access(caller, true)
-      this.deps.owner(sourceAgentId, true)
+      if (source !== undefined) this.deps.owner(source, true)
       this.deps.owner(targetAgentId, true)
       byAgent?.authorize()
     }
@@ -297,20 +316,25 @@ export class AgentMentions {
     let fresh = false
     if (!item) {
       authorize()
-      const [source, target] = await Promise.all([this.deps.slot(caller, sourceAgentId), this.deps.slot(caller, targetAgentId)])
+      const [source, target] = await Promise.all([
+        sourceAgentId === undefined ? undefined : this.deps.slot(caller, sourceAgentId),
+        this.deps.slot(caller, targetAgentId),
+      ])
       if (target.state === 'starting') throw new AppError(409, 'agent-chat-starting', '这位 Agent 正在确认第一条消息，请稍后再发。')
       const proposed: MentionRecord = {
         id: randomUUID(),
         requestId: input.requestId,
         deviceId: caller.device.id,
         dispatchId: randomUUID(),
-        sourceAgentId,
-        ...(byAgent ? { sourceLabel: sourceLabel(byAgent.name, sourceAgentId), consultationMode: byAgent.mode } : {}),
+        ...(sourceAgentId !== undefined ? { sourceAgentId } : {}),
+        ...(byAgent && sourceAgentId !== undefined
+          ? { sourceLabel: sourceLabel(byAgent.name, sourceAgentId), consultationMode: byAgent.mode }
+          : {}),
         targetAgentId,
         initiator,
         text: input.text,
         createdAt: new Date().toISOString(),
-        sourceSessionId: byAgent?.sessionId ?? (source.state === 'ready' ? source.sessionId : undefined),
+        sourceSessionId: byAgent?.sessionId ?? (source?.state === 'ready' ? source.sessionId : undefined),
         destination: target.state === 'ready' ? target.sessionId : undefined,
       }
       // A unique change key per attempt: a recovered store write can never skip the body check below.
@@ -340,12 +364,14 @@ export class AgentMentions {
     if (
       item.deviceId !== caller.device.id
       || item.text !== input.text
-      || item.sourceAgentId !== sourceAgentId
+      // A delivery names no source; a retry of one sent through an Agent's chat before deliveries existed is still the same request.
+      || (sourceAgentId !== undefined && item.sourceAgentId !== sourceAgentId)
       || item.targetAgentId !== targetAgentId
       || item.initiator !== initiator
       || (byAgent && (byAgent.sessionId !== item.sourceSessionId || byAgent.mode !== (item.consultationMode ?? 'text-only')))
     )
       throw new AppError(409, 'request-conflict', '同一个请求标识不能用于不同的提及。')
+    source = item.sourceAgentId
     if (item.refusal) throw new AppError(item.refusal.status, item.refusal.code, item.refusal.message)
     if (!item.targetSessionId) {
       const held = this.sending.get(item.id)
@@ -356,7 +382,8 @@ export class AgentMentions {
         await operation
       }
     }
-    return this.get(caller, sourceAgentId, item.id)
+    const id = item.id
+    return this.findReceipt(caller, sourceAgentId, row => row.id === id)
   }
 
   private async dispatch(caller: DeviceCaller, item: MentionRecord, check: () => void, fresh: boolean, res?: ServerResponse) {
@@ -405,7 +432,7 @@ export class AgentMentions {
       requestId,
       initiator,
       ...(item.consultationMode ? { consultationMode: item.consultationMode } : {}),
-      sourceAgentId,
+      ...(sourceAgentId !== undefined ? { sourceAgentId } : {}),
       targetAgentId,
       sourceSessionId,
       text,

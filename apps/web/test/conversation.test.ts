@@ -16,11 +16,14 @@ import {
   runEndLine,
   runStatus,
   turnBlocks,
-  quietGroupWords,
+  appendLiveReasoning,
+  runWords,
+  capRows,
+  STEP_CAP,
+  type WorkItem,
   alwaysShown,
   linesBelow,
-  workFolds,
-  foldWords,
+  workSectionSummary,
   failureReason,
   deliveryWords,
   diffStat,
@@ -334,77 +337,17 @@ describe("a turn's blocks and its fold", () => {
     tool('tool:write', { tool: { kind: 'edit', diffs: [{ path: 'a.ts', newText: 'x' }] } }),
     reply('a3', '已修复。'),
   ]
-  const shape = (blocks: TurnBlock[]) =>
+  const shape = (blocks: readonly TurnBlock[]) =>
     blocks.map(block =>
       block.kind === 'work'
         ? block.items.map(item =>
-            item.kind === 'reads'
-              ? `reads:${item.messages.length}`
-              : item.kind === 'steps'
-                ? `steps:${item.count}`
-                : `${item.kind}:${item.message.id}`,
+            item.kind === 'steps' ? `steps:${item.items.filter(step => step.kind === 'tool').length}` : `${item.kind}:${item.message.id}`,
           )
         : block.message.id,
     )
 
   it("keeps prose in reading order between the work, a block's reasoning before its prose", () => {
-    expect(shape(turnBlocks(firstTurn(messages)))).toEqual([['thinking:a1'], 'a1', ['tool:tool:read'], 'a2', ['tool:tool:write'], 'a3'])
-  })
-
-  it('folds a turn that finished, worked and answered; never a failed or stopped one, or one that ended without a word', () => {
-    const turn = firstTurn(messages)
-    expect(workFolds(turn, 'completed')).toBe(true)
-    for (const outcome of ['failed', 'stopped', 'interrupted'] as const) expect(workFolds(turn, outcome)).toBe(false)
-    expect(workFolds(turn, undefined)).toBe(false)
-    expect(workFolds(firstTurn([user('u'), reply('a', '只是回答。')]), 'completed')).toBe(false)
-    expect(workFolds(firstTurn([user('u'), tool('t', { tool: { kind: 'read' } })]), 'completed')).toBe(false)
-  })
-
-  it('says how long the turn worked, and any failure the fold would hide', () => {
-    expect(foldWords(firstTurn(messages))).toBe('已工作 2 分 13 秒')
-    expect(foldWords(firstTurn([user('u'), tool('t', { tool: { kind: 'read' } })]))).toBe('已工作')
-    expect(foldWords(firstTurn([user('u', { turn: { activeMs: 5000 } }), tool('t', { state: 'failed', text: 'x' })]))).toBe(
-      '已工作 5 秒 · 1 步失败',
-    )
-    // A Harness's own model stopping a request is its verdict, not a failed step, and the fold does not hide it.
-    const review = (id: string, outcome: 'approved' | 'denied', state: 'completed' | 'failed') =>
-      tool(id, { state, text: 'x', tool: { kind: 'think', judged: { by: 'Codex', outcome } } })
-    expect(foldWords(firstTurn([user('u'), review('r1', 'approved', 'completed'), review('r2', 'denied', 'failed')]))).toBe(
-      '已工作 · 模型拦下 1 次',
-    )
-    // Inside a subagent, and a subagent it started, a verdict is just as unasked.
-    const subagent = (id: string, steps: Message[]) => tool(id, { text: 'x', subagent: { title: id, status: 'done', steps } })
-    expect(
-      foldWords(
-        firstTurn([
-          user('u'),
-          subagent('review', [review('s1', 'denied', 'failed'), subagent('inner', [review('s2', 'denied', 'failed')])]),
-          review('r1', 'denied', 'failed'),
-        ]),
-      ),
-    ).toBe('已工作 · 模型拦下 3 次')
-    // A call the Harness refused itself before it ran is no failed step either; its model's and its rules' are named.
-    const blocked = (id: string, source: 'model' | 'rule', judged?: 'denied') =>
-      tool(id, {
-        state: 'failed',
-        text: 'x',
-        tool: {
-          kind: 'execute',
-          blocked: { by: 'Claude Agent', source },
-          ...(judged ? { judged: { by: 'Claude Agent', outcome: judged } } : {}),
-        },
-      })
-    expect(
-      foldWords(
-        firstTurn([
-          user('u'),
-          blocked('b1', 'model', 'denied'),
-          blocked('b2', 'model'),
-          blocked('b3', 'rule'),
-          subagent('inner', [blocked('s1', 'rule')]),
-        ]),
-      ),
-    ).toBe('已工作 · 模型拦下 2 次 · 规则拦下 2 次')
+    expect(shape(turnBlocks(firstTurn(messages)))).toEqual([['steps:0'], 'a1', ['steps:1'], 'a2', ['steps:1'], 'a3'])
   })
 
   it('takes a call the Harness refused before it ran as one that changed nothing and took no time', () => {
@@ -423,34 +366,9 @@ describe("a turn's blocks and its fold", () => {
     expect(shownToolState(tool('f', { state: 'failed', text: 'x', tool: { kind: 'edit' } }))).toBe('failed')
   })
 
-  it('joins three or more consecutive finished quiet steps into one row, in a running turn as in a settled one', () => {
+  it('counts classified commands in a folded section by their reported safe actions', () => {
     const read = (id: string, extra: Partial<Message> = {}) => tool(id, { tool: { kind: 'read' }, ...extra })
     const turn = (...replies: Message[]) => turnBlocks(firstTurn([user('u'), ...replies]))
-    expect(shape(turn(read('r1'), read('r2'), tool('e', { tool: { kind: 'edit' } })))).toEqual([['tool:r1', 'tool:r2', 'tool:e']])
-    expect(shape(turn(read('r1'), read('r2'), tool('s', { tool: { kind: 'search' } }), tool('e', { tool: { kind: 'edit' } })))).toEqual([
-      ['reads:3', 'tool:e'],
-    ])
-    // The step still running stays out, and joins once it finishes.
-    expect(shape(turn(read('r1'), read('r2'), read('r3'), read('r4', { state: 'running' })))).toEqual([['reads:3', 'tool:r4']])
-    expect(shape(turn(read('r1'), read('r2'), read('r3'), read('r4')))).toEqual([['reads:4']])
-    // A failed step in the middle keeps both sides apart; neither side reaches three.
-    expect(shape(turn(read('r1'), read('r2'), read('f', { state: 'failed', text: 'x' }), read('r3'), read('r4')))).toEqual([
-      ['tool:r1', 'tool:r2', 'tool:f', 'tool:r3', 'tool:r4'],
-    ])
-    // Commands, edits, decided, refused, interrupted and unknown steps, and steps with pictures never join.
-    const never = [
-      tool('c', { tool: { kind: 'execute', input: '{"command":"ls"}' } }),
-      tool('d', { tool: { kind: 'read', decision: { outcome: 'allowed', at: at(0) } } }),
-      tool('b', { tool: { kind: 'read', judged: { by: 'Codex', outcome: 'unasked' } } }),
-      tool('i', { tool: { kind: 'read' }, state: 'failed', interrupted: true }),
-      tool('p', {
-        tool: { kind: 'read' },
-        attachments: [{ id: 'a', name: 'shot.png', mime: 'image/png', kind: 'image', size: 1, sha256: 'x' }],
-      }),
-    ]
-    for (const step of never)
-      expect(shape(turn(read('r1'), read('r2'), step, read('r3')))).toEqual([['tool:r1', 'tool:r2', `tool:${step.id}`, 'tool:r3']])
-    // A command its Harness classified joins as what it does; one it did not classify does not.
     const acted = (id: string, actions: NonNullable<Message['tool']>['actions'], command = 'x') =>
       tool(id, { tool: { kind: 'execute', input: JSON.stringify({ command }), ...(actions ? { actions } : {}) } })
     const mixed = [
@@ -462,18 +380,21 @@ describe("a turn's blocks and its fold", () => {
       ]),
       read('r'),
     ]
-    expect(shape(turn(...mixed, acted('u', undefined)))).toEqual([['reads:4', 'tool:u']])
-    // The words count what the steps themselves say, nothing else.
-    expect(quietGroupWords(mixed)).toBe('读取 3 个文件，列出 1 个文件夹，搜索 1 次')
-    expect(quietGroupWords([read('r1'), read('r2'), read('r3')])).toBe('读取 3 个文件')
-    // A classified command that pipes, chains or redirects is a command: never a quiet step, never in a group, and at
-    // 只留失败 it is hidden or shown exactly as a command is.
+    expect(shape(turn(...mixed, acted('u', undefined)))).toEqual([['steps:5']])
+    // The words count what the steps themselves say, nothing else, the most frequent first.
+    expect(runWords(mixed)).toBe('读取 3 个文件，列出 1 个文件夹，另 1 项')
+    expect(runWords([...mixed, acted('u', undefined)])).toBe('读取 3 个文件，列出 1 个文件夹，另 2 项')
+    expect(runWords([read('r1'), read('r2'), read('r3')])).toBe('读取 3 个文件')
+    // A pipeline is one command even if its Harness reported a read.
     const piped = acted('p', [{ kind: 'read', path: 'list' }], 'cat list | xargs rm')
-    expect(shape(turn(read('r1'), read('r2'), piped, read('r3')))).toEqual([['tool:r1', 'tool:r2', 'tool:p', 'tool:r3']])
+    expect(shape(turn(read('r1'), read('r2'), piped, read('r3')))).toEqual([['steps:4']])
+    expect(runWords([read('r1'), read('r2'), piped, read('r3')])).toBe('读取 3 个文件，运行 1 条命令')
     expect(toolLabel(piped)).toEqual({ verb: '运行', object: 'cat list | xargs rm', mono: true })
     expect(alwaysShown(piped)).toBe(false)
     expect(alwaysShown({ ...piped, state: 'failed', text: 'x' })).toBe(true)
-    // The numbers come from the box itself.
+  })
+
+  it('counts clipped output lines from the actual box', () => {
     expect(linesBelow({ scrollHeight: 1000, clientHeight: 320, scrollTop: 0 }, 18)).toBe(38)
     expect(linesBelow({ scrollHeight: 1000, clientHeight: 320, scrollTop: 680 }, 18)).toBe(0)
     expect(linesBelow({ scrollHeight: 320, clientHeight: 320, scrollTop: 0 }, 18)).toBe(0)
@@ -481,7 +402,7 @@ describe("a turn's blocks and its fold", () => {
     expect(linesBelow({ scrollHeight: 1000, clientHeight: 320, scrollTop: 0 }, Number.NaN)).toBe(0)
   })
 
-  it('gives the image tool its own block where its picture goes, never folded or hidden, and leaves it out of the fold', () => {
+  it('gives an image tool its own block where its picture goes', () => {
     const picture = (id: string, extra: Partial<Message> = {}) =>
       tool(id, { tool: { kind: 'other', title: '生成图片', imageGeneration: true }, ...extra })
     const turn = firstTurn([
@@ -491,15 +412,12 @@ describe("a turn's blocks and its fold", () => {
       picture('p2', { state: 'failed', tool: { kind: 'other', imageGeneration: true, output: '图片生成失败' } }),
       reply('a', '画好了。'),
     ])
-    for (const level of ['all', 'failures', 'folded'] as const)
-      expect(shape(turnBlocks(turn, level)).filter(block => typeof block === 'string')).toEqual(['p1', 'p2', 'a'])
-    expect(turnBlocks(turn).map(block => block.kind)).toEqual(['work', 'picture', 'picture', 'prose'])
-    // A turn whose only call made a picture has no work to fold, and a failed picture is no failed step of the fold.
-    expect(workFolds(firstTurn([user('u'), picture('p'), reply('a', '画好了。')]), 'completed')).toBe(false)
-    expect(foldWords(turn)).not.toContain('失败')
+    const blocks = turnBlocks(turn)
+    expect(shape(blocks)).toEqual([['steps:1'], 'p1', 'p2', 'a'])
+    expect(blocks.map(block => block.kind)).toEqual(['work', 'picture', 'picture', 'prose'])
   })
 
-  it('leaves every row, only what always shows, or those with the rest folded, by the level the reader chose', () => {
+  it('folds routine steps between exceptions, preserving prose, questions and failure notes', () => {
     const read = (id: string, extra: Partial<Message> = {}) => tool(id, { tool: { kind: 'read' }, ...extra })
     const replies = [
       reply('a1', '', { reasoning: '想' }),
@@ -516,24 +434,76 @@ describe("a turn's blocks and its fold", () => {
       { id: 'n', role: 'system', state: 'failed', text: '模型服务出错' } satisfies Message,
     ]
     const turn = firstTurn([user('u'), ...replies])
-    expect(shape(turnBlocks(turn, 'all'))).toEqual([
-      ['thinking:a1', 'reads:3', 'tool:f', 'tool:e', 'tool:w', 'tool:run'],
-      'a2',
-      ['tool:r4'],
-      'q',
-      'n',
-    ])
-    // Only what went wrong or waits; a block with nothing left is gone. Prose, questions and failure notes are untouched.
-    expect(shape(turnBlocks(turn, 'failures'))).toEqual([['tool:f', 'tool:w'], 'a2', 'q', 'n'])
-    // The rest folded between the rows that always show, counted by the steps it holds.
-    // Thoughts are no steps: the first fold holds a thought and three reads.
-    expect(shape(turnBlocks(turn, 'folded'))).toEqual([['steps:3', 'tool:f', 'steps:1', 'tool:w', 'steps:1'], 'a2', ['steps:1'], 'q', 'n'])
-    expect(shape(turnBlocks(firstTurn([user('u'), reply('t', '', { reasoning: '想' }), reply('a', '好')]), 'folded'))).toEqual([
-      ['steps:0'],
-      'a',
-    ])
-    // The block keeps its key at every level, so a change of level remounts nothing above it.
-    for (const level of ['all', 'failures', 'folded'] as const) expect(turnBlocks(turn, level)[0]).toMatchObject({ key: 'work:a1' })
+    const blocks = turnBlocks(turn)
+    expect(shape(blocks)).toEqual([['steps:3', 'tool:f', 'steps:1', 'tool:w', 'steps:1'], 'a2', ['steps:1'], 'q', 'n'])
+    expect(shape(turnBlocks(firstTurn([user('u'), reply('t', '', { reasoning: '想' }), reply('a', '好')])))).toEqual([['steps:0'], 'a'])
+    expect(blocks[0]).toMatchObject({ key: 'work:a1' })
+  })
+
+  it('keeps a section under its first step as live commands settle and other rows interrupt it', () => {
+    const command = (id: string, state: 'running' | 'completed', line = id) =>
+      tool(id, { state, tool: { kind: 'execute', input: JSON.stringify({ command: line }) } })
+    const first = command('first', 'completed')
+    const active = command('second', 'running')
+    const agent = tool('child', { subagent: { title: 'Review', status: 'done', steps: [] } })
+    const picture = tool('shot', {
+      attachments: [{ id: 'image', name: 'result.png', mime: 'image/png', kind: 'image', size: 3, sha256: '0'.repeat(64) }],
+    })
+    const turn = (...items: Message[]) => turnBlocks(firstTurn([user('u'), ...items]))
+    const summary = (rows: TurnBlock[]) =>
+      rows.flatMap(block =>
+        block.kind === 'work'
+          ? block.items.flatMap(item => (item.kind === 'steps' ? [item.items[0]!.message.id, workSectionSummary(item.items)] : []))
+          : [],
+      )
+    expect(summary(turn(first, active))).toEqual(['first', { words: '进行中 · 运行 second', running: true }])
+    expect(summary(turn(first, command('second', 'completed')))).toEqual(['first', { words: '运行 2 条命令', running: false }])
+    const thinking = { kind: 'thinking' as const, message: reply('thinking', '', { reasoning: '想' }), hasProse: false }
+    expect(workSectionSummary([{ kind: 'tool', message: first }, thinking], 'thinking')).toEqual({ words: undefined, running: true })
+    expect(workSectionSummary([thinking], 'thinking', false)).toEqual({ words: undefined, running: false })
+    expect(workSectionSummary([{ ...thinking, hasProse: true }], 'thinking')).toEqual({
+      words: undefined,
+      running: true,
+    })
+    expect(workSectionSummary([{ kind: 'tool', message: active }], undefined, false)).toEqual({ words: '运行 second', running: false })
+    const steered = user('more', { steered: true })
+    expect(shape(turn(first, agent, picture, active, steered, command('cua', 'completed', 'cua do click'), reply('answer', '好')))).toEqual(
+      [['steps:1', 'tool:child', 'tool:shot', 'steps:1'], 'more', ['tool:cua'], 'answer'],
+    )
+  })
+
+  it('names a single object and limits mixed summaries to two categories plus the remaining reported actions', () => {
+    const summary = (...messages: Message[]) => workSectionSummary(messages.map(message => ({ kind: 'tool', message }))).words
+    const edited = tool('edit', { tool: { kind: 'edit', diffs: [{ path: 'src/settings.ts', newText: 'updated' }] } })
+    const read = tool('read', { tool: { kind: 'read', locations: ['src/settings.ts'] } })
+    const classified = tool('class', {
+      tool: {
+        kind: 'execute',
+        input: '{"command":"inspect"}',
+        actions: [
+          { kind: 'list', path: 'src' },
+          { kind: 'search', query: 'import' },
+          { kind: 'search', query: 'export' },
+        ],
+      },
+    })
+    // The compound line is still one command even when the Harness classified part of it as a read.
+    const compound = tool('run', {
+      tool: { kind: 'execute', input: '{"command":"cat notes | wc -l"}', actions: [{ kind: 'read', path: 'notes' }] },
+    })
+    expect(summary(edited)).toBe('编辑 settings.ts')
+    expect(summary(read)).toBe('读取 settings.ts')
+    expect(summary(compound)).toBe('运行 1 条命令')
+    // The most frequent kind first; ties keep the fixed order.
+    expect(summary(classified, compound, read, edited)).toBe('搜索 2 次，1 次文件改动，另 3 项')
+    setLocale('en')
+    try {
+      expect(summary(edited)).toBe('Edit settings.ts')
+      expect(summary(classified, compound, read, edited)).toBe('2 searches, 1 file change, 3 more')
+      expect(summary(compound, read)).toBe('Read 1 file, Ran 1 command')
+    } finally {
+      setLocale('zh-CN')
+    }
   })
 
   it('never hides a call that waits, went wrong, has an unknown result or contradicts its approval, nor a subagent that can be stopped', () => {
@@ -561,11 +531,12 @@ describe("a turn's blocks and its fold", () => {
     for (const message of hidden) expect([message.id, alwaysShown(message)]).toEqual([message.id, false])
   })
 
-  it('keeps a growing group under its first step, so it keeps its place and whether it is open', () => {
+  it('keeps a growing section under its first step, so it keeps its place and whether it is open', () => {
     const read = (id: string, extra: Partial<Message> = {}) => tool(id, { tool: { kind: 'read' }, ...extra })
     const key = (...replies: Message[]) => {
       const block = turnBlocks(firstTurn([user('u'), ...replies]))[0]!
-      return block.kind === 'work' ? [block.key, block.items[0]!.kind === 'reads' ? block.items[0]!.messages[0]!.id : undefined] : []
+      const first = block.kind === 'work' ? block.items[0] : undefined
+      return block.kind === 'work' ? [block.key, first?.kind === 'steps' ? first.items[0]!.message.id : undefined] : []
     }
     expect(key(read('r1'), read('r2'), read('r3'))).toEqual(['work:r1', 'r1'])
     expect(key(read('r1'), read('r2'), read('r3'), read('r4'), read('r5', { state: 'running' }))).toEqual(['work:r1', 'r1'])
@@ -580,8 +551,68 @@ describe("a turn's blocks and its fold", () => {
 
   it('keeps a question out of the fold: it is what the person said', () => {
     const blocks = turnBlocks(firstTurn([user('u'), tool('q', { toolName: 'ask_user' }), tool('t'), reply('a', '好')]))
-    expect(shape(blocks)).toEqual(['q', ['tool:t'], 'a'])
-    expect(workFolds(firstTurn([user('u'), tool('q', { toolName: 'ask_user' }), reply('a', '好')]), 'completed')).toBe(false)
+    expect(shape(blocks)).toEqual(['q', ['steps:1'], 'a'])
+  })
+
+  it('keeps quiet checklist calls in the plan card and exposes cancelled, interrupted and unknown results', () => {
+    const checklist = (id: string, fields?: Partial<Message>) => tool(id, { toolName: 'update_plan', ...fields })
+    const turn = firstTurn([
+      user('u'),
+      checklist('routine'),
+      checklist('running', { state: 'running' }),
+      checklist('cancelled', { state: 'cancelled' }),
+      checklist('interrupted', { state: 'cancelled', interrupted: true }),
+      checklist('unknown', { state: 'failed', text: 'TOOL_OUTCOME_UNKNOWN: 结果未知' }),
+    ])
+    const exceptions = ['tool:cancelled', 'tool:interrupted', 'tool:unknown']
+    expect(shape(turnBlocks(turn))).toEqual([exceptions])
+    expect(shape(turnBlocks(turn, 'routine'))).toEqual([['steps:1', ...exceptions]])
+  })
+
+  it.each([
+    { name: 'ordinary tool', tail: [tool('tail')] },
+    { name: 'tool exception', tail: [tool('tail', { state: 'failed' })] },
+    { name: 'prose', tail: [reply('tail', '已有正文')] },
+    { name: 'system note', tail: [{ id: 'tail', role: 'system', text: '记录' } satisfies Message] },
+    { name: 'picture', tail: [tool('tail', { tool: { imageGeneration: true } })] },
+  ])('appends live reasoning to $name without regrouping the committed prefix', ({ tail }) => {
+    const messages = [user('u'), tool('first'), reply('progress', '进度'), ...tail]
+    const projection = projectTurns(messages)
+    const turn = projection.turns[0]!
+    const committed = turnBlocks(turn)
+    for (const [liveText, liveReasoning] of [
+      ['好', ''],
+      ['', '想'],
+      ['好', '想'],
+    ] as const) {
+      const live = liveTurn(projection, detail(messages, { liveMessageId: 'live', liveText, liveReasoning }, 'running'))!
+      const view = appendLiveReasoning(committed, live.replies.at(-1)!, Boolean(liveText))
+      const projected = turnBlocks(live)
+      expect(view).toEqual(liveText ? projected.slice(0, -1) : projected)
+      expect(view[0]).toBe(committed[0])
+      if (!liveReasoning) expect(view).toBe(committed)
+    }
+    expect(committed).toEqual(turnBlocks(turn))
+  })
+
+  it('appends after persisted tool changes and uses the committed reply when its streaming ID settles', () => {
+    const plan = tool('plan', { toolName: 'update_plan' })
+    const messages = [user('u'), plan, tool('call', { state: 'running' })]
+    const projection = projectTurns(messages)
+    const live = { liveMessageId: 'answer', liveText: '正在写', liveReasoning: '还在想' }
+    const changed = [messages[0]!, plan, tool('call', { state: 'failed', text: '失败' })]
+    const updated = projectTurns(changed, projection.turns)
+    const turn = liveTurn(updated, detail(changed, live, 'running'))!
+    const committed = turnBlocks(updated.turns[0]!, plan.id)
+    const view = appendLiveReasoning(committed, turn.replies.at(-1)!, true)
+    expect(view).toEqual(turnBlocks(turn, plan.id).slice(0, -1))
+    expect(shape(view)).toEqual([['steps:1', 'tool:call', 'steps:0']])
+    if (view[0]?.kind !== 'work' || committed[0]?.kind !== 'work') throw new Error('missing work')
+    expect(view[0].items[0]).toBe(committed[0].items[0])
+    const messagesWithAnswer = [...changed, reply('answer', '完成')]
+    const settled = projectTurns(messagesWithAnswer, updated.turns)
+    expect(liveTurn(settled, detail(messagesWithAnswer, live, 'running'))).toBe(settled.turns[0])
+    expect(shape(turnBlocks(settled.turns[0]!, plan.id))).toEqual([['steps:1', 'tool:call'], 'answer'])
   })
 
   it("gives a failed row the first line of what it reported, without the runtime's code, cut", () => {
@@ -597,6 +628,8 @@ describe("a turn's blocks and its fold", () => {
       }),
     ).toBe('结果未知，请先核对它做了什么。Latch 不会自动重做。\n\n工具报告失败，详细输出未向此设备显示。')
     expect(failureReason({ state: 'failed', text: '' })).toBe('没有成功')
+    expect(failureReason({ state: 'failed', text: '', tool: { exitCode: 17 } })).toBe('退出码 17')
+    expect(failureReason({ state: 'failed', text: 'Error: invalid input', tool: { exitCode: 17 } })).toBe('Error: invalid input')
     // A call that reported nothing carries its arguments as its text; a line of JSON says nothing about why, and is not shown as output.
     expect(shownToolOutput({ state: 'completed', text: '{\n  "steps": []\n}', tool: { input: '{\n  "steps": []\n}' } })).toBe('')
     expect(shownToolOutput({ state: 'completed', text: 'update_steps', tool: { title: 'update_steps' } })).toBe('')
@@ -612,6 +645,114 @@ describe("a turn's blocks and its fold", () => {
     expect(failureReason({ state: 'failed', text: ' ✓ keeps the key\n × clears the key\n   AssertionError: expected kept' })).toBe(
       'AssertionError: expected kept',
     )
+  })
+})
+
+describe('folded work sections', () => {
+  const run = (id: string, command = id, extra: Partial<Message> = {}) =>
+    tool(id, { tool: { kind: 'execute', input: JSON.stringify({ command }) }, ...extra })
+  const read = (id: string) => tool(id, { tool: { kind: 'read', locations: [`src/${id}.ts`] } })
+  const thought = (id: string) => reply(id, '', { reasoning: '想' })
+  const rows = (items: readonly WorkItem[]) =>
+    items.map(item => (item.kind === 'steps' ? 'steps' : item.kind === 'tool' ? item.message.id : `~${item.message.id}`))
+  const work = (replies: Message[]) => {
+    const block = turnBlocks(firstTurn([user('u'), ...replies])).find(item => item.kind === 'work')
+    return block?.kind === 'work' ? block.items : []
+  }
+  const section = (replies: Message[]) => {
+    const steps = work(replies).find(item => item.kind === 'steps')
+    return steps?.kind === 'steps' ? steps.items : []
+  }
+
+  it('keeps an announced call in its folded section, so no row is drawn apart and then taken in', () => {
+    const states = ['queued', 'running', 'completed'] as const
+    for (const state of states) {
+      const items = work([run('c1'), run('c2', 'sleep 3', { state })])
+      expect(rows(items)).toEqual(['steps'])
+      expect(items[0]!.kind === 'steps' && items[0].items.map(step => step.message.id)).toEqual(['c1', 'c2'])
+    }
+    // Announced, it is what the section is doing, as when it runs.
+    expect(workSectionSummary(section([run('c1'), run('c2', 'sleep 3', { state: 'queued' })]))).toEqual({
+      words: '进行中 · 运行 sleep 3',
+      running: true,
+    })
+    // One that waits for the person still leaves the section.
+    expect(rows(work([run('c1'), run('w', 'rm -rf x', { state: 'awaiting-approval' })]))).toEqual(['steps', 'w'])
+  })
+
+  it('exposes a model denial next to the steps that ran', () => {
+    const judged = (id: string, judgement: NonNullable<NonNullable<Message['tool']>['judged']>, extra: Partial<Message> = {}) =>
+      tool(id, { tool: { kind: 'execute', input: JSON.stringify({ command: id }), judged: judgement }, ...extra })
+    const unasked = judged('u1', { by: 'Codex', outcome: 'unasked' })
+    const approved = judged('o1', { by: 'Latch 内置', outcome: 'approved', own: true, reason: '只读' })
+    const review = tool('d', { state: 'failed', tool: { kind: 'think', judged: { by: 'Codex', outcome: 'denied' } } })
+    expect(rows(work([unasked, run('c1'), review, approved]))).toEqual(['steps', 'd', 'steps'])
+  })
+
+  it('counts a run in the words of its steps, the most frequent first, two kinds and the rest', () => {
+    const search = (id: string) => tool(id, { tool: { kind: 'search', input: '{"query":"x"}' } })
+    const list = (id: string) =>
+      tool(id, { tool: { kind: 'execute', input: '{"command":"ls src"}', actions: [{ kind: 'list', path: 'src' }] } })
+    const steps = [
+      ...['r1', 'r2', 'r3', 'r4', 'r5'].map(read),
+      ...['c1', 'c2', 'c3', 'c4', 'c5', 'c6'].map(id => run(id)),
+      search('s1'),
+      search('s2'),
+      list('l1'),
+    ]
+    expect(runWords(steps)).toBe('运行 6 条命令，读取 5 个文件，另 3 项')
+    // The section summary says it the same way.
+    expect(workSectionSummary(steps.map(message => ({ kind: 'tool' as const, message }))).words).toBe(
+      '运行 6 条命令，读取 5 个文件，另 3 项',
+    )
+    setLocale('en')
+    try {
+      expect(runWords(steps)).toBe('Ran 6 commands, Read 5 files, 3 more')
+    } finally {
+      setLocale('zh-CN')
+    }
+  })
+
+  it('shows the first line of a command on several lines, unwrapped, and counts the rest', () => {
+    const multi = run('m', `/bin/zsh -lc 'rg -n "reads-row" apps/web/src \\\n  --glob "*.css"'`)
+    expect(toolLabel(multi)).toEqual({ verb: '运行', object: 'rg -n "reads-row" apps/web/src', mono: true, more: 1 })
+    const plain = run('p', 'set -e\nnpm ci\n\nnpm test')
+    expect(toolLabel(plain)).toEqual({ verb: '运行', object: 'set -e', mono: true, more: 2 })
+    // A command on one line has no count.
+    expect(toolLabel(run('one', 'git status'))).toEqual({ verb: '运行', object: 'git status', mono: true })
+  })
+
+  it('opens a section to its steps in order, never to runs that would form as steps end', () => {
+    const steps = [thought('t1'), run('c1'), run('c2'), thought('t2'), run('c3'), read('r1')]
+    expect(rows(section(steps))).toEqual(['~t1', 'c1', 'c2', '~t2', 'c3', 'r1'])
+    const running = run('c4', 'sleep 3', { state: 'running' })
+    expect(rows(section([...steps, running]))).toEqual(['~t1', 'c1', 'c2', '~t2', 'c3', 'r1', 'c4'])
+    // An edit among them changes nothing above it.
+    const edit = tool('e', { tool: { kind: 'edit', diffs: [{ path: 'a.ts', newText: 'x' }] } })
+    expect(rows(section([run('c1'), run('c2'), run('c3'), edit, run('c4')]))).toEqual(['c1', 'c2', 'c3', 'e', 'c4'])
+  })
+
+  it(`lists ${STEP_CAP} steps of an opened list and keeps the rest behind a count, never a failure`, () => {
+    const many = (prefix: string, count: number) => Array.from({ length: count }, (_, index) => run(`${prefix}${index + 1}`))
+    const failed = run('f', 'pnpm test', { state: 'failed', text: 'boom' })
+    // A failure ends the section and always shows: it is never in the list the cap cuts.
+    const items = work([...many('a', 12), failed, ...many('b', 3)])
+    expect(rows(items)).toEqual(['steps', 'f', 'steps'])
+    const first = items[0]!
+    const capped = capRows(first.kind === 'steps' ? first.items : [])
+    expect(capped.shown.map(item => (item.kind === 'tool' ? item.message.id : ''))).toEqual(many('a', 8).map(message => message.id))
+    expect([capped.count, capped.rest.length]).toEqual([4, 4])
+    // Thoughts are no steps: they show between the first eight steps and do not count toward the rest.
+    const thoughtful = capRows(section([...many('a', 8), thought('t0'), ...many('b', 2)]))
+    expect([thoughtful.shown.length, thoughtful.count]).toEqual([9, 2])
+    expect(thoughtful.shown.at(-1)?.message.id).toBe('t0')
+    // A rest of one step shows rather than a button.
+    expect(capRows(many('a', 9).map(message => ({ kind: 'tool' as const, message }))).count).toBe(0)
+    // What still runs past the cut waits behind the button with the rest: it is not drawn below it and then counted.
+    const live = capRows(
+      [...many('a', 12), run('now', 'sleep 3', { state: 'running' })].map(message => ({ kind: 'tool' as const, message })),
+    )
+    expect([live.count, live.rest.at(-1)]).toMatchObject([5, { message: { id: 'now' } }])
   })
 })
 
@@ -755,6 +896,12 @@ describe('the live run', () => {
     expect(phase({ activity: { phase: 'starting', since: at(5000) } })).toBe('正在启动 Codex…')
     expect(phase({ activity: { phase: 'starting', since: at(0) } })).toBe('Codex 启动较慢…')
     expect(phase({ activity: { phase: 'model' } })).toBe('等待模型…')
+    // Recording the project's files before the prompt goes out is never a slow start, however long it takes.
+    const tracking = { activity: { phase: 'tracking', since: at(0) } } as unknown as Partial<TaskDetail>
+    expect(phase(tracking)).toBe('正在记录项目文件…')
+    expect(runStatus({ ...base, ...tracking }, { cancelling: false, approvals: 0, hostNow: T0 + 60_000, harness: 'Codex' }).text).toBe(
+      '正在记录项目文件…',
+    )
   })
 
   it('names what really runs, with one clock, and stays silent while the person is the one awaited', () => {
@@ -805,7 +952,7 @@ describe('the live run', () => {
       },
       720_000,
     )
-    expect(command).toEqual({ tone: 'plain', text: 'pnpm test · 12 分钟没有输出', noOutput: true })
+    expect(command).toEqual({ tone: 'plain', text: 'pnpm test · 12 分钟未收到新输出', noOutput: true })
     const unknown = quiet(
       {
         runId: 'r',
@@ -1040,11 +1187,12 @@ describe('a settled turn', () => {
     expect(footer).not.toMatch(/class="turn-fact"[^>]*>用时/)
   })
 
-  it('marks its working time for a phone to leave out when the fold above says it', () => {
+  it('keeps working time in the footer when each section folds in place', () => {
     const at = { createdAt: iso(14, 31, 5), turn: { endedAt: iso(14, 32, 37), activeMs: 72_000 } }
     const worked = settledTranscript([user('u', at), tool('t'), reply('a', '好')], 'idle')
-    expect(worked).toContain('已工作 1 分 12 秒')
-    expect(worked).toContain('<span class="turn-fact turn-fact-worked">1 分 12 秒</span>')
+    expect(worked).toContain('读取 1 个文件')
+    expect(worked).not.toContain('class="work-fold"')
+    expect(worked).toContain('<span class="turn-fact">1 分 12 秒</span>')
     const plain = settledTranscript([user('u', at), reply('a', '好')], 'idle')
     expect(plain).toContain('<span class="turn-fact">1 分 12 秒</span>')
   })
@@ -1187,7 +1335,7 @@ describe('a settled turn', () => {
           approvals: [],
           harnessName: 'Latch',
           active: status === 'running',
-          ...(speaker ? { speaker: { name: '晨报', avatar: 'general' as const } } : {}),
+          ...(speaker ? { speaker: { name: '晨报', avatar: 'unknown' as const } } : {}),
         }),
       )
     const waiting = turn('running', '')
@@ -1231,7 +1379,7 @@ describe('a settled turn', () => {
           approvals: [],
           harnessName: 'Example',
           active: true,
-          ...(speaker ? { speaker: { name: '晨报', avatar: 'general' as const } } : {}),
+          ...(speaker ? { speaker: { name: '晨报', avatar: 'unknown' as const } } : {}),
         }),
       )
     const line = (html: string) => /<div class="thinking-line"[^>]*>(.*?)<\/div>/su.exec(html)?.[1]
@@ -1245,6 +1393,36 @@ describe('a settled turn', () => {
     // 我的 Agent says it too, rather than 在想.
     expect(line(render({ position: 0 }, true))?.replace(/<[^>]+>/gu, ' ')).toMatch(/^\s*排队中 · 第 0 位\s+1:12\s*$/u)
     expect(line(render(undefined))).toContain('思考中')
+  })
+
+  it('gives parallel work segments one turn clock and returns the status to the reply while queued or waiting', () => {
+    vi.useFakeTimers({ now: Date.parse('2026-11-11T10:01:12Z'), toFake: ['Date'] })
+    const started = '2026-11-11T10:00:00Z'
+    const live: RunLive = { runId: 'r', activity: 'tool', runStartedAt: started, since: started, lastEventAt: started }
+    const render = (state: 'running' | 'completed', queued = false, frozen = false) => {
+      const snapshot = detail([user('u'), tool('a', { state }), reply('progress', '我再检查另一处。'), tool('b', { state })], {}, 'running')
+      snapshot.summary.live = queued ? { ...live, harnessQueue: { position: 2 } } : live
+      return renderToStaticMarkup(
+        createElement(Transcript, {
+          detail: snapshot,
+          approvals: [],
+          active: true,
+          harnessName: 'Latch',
+          ...(frozen ? { frozenAt: Date.now() } : {}),
+        }),
+      )
+    }
+    const active = render('running')
+    expect(active.match(/本轮 1:12/gu)).toHaveLength(1)
+    expect(active.indexOf('本轮 1:12')).toBeGreaterThan(active.indexOf('我再检查另一处。'))
+    expect(active).not.toContain('thinking-line')
+    expect(render('running', false, true)).not.toMatch(/thinking-clock|thinking-line/u)
+    expect(render('running', true)).toMatch(/class="thinking-line".*排队中 · 第 2 位.*>1:12</su)
+    // Between two steps the turn's last section keeps the clock: it does not leave for a line below and come back.
+    const between = render('completed')
+    expect(between.match(/本轮 1:12/gu)).toHaveLength(1)
+    expect(between.indexOf('本轮 1:12')).toBeGreaterThan(between.indexOf('我再检查另一处。'))
+    expect(between).not.toContain('thinking-line')
   })
 
   it('keeps a resumed run off the previous reply until its own prompt is recorded', () => {
@@ -1274,7 +1452,9 @@ describe('a settled turn', () => {
     expect(render(answered)).not.toContain('thinking-line')
     for (const state of ['running', 'completed'] as const) {
       const afterTool = [...answered, tool('tool:read', { state })]
-      expect(render(afterTool)).toContain('thinking-line')
+      // Running or between two steps, the section the turn ends with carries the indicator.
+      expect(render(afterTool)).not.toContain('thinking-line')
+      expect(render(afterTool)).toMatch(/steps-row.*ui-spinner/su)
       expect(render(afterTool, { liveMessageId: 'a3', liveText: '接下来' })).not.toContain('thinking-line')
     }
   })
@@ -1283,6 +1463,24 @@ describe('a settled turn', () => {
     expect(streamingTranscript('running')).toContain('<span class="assistant-meta-model">fixture-large</span>')
     // A settled turn names only the model its steps recorded: here, just the engine.
     expect(streamingTranscript('idle')).not.toContain('fixture-large')
+  })
+
+  it('keeps the submitted model on the first reply while the Harness applies it', () => {
+    const render = (messages: Message[], model?: string) =>
+      renderToStaticMarkup(
+        createElement(Transcript, {
+          detail: detail(messages, { summary: { ...detail([]).summary, status: 'running', ...(model ? { model } : {}) } }),
+          approvals: [],
+          harnessName: 'Fixture',
+          active: true,
+          startingModel: 'Chosen model',
+        }),
+      )
+    expect(render([user('u')])).toContain('<span class="assistant-meta-model">Chosen model</span>')
+    expect(render([user('u')], 'Harness default')).toContain('<span class="assistant-meta-model">Chosen model</span>')
+    expect(render([user('u'), reply('a', '好', { model: 'Recorded model' })])).toContain(
+      '<span class="assistant-meta-model">Recorded model</span>',
+    )
   })
 })
 

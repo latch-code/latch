@@ -253,8 +253,10 @@ it('keeps a model’s proposal local until a person sends it and recovers the or
     expect(openSession).toHaveBeenCalledExactlyOnceWith(target.host.hostId, receipt.sessionId, receipt.messageId)
     const targetDetail = await operator.json<TaskDetail>('tasks/' + receipt.sessionId)
     expect(targetDetail.messages).toContainEqual(expect.objectContaining({ id: receipt.messageId, text: privateAnswer, role: 'assistant' }))
-    const targetReceipt = (await remote.json<{ mentions: AgentMention[] }>('custom-agents/general/mentions')).mentions
-    expect(targetReceipt).toMatchObject([{ id: receipt.mentionId, initiator: 'person', targetAgentId: recipient.id, text: prompt }])
+    const { dispatchId } = await owner.json<{ dispatchId: string }>(`work/items/${item.id}/posts/${post!.id}/remote`)
+    const targetReceipt = await remote.json<AgentMention>('agent-deliveries/by-request/' + dispatchId)
+    expect(targetReceipt).toMatchObject({ id: receipt.mentionId, initiator: 'person', targetAgentId: recipient.id, text: prompt })
+    expect(targetReceipt).not.toHaveProperty('sourceAgentId')
     expect(targetDetail.messages.filter(message => message.role === 'user').map(message => message.text)).toEqual([prompt])
     expect(sends).toBe(1)
     expect(executions).toBe(1)

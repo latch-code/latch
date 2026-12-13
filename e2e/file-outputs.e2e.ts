@@ -9,7 +9,7 @@ import { openSession } from './helpers/layout.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aV1cAAAAASUVORK5CYII=', 'base64')
 describe('files observed during real Harness runs', () => {
-  let host: TestHost, browser: Browser, sessionId: string
+  let host: TestHost, browser: Browser, sessionId: string, partialSessionId: string
   beforeAll(async () => {
     const plugin: HarnessPlugin = {
       id: 'output-fixture',
@@ -21,7 +21,13 @@ describe('files observed during real Harness runs', () => {
           id: 'writer',
           name: 'Fixture writer',
           model: 'fixture',
-          async *stream() {
+          async *stream({ messages }) {
+            if (messages.some(message => message.role === 'user' && message.content.includes('新建多层目录'))) {
+              await mkdir(join(host.workspaceRoot, ...Array<string>(33).fill('nested')), { recursive: true })
+              yield { type: 'text', text: '目录已建好。' }
+              yield { type: 'finish', reason: 'stop' }
+              return
+            }
             await writeFile(join(host.workspaceRoot, 'report.txt'), 'Observed result\nsecond line')
             await writeFile(join(host.workspaceRoot, 'pixel.png'), image)
             await writeFile(join(host.workspaceRoot, 'sensitive.png'), image)
@@ -47,13 +53,31 @@ describe('files observed during real Harness runs', () => {
         const detail = await host.host.bridge.detail(sessionId)
         expect(detail.summary.status).toBe('idle')
         expect(detail.messages).toContainEqual(
-          expect.objectContaining({ outputs: expect.arrayContaining([expect.objectContaining({ path: 'report.txt' })]) }),
+          expect.objectContaining({
+            outputs: expect.arrayContaining([
+              expect.objectContaining({ path: 'report.txt' }),
+              expect.objectContaining({ path: 'gone.txt', change: 'deleted' }),
+            ]),
+          }),
         )
         expect(detail.messages.some(message => message.outputsPending)).toBe(false)
       },
       { timeout: 10_000 },
     )
     await writeFile(join(host.workspaceRoot, 'sensitive.png'), Buffer.from(['-----BEGIN', 'PRIVATE', 'KEY-----'].join(' ')))
+    ;({ sessionId: partialSessionId } = await host.host.bridge.createTask({
+      prompt: '新建多层目录',
+      requestId: randomUUID(),
+      mode: 'agent',
+      model: { providerId: 'writer', model: 'fixture' },
+    }))
+    await vi.waitFor(
+      async () => {
+        const detail = await host.host.bridge.detail(partialSessionId)
+        expect(detail.messages.find(message => !message.outputsPending && message.outputsTruncated)?.outputsReason).toBe('depth-limit')
+      },
+      { timeout: 10_000 },
+    )
     browser = await chromium.launch(browserLaunchOptions())
     await mkdir('test-results/file-outputs', { recursive: true })
   })
@@ -86,11 +110,19 @@ describe('files observed during real Harness runs', () => {
       })
       try {
         await enrollBrowser(page, host, { name: `产物 ${width}`, scopes: ['admin'] })
-        await openSession(page, sessionId)
         const outputs = page.getByRole('region', { name: '这一轮生成的文件', exact: true })
         const changed = page.getByRole('region', { name: '这一轮改动的文件', exact: true })
         const showOutputs = outputs.getByRole('button', { name: '显示文件', exact: true })
         const showChanges = changed.getByRole('button', { name: '显示文件', exact: true })
+        await openSession(page, partialSessionId)
+        const whyPartial = page.locator('.output-notes').getByRole('img', { name: '说明' })
+        await whyPartial.scrollIntoViewIfNeeded()
+        await page.keyboard.press('Tab')
+        await whyPartial.focus()
+        await page.getByRole('tooltip').getByText('部分子目录超过扫描层数上限，其中的变化可能漏记。').waitFor()
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+        await page.screenshot({ path: `test-results/file-outputs/${width}-${theme}-partial.png`, animations: 'disabled' })
+        await openSession(page, sessionId)
         await showOutputs.scrollIntoViewIfNeeded()
         expect(await showOutputs.getAttribute('aria-expanded')).toBe('false')
         expect(await outputs.getByRole('list').count()).toBe(0)

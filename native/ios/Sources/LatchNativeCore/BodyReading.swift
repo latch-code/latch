@@ -65,6 +65,9 @@ struct NativeBodyOffer {
     let bodyRevision: UInt64
     let priority: Int
     let snapshotRevision: UInt64?
+    var etag: String? = nil
+    var from304: Bool = false
+    var storedBound: Int? = nil
     var applied = false
 }
 
@@ -137,12 +140,22 @@ final class NativeBodyState {
         pruneOffers()
     }
 
-    func offer(_ update: NativeBodyUpdate, priority: Int) throws -> NativeBodyUpdate {
+    func offer(_ update: NativeBodyUpdate, priority: Int, etag: String? = nil, from304: Bool = false, storedBound: Int? = nil) throws -> NativeBodyUpdate {
         pruneOffers()
-        guard offers.count < Self.pendingLimit, let revision = update.detail["sync"]["revision"].integer else { throw NativeFailure.eventOverflow }
-        offers[update.evidence.id] = NativeBodyOffer(evidence: update.evidence, bodyRevision: revision, priority: priority,
-            snapshotRevision: update.snapshot?["revision"].integer)
-        latest = update
+        guard offers.count < Self.pendingLimit else { throw NativeFailure.eventOverflow }
+        let revision: UInt64
+        if update.detail != .null {
+            guard let bodyRev = update.detail["sync"]["revision"].integer else { throw NativeFailure.eventOverflow }
+            revision = bodyRev
+            latest = update
+        } else {
+            guard update.snapshot?["revision"].integer != nil else { throw NativeFailure.eventOverflow }
+            revision = bodyRevision ?? 0
+        }
+        var entry = NativeBodyOffer(evidence: update.evidence, bodyRevision: revision, priority: priority,
+            snapshotRevision: update.snapshot?["revision"].integer, etag: etag, from304: from304)
+        entry.storedBound = storedBound
+        offers[update.evidence.id] = entry
         return update
     }
 
@@ -160,7 +173,7 @@ final class NativeBodyState {
         offers = offers.filter { _, value in
             !value.applied && (bodyRevision == nil || value.bodyRevision > bodyRevision!
                 || value.bodyRevision == bodyRevision && value.priority > bodyPriority
-                || value.snapshotRevision.map { $0 > (snapshotRevision ?? 0) } == true)
+                || value.snapshotRevision.map { rev in snapshotRevision.map { rev > $0 } ?? true } == true)
         }
     }
 }

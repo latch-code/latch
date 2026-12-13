@@ -260,11 +260,25 @@ describe('install window', () => {
     const model = heldModel()
     const t = await testHost(model.plugin, model.providerId)
     const desktop = await t.enroll({ listener: 'unix' })
+    // A schedule names its Agent: there is no built-in one to fall back to.
+    const agent = await desktop.json<{ id: string }>('custom-agents', {
+      method: 'POST',
+      body: {
+        requestId: randomUUID(),
+        name: 'Nightly',
+        description: '',
+        harnessId: 'standard',
+        mode: 'agent',
+        instructions: '',
+        skills: [],
+      },
+    })
     const { id } = await desktop.json<{ id: string }>('automations', {
       method: 'POST',
       body: {
         requestId: randomUUID(),
         name: 'Nightly',
+        customAgentId: agent.id,
         model: { providerId: model.providerId, model: 'fake' },
         prompt: 'Now',
         schedule: { kind: 'daily', time: '09:00' },

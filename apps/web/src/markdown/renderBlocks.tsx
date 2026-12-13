@@ -1,13 +1,21 @@
-import { Children, Fragment, isValidElement, type ReactNode } from 'react'
+import { Children, Fragment, isValidElement, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { closeInline } from './closeInline.ts'
-import { splitStreamBlocks } from './streamBlocks.ts'
+import { blockSource, definitionContext, splitStreamBlocks, streamSource, type StreamBlock } from './streamBlocks.ts'
 
 interface CachedBlock {
   source: string
   children: ReactNode[]
   from: number
+  settled: boolean
   wrapped: ReactNode[]
 }
+
+/**
+ * A reply that has to be parsed whole while it arrives (no block of it can be kept) is parsed at most this often once it
+ * is long enough for a parse to cost a frame; what arrived meanwhile is drawn when the time is up.
+ */
+export const WHOLE_PARSE_INTERVAL_MS = 60
+const WHOLE_PARSE_MIN_CHARS = 2_000
 
 function childrenOf(element: ReactNode): ReactNode[] {
   return isValidElement<{ children?: ReactNode }>(element) && element.type === Fragment
@@ -15,33 +23,57 @@ function childrenOf(element: ReactNode): ReactNode[] {
     : Children.toArray(element)
 }
 
-/** Memoizes independent blocks, keeping one flat element sequence even when the final document is parsed in full. */
+export interface StreamingMarkdown {
+  (source: string, streaming: boolean): ReactNode | null
+  /** Milliseconds until the newest source, held back by the last call, is due to be drawn; 0 when it was drawn. */
+  readonly due: number
+}
+
+/**
+ * Memoizes independent blocks, keeping one flat element sequence even when the final document is parsed in full.
+ * `render` is told when its source is a settled document rather than a part of one still arriving.
+ */
 export function createStreamingMarkdown(
-  render: (source: string) => ReactNode | null,
-  wrap: (source: string, child: ReactNode, index: number) => ReactNode,
-) {
+  render: (source: string, settled: boolean) => ReactNode | null,
+  wrap: (source: string, child: ReactNode, index: number, settled: boolean) => ReactNode,
+  now: () => number = () => performance.now(),
+): StreamingMarkdown {
   let cache = new Map<number, CachedBlock>()
-  return (source: string, streaming: boolean): ReactNode | null => {
-    const blocks = streaming ? splitStreamBlocks(source) : null
-    if (!blocks) {
-      cache = new Map()
-      const rendered = render(source)
-      return rendered === null ? null : childrenOf(rendered).map((child, index) => wrap(source, child, index))
-    }
+  let whole: { source: string; result: ReactNode | null; at: number } | undefined
+  let due = 0
+  /**
+   * The blocks of a source drawn as they would be in the whole document, or undefined when one cannot be: a block of
+   * definitions that draws something besides them (text after a definition, or one that turned out not to be one).
+   */
+  const drawBlocks = (blocks: StreamBlock[]): ReactNode[] | null | undefined => {
+    const context = definitionContext(blocks)
     const next = new Map<number, CachedBlock>()
     const result: ReactNode[] = []
     for (const [index, block] of blocks.entries()) {
-      const text = index === blocks.length - 1 ? closeInline(block.text) : block.text
+      const settled = index < blocks.length - 1
+      // A definition is drawn as written: completing its text for display could turn it into a link.
+      const text = blockSource(block, settled || block.definitions ? block.text : closeInline(block.text), context)
       let entry = cache.get(block.start)
       if (entry?.source !== text) {
-        const rendered = render(text)
+        const rendered = render(text, false)
         if (rendered === null) return null
-        entry = { source: text, children: childrenOf(rendered), from: -1, wrapped: [] }
+        entry = { source: text, children: childrenOf(rendered), from: -1, settled, wrapped: [] }
       }
-      if (entry.children.length && result.length) result.push(wrap('', '\n', result.length))
-      if (entry.from !== result.length) {
+      if (block.definitions && entry.children.length) {
+        // Kept, so the next frame reparses only what changed before it falls back again.
+        next.set(block.start, entry)
+        cache = next
+        return undefined
+      }
+      if (entry.children.length && result.length) result.push(wrap('', '\n', result.length, true))
+      if (entry.from !== result.length || entry.settled !== settled) {
         const from = result.length
-        entry = { ...entry, from, wrapped: entry.children.map((child, offset) => wrap(text, child, from + offset)) }
+        entry = {
+          ...entry,
+          from,
+          settled,
+          wrapped: entry.children.map((child, offset) => wrap(text, child, from + offset, settled)),
+        }
       }
       result.push(...entry.wrapped)
       next.set(block.start, entry)
@@ -49,4 +81,48 @@ export function createStreamingMarkdown(
     cache = next
     return result
   }
+  const draw = (source: string, streaming: boolean): ReactNode | null => {
+    due = 0
+    // CRLF or a leading byte order mark would send every frame to the whole parse; the blocks read the same document with LF.
+    const blocks = streaming ? splitStreamBlocks(streamSource(source)) : null
+    const drawn = blocks ? drawBlocks(blocks) : undefined
+    if (drawn !== undefined) {
+      whole = undefined
+      return drawn
+    }
+    const at = now()
+    if (streaming && whole && source.length >= WHOLE_PARSE_MIN_CHARS) {
+      if (whole.source === source) return whole.result
+      const waited = at - whole.at
+      if (waited >= 0 && waited < WHOLE_PARSE_INTERVAL_MS && source.startsWith(whole.source)) {
+        due = WHOLE_PARSE_INTERVAL_MS - waited
+        return whole.result
+      }
+    }
+    if (!blocks) cache = new Map()
+    const rendered = render(source, !streaming)
+    const result = rendered === null ? null : childrenOf(rendered).map((child, index) => wrap(source, child, index, true))
+    whole = streaming ? { source, result, at } : undefined
+    return result
+  }
+  return Object.defineProperty(draw, 'due', { get: () => due }) as StreamingMarkdown
+}
+
+/** Draws `source` through `renderer`, and once more when a held-back source falls due. */
+export function useStreamingMarkdown(renderer: StreamingMarkdown, source: string, streaming: boolean, plain: boolean): ReactNode | null {
+  const [fallen, setFallen] = useState(0)
+  const rendered = useMemo(
+    () => (plain ? null : renderer(source, streaming)),
+    // `fallen` asks for the held-back source again once its time is up.
+    [renderer, source, streaming, plain, fallen],
+  )
+  const wait = plain ? 0 : renderer.due
+  useEffect(() => {
+    if (wait <= 0) return
+    const timer = setTimeout(() => setFallen(count => count + 1), wait)
+    return () => {
+      clearTimeout(timer)
+    }
+  }, [wait, source])
+  return rendered
 }

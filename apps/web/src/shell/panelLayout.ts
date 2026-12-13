@@ -2,10 +2,10 @@ import { MOTION } from '@latch-code/ui'
 
 /** A sheet leaves this much of the window beside it, so what is under it still shows. */
 const SHEET_GAP = 52
-/** The sidebar: 248 by default, 220 to 400, snapping shut when dragged narrower than 160. */
 /** A tablet's navigation rail in the 侧栏 layout. */
 export const TABLET_RAIL = 60
-export const SIDEBAR_DEFAULT = 248
+/** The sidebar: 264 by default, 220 to 400, snapping shut when dragged narrower than 160. */
+export const SIDEBAR_DEFAULT = 264
 export const SIDEBAR_MIN = 220
 export const SIDEBAR_MAX = 400
 const SIDEBAR_SNAP = 160

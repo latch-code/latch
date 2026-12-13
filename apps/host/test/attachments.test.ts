@@ -175,11 +175,13 @@ describe('private attachment store', () => {
     const reader = await store.reader(ref)
     try {
       expect(await reader.read(0, 9)).toEqual(bytes.subarray(0, 9))
-      expect(await reader.read(2 * 1024 * 1024 + 5, 70_000)).toEqual(bytes.subarray(2 * 1024 * 1024 + 5, 2 * 1024 * 1024 + 5 + 70_000))
+      expect(
+        (await reader.read(2 * 1024 * 1024 + 5, 70_000)).equals(bytes.subarray(2 * 1024 * 1024 + 5, 2 * 1024 * 1024 + 5 + 70_000)),
+      ).toBe(true)
     } finally {
       await reader.close()
     }
-    expect(await readFile(await store.materialize(ref, 'session-1'))).toEqual(bytes)
+    expect((await readFile(await store.materialize(ref, 'session-1'))).equals(bytes)).toBe(true)
     // The stored bytes changed under it: no reader, and no copy left behind.
     const stored = join(path, 'attachments', '_drafts', ref.id)
     const changed = Buffer.from(bytes)

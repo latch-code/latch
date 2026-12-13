@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { canonicalJson, sha256Hex } from '@latch-code/core/node-kit'
-import { AuditLog, verifyAuditFile, type AuditFs } from '../src/audit.ts'
+import { AuditLog, splitTornTail, verifyAuditFile, type AuditFs } from '../src/audit.ts'
 
 const cleanups: Array<() => Promise<void> | void> = []
 afterEach(async () => {
@@ -169,6 +169,40 @@ describe('audit chain', () => {
     const record = JSON.parse(text.trimEnd().split('\n')[4]!)
     expect(record).toMatchObject({ seq: 5, action: 'audit.torn-tail-removed', detail: { bytes: Buffer.byteLength(torn) } })
     expect(await verifyAuditFile(file)).toMatchObject({ ok: true, records: 5 })
+  })
+
+  it('measures a torn tail in bytes on disk, even when it ends inside a UTF-8 sequence', () => {
+    // Ten bytes of complete lines, then one byte that starts a three-byte character: the cut is at byte 10, not 8.
+    const sample = Buffer.concat([Buffer.from('{"a":1}\n0\n', 'utf8'), Buffer.from([0xe4])])
+    expect(sample.length).toBe(11)
+    expect(splitTornTail(sample)).toEqual({ complete: 10, tail: Buffer.from([0xe4]) })
+    expect(splitTornTail(Buffer.from('中\n文', 'utf8'))).toEqual({ complete: 4, tail: Buffer.from('文', 'utf8') })
+    expect(splitTornTail(Buffer.from('无换行', 'utf8')).complete).toBe(0)
+    expect(splitTornTail(Buffer.alloc(0))).toEqual({ complete: 0, tail: Buffer.alloc(0) })
+  })
+
+  it.each([
+    ['one byte of a three-byte character', Buffer.from([0xe4])],
+    [
+      'two bytes of a three-byte character after text',
+      Buffer.concat([Buffer.from('{"v":1,"seq":5,"note":"审', 'utf8'), Buffer.from([0xe8, 0xae])]),
+    ],
+    ['whole multi-byte characters', Buffer.from('{"v":1,"seq":5,"note":"审计中文', 'utf8')],
+  ])('cuts a torn tail of %s at the last newline and keeps the record before it', async (_name, torn) => {
+    const { path, file, lines } = await populated()
+    appendFileSync(file, torn)
+    const log = await openLog(path, { now: () => 1_700_000_000_001 })
+    expect(log.head().seq).toBe(5)
+    expect(readFileSync(join(path, 'audit.jsonl.torn-1700000000001')).equals(torn)).toBe(true)
+    const text = readFileSync(file, 'utf8')
+    expect(text.startsWith(`${lines.join('\n')}\n`)).toBe(true)
+    const record = JSON.parse(text.trimEnd().split('\n')[4]!)
+    expect(record).toMatchObject({ seq: 5, action: 'audit.torn-tail-removed', detail: { bytes: torn.length } })
+    expect(await verifyAuditFile(file)).toMatchObject({ ok: true, records: 5 })
+    await log.close()
+    cleanups.pop()
+    // The next start sees an unbroken chain.
+    expect((await openLog(path)).head().seq).toBe(5)
   })
 
   it('refuses the action when the append cannot be made durable, without moving the head', async () => {
@@ -399,6 +433,144 @@ describe('audit chain', () => {
       await expect(log.append({ action: 'task.cancelled', actor, target, detail: { sessionId: 's' } }), target).rejects.toMatchObject({
         code: 'audit-detail-invalid',
       })
+  })
+
+  it('writes and syncs appends made together once, each answered with its own place in the chain', async () => {
+    const path = directory()
+    const calls = { write: 0, sync: 0 }
+    let failSync = 0
+    const fs: AuditFs = {
+      async open(file) {
+        const handle = await open(file, 'a', 0o600)
+        return {
+          write: data => (calls.write++, handle.write(data)),
+          sync: async () => {
+            calls.sync++
+            if (failSync > 0 && failSync--) throw Object.assign(new Error('EIO'), { code: 'EIO' })
+            await handle.sync()
+          },
+          truncate: length => handle.truncate(length),
+          close: () => handle.close(),
+        }
+      },
+    }
+    const log = await openLog(path, { fs })
+    const cancel = (sessionId: string) => log.append({ action: 'task.cancelled', actor: { listener: 'host' }, detail: { sessionId } })
+    const invalid = expect(
+      log.append({ action: 'task.cancelled', actor: { listener: 'host' }, detail: { sessionId: 's-x', extra: 1 } as never }),
+    ).rejects.toMatchObject({ code: 'audit-detail-invalid' })
+    const heads = await Promise.all(Array.from({ length: 40 }, (_, index) => cancel(`s-${index}`)))
+    await invalid
+    expect(heads.map(head => head.seq)).toEqual(Array.from({ length: 40 }, (_, index) => index + 1))
+    expect(calls).toEqual({ write: 1, sync: 1 })
+    expect(log.head()).toEqual(heads.at(-1))
+    expect(await log.hashAt(7)).toBe(heads[6]!.hash)
+    expect(await verifyAuditFile(join(path, 'audit.jsonl'))).toMatchObject({ ok: true, records: 40 })
+
+    // A batch whose sync fails is refused as a whole and cut back; the chain continues from the last acknowledged record.
+    failSync = 1
+    await Promise.all(
+      [cancel('t-1'), cancel('t-2'), cancel('t-3')].map(result => expect(result).rejects.toMatchObject({ code: 'audit-unavailable' })),
+    )
+    expect(log.head()).toEqual(heads.at(-1))
+    expect((await cancel('t-4')).seq).toBe(41)
+    expect((await log.readBefore(42, 2)).map(record => record.detail.sessionId)).toEqual(['s-39', 't-4'])
+    expect(await verifyAuditFile(join(path, 'audit.jsonl'))).toMatchObject({ ok: true, records: 41 })
+  })
+
+  describe('the checkpoint of a large log', () => {
+    async function large(): Promise<{ path: string; file: string; lines: string[] }> {
+      const path = directory()
+      const log = await AuditLog.open(path, { checkpointMinBytes: 1 })
+      await Promise.all(
+        Array.from({ length: 30 }, (_, index) =>
+          log.append({
+            action: 'task.cancelled',
+            actor: { listener: 'host' },
+            target: `task-${index}`,
+            detail: { sessionId: `task-${index}` },
+          }),
+        ),
+      )
+      await log.close()
+      const file = join(path, 'audit.jsonl')
+      return { path, file, lines: readFileSync(file, 'utf8').trimEnd().split('\n') }
+    }
+    const rewrite = (file: string, lines: string[]) => writeFileSync(file, `${lines.join('\n')}\n`)
+    const forgeCheckpoint = (path: string, file: string, lines: string[]) => {
+      const bytes = readFileSync(file)
+      const last = JSON.parse(lines.at(-1)!)
+      writeFileSync(
+        join(path, 'audit.jsonl.checkpoint'),
+        JSON.stringify({ v: 1, bytes: bytes.length, seq: last.seq, hash: last.hash, digest: sha256Hex(bytes) }),
+      )
+    }
+
+    it('starts from where the chain was verified and verifies only the lines after it before opening', async () => {
+      const { path, file, lines } = await large()
+      expect(readdirSync(path).toSorted()).toEqual(['audit.jsonl', 'audit.jsonl.checkpoint'])
+      const log = await openLog(path, { checkpointMinBytes: 1 })
+      expect(log.head()).toEqual({ seq: 30, hash: JSON.parse(lines[29]!).hash })
+      expect(log.latest(['task.cancelled'])?.detail).toEqual({ sessionId: 'task-29' })
+      expect(await log.hashAt(3)).toBe(JSON.parse(lines[2]!).hash)
+      await log.append({ action: 'task.cancelled', actor: { listener: 'host' }, detail: { sessionId: 'after' } })
+      await log.close()
+      cleanups.pop()
+      // A line after the checkpoint is still verified before the log opens.
+      const after = readFileSync(file, 'utf8').trimEnd().split('\n')
+      after[30] = after[30]!.replace('"after"', '"other"')
+      rewrite(file, after)
+      await expect(AuditLog.open(path)).rejects.toMatchObject({ code: 'audit-chain-broken', message: expect.stringContaining('第 31 行') })
+    })
+
+    it('verifies the whole file again when the file no longer matches the checkpoint', async () => {
+      const { path, file, lines } = await large()
+      const changed = [...lines]
+      changed[4] = changed[4]!.replace('"task-4"}', '"task-x"}')
+      rewrite(file, changed)
+      await expect(AuditLog.open(path)).rejects.toMatchObject({ code: 'audit-chain-broken', message: expect.stringContaining('第 5 行') })
+      rewrite(file, lines.slice(0, 20))
+      // Shorter than the checkpoint: verified from the start, and found whole.
+      const log = await openLog(path)
+      expect(log.head().seq).toBe(20)
+    })
+
+    it('refuses every append when a line the checkpoint covers does not verify, even with a checkpoint made to match it', async () => {
+      const { path, file, lines } = await large()
+      // The content changes and the record keeps its hash, and the checkpoint is redone for the changed bytes.
+      const changed = [...lines]
+      changed[2] = changed[2]!.replace('"sessionId":"task-2"', '"sessionId":"task-y"')
+      rewrite(file, changed)
+      forgeCheckpoint(path, file, changed)
+      const log = await openLog(path, { checkpointMinBytes: 1 })
+      await expect(
+        log.append({ action: 'task.cancelled', actor: { listener: 'host' }, detail: { sessionId: 'next' } }),
+      ).rejects.toMatchObject({
+        status: 500,
+        code: 'audit-chain-broken',
+        message: '审计记录在第 3 行校验失败。原文件已保留；如需继续，请把 audit/audit.jsonl 移走后重启。',
+      })
+      await expect(
+        log.append({ action: 'task.cancelled', actor: { listener: 'host' }, detail: { sessionId: 'later' } }),
+      ).rejects.toMatchObject({ code: 'audit-chain-broken' })
+      expect(readFileSync(file, 'utf8')).toBe(`${changed.join('\n')}\n`)
+      await log.close()
+      cleanups.pop()
+      // Nothing was acknowledged on it, and no new checkpoint vouches for it.
+      expect(JSON.parse(readFileSync(join(path, 'audit.jsonl.checkpoint'), 'utf8')).seq).toBe(30)
+    })
+
+    it('treats a checkpoint whose head is not the chain it covers as none', async () => {
+      const { path, file, lines } = await large()
+      const bytes = readFileSync(file)
+      writeFileSync(
+        join(path, 'audit.jsonl.checkpoint'),
+        JSON.stringify({ v: 1, bytes: bytes.length, seq: 30, hash: '1'.repeat(64), digest: sha256Hex(bytes) }),
+      )
+      const log = await openLog(path)
+      expect(log.head()).toEqual({ seq: 30, hash: JSON.parse(lines[29]!).hash })
+      expect((await log.append({ action: 'task.cancelled', actor: { listener: 'host' }, detail: { sessionId: 'next' } })).seq).toBe(31)
+    })
   })
 
   it('leaves no stray files behind on a clean run', async () => {

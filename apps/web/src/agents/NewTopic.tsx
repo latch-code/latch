@@ -1,23 +1,49 @@
 import { useEffect, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react'
 
-import { GENERAL_AGENT_ID, type CustomAgentSummary, type HarnessInfo, type HostCatalog, type WorktreeStart } from '@latch-code/protocol'
+import {
+  GENERAL_AGENT_ID,
+  type CustomAgent,
+  type CustomAgentSummary,
+  type HarnessInfo,
+  type HostCatalog,
+  type ModelRef,
+  type WorktreeStart,
+} from '@latch-code/protocol'
 import { Badge, Button, ICON_STROKE, IconButton, FolderGlyph, HistoryGlyph, PlusGlyph, CloseGlyph } from '@latch-code/ui'
 import { Composer } from '../composer/Composer.tsx'
+import { ComposerControl } from '../composer/ComposerControl.tsx'
+import { ComposerPermission, type ComposerPermissionState } from '../composer/ComposerPermission.tsx'
+import { DraftModelControl } from '../composer/ModelPanel.tsx'
+import { readOnSelect, readsOnPermission, useReading } from '../composer/harnessCatalogue.tsx'
+import { draftPermission, draftRead } from '../composer/permission.ts'
 import { harnessCommandSource } from '../composer/SlashCommands.tsx'
 import type { PromptInput } from '../composer/PromptEditor.tsx'
 import { FolderControl } from '../composer/FolderControl.tsx'
 import { Menu, type MenuSection } from '../components/overlays.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
-import { startBlock, worktreeProject, type ComposerChoice } from '../composerChoice.ts'
+import { cliStartMode, draftConfig, withCliStartMode, withLadderMode, worktreeProject, type ComposerChoice } from '../composerChoice.ts'
+import { api, errorMessage, newRequestId } from '../core/api.ts'
 import { useMounted } from '../hooks/useMounted.ts'
 import { useAttachments } from '../hooks/useAttachments.ts'
 import { projectFolders, projectName } from '../projects.tsx'
-import { CODE_ROOT_COPY } from '../core/securityCopy.ts'
+import { CODE_ROOT_COPY, computerName } from '../core/securityCopy.ts'
 import { CONNECTION_COPY } from '../core/hostState.ts'
 import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
-import { generalSubmission, newTopicShowing, personalChat } from './chat.ts'
-import { agentHarnesses, agentSessions, delegationChoice, delegationSubmission, generalChoice } from './model.ts'
+import { AutoTeamEntry, type AutoTeamSelection } from '../teams/AutoTeamEntry.tsx'
+import { canHostAutoTeam, supportsAutoTeam, supportsAutoTeamEdits, teamSpecialists } from '../teams/model.ts'
+import { newTopicShowing, personalChat } from './chat.ts'
+import {
+  agentDefaultChoice,
+  agentHarnesses,
+  agentSessions,
+  delegationChoice,
+  delegationMode,
+  delegationSubmission,
+  usesHostModels,
+  withAgentDefaultChoice,
+  type AgentDraft,
+} from './model.ts'
 import { CarryResults } from './CarryResults.tsx'
 import { carriedText } from './scheduleModel.ts'
 import { AGENT_SPACE_COPY } from './spaceCopy.ts'
@@ -25,7 +51,7 @@ import { AGENT_SPACE_COPY } from './spaceCopy.ts'
 const COPY = defineCopy(
   {
     carry: '带入上次成果…',
-    noPrevious: '还没有之前的话题',
+    noPrevious: '还没有之前的聊天',
     inProject: '在项目里做',
     noProject: '不在项目里',
     folderLimit: (limit: number, count: number) => `最多用 ${formatNumber(limit)} 个文件夹，这个项目有 ${formatNumber(count)} 个`,
@@ -34,9 +60,7 @@ const COPY = defineCopy(
     cannotRun: '这台设备不能开始会话',
     confirming: '正在确认聊天',
     continue: '打开聊天继续',
-    modelNeeded: '先在这台 Mac 的 设置 › 模型服务 接上一个',
     cannotStart: '现在不能开始',
-    harnessNeeded: '先在这台 Mac 的 设置 › Harness 里准备一个',
     openWithDraft: '带上草稿打开聊天',
     open: '打开聊天',
     attachmentsBeforeOpen: '打开聊天前请先在此移除附件，再到聊天中添加。',
@@ -50,7 +74,7 @@ const COPY = defineCopy(
   },
   {
     carry: 'Bring in previous results…',
-    noPrevious: 'No earlier topics yet',
+    noPrevious: 'No earlier chats yet',
     inProject: 'Work in a project',
     noProject: 'No project',
     folderLimit: (limit: number, count: number) =>
@@ -60,9 +84,7 @@ const COPY = defineCopy(
     cannotRun: 'This device can’t start sessions',
     confirming: 'Confirming chat',
     continue: 'Open the chat to continue',
-    modelNeeded: 'Add a model service under Settings › Models on this Mac',
     cannotStart: 'Can’t start right now',
-    harnessNeeded: 'Set up a Harness under Settings › Harness on this Mac',
     openWithDraft: 'Open chat with draft',
     open: 'Open chat',
     attachmentsBeforeOpen: 'Remove attachments here before opening the chat, then add them there.',
@@ -72,14 +94,18 @@ const COPY = defineCopy(
     addAttachmentsAgain: 'Add the attachments again.',
     placeLead: 'Working in ',
     placeTail: '',
-    removeProject: 'Remove this project from the topic',
+    removeProject: 'Remove this project from the chat',
   },
 )
 
 /**
- * A helper's ＋: 带入上次成果 from its earlier topics, and 在项目里做 for this one topic (a helper of yours only; 通用 has
- * no project). The Harness, the model, thinking and permission are not here: they are the helper's, in its 设置.
+ * A helper's ＋: 带入上次成果 from its earlier topics, and 在项目里做 for this one topic (not for a kept 通用, whose chat
+ * the Host keeps out of projects). The Harness, the model, thinking and permission are not here: they are the helper's,
+ * in its 设置.
  */
+/** No picks: the Agent is not known here, so nothing can start. */
+const NO_CHOICE: ComposerChoice = { mode: 'agent', workspaceId: 'default' }
+
 function topicSections({
   catalog,
   harness,
@@ -167,6 +193,7 @@ export function NewTopic({
   agent,
   name,
   offline,
+  unreachable,
   draftState,
   lead,
   showing,
@@ -179,16 +206,26 @@ export function NewTopic({
   /** What stands over the input: the 总览's chip of who is addressed. */
   lead?: ReactNode
   owner: string
-  /** Absent for 通用. */
+  /** Absent while the Host withholds it, or once it is gone. */
   agent: CustomAgentSummary | undefined
   name: string
   offline: boolean
+  /** Why the Host cannot be reached, in place of the plain no-network words. */
+  unreachable?: string | undefined
 }) {
   const { snapshot, delegation, access, preferences, coarse, catalog } = shell
+  // A kept 通用's chat stays out of projects: the Host refuses a project or a worktree for it.
   const general = owner === GENERAL_AGENT_ID
   const ownDraft = useState('')
   const [draft, setDraft] = draftState ?? ownDraft
-  const [choice, setChoice] = useState<ComposerChoice>(() => (agent ? delegationChoice(agent) : generalChoice(catalog ?? undefined)))
+  const [choice, setChoice] = useState<ComposerChoice>(() => (agent ? delegationChoice(agent) : NO_CHOICE))
+  const [pickedDefaults, setPickedDefaults] = useState<{ model?: ModelRef; engineOptions?: Record<string, string> }>(() => ({
+    ...(agent?.model ? { model: agent.model } : {}),
+    ...(agent?.engineOptions ? { engineOptions: agent.engineOptions } : {}),
+  }))
+  const [defaultsError, setDefaultsError] = useState('')
+  const revisionRef = useRef(agent?.revision ?? 0)
+  const writeQueue = useRef<Promise<boolean>>(Promise.resolve(true))
   // The start point picked in 新工作树 (HEAD or another one), sent as picked.
   const [worktree, setWorktree] = useState<WorktreeStart | undefined>(undefined)
   const [carrying, setCarrying] = useState(false)
@@ -201,18 +238,28 @@ export function NewTopic({
   })
   // A new definition from the Host starts the picks again from its defaults.
   useEffect(() => {
-    if (agent) setChoice(delegationChoice(agent))
+    setChoice(agent ? delegationChoice(agent) : NO_CHOICE)
+    setPickedDefaults({
+      ...(agent?.model ? { model: agent.model } : {}),
+      ...(agent?.engineOptions ? { engineOptions: agent.engineOptions } : {}),
+    })
+    setDefaultsError('')
+    if (agent && agent.revision > revisionRef.current) revisionRef.current = agent.revision
+    else if (agent) revisionRef.current = agent.revision
   }, [agent?.id, agent?.revision])
-  // The helper's own Harness (Standard for new 通用 topics), never one picked here.
-  const harness = agentHarnesses(catalog ?? undefined).find(item => item.id === (agent ? agent.harnessId : choice.harnessId))
-  const pending = delegation.pending
-  const mine = pending?.customAgentId === owner
+  // The helper's own Harness, never one picked here.
+  const harness = agent && agentHarnesses(catalog ?? undefined).find(item => item.id === agent.harnessId)
+  const draftReading = useReading(harness)
+  const pending = delegation.pendingFor(owner)
+  const sending = delegation.sendingFor(owner)
+  const reason = delegation.reasonFor(owner)
   const chat = personalChat(snapshot, owner)
-  const refused = delegation.refused?.customAgentId === owner ? delegation.refused : null
-  const locked = delegation.sending || pending !== null
+  const refused = delegation.refusedFor(owner)
+  const locked = sending || pending !== null
   const attachable = catalog?.features?.attachments === true && access.scopes.has('run')
   const attachments = useAttachments({
     enabled: attachable,
+    trayKey: `topic:${owner}`,
     selection: {
       harnessId: harness?.id ?? '',
       workspaceId: choice.workspaceId ?? 'default',
@@ -222,13 +269,22 @@ export function NewTopic({
     revision: JSON.stringify([harness?.status, harness?.attachmentsReported ?? null]),
     locked,
   })
+  const accepted = (sessionId: string | undefined) => {
+    if (!sessionId || !mounted.current) return
+    setDraft('')
+    setWorktree(undefined)
+  }
+  const opened = (sessionId: string | undefined) => {
+    if (!sessionId || !mounted.current) return
+    if (showing ? showing(route.current) : newTopicShowing(route.current, owner)) shell.choose(sessionId)
+  }
   // Back online with this Agent's first message unconfirmed: the same request goes once, and the Host answers it from
   // the chat it recorded if it took the first.
   const wasOffline = useRef(offline)
   useEffect(() => {
     const back = wasOffline.current && !offline
     wasOffline.current = offline
-    if (back && mine && !delegation.sending) void delegation.retry()
+    if (back && pending !== null && !sending) void delegation.retry(owner, accepted).then(opened)
   }, [offline])
   useEffect(() => {
     if (refused?.code === 'attachment-released' && attachments.items.some(item => item.ref && item.status !== 'refused'))
@@ -238,11 +294,10 @@ export function NewTopic({
   const project = general ? undefined : worktreeProject(catalog, choice, false)
   const place = general ? undefined : catalog.workspaces.find(item => item.id === choice.workspaceId && item.id !== 'default')
   const sessions = agentSessions(snapshot.tasks, owner)
-  const generalBlock = general ? startBlock(snapshot, generalChoice(catalog)) : null
-  const available = agent ? agent.available : generalBlock === null
+  const available = agent?.available === true
   const canStart = chat?.state === 'empty' && !offline && available && harness !== undefined && access.scopes.has('run')
   const blockReason = offline
-    ? CONNECTION_COPY.offline
+    ? (unreachable ?? CONNECTION_COPY.offline)
     : !access.scopes.has('run')
       ? COPY.cannotRun
       : catalog.features?.singleAgentChat !== true
@@ -252,32 +307,126 @@ export function NewTopic({
           : chat.state === 'ready'
             ? COPY.continue
             : !available
-              ? (agent?.unavailableReason
-                ?? (generalBlock?.kind === 'model-required' ? COPY.modelNeeded : generalBlock?.message)
-                ?? COPY.cannotStart)
+              ? (agent?.unavailableReason ?? COPY.cannotStart)
               : !harness
-                ? general
-                  ? COPY.harnessNeeded
-                  : COPY.cannotStart
+                ? COPY.cannotStart
                 : undefined
-  const opened = (sessionId: string | undefined) => {
-    if (!sessionId || !mounted.current) return
-    attachments.clear()
-    setDraft('')
-    setWorktree(undefined)
-    if (showing ? showing(route.current) : newTopicShowing(route.current, owner)) shell.choose(sessionId)
-  }
-  const send = async () => {
-    if (!harness || !canStart || locked || attachments.preparing) return
+  const canAutoTeam =
+    supportsAutoTeam(catalog, harness)
+    && snapshot.device.dataScope === 'all'
+    && access.scopes.has('run')
+    && !!agent?.canDispatchCode
+    && choice.mode === 'agent'
+    && !shell.agentMentions.targetId
+    && !shell.agentMentions.attempt
+  const autoTeamProject = canHostAutoTeam(catalog, general ? undefined : choice.workspaceId)
+  const send = async (autoTeam?: AutoTeamSelection): Promise<boolean> => {
+    if (
+      !harness
+      || !canStart
+      || locked
+      || attachments.preparing
+      || (autoTeam && (!canAutoTeam || !autoTeamProject || attachments.items.length > 0))
+    )
+      return false
     const prompt = draft.trim()
-    const submission = agent
-      ? delegationSubmission({ agent, harness, choice, prompt, worktree, inProject: project !== undefined })
-      : generalSubmission({ model: choice.model ?? catalog.defaults.model, prompt })
+    if (!agent) return false
+    const settled = await writeQueue.current
+    if (!settled || !mounted.current) return false
+    const submission = delegationSubmission({ agent, harness, choice, prompt, worktree, inProject: project !== undefined })
     const ids = await attachments.wait()
-    if (!ids || !mounted.current) return
-    opened(await delegation.start({ ...submission, ...(ids.length ? { attachmentIds: ids } : {}) }))
+    if (!ids || !mounted.current) return false
+    const sessionId = await delegation.start(
+      {
+        ...submission,
+        ...(autoTeam ? { autoTeam: true, ...autoTeam } : {}),
+        ...(ids.length ? { attachmentIds: ids } : {}),
+      },
+      accepted,
+    )
+    opened(sessionId)
+    return sessionId !== undefined
   }
   const draftLocked = locked || attachments.preparing
+  const canEditDefaults = Boolean(
+    agent && !agent.workComputer && harness && chat?.state === 'empty' && access.scopes.has('run') && !offline,
+  )
+  const baseDraft: AgentDraft | undefined =
+    agent && harness
+      ? {
+          name: agent.name,
+          description: agent.description,
+          instructions: '',
+          harnessId: agent.harnessId,
+          mode: delegationMode(harness, agent.mode),
+          ...(pickedDefaults.model ? { model: pickedDefaults.model } : {}),
+          ...(pickedDefaults.engineOptions ? { engineOptions: pickedDefaults.engineOptions } : {}),
+          ...(choice.workspaceId && choice.workspaceId !== 'default' ? { defaultProjectId: choice.workspaceId } : {}),
+          skills: [],
+        }
+      : undefined
+  const modelChoice = baseDraft ? agentDefaultChoice(catalog, baseDraft) : undefined
+  const applyDefaultChoice = (patch: Partial<ComposerChoice>) => {
+    if (!agent || !harness || !baseDraft || !canEditDefaults || draftLocked) return
+    const next = withAgentDefaultChoice(catalog, baseDraft, patch)
+    setPickedDefaults({
+      ...(next.model ? { model: next.model } : {}),
+      ...(next.engineOptions ? { engineOptions: next.engineOptions } : {}),
+    })
+    if (usesHostModels(harness)) setChoice(previous => ({ ...previous, model: next.model }))
+    setDefaultsError('')
+    const ownerId = agent.id
+    writeQueue.current = writeQueue.current.then(async () => {
+      try {
+        const saved = await api<CustomAgent>(`custom-agents/${encodeURIComponent(ownerId)}`, {
+          method: 'PATCH',
+          body: {
+            requestId: newRequestId(),
+            baseRevision: revisionRef.current,
+            model: next.model ?? null,
+            engineOptions: next.engineOptions ?? null,
+          },
+        })
+        revisionRef.current = saved.revision
+        void shell.refresh()
+        return true
+      } catch (cause) {
+        if (mounted.current) setDefaultsError(errorMessage(cause))
+        void shell.refresh()
+        return false
+      }
+    })
+  }
+  const draftCliMode = modelChoice ? cliStartMode(harness, modelChoice.config) : undefined
+  const draftPermView =
+    harness && modelChoice && !agent?.workComputer
+      ? draftPermission(
+          harness,
+          modelChoice.mode,
+          withCliStartMode(draftCliMode, withLadderMode(harness, draftConfig(harness, modelChoice.config)?.config, modelChoice.config)),
+          draftRead(harness, access, draftReading),
+          access.scopes,
+          draftCliMode,
+        )
+      : undefined
+  const draftPermState: ComposerPermissionState | undefined =
+    draftPermView && canEditDefaults && !draftLocked
+      ? {
+          view: draftPermView,
+          onChoose: value => {
+            if (draftPermView.option) {
+              applyDefaultChoice({ config: { ...modelChoice?.config, [draftPermView.option.id]: value } })
+            }
+          },
+          onOpen: () => {
+            if (readsOnPermission(harness, access)) readOnSelect(harness, shell.refresh)
+          },
+        }
+      : draftPermView
+        ? { view: draftPermView, onChoose: () => {} }
+        : undefined
+  const showDraftControls = Boolean(agent && !agent.workComputer && harness && chat?.state === 'empty' && modelChoice)
+  const computer = access.local ? undefined : computerName(snapshot.hostName)
   const chooseProject = (workspaceId: string) => {
     setChoice(previous => ({ ...previous, workspaceId }))
     setWorktree(undefined)
@@ -291,7 +440,7 @@ export function NewTopic({
     onCarry: () => setCarrying(true),
     onProject: chooseProject,
   })
-  const ready = chat?.state === 'ready' && !mine ? chat : undefined
+  const ready = chat?.state === 'ready' && pending === null ? chat : undefined
   const continueChat = ready ? (
     <div className="agent-continue">
       <Button
@@ -320,25 +469,18 @@ export function NewTopic({
           draft={draft}
           onDraft={setDraft}
           pending={pending}
-          {...(pending && !mine && pending.customAgentId
-            ? {
-                onOpenPending: () => {
-                  shell.setRoute({ entry: 'agents', myAgent: { id: pending.customAgentId! } })
-                },
-              }
-            : {})}
-          sending={delegation.sending}
-          error={refused ? COPY.refused(refused.message) : ''}
-          {...(mine && delegation.reason ? { pendingReason: delegation.reason } : {})}
+          sending={sending}
+          error={refused ? COPY.refused(refused.message) : defaultsError}
+          {...(reason ? { pendingReason: reason } : {})}
           onRetry={() => {
-            void delegation.retry().then(opened)
+            void delegation.retry(owner, accepted).then(opened)
           }}
-          {...(mine
+          {...(pending !== null
             ? {
                 onAbandon: () => {
-                  const back = delegation.abandon()
+                  const back = delegation.abandon(owner)
                   if (back) {
-                    if (pending?.attachmentIds?.length) {
+                    if (pending.attachmentIds?.length) {
                       attachments.clear()
                       attachments.explain(COPY.addAttachmentsAgain)
                     }
@@ -356,7 +498,51 @@ export function NewTopic({
           coarse={coarse}
           attachments={attachable ? attachments : undefined}
           attachmentMenu={menu}
-          controls={attachable ? undefined : <TopicPlus sections={menu} disabled={draftLocked || offline} />}
+          controls={
+            !attachable || showDraftControls ? (
+              <>
+                {!attachable && <TopicPlus sections={menu} disabled={draftLocked || offline} />}
+                {showDraftControls && modelChoice && (
+                  <>
+                    <ComposerControl name="permission">
+                      <ComposerPermission permission={draftPermState} named />
+                    </ComposerControl>
+                    <ComposerControl name="model">
+                      <DraftModelControl
+                        withLevel
+                        catalog={catalog}
+                        choice={modelChoice}
+                        onChoice={applyDefaultChoice}
+                        access={access}
+                        disabled={!canEditDefaults || draftLocked}
+                        onManageModels={shell.owner ? shell.manageProviders : undefined}
+                        onProvidersChanged={() => {
+                          void shell.refresh()
+                        }}
+                        onRead={shell.refresh}
+                        computer={computer}
+                      />
+                    </ComposerControl>
+                  </>
+                )}
+              </>
+            ) : undefined
+          }
+          vitalsLead={
+            canAutoTeam
+            && chat?.state === 'empty' && (
+              <AutoTeamEntry
+                draft={draft}
+                open={canStart && !draftLocked}
+                projectReady={autoTeamProject}
+                editsOffered={supportsAutoTeamEdits(catalog, access.scopes, harness)}
+                hasOutsideContent={attachments.items.length > 0}
+                completion={{ deviceId: snapshot.device.id, workspaceId: choice.workspaceId, dataScope: snapshot.device.dataScope }}
+                specialists={teamSpecialists(snapshot.customAgents, owner)}
+                onSend={send}
+              />
+            )
+          }
           below={
             place ? (
               <div className="agent-delegate-where">

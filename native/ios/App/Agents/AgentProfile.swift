@@ -17,7 +17,7 @@ struct AgentProfileSheet: View {
     @StateObject private var files = SessionFilePreview()
     @State private var detent = PresentationDetent.medium
     private var general: Bool { id == PhoneAgents.generalId }
-    private var summary: NativeJSON { model.snapshot["customAgents"].array.first { $0["id"].string == id } ?? .null }
+    private var summary: NativeJSON { PhoneAgents.record(model.snapshot, id: id) }
     private var entry: PhoneAgentEntry? { PhoneAgents.entry(model.snapshot, id: id, windowOpen: model.verifiedUntil != nil) }
     var body: some View {
         NavigationStack {
@@ -37,7 +37,11 @@ struct AgentProfileSheet: View {
         // A reload keeps what is shown until the answer comes, so the memory editor pushed over it stays alive.
         .task(id: reading) {
             guard model.agentAccess == .ready, model.verifiedUntil != nil else { read = .closed; return }
-            if case .ready = read {} else { read = .loading }
+            if case .ready = read {} else if PhoneAgents.validId(id), let cached = model.cachedAgentPart("/link/api/custom-agents/" + id) {
+                read = .ready(cached)
+            } else {
+                read = .loading
+            }
             let next = await model.readAgent(id)
             if next != .loading { read = next }
         }
@@ -102,11 +106,13 @@ struct AgentProfileSheet: View {
         if entry.destination != .local { section("工作电脑") { AgentWorkComputer(entry: entry) } }
         if entry.destination == .local, model.snapshot["catalog"]["features"]["agentMentions"].bool {
             detailed { value in
-                let agent = general ? value["general"] : value["agent"]
+                let agent = value["agent"]
                 let engine = model.engineInfo(entry.harnessId)
                 let supported = general || (agent["mode"].string == "agent" && (entry.harnessId == "standard" || engine["skills"].string == "server"))
                 ConsultationPermission(owner: id, agent: agent, supported: supported,
-                                       textOnly: general || engine["textOnlyConsultations"].bool, external: engine["level"].string == "L3", saved: reload)
+                                       textOnly: general || engine["textOnlyConsultations"].bool, external: engine["level"].string == "L3",
+                                       showsCodeDispatch: PhoneAutoTeam.supportedHost(model.snapshot),
+                                       supportsAutoTeam: general || (entry.harnessId == "standard" && agent["mode"].string == "agent"), saved: reload)
             }
         }
         section(entry.destination == .local ? "电脑" : "原电脑上的定时") { ComputerSection(id: id, agent: general ? .null : summary) }
@@ -141,7 +147,19 @@ struct AgentProfileSheet: View {
                         }.buttonStyle(.plain)
                     }
                     if general {
-                        section("Harness · 模型") { Text("每个话题自己选").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.ink2) }
+                        let general = value["agent"]
+                        let harnessId = general["harnessId"].string ?? ""
+                        let harness = model.engineInfo(harnessId)
+                        section("Harness · 模型") {
+                            Text(model.engineName(harnessId) + (PhoneStart.usesServices(harness) ? " · "
+                                + PhoneAgents.modelName(model.snapshot["catalog"], model: general["model"]) : ""))
+                                .font(PhoneTheme.caption).foregroundStyle(PhoneTheme.ink2)
+                        }
+                        if model.canRun, harness["id"].string == "standard", !PhoneHelperCreate.permissionModes(harness).isEmpty {
+                            NavigationLink { HelperDefaultsEditor(agent: general, general: true, saved: reload) } label: {
+                                PhoneNavigationLabel { Text("新聊天的权限").font(PhoneTheme.row).foregroundStyle(PhoneTheme.ink) }
+                            }.buttonStyle(.plain)
+                        }
                     }
                     AgentSettingsSection(detail: value, general: general)
                 }
@@ -160,12 +178,11 @@ struct AgentProfileSheet: View {
             }
             HStack(spacing: 6) {
                 Text(entry.name).font(.system(size: 22, weight: .semibold)).foregroundStyle(PhoneTheme.ink)
-                if entry.general { BuiltInMark() }
                 if let words = entry.face.words { FaceWord(face: entry.face, words: words) }
             }
             if !entry.duty.isEmpty { Text(entry.duty).font(.system(size: 15)).foregroundStyle(PhoneTheme.ink2) }
             if entry.destination == .local, !entry.available { Unavailable(reason: entry.unavailableReason) }
-            else if !model.connected { Label("Mac 不在线", systemImage: "wifi.slash").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
+            else if !model.connected { Label("\(model.currentComputerName) 不在线", systemImage: "wifi.slash").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
         }
     }
     private func section<Content: View>(_ title: String, @ViewBuilder _ content: () -> Content) -> some View {
@@ -431,7 +448,7 @@ private struct UpcomingSection: View {
                 if items.isEmpty { Text("没有定时任务").font(PhoneTheme.body).foregroundStyle(PhoneTheme.muted) }
                 ForEach(items, id: \.id) { item in row(item); Divider().overlay(PhoneTheme.line) }
             } else if !model.connected {
-                Text("Mac 不在线，连上后可以查看").font(PhoneTheme.body).foregroundStyle(PhoneTheme.muted)
+                Text("\(model.currentComputerName) 不在线，连上后可以查看").font(PhoneTheme.body).foregroundStyle(PhoneTheme.muted)
             } else { ConfirmingAgents() }
             NotYet(text: "修改与手动新建定时任务")
         }
@@ -439,7 +456,7 @@ private struct UpcomingSection: View {
     private func row(_ item: NativeJSON) -> some View {
         let automationId = item.id
         let held = PhoneScheduleWrite.held(model.pending, automationId: automationId)
-        let block = PhoneScheduleWrite.blocker(agent: id == PhoneAgents.generalId ? .null : agent, connected: model.connected, canRun: model.canRun)
+        let block = PhoneScheduleWrite.blocker(agent: agent, connected: model.connected, canRun: model.canRun)
         let on = item["enabled"].bool
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 10) {
@@ -482,6 +499,8 @@ private struct ConsultationPermission: View {
     let supported: Bool
     let textOnly: Bool
     let external: Bool
+    let showsCodeDispatch: Bool
+    let supportsAutoTeam: Bool
     let saved: () -> Void
     @State private var state: PhoneAgentWrite?
     @State private var saving = false
@@ -490,7 +509,7 @@ private struct ConsultationPermission: View {
         model.pending.first { item in
             guard item.method == "PATCH", item.path == "/link/api/custom-agents/" + owner,
                   let fields = try? NativeJSON.decode(item.body).object else { return false }
-            return fields["canConsultAgents"] != nil || fields["useOwnPermissionsForConsultations"] != nil
+            return fields["canConsultAgents"] != nil || fields["useOwnPermissionsForConsultations"] != nil || fields["canDispatchCode"] != nil
         }
     }
     var body: some View {
@@ -512,6 +531,15 @@ private struct ConsultationPermission: View {
                 .font(.body.weight(.medium)).disabled(locked)
             Text(receiveDetail)
                 .font(.caption).foregroundStyle(PhoneTheme.muted)
+            if showsCodeDispatch && (supported || agent["canDispatchCode"].bool) {
+                Toggle("允许派出代码会话", isOn: Binding(get: { agent["canDispatchCode"].bool },
+                                             set: { write(["canDispatchCode": .bool($0)]) }))
+                    .font(.body.weight(.medium)).disabled(locked)
+                Text(supportsAutoTeam
+                     ? "你直接发消息时，Agent 可以在已保存项目中开启独立工作树任务。还可以在发送时授权这一轮自动组队。"
+                     : "你直接发消息时，Agent 可以在已保存项目中开启独立工作树任务。")
+                    .font(.caption).foregroundStyle(PhoneTheme.muted)
+            }
             if let outcome = held == nil ? state : .unknown {
                 WriteNotice(state: outcome, retry: held.map { write in { submit(write) } }, reload: saved, held: held, settled: saved)
             }

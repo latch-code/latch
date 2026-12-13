@@ -18,17 +18,18 @@ extension PhoneModel {
     }
     static func cancelPath(_ id: String) -> String { "/link/api/tasks/\(id)/cancel" }
     static func approvalPath(_ id: String) -> String { "/link/api/approvals/" + id }
-    private func performControl(path: String, fields: [String: NativeJSON], context: PhoneDecisionContext? = nil) async {
-        guard context?.isCurrent() != false else { return }
+    /** true once the Host answered, false when it refused or failed, nil when nothing was sent or the result is unknown. */
+    @discardableResult private func performControl(path: String, fields: [String: NativeJSON], context: PhoneDecisionContext? = nil) async -> Bool? {
+        guard context?.isCurrent() != false else { return nil }
         #if LATCH_SCREENS
-        if staged, ScreensStage.finishConsultationApproval(path, fields: fields, model: self) { return }
+        if staged, ScreensStage.finishConsultationApproval(path, fields: fields, model: self) { return true }
         #endif
-        guard let workspace, transportReady, !path.hasSuffix("/cancel") || !controlsInFlight.contains(path) else { return }
+        guard let workspace, transportReady, !path.hasSuffix("/cancel") || !controlsInFlight.contains(path) else { return nil }
         let current = generation, previous = controlTail
         controlsInFlight.insert(path)
-        let turn = Task { @MainActor in
+        let turn = Task { @MainActor () -> Bool? in
             await previous?.value
-            guard generation == current, transportReady else { return }
+            guard generation == current, transportReady else { return nil }
             do {
                 var body = fields
                 if let saved = try await workspace.pendingControl() {
@@ -36,58 +37,99 @@ extension PhoneModel {
                     earlier.removeValue(forKey: "requestId"); requested.removeValue(forKey: "requestId")
                     guard saved["path"].string == path, earlier == requested else {
                         // This one was never sent: the earlier control must be confirmed first.
-                        await refreshControlPending(); report(NativeFailure.resultUnknown); return
+                        await refreshControlPending(); report(NativeFailure.resultUnknown); return nil
                     }
                     body = saved["fields"].object
                 }
-                guard generation == current, transportReady, context?.isCurrent() != false else { return }
+                guard generation == current, transportReady, context?.isCurrent() != false else { return nil }
                 _ = try await workspace.freeAction(path: path, fields: body)
-                guard generation == current else { return }
+                guard generation == current else { return nil }
                 await refreshControlPending(); _ = await refresh()
+                return true
             } catch {
-                guard generation == current else { return }
+                guard generation == current else { return nil }
                 await refreshControlPending()
                 // The pending bar already says it and offers the same request again.
-                if (error as? NativeFailure) != .resultUnknown { report(error) }
+                if (error as? NativeFailure) == .resultUnknown || error is CancellationError { return nil }
+                // Turning an approval down is a decision: its failure stays an alert; a stop's is a notice.
+                report(error, blocking: path.hasPrefix("/link/api/approvals/"))
+                return false
             }
         }
-        controlTail = turn
-        await turn.value
+        controlTail = Task { _ = await turn.value }
+        let outcome = await turn.value
         if generation == current { controlsInFlight.remove(path) }
+        return outcome
     }
     /**
      * Content opens without asking. With Face ID turned on in 设置, its sheet appears by itself the first time content is
      * opened; declining it is not an error: the conversation offers the one way back, and nothing else nags.
      */
     func openSession(_ id: String, resuming retained: BodyLease? = nil, fromInbox: Bool = false) async {
+        cancelInboxPrefetch()
         guard let workspace else { sessionId = id; detail = .null; return }
         let current = generation
         let reading = UUID(), selectedTab = tab, selectedPath = agentPath
-        sessionId = id; detail = .null; detailFailed = nil; contentGeneration = reading; PreviewFiles.clear()
+        let reusingSame = sessionId == id && detail["summary"]["id"].string == id
+        sessionId = id
+        if !reusingSame {
+            if transportReady, projectListConfirmed, hasContentWindow, let hit = cachedSessionBody(id) {
+                applyCachedDetail(hit)
+            } else {
+                detail = .null
+            }
+        }
+        detailFailed = nil; contentGeneration = reading; openingSessionId = id; PreviewFiles.clear()
+        defer { if openingSessionId == id && contentGeneration == reading { openingSessionId = nil } }
         func stillReading() -> Bool {
             current == generation && sessionId == id && contentGeneration == reading
                 && ((!fromInbox && retained == nil) || (selectedTab == tab && selectedPath == agentPath))
                 && retained?.valid != false && (!fromInbox || (!workItemsShown && PhoneSessions.mayReadBody(snapshot: snapshot, sessionId: id)))
         }
         do {
+            // If a valid lease is already open, hydrate vault cache immediately BEFORE awaiting ensureVerified so switching
+            // sessions renders in 0 ms with zero locked/loading flash.
+            if detail == .null, let existingLease = bodyLease, existingLease.valid,
+               let cached = try? await workspace.cachedDetail(id), stillReading(), existingLease.valid {
+                cacheSessionBody(cached, for: id)
+                applyCachedDetail(cached)
+            }
             // If the shelf is already opening this window, wait for its binding before capturing the content epoch.
             if let opening = teamListOpening, opening.transport === installedTransport { try await opening.task.value }
             guard stillReading(), !Task.isCancelled else { return }
             try await ensureVerified(resuming: retained, whileCurrent: stillReading)
         }
         catch {
-            guard stillReading(), !(error is CancellationError) else { return }
-            if (error as? NativeFailure) != .declined, !wentAway(error) { report(error) }
+            guard stillReading() else { return }
+            if error is CancellationError || wentAway(error) {
+                // Transient transport recovery / Relay blip: preserve intent so reconnect resumes opening automatically
+                // instead of stranding the user on "内容已锁定".
+                if restoringTransport || !connected {
+                    resumeAfterListing = visibleSessionIntent(requiresRetainedLease: false)
+                } else if detail == .null {
+                    detailFailed = id
+                }
+                return
+            }
+            if (error as? NativeFailure) != .declined { report(error, retry: { @MainActor [weak self] in await self?.openSession(id) }) }
             return
         }
         let transport = installedTransport
         guard let lease = await workspace.lease(), stillReading(), retained?.sameWindow(as: lease) != false else { return }
+        // Show the vault's cached copy right away so reopening a session has zero loading flash while fresh state loads.
+        if detail == .null, let cached = try? await workspace.cachedDetail(id), stillReading(), lease.valid,
+           installedTransport === transport, transport?.valid == true {
+            cacheSessionBody(cached, for: id)
+            applyCachedDetail(cached)
+        }
         do {
+            // Start the multiplexed HTTP/2 SSE stream in parallel with the initial body HTTP read so both finish in 1 RTT.
+            startEvents()
             let applied = try await readSelectedBody(id, workspace: workspace)
             guard stillReading() else { return }
             try lease.requireValid()
-            if applied {
-                startEvents()
+            if applied || (!detailCached && detail["summary"]["id"].string == id) {
+                if eventTask == nil { startEvents() }
                 let summary = detail["summary"]
                 let status = summary["status"].string
                 let failed = status == "failed" || (status == "idle" && summary["runOutcome"].string == "failed")
@@ -98,9 +140,13 @@ extension PhoneModel {
         } catch {
             guard stillReading() else { return }
             if wentAway(error) {
-                // The window is still open, and this is what it last read; it is said to be old where it is shown.
-                if let cached = try? await workspace.cachedDetail(id), stillReading(), lease.valid,
-                   installedTransport === transport, transport?.valid == true, detail == .null { detail = cached; detailCached = true }
+                // Keep any cached copy already on screen; if none exists, offer retry instead of spinning forever.
+                if detail == .null, let cached = try? await workspace.cachedDetail(id), stillReading(), lease.valid,
+                   installedTransport === transport, transport?.valid == true {
+                    cacheSessionBody(cached, for: id)
+                    applyCachedDetail(cached)
+                }
+                if detail == .null { detailFailed = id }
             } else if [NativeFailure.expired, .forbidden, .contextChanged].contains(error as? NativeFailure) { report(error) }
             else { detailFailed = id }
         }
@@ -114,8 +160,12 @@ extension PhoneModel {
         guard verifiedUntil != nil, let id else { return nil }
         return heldDrafts.take(for: id)
     }
+    func clearHeldDraft(for id: String?) {
+        guard let id else { return }
+        _ = heldDrafts.take(for: id)
+    }
     /** Back to the list; the window stays open for the next conversation. */
-    func closeSession() { sessionId = nil; detail = .null; contentGeneration = UUID(); PreviewFiles.clear(); startEvents() }
+    func closeSession() { sessionId = nil; detail = .null; startingSessionPreview = nil; contentGeneration = UUID(); PreviewFiles.clear(); startEvents() }
     func findMentionFiles(_ query: String, in scope: PhoneMentionScope) async throws -> PhoneFileMatches {
         let host = generation, selection = contentGeneration, window = privateSnapshot.epoch
         func current() -> Bool {
@@ -143,7 +193,7 @@ extension PhoneModel {
         }
         try PhoneMentionScope.project(workspace: project, harness: harness).attach(files, to: &fields, snapshot: snapshot)
     }
-    func start(_ choice: PhoneStartChoice, prompt: String, attachments: [String] = [], fileRefs: [PhoneFileMatches.Hit] = []) async -> Bool {
+    func start(_ choice: PhoneStartChoice, prompt: String, attachments: [String] = [], fileRefs: [PhoneFileMatches.Hit] = [], autoTeam: Bool = false, autoTeamEdits: Bool = false) async -> Bool {
         guard transportReady else { return false }
         let current = generation
         do {
@@ -153,6 +203,13 @@ extension PhoneModel {
             guard current == generation else { return false }
             guard pending.isEmpty else { throw NativeFailure.resultUnknown }
             var fields = PhoneStart.newSessionFields(snapshot["catalog"], choice: choice, prompt: prompt)
+            if autoTeam {
+                guard PhoneAutoTeam.supports(snapshot, harnessId: fields["harnessId"]?.string, mode: fields["mode"]?.string),
+                      PhoneAutoTeam.supportsProject(snapshot, workspaceId: fields["workspaceId"]?.string),
+                      attachments.isEmpty, fileRefs.isEmpty else { throw NativeFailure.forbidden }
+                fields["autoTeam"] = .bool(true)
+            }
+            try PhoneAutoTeam.addEdits(autoTeamEdits, to: &fields, snapshot: snapshot)
             try attachStartFiles(fileRefs, to: &fields)
             if !attachments.isEmpty { fields["attachmentIds"] = .array(attachments.map { .string($0) }) }
             let done = await submit(try NativePendingWrite(method: .post, path: "/link/api/tasks", fields: fields))
@@ -162,7 +219,7 @@ extension PhoneModel {
     }
     /** `steer`: into the running turn, where the Harness takes that now. A message after 清空上下文 starts a new context; it is never queued or steered. */
     /** `target`: with attachments, the session the send began in; the message goes nowhere else. */
-    @discardableResult func send(text: String, queue: Bool = false, steer: Bool = false, nextModel: PhoneModelChoice? = nil, attachments: [String] = [], fileRefs: [PhoneFileMatches.Hit] = [], target: String?? = nil, takingDraft: Bool = false) async -> Bool {
+    @discardableResult func send(text: String, queue: Bool = false, steer: Bool = false, nextModel: PhoneModelChoice? = nil, attachments: [String] = [], fileRefs: [PhoneFileMatches.Hit] = [], target: String?? = nil, takingDraft: Bool = false, autoTeam: Bool = false, autoTeamAgents: [String] = [], autoTeamEdits: Bool = false) async -> Bool {
         guard transportReady else { return false }
         if let target, target != sessionId { if let key = target { attachTrays[key, default: PhoneAttachTray()].note = PhoneAttachSend.movedWords }; return false }
         guard !phonePromptTrim(text).isEmpty || !attachments.isEmpty, PhoneConversation.promptLengthIssue(text) == nil,
@@ -176,6 +233,16 @@ extension PhoneModel {
             guard pending.isEmpty else { throw NativeFailure.resultUnknown }
             let path = selected.map { "/link/api/tasks/" + $0 + "/prompt" } ?? "/link/api/tasks"
             var fields: [String: NativeJSON] = ["prompt": .string(text)]
+            if autoTeam {
+                guard !queue, !steer, attachments.isEmpty, fileRefs.isEmpty,
+                      PhoneAutoTeam.supportsTurn(snapshot, detail: detail, session: selected) else { throw NativeFailure.forbidden }
+                let owner = PhoneAgentChat.owner(detail["summary"])
+                let privateLead = owner != nil || detail["summary"]["agentPrivate"].bool
+                try PhoneAutoTeam.addSpecialists(autoTeamAgents, to: &fields,
+                    available: PhoneAutoTeam.specialists(snapshot, privateLead: privateLead, owner: owner))
+                fields["autoTeam"] = .bool(true)
+            }
+            try PhoneAutoTeam.addEdits(autoTeamEdits, to: &fields, snapshot: snapshot)
             if let nextModel, sessionId != nil { fields["model"] = .object(["providerId": .string(nextModel.providerId), "model": .string(nextModel.model)]) }
             if steer { fields["steer"] = .bool(true) }
             else if queue { fields["queue"] = .bool(true) }
@@ -190,7 +257,7 @@ extension PhoneModel {
             let sent = await submit(try NativePendingWrite(method: .post, path: path, fields: fields), takingDraft: takingDraft)
             if sent, fresh, pending.isEmpty, let selected { clearing.remove(selected) }
             return sent
-        } catch { report(error); return false }
+        } catch { noteWriteFailure(error); report(error); return false }
     }
     func sendTeamRound(_ round: PhoneMemberMentions.Round, draft: String, session: String, hasMaterials: Bool) async -> Bool {
         guard round.reason == nil, sessionId == session, detail["summary"]["id"].string == session, pending.isEmpty,
@@ -206,7 +273,7 @@ extension PhoneModel {
             }
             switch outcome {
             case .done: receipt.clearSentDraft(in: heldDrafts); return true
-            case let .refused(refusal): error = refusal.message.isEmpty ? "未能派给团队成员" : refusal.message
+            case let .refused(refusal): notify(refusal.message.isEmpty ? "未能派给团队成员" : refusal.message)
             case let .unknown(refusal): if let refusal, !refusal.message.isEmpty { error = "结果未确认 · " + refusal.message }
             case let .failed(problem): if !(problem is CancellationError) { report(problem) }
             }
@@ -224,7 +291,7 @@ extension PhoneModel {
             }
             switch outcome {
             case .done: return true
-            case let .refused(refusal): error = refusal.message.isEmpty ? "暂时无法完成操作" : refusal.message
+            case let .refused(refusal): notify(refusal.message.isEmpty ? "暂时无法完成操作" : refusal.message)
             case let .unknown(refusal): if let refusal, !refusal.message.isEmpty { error = "结果未确认 · " + refusal.message }
             case let .failed(problem): if !(problem is CancellationError) { report(problem) }
             }
@@ -240,7 +307,7 @@ extension PhoneModel {
         // Older pending writes belong to this Host and may already have succeeded. Only their original request may settle them.
         if !pending.contains(where: { $0.requestId == request.requestId }) {
             let owner = PhonePending.topicOwner(request) ?? PhoneHistory.promptSession(request.path).flatMap { PhoneAgentChat.owner(summary(of: $0)) }
-            if let reason = agentDestination(owner).localBlocker { error = reason; return false }
+            if let reason = agentDestination(owner).localBlocker { notify(reason); return false }
         }
         let selected = sessionId, reading = contentGeneration
         busy = true; defer { if generation == current { busy = false } }
@@ -274,16 +341,30 @@ extension PhoneModel {
             defer { if promptSession != nil, generation == current { pending.removeAll { $0.requestId == request.requestId } } }
             if attached, let key = Self.trayKey(request) { attachmentsSent(key) }
             guard contentGeneration == reading else { return false }
-            if let target = selected, sessionId == target, hasContentWindow, canRun,
-               request.path == "/link/api/tasks/\(target)/conversation-references", let ref = value["reference"].string, UUID(uuidString: ref) != nil {
+            if request.method == "POST", let target = selected, sessionId == target, hasContentWindow, canRun,
+               privateSnapshot.accepts(window), whileCurrent(), request.path == "/link/api/tasks/\(target)/conversation-references",
+               let id = value["reference"].string.flatMap(UUID.init(uuidString:)) {
                 let fields = try? JSONDecoder().decode(NativeJSON.self, from: request.body)
-                let name = fields?["source"].string.flatMap { self.summary(of: $0)["title"].string } ?? "会话"
-                addToDraft("[conversation-ref:\(ref)] " + name.components(separatedBy: .newlines).joined(separator: " ") + " · read_conversation_reference", session: target)
+                let name = fields?["source"].string.flatMap { summary(of: $0)["title"].string } ?? "会话"
+                let currentDraft = heldDrafts.text(for: target, visible: true)
+                heldDrafts.set(PhoneInputReferences.insertingGrant(id, title: name, in: currentDraft),
+                    for: target, opening: opening, permitted: true)
             }
-            if sessionId == selected, contentGeneration == reading, let id = value["sessionId"].string { sessionId = id }
+            if request.method == "POST", request.path == "/link/api/tasks", PhonePending.topicOwner(request) == nil {
+                // Clear any held new-session draft and mentions as soon as the Host accepts the start,
+                // before `sessionId` unmounts the new-session view or after a retry from the list bar.
+                clearHeldDraft(for: Self.newSessionTray)
+                clearHeldMentions(for: Self.newSessionTray)
+                returnedText[Self.newSessionTray] = nil
+            }
+            if sessionId == selected, contentGeneration == reading, let id = value["sessionId"].string {
+                if startingSessionPreview != nil { startingSessionPreview?.sessionId = id }
+                sessionId = id
+            }
             if request.method == "DELETE", value["removed"].bool, value["deliveryUnknown"].bool {
                 error = "排队项已移除。先前的发送结果仍待确认，请核对会话记录。"
             }
+            noteWriteReceipt()
             await refresh()
             return true
         } catch let unsettled as NativeUnsettledRefusal {
@@ -293,6 +374,7 @@ extension PhoneModel {
             return false
         } catch let refusal as NativeHostRefusal {
             guard generation == current else { return false }
+            noteWriteFailure()
             discardRefusedWrite(confirmedRetry: retried)
             // A released attachment still belongs to the original session's tray after navigating away.
             guard hasContentWindow, privateSnapshot.accepts(window),
@@ -301,6 +383,7 @@ extension PhoneModel {
             return false
         } catch {
             guard generation == current else { return false }
+            noteWriteFailure(error)
             let failure = error as? NativeFailure
             // A local retry failure says nothing about delivery of the first request.
             if failure != .resultUnknown && !(retried && promptSession != nil) {
@@ -330,7 +413,7 @@ extension PhoneModel {
             if retried, key.hasPrefix("\u{0}"), let text = PhonePending.prompt(request), !text.isEmpty { returnedText[key] = text }
             return
         }
-        error = refusal.message.isEmpty ? "暂时无法完成，请稍后重试。" : refusal.message
+        notify(refusal.message.isEmpty ? "暂时无法完成，请稍后重试。" : refusal.message)
     }
     /** A person releases this phone's pending queue change, team round or team control write. The Host keeps its delivery record. */
     func abandonSessionWrite(_ request: NativePendingWrite) async {
@@ -396,7 +479,8 @@ extension PhoneModel {
             guard pending.isEmpty else { throw NativeFailure.resultUnknown }
             return await submit(try NativePendingWrite(method: method, path: path, fields: fields), whileCurrent: whileCurrent)
         }
-        catch { report(error); return false }
+        // A decision on an approval is consent: its failure stays an alert.
+        catch { noteWriteFailure(error); report(error, blocking: path.hasPrefix("/link/api/approvals/")); return false }
     }
     /** Captures the run the stop button was drawn for, including a newer body than the session list. */
     var currentStopContext: PhoneDecisionContext? {
@@ -420,19 +504,37 @@ extension PhoneModel {
         var fields: [String: NativeJSON] = ["requestId": .string(UUID().uuidString)]
         let summary = id == sessionId ? currentSummary : (snapshot["tasks"].array.first { $0["id"].string == id } ?? .null)
         if let run = context.runId ?? Self.stopRun(summary) { fields["runId"] = .string(run) }
-        await performControl(path: Self.cancelPath(id), fields: fields, context: context)
+        if await performControl(path: Self.cancelPath(id), fields: fields, context: context) == false { feel(.error) }
     }
     func reject(_ id: String, context: PhoneDecisionContext? = nil) async {
-        await performControl(path: Self.approvalPath(id), fields: ["decision": .string("reject"), "requestId": .string(UUID().uuidString)], context: context)
+        switch await performControl(path: Self.approvalPath(id), fields: ["decision": .string("reject"), "requestId": .string(UUID().uuidString)], context: context) {
+        case true?: feel(.warning)
+        case false?: feel(.error)
+        case nil: break
+        }
+    }
+    /**
+     * 拒绝 with the note written for it on the approval. A note is input to the model, so it goes as a write, checked as
+     * typing is; never as the free control a plain 拒绝 is.
+     */
+    func reject(_ id: String, note: String, context: PhoneDecisionContext? = nil) async {
+        await decision(allows: false, path: Self.approvalPath(id), fields: ["decision": .string("reject"), "note": .string(note)], context: context)
     }
     func allow(_ id: String, option: String?, context: PhoneDecisionContext? = nil) async {
         var fields: [String: NativeJSON] = ["decision": .string("allow")]
         if let option { fields["optionId"] = .string(option) }
-        await mutate(.post, path: Self.approvalPath(id), fields: fields, context: context)
+        await decision(allows: true, path: Self.approvalPath(id), fields: fields, context: context)
     }
     /** One of 更多's choices: the option the Host named, kept with its requestId until it is answered. */
     func decide(_ id: String, option: String, allows: Bool, context: PhoneDecisionContext? = nil) async {
-        await mutate(.post, path: Self.approvalPath(id), fields: ["decision": .string(allows ? "allow" : "reject"), "optionId": .string(option)], context: context)
+        await decision(allows: allows, path: Self.approvalPath(id), fields: ["decision": .string(allows ? "allow" : "reject"), "optionId": .string(option)], context: context)
+    }
+    /** Felt only once the Host has the decision: success for allowing, warning for turning down, error when it failed. */
+    private func decision(allows: Bool, path: String, fields: [String: NativeJSON], context: PhoneDecisionContext?) async {
+        let failures = writeFailures, receipts = writeReceipts
+        let sent = await mutate(.post, path: path, fields: fields, context: context)
+        if sent, writeReceipts != receipts { feel(allows ? .success : .warning) }
+        else if !sent, writeFailures != failures { feel(.error) }
     }
 }
 

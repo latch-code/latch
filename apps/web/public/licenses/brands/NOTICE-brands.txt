@@ -12,6 +12,7 @@ Official product marks (separate from source code licenses)
 - Cursor: Anysphere. https://cursor.com/brand
 - Antigravity: Google. https://antigravity.google/press
 - Grok Build / SpaceXAI: SpaceX Super Intelligence LLC. https://x.ai/legal/brand-guidelines
+- GitHub Copilot: GitHub, Inc. https://github.com/logos
 
 These assets identify their respective products. No endorsement is implied. Their trademark rights are reserved by
 the respective owners; the software licenses below do not grant trademark rights.
@@ -46,6 +47,10 @@ MIT License (terms below)
   https://github.com/lobehub/lobe-icons/blob/8a1b2821bb768c484fe8da20c5e1838b6bf551a9/LICENSE
   Copyright (c) 2023 LobeHub
   NOTICE: none at that commit. Full licence in LICENSE-lobe-icons.txt.
+- Primer Octicons (copilot.svg; read on 2026-12-06)
+  https://github.com/primer/octicons/blob/35b70b19ae02abf88ae6d91af1e523ac44b9d9eb/LICENSE
+  Copyright (c) 2026 GitHub Inc.
+  NOTICE: none at that commit.
 - Ollama (ollama.svg; web only, not in the iPhone app)
   https://github.com/ollama/ollama/blob/675150d6ad2747df1e218ef59de9194bc4a7e538/LICENSE
   Copyright (c) Ollama

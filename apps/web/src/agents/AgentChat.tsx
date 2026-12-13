@@ -1,26 +1,30 @@
-import { useCallback, useEffect, useState } from 'react'
+import { appendCodeQuestion } from '../core/draftHandoff.ts'
+import { useCallback, useEffect, useLayoutEffect, useState } from 'react'
 
 import { promptInputOf } from '../composer/PromptEditor.tsx'
-import { GENERAL_AGENT_ID } from '@latch-code/protocol'
 import { Button, EmptyState, IconButton, ChevronLeftGlyph } from '@latch-code/ui'
 import { defineCopy } from '../core/i18n.ts'
+import { hostNow } from '../core/hostClock.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import { AgentWorkDestination } from './AgentWorkComputer.tsx'
 import { AgentMentionHistory } from './AgentMentions.tsx'
 import { AgentAvatar } from './AgentAvatar.tsx'
 import { personalChat } from './chat.ts'
 import { helperAbilities } from './helpers.ts'
-import { fillDraft, openingActions } from './opening.ts'
+import { fillDraft, openingActions, type OpeningAction } from './opening.ts'
 import { ProfileSlot } from './AgentProfile.tsx'
 import { takeDelegateFocus } from './delegateFocus.ts'
 import { NewTopic } from './NewTopic.tsx'
-import { agentHarnesses, readsAgents } from './model.ts'
+import { agentHarnesses, findAgent, readsAgents } from './model.ts'
 import { LockedAgents } from './parts.tsx'
+import { ProjectQuestion } from './ProjectWork.tsx'
+import { projectQueryAvailable, recentProjectQuestion } from './projectWork.ts'
 import { AGENT_SPACE_COPY } from './spaceCopy.ts'
 import { TopicFrame } from './TopicFrame.tsx'
 import { ResultStack } from './TopicResults.tsx'
 import { useWaitingResults } from './useAgentData.ts'
 import { useAgentWrites } from './useAgentWrites.ts'
+import { unreachableWords } from './connection.ts'
 
 const COPY = defineCopy(
   {
@@ -29,6 +33,12 @@ const COPY = defineCopy(
     missing: '找不到这个 Agent',
     maybeDeleted: '它可能已在别处删除。',
     backList: '回到列表',
+    capCode: '代码派发',
+    capGitHub: 'GitHub',
+    capWeb: '联网搜索',
+    configureCaps: '开启代码派发或 GitHub',
+    usePreset: (presetName: string) => `按「${presetName}」派队`,
+    usePresetDraft: (presetName: string) => `请按团队编制「${presetName}」推进以下任务：`,
   },
   {
     opening: (name: string) => `Start with ${name}`,
@@ -36,8 +46,35 @@ const COPY = defineCopy(
     missing: 'Agent not found',
     maybeDeleted: 'It may have been deleted elsewhere.',
     backList: 'Back to list',
+    capCode: 'Code tasks',
+    capGitHub: 'GitHub',
+    capWeb: 'Web search',
+    configureCaps: 'Enable code sessions or GitHub',
+    usePreset: (presetName: string) => `Dispatch “${presetName}”`,
+    usePresetDraft: (presetName: string) => `Dispatch team preset “${presetName}” for this goal: `,
   },
 )
+
+/** The three things `owner` offers before its first message, from what it can really do here. */
+export function agentOpening(shell: Pick<ShellState, 'snapshot' | 'catalog'>, owner: string): OpeningAction[] {
+  const { snapshot, catalog } = shell
+  const agent = findAgent(snapshot, owner)
+  const harness = agentHarnesses(catalog ?? undefined).find(item => item.id === (agent?.harnessId ?? 'standard'))
+  const schedules = snapshot.automations?.filter(item => item.customAgentId === owner) ?? []
+  const project = agent?.defaultProjectId ? catalog?.workspaces.find(item => item.id === agent.defaultProjectId)?.name : undefined
+  return openingActions({
+    description: agent?.description,
+    abilities: harness ? helperAbilities(catalog ?? undefined, harness) : [],
+    mode: agent?.mode ?? 'agent',
+    schedules,
+    canAutomate: catalog?.features?.automations === true && agent?.canAutomate === true,
+    project,
+    projectProgress: recentProjectQuestion(snapshot, owner, agent, hostNow()),
+    canDispatchCode: Boolean(agent?.canDispatchCode),
+    canUseGitHub: Boolean(agent?.canUseGitHub),
+    canSearchWeb: Boolean(agent?.canSearchWeb),
+  })
+}
 
 /**
  * The Agent speaks first: its face, turned to the person, and three things to ask that it can really do here (its name
@@ -56,28 +93,41 @@ function Opening({
   disabled: boolean
   onFill: (text: string) => void
 }) {
-  const { snapshot, catalog } = shell
-  const general = owner === GENERAL_AGENT_ID
-  const agent = general ? undefined : snapshot.customAgents?.find(item => item.id === owner)
-  const harnessId = agent?.harnessId ?? 'standard'
-  const harness = agentHarnesses(catalog ?? undefined).find(item => item.id === harnessId)
-  const schedules = snapshot.automations?.filter(item => (general ? !item.customAgentId : item.customAgentId === owner)) ?? []
-  const project = agent?.defaultProjectId ? catalog?.workspaces.find(item => item.id === agent.defaultProjectId)?.name : undefined
-  const actions = openingActions({
-    general,
-    description: agent?.description,
-    abilities: harness ? helperAbilities(catalog ?? undefined, harness) : [],
-    mode: agent?.mode ?? 'agent',
-    schedules,
-    canAutomate: catalog?.features?.automations === true && (general || agent?.canAutomate === true),
-    project,
-  })
+  const agent = findAgent(shell.snapshot, owner)
+  const actions = agentOpening(shell, owner)
+  const presetActions =
+    agent?.canDispatchCode && shell.snapshot.teamPresets?.length
+      ? shell.snapshot.teamPresets.slice(0, 2).map(preset => ({
+          id: `preset:${preset.id}`,
+          label: COPY.usePreset(preset.name),
+          text: COPY.usePresetDraft(preset.name),
+        }))
+      : []
+  const caps = [
+    ...(agent?.canDispatchCode ? [COPY.capCode] : []),
+    ...(agent?.canUseGitHub ? [COPY.capGitHub] : []),
+    ...(agent?.canSearchWeb ? [COPY.capWeb] : []),
+  ]
+  const canConfigure = Boolean(agent && !agent.workComputer && shell.access.scopes.has('run') && !disabled)
   return (
     <section className="agent-opening" aria-label={COPY.opening(name)}>
       {/* The header right above says who it is and what it is for; here it only turns to the person. */}
-      <AgentAvatar avatar={agent?.avatar ?? 'general'} size={40} />
+      <AgentAvatar avatar={agent?.avatar ?? 'unknown'} size={40} />
+      {caps.length > 0 ? (
+        <ul className="agent-opening-caps" aria-label={COPY.opening(name)}>
+          {caps.map(item => (
+            <li key={item} className="agent-wb-cap">
+              {item}
+            </li>
+          ))}
+        </ul>
+      ) : canConfigure && agent?.mode === 'agent' ? (
+        <Button size="xs" variant="ghost" className="agent-opening-configure" onClick={() => shell.openProfile(owner, 'settings')}>
+          {COPY.configureCaps}
+        </Button>
+      ) : null}
       <div className="agent-opening-actions" role="group" aria-label={COPY.suggestions}>
-        {actions.map(action => (
+        {[...actions, ...presetActions].map(action => (
           <Button
             key={action.id}
             size="sm"
@@ -100,12 +150,13 @@ function Opening({
  */
 export function AgentChat({ shell, owner, onBack }: { shell: ShellState; owner: string; onBack: () => void }) {
   const { snapshot, phone, connection } = shell
-  const offline = connection === 'offline'
-  const general = owner === GENERAL_AGENT_ID
-  const agent = general ? undefined : snapshot.customAgents?.find(item => item.id === owner)
-  const confirming = !general && snapshot.customAgents === undefined
-  const missing = !general && !confirming && agent === undefined
-  const name = general ? AGENT_SPACE_COPY.general : (agent?.name ?? '')
+  // Reconnecting is no better than offline for a write: say which it is.
+  const unreachable = unreachableWords(connection, snapshot.hostName)
+  const offline = unreachable !== undefined
+  const agent = findAgent(snapshot, owner)
+  const confirming = snapshot.customAgents === undefined
+  const missing = !confirming && agent === undefined
+  const name = agent?.name ?? ''
   const locked = !readsAgents(snapshot)
   // Results of its schedules while it has no topic: they stay here, and the next topic keeps them.
   const { read: waitingRead } = useWaitingResults(snapshot, locked ? null : owner)
@@ -119,23 +170,38 @@ export function AgentChat({ shell, owner, onBack }: { shell: ShellState; owner: 
     })
   })
   const frame = !locked && !missing && <TopicFrame shell={shell} owner={owner} current={null} />
-  const draftState = useState('')
+  const draftState = useState(() => shell.firstChatDrafts.read(owner, !locked))
+  const [draft] = draftState
+  useLayoutEffect(() => {
+    if (!locked && shell.access.scopes.has('run')) shell.firstChatDrafts.save(owner, draft, true)
+  }, [shell.firstChatDrafts, shell.access.scopes, owner, draft, locked])
   const [, setDraft] = draftState
   const chat = personalChat(snapshot, owner)
-  const pendingHere = shell.delegation.pending?.customAgentId === owner
+  const pendingHere = shell.delegation.pendingFor(owner) !== null
+  const sendingHere = shell.delegation.sendingFor(owner)
   // Only while nothing has been said: a first message on its way, or another device's chat, has no opening.
   const mentions = shell.agentMentions.source === owner ? shell.agentMentions : undefined
   const hasMentions = !!(mentions?.rows.length || mentions?.readError)
   const opening = !hasMentions && !locked && !missing && !confirming && !agent?.workComputer && chat?.state === 'empty' && !pendingHere
-  const fill = (text: string) => {
-    setDraft(previous => fillDraft(previous, text))
-    requestAnimationFrame(() => {
-      const input = promptInputOf(document.querySelector('.agent-chat-composer .composer-input'))
-      if (!input) return
-      input.focus({ preventScroll: true })
-      input.setSelectionRange(input.value.length, input.value.length)
-    })
-  }
+  const fill = useCallback(
+    (text: string, fromCode?: boolean) => {
+      setDraft(previous => (fromCode ? appendCodeQuestion(previous, text) : fillDraft(previous, text)))
+      requestAnimationFrame(() => {
+        const input = promptInputOf(document.querySelector('.agent-chat-composer .composer-input'))
+        if (!input) return
+        input.focus({ preventScroll: true })
+        input.setSelectionRange(input.value.length, input.value.length)
+      })
+    },
+    [setDraft],
+  )
+  const seed = shell.agentDraftSeed?.owner === owner ? shell.agentDraftSeed : undefined
+  useEffect(() => {
+    if (!seed || locked || missing || confirming) return
+    fill(seed.text, seed.fromCode)
+    shell.consumeAgentDraftSeed(owner)
+  }, [seed, locked, missing, confirming, fill, owner, shell.consumeAgentDraftSeed])
+  const queryProjects = projectQueryAvailable(snapshot, owner, undefined, agent) ? shell.projectWorkIndex?.projects : undefined
   return (
     <div className="agent-chat" data-profile={shell.profileShown && !phone ? '' : undefined}>
       <div className="agent-chat-main">
@@ -147,13 +213,7 @@ export function AgentChat({ shell, owner, onBack }: { shell: ShellState; owner: 
           <div className="agent-chat-body">
             {mentions && <AgentMentionHistory mentions={mentions} snapshot={snapshot} open={shell.openMentionTarget} />}
             {opening && (
-              <Opening
-                shell={shell}
-                owner={owner}
-                name={name}
-                disabled={!shell.access.scopes.has('run') || shell.delegation.sending}
-                onFill={fill}
-              />
+              <Opening shell={shell} owner={owner} name={name} disabled={!shell.access.scopes.has('run') || sendingHere} onFill={fill} />
             )}
             {locked ? (
               <LockedAgents />
@@ -168,10 +228,28 @@ export function AgentChat({ shell, owner, onBack }: { shell: ShellState; owner: 
         )}
         {!locked && !missing && !confirming && (
           <div className="agent-chat-composer">
+            {queryProjects && chat?.state === 'empty' && shell.access.scopes.has('run') && (
+              <ProjectQuestion
+                projects={queryProjects}
+                picked={shell.projectWorkSelection.projectId}
+                recipientName={name}
+                disabled={connection !== 'connected' || sendingHere || pendingHere}
+                onAsk={projectId => shell.askAgentAboutProject(owner, projectId)}
+              />
+            )}
             {agent?.workComputer && !pendingHere ? (
               <AgentWorkDestination owner={owner} target={agent.workComputer} />
             ) : (
-              <NewTopic key={owner} shell={shell} owner={owner} agent={agent} name={name} offline={offline} draftState={draftState} />
+              <NewTopic
+                key={owner}
+                shell={shell}
+                owner={owner}
+                agent={agent}
+                name={name}
+                offline={offline}
+                unreachable={unreachable}
+                draftState={draftState}
+              />
             )}
           </div>
         )}

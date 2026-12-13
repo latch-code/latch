@@ -248,6 +248,7 @@ export function FileHistoryPreview({
                   <DiffView
                     key={`${entry.id}:${focus?.nonce ?? 0}`}
                     diffs={[entry.diff]}
+                    toolSource={{ messageId: entry.toolId, diffIndex: Number(entry.id.slice(entry.toolId.length + 1)) }}
                     mode="full"
                     layout={layout}
                     initiallyOpen={initiallyOpen}

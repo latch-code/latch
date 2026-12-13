@@ -11,20 +11,65 @@ import {
   type HostNotificationItem,
   type NotificationCategory,
   type NotificationKind,
+  type RunEnd,
 } from '@latch-code/protocol'
-import type { useHarness } from '../core/useHarness.ts'
+import {
+  addLedgerIds,
+  buildNotificationCenter,
+  notificationLedgerKey,
+  readNotificationLedger,
+  writeNotificationLedger,
+  type NotificationCenterEntry,
+  type NotificationLedgerState,
+} from '../core/notificationCenter.ts'
+import { browserNotificationsFor } from '../core/browserNotifications.ts'
+import { playNotificationSound } from '../core/notificationSound.ts'
+import { snapshotAuthority, type useHarness } from '../core/useHarness.ts'
+import { forgetSessionMedia } from '../preview/mediaCache.ts'
+import { forgetTurnChanges } from '../conversation/useTurnChanges.ts'
+import { forgetSessionCache } from '../core/sessionCache.ts'
+import { forgetKnownFiles } from '../components/FileReferences.tsx'
+import { prewarmSessionMedia } from '../preview/prewarmMedia.ts'
 import { hasFileMention } from '../fileMentions.ts'
 import type { AttachmentRef, FileMention } from '@latch-code/protocol'
-import { useAttachments } from '../hooks/useAttachments.ts'
+import {
+  clearAllAttachmentTrays,
+  clearAttachmentTray,
+  markAttachmentTrayReleased,
+  pruneSessionAttachmentTrays,
+  useAttachments,
+} from '../hooks/useAttachments.ts'
 import { projectScopeCaption } from '../projects.tsx'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { writeClipboard } from '@latch-code/ui'
 import type { Approval, SessionConfigOption, TaskDetail, TaskSummary } from '@latch-code/protocol'
-import { api, ApiError, errorMessage, fromInput, inlineError, isUncertain, readPending } from '../core/api.ts'
+import {
+  api,
+  ApiError,
+  ClientError,
+  errorMessage,
+  fromInput,
+  inlineError,
+  isUncertain,
+  readPendingMap,
+  submissionTargetKey,
+  targetKeyFor,
+  type PendingSubmission,
+  type SubmissionTargetKey,
+} from '../core/api.ts'
+import { withConfirmation } from '../core/confirmations.ts'
 import { choiceKind, DecisionRequests, retryApprovalOption, settledOutcome, type UncertainChoice } from '../core/approvalDecision.ts'
 import { cancelAnswer, CancelRequests } from '../core/cancelRequest.ts'
 import { checkReasonText, configBody, ConfigRequests, configUncertain, type ConfigRequest } from '../core/configRequest.ts'
-import { browserDraftStorage, forgetStoredDrafts, listedSessions, SessionDrafts, PLUGIN_CREATION_DRAFT } from '../core/sessionDrafts.ts'
+import {
+  browserDraftStorage,
+  forgetStoredDrafts,
+  holdsExcerpt,
+  listedSessions,
+  removeAgentAnswers,
+  SessionDrafts,
+  PLUGIN_CREATION_DRAFT,
+} from '../core/sessionDrafts.ts'
 import { forgetPrivateAgentCreation } from '../core/agentCreation.ts'
 import { joinDraft, takeHandedDraft } from '../core/draftHandoff.ts'
 import type { SessionConfigFeedback } from '../composer/modelReasoning.ts'
@@ -40,6 +85,7 @@ import {
 import { openSession } from '../core/blocking.ts'
 import { provideSessionLinks } from '../core/sessionLinks.ts'
 import { exportFileName, saveText, transcriptMarkdown } from '../exportMarkdown.ts'
+import { wholeDetail } from '../core/sessionHistory.ts'
 import { isActive } from '../format.ts'
 import { approvalActions, composerGate, deviceAccess, hostView } from '../core/permissions.ts'
 import { detailOwnsSummary } from '../core/projection.ts'
@@ -54,6 +100,8 @@ import {
   type SessionStopCode,
 } from '../core/securityCopy.ts'
 import { retryOfRefused, type RefusedInput } from '../core/refusedInput.ts'
+import { SHELL_COPY } from './copy.ts'
+import { mayReadAhead, privateSession, windowTitle } from './frontSession.ts'
 import { sessionMenuSections, type BoardMarkActions, type SessionPatch } from '../sessionMenu.ts'
 import { askJoinItem, leaveItem } from '../board/ItemPageJoin.tsx'
 import { codeSession, itemOfSession } from '../board/items.ts'
@@ -72,13 +120,14 @@ import {
   projectOf,
 } from '../sessions.ts'
 import { useReadingPosition } from '../core/useReadingPosition.ts'
+import { useWindowedReading } from '../hooks/useWindowedReading.ts'
 import { currentShell, shellFolders } from '../core/shell.ts'
 import { useEarlierDraft } from '../composer/useEarlierDraft.ts'
 import { useRejectionNote } from '../composer/useRejectionNote.ts'
+import { useDraftSelect } from '../hooks/draftStore.ts'
 import { useStableCallback } from '../hooks/useStableCallback.ts'
-import { useRunClock } from '../hooks/useRunClock.ts'
-import { useSubmission } from '../hooks/useSubmission.ts'
-import { useSwitchFade } from '../hooks/useSwitchFade.ts'
+import { useRunStart } from '../hooks/useRunStart.ts'
+import { useSubmission, type StartDisplay } from '../hooks/useSubmission.ts'
 import { type RunState } from '../composer/Composer.tsx'
 import { type MenuSection } from '../components/overlays.tsx'
 import { type ApprovalStatus } from '../composer/ApprovalDrawer.tsx'
@@ -138,6 +187,8 @@ const COPY = defineCopy(
     steerOrQueue: '补充或排队一条消息',
     writeNow: '可以先写，本轮结束后发送…',
     messageTopic: (name: string) => `给${name}发消息…`,
+    pluginToolTrustAuto: (tool: string) => `已允许，并将「${tool}」设为以后不再询问`,
+    pluginToolTrustSession: (tool: string) => `已允许，并开启「${tool}」按会话信任`,
   },
   {
     released: 'Released in Settings › Devices. Remove it and add it again.',
@@ -184,18 +235,25 @@ const COPY = defineCopy(
     steerOrQueue: 'Add or queue a message',
     writeNow: 'Draft now and send when this turn ends…',
     messageTopic: (name: string) => `Message ${name}…`,
+    pluginToolTrustAuto: (tool: string) => `Allowed, and set “${tool}” to run without asking`,
+    pluginToolTrustSession: (tool: string) => `Allowed, and enabled per-session trust for “${tool}”`,
   },
 )
 
 /** A row can keep its unread callback after the conversation it was rendered beside has closed. */
-function useReadMarkers(deviceId: string, tasks: TaskSummary[], selected: Pick<TaskSummary, 'id' | 'updatedAt'> | undefined) {
+function useReadMarkers(
+  deviceId: string,
+  tasks: TaskSummary[],
+  selected: Pick<TaskSummary, 'id' | 'updatedAt'> | undefined,
+  activelyViewing: boolean,
+) {
   const seenKey = `latch.seen.${location.origin}.${deviceId}`
   const [seen, setSeen] = useState<SeenState>(() => readSeen(seenKey) ?? emptySeen())
   const id = selected?.id
   const updatedAt = selected?.updatedAt
   useEffect(() => {
-    if (id !== undefined && updatedAt !== undefined) setSeen(previous => markSeen(previous, id, updatedAt))
-  }, [id, updatedAt])
+    if (activelyViewing && id !== undefined && updatedAt !== undefined) setSeen(previous => markSeen(previous, id, updatedAt))
+  }, [activelyViewing, id, updatedAt])
   useEffect(() => {
     setSeen(previous => (Object.keys(previous.seen).length > tasks.length + 50 ? pruneSeen(previous, tasks) : previous))
   }, [tasks])
@@ -208,9 +266,11 @@ function useReadMarkers(deviceId: string, tasks: TaskSummary[], selected: Pick<T
 
 /** Session IDs are never empty. */
 const NEW_SESSION_DRAFT = ''
-/** Text only a device that may read every kind of data sees: an agent's session, or one an assistant ran. */
-const privateSession = (task: TaskSummary | undefined): boolean =>
-  task !== undefined && (task.personal !== undefined || task.agent !== undefined || task.agentPrivate === true)
+/** A reference to another conversation travels with a new turn only: such a draft cannot steer a running one. */
+const refersToConversation = (draft: string) => draft.includes('[conversation-ref:')
+const written = (draft: string) => draft.trim() !== ''
+const draftKeyToTarget = (key: string | null): SubmissionTargetKey =>
+  key === null || key === NEW_SESSION_DRAFT ? 'new' : key === PLUGIN_CREATION_DRAFT ? 'creator' : `session:${key}`
 
 type Harness = ReturnType<typeof useHarness>
 type ToastMessage = { text: string; tone: 'ok' | 'error' }
@@ -222,7 +282,7 @@ type TrackedApprovalStatus = ApprovalStatus & { sessionId: string }
 export interface SessionSelectionIntent {
   consumeDraft?: { inputId: string | null; text: string }
   draft?: string
-  appendDraft?: string
+  appendDraft?: string | ((previous: string) => string)
 }
 
 export interface AttentionToast {
@@ -231,6 +291,13 @@ export interface AttentionToast {
   category: NotificationCategory
   kind: NotificationKind
   approvalId?: string
+  sessionTitle?: string
+  projectName?: string
+  agentName?: string
+  endReason?: RunEnd['reason']
+  unknownCount?: number
+  questionCount?: number
+  risk?: 'elevated'
 }
 
 const CATEGORY_RANK: Record<NotificationCategory, number> = {
@@ -239,15 +306,41 @@ const CATEGORY_RANK: Record<NotificationCategory, number> = {
   ready: 1,
 }
 
-function pickFreshAttention(items: readonly HostNotificationItem[], visibleSessionId: string | null): HostNotificationItem | undefined {
-  let chosen: HostNotificationItem | undefined
-  for (const item of items) {
-    if (!item.sessionId || item.sessionId === visibleSessionId) continue
-    if (!chosen || CATEGORY_RANK[item.category] >= CATEGORY_RANK[chosen.category]) {
-      chosen = item
-    }
+const MAX_ATTENTION_QUEUE = 6
+
+function toAttentionToast(item: HostNotificationItem): AttentionToast | undefined {
+  if (!item.sessionId) return undefined
+  return {
+    sessionId: item.sessionId,
+    eventId: item.eventId,
+    category: item.category,
+    kind: item.kind,
+    ...((item.kind === 'approval' || item.kind === 'plan-approval') && item.targetId ? { approvalId: item.targetId } : {}),
+    ...(item.sessionTitle ? { sessionTitle: item.sessionTitle } : {}),
+    ...(item.projectName ? { projectName: item.projectName } : {}),
+    ...(item.agentName ? { agentName: item.agentName } : {}),
+    ...(item.endReason ? { endReason: item.endReason } : {}),
+    ...(item.unknownCount !== undefined ? { unknownCount: item.unknownCount } : {}),
+    ...(item.questionCount !== undefined ? { questionCount: item.questionCount } : {}),
+    ...(item.risk ? { risk: item.risk } : {}),
   }
-  return chosen
+}
+
+function mergeAttentionQueue(
+  existing: readonly AttentionToast[],
+  fresh: readonly HostNotificationItem[],
+  visibleSessionId: string | null,
+): AttentionToast[] {
+  const byId = new Map<string, AttentionToast>()
+  for (const item of existing) {
+    if (item.sessionId !== visibleSessionId) byId.set(item.eventId, item)
+  }
+  for (const item of fresh) {
+    if (!item.sessionId || item.sessionId === visibleSessionId) continue
+    const toast = toAttentionToast(item)
+    if (toast) byId.set(toast.eventId, toast)
+  }
+  return [...byId.values()].toSorted((a, b) => CATEGORY_RANK[b.category] - CATEGORY_RANK[a.category]).slice(0, MAX_ATTENTION_QUEUE)
 }
 
 const without = <T>(set: ReadonlySet<T>, value: T): ReadonlySet<T> => {
@@ -265,6 +358,7 @@ export function useSessionController({
   snapshot,
   inputTarget = 'session',
   inFront = true,
+  appFocused = true,
   board,
   atStart,
   onBeforeSelect,
@@ -276,6 +370,8 @@ export function useSessionController({
   inputTarget?: 'session' | 'new'
   /** Whether `selectedId` is actually shown in front (not covered by 新会话, 应用, 我的 Agent, 看板 or 设置). */
   inFront?: boolean
+  /** Whether this window/tab is currently focused by the user. */
+  appFocused?: boolean
   board: boolean
   atStart: () => boolean
   /** Runs as the selection changes, for what the shell keeps per open session. */
@@ -284,7 +380,7 @@ export function useSessionController({
   onForegroundSent: () => void
 }) {
   const locale = useLocale()
-  const { selectedId, detail, cachedDetail, select, refresh } = harness
+  const { selectedId, detail, cachedDetail, select, adoptDetail, refresh, waitSync } = harness
   const inputId = inputTarget === 'new' ? null : selectedId
   const catalog = snapshot.catalog
   const shell = currentShell()
@@ -298,7 +394,7 @@ export function useSessionController({
   const creatorAllowed = privateVisible && access.local && access.admin && access.scopes.has('run')
   const creatorAvailable = creatorAllowed && catalog?.features?.pluginCreation === true
   const pendingCreator = () => {
-    const pending = readPending(`latch.pending.${location.origin}.${snapshot.device.id}`)
+    const pending = readPendingMap(`latch.pending.${location.origin}.${snapshot.device.id}`).get('creator')
     return pending?.pluginCreation ? pending : null
   }
   const [initialDrafts] = useState(() => {
@@ -425,22 +521,93 @@ export function useSessionController({
     })
   }
   const creating = inputId === null && creator
+  const currentTarget = targetKeyFor(inputId, creating)
+  const homeTarget: SubmissionTargetKey = creator ? 'creator' : 'new'
+  const sessionTarget: SubmissionTargetKey | null = selectedId !== null ? `session:${selectedId}` : null
+  const [preparingTargets, setPreparingTargets] = useState<ReadonlySet<SubmissionTargetKey>>(() => new Set())
+  const preparingTargetsRef = useRef(new Set<SubmissionTargetKey>())
+  const setPreparingTarget = useCallback((target: SubmissionTargetKey, on: boolean) => {
+    if (on) preparingTargetsRef.current.add(target)
+    else preparingTargetsRef.current.delete(target)
+    setPreparingTargets(previous => {
+      if (on ? previous.has(target) : !previous.has(target)) return previous
+      const next = new Set(previous)
+      if (on) next.add(target)
+      else next.delete(target)
+      return next
+    })
+  }, [])
+  const [abandoningIds, setAbandoningIds] = useState<ReadonlySet<string>>(() => new Set())
+  const abandoningIdsRef = useRef(new Set<string>())
+  const setAbandoningId = useCallback((requestId: string, on: boolean) => {
+    if (on) abandoningIdsRef.current.add(requestId)
+    else abandoningIdsRef.current.delete(requestId)
+    setAbandoningIds(previous => {
+      if (on ? previous.has(requestId) : !previous.has(requestId)) return previous
+      const next = new Set(previous)
+      if (on) next.add(requestId)
+      else next.delete(requestId)
+      return next
+    })
+  }, [])
+  const [acceptedStart, setAcceptedStart] = useState<(StartDisplay & { sessionId: string; requestId: string }) | null>(null)
+  const live = summary?.live
+  // The receipt can precede the first list or detail. Once those arrive, only show the choices for their original turn.
+  const startingChoice =
+    acceptedStart?.sessionId === selectedId
+    && acceptedStart.owner === snapshotAuthority(snapshot)
+    && (!summary || (live?.activity === 'starting' && !summary.permissionDrift))
+    && (!current
+      || ((current.activity?.phase === 'starting' || current.activity?.phase === 'tracking')
+        && current.messages.some(message => message.requestId === acceptedStart.requestId && message.turnId === live?.runId)))
+      ? acceptedStart
+      : undefined
+  useEffect(() => {
+    if (acceptedStart && !startingChoice) setAcceptedStart(null)
+  }, [acceptedStart, startingChoice])
+  const [sessionMentionsById, setSessionMentionsById] = useState<Record<string, FileMention[]>>({})
+  const [newMentions, setNewMentions] = useState<FileMention[]>([])
+  const clearSessionMentions = (sessionId: string) =>
+    setSessionMentionsById(previous => {
+      if (!(sessionId in previous)) return previous
+      const next = { ...previous }
+      delete next[sessionId]
+      return next
+    })
+  // Clear attachments and file mentions on the originating target atomically with draft acceptance, before refresh() waits.
+  const clearSubmissionInputs = (sent: Pick<PendingSubmission, 'sessionId' | 'pluginCreation'>) => {
+    if (sent.pluginCreation) return
+    if (sent.sessionId === undefined) {
+      clearAttachmentTray('new')
+      setNewMentions([])
+      return
+    }
+    clearAttachmentTray(`session:${sent.sessionId}`)
+    clearSessionMentions(sent.sessionId)
+  }
   const submission = useSubmission({
     creating,
     creatorAllowed: creatorAvailable,
     snapshot,
+    detail: current,
     access,
     selectedId: inputId,
     atStart,
     select,
+    adoptDetail,
     refresh,
-    onSent: (sessionId, sent, { foreground, consumedDraft, memoryRefused }) => {
+    waitSync,
+    onSent: (sessionId, sent, { foreground, consumedDraft, startDisplay, memoryRefused }) => {
       if (sent.sessionId !== undefined) clearHomeRefused(sent.sessionId)
-      if (consumedDraft) sessionDrafts.current.remove(sent.sessionId ?? (sent.pluginCreation ? PLUGIN_CREATION_DRAFT : NEW_SESSION_DRAFT))
+      if (consumedDraft) {
+        sessionDrafts.current.remove(sent.sessionId ?? (sent.pluginCreation ? PLUGIN_CREATION_DRAFT : NEW_SESSION_DRAFT))
+        clearSubmissionInputs(sent)
+      }
       if (sent.pluginCreation) setCreator(false)
       // The message went; only its 「记住…」 was not kept, and the Host says why.
       if (memoryRefused) setToast({ text: memoryRefused, tone: 'error' })
       if (!foreground || sent.queue) return
+      if (startDisplay) setAcceptedStart({ ...startDisplay, sessionId, requestId: sent.requestId })
       draftSessionId.current = sessionId
       onForegroundSent()
       reading.show(sessionId)
@@ -449,7 +616,7 @@ export function useSessionController({
       stopSession(sessionId, cause, { from: 'send', ...(resent ? { prompt: resent.prompt, teamRequest: resent.teamRequest } : {}) }),
     // Not delivered, for certain: the text goes back where it was written, and the released rows say so.
     onReleased: (sent, restored) => {
-      released.current?.(COPY.released)
+      if (!sent.pluginCreation) markAttachmentTrayReleased(sent.sessionId ? `session:${sent.sessionId}` : 'new', COPY.released)
       if (restored || !sent.prompt) return
       const home = sent.sessionId ?? (sent.pluginCreation ? PLUGIN_CREATION_DRAFT : NEW_SESSION_DRAFT)
       if (!sessionDrafts.current.read(home, privateVisible))
@@ -459,16 +626,33 @@ export function useSessionController({
           sent.sessionId !== undefined && privateSession(snapshot.tasks.find(task => task.id === sent.sessionId)),
         )
     },
+    onSettledElsewhere: settled => {
+      sessionDrafts.current.remove(settled.sessionId ?? (settled.pluginCreation ? PLUGIN_CREATION_DRAFT : NEW_SESSION_DRAFT))
+      clearSubmissionInputs(settled)
+    },
+    onRefusedDraft: refused => {
+      if (!refused.prompt) return
+      const home = refused.sessionId ?? (refused.pluginCreation ? PLUGIN_CREATION_DRAFT : NEW_SESSION_DRAFT)
+      if (!sessionDrafts.current.read(home, privateVisible))
+        sessionDrafts.current.save(
+          home,
+          refused.prompt,
+          refused.pluginCreation === true
+            || (refused.sessionId !== undefined && privateSession(snapshot.tasks.find(task => task.id === refused.sessionId))),
+        )
+    },
   })
   const startingFromHome = inputTarget === 'new' && catalog?.features?.messageIdentity && submission.startingMessage !== null
-  const reading = useReadingPosition({
-    sessionId: selectedId,
-    // The pending start temporarily owns the transcript space. Reconnect the reading observer when the session returns.
-    ready: current !== null && !startingFromHome,
-    contentVersion: `${current?.cursor ?? 0}:${current?.liveText.length ?? 0}:${current?.liveReasoning?.length ?? 0}:${approvals.length}`,
-  })
-  // Fade the content, not the masked scroller: animating the latter can leave Chromium's hit-test region empty.
-  useSwitchFade(reading.contentRef, current?.summary.id ?? null, cachedDetail)
+  // A jump to a row of a turn the long transcript has windowed out mounts that turn first.
+  const reading = useWindowedReading(
+    useReadingPosition({
+      sessionId: selectedId,
+      // The pending start temporarily owns the transcript space. Reconnect the reading observer when the session returns.
+      ready: current !== null && !startingFromHome,
+      contentVersion: `${current?.cursor ?? 0}:${current?.history?.start ?? 0}:${current?.liveText.length ?? 0}:${current?.liveReasoning?.length ?? 0}:${approvals.length}:${submission.sendingMessage?.submission.requestId ?? ''}`,
+    }),
+    current,
+  )
   /**
    * The open session can start its next prompt on a new context: the harness takes it and this device may send. Not
    * when the Host has cleared it already, since nothing is left to keep, nor in a session that only opens to be read.
@@ -493,20 +677,38 @@ export function useSessionController({
   })
   // Before anything else writes: below the data scope `all`, private text and excerpts never reach storage.
   sessionDrafts.current.allowPrivate(privateVisible)
+  const { draftStore } = submission
   // What was being written before the page loaded: the composer's own text (an unconfirmed submission's) comes first.
   useLayoutEffect(() => {
     const text = sessionDrafts.current.read(inputKey, privateVisible)
     if (text) submission.setDraft(previous => (previous.trim() ? previous : text))
   }, [])
+  // A submission already held in `latch.pending.*` must never be duplicated into `sessionDrafts` as unsent text.
+  const isInFlightDraftForKey = (draftKey: string | null, text: string): boolean => {
+    const held = submission.pendingFor(draftKeyToTarget(draftKey))
+    if (!held || !fromInput(held) || !text.trim()) return false
+    return text.trim() === held.prompt.trim()
+  }
   // The open composer's text is kept for the next load, as it changes; a private session's only where it may be seen.
-  useEffect(() => {
+  const keepDraft = () => {
+    const draft = draftStore.get()
+    // The text belongs to `draftSessionId`; until a render shows that input, nothing here describes it.
     if (draftSessionId.current !== inputKey) return
-    if (restoringDraft.current !== undefined && submission.draft !== restoringDraft.current) return
+    if (restoringDraft.current !== undefined && draft !== restoringDraft.current) return
     restoringDraft.current = undefined
+    if (isInFlightDraftForKey(inputKey, draft)) {
+      sessionDrafts.current.remove(inputKey)
+      return
+    }
     const hidden = inputId !== null && (summary === undefined || privateSession(summary) || privateDraftId.current === inputId)
     if (hidden && !privateVisible) return
-    sessionDrafts.current.keep(inputKey, submission.draft, hidden || inputKey === PLUGIN_CREATION_DRAFT)
-  }, [submission.draft, inputKey])
+    sessionDrafts.current.keep(inputKey, draft, hidden || inputKey === PLUGIN_CREATION_DRAFT)
+  }
+  // Typing does not render this hook: a write is judged by the newest render's input, privacy and pending submission.
+  const keepDraftNow = useRef(keepDraft)
+  keepDraftNow.current = keepDraft
+  useLayoutEffect(() => draftStore.subscribe(() => keepDraftNow.current()), [draftStore])
+  useEffect(() => keepDraft(), [inputKey, submission.pending])
   useEffect(() => {
     const drafts = sessionDrafts.current
     const leave = () => drafts.flush()
@@ -532,15 +734,17 @@ export function useSessionController({
       previous === NEW_SESSION_DRAFT
       || (previous === PLUGIN_CREATION_DRAFT && creatorAllowed && draftDevice.current === snapshot.device.id)
       || task
-    )
-      sessionDrafts.current.save(previous, submission.draft, previous === PLUGIN_CREATION_DRAFT || privateSession(task))
-    else sessionDrafts.current.remove(previous)
+    ) {
+      const draft = draftStore.get()
+      const text = isInFlightDraftForKey(previous, draft) ? '' : draft
+      sessionDrafts.current.save(previous, text, previous === PLUGIN_CREATION_DRAFT || privateSession(task))
+    } else sessionDrafts.current.remove(previous)
     draftSessionId.current = inputKey
     const restored =
       (inputKey === PLUGIN_CREATION_DRAFT ? pendingCreator()?.prompt : undefined) ?? sessionDrafts.current.read(inputKey, privateVisible)
     restoringDraft.current = restored
     submission.setDraft(restored)
-    submission.setError('')
+    submission.setError('', draftKeyToTarget(previous))
   }, [inputKey])
   useLayoutEffect(() => {
     if (!privateVisible || !access.scopes.has('run')) forgetPrivateAgentCreation(location.origin, snapshot.device.id)
@@ -560,43 +764,70 @@ export function useSessionController({
       submission.setDraft('')
     } else if (!privateVisible) {
       sessionDrafts.current.clearPrivate()
-      if (privateDraftId.current !== null && privateDraftId.current === inputId) submission.setDraft('')
+      const privateSessionDraft = privateDraftId.current !== null && privateDraftId.current === inputId
+      submission.setDraft(previous => {
+        if (privateSessionDraft) return ''
+        const plain = removeAgentAnswers(previous)
+        return holdsExcerpt(plain) ? '' : plain
+      })
     }
   }, [snapshot.device.id, privateVisible, creatorAllowed, access.scopes.has('view'), access.scopes.has('run')])
   useLayoutEffect(() => {
     if (creatorAllowed) setCreator(pendingCreator() !== null)
   }, [creatorAllowed, snapshot.device.id])
   const choice = submission.choice
-  const [sessionMentions, setSessionMentions] = useState<FileMention[]>([])
-  const [newMentions, setNewMentions] = useState<FileMention[]>([])
+  const sessionMentions = inputId ? (sessionMentionsById[inputId] ?? []) : []
+  const setSessionMentions = (next: FileMention[] | ((previous: FileMention[]) => FileMention[])) => {
+    if (!inputId) return
+    setSessionMentionsById(previous => {
+      const current = previous[inputId] ?? []
+      const resolved = typeof next === 'function' ? next(current) : next
+      if (resolved.length === 0 && current.length === 0) return previous
+      if (resolved.length === 0) {
+        const copy = { ...previous }
+        delete copy[inputId]
+        return copy
+      }
+      return { ...previous, [inputId]: resolved }
+    })
+  }
   const fileMentions = inputId === null ? newMentions : sessionMentions
   const setFileMentions = inputId === null ? setNewMentions : setSessionMentions
-  const released = useRef<((text: string) => void) | null>(null)
   const attachHarness = selectedId === null ? findHarness(catalog, choice.harnessId ?? catalog?.defaults.harnessId) : harnessInfo
   const effectiveModel = submission.override ?? personalChatModel(snapshot, summary) ?? sessionModel(summary)
   const attachmentModel = selectedId === null ? choice.model : effectiveModel
   const connectionReported = harness.connection === 'offline' || harness.connection === 'reconnecting'
-  const canSteerDraft = (draft: string, hasAttachments: boolean) =>
+  const steerable = (refersToConversation: boolean, hasAttachments: boolean) =>
     steer
     && !current?.questions?.length
     && !submission.override
-    && !draft.includes('[conversation-ref:')
+    && !refersToConversation
     && (!hasAttachments || current?.steerAttachments === true)
-  const attachmentFollowUp = queueAttachments || canSteerDraft(submission.draft, true)
-  const heldFileRefs = fileMentions.some(ref => hasFileMention(submission.draft, ref))
+  const canSteerDraft = (draft: string, hasAttachments: boolean) => steerable(refersToConversation(draft), hasAttachments)
+  const draftRefersToConversation = useDraftSelect(draftStore, refersToConversation)
+  const attachmentFollowUp = queueAttachments || steerable(draftRefersToConversation, true)
+  // Which of the file references are still in the text, by position: a key that changes only when one comes or goes.
+  const heldMentions = useDraftSelect(draftStore, draft =>
+    fileMentions.flatMap((ref, index) => (hasFileMention(draft, ref) ? [index] : [])).join(),
+  )
+  const heldFileRefs = heldMentions !== ''
+  const heldRefs = useMemo(
+    () => (heldMentions === '' ? [] : heldMentions.split(',').map(index => fileMentions[Number(index)]!)),
+    [heldMentions, fileMentions],
+  )
   const sessionAttachments = useAttachments({
     connectionReported,
     // A Harness that just started, or was just tested, may take files now: read again without a reload.
     revision: JSON.stringify([attachHarness?.status, attachHarness?.attachmentsReported ?? null]),
-    enabled: catalog?.features?.attachments === true && access.scopes.has('run'),
+    enabled: selectedId !== null && catalog?.features?.attachments === true && access.scopes.has('run'),
     selection: {
       // Attachments are off until the catalog arrives, and then one of these is there.
       harnessId: (selectedId === null ? choice.harnessId : summary?.harnessId) ?? catalog?.defaults.harnessId ?? '',
       ...(selectedId === null ? { workspaceId: choice.workspaceId ?? catalog?.defaults.workspaceId } : {}),
       ...(attachmentModel ? { model: attachmentModel } : {}),
     },
-    ...(selectedId ? { sessionId: selectedId } : {}),
-    locked: submission.sending || submission.pending !== null,
+    ...(selectedId ? { sessionId: selectedId, trayKey: `session:${selectedId}` } : { trayKey: 'session:none' }),
+    locked: sessionTarget !== null && (submission.isTargetBusy(sessionTarget) || preparingTargets.has(sessionTarget)),
     ...(active && (!attachmentFollowUp || heldFileRefs)
       ? {
           heldBack: heldFileRefs ? COPY.fileRefsAfterTurn : COPY.attachmentsAfterTurn,
@@ -609,50 +840,59 @@ export function useSessionController({
     connectionReported,
     revision: JSON.stringify([draftHarness?.status, draftHarness?.attachmentsReported ?? null]),
     enabled: !creating && catalog?.features?.attachments === true && access.scopes.has('run'),
+    trayKey: 'new',
     selection: {
       harnessId: choice.harnessId ?? catalog?.defaults.harnessId ?? '',
       workspaceId: choice.workspaceId ?? catalog?.defaults.workspaceId,
       ...(choice.model ? { model: choice.model } : {}),
     },
-    locked: submission.sending || submission.pending !== null,
+    locked: submission.isTargetBusy(homeTarget) || preparingTargets.has(homeTarget),
   })
   const attachmentDraft = inputId === null ? newAttachments : sessionAttachments
-  const newDraftText =
-    inputId === null || !newMentions.length ? submission.draft : sessionDrafts.current.read(NEW_SESSION_DRAFT, privateVisible)
-  const creatorInputsHeld = !creator && (newAttachments.items.length > 0 || newMentions.some(ref => hasFileMention(newDraftText, ref)))
-  const creatorBlockedReason = submission.sending
-    ? COPY.creatorSending
-    : submission.pending
-      ? COPY.creatorPending
-      : submission.fork
-        ? COPY.creatorFork
-        : creatorInputsHeld
-          ? COPY.creatorFiles
-          : undefined
+  const homePending = submission.pendingFor(homeTarget)
+  const homeSending = submission.sendingFor(homeTarget)
+  const homePreparing = preparingTargets.has(homeTarget)
+  const newMentionsHeld = useDraftSelect(draftStore, draft => {
+    if (!newMentions.length) return false
+    // Runs on every keystroke: a look that neither reorders the drafts nor writes storage.
+    const newDraftText = inputId === null ? draft : sessionDrafts.current.peek(NEW_SESSION_DRAFT, privateVisible)
+    return newMentions.some(ref => hasFileMention(newDraftText, ref))
+  })
+  const creatorInputsHeld = !creator && (newAttachments.items.length > 0 || newMentionsHeld)
+  const creatorBlockedReason =
+    homeSending || homePreparing
+      ? COPY.creatorSending
+      : homePending
+        ? COPY.creatorPending
+        : submission.fork
+          ? COPY.creatorFork
+          : creatorInputsHeld
+            ? COPY.creatorFiles
+            : undefined
   const creatorBlocked = !creatorAvailable || !draftHarness?.modes.includes('agent') || draftHarness.pluginCreation !== true
   const [teamMode, setTeamMode] = useState(false)
   const chooseCreator = (next: boolean, seed?: string): boolean => {
-    if (submission.sending || submission.pending || (next && (!creatorAvailable || creatorBlockedReason))) return false
-    if (inputId === null && !sessionDrafts.current.save(inputKey, submission.draft, creator)) {
+    if (homeSending || homePreparing || homePending || (next && (!creatorAvailable || creatorBlockedReason))) return false
+    const draft = draftStore.get()
+    if (inputId === null && !sessionDrafts.current.save(inputKey, draft, creator)) {
       setToast({ text: COPY.draftLimit, tone: 'error' })
       return false
     }
     if (next && !sessionDrafts.current.read(PLUGIN_CREATION_DRAFT, true)) {
-      const initial = seed ?? (inputId === null ? submission.draft : '')
+      const initial = seed ?? (inputId === null ? draft : '')
       sessionDrafts.current.save(PLUGIN_CREATION_DRAFT, initial, true)
-      if (creating && !submission.draft) submission.setDraft(initial)
+      if (creating && !draft) submission.setDraft(initial)
     }
     if (next) setTeamMode(false)
     setCreator(next)
     return true
   }
   const chooseTeamMode = (next: boolean): boolean => {
-    if (submission.sending || submission.pending) return false
+    if (homeSending || homePreparing || homePending) return false
     if (next && creator) setCreator(false)
     setTeamMode(next)
     return true
   }
-  released.current = attachmentDraft.markReleased
   const sessionQuotes = useRef(new Map<string, { etag: string; marker: string }>())
   const newQuotes = useRef(new Map<string, { etag: string; marker: string }>())
   const quoteSnapshots = inputId === null ? newQuotes : sessionQuotes
@@ -664,7 +904,7 @@ export function useSessionController({
   const editSeed = useRef<{ refs: FileMention[]; attachments: AttachmentRef[] } | null>(null)
   const [editTurn, setEditTurn] = useState(0)
   useLayoutEffect(() => {
-    if (submission.pending === null) setNewMentions(editSeed.current?.refs ?? [])
+    if (submission.pendingFor('new') === null) setNewMentions(editSeed.current?.refs ?? [])
   }, [mentionScope])
   useEffect(() => {
     const seed = editSeed.current
@@ -677,9 +917,25 @@ export function useSessionController({
     setNewMentions(seed.refs)
     setEditTurn(turn => turn + 1)
   }
+  // Preserve per-session @ file mentions across session switches; clear only when device identity or dataScope narrows.
   useLayoutEffect(() => {
-    if (submission.pending === null) setSessionMentions([])
-  }, [selectedId, snapshot.device.dataScope])
+    if (submission.allPending.every(item => item.sessionId === undefined)) setSessionMentionsById({})
+  }, [snapshot.device.id, snapshot.device.dataScope])
+  useEffect(() => {
+    if (!access.scopes.has('run')) clearAllAttachmentTrays(false)
+  }, [access.scopes, snapshot.device.id])
+  useEffect(() => {
+    // Prune trays and mentions for sessions that were deleted from the snapshot.
+    const liveIds = new Set(snapshot.tasks.map(task => task.id))
+    pruneSessionAttachmentTrays(liveIds)
+    setSessionMentionsById(previous => {
+      const stale = Object.keys(previous).filter(id => !liveIds.has(id))
+      if (!stale.length) return previous
+      const next = { ...previous }
+      for (const id of stale) delete next[id]
+      return next
+    })
+  }, [snapshot.tasks])
   const setSubmissionDraft = (text: string) => {
     restoringDraft.current = undefined
     // A reference whose marker left the text is kept until the draft is sent or let go: undo can bring the marker, and
@@ -700,7 +956,7 @@ export function useSessionController({
     ...(inputId ? { sessionId: inputId } : {}),
     ...(choice.workspaceId && choice.workspaceId !== 'default' ? { workspaceId: choice.workspaceId } : {}),
     harnessId: mentionHarness?.id ?? '',
-    refs: fileMentions.filter(ref => hasFileMention(submission.draft, ref)),
+    refs: heldRefs,
     onRefs: setFileMentions,
   }
   /** A folder refused by the Host is explained in the project list. */
@@ -710,8 +966,9 @@ export function useSessionController({
     setProjectNotice(notice)
     setProjectRequest(request => request + 1)
   }
-  const [preparingSend, setPreparingSend] = useState(false)
-  const preparingSendRef = useRef(false)
+  const preparingSend = preparingTargets.has(currentTarget)
+  const submissionRef = useRef(submission)
+  submissionRef.current = submission
   // A setting picked a moment before sending goes first, or the session would refuse it and run the turn on the old one.
   const settingsLanded = async (id: string | null | undefined) => {
     if (!id) return true
@@ -720,77 +977,109 @@ export function useSessionController({
     return !configRequests.current.get(id)?.permission
   }
   const sendDraft = async (queueForLater = false) => {
-    if (preparingSendRef.current || submission.sending) return
-    if (creating && creatorBlocked) {
-      submission.setError(COPY.creatorUnavailable)
+    const sendInputId = inputId
+    const sendCreating = creating
+    const sendTarget = targetKeyFor(sendInputId, sendCreating)
+    const sendDraftText = draftStore.get()
+    const sendActive = sendInputId !== null && active
+    const sendRefs = sendCreating ? [] : mentionChoice.refs
+    const sendAttachmentDraft = attachmentDraft
+    const sendCanSteer = (hasAttachments: boolean) => canSteerDraft(sendDraftText, hasAttachments)
+    if (preparingTargetsRef.current.has(sendTarget) || submission.sendingFor(sendTarget)) return
+    if (sendCreating && creatorBlocked) {
+      submission.setError(COPY.creatorUnavailable, sendTarget)
       return
     }
-    if (inputId !== null && active && ((!attachmentFollowUp && attachmentDraft.items.length > 0) || heldFileRefs)) {
-      submission.setError(heldFileRefs ? COPY.fileRefsAfterTurn : COPY.attachmentsAfterTurn)
+    if (sendInputId !== null && sendActive && ((!attachmentFollowUp && sendAttachmentDraft.items.length > 0) || heldFileRefs)) {
+      submission.setError(heldFileRefs ? COPY.fileRefsAfterTurn : COPY.attachmentsAfterTurn, sendTarget)
       return
     }
-    preparingSendRef.current = true
-    setPreparingSend(true)
+    const configSettledSync =
+      !sendInputId || (!configFlights.current.has(sendInputId) && !configRequests.current.get(sendInputId)?.permission)
+    const syncIds = configSettledSync ? sendAttachmentDraft.readyIds() : 'wait'
     let ids: string[] | undefined
-    try {
-      if (!(await settingsLanded(inputId))) return
-      const draft = { sessionId: inputId, permissionFailed: false }
-      draftsWaitingForFiles.current.add(draft)
+    if (syncIds !== 'wait') {
+      if (!syncIds) return
+      ids = syncIds
+    } else {
+      setPreparingTarget(sendTarget, true)
       try {
-        ids = await attachmentDraft.wait()
-        // A permission change may have started or already failed while the uploads were finishing.
-        if (!ids || !(await settingsLanded(inputId)) || draft.permissionFailed) return
+        if (!(await settingsLanded(sendInputId))) return
+        const draft = { sessionId: sendInputId, permissionFailed: false }
+        draftsWaitingForFiles.current.add(draft)
+        try {
+          ids = await sendAttachmentDraft.wait()
+          // A permission change may have started or already failed while the uploads were finishing.
+          if (!ids || !(await settingsLanded(sendInputId)) || draft.permissionFailed) return
+        } finally {
+          draftsWaitingForFiles.current.delete(draft)
+        }
       } finally {
-        draftsWaitingForFiles.current.delete(draft)
+        setPreparingTarget(sendTarget, false)
       }
-    } finally {
-      preparingSendRef.current = false
-      setPreparingSend(false)
     }
-    if (inputId !== null) clearUnverified(inputId)
+    if (sendInputId !== null) clearUnverified(sendInputId)
     const followUp =
-      inputId === null || !active
+      sendInputId === null || !sendActive
         ? undefined
-        : !queueForLater && canSteerDraft(submission.draft, ids.length > 0)
+        : !queueForLater && sendCanSteer(ids.length > 0)
           ? 'steer'
           : canQueue
             ? 'queue'
             : undefined
-    if (await submission.submit(undefined, undefined, followUp, ids, creating ? [] : mentionChoice.refs, creating)) {
-      attachmentDraft.clear()
-      setFileMentions([])
-    }
+    await submission.submit(undefined, undefined, followUp, ids, sendRefs, sendCreating, undefined, {
+      selectedId: sendInputId,
+      prompt: sendDraftText,
+    })
   }
-  const sendSplitDraft = async (acceptance?: string): Promise<boolean> => {
-    if (inputId === null) return false
-    if (active && ((!attachmentFollowUp && attachmentDraft.items.length > 0) || heldFileRefs)) {
-      submission.setError(heldFileRefs ? COPY.fileRefsAfterTurn : COPY.attachmentsAfterTurn)
+  const sendSplitDraft = async (
+    acceptance?: string,
+    autoTeam?: { autoTeam: true; autoTeamAgents?: string[]; autoTeamEdits?: true },
+    teamPresetId?: string,
+  ): Promise<boolean> => {
+    const sendInputId = inputId
+    const sendTarget = targetKeyFor(sendInputId, false)
+    const sendDraftText = draftStore.get()
+    const sendRefs = mentionChoice.refs
+    const sendActive = active
+    const sendAttachmentDraft = attachmentDraft
+    if (sendInputId === null || (autoTeam && (sendActive || sendAttachmentDraft.items.length || sendRefs.length))) return false
+    if (preparingTargetsRef.current.has(sendTarget) || submission.sendingFor(sendTarget)) return false
+    if (sendActive && ((!attachmentFollowUp && sendAttachmentDraft.items.length > 0) || heldFileRefs)) {
+      submission.setError(heldFileRefs ? COPY.fileRefsAfterTurn : COPY.attachmentsAfterTurn, sendTarget)
       return false
     }
-    if (!(await settingsLanded(inputId))) return false
-    const ids = await attachmentDraft.wait()
-    if (!ids || !(await settingsLanded(inputId))) return false
-    clearUnverified(inputId)
-    const followUp = active ? (canQueue ? 'queue' : undefined) : undefined
-    const ok = await submission.submit(undefined, undefined, followUp, ids, mentionChoice.refs, false, {
-      ...(acceptance ? { acceptance } : {}),
-    })
-    if (ok) {
-      attachmentDraft.clear()
-      setFileMentions([])
+    setPreparingTarget(sendTarget, true)
+    let ids: string[] | undefined
+    try {
+      if (!(await settingsLanded(sendInputId))) return false
+      ids = await sendAttachmentDraft.wait()
+      if (!ids || !(await settingsLanded(sendInputId))) return false
+    } finally {
+      setPreparingTarget(sendTarget, false)
     }
-    return ok
+    clearUnverified(sendInputId)
+    const followUp = sendActive ? (canQueue ? 'queue' : undefined) : undefined
+    return submission.submit(
+      undefined,
+      undefined,
+      followUp,
+      ids,
+      sendRefs,
+      false,
+      {
+        ...autoTeam,
+        ...(acceptance ? { acceptance } : {}),
+        ...(!autoTeam && teamPresetId ? { teamPresetId } : {}),
+      },
+      { selectedId: sendInputId, prompt: sendDraftText },
+    )
   }
-  const [abandoning, setAbandoning] = useState(false)
-  const retryDraft = async () => {
-    const held = submission.pending
-    if (!held || abandoning) return
-    if (!(await settingsLanded(held.sessionId))) return
+  const retryDraft = async (targetPending: PendingSubmission | null = submission.pending) => {
+    if (!targetPending || abandoningIdsRef.current.has(targetPending.requestId)) return
+    if (!(await settingsLanded(targetPending.sessionId))) return
     // A prompt sent again never took the input's attachments or file references, so its delivery leaves them.
-    if ((await submission.submit(held)) && fromInput(held)) {
-      attachmentDraft.clear()
-      setFileMentions([])
-    }
+    await submission.submit(targetPending)
   }
   /** Requests with attachments this page has already sent once more because their session listed them. */
   const listedRetries = useRef(new Set<string>())
@@ -806,15 +1095,7 @@ export function useSessionController({
         listedRetries.current.add(held.requestId)
         // The Host already lists this message. Completing its attachment receipt cannot start another turn.
         if (held.sessionId) await configFlights.current.get(held.sessionId)
-        if ((await submission.submit(held)) && fromInput(held)) {
-          if (held.sessionId === undefined) {
-            newAttachments.clear()
-            setNewMentions([])
-          } else if (held.sessionId === selectedId) {
-            sessionAttachments.clear()
-            setSessionMentions([])
-          }
-        }
+        await submission.submit(held)
         return
       }
       if (!givingUp) return
@@ -822,13 +1103,12 @@ export function useSessionController({
     if (!submission.delivered(held)) return
     // A prompt sent again never was the input: what is being written stays, here and as the session's draft.
     if (fromInput(held)) {
-      if (held.sessionId === undefined) {
-        newAttachments.clear()
-        setNewMentions([])
-      } else if (held.sessionId === selectedId) {
-        sessionAttachments.clear()
-        setSessionMentions([])
-      } else if (held.sessionId !== undefined && sessionDrafts.current.read(held.sessionId, privateVisible).trim() === held.prompt.trim())
+      clearSubmissionInputs(held)
+      if (
+        held.sessionId !== undefined
+        && held.sessionId !== inputId
+        && sessionDrafts.current.read(held.sessionId, privateVisible).trim() === held.prompt.trim()
+      )
         // The text waiting as that session's draft is what was just delivered, as a sent message takes it away.
         sessionDrafts.current.remove(held.sessionId)
     }
@@ -840,26 +1120,40 @@ export function useSessionController({
     })
   })
   const held = submission.pending
+  const abandoning = held !== null && abandoningIds.has(held.requestId)
+  const currentPending = current ? submission.pendingFor(`session:${current.summary.id}`) : null
+  const currentPendingSending = current ? submission.sendingFor(`session:${current.summary.id}`) : false
   useEffect(() => {
-    if (held && !submission.sending && deliveredSubmission(held, current)) void settleListed(held, false)
-  }, [held, submission.sending, current, settleListed])
-  // Back online after an unconfirmed send: the same request (same requestId) goes once by itself, so the Host's answer
-  // settles it, or the card stays with the reason. Another window already retrying it is left to do so.
+    if (currentPending && !currentPendingSending && deliveredSubmission(currentPending, current)) void settleListed(currentPending, false)
+  }, [currentPending, currentPendingSending, current, settleListed])
+  // Back online after an unconfirmed send: each pending request (with its own requestId) goes once by itself, so the
+  // Host's answer settles it, or its own card stays with the reason. Another window already retrying it is left to do so.
   const lastConnection = useRef(harness.connection)
   const retryHeld = useStableCallback(async () => {
-    const pending = submission.pending
-    if (!pending || submission.sending || submission.sendingElsewhere || abandoning) return
-    // Evidence first: the session read afresh lists it, so it was delivered. Only otherwise the same request goes again,
-    // which the Host answers from its receipt if it took the first.
-    if (pending.sessionId !== undefined) {
-      const fresh = await api<TaskDetail>(`tasks/${encodeURIComponent(pending.sessionId)}`, { timeoutMs: 5_000 }).catch(() => null)
-      if (submission.pending?.requestId !== pending.requestId) return
-      if (deliveredSubmission(pending, fresh)) {
-        await settleListed(pending, false)
-        return
-      }
-    }
-    await retryDraft()
+    const items = submission.allPending
+    if (!items.length) return
+    await Promise.all(
+      items.map(async pending => {
+        const target = submissionTargetKey(pending)
+        if (
+          submission.sendingFor(target)
+          || submission.isSendingElsewhere(pending.requestId)
+          || abandoningIdsRef.current.has(pending.requestId)
+        )
+          return
+        // Evidence first: the session read afresh lists it, so it was delivered. Only otherwise the same request goes again,
+        // which the Host answers from its receipt if it took the first.
+        if (pending.sessionId !== undefined) {
+          const fresh = await api<TaskDetail>(`tasks/${encodeURIComponent(pending.sessionId)}`, { timeoutMs: 5_000 }).catch(() => null)
+          if (submissionRef.current.pendingFor(target)?.requestId !== pending.requestId) return
+          if (deliveredSubmission(pending, fresh)) {
+            await settleListed(pending, false)
+            return
+          }
+        }
+        await retryDraft(pending)
+      }),
+    )
   })
   useEffect(() => {
     const before = lastConnection.current
@@ -874,29 +1168,34 @@ export function useSessionController({
    * was delivered. Otherwise this device lets go of it and keeps its text as a draft of where it was written;
    * attachments and file references are added again. A queue item with the same text stays, and the person is told.
    */
-  const abandonPending = async () => {
-    const pending = submission.pending
-    if (!pending || submission.sending || submission.sendingElsewhere || abandoning) return
-    setAbandoning(true)
+  const abandonPending = async (targetPending: PendingSubmission | null = submission.pending) => {
+    if (!targetPending) return
+    const target = submissionTargetKey(targetPending)
+    if (
+      submission.sendingFor(target)
+      || submission.isSendingElsewhere(targetPending.requestId)
+      || abandoningIdsRef.current.has(targetPending.requestId)
+    )
+      return
+    setAbandoningId(targetPending.requestId, true)
     let twin: ReturnType<typeof queuedTwin> = null
     try {
-      if (pending.sessionId !== undefined) {
-        const id = pending.sessionId
+      if (targetPending.sessionId !== undefined) {
+        const id = targetPending.sessionId
         const fresh = await api<TaskDetail>(`tasks/${encodeURIComponent(id)}`, { timeoutMs: 5_000 }).catch(() => null)
         const detail = fresh ?? (current?.summary.id === id ? current : null)
-        if (deliveredSubmission(pending, detail)) {
-          await settleListed(pending, true)
+        if (deliveredSubmission(targetPending, detail)) {
+          await settleListed(targetPending, true)
           return
         }
-        twin = queuedTwin(pending, detail)
+        twin = queuedTwin(targetPending, detail)
       }
-      const dropped = submission.abandon()
+      const dropped = submission.abandon(targetPending)
       if (!dropped) return
-      const attached = (pending.attachmentIds?.length ?? 0) > 0
-      if (dropped.restored && (attached || pending.fileRefs?.length)) {
+      const attached = (targetPending.attachmentIds?.length ?? 0) > 0
+      if (fromInput(targetPending) && (attached || targetPending.fileRefs?.length)) {
         // They were reserved for the request just given up; the Host refuses them for a new one (`attachment-claimed`).
-        attachmentDraft.clear()
-        setFileMentions([])
+        clearSubmissionInputs(targetPending)
       }
       if (twin)
         setToast({
@@ -905,7 +1204,7 @@ export function useSessionController({
           },
           tone: 'ok',
         })
-      else if (attached || pending.fileRefs?.length)
+      else if (attached || targetPending.fileRefs?.length)
         setToast({
           get text() {
             return COPY.reattach
@@ -913,7 +1212,7 @@ export function useSessionController({
           tone: 'ok',
         })
       if (dropped.restored || !dropped.text) return
-      const home = dropped.sessionId ?? (pending.pluginCreation ? PLUGIN_CREATION_DRAFT : NEW_SESSION_DRAFT)
+      const home = dropped.sessionId ?? (targetPending.pluginCreation ? PLUGIN_CREATION_DRAFT : NEW_SESSION_DRAFT)
       if (!sessionDrafts.current.read(home, privateVisible))
         sessionDrafts.current.save(
           home,
@@ -921,11 +1220,11 @@ export function useSessionController({
           dropped.sessionId !== null && privateSession(snapshot.tasks.find(task => task.id === dropped.sessionId)),
         )
     } finally {
-      setAbandoning(false)
+      setAbandoningId(targetPending.requestId, false)
     }
   }
   // A Host that records no run times: the time since this page saw the run start, or nothing.
-  const fallbackElapsed = useRunClock(snapshot.tasks, current?.runStartedAt === undefined ? selectedId : null)
+  const fallbackStart = useRunStart(snapshot.tasks, current?.runStartedAt === undefined ? selectedId : null)
   const sendingView = sendingMessageFor(snapshot, submission.sendingMessage, selectedId, current)
   useEffect(() => {
     const timer = setInterval(() => {
@@ -946,18 +1245,73 @@ export function useSessionController({
     }
   }, [toast])
   useEffect(() => {
-    if (harness.removed) setToast({ text: harness.removed.deleted ? COPY.deleted : COPY.hidden, tone: 'ok' })
+    if (harness.removed) {
+      forgetSessionMedia(harness.removed.sessionId)
+      forgetTurnChanges(harness.removed.sessionId)
+      forgetSessionCache(harness.removed.sessionId)
+      forgetKnownFiles(harness.removed.sessionId)
+      setToast({ text: harness.removed.deleted ? COPY.deleted : COPY.hidden, tone: 'ok' })
+    }
   }, [harness.removed])
 
-  // Per-device read markers; the selected session is read while it is open.
-  const { seen, seenKey, setSeen, unread } = useReadMarkers(snapshot.device.id, snapshot.tasks, current?.summary)
+  const [pageVisible, setPageVisible] = useState(() => typeof document === 'undefined' || document.visibilityState === 'visible')
+  useEffect(() => {
+    if (typeof document === 'undefined') return
+    const sync = () => setPageVisible(document.visibilityState === 'visible')
+    document.addEventListener('visibilitychange', sync)
+    return () => document.removeEventListener('visibilitychange', sync)
+  }, [])
+  // Per-device read markers; the selected session is marked read only while actively shown in a visible tab.
+  const { seen, seenKey, setSeen, unread } = useReadMarkers(snapshot.device.id, snapshot.tasks, current?.summary, inFront && pageVisible)
+  const ledgerKey = notificationLedgerKey(snapshot.device.id)
+  const [notificationLedger, setNotificationLedger] = useState<NotificationLedgerState>(() => readNotificationLedger(ledgerKey))
+  const ledgerLoadedKey = useRef(ledgerKey)
+  const ledgerDirty = useRef(false)
+  useEffect(() => {
+    if (ledgerLoadedKey.current === ledgerKey) return
+    ledgerLoadedKey.current = ledgerKey
+    ledgerDirty.current = false
+    setNotificationLedger(readNotificationLedger(ledgerKey))
+  }, [ledgerKey])
+  useEffect(() => {
+    if (!ledgerDirty.current) return
+    ledgerDirty.current = false
+    writeNotificationLedger(ledgerKey, notificationLedger)
+  }, [ledgerKey, notificationLedger])
+  const updateNotificationLedger = useStableCallback((updater: (previous: NotificationLedgerState) => NotificationLedgerState) => {
+    setNotificationLedger(previous => {
+      const next = updater(previous)
+      if (next !== previous) ledgerDirty.current = true
+      return next
+    })
+  })
+  const notificationCenter = useMemo(
+    () =>
+      buildNotificationCenter(
+        {
+          tasks: snapshot.tasks,
+          approvals: snapshot.approvals,
+          notifications: snapshot.notifications,
+          catalog: snapshot.catalog,
+          customAgents: snapshot.customAgents,
+        },
+        { ledger: notificationLedger, isSessionUnread: unread },
+      ),
+    [snapshot.tasks, snapshot.approvals, snapshot.notifications, snapshot.catalog, snapshot.customAgents, notificationLedger, unread],
+  )
   const hasUnreadReady = useMemo(
-    () => snapshot.tasks.some(task => !task.archived && task.status === 'idle' && unread(task)),
-    [snapshot.tasks, unread],
+    () => notificationCenter.readyUnreadCount > 0 || snapshot.tasks.some(task => !task.archived && task.status === 'idle' && unread(task)),
+    [notificationCenter.readyUnreadCount, snapshot.tasks, unread],
+  )
+  const title = windowTitle(
+    inFront ? summary : undefined,
+    SHELL_COPY.untitled,
+    Math.max(waiting, notificationCenter.decisionCount + notificationCenter.problemCount),
+    hasUnreadReady,
   )
   useEffect(() => {
-    document.title = waiting ? `(${waiting}) Latch` : hasUnreadReady ? '• Latch' : 'Latch'
-  }, [waiting, hasUnreadReady])
+    document.title = title
+  }, [title])
 
   useEffect(() => {
     // The list can pass over a settlement: a newer run is not the one being stopped.
@@ -998,8 +1352,17 @@ export function useSessionController({
   } | null>(null)
   const consumedRetry = useRef<typeof queuedRetry>(null)
   const choose = useStableCallback((id: string | null, afterSelect?: () => void, intent?: SessionSelectionIntent): void => {
-    if (intent && (submission.pending !== null || submission.sending)) return
-    if (intent?.consumeDraft && (intent.consumeDraft.inputId !== inputId || intent.consumeDraft.text !== submission.draft)) {
+    const destinationTarget = targetKeyFor(id, false)
+    const sourceTarget = intent?.consumeDraft ? targetKeyFor(intent.consumeDraft.inputId, false) : null
+    if (
+      intent
+      && (submission.isTargetBusy(destinationTarget)
+        || preparingTargetsRef.current.has(destinationTarget)
+        || (sourceTarget !== null && (submission.isTargetBusy(sourceTarget) || preparingTargetsRef.current.has(sourceTarget))))
+    )
+      return
+    const draft = draftStore.get()
+    if (intent?.consumeDraft && (intent.consumeDraft.inputId !== inputId || intent.consumeDraft.text !== draft)) {
       setToast({
         get text() {
           return COPY.changed
@@ -1011,7 +1374,9 @@ export function useSessionController({
     // An editor's unsaved text in this session: the guard asks first, and comes back here once it may go.
     if (id !== selectedId && selectedId !== null && requestLeave(selectedId, () => choose(id, afterSelect, intent))) return
     const targetDraftKey = id ?? (intent ? NEW_SESSION_DRAFT : newDraftKey)
-    const outgoing = intent?.consumeDraft ? '' : submission.draft
+    const outgoing = intent?.consumeDraft || isInFlightDraftForKey(inputKey, draft) ? '' : draft
+    const addition = intent?.appendDraft
+    const append = (previous: string) => (typeof addition === 'function' ? addition(previous) : joinDraft(previous, addition))
     const handed = id === null ? undefined : takeHandedDraft(id)
     if (handed && id === inputId) submission.setDraft(previous => joinDraft(previous, handed))
     if (id !== inputId || id === null) {
@@ -1042,16 +1407,17 @@ export function useSessionController({
       const restored =
         intent?.draft
         ?? (targetDraftKey === PLUGIN_CREATION_DRAFT ? pendingCreator()?.prompt : undefined)
-        ?? joinDraft(joinDraft(sessionDrafts.current.read(targetDraftKey, privateVisible), handed), intent?.appendDraft)
+        ?? append(joinDraft(sessionDrafts.current.read(targetDraftKey, privateVisible), handed))
       restoringDraft.current = restored
-      submission.setDraft(restored)
+      // The text is the target's from here on, before the write reaches its readers.
       draftSessionId.current = targetDraftKey
+      submission.setDraft(restored)
     } else if (intent?.consumeDraft || intent?.draft !== undefined) {
       const restored = intent.draft ?? ''
       restoringDraft.current = restored
       submission.setDraft(restored)
     } else if (intent?.appendDraft) {
-      submission.setDraft(previous => joinDraft(previous, intent.appendDraft))
+      submission.setDraft(append)
     }
     if (intent && id === null) {
       setCreator(false)
@@ -1062,7 +1428,7 @@ export function useSessionController({
     onBeforeSelect(id)
     select(id)
     afterSelect?.()
-    submission.setError('')
+    if (id !== inputId) submission.setError('', currentTarget)
     setActionError(previous => (previous?.sessionId === id ? previous : null))
   })
   const failAction = (sessionId: string, text: string) => {
@@ -1103,70 +1469,138 @@ export function useSessionController({
   }
 
   const visibleSessionId = inFront ? selectedId : null
+  const soundEnabledRef = useRef(true)
+  useEffect(() => {
+    const api = currentShell()?.notifications ?? browserNotificationsFor(snapshot.device.id)
+    if (!api) return
+    let alive = true
+    const apply = (value: { sound?: boolean } | undefined) => {
+      if (alive && value) soundEnabledRef.current = value.sound ?? true
+    }
+    void api
+      .get()
+      .then(apply)
+      .catch(() => {})
+    const stop = api.subscribeState?.(apply)
+    return () => {
+      alive = false
+      stop?.()
+    }
+  }, [snapshot.device.id])
+  // Auto-mark ready/problem notifications read when the user actively views that session in front.
+  useEffect(() => {
+    if (!visibleSessionId || !pageVisible) return
+    const toRead = notificationCenter.entries
+      .filter(entry => entry.sessionId === visibleSessionId && entry.unread && entry.category !== 'decision')
+      .map(entry => entry.eventId)
+    if (!toRead.length) return
+    updateNotificationLedger(previous => {
+      const nextRead = addLedgerIds(previous.readIds, toRead)
+      return nextRead.length === previous.readIds.length ? previous : { ...previous, readIds: nextRead }
+    })
+  }, [visibleSessionId, pageVisible, notificationCenter.entries, updateNotificationLedger])
+  const markNotificationRead = useStableCallback((eventId: string) => {
+    updateNotificationLedger(previous => {
+      const nextRead = addLedgerIds(previous.readIds, [eventId])
+      return nextRead.length === previous.readIds.length ? previous : { ...previous, readIds: nextRead }
+    })
+  })
+  const dismissNotification = useStableCallback((eventId: string) => {
+    updateNotificationLedger(previous => ({
+      readIds: addLedgerIds(previous.readIds, [eventId]),
+      dismissedIds: addLedgerIds(previous.dismissedIds, [eventId]),
+    }))
+  })
+  const markAllNotificationsRead = useStableCallback(() => {
+    const ids = notificationCenter.entries.filter(entry => entry.category !== 'decision').map(entry => entry.eventId)
+    if (ids.length) {
+      updateNotificationLedger(previous => ({
+        ...previous,
+        readIds: addLedgerIds(previous.readIds, ids),
+      }))
+    }
+    setSeen(previous => {
+      let next = previous
+      for (const task of snapshot.tasks) {
+        if (!task.archived && task.status === 'idle' && isUnread(task, next)) {
+          next = markSeen(next, task.id, task.updatedAt)
+        }
+      }
+      return next
+    })
+  })
   const previousApprovals = useRef(new Set(snapshot.approvals.map(item => item.id)))
   const feedWatermark = useRef<number | undefined>(snapshot.notifications?.sequence)
-  const [approvalToast, setApprovalToast] = useState<AttentionToast | null>(null)
+  const [attentionQueue, setAttentionQueue] = useState<AttentionToast[]>([])
+  const approvalToast = attentionQueue[0] ?? null
+  const setApprovalToast = useStableCallback((next: AttentionToast | null) => {
+    if (next === null) setAttentionQueue([])
+    else setAttentionQueue([next])
+  })
+  const dismissApprovalToast = useStableCallback((eventId?: string) => {
+    setAttentionQueue(previous => (eventId ? previous.filter(item => item.eventId !== eventId) : previous.slice(1)))
+  })
   useEffect(() => {
-    const pageVisible = typeof document === 'undefined' || document.visibilityState === 'visible'
+    const isVisible = typeof document === 'undefined' || document.visibilityState === 'visible'
     if (snapshot.notifications) {
       const step = advanceNotificationFeed(feedWatermark.current, snapshot.notifications)
       feedWatermark.current = step.watermark
       previousApprovals.current = new Set(snapshot.approvals.map(item => item.id))
-      if (!pageVisible) return
-      const chosen = pickFreshAttention(step.fresh, visibleSessionId)
-      if (chosen?.sessionId) {
-        setApprovalToast(previous => {
-          if (previous && CATEGORY_RANK[previous.category] > CATEGORY_RANK[chosen.category]) return previous
-          return {
-            sessionId: chosen.sessionId!,
-            eventId: chosen.eventId,
-            category: chosen.category,
-            kind: chosen.kind,
-            ...((chosen.kind === 'approval' || chosen.kind === 'plan-approval') && chosen.targetId ? { approvalId: chosen.targetId } : {}),
-          }
-        })
+      if (!isVisible) return
+      const candidates = step.fresh.filter(item => item.sessionId && item.sessionId !== visibleSessionId)
+      if (candidates.length > 0) {
+        setAttentionQueue(previous => mergeAttentionQueue(previous, candidates, visibleSessionId))
+        if (appFocused && soundEnabledRef.current) {
+          const top = candidates.toSorted((a, b) => CATEGORY_RANK[b.category] - CATEGORY_RANK[a.category])[0]
+          if (top) playNotificationSound(top.category)
+        }
       }
       return
     }
     const other = snapshot.approvals.find(item => !previousApprovals.current.has(item.id) && item.sessionId !== visibleSessionId)
     previousApprovals.current = new Set(snapshot.approvals.map(item => item.id))
-    if (other && pageVisible) {
-      setApprovalToast({
+    if (other && isVisible) {
+      const task = snapshot.tasks.find(item => item.id === other.sessionId)
+      const fallbackToast: AttentionToast = {
         sessionId: other.sessionId,
         eventId: `apr:${other.id}`,
         category: 'decision',
         kind: 'approval',
         approvalId: other.id,
+        ...(task?.title ? { sessionTitle: task.title } : {}),
+      }
+      setAttentionQueue(previous => {
+        const filtered = previous.filter(item => item.eventId !== fallbackToast.eventId)
+        return [fallbackToast, ...filtered].slice(0, MAX_ATTENTION_QUEUE)
       })
+      if (appFocused && soundEnabledRef.current) playNotificationSound('decision')
     }
-  }, [snapshot.notifications, snapshot.approvals, visibleSessionId])
-  // Opened by any way, or decided anywhere: it is no longer another session waiting, and the toast must not hide what
-  // this one says.
+  }, [snapshot.notifications, snapshot.approvals, snapshot.tasks, visibleSessionId, appFocused])
+  // Opened by any way, or decided anywhere: retract resolved/opened items from the floating queue immediately.
   const activeFeedIds = useMemo(
     () => (snapshot.notifications ? new Set(snapshot.notifications.activeIds) : undefined),
     [snapshot.notifications],
   )
-  const toastAnswered =
-    approvalToast !== null
-    && (!snapshot.tasks.some(item => item.id === approvalToast.sessionId)
-      || (approvalToast.approvalId !== undefined && !snapshot.approvals.some(item => item.id === approvalToast.approvalId))
-      || (activeFeedIds !== undefined && isStatefulNotificationKind(approvalToast.kind) && !activeFeedIds.has(approvalToast.eventId)))
   useEffect(() => {
-    if (approvalToast && (approvalToast.sessionId === visibleSessionId || toastAnswered)) setApprovalToast(null)
-  }, [approvalToast, visibleSessionId, toastAnswered])
-  // Its six seconds run from when that event appeared; moving between sessions does not start them again.
-  const toastEventId = approvalToast?.eventId
-  useEffect(() => {
-    if (!toastEventId) return
-    const timer = setTimeout(() => setApprovalToast(null), 6000)
-    return () => clearTimeout(timer)
-  }, [toastEventId])
+    setAttentionQueue(previous => {
+      if (!previous.length) return previous
+      const next = previous.filter(item => {
+        if (item.sessionId === visibleSessionId) return false
+        if (!snapshot.tasks.some(task => task.id === item.sessionId)) return false
+        if (item.approvalId !== undefined && !snapshot.approvals.some(approval => approval.id === item.approvalId)) return false
+        if (activeFeedIds !== undefined && isStatefulNotificationKind(item.kind) && !activeFeedIds.has(item.eventId)) return false
+        return true
+      })
+      return next.length === previous.length ? previous : next
+    })
+  }, [visibleSessionId, snapshot.tasks, snapshot.approvals, activeFeedIds])
   const approvalCursor = useRef<string | null>(null)
   const [approvalFocus, setApprovalFocus] = useState<string | null>(null)
   const [approvalTarget, setApprovalTarget] = useState<{ sessionId: string; approvalId: string }>()
-  const openApproval = useStableCallback((sessionId: string, approvalId: string) => {
+  const openApproval = useStableCallback((sessionId: string, approvalId: string, afterSelect?: () => void) => {
     const target = snapshot.approvals.find(approval => approval.id === approvalId && approval.sessionId === sessionId)
     choose(sessionId, () => {
+      afterSelect?.()
       if (!target) return
       approvalCursor.current = target.id
       setApprovalTarget({ sessionId, approvalId })
@@ -1199,6 +1633,16 @@ export function useSessionController({
     setApprovalFocus(target.id)
     reading.show(id, toolRowId(target))
     return true
+  })
+  const openNotification = useStableCallback((entry: NotificationCenterEntry) => {
+    markNotificationRead(entry.eventId)
+    dismissApprovalToast(entry.eventId)
+    if (!entry.sessionId) return
+    if ((entry.kind === 'approval' || entry.kind === 'plan-approval') && entry.targetId) {
+      openApproval(entry.sessionId, entry.targetId)
+      return
+    }
+    openNotified(entry.sessionId, true)
   })
   const focusedApproval = snapshot.approvals.find(item => item.id === approvalFocus)
   const approvalFocusRow = focusedApproval && toolRowId(focusedApproval)
@@ -1240,7 +1684,8 @@ export function useSessionController({
       optionId: string | undefined,
       note?: string,
       retry = false,
-    ): Promise<boolean> => {
+    ): Promise<boolean | 'elsewhere'> => {
+      // True once taken or not known; `elsewhere` when another device's decision was recorded first.
       if (approvalFlights.current.has(approval.id) || (!retry && approvalStatuses.get(approval.id)?.uncertain)) return false
       const requestId = retry
         ? decisions.current.retryId(approval.id, decision, optionId, note)
@@ -1248,6 +1693,7 @@ export function useSessionController({
       if (!requestId) return false
       // False once the choice definitely did not take effect; an unknown outcome keeps its note on the card's retry.
       let taken = true
+      let elsewhere = false
       approvalFlights.current.add(approval.id)
       setApprovalBusy(previous => new Map(previous).set(approval.id, optionId ?? (decision === 'allow' ? 'allow_once' : 'reject_once')))
       clearAction(approval.sessionId)
@@ -1275,6 +1721,7 @@ export function useSessionController({
         const settled = settledOutcome(cause, { decision, ...(optionKind ? { optionKind } : {}) })
         const unknown = settled === undefined && (retryDenied || isUncertain(cause))
         taken = unknown || settled?.applied === true
+        if (settled && !settled.applied && settled.elsewhere) elsewhere = true
         // An unknown outcome stays on the card, which offers to send the same choice again with the same requestId; a
         // reason the card already shows (a confirmation that did not pass) stays too; anything else clears it.
         if (unknown) mark({ uncertain: { decision, optionId, ...(note && decision === 'reject' ? { note } : {}) } })
@@ -1293,7 +1740,7 @@ export function useSessionController({
           return next
         })
       }
-      return taken
+      return elsewhere ? 'elsewhere' : taken
     },
     [refresh, approvalStatuses],
   )
@@ -1370,13 +1817,14 @@ export function useSessionController({
   const CONFIG_WRITE_TIMEOUT_MS = 150_000
 
   /** `move`: the change is a move to another account of the session's preset, or a new native session on its own. */
-  const setConfig = async (configId: string, value: string, move?: { account?: string; reseed?: true }) => {
-    if (selectedId === null) return
+  const setConfig = async (configId: string, value: string, move?: { account?: string; reseed?: true }): Promise<boolean> => {
+    if (selectedId === null) return false
     const id = selectedId
     const permission = current?.config?.find(option => option.id === configId)?.category === 'mode'
     const request = configRequests.current.begin(id, configId, value, permission, move)
-    if (!request) return
-    await sendConfig(id, request, Date.now())
+    if (!request) return false
+    if (acceptedStart?.sessionId === id) setAcceptedStart(null)
+    return sendConfig(id, request, Date.now())
   }
 
   /**
@@ -1390,7 +1838,7 @@ export function useSessionController({
     await setConfig(option.id, option.currentValue, { account: summaryNow.account ?? summaryNow.harnessId, reseed: true })
   }
 
-  const sendConfig = async (id: string, request: ConfigRequest, at: number) => {
+  const sendConfig = async (id: string, request: ConfigRequest, at: number): Promise<boolean> => {
     setConfigBusy(previous => new Map(previous).set(id, request.configId))
     setConfigFeedback(previous => {
       const next = new Map(previous)
@@ -1442,6 +1890,7 @@ export function useSessionController({
       }
       settled(applied || !request.permission)
     }
+    return applied
   }
 
   /** 重试同一请求: the same identity and content; the Host answers from its receipt and never sends an unknown change again. */
@@ -1544,6 +1993,15 @@ export function useSessionController({
       return false
     }
   })
+  /**
+   * 重命名 in the sidebar's row: a plain request, no requestId and nothing kept pending. A refusal or no answer is said
+   * once and the list is read again, so the row shows the title the Host has.
+   */
+  const renameTask = useStableCallback(async (task: TaskSummary, title: string) => {
+    const done = await patchTask(task, { title })
+    if (!done) void refresh()
+    return done
+  })
   const [archivedLast, setArchivedLast] = useState<TaskSummary | null>(null)
   const undoArchive = useStableCallback(() => {
     if (archivedLast) void patchTask(archivedLast, { archived: false })
@@ -1554,7 +2012,11 @@ export function useSessionController({
   })
   const exportTask = useStableCallback(async (task: TaskSummary) => {
     try {
-      const data = task.id === current?.summary.id ? current : await api<TaskDetail>(`tasks/${encodeURIComponent(task.id)}`)
+      // The open session's newest pages, or the whole of it from the Host when older turns were not read.
+      const data =
+        task.id === current?.summary.id
+          ? await wholeDetail(harness.liveDetail.freshest(current))
+          : await api<TaskDetail>(`tasks/${encodeURIComponent(task.id)}`)
       await saveText(
         exportFileName(data.summary.title),
         transcriptMarkdown(data, { harness: runningHarness(catalog, data.summary)?.capabilities.display.label }),
@@ -1581,7 +2043,11 @@ export function useSessionController({
   )
   const copyTask = useStableCallback(async (task: TaskSummary) => {
     try {
-      const data = task.id === current?.summary.id ? current : await api<TaskDetail>(`tasks/${encodeURIComponent(task.id)}`)
+      // The open session's newest pages, or the whole of it from the Host when older turns were not read.
+      const data =
+        task.id === current?.summary.id
+          ? await wholeDetail(harness.liveDetail.freshest(current))
+          : await api<TaskDetail>(`tasks/${encodeURIComponent(task.id)}`)
       await writeClipboard(transcriptMarkdown(data))
       setToast({
         get text() {
@@ -1641,93 +2107,73 @@ export function useSessionController({
       if (done) setArchivedLast(task.archived ? null : task)
     })
   })
-  const rowMenu = useCallback(
-    (task: TaskSummary, clearing?: boolean): MenuSection[] =>
-      sessionMenuSections(
-        task,
-        {
-          unread: () => {
-            setSeen(previous => markUnread(previous, task.id))
-          },
-          copy: () => {
-            void copyTask(task)
-          },
-          rename: () => {
-            setRenaming(task)
-          },
-          marks: boardMarks(task),
-          item: itemActions(task),
-          pin: () => pinTask(task),
-          ...(!isPersonalChat(snapshot, task)
-            ? {
-                archive: () => {
-                  archiveTask(task)
-                },
-              }
-            : {}),
-          export: () => {
-            void exportTask(task)
-          },
-          ...(!isPersonalChat(snapshot, task)
-            ? {
-                remove: () => {
-                  setDeleting(task)
-                },
-              }
-            : {}),
-          ...(task.worktree
-          && !task.worktree.removed
-          && catalog?.features?.worktreeLifecycle
-          && access.scopes.has('run')
-          && access.device?.dataScope !== 'work'
-            ? {
-                removeWorktree: () => {
-                  setRemovingWorktree(task)
-                },
-              }
-            : {}),
-          ...(clearing !== undefined
-            ? {
-                clear: () => {
-                  armClear(!clearing)
-                },
-                clearing,
-              }
-            : {}),
-          ...(access.local
-          && access.admin
-          && shellFolders()?.saveSessionFolder
-          && task.sessionFolder
-          && catalog
-          && !projectOf(task, catalog.workspaces)
-            ? {
-                saveProject: () => {
-                  void saveSessionProject(task)
-                },
-              }
-            : {}),
+  const rowMenu = useStableCallback((task: TaskSummary, clearing?: boolean): MenuSection[] =>
+    sessionMenuSections(
+      task,
+      {
+        unread: () => {
+          setSeen(previous => markUnread(previous, task.id))
         },
-        manageable,
-      ),
-    [
-      patchTask,
-      exportTask,
-      copyTask,
-      locale,
+        copy: () => {
+          void copyTask(task)
+        },
+        rename: () => {
+          setRenaming(task)
+        },
+        marks: boardMarks(task),
+        item: itemActions(task),
+        pin: () => pinTask(task),
+        ...(!isPersonalChat(snapshot, task)
+          ? {
+              archive: () => {
+                archiveTask(task)
+              },
+            }
+          : {}),
+        export: () => {
+          void exportTask(task)
+        },
+        ...(!isPersonalChat(snapshot, task)
+          ? {
+              remove: () => {
+                setDeleting(task)
+              },
+            }
+          : {}),
+        ...(task.worktree
+        && !task.worktree.removed
+        && catalog?.features?.worktreeLifecycle
+        && access.scopes.has('run')
+        && access.device?.dataScope !== 'work'
+          ? {
+              removeWorktree: () => {
+                setRemovingWorktree(task)
+              },
+            }
+          : {}),
+        ...(clearing !== undefined
+          ? {
+              clear: () => {
+                armClear(!clearing)
+              },
+              clearing,
+            }
+          : {}),
+        ...(access.local
+        && access.admin
+        && shellFolders()?.saveSessionFolder
+        && task.sessionFolder
+        && catalog
+        && !projectOf(task, catalog.workspaces)
+          ? {
+              saveProject: () => {
+                void saveSessionProject(task)
+              },
+            }
+          : {}),
+      },
       manageable,
-      boardMarks,
-      setRenaming,
-      setDeleting,
-      access,
-      catalog,
-      snapshot.agentChats,
-      snapshot.items,
-      itemActions,
-      saveSessionProject,
-      pinTask,
-      archiveTask,
-      armClear,
-    ],
+    ),
   )
 
   const selectedClearing = clearable ? clearing : undefined
@@ -1755,10 +2201,12 @@ export function useSessionController({
     stopCode === 'permission-unverified' && refusedInput?.from === 'config'
       ? NOTICE_COPY.configUnverified
       : stopCode && SESSION_STOP_LABEL[stopCode]
+  // Only whether there is text decides what 重试 sends.
+  const draftWritten = useDraftSelect(draftStore, written)
   const stopRetry =
     stopCode === undefined || stopLocksInput(stopCode)
       ? undefined
-      : retryOfRefused(refusedInput, { draft: submission.draft, attachments: attachmentDraft.items.length })
+      : retryOfRefused(refusedInput, { draft: draftWritten ? draftStore.get() : '', attachments: attachmentDraft.items.length })
   const resend = async (prompt: string, teamRequest?: true) => {
     if (selectedId === null || !(await settingsLanded(selectedId))) return
     clearUnverified(selectedId)
@@ -1773,7 +2221,7 @@ export function useSessionController({
   const homeStop = homeCode ? { reason: describeFailure(409, homeCode) } : undefined
   const retryHome = () => {
     if (selectedId === null) return
-    const again = retryOfRefused(refusedInput, { draft: submission.draft, attachments: attachmentDraft.items.length })
+    const again = retryOfRefused(refusedInput, { draft: draftStore.get(), attachments: attachmentDraft.items.length })
     clearHomeRefused(selectedId)
     if (again?.kind === 'draft') void sendDraft()
     else if (again?.kind === 'prompt') void resend(again.prompt, again.teamRequest)
@@ -1831,29 +2279,21 @@ export function useSessionController({
       () => (inputTarget === 'new' ? [] : [...approvals.map(item => item.id), ...(current?.questions ?? []).map(item => item.id)]),
       [approvals, current?.questions, inputTarget],
     ),
-    submission.draft,
+    draftWritten,
   )
-  // While an approval waits, what is typed goes back with the rejection, where the Host takes a note.
+  // A rejection carries a note only from the mode the person opens on the approval; the input's draft is never one.
+  const mayType =
+    inputId !== null
+    && gate.kind === 'open'
+    && sessionBlock === undefined
+    && submission.pending === null
+    && !(shownApproval && approvalStatuses.get(shownApproval.id)?.uncertain)
   const rejection = useRejectionNote({
     selectedId,
     approval: shownApproval,
-    mayType:
-      inputId !== null
-      && gate.kind === 'open'
-      && sessionBlock === undefined
-      && submission.pending === null
-      && !earlierDraft.held
-      && !(shownApproval && approvalStatuses.get(shownApproval.id)?.uncertain),
+    waiting: approvals.map(item => item.id),
+    mayType,
     harnessTakesNote: harnessInfo?.capabilities.permission.rejectionNote === true,
-    draft: submission.draft,
-    clearDraft: () => {
-      submission.setDraft('')
-    },
-    restoreDraft: (sessionId, text) => {
-      if (draftSessionId.current === sessionId) submission.setDraft(previous => (previous.trim() ? previous : text))
-      else if (!sessionDrafts.current.read(sessionId, privateVisible))
-        sessionDrafts.current.save(sessionId, text, privateSession(snapshot.tasks.find(task => task.id === sessionId)))
-    },
     decide: (approval, optionId, note) => decide(approval, 'reject', optionId, note),
     rejectOption: approval => {
       const gated = gateFor(approval)
@@ -1877,11 +2317,59 @@ export function useSessionController({
           return
       } else if (uncertain) return
       if (decision === 'reject' && again === undefined) rejection.reject(approval, optionId)
-      else void decide(approval, decision, optionId, again?.note, again !== undefined)
+      else {
+        rejection.decidedHere(approval.id)
+        void decide(approval, decision, optionId, again?.note, again !== undefined)
+      }
     },
   )
+  const canTrustPluginTool = access.local && access.admin && catalog?.features?.pluginToolTrust === true
+  const trustPluginTool = useStableCallback(async (approval: Approval, trust: 'session' | 'auto'): Promise<boolean> => {
+    if (!canTrustPluginTool || !approval.plugin || approvalFlights.current.has(approval.id)) return false
+    const gated = gateFor(approval)
+    const allowOnce =
+      gated.options.find(option => option.kind === 'allow_once') ?? gated.options.find(option => option.kind.startsWith('allow'))
+    if (!allowOnce) return false
+    approvalFlights.current.add(approval.id)
+    setApprovalBusy(previous => new Map(previous).set(approval.id, `trust:${trust}`))
+    clearAction(approval.sessionId)
+    let saved = false
+    try {
+      await withConfirmation(confirmation =>
+        api(`plugins/${encodeURIComponent(approval.plugin!.id)}/tool-trust`, {
+          method: 'PUT',
+          body: { toolName: approval.toolName, trust },
+          ...(confirmation ? { confirmation } : {}),
+        }),
+      )
+      saved = true
+    } catch (cause) {
+      if (!(cause instanceof ClientError && cause.handled)) {
+        const text = inlineError(cause)
+        if (text) failAction(approval.sessionId, text)
+      }
+      return false
+    } finally {
+      approvalFlights.current.delete(approval.id)
+      setApprovalBusy(previous => {
+        const next = new Map(previous)
+        next.delete(approval.id)
+        return next
+      })
+    }
+    if (!saved) return false
+    const decided = await decide(approval, 'allow', gated.explicit ? allowOnce.id : undefined)
+    if (decided === true) {
+      const label = approval.tool?.toolTitle ?? approval.toolName
+      setToast({
+        text: trust === 'auto' ? COPY.pluginToolTrustAuto(label) : COPY.pluginToolTrustSession(label),
+        tone: 'ok',
+      })
+    }
+    return decided === true
+  })
   const statuses = approvalStatuses
-  const noteComposer = rejection.composer
+  const rejectionNote = rejection.note
   // Developing the running copy affects the current workspace, regardless of the selected Harness.
   const codeRootChoice =
     selectedId === null && choice.mode !== 'chat'
@@ -1908,19 +2396,18 @@ export function useSessionController({
       : undefined
   const providerName = useCallback((id: string) => findProvider(catalog, id)?.name, [catalog])
   // Resending the latest turn is the same as typing its prompt again: only where this device may send now.
-  const retry =
+  const mayResend =
     selectedId !== null
     && !active
     && gate.kind === 'open'
     && sessionBlock === undefined
     && submission.pending === null
     && !submission.sending
-      ? {
-          onResend: (prompt: string, teamRequest?: true) => {
-            void resend(prompt, teamRequest)
-          },
-        }
-      : undefined
+  const resendLatest = useStableCallback((prompt: string, teamRequest?: true) => {
+    void resend(prompt, teamRequest)
+  })
+  // The same object while nothing changes, so the transcript is not drawn again for another render of the shell.
+  const retry = useMemo(() => (mayResend ? { onResend: resendLatest } : undefined), [mayResend, resendLatest])
   const retryFromWorkbench = (detail: TaskDetail) => {
     const user = detail.messages.findLast(message => message.role === 'user' && !message.steered)
     const failure = detail.messages.findLast(message => message.role === 'system' && message.state === 'failed')
@@ -1960,7 +2447,7 @@ export function useSessionController({
   // A topic of a conversation in 我的 Agent says whom the message goes to.
   const topicName = selectedId !== null && summary ? sessionAgent(snapshot, summary)?.name : undefined
   const placeholder =
-    submission.pending !== null
+    submission.pending !== null && !submission.sending
       ? COPY.pending
       : gate.kind === 'stopped'
         ? COPY.noInput
@@ -1976,6 +2463,27 @@ export function useSessionController({
                 ? COPY.messageTopic(topicName)
                 : startWords
 
+  /**
+   * Reads a session ahead of its opening, as a pointer rests on its row: only one this device may read here (a private
+   * session only with the full data scope), while connected, and never the open one. `null` stops the read.
+   */
+  const prefetchSession = useStableCallback((id: string | null) => {
+    const task = id === null ? undefined : snapshot.tasks.find(item => item.id === id)
+    const reader = {
+      privateVisible,
+      view: access.legacy || access.scopes.has('view'),
+      connected: harness.connection === 'connected',
+      selectedId,
+    }
+    const canPreview = catalog?.features?.filePreview === true
+    harness.prefetch(mayReadAhead(task, reader) ? task.id : null, canPreview ? detail => prewarmSessionMedia(detail) : undefined)
+  })
+
+  const sessionPending = sessionTarget ? submission.pendingFor(sessionTarget) : null
+  const sessionSending = sessionTarget ? submission.sendingFor(sessionTarget) : false
+  const sessionPreparing = sessionTarget ? preparingTargets.has(sessionTarget) : false
+  const sessionOutgoing = sessionTarget ? submission.sendingMessageForTarget(sessionTarget, selectedId) : null
+
   return {
     parkInputDraft: () => {
       const hidden = inputId !== null && (summary === undefined || privateSession(summary) || privateDraftId.current === inputId)
@@ -1983,7 +2491,9 @@ export function useSessionController({
         sessionDrafts.current.remove(inputId!)
         return true
       }
-      if (sessionDrafts.current.save(inputKey, submission.draft, hidden || inputKey === PLUGIN_CREATION_DRAFT)) return true
+      const draft = draftStore.get()
+      const text = isInFlightDraftForKey(inputKey, draft) ? '' : draft
+      if (sessionDrafts.current.save(inputKey, text, hidden || inputKey === PLUGIN_CREATION_DRAFT)) return true
       setToast({
         get text() {
           return COPY.draftLimit
@@ -2002,19 +2512,32 @@ export function useSessionController({
     teamMode,
     chooseTeamMode,
     sessionInput: {
-      draft: inputTarget === 'new' ? sessionDrafts.current.read(selectedId ?? NEW_SESSION_DRAFT, privateVisible) : submission.draft,
+      /** While the new-session input has the text, what waits as the open session's own draft. */
+      storedDraft: inputTarget === 'new' ? sessionDrafts.current.peek(selectedId ?? NEW_SESSION_DRAFT, privateVisible) : '',
       attachments: sessionAttachments,
+      pending: sessionPending,
+      sending: sessionSending,
+      preparingSend: sessionPreparing,
+      abandoning: sessionPending !== null && abandoningIds.has(sessionPending.requestId),
+      pendingReason: submission.reasonFor(sessionPending?.requestId),
+      sendingElsewhere: submission.isSendingElsewhere(sessionPending?.requestId),
+      error: sessionTarget ? submission.errorFor(sessionTarget) : '',
+      errorCode: sessionTarget ? submission.errorCodeFor(sessionTarget) : undefined,
+      sendingMessage: sessionOutgoing,
+      sendingView: sendingMessageFor(snapshot, sessionOutgoing, selectedId, current),
     },
+    startingChoice,
     homeComposerState: {
+      startingChoice: undefined,
       selectedId: null,
-      sendingView: sendingMessageFor(snapshot, submission.sendingMessage, null, null),
+      sendingView: sendingMessageFor(snapshot, submission.sendingMessageForTarget(homeTarget, null), null, null),
       current: null,
       summary: undefined,
       active: false,
       steer: false,
       clearable: false,
       run: undefined,
-      noteComposer: undefined,
+      rejectionNote: undefined,
       harnessInfo: undefined,
       runningInfo: undefined,
       currentModel: undefined,
@@ -2037,9 +2560,10 @@ export function useSessionController({
           : { kind: 'read-only' as const, text: COPY.runDenied, reason: undefined },
       sessionBlock: undefined,
       pendingQueued: null,
-      placeholder: COPY.prompt,
+      placeholder:
+        homePending !== null && !homeSending ? COPY.pending : creating ? COPY.prompt : choice.mode === 'chat' ? COPY.ask : COPY.prompt,
       newChoicesLocked:
-        submission.pending !== null || submission.sending || newAttachments.preparing || !(access.legacy || access.scopes.has('run')),
+        homePending !== null || homeSending || homePreparing || newAttachments.preparing || !(access.legacy || access.scopes.has('run')),
     },
     privateVisible,
     sessionDrafts,
@@ -2108,6 +2632,7 @@ export function useSessionController({
     runningInfo,
     harnessName,
     reading,
+    prefetchSession,
     stopSession,
     submission,
     choice,
@@ -2150,7 +2675,14 @@ export function useSessionController({
     openApproval,
     previousApprovals,
     approvalToast,
+    attentionQueueCount: attentionQueue.length,
     setApprovalToast,
+    dismissApprovalToast,
+    notificationCenter,
+    markNotificationRead,
+    dismissNotification,
+    markAllNotificationsRead,
+    openNotification,
     approvalCursor,
     approvalFocus,
     setApprovalFocus,
@@ -2177,6 +2709,7 @@ export function useSessionController({
     selectedClearing,
     pinTask,
     archiveTask,
+    renameTask,
     sessionMenu,
     clearable,
     armClear,
@@ -2196,9 +2729,12 @@ export function useSessionController({
     sessionBlock,
     earlierDraft,
     rejection,
+    decideApproval: decide,
     onDecide,
+    canTrustPluginTool,
+    trustPluginTool,
     statuses,
-    noteComposer,
+    rejectionNote,
     codeRootChoice,
     currentModel,
     effectiveModel,
@@ -2206,7 +2742,7 @@ export function useSessionController({
     phase,
     cancelState,
     run,
-    fallbackElapsed,
+    fallbackStart,
     providerName,
     retry,
     retryFromWorkbench,

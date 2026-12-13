@@ -4,6 +4,7 @@ import type {
   ApprovalRiskReason,
   AttachmentRef,
   FileChange,
+  FileObservationReason,
   HarnessCapabilities,
   HarnessExtensionSupport,
   HarnessInfo,
@@ -22,11 +23,17 @@ import type {
 export interface ToolRisk {
   risk: RiskLevel
   reason?: ApprovalRiskReason
+  /** Third-party plugin tool relaxed below R2: still marks the session as holding external content and shows a preview. */
+  external?: true
 }
 
 export interface ToolRiskInput {
   /** The selected definition is one of this run's Host-supplied tools. A leased plugin cannot set this. */
   fromHost?: true
+  /** Execution that requested this classification, when the driver can identify it. */
+  runId?: string
+  /** With `fromHost`: the run has read outside content by its own record (a recalled outside memory among others). */
+  runOutside?: true
   toolName: string
   arguments: Record<string, unknown>
   cwd: string
@@ -78,6 +85,7 @@ export interface FileTrackingResult {
   files: FileChange[]
   truncated?: true
   unavailable?: true
+  reason?: FileObservationReason
 }
 export interface FileTrackingHandle {
   /** Observes late writes for two seconds, then resolves once; repeated calls return the same result. */
@@ -263,11 +271,13 @@ export interface HarnessHostOptions {
    */
   securityEvent?(event: HarnessSecurityEvent): void | Promise<void>
   /**
-   * The built-in harness: a new session starts at a level wider than its default (`CreateTaskInput.config`). Called once,
-   * before the session is recorded or runs anything, with the ID it will have; the Host writes the widening's record and
-   * rejects when it cannot, and then nothing is created. The Host marks that record failed when the start fails after.
+   * A new session starts in a mode wider than the strictest one of its harness that asks: a level chosen for the
+   * built-in harness (`CreateTaskInput.config`), or the mode the harness's own CLI is configured to start in
+   * (`CreateTaskInput.cliStartMode`, `source: 'cli-default'`). Called once, before the session is recorded or runs
+   * anything, with the ID it will have; the Host writes the widening's record and rejects when it cannot, and then
+   * nothing is created. The Host marks that record failed when the start fails after.
    */
-  modeWidened?(input: { sessionId: string; mode: string; requestId: string }): Promise<void>
+  modeWidened?(input: { sessionId: string; mode: string; requestId: string; source?: 'cli-default' }): Promise<void>
   /**
    * A turn settled whose model calls the gateway's ledger does not hold: an ACP session on the Harness's own login (no
    * model route), or a built-in turn on a provider (`providerId`) the Host does not meter. `usage` is the turn's own
@@ -303,8 +313,9 @@ export interface HarnessHostOptions {
   proposeSchedule?(input: ScheduleProposalInput): Promise<void>
   /**
    * A session created with `CreateTaskInput.workProposals`: its agent proposed 待办 for the board, or a change to its own
-   * card (`propose_todo`, `propose_todos`, `propose_card`). The Host keeps it pending for the person; nothing is created,
-   * changed or started by it. Rejects, in English for the agent, when it is refused (a secret, too long, too many).
+   * card (`propose_todo`, `propose_todos`, `propose_card`). The Host keeps it pending for the person, except when
+   * the person already authorized the Host to start an eligible team split on this turn. Rejects, in English for
+   * the agent, when it is refused (a secret, too long, too many).
    */
   proposeWork?(input: WorkProposalInput): Promise<void>
   /**
@@ -393,10 +404,17 @@ export interface WorkTodoProposal {
   owns?: string[]
   /** `propose_todos` only: the `name`s of other items of the same call that must be done before this one starts. */
   after?: string[]
+  /** `propose_todos` only: a temporary specialist selector offered by the person on the originating turn. */
+  specialist?: string
   project?: string
   harness?: string
   tags?: string[]
-  group?: { label: string; goal: string }
+  group?: {
+    label: string
+    goal: string
+    /** Total items the driver received in the same call. Absent for older proposal channels. */
+    size?: number
+  }
 }
 
 /** A proposed change to the proposing session's own card (`session`) or to its 待办 (`todo`). Never priority. */

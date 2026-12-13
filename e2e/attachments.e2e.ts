@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { chromium, type Browser, type Locator, type Page, type Route } from '@playwright/test'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { TaskDetail, WorkspaceInfo } from '@latch-code/protocol'
@@ -275,11 +275,156 @@ describe('private attachments through the composer', () => {
           ),
         ).toBe(true)
         expect(JSON.stringify(detail)).not.toContain(image.toString('base64'))
-        expect(await readFile(join(host.dataDir, 'sessions', 'runtime.json'), 'utf8')).not.toContain(image.toString('base64'))
+        const store = join(host.dataDir, 'sessions', 'runtime-store', 'sessions')
+        const saved = await Promise.all((await readdir(store)).map(name => readFile(join(store, name), 'utf8')))
+        expect(saved.join('\n')).not.toContain(image.toString('base64'))
       } finally {
         await context.close()
       }
     })
+  it('keeps an accepted first prompt and its attachment out of the pending bubble when the newest page no longer contains them', async () => {
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, locale: 'zh-CN' })
+    const bridge = host.host.bridge
+    const idle = (id: string) => expect.poll(async () => (await bridge.detail(id)).summary.status).toBe('idle')
+    let release = () => {}
+    try {
+      await enrollBrowser(page, host, { name: '分页附件', scopes: ['admin'] })
+      await newDraft(page)
+      const draft = page.locator('.workbench-home')
+      const prompt = '首条消息附图'
+      await draft.getByLabel('选择附件', { exact: true }).setInputFiles({ name: 'first.png', mimeType: 'image/png', buffer: image })
+      await draft.locator('.attachment-draft[data-state="ready"]').waitFor()
+      await draft.getByRole('textbox', { name: '新会话消息', exact: true }).fill(prompt)
+      const acceptance = page.waitForResponse(
+        response => response.request().method() === 'POST' && new URL(response.url()).pathname === '/link/api/tasks',
+      )
+      await draft.getByRole('button', { name: '发送', exact: true }).click()
+      const { sessionId } = (await (await acceptance).json()) as { sessionId: string }
+      await idle(sessionId)
+      const first = (await bridge.detail(sessionId)).messages.find(message => message.role === 'user' && message.text === prompt)!
+      expect(first.attachments?.map(file => file.name)).toEqual(['first.png'])
+      const original = page.locator(`.transcript [data-message-id="${first.id}"]`)
+      await original.getByRole('button', { name: 'first.png 1 KB' }).waitFor()
+
+      // Keep the same tab alive so any in-memory optimistic submission survives the trip to another conversation.
+      const other = await bridge.createTask({
+        requestId: randomUUID(),
+        mode: 'chat',
+        prompt: '阅读另一条会话',
+        model: { providerId: 'vision', model: 'fixture' },
+      })
+      await openSession(page, other.sessionId)
+      await page.locator('.transcript').getByText('阅读另一条会话', { exact: true }).first().waitFor()
+      for (let turn = 1; turn <= 14; turn++) {
+        await bridge.prompt(sessionId, `后续第 ${turn} 轮`, randomUUID())
+        await idle(sessionId)
+      }
+      const held = new Promise<void>(done => (release = done))
+      await page.route(`**/tasks/${sessionId}/history?before=*`, async route => {
+        await held
+        await route.fallback()
+      })
+      await openSession(page, sessionId)
+      const transcript = page.locator('main.workspace:not([inert]) .transcript')
+      await transcript.getByText('后续第 14 轮', { exact: true }).first().waitFor()
+      expect(await original.count()).toBe(0)
+      expect(await transcript.locator('.sending-message').count()).toBe(0)
+      expect(await transcript.getByText(prompt, { exact: true }).count()).toBe(0)
+
+      release()
+      await transcript.evaluate(view => {
+        view.scrollTop = 0
+      })
+      await original.getByRole('button', { name: 'first.png 1 KB' }).waitFor()
+      expect(await transcript.getByText(prompt, { exact: true }).count()).toBe(1)
+      expect(await transcript.locator('.sending-message').count()).toBe(0)
+    } finally {
+      release()
+      await page.close()
+    }
+  })
+  it('clears the attachment with the text on send without flashing alone in the composer while refresh is pending', async () => {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, locale: 'zh-CN', reducedMotion: 'reduce' })
+    const page = await context.newPage()
+    page.setDefaultTimeout(15_000)
+    try {
+      const owner = await host.enroll({ listener: 'unix' })
+      const { sessionId } = await owner.json<{ sessionId: string }>('tasks', {
+        method: 'POST',
+        body: { prompt: '附件发送清空回归', requestId: randomUUID(), model: { providerId: 'vision', model: 'fixture' } },
+      })
+      await expect.poll(async () => (await owner.json<TaskDetail>(`tasks/${sessionId}`)).summary.status).toBe('idle')
+      await enrollBrowser(page, host, { name: '附件清空', scopes: ['admin'] })
+      await openSession(page, sessionId)
+
+      const input = page.getByRole('textbox', { name: '继续对话', exact: true })
+      await input.waitFor()
+      await page.getByLabel('选择附件', { exact: true }).setInputFiles({ name: 'shot.png', mimeType: 'image/png', buffer: image })
+      const drafts = page.locator('.attachment-drafts').filter({ visible: true })
+      await drafts.locator('.attachment-draft[data-state="ready"]').waitFor()
+      await input.fill('测试附件同步清空')
+
+      let promptAnswered = false
+      let holdRefresh = false
+      let heldRefreshCount = 0
+      let releaseRefresh!: () => void
+      const refreshHeld = new Promise<void>(resolve => {
+        releaseRefresh = resolve
+      })
+      await page.route(`**/link/api/tasks/${sessionId}/prompt`, async route => {
+        const response = await route.fetch()
+        holdRefresh = true
+        await route.fulfill({ response })
+        promptAnswered = true
+      })
+      await page.route('**/link/api/snapshot', async route => {
+        if (!holdRefresh) return route.continue()
+        heldRefreshCount++
+        await refreshHeld
+        return route.continue()
+      })
+
+      // Watch every DOM mutation inside the composer: once the text clears on send, the attachment must never reappear alone.
+      await page.evaluate(() => {
+        const form = document.querySelector('.composer-session form.composer')
+        const textbox = form?.querySelector('[role="textbox"]') as
+          | { cmTile?: { root?: { view?: { state: { doc: { toString(): string } } } } } }
+          | null
+          | undefined
+        if (!form || !textbox) throw new Error('missing session composer')
+        const state = { sawClear: false, loneAttachmentCount: 0 }
+        ;(window as unknown as { __attachWatch?: typeof state }).__attachWatch = state
+        const check = () => {
+          const text = (textbox.cmTile?.root?.view?.state.doc.toString() ?? '').trim()
+          const hasDrafts = form.querySelectorAll('.attachment-draft').length > 0
+          if (!text && !hasDrafts) state.sawClear = true
+          if (state.sawClear && !text && hasDrafts) state.loneAttachmentCount++
+        }
+        new MutationObserver(check).observe(form, { childList: true, subtree: true, characterData: true })
+      })
+
+      await page.locator('.composer-session').getByRole('button', { name: '发送', exact: true }).click()
+      await expect.poll(() => promptAnswered).toBe(true)
+      await expect.poll(() => heldRefreshCount).toBeGreaterThan(0)
+      // Wait for SSE to deliver the accepted message and React to paint while refresh() is still pending.
+      await page.locator('.message-user .message-attachments').getByRole('button', { name: 'shot.png 1 KB', exact: true }).waitFor()
+      await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+
+      expect(await promptValue(input)).toBe('')
+      expect(await page.locator('.composer-session .attachment-draft').count()).toBe(0)
+      const observed = await page.evaluate(
+        () => (window as unknown as { __attachWatch?: { sawClear: boolean; loneAttachmentCount: number } }).__attachWatch,
+      )
+      expect(observed).toEqual({ sawClear: true, loneAttachmentCount: 0 })
+
+      holdRefresh = false
+      releaseRefresh()
+      await page.getByText('已收到 1 个附件。', { exact: true }).waitFor()
+      expect(await page.locator('.composer-session .attachment-draft').count()).toBe(0)
+    } finally {
+      await context.close()
+    }
+  })
   it('keeps a failed upload and uncertain send retryable, and folds editable long paste', async () => {
     const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, locale: 'zh-CN' }),
       page = await context.newPage()
@@ -777,6 +922,87 @@ describe('private attachments through the composer', () => {
         .click()
       await page.getByRole('button', { name: '发送', exact: true }).click()
       await page.getByText('已收到 1 个附件。', { exact: true }).waitFor()
+    } finally {
+      await context.close()
+    }
+  })
+  it('insets inline notices inside home and session composers and clears stale limit notices on remove', async () => {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, locale: 'zh-CN', reducedMotion: 'reduce' })
+    const page = await context.newPage()
+    page.setDefaultTimeout(20_000)
+    const files = (prefix: string, count: number) =>
+      Array.from({ length: count }, (_, index) => ({
+        name: `${prefix}${index + 1}.png`,
+        mimeType: 'image/png',
+        buffer: image,
+      }))
+    const expectInset = async (composer: Locator, shot: string) => {
+      const notice = composer.locator('> .ui-notice[data-tone="error"]').filter({ hasText: '每条消息最多添加 8 个附件。' })
+      await notice.waitFor()
+      const firstTile = composer.locator('.attachment-draft').first()
+      const metrics = await composer.evaluate(element => {
+        const noticeEl = element.querySelector(':scope > .ui-notice')!
+        const tileEl = element.querySelector('.attachment-draft')!
+        const box = element.getBoundingClientRect()
+        const alert = noticeEl.getBoundingClientRect()
+        const tile = tileEl.getBoundingClientRect()
+        return {
+          top: alert.top - box.top,
+          left: alert.left - box.left,
+          right: box.right - alert.right,
+          tileDelta: Math.abs(alert.left - tile.left),
+        }
+      })
+      expect(metrics.top, `${shot} top inset`).toBeGreaterThanOrEqual(10)
+      expect(metrics.top, `${shot} top inset`).toBeLessThanOrEqual(14)
+      expect(metrics.left, `${shot} left inset`).toBeGreaterThanOrEqual(10)
+      expect(metrics.left, `${shot} left inset`).toBeLessThanOrEqual(14)
+      expect(metrics.right, `${shot} right inset`).toBeGreaterThanOrEqual(10)
+      expect(metrics.right, `${shot} right inset`).toBeLessThanOrEqual(14)
+      expect(metrics.tileDelta, `${shot} aligned with attachment strip`).toBeLessThanOrEqual(1)
+      await firstTile.waitFor()
+      await noHorizontalOverflow(page)
+      await composer.screenshot({ path: `test-results/attachments/${shot}.png`, animations: 'disabled' })
+    }
+    try {
+      await enrollBrowser(page, host, { name: '附件提示边距', scopes: ['admin'] })
+      await newDraft(page)
+      const homeComposer = page.locator('.workbench-home-composer form.composer').filter({ visible: true }).first()
+      await homeComposer.getByLabel('选择附件', { exact: true }).setInputFiles(files('home-', 8))
+      const homeComposerReady = homeComposer.locator('.attachment-draft[data-state="ready"]')
+      await homeComposerReady.nth(7).waitFor()
+      expect(await homeComposerReady.count()).toBe(8)
+      await homeComposer.getByLabel('选择附件', { exact: true }).setInputFiles(files('extra-', 1))
+      for (const width of [1440, 820, 390]) {
+        await page.setViewportSize({ width, height: 900 })
+        for (const theme of ['light', 'dark'] as const) {
+          await page.emulateMedia({ colorScheme: theme })
+          await expectInset(homeComposer, `limit-home-${width}-${theme}`)
+        }
+      }
+      await page.setViewportSize({ width: 1440, height: 900 })
+      await page.emulateMedia({ colorScheme: 'light' })
+      await homeComposer.getByRole('button', { name: '移除附件 home-8.png', exact: true }).click()
+      await homeComposer.locator('> .ui-notice[data-tone="error"]').waitFor({ state: 'hidden' })
+      await homeComposer.getByRole('button', { name: '发送', exact: true }).click()
+      await page.getByText('已收到 7 个附件。', { exact: true }).waitFor()
+
+      const sessionComposer = page.locator('.workspace .composer-dock form.composer').filter({ visible: true }).first()
+      await sessionComposer.getByLabel('选择附件', { exact: true }).setInputFiles(files('session-', 8))
+      const sessionComposerReady = sessionComposer.locator('.attachment-draft[data-state="ready"]')
+      await sessionComposerReady.nth(7).waitFor()
+      expect(await sessionComposerReady.count()).toBe(8)
+      await sessionComposer.getByLabel('选择附件', { exact: true }).setInputFiles(files('overflow-', 1))
+      for (const width of [1440, 390]) {
+        await page.setViewportSize({ width, height: 900 })
+        for (const theme of ['light', 'dark'] as const) {
+          await page.emulateMedia({ colorScheme: theme })
+          await expectInset(sessionComposer, `limit-session-${width}-${theme}`)
+        }
+      }
+      await page.setViewportSize({ width: 1440, height: 900 })
+      await sessionComposer.getByRole('button', { name: '移除附件 session-8.png', exact: true }).click()
+      await sessionComposer.locator('> .ui-notice[data-tone="error"]').waitFor({ state: 'hidden' })
     } finally {
       await context.close()
     }

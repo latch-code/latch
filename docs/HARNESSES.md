@@ -49,18 +49,18 @@ ACP Agent 是本机可信代码，Latch 不给它加操作系统沙箱，也不�
 
 - 每次启动写 `task.l3.start-requested` 与 `task.l3.started`（`stepup: 'none'`，带启动指纹与第一条输入的哈希）；放宽模式写 `task.mode.widened`。
 - 启动目录在数据目录内，或启动目录与程序目录重叠且包含 Host 数据目录时，不能用于 ACP 会话（409）。显式选择的 Latch 程序目录可以用于 ACP 会话，按 Agent 所选权限工作；目录提示不表示隔离，构建或重启可能影响当前使用。
-- 任何 L3 会话运行中或等待审批时，本机确认的动作（`PRESENCE_ACTIONS`）返回 409 `presence-blocked`，带挡住它的会话（`blockingTasks`）。
+- L3 会话运行中或等待审批时，匿名/未受邀的本机登记、CLI 邀请与首次自动登记仍返回 409 `presence-blocked`（具权限调用方可获知 `blockingTasks`）；已认证本机桌面端发起的确认动作（`PRESENCE_ACTIONS`）及桌面端邀请登记经系统确认继续并在确认单附带活跃 L3 警告，预设命令与预设密钥快路径此时亦升级为系统确认。
 
 ## 使用
 
 1. 在运行 Host 的电脑上安装 Agent，并按它自己的方式登录。
 2. 新会话在本机管理设备上列出已安装的预设（`catalog.harnesses` 中带 `offer` 的项）。第一次打开模型面板或发送消息时，页面先保存预设定义。按预设原样绑定的命令可直接保存，命令绑定有变化时沿用本机确认。也可在「设置 → Harness」选预设或填自定义命令（可执行文件名或绝对路径、参数、环境变量）。
-3. 新建会话默认用这台设备上次的 Harness，否则按预设顺序取第一个能开始的，Latch 内置排最后。没有选项目时，如果启动目录由 Host 自动选择（`catalog.sessionFolders`），pi 等 Agent 会在新的空文件夹里开始。显式指定的启动目录或项目与 Latch 程序目录重叠时，界面提示构建与重启的影响，仍可直接发送。
+3. 新建会话默认用这台设备上次的 Harness，否则按预设顺序取第一个能开始的，Latch 内置排最后。这台 Mac 上钉住的新会话默认（模型菜单「设为新会话默认」或「设置 › Harness › 新会话默认」）优先，它不能开始时不生效。没有选项目时，如果启动目录由 Host 自动选择（`catalog.sessionFolders`），pi 等 Agent 会在新的空文件夹里开始。显式指定的启动目录或项目与 Latch 程序目录重叠时，界面提示构建与重启的影响，仍可直接发送。
 4. 会话头部显示 Agent 提供的模型、模式等选项，修改从下一轮生效；任何档位都能直接选（见「权限菜单」）。
 
 **预设命令不确认，其他命令要在这台 Mac 上确认。**
 
-- 定义只能经 `host.sock` 由有 `admin` 的设备新增或改命令；L3 会话运行或等待时被挡（409 `presence-blocked`）。
+- 定义只能经 `host.sock` 由有 `admin` 的设备新增或改命令；L3 会话运行或等待时，预设命令快路径亦升级为本机系统确认并附带活跃 L3 警告。
 - 预设的原样命令（Host 自己的预设表里该预设或它的适配器的命令与参数，没有环境变量，在登录 shell 或进程的 PATH 上找到，且不是这个预设上次绑定的路径以外的程序）不确认，记 stepup `preset`；`presetId` 只选比较的条目，不决定结果。只在额外安装目录里找到的照常确认。
 - **不再使用的适配器。** pi 曾经经 `pi-acp` 适配器运行，现在直接说它自己程序的 RPC。那时预设存下的定义（`presetId: pi`，命令是 `pi-acp`，没有参数与变量）在 Host 启动时移除并写审计（`agent.deleted`，`via: startup`），不替它绑定别的程序；pi 随后作为这台电脑上已安装的预设重新出现，第一次使用时照常绑定。带参数或变量的同名定义是人自己的，保留（`isRetiredAdapterDefinition`）。
 - 每个预设上次绑定的路径记在 `settings.json` 的 `presetBindings`，保存与删除定义时都写入；预设与它、与同一预设其他定义的路径都一致才不确认。客户端只收到这个路径以 Host 自己的密钥（`boundKey`）算出的摘要。绑定比较的是路径，不是文件内容：同一路径上的程序被替换时它不会发现。
@@ -114,6 +114,7 @@ OpenCode 的后备规则（适配器与预设是同一个程序，按参数区�
 | Cursor | `cursor-agent acp` | 专有（Cursor 服务条款） | 官方安装脚本 | `cursor-agent login` |
 | Antigravity | `agy acp --disable-telemetry --process-per-session` | 专有（Google Antigravity 条款） | `curl -fsSL https://antigravity.google/cli/install.sh \| bash`，1.5.8 起 | `agy acp --login` |
 | Grok Build | `grok --no-auto-update --permission-mode default agent stdio` | 发布版条款；源码 Apache-2.0 | `npm i -g @xai-official/grok`，1.0.77 起 | `grok login` |
+| GitHub Copilot | `copilot --no-auto-update --acp --stdio`（ACP 是公开预览） | 专有（GitHub Copilot CLI License） | `npm install -g @github/copilot`（Node.js 22 起），1.0.120 起 | `copilot login` |
 
 - Cursor 的安装脚本同时建 `agent` 与 `cursor-agent` 两个链接，预设用后者：`agent` 这个名字可能属于别的程序。
 - Claude Agent 与 Cursor 不是开源软件。Latch 不读取、保存或转交任何一家的凭据，不调用私有接口。对外宣传「可用 Claude 订阅」之前要先取得 Anthropic 的书面确认；个人在自己电脑上使用不受影响。
@@ -140,6 +141,7 @@ profile 的 `minimumVersion` 是它的命令支持的最低版本，用 `<命令
 | DeepSeek Harness | 0.2.2-rc.1（0.2.1-rc.1 之前的 ACP 一轮不等子 Agent 结算，取消也不等真实停止） | 同左 |
 | Antigravity | 1.5.8 | 不支持 |
 | Grok Build | 1.0.77 | 同左 |
+| GitHub Copilot | 1.0.120（`copilot --no-auto-update --version` 打印 `GitHub Copilot CLI 1.0.120.`；官方没有写最低版本，这是核对过的版本） | 不支持 |
 | OpenCode | 直连 2.2.6（`opencode --version` 打印 `opencode v2.2.6`）；`opencode acp` 无（版本规则 1.x、2.x） | 2.2.6 |
 | Qwen Code | 默认账号无；独立账号 0.27.4，版本无法确认时拒绝 | 0.26.8 |
 | goose | 无 | 1.57.0 |
@@ -161,10 +163,16 @@ profile 的 `minimumVersion` 是它的命令支持的最低版本，用 `<命令
 
 ### 新版本提示
 
-设置里 Harness 的「检测」与管理设备的工作台「检查更新」在版本够新、但有更新的发布时提示「有新版本」：最新版本、当前版本，能看出安装方式时附更新命令（复制或填入终端），也可跳到该 Harness 的设置页。Latch 从不运行升级命令。
+设置里 Harness 的「检测」与管理设备的工作台「检查更新」在版本够新、但有更新的发布时提示「有新版本」：最新版本、当前版本，能看出安装方式时附更新命令（复制或填入终端），也可跳到该 Harness 的设置页。
+
+Latch 只在人按下「检查更新」里的「更新」或「全部更新」时运行升级命令，在默认项目的一个 Latch 终端里，不弹出终端，运行的就是这里显示的命令：Host 按预设与安装布局推出的那条（下面的规则，或过旧时的 `outdated.upgrade`），不含任何来源的回答。
+
+- 能用 Latch 终端的设备（这台 Mac 的桌面端，终端照旧限 `host.sock`、`admin`、`run` 与数据范围 `all`）才有这两个按钮；其他设备只能复制。页面向 `POST /link/api/harnesses/update-terminal` 只传要更新的 Harness ID，Host 先写 `agent.update.opened` 与 `terminal.open` 审计，再按预设与安装布局自己得出命令，生成 0700 自删脚本并在默认项目里新开终端执行：启动阶段先分离标准输入输出载入登录与交互配置（避免 `oh-my-zsh` 等启动询问阻塞后台终端，也不依赖括号粘贴），脚本开头再接回 `/dev/tty` 供更新程序交互；多行、过长或含控制字符的命令不给按钮。
+- 每次按下开一个新终端，标签是 Harness 名称（只在这个页面，重新载入后回到「终端 N」）；它在默认项目的「终端」里也看得到。悬停按钮显示要运行的那一行。运行中行上有「查看输出」，在对话框里打开这个终端，可以回答更新程序的提问；关掉对话框不停止运行。「全部更新」把各条命令（相同的只留一次）依次放进同一个脚本顺序运行：一条失败不拦后面的，也不会两个 `brew` 同时运行；在终端里按 Ctrl-C 停下整轮更新。
+- 页面每秒读一次该终端列表，更新脚本退出、终端失败或被关掉时，按「重新检测」重读 Harness 版本，并按 Host 这次的回答判断：升级成功的条目消失，终端随之关闭；还要更新的条目标红色「未能更新」，留着终端与「查看输出」，读完关掉对话框时终端一起关闭，再按「更新」时旧终端先关闭让位。之后的检查不再列出它时，留着的终端也关闭。更新进行中再次点开「检查更新」不中断检测与「查看输出」；Homebrew 或独立安装器升级后真实路径变了时，条目变成「需要确认」新程序，原有更新终端随之关闭。
 
 - 范围：profile 的 `minimumVersion.source` 写了来源的预设，只看它自己的程序。npm 包：Claude 直连 `@anthropic-ai/claude-code`、Codex `@openai/codex`、OpenCode 直连 `@opencode/cli`、pi `@earendil-works/pi-coding-agent`、DeepSeek Harness `@deepseek-ai/dsh`；Homebrew：Claude cask `claude-code` 与 `claude-code@latest`、Codex cask `codex`、OpenCode formula `opencode`、goose formula `block-goose-cli`；独立安装器：pi 官方安装器与 Antigravity 的 `~/.local/bin/agy`。goose 没有版本门槛，profile 的 `releases` 只为此读 `goose --version`（门槛 `0.0.0`，从不拒绝，启动不等它）。Grok Build、Qwen Code 与适配器没有。当前版本只用版本门槛（或 `releases`）已读出的那次结果。
-- 来源随安装方式：Homebrew 的 `Cellar/<formula>/` 或 `Caskroom/<cask>/` 下、且是 profile 列出的名称，问 `https://formulae.brew.sh/api/<formula|cask>/<名称>.json`（formula 取 `versions.stable`，cask 取 `version` 逗号前的部分）；Homebrew 的构建比 npm 晚几小时，不拿 npm 比。未列出的 Homebrew 安装不问。pi 官方安装器的安装问 `https://pi.dev/api/latest-version`（取 `version`），这是 `pi update` 自己取的版本，npm 发布得更早时也不提示。Antigravity 官方 `install.sh` 装在 `/.local/bin/agy` 的独立版问 `https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/<平台>.json`（`darwin_arm64`、`darwin_amd64`、`linux_arm64`、`linux_amd64`，取 `version`）；桌面端应用包内的 `agy` 不提示独立更新命令。其他布局在 profile 写了 npm 包时问 `https://registry.npmjs.org/-/package/<包>/dist-tags`，否则不问（goose 自己的安装器没有来源）。见 [ARCHITECTURE](ARCHITECTURE.md#各功能的安全规则)。结果只在内存，每个包、formula、cask、pi.dev 或 Antigravity 平台 6 小时；失败或形状不对不提示，10 分钟内不再问。只在管理设备读取 Agent 设置（`GET /link/api/agents`；工作台首次加载有已启用外部 Harness 时用 `?recheck=0` 复用已读版本，点开「检查更新」或「重新检测」时重读命令版本）时问，不定时；已启用定义的 `update` 与 `outdated` 只投影给有 `admin` 的设备的 `catalog.harnesses`。只有启动脚本传入 `startServer({ harnessUpdates })` 时开启，测试 Host 不发请求。
+- 来源随安装方式：Homebrew 的 `Cellar/<formula>/` 或 `Caskroom/<cask>/` 下、且是 profile 列出的名称，问 `https://formulae.brew.sh/api/<formula|cask>/<名称>.json`（formula 取 `versions.stable`，cask 取 `version` 逗号前的部分）；Homebrew 的构建比 npm 晚几小时，不拿 npm 比。未列出的 Homebrew 安装不问。pi 官方安装器的安装问 `https://pi.dev/api/latest-version`（取 `version`），这是 `pi update` 自己取的版本，npm 发布得更早时也不提示。Antigravity 官方 `install.sh` 装在 `/.local/bin/agy` 的独立版问 `https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/<平台>.json`（`darwin_arm64`、`darwin_amd64`、`linux_arm64`、`linux_amd64`，取 `version`）；桌面端应用包内的 `agy` 不提示独立更新命令。其他布局在 profile 写了 npm 包时问 `https://registry.npmjs.org/-/package/<包>/dist-tags`，否则不问（goose 自己的安装器没有来源）。见 [ARCHITECTURE](ARCHITECTURE.md#各功能的安全规则)。结果只在内存，每个包、formula、cask、pi.dev 或 Antigravity 平台 6 小时；失败或形状不对不提示，10 分钟内不再问。只在管理设备读取 Agent 设置（`GET /link/api/agents`；工作台首次加载有已启用外部 Harness 时、设置 › Harness 先画列表时用 `?recheck=0` 复用已读版本，打开设置 › Harness 后、点开「检查更新」或「重新检测」时重读命令版本）时问，不定时；已启用定义的 `update` 与 `outdated` 只投影给有 `admin` 的设备的 `catalog.harnesses`。只有启动脚本传入 `startServer({ harnessUpdates })` 时开启，测试 Host 不发请求。
 - Claude 的通道（只用于 npm 来源）：读 Claude 配置目录（`CLAUDE_CONFIG_DIR`，否则 `~/.claude`）里 `settings.json` 的 `autoUpdatesChannel` 这一个键（不跟随链接，最多 1 MiB）；`stable` 取 `stable` 标签，缺失或其他值取 `latest`；那个标签不存在就不提示。不读登录与凭据。
 - 比较：当前版本严格低于该标签才提示；比较不了、相同或本机预发布版更高都不提示。已有 `outdated` 时不另提示，那一行已带命令。
 - 命令按找到的路径、`realpath` 与安装布局选择，不运行 `npm prefix`、`brew --prefix` 或版本管理器：
@@ -186,7 +194,7 @@ profile 的 `minimumVersion` 是它的命令支持的最低版本，用 `<命令
 - **`version` 计入启动指纹。** 改变 profile 的行为时递增它；已有会话因此停止接受输入，换新会话继续。DSH 的前台文字委托在普通会话指纹之上另绑定本轮运行 ID 和文字限制版本。更改仅用于委托的适配时递增该版本，已有人工聊天继续沿用原指纹。
 - **选择。** 按定义的 `presetId`，否则按命令的文件名匹配预设。选中预设后它的环境变量与模式规则就生效。
 - **已验证的预设。** 只有 `presetId` 与参数都与预设一致、命令就是预设的命令、且定义没有设置 profile 的 `configEnv` 变量时才算，否则显示「未验证的定义」。「就是预设的命令」指只写命令名，或写 Host 按该名字找到的那个文件（按真实路径比，指向它的链接也算）；其他目录里的同名文件不算。每次启动重新判断。
-- **`configEnv`。** 会改变 Agent 读取配置位置的变量，比较不区分大小写：OpenCode 是 `XDG_*`、`OPENCODE_*`、`USERPROFILE`，Grok Build 是 `GROK_*`。设置了其中之一的定义仍可保存和运行，会话权限说明里注明它可能覆盖 Latch 设置的询问规则。
+- **`configEnv`。** 会改变 Agent 读取配置位置的变量，比较不区分大小写：OpenCode 是 `XDG_*`、`OPENCODE_*`、`USERPROFILE`，Grok Build 是 `GROK_*`，GitHub Copilot 是 `COPILOT_*`（其中 `COPILOT_ALLOW_ALL` 定义不能设置）。设置了其中之一的定义仍可保存和运行，会话权限说明里注明它可能覆盖 Latch 设置的询问规则。
 - **没有匹配预设的定义**不设置模式，但 Agent 自行改变模式一律按漂移处理。
 - **所有预设**一律隐藏 `allow_always` 与 `reject_always` 类型的选项，不可配置。
 
@@ -204,6 +212,7 @@ profile 的 `minimumVersion` 是它的命令支持的最低版本，用 `<命令
 | Cursor 经 SDK | 创建或恢复 agent 时的工具名单与沙箱 | `read-only` | `read-only`、`sandbox`、`full` | 不询问，没有选项 | 运行器报告它交给 SDK 的档位 |
 | Antigravity | 「不再询问」用启动参数 `--dangerously-skip-permissions` | `default` | `default`、`accept-edits`、`auto`、`turbo` | — | 原生模式可读回；`turbo` 只标为启动设置 |
 | Grok Build | 预设参数 `--permission-mode default` | 无 | 无 | — | 不报告模式（`readback: 'none'`），不生成档位；`/always-approve` 不列出、不转发（`modeCommands`） |
+| GitHub Copilot | — | 无 | 无 | — | 报告 `agent`、`plan`、`autopilot`（它自己说「enables allow-all」），不能如实对应 Latch 的档位，所以 `mode` 与 `allow_all` 两项都不提供（`hiddenConfig`），会话停在 Copilot 自己开始时的模式，不读回（`readback: 'none'`）；`/allow-all`、`/yolo`、`/permissions`、`/autopilot` 不列出、不转发（`modeCommands`）；定义不能设置 `COPILOT_ALLOW_ALL` |
 
 **DeepSeek Harness。**
 
@@ -245,6 +254,8 @@ profile 的 `minimumVersion` 是它的命令支持的最低版本，用 `<命令
 - 创建空会话可能加载扩展，所以草稿首次选中定义时预读一次（`catalogueRead.when === 'select'`），空会话在进程退出后经 `agy conversations clean --yes <uuid>` 清理。
 - 会话绑定时只读检查 `~/.gemini/antigravity-cli/settings.json`（只取已知枚举 `toolPermission`、布尔 `allowNonWorkspaceAccess` 与 `permissions.allow` 的条数，不读规则内容或凭据）以及用户或项目向上各级 `.agents/hooks.json`（含 `.agent`、`_agents`、`_agent`）是否配置了钩子，作为权限说明展示（`savedRules`）。
 
+**GitHub Copilot。** 1.0.120 只核对了 `initialize` 与空的 `session/new`，没有发提示。它在 `configOptions` 里报告 `allow_all`（「Permissions」，off/auto/on），开启后工具、路径与网址都不再询问；`mode` 里的 `autopilot` 同样开启 allow-all。profile 的 `hiddenConfig` 让 Latch 在每次读选项时去掉这两项：会话、草稿目录与读取都不列，开始时选其中一项按「不再提供」拒绝，`set_config_option` 返回 404。`COPILOT_ALLOW_ALL` 与 GitHub 令牌变量不在继承名单里，Host 环境里有也不交给它。它把未声明交互的客户端当作自动化调用（`copilot help acp`），这对询问的影响没有核对。
+
 **Grok Build。** stdio 模式是独立的 Agent 进程，不连接终端用的共享 leader；Latch 不运行 `grok leader kill`，只停自己启动的进程。继承 `GROK_HOME` 的名字与路径，不读其中的登录文件；会话经它自己的 ACP 列出与载入（见「接入已有会话」）。
 
 - **模式。** 1.0.89 的 initialize 与 `session/new` 都不报告模式。`session/set_mode` 只接受 `default`、`ask`、`plan`，只有进入 `plan` 时推送 `current_mode_update`；`auto`、`bypassPermissions`、`always-approve` 都是 -32602。`_meta.yoloMode`、`_meta.autoMode`（`session/new`、`session/load`、`session/resume`）是文档化的入口，但设了之后没有任何通知或回答提到它（`_x.ai/yolo_mode_changed` 没有出现）。所以 Latch 仍不生成档位。
@@ -276,6 +287,7 @@ OpenCode 2.x 的核对依据是它的源码与按源码手写的回放（`replay
 | Cursor | `.cursor/`、`.cursorrules` | — |
 | Antigravity | `.agents`、`.agent`、`_agents`、`_agent`、`.gemini/config.json`（清单引用的这些目录之外的代码不在覆盖范围内） | — |
 | Grok Build | `.grok/`，以及它兼容读取的 `.claude/`、`.mcp.json`、`.cursor/`、`.agents/` | `.claude/worktrees` |
+| GitHub Copilot | `.github/` 下的 `copilot/`、`hooks/`、`agents/`、`skills/`、`prompts/`、`extensions/`、`mcp.json`、`lsp.json`，以及它兼容读取的 `.claude/`、`.agents/skills/`、`.mcp.json`、`.vscode/mcp.json` | `.claude/worktrees` |
 | goose | `.goose/`、`.agents/recipes/`、`.agents/agents/`（`summon` 读的配方与 agent 源，能把子 Agent 换到别的 provider）；同样会读的 `.claude/agents/` 是 Claude 的设置，不读 | — |
 | DeepSeek Harness | 无 | — |
 
@@ -293,7 +305,7 @@ OpenCode 2.x 的核对依据是它的源码与按源码手写的回放（`replay
 | Codex | 直连：`workspace-write` 一轮的可写根（`sandboxPolicy.writableRoots`）；经 codex-acp：ACP 的 `additionalDirectories` | `{ access: 'all' }` |
 | Antigravity | ACP 的 `additionalDirectories` | `{ access: 'all' }` |
 | Qwen Code | 定义的参数之后，每个文件夹追加一次 `--include-directories <真实路径>` | `{ access: 'all', max: 5 }` |
-| OpenCode、Claude Agent | 不传；它们访问会话目录以外的路径时询问 | `primary-asks` |
+| OpenCode、Claude Agent、GitHub Copilot | 不传；它们访问会话目录以外的路径时询问（Copilot 另放行系统临时目录） | `primary-asks` |
 | pi、goose | 不传；它们不限制工具能访问的路径 | `primary-unbounded` |
 | DeepSeek Harness | 不传（它拒绝这个字段） | `primary` |
 | Cursor、Grok Build、未匹配预设的定义 | 不传 | 无（客户端按 `primary` 显示） |
@@ -344,7 +356,7 @@ Agent 详情页的「测试启动」：`POST /link/api/agents/:id/probe { reques
 - **预热（`Bridge.warm`）。** 打开某个 Agent 的唯一聊天时，Host 可以让驱动先启动这个会话的进程并恢复会话，与下一轮的绑定相同，但不发提示、不调模型。只在同一定义的进程数低于 `maxProcesses` 时做：到上限时放弃，从不为它停掉别的会话的进程；会话在运行、等你处理或另有操作时不做；先做一轮会做的检查（`assertUsable`、`assertWorkspace`、`assertLaunch`），不通过就不启动。失败只是没有预热，下一轮照常启动并说明原因；预热的进程在第一轮用到它之前崩溃不计入连续崩溃暂停。只有 `run` 加数据范围 `all` 的设备能触发，先审计 `agent.warm.requested`，写不进就不预热；Host 只用自己记录的聊天槽，不接受客户端给的会话 ID。
 - **崩溃。** 会话转为 `failed`，`runEnd` 为 `process-exited` 并列出结果未知的调用，`runOutcome` 仍是 `interrupted`（见 [STREAMING.md](./STREAMING.md#运行的真实状态)）。重启从 250 ms 起按最近崩溃次数加倍（最多 5 秒）；同一定义一分钟内崩溃 3 次，暂停自动重启一分钟（503 `agent-paused`）。
 - **stderr。** 持续读入 64 KiB 环形缓冲，只在启动失败或崩溃时以脱敏的短摘要写进 Host 日志，不进会话记录。
-- **脱敏。** Agent 自己写的回复、思考与工具输出原样进入会话。它报告的错误、提示、压缩失败与停止原因先遮蔽定义的变量值、Host 的秘密变量与网关凭据，再经 `redactSecrets`：模型服务的报错常带着密钥的一部分。
+- **脱敏。** 回复、思考与工具输出按 Agent 上报的内容进入会话，只先按确切值遮蔽 Host 已登记的秘密值（如 MCP 服务器的秘密变量）；子 Agent 上报的、审批请求里的调用与选项名称也一样，选项 ID 原样答回。Codex、Claude 和 Cursor 的原生命令输出写入主会话或子 Agent 的工具记录前，先遮蔽 Host 已登记的秘密值和可识别的凭据。Agent 报告的错误、提示、压缩失败与停止原因还会遮蔽定义的变量值、Host 的秘密变量与网关凭据，再经 `redactSecrets` 处理。
 - **握手时限。** `initialize` 最多 30 秒（`handshakeTimeoutMs`），`session/new`、`session/resume`、`session/load` 与分叉最多 60 秒（`sessionSetupTimeoutMs`），一般请求 120 秒。到时结束整个进程组，这一轮以 504 `agent-handshake-timeout` 失败。提示词一轮本身不设时限。
 - **协议版本**必须是 1，否则启动失败。
 
@@ -370,6 +382,7 @@ Agent 详情页的「测试启动」：`POST /link/api/agents/:id/probe { reques
 | goose | `GOOSE_PATH_ROOT`、`XDG_CONFIG_HOME`、`XDG_DATA_HOME`、`XDG_STATE_HOME` |
 | Claude Agent | `CLAUDE_CONFIG_DIR`（定义不能设置） |
 | Grok Build | `GROK_HOME` |
+| GitHub Copilot | `COPILOT_HOME` |
 
 - 没有预设的自定义定义只继承第 1、2 项。
 - `inheritEnv` 不能点名 `*_KEY`、`*_TOKEN` 这类秘密。读登录 shell 时只取点名的变量，其余输出丢弃、不记日志；shell 拿不到 `LATCH_*` 与 `NODE_OPTIONS`。
@@ -394,6 +407,10 @@ Agent 发来的请求只处理 `session/request_permission` 与提问，其他�
 - 都没有时传空列表。pi 的预设写了 `skillServer: false`，三者都不给。
 - Codex 直连时这些服务器随线程的 `config.mcp_servers` 交给 app-server（桥带 `startup_timeout_sec: 60`）。Codex 可能把线程配置写进它自己的会话文件：留下的是套接字与令牌文件的路径，没有令牌。
 - 会话归档后，同一进程上的浏览器工具回答要等会话恢复；取消归档后要等进程重新启动才回来。
+
+个人固定聊天的人发起回合还可通过 `latch-browser` 用 `search_own_chat` 查询本聊天已结算的历史正文与原消息标识。Host 按当前回合和设备权限复核，规则见[我的 Agent 与定时](ARCHITECTURE.md#我的-agent-与定时)。
+
+使用工具网关的个人 Agent 可以在本人直接发起的固定 Agent 模式聊天中用 `list_project_sessions` 查一个项目的 Code 会话。查询分别支持「等你处理」「运行中」「最近更新」和含归档的全部状态。「最近更新」按更新时间排序，时间范围由用户指定。还可用标题中的字面关键词找旧会话，最多返回 12 条摘要。Host 在执行和返回前复核设备与当前轮次。详见[我的 Agent 与定时](ARCHITECTURE.md#我的-agent-与定时)。
 
 外部 Harness 的指令与记忆随话题的首轮块发送；记忆与定时提议的来源按当前上下文已送达的资料标记：导入的与读过外部内容之后存的记忆是资料，不是用户的话（见 [ARCHITECTURE.md](ARCHITECTURE.md#我的-agent-与定时)）。
 
@@ -437,7 +454,7 @@ Agent 发来的请求只处理 `session/request_permission` 与提问，其他�
 - 凭据只由 runtime 注入 profile 允许的环境变量；profile 写出的私有文件 0600、原子替换、不含凭据；写出没列在 `envNames` 里的变量时拒绝启动。
 - 受管的临时根、会话目录与网关子目录有链接、属主或权限不对时拒绝写入与启动；清理不沿已有的链接删到外面。
 - 启动指纹不含临时端口与凭据；全部异步准备之后再复查命令、项目与授权，准备失败撤销已建的凭据。版本无法确认或低于最低版本时在发凭据之前拒绝，自定义包装命令不能靠跳过版本查询绕过。
-- **Codex 直连的模型目录。** 服务的模型里 Codex 不认识的（不在 `codex debug models --bundled` 里），Latch 用 Codex 自己的后备条目加进 `model_catalog_json`，并打开 `supports_search_tool`：MCP 与多 Agent 等延后的工具不随每个请求发出，由 Codex 的客户端工具搜索按需载入，网关把它作为普通函数交给服务（[ARCHITECTURE](ARCHITECTURE.md#模型网关)）；有的服务拒收几百个函数。Codex 自己的条目不改。
+- **Codex 直连的模型目录。** 服务的模型里 Codex 不认识的（不在 `codex debug models --bundled` 里），Latch 用 Codex 自己的后备条目加进 `model_catalog_json`，按服务为该模型声明的思考档位（与当前 Codex 二进制认识的档位取交集）填入 `supported_reasoning_levels`，并打开 `supports_search_tool`：MCP 与多 Agent 等延后的工具不随每个请求发出，由 Codex 的客户端工具搜索按需载入，网关把它作为普通函数交给服务（[ARCHITECTURE](ARCHITECTURE.md#模型网关)）；有的服务拒收几百个函数。Codex 自己的条目不改。
 - **Codex 直连。** `config/read` 的 `origins` 里 `model_providers.latch.*` 有一个键、或 `model_provider` 不来自启动参数（`sessionFlags`），或管理策略指定了别的 provider 时拒绝开线程：否则人的请求头、查询参数或凭据会跟着发往网关。命令环境的过滤规则畸形或读取失败也拒绝；不写 Codex 的文件。
 - **Claude Agent。** 其他 provider 开关、API key、OAuth token 与自定义头清空；子进程的 scrub 可被设置文件覆盖，不能据此说用户自己配置的秘密都被清除。
 - **goose。** 关掉工具垫片（`GOOSE_TOOLSHIM=false`：它会把回复发给本机的解释模型），`provider` 选项隐藏并拒绝设置。
@@ -455,11 +472,12 @@ Agent 发来的请求只处理 `session/request_permission` 与提问，其他�
 
 `wires/codex.ts` 运行 `codex app-server`（定义的参数之后加 `app-server`），一个进程一个会话（Codex 的 thread）。它把运行时说的 ACP 换成 Codex 的请求，把 Codex 的通知换成 ACP 的会话更新，所以启动指纹、模式读回、审批、取消与项目配置的检查照旧适用。协议形状按 Codex 0.167 的 `codex app-server generate-ts` 核对。
 
+- **原消息回复。** Codex 报告的 `commentary` 和 `partial_answer` 保留在 Latch。只有已完成的 `final_answer` 与本轮实际收到的整段正文一致、正文符合插件的回复格式且用户已授权该会话时，Host 才可以直接回发。未报告阶段的已完成回答进入草稿，缺少对应完成事件的流式文字留在对话中。
 - **保留参数。** 会让 `codex` 变成别的东西的参数（`app-server`、`exec`、`login`、`resume`、`--help` 等，线里的 `RESERVED`）保存时就拒绝，400 `agent-args-reserved`。
 - **握手与登录。** `initialize` 之后发 `initialized`；版本取自回答的 `userAgent`。开会话前先 `account/read`：没有账号且需要 OpenAI 登录时按未登录处理（409 `agent-auth-required`），不开 thread。
 - **会话。** 新会话 `thread/start`，恢复 `thread/resume`（`excludeTurns`）。只有 Codex 自己说没有这个 thread 时才是「该 Harness 已找不到这个会话」；其他拒绝脱敏后照原样显示，接入已有会话据此认出「正在别处使用」。
 - **一轮。** `turn/start` 带输入（文字；图片作 data URL；显式技能用官方目录里的 name 与 path）、模型、思考与当前模式的设置，等到 `turn/completed` 才结束：`completed` 正常，`interrupted` 算取消，`failed` 带 Codex 的原因失败。运行中追加用 `turn/steer`（带当前一轮的 ID）。
-- **事件。** 回答与推理增量流式显示；`commandExecution`、`fileChange`、`mcpToolCall`、`webSearch` 是工具调用；`turn/plan/updated` 是计划，`thread/tokenUsage/updated` 是用量；`willRetry` 的 `error` 是一条重试提示。推理摘要分段到达而段间没有分隔，Latch 在换段时补一个空行。
+- **事件。** 回答与推理增量流式显示；`commandExecution`、`fileChange`、`mcpToolCall`、`webSearch` 是工具调用；`turn/plan/updated` 是计划，`thread/tokenUsage/updated` 是用量；`willRetry` 的 `error` 是一条重试提示。推理摘要分段到达而段间没有分隔，Latch 在换段时补一个空行。命令结算时优先采用 Codex 给的完整输出；完整输出为空时保留本次调用已收到的输出。退出码单独记录在工具详情，主 Agent 与子 Agent 的同名调用按 thread 分开。
 - **窗口归属。** `thread/tokenUsage/updated` 的原生 `turnId` 与这轮 Codex 输入匹配时，窗口样本才归入这轮。上一轮迟到的累计用量可补上新一轮的计量起点。旧版省略 `turnId` 时按会话报告处理。
 - **系统错误。** Codex 遇到错误就把 thread 标为 `systemError`（`thread/status/changed`）；会结束一轮的错误另发一条不带 `willRetry` 的 `error`，之后 Codex 可能不再报告这一轮结束。两者都到了、3 秒内这一轮既没有结束也没有新的条目时，Latch 发 `turn/interrupt`（最多等 2 秒），然后以 Codex 最后一条 `error` 的原话（没有时写「Codex 报告这个会话出了内部错误，这一轮没有结束」）结束为失败，不是取消；thread 照常可以继续。只有状态、没有 `error` 的（回滚失败、拒绝追加之类，Codex 不为它结束一轮）不动这一轮。
 - **生成的图片（`imageGeneration`）。** 开始时是一行「生成图片」，`_meta` 带 `latch/imageGeneration`（`IMAGE_GENERATION_META`，运行时只认 Latch 自己的 Codex 线路），行上记 `ToolDetail.imageGeneration`：这一行就是图片的位置。结束时 `failure` 或 `failed` 写「图片生成失败」（用量上限另写），不交图片。字节先取条目的 `result`（base64）；为空时（迁移期只带 `fileId`）按 `savedPath` 发 Codex 自己的 `fs/readFile {path}`，回答 `{dataBase64}`（Codex 0.170 `generate-json-schema`）。由 Codex 自己读，所以 `CODEX_HOME` 改过也读得到；只接受绝对路径、扩展名 png/jpg/jpeg/gif/webp。字节须是规范 base64、开头是 PNG、JPEG、GIF（Codex 0.170 会生成 GIF）或 WebP，解码后不超过 5 MiB（Host 的图片附件上限），每轮最多 8 张；不合格的不交，在行上写原因。合格的放进这一行结算的 `tool_call_update`（内容里的 `image` 块）。运行时把图片块从行的内容里取出（字节不留在行上），经 `saveAttachment` 存为会话附件，作为这一行自己的 `attachments`，和 Agent 的其他图片共用每轮 8 张；存好之前行保持运行，存好后才带着图片结算，所以客户端不会看到结束了却没有图片的行，同一轮多张图各在各的行上，重读、换进程续接后图片仍在原处。存不下时行上写「图片未保存」。这一轮在图片到之前停下：行以「图片未生成」安静结束（`cancelled`，不是结果未知）；Host 重启时的恢复同样处理。读取期间这一轮不结算，30 秒超时；子 Agent 的与读回历史（`thread/read`）里的不交。回复里指向 `savedPath` 的链接按会话文件夹外的已提到文件打开（见 [ARCHITECTURE](ARCHITECTURE.md#会话文件)）；这一轮已经画出生成的图片时，指向图片的链接只留路径标记，不画第二遍。
@@ -580,7 +598,7 @@ Cursor 预设的定义在这台 Mac 上带了 `CURSOR_API_KEY`，且 Host 找得
 - 会话开始时要的档位不在这三档里（例如从 ACP 路线的草稿或分叉带来的 `agent`），Host 以 409 `permission-ask-unavailable` 拒绝，不拿别的档位顶替；会话中也只能在这三档之间换。要逐次询问就去掉密钥、用 `cursor-agent acp`。
 - 档位的读回是运行器报告它交给 SDK 的值，不是 SDK 自己报告的。
 
-**翻译。** `session/new` 是 `Agent.create`，`session/resume` 是 `Agent.resume`（SDK 找不到时是「该 Harness 已找不到这个会话」）。模型菜单来自 `Cursor.models.list`，每个变体一个选项（值写作 `id?参数=值`，思考在模型里选）；没有指定时用标了默认的那个。一轮用 `agent.send`：`onDelta` 的 `text-delta`、`thinking-delta` 是回复与思考，`run.stream()` 的 `tool_call` 是工具行（`running` 开始，`completed`、`error` 结束），SDK 没发增量时才用整条 `assistant` 消息。运行中追加用 `run.steer`。停止发 `run.cancel()`，等 `run.wait()` 报告 `cancelled` 才算停下。运行器退出时这一轮按进程退出处理。
+**翻译。** `session/new` 是 `Agent.create`，`session/resume` 是 `Agent.resume`（SDK 找不到时是「该 Harness 已找不到这个会话」）。模型菜单来自 `Cursor.models.list`，每个变体一个选项（值写作 `id?参数=值`，思考在模型里选）；没有指定时用标了默认的那个。一轮用 `agent.send`：`onDelta` 的 `text-delta`、`thinking-delta` 是回复与思考，`run.stream()` 的 `tool_call` 是工具行（`running` 开始，`completed`、`error` 结束），SDK 没发增量时才用整条 `assistant` 消息。shell 行保留标准输出、错误输出与 SDK 报告的退出码。退出码非零或 SDK 报错时显示失败。运行中追加用 `run.steer`。停止发 `run.cancel()`，等 `run.wait()` 报告 `cancelled` 才算停下。运行器退出时这一轮按进程退出处理。
 
 **使用统计。** SDK 依赖 `@statsig/js-client`，但只用后端下发的开关，并设了 `preventAllNetworkTraffic`；它自己的使用事件（运行开始与结束、失败、延迟等，带 SDK 版本与系统平台）用这把密钥发到 Cursor 的后端（`api2.cursor.sh`）。没有文档化的开关能关掉，Latch 也不改它。
 
@@ -610,9 +628,11 @@ Cursor 预设的定义在这台 Mac 上带了 `CURSOR_API_KEY`，且 Host 找得
 - 子 Agent：线记住这个进程里见过的子会话，后来的一轮里继续的子 Agent 的更新与权限请求也转发；一轮结束后后台子 Agent 的权限请求照常给人，更新不再转发（与适配器相同）。子 Agent 的路径只有单测，未用真实运行核对。
 - 停止不设 5 秒的放弃时限：适配器 5 秒后把未结束的调用记为取消，这条线一直等服务的结束事件，由运行时的取消时限兜底。
 - 改动文件的预览只含补丁片段，见上。
-- `/api/info` 之外不报告 OpenCode 的登录状态；与适配器一样不提供登录。
+- 线自身在 `/api/info` 之外不推送登录状态，登录状态与适配器一样由 `opencode auth list --format json` 检查；与适配器一样不提供登录。
 
 ## 通知与压缩
+
+时间线里的压缩、通知、重试与本轮错误用上报进程的执行账号署名。切换账号后，新消息用新账号名，已保存的消息保留原文。
 
 - **通知（`notice`）。** Agent 不属于对话历史的提示。每条在时间线上一行系统消息，按 `severity` 写「报告错误」或「提示」。它不改变本轮状态。
 - **压缩（`compaction_update`、`compaction_summary_chunk`）。** 一次压缩一行，按 `compactionId` 就地更新（正在、已压缩、失败、已取消），Agent 给的摘要接在后面。行的位置是第一次报告到达时，之前的回复先结束。压缩失败不让本轮失败。Codex 压缩后留下的上下文仍超过它的自动压缩上限时会在每一轮开始再压缩一次，每次一个新 ID；相邻几轮里同样的「已压缩上下文」只留最后一行并写上次数，带摘要、失败或由 /compact 发起的行照旧（`collapseCompactions`）。
@@ -630,6 +650,7 @@ Cursor 预设的定义在这台 Mac 上带了 `CURSOR_API_KEY`，且 Host 找得
 | Qwen Code | 每次模型调用（含子 Agent 的）后一条空文字的 `agent_message_chunk` 的 `_meta.usage`（`callUsage`，0.26.8），只在已发出的一轮里收，相加；载入历史时重放的不收 | 一轮 | 已含；有一次没报缓存，这一轮就不记缓存 |
 | Cursor 经 SDK | 运行结束时 `RunResult.usage`（没有时 `run.usage`）；花费是 `agent.getUsage()` 的 `cost.chargedCents`，经 `usage_update` | 一轮 | 未核实，按原样（`cacheReadTokens`、`cacheWriteTokens` 另列） |
 | DeepSeek Harness | 适配器不报告 tokens（`usage_update` 只有上下文）；自己登录的轮次由 Host 读它这一个会话的日志（见下） | 一轮，只进轮次记录 | 日志里输入不含缓存，加回 |
+| GitHub Copilot | 没有核对（没发过提示），不记（`usageScope: 'none'`） | — | — |
 | goose | `PromptResponse.usage` 是这个会话最后一次模型调用的上下文（1.57.0 `session.usage`），既不是这一轮也不是累计，不记（`usageScope: 'none'`）；Host 读它的 `usage_ledger`（见「CLI 自己的存储」） | 一轮，只进轮次记录 | 已含（goose 的 `Usage` 输入含缓存） |
 
 ### DeepSeek Harness 的会话日志
@@ -660,7 +681,7 @@ Claude Agent 与 OpenCode 的预设原先保存的是适配器路线（`claude-a
 - **Claude 自己的存储（`cliStore`）。** 只有启动脚本给 Host 的 `cliStore` 打开时（经 `AcpAgentOptions.claudeStore` 到线），线才读写 Claude 的存储；读取进程或 SDK 不在（打包的 Host 没有 `node_modules`）时同样关闭；测试 Host 不给，线不宣告列出、加载、删除与分叉，也不读设置。读写都在一个短命的 Node 进程里（`claude-store.ts` 起 `claude-store-runner.ts`，`--disable-sigusr1`、自己的进程组、15 秒超时杀整组、输出至多 16 MiB），环境只有会话那份里的 `HOME`、`USER`、`PATH`、`TMPDIR`、`LANG`、`CLAUDE_CONFIG_DIR`、`CLAUDE_CODE_PROJECT_DIR_NAME`：SDK 的会话函数读的是所在进程的 `CLAUDE_CONFIG_DIR`，这样读到的就是这个会话的 `claude` 写的那份，Host 自己的环境不参与，大转录的内存也不进 Host。会话 ID 先按 UUID 校验才交给 SDK。设置只以事实返回（布尔、规则文字、数字、模型名），从不返回 `env` 的值、密钥脚本或 hooks 的命令；登录凭据与注册表的 `.key` 文件不读。
 - **设置。** 开会话前读 `resolveSettings({ cwd, settingSources })` 与 `filterEscalatingDefaultMode`（同一目录 30 秒内复用，5 秒读不到当作没读）。`disableBypassPermissionsMode`、`disableAutoMode` 为 `disable` 时菜单不列「不再询问」或自动模式，`allowDangerouslySkipPermissions` 不给，`set_config_option` 也拒绝；`maxEffortLevel` 截掉更高的思考档位。设置里的 `defaultMode` 只作说明，会话照旧从 `default` 开始（Latch 不替人预选宽松档位）。自动放行的规则与它所在的层（用户、项目、项目本地、组织托管）、有无 hooks、有无托管设置作会话权限的 `notes` 返回（`_meta.latch.permissionNotes`，只在内存）。`resolveSettings` 不是安全判定，最终仍以 `setPermissionMode` 的读回为准。
 - **一轮。** 输入是带 `uuid` 的 `SDKUserMessage`，`uuid` 是这一轮 Latch 用户消息的 ID（`PromptContext.messageId`，同一会话上同一 ID 只用一次，再发同一条时换线自己的 UUID）；图片按 base64 块，嵌入的资源成文字。线声明 `_meta.steering = { supported: true, attachments: true }`：运行中追加（`_session/steering`）往同一个 `inbox` 推入新的 `SDKUserMessage`，平时用 `priority: 'now'` 立即打断当前模型周期接上补充，有权限审批或提问待答时改用 `priority: 'later'` 排在回调之后（避免中止待答回调）；被打断周期与接续周期的 `usage` 相加记入这一轮。只有带本轮提示或追加 `uuid` 的结果结束这一轮，别的结果（Claude 自己开始的一轮）只报告用量；最后一条追加之前的周期（被打断的那个）不结束这一轮，它的错误也不算这一轮的。SDK 的结果类型里 `user_message_uuid(s)` 是可选的：追加后结果不带标记时分不清是哪个周期的，这一轮等 `idle` 按最后一个结果与那个周期的错误结算，不改写结果，失败照报。`now` 打断模型调用、`later` 排在待答审批之后并且答复仍送到工具，用真实 2.1.332 加本地假模型核对过（`steering.live.test.ts`）。流式的 `text_delta`、`thinking_delta` 成为文字与思考，消息 ID 是 Claude 的 `msg_…`；同一 ID 的整条消息（`claude` 可能每个内容块发一条）只补流式没发出的部分。
-- **工具行。** 标题、种类、差异与位置照适配器给既非 AIR 也非 ACP v2 的客户端的样子（`wires/claude-tools.ts`，依据它的 `tool-calls/reporters/`）：`Read a.txt`（位置带行号）、`Edit`（`old_string` 到 `new_string` 的差异）、`Write`（新文本的差异，运行后换成结果里 `structuredPatch` 的真实差异）、`NotebookEdit` 只有标题，命令的输出放进 console 代码块。
+- **工具行。** 标题、种类、差异与位置照适配器给既非 AIR 也非 ACP v2 的客户端的样子（`wires/claude-tools.ts`，依据它的 `tool-calls/reporters/`）：`Read a.txt`（位置带行号）、`Edit`（`old_string` 到 `new_string` 的差异）、`Write`（新文本的差异，运行后换成结果里 `structuredPatch` 的真实差异）、`NotebookEdit` 只有标题，命令的输出放进 console 代码块。命令失败时优先显示工具的错误文字。标准输出和标准错误为空时保留结果里的文字，两者都无内容时清掉运行前的命令说明。SDK 给整条消息附的结构化结果只用于能唯一对应的调用。
 - **任务清单。** TodoWrite 的列表与 `TaskCreate`、`TaskUpdate`、`TaskList` 的结果作 `plan` 更新，它们不成工具行，与适配器相同。真实核对时 2.1.327 的 SDK 会话没有提供这些工具（`init` 只列 `Task`、`TaskStop`），所以只用假 SDK 测过。
 - **子 Agent。** 照适配器的 RFD 形式：Agent 调用在发起它的会话上宣告 `subagent_update`（`state: running`），子会话 ID 是 `<会话>/subagent/<调用 ID>`；带这次调用 `parent_tool_use_id` 的文字与工具调用发在子会话上，它的审批（`canUseTool` 的 `agentID`）也在子会话上。`task_started` 之后带 `capabilities.cancel`，单独停止经 `stopTask`。Agent 调用的结果到达时报告 `idle`（失败时带错误，停止这一轮时 `cancelled`）。
 - **审批。** `canUseTool` 成为运行时的权限请求，选项与适配器的 `permissions/options*` 相同（ID、类型、名字与顺序，`wires/claude-permissions.ts`）：一般调用 `allow-once`、`reject`，Claude 给出建议时另有 `allow-with-updates`（`allow_always`，选中时把建议原样作 `updatedPermissions` 交回），Skill 的 `allow-skill-*`、WebFetch 的按域名规则；人的 ask 规则触发或 `suppressAlwaysAllowRule` 时不给。Latch 对所有预设都只展示一次性的允许与拒绝（见「预设的权限配置」），所以「始终允许」在两条路线上都不出现。ExitPlanMode 给 `exit-plan-clear-*`、`exit-plan-auto`/`exit-plan-bypass` 或 `exit-plan-accept-edits`、`exit-plan-default`、`reject`；接受时把 Claude 换到所选模式并报告；`reject`（继续规划）以 `interrupt` 拒绝，这一轮按取消结束，与适配器相同。EnterPlanMode 的类型是 `switch_mode`。Claude 自己拦下的调用（`permission_denied`）照适配器的样子写 `_meta.claudeCode.toolResponse`。
@@ -673,7 +694,7 @@ Claude Agent 与 OpenCode 的预设原先保存的是适配器路线（`claude-a
 - **自己的 MCP 服务器。** 第一轮开始时报告 `mcpServerStatus()`（不含 Latch 给会话的服务器）作 `_latch_mcp_status`；没有会话时为「读取」开一个不留记录的会话（`persistSession: false`）读完即关。
 - **不经一轮的额度。** 问 Claude 的实验接口 `get_usage`（SDK 类型里没有的 `usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET`，带 `skipBehaviors`，否则它会扫近 7 天的转录），只读认得的形状（`rate_limits` 各窗口的 `utilization` 0–100 与 `resets_at`、套餐）。会话打开时在会话自己的进程上问；有人看「额度」时照「有人看时」的规则在私有空目录起一个 `claude`，开一个只为这次读取的会话：`persistSession: false` 不留转录，`strictMcpConfig` 不启动人配置的 MCP 服务器，flag 设置 `disableAllHooks` 不运行人的 hooks（管理员的托管 hooks 仍运行），问完关掉。Claude 答 `rate_limits_available: false`（API 密钥、Bedrock、Vertex）或没有这个接口时不是失败：「额度」写「只在对话中报告」，30 分钟内有人看也不再问（「重试」除外）。经网关或形状不对时什么也不说，之前显示的照旧。
 - **经 Latch 使用模型服务的预检。** 第一轮开始时以 `notice` 警告：组织托管设置里的 `apiKeyHelper`、托管的 `availableModels` 不含这个模型；不经网关时设置 `env` 里自己的 `ANTHROPIC_BASE_URL`；设置 `env` 里写了 `CLAUDE_CONFIG_DIR`（这时 Latch 读到的存储可能不是 Claude 在用的那份）。
-- **用量与额度。** 结果的 `usage`：`input_tokens` 是不含缓存的输入，缓存读写另记。之后在 2 秒内读一次现有的 `getContextUsage()` 完整报告。`totalTokens` 是 Claude 对当前占用的估计，`maxTokens` 是它报告的窗口。详情同时保留这一次报告的分类计数，区分已用、剩余、压缩预留和延迟加载的定义；未知分类按这四种口径汇总。消息明细是消息类内部的分项，服务商上一次回复的 `apiUsage` 单独保存，两者都不加进窗口总量。文件名、MCP 服务器名和工具明细名称留在 Claude 线。`total_cost_usd` 作花费（经网关时不报）。`rate_limit_event` 照适配器放进 `usage_update._meta["_claude/rateLimit"]`；一轮因回复错误失败时错误 `data` 带 `errorKind`（适配器同样），`rate_limit` 时另带最近一次的 `rateLimit`，额度照常读。
+- **用量与额度。** 非网关路由的多步或工具轮次中，直连线按每条顶层 `assistant` 消息的 `id` 去重汇总 `usage`，在轮次进行中实时发出 `_latch_tokens`（`scope: 'turn'`），并以至多每 15 秒一次的频率在后台非阻塞采样 `getContextUsage()`（受压缩代次与单调序号门禁，不阻塞流式输出）。轮次结束时，最终结果的 `usage`（`input_tokens` 是不含缓存的输入，缓存读写另记）覆盖为权威计数，并在 2 秒内再读一次 `getContextUsage()` 完整报告。`totalTokens` 是 Claude 对当前占用的估计，`maxTokens` 是它报告的窗口。详情同时保留这一次报告的分类计数，区分已用、剩余、压缩预留和延迟加载的定义；未知分类按这四种口径汇总。消息明细是消息类内部的分项，服务商上一次回复的 `apiUsage` 单独保存，两者都不加进窗口总量。文件名、MCP 服务器名和工具明细名称留在 Claude 线。`total_cost_usd` 作花费（经网关时不报）。`rate_limit_event` 照适配器放进 `usage_update._meta["_claude/rateLimit"]`；一轮因回复错误失败时错误 `data` 带 `errorKind`（适配器同样），`rate_limit` 时另带最近一次的 `rateLimit`，额度照常读。
 - **窗口历史。** 最近 32 轮保留各自那次窗口报告自带的分类与时间；后续报告缺少分类时，该次分类显示为未知。更早的轮次保留已用量和已报告的容量。
 - **压缩。** `compact_boundary` 是 Claude 确认压缩完成的事件。会话只记录手动或自动、压缩前后 token 数和耗时中 Claude 确实报告的值，省略压缩摘要和被保留的消息清单。上下文占用下降时不推断压缩。
 - **登录。** 开会话时把 `initializationResult().account` 照适配器的 `fromAccountInfo` 推送为 `_auth/status_update`（`account` 套餐、`api_key`、`external`、经网关时 `gateway`），不带邮箱与组织；变了才推送。
@@ -715,7 +736,7 @@ Claude Agent 与 OpenCode 的预设原先保存的是适配器路线（`claude-a
 | Antigravity | Gemini Enterprise ADC 目录 | 在原生工具配置好 `application_default_credentials.json` 后绑定它所在的目录。CLI 使用 `AGY_ADC_AUTH` 和这份文件，Host 只检查文件元数据。个人 Google 登录继续使用系统钥匙串。ADC 实例不提供个人订阅的额度或退出登录，原生历史目录仍由 CLI 管理。[Google 的 ADC 说明](https://antigravity.google/docs/enterprise) |
 | Latch 内置 | 各自的模型服务 | 在「设置 › 模型服务」给每个服务命名并分别配置密钥，在模型选择器中按服务选择。 |
 
-在新对话选账号后，模型、思考档位、额度和登录状态均按该实例读取。界面和 API 启动时都默认使用所选账号自己的模型，明确指定的模型服务优先。会话仍属于创建它的 Harness ID。Codex（app-server 线）与 Claude Agent 的会话空闲时可以换到同一预设的另一个可用账号（`capabilities.models.accountSwitch`），需要 `run` 权限，并写入审计 `session.account.changed`。驱动停掉进程，按目标账号的目录与新的启动指纹重开；失败时恢复原账号、路线、原生会话和待发记录。`HarnessInfo.sessionStore` 相同的两个账号共用会话存储（`sharedSessions`，Codex 的 SQLite 家也指向共用目录），新进程恢复同一个原生会话。存储不同，或选择带文字记录重新开始时，旧会话 ID 记在原账号名下，目标账号新开会话，Host 的文字记录随下一条消息发送（`Message.accountSeed`）。会话在模型服务上时，选择目标账号自己的模型，换账号与回到自己的登录一次完成。别的账号的进程报告的额度和登录状态不写进所属定义，这一轮结束后由该账号刷新额度；用量记在执行账号名下；删除会话时，每个原生会话在它所在账号的存储里删除。执行账号被移除或停用后，会话拒绝发送，换回所属账号或换到其他账号即可继续。Agent 的服务拒绝原生会话的记录（Codex 的 `invalid_encrypted_content`、Claude 的 thinking 签名错误）时，这一轮按真实失败报错，失败行带 `errorCode: native-session-rejected`，客户端据此只给「带文字记录重新开始」（`reseed`）。其他 Harness 仍用「换到 X 继续」。CLI 没有提供稳定账号标识时，Host 只能核对绑定目录。因此，请为新身份另建目录；在同一目录直接改登，Latch 无法可靠发现身份已经变化。额度页只列 Harness 实际报告的额度。
+在新对话选账号后，模型、思考档位、额度和登录状态均按该实例读取。界面和 API 启动时都默认使用所选账号自己的模型，明确指定的模型服务优先。会话仍属于创建它的 Harness ID。Codex（app-server 线）与 Claude Agent 的会话空闲时可以换到同一预设的另一个可用账号（`capabilities.models.accountSwitch`），需要 `run` 权限，并写入审计 `session.account.changed`。目标账号已有缓存目录且不需要跨模型来源分叉会话时，驱动在校验完目录、工作区、版本与模型选项后立即落盘新账号、新启动指纹、目录选项与待应用的 `startConfig`，旧进程在后台停止（不同存储立即解绑，共用存储在下次恢复前等旧进程退出），新进程推迟到下一条消息发送前启动并逐项核对 `startConfig` 与权限模式；在进程尚未重新附着前继续改模型、思考深度或速度同样直接写入 `startConfig` 并在下一轮前核对。目标账号没有缓存目录、选择自定义模型或需要跨来源分叉时，驱动仍当场停掉旧进程并按目标账号重开核对，失败时恢复原账号、路线、原生会话和待发记录。`HarnessInfo.sessionStore` 相同的两个账号共用会话存储（`sharedSessions`，Codex 的 SQLite 家也指向共用目录），新进程恢复同一个原生会话。存储不同，或选择带文字记录重新开始时，旧会话 ID 记在原账号名下，目标账号在下一轮新开会话，Host 的文字记录随下一条消息发送（`Message.accountSeed`）。会话在模型服务上时，选择目标账号自己的模型，换账号与回到自己的登录一次完成。别的账号的进程报告的额度和登录状态不写进所属定义，这一轮结束后由该账号刷新额度；用量记在执行账号名下；删除会话时，每个原生会话在它所在账号的存储里删除。执行账号被移除或停用后，会话拒绝发送，换回所属账号或换到其他账号即可继续。Agent 的服务拒绝原生会话的记录（Codex 的 `invalid_encrypted_content`、Claude 的 thinking 签名错误）时，这一轮按真实失败报错，失败行带 `errorCode: native-session-rejected`，客户端据此只给「带文字记录重新开始」（`reseed`）。其他 Harness 仍用「换到 X 继续」。CLI 没有提供稳定账号标识时，Host 只能核对绑定目录。因此，请为新身份另建目录；在同一目录直接改登，Latch 无法可靠发现身份已经变化。额度页只列 Harness 实际报告的额度。
 
 **Qwen Code 的项目配置。** 独立账号保留原生的项目信任和取值顺序。可信项目自己的 `.qwen/.env` 或 `.env` 可以给这次会话提供模型凭据，并优先于绑定目录的 `.env`。Latch 只用这些项目文件的身份、大小和时间计算启动指纹，变更后须新建会话。Qwen Code 还会向上查找同名文件。Latch 在启动与复用进程前发现项目祖先目录里的候选文件，或项目文件通过链接指向范围外时，就拒绝使用该项目。Qwen Code 运行期间可以重新读取文件，因此检查只覆盖启动与复用时的文件状态。默认账号沿用原生路径与版本规则。[Qwen Code 0.27.4 的环境加载](https://github.com/QwenLM/qwen-code/blob/v0.27.4/packages/cli/src/config/environment.ts#L390-L501)
 
@@ -732,14 +753,20 @@ Latch 从不替人登录：不调用 `authenticate`，不读凭据文件或钥�
 **状态。**
 
 - **Agent 推送。** codex-acp、Claude Agent 的适配器与 Claude 直连推送 `_auth/status_update`（以 `agentCapabilities._meta.authStatus` 宣告）。Latch 只读 `kind` 与 `label`：`none` 是未登录，`account`、`api_key`、`gateway`、`external` 是已登录，其他是 `unknown`。`label` 显出不可见字符、遮住像密钥的部分、最多 80 字，含 `@` 的整个不用。`account`（email、组织、套餐）在解析时就丢掉。推送只在发出它的进程还在时算数。Claude Agent 的适配器只在 `initialize`、建会话与每轮开始时重读登录，直连只在建会话时读，所以空闲进程的推送可能是旧的。
-- **状态命令（`loginStatus`）。** 只有 Codex 与 Claude Agent 有；其他 Harness 始终 `unknown`，要到 `session/new` 被拒才知道，Antigravity 除外（见下）。
-- **不开会话的请求（`loginRequest`）。** Antigravity 的「测试启动」在 `initialize` 之后再发 `session/list`（不带参数，最多 10 秒）：回答了就是已登录，`-32000 Authentication required` 是未登录，其他都是 `unknown`。它不开会话、不跑一轮（1.5.11 核对，已登录一侧用 Gemini API key 夹具）。
-  - Codex：`codex login status`。退出 0 算已登录；退出 1 且文字是 `Not logged in` 才算未登录，其他都是 `unknown`。
+- **状态命令（`loginStatus`）。** Codex、Claude Agent、Cursor（ACP 路线）、OpenCode 与 pi 通过程序自己的无会话命令检查；其他没有 `loginRequest` 的 Harness 始终不标 `checkable`。
+  - Codex：`codex login status`（适配器上 `codex-acp cli login status`）。退出 0 算已登录；退出 1 且文字是 `Not logged in` 才算未登录，其他都是 `unknown`。
   - Claude Agent：直连是 `claude auth status --json`，适配器上是它自带 CLI 的 `claude-agent-acp --cli auth status --json`，只读 `loggedIn`、`apiKeySource`、`apiProvider` 与 `loginExpiresAt`。有推送时它仍运行，因为推送里没有到期日。
+  - Cursor（ACP）：`cursor-agent status --format json`，只读 `status` 与 `isAuthenticated`（`authenticated`/`true` 算已登录，`unauthenticated`/`false` 算未登录，其他如 `partially-authenticated` 算 `unknown`；`userInfo` 等字段不离开解析函数）。使用 `CURSOR_API_KEY` 的 SDK 路线不运行状态命令。
+  - OpenCode：`opencode auth list --format json`，退出 0 且 JSON 数组里至少有一项含非空 `connections` 时算已登录；空数组或无法解析（如 1.x）保持 `unknown`，以免影响免登录模型或 `opencode.json` 里的本地模型。
+  - pi：`pi --no-extensions --no-skills --no-prompt-templates --no-themes --no-context-files --list-models`（附 `PI_OFFLINE=1`，不加载扩展、不联网），退出 0 且输出模型表头和至少一行模型时算已登录；无可用模型时保持 `unknown`，避免误报由扩展提供的自定义服务。
   - 超时 10 秒。输出只在判断时读一次，可能含账号或部分密钥，不返回、不记录。
-- **三态接口。** `POST /link/api/harnesses/:id/login-status`（`run`，可带 `fresh`）返回 `{ status, label?, expiresAt? }`。有运行中的进程推送过、而状态命令说不出更多时直接用推送，不运行程序。两者都有时较新的说了算；标签只取推送的，日期只取命令的，各自只在结果与它的来源都说已登录时给出。结果缓存 30 秒；「测试启动」读到不同的明确状态时缓存作废。`fresh`（「重新检查」）总会再运行程序，只有 2 秒内的上一次 `fresh` 结果能代替它。
+- **不开会话的请求（`loginRequest`）。** 「测试启动」与 `POST /link/api/harnesses/:id/login-status` 均支持（后者在私有空目录启动预设命令，不带自定义参数，最多 10 秒，结束后立即停掉进程）：
+  - Antigravity：`initialize` 后发 `session/list`（不带参数），回答了就是已登录，`-32000 Authentication required` 是未登录，其他都是 `unknown`（1.5.11 核对，已登录一侧用 Gemini API key 夹具；企业 ADC 实例同样适用）。
+  - Grok Build：`initialize` 后发 `_x.ai/billing`（不开会话、不启动 MCP），回答了就是已登录，`-32000 Authentication required` 是未登录（定义里自设 `XAI_API_KEY` 时按 `unknown` 处理），其他都是 `unknown`（1.0.92 在临时 `GROK_HOME` 核对）。
+- **无状态查询的 Harness（`observed` 与 `verifyByRead`）。** GitHub Copilot、Qwen Code、goose 与自定义 Harness 没有独立的状态命令。使用自己登录的会话或模型读取（对 `session/new` 验证登录的 Copilot 与 Qwen Code，以及任意 Harness 完成一轮后）成功时在内存记下 `observed` 已登录，遇到 `-32000` 时记为未登录；退出登录或打开/结束登录终端时清除。设置里的「登录」卡片在尚未观察到状态时说明「不报告登录状态」；对 `session/new` 验证登录的预设（`verifyByRead`）提供手动「验证登录」按钮（调用 `POST /link/api/agents/:id/catalogue`，`auto: false`，不发提示词），不自动打开会话。
+- **三态接口。** `POST /link/api/harnesses/:id/login-status`（`run`，可带 `fresh`）返回 `{ status, label?, expiresAt? }`。有运行中的进程实时推送过（非 `observed`）、而状态命令说不出更多时直接用推送，不运行程序。两者都有时较新的说了算；标签只取推送的，日期只取命令的，各自只在结果与它的来源都说已登录时给出。结果缓存 30 秒；「测试启动」读到不同的明确状态时缓存作废。`fresh`（「重新检查」）总会再运行程序，只有 2 秒内的上一次 `fresh` 结果能代替它。
 - **审计。** 每次实际运行前写 `agent.login.requested`（写不进就不运行），结束后 `agent.login.checked`，只含 ID 与状态。
-- **不挡发送。** 页面选中 Harness 与窗口回到前台时检查；只在 `unauthenticated` 时显示登录说明，登录 10 天内到期时提示，都不挡发送，因为程序才说了算。没有状态命令的 Harness 在读模型列表被以没登录拒绝时（`catalogueRead.last.loginRequired`）显示同一行说明。
+- **不挡发送。** 页面选中 Harness 与窗口回到前台时（尚未确认已登录时）检查；只在 `unauthenticated` 时显示登录说明，登录 10 天内到期时提示，都不挡发送，因为程序才说了算。到期提示可关闭，按 Host、Harness 与本次到期时间记在本机浏览器存储里：10 天内的提示关闭后，到最后 24 小时（或已过到期时间）再次提醒一次；最后一次提醒关闭后本次登录不再提示，重新登录换了新的到期时间恢复提醒，设置里的「登录」卡片仍照常显示到期日。没有状态命令的 Harness 在读模型列表被以没登录拒绝时（`catalogueRead.last.loginRequired`）显示同一行说明。
 - **被拒的一轮。** 在这一轮结尾显示命令与「重试」。登录后消息仍由人按「重试」发出，这一轮在记录里仍是失败；下一轮启动新进程，读到新的登录。
 
 **退出登录。** Agent 宣告 `agentCapabilities.auth.logout` 时才显示。`POST /link/api/harnesses/:id/logout`（`run`）先写审计 `agent.logout`（写不进就不做），再在私有空文件夹里起一个进程调用 ACP `logout` 后停掉。这个 Harness 有会话在运行时拒绝（409 `harness-busy`），没宣告时 409 `logout-unsupported`。之后停掉能恢复会话的空闲进程；不能恢复的进程留着它启动时读到的登录。
@@ -757,11 +784,11 @@ Latch 从不替人登录：不调用 `authenticate`，不读凭据文件或钥�
 
 ## 额度
 
-Harness 用自己的订阅登录时，Latch 显示它自己的程序报告的额度（界面见 [DESIGN.md](DESIGN.md)「额度与用量」）。额度在有人看时读：打开「额度」视图或在输入框选中这个 Harness 时，Host 在后台问每个已绑定（这台 Mac 确认过命令）且能报告的 Harness，只问上次数字缺失或超过 5 分钟的；会话打开与一轮结束时照旧顺带问。读法都不起模型轮次、不开会话，不定时轮询。唯一读凭据的是 DeepSeek Harness 的余额：Host 用它自己保存的 DeepSeek API 密钥问 DeepSeek 文档里的余额接口（见下面「DeepSeek Harness 的余额」）；其他 CLI 的令牌不读，存储只读上面「DeepSeek Harness 的会话日志」那一处，其他厂商接口不调。
+Harness 用自己的订阅登录时，Latch 显示它自己的程序报告的额度（界面见 [DESIGN.md](DESIGN.md)「额度与用量」）。额度在有人看时读：打开「额度」视图、在输入框选中这个 Harness，或可见额度芯片在轮次结算、读数满 5 分钟/越过窗口重置时间或回到前台标签页时（前端按 Harness 30 秒冷却，仍受 Host 5 分钟新鲜窗口与 1 分钟下限约束），Host 在后台问每个已绑定（这台 Mac 确认过命令）且能报告的 Harness，只问上次数字缺失或超过 5 分钟的；刷新期间保留上一次读数，不闪烁。会话打开与一轮结束时照旧顺带问。读法都不起模型轮次、不开会话，不定时轮询。唯一读凭据的是 DeepSeek Harness 的余额：Host 用它自己保存的 DeepSeek API 密钥问 DeepSeek 文档里的余额接口（见下面「DeepSeek Harness 的余额」）；其他 CLI 的令牌不读，存储只读上面「DeepSeek Harness 的会话日志」那一处，其他厂商接口不调。
 
 | Harness | 来源 | 显示 |
 | --- | --- | --- |
-| Codex 直连 | 有人看时：`account/read` 与 `account/rateLimits/read`（驱动自己的请求 `_latch/quota/read`），不需要线程；在一个已在跑的、用自己登录的进程上问，没有就在私有空目录起一个不开会话的 `codex app-server`，问完停掉。线程打开后同样在会话进程上问一次，之后并入每轮的 `account/rateLimits/updated`（稀疏更新不清除已知值） | 套餐自己的桶（`rateLimitsByLimitId.codex`，没有时用 `rateLimits`）的窗口：300 分钟是「5 小时」，10080 是「每周」；`planType`；遮住的邮箱。按模型的桶不显示 |
+| Codex 直连 | 有人看时：`account/read` 与 `account/rateLimits/read`（驱动自己的请求 `_latch/quota/read`，显式读取时不带 `excludeResetCreditDetails`；后台读数带 `{ excludeResetCreditDetails: true }`；核销走 `_latch/quota/reset` 调 `account/rateLimitResetCredit/consume`），不需要线程；在一个已在跑的、用自己登录的进程上问，没有就在私有空目录起一个不开会话的 `codex app-server`，问完停掉。线程打开后同样在会话进程上问一次，之后并入每轮的 `account/rateLimits/updated`（稀疏更新不清除已知值） | 套餐自己的桶（`rateLimitsByLimitId.codex`，没有时用 `rateLimits`）的窗口：300 分钟是「5 小时」，10080 是「每周」；`planType`；遮住的邮箱；可用的重置卡 `resetCredits`（可用张数与最近未来到期时间）。按模型的桶不显示 |
 | Codex 经 codex-acp | 适配器不转发 | 不显示 |
 | Claude Agent | 直连：有人看时与会话打开时问 Claude 自己的 `get_usage`（见上面「Claude 的 Agent SDK 线」的「不经一轮的额度」），不起模型轮次、不留转录。适配器与直连在一轮里：`usage_update._meta["_claude/rateLimit"]` 的限额事件（Claude Code 在限额信息变化时发出，适配器只在本轮有模型回答之后转发；2026-11-16 用 0.101.0 核对，一次只答一句的轮次也带 `unifiedWindows`），与一轮因限额失败时错误 `data` 里的 `rateLimit`。适配器上有人看时不问，从没有数字时「额度」写「只在对话中报告」：适配器的 `/usage` 只经 `session/prompt`，要在人的 Claude 历史里开一个会话并发一条提示，答的是 Markdown | `unifiedWindows` 里每个窗口的 `utilization`（0 到 1，已与 Claude Code 自己的 `/usage` 对过）乘 100 是已用比例，带重置时间与 `allowed_warning`/`rejected` 状态；没有 `unifiedWindows` 时只取所报窗口的状态，这个窗口上次的数字（与读到的时间）留着，直到下一个数字或重置。只认 `five_hour`、`seven_day`、`seven_day_opus`、`seven_day_sonnet`。不发 `/usage` |
 | Grok Build | ACP 扩展请求 `_x.ai/billing`，不需要会话（1.0.x 核对过）：有人看时在已在跑的、用自己登录的进程上发，没有就在私有空目录起一个只 `initialize` 的进程，问完停掉；会话接上进程时与每轮结束时也发，这两处至少隔 5 分钟 | 本计费周期一行（`creditUsagePercent`、`currentPeriod.end`）；已知的 `subscriptionTier`；`prepaidBalance` 大于零时显示为余额 |
@@ -771,8 +798,9 @@ Harness 用自己的订阅登录时，Latch 显示它自己的程序报告的额
 
 - **有人看时。** `POST /link/api/quota/refresh`（`{ ids?, retry? }`）立即回答，结果随 Harness 目录推送。它与开始会话同一道门：要 `run`，等待后再核对设备；只能看的设备不触发，只看到上次的数字。只问已绑定、状态可用、声明能报告的定义，不问预设报价。每个 Harness 同时只有一次读取，第二次共用；数字不到 5 分钟不问；两次开始至少隔 1 分钟（「重试」10 秒）；一次读取连起进程在内 30 秒为限（不超过请求超时）。起的进程在私有空目录、没有会话，读完连临时目录一起停掉删掉。真正开始前先写审计 `agent.quota.requested`（只有 Harness），写不进就不读。它起的是开会话本来就会起的同一个程序，少了会话与提示，所以不比开会话宽：有 `run` 的设备本来就能开这个 Harness 的会话。程序启动时做的事照旧发生，Grok Build 1.0.89 只 `initialize` 时不启动它自己配置的 MCP 服务器（等 5 秒核对过，开会话时才启动）。
 - **读取状态。** `HarnessInfo.quotaRead`：`running` 正在读；`failed` 是上次读取没有数字的原因（`login` 程序说未登录，`no-key` Host 没有可用的密钥，`failed` 其他；固定集合，不带程序的文字），有数字到来就清掉，只在内存；`afterTurn` 只在一轮里报告（Claude Agent 的适配器），或问过而它说这个登录没有套餐额度、没有这个请求（30 分钟内不再问）。「额度」视图据此显示：Host 在读、或这个视图刚请求的读取还没有结果时（以 Host 回答的 `asked` 为准，最多 35 秒）显示上次的数字（悬停是读到的时间）或一个安静的读取标记；失败时上次的数字留着，没有数字时写「未登录」「无 API 密钥」或「读取失败 · 重试」；还没添加的预设写「未添加」，不转圈。
-- **形状。** `HarnessInfo.quota`（`packages/protocol/src/quota.ts`）全部是数字与固定集合里的值，没有厂商写的文字：不认识的窗口种类整个丢掉，不在集合里的套餐名不显示（`packages/harness-acp/src/quota.ts` 的 `harnessQuota`）。Codex 的 `rateLimitUpsell`、`limitName`、`accountId` 与完整邮箱不离开读它的进程；邮箱读到时就遮住。
-- **随会话保存。** 按 Agent 定义保存在驱动的 `acp.json`（`AcpState.quota`，只有数字、固定集合的值与遮住的邮箱），不进日志与审计；Host 重启后照旧显示上次的数字与时间。窗口过了重置时间不再显示；报告它的进程退出后，有重置时间的窗口留到重置为止（额度属于账号），没有的随进程消失。退出登录或定义变化后全部清除。
+- **形状。** `HarnessInfo.quota`（`packages/protocol/src/quota.ts`）全部是数字与固定集合里的值，没有厂商写的文字：不认识的窗口种类整个丢掉，不在集合里的套餐名不显示（`packages/harness-acp/src/quota.ts` 的 `harnessQuota`）。Codex 的 `rateLimitUpsell`、`limitName`、`accountId` 与完整邮箱不离开读它的进程；邮箱读到时就遮住。订阅重置卡（`HarnessQuota.resetCredits`）只保留非负整数 `availableCount` 与未来最早到期的 `expiresAt`（从 `credits` 中筛选 `status == null || status === 'available'` 且 `resetType == null || resetType === 'codexRateLimits'` 的项），丢弃厂商 `id`、`title` 与 `description`；稀疏推送更新保留已有的 `resetCredits`，后台略去明细的完整读取若 `availableCount` 未变则延续未到期的 `expiresAt`；`expiresAt <= now` 时，只剩 1 张会降为 `{ availableCount: 0 }`，多张则移除已过的到期时间。
+- **重置额度（重置卡）。** 只有宣告 `HarnessCapabilities.models.quotaReset`（目前仅 Codex 直连）且 Host 宣告 `HostFeatures.quotaReset` 时启用，同驱动内按串行队列执行。设备凭 `run` 调 `POST /link/api/agents/:id/quota/reset`（Strict 请求体 `{ requestId }` 须为 UUID，校验已绑定且 `status === 'ready'`）：真正开始前由 `before` 写入严格审计 `agent.quota.reset`（`agentId` 与 `deviceId:harnessId:requestId` 的哈希 `requestHash`），写不进即失败闭环。Host 经 `harnesses/quota-resets.json`（最多保留 512 条，先淘汰旧的 `done`）以 `requestId` 原子保存 `pending` / `done` 回执并归属原设备与原 Harness（跨设备或跨 Harness 复用返回 409 `request-conflict`），派生的 `idempotencyKey`（由 `deviceId:harnessId:requestId` 的 SHA-256 构造成 RFC-4122 形状 UUID）传给进程：`codex.ts` 先验登录（未登录抛出 `agent-auth-required`），再调 `account/rateLimitResetCredit/consume` 映射到 `QuotaResetOutcome`（`reset`、`nothing-to-reset`、`no-credit`、`already-redeemed`），并在剩余时限内尽最大努力重读 `account/rateLimits/read` 更新配额目录。命中前置明确拒绝（`agent-auth-required`、`quota-reset-unsupported`、`harness-unavailable`、`agent-not-found`、`agent-start-failed`、`agent-paused`、`agent-busy`、`host-closing`）时删除 `pending` 回执；超时等不确定失败保留 `pending` 以便重试继续使用同一 `idempotencyKey`。同一设备可随时经 `GET /link/api/agents/:id/quota/resets/:requestId`（`view`）查询回执（202 `pending` 或 200 `done`）。
+- **随会话保存。** 按 Agent 定义保存在驱动的 `acp-store/`（`AcpState.quota`，只有数字、固定集合的值与遮住的邮箱），不进日志与审计；Host 重启后照旧显示上次的数字与时间。窗口过了重置时间不再显示；报告它的进程退出后，有重置时间的窗口留到重置为止（额度属于账号），没有的随进程消失。退出登录或定义变化后全部清除。
 - **谁能看到。** 随 Harness 目录（`catalog.harnesses`）发给能看到这个 Harness 的设备，没有单独的接口与权限；内容变了才推送。
 - **经 Latch 使用模型服务的会话**不读、不问、不显示：订阅的额度不是它的。
 - **到上限**（百分比到 100、Claude 报 `rejected`、Codex 的 `rateLimitReachedType` 不为空）是 `limited`。Latch 不因此拦截发送，被拒的一轮照常显示 Harness 的错误。
@@ -791,7 +819,7 @@ DeepSeek Harness 用 API 密钥时，密钥是 DeepSeek 发给这个人的，Dee
 2. 再读默认或已绑定目录下的 `.credentials.yaml`：目录必须属于本人并且不是链接；文件以 `O_NOFOLLOW` 打开，打开后核对是普通文件、属于本人、其他人不可读、不超过 64 KiB。只认 DeepSeek Harness 写的版本 1 布局里 `refs.DEEPSEEK_API_KEY`，值必须像 DeepSeek 密钥（`sk-…`）；引用里有 `DEEPSEEK_BASE_URL` 也不读。
 3. 审计先写 `agent.quota.read`（只有 Harness 与预设 ID），写不进就不发。
 4. `fetchDeepSeekBalance` 把密钥放进这一次请求的头，地址写死，经 Host 出站策略（不加任何放行）、TLS、不跟随重定向。失败不记日志、不抛出、不重试；401、403 或形状不对就清掉已显示的余额。
-5. 离开这个模块的只有余额（百分之一单位）、币种与能不能用；随会话存进 `acp.json` 的也只有这些。
+5. 离开这个模块的只有余额（百分之一单位）、币种与能不能用；随会话存进 ACP 存储（`acp-store/`）的也只有这些。
 
 **它自己的配置（`dsh-config.ts`）。** 不再在 patch 文件里找关键词，而是运行确认过的程序 `dsh --profile acp --dump-config`：它打印组合好的整棵插件树后退出，不挂载插件、不开会话；每个条目前有 `# == <层>`，被后面的层改过时写 `, patched by <层>…`，bundle 写包名、文件写绝对路径（0.2.2-rc.1 实测，用户层与 `--patch` 都如此）。判定：所问的插件都在、都来自 `@deepseek-ai/dsh-base` 或 `@deepseek-ai/dsh-acp-app`、且只被这两个 bundle 改过，其他层加入的插件既不用所问插件的 ID，它的各行也不提所问的插件、`baseURL`、`apiKey`、`DEEPSEEK`、`credential`、`persist`、`session` 或 `!!js`，才是官方（人为别的用途加的插件，如状态显示的 hooks，不挡余额、轮次 tokens 与真删除）；运行失败、超过 10 秒或 1 MiB 也不算。这样 bundle 自带的 patch、多个或其他扩展名的 patch 文件与 profile 的 bundle 清单都在里面。在私有空文件夹里运行（它会读启动目录的 `.env`），环境只有 `HOME`、`PATH`；它每次也会重写 profile 根的 `cordis.yml`（固定模板，正常启动同样写）。同一个家与程序的结论保留 5 分钟，人的 patch 层或 bundle 清单的修改时间一变就重问。它不求值 `!!js`、不读 `.env`，所以 `.env` 照上面另查。
 
@@ -805,21 +833,27 @@ DeepSeek Harness 用 API 密钥时，密钥是 DeepSeek 发给这个人的，Dee
 
 ## 权限菜单
 
-有 profile 的预设给每个模式一个档位与一句话（`modeTiers`），随 `HarnessInfo.permission` 与 `TaskDetail.permission` 发给页面与 iPhone。档位从严到宽：「只看不改」（`plan`）、「先问你」（`ask`）、「按规则放行」（`rule`）、「由模型判断」（`model`）、「不再询问」（`never`）。另有只管图形的 `modeGlyphs`：文档写明某个模式做什么（写计划 `plan`、只问答 `question`）而档位画不出区别时用它，不改档位与排序（Antigravity 的 Plan 没有档位，Cursor 的 Ask 与 Plan 同为只读）。
+有 profile 的预设给每个模式一个档位与一句话（`modeTiers`），随 `HarnessInfo.permission` 与 `TaskDetail.permission` 发给页面与 iPhone。档位从严到宽：「只看不改」（`plan`）、「先问你」（`ask`）、「按规则放行」（`rule`）、「由模型判断」（`model`）、「不再询问」（`never`）；它们只决定图标、琥珀色与排序，不作菜单的标题。另有只管图形的 `modeGlyphs`：文档写明某个模式做什么（写计划 `plan`、只问答 `question`）而档位画不出区别时用它，不改档位与排序（Antigravity 的 Plan 没有档位，Cursor 的 Ask 与 Plan 同为只读）。
 
-| 预设 | 只看不改 | 先问你 | 按规则放行 | 由模型判断 | 不再询问 |
-| --- | --- | --- | --- | --- | --- |
-| Codex | — | `read-only` | `workspace-write` | `agent` | `agent-full-access` |
-| Qwen Code | `plan` | `default` | `auto-edit` | `auto` | `yolo` |
-| goose | `chat` | `approve` | — | `smart_approve` | `auto` |
-| OpenCode | `plan` | `build` | `auto-edit` | — | `yolo` |
-| pi | `plan` | `ask` | `rule` | — | `never` |
-| DeepSeek Harness | `read-only` | — | `workspace-write` | — | `danger-full-access` |
-| Cursor | `ask`、`plan`（官方名称） | `agent` | — | — | `agent-force` |
-| Cursor 经 SDK | `read-only` | — | `sandbox` | — | `full` |
-| Claude Agent | `plan` | `default` | `acceptEdits` | `auto` | `bypassPermissions` |
-| Antigravity | — | `default` | `accept-edits` | `auto` | `turbo` |
-| Latch 内置 | `plan` | `ask` | `rule` | `model` | `never` |
+**菜单每一行的标题是这个模式在 Harness 里的名字**：Agent 报告的名字，没有报告时用 profile 的 `modeTiers[模式].name`（下表括号里的官方名）。跨 Harness 的地方仍用五档的名字：团队成员批量选档，以及分叉草稿说明里两边的档位（`权限「按规则放行」→ 更严的「先问你」`）。
+
+**Latch 自己实现的档位**（下表的 `sets` 一列）标题用 profile 写的原生名（Cursor 的 Ask、Plan），没有原生名的用五档的名字（Agent 报告的名字不作标题：那是 Latch 自己放进选项里的）；`ModeTier.sets` 写明 Latch 交给它的参数或设置，随权限信息发到页面与 iPhone，在该行的悬停与权限面板里显示。
+
+**Agent 报告了 profile 没有的模式**（不在 `SessionPermission.knownModes` 里）按它自己的名字与说明列出，标「未归类」，放在最后，琥珀色；放宽判定（`classifyMode` 只认阶梯，阶梯外的模式两个方向都算放宽）、`modeAnswers`（只认阶梯里的模式）与审计一律按最宽处理。GitHub Copilot 的 `hiddenConfig` 不变。
+
+| 预设 | 只看不改 | 先问你 | 按规则放行 | 由模型判断 | 不再询问 | Latch 交给它的（`sets`） |
+| --- | --- | --- | --- | --- | --- | --- |
+| Codex | — | `read-only`（Read Only） | `workspace-write`（Workspace Write） | `agent`（Auto Review） | `agent-full-access`（Full Access） | — |
+| Qwen Code | `plan`（Plan） | `default`（Default） | `auto-edit`（Auto Edit） | `auto`（Auto） | `yolo`（YOLO） | — |
+| goose | `chat` | `approve` | — | `smart_approve` | `auto` | — |
+| OpenCode | `plan`（Plan） | `build`（Build） | `auto-edit` | — | `yolo` | 两档宽松模式是 `OPENCODE_CONFIG_CONTENT` 里 Latch 声明的主 Agent：`auto-edit` 写 `permission: { '*': ask, edit: allow }`，`yolo` 写 `permission: { '*': allow, external_directory: allow, subagent: allow }` |
+| pi | `plan` | `ask` | `rule` | — | `never` | 私有扩展的 `/latch-permission <档位>` |
+| DeepSeek Harness | `read-only` | — | `workspace-write` | — | `danger-full-access` | `DSH_PERMISSION_MODE=<档位>` |
+| Cursor | `ask`（Ask）、`plan`（Plan） | `agent`（Agent） | — | — | `agent-force` | `--mode ask`、`--mode plan`；`agent-force` 加 `--force` |
+| Cursor 经 SDK | `read-only` | — | `sandbox` | — | `full` | `tools: read, grep, glob, ls`；`sandboxOptions.enabled` 真假 |
+| Claude Agent | `plan`（Plan） | `default`（Manual） | `acceptEdits`（Accept edits） | `auto`（Auto） | `bypassPermissions`（Bypass permissions） | — |
+| Antigravity | — | `default`（Default） | `accept-edits`（Accept edits） | `auto`（Auto） | `turbo` | `turbo` 加启动参数 `--dangerously-skip-permissions` |
+| Latch 内置 | `plan` | `ask` | `rule` | `model` | `never` | 各档对 Host 分级的处置（`R1、R2 问你` 等，见 `BUILTIN_MODE_TIERS`） |
 
 Latch 内置的档位由 Latch 自己执行：它不改调用的风险等级，只决定谁来回答，规则见 [PLUGIN-DEVELOPMENT.md](PLUGIN-DEVELOPMENT.md#权限档位)。
 
@@ -833,8 +867,8 @@ Latch 内置的档位由 Latch 自己执行：它不改调用的风险等级，�
 
 规则：
 
-- **没有匹配预设的定义**按 Agent 自己报告的模式与说明列出，没有报告时写「权限无法确认」。Agent 报告了表里没有的模式时菜单不列它，除非会话正处在这个模式。Grok Build 不报告模式，不生成档位。
-- **三行。** 模式超过三个时只列「先问你」、一个中间档（有「由模型判断」用它，否则「按规则放行」）与「不再询问」，其余收在「更多」；当前模式总是列出。「不再询问」是琥珀色，「由模型判断」不是。
+- **没有匹配预设的定义**按 Agent 自己报告的模式与说明列出，没有报告时写「权限无法确认」。Grok Build 不报告模式，不生成档位。
+- **三行。** 模式超过三个时只列「先问你」、一个中间档（有「由模型判断」用它，否则「按规则放行」）与「不再询问」，其余收在「更多」；当前模式总是列出。「不再询问」与「未归类」是琥珀色，「由模型判断」不是。
 - **谁能选。** 有 `run` 的设备都能选任何一档，不弹确认；放宽写 `task.mode.widened`。Latch 内置的档位替人回答审批，所以还要那一档代答的批准权限（「按规则放行」要 `approve:standard`，「由模型判断」与「不再询问」另要 `approve:elevated`）；设备选不了的档位不列出，当前所在的一档除外。
 - **默认。** 会话总从预设的预期模式开始，Latch 从不替人选更宽的一档。设备按 Harness 记住人在草稿里选的模式与其他选项。
 
@@ -857,6 +891,23 @@ Latch 内置的档位由 Latch 自己执行：它不改调用的风险等级，�
 
 ## 权限模式
 
+### 起始档
+
+新会话起始档的顺序：**草稿里的显式选择**（含设备按 Harness 记住的）>**CLI 自己配置的默认档**>**profile 最严的询问档**（`AcpPermissionProfile.expectedMode`）。
+
+「CLI 自己配置的默认档」只认人写在那个 CLI 自己配置里的值，不认适配器或程序的内部默认：Claude 的适配器不设模式就进 `auto`，Latch 仍把每轮设回 `default`。
+
+- **读。** 驱动的 `Bridge.cliStartMode(cwd)` 在一个只读进程里读那个 CLI 自己的设置，不开会话、不跑轮次；读失败、超时（5 秒）或读到的不是阶梯里的模式都当读不到。它另外在不发提示的选项读取里跑一次（那次在一个空文件夹里，所以项目自己的设置不会放宽草稿的显示），结果记进 `HarnessCatalogue.cliStartMode` 给草稿。
+- **只限人亲手开的会话。** 草稿把它显示的那一档随开始请求发出（`startMode`，不进 `config`），Host 自己按会话真正的目录再读一遍，只在仍然一样时采用；对不上、读不到、管理策略不允许就用最严的询问档（拿不准则拒绝）。只有 `POST /tasks` 这一条路把开始标成人亲手开的（`SessionStart.byHand`），其余一律没有，不靠逐条排除：插件页面（`via`）、`待办` 与接手的会话、团队的主与成员、我的 Agent 与通用的会话、投递与导入、定时与派活的运行都不带它，`待办` 的开始连请求里都不收这个字段；在那一条路上，分叉、从这里编辑、创造模式、可能自己派活的主（`autoTeam`）与 `chat` 也都不采用。
+- **记录与显示。** 起始档比最严询问档宽时，驱动在会话存在之前经 `HarnessHostOptions.modeWidened` 让 Host 写 `task.mode.widened`（`detail.source` 为 `cli-default`，strict schema），写不进就不开会话；失败的开始把这条记录标为失败。草稿的权限控件直接显示这一档，悬停写「来自 〈Harness〉 的设置」。会话开始后照常设到这一档并读回。
+
+| 预设 | 起始档的来源 |
+| --- | --- |
+| Claude Agent 经 Agent SDK 线 | Claude 自己设置里的 `permissions.defaultMode`（`resolveSettings` + `filterEscalatingDefaultMode`，所以仓库自己的设置不能把它放宽）。设置禁用了「不再询问」或 Host 以 root 运行时不采用 `bypassPermissions`，禁用了自动模式时不采用 `auto`。只在 Host 可以读 CLI 自己的记录时读（`ServerOptions.cliStore`，启动脚本一直带着） |
+| 其他全部预设 | 尚未实现：用 profile 最严的询问档 |
+
+尚未实现的原因：Claude 的 ACP 适配器路线不读它自己的记录（只有直连线读），所以读不到；Codex 直连的有效配置里审批策略加沙箱对不上唯一一档（`workspace-write` 与 `agent` 的审批策略与沙箱相同，只差审阅者），不能「恰好等于四档之一」；Qwen Code、goose 与 codex-acp 报告的初始模式分不清「人配置的」与「程序默认」；Antigravity 的 `toolPermission`（`strict`、`proceed-in-sandbox`、`always-proceed`）不是它阶梯里的模式名，映射拿不准；Cursor、Cursor 经 SDK、pi、OpenCode 的两档宽松模式、DeepSeek Harness 与 Latch 内置没有可读的人为默认。
+
 - 停止一轮后可以在原会话换档。换档期间，ACP 驱动拒绝并发的新输入。换档完成后，下一轮按新档位核对权限。
 - 每轮输入前设到预期模式并读回。读不回时（409 `permission-unverified`）这一轮什么都没发，输入框保持可用，页面给「在新会话中继续」（带上没发出的文字）与「重试」。切换模式时读不回同样如此。
 - Agent 自己把模式放宽（漂移）时 Latch 取消这一轮、拒绝挂起的询问，会话不再接受输入（409 `permission-drift`）。
@@ -868,7 +919,7 @@ Latch 内置的档位由 Latch 自己执行：它不改调用的风险等级，�
 | --- | --- |
 | `agent_message_chunk` | 流式正文与 `liveMessageId`；消息 ID 为 `msg:<messageId>` 或首个片段时生成的 UUID，结算后不变 |
 | `agent_thought_chunk` | `liveReasoning`，结算到消息的 `reasoning` |
-| `tool_call` / `tool_call_update` | 工具消息 `tool:<轮次>:<toolCallId>`，状态 pending/in_progress/completed/failed → queued/running/completed/failed。diff 的 `oldText` 为 `null` 记 `previous: 'none'`（新文件），为字符串记 `'text'`，缺少时不设（原内容未知） |
+| `tool_call` / `tool_call_update` | 工具消息 `tool:<轮次>:<toolCallId>`，状态 pending/in_progress/completed/failed → queued/running/completed/failed。diff 的 `oldText` 为 `null` 记 `previous: 'none'`（新文件），为字符串记 `'text'`，缺少时不设（原内容未知）。运行中的调用只带输出（`content`、`rawOutput`）的更新立即写进这一行，会话的 revision 与通知每 125 ms 至多一次；子 Agent 接着写的回复和它运行中调用的输出相同。状态变化、结算、审批、新的一步与这一轮结束立即通知 |
 | `session/request_permission` | 审批（`advisory: true`、`risk: 'R2'`），只含过滤后的选项；`toolCallId` 为 `<轮次>:<toolCallId>` |
 | `plan` | `TaskDetail.plan`（整体替换） |
 | `configOptions`，或旧式 `models` / `modes` | `TaskDetail.config`（只保留下拉选项）；`setConfig` 调用 `session/set_config_option`、`set_model` 或 `set_mode` |
@@ -880,7 +931,7 @@ Latch 内置的档位由 Latch 自己执行：它不改调用的风险等级，�
 
 - 未知的更新类型被忽略。
 - 上限：单条工具文本 64 KiB；每个工具最多 32 个 diff，原内容与新内容各截到 128 KiB；单行协议消息超过 64 MiB 终止进程。
-- 时间都由 Host 的时钟（`HarnessHostOptions.clock`）记录，含义见 [STREAMING.md](./STREAMING.md)「时间与用量」。一轮从 Latch 接受提示开始：提示发出前 `activity` 是 `starting`，发出后是 `model`。一轮结束时由 Latch 替它结算的工具，只有运行过的才写 `completedAt`。
+- 时间都由 Host 的时钟（`HarnessHostOptions.clock`）记录，含义见 [STREAMING.md](./STREAMING.md)「时间与用量」。一轮从 Latch 接受提示开始：记录项目目录时 `activity` 是 `tracking`，之后到提示发出前是 `starting`，发出后是 `model`。一轮结束时由 Latch 替它结算的工具，只有运行过的才写 `completedAt`。
 - 每一步助手消息记下当时的模型 `Message.model` 与思考深度 `Message.thinking`（`thought_level` 选项的当前值）。
 
 ### 开始前的选项
@@ -889,31 +940,31 @@ ACP 没有会话之外的模型接口，模型、思考与模式随 `session/new
 
 **记录。** 每个新会话的 `session/new` 回答记为这个 Harness 的选项列表（`HarnessInfo.catalogue`：`options`、各模型下跟着模型变的 `perModel`、`reportedAt`、`source` 为 `session` 或 `check`）。
 
-- 存在该 Harness 的 `acp.json`，按 `definitionHash` 保存；定义一变就不再下发，读坏时丢弃，不影响会话。
+- 存在该 Harness 的 ACP 存储（`acp-store/`），按 `definitionHash` 保存；定义一变就不再下发，读坏时丢弃，不影响会话。
 - 模式的当前值写成预设每次开始前设好的模式，不是 Agent 碰巧报告的那个。
 - 有上限（总大小 64 KiB，超出时先丢最早见过的模型，再整份不下发）：每份目录都带着它。
 
 **服务模型。** 经网关的会话不记进 `catalogue`；草稿选服务模型时看 `HarnessInfo.serviceOptions`（`providerId`、`model`、跟着模型变的 `options`、`source`），由 Host 每次下发目录时用当前保存的服务设置算出（`Bridge.serviceOptions`，只传协议、模型与声明，不带密钥）：
 
 - `declared`：Codex 直连在 Responses 入口上的思考，按服务为这个模型声明的档位给出「默认」（`~default`）加各档，与 wire 提供、`set_config_option` 接受的完全相同（`gatewayEffortOption`）。没有声明就没有这一项。
-- `session`：其他 Harness 经网关的新会话在 `session/new` 回答里报告的、跟着模型变的选项，按定义 × 服务 × 模型 × 声明摘要（两侧协议与该模型的声明，`serviceDeclarationHash`）存进 `acp.json` 的 `serviceOptions`（最多 32 对，读坏时丢弃）。定义或声明变了就不再下发。
+- `session`：其他 Harness 经网关的新会话在 `session/new` 回答里报告的、跟着模型变的选项，按定义 × 服务 × 模型 × 声明摘要（两侧协议与该模型的声明，`serviceDeclarationHash`）存进 ACP 存储（`acp-store/`）的 `serviceOptions`（最多 32 对，读坏时丢弃）。定义或声明变了就不再下发。
 - Claude Agent（Anthropic 入口，profile 的 `gateway.defaultThinking` 是 `default`）的思考：在转换路线上，或这个模型声明了档位时，只给 Claude 自己的「Default」加服务声明的档位（`gatewayThinkingLevels`、`declaredThinking`，会话与草稿相同）；之前为别的模型选的档位这个模型没有声明时读作 Default，消息记下的思考随之变化。没有可选的档位时没有这一项。同协议转发且没有声明时仍是 Claude 自己的列表。
 - OpenCode、DeepSeek Harness 与 pi 经网关时由 Latch 写入私有配置，但现有录制没有它们经网关时报告的选项 ID 与取值，所以不在 profile 里推导，只用 `session`。
 - 只下发至少有两个取值的项，整份受同样的 64 KiB 上限。开始时所选的值按「不再提供时」处理：拒绝时说出是哪一项（如「思考档位「xhigh」」）。
 
 **读取。** 还没有列表时可以不开始会话读一次：`POST /link/api/agents/:id/catalogue { auto?, model? }`（`HarnessInfo.catalogueRead`）。
 
-- 在 Host 临时目录的新空文件夹里启动 Agent，`session/new` 带空的 `mcpServers`，不发提示；Agent 若在 `session/new` 返回后的下一事件循环才推送 `available_commands_update`，最多等 250 ms 收齐，再按声明用 `session/delete`、profile 的删除请求（Qwen Code 的 `deleteSession`）或 `session/close` 结束空会话，停止进程并删除文件夹，最多 20 秒。同一次读取一并把该定义自身的命令（及空目录里报告的技能）记入 `acp.json`（`AcpState.ownCommands`，`HarnessInfo.commandCatalogue` 的 `checked` 与 `reportedAt`），供草稿 `/` 菜单使用。DeepSeek Harness 不能删会话，连这个空会话也写进它的历史，所以进程停下后由 Host 删掉（见「CLI 自己的存储」）。
+- 在 Host 临时目录的新空文件夹里启动 Agent，`session/new` 带空的 `mcpServers`，不发提示；Agent 若在 `session/new` 返回后的下一事件循环才推送 `available_commands_update`，最多等 250 ms 收齐，再按声明用 `session/delete`、profile 的删除请求（Qwen Code 的 `deleteSession`）或 `session/close` 结束空会话，停止进程并删除文件夹，最多 20 秒。同一次读取一并把该定义自身的命令（及空目录里报告的技能）记入 `acp-store/`（`AcpState.ownCommands`，`HarnessInfo.commandCatalogue` 的 `checked` 与 `reportedAt`），供草稿 `/` 菜单使用。DeepSeek Harness 不能删会话，连这个空会话也写进它的历史，所以进程停下后由 Host 删掉（见「CLI 自己的存储」）。
 - Codex 不开会话：只发 `initialize`、`config/read` 与 `model/list`（最多 5 页）；直连同时记下自身的 `/compact` 命令。经 codex-acp 时用定义的命令加 `cli app-server`。它不报告模式，`catalogueRead.modes` 是 `false`。
 - Grok Build 不开会话：它对 `initialize` 的回答 `_meta.modelState` 已有默认模型、模型列表与每个模型的思考档位（`reasoningEfforts`），Latch 照 `session/new` 报告的样子写成 `model` 与 `reasoning_effort` 两项（`profiles/grok.ts` 的 `grokStartCatalogue`，ID 与取值对真实 1.0.89 核对过），并一并收下 `_meta.availableCommands` 里的命令列表。这个进程不开会话，不启动人配置的 MCP 服务器与钩子（1.0.89 核对）。每个模型的思考都已知，选模型时不再读。`catalogueRead.modes` 是 `false`。
-- **草稿自动预取与按需补读。** 桌面端、浏览器与原生 iOS 在草稿显示或切换 Harness 时读取项目缓存。已确认定义允许 `catalogueRead.when === 'select'` 时，自动读取缺少的模型目录。旧目录已含模型但尚未核对自身命令时，项目缓存未命中也会提前补读一次（`auto: true`，Host 复查），在同一次读取里把模型、思考档位、权限模式与自身斜杠命令全部写入 `acp.json`。Codex、Grok Build 与 Claude Code 直连在首次预取时即记下全部模型的思考档位。请求中的读取由模型面板和斜杠菜单共用。Host 回 `ran: false`（如命令未在这台 Mac 确认）后，同一观测只响应显式打开或读取。声明 `when === 'request'` 的定义等打开相应菜单后再读。待添加的预设只在桌面或本机管理员浏览器打开模型面板、草稿 `/` 菜单或开始会话时先保存定义再读取。草稿选中的自管模型缺少思考档位时，为该模型单独预读一次。读取失败可在模型面板重试。
+- **草稿自动预取与按需补读。** 桌面端、浏览器与原生 iOS 在草稿显示或切换 Harness 时读取项目缓存。已确认定义允许 `catalogueRead.when === 'select'` 时，自动读取缺少的模型目录。旧目录已含模型但尚未核对自身命令时，项目缓存未命中也会提前补读一次（`auto: true`，Host 复查），在同一次读取里把模型、思考档位、权限模式与自身斜杠命令全部写入 ACP 存储（`acp-store/`）。Codex、Grok Build 与 Claude Code 直连在首次预取时即记下全部模型的思考档位。请求中的读取由模型面板和斜杠菜单共用。Host 回 `ran: false`（如命令未在这台 Mac 确认）后，同一观测只响应显式打开或读取。声明 `when === 'request'` 的定义（GitHub Copilot：空会话会载入人自己的 MCP、插件与钩子）等打开相应菜单后再读。待添加的预设只在桌面或本机管理员浏览器打开模型面板、草稿 `/` 菜单或开始会话时先保存定义再读取。草稿选中的自管模型缺少思考档位时，为该模型单独预读一次。读取失败可在模型面板重试。
 - **预取照常启动 CLI。** 空文件夹与空的 `mcpServers` 只挡住项目配置和 Latch 的 MCP 服务器，挡不住人自己的全局配置：Claude Agent、Claude Code 直连与 pi 会运行人的会话开始钩子并加载插件或扩展，Antigravity 可能加载人的钩子与插件，Qwen Code 的 `session/new` 连接人配置的 MCP 服务器并触发 `SessionStart` 钩子（0.27.4 源码，没有开关能关），goose 的 `session/new` 启动人在 goose 里启用的全部扩展（含 stdio MCP 程序）并等它们（1.57.0 实测一个不握手的扩展让它等了 20 秒）。这些在每个定义第一次展示草稿时发生一次。
 
 - **命令核对。** 预读发现命令未经确认或已经指向别的程序时，Host 返回 `ran: false`。显式请求遇到相同情况返回原因（如 409 `harness-unconfirmed`）。仅选中待添加的预设不会保存定义或启动进程。
 - **谁能读。** 与开始会话同一道门：`run`，Harness 可以开始。同一定义同时只读一次；同一模型的请求共用结果。启动进程前写 `agent.catalogue.requested`（写不进就不启动），结束后 `agent.catalogue.read`。
 - **结果。** 成功时列表来源为 `check`；失败保存脱敏后的 `last: { ok: false, message }`。Harness 以 ACP 的 `auth_required`（-32000）拒绝时另带 `loginRequired: true`：按错误码判断，不看消息文字。
 
-**自己填的模型 ID。** `PUT /link/api/agents/:id/models { models }`（`run`，最多 32 个，每个最多 256 字符、不能换行，审计 `agent.models.changed` 只记个数）把 Harness 没列出的模型 ID 存进 `acp.json`（`HarnessInfo.customModels`），换定义也保留。只有列表里有模型选项时才能填。Agent 拒绝或没换过去时这一轮失败并说出下一次会用什么。
+**自己填的模型 ID。** `PUT /link/api/agents/:id/models { models }`（`run`，最多 32 个，每个最多 256 字符、不能换行，审计 `agent.models.changed` 只记个数）把 Harness 没列出的模型 ID 存进 `acp-store/`（`HarnessInfo.customModels`），换定义也保留。只有列表里有模型选项时才能填。Agent 拒绝或没换过去时这一轮失败并说出下一次会用什么。
 
 **草稿。**
 
@@ -925,9 +976,10 @@ ACP 没有会话之外的模型接口，模型、思考与模式随 `session/new
 
 - 开始请求带 `config: [{ configId, value }]`（最多 16 项，同一项只能一次），计入请求摘要。Latch 内置 Harness 用 `model`，`config` 只收一项权限档位（`mode` 或 `~mode`，见 [PLUGIN-DEVELOPMENT.md](PLUGIN-DEVELOPMENT.md#权限档位)），别的返回 400 `config-unsupported`。
 - `session/new` 之后、第一条提示之前，依次设置模型、Agent 为这个模型提供的其他选项、模式；模式交给「权限模式」的设置与读回。Cursor 的 force 和 Antigravity 的「不再询问」只报告启动配置完成。
-- **不再提供时。** 选的模型、模式或其他选项 Agent 不再提供、被拒绝或没采用：这一轮失败、不发提示，文字说出它的名字与下一次会用什么。失败之前照常设好草稿里的其他选择并读回模式，所以会话显示的就是之后运行的。Agent 要先登录时，还没设好的选择留到登录后的那次发送（尚未实现：会话详情不带还没设好的选择）。
+- **不再提供时。** 选的模型、模式或其他选项 Agent 不再提供、被拒绝或没采用：这一轮失败、不发提示，文字说出它的名字与下一次会用什么。失败之前照常设好草稿里的其他选择并读回模式，所以会话显示的就是之后运行的。Agent 要先登录时，或这一轮在设好之前被停止时，还没设好的选择留到下一次发送；停止撤回的设置请求不算 Agent 拒绝。
+- **还没设好的选择**随会话详情下发（`TaskDetail.startChoices`，Host 只转发 ACP 会话的），设好或被会话里的新选择取代后消失。网页与 iPhone、iPad 的模型、思考与权限按它显示下一次发送用的值（只在其中有一项与 Agent 报告的不同时），打开的菜单仍按 Agent 报告的选项操作，选回 Agent 报告的值即取代它。Agent 还没报告选项时，iPhone 与 iPad 不显示这些控件（尚未实现：它们没有按 Harness 目录画会话草稿的控件）。
 - **审计。** `task.l3.start-requested` 与 `task.l3.started` 带 `configHash`（所选内容的摘要，不原样记录）。
-- **我的 Agent 默认项。** Host 从定义的 `engineOptions` 生成同一份开始配置并冻结在原 `requestId` 的选择回执里；开始请求不接受另传的 `config`。
+- **我的 Agent 默认项。** Host 从定义的 `engineOptions` 生成开始配置，随原 `requestId` 的选择回执冻结。开始请求不接受另传的 `config`。内置 Harness 按人选择的档位开始前台 Agent 聊天；后台任务最多使用「先问你」。已有聊天通过自己的权限控件和回执修改。
 
 **会话里修改选项。** 未知结果通过 Host 的配置回执查询，不自动再发 `set_config_option`：Agent 超时或连接关闭无法证明没有执行（见 [ARCHITECTURE.md](ARCHITECTURE.md#会话配置修改回执)）。
 
@@ -998,7 +1050,7 @@ ACP Agent 在 `initialize` 的 `_meta.steering = { supported: true }` 声明后�
 - Latch 放下当前的 Agent 会话（Agent 声明 `session/close` 时关闭它），在同一进程上用 `session/new` 开新的（pi 是 `new_session`）。
 - 人在这个会话里选的模型、思考与其他选项作为开始前的选项重新设置，权限模式照常设置并读回；Agent 不再提供所选模型时这一轮被拒绝。
 - Agent 的指令（`agentBrief`）随新上下文的第一轮再发一次。旧会话的上下文用量、费用与计划不再显示。
-- 从请求到新会话上记下第一条用户消息之前，任务记着上下文已清空（`acp.json` 的 `contextCleared`，`TaskDetail.contextCleared`）：这一轮被拒或进程退出时，下一条消息不论是否要求都在新会话里并带分隔线。重试同一请求不会再开一个会话。
+- 从请求到新会话上记下第一条用户消息之前，任务记着上下文已清空（`acp-store/` 的 `contextCleared`，`TaskDetail.contextCleared`）：这一轮被拒或进程退出时，下一条消息不论是否要求都在新会话里并带分隔线。重试同一请求不会再开一个会话。
 
 ## Codex 的 Agent 团队
 
@@ -1107,7 +1159,8 @@ Latch 只处理 Agent 发来的 `session/request_permission` 与上一节的提�
 
 ## 持久化与恢复
 
-- 数据在 `<数据目录>/harnesses/<agent-id>/acp.json`，与 Standard 相同的原子写入与锁文件，字段由 `packages/harness-acp/src/store.ts` 的 zod schema 校验。请求回执与用户消息在发送 `session/prompt` 之前写入；用户消息保留 `requestId`。
+- 数据在 `<数据目录>/harnesses/<agent-id>/acp-store/`：`index.json` 记会话顺序、目录与额度等缓存和建会话的回执，`sessions/` 下每个会话一个文件；布局、提交顺序、迁移与损坏处理与 Standard 相同（见 `docs/ARCHITECTURE.md` 的数据目录一节），共用 `@latch-code/core/node-kit` 的 `sessionFiles`，锁文件仍是 `acp.lock`。旧版的 `acp.json` 首次启动时迁移，布局读回一致后删除，不留备份。字段由 `packages/harness-acp/src/store.ts` 的 zod schema 按文件校验。用户消息与它的请求回执写在同一个会话文件里，在发送 `session/prompt` 之前落盘；用户消息保留 `requestId`。
+- 普通变化按 150 ms 合并写入。仅运行中的工具输出变化时（含子 Agent 接着写的回复），该会话按 2 秒合并；本会话的紧急写入可提前带上这些输出。其他会话发送普通消息时沿用各自的计时，已在进行的磁盘写入仍按顺序完成。关闭时刷新所有会话。崩溃可能丢失尚未写完的输出，未结算的调用恢复为结果未知。
 - Host 重启后，运行中或待审批的会话转为 `interrupted`，不自动重发输入。
 - **继续进程已退出的会话。** 先核对启动指纹（含项目配置），再依次尝试 `session/resume`、`session/load`（丢弃重放的历史，Latch 已保存），然后读回权限模式；都不支持时 409 `harness-session-lost`。没有启动指纹记录的会话是 409 `l3-confirmation-missing`。
 - **删除会话**删除 Latch 的记录、结束进程并清理临时目录。只有 Agent 声明支持时才调用 `session/delete`，从新到旧：清空过上下文或换过路线的会话，之前的 Agent 会话也一并删除（`earlierSessionIds`），分叉的历史可能引用它分叉自的那一条，先删新的才删得掉。Agent 拒绝删除时只删 Latch 的记录，Host 日志写明它留下了什么与它的原话（脱敏）。
@@ -1159,7 +1212,7 @@ AGENTS.md「CLI 目录与配置」允许读 CLI 自己的目录，只是尽量�
 **范围与权限。**
 
 - 只对 profile 声明 `historyImport` 的预设开放：Codex（直连经 `thread/list` 与 `thread/read`；经 codex-acp 时 `session/list` 给元数据、`session/load` 重放）、OpenCode 2.x、Claude Agent、Grok Build 1.0.89、Antigravity 1.5.20+，以及 Host 有 `cliStore` 时的 pi（都见下）。
-- Codex 直连列两次再按 ID 合并、按更新时间倒序：一次不带 `sourceKinds`（Codex 默认的交互来源：终端、编辑器与 app-server 客户端，包括 Latch 自己，以及显式写 `sourceKinds` 时会漏掉的 `atlas`、`chatgpt`），一次 `sourceKinds: ["exec"]`（`codex exec` 跑的会话，只有这样才列得出）。两次都带 `sortKey: "updated_at"` 与 `modelProviders: []`；翻页的游标同时记两次各自的位置。不认 `exec` 的旧 Codex 只给第一次的。
+- Codex 直连分两路列出。一路不带 `sourceKinds`，包含终端、编辑器与 app-server 客户端（包括 Latch 自己），以及显式列举时会漏掉的 `atlas`、`chatgpt`。另一路带 `sourceKinds: ["exec"]`，才能列出 `codex exec` 跑的会话。不认 `exec` 的旧 Codex 只给第一路。两路均带 `sortKey: "updated_at"` 与 `modelProviders: []`，每路缓存一页，按更新时间从新到旧取出，哪路用完先补哪路，跨页按 ID 去重后再计入上限。游标仅供本次列出的进程顺序使用。重放时每条用户输入都单独编号，即使上一轮中断且没有回复也能分开显示。
 - 运行中的 Agent 没有同时声明 `sessionCapabilities.list` 与 `loadSession` 时返回 409 `history-not-supported`，不发 `session/list`。
 - 每一步都要 `run` 与数据范围 `all`，不弹确认。`catalog.features.historyImport` 只对这样的设备出现。
 - 接入的会话一律私有（`sessions-meta.json` 的 `imported`），只对数据范围 `all` 的设备可见，分叉出的会话同样私有。
@@ -1213,16 +1266,17 @@ AGENTS.md「CLI 目录与配置」允许读 CLI 自己的目录，只是尽量�
 | 预览 | `POST /history/previews { handle }` | 在会话自己的目录起一个进程，照常核对项目配置与启动指纹，`mcpServers` 为空，`session/load`（60 秒）。从不发 `session/prompt` |
 | 接入 | `POST /history/imports { requestId, previewId \| handle, harnessId? }` | 先写审计与 `history-imports.json` 的回执，再做任何事 |
 
-- **列出的过滤。** Host 按真实路径过滤：在项目主文件夹或它下面开始的会话返回（标题经 `redactSecrets`、最多 200 字符），最多 50 行、按更新时间倒序；在项目其他文件夹里的只给数量 `otherFolders`；项目之外的不返回、不计数。任何 Latch 会话用过的 Agent 会话不列出；已接入的带 `importedTaskId`。每行一个不透明句柄，只对这台设备、10 分钟有效。
+- **列出的过滤。** Host 按真实路径过滤，同一次扫描中相同目录只解析一次。返回项目主文件夹及其子目录下的最近 50 条，标题经 `redactSecrets`、最多 200 字符。匹配超过 50 条时，`matched` 给出本次扫描中的匹配总数。`truncated` 表示扫描未完成，即使返回空列表也不代表这个项目没有会话。其他项目文件夹只给数量 `otherFolders`，项目之外的不返回、不计数。Latch 自己开的会话不列出，已接入的带 `importedTaskId`。每台设备保留最近 8 份非空列表的句柄，最长 10 分钟。句柄绑定来源存储，换来源后返回 410 要求重新列出。
 - **预览的内容。** 重放留在 Host 内存里（最新的 5,000 条或 8 MiB）。返回最后 40 条消息与工具调用，每条最多 4 KiB，整个响应最多 256 KiB；工具只有标题与状态（`outputHidden`），思考不保留，所有文字经 `redactSecrets`。
-- **预览的生命。** Agent 说会话在别处打开时 409 `history-session-busy`，不重试、不抢。每台设备同时只有一个预览：关闭（`DELETE /history/previews/:id`）、10 分钟后或新开一个时 `session/close` 并停掉进程。
-- **接入的幂等。** 同一 `requestId` 的重试（Host 重启之后也是）完成或回答同一次接入；`GET /history/imports/:requestId` 查回执（未完成时 202）。完成的回执只留 ID。确定失败时回滚 Latch 的记录与回执。
-- **只能接入一次。** 同一个外部会话的另一个请求得到 409 `history-already-imported` 与 `taskId`；同一来源的接入串行。「同一个」按 Driver 报告的记录身份（`Bridge.historyStore`）加外部会话 ID：ACP 不报告 Agent 读的是哪份存储，所以按命令解析出的真实路径算，运行同一适配器的两个定义算同一份。
+- **预览的生命。** Agent 说会话在别处打开时（含 Codex 的 `already has an active writer`）返回 409 `history-session-busy`，不重试、不抢。每台设备串行打开预览。关闭（`DELETE /history/previews/:id`）、加载时断开、10 分钟后或新开一个时，Host 请原进程关闭会话并停掉进程。
+- **接入的幂等。** 同一 `requestId` 的重试（Host 重启之后也是）完成或回答同一次接入。`GET /history/imports/:requestId` 查回执（未完成时 202）。Host 先写接入来源与私有标记，Driver 保存会话后才发布。若最终回执落盘失败，查询或重试时根据原样接入预留的会话 ID 或文字接入保存的请求体哈希（含请求号）补完回执，不必再加载原会话。完成后回执不留标题和工作目录。确定失败时回滚 Latch 的记录与回执。
+- **只能接入一次。** 同一个外部会话的另一个请求得到 409 `history-already-imported` 与 `taskId`，即使负责已接入会话的 Harness 暂时停用。同一来源的接入按 Driver 报告的存储身份（`Bridge.historyStore`）和外部会话 ID 串行。配置了独立账号目录时按账号存储区分，否则按命令解析出的真实路径区分，运行同一适配器的两个定义算同一份。
 - **接入时重做**目录检查（会话目录仍在主文件夹之内，否则 `history-outside-project`）与启动指纹。
+- **删除接入副本。** 若接入已经完成、回执仍未落盘，Host 先补完回执再删除副本。此后原请求重试返回 410 `task-deleted`，不会把副本重新接回来。
 
 **原样接入**（继续用来源 Harness，默认）。
 
-- Host 先选好会话 ID 并把 `imported` 写进 `sessions-meta.json`，会话从存在起就是私有的。Driver 关掉预览进程后记录会话：`acp.json` 记 `imported.agentSessionId`，历史是重放的最新 500 条或 4 MiB，每条带 `imported: true`。
+- Host 先选好会话 ID 并把 `imported` 写进 `sessions-meta.json`，会话从存在起就是私有的。Driver 关掉预览进程后记录会话：ACP 存储（`acp-store/`）记 `imported.agentSessionId`，历史是重放的最新 500 条或 4 MiB，每条带 `imported: true`。
 - 之后照常 `session/resume` 或 `session/load`；第一轮前设回 Latch 的预期模式并读回，不沿用原会话的权限。
 - 会话的 `cwd` 是核对过的真实路径，Agent 从不经符号链接拿到目录。每次启动、恢复与输入都要求它不变且仍在主文件夹的真实路径之内，否则 409 `workspace-changed`。
 - 重放的文字在整条消息拼好后才经 `redactSecrets`，分块到达的密钥也被替换。
@@ -1232,15 +1286,15 @@ AGENTS.md「CLI 目录与配置」允许读 CLI 自己的目录，只是尽量�
 - 用分叉的种子：只取用户与 Agent 的文字，不含工具输出、思考与压缩，经 `redactSecrets`，不超过 20 万字符（截断时保留最初的请求与最后的部分，见 [ARCHITECTURE](ARCHITECTURE.md#会话分叉)）。
 - 新会话照常走启动与审计，但不开始一轮：它等用户的第一条消息（`CreateTaskInput.seed`，Driver 声明 `seededStart`），发出时才把这段文字作为消息的开头一起发给模型服务（`TaskSummary.imported.mode` 为 `text`，`prefixLength` 是它的长度）。第一条消息清空上下文时不带这段文字。
 - 只能重建到 ACP Harness；内置 Harness 返回 409 `history-not-supported`。同一来源仍只能接入一次。
-- 原来的会话之后只能查看（`TaskSummary.imported.fromTaskId` 指回它的会话存在时）。
+- 从 Latch 原会话重建时只带最后一次清空上下文以来的对话，标题里的首问也取自这一段。仍在执行、等待审批或有输入待发时不能重建。按 `fromTaskId` 串行处理，只要重建目标仍存在，重复请求返回 409 和目标 ID，Host 拒绝向原会话发送、追加或排队。删除重建目标后解除这项限制。
 
 **界面。**
 
 - 「接入已有会话」只在所选的已保存项目里有可列出会话的就绪 Harness（`HarnessInfo.history.list`）且设备有 `run` 时出现；数据范围不是 `all` 的设备看到上锁的同一行。
 - 选来源以外的就绪 Harness（`HarnessInfo.history.rebuild`）就是按文字重建，界面写明不是原样恢复。
-- 没有答复时写结果未确认，并用同一 `requestId` 重试；409 `history-already-imported` 直接打开那个会话。
+- 网页和桌面端按标签页、Host 和设备保留一笔接入或重建请求，只保存标识，不保存标题和正文。没有答复时显示「结果未确认」，返回列表或刷新后可用原参数和 `requestId` 重试，也可放弃等待。409 `history-already-imported` 打开已有会话。离开发起页面后，迟到的答复只结算请求，不跳转。
 - 文字重建的会话在第一条消息发出前写明这段文字会一起发给模型服务；之后它在第一条消息里折叠显示（`Message.importContext`，Host 按 `prefixLength` 标注）。
-- **iPhone/iPad** 用同样的条件与请求（判断在 `PhoneHistory`）。列表与预览在正文窗口内读取、不存盘。接入与按文字重建是持久的待确认写入，只用同一请求重试、不自动重放；手机同时只留一个待确认写入。离开预览即关闭它；还有未确认接入引用的预览不关。`history-handle-expired` 说明没有接入，`task-deleted` 说明接入过而会话后来被删除。
+- **iPhone/iPad** 用同样的条件与请求（判断在 `PhoneHistory`）。列表与预览在正文窗口内读取、不存盘。列表最多缓存 8 份、10 分钟，所选来源不可用时不自动换账号。接入与按文字重建是持久的待确认写入，只用同一请求重试、不自动重放。手机同时只留一个待确认写入，核对返回的请求号和会话 ID 后才结束等待。离开预览即关闭它，还有未确认接入引用的预览不关。`history-handle-expired` 说明没有接入，`task-deleted` 说明接入过而会话后来被删除。
 
 **尚未实现。**
 
@@ -1268,7 +1322,7 @@ AGENTS.md「CLI 目录与配置」允许读 CLI 自己的目录，只是尽量�
 
 **草稿目录（开始前）。**
 
-- 新会话优先读同项目、同真实目录身份、同启动指纹下上次真实会话报告的命令目录（`source=previous-session`，含项目扩展命令），未命中或来源对当前设备不可见时回退到该 Harness 定义在私有空目录读取到的自身命令目录（`source=harness`）。项目缓存是数据目录里的 `harness-commands.json`（0600，最多 64 份、2 MiB），定义自身命令随 `acp.json`（`ownCommands`）按 `definitionHash` 保存，均原子写入；空报告有别于未报告。
+- 新会话优先读同项目、同真实目录身份、同启动指纹下上次真实会话报告的命令目录（`source=previous-session`，含项目扩展命令），未命中或来源对当前设备不可见时回退到该 Harness 定义在私有空目录读取到的自身命令目录（`source=harness`）。项目缓存是数据目录里的 `harness-commands.json`（0600，最多 64 份、2 MiB），定义自身命令随 `acp-store/`（`ownCommands`）按 `definitionHash` 保存，均原子写入；空报告有别于未报告。
 - `POST /agents/:id/commands` 只读已保存的缓存与定义级目录，自身从不启动或探测 CLI，也不读 CLI 自有存储；目录只是建议，不授予执行能力，也不给当前结构化调用提供路径。缓存未命中且当前定义尚未核对自身命令时，走统一的 `POST /agents/:id/catalogue` 预取或按需读取。
 - `POST /agents/:id/commands` 接受正常开始会话的选择项，不接受任意 cwd；要 `view`。命中 `previous-session` 时异步查找后复查设备、项目、来源可见性、真实目录与完整启动指纹；新工作树、独立会话文件夹没有现成项目目录，或上次会话已转为私有时，只返回公开的 `source=harness` 目录，不创建目录、不泄露私有会话命令。
 - 响应只有 `commands`、`reportedAt`、`source`（`previous-session` 或 `harness`）与可选的 `skills`、`skillsTruncated`。删除来源、改变启动配置或失去来源权限后不再返回该来源的项目缓存；定义变化后旧的 `harness` 目录作废。
@@ -1377,8 +1431,7 @@ Host 经 `HarnessInfo.extensionSupport` 给出当前适配器能报告的类别�
 | Grok Build 的权限档位菜单 | 1.0.89 的 ACP 不报告模式；`plan` 能设能读回，`auto` 与 always-approve 只能在建会话、载入或恢复时经 `_meta` 设，设了读不回。要做成「重启并恢复会话」的启动设置，运行时还没有为不报告模式的 Harness 合成档位的路径 |
 | Grok Build 的扩展页（`grok inspect --json` 的 MCP、技能、插件与钩子） | 没有接：它不开会话就能列出，但 MCP 的 `target` 可能带令牌，要先定脱敏；没有核对它在人自己的家里的耗时 |
 | Grok Build 记住的回答的内容 | `permission*.toml` 的格式没有文档，只说有没有 |
-| Cursor 的登录状态 | `cursor-agent status --format json` 的输出形状只读过源码，没有运行过，不做 |
-| Cursor 的真实验收 | 权限档位只按文档接线；SDK 路线只用假 SDK 模块测过，从未连过 Cursor |
+| Cursor 的真实验收 | 权限档位只按文档接线；登录状态只用未登录的临时目录与程序源码核对过；SDK 路线只用假 SDK 模块测过，从未连过 Cursor |
 | Cursor SDK 路线的逐次询问 | SDK 没有逐次审批的回调；1.3.1 的类型里有替换工具执行器的 `resourceProviderOptions.override*Executor`，文档没写、接口只按形状给出，不拿来做审批；文件钩子要写 `.cursor/hooks.json`，违反「不修改原 CLI 配置」 |
 | Cursor SDK 路线的 Auto-review 档 | `local.autoReview` 在后端没有分类器时悄悄退回默认行为（文档写明不是安全边界），给不出真实的档位 |
 | 只装 SDK、不装 `cursor-agent` 的 Cursor | SDK 路线仍以 Cursor 预设的定义（`cursor-agent acp`）为入口，启动前的命令检查照旧要找到 `cursor-agent`，虽然这条路线不运行它 |
@@ -1389,11 +1442,12 @@ Host 经 `HarnessInfo.extensionSupport` 给出当前适配器能报告的类别�
 | Cursor SDK 路线只读档里的 Latch MCP 服务器（技能、浏览器、桥） | 只读档不给 `mcp`，否则 MCP 工具不受只读约束 |
 | Claude 适配器路线第一轮前的额度 | 适配器只在每轮模型回答后的限额事件里报告；它的 `/usage` 要开一个 Claude 会话并发提示，Latch 不发。直连线见「Claude 的 Agent SDK 线」 |
 | Codex 按模型的额度桶 | 只显示套餐自己的桶 |
+| Antigravity 额度重置卡（`BankedQuotaReset`） | 仅在交互式 TUI 内提供，`agy acp` 与无头 `/usage` 尚未暴露非交互核销入口 |
 | Cursor、OpenCode、Qwen Code、goose、pi 的额度 | 程序不报告；没有可用的官方接口与凭据，见「DeepSeek Harness 的余额」。OpenCode 2.x 有 `GET /api/experimental/usage/limits`，只覆盖 OpenCode Console/Go 账号，登录后的形状没有核对 |
 | pi 接收 Latch 的 MCP 与技能 | pi 0.99 起内置 MCP，Latch 的私有扩展可用 `pi.registerMcpServer` 只为当前会话登记；需要 0.99 的单独门槛，没有用真实 pi 核对 |
 | OpenCode 删除后的核对 | `DELETE /api/session/:id` 失败时仍不提示；进程不在时为删除起一个服务 |
 | DeepSeek Harness 用 DeepSeek 账号登录时的余额 | 没有文档化的余额接口 |
-| Qwen Code、goose、DeepSeek Harness 的登录状态 | 仍是「未知」：Qwen 的 `qwen/status/workspace/preflight` 与 goose 的 `_goose/unstable/providers/config/status` 都要在 `initialize` 之后发扩展请求，探测现在只做 `initialize` |
+| GitHub Copilot、Qwen Code、goose、DeepSeek Harness 的无会话登录状态查询 | 程序没有独立的不开会话登录状态命令或接口：Copilot 与 Qwen Code 可通过手动「验证登录」（`session/new`）或已运行会话的观察结果更新状态；goose 的 `_goose/unstable/providers/config/status` 与 DeepSeek Harness 尚未接线 |
 | 权限菜单写出这些 CLI 自己的设置 | Qwen 不信任文件夹时设不上的档位与 `permissions.allow` 规则数、goose `permission.yaml` 的总是允许、DeepSeek Harness 被改过的权限预设：读法已查清，菜单尚未接上 |
 | Qwen Code、DeepSeek Harness、goose 接入已有会话 | Qwen 的列出要带每个文件夹的 `cwd`、判忙要读它的 `sessions/<pid>.json`；dsh 没有 `session/load`，要从日志预览再 `session/resume`；goose 加载会写回原会话并启动人的扩展。都没有用真实程序核对 |
 | 进程崩溃后 goose 会话记录里留下的 Latch MCP 条目 | 只在正常停止前拿掉；下次打开按名字替换 |
@@ -1405,3 +1459,7 @@ Host 经 `HarnessInfo.extensionSupport` 给出当前适配器能报告的类别�
 - 默认测试不启动真实 Agent；预设的权限配置经 `presetId` 套用到假 Agent 上测试。
 - 假 Agent 的网关模式（`FAKE_ACP_GATEWAY`）与回放是照各程序的源码与文档写的，不是真实程序的录制：它们不证明真实 CLI 的行为。
 - 「不修改原 CLI 配置」的回归用临时 HOME、项目与假 Agent 核对原配置与 hooks 哨兵文件不变；真实 CLI 的行为要单列证据。
+
+### Agent 专属技能
+
+会话私有的 `latch-skills` 只将 `list_skills`、`read_skill` 标为只读、无外部访问。是否逐次确认由 Harness 的监督配置决定。

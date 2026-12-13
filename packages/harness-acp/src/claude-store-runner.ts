@@ -84,8 +84,9 @@ function block(value: unknown): Json | undefined {
         : undefined
     case 'tool_result': {
       if (typeof value.tool_use_id !== 'string') return undefined
-      const content = Array.isArray(value.content) ? value.content.map(block).filter(item => item !== undefined) : block(value.content)
-      return { type: 'tool_result', tool_use_id: value.tool_use_id, is_error: value.is_error === true, content: content ?? [] }
+      const parts = Array.isArray(value.content) ? value.content : [value.content]
+      const content = parts.map(block).filter(item => item !== undefined)
+      return { type: 'tool_result', tool_use_id: value.tool_use_id, is_error: value.is_error === true, content }
     }
     case 'image':
     case 'document':

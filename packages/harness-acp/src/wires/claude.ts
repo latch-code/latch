@@ -16,7 +16,7 @@ import { EventEmitter } from 'node:events'
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 import { redactKnownSecrets } from '@latch-code/core/node-kit'
-import { clip, TOOL_TEXT_LIMIT, truncateUnits } from '../mapping.ts'
+import { clip, truncateUnits } from '../mapping.ts'
 import { ClaudeStore, type ClaudeSettings } from '../claude-store.ts'
 import { CAPTURE_BYTES } from '../history.ts'
 import { claudeCompactionMetrics, claudeContextBreakdown } from '../context-telemetry.ts'
@@ -32,6 +32,7 @@ import {
   RPC,
   RpcError,
   STEER_METHOD,
+  TOKENS_UPDATE,
   addTurnTokens,
   type TurnTokens,
 } from '../protocol.ts'
@@ -47,6 +48,7 @@ import {
   resultText,
   shellOutput,
   taskPlan,
+  textContent,
   todoPlan,
   toolFacts,
   type TaskList,
@@ -267,7 +269,7 @@ function loginOf(account: unknown): { kind: string; label: string } | undefined 
 /**
  * What Claude's own settings do to a session that Latch cannot see in its approvals, as display-only notes: the rules
  * that let calls through without asking and where each is written, hooks, an organization's policy, and the mode the
- * settings name, which Latch never starts in (it starts every session asking).
+ * settings name, which a session a person starts by hand begins in (`Bridge.cliStartMode`).
  */
 function settingsNotes(settings: ClaudeSettings | undefined): string[] {
   if (!settings) return []
@@ -280,7 +282,7 @@ function settingsNotes(settings: ClaudeSettings | undefined): string[] {
   if (settings.hooks) notes.push('Claude 设置里有 hooks，它们先于 Latch 运行')
   if (settings.managed) notes.push('这台电脑有 Claude 的组织托管设置，优先于你的设置')
   if (settings.startMode && settings.startMode !== 'default')
-    notes.push(`Claude 设置的默认模式是 ${settings.startMode}；Latch 仍从「询问」开始`)
+    notes.push(`Claude 设置的默认模式是 ${settings.startMode}；你亲手开的会话从这一档开始，无人值守的运行从「询问」开始`)
   if (settings.disableBypass) notes.push('Claude 设置禁用了「不再询问」模式')
   if (settings.disableAuto) notes.push('Claude 设置禁用了自动模式')
   return notes
@@ -340,12 +342,21 @@ class Inbox implements AsyncIterable<unknown> {
   }
 }
 
+/** Minimum gap between mid-turn context usage samples on long multi-step turns. */
+const LIVE_CONTEXT_SAMPLE_MS = 15_000
+
 /** The prompt being run, answered once its result came and, after a cancel, once `claude` acknowledged the interrupt. */
 interface Turn {
   uuid: string
   uuids: Set<string>
   pendingSteers?: Set<string>
   usage?: TurnTokens
+  /** Per-assistant-message usage observed mid-turn, deduplicated by message ID so multi-block frames never double-count. */
+  stepUsages?: Map<string, TurnTokens>
+  /** Distinct top-level assistant message IDs seen in this turn, to detect multi-step turns for live context sampling. */
+  assistantSteps?: Set<string>
+  lastContextSampleAt?: number
+  contextSampling?: boolean
   messageId?: string
   resolve(result: unknown): void
   reject(error: Error): void
@@ -807,14 +818,9 @@ export class ClaudeWire implements AgentWire {
    * been idle longer than `cleanupPeriodDays` (30 by default), so a long-idle session says that, instead of starting
    * `claude` to be told it found nothing. A read that fails says nothing either way.
    */
-  private async assertRecord(id: string, cwd: string, settings: ClaudeSettings | undefined): Promise<void> {
-    if (!this.store) return
-    const found = await this.withTimeout(this.store.info(id, cwd), SETTINGS_TIMEOUT_MS).catch(() => undefined)
-    if (found?.exists !== false) return
-    const days = settings?.cleanupPeriodDays ?? 30
-    throw new RpcError(RPC.notFound, 'Session not found', {
-      lostReason: `Claude 的记录里已经没有这个会话（Claude 会删除超过 ${days} 天未用的会话）`,
-    })
+  private readRecord(id: string, cwd: string): Promise<{ exists: boolean } | undefined> {
+    if (!this.store) return Promise.resolve(undefined)
+    return this.withTimeout(this.store.info(id, cwd), SETTINGS_TIMEOUT_MS).catch(() => undefined)
   }
 
   private async open(resume: string | undefined, params: unknown, probe?: Probe): Promise<unknown> {
@@ -823,8 +829,16 @@ export class ClaudeWire implements AgentWire {
     if (this.turn) throw new RpcError(RPC.internal, 'A turn is already running')
     // One `claude` per session: another session's ends first.
     if (this.session) await this.closeSession(this.session)
-    const settings = await this.readSettings(parsed.data.cwd)
-    if (resume) await this.assertRecord(resume, parsed.data.cwd, settings)
+    const [settings, found] = await Promise.all([
+      this.readSettings(parsed.data.cwd),
+      resume ? this.readRecord(resume, parsed.data.cwd) : Promise.resolve(undefined),
+    ])
+    if (resume && found?.exists === false) {
+      const days = settings?.cleanupPeriodDays ?? 30
+      throw new RpcError(RPC.notFound, 'Session not found', {
+        lostReason: `Claude 的记录里已经没有这个会话（Claude 会删除超过 ${days} 天未用的会话）`,
+      })
+    }
     const id = resume ?? randomUUID()
     const inbox = new Inbox()
     const abort = new AbortController()
@@ -1249,9 +1263,11 @@ export class ClaudeWire implements AgentWire {
     const owner = this.ownerOf(session, message.parent_tool_use_id)
     const id = typeof said.id === 'string' ? said.id : undefined
     const seen = id ? session.streamed.get(id) : undefined
+    let sawToolUse = false
     for (const block of blocks) {
       if (!isRecord(block)) continue
       if (block.type === 'tool_use' && typeof block.id === 'string' && typeof block.name === 'string') {
+        sawToolUse = true
         this.reportCall(session, owner, block.id, block.name, block.input)
       } else if (block.type === 'text' && typeof block.text === 'string' && block.text && (!top || !seen?.text)) {
         this.emit(session, owner, {
@@ -1267,6 +1283,66 @@ export class ClaudeWire implements AgentWire {
         })
       }
     }
+    if (top && this.turn) {
+      const turn = this.turn
+      const stepKey = id ?? `step:${(turn.assistantSteps?.size ?? 0) + 1}`
+      const stepUsage = !this.route ? readTurnTokens(said.usage) : undefined
+      if (stepUsage) {
+        turn.stepUsages ??= new Map()
+        const previous = turn.stepUsages.get(stepKey)
+        const changed =
+          !previous
+          || previous.inputTokens !== stepUsage.inputTokens
+          || previous.outputTokens !== stepUsage.outputTokens
+          || previous.cachedReadTokens !== stepUsage.cachedReadTokens
+          || previous.cachedWriteTokens !== stepUsage.cachedWriteTokens
+        if (changed) {
+          turn.stepUsages.set(stepKey, stepUsage)
+          let sum: TurnTokens | undefined
+          for (const entry of turn.stepUsages.values()) sum = addTurnTokens(sum, entry)
+          if (sum) {
+            this.update(session, {
+              sessionUpdate: TOKENS_UPDATE,
+              scope: 'turn',
+              ...sum,
+              ...(turn.messageId ? { turnId: turn.messageId } : {}),
+            })
+          }
+        }
+      }
+      turn.assistantSteps ??= new Set()
+      turn.assistantSteps.add(stepKey)
+      // Sample live context usage periodically once a turn enters multiple steps or tool work, never blocking the stream.
+      if (
+        (sawToolUse || turn.assistantSteps.size >= 2)
+        && !turn.contextSampling
+        && Date.now() - (turn.lastContextSampleAt ?? 0) >= LIVE_CONTEXT_SAMPLE_MS
+      ) {
+        turn.lastContextSampleAt = Date.now()
+        turn.contextSampling = true
+        void this.sampleContextUsage(session, turn).finally(() => {
+          turn.contextSampling = false
+        })
+      }
+    }
+  }
+
+  /** Reads Claude's context window mid-turn without touching cost or blocking stream processing. */
+  private async sampleContextUsage(session: Session, turn: Turn): Promise<void> {
+    if (this.turn !== turn || this.session !== session) return
+    const generation = session.contextGeneration
+    const readNumber = (session.contextReads = (session.contextReads ?? 0) + 1)
+    const sample = await this.withTimeout(session.query.getContextUsage(), CONTEXT_TIMEOUT_MS).catch(() => undefined)
+    if (this.session !== session || readNumber <= (session.contextReported ?? 0)) return
+    const context = generation === session.contextGeneration ? contextUsage.safeParse(sample).data : undefined
+    if (!context) return
+    session.contextReported = readNumber
+    this.update(session, {
+      sessionUpdate: 'usage_update',
+      used: context.totalTokens,
+      _meta: { latchClaudeContext: { turnId: turn.messageId, breakdown: claudeContextBreakdown(sample) } },
+      ...(context.maxTokens ? { size: context.maxTokens } : {}),
+    })
   }
 
   /**
@@ -1311,9 +1387,11 @@ export class ClaudeWire implements AgentWire {
   private onToolResults(session: Session, message: Record<string, unknown>): void {
     const said = isRecord(message.message) ? message.message : {}
     if (!Array.isArray(said.content)) return
-    for (const block of said.content) {
-      if (!isRecord(block) || block.type !== 'tool_result' || typeof block.tool_use_id !== 'string') continue
-      this.onToolResult(session, block, message.tool_use_result)
+    const results = said.content.filter((block): block is Record<string, unknown> => isRecord(block) && block.type === 'tool_result')
+    // The SDK attaches one structured result to the whole message, without a call ID of its own.
+    const output = results.length === 1 ? message.tool_use_result : undefined
+    for (const block of results) {
+      if (typeof block.tool_use_id === 'string') this.onToolResult(session, block, output)
     }
   }
 
@@ -1329,19 +1407,17 @@ export class ClaudeWire implements AgentWire {
     const owner = use?.sessionId ?? session.id
     const said = resultText(block.content)
     let fields: Record<string, unknown> = {}
-    if (failed) {
-      if (said) fields = { content: [{ type: 'content', content: { type: 'text', text: clip(said, TOOL_TEXT_LIMIT) } }] }
-    } else if (use?.name === 'Edit' || use?.name === 'Write') {
+    if (use?.name === 'Bash' || use?.name === 'PowerShell') {
+      const printed = (shellOutput(output) ?? said).trimEnd()
+      let shown = said.trimEnd()
+      if (printed && (!failed || !shown)) shown = failed ? printed : `\`\`\`console\n${printed}\n\`\`\``
+      // The final result replaces the opening description, including when the command printed nothing.
+      fields = { content: shown ? [textContent(redactKnownSecrets(shown))] : [] }
+    } else if (!failed && (use?.name === 'Edit' || use?.name === 'Write')) {
       // What the file looks like now, from Claude's own patch; the result text only confirms it.
       const change = changeFromResult(output)
       if (change) fields = change
-    } else if (use?.name === 'Bash' || use?.name === 'PowerShell') {
-      const shown = (shellOutput(output) ?? said).trimEnd()
-      if (shown)
-        fields = {
-          content: [{ type: 'content', content: { type: 'text', text: clip(`\`\`\`console\n${shown}\n\`\`\``, TOOL_TEXT_LIMIT) } }],
-        }
-    } else if (said) fields = { content: [{ type: 'content', content: { type: 'text', text: clip(said, TOOL_TEXT_LIMIT) } }] }
+    } else if (said) fields = { content: [textContent(said)] }
     this.emit(session, owner, {
       sessionUpdate: 'tool_call_update',
       toolCallId: id,

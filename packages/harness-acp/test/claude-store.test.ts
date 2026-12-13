@@ -58,7 +58,7 @@ async function sessions(f: ClaudeFixture) {
         { type: 'tool_use', id: 'toolu_2', name: 'Bash', input: { command: 'ls', description: 'list' } },
       ]),
     ),
-    l(result(uuidOf(10), uuidOf(9), 'toolu_2', 'boom', true)),
+    l(result(uuidOf(10), uuidOf(9), 'toolu_2', `boom lst1.${'x'.repeat(43)}`, true)),
     l(answer(uuidOf(11), uuidOf(10), 'msg_4', [{ type: 'text', text: 'nice image' }])),
     { type: 'custom-title', customTitle: 'My titled session', sessionId: S1 },
   ])
@@ -115,7 +115,11 @@ describe('Claude store reader (real Agent SDK, a configuration directory of the 
     ])
     expect(updates[0]).toMatchObject({ content: { text: 'see image' } })
     expect(updates[1]).toMatchObject({ toolCallId: 'toolu_2', title: 'ls', kind: 'execute' })
-    expect(updates[2]).toMatchObject({ toolCallId: 'toolu_2', status: 'failed' })
+    expect(updates[2]).toMatchObject({
+      toolCallId: 'toolu_2',
+      status: 'failed',
+      content: [{ content: { type: 'text', text: 'boom [redacted]' } }],
+    })
     expect(updates[3]).toMatchObject({ messageId: 'msg_4', content: { text: 'nice image' } })
   })
 

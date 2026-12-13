@@ -13,7 +13,8 @@ import {
   type TestDevice,
 } from '@latch-code/testkit'
 import { AuditLog } from '../src/audit.ts'
-import { PREVIEW_BYTES, PREVIEW_MESSAGE_BYTES, previewMessages, textSeed } from '../src/history-import.ts'
+import { HistoryReceipts, PREVIEW_BYTES, PREVIEW_MESSAGE_BYTES, previewMessages, textSeed } from '../src/history-import.ts'
+import { HarnessHub } from '../src/hub.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 
 const cleanups: Array<() => Promise<void> | void> = []
@@ -513,6 +514,8 @@ describe('接入已有会话 on the Host', () => {
       body: { projectId: f.projectId, harnessId: 'codex-two' },
     })
     expect(other.rows.find(row => row.title === 'Web build')).toMatchObject({ importedTaskId: result.taskId })
+    expect((await f.owner.request('agents/codex', { method: 'PUT', body: { enabled: false } })).status).toBe(200)
+    expect(await (await importOf(f.owner, body)).json()).toEqual(result)
     const again = await importOf(f.owner, { requestId: randomUUID(), handle: handleOf(other.rows, 'Web build') })
     expect(again.status).toBe(409)
     expect(await again.json()).toMatchObject({ error: 'history-already-imported', taskId: result.taskId })
@@ -664,5 +667,246 @@ describe('deleting an imported session’s original', () => {
     expect(await refused.json()).toMatchObject({ error: 'delete-original-unsupported' })
     // Refused before anything was deleted: the session is still there.
     expect((await f.owner.request(`tasks/${codexTask}`)).status).toBe(200)
+  })
+})
+
+describe('history across devices and restarts', () => {
+  async function addTwin(f: Fixture) {
+    const response = await f.owner.confirmed('agents', {
+      method: 'POST',
+      body: { id: 'codex-two', name: 'Codex Two', presetId: 'codex', command: process.execPath, args: [FAKE_ACP_AGENT], env: f.env },
+    })
+    expect(response.status).toBe(201)
+  }
+
+  async function native(f: Fixture) {
+    const handle = handleOf((await list(f)).rows, 'Web build')
+    return (await f.owner.json<HistoryImportResult>('history/imports', { body: { requestId: randomUUID(), handle } })).taskId
+  }
+
+  function send(f: Fixture, taskId: string, prompt: string, freshContext = false) {
+    return f.owner.request(`tasks/${taskId}/prompt`, {
+      body: { prompt, requestId: randomUUID(), ...(freshContext ? { freshContext } : {}) },
+    })
+  }
+
+  async function loseSession(f: Fixture, taskId: string) {
+    await writeFakeHistory(f.root, [])
+    await writeFile(f.env.FAKE_ACP_STATE, '{}')
+    const refused = await send(f, taskId, 'echo check')
+    expect(await refused.json()).toMatchObject({ error: 'harness-session-lost' })
+  }
+
+  it('keeps the last list of another Harness usable in the same device window', async () => {
+    const f = await fixture()
+    await addTwin(f)
+    const handle = handleOf((await list(f)).rows, 'Web build')
+    await f.owner.json('history/list', { body: { projectId: f.projectId, harnessId: 'codex-two' } })
+    const response = await f.owner.request('history/previews', { body: { handle } })
+    expect(response.status).toBe(201)
+    for (let n = 0; n < 7; n++) await list(f)
+    const evicted = await f.owner.request('history/previews', { body: { handle } })
+    expect(evicted.status).toBe(410)
+    expect(await evicted.json()).toMatchObject({ error: 'history-handle-expired' })
+  })
+
+  it.each(['codex', 'codex-two'])('imports once across two devices that use codex and %s on the same store', async second => {
+    const f = await fixture()
+    if (second !== 'codex') await addTwin(f)
+    const other = await f.t.enroll({ listener: 'unix' })
+    const devices = [f.owner, other]
+    const previews = await Promise.all(
+      devices.map(async (device, index) => {
+        const harnessId = index === 0 ? 'codex' : second
+        const { rows } = await device.json<HistoryList>('history/list', { body: { projectId: f.projectId, harnessId } })
+        return device.json<HistoryPreview>('history/previews', { body: { handle: handleOf(rows, 'Web build') } })
+      }),
+    )
+    const both = await Promise.all(
+      devices.map((device, index) => importOf(device, { requestId: randomUUID(), previewId: previews[index]!.previewId })),
+    )
+    const answers = await Promise.all(both.map(async response => (await response.json()) as { taskId: string }))
+    const { tasks } = await f.owner.json<{ tasks: TaskSummary[] }>('snapshot')
+    expect({
+      status: both.map(r => r.status).sort(),
+      ids: new Set(answers.map(a => a.taskId)).size,
+      count: tasks.filter(s => s.imported).length,
+    }).toEqual({ status: [201, 409], ids: 1, count: 1 })
+  })
+
+  it('reuses the first rebuild of a lost session even with a new request ID', async () => {
+    const f = await fixture()
+    const fromTaskId = await native(f)
+    await loseSession(f, fromTaskId)
+    const rebuild = () => importOf(f.owner, { requestId: randomUUID(), fromTaskId, harnessId: 'fake' })
+    const first = await rebuild()
+    expect(first.status).toBe(201)
+    const { taskId } = (await first.json()) as HistoryImportResult
+    await f.restart()
+    const next = await rebuild()
+    const { tasks } = await f.owner.json<{ tasks: TaskSummary[] }>('snapshot')
+    expect(tasks.filter(t => t.imported?.fromTaskId === fromTaskId)).toHaveLength(1)
+    expect(next.status).toBe(409)
+    expect(await next.json()).toMatchObject({ error: 'history-already-imported', taskId })
+  })
+
+  it('keeps a rebuilt original read-only if the Harness finds the old session again', async () => {
+    const f = await fixture()
+    const fromTaskId = await native(f)
+    const before = await readFile(f.env.FAKE_ACP_HISTORY_FILE, 'utf8')
+    await loseSession(f, fromTaskId)
+    const rebuilt = await importOf(f.owner, { requestId: randomUUID(), fromTaskId, harnessId: 'fake' })
+    expect(rebuilt.status).toBe(201)
+    const { taskId } = (await rebuilt.json()) as HistoryImportResult
+    await writeFile(f.env.FAKE_ACP_HISTORY_FILE, before)
+    const response = await send(f, fromTaskId, 'echo after recovery')
+    expect(response.status).toBe(409)
+    expect(await response.json()).toMatchObject({ error: 'session-read-only' })
+    const queued = await f.owner.request(`tasks/${fromTaskId}/prompt`, {
+      body: { prompt: 'echo queue', requestId: randomUUID(), queue: true },
+    })
+    expect(await queued.json()).toMatchObject({ error: 'session-read-only' })
+    expect(received(await f.log(), 'session/prompt')).toHaveLength(0)
+    expect((await f.owner.confirmed(`tasks/${taskId}`, { method: 'DELETE' })).status).toBeLessThan(300)
+    expect((await send(f, fromTaskId, 'echo after deletion')).status).toBe(200)
+    await expect.poll(async () => received(await f.log(), 'session/prompt').length, SLOW).toBe(1)
+  })
+
+  it('indicates that only 50 of 51 matching rows were returned', async () => {
+    const f = await fixture()
+    await writeFakeHistory(
+      f.root,
+      Array.from({ length: 51 }, (_, i) => ({ sessionId: 'e-' + i, cwd: f.main, title: 'Title ' + i, updates: [] })),
+    )
+    const result = await list(f)
+    expect({ scanned: result.scanned, displayed: result.rows.length, partial: result.truncated, matched: result.matched }).toEqual({
+      scanned: 51,
+      displayed: 50,
+      partial: false,
+      matched: 51,
+    })
+  })
+
+  it('holds at most one preview when two loads overlap on one device', async () => {
+    const f = await fixture()
+    const { rows } = await list(f)
+    const results = await Promise.all(
+      ['Web build', 'Long'].map(title => f.owner.request('history/previews', { body: { handle: handleOf(rows, title) } })),
+    )
+    expect(results.map(r => r.status)).toEqual([201, 201])
+    const events = await f.log()
+    expect(received(events, 'session/load').length - received(events, 'session/close').length).toBe(1)
+  })
+
+  it('rebuilds only the text since the last clear, including in the heading', async () => {
+    const f = await fixture()
+    const fromTaskId = await native(f)
+    expect((await send(f, fromTaskId, 'echo only after reset', true)).status).toBeLessThan(300)
+    const detail = () => f.owner.json<TaskDetail>(`tasks/${fromTaskId}`)
+    await expect.poll(async () => (await detail()).summary.status, SLOW).toBe('idle')
+    await f.restart()
+    expect((await detail()).messages.some(m => m.freshContext && m.text.includes('only after reset'))).toBe(true)
+    await loseSession(f, fromTaskId)
+    const rebuilt = await f.owner.json<HistoryImportResult>('history/imports', {
+      body: { requestId: randomUUID(), fromTaskId, harnessId: 'fake' },
+    })
+    expect((await send(f, rebuilt.taskId, 'echo first in rebuilt')).status).toBeLessThan(300)
+    await expect.poll(async () => received(await f.plainLog(), 'session/prompt').length, SLOW).toBe(1)
+    const sent = JSON.stringify(received(await f.plainLog(), 'session/prompt')[0]!.params)
+    expect(sent).toContain('echo only after reset')
+    expect(sent).toContain('echo first in rebuilt')
+    expect(sent).not.toContain('The bug is in the session check.')
+    expect(sent).not.toContain('Fix the login bug')
+  })
+
+  function failFinalReceipt() {
+    const put = HistoryReceipts.prototype.put
+    vi.spyOn(HistoryReceipts.prototype, 'put').mockImplementation(function (this: HistoryReceipts, r) {
+      if (r.state === 'done') return Promise.reject(new Error('simulated failure'))
+      return put.call(this, r)
+    })
+  }
+
+  it.each(['native', 'text'])('does not recreate a deleted %s import after a failed receipt write', async mode => {
+    const f = await fixture()
+    const body = {
+      requestId: randomUUID(),
+      handle: handleOf((await list(f)).rows, 'Web build'),
+      ...(mode === 'text' ? { harnessId: 'fake' } : {}),
+    }
+    failFinalReceipt()
+    expect((await importOf(f.owner, body)).status).toBeGreaterThanOrEqual(500)
+    vi.restoreAllMocks()
+    const { tasks } = await f.owner.json<{ tasks: TaskSummary[] }>('snapshot')
+    const id = tasks.find(t => t.imported?.mode === mode)!.id
+    expect((await f.owner.confirmed(`tasks/${id}`, { method: 'DELETE' })).status).toBeLessThan(300)
+    await f.restart()
+    const retried = await importOf(f.owner, body)
+    expect(retried.status).toBe(410)
+    expect(await retried.json()).toMatchObject({ error: 'task-deleted' })
+    expect((await f.owner.json<{ tasks: TaskSummary[] }>('snapshot')).tasks).toHaveLength(0)
+    expect(received(await f.log(), 'session/load')).toHaveLength(1)
+  })
+
+  it('never publishes a text start if writing its import marker fails', async () => {
+    const f = await fixture()
+    const body = { requestId: randomUUID(), handle: handleOf((await list(f)).rows, 'Web build'), harnessId: 'fake' }
+    vi.spyOn(HarnessHub.prototype, 'recordImported').mockRejectedValueOnce(new Error('simulated write failure'))
+    expect((await importOf(f.owner, body)).status).toBeGreaterThanOrEqual(500)
+    expect((await f.owner.json<{ tasks: TaskSummary[] }>('snapshot')).tasks).toHaveLength(0)
+    await f.restart()
+    expect((await f.owner.json<{ tasks: TaskSummary[] }>('snapshot')).tasks).toHaveLength(0)
+    expect((await importOf(f.owner, body)).status).toBe(201)
+  })
+
+  it('does not link a failed native start from the list or settle it from a marker alone', async () => {
+    const f = await fixture()
+    const body = { requestId: randomUUID(), handle: handleOf((await list(f)).rows, 'Web build') }
+    vi.spyOn(HarnessHub.prototype, 'adoptExternal').mockRejectedValueOnce(new Error('simulated load failure'))
+    // Even a crash between writing the private marker and undoing it must not turn it into a finished task.
+    vi.spyOn(HarnessHub.prototype, 'forgetImported').mockRejectedValueOnce(new Error('simulated cleanup failure'))
+    expect((await importOf(f.owner, body)).status).toBeGreaterThanOrEqual(500)
+    expect((await list(f)).rows.find(row => row.title === 'Web build')?.importedTaskId).toBeUndefined()
+    expect((await f.owner.request('agents/codex', { method: 'PUT', body: { enabled: false } })).status).toBe(200)
+    await f.restart()
+    expect((await f.owner.request(`history/imports/${body.requestId}`)).status).toBe(202)
+    expect((await importOf(f.owner, body)).status).toBe(503)
+    expect((await f.owner.confirmed('agents/codex', { method: 'PUT', body: { enabled: true } })).status).toBe(200)
+    expect((await list(f)).rows.find(row => row.title === 'Web build')?.importedTaskId).toBeUndefined()
+    expect((await f.owner.request(`history/imports/${body.requestId}`)).status).toBe(202)
+    expect((await importOf(f.owner, body)).status).toBe(201)
+  })
+
+  it.each([
+    ['text', 'GET'],
+    ['text', 'POST'],
+    ['native', 'GET'],
+    ['native', 'POST'],
+  ])('settles a %s import on %s after a restart between recording the task and writing the final receipt', async (mode, method) => {
+    const f = await fixture()
+    const body = {
+      requestId: randomUUID(),
+      handle: handleOf((await list(f)).rows, 'Web build'),
+      ...(mode === 'text' ? { harnessId: 'fake' } : {}),
+    }
+    failFinalReceipt()
+    expect((await importOf(f.owner, body)).status).toBeGreaterThanOrEqual(500)
+    vi.restoreAllMocks()
+    await f.restart()
+    if (method === 'GET') {
+      const receipt = await f.owner.request(`history/imports/${body.requestId}`)
+      expect(receipt.status).toBe(200)
+      expect(await receipt.json()).toMatchObject({ requestId: body.requestId, mode })
+    }
+    const retried = await importOf(f.owner, body)
+    const check = await f.owner.request(`history/imports/${body.requestId}`)
+    const { tasks } = await f.owner.json<{ tasks: TaskSummary[] }>('snapshot')
+    expect({ post: retried.status, receipt: check.status, count: tasks.filter(s => s.imported).length }).toEqual({
+      post: 201,
+      receipt: 200,
+      count: 1,
+    })
+    expect(await check.json()).toEqual(await retried.json())
+    expect(received(await f.log(), 'session/load')).toHaveLength(1)
   })
 })

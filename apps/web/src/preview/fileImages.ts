@@ -1,6 +1,7 @@
 import { isFileMetadata, type FileContext } from '@latch-code/protocol'
 import { api, fileBytes } from '../core/api.ts'
 import { fileContextBody, fileRoute } from './fileContext.ts'
+import { DRAWING_LIMITS } from './diagram-svg.ts'
 
 export type MediaKind = 'image' | 'video' | 'audio'
 
@@ -51,9 +52,38 @@ export function trustedMediaUrl(value: string, here: string): boolean {
     url.protocol === page.protocol
     && url.host === page.host
     && !url.hash
-    && ((/^\/link\/api\/files\/[A-Za-z0-9_-]{22}$/u.test(url.pathname) && (!url.search || /^\?v=[a-f0-9]{32}$/u.test(url.search)))
-      || (/^\/link\/api\/attachments\/[A-Za-z0-9_-]{22}\/content$/u.test(url.pathname) && !url.search))
+    && ((/^\/link\/api\/files\/[A-Za-z0-9_-]{22}$/u.test(url.pathname)
+      && (!url.search
+        || /^\?(?:v=[a-f0-9]{32}(?:&variant=thumb&max=(?:360|960|1600))?|variant=thumb&max=(?:360|960|1600))$/u.test(url.search)))
+      || (/^\/link\/api\/attachments\/[A-Za-z0-9_-]{22}\/content$/u.test(url.pathname)
+        && (!url.search || /^\?variant=thumb&max=(?:360|960|1600)$/u.test(url.search))))
   )
+}
+
+export type ThumbnailMax = 360 | 960 | 1600
+
+/** Minimum byte size or pixel edge where requesting a Host JPEG thumbnail beats transferring the full original. */
+const THUMB_MIN_BYTES = 128 * 1024
+const THUMB_MAX_SOURCE_BYTES = 8 * 1024 * 1024
+const THUMB_MIN_EDGE = 960
+
+/**
+ * Returns a Host thumbnail URL (`?variant=thumb&max=...`) when the picture is large enough to benefit from downscaling
+ * and is not an animated GIF or SVG. Returns `undefined` when the original should be drawn directly.
+ */
+export function thumbnailUrlFor(
+  url: string,
+  meta: { mime?: string; name?: string; size?: number; width?: number; height?: number; max: ThumbnailMax },
+): string | undefined {
+  const mime = meta.mime?.toLowerCase() ?? ''
+  if (mime === 'image/gif' || mime === 'image/svg+xml' || /\.gif$/iu.test(meta.name ?? '')) return undefined
+  if (meta.size !== undefined && meta.size > THUMB_MAX_SOURCE_BYTES) return undefined
+  const largeBytes = meta.size !== undefined && meta.size > THUMB_MIN_BYTES
+  const largePixels = Math.max(meta.width ?? 0, meta.height ?? 0) > THUMB_MIN_EDGE
+  if (!largeBytes && !largePixels) return undefined
+  if (/^\/link\/api\/files\/[A-Za-z0-9_-]{22}\?v=[a-f0-9]{32}$/u.test(url)) return `${url}&variant=thumb&max=${meta.max}`
+  if (/^\/link\/api\/attachments\/[A-Za-z0-9_-]{22}\/content$/u.test(url)) return `${url}?variant=thumb&max=${meta.max}`
+  return undefined
 }
 
 const dimension = (value: number | undefined) => value === undefined || (Number.isFinite(value) && value > 0 && value <= 40_000)
@@ -114,7 +144,8 @@ export function mediaBytes(url: string, here: string, signal?: AbortSignal): Pro
   if (attachment) return fileBytes(attachment[1]!, undefined, undefined, signal, undefined, 'attachment')
   const file = /^\/link\/api\/files\/([A-Za-z0-9_-]{22})$/u.exec(pathname)
   if (!file) return Promise.reject(new Error('media-unavailable'))
-  const version = /^\?v=([a-f0-9]{32})$/u.exec(search)?.[1]
+  const rawVersion = new URLSearchParams(search).get('v')
+  const version = rawVersion && /^[a-f0-9]{32}$/u.test(rawVersion) ? rawVersion : undefined
   return fileBytes(file[1]!, undefined, undefined, signal, version ? `"${version}"` : undefined)
 }
 
@@ -169,4 +200,44 @@ export async function resolveFileImage(scope: string | FileContext, reference: s
   const media = await resolveFileMedia(scope, reference, rootId, signal)
   if (media.kind !== 'image') throw new Error('image-unavailable')
   return { url: media.url, width: media.width!, height: media.height! }
+}
+
+/** An SVG file a reply names, to draw through the same checks as a ```svg fence; never drawn from its handle directly. */
+export interface FileDrawing {
+  url: string
+  name: string
+}
+
+/** Whether a reference's extension says SVG, only to decide whether asking the Host for a drawing is worth it. */
+export const drawingTypeOf = (reference: string): boolean => /\.svg$/iu.test(reference.split(/[\\/]/u).at(-1) ?? '')
+
+/**
+ * The Host's answer for one reference as a drawing: a regular SVG file the Host would preview, that may not hold a
+ * secret, small enough for a drawing's source. Its bytes are read through the same version-bound handle.
+ */
+export function drawingFromAnswer(answer: { status?: string; file?: unknown } | undefined): FileDrawing | undefined {
+  const file = answer?.file
+  if (answer?.status !== 'ok' || !isFileMetadata(file) || file.secret || !file.actions.preview || file.size > file.limit) return undefined
+  if (file.kind !== 'svg' || file.mime !== 'image/svg+xml' || file.size > DRAWING_LIMITS.sourceBytes) return undefined
+  return { url: `/link/api/files/${file.handle}?v=${file.etag.slice(1, -1)}`, name: file.name }
+}
+
+/** Resolve a reference as a drawing through the same session authorization as a clicked file reference, and read its text. */
+export async function resolveFileDrawing(
+  scope: string | FileContext,
+  reference: string,
+  rootId: string | undefined,
+  signal: AbortSignal,
+): Promise<{ source: string; name: string }> {
+  const context: FileContext = typeof scope === 'string' ? { kind: 'session', sessionId: scope } : scope
+  const result = await api<{ files?: Array<{ status?: string; file?: unknown }> }>(fileRoute(context, 'resolve'), {
+    method: 'POST',
+    body: { ...fileContextBody(context), paths: [reference], ...(rootId ? { rootId } : {}) },
+    signal,
+  })
+  const drawing = drawingFromAnswer(result.files?.[0])
+  if (!drawing) throw new Error('drawing-unavailable')
+  const bytes = await mediaBytes(drawing.url, location.href, signal)
+  if (bytes.byteLength > DRAWING_LIMITS.sourceBytes) throw new Error('drawing-unavailable')
+  return { source: new TextDecoder('utf-8', { fatal: true }).decode(bytes), name: drawing.name }
 }

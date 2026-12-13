@@ -1,10 +1,11 @@
 // Codex over its own app-server (`wires/codex.ts`), driven against the fake app-server: no network, no model.
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { chmod, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { setKnownSecrets } from '@latch-code/core/node-kit'
 import { MAX_SESSION_SKILLS_BYTES, readSessionSkills, serviceChoice, type DriverTaskDetail } from '@latch-code/protocol'
 import type {
   Bridge,
@@ -31,13 +32,14 @@ import {
   type AgentRecord,
 } from '../src/index.ts'
 import { CodexTeam, type CodexMemberUpdate } from '../src/wires/codex-team.ts'
-import { CodexWire, codexMcpServer, codexVersion, setCodexStopLimits } from '../src/wires/codex.ts'
+import { CodexWire, codexMcpServer, codexVersion, setCodexStopLimits, webSearchView } from '../src/wires/codex.ts'
 import { codexOptions, gatewayEffortOption } from '../src/codex-models.ts'
 import { configFromOptions } from '../src/mapping.ts'
 import { MCP_STATUS_METHOD } from '../src/protocol.ts'
 import { IMAGE_NOT_MADE, settleToolMessage } from '../src/mapping.ts'
 import { RequestTimeout, setProcessLister } from '../src/wires/process.ts'
 import { cliTree, seedCliFiles } from './helpers/cli-config.ts'
+import { storedState, storedText, writeStoredState } from './helpers/stored.ts'
 
 const FAST: AcpAgentOptions = { cancelGraceMs: 2_000, stopGraceMs: 200, restartDelayMs: 0, requestTimeoutMs: 5_000, log: () => {} }
 const cleanups: Array<() => Promise<void> | void> = []
@@ -181,6 +183,21 @@ const said = (detail: DriverTaskDetail, role: string) =>
 const sent = (log: LogEntry[], method: string) => log.filter(entry => entry.event === 'recv' && entry.method === method)
 
 describe('Codex over its app-server', () => {
+  it('keeps streamed progress, unclassified text and the terminal answer distinct', async () => {
+    const t = await computer()
+    const bridge = await t.open()
+    const sessionId = await start(bridge, t.main, 'reply-phases')
+    const result = await settled(bridge, sessionId)
+    expect(result.messages.filter(row => row.role === 'assistant').map(row => [row.text, row.codexPhase])).toEqual([
+      ['Working', 'commentary'],
+      ['Partial', 'partial_answer'],
+      ['Unclassified', 'unknown'],
+      ['Streamed body', 'unconfirmed'],
+      ['Completion only', 'final_answer'],
+      ['Finished', 'final_answer'],
+    ])
+  })
+
   it.skipIf(process.platform === 'win32')('keeps original CLI configuration out of thread startup, turn changes and recovery', async () => {
     const home = await mkdtemp(join(tmpdir(), 'latch-codex-cli-config-'))
     cleanups.push(() => rm(home, { recursive: true, force: true }))
@@ -242,7 +259,9 @@ describe('Codex over its app-server', () => {
     ])
     expect(sent(trace, 'config/value/write')).toHaveLength(0)
     expect(sent(trace, 'config/batchWrite')).toHaveLength(0)
-    expect((await stat(join(t.root, 'data', 'acp.json'))).mode & 0o777).toBe(0o600)
+    const store = join(t.root, 'data', 'acp-store')
+    for (const file of [join(store, 'index.json'), ...(await readdir(join(store, 'sessions'))).map(name => join(store, 'sessions', name))])
+      expect((await stat(file)).mode & 0o777).toBe(0o600)
     expect(await Promise.all([cliTree(home), cliTree(t.main), cliTree(t.bin)])).toEqual(before)
   })
 
@@ -985,6 +1004,42 @@ describe('Codex over its app-server', () => {
     const other = await plain.open()
     const none = await settled(other, await start(other, plain.main, 'echo hi'))
     expect(none.config?.some(option => option.id === 'service_tier')).toBe(false)
+  })
+
+  it('keeps command exit codes apart from output, retaining streamed output when the final text is empty', async () => {
+    const fixture = await computer()
+    const bridge = await fixture.open()
+    const session = await start(bridge, fixture.main, 'shell-results')
+    const rows = (detail: Pick<DriverTaskDetail, 'messages'>) =>
+      detail.messages.filter(row => row.role === 'tool').map(row => [row.tool?.title, row.state, row.tool?.exitCode, row.tool?.output])
+    const expected = [
+      ['check-stream', 'failed', 7, 'detailed failure'],
+      ['early-output', 'failed', 10, 'before start'],
+      ['missing-start', 'failed', 11, 'before end'],
+      ['check-silent', 'failed', 2, undefined],
+      ['check-ok', 'completed', 0, undefined],
+      ['check-complete', 'completed', 0, 'complete output [redacted]'],
+    ]
+    const detail = await settled(bridge, session)
+    expect(rows(detail)).toEqual(expected)
+    for (const row of detail.messages.filter(row => row.role === 'tool')) {
+      expect(row.tool?.kind).toBe('execute')
+      expect(JSON.parse(row.tool!.input!).command).toBe(row.tool?.title)
+    }
+    await bridge.close()
+    const reopened = await fixture.open()
+    expect(rows(await reopened.detail(session))).toEqual(expected)
+    const listed = await reopened.listExternalSessions!()
+    const replay = await reopened.loadExternalSession!({
+      agentSessionId: listed.sessions[0]!.agentSessionId,
+      cwd: fixture.main,
+      workspaceId: 'proj',
+      folders: [{ id: 'app', path: fixture.main }],
+    })
+    // The native thread never stored the streamed-only diagnostic. Import can only show its recorded exit code.
+    expect(rows(replay)).toEqual(
+      expected.map(([title, state, code, output]) => [title, state, code, title === 'check-complete' ? output : undefined]),
+    )
   })
 
   it("carries Codex's own classification of a command only when it classified every part of it", async () => {
@@ -2060,9 +2115,13 @@ describe('Codex over its app-server', () => {
   it.each(['completed', 'cancelled'] as const)(
     'holds the same native Team run when the root finishes and a member is later %s',
     async result => {
+      const sample = 'synthetic-member-report-secret'
+      setKnownSecrets('codex-member-output-test', [sample])
+      cleanups.push(() => setKnownSecrets('codex-member-output-test', []))
       const t = await computer(
         {
           FAKE_CODEX_TEAM_BACKGROUND_MS: result === 'cancelled' ? '5000' : '1800',
+          FAKE_CODEX_MEMBER_OUTPUT: sample,
           ...(result === 'cancelled' ? { FAKE_CODEX_TEAM_BACKGROUND_COMMAND: '1', FAKE_CODEX_TEAM_NESTED: '1' } : {}),
         },
         [],
@@ -2088,6 +2147,10 @@ describe('Codex over its app-server', () => {
       expect(said(refused, 'system')).toContain('同时运行的 Codex 会话过多')
       expect(member(await bridge.detail(id))?.status).toBe('running')
       if (result === 'cancelled') {
+        for (const title of ['Cedar', 'Maple']) {
+          const subagent = rootDone.messages.find(message => message.subagent?.title === title)?.subagent
+          expect(subagent?.steps.find(step => step.role === 'tool')?.tool?.output).toBe(`${title} [redacted]`)
+        }
         const cancellation = bridge.cancel(id, { runId: rootDone.summary.runId! })
         await vi.waitFor(async () => expect((await t.log()).some(entry => entry.event === 'background-member-interrupted')).toBe(true))
         expect((await bridge.detail(id)).summary.status).toBe('running')
@@ -2223,7 +2286,7 @@ describe('Codex over its app-server', () => {
         state: call.decision === 'allow' ? 'completed' : 'failed',
       })
     await bridge.close()
-    const saved = await readFile(join(t.root, 'data', 'acp.json'), 'utf8')
+    const saved = await storedText(join(t.root, 'data'))
     noInput(saved)
     expect(saved).toContain('17 个字符')
   })
@@ -2521,6 +2584,71 @@ describe('Codex over its app-server', () => {
     expect(sent(log, 'thread/read')[0]!.params).toMatchObject({ includeTurns: true })
   })
 
+  it('reports an active writer during a Codex preview as busy without retrying the thread', async () => {
+    const t = await computer({ FAKE_CODEX_RESUME_ERROR: 'thread-store conflict: thread th1 already has an active writer' })
+    const bridge = await t.open()
+    await writeFile(
+      join(t.root, 'threads.json'),
+      JSON.stringify({ th1: { id: 'th1', cwd: t.main, model: 'gpt-fake', turns: [], updatedAt: 10 } }),
+    )
+    await expect(
+      bridge.loadExternalSession!({
+        agentSessionId: 'th1',
+        cwd: t.main,
+        workspaceId: 'proj',
+        folders: [{ id: 'app', path: t.main }],
+      }),
+    ).rejects.toMatchObject({ status: 409, code: 'history-session-busy' })
+    expect(sent(await t.log(), 'thread/resume')).toHaveLength(1)
+  })
+
+  it('keeps consecutive user messages distinct when Codex has no reply for an interrupted turn', async () => {
+    const t = await computer()
+    const bridge = await t.open()
+    const user = (text: string, id?: string) => ({ type: 'userMessage', id, content: [{ type: 'text', text }] })
+    const turns = [
+      { id: 'one', status: 'interrupted', items: [user('first question', 'a')] },
+      { id: 'two', status: 'interrupted', items: [user('second question', 'b')] },
+      { id: 'three', status: 'completed', items: [user('third question'), { id: 'z', type: 'agentMessage', text: 'answer' }] },
+    ]
+    await writeFile(
+      join(t.root, 'threads.json'),
+      JSON.stringify({ th1: { id: 'th1', cwd: t.main, model: 'gpt-fake', turns, updatedAt: 10 } }),
+    )
+    const load = await bridge.loadExternalSession!({
+      agentSessionId: 'th1',
+      cwd: t.main,
+      workspaceId: 'proj',
+      folders: [{ id: 'app', path: t.main }],
+    })
+    expect(load.turns).toBe(3)
+    expect(load.messages.map(message => message.text)).toEqual(['first question', 'second question', 'third question', 'answer'])
+  })
+
+  it('merges both sources before the 500-session cutoff and reads only the pages it needs', async () => {
+    const t = await computer()
+    const bridge = await t.open()
+    const threads = Object.fromEntries(
+      ['cli', 'exec'].flatMap(source =>
+        Array.from({ length: 300 }, (_, index) => {
+          const id = source + index
+          const updatedAt = (source === 'cli' ? 2000 : 1000) - index
+          return [id, { id, cwd: t.main, model: 'gpt-fake', source, updatedAt, turns: [] }]
+        }),
+      ),
+    )
+    await writeFile(join(t.root, 'threads.json'), JSON.stringify(threads))
+    const listed = await bridge.listExternalSessions!()
+    expect(listed.truncated).toBe(true)
+    expect(listed.sessions.map(row => row.agentSessionId)).toEqual([
+      ...Array.from({ length: 300 }, (_, i) => 'cli' + i),
+      ...Array.from({ length: 200 }, (_, i) => 'exec' + i),
+    ])
+    const queries = sent(await t.log(), 'thread/list')
+    expect(queries.filter(query => query.params?.sourceKinds)).toHaveLength(4)
+    expect(queries).toHaveLength(10)
+  })
+
   it('lists `codex exec` runs with the rest, once each, newest update first, and pages both queries', async () => {
     const exec = (id: string, updatedAt: number) => ({
       id,
@@ -2538,7 +2666,7 @@ describe('Codex over its app-server', () => {
     await settled(bridge, await start(bridge, t.main, 'echo terminal'))
     const listed = await bridge.listExternalSessions!()
     expect(listed.sessions.map(row => row.agentSessionId)).toEqual(['exec-new', expect.stringMatching(/^thread-/u), 'exec-old'])
-    // Sixty `exec` runs: two pages, the cursor carrying where each query goes on.
+    // Sixty exec runs on two pages. A repeated ID on the second page cannot displace its newer copy.
     const wire = CodexWire.spawn(
       {
         command: process.execPath,
@@ -2546,7 +2674,10 @@ describe('Codex over its app-server', () => {
         cwd: t.root,
         env: {
           PATH: process.env.PATH ?? '',
-          FAKE_CODEX_EXEC_THREADS: JSON.stringify(Array.from({ length: 60 }, (_, index) => exec(`e${index}`, index + 10))),
+          FAKE_CODEX_EXEC_THREADS: JSON.stringify([
+            exec('e59', 1),
+            ...Array.from({ length: 60 }, (_, index) => exec(`e${index}`, index + 10)),
+          ]),
         },
         maxLineBytes: 1 << 20,
         redact: text => text,
@@ -2563,6 +2694,7 @@ describe('Codex over its app-server', () => {
     const second = (await wire.request('session/list', { cursor: first.nextCursor }, 5_000)) as { sessions: unknown[]; nextCursor?: string }
     expect(second.sessions).toHaveLength(10)
     expect(second.nextCursor).toBeUndefined()
+    await expect(wire.request('session/list', { cursor: first.nextCursor }, 5_000)).rejects.toThrow('Invalid cursor')
     await expect(wire.request('session/list', { cursor: 'not-ours' }, 5_000)).rejects.toThrow('Invalid cursor')
   })
 
@@ -2801,13 +2933,13 @@ describe('Codex over its app-server', () => {
       all[two] = { ...all[one], id: two, forkedFrom: one }
       all[three] = { ...all[one], id: three, forkedFrom: two }
       await writeFile(join(t.root, 'threads.json'), JSON.stringify(all))
-      const state = JSON.parse(await readFile(join(t.root, 'data', 'acp.json'), 'utf8')) as {
+      const state = (await storedState(join(t.root, 'data'))) as {
         tasks: Record<string, { acp: Record<string, unknown> }>
       }
       await bridge.close()
       state.tasks[id]!.acp.earlierSessionIds = [one, two]
       state.tasks[id]!.acp.acpSessionId = three
-      await writeFile(join(t.root, 'data', 'acp.json'), JSON.stringify(state))
+      await writeStoredState(join(t.root, 'data'), state)
       const reopened = await t.open()
       await reopened.remove!(id)
       await vi.waitFor(async () => expect(deleted(await t.log())).toEqual([three, two, one]), { timeout: 5_000, interval: 20 })
@@ -2820,10 +2952,10 @@ describe('Codex over its app-server', () => {
       const id = await start(bridge, t.main, 'echo one')
       await settled(bridge, id)
       await bridge.close()
-      const file = join(t.root, 'data', 'acp.json')
-      const state = JSON.parse(await readFile(file, 'utf8')) as { tasks: Record<string, { acp: Record<string, unknown> }> }
+      const data = join(t.root, 'data')
+      const state = (await storedState(data)) as { tasks: Record<string, { acp: Record<string, unknown> }> }
       state.tasks[id]!.acp.deletable = false
-      await writeFile(file, JSON.stringify(state))
+      await writeStoredState(data, state)
       const reopened = await t.open()
       const [thread] = await threadsOf(t)
       await reopened.remove!(id)
@@ -3051,6 +3183,44 @@ describe('Codex over its app-server', () => {
       // A leading `-` would read as one of Codex's own options.
       expect(codexMcpServer('-h', 'needs-login').login).toBeUndefined()
       expect(codexMcpServer('--help', 'needs-login').login).toBeUndefined()
+    })
+
+    it('populates title, rawInput and output for Codex webSearch items instead of empty parameters/output', () => {
+      // At item/started Codex often reports empty query and null action.
+      const started = webSearchView({ type: 'webSearch', id: 'ws_1', query: '', action: null }, false)
+      expect(started).toEqual({ title: 'search' })
+
+      // At item/completed Codex reports queries / open_page / find_in_page and optional structured results.
+      const searched = webSearchView(
+        {
+          type: 'webSearch',
+          id: 'ws_1',
+          query: 'Latch 版本说明',
+          action: { type: 'search', query: 'Latch 版本说明', queries: ['Latch', 'Latch 版本说明'] },
+        },
+        true,
+      )
+      expect(searched.title).toBe('search Latch 版本说明')
+      expect(searched.rawInput).toEqual({
+        query: 'Latch 版本说明',
+        queries: ['Latch', 'Latch 版本说明'],
+      })
+      expect(searched.output).toContain('Latch')
+
+      const withResults = webSearchView(
+        {
+          type: 'webSearch',
+          id: 'ws_2',
+          query: 'Latch release',
+          action: { type: 'open_page', url: 'https://example.com/news' },
+          results: [{ title: 'Release Notes', url: 'https://example.com/news', snippet: 'Version 1.0 shipped.' }],
+        },
+        true,
+      )
+      expect(withResults.title).toBe('open https://example.com/news')
+      expect(withResults.rawInput).toMatchObject({ query: 'Latch release', url: 'https://example.com/news' })
+      expect(withResults.output).toContain('Release Notes')
+      expect(withResults.output).toContain('https://example.com/news')
     })
 
     it('gives the whole read one deadline, not one per page', async () => {

@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createRuntime, createSnapshotStore, PluginRegistry } from '@latch-code/core'
 import type { HarnessPlugin, ModelMessage, SkillDefinition } from '@latch-code/sdk'
+import { storedRuntimeText } from './helpers/snapshot.ts'
 
 const cleanups: Array<() => Promise<void>> = []
 afterEach(async () => {
@@ -89,7 +90,7 @@ describe('package skills in Standard runs', () => {
     await vi.waitFor(async () => expect((await restored.detail(sessionId)).summary.status).toBe('idle'))
     expect(seen[2]?.filter(message => message.role === 'system')).toHaveLength(1)
     expect((await restored.detail(sessionId)).summary.skills).toBeUndefined()
-    expect(await readFile(join(path, 'runtime.json'), 'utf8')).not.toContain('Second instructions')
+    expect(await storedRuntimeText(path)).not.toContain('Second instructions')
   })
 
   it('rejects duplicate skill IDs atomically', async () => {

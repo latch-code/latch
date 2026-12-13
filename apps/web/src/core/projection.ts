@@ -1,43 +1,146 @@
-import type { AppSnapshot, TaskDetail, TaskStateEvent } from '@latch-code/protocol'
+import {
+  emptyHistoryFacts,
+  type AppSnapshot,
+  type Message,
+  type TaskDetail,
+  type TaskHistoryPage,
+  type TaskStateEvent,
+  type TaskSummary,
+} from '@latch-code/protocol'
+import { structuralShare } from './structuralShare.ts'
 
 export interface ProjectionTicket {
   generation: number
   sessionId: string | null
 }
 
+/** What a read ahead of its selection began under: a result is kept only if neither changed meanwhile. */
+export interface AheadTicket {
+  authority: number
+  instanceId: string | null
+}
+
 type DetailSource = 'http' | 'stream'
 type ReadDetail = { detail: TaskDetail; source: DetailSource }
-const RECENT_DETAILS = 8
-const RECENT_DETAIL_BUDGET = 4 * 1024 * 1024
-const MAX_DETAIL_SLOTS = 20_000
+/** A change the stream named for a row before the newest page's start: applied to an older page held, if it matches. */
+export type OutsideUpdate = { index: number; message: Message }
 
-/** Estimate retained text and structure without serializing the full history or traversing unbounded tool payloads. */
-function detailCost(detail: TaskDetail): number {
-  const pending: unknown[] = [detail]
+/** The page boundary and row identities must agree even for a temporary display of previously read rows. */
+export function joinHistoryRows(
+  held: Pick<TaskDetail, 'messages' | 'history'>,
+  incoming: Pick<TaskDetail, 'messages' | 'history'>,
+  outside: readonly OutsideUpdate[] = [],
+): Message[] | undefined {
+  const from = held.history?.start ?? 0
+  const { history, messages } = incoming
+  if (!history) return
+  const count = history.start - from
+  if (count <= 0 || count > held.messages.length || held.messages[count - 1]!.id !== history.previousId) return
+  const prefix = held.messages.slice(0, count)
+  for (const { index, message } of outside) {
+    const at = index - from
+    if (at >= 0 && at < count && prefix[at].id === message.id) prefix[at] = message
+  }
+  const joined = prefix.concat(messages)
+  if (new Set(joined.map(message => message.id)).size === joined.length) return joined
+}
+
+export const RECENT_DETAILS = 24
+export const RECENT_DETAIL_BUDGET = 64 * 1024 * 1024
+export const MAX_SINGLE_DETAIL_COST = 32 * 1024 * 1024
+export const MAX_DETAIL_SLOTS = 500_000
+export const AHEAD_LIMIT = 8
+
+const messageCostCache = new WeakMap<object, { cost: number; slots: number }>()
+
+function measureValue(root: unknown, maxCost: number, maxSlots: number): { cost: number; slots: number } {
+  const pending: unknown[] = [root]
   let cost = 0
   let slots = 0
   while (pending.length > 0) {
     const value = pending.pop()
-    if (typeof value === 'string') cost += value.length * 2
+    if (typeof value === 'string') {
+      cost += value.length * 2
+      if (cost > maxCost) return { cost: Infinity, slots }
+      continue
+    }
     if (value && typeof value === 'object') {
       cost += 32
       if (Array.isArray(value)) {
-        slots += value.length
-        cost += value.length * 16
-        if (slots > MAX_DETAIL_SLOTS || cost > RECENT_DETAIL_BUDGET) return Infinity
-        for (const item of value) pending.push(item)
+        const length = value.length
+        slots += length
+        cost += length * 16
+        if (slots > maxSlots || cost > maxCost) return { cost: Infinity, slots }
+        for (let index = 0; index < length; index++) {
+          const item = value[index]
+          if (typeof item === 'string') {
+            cost += item.length * 2
+            if (cost > maxCost) return { cost: Infinity, slots }
+          } else if (item && typeof item === 'object') {
+            pending.push(item)
+          }
+        }
       } else {
-        for (const key in value) {
-          if (!Object.hasOwn(value, key)) continue
+        const record = value as Record<string, unknown>
+        for (const key in record) {
+          if (!Object.hasOwn(record, key)) continue
           slots++
           cost += key.length * 2 + 16
-          if (slots > MAX_DETAIL_SLOTS || cost > RECENT_DETAIL_BUDGET) return Infinity
-          const entry: unknown = Reflect.get(value, key)
-          pending.push(entry)
+          if (slots > maxSlots || cost > maxCost) return { cost: Infinity, slots }
+          const entry = record[key]
+          if (typeof entry === 'string') {
+            cost += entry.length * 2
+            if (cost > maxCost) return { cost: Infinity, slots }
+          } else if (entry && typeof entry === 'object') {
+            pending.push(entry)
+          }
         }
       }
     }
-    if (cost > RECENT_DETAIL_BUDGET) return Infinity
+  }
+  return { cost, slots }
+}
+
+/** Estimate retained text and structure without serializing the full history or traversing unbounded tool payloads. */
+function detailCost(detail: TaskDetail): number {
+  let cost = 32
+  let slots = 0
+  const record = detail as unknown as Record<string, unknown>
+  for (const key in record) {
+    if (!Object.hasOwn(record, key)) continue
+    slots++
+    cost += key.length * 2 + 16
+    if (slots > MAX_DETAIL_SLOTS || cost > MAX_SINGLE_DETAIL_COST) return Infinity
+    if (key === 'messages' && Array.isArray(record.messages)) {
+      const messages = record.messages as unknown[]
+      cost += 32 + messages.length * 16
+      slots += messages.length
+      if (slots > MAX_DETAIL_SLOTS || cost > MAX_SINGLE_DETAIL_COST) return Infinity
+      for (let i = 0; i < messages.length; i++) {
+        const msg = messages[i]
+        if (!msg || typeof msg !== 'object') continue
+        const state = (msg as { state?: unknown }).state
+        let measured = state !== 'streaming' ? messageCostCache.get(msg) : undefined
+        if (!measured) {
+          measured = measureValue(msg, MAX_SINGLE_DETAIL_COST, MAX_DETAIL_SLOTS)
+          if (state !== 'streaming') messageCostCache.set(msg, measured)
+        }
+        cost += measured.cost
+        slots += measured.slots
+        if (slots > MAX_DETAIL_SLOTS || cost > MAX_SINGLE_DETAIL_COST) return Infinity
+      }
+      continue
+    }
+    const entry = record[key]
+    if (typeof entry === 'string') {
+      cost += entry.length * 2
+      if (cost > MAX_SINGLE_DETAIL_COST) return Infinity
+    } else if (entry && typeof entry === 'object') {
+      const measured = measureValue(entry, MAX_SINGLE_DETAIL_COST - cost, MAX_DETAIL_SLOTS - slots)
+      cost += measured.cost
+      slots += measured.slots
+      if (slots > MAX_DETAIL_SLOTS || cost > MAX_SINGLE_DETAIL_COST) return Infinity
+    }
   }
   return cost
 }
@@ -48,8 +151,30 @@ export class ProjectionGuard {
   private revision = -1
   private sourcePriority = 0
   private displayed: ReadDetail | null = null
+  /** The last join of older rows held with a newer page, so a frame that changes only text keeps the same rows. */
+  private joined: { incoming: readonly Message[]; count: number; messages: Message[] } | null = null
+  /** The next paged detail replaces what is held instead of joining it: the older rows may no longer be the session's. */
+  private distrust = false
+  /**
+   * What the open session's admitted details told of changes to rows before what they hold, for an older page read
+   * meanwhile: the newest `history.earlierSince`, and the rows the stream changed before what is held, at their revision.
+   * A page read at an older revision than a change it covers is refused, and read again.
+   */
+  private rewrittenSince = -1
+  private rewrittenRows: Array<{ index: number; revision: number }> = []
+  /** The IDs of the rows shown, kept while the same rows are, so each page read checks only its own rows. */
+  private heldIds: { messages: readonly Message[]; ids: Set<string> } | null = null
   private readonly recent = new Map<string, ReadDetail & { cost: number }>()
   private recentCost = 0
+  /**
+   * Details read ahead before they are opened (pointer hover/press on sidebar rows). They share the recent details'
+   * budget in bounded LRU order, never displace an opened session, and are evicted first when opened sessions need room.
+   */
+  private readonly ahead = new Map<string, ReadDetail & { cost: number }>()
+  private aheadCost = 0
+  /** Last HTTP content ETag per session under the current authority, for conditional `GET /tasks/:id` (`304`). */
+  private readonly etags = new Map<string, string>()
+  private authority = 0
   instanceId: string | null = null
   sessionId: string | null = null
 
@@ -59,17 +184,29 @@ export class ProjectionGuard {
   current(ticket: ProjectionTicket): boolean {
     return ticket.generation === this.generation && ticket.sessionId === this.sessionId
   }
+  currentAhead(ticket: AheadTicket): boolean {
+    return ticket.authority === this.authority && ticket.instanceId !== null && ticket.instanceId === this.instanceId
+  }
   private reset(): void {
     this.generation++
     this.revision = -1
     this.sourcePriority = 0
     this.displayed = null
+    this.joined = null
+    this.distrust = false
+    this.rewrittenSince = -1
+    this.rewrittenRows = []
+    this.heldIds = null
   }
   /** A change of authority (or sign-out) also invalidates every cached detail. */
   invalidate(): void {
     this.reset()
     this.recent.clear()
     this.recentCost = 0
+    this.ahead.clear()
+    this.aheadCost = 0
+    this.etags.clear()
+    this.authority++
   }
   bind(instanceId: string | null): void {
     if (this.instanceId === instanceId) return
@@ -79,14 +216,17 @@ export class ProjectionGuard {
   select(sessionId: string | null, warm = false): TaskDetail | null {
     if (this.sessionId === sessionId) return null
     const previous = this.displayed
-    const saved = warm && sessionId !== null ? this.recent.get(sessionId) : undefined
+    const aheadOf = sessionId !== null ? (this.ahead.get(sessionId) ?? null) : null
+    if (aheadOf && sessionId !== null) this.dropAhead(sessionId)
+    const saved = warm && sessionId !== null ? (this.recent.get(sessionId) ?? aheadOf ?? undefined) : undefined
     if (saved) this.dropRecent(saved.detail.summary.id)
     this.sessionId = sessionId
     this.reset()
     // Once per switch, never on a text delta: the detail in use can be larger than the warm cache.
     if (previous) {
       const cost = detailCost(previous.detail)
-      if (cost <= RECENT_DETAIL_BUDGET) {
+      if (cost <= MAX_SINGLE_DETAIL_COST && cost <= RECENT_DETAIL_BUDGET) {
+        this.dropAhead(previous.detail.summary.id)
         this.recent.set(previous.detail.summary.id, { ...previous, cost })
         this.recentCost += cost
         this.trimRecent(RECENT_DETAILS)
@@ -99,11 +239,71 @@ export class ProjectionGuard {
     if (entry) this.recentCost -= entry.cost
     this.recent.delete(sessionId)
   }
+  private dropAhead(sessionId: string): void {
+    const entry = this.ahead.get(sessionId)
+    if (entry) this.aheadCost -= entry.cost
+    this.ahead.delete(sessionId)
+  }
+  private trimAhead(): void {
+    while (this.ahead.size > AHEAD_LIMIT || (this.ahead.size > 0 && this.recentCost + this.aheadCost > RECENT_DETAIL_BUDGET))
+      this.dropAhead(this.ahead.keys().next().value!)
+  }
   private trimRecent(count: number): void {
     while (this.recent.size > count || this.recentCost > RECENT_DETAIL_BUDGET) this.dropRecent(this.recent.keys().next().value!)
+    for (const id of [...this.ahead.keys()]) {
+      if (this.recent.has(id)) this.dropAhead(id)
+    }
+    this.trimAhead()
+  }
+  /** Whether a read ahead of `sessionId` could add anything: it is neither open nor already held. */
+  wantsAhead(sessionId: string): boolean {
+    return sessionId !== this.sessionId && !this.recent.has(sessionId) && !this.ahead.has(sessionId)
+  }
+  aheadTicket(): AheadTicket {
+    return { authority: this.authority, instanceId: this.instanceId }
+  }
+  /**
+   * Keeps a detail read ahead of its selection, in bounded LRU order. Refused when this page's authority or Host
+   * changed since the read began, when the session was opened meanwhile, or when it does not fit beside the recent
+   * details.
+   */
+  keepAhead(ticket: AheadTicket, detail: TaskDetail): boolean {
+    const id = detail.summary.id
+    if (!this.currentAhead(ticket)) return false
+    if (detail.sync?.instanceId !== this.instanceId || id === this.sessionId || this.recent.has(id)) return false
+    const cost = detailCost(detail)
+    if (cost > MAX_SINGLE_DETAIL_COST || this.recentCost + cost > RECENT_DETAIL_BUDGET) return false
+    this.dropAhead(id)
+    this.ahead.set(id, { detail, source: 'http', cost })
+    this.aheadCost += cost
+    this.trimAhead()
+    return this.ahead.has(id)
+  }
+  /** Returns the currently held detail and ETag for `sessionId` (if any) so `GET /tasks/:id` can revalidate with 304. */
+  conditionalOf(sessionId: string): { detail: TaskDetail; etag: string } | undefined {
+    const etag = this.etags.get(sessionId)
+    if (!etag) return undefined
+    const detail =
+      this.displayed?.detail.summary.id === sessionId
+        ? this.displayed.detail
+        : (this.recent.get(sessionId)?.detail ?? this.ahead.get(sessionId)?.detail)
+    return detail ? { detail, etag } : undefined
+  }
+  /** Records the Host's content ETag for `sessionId` under the current authority. */
+  rememberEtag(sessionId: string, etag: string | undefined): void {
+    if (!etag) return
+    this.etags.delete(sessionId)
+    this.etags.set(sessionId, etag)
+    while (this.etags.size > (RECENT_DETAILS + AHEAD_LIMIT) * 2) {
+      const oldest = this.etags.keys().next().value
+      if (oldest === undefined) break
+      this.etags.delete(oldest)
+    }
   }
   forget(sessionId: string): void {
+    this.dropAhead(sessionId)
     this.dropRecent(sessionId)
+    this.etags.delete(sessionId)
     if (this.sessionId === sessionId) this.reset()
   }
   /** A complete, current listing can end the selected detail's visibility. Return its ID for the view to close. */
@@ -116,27 +316,160 @@ export class ProjectionGuard {
       // The snapshot request may have started before the session's first streamed detail.
       if (listed.has(id) || (detail.sync?.revision ?? -1) > snapshot.revision) continue
       this.dropRecent(id)
+      this.etags.delete(id)
+    }
+    for (const [id, { detail }] of [...this.ahead]) {
+      if (listed.has(id) || (detail.sync?.revision ?? -1) > snapshot.revision) continue
+      this.dropAhead(id)
+      this.etags.delete(id)
     }
     if (current === null || !selected || listed.has(current) || (selected.detail.sync?.revision ?? -1) > snapshot.revision) return null
     this.sessionId = null
+    this.etags.delete(current)
     this.reset()
     return current
   }
   accept(ticket: ProjectionTicket, detail: TaskDetail, source: DetailSource = 'http'): boolean {
-    if (!this.current(ticket) || detail.summary.id !== this.sessionId) return false
+    return this.admit(ticket, detail, source) !== undefined
+  }
+  /**
+   * `accept`, returning what is now shown: a newer page of history joined after the older rows already held
+   * (docs/STREAMING.md#分段读取历史), or `detail` itself.
+   */
+  admit(
+    ticket: ProjectionTicket,
+    detail: TaskDetail,
+    source: DetailSource = 'http',
+    outside: readonly OutsideUpdate[] = [],
+    continuous = false,
+  ): TaskDetail | undefined {
+    if (!this.current(ticket) || detail.summary.id !== this.sessionId) return
+    const before = this.revision
     if (detail.sync) {
-      if (detail.sync.instanceId !== this.instanceId || detail.sync.revision < this.revision) return false
+      if (detail.sync.instanceId !== this.instanceId || detail.sync.revision < this.revision) return
       const priority = source === 'stream' ? 2 : 1
       // At the same revision, a streamed slice supersedes HTTP; delayed HTTP
       // and duplicate stream frames cannot undo the already accepted slice.
-      if (detail.sync.revision === this.revision && priority <= this.sourcePriority) return false
+      if (detail.sync.revision === this.revision && priority <= this.sourcePriority) return
       this.revision = detail.sync.revision
       this.sourcePriority = priority
-    } else if (this.revision >= 0) return false
+    } else if (this.revision >= 0) return
+    this.noteRewrites(detail, outside)
+    const shown = this.join(detail, outside, continuous ? undefined : before)
     this.dropRecent(detail.summary.id)
-    this.displayed = { detail, source }
+    this.displayed = { detail: shown, source }
     this.trimRecent(RECENT_DETAILS - 1)
-    return true
+    return shown
+  }
+  private noteRewrites(detail: TaskDetail, outside: readonly OutsideUpdate[]): void {
+    const since = detail.history?.earlierSince
+    if (since !== undefined && since > this.rewrittenSince) this.rewrittenSince = since
+    const revision = detail.sync?.revision
+    if (revision === undefined) return
+    for (const { index } of outside) this.rewrittenRows.push({ index, revision })
+    // Kept bounded: the oldest are folded into `rewrittenSince`, which covers every row.
+    if (this.rewrittenRows.length > 256) {
+      for (const row of this.rewrittenRows.splice(0, this.rewrittenRows.length - 256))
+        this.rewrittenSince = Math.max(this.rewrittenSince, row.revision)
+    }
+  }
+  /**
+   * The older rows held kept before a page that starts later, when it still joins on where they end. A detail that is not
+   * a continuous frame of the stream (`before` given: the revision they were held at) keeps them only when the Host tells
+   * that none of them changed after it: a reconnect or a fresh read after a gap cannot otherwise tell a row changed in
+   * place from the one held.
+   */
+  private join(detail: TaskDetail, outside: readonly OutsideUpdate[], before: number | undefined): TaskDetail {
+    const held = this.displayed?.detail
+    const history = detail.history
+    if (this.distrust && history) {
+      this.distrust = false
+      this.joined = null
+      return detail
+    }
+    if (!held || !history || held.summary.id !== detail.summary.id) return detail
+    const from = held.history?.start ?? 0
+    const count = history.start - from
+    if (count <= 0 || count > held.messages.length) return detail
+    if (before !== undefined && (history.earlierSince === undefined || before < 0 || history.earlierSince > before)) {
+      this.joined = null
+      return detail
+    }
+    const last = this.joined
+    // Text deltas keep both references so bodyOnlyChange can bypass the shell, even after multiple prepends.
+    if (
+      last
+      && outside.length === 0
+      && last.messages === held.messages
+      && last.incoming === detail.messages
+      && last.count === count
+      && held.history?.total === history.total
+      && held.messages[count - 1]!.id === history.previousId
+    )
+      return { ...detail, messages: held.messages, history: held.history }
+    const messages = joinHistoryRows(held, detail, outside)
+    if (!messages) return detail
+    this.joined = { incoming: detail.messages, count, messages }
+    const kept = held.history
+    return {
+      ...detail,
+      messages,
+      history: {
+        total: history.total,
+        start: from,
+        hasOlder: from > 0,
+        ...(kept?.cursor !== undefined ? { cursor: kept.cursor } : {}),
+        ...(kept?.previousId !== undefined ? { previousId: kept.previousId } : {}),
+        earlier: kept?.earlier ?? emptyHistoryFacts(),
+      },
+    }
+  }
+  /**
+   * Older whole turns read by cursor, put before what is shown when they end exactly where it starts. Neither the
+   * revision nor anything else changes: a page only adds rows the shown state did not hold.
+   */
+  prepend(ticket: ProjectionTicket, page: TaskHistoryPage): TaskDetail | 'stale' | undefined {
+    const held = this.displayed
+    const history = held?.detail.history
+    if (!this.current(ticket) || !held || !history?.hasOlder || page.sessionId !== this.sessionId) return
+    if (page.sync.instanceId !== this.instanceId || page.messages.length === 0) return
+    if (page.history.start + page.messages.length !== history.start || page.messages.at(-1)!.id !== history.previousId) return
+    if (this.staleAt(page)) return 'stale'
+    // No row may come twice: the rows shown are checked once, and each page only for its own rows.
+    let ids = this.heldIds?.messages === held.detail.messages ? this.heldIds.ids : undefined
+    if (!ids) {
+      ids = new Set(held.detail.messages.map(message => message.id))
+      if (ids.size !== held.detail.messages.length) return
+    }
+    const added = new Set<string>()
+    for (const message of page.messages) {
+      if (ids.has(message.id) || added.has(message.id)) return
+      added.add(message.id)
+    }
+    const messages = page.messages.concat(held.detail.messages)
+    for (const id of added) ids.add(id)
+    this.heldIds = { messages, ids }
+    // The count is the shown state's: the page may have been read while newer rows arrived.
+    const detail: TaskDetail = { ...held.detail, messages, history: { ...page.history, total: history.total } }
+    const incoming = this.joined?.messages === held.detail.messages ? this.joined.incoming : held.detail.messages
+    this.joined = { incoming, count: messages.length - incoming.length, messages }
+    this.displayed = { ...held, detail }
+    return detail
+  }
+  /** Whether a change after the page was read covers it: then it holds rows as they no longer are. */
+  private staleAt(page: TaskHistoryPage): boolean {
+    const read = page.sync.revision
+    if (this.rewrittenSince > read) return true
+    const end = page.history.start + page.messages.length
+    return this.rewrittenRows.some(row => row.revision > read && row.index >= page.history.start && row.index < end)
+  }
+  /** What is shown, as the stream and HTTP last left it (with older pages joined). */
+  shown(ticket: ProjectionTicket): TaskDetail | undefined {
+    return this.current(ticket) ? this.displayed?.detail : undefined
+  }
+  /** The stream found the history changed before what it holds: the next page stands alone. */
+  distrustHistory(): void {
+    this.distrust = true
   }
 }
 
@@ -145,16 +478,76 @@ export function detailOwnsSummary(snapshot: Pick<AppSnapshot, 'instanceId' | 're
   return detail?.sync?.instanceId === snapshot.instanceId && detail.sync.revision >= (snapshot.revision ?? -1)
 }
 
+/** What `localeCompare` with no locale compares by (the same order), made once instead of on every call. */
+const collator = new Intl.Collator()
+/** Task lists already known to be newest first: every list this module returns, and listings it has checked. */
+const newestFirstLists = new WeakSet<readonly TaskSummary[]>()
+
+function newestFirst(tasks: readonly TaskSummary[]): boolean {
+  if (newestFirstLists.has(tasks)) return true
+  for (let index = 1; index < tasks.length; index++) {
+    if (collator.compare(tasks[index - 1]!.updatedAt, tasks[index]!.updatedAt) < 0) return false
+  }
+  newestFirstLists.add(tasks)
+  return true
+}
+
+/**
+ * The listing with `summary` in its place, newest first, as a stable sort of the others with `summary` last would put it
+ * (after every task as new or newer). Every streamed delta of the open session comes through here, so a listing already
+ * in order takes a binary search instead of a filter and a full sort.
+ */
+export function placeTask(tasks: readonly TaskSummary[], summary: TaskSummary, index: number): TaskSummary[] {
+  if (!newestFirst(tasks)) {
+    const sorted = tasks.filter(task => task.id !== summary.id)
+    sorted.push(summary)
+    sorted.sort((a, b) => collator.compare(b.updatedAt, a.updatedAt))
+    newestFirstLists.add(sorted)
+    return sorted
+  }
+  const others = index < 0 ? tasks : tasks.toSpliced(index, 1)
+  let low = 0
+  let high = others.length
+  while (low < high) {
+    const middle = (low + high) >>> 1
+    if (collator.compare(others[middle]!.updatedAt, summary.updatedAt) >= 0) low = middle + 1
+    else high = middle
+  }
+  const placed = others.toSpliced(low, 0, summary)
+  newestFirstLists.add(placed)
+  return placed
+}
+
+/** A summary or approval equal to the one already listed stays that object, and an unchanged list stays that list. */
 export function mergeTaskSnapshot(snapshot: AppSnapshot, detail: TaskDetail | null): AppSnapshot {
   if (!detail || !detailOwnsSummary(snapshot, detail)) return snapshot
-  const tasks = snapshot.tasks.filter(task => task.id !== detail.summary.id)
-  tasks.push(detail.summary)
-  tasks.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+  const id = detail.summary.id
+  const index = snapshot.tasks.findIndex(task => task.id === id)
+  const listed = index < 0 ? undefined : snapshot.tasks[index]
+  const placed = placeTask(snapshot.tasks, listed === undefined ? detail.summary : structuralShare(listed, detail.summary), index)
+  const tasks = sameItems(snapshot.tasks, placed) ? snapshot.tasks : placed
   return {
     ...snapshot,
     tasks,
-    approvals: [...snapshot.approvals.filter(approval => approval.sessionId !== detail.summary.id), ...detail.approvals],
+    approvals: structuralShare(snapshot.approvals, [
+      ...snapshot.approvals.filter(approval => approval.sessionId !== id),
+      ...detail.approvals,
+    ]),
   }
+}
+
+/**
+ * A new listing with what did not change kept from the previous one. Still a new object, as each publication was before:
+ * what reads the listing as a whole (when it was last confirmed) sees every one.
+ */
+export function shareSnapshot(previous: AppSnapshot | null, next: AppSnapshot): AppSnapshot {
+  if (previous === null) return next
+  const shared = structuralShare(previous, next)
+  return shared === previous ? { ...previous } : shared
+}
+
+function sameItems<T>(previous: readonly T[], next: readonly T[]): boolean {
+  return previous.length === next.length && previous.every((item, index) => item === next[index])
 }
 
 export function parseTaskState(data: string): TaskStateEvent | undefined {

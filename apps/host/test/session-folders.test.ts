@@ -6,6 +6,7 @@ import { sha256Hex } from '@latch-code/core/node-kit'
 import { AppError } from '@latch-code/sdk'
 import { canonicalPath } from '../src/paths.ts'
 import { SESSION_FOLDER_NAME, SessionFolders, helperIdentitySchema, sessionFolderName } from '../src/session-folders.ts'
+import { samePersistedHome } from '../src/volume-identity.ts'
 
 const cleanups: Array<() => Promise<void>> = []
 afterEach(async () => {
@@ -152,6 +153,61 @@ describe('managed General home', () => {
       ['helpers/general', from, target],
       ['helpers/general', from, target],
     ])
+  })
+
+  it('resumes an interrupted generalMove journal after a macOS st_dev reboot shift using live destination IDs', async () => {
+    const { previousOptions, managedOptions, from, target, options } = await generalMigration()
+    const vol = 'AAAAAAAA-1111-2222-3333-444444444444'
+    const darwin = { platform: 'darwin' as const, volumeOf: async () => vol }
+    const previous = new SessionFolders({ ...previousOptions, ...darwin })
+    const managed = new SessionFolders({ ...managedOptions, ...darwin })
+    await previous.helperHome('general', async () => {})
+    await writeFile(join(from, 'notes.md'), 'keep across reboot')
+    options.moveDirectory.mockRejectedValueOnce(new Error('interrupted before move'))
+    await expect(managed.migrateGeneral({ ...options, previous })).rejects.toThrow('interrupted before move')
+
+    // Shift recorded st_dev in both general-home.json (journal) and session-folders.json to simulate a macOS reboot.
+    const shiftId = (id: { dev: string; ino: string; vol?: string }) => ({ ...id, dev: String(BigInt(id.dev) + 2n) })
+    const generalFile = join(managedOptions.dataDir!, 'general-home.json')
+    const journal = JSON.parse(await readFile(generalFile, 'utf8')) as {
+      generalMove: {
+        source: {
+          root: { dev: string; ino: string; vol?: string }
+          parent: { dev: string; ino: string; vol?: string }
+          directory: { dev: string; ino: string; vol?: string }
+        }
+        target: {
+          root: { dev: string; ino: string; vol?: string }
+          parent: { dev: string; ino: string; vol?: string }
+          directory: { dev: string; ino: string; vol?: string }
+          name: string
+        }
+      }
+    }
+    journal.generalMove.source = {
+      root: shiftId(journal.generalMove.source.root),
+      parent: shiftId(journal.generalMove.source.parent),
+      directory: shiftId(journal.generalMove.source.directory),
+    }
+    journal.generalMove.target = {
+      ...journal.generalMove.target,
+      root: shiftId(journal.generalMove.target.root),
+      parent: shiftId(journal.generalMove.target.parent),
+      directory: shiftId(journal.generalMove.target.directory),
+    }
+    await writeFile(generalFile, `${JSON.stringify(journal)}\n`, { mode: 0o600 })
+
+    const liveRoot = await stat(managedOptions.root, { bigint: true })
+    const liveParent = await stat(join(managedOptions.root, 'agent-homes'), { bigint: true })
+    const restarted = new SessionFolders({ ...managedOptions, ...darwin })
+    await restarted.migrateGeneral({ ...options, previous: new SessionFolders({ ...previousOptions, ...darwin }) })
+    expect(await restarted.verify(target)).toBe(true)
+    expect(await readFile(join(target, 'notes.md'), 'utf8')).toBe('keep across reboot')
+    // Second call passed live dev:ino (not the stale pre-reboot dev from the journal) to latch-home.
+    expect(options.moveDirectory.mock.calls[1]?.[1]).toMatchObject({
+      rootId: `${liveRoot.dev}:${liveRoot.ino}`,
+      parentId: `${liveParent.dev}:${liveParent.ino}`,
+    })
   })
 
   it.each(['home', 'helpers', 'workspace', 'Latch'] as const)(
@@ -465,6 +521,9 @@ describe('folders of their own for sessions outside a project', () => {
     const identity = { dev: '1', ino: '2' }
     const home = { root: identity, parent: identity, directory: identity }
     expect(helperIdentitySchema.safeParse(home).success).toBe(true)
+    const withVol = { dev: '1', ino: '2', vol: 'AAAAAAAA-1111-2222-3333-444444444444' }
+    expect(helperIdentitySchema.safeParse({ root: withVol, parent: withVol, directory: withVol }).success).toBe(true)
+    expect(helperIdentitySchema.safeParse({ ...home, root: { ...identity, vol: '../bad' } }).success).toBe(false)
     expect(helperIdentitySchema.safeParse({ ...home, rootHash: 'a'.repeat(64) }).success).toBe(false)
     expect(helperIdentitySchema.safeParse({ ...home, extra: true }).success).toBe(false)
     expect(helperIdentitySchema.safeParse({ ...home, name: '../escape' }).success).toBe(false)
@@ -729,5 +788,157 @@ describe('folders of their own for sessions outside a project', () => {
     await symlink(join(base, 'other'), root)
     await expect(helper.allocate('next')).rejects.toMatchObject({ status: 409, code: 'session-folder-unavailable' })
     expect(await readdir(join(base, 'other'))).toEqual([])
+  })
+
+  it('keeps helper homes, sibling allocations, locateHome and authoring folders valid when macOS st_dev shifts across reboot', async () => {
+    const { base, root } = await folders()
+    const dataDir = join(base, 'data')
+    await mkdir(dataDir)
+    const volA = 'AAAAAAAA-1111-2222-3333-444444444444'
+    const volB = 'BBBBBBBB-1111-2222-3333-444444444444'
+    const volumeOf = vi.fn(async () => volA)
+    const options = {
+      dataDir,
+      root,
+      canonicalRoot: await canonicalPath(root),
+      clock: Date.now,
+      now: Date.now,
+      platform: 'darwin' as const,
+      volumeOf,
+      log: () => {},
+    }
+    const agentA = 'agt_11111111-1111-4111-8111-111111111111'
+    const agentB = 'agt_22222222-2222-4222-8222-222222222222'
+    const first = new SessionFolders(options)
+    const homeA = await first.helperHome(agentA, async () => {})
+    const draft = await first.allocate('creator-req', folder => writeFile(join(folder.path, 'draft.md'), 'draft'))
+    await first.starting('creator-req')
+    first.created('creator-req')
+
+    // Shift recorded st_dev values while keeping VolumeUUID and inodes intact (macOS APFS boot).
+    const file = join(dataDir, 'session-folders.json')
+    type StoredRecord = {
+      version: 1
+      folders: Record<string, { name: string; rootHash: string; authoringIdentity?: string }>
+      homes: Record<
+        string,
+        Record<
+          string,
+          {
+            root: { dev: string; ino: string; vol?: string }
+            parent: { dev: string; ino: string; vol?: string }
+            directory: { dev: string; ino: string; vol?: string }
+          }
+        >
+      >
+    }
+    const stored = JSON.parse(await readFile(file, 'utf8')) as StoredRecord
+    const entry = Object.values(stored.homes)[0]![agentA]!
+    expect(entry.root.vol).toBe(volA)
+    expect(entry.parent.vol).toBe(volA)
+    expect(entry.directory.vol).toBe(volA)
+    const shifted = String(BigInt(entry.root.dev) + 2n)
+    entry.root.dev = shifted
+    entry.parent.dev = shifted
+    entry.directory.dev = shifted
+    await writeFile(file, `${JSON.stringify(stored)}\n`, { mode: 0o600 })
+
+    const rebooted = new SessionFolders(options)
+    expect(await rebooted.verify(homeA.path)).toBe(true)
+    expect(await rebooted.helperState(agentA)).toBe('ready')
+    expect(await rebooted.helperHome(agentA, async () => {})).toEqual(homeA)
+    const [recorded] = await rebooted.recordedHomes()
+    const located = await rebooted.locateHome(recorded!, [homeA.path])
+    expect(typeof located).toBe('object')
+    // Allocating a sibling Agent in the same helpers folder works after the reboot too.
+    const homeB = await rebooted.helperHome(agentB, async () => {})
+    expect(homeB.path).toBe(join(root, 'helpers', agentB))
+    // Authoring folder identity stays bound to VolumeUUID rather than ephemeral st_dev.
+    expect(await rebooted.authoringFolder(sha256Hex('creator-req'))).toBe(draft.path)
+
+    // A legacy record (without vol) upgrades cleanly on darwin when all three inodes match on one real volume.
+    const legacy = JSON.parse(await readFile(file, 'utf8')) as StoredRecord
+    const legacyEntry = Object.values(legacy.homes)[0]![agentA]!
+    legacyEntry.root = { dev: shifted, ino: legacyEntry.root.ino }
+    legacyEntry.parent = { dev: shifted, ino: legacyEntry.parent.ino }
+    legacyEntry.directory = { dev: shifted, ino: legacyEntry.directory.ino }
+    await writeFile(file, `${JSON.stringify(legacy)}\n`, { mode: 0o600 })
+    const upgraded = new SessionFolders(options)
+    expect(await upgraded.verify(homeA.path)).toBe(true)
+    const afterUpgrade = JSON.parse(await readFile(file, 'utf8')) as StoredRecord
+    expect(Object.values(afterUpgrade.homes)[0]![agentA]!.directory.vol).toBe(volA)
+
+    // On non-darwin (linux), a legacy record with a mismatched dev is refused.
+    await writeFile(file, `${JSON.stringify(legacy)}\n`, { mode: 0o600 })
+    const linux = new SessionFolders({ ...options, platform: 'linux', volumeOf: async () => undefined })
+    expect(await linux.verify(homeA.path)).toBe(false)
+    expect(await linux.helperState(agentA)).toBe('refused')
+
+    // On darwin, a legacy dev shift onto a volume without a persistent VolumeUUID is refused.
+    const noVol = new SessionFolders({ ...options, volumeOf: async () => undefined })
+    expect(await noVol.verify(homeA.path)).toBe(false)
+
+    // Once vol is pinned, a different VolumeUUID (e.g. a crafted disk image with matching inodes) is refused even on same dev.
+    const wrongVolume = new SessionFolders({ ...options, volumeOf: async () => volB })
+    await writeFile(file, `${JSON.stringify(afterUpgrade)}\n`, { mode: 0o600 })
+    expect(await wrongVolume.verify(homeA.path)).toBe(false)
+    expect(await wrongVolume.helperState(agentA)).toBe('refused')
+    expect(
+      await wrongVolume.locateHome(
+        (await wrongVolume.recordedHomes()).find(h => h.owner === agentA)!,
+        [homeA.path],
+      ),
+    ).toBe('unverified')
+  })
+
+  it('rejects sub-mounts and mismatched volumes in samePersistedHome even when all three inodes match', () => {
+    const volA = 'AAAAAAAA-1111-2222-3333-444444444444'
+    const volB = 'BBBBBBBB-1111-2222-3333-444444444444'
+    const saved = {
+      root: { dev: '1001', ino: '10', vol: volA },
+      parent: { dev: '1001', ino: '20', vol: volA },
+      directory: { dev: '1001', ino: '30', vol: volA },
+    }
+    // Clean APFS reboot shift on the same volume passes.
+    expect(
+      samePersistedHome(saved, {
+        root: { dev: '1002', ino: '10', vol: volA },
+        parent: { dev: '1002', ino: '20', vol: volA },
+        directory: { dev: '1002', ino: '30', vol: volA },
+      }),
+    ).toBe(true)
+    // Sub-mount at directory (different live dev) fails even if vol somehow matched.
+    expect(
+      samePersistedHome(saved, {
+        root: { dev: '1002', ino: '10', vol: volA },
+        parent: { dev: '1002', ino: '20', vol: volA },
+        directory: { dev: '1009', ino: '30', vol: volA },
+      }),
+    ).toBe(false)
+    // Whole-root mount of another volume with identical inodes and even identical dev fails.
+    expect(
+      samePersistedHome(saved, {
+        root: { dev: '1001', ino: '10', vol: volB },
+        parent: { dev: '1001', ino: '20', vol: volB },
+        directory: { dev: '1001', ino: '30', vol: volB },
+      }),
+    ).toBe(false)
+    // Legacy record without vol refuses sub-mount at parent or directory.
+    const legacy = {
+      root: { dev: '1001', ino: '10' },
+      parent: { dev: '1001', ino: '20' },
+      directory: { dev: '1001', ino: '30' },
+    }
+    expect(
+      samePersistedHome(
+        legacy,
+        {
+          root: { dev: '1002', ino: '10', vol: volA },
+          parent: { dev: '1009', ino: '20', vol: volA },
+          directory: { dev: '1009', ino: '30', vol: volA },
+        },
+        { platform: 'darwin', allowLegacyShift: true },
+      ),
+    ).toBe(false)
   })
 })

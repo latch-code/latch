@@ -1,3 +1,4 @@
+import type { CustomizationState } from '@latch-code/protocol'
 import { Button, StatusWord } from '@latch-code/ui'
 import type { CustomizationActions } from '../core/customization.ts'
 import { defineCopy } from '../core/i18n.ts'
@@ -25,7 +26,7 @@ export function CustomizationRecovery({
 }: {
   writer: CustomizationActions
   admin: boolean
-  onDone: () => void
+  onDone: (state?: CustomizationState) => void
   size: 'sm' | 'xs'
 }) {
   const pending = writer.pending
@@ -43,7 +44,7 @@ export function CustomizationRecovery({
               loading={pending.sending}
               onClick={() => {
                 void writer.retry().then(result => {
-                  if (result.kind === 'done') onDone()
+                  if (result.kind === 'done') onDone(result.state)
                 })
               }}>
               {COPY.retry}

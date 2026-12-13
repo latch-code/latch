@@ -5,7 +5,8 @@ import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } fro
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
-import type { AppSnapshot, HarnessQuota, ProviderSettings, TaskDetail } from '@latch-code/protocol'
+import { createAcpAgentPlugin } from '@latch-code/harness-acp'
+import type { AppSnapshot, HarnessQuota, ProviderSettings, QuotaResetReceipt, TaskDetail } from '@latch-code/protocol'
 import { FAKE_ACP_AGENT, FAKE_CODEX_APP_SERVER, startFakeModels } from '@latch-code/testkit'
 import { startTestHost } from './helpers/host.ts'
 
@@ -218,3 +219,260 @@ it('reads the limits when someone with the right to start a session looks, befor
   await new Promise(resolve => setTimeout(resolve, 200))
   expect(await events('start')).toHaveLength(1)
 })
+
+it('redeems a Codex reset pass once per requestId with strict audit, scope checks, and conflict detection', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'latch-host-quota-reset-')))
+  cleanups.push(() => rm(root, { recursive: true, force: true }))
+  const log = join(root, 'agent.jsonl')
+  const limitsFile = join(root, 'limits.json')
+  const now = Date.now()
+  await writeFile(
+    limitsFile,
+    JSON.stringify({
+      rateLimits: {
+        limitId: 'codex',
+        primary: { usedPercent: 100, windowDurationMins: 300, resetsAt: seconds(now + 2 * HOUR) },
+        secondary: { usedPercent: 75, windowDurationMins: 10080, resetsAt: seconds(now + 120 * HOUR) },
+        planType: 'pro',
+        rateLimitReachedType: 'rate_limit_reached',
+      },
+      rateLimitResetCredits: {
+        availableCount: 2,
+        credits: [
+          { id: 'pass-1', resetType: 'codexRateLimits', status: 'available', expiresAt: seconds(now + 10 * HOUR) },
+          { id: 'pass-2', resetType: 'codexRateLimits', status: 'available', expiresAt: seconds(now + 30 * HOUR) },
+        ],
+      },
+    }),
+  )
+  await mkdir(join(root, 'bin'))
+  const command = join(root, 'bin', 'codex')
+  await writeFile(
+    command,
+    `#!/bin/sh\nexport FAKE_ACP_LOG='${log}' FAKE_CODEX_RATE_LIMITS_FILE='${limitsFile}'\nexec '${process.execPath}' '${FAKE_CODEX_APP_SERVER}' "$@"\n`,
+  )
+  await chmod(command, 0o755)
+  const t = await startTestHost({ demo: false })
+  cleanups.push(() => t.close())
+  const owner = await t.enroll({ listener: 'unix' })
+  const otherRunner = await t.enroll({ scopes: ['view', 'run'] })
+  const viewer = await t.enroll({ scopes: ['view'] })
+  await owner.confirmedJson('agents', { body: { id: 'codex', name: 'Codex', presetId: 'codex', command, args: [], env: {} } })
+  await owner.confirmedJson('agents', { body: { id: 'other', name: 'Other', command: process.execPath, args: [FAKE_ACP_AGENT], env: {} } })
+
+  const snap = await owner.json<AppSnapshot>('snapshot')
+  expect(snap.catalog?.features?.quotaReset).toBe(true)
+  expect(snap.catalog?.harnesses.find(item => item.id === 'codex')?.capabilities.models.quotaReset).toBe(true)
+  expect(snap.catalog?.harnesses.find(item => item.id === 'other')?.capabilities.models.quotaReset).toBeUndefined()
+
+  const requestId = randomUUID()
+  // View-only device is rejected with 403 and starts no process.
+  expect((await viewer.request('agents/codex/quota/reset', { method: 'POST', body: { requestId } })).status).toBe(403)
+  // Unsupported and unknown harnesses are rejected with 409 / 404.
+  const unsupported = await owner.request('agents/other/quota/reset', { method: 'POST', body: { requestId } })
+  expect(unsupported.status).toBe(409)
+  expect(await unsupported.json()).toMatchObject({ error: 'quota-reset-unsupported' })
+  expect((await owner.request('agents/missing/quota/reset', { method: 'POST', body: { requestId } })).status).toBe(404)
+
+  // Fails closed if audit fails, and cleans up the pending receipt so GET returns 404.
+  const realAppend = t.host.security.audit.append.bind(t.host.security.audit)
+  const auditSpy = vi
+    .spyOn(t.host.security.audit, 'append')
+    .mockImplementation(event =>
+      event.action === 'agent.quota.reset' ? Promise.reject(new Error('audit unavailable')) : realAppend(event),
+    )
+  const auditFailedRes = await owner.request('agents/codex/quota/reset', { method: 'POST', body: { requestId } })
+  expect(auditFailedRes.status).toBe(500)
+  expect((await owner.request(`agents/codex/quota/resets/${requestId}`)).status).toBe(404)
+  auditSpy.mockRestore()
+
+  // Real reset succeeds, writes strict audit, updates quota, and records done receipt.
+  const audited = vi.spyOn(t.host.security.audit, 'append')
+  const receipt = await owner.json<QuotaResetReceipt>('agents/codex/quota/reset', { method: 'POST', body: { requestId } })
+  expect(receipt).toMatchObject({
+    requestId,
+    harnessId: 'codex',
+    state: 'done',
+    outcome: 'reset',
+    quota: {
+      windows: [
+        { kind: 'five-hour', usedPercent: 0 },
+        { kind: 'weekly', usedPercent: 0 },
+      ],
+      state: 'ok',
+      resetCredits: { availableCount: 1 },
+    },
+  })
+  const resetAudits = audited.mock.calls.map(([event]) => event).filter(event => event.action === 'agent.quota.reset')
+  expect(resetAudits).toHaveLength(1)
+  expect(resetAudits[0]).toMatchObject({
+    target: 'codex',
+    detail: { agentId: 'codex', requestHash: expect.stringMatching(/^[a-f0-9]{64}$/u) },
+  })
+  expect(JSON.stringify(resetAudits[0])).not.toContain('pass-1')
+
+  // GET receipt works for owner, and rejects other devices or different harnessId with 404.
+  expect(await owner.json<QuotaResetReceipt>(`agents/codex/quota/resets/${requestId}`)).toMatchObject({
+    requestId,
+    harnessId: 'codex',
+    state: 'done',
+    outcome: 'reset',
+  })
+  expect((await otherRunner.request(`agents/codex/quota/resets/${requestId}`)).status).toBe(404)
+  expect((await owner.request(`agents/other/quota/resets/${requestId}`)).status).toBe(404)
+
+  // Retry with the same requestId returns the same done receipt without sending a second RPC.
+  const replayed = await owner.json<QuotaResetReceipt>('agents/codex/quota/reset', { method: 'POST', body: { requestId } })
+  expect(replayed).toEqual(receipt)
+  const consumeEvents = (await readFile(log, 'utf8'))
+    .split('\n')
+    .filter(Boolean)
+    .map(line => JSON.parse(line) as { event: string })
+    .filter(entry => entry.event === 'rate-limit-reset-consume')
+  expect(consumeEvents).toHaveLength(1)
+
+  // Reusing requestId on another harness or another device returns 409 request-conflict.
+  const wrongHarness = await owner.request('agents/other/quota/reset', { method: 'POST', body: { requestId } })
+  expect(wrongHarness.status).toBe(409)
+  expect(await wrongHarness.json()).toMatchObject({ error: 'request-conflict' })
+  const wrongDevice = await otherRunner.request('agents/codex/quota/reset', { method: 'POST', body: { requestId } })
+  expect(wrongDevice.status).toBe(409)
+  expect(await wrongDevice.json()).toMatchObject({ error: 'request-conflict' })
+})
+
+it('rejects unconfirmed commands and keeps pending receipts across timeouts and restarts', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'latch-host-quota-reset-retry-')))
+  cleanups.push(() => rm(root, { recursive: true, force: true }))
+  const log = join(root, 'agent.jsonl')
+  const limitsFile = join(root, 'limits.json')
+  const now = Date.now()
+  const baseLimits = {
+    rateLimits: {
+      limitId: 'codex',
+      primary: { usedPercent: 100, windowDurationMins: 300, resetsAt: seconds(now + 2 * HOUR) },
+      planType: 'plus',
+      rateLimitReachedType: 'rate_limit_reached',
+    },
+    rateLimitResetCredits: {
+      availableCount: 1,
+      credits: [{ id: 'pass-1', resetType: 'codexRateLimits', status: 'available', expiresAt: seconds(now + 12 * HOUR) }],
+    },
+  }
+  await writeFile(limitsFile, JSON.stringify({ ...baseLimits, _consumeDelayMs: 3_000 }))
+  await mkdir(join(root, 'bin'))
+  const command = join(root, 'bin', 'codex')
+  await writeFile(
+    command,
+    `#!/bin/sh\nexport FAKE_ACP_LOG='${log}' FAKE_CODEX_RATE_LIMITS_FILE='${limitsFile}'\nexec '${process.execPath}' '${FAKE_CODEX_APP_SERVER}' "$@"\n`,
+  )
+  await chmod(command, 0o755)
+
+  // First test unconfirmed command rejection.
+  const dataDir0 = join(root, 'data-unconfirmed')
+  const workspace0 = join(root, 'workspace-unconfirmed')
+  await mkdir(dataDir0, { recursive: true })
+  await mkdir(workspace0, { recursive: true })
+  const unconfirmedHost = await startTestHost({ demo: false, dataDir: dataDir0, workspaceRoot: workspace0 })
+  const owner0 = await unconfirmedHost.enroll({ listener: 'unix' })
+  await owner0.confirmedJson('agents', { body: { id: 'codex', name: 'Codex', presetId: 'codex', command, args: [], env: {} } })
+  await unconfirmedHost.close()
+  const settingsPath = join(dataDir0, 'settings.json')
+  const settings = JSON.parse(await readFile(settingsPath, 'utf8'))
+  for (const agent of settings.agents) delete agent.confirmedCommand
+  await writeFile(settingsPath, JSON.stringify(settings))
+  const unconfirmedReopened = await startTestHost({ demo: false, dataDir: dataDir0, workspaceRoot: workspace0 })
+  cleanups.push(() => unconfirmedReopened.close())
+  const ownerUnconfirmed = await unconfirmedReopened.enroll({ listener: 'unix' })
+  const unconfirmedRes = await ownerUnconfirmed.request('agents/codex/quota/reset', {
+    method: 'POST',
+    body: { requestId: randomUUID() },
+  })
+  expect(unconfirmedRes.status).toBe(409)
+  expect(await unconfirmedRes.json()).toMatchObject({ error: 'harness-unconfirmed' })
+
+  // Signed-out refusal cleans up pending receipt so GET returns 404.
+  await mkdir(join(root, 'bin-out'))
+  const signedOutCmd = join(root, 'bin-out', 'codex')
+  await writeFile(
+    signedOutCmd,
+    `#!/bin/sh\nexport FAKE_CODEX_LOGGED_OUT=1 FAKE_CODEX_RATE_LIMITS_FILE='${limitsFile}'\nexec '${process.execPath}' '${FAKE_CODEX_APP_SERVER}' "$@"\n`,
+  )
+  await chmod(signedOutCmd, 0o755)
+  const signedOutHost = await startTestHost({ demo: false })
+  cleanups.push(() => signedOutHost.close())
+  const ownerOut = await signedOutHost.enroll({ listener: 'unix' })
+  await ownerOut.confirmedJson('agents', {
+    body: { id: 'codex-out', name: 'Codex Out', presetId: 'codex', command: signedOutCmd, args: [], env: {} },
+  })
+  const outRequestId = randomUUID()
+  const outRes = await ownerOut.request('agents/codex-out/quota/reset', {
+    method: 'POST',
+    body: { requestId: outRequestId },
+  })
+  expect(outRes.status).toBe(409)
+  expect(await outRes.json()).toMatchObject({ error: 'agent-auth-required' })
+  expect((await ownerOut.request(`agents/codex-out/quota/resets/${outRequestId}`)).status).toBe(404)
+
+  // Now test timeout -> 202 pending across restart -> retry settles with exact idempotencyKey.
+  const dataDir = join(root, 'data-retry')
+  const workspace = join(root, 'workspace-retry')
+  await mkdir(dataDir, { recursive: true })
+  await mkdir(workspace, { recursive: true })
+  const t1 = await startTestHost({
+    demo: false,
+    dataDir,
+    workspaceRoot: workspace,
+    agentPlugin: (agent, host) =>
+      createAcpAgentPlugin(agent, {
+        accounts: host.accounts,
+        requireConfirmedCommand: true,
+        requestTimeoutMs: 1_200,
+        stopGraceMs: 200,
+        log: () => {},
+      }),
+  })
+  const owner1 = await t1.enroll({ listener: 'unix' })
+  await owner1.confirmedJson('agents', { body: { id: 'codex', name: 'Codex', presetId: 'codex', command, args: [], env: {} } })
+  const requestId = randomUUID()
+  const timedOut = await owner1.request('agents/codex/quota/reset', { method: 'POST', body: { requestId } })
+  expect(timedOut.status).toBe(504)
+  expect(await timedOut.json()).toMatchObject({ error: 'agent-timeout' })
+
+  const pendingRes = await owner1.request(`agents/codex/quota/resets/${requestId}`)
+  expect(pendingRes.status).toBe(202)
+  expect(await pendingRes.json()).toEqual({ requestId, harnessId: 'codex', state: 'pending' })
+  await t1.close()
+
+  // Simulate retry after Host restart using the exact same device credential.
+  await writeFile(limitsFile, JSON.stringify(baseLimits))
+  const t2 = await startTestHost({ demo: false, dataDir, workspaceRoot: workspace })
+  cleanups.push(() => t2.close())
+  const auth = { authorization: `Latch-Device ${owner1.credential}` }
+  const pendingAfterRestart = await t2.raw('unix', `api/agents/codex/quota/resets/${requestId}`, { headers: auth })
+  expect(pendingAfterRestart.status).toBe(202)
+  expect(await pendingAfterRestart.json()).toEqual({ requestId, harnessId: 'codex', state: 'pending' })
+
+  const settledRes = await t2.raw('unix', 'api/agents/codex/quota/reset', {
+    method: 'POST',
+    headers: auth,
+    body: { requestId },
+  })
+  expect(settledRes.status).toBe(200)
+  const settled = (await settledRes.json()) as QuotaResetReceipt
+  expect(settled).toMatchObject({
+    requestId,
+    harnessId: 'codex',
+    state: 'done',
+    outcome: 'reset',
+    quota: { windows: [{ kind: 'five-hour', usedPercent: 0 }], resetCredits: { availableCount: 0 } },
+  })
+  const consumeParams = (await readFile(log, 'utf8'))
+    .split('\n')
+    .filter(Boolean)
+    .map(line => JSON.parse(line) as { event: string; params?: { idempotencyKey?: string } })
+    .filter(entry => entry.event === 'rate-limit-reset-consume')
+    .map(entry => entry.params?.idempotencyKey)
+  expect(consumeParams).toHaveLength(2)
+  expect(consumeParams[0]).toBeTruthy()
+  expect(consumeParams[0]).toBe(consumeParams[1])
+}, 25_000)

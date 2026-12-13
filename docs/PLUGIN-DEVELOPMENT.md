@@ -108,9 +108,9 @@ sources:
 
 插件市场可以按任务、名称或贡献搜索。每个条目给出使用位置、适用的 Agent、来源和执行权限。进入安装或更新审阅时，Host 先暂存文件；只有人确认对应修订并完成所需的本机确认，插件才会生效。
 
-四个官方包的更新源为 `https://github.com/latch-code/plugin-market` 的 `main`。本机管理端打开官方目录时，Host 经出站策略读取公开 Git HTTPS 的 `info/refs`，取得 `refs/heads/main` 的提交 SHA。Host 从 `codeload.github.com` 读取该提交的限量归档，核对归档记录的提交和文件条目，再从 `raw.githubusercontent.com` 按同一提交读取声明和文件，逐个与归档中的文件摘要比对。检查官方目录无需个人 GitHub 凭据，也不占用 GitHub REST API 的匿名请求配额。成功结果在这次 Host 运行期间缓存五分钟，手动「检查更新」会重新查询分支。首次检查失败时可使用随附副本，后续失败保留上次核对的目录。
+官方目录的来源为 `https://github.com/latch-code/plugin-market` 的 `main`。本机管理端打开官方目录时，Host 经出站策略读取公开 Git HTTPS 的 `info/refs`，取得 `refs/heads/main` 的提交 SHA。Host 从 `codeload.github.com` 读取该提交的限量归档，核对归档记录的提交和文件条目，再从 `raw.githubusercontent.com` 按同一提交读取 `latch.catalog.json` 中的全部官方插件声明、双语目录说明和文件，逐个与归档中的文件摘要比对。检查官方目录无需个人 GitHub 凭据，也不占用 GitHub REST API 的匿名请求配额。成功结果在这次 Host 运行期间缓存五分钟，手动「检查更新」会重新查询分支。首次检查失败或只读设备浏览时回退到随附的四个插件副本（`examples/latch.catalog.json`），后续失败保留上次核对的目录。
 
-已有的随附安装继续使用原安装身份。采用这个来源的记录可检查新版本，Host 核对安装身份、当前草稿与发行修订，并要求更新版的 SemVer 严格高于已下载和已应用的版本。下载或更新只写草稿；已应用版本继续运行。旧版中无来源记录的插件、从其他来源取得的同名包和改过的本机草稿都保留，可打开已有资产管理。对工作台随版本附带的公开目录，浏览不需要 Host 管理操作。桌面的随附副本和官网市场从 `examples/latch.catalog.json` 选择包内文件，源码按文本读取。官网的 `/plugins/` 和 `/zh/plugins/` 提供下载，`/plugins/catalog.json` 保留原有下载索引。同一批包生成 `/plugins/latch.catalog.json` 作为安装清单，使用相对包路径与 SHA-256。这个摘要核对下载字节，Host 应用时另行校验规范化包、修订和能力。
+已有的官方目录安装继续使用原安装身份。采用这个来源的记录可检查新版本，Host 核对安装身份、当前草稿与发行修订，并要求更新版的 SemVer 严格高于已下载和已应用的版本。下载或更新只写草稿；已应用版本继续运行。旧版中无来源记录的插件、从其他来源取得的同名包和改过的本机草稿都保留，可打开已有资产管理。对工作台随版本附带的公开目录，浏览不需要 Host 管理操作。桌面的离线随附副本从 `examples/latch.catalog.json` 选择包内文件；官网市场在构建时优先读取 `SITE_PLUGIN_MARKET` 或相邻的 `plugin-market` 检出目录（缺失时回退 `examples/latch.catalog.json`），源码按文本读取。官网的 `/plugins/` 和 `/zh/plugins/` 提供下载，`/plugins/catalog.json` 保留原有下载索引。同一批包生成 `/plugins/latch.catalog.json` 作为安装清单，使用相对包路径与 SHA-256。这个摘要核对下载字节，Host 应用时另行校验规范化包、修订和能力。
 
 **分享与收录。** 从保存后的插件详情导出 `.latch-plugin.json`，接收者在 Mac 的「设置 › 插件 › 导入文件…」审阅并应用。导出包含保存的声明和文件，不包含运行数据或本机批准。加入随发行版提供的精选目录时，将可运行的示例包、准确的中英说明和许可提交给仓库维护者审阅，同时在市场文件列表中列出允许分发的普通文件。构建发布时拒绝符号链接和硬链接。新版本须更新版本号，并验证从市场导入到首次使用。第三方插件通过下文的外部来源由管理员手动添加和更新。
 
@@ -146,7 +146,7 @@ Host 只访问选定来源下的包版本元数据和 `.tgz`，拒绝重定向�
 
 ### 从 Git 仓库或本机添加插件
 
-从桌面的「添加插件」输入可匿名读取的 HTTPS Git 仓库地址、SSH 地址（见下）、这台 Mac 的绝对路径或以 `~/` 开头的路径。仓库可以在 GitHub、GitLab 或自行搭建的 Git 服务上。确认输入的地址后，Host 用 Git 的 smart HTTP 协议读取默认分支，只取固定提交中的文件。暂存时重新核对同一提交及审阅过的内容。更新已保存的插件时复用它的仓库和 ref。GitHub 旧的 `/tree/<分支或标签>` 地址仍可用。读取仓库遵守 Host 的出站策略，不传登录凭据，不跟随重定向。仓库在这台电脑或局域网上时，同一次确认也列出并加入它的出站许可（`host:port`），读取失败就撤回；之后可在「设置 › 模型 › 已确认的地址」移除。云元数据地址在确认前就拒绝。Host 用临时裸仓库浅取一个提交，不检出文件、不加载用户的 Git 配置。单次 Git 读取最多 25 秒，传输最多 16 MiB，Git 对象展开后合计最多 64 MiB。需要登录或超过读取限额时，可以直接选择已经在本机检出的目录。
+从桌面的「添加插件」输入可匿名读取的 HTTPS Git 仓库地址、SSH 地址（见下）、这台 Mac 的绝对路径或以 `~/` 开头的路径。仓库可以在 GitHub、GitLab 或自行搭建的 Git 服务上。确认输入的地址后，Host 用 Git 的 smart HTTP 协议读取默认分支，只取固定提交中的文件。暂存时重新核对同一提交及审阅过的内容。更新已保存的插件时复用它的仓库和 ref。GitHub 旧的 `/tree/<分支或标签>` 地址仍可用。读取仓库遵守 Host 的出站策略，不传登录凭据，不跟随重定向。仓库在这台电脑或局域网上时，同一次确认也列出并加入它的出站许可（`host:port`），读取失败就撤回；之后可在「设置 › 模型服务 › 已确认的地址」移除。云元数据地址在确认前就拒绝。Host 用临时裸仓库浅取一个提交，不检出文件、不加载用户的 Git 配置。单次 Git 读取最多 25 秒，传输最多 16 MiB，Git 对象展开后合计最多 64 MiB。需要登录或超过读取限额时，可以直接选择已经在本机检出的目录。
 
 **SSH 地址。** `git@主机:路径`（相对登录用户，`/` 开头时是绝对路径）或 `ssh://[用户@]主机[:端口]/路径`，按输入原样保存，两种写法是不同的来源；短写法要有用户或带点的主机名。Host 用这台 Mac 的 `/usr/bin/ssh` 读取，你的 `~/.ssh/config` 与 known_hosts 生效，Latch 不读取任何密钥。密钥经 Host 得到的 agent（从桌面端启动时是 macOS 自己的 ssh-agent，钥匙串里的密钥）或 `~/.ssh/config` 的 `IdentityAgent`、`IdentityFile`；只在 shell 配置文件里导出的 agent 看不到。`PATH` 用登录 shell 的，供 `ProxyCommand` 使用。只在本机管理端按下查找、预览、暂存或检查更新时读取，首次查找的确认单写明「用你的 SSH 密钥，不经 Host 的出站策略」：连接由 ssh 自己发起，出站策略与出站许可都不适用。ssh 带 `BatchMode=yes` 与 `StrictHostKeyChecking=yes`，没有任何提示，不认识或指纹变了的主机直接失败（先在终端连一次并核对指纹）；不转发 agent、端口与 X11，不运行 `LocalCommand` 或 `RemoteCommand`，不新开连接复用。Git 仍不加载你的 Git 配置，传输只开 SSH，时间与对象限额同上，传输上限由 ssh 写下的包文件大小保证。失败只给固定的原因（主机指纹、密钥被拒、无法连接、仓库或版本不可读），ssh 的输出不给客户端。
 
@@ -185,7 +185,7 @@ pnpm start -- --data-dir <数据目录> --workspace <项目目录> --port 0 --pl
 
 内置插件用同一组接口，在 `apps/host/src/plugins/<种类>/<id>/`；ACP Driver 是单独的包 `@latch-code/harness-acp`。插件目录只导入 `@latch-code/sdk`、`@latch-code/protocol`、已安装的包、本目录与同一种类共用的文件，不导入 Host 或其他插件目录；Host 的能力（出站 `fetch`、受保护路径）经插件参数传入，`pnpm lint` 检查（[ARCHITECTURE.md](./ARCHITECTURE.md#workspace-项目)）。
 
-示例：[text-statistics.mjs](../examples/text-statistics.mjs)（一个工具）、[session-overview.mjs](../examples/session-overview.mjs)（数据面板）、[release-review/](../examples/release-review/)（技能、工具、数据面板与 React 面板的包）、[release-check/](../examples/release-check/)（页面）、[message-port/](../examples/message-port/)（连接载体）。四个官方插件的副本（`examples/latch.catalog.json` 列出的）与 [plugin-market](https://github.com/latch-code/plugin-market) 打包的内容相同：Host 模块与面板是那里由 TypeScript 源码构建的 `lib/*.mjs`，源码与测试只在那个仓库。
+示例：[text-statistics.mjs](../examples/text-statistics.mjs)（一个工具）、[session-overview.mjs](../examples/session-overview.mjs)（数据面板）、[release-review/](../examples/release-review/)（技能、工具、数据面板与 React 面板的包）、[release-check/](../examples/release-check/)（页面）、[message-port/](../examples/message-port/)（连接载体）。随附的四个示例副本（`examples/latch.catalog.json` 列出的）用作离线回退，来源为 [plugin-market](https://github.com/latch-code/plugin-market)（Host 模块与面板在那里由 TypeScript 源码构建为 `lib/*.mjs`，源码与测试只在那个仓库）；该仓库还包含更多官方插件（如 `lark`）及可能更新的版本，市场会在本机管理端动态核对拉取。
 
 ## 插件包
 
@@ -261,7 +261,7 @@ Host 声明可选能力 `catalog.features.pluginPackages`。资产是 `{ manifes
 | `POST /plugin-packages/:id/rollback` | `{ requestId, revision }` 重新应用最近 5 个应用过的快照之一；桌面确认绑定 `baseAppliedRevision` 和 `reviewedInstallId` |
 | `DELETE /plugin-packages/:id` | `{ requestId, baseRevision, deleteData? }` 撤下并移除；`deleteData: true` 才删页面数据 |
 | `POST /plugin-packages/import`、`GET …/session-draft`、`POST`/`GET …/:id/build`、`GET …/:id/builds/:bundleHash.js`、`POST …/:id/dev` | 页面草稿的导入、构建、预览产物与开发中，见 [APP-PAGES.md](APP-PAGES.md#草稿构建与预览) |
-| `POST /plugin-packages/catalog/check` | `{}` 使用近期核对结果，`{ force: true }` 重新查 GitHub；返回四个官方包的版本、修订、可用时的提交号及本机安装状态 |
+| `POST /plugin-packages/catalog/check` | `{}` 使用近期核对结果，`{ force: true }` 重新查 GitHub；返回官方仓库 `latch-code/plugin-market` 列出的全部官方包（离线回退到随附的四个副本）的版本、修订、双语目录说明、可用时的提交号及本机安装状态 |
 | `POST /plugin-packages/catalog/preview` | 凭 `{ pluginId }` 读当前已核对的官方包或随附副本、审阅及现有草稿的版本状态 |
 | `POST /plugin-packages/catalog/stage` | 凭 `{ requestId, pluginId, revision, update? }` 暂存精确发行内容；同源更新还核对 `update: { installId, baseRevision }` |
 | `GET` / `PUT /plugin-packages/npm/registry` | 读取 `{ registry, revision }` 或凭 `{ registry, baseRegistry, baseRevision, requestId }` 更新。`null` 停用，新增或换源经 `policy.change` 确认；每次切换写入新修订，选回旧地址也不接受过期的请求 |
@@ -340,7 +340,7 @@ interface PluginContext {
 - **唯一性。** Provider ID、工具名、Harness ID 与连接载体 ID 在所有插件间唯一（409 `provider-exists`、`tool-exists`、`harness-exists`、`transport-exists`）；技能、两种面板与模型服务提供的 ID 在包内唯一（409 `model-service-exists`）。工具名与 Harness ID 须匹配 `^[a-zA-Z0-9_-]{1,64}$`。
 - **租约。** 内置 Harness 的一次运行固定一个 Provider 与当时的工具、技能（对话模式不租工具）；挂载中的 Harness 持有租约直到卸载或 Host 关闭。两种租约分开计数，都阻止停用与删除。
 - **`activeRuns`。** `registry.list()` 只数运行租约，挂载不算；`GET /link/api/plugins` 再加上该插件的 Harness 中运行或等待批准的会话数。只加载了 Harness、没有会话在跑时为 0。
-- **`disable` / `unregister`**（启动参数与设置页管理的插件）：有租约时 409 `plugin-in-use`，更新进行中 409 `plugin-busy`。
+- **`disable` / `unregister`**（启动参数与设置页管理的插件）：默认有租约时 409 `plugin-in-use`，更新进行中 409 `plugin-busy`；`POST /link/api/plugins/:id` 停用非 Harness 插件时使用 `disable(id, { retire: true })` 优雅退役旧代（进行中的运行沿用原代直至自然结算，新运行立即不可见），Harness 插件有活跃会话时仍拒绝（409 `harness-busy`）。插件包 API 将读/预览请求与写/构建请求分池限流，且不同插件的页面构建可并发进行。
 - **`retire(id)`**（应用内自定义插件的收紧）：立即撤下贡献、禁止新租约；旧代等最后一个租约真实释放后清理。
 - **`replace(plugin, beforeCommit?, options?)`**：先激活候选，再执行持久化回调，成功后不再等待地发布。旧代仍被运行使用时不阻止替换，保留到最后一个租约释放再清理，清理失败只记日志。`preserveEnabled: true` 让已停用的插件保持停用。
 - **Cordis 自己接住的错误。** 注册表在 Cordis 的日志器上挂一个导出器：Cordis 自己捕获的错误与警告（副作用、监听器、卸载时抛出）逐条经 `redactKnownSecrets` 写进 Host 日志，带上所属插件的 ID；激活失败照常抛给调用方，日志里另有一行。
@@ -479,15 +479,15 @@ context.registerMethod({
 
 | 等级 | 哪些调用 | 审批 |
 | --- | --- | --- |
-| R0 | 内置 `list_folders`，会话任一文件夹中的 `list_files`、`read_file`；内置 `ask_user`；Host 自己的 `read_conversation_reference`（不属于任何插件，读取前后由 Host 核对并审计，见 [ARCHITECTURE](ARCHITECTURE.md)；同名的插件工具仍是 R2）；显式开启的个人 Agent 协作工具（目标运行沿用无人值守审批）；内置浏览器工具里只看不动的（`BROWSER_READS`）与关闭 Agent 自己开的标签；`--demo` 时的 `long_task` | 直接执行 |
-| R1 | 内置 `write_file` 写会话任一文件夹内的普通路径；内置浏览器工具的其余操作，关闭人开的标签；`--demo` 时的 `write_report` | 每次询问，可选「本会话始终允许」；会话的[权限档位](#权限档位)可以不问 |
+| R0 | 内置 `list_folders`，会话任一文件夹中的 `list_files`、`read_file`；内置 `ask_user`；Host 自己的 `read_conversation_reference`（不属于任何插件，读取前后由 Host 核对并审计，见 [ARCHITECTURE](ARCHITECTURE.md)；同名的插件工具仍是 R2）；显式开启的个人 Agent 协作工具（目标运行沿用无人值守审批）；Host 的 `draft_delivery`（只存交付草稿，见 [ARCHITECTURE](ARCHITECTURE.md)；同名的插件工具仍是 R2）；内置浏览器工具里只看不动的（`BROWSER_READS`）与关闭 Agent 自己开的标签；`--demo` 时的 `long_task`；经本机确认在 `policy.json` `pluginToolTrust` 中设为 `auto`（「不再询问」）的第三方插件工具 | 直接执行（第三方插件工具仍记录调用预览并标记会话已读外部内容） |
+| R1 | 内置 `write_file` 写会话任一文件夹内的普通路径；内置浏览器工具的其余操作，关闭人开的标签；`--demo` 时的 `write_report`；经本机确认在 `policy.json` `pluginToolTrust` 中设为 `session`（「按会话」）的第三方插件工具 | 每次询问，可选「本会话始终允许」；会话的[权限档位](#权限档位)可以不问；无人值守运行仍每次询问 |
 | R2 | 其余全部，见下 | 每次询问，没有「始终允许」，即使同一工具此前在本会话被始终允许 |
 
 R2 的情形与原因（`riskReason`）：
 
 | 原因 | 情形 |
 | --- | --- |
-| `unlisted-tool` | 所有第三方插件注册的工具，只读的也一样 |
+| `unlisted-tool` | 所有未在 `policy.json` `pluginToolTrust` 放宽的第三方插件工具，只读的也一样 |
 | `mcp-tool` | 远程 MCP 服务器的工具（`mcp__` 开头、不属于任何插件）；服务器对工具的自述（只读之类的提示）不降低分级，同名的插件工具按插件工具分级（[MCP.md](MCP.md#远程地址)） |
 | `outside-workspace` | 内置文件工具的 `folder` 不是会话的文件夹，或写入路径越出所选文件夹 |
 | `unresolved-path` | 写入路径为空、是绝对路径或无法解析 |
@@ -495,9 +495,12 @@ R2 的情形与原因（`riskReason`）：
 | `code-root` | 所选文件夹与 Latch 程序目录重叠，或无法解析 |
 | `unparsable-arguments` | 调用的参数无法解析 |
 | `sensitive-field` | 浏览器工具往密码、一次性验证码、卡号或隐藏字段输入，或往从没读到过的元素输入 |
+| `web-fetch` | Host 的 `web_fetch` 不在人亲手发起的一轮里（无人值守、交回的结果或 PR 消息那一轮、别的 Agent 代问）；人自己这一轮读公开网页为 R0 |
+| `github-read` | Host 的 `github_read` 读不在 Agent 仓库列表里的仓库，或本轮已有外部内容；人这一轮亲手写的 issue 或 PR 链接为 R0 |
 
 - 第三方工具的 `requiresApproval: false` 被忽略。它只在没有分级器的场合（直接用 `createRuntime` 的测试）决定是否询问。
-- 分级器抛错或返回未知值按 R2。分级器返回等级，或 `{ risk, reason }`（`ToolRisk`）：R2 带 Host 的原因，供权限档位判断。
+- 第三方插件工具的审批默认一律落回 R2（`每次确认`）。Host 在向界面下发审批卡时，为已注册的第三方插件工具附带归属信息 `Approval.plugin`（`{ id, name }`，丢弃 Driver 自报的值，内置与受管插件不附带）。人可以在 **设置 › 插件 › `<插件>` › 工具权限**（`GET`/`PUT /link/api/plugins/:id/tool-trust`）或直接在 Mac 审批卡上为单个第三方插件工具显式放宽到 `session`（按会话，R1）或 `auto`（不再询问，R0）：放宽只允许在本机经 `PresenceService` 确认并写入 `policy.json` 的 `pluginToolTrust`（先审计 `policy.changed`），收紧与重置无需确认且任意 `admin` 设备可执行；内置插件、受管插件、Host 工具与远程 MCP 工具始终忽略 `pluginToolTrust`。放宽后的第三方工具返回 `external: true`，仍会记录工具预览并标记会话已读外部内容（`outsideRead`）。卸载插件包时自动清除该插件已保存的 `pluginToolTrust` 条目。
+- 分级器抛错或返回未知值按 R2。分级器返回等级，或 `{ risk, reason, external }`（`ToolRisk`）：R2 带 Host 的原因，供权限档位判断；`external: true` 保留外部内容标记与预览记录。
 - 审批的 `risk` 由 Host 按当前分级重算：不低于运行时记录的值，至少 R1；Driver 自报的 `riskReason` 被丢弃。Host 重启后旧审批失效，不会被重新批准。
 - 允许 R2 要 `approve:elevated`，允许 R1 要 `approve:standard`；拒绝与取消只要 `view`。都不弹本机确认，每次决定有审计。
 - 浏览器工具的分级不看标签现在在哪（它可以在分级与执行之间变）：标签不在这台 Mac 的本机地址上时，除列标签与关标签外 broker 一律拒绝，不论批准与否，所以「本会话始终允许」带不到别的地址。外部 Harness 经工具网关用同一组工具时 R0 与 R1 直接执行并审计，R2 一律拒绝（`elevated-refused`）。其余规则见 [ARCHITECTURE.md](ARCHITECTURE.md#设备与浏览器)。
@@ -518,8 +521,8 @@ Latch 内置的会话有五档（`BUILTIN_MODES`，[permission-modes.ts](../pack
 - **模型的判断。** 用会话这一轮的模型，不带工具，系统提示固定（`JUDGE_PROMPT`）；用户消息只有工具名、R2 原因、参数与人最近一条消息，后两者标为外部内容。回答必须恰好是 `{"decision":"allow"|"ask","reason":"…"}`；别的回答、出错、30 秒超时都问人，取消这一轮就是取消。结论记在这一行（`ToolDetail.judged`，`own: true`，理由脱敏后限 300 字），它的 tokens 计入会话与这一轮的用量。
 - **记录。** 每个模型结论（`source: 'latch-model'`，`approved`、`referred`、`timed-out`、`unknown`）与每个没问人就运行的 R2（`source: 'mode'`、`ran-unasked`）在调用运行前写 `task.tool.judged`；写不进去时这一轮停止，调用不运行。没问人就运行的 R1 不另记，与「本会话始终允许」相同。
 - **无人值守。** 定时运行与团队派的一轮（`unattended`）最多按「先问你」回答，「只看不改」照样拒绝；更宽的档位到不了它们，所以 Standard 仍按 L1 对照 `unattended.maxLevel`。
-- **持久化。** 档位存在会话里（`permissionMode`，读不懂按「先问你」）；`TaskDetail.config` 的 `mode` 项与 `TaskDetail.permission`（`expectedMode`、`defaultMode`、`modeTiers`）报告它。开始请求可以带一项 `{ configId: 'mode' 或 '~mode', value }`，只对 Agent 会话；插件页面、我的 Agent、通用与团队成员的开始不带。
-- **谁能改。** 与其他 Harness 同一接口（`POST /tasks/:id/config`）：`run`，加上该档代答的批准权限（`modeScopes`：「按规则放行」`approve:standard`，「由模型判断」「不再询问」再加 `approve:elevated`）。放宽写 `task.mode.widened`；从更宽的一档开始时，Driver 在会话建立之前经 `HarnessHostOptions.modeWidened` 让 Host 写这一条，写不进去就不建会话，之后开始失败则记 `action.failed`。
+- **持久化。** 档位存在会话里（`permissionMode`，读不懂按「先问你」）；`TaskDetail.config` 的 `mode` 项与 `TaskDetail.permission`（`expectedMode`、`defaultMode`、`modeTiers`）报告它。开始请求可以带一项 `{ configId: 'mode' 或 '~mode', value }`，只对 Agent 会话；插件页面、我的 Agent、通用与团队成员的开始不带。我的 Agent 与通用从 Host 保存的定义取选项，客户端不能在开始请求另传权限；已有聊天的档位从「当前聊天」修改。
+- **谁能改。** 与其他 Harness 同一接口（`POST /tasks/:id/config`）：`run`，加上该档代答的批准权限（`modeScopes`：「按规则放行」`approve:standard`，「由模型判断」「不再询问」再加 `approve:elevated`）。放宽写 `task.mode.widened`；从更宽的一档开始时，Driver 在会话建立之前经 `HarnessHostOptions.modeWidened` 让 Host 写这一条，写不进去就不建会话，之后开始失败则记 `action.failed`。Driver 另可实现 `Bridge.cliStartMode(cwd)`：报告这个 Harness 自己的 CLI 配置的起始档，Host 只给人亲手开的会话采用它，并把它作为 `CreateTaskInput.cliStartMode` 送回（`detail.source` 为 `cli-default`，见 [HARNESSES](HARNESSES.md#起始档)）。
 
 ## 注册模型 Provider
 
@@ -552,7 +555,7 @@ Latch 内置的会话有五档（`BUILTIN_MODES`，[permission-modes.ts](../pack
 
 ## 提供本机模型服务
 
-插件运行或找到一个说三种协议之一的本机服务时，用 `registerModelService` 把它提供给人；人在 设置 › 模型 的「插件提供」里添加，它就成为普通的已保存服务，所有能经网关的 Harness 都能用。端口固定在一个设置里的服务也可以只在清单里声明（`modelServices`），安装时接好，见「安装时接好」。
+插件运行或找到一个说三种协议之一的本机服务时，用 `registerModelService` 把它提供给人；人在 设置 › 模型服务 的「插件提供」里添加，它就成为普通的已保存服务，所有能经网关的 Harness 都能用。端口固定在一个设置里的服务也可以只在清单里声明（`modelServices`），安装时接好，见「安装时接好」。
 
 ```ts
 interface ModelServiceOffer {
@@ -595,7 +598,7 @@ interface ModelServiceOffer {
 - **占位符。** 只在 `args` 与 `env` 的值里：`{port}`、`{home}`、`{tokenFile}`（服务自己的令牌所在文件的路径，见下）、`{setting:<key>}`（一个非秘密设置的当前值或默认值）、`{secretFile:<key>}`（存着那个秘密设置的值的文件路径，从不是值本身）。其他 `{…}` 都无效；引用的设置必须已声明且种类相符，秘密只能用 `{secretFile:…}`。引用的设置没有值时服务不启动，状态 `failed`、原因 `setting-missing`，人填写后随再激活启动。
 - **信任。** 只运行包里的代码：脚本与 `services` 声明进入执行摘要，应用时随 Host 模块一同经本机确认，只有服务的包也一样。Host 用自己的 Node（`process.execPath --disable-sigusr1 <脚本> …args`）运行，`shell: false`，标准输入关闭，独立进程组。它有 Host 用户的全部权限，不是沙箱；运行任意程序、PATH 命令或下载的二进制尚未实现，需要另一种本机确认。
 - **环境。** 只有几个基础变量（`USER`、`LANG`、`TMPDIR` 等）、代理设置、`PATH`（Host 的 Node 所在目录加上 Host 查找命令的目录，与 MCP 服务器相同，脚本因此能启动人装好的命令行工具）、`HOME`（服务的家）与声明的 `env`；没有 `LATCH_*`、`NODE_OPTIONS`、网关令牌、模型密钥或 Host 的其他秘密。
-- **端口。** 每个安装的每个服务一个回环端口，首次启动时选定并保存，之后每次启动都用它，保存的模型服务地址不会变。启动时端口被占用就停在 `port-in-use`，不重试；人在这台 Mac 上按「换端口」选一个新端口并保存（审计）。换了端口，提供的地址也变了：已保存的模型服务要在 设置 › 模型 里「更新地址」并重新填写密钥。Host 被强行结束（不是正常关闭）时服务进程可能留着，下次启动就是 `port-in-use`。
+- **端口。** 每个安装的每个服务一个回环端口，首次启动时选定并保存，之后每次启动都用它，保存的模型服务地址不会变。启动时端口被占用就停在 `port-in-use`，不重试；人在这台 Mac 上按「换端口」选一个新端口并保存（审计）。换了端口，提供的地址也变了：已保存的模型服务要在 设置 › 模型服务 里「更新地址」并重新填写密钥。Host 被强行结束（不是正常关闭）时服务进程可能留着，下次启动就是 `port-in-use`。
 - **家。** `<数据目录>/plugin-services/homes/` 下每个安装的每个服务一个 0700 目录，首次启动时创建，是工作目录与 `HOME`；更新、回退、再激活后不变，随插件资产删除。`--plugin` 的插件按 ID 保存，不传这个 `--plugin` 时保留。
 - **秘密。** `{secretFile:…}` 的文件 0600，在运行时目录下这次运行自己的 0700 目录里，进程结束即删除；服务自己读文件。
 - **服务的令牌。** 用了 `{tokenFile}` 的服务每次启动都得到一个新令牌（`lst1.` 加 32 个随机字节的 base64url），只在 Host 内存与那个 0600 文件里（同上，进程结束即删除），不进参数（只有路径）、变量、URL、SSE、审计、`providers.json`、`policy.json` 或错误，日志里按格式遮盖。它的 `offers` 不要人填密钥（忽略 `requiresKey`）：网关、模型列表与检查调用从这项提供添加的服务时，Host 换上此刻的令牌，按协议放进平常的密钥头（OpenAI 两种协议 `Authorization: Bearer`，Anthropic `x-api-key`），代替保存的密钥，只发往服务此刻端口上的提供地址；服务重启后已开的会话照常，用新令牌。Latch 不代理请求：服务要自己核对令牌，拒绝没带的请求。令牌挡住这台电脑上的其他用户；同一用户的进程本来就可信，挡不住。健康检查不带令牌，`health.path` 应不经令牌回答。
@@ -619,8 +622,21 @@ interface ModelServiceOffer {
 
 ### 连接本包托管服务与触发我的 Agent
 
+**可选的原消息回复。** 插件在激活时检查 `context.agents?.registerReplyHandler`。支持时调用 `registerReplyHandler(handler, { outboundTools })`，其中列出本插件在原消息回复轮次应收起的常规外发工具。Standard 对这些工具同时限制展示和执行，其余轮次沿用原有设置。外部 Harness 的本机命令仍按它自己的权限运行。
+
+接收事件后给 `trigger` 增加 `reply: { account, destination, message, target }`。前三项是实际账号、收件会话和原消息的可读说明；`target` 是插件从已核验事件取出的有界字符串映射，仅保存在 Host。字段中不得携带凭据。需要起草时，提示助手把**仅供对方看到的正文**作为最后一条助手消息，用语言标记为 `latch-reply` 的单个 Markdown 围栏包住。普通答复使用三个反引号。正文含代码块时，新版 Host 支持更长的外层反引号围栏，首尾长度须相同，且比正文中的反引号围栏长。普通文字留在 Latch；各 Harness 均可由人从原话题手写草稿。回复正文最多 4,000 个字符。
+
+只有 `context.agents.conversationReplies === true` 时，插件才可在 `reply` 中附带 `conversation: { key, kind }`，使人能在该会话的回复详情改变后续回复方式。key 是从实际路由、平台账号和会话身份导出的 SHA-256 小写十六进制摘要，私聊还需包含发送者。它在同一会话中稳定，各条消息各有自己的 `target`。kind 可为 `private` 或 `group-mention`。后者需要平台结构化提及与当前机器人的身份匹配。身份不能核实时只提供单条草稿。外部正文和模型都不能选择会话权限。
+
+Host 报告 `conversationReplyTiming: true` 时，连接器可以在 `reply.receivedAt` 提供原消息的可信时间（UTC ISO 8601）。应从已验证的平台创建时间与首次入站时间取较早者，重试保留来源；时间缺失时保持单条审阅。只支持旧会话授权协议的 Host 应使用单条审阅路径。
+
+支持 `context.agents.larkConversationDefaults` 的 Host 接受官方飞书连接器随 `reply.chat` 提交的显示内容。字段包括 `kind`（`private` 或 `group`）、`body`（最多 2,000 个 UTF-16 单元），可附 `title`、`sender` 及 `truncated: true`。名称来自平台或已配置的对话，缺失时可以省略。这些字段只供展示。自动回复资格由 Host 核验安装身份、授权设备和外部入站，发送目标始终取原绑定。
+
+用户批准单条草稿或该轮具备有效的会话授权后，Host 调用 `handler({ target, text, operationId, signal, authorize })`。插件必须核对原路由仍启用及实际发送账号，在完成异步检查后、向平台写入之前调用 `authorize()`。使用 `operationId` 作为平台支持的幂等标识。获得具体平台回执返回 `{ status: 'sent', receipt }`，可附 `format: 'text' | 'markdown'` 指明实际采用的正文格式。旧回执缺少这个字段时按原文显示。确认从未提交返回 `{ status: 'unavailable' }`，可能已提交但没有确证返回 `{ status: 'unknown' }`。处理器不自行重发。旧 Host 没有该注册方法，插件应保留常规路由，对显式选择原消息回复的路由显示需要更新 Host。
+
+
 - **`context.service(id)`**：只返回**同一插件包当前已发布且启用代**的托管服务本机回环连接 `{ state, baseURL?, token? }`（未声明服务返回 `undefined`，未就绪时无 `baseURL`，未使用 `{tokenFile}` 时无 `token`）。供同一包的 Host 模块拉取本包服务队列或转发内部调用，不跨插件共享，也不把端口与 `lst1.` 令牌交给客户端页面。
-- **`context.agents`**：`list()` 返回当前我的 Agent 摘要与在当前 `unattended.maxLevel` 下是否可触发（`canTrigger`）；`trigger({ requestId, agentId, prompt, title?, threadKey?, projectId? })` 把已验签的外部事件送入指定 Agent 的独立无人值守话题会话（绝不改写人的唯一聊天）。同一 `(pluginId, ownerKey, requestId)` 幂等重放，同一 `(pluginId, ownerKey, agentId, threadKey)` 在会话空闲时续聊同一话题会话。调用须满足：插件当前代已发布且启用、这台 Mac 有仍在活跃窗口内且带 `run` 与 `all` 的本机登记设备、目标 Agent 的 Harness 等级不超过 `policy.json` 的 `unattended.maxLevel`、每插件每分钟不超过 12 次；正文经 `redactKnownSecrets` 并标为外部事件内容，启动或续聊前写 `plugin.agent.triggered`。
+- **`context.agents`**：`list()` 返回当前我的 Agent 摘要与在当前 `unattended.maxLevel` 下是否可触发（`canTrigger`）；新数据目录里一个都没有，列表可以是空的，`general` 只在旧版本留下的「通用」还在时有效（它被删掉后和别的已删 Agent 一样，触发答 404 `agent-not-found`，绝不改投别的 Agent）；`trigger({ requestId, agentId, prompt, title?, threadKey?, projectId? })` 把已验签的外部事件送入指定 Agent 的独立无人值守话题会话（绝不改写人的唯一聊天）。同一 `(pluginId, ownerKey, requestId)` 幂等重放，同一 `(pluginId, ownerKey, agentId, threadKey)` 续聊同一话题会话：会话有一轮正在运行或等审批时，这次调用一直挂起到那一轮结束再送入，不另开会话；至多等 30 分钟，超过答 409 `plugin-trigger-busy`；同一话题至多 5 个在等，再来的答 429 `plugin-trigger-queue-full`。话题会话已删、已归档、不再属于这个 Agent，或空闲却有待答的提问或排队内容时，新开一个。调用须满足：插件当前代已发布且启用、Host 上有一台仍可用（原生接入的凭据仍在有效期内）、带 `run` 与数据范围 `all`、在 `unattended.pauseAfterIdleDays` 内用过的已登记设备（任何接入方式，不限本机）、目标 Agent 的 Harness 等级不超过 `policy.json` 的 `unattended.maxLevel`、每插件每分钟不超过 12 次（被拒绝的触发不计入）；正文经 `redactKnownSecrets` 并标为外部事件内容，启动或续聊前写 `plugin.agent.triggered`；触发的一轮遇到审批时与定时一样按 `approvalTtlHours` 到期取消。
 
 ## 提供 Harness
 
@@ -665,9 +681,9 @@ interface ModelServiceOffer {
 
 - **`modelServices`。** 这台电脑上、不由 Latch 启动的模型服务，至多 8 个，strict，格式 1 与 2 都可以。地址总是 `http://127.0.0.1:<端口><path>`：`port.setting` 是一个 `number` 设置（默认值须是 1–65535 的整数），`path` 为空（就是源本身，Anthropic 协议的服务这样写，客户端自己加 `/v1/messages`）或以 `/` 开头，`health.path` 以 `/` 开头，都没有 `..` 与查询串、至多 256 字节；`key.setting` 是一个 `secret` 设置，几个服务可以共用。`id` 同模型服务提供的格式，不能与 `services[].offers` 重名。只在声明时进入修订与执行摘要。`--plugin` 加载的包把它们当作普通的提供，由人添加。
 - **一次确认。** 应用要接新的或变了的项时，`plugin.package.apply` 经本机确认，没有代码的包也一样；确认单每项一行：模型服务的名称、协议与地址（托管服务写「本机服务，由 Latch 启动」），Harness 的名称、PATH 里找到的绝对路径、参数与登录命令。端口在应用这一刻读设置；找不到的 Harness 写「未安装，不接」，装好后可以照旧在「插件提供」里添加；端口没有值的服务写「端口未设置，不接」。确认参数带这些行的 `wiringHash`，确认之后、写入之前在串行区里再算一次，变了就 409 `plugin-wiring-changed`，什么都不接。只保持或撤下的应用不为接线再要确认。
-- **记录归插件。** 接好的模型服务与 Harness 带 `offer.owned`，在 设置 › 模型 与 设置 › Harness 里写「由 <插件> 提供」：地址、协议、命令与密钥不能在那里改，也不能单独删除（409 `provider-offer-owned`、`agent-offer-owned`）；名称、开关与模型由人选。用旧方式添加过的提供保持原样，不再接第二次；代码注册的提供照旧手动添加。
+- **记录归插件。** 接好的模型服务与 Harness 带 `offer.owned`，在 设置 › 模型服务 与 设置 › Harness 里写「由 <插件> 提供」：地址、协议、命令与密钥不能在那里改，也不能单独删除（409 `provider-offer-owned`、`agent-offer-owned`）；名称、开关与模型由人选。用旧方式添加过的提供保持原样，不再接第二次；代码注册的提供照旧手动添加。
 - **密钥。** 记录从不保存密钥：网关、模型列表与连接检查调用时读 `key.setting` 的值，只发往确认过的地址；健康检查不带密钥。没填时是「需要 Key」，请求被拒绝（409 `provider-key-missing`）；在插件自己的设置里填一次，共用它的服务都能用，之后 Host 列出模型。
-- **地址。** 确认过的地址与出站许可由 Host 从接线推导，不写进策略：插件启用、接线列着这一项、托管服务此刻就在那里监听时才算。端口设置改了，记录留在确认过的地址并显示「地址变了」，在 设置 › 模型 里「更新地址」确认一次新地址；托管服务换端口时记录自动跟随。托管服务第一次运行、端口已知时才有记录。
+- **地址。** 确认过的地址与出站许可由 Host 从接线推导，不写进策略：插件启用、接线列着这一项、托管服务此刻就在那里监听时才算。端口设置改了，记录留在确认过的地址并显示「地址变了」，在 设置 › 模型服务 里「更新地址」确认一次新地址；托管服务换端口时记录自动跟随。托管服务第一次运行、端口已知时才有记录。
 
 | 变化 | 接好的模型服务与 Harness |
 | --- | --- |
@@ -745,19 +761,19 @@ Driver 上的其他声明：
 | `workspaces()`、`projects()` | 会话的 `cwd` 必须属于 `workspaces()` |
 | `registry` | 运行开始时 `acquire(providerId, { tools })`，租约持有到运行真正结束 |
 | `clock()` | 消息与运行的时间用它记录，不直接读 `Date.now`：客户端按 Host 的 `hostTime` 校准（[STREAMING.md](./STREAMING.md#时间与用量)） |
-| `classifyToolCall` | 内置 Harness 只在实际调用 Host 提供的工具时附 `fromHost: true`，用于区分同名插件工具 |
+| `classifyToolCall` | 内置 Harness 只在实际调用 Host 提供的工具时附当前 `runId` 和 `fromHost: true`。Host 据此区分同名插件工具，并核对直接来自人的个人聊天回合 |
 | `mcpTools({ sessionId, signal, runId, unattended })` | Standard 在每轮开始时提供当前轮次 ID 与无人值守状态。Host 据此选择本轮可用的会话工具，并在会话引用读取前和返回前核对轮次 |
 | `securityEvent(event)` | 上报 `permission-drift`、`permission-unverified`、`model-route-bypassed`、`approval-auto-rejected`、`tool-judged`，只带哈希与枚举。Host 写审计（`task.permission-drift`、`task.model.bypassed`、`task.approval-auto-rejected`、`task.tool.judged`；`permission-unverified` 只写日志）并刷新会话，不向 Driver 抛错。只有 `tool-judged` 返回 Promise：审计写不进去时它被拒绝，Driver 应取消这一轮 |
 | `modelGateway` | 给声明了 `models.wires` 的 Driver：按进程 `open` 一个凭据，进程结束时 `close`，`active()` 为假后换进程；一轮发出时与结束时各调用一次 `takeTurn()`，把结果记进 `TurnStats.routed`。凭据不进参数、URL、日志与消息（网关的规则见 [ARCHITECTURE.md](ARCHITECTURE.md#模型网关)） |
 | `turnEnded(turn)` | 每轮结束时调用一次：ACP Driver 只在不走模型路由时调用，带与 `TurnStats.usage` 相同的用量、步数、用时与 Harness 报告的花费差值；内置 Harness 带这一轮的 `providerId` 与各步用量之和，Host 只留插件服务的轮次。Host 只追加到自己登录轮次的记录，不向 Driver 抛错 |
 | `askUser`、`questionSettled` | 给内置以外的 Driver：把 Harness 的提问放进会话行 `tool:<callId>`，回答落进会话后得到 `latch.question-result` 的 JSON；提问结束或 `signal` 中止时拒绝。Driver 把结果写进那一行并落盘后调用 `questionSettled`，回答的设备才拿到回执 |
-| `teamRoster`、`dispatchTeam` | 同样的会话：带队会话的 Agent 在人打开开关时读团队名单、给已有成员派一轮（[规则](ARCHITECTURE.md#团队与交接)）；名单变了 Host 调 `Bridge.teamChanged`。拒绝用英文原因 |
+| `teamRoster`、`dispatchTeam` | 同样的会话：带队会话的 Agent 在人打开开关时读团队名单、给已有成员派一轮（[规则](ARCHITECTURE.md#团队与交接)）。Host 也可为自动组队的首轮结果限定一次验收派活；由 Host 自己复核名单和权限。名单变了 Host 调 `Bridge.teamChanged`。拒绝用英文原因 |
 | `teamMember`、`noteTeam` | 同样的会话：团队成员的 Agent 读团队约定（`team_contract`）、写一条说明（`team_note`）。建会话带 `CreateTaskInput.teamMember` 时第一轮就列出这两个工具；约定变了 Host 调 `Bridge.teamChanged`。拒绝用英文原因 |
-| `proposeWork` | 建会话时 `CreateTaskInput.workProposals` 为真时可用：Agent 为看板提议待办或自己卡上的改动，Host 只建一条待人接受的提议（[ARCHITECTURE.md](ARCHITECTURE.md#agent-的提议)）；只交 `todo` 或 `card`，不交优先级 |
+| `proposeWork` | 建会话时 `CreateTaskInput.workProposals` 为真时可用：Agent 为看板提议待办或自己卡上的改动，只交 `todo` 或 `card`（[规则](ARCHITECTURE.md#agent-的提议)）。Standard 为 `propose_todos` 各条填入同一 `group` 的 `size`，并交原轮次的消息 ID。Host 仅在当前轮次已获人的授权时自动启动合格队伍。`specialist` 只是人本轮选出的 Agent 指令的临时代号 |
 | `proposeMemory`、`proposeSchedule` | 会话的执行上下文带 `proposals` 时可用。Host 只建一条待人确认的提议，从不直接保存或运行；`key` 在会话的通道内唯一，重复只建一条；`external` 拿不准时为真；拒绝的原因不复述内容（外部内容的判断见 [ARCHITECTURE.md](ARCHITECTURE.md#我的-agent-与定时)） |
 | `recallMemory` | 只给内置 Harness；只读，只回该归属已确认的记忆 |
 | `readAttachment`、`attachmentPath`、`saveAttachment` | 取本轮附件的内容；把不原生交的附件存成会话附件目录里的文件并给出路径；保存 Agent 输出的图片。持久化只存引用，不把附件复制到项目目录；Host 仍验证设备、会话、类型与限额 |
-| `trackFiles` | Agent 模式派发提示之前固定本轮的会话文件夹，观察运行期间其中的文件变化（只看元数据，可能包含其他程序的写入）；晚到的结算只更新原消息 |
+| `trackFiles` | Agent 模式派发提示前固定本轮的会话文件夹，观察其中的文件变化（可能包含其他程序的写入）。`FileTrackingResult.reason` 可随 `truncated` 或 `unavailable` 给出一个已知原因，取值见 `FileObservationReason`。晚到的结算只更新原消息 |
 | `extensionReportProject` | Host 已登记且当前仍为普通会话时返回项目 ID。新会话可等 `CreateTaskInput.extensionReportReady` 结算后核对归属 |
 
 ACP 的 `ToolGatewayCallContext.runId` 由 Driver 在收到工具调用时取自实际运行。Host 用它核对模拟器工具仍属于同一轮。设备身份留在 Host 内部。签名见 [harness.ts](../packages/sdk/src/harness.ts)。
@@ -766,7 +782,7 @@ ACP 的 `ToolGatewayCallContext.runId` 由 Driver 在收到工具调用时取自
 
 签名以 [bridge.ts](../packages/sdk/src/bridge.ts) 为准，可选方法旧 Driver 可以不实现。
 
-**拒绝与「结果未知」。** 客户端把 5xx 当作结果未知并保留原 `requestId` 重试。例外是 `NOT_ACCEPTED_5XX`（`@latch-code/protocol`）里的码：`agent-start-failed`、`agent-refused`、`agent-paused`、`agent-handshake-timeout`、`model-gateway-unavailable`、`agent-busy`、`audit-unavailable`、`presence-unavailable`。它们表示什么都没有记下：客户端丢弃 `requestId` 让人重发，Host 放下为这个请求保留的附件。
+**拒绝与「结果未知」。** 客户端把 5xx 当作结果未知并保留原 `requestId` 重试。例外是 `NOT_ACCEPTED_5XX`（`@latch-code/protocol`）里的码：`agent-start-failed`、`agent-refused`、`agent-paused`、`agent-handshake-timeout`、`model-gateway-unavailable`、`agent-busy`、`audit-unavailable`、`presence-unavailable`、`agent-migration-pending`。它们表示什么都没有记下：客户端丢弃 `requestId` 让人重发，Host 放下为这个请求保留的附件。
 
 - `createTask`、`prompt` 只能在这一轮还没有任何记录（没有用户消息、回执、可能之后发出的排队项）时抛这些码。
 - 记下任何东西之后失败，用不在清单里的 5xx（如 `storage-unavailable`），让客户端用同一 `requestId` 重试。
@@ -776,7 +792,10 @@ ACP 的 `ToolGatewayCallContext.runId` 由 Driver 在收到工具调用时取自
 | --- | --- |
 | `start` / `close` | 关闭时等待执行、取消与资源清理 |
 | `listTasks` / `detail` | 返回产品 DTO：稳定的消息 ID 与真实状态，不把 Harness 私有类型传给客户端。`detail()` 是可独立渲染的当前状态，不是增量 |
-| `createTask` / `prompt` | 按 `requestId` 持久化去重，并把它原样写入用户消息；不支持的模式报错，不把 chat 当 agent。L3 Driver 的 `createTask` 另收到 `expectedLaunchHash`。带 `title` 时（分叉、换 Harness 继续、定时运行）用它作会话的第一个标题，不从 `prompt` 取：分叉的 `prompt` 以 Host 写的原会话记录开头；`title` 不计入请求的去重。`PromptOptions.queuedAt` 保留在实际接纳的用户消息上；`turnGuide` 只在执行侧附加给本轮模型而不写入用户消息；`CreateTaskInput.teamLeadWait`（Driver 声明 `teamLeadWait` 时）只记下首条用户消息并保持空闲等待成员结果；`PromptOptions.keepMode` 在外部内容轮次（团队派活）中保留会话已选定的权限档位 |
+| `taskSummary?(sessionId)` | 返回单个会话的当前摘要（含运行状态）的独立副本，缺失时返回 `undefined`。旧 Driver 沿用原来的列表或详情读取。 |
+| `taskMessage?(sessionId, index)` | 返回一个按时间排序的消息副本、同次读取的消息总数与当前摘要。下标从 0 开始，`latest` 表示最后一条，越界时省略消息。Host 在投影后给原生设备分页；需补历史来源标记或未提供定址读取时沿用完整详情。 |
+| `conversationText?(sessionId, selection, includeToolOutputs?)` | 从同次读取返回摘要和指定的顶层消息。默认只取用户/助手文字；`recent` 取最近 128 条已结算正文，`prompt` 取最近非追加用户输入，`all` 和显式 ID 也支持选择已授权工具输出。驱动给 Host 保留输出及文件/模拟器分类所需的工具元数据，Host 完成设备和目标会话投影后只交付输出文字和结束状态。位置只是提示，须核对 ID。旧驱动、以及含工具输出的外部插件路径可从详情取得相同字段。 |
+| `createTask` / `prompt` | 按 `requestId` 持久化去重，并把它原样写入用户消息；不支持的模式报错，不把 chat 当 agent。L3 Driver 的 `createTask` 另收到 `expectedLaunchHash`。带 `title` 时（分叉、换 Harness 继续、定时运行）用它作会话的第一个标题，不从 `prompt` 取：分叉的 `prompt` 以 Host 写的原会话记录开头；`title` 不计入请求的去重。Host 提供的 `personalChatInput` 随用户消息保留，供个人聊天的历史搜索核对来源。`PromptOptions.queuedAt` 保留在实际接纳的用户消息上；`turnGuide` 只在执行侧附加给本轮模型而不写入用户消息；`CreateTaskInput.teamLeadWait`（Driver 声明 `teamLeadWait` 时）只记下首条用户消息并保持空闲等待成员结果；`PromptOptions.keepMode` 在外部内容轮次（团队派活）中保留会话已选定的权限档位；`PromptOptions.teamReview` 只由 Host 设置，允许 Standard 在明确授权的验收轮次提供 Host 核验过的带队工具 |
 | `steer?(sessionId, prompt, requestId, options?)` | 运行中能接收文字时报告 `TaskDetail.steer`。在新消息实际交付前复核 `options.authorize`，再用 `options.beforeSteer(runId)` 取得结算回调。消息可能已送达时以 `true` 结算，确定未送达时以 `false` 结算。队列和附件追加采用同一约定，重放回执不重新触发回调。 |
 | `steerWithAttachments?(sessionId, prompt, requestId, attachments, options?)` | 轮次能接收附件时报告 `TaskDetail.steerAttachments: true`。按普通输入交付全部附件，允许正文为空。准备附件后调用 `options?.authorize()`，带 `runId` 时遵守排队追加的轮次与回执约定。用户消息保存附件引用。 |
 | `steerQueued?(sessionId, prompt, requestId, options)` | 只向 `options.runId` 所指的运行追加。实际交付前调用 `options.authorize()` 并核对运行身份，目标已结束时回答 `prompt-required`。确认接收才返回 `injected`，用户消息保留 `requestId`、`steered` 与 `options.queuedAt`。未知结果的重试不得再次投递。只实现 `steer` 的 Driver 仍可接收输入框直接追加的消息。 |
@@ -785,6 +804,7 @@ ACP 的 `ToolGatewayCallContext.runId` 由 Driver 在收到工具调用时取自
 | `approvals` / `decide` | 只返回当前有效的审批；并发决定只有一个成功，`optionId` 必须属于该审批，旧审批或重复决定返回 `false`。`via` 记人在哪里决定；`note` 只随拒绝出现，权限回复不能带文字的 Driver 忽略它 |
 | `subscribe` | 状态变化时通知；带 `sessionId` 时 Host 合并通知并推送该会话 |
 | `liveRuns?` | 同步返回内存中活动的运行，开销只随活动运行数增长；Host 据此发现沉默，不提供就没有沉默通知 |
+| `heldTaskIds?` | 同步返回有记录却读不出（存储文件损坏或缺失）的会话 ID：它们不在 `listTasks` 里，也没有删除；有一个时 Host 不把这个 Driver 的列表当作完整，不因会话缺席移除待办等关联 |
 | `remove?` | 删除已结束会话的数据；运行中 409 `task-running`。`{ original: true }`：人为这一次删除选了连接入会话的原会话一起删（Driver 声明 `historyDelete`），Host 已先写审计 |
 | `warm?` | 在下一轮之前启动已结束会话的进程，像那一轮的绑定一样，不发提示。只在进程数低于自己的上限时做，从不为它停掉别的会话；会话忙时不做。`false` 表示什么都没启动（含失败） |
 | `setConfig?` | 从下一轮生效。`options.authorize()` 须在异步准备之后、实际外部修改之前同步调用，抛错即停。只在确定没改时用 409 `task-running` 或 `details.configOutcome`（`not-sent`、`refused`）拒绝；其他错误在回执之后都记为结果未知。模型选项的 `serviceChoice`／`ownChoice` 值让会话换路线，服务的路线由 Host 经 `options.route` 给出；`options.account` 只由 Host 交给声明 `capabilities.models.accountSwitch` 的内置 ACP 驱动（换执行账号，见 [HARNESSES](HARNESSES.md#同一个-harness-的多个账号)），其他驱动不会收到 |
@@ -797,6 +817,7 @@ ACP 的 `ToolGatewayCallContext.runId` 由 Driver 在收到工具调用时取自
 | `launchPreview?` | L3 Driver：描述新建会话将启动什么，用于启动指纹与审计；环境变量只给名字 |
 | `promptCapabilities?` | 能力要启动后才知道的 Driver 返回最近一次为当前定义启动时报告的 `{ images, text }`；返回了就以它为准，之前返回 `undefined` 时用声明 |
 | `listExternalSessions?` 等 | 与 `historyImport` 一起，见 [HARNESSES.md](HARNESSES.md#接入已有会话) |
+| `CreateTaskInput.beforeSeededStart?` | ACP 创建带 `seed` 的新会话时，分配 ID 后先等待 Host 用该 ID 写好接入元数据。写入失败则不创建。回调不存盘，重放创建回执时不再调用 |
 
 **标识。** 会话 ID 与审批 ID 全局唯一（建议带前缀的 UUID），不超过 256 字符；Host 按 ID 路由到 Driver，冲突时先挂载者胜出。
 
@@ -819,6 +840,14 @@ ACP 的 `ToolGatewayCallContext.runId` 由 Driver 在收到工具调用时取自
 外部 Driver 必须说明崩溃后的恢复方式、未知副作用的处理与无法取消的操作；Host 不替它提供内置 Harness 的原子回执与崩溃修复。
 
 ### 清空上下文
+
+个人聊天的前台续聊或追加交给内置 Harness 时，Host 通过 `PromptOptions.authorizeBuiltinMode` 或 `SteerOptions.authorizeBuiltinMode` 检查设备权限。内置 Harness 用写入新消息时的实际档位调用它，已经接收的同一请求直接读回执。回调仅在 Host 进程内使用。
+
+`CreateTaskInput.teamPlanning` 与 `PromptOptions.teamPlanning` 只由 Host 设置。Standard 只读这次任务的文字和 `turnGuide`，只提供 `propose_todos`。对话已有的历史和外部资料标记留在原处，下一次普通对话仍可使用。
+
+Host 提供的 `teamPlanningRequest` 含设备 ID 与请求摘要，随 Standard 的原请求回执写入同一次提交。`Bridge.teamPlanningReceipt` 只读取这项已存在的记录，供 Host 复核提交来源和判断重试。未指定会话 ID 时查创建回执，指定时只查此会话的消息回执。
+
+`CreateTaskInput.teamFileEdits` 和 `PromptOptions.teamFileEdits` 由 Host 给本轮团队成员。Standard 在开始轮次及执行每次直接编辑前调用 `authorize`，仅对 `permits` 接受的 R1 文件工具跳过逐次审批。文件工具在实际发布改动前调用执行上下文的 `authorizeFileWrite` 再核对权限。授权只在当前轮次有效，成员的会话档位按原设置。手动选「只看不改」「先问你」撤下后续自动轮次的编辑资格。
 
 `PromptOptions.teamRequest: true` 只来自较早从团队面板发给 Codex 的轮次的重试：该选项参与请求去重并随用户消息保存。
 

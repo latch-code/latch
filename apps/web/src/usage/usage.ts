@@ -182,7 +182,8 @@ export function usageRowName(row: AnyRow, group: UsageGroup, snapshot: AppSnapsh
   if (group === 'agent') {
     // Uses of no Agent, and to a device that may not read Agents, every Agent's.
     if (!row.agentId) return { name: COPY.other }
-    if (row.agentId === GENERAL_AGENT_ID) return { name: COPY.general }
+    // A 通用 deleted since keeps the name its uses were recorded under.
+    if (row.agentId === GENERAL_AGENT_ID) return { name: snapshot.generalAgent?.name ?? COPY.general }
     return { name: snapshot.customAgents?.find(agent => agent.id === row.agentId)?.name ?? COPY.deletedAgent }
   }
   // Sessions this device cannot read, ones deleted since, and requests of no session: counted, not named.

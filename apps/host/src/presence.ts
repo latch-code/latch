@@ -57,6 +57,8 @@ export const PRESENCE_ACTIONS: Readonly<Record<PresenceAction, { title: string; 
 
 /** The refusal's text; clients show their own words for the code. */
 const BLOCKED_MESSAGE = '有完全访问会话正在运行或等你处理。为防止 Agent 冒用你的确认，这项确认要等它结束。'
+/** Appended to Touch ID confirmation previews initiated by an authenticated local device while L3 sessions are active. */
+const activeL3Warning = (count: number) => `当前有 ${count} 个完全访问会话正在运行或等待审批，请确认这项操作由你本人发起。`
 /** At most this many blocking sessions are listed in a refusal. */
 const BLOCKING_LIMIT = 10
 
@@ -123,7 +125,7 @@ export function paramsHash(action: PresenceAction, params: Record<string, unknow
 }
 
 export interface PresenceBackend {
-  readonly kind: 'macos-helper' | 'none' | 'test'
+  readonly kind: 'macos-helper' | 'cli' | 'none' | 'test'
   availability(): Promise<PresenceAvailability>
   /** Shows the preview and asks for OS authentication. Must not throw for denials; must honour signal (abort = cancelled). */
   confirm(request: {
@@ -205,6 +207,86 @@ export async function verifyPresenceIdentity(
   return true
 }
 
+export interface PendingCliConfirmation {
+  preview: PresencePreview
+  previewHash: string
+  hashDisplay: string
+}
+
+/**
+ * Headless Linux presence confirmation over `host.sock`: holds at most one active request in memory until the owner
+ * inspects and approves or denies it in an interactive terminal (`latch confirm`), or until it expires or is cancelled.
+ */
+export class CliPresenceBackend implements PresenceBackend {
+  readonly kind = 'cli' as const
+  private active?: {
+    preview: PresencePreview
+    previewHash: string
+    hashDisplay: string
+    finish: (outcome: PresenceOutcome) => void
+  }
+
+  async availability(): Promise<PresenceAvailability> {
+    return { status: 'available', backend: 'cli' }
+  }
+
+  pending(): PendingCliConfirmation | undefined {
+    if (!this.active) return undefined
+    return {
+      preview: structuredClone(this.active.preview),
+      previewHash: this.active.previewHash,
+      hashDisplay: this.active.hashDisplay,
+    }
+  }
+
+  decide(input: { nonce: string; previewHash: string; decision: 'approve' | 'deny' }): 'approved' | 'denied' | 'mismatch' | 'none' {
+    const current = this.active
+    if (!current) return 'none'
+    if (input.nonce !== current.preview.nonce || input.previewHash !== current.previewHash) return 'mismatch'
+    if (input.decision === 'approve') {
+      current.finish({
+        result: 'approved',
+        method: 'cli',
+        nonce: current.preview.nonce,
+        previewHash: current.previewHash,
+      })
+      return 'approved'
+    }
+    current.finish({ result: 'denied' })
+    return 'denied'
+  }
+
+  confirm(request: {
+    preview: PresencePreview
+    previewHash: string
+    hashDisplay: string
+    requireBiometric: boolean
+    signal: AbortSignal
+  }): Promise<PresenceOutcome> {
+    if (request.signal.aborted) return Promise.resolve({ result: 'cancelled' })
+    this.active?.finish({ result: 'cancelled' })
+    return new Promise(resolve => {
+      let settled = false
+      const finish = (outcome: PresenceOutcome) => {
+        if (settled) return
+        settled = true
+        request.signal.removeEventListener('abort', onAbort)
+        if (this.active === entry) this.active = undefined
+        resolve(outcome)
+      }
+      const onAbort = () => finish({ result: 'cancelled' })
+      const entry = {
+        preview: request.preview,
+        previewHash: request.previewHash,
+        hashDisplay: request.hashDisplay,
+        finish,
+      }
+      this.active = entry
+      request.signal.addEventListener('abort', onAbort, { once: true })
+    })
+  }
+}
+
 /**
  * The production backends. A test backend is never constructed here: tests inject their own through dependency
  * injection, so a production Host cannot be switched to an always-approving backend.
@@ -219,8 +301,16 @@ export function createPresenceBackend(options: {
   identity?: PresenceIdentity
 }): PresenceBackend {
   const platform = options.platform ?? process.platform
+  const configured = options.policy.get().presence.backend
+  if (configured === 'none') {
+    return noneBackend({ status: 'unavailable', reason: 'disabled', message: '本机确认已在安全策略（policy.json）中停用' })
+  }
+  if (platform === 'linux') {
+    if (configured === 'cli') return new CliPresenceBackend()
+    return noneBackend({ status: 'unavailable', reason: 'platform', message: PLATFORM_MESSAGE })
+  }
   if (platform !== 'darwin') return noneBackend({ status: 'unavailable', reason: 'platform', message: PLATFORM_MESSAGE })
-  if (options.policy.get().presence.backend === 'none') {
+  if (configured !== 'macos-helper') {
     return noneBackend({ status: 'unavailable', reason: 'disabled', message: '本机确认已在安全策略（policy.json）中停用' })
   }
   return new MacHelperBackend(
@@ -238,6 +328,7 @@ const CODESIGN = '/usr/bin/codesign'
 class MacHelperBackend implements PresenceBackend {
   readonly kind = 'macos-helper' as const
   private cached?: { at: number; value: PresenceAvailability }
+  private checking?: Promise<PresenceAvailability>
 
   constructor(
     private readonly path: string,
@@ -248,11 +339,27 @@ class MacHelperBackend implements PresenceBackend {
     private readonly identity?: PresenceIdentity,
   ) {}
 
+  private refresh(): Promise<PresenceAvailability> {
+    this.checking ??= this.check()
+      .then(value => {
+        this.cached = { at: Date.now(), value }
+        return value
+      })
+      .finally(() => {
+        this.checking = undefined
+      })
+    return this.checking
+  }
+
   async availability(): Promise<PresenceAvailability> {
-    if (this.cached && Date.now() - this.cached.at < 60_000) return this.cached.value
-    const value = await this.check()
-    this.cached = { at: Date.now(), value }
-    return value
+    if (this.cached) {
+      if (Date.now() - this.cached.at >= 60_000) {
+        // Revalidate in the background so status polls and host-info never stall on codesign; confirm() always re-checks live.
+        void this.refresh().catch(() => {})
+      }
+      return this.cached.value
+    }
+    return this.refresh()
   }
 
   /** File ownership and mode, then the code signature pinned by cdhash (trust on first use). */
@@ -418,7 +525,7 @@ export interface ConfirmationRecord extends ConfirmationTicket {
   paramsHash: string
   previewHash: string
   requesterDeviceId?: string
-  method?: 'biometric' | 'password'
+  method?: 'biometric' | 'password' | 'cli'
   failure?: 'biometry-lockout'
   settled: Promise<PresenceOutcome>
 }
@@ -494,17 +601,39 @@ export class PresenceService {
     return this.backend.availability()
   }
 
-  /**
-   * Refuses the way `request` would before anything else happens: no confirmation component, or a full-access session
-   * holding this action back. A caller checks first when a refusal must not spend something single-use (an invitation).
-   */
-  async assertCanRequest(action: PresenceAction, revealBlocking = false): Promise<void> {
-    const availability = await this.backend.availability()
-    if (availability.status !== 'available') throw new AppError(503, 'presence-unavailable', `本机确认不可用：${availability.message}`)
-    await this.assertNotHeldBack(action, revealBlocking)
+  /** Returns the pending CLI confirmation preview when this Host uses `CliPresenceBackend`, otherwise undefined. */
+  pendingCliConfirmation(): PendingCliConfirmation | undefined {
+    this.expire()
+    return this.backend instanceof CliPresenceBackend ? this.backend.pending() : undefined
   }
 
-  /** A full-access session holds back every confirmation; also what takes none (the desktop's first connection) waits for it to end. */
+  /** Settles the active CLI confirmation over `host.sock`; refuses when this Host does not use `CliPresenceBackend`. */
+  decideCliConfirmation(input: {
+    nonce: string
+    previewHash: string
+    decision: 'approve' | 'deny'
+  }): 'approved' | 'denied' | 'mismatch' | 'none' | 'unsupported' {
+    this.expire()
+    if (!(this.backend instanceof CliPresenceBackend)) return 'unsupported'
+    return this.backend.decide(input)
+  }
+
+  /** Active full-access (L3) sessions running or waiting for approval right now. */
+  activeBlockingTasks(): Promise<BlockingTask[]> {
+    return this.blockingTasks()
+  }
+
+  /**
+   * Refuses the way `request` would before anything else happens: no confirmation component, or a full-access session
+   * holding an anonymous/silent action back. A caller checks first when a refusal must not spend something single-use.
+   */
+  async assertCanRequest(action: PresenceAction, revealBlocking = false, options?: { allowDuringActiveL3?: boolean }): Promise<void> {
+    const availability = await this.backend.availability()
+    if (availability.status !== 'available') throw new AppError(503, 'presence-unavailable', `本机确认不可用：${availability.message}`)
+    if (options?.allowDuringActiveL3 !== true) await this.assertNotHeldBack(action, revealBlocking)
+  }
+
+  /** A full-access session holds back anonymous and silent paths (first-use connect, uninvited local enrollments). */
   async assertNotHeldBack(action: PresenceAction, revealBlocking = false): Promise<void> {
     const blocking = await this.blockingTasks()
     if (blocking.length === 0) return
@@ -529,8 +658,13 @@ export class PresenceService {
     target?: string
     /** A refusal names the sessions holding it back only for a requester that may view sessions. */
     revealBlocking?: boolean
+    /** Set when backed by an authenticated local admin device (e.g., Desktop-issued pairing invitation): allows Touch ID with an L3 warning. */
+    allowDuringActiveL3?: boolean
   }): Promise<ConfirmationRecord> {
-    await this.assertCanRequest(input.action, input.revealBlocking === true)
+    const localAuthenticated = input.requester.deviceId !== undefined && isLocalListener(input.requester.listener)
+    const allowDuringActiveL3 = localAuthenticated || input.allowDuringActiveL3 === true
+    await this.assertCanRequest(input.action, input.revealBlocking === true, { allowDuringActiveL3 })
+    const blocking = allowDuringActiveL3 ? await this.blockingTasks() : []
     const now = this.now()
     const kind = requesterKind(input.requester)
     // Device cooldowns stop everyone; an anonymous cooldown only stops further anonymous requests.
@@ -548,13 +682,14 @@ export class PresenceService {
       throw new AppError(409, 'presence-busy', '本机正在等待另一项确认，请先完成或取消')
     }
 
+    const warnings = blocking.length > 0 ? [activeL3Warning(blocking.length), ...input.warnings] : input.warnings
     const { preview, previewHash, hashDisplay } = buildPreview({
       hostId: this.hostId,
       action: input.action,
       requester: input.requester,
       subject: input.subject,
       lines: input.lines,
-      warnings: input.warnings,
+      warnings,
       now,
       ...(input.target === undefined ? {} : { target: input.target }),
     })
@@ -702,7 +837,7 @@ export class PresenceService {
   consume(
     id: string,
     binding: { action: PresenceAction; requesterDeviceId?: string; paramsHash: string },
-  ): { stepup: 'lpc-local'; method: 'biometric' | 'password' } {
+  ): { stepup: 'lpc-local'; method: 'biometric' | 'password' | 'cli' } {
     this.expire()
     const entry = this.lookup(id, binding.requesterDeviceId)
     if (!entry) throw new AppError(404, 'confirmation-not-found', '找不到该确认')

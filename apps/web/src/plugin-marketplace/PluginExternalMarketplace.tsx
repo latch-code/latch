@@ -1,5 +1,6 @@
-import { useId, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import type {
+  PluginCatalogUpdateStatus,
   PluginExternalEntry,
   PluginExternalFind,
   PluginExternalPreview,
@@ -13,7 +14,8 @@ import { VisibleText } from '../components/VisibleText.tsx'
 import { api, inlineError, MessageError, newRequestId } from '../core/api.ts'
 import { withConfirmation } from '../core/confirmations.ts'
 import { defineCopy } from '../core/i18n.ts'
-import { Loading, SettingsGroup, SettingsRow } from '../settings/common.tsx'
+import { beforeHan, hereComputer } from '../core/securityCopy.ts'
+import { SettingsGroup, SettingsRow } from '../settings/common.tsx'
 import { isPluginPackageReview, PluginExternalSourceText, PluginRiskFacts } from '../settings/PluginMutationReview.tsx'
 import { PluginMarketIcon } from './PluginArtwork.tsx'
 import {
@@ -34,7 +36,7 @@ const COPY = defineCopy(
     preview: '预览版本',
     listedVersion: (version: string) => `v${version}`,
     identity: '插件标识',
-    savedVersion: '这台 Mac 上保存的版本',
+    savedVersion: () => `${beforeHan(hereComputer())}上保存的版本`,
     back: '返回查找',
     backInstalled: '返回已安装',
     backToList: '返回插件列表',
@@ -46,20 +48,20 @@ const COPY = defineCopy(
     invalid: '无法读取完整的插件审阅信息，请刷新后重试。',
     unknown: '暂时不知道这次操作是否完成。可重试同一请求。',
     retrySame: '重试同一请求',
-    update: {
+    update: () => ({
       current: '已经保存这个版本。',
       older: '已保存的版本比这个版本更新。',
       'local-changes': '此插件有本地修改。请先查看已有插件。',
-      'different-source': '这台 Mac 上已有插件使用此标识。',
+      'different-source': `${beforeHan(hereComputer())}上已有插件使用此标识。`,
       'same-version-changed': '这个版本的内容有改动。请先查看已有插件。',
-    },
+    }),
   },
   {
     found: 'Plugins from this source',
     preview: 'Preview release',
     listedVersion: (version: string) => `v${version}`,
     identity: 'Plugin ID',
-    savedVersion: 'Version saved on this Mac',
+    savedVersion: () => `Version saved on ${hereComputer()}`,
     back: 'Back to search',
     backInstalled: 'Back to installed plugins',
     backToList: 'Back to plugin list',
@@ -71,13 +73,13 @@ const COPY = defineCopy(
     invalid: 'Couldn’t read the complete plugin review. Refresh and try again.',
     unknown: 'The outcome is unknown. You can retry the same request.',
     retrySame: 'Retry same request',
-    update: {
+    update: () => ({
       current: 'This version is already saved.',
       older: 'The saved version is newer than this release.',
       'local-changes': 'The existing draft has local edits. Review the existing plugin first.',
-      'different-source': 'Another plugin on this Mac already uses this ID.',
+      'different-source': `Another plugin on ${hereComputer()} already uses this ID.`,
       'same-version-changed': 'The contents changed within this version. Review the existing plugin first.',
-    },
+    }),
   },
 )
 
@@ -99,6 +101,14 @@ function validStage(value: unknown): value is PluginExternalStage {
         && digest(update.baseRevision)
 }
 
+export interface ExternalUpdateCheck {
+  status: PluginCatalogUpdateStatus | 'failed'
+  version?: string
+  baseRevision?: string
+  preview?: PluginExternalPreview
+  error?: string
+}
+
 export function usePluginExternalMarketplace({
   active,
   connected,
@@ -115,8 +125,12 @@ export function usePluginExternalMarketplace({
   const writeSignal = useMarketWriteScope(storageKey, editable && connected)
   const [pending, setPending] = useMarketReceipt(storageKey, editable, validStage)
   const [busy, setBusy] = useState(false)
+  const [stagingId, setStagingId] = useState<string | null>(null)
   const [readSignal, setReadSignal] = useState<AbortSignal | null>(null)
   const loading = active && editable && connected && readSignal !== null && !readSignal.aborted
+  const [checkingId, setCheckingId] = useState<string | null>(null)
+  const [selectingPath, setSelectingPath] = useState<string | null>(null)
+  const [checkedUpdates, setCheckedUpdates] = useState<Record<string, ExternalUpdateCheck>>({})
   const [error, setError] = useState('')
   const [found, setFound] = useState<PluginExternalFind | null>(null)
   const [preview, setPreview] = useState<PluginExternalPreview | null>(null)
@@ -136,25 +150,59 @@ export function usePluginExternalMarketplace({
     if (!active || !editable || !connected) return
     return () => request.current?.abort()
   }, [active, connected, editable])
+  useEffect(() => {
+    setCheckedUpdates({})
+  }, [editable, storageKey])
 
-  const read = async (operation: (signal: AbortSignal) => Promise<void>) => {
+  const read = async (
+    operation: (signal: AbortSignal) => Promise<void>,
+    options?: { pluginId?: string; inline?: boolean; path?: string },
+  ) => {
     if (!active || !editable || !connected || stageRunning.current || pending) return
     request.current?.abort()
     const abort = new AbortController()
     request.current = abort
     setReadSignal(abort.signal)
-    setError('')
-    retry.current = () => void read(operation)
+    setCheckingId(options?.pluginId ?? null)
+    setSelectingPath(options?.path ?? null)
+    if (options?.inline && options.pluginId) {
+      const targetId = options.pluginId
+      setCheckedUpdates(current => {
+        if (!current[targetId]?.error) return current
+        const next = { ...current }
+        delete next[targetId]
+        return next
+      })
+    } else {
+      setError('')
+    }
+    retry.current = () => void read(operation, options)
     try {
       await operation(abort.signal)
     } catch (cause) {
-      if (!abort.signal.aborted) setError(inlineError(cause))
+      if (!abort.signal.aborted) {
+        const message = inlineError(cause)
+        if (options?.inline && options.pluginId) {
+          const targetId = options.pluginId
+          setCheckedUpdates(current => ({ ...current, [targetId]: { status: 'failed', error: message } }))
+        } else {
+          setError(message)
+        }
+      }
     } finally {
-      if (!abort.signal.aborted) setReadSignal(null)
+      if (!abort.signal.aborted) {
+        setReadSignal(null)
+        setCheckingId(null)
+        setSelectingPath(null)
+      }
     }
   }
 
-  const readEntry = async (source: PluginExternalFind, entry: PluginExternalEntry, signal: AbortSignal) => {
+  const fetchEntry = async (
+    source: PluginExternalFind,
+    entry: PluginExternalEntry,
+    signal: AbortSignal,
+  ): Promise<PluginExternalPreview> => {
     const value = await api<PluginExternalPreview>(ROUTE + '/preview', {
       method: 'POST',
       body: { token: source.token, path: entry.path },
@@ -176,34 +224,60 @@ export function usePluginExternalMarketplace({
       || value.review.version !== entry.version
     )
       throw new MessageError(COPY.invalid)
+    return value
+  }
+
+  const readEntry = async (source: PluginExternalFind, entry: PluginExternalEntry, signal: AbortSignal) => {
+    const value = await fetchEntry(source, entry, signal)
     setPreview(value)
   }
 
-  const lookup = (input: Lookup) => {
+  const lookup = (input: Lookup, options?: { inline?: boolean }) => {
+    const pluginId = 'pluginId' in input ? input.pluginId : undefined
+    const inline = options?.inline === true && pluginId !== undefined
     setLastLookup(input)
-    setFound(null)
-    setPreview(null)
-    void read(async signal => {
-      const value = await withConfirmation(
-        confirmation =>
-          api<PluginExternalFind>(ROUTE + '/find', {
-            method: 'POST',
-            body: input,
-            signal,
-            timeoutMs: 45_000,
-            ...(confirmation ? { confirmation } : {}),
-          }),
-        { signal },
-      )
-      signal.throwIfAborted()
-      const entries = value?.packages
-      if (!token(value?.token) || !Array.isArray(entries) || entries.length === 0) throw new MessageError(COPY.invalid)
-      if (entries.length === 1) await readEntry(value, entries[0], signal)
-      else setFound(value)
-    })
+    if (!inline) {
+      setFound(null)
+      setPreview(null)
+    }
+    void read(
+      async signal => {
+        const value = await withConfirmation(
+          confirmation =>
+            api<PluginExternalFind>(ROUTE + '/find', {
+              method: 'POST',
+              body: input,
+              signal,
+              timeoutMs: 45_000,
+              ...(confirmation ? { confirmation } : {}),
+            }),
+          { signal },
+        )
+        signal.throwIfAborted()
+        const entries = value?.packages
+        if (!token(value?.token) || !Array.isArray(entries) || entries.length === 0) throw new MessageError(COPY.invalid)
+        if (entries.length === 1) {
+          const item = await fetchEntry(value, entries[0], signal)
+          if (inline && item.installed && item.installed.id === pluginId && item.updateStatus !== 'different-source') {
+            setCheckedUpdates(current => ({
+              ...current,
+              [pluginId]: {
+                status: item.updateAvailable ? 'available' : (item.updateStatus ?? 'current'),
+                version: item.entry.version,
+                baseRevision: item.installed!.revision,
+                ...(item.updateAvailable ? { preview: item } : {}),
+              },
+            }))
+            return
+          }
+          setPreview(item)
+        } else setFound(value)
+      },
+      { ...(pluginId ? { pluginId } : {}), inline },
+    )
   }
   const select = (entry: PluginExternalEntry) => {
-    if (found) void read(signal => readEntry(found, entry, signal))
+    if (found) void read(signal => readEntry(found, entry, signal), { path: entry.path })
   }
   const back = () => {
     setPreview(null)
@@ -212,15 +286,18 @@ export function usePluginExternalMarketplace({
   const clear = () => {
     request.current?.abort()
     setReadSignal(null)
+    setCheckingId(null)
+    setSelectingPath(null)
     setFound(null)
     back()
   }
 
-  const stage = async (input: PluginExternalStage) => {
+  const stage = async (input: PluginExternalStage, pluginId?: string) => {
     const signal = writeSignal()
     if (!active || !signal || stageRunning.current) return
     stageRunning.current = true
     setBusy(true)
+    setStagingId(pluginId ?? null)
     setError('')
     rememberPending(storageKey, input)
     try {
@@ -233,6 +310,12 @@ export function usePluginExternalMarketplace({
       if (mounted.current) {
         setPending(null)
         setPreview(null)
+        setCheckedUpdates(current => {
+          if (!current[saved.id]) return current
+          const next = { ...current }
+          delete next[saved.id]
+          return next
+        })
         onStage(saved)
       }
     } catch (cause) {
@@ -241,29 +324,48 @@ export function usePluginExternalMarketplace({
       if (mounted.current) {
         setPending(uncertain ? input : null)
         if (!uncertain) {
-          setError(inlineError(cause))
+          const message = inlineError(cause)
+          if (pluginId) {
+            setCheckedUpdates(current => ({ ...current, [pluginId]: { status: 'failed', error: message } }))
+          } else {
+            setError(message)
+          }
           setPreview(null)
           if (lastLookup) retry.current = () => lookup(lastLookup)
         }
       }
     } finally {
       stageRunning.current = false
-      if (mounted.current) setBusy(false)
+      if (mounted.current) {
+        setBusy(false)
+        setStagingId(null)
+      }
     }
   }
+  const stagePreview = (item: PluginExternalPreview, pluginId?: string) => {
+    if (pending || (item.installed && item.updateAvailable !== true)) return
+    const installed = item.installed
+    void stage(
+      {
+        token: item.token,
+        requestId: newRequestId(),
+        revision: item.revision,
+        ...(installed ? { update: { installId: installed.installId, baseRevision: installed.revision } } : {}),
+      },
+      pluginId,
+    )
+  }
   const save = () => {
-    if (!preview || pending || (preview.installed && preview.updateAvailable !== true)) return
-    const installed = preview.installed
-    void stage({
-      token: preview.token,
-      requestId: newRequestId(),
-      revision: preview.revision,
-      ...(installed ? { update: { installId: installed.installId, baseRevision: installed.revision } } : {}),
-    })
+    if (!preview) return
+    stagePreview(preview)
   }
   return {
     loading,
+    checkingId,
+    selectingPath,
+    checkedUpdates,
     busy,
+    stagingId,
     pending,
     error,
     found,
@@ -274,6 +376,7 @@ export function usePluginExternalMarketplace({
     back,
     clear,
     save,
+    stagePreview,
     retry: () => (pending ? void stage(pending) : retry.current?.()),
   }
 }
@@ -291,7 +394,7 @@ export function PluginExternalMarketplace({
   onManage: (id: string) => void
   browseFocus: () => void
 }) {
-  const { found, preview, loading, busy, error, pending } = external
+  const { found, preview, loading, selectingPath, busy, error, pending } = external
   const heading = useRef<HTMLHeadingElement>(null)
   const listId = useId()
   const selected = useRef<string | null>(null)
@@ -308,7 +411,6 @@ export function PluginExternalMarketplace({
   return (
     <>
       <InlineConfirm active={loading} rank={2} />
-      {loading && <Loading label={COPY.loading} />}
       {error && (
         <InlineNotice
           tone="error"
@@ -366,12 +468,12 @@ export function PluginExternalMarketplace({
               <>
                 <SettingsRow title={COPY.identity} description={<VisibleText text={preview.entry.id} />} />
                 {installed?.version && installed.version !== preview.entry.version && !preview.review.comparison && (
-                  <SettingsRow title={COPY.savedVersion} description={<VisibleText text={installed.version} />} />
+                  <SettingsRow title={COPY.savedVersion()} description={<VisibleText text={installed.version} />} />
                 )}
               </>
             }
           />
-          {status && status !== 'available' && <InlineNotice>{COPY.update[status]}</InlineNotice>}
+          {status && status !== 'available' && <InlineNotice>{COPY.update()[status]}</InlineNotice>}
           <div className="plugin-asset-actions">
             {canStage && (
               <Button variant="primary" disabled={disabled || !!pending} loading={busy} onClick={external.save}>
@@ -425,6 +527,7 @@ export function PluginExternalMarketplace({
                     <Button
                       id={listId + '-' + index}
                       data-review-return={entry.id}
+                      loading={loading && selectingPath === entry.path}
                       disabled={disabled || loading || busy || !!pending}
                       onClick={event => {
                         selected.current = event.currentTarget.id

@@ -13,6 +13,7 @@ export type BackdropLevel = 'off' | 'light' | 'standard'
 const HARD_HOLES = '[data-secure]'
 const SOFT_HOLES = '[data-backdrop-clear]'
 const HOLES = `${HARD_HOLES}, ${SOFT_HOLES}`
+const INPUT_EVENTS = ['pointermove', 'pointerdown', 'keydown', 'wheel', 'touchstart'] as const
 const HOLE_ATTRIBUTES = ['data-secure', 'data-backdrop-clear', 'data-backdrop-hidden', 'data-backdrop-scroll']
 
 interface BatteryLike extends EventTarget {
@@ -73,8 +74,12 @@ function inkOf(element: Element): string | null {
   return parts ? `${parts[1]}, ${parts[2]}, ${parts[3]}` : null
 }
 
-/** Whether a node that joined or left the document is, or holds, a region the layer must keep clear. */
-const holdsHole = (node: Node): boolean => node instanceof Element && (node.matches(HOLES) || node.querySelector(HOLES) !== null)
+/**
+ * Whether a node that joined or left the document is, or holds, a region the layer must keep clear. A streaming reply
+ * adds text and leaf elements by the hundred: text is never a region, and an element with no element inside holds none.
+ */
+const holdsHole = (node: Node): boolean =>
+  node instanceof Element && (node.matches(HOLES) || (node.firstElementChild !== null && node.querySelector(HOLES) !== null))
 
 /**
  * The background layer: 点阵 (`grid`: a fine dot grid that drifts, with a slow band of light), 粒子 (`field`: points at
@@ -156,7 +161,6 @@ export function Backdrop({
     const host = element.parentElement
     const regions = new Set<Element>()
     let affectsHoles = new WeakMap<Element, boolean>()
-    let floatingSecurity = false
     let frame = 0
 
     const sizes = new ResizeObserver(entries => {
@@ -189,14 +193,12 @@ export function Backdrop({
       const holes: Hole[] = []
       const found = new Set<Element>()
       const soft = host?.querySelectorAll(`${SOFT_HOLES}:not(${HARD_HOLES})`) ?? []
-      floatingSecurity = false
       for (const region of [...document.querySelectorAll(HARD_HOLES), ...soft]) {
         if (region.contains(element) || region.closest('[data-backdrop-hidden]')) continue
         const hard = region.matches(HARD_HOLES)
         found.add(region)
         const at = region.getBoundingClientRect()
         if (at.width === 0 || at.height === 0) continue
-        if (hard && (!host?.contains(region) || region.closest('dialog[open], [popover]'))) floatingSecurity = true
         if (at.right < box.left || at.left > box.right || at.bottom < box.top || at.top > box.bottom) continue
         holes.push({ ...place(at), hard })
       }
@@ -213,11 +215,14 @@ export function Backdrop({
       if (frame === 0) frame = requestAnimationFrame(measure)
     }
     function scrollMovesHole(scroller: Element): boolean {
-      // Only an explicitly protected reading viewport can scroll content while its hole stays in place.
-      if (!scroller.closest('[data-backdrop-scroll]') || scroller.contains(element) || floatingSecurity) return true
+      if (scroller.contains(element)) return true
       const focus = inputs.current.focus && inputs.current.focusTarget?.current
       if (focus && scroller.contains(focus)) return true
-      for (const region of regions) if (region !== scroller && scroller.contains(region)) return true
+      for (const region of regions) {
+        if (region === scroller) continue
+        if (scroller.contains(region)) return true
+      }
+      // If a scroller holds neither the canvas, nor focus, nor any tracked hole, scrolling it cannot move a hole.
       return false
     }
     function onScroll(event: Event): void {
@@ -233,10 +238,27 @@ export function Backdrop({
     remeasure.current = schedule
     sizes.observe(element)
 
-    // A region that appears, leaves, or is marked later.
+    // A region that appears, leaves, or is marked later. With a measure already due there is nothing to look for; and
+    // a region that leaves is one the last measure found, so what was removed is not searched.
     const marks = new MutationObserver(records => {
+      if (frame !== 0) return
+      let removed = false
       for (const record of records) {
-        if (record.type === 'attributes' || [...record.addedNodes].some(holdsHole) || [...record.removedNodes].some(holdsHole)) {
+        if (record.type === 'attributes') {
+          schedule()
+          return
+        }
+        for (let i = 0; i < record.addedNodes.length; i++) {
+          if (holdsHole(record.addedNodes[i]!)) {
+            schedule()
+            return
+          }
+        }
+        if (record.removedNodes.length > 0) removed = true
+      }
+      if (!removed) return
+      for (const region of regions) {
+        if (!region.isConnected) {
           schedule()
           return
         }
@@ -254,6 +276,11 @@ export function Backdrop({
       window.addEventListener('pointermove', moved, { passive: true })
       document.documentElement.addEventListener('pointerleave', left)
     }
+    // Someone at the window: the drift keeps its full rate (it slows after a while with none).
+    const touched = () => {
+      created.noteInput()
+    }
+    for (const type of INPUT_EVENTS) window.addEventListener(type, touched, { capture: true, passive: true })
     window.addEventListener('scroll', onScroll, { capture: true, passive: true })
     window.addEventListener('resize', schedule)
 
@@ -319,6 +346,7 @@ export function Backdrop({
         window.removeEventListener('pointermove', moved)
         document.documentElement.removeEventListener('pointerleave', left)
       }
+      for (const type of INPUT_EVENTS) window.removeEventListener(type, touched, { capture: true })
       window.removeEventListener('scroll', onScroll, { capture: true })
       window.removeEventListener('resize', schedule)
       window.removeEventListener('blur', blurred)

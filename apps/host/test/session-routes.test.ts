@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { SearchResults, SessionBatchResult, TaskDetail } from '@latch-code/protocol'
+import { seedLegacyAgents } from '@latch-code/testkit'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 const hosts: TestHost[] = []
 afterEach(async () => {
@@ -41,7 +42,8 @@ describe('session workflow routes', () => {
     expect((await owner.request('search', { method: 'POST', body: { q: '' } })).status).toBe(400)
   })
   it('never gives a device with the work scope a conversation with 通用 in search, even while 通用 is empty', async () => {
-    const host = await startTestHost()
+    // A 通用 an earlier version left with nothing in it but its folder: no instructions, no memories.
+    const host = await startTestHost({ seed: seedLegacyAgents({ general: { instructions: '', skills: [], home: 'helpers/general' } }) })
     hosts.push(host)
     const owner = await host.enroll({ listener: 'unix' })
     const work = await host.enroll({ listener: 'loopback-tcp' })

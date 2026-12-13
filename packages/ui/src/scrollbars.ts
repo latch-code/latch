@@ -2,6 +2,7 @@ import { captureStill, motionAllowed } from './changes.ts'
 import { EASING, MOTION } from './motion.tsx'
 
 const SCROLLING = 'ui-scrolling'
+const FADING_ATTR = 'data-ui-scroll-fading'
 const ALPHA = '--ui-scroll-alpha'
 const ANIMATION_ID = 'ui-scrollbar'
 const IDLE_MS = 700
@@ -46,6 +47,10 @@ function pointerOnScrollbar(el: Element, x: number, y: number): boolean {
   }
   const rect = el.getBoundingClientRect()
   if (x < rect.left || x > rect.right || y < rect.top || y > rect.bottom) return false
+  // Fast exit before calling getComputedStyle/offsetWidth: pointer away from every edge cannot lie on a scrollbar.
+  const nearVertical = hasVertical && (x >= rect.right - 24 || x <= rect.left + 24)
+  const nearHorizontal = hasHorizontal && y >= rect.bottom - 24
+  if (!nearVertical && !nearHorizontal) return false
   const style = getComputedStyle(el)
   const borderLeft = Number.parseFloat(style.borderLeftWidth) || 0
   const borderRight = Number.parseFloat(style.borderRightWidth) || 0
@@ -94,6 +99,7 @@ export function revealScrollbarsWhileScrolling(): () => void {
 function trackScrollbars(): () => void {
   const canFade = registerAlphaProperty()
   const timers = new Map<Element, number>()
+  const lastActivity = new Map<Element, number>()
   const held = new Set<Element>()
   const animations = new Map<Element, { animation: Animation; target: 0 | 1 }>()
   let pointer: { x: number; y: number } | null = null
@@ -101,10 +107,14 @@ function trackScrollbars(): () => void {
 
   const stopAnimation = (el: Element): number => {
     const running = animations.get(el)
-    if (!running) return el.classList.contains(SCROLLING) ? 1 : 0
+    if (!running) {
+      el.removeAttribute(FADING_ATTR)
+      return el.classList.contains(SCROLLING) ? 1 : 0
+    }
     const current = readAlpha(el)
     animations.delete(el)
     running.animation.cancel()
+    el.removeAttribute(FADING_ATTR)
     return current
   }
 
@@ -113,6 +123,7 @@ function trackScrollbars(): () => void {
     if (!motionAllowed() || captureStill()) return
     const distance = Math.abs(to - from)
     if (distance <= 0.01) return
+    el.setAttribute(FADING_ATTR, '')
     const animation = el.animate([{ [ALPHA]: from }, { [ALPHA]: to }], {
       duration: Math.max(16, Math.round(fullDuration * distance)),
       easing,
@@ -123,7 +134,10 @@ function trackScrollbars(): () => void {
     void animation.finished
       .catch(() => {})
       .then(() => {
-        if (animations.get(el) === entry) animations.delete(el)
+        if (animations.get(el) === entry) {
+          animations.delete(el)
+          el.removeAttribute(FADING_ATTR)
+        }
       })
   }
 
@@ -137,9 +151,11 @@ function trackScrollbars(): () => void {
 
   const clearTimer = (el: Element) => {
     const pending = timers.get(el)
-    if (pending === undefined) return
-    clearTimeout(pending)
-    timers.delete(el)
+    if (pending !== undefined) {
+      clearTimeout(pending)
+      timers.delete(el)
+    }
+    lastActivity.delete(el)
   }
 
   const reset = (el: Element) => {
@@ -172,6 +188,18 @@ function trackScrollbars(): () => void {
       reset(el)
       return
     }
+    const last = lastActivity.get(el)
+    if (last !== undefined) {
+      const remaining = IDLE_MS - (performance.now() - last)
+      if (remaining > 16) {
+        timers.set(
+          el,
+          window.setTimeout(() => hide(el), remaining),
+        )
+        return
+      }
+    }
+    lastActivity.delete(el)
     if (el === dragging || (pointer !== null && pointerOnScrollbar(el, pointer.x, pointer.y))) {
       hold(el)
       return
@@ -180,7 +208,8 @@ function trackScrollbars(): () => void {
   }
 
   const scheduleHide = (el: Element) => {
-    clearTimer(el)
+    lastActivity.set(el, performance.now())
+    if (timers.has(el)) return
     timers.set(
       el,
       window.setTimeout(() => hide(el), IDLE_MS),

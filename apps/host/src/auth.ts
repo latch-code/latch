@@ -52,6 +52,8 @@ export const ENROLLMENT_LIFETIME = 120_000
 /** Once confirmed, the new device has at least this long to sign, however late in the 120 s the person touched the sensor. */
 export const ENROLLMENT_SIGNING_WINDOW = 60_000
 export const INVITATION_LIFETIME = 10 * 60_000
+/** Key-bound SSH pairing invitations live briefly in memory: enough for the desktop app's immediate handshake. */
+export const SSH_INVITATION_LIFETIME = 2 * 60_000
 /** A pairing QR's life; the Mac's sheet shows a fresh one every minute, so at most two are live. */
 export const NATIVE_INVITATION_LIFETIME = 120_000
 const MAX_NATIVE_INVITATIONS = 2
@@ -113,6 +115,7 @@ const storedDevice = z.strictObject({
   scopesBeforeReview: z.array(scopeEnum).optional(),
   /** Rotates atomically with a reduction of PR-follow authority, so a later expansion cannot revive an earlier grant. */
   prFollowEpoch: z.string().uuid().optional(),
+  replyEpoch: z.string().uuid().optional(),
   dataScope: z.enum(DATA_SCOPES),
   pairedBy: z.strictObject({
     method: z.enum(['lpc', 'offline', 'invitation', 'migration']),
@@ -336,6 +339,7 @@ function sameBase(device: StoredDevice, base: DeviceScopeBase): boolean {
 
 /** View only until an admin restores it; the previous scopes are kept for that. */
 function demote(device: StoredDevice): void {
+  device.replyEpoch = randomUUID()
   if (device.scopes.includes('run')) device.prFollowEpoch = randomUUID()
   device.status = 'review'
   device.scopesBeforeReview = device.scopes
@@ -436,6 +440,7 @@ export class DeviceStore {
             for (const device of this.state.devices)
               if (device.native && device.status !== 'revoked') {
                 const removed = device.scopes.filter(scope => scope !== 'view')
+                if (removed.length) device.replyEpoch = randomUUID()
                 if (removed.includes('run')) device.prFollowEpoch = randomUUID()
                 device.scopes = ['view']
                 delete device.scopesBeforeReview
@@ -865,6 +870,11 @@ export class DeviceStore {
       pending = this.queue
       await pending
     } while (pending !== this.queue)
+  }
+
+  /** Changes atomically when a device loses authority to grant a standing reply permission. */
+  replyEpoch(deviceId: string): string | undefined {
+    return this.find(deviceId)?.replyEpoch
   }
 
   prFollowEpoch(deviceId: string): string | undefined {
@@ -1346,11 +1356,13 @@ export class DeviceStore {
       const lostFollowAuthority = removed.includes('run') || removed.includes('view') || widensDataScope(dataScope, device.dataScope)
       const before = {
         prFollowEpoch: device.prFollowEpoch,
+        replyEpoch: device.replyEpoch,
         scopes: device.scopes,
         dataScope: device.dataScope,
         status: device.status,
         scopesBeforeReview: device.scopesBeforeReview,
       }
+      if (lostFollowAuthority || removed.includes('approve:elevated') || removed.includes('admin')) device.replyEpoch = randomUUID()
       if (lostFollowAuthority) device.prFollowEpoch = randomUUID()
       device.scopes = scopes
       device.dataScope = dataScope
@@ -1538,6 +1550,8 @@ interface Enrollment {
   method: 'lpc' | 'offline' | 'invitation'
   /** Nothing confirmed this: see `firstUse`. */
   firstUse?: true
+  /** Approved at mint time over `host.sock` (`latch device invite --ssh --public-key`) while no L3 session ran. */
+  preapproved?: true
   inviterDeviceId?: string
   invitationId?: string
   confirmationId?: string
@@ -1568,6 +1582,10 @@ interface Invitation {
   origin: string
   inviterDeviceId?: string
   inviterName?: string
+  /** SHA-256 of the single P-256 SPKI DER this invitation is pinned to and pre-approved for. */
+  preapprovedPublicKeyHash?: string
+  /** Dual-mode sibling invitation ID; consuming either invalidates both so one SSH add never pairs two devices. */
+  siblingId?: string
 }
 
 async function readOfflineTickets(directory: string): Promise<OfflineTicket[]> {
@@ -1836,10 +1854,17 @@ export class EnrollmentService {
         if (scopes.some(scope => !invitation!.scopes.includes(scope)))
           throw new AppError(400, 'scope-not-grantable', '该权限在此连接方式下不可授予')
       }
-      // A confirmation that cannot start (a full-access session holds it back, or the component is unavailable) must not
-      // spend the invitation: the phone is told to try again once the session ends, with the same code. Checked only for
-      // a valid invitation, so nobody without one learns that a session runs.
-      await this.presence.assertCanRequest(action)
+      // A confirmation that cannot start (a full-access session holds an anonymous invitation back, or the component is
+      // unavailable) must not spend the invitation: the client can try again with the same code. Checked only for a
+      // valid invitation, so nobody without one learns that a session runs.
+      const invitedByLocalAdmin = this.isLocalAdminInviter(invitation.inviterDeviceId)
+      if (invitation.preapprovedPublicKeyHash !== undefined) {
+        if (!constantTimeEqualHex(invitation.preapprovedPublicKeyHash, sha256Hex(der)))
+          throw new AppError(403, 'invitation-invalid', '配对码无效或已过期')
+        await this.presence.assertNotHeldBack('device.enroll')
+      } else {
+        await this.presence.assertCanRequest(action, false, { allowDuringActiveL3: invitedByLocalAdmin })
+      }
       if (session) {
         const held = await this.checkClaim(session, keysHash, connection, pairing!)
         if (held) return held
@@ -1854,6 +1879,7 @@ export class EnrollmentService {
         throw new AppError(403, 'invitation-invalid', '配对码无效或已过期')
       }
       this.invitations.delete(invitation.id)
+      if (invitation.siblingId) this.invitations.delete(invitation.siblingId)
       if (session) session.claim = { invitationId: invitation.id, keysHash, enrollmentId: id, inFlight: true }
       method = 'invitation'
     }
@@ -1931,6 +1957,14 @@ export class EnrollmentService {
       return this.view(enrollment, true)
     }
 
+    if (invitation?.preapprovedPublicKeyHash !== undefined) {
+      enrollment.preapproved = true
+      enrollment.status = 'approved'
+      enrollment.expiresAt = Math.max(enrollment.expiresAt, now + ENROLLMENT_SIGNING_WINDOW)
+      this.enrollments.set(id, enrollment)
+      return this.view(enrollment, true)
+    }
+
     const lines = nativeRequest
       ? [
           { label: '设备名称', value: name },
@@ -1965,6 +1999,7 @@ export class EnrollmentService {
     })
     let confirmation
     try {
+      const invitedByLocalAdmin = this.isLocalAdminInviter(invitation?.inviterDeviceId)
       confirmation = await this.presence.request({
         action,
         requester: { deviceName: name, listener: connection.listener, remoteAddress: local ? LOCAL_SOURCE : connection.remoteAddress },
@@ -1978,6 +2013,7 @@ export class EnrollmentService {
         lines,
         warnings,
         paramsHash: binding,
+        ...(invitedByLocalAdmin ? { allowDuringActiveL3: true } : {}),
       })
     } catch (error) {
       // These refusals come before any window is shown, so the invitation is still unspent; anything else spends it.
@@ -2200,9 +2236,16 @@ export class EnrollmentService {
     return this.nativeInvitations().length > 0
   }
 
-  /** Whether a phone could finish pairing now: a full-access session holds the confirmation back. */
+  /** Whether an invitation was created by an active local admin device (so Touch ID may proceed during L3 with a warning). */
+  private isLocalAdminInviter(deviceId: string | undefined): boolean {
+    if (!deviceId) return false
+    const inviter = this.devices.get(deviceId)
+    return Boolean(inviter && this.devices.isActive(deviceId) && isLocalListener(inviter.listener) && inviter.scopes.includes('admin'))
+  }
+
+  /** Whether a Desktop-initiated phone pairing can start: checks that Touch ID is available (Touch ID warns if L3 runs). */
   assertCanPair(): Promise<void> {
-    return this.presence.assertCanRequest('device.enroll-native')
+    return this.presence.assertCanRequest('device.enroll-native', false, { allowDuringActiveL3: true })
   }
 
   /**
@@ -2485,7 +2528,7 @@ export class EnrollmentService {
           pairedBy: { method: enrollment.method, ...(enrollment.inviterDeviceId ? { deviceId: enrollment.inviterDeviceId } : {}) },
         },
         actor,
-        enrollment.firstUse ? 'none' : enrollment.method === 'offline' ? 'offline' : 'lpc-local',
+        enrollment.firstUse ? 'none' : enrollment.method === 'offline' ? 'offline' : enrollment.preapproved ? 'shell-local' : 'lpc-local',
       )
       // Burned or cancelled while the device was being written: nobody will be asked about it, so it does not stay.
       const ended = (enrollment.status as EnrollmentView['status']) === 'cancelled' || enrollment.contended
@@ -2530,8 +2573,18 @@ export class EnrollmentService {
     return operation
   }
 
+  /** Links two dual-mode invitations (e.g. direct TLS and SSH loopback fallback) so spending one invalidates the other. */
+  linkSiblingInvitations(firstId: string, secondId: string): void {
+    const first = this.invitations.get(firstId)
+    const second = this.invitations.get(secondId)
+    if (first && second) {
+      first.siblingId = secondId
+      second.siblingId = firstId
+    }
+  }
+
   private async issueInvitation(
-    input: { inviter?: Device; scopes?: DeviceScope[]; listener: ListenerClass; origin: string },
+    input: { inviter?: Device; scopes?: DeviceScope[]; listener: ListenerClass; origin: string; publicKey?: string },
     actor: AuditActor,
   ): Promise<InvitationView> {
     // The Host's own listeners only: callers pass the TLS entry or the loopback origin it started with.
@@ -2549,6 +2602,14 @@ export class EnrollmentService {
     }
     if (input.inviter && !this.devices.isActive(input.inviter.id)) throw unauthorized()
     const nativeInvite = isNativeListener(input.listener)
+    let preapprovedPublicKeyHash: string | undefined
+    if (input.publicKey !== undefined) {
+      if (nativeInvite) throw new AppError(400, 'invalid-request', '原生配对不支持预绑定公钥邀请')
+      if (input.inviter) throw new AppError(403, 'cli-only', '预批准配对邀请只能从本机命令行签发')
+      const { der } = parseP256Spki(input.publicKey)
+      await this.presence.assertNotHeldBack('device.enroll')
+      preapprovedPublicKeyHash = sha256Hex(der)
+    }
     const scopes = nativeInvite ? [...NATIVE_PAIRED_SCOPES] : input.scopes ? normalizeScopes(input.scopes) : [...DEFAULT_REMOTE_SCOPES]
     if (scopes.some(scope => !INVITABLE_SCOPES.includes(scope)))
       throw new AppError(400, 'scope-not-grantable', '该权限在此连接方式下不可授予')
@@ -2561,10 +2622,16 @@ export class EnrollmentService {
     if (this.invitations.size >= MAX_INVITATIONS) throw new AppError(429, 'rate-limited', '请求过于频繁，请稍后再试', { retryAfter: 60 })
     const id = randomId('inv')
     const code = randomCode('lpi1')
-    const expiresAt = this.now() + (nativeInvite ? NATIVE_INVITATION_LIFETIME : INVITATION_LIFETIME)
+    const lifetime = nativeInvite
+      ? NATIVE_INVITATION_LIFETIME
+      : preapprovedPublicKeyHash !== undefined
+        ? SSH_INVITATION_LIFETIME
+        : INVITATION_LIFETIME
+    const expiresAt = this.now() + lifetime
     await this.audit.append({
       action: 'pairing.invited',
       actor,
+      ...(preapprovedPublicKeyHash !== undefined ? { stepup: 'shell-local' as const } : {}),
       target: id,
       detail: { invitationId: id, scopes, listener: input.listener },
     })
@@ -2576,6 +2643,7 @@ export class EnrollmentService {
       listener: input.listener,
       origin: input.origin,
       ...(input.inviter ? { inviterDeviceId: input.inviter.id, inviterName: input.inviter.name } : {}),
+      ...(preapprovedPublicKeyHash !== undefined ? { preapprovedPublicKeyHash } : {}),
     })
     if (nativeInvite) {
       // A new QR joins the sheet only while that sheet is still pairing. One with no live QR left, or whose claim has ended,

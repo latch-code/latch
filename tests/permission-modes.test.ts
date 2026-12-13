@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { BUILTIN_MODES, type ApprovalRiskReason, type BuiltinMode, type RiskLevel } from '@latch-code/protocol'
 import type { Bridge, HarnessSecurityEvent, ModelProvider, ToolDefinition, ToolRisk } from '@latch-code/sdk'
 import { JUDGE_PROMPT, PLAN_REFUSAL, createRuntime, judgeRequest, modeAnswer, modeChange, readVerdict } from '@latch-code/core'
+import { storedRuntime, writeStoredRuntime } from './helpers/snapshot.ts'
 
 const cleanups: Array<() => Promise<void>> = []
 afterEach(async () => {
@@ -232,10 +233,9 @@ describe('Latch 内置 sessions at each level', () => {
     const { sessionId } = await bridge.createTask({ prompt: 'read', requestId: 'r' })
     await settled(bridge, sessionId)
     await bridge.close()
-    const file = join(dataDir, 'runtime.json')
-    const state = JSON.parse(await readFile(file, 'utf8'))
-    state.tasks[sessionId].permissionMode = 'yolo'
-    await writeFile(file, JSON.stringify(state))
+    const state = await storedRuntime(dataDir)
+    state.tasks[sessionId]!.permissionMode = 'yolo'
+    await writeStoredRuntime(dataDir, state)
     const { bridge: again } = await runtime({ risk: 'R0', dataDir })
     expect((await again.detail(sessionId)).config![0]!.currentValue).toBe('ask')
     await expect(again.setConfig!(sessionId, 'mode', 'yolo')).rejects.toMatchObject({

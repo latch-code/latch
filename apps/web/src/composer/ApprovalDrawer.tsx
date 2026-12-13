@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
 
 import { promptInputOf } from './PromptEditor.tsx'
 import type { Approval, ApprovalOption, FileDiff, Message } from '@latch-code/protocol'
@@ -56,6 +56,13 @@ const COPY = defineCopy(
     previous: '上一个',
     next: '下一个',
     proposed: '拟议改动',
+    pluginToolSource: (plugin: string) => `插件 · ${plugin}`,
+    pluginTrustAutoAction: '不再询问…',
+    pluginTrustAutoTooltip: '在 Mac 确认后将此插件工具设为「不再询问」，并立即允许本次调用',
+    pluginTrustAutoMenu: '允许，且此工具以后不再询问…',
+    pluginTrustSessionMenu: '允许，并设为按会话允许…',
+    pluginTrustOnMac: '可在 Mac 上将此工具设为「不再询问」',
+    viewDevicePermissions: '查看设备权限',
   },
   {
     remaining: (count: number) => plural(count, { one: '{n} more line', other: '{n} more lines' }),
@@ -71,6 +78,13 @@ const COPY = defineCopy(
     previous: 'Previous',
     next: 'Next',
     proposed: 'Proposed changes',
+    pluginToolSource: (plugin: string) => `Plugin · ${plugin}`,
+    pluginTrustAutoAction: 'Don’t ask again…',
+    pluginTrustAutoTooltip: 'Confirm on this Mac to run this plugin tool without asking and allow this call immediately',
+    pluginTrustAutoMenu: 'Allow and never ask for this tool…',
+    pluginTrustSessionMenu: 'Allow and enable per-session trust…',
+    pluginTrustOnMac: 'You can set “Don’t ask” for this tool on your Mac',
+    viewDevicePermissions: 'Device permissions',
   },
 )
 
@@ -144,6 +158,17 @@ function optionLabel(option: ApprovalOption, gate: ApprovalGate, builtin: boolea
   if (builtin && option.kind === 'reject_once' && option.id === 'reject_once' && option.label === '拒绝')
     return APPROVAL_OPTION_LABELS.reject_once
   return gate.kind === 'advisory' && Object.hasOwn(APPROVAL_OPTION_LABELS, option.kind) ? APPROVAL_OPTION_LABELS[option.kind] : option.label
+}
+
+/**
+ * What 本会话始终允许 covers, under it in 更多: the built-in harness remembers the tool, an agent says in its own label
+ * (「Always Allow git status:*」), which the card's product words would otherwise hide.
+ */
+function allowScope(option: ApprovalOption, builtin: boolean, toolName: string): string | undefined {
+  if (option.kind !== 'allow_always') return undefined
+  if (builtin) return APPROVAL_COPY.allowSessionTool(escapeHiddenCharacters(toolName))
+  const label = option.label.trim()
+  return label && label !== APPROVAL_COPY.allowSession ? APPROVAL_COPY.allowSessionHarness(escapeHiddenCharacters(label)) : undefined
 }
 
 /** The words on a plan's two answers; the harness's own words for them are in the button's tooltip. */
@@ -351,17 +376,28 @@ export interface ApprovalDrawerProps {
   canRetry?: ((choice: UncertainChoice) => boolean) | undefined
   /** Reads the session from the Host again: the one step left when an unknown choice cannot be retried here. */
   onCheck?: (() => Promise<unknown>) | undefined
-  /** When the composer supports a rejection note, whether rejecting will send it. */
+  /** While a note is being written for the shown request, whether rejecting will send it. */
   rejectWithNote?: boolean | undefined
+  /** 更多 › 拒绝并说明…: opens the note a rejection of the shown request carries. */
+  onRejectWithNote?: (() => void) | undefined
+  /** A note for the shown request is being written: Esc there leaves the note and refuses nothing. */
+  noting?: boolean | undefined
   onStop?: (() => void) | undefined
   onInspectSubagent?: ((subagentId: string) => void) | undefined
+  /** Whether this device can widen a third-party plugin tool's persistent trust level on Mac. */
+  canTrustPluginTool?: boolean | undefined
+  /** Confirm a third-party plugin tool trust change on Mac and immediately allow this pending approval. */
+  onTrustPluginTool?: ((approval: Approval, trust: 'session' | 'auto') => Promise<unknown> | void) | undefined
+  /** Opens Settings › Devices when this device lacks a required scope. */
+  onOpenDevices?: (() => void) | undefined
 }
 
 /**
  * The request the session waits on, joined to the composer and as wide as it: its title is what it asks to do, after
  * the amber glyph of its kind (a pencil for a write, a terminal for a command), with 查看改动 and the pager under it, and
- * 更多 · 拒绝 · 允许 beside it; a card on the workbench or in a conversation keeps the tool's ID behind the title's
- * tooltip, and folds its preview from 更多. A risky request
+ * 更多 · 拒绝 · 允许 beside it; a card on the workbench or in a conversation (red glyph when risky) sets the action in
+ * words and the path as code, keeps the tool's ID behind the title's tooltip, puts 更多 at the row's leading edge and
+ * folds its preview from 更多. A risky request
  * adds its red reason and the Host's sentence on a line of their own, an agent's ask the line that it is only advisory.
  * Buttons arm after 320ms, Enter does nothing, Esc refuses once and ⌘⏎ allows an ordinary request from inside the card;
  * a key's cap is drawn only while that key would do it. A routine diff unfolds in place on request; everything else
@@ -380,8 +416,13 @@ export function ApprovalDrawer({
   canRetry,
   onCheck,
   rejectWithNote,
+  onRejectWithNote,
+  noting = false,
   onStop,
   onInspectSubagent,
+  canTrustPluginTool = false,
+  onTrustPluginTool,
+  onOpenDevices,
   presentation,
   emphasis = true,
   numberKeys = false,
@@ -420,8 +461,13 @@ export function ApprovalDrawer({
       canRetry={canRetry}
       onCheck={onCheck}
       rejectWithNote={rejectWithNote}
+      onRejectWithNote={onRejectWithNote}
+      noting={noting}
       onStop={onStop}
       onInspectSubagent={onInspectSubagent}
+      canTrustPluginTool={canTrustPluginTool}
+      onTrustPluginTool={onTrustPluginTool}
+      onOpenDevices={onOpenDevices}
       presentation={presentation}
       emphasis={emphasis}
       numberKeys={numberKeys}
@@ -445,8 +491,13 @@ function ApprovalPanel({
   canRetry,
   onCheck,
   rejectWithNote,
+  onRejectWithNote,
+  noting,
   onStop,
   onInspectSubagent,
+  canTrustPluginTool,
+  onTrustPluginTool,
+  onOpenDevices,
   presentation,
   emphasis,
   numberKeys,
@@ -472,8 +523,13 @@ function ApprovalPanel({
   canRetry?: ((choice: UncertainChoice) => boolean) | undefined
   onCheck?: (() => Promise<unknown>) | undefined
   rejectWithNote?: boolean | undefined
+  onRejectWithNote?: (() => void) | undefined
+  noting: boolean
   onStop?: (() => void) | undefined
   onInspectSubagent?: ((subagentId: string) => void) | undefined
+  canTrustPluginTool: boolean
+  onTrustPluginTool?: ((approval: Approval, trust: 'session' | 'auto') => Promise<unknown> | void) | undefined
+  onOpenDevices?: (() => void) | undefined
 }) {
   const phone = useViewport() === 'phone'
   const armed = useArmed(approval.id)
@@ -567,8 +623,8 @@ function ApprovalPanel({
   }, [numbered, reject, allow, approval, gate, onDecide])
   // Content that may read as something else, or a choice in doubt, keeps the broadest choices out of reach.
   const offerMore = !hidden && uncertain === undefined
-  // ⌘⏎ allows only while the card is ready, and Esc refuses only then.
-  const escapes = armed && !running && !uncertain && reject !== undefined && (presentation !== 'workbench' || places.inCard)
+  // ⌘⏎ allows only while the card is ready, and Esc refuses only then; while a note is written, Esc leaves the note.
+  const escapes = armed && !running && !uncertain && !noting && reject !== undefined && (presentation !== 'workbench' || places.inCard)
   useEscapeRefuses(escapes, card, () => {
     if (reject) choose(reject)
   })
@@ -611,22 +667,77 @@ function ApprovalPanel({
       .catch(() => {})
       .finally(() => setChecking(false))
   }
+  const offerPluginTrust = Boolean(approval.plugin && allow && !hidden && !uncertain && approval.risk === 'R2')
   const menuItems: MenuItem[] = [
-    ...(offerMore
-      ? more.map(option => ({
-          id: option.id,
-          label: optionLabel(option, gate, builtin),
-          ...(running ? { disabledReason: APPROVAL_COPY.moreBusy } : {}),
-          onSelect: () => {
-            choose(option)
+    ...(reject && onRejectWithNote && !noting && !uncertain && !plan
+      ? [
+          {
+            id: '~note',
+            label: APPROVAL_COPY.rejectWithNote,
+            ...(running ? { disabledReason: APPROVAL_COPY.moreBusy } : {}),
+            onSelect: onRejectWithNote,
           },
-        }))
+        ]
       : []),
+    ...(offerMore
+      ? more.map(option => {
+          const scope = allowScope(option, builtin, approval.toolName)
+          return {
+            id: option.id,
+            label: optionLabel(option, gate, builtin),
+            ...(scope ? { description: scope } : {}),
+            ...(running ? { disabledReason: APPROVAL_COPY.moreBusy } : {}),
+            onSelect: () => {
+              choose(option)
+            },
+          }
+        })
+      : []),
+    ...(offerPluginTrust && canTrustPluginTool && onTrustPluginTool
+      ? [
+          {
+            id: '~trust-session',
+            label: COPY.pluginTrustSessionMenu,
+            ...(running ? { disabledReason: APPROVAL_COPY.moreBusy } : {}),
+            onSelect: () => {
+              void onTrustPluginTool(approval, 'session')
+            },
+          },
+          {
+            id: '~trust-auto',
+            label: COPY.pluginTrustAutoMenu,
+            ...(running ? { disabledReason: APPROVAL_COPY.moreBusy } : {}),
+            onSelect: () => {
+              void onTrustPluginTool(approval, 'auto')
+            },
+          },
+        ]
+      : offerPluginTrust
+        ? [
+            {
+              id: '~trust-mac-only',
+              label: COPY.pluginTrustAutoMenu,
+              disabledReason: COPY.pluginTrustOnMac,
+              onSelect: () => {},
+            },
+          ]
+        : []),
     ...(previewOpen ? [{ id: '~fold', label: APPROVAL_COPY.hidePreview, onSelect: () => setOpen(false) }] : []),
     ...(onStop ? [{ id: '~stop', label: APPROVAL_COPY.stopTurn, onSelect: onStop }] : []),
   ]
   const toolId = presentation && toolName && toolName !== action ? toolName : undefined
-  const headingHint = [command && action !== command.reported && action !== command.command ? action : undefined, toolId]
+  // The title's own words, cut where the action ends and its path begins: the action reads as words, the path as code
+  // with its folder quieter. The text is the same string, only spanned.
+  const titlePath =
+    !command && headingPath !== undefined && heading === action && heading.endsWith(` ${headingPath}`) ? headingPath : undefined
+  const titleVerb = titlePath === undefined ? undefined : heading.slice(0, heading.length - titlePath.length - 1)
+  const titleCut = titlePath === undefined ? -1 : Math.max(titlePath.lastIndexOf('/'), titlePath.lastIndexOf('\\'))
+  const headingHint = [
+    // A long folder may be cut short in the title; the whole path stays in its tooltip.
+    titleCut >= 0 ? titlePath : undefined,
+    command && action !== command.reported && action !== command.command ? action : undefined,
+    toolId,
+  ]
     .filter((value): value is string => !!value)
     .map(escapeHiddenCharacters)
     .join('\n')
@@ -670,9 +781,10 @@ function ApprovalPanel({
       : tool?.kind === 'edit' || diffs.length > 0
         ? EditGlyph
         : WaitingGlyph
-  // One name at every width: a button with its chevron on a desk, a full row that opens a sheet on a phone.
+  // One name at every width: a quiet button with its chevron at the row's leading edge (a sheet on a phone), as tall as
+  // the two decisions.
   const moreTrigger = (props: MenuTriggerProps) => (
-    <Button {...props} variant="ghost" size={phone ? 'lg' : 'md'} menu block={phone} className="approval-more" disabled={running}>
+    <Button {...props} variant="ghost" size={phone ? 'lg' : 'md'} menu className="approval-more" disabled={running}>
       {APPROVAL_COPY.moreChoices}
     </Button>
   )
@@ -681,7 +793,7 @@ function ApprovalPanel({
       <Menu
         label={APPROVAL_COPY.moreChoices}
         className="approval-options"
-        align="end"
+        align="start"
         side="top"
         {...(toolInMenu ? { header: { title: toolId } } : {})}
         sections={[{ id: 'more', items: menuItems }]}
@@ -732,9 +844,36 @@ function ApprovalPanel({
               <ApprovalCommand text={heading} hint={headingHint || undefined} />
             ) : (
               <Tooltip content={headingHint || undefined}>
-                <span className="approval-object">
-                  <VisibleText text={heading} />
-                </span>
+                {titlePath !== undefined && titleVerb !== undefined ? (
+                  <span className="approval-object" data-split="" data-whole={hidden ? '' : undefined}>
+                    <span className="approval-action">
+                      <VisibleText text={titleVerb} />
+                    </span>{' '}
+                    <span className="approval-path">
+                      {titleCut >= 0 && (
+                        <>
+                          <span className="approval-path-folder">
+                            {/* A wrapped folder breaks after a separator, not inside a name. */}
+                            {(titlePath.slice(0, titleCut + 1).match(/[^/\\]*[/\\]/gu) ?? []).map((part, index) => (
+                              <Fragment key={index}>
+                                {index > 0 && <wbr />}
+                                <VisibleText text={part} />
+                              </Fragment>
+                            ))}
+                          </span>
+                          <wbr />
+                        </>
+                      )}
+                      <span className="approval-path-name">
+                        <VisibleText text={titlePath.slice(titleCut + 1)} />
+                      </span>
+                    </span>
+                  </span>
+                ) : (
+                  <span className="approval-object" data-code={heading === toolName ? '' : undefined}>
+                    <VisibleText text={heading} />
+                  </span>
+                )}
               </Tooltip>
             )}
             {stat && (
@@ -851,6 +990,11 @@ function ApprovalPanel({
           {risky && (
             <div className="approval-clause">
               <span className="approval-clause-reason">{RISK_CLAUSE(approval.riskReason)}</span>
+              {approval.plugin && (
+                <span className="approval-plugin-tag">
+                  <VisibleText text={COPY.pluginToolSource(approval.plugin.name)} />
+                </span>
+              )}
               {/* The short fact stays in sight; the Host's own sentence is one press away. */}
               {riskSentence ? (
                 <Hint inline className="approval-clause-sentence" lead={<span />} label={APPROVAL_COPY.confirmEachTime}>
@@ -858,6 +1002,20 @@ function ApprovalPanel({
                 </Hint>
               ) : (
                 <span className="approval-clause-sentence">{APPROVAL_COPY.confirmEachTime}</span>
+              )}
+              {offerPluginTrust && canTrustPluginTool && onTrustPluginTool && (
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  className="approval-trust-quick"
+                  tooltip={COPY.pluginTrustAutoTooltip}
+                  loading={busy === 'trust:auto'}
+                  disabled={!armed || running}
+                  onClick={() => {
+                    void onTrustPluginTool(approval, 'auto')
+                  }}>
+                  {COPY.pluginTrustAutoAction}
+                </Button>
               )}
             </div>
           )}
@@ -879,7 +1037,12 @@ function ApprovalPanel({
           {gate.hint && (
             <p className="approval-hint">
               <LockGlyph size={14} nonScalingStroke strokeWidth={ICON_STROKE[14]} aria-hidden="true" />
-              {gate.hint}
+              <span>{gate.hint}</span>
+              {onOpenDevices && (
+                <Button variant="ghost" size="xs" className="approval-hint-action" onClick={onOpenDevices}>
+                  {COPY.viewDevicePermissions}
+                </Button>
+              )}
             </p>
           )}
         </div>

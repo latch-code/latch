@@ -93,7 +93,12 @@ export async function descendants(root: number, timeoutMs = PROCESS_LIST_MS): Pr
   for (const line of listing.split('\n')) {
     const [pid, ppid, pgid] = line.trim().split(/\s+/u).map(Number)
     if (!pid || !ppid || !pgid) continue
-    children.set(ppid, [...(children.get(ppid) ?? []), { pid, pgid }])
+    let list = children.get(ppid)
+    if (!list) {
+      list = []
+      children.set(ppid, list)
+    }
+    list.push({ pid, pgid })
   }
   const queue = [root]
   while (queue.length) {

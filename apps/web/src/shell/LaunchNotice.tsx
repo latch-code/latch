@@ -1,0 +1,77 @@
+import { useState } from 'react'
+import { isLocalListener, type AppSnapshot, type HostView } from '@latch-code/protocol'
+import { InlineNotice } from '@latch-code/ui'
+import { Banner } from '../components/Banner.tsx'
+import { defineCopy } from '../core/i18n.ts'
+import { storageGet, storageSet } from '../preferences.ts'
+
+const COPY = defineCopy(
+  {
+    flags: (flags: string[]) => `这次启动的 ${flags.join('、')} 没有生效`,
+    environment: '这次启动时环境变量里的 Latch 服务设置没有生效',
+    both: (flags: string[]) => `这次启动的 ${flags.join('、')} 和环境变量里的 Latch 服务设置没有生效`,
+    why: (stop: string) => `，因为 Latch 服务已经在运行。先运行 ${stop}，再启动 Latch，新的设置才会生效。`,
+    close: '关闭提示',
+  },
+  {
+    flags: (flags: string[]) => `${flags.join(', ')} from this launch did not apply`,
+    environment: 'Latch service settings from the environment did not apply to this launch',
+    both: (flags: string[]) => `${flags.join(', ')} and Latch service settings from the environment did not apply to this launch`,
+    why: (stop: string) => ` because the Latch service was already running. Run ${stop}, then start Latch again to use them.`,
+    close: 'Dismiss notice',
+  },
+)
+
+/** One word for a POSIX shell: as it is when it holds nothing the shell reads, otherwise in single quotes. */
+const shellWord = (value: string) => (/^[\w@%+=:,./-]+$/u.test(value) ? value : `'${value.replaceAll("'", `'\\''`)}'`)
+
+/**
+ * The stop that ends this Latch 服务 and no other: by its data directory when the Host names it, since another one
+ * (the default) may run beside it and a bare `pnpm stop` stops that one instead.
+ */
+export const stopCommand = (dataDir: string | undefined) => (dataDir ? `pnpm stop -- --data-dir ${shellWord(dataDir)}` : 'pnpm stop')
+
+/** What the notice says of a launch that reused the running Host; undefined when it brought nothing. */
+export function launchNoticeText(ignored: HostView['ignoredLaunch']): string | undefined {
+  if (!ignored) return undefined
+  const head = ignored.flags.length
+    ? ignored.environment
+      ? COPY.both(ignored.flags)
+      : COPY.flags(ignored.flags)
+    : ignored.environment
+      ? COPY.environment
+      : undefined
+  return head && head + COPY.why(stopCommand(ignored.dataDir))
+}
+
+/** The launch this device closed the notice for last, by the Host's `at`: each launch is said once. */
+export const launchNoticeKey = (hostId: string) =>
+  `latch.launch-notice.${typeof location === 'undefined' ? 'browser' : location.origin}.${hostId}`
+
+/**
+ * On this computer only (the desktop app over host.sock): once per launch that reused the running Host, which of the
+ * flags it brought, by name, and the Host settings from its environment did not apply, and what makes them apply.
+ */
+export function LaunchNotice({ snapshot, hidden = false }: { snapshot: AppSnapshot; hidden?: boolean }) {
+  const ignored = snapshot.host?.ignoredLaunch
+  const hostId = snapshot.host?.hostId ?? ''
+  const [closed, setClosed] = useState(() => storageGet(launchNoticeKey(hostId)))
+  const text = isLocalListener(snapshot.device.listener) ? launchNoticeText(ignored) : undefined
+  const show = !hidden && text !== undefined && ignored !== undefined && closed !== ignored.at
+  return (
+    <Banner show={show}>
+      {text && (
+        <InlineNotice
+          tone="warn"
+          onClose={() => {
+            if (!ignored) return
+            storageSet(launchNoticeKey(hostId), ignored.at)
+            setClosed(ignored.at)
+          }}
+          closeLabel={COPY.close}>
+          {text}
+        </InlineNotice>
+      )}
+    </Banner>
+  )
+}

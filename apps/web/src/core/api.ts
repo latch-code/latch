@@ -1,4 +1,4 @@
-import { MODEL_EFFORT, NOT_ACCEPTED_5XX, isFileMention, type FileMention } from '@latch-code/protocol'
+import { MODEL_EFFORT, NOT_ACCEPTED_5XX, TEAM_LIMITS, isFileMention, type FileMention } from '@latch-code/protocol'
 import { ATTACHMENT_FILE_BYTES, isAttachmentRef, type AttachmentRef, type AttachmentUpload } from '@latch-code/protocol'
 import type { ApiFailure, ModelRef, TaskMode, WorktreeStart } from '@latch-code/protocol'
 import { defineCopy } from './i18n.ts'
@@ -7,7 +7,7 @@ import { readStorage } from './storageKeys.ts'
 
 const COPY = defineCopy(
   {
-    timeout: '请求超时；Mac 可能仍在处理，请同步状态后确认结果。',
+    timeout: '请求超时；Latch 可能仍在处理，请同步状态后确认结果。',
     avatarInvalid: '图片不可用。',
     avatarResponse: '上传响应无效，请重试。',
     avatarInterrupted: '上传连接中断，Mac 可能已经保存。',
@@ -18,15 +18,15 @@ const COPY = defineCopy(
     uploadCancelled: '上传已取消',
     attachmentResponse: '附件上传响应无效。',
     fileRange: '文件读取范围不可用。',
-    noAnswer: (computer: string) => `连不上 ${computer} 上的 Latch`,
+    noAnswer: (computer?: string) => (computer ? `连不上 ${computer} 上的 Latch` : '连不上 Latch'),
     cancelled: '已取消',
-    pageError: (name: string) => `页面出错了（${name}）· 刷新`,
+    pageError: '页面出错了。刷新页面后再试一次。',
   },
   {
-    timeout: 'The request timed out. Your Mac may still be processing it. Sync to check the outcome.',
+    timeout: 'The request timed out. Latch may still be processing it. Sync to check the outcome.',
     avatarInvalid: 'Image unavailable.',
     avatarResponse: 'Invalid upload response. Try again.',
-    avatarInterrupted: 'The upload disconnected. The Mac may already have saved it.',
+    avatarInterrupted: 'The upload disconnected. Latch may already have saved it.',
     attachmentSize: 'The attachment size is unavailable.',
     attachmentMetadata: 'The attachment metadata is too long.',
     attachmentRetry: 'Invalid attachment upload response. Try again.',
@@ -34,9 +34,9 @@ const COPY = defineCopy(
     uploadCancelled: 'Upload cancelled',
     attachmentResponse: 'Invalid attachment upload response.',
     fileRange: 'The file range is unavailable.',
-    noAnswer: (computer: string) => `Can’t reach Latch on ${computer}`,
+    noAnswer: (computer?: string) => (computer ? `Can’t reach Latch on ${computer}` : 'Can’t reach Latch'),
     cancelled: 'Cancelled',
-    pageError: (name: string) => `Something went wrong (${name}) · Reload`,
+    pageError: 'Something went wrong on this page. Reload it and try again.',
   },
 )
 
@@ -140,6 +140,8 @@ export interface ApiOptions {
   timeoutMs?: number
   /** A consumed local confirmation (`x-latch-confirmation`) for a request the Host asked to confirm. */
   confirmation?: string
+  /** Optional inline projection requested from the Host (`x-latch-include`). */
+  include?: 'detail' | 'detail-tail'
   /** Renewal requests themselves, and retries after a renewal, must not trigger another renewal. */
   noRenew?: boolean
   /** Internal: the one automatic retry after `429 rate-limited` has been used. */
@@ -152,19 +154,38 @@ export interface ApiOptions {
   response?: 'bytes'
   range?: { start: number; end?: number }
   ifMatch?: string
+  /** Conditional GET entity tag (`If-None-Match`); paired with `allowNotModified` to handle `304 Not Modified`. */
+  ifNoneMatch?: string
+  /** Accept `304 Not Modified` as a non-error response (returning `undefined`) and report status/headers via `onMeta`. */
+  allowNotModified?: boolean
+  /** Reports response status and headers for conditional caching (`ETag`, `304 Not Modified`). */
+  onMeta?: (meta: { status: number; headers: Headers }) => void
 }
 
 const MAX_AUTOMATIC_WAIT_SECONDS = 5
-const pause = (ms: number) =>
-  new Promise<void>(resolve => {
-    setTimeout(resolve, ms)
+const pause = (ms: number, signal?: AbortSignal) =>
+  new Promise<void>((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason ?? new DOMException('Aborted', 'AbortError'))
+      return
+    }
+    const onAbort = () => {
+      clearTimeout(timer)
+      reject(signal?.reason ?? new DOMException('Aborted', 'AbortError'))
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    signal?.addEventListener('abort', onAbort, { once: true })
   })
 
-async function failureOf(response: Response): Promise<ApiError> {
+async function failureOf(response: Response, signal?: AbortSignal): Promise<ApiError> {
   let failure: Partial<ApiFailure> = {}
   try {
     failure = (await response.json()) as Partial<ApiFailure>
-  } catch {
+  } catch (error) {
+    if (signal?.aborted) throw signal.reason ?? error
     /* Non-JSON proxy failures use the HTTP status below. */
   }
   const code = typeof failure.error === 'string' ? failure.error : 'request-failed'
@@ -175,14 +196,19 @@ async function failureOf(response: Response): Promise<ApiError> {
   return new ApiError(status, code, () => describeFailure(status, code, host === undefined ? {} : { host }, details), details, host)
 }
 
-/** Cookie-authenticated API (the desktop shell adds its own header). Credentials never enter a URL or browser storage. */
-export async function api<T>(path: string, options: ApiOptions = {}): Promise<T> {
+async function requestApi<T>(
+  path: string,
+  options: ApiOptions,
+  allowNotModified: boolean,
+): Promise<{ status: number; data: T; headers: Headers }> {
   const controller = new AbortController()
   const headers: Record<string, string> = { Accept: 'application/json' }
   if (options.body !== undefined) headers['Content-Type'] = 'application/json'
   if (options.confirmation !== undefined) headers['x-latch-confirmation'] = options.confirmation
+  if (options.include !== undefined) headers['x-latch-include'] = options.include
   if (options.range) headers.Range = `bytes=${options.range.start}-${options.range.end ?? ''}`
   if (options.ifMatch) headers['if-match'] = options.ifMatch
+  if (options.ifNoneMatch) headers['if-none-match'] = options.ifNoneMatch
   // Checked before anything is sent, so what the page got wrong (a header that is not Latin-1, a body that cannot be
   // serialised) throws here as the page's own error, never as a request without an answer.
   // The constructor rejects any value fetch would, before anything is sent.
@@ -205,21 +231,30 @@ export async function api<T>(path: string, options: ApiOptions = {}): Promise<T>
   let inCaller = false
   try {
     const response = await fetch(`/link/api/${path}`, init)
-    if (!response.ok) failure = await failureOf(response)
+    if (allowNotModified && response.status === 304) {
+      inCaller = true
+      options.onHeaders?.(response.headers)
+      inCaller = false
+      void response.body?.cancel().catch(() => {})
+      return { status: 304, data: undefined as T, headers: response.headers }
+    }
+    if (!response.ok) failure = await failureOf(response, controller.signal)
     else {
       inCaller = true
       options.onHeaders?.(response.headers)
       inCaller = false
       if (response.status === 204 || options.discardBody) {
         void response.body?.cancel().catch(() => {})
-        return undefined as T
+        return { status: response.status, data: undefined as T, headers: response.headers }
       }
-      return (options.response === 'bytes' ? await response.arrayBuffer() : await response.json()) as T
+      const data = (options.response === 'bytes' ? await response.arrayBuffer() : await response.json()) as T
+      return { status: response.status, data, headers: response.headers }
     }
   } catch (error) {
     if (controller.signal.reason instanceof ApiTimeoutError) throw controller.signal.reason
-    // fetch, and reading a body, reject with a TypeError only for the network; the request or its answer never arrived.
-    if (error instanceof TypeError && !controller.signal.aborted && !inCaller) throw new NoAnswerError({ cause: error })
+    // fetch and reading a truncated/cut body reject with TypeError or SyntaxError; the answer never arrived whole.
+    if ((error instanceof TypeError || error instanceof SyntaxError) && !controller.signal.aborted && !inCaller)
+      throw new NoAnswerError({ cause: error })
     throw error
   } finally {
     clearTimeout(timer)
@@ -227,7 +262,10 @@ export async function api<T>(path: string, options: ApiOptions = {}): Promise<T>
   }
   if (failure === undefined) throw new Error('unreachable')
   if (failure.status === 401 && failure.code === 'renewal-required' && !options.noRenew && authHooks.renew) {
-    if (await authHooks.renew().catch(() => false)) return api<T>(path, { ...options, noRenew: true })
+    if (await authHooks.renew().catch(() => false)) {
+      if (options.signal?.aborted) throw options.signal.reason ?? new DOMException('Aborted', 'AbortError')
+      return requestApi<T>(path, { ...options, noRenew: true }, allowNotModified)
+    }
   }
   if (failure.status === 401 && failure.code !== 'renewal-required') authHooks.unauthorized?.(failure)
   // A refused request was not executed, so one automatic retry after a short wait is safe.
@@ -240,10 +278,17 @@ export async function api<T>(path: string, options: ApiOptions = {}): Promise<T>
     && !options.signal?.aborted
     && !options.rateRetried
   ) {
-    await pause(Math.max(0, wait) * 1000)
-    return api<T>(path, { ...options, rateRetried: true })
+    await pause(Math.max(0, wait) * 1000, options.signal)
+    return requestApi<T>(path, { ...options, rateRetried: true }, allowNotModified)
   }
   throw failure
+}
+
+/** Cookie-authenticated API (the desktop shell adds its own header). Credentials never enter a URL or browser storage. */
+export async function api<T>(path: string, options: ApiOptions = {}): Promise<T> {
+  const result = await requestApi<T>(path, options, options.allowNotModified === true)
+  options.onMeta?.({ status: result.status, headers: result.headers })
+  return result.data
 }
 
 /**
@@ -387,7 +432,7 @@ export function fileBytes(
 }
 
 /** The computer the page talks to, as `computerLabel` names it; the shell sets it once the snapshot says. */
-let computer = 'Mac'
+let computer: string | undefined
 export function setErrorComputer(label: string): void {
   computer = label
 }
@@ -397,7 +442,7 @@ const logged = new WeakSet<object>()
 /**
  * What a failure says, never blaming the network for anything but a request without an answer: the Host's and the
  * page's own messages as they are, 「连不上 … 上的 Latch」 for no answer, and for anything else (a bug in this page)
- * its name, with the stack in the console, since nothing is reported anywhere.
+ * one plain sentence that says to reload, with its name and stack in the console only, since nothing is reported anywhere.
  */
 export function errorMessage(error: unknown): string {
   if (error instanceof ApiError || error instanceof ApiTimeoutError || error instanceof ClientError) return error.message
@@ -409,7 +454,7 @@ export function errorMessage(error: unknown): string {
     logged.add(error)
     console.error('[Latch] 页面出错', error)
   } else if (error === null || typeof error !== 'object') console.error('[Latch] 页面出错', error)
-  return COPY.pageError(/^[A-Za-z][A-Za-z0-9_]{0,39}$/u.test(name) ? name : 'Error')
+  return COPY.pageError
 }
 
 /**
@@ -453,7 +498,13 @@ export interface PendingSubmission {
   teamRequest?: true
   /** This turn asks the session's agent to propose a team split (`propose_todos`) with an execution-side guide. */
   teamSplit?: true
-  /** Optional acceptance criteria (`验收要求`) paired with `teamSplit`. */
+  /** Saved Team Preset (`tpr_…`) active on a `teamSplit` turn. */
+  teamPresetId?: string
+  /** This request authorizes the lead to form one team from its proposed roster. */
+  autoTeam?: true
+  autoTeamAgents?: string[]
+  autoTeamEdits?: true
+  /** Optional acceptance criteria (`验收要求`) for drafting or starting the team. */
   acceptance?: string
   /** Into the running turn when its harness takes that, queued otherwise. */
   steer?: true
@@ -463,6 +514,11 @@ export interface PendingSubmission {
   attachmentIds?: string[]
   /** A new session's picks from the Harness's own options. */
   config?: Array<{ configId: string; value: string }>
+  /**
+   * The mode the draft showed as the Harness's own configured one, with no mode picked in `config`: the Host reads those
+   * settings back itself and starts in it only if they still say the same (`cliStartMode`).
+   */
+  startMode?: string
   /** A new session on the Harness's own default model, chosen as such: the project's 默认模型 does not replace it. */
   ownModel?: true
   /** A new session starts in a worktree of its project: `true` from the folder's HEAD, or another start point. */
@@ -523,125 +579,244 @@ function modelRef(value: unknown): ModelRef | undefined {
     : undefined
 }
 
-export function readPending(key: string): PendingSubmission | null {
+/** Logical composer/session slot that owns a submission's draft, retry state, and flight lock. */
+export type SubmissionTargetKey = 'new' | 'creator' | `session:${string}`
+
+export function submissionTargetKey(submission: Pick<PendingSubmission, 'sessionId' | 'pluginCreation'>): SubmissionTargetKey {
+  if (submission.sessionId !== undefined) return `session:${submission.sessionId}`
+  return submission.pluginCreation ? 'creator' : 'new'
+}
+
+export function targetKeyFor(selectedId: string | null, creating: boolean): SubmissionTargetKey {
+  if (selectedId !== null) return `session:${selectedId}`
+  return creating ? 'creator' : 'new'
+}
+
+const MAX_PENDING_SUBMISSIONS = 64
+
+function parsePendingSubmission(value: unknown): PendingSubmission | null {
+  if (typeof value !== 'object' || value === null) return null
+  const item = value as Record<string, unknown>
+  if (typeof item.requestId !== 'string' || typeof item.prompt !== 'string') return null
+  // An assistant's message cannot be sent again: sent without it, it would start an ordinary session.
+  if (item.assistantId !== undefined) return null
+  for (const field of ['sessionId', 'harnessId', 'workspaceId', 'customAgentId'] as const)
+    if (item[field] !== undefined && typeof item[field] !== 'string') return null
+  // A start of a 待办 sent anywhere else would open a session outside it: dropped rather than retried as `POST /tasks`.
+  if (
+    item.itemId !== undefined
+    && (typeof item.itemId !== 'string'
+      || !/^itm_[A-Za-z0-9_-]{22}$/u.test(item.itemId)
+      || typeof item.itemRevision !== 'number'
+      || !Number.isInteger(item.itemRevision)
+      || item.itemRevision < 1
+      || item.sessionId !== undefined
+      || item.forkOf !== undefined
+      || item.editOf !== undefined
+      || item.customAgentId !== undefined)
+  )
+    return null
+  if (item.mode !== undefined && item.mode !== 'chat' && item.mode !== 'agent') return null
+  if (
+    item.pluginCreation !== undefined
+    && (item.pluginCreation !== true
+      || item.mode !== 'agent'
+      || item.sessionId !== undefined
+      || item.workspaceId !== undefined
+      || item.forkOf !== undefined
+      || item.editOf !== undefined
+      || item.worktree !== undefined
+      || item.fileRefs !== undefined
+      || item.customAgentId !== undefined
+      || item.itemId !== undefined)
+  )
+    return null
+  if (item.model !== undefined && modelRef(item.model) === undefined) return null
+  if (item.queue !== undefined && item.queue !== true) return null
+  if (item.teamRequest !== undefined && (item.teamRequest !== true || typeof item.sessionId !== 'string' || item.steer)) return null
+  if (item.teamSplit !== undefined && (item.teamSplit !== true || typeof item.sessionId !== 'string' || item.steer)) return null
+  if (
+    item.autoTeam !== undefined
+    && (item.autoTeam !== true
+      || item.teamSplit
+      || item.teamRequest
+      || item.steer
+      || item.queue
+      || item.attachmentIds
+      || item.fileRefs
+      || item.pluginCreation
+      || item.forkOf
+      || item.editOf
+      || item.itemId)
+  )
+    return null
+  if (
+    item.autoTeamAgents !== undefined
+    && (item.autoTeam !== true
+      || !Array.isArray(item.autoTeamAgents)
+      || item.autoTeamAgents.length === 0
+      || item.autoTeamAgents.length > TEAM_LIMITS.autoMembers
+      || !item.autoTeamAgents.every(id => typeof id === 'string' && id.length > 0)
+      || new Set(item.autoTeamAgents).size !== item.autoTeamAgents.length)
+  )
+    return null
+  if (item.autoTeamEdits !== undefined && (item.autoTeam !== true || item.autoTeamEdits !== true)) return null
+  if (item.acceptance !== undefined && (typeof item.acceptance !== 'string' || (item.teamSplit !== true && item.autoTeam !== true)))
+    return null
+  if (item.teamPresetId !== undefined && (typeof item.teamPresetId !== 'string' || item.teamSplit !== true)) return null
+  if (item.stay !== undefined && (item.stay !== true || item.sessionId !== undefined)) return null
+  if (item.steer !== undefined && item.steer !== true) return null
+  if (item.resent !== undefined && (item.resent !== true || typeof item.sessionId !== 'string')) return null
+  if (item.freshContext !== undefined && (item.freshContext !== true || typeof item.sessionId !== 'string')) return null
+  if (item.worktree !== undefined && (worktreeStartOf(item.worktree) === undefined || item.sessionId !== undefined)) return null
+  const fork = item.forkOf as { taskId?: unknown; upToMessageId?: unknown; moved?: unknown; brief?: unknown } | undefined
+  if (fork !== undefined && (!fork || typeof fork.taskId !== 'string' || typeof fork.upToMessageId !== 'string')) return null
+  if (fork?.moved !== undefined && fork.moved !== true) return null
+  if (fork?.brief !== undefined && (fork.brief !== true || fork.moved !== true)) return null
+  const edit = item.editOf as { taskId?: unknown } | undefined
+  if (edit !== undefined && (!edit || typeof edit.taskId !== 'string' || fork !== undefined)) return null
+  if (
+    item.attachmentIds !== undefined
+    && (!Array.isArray(item.attachmentIds)
+      || item.attachmentIds.length > 8
+      || !item.attachmentIds.every(id => typeof id === 'string' && /^[A-Za-z0-9_-]{22}$/u.test(id)))
+  )
+    return null
+  if (item.fileRefs !== undefined && (!Array.isArray(item.fileRefs) || item.fileRefs.length > 32 || !item.fileRefs.every(isFileMention)))
+    return null
+  if (
+    item.config !== undefined
+    && (!Array.isArray(item.config)
+      || item.config.length > 16
+      || !item.config.every(
+        (pick: unknown) =>
+          typeof pick === 'object'
+          && pick !== null
+          && typeof (pick as Record<string, unknown>).configId === 'string'
+          && typeof (pick as Record<string, unknown>).value === 'string',
+      ))
+  )
+    return null
+  const model = modelRef(item.model)
+  const autoTeamAgents = item.autoTeamAgents as string[] | undefined
+  return {
+    requestId: item.requestId,
+    prompt: item.prompt,
+    ...(item.pluginCreation === true ? { pluginCreation: true } : {}),
+    ...(typeof item.sessionId === 'string' ? { sessionId: item.sessionId } : {}),
+    ...(item.mode === 'chat' || item.mode === 'agent' ? { mode: item.mode } : {}),
+    ...(typeof item.harnessId === 'string' ? { harnessId: item.harnessId } : {}),
+    ...(typeof item.workspaceId === 'string' ? { workspaceId: item.workspaceId } : {}),
+    ...(typeof item.customAgentId === 'string' && item.sessionId === undefined ? { customAgentId: item.customAgentId } : {}),
+    ...(typeof item.itemId === 'string' ? { itemId: item.itemId, itemRevision: item.itemRevision as number } : {}),
+    ...(model ? { model } : {}),
+    ...(item.queue === true ? { queue: true as const } : {}),
+    ...(item.teamRequest === true ? { teamRequest: true } : {}),
+    ...(item.teamSplit === true ? { teamSplit: true as const } : {}),
+    ...(typeof item.teamPresetId === 'string' ? { teamPresetId: item.teamPresetId } : {}),
+    ...(item.autoTeam === true ? { autoTeam: true as const, ...(autoTeamAgents ? { autoTeamAgents } : {}) } : {}),
+    ...(item.autoTeamEdits === true ? { autoTeamEdits: true as const } : {}),
+    ...(typeof item.acceptance === 'string' ? { acceptance: item.acceptance } : {}),
+    ...(item.stay === true ? { stay: true as const } : {}),
+    ...(item.steer === true ? { steer: true as const } : {}),
+    ...(item.resent === true ? { resent: true as const } : {}),
+    ...(item.freshContext === true ? { freshContext: true as const } : {}),
+    ...(item.ownModel === true && item.sessionId === undefined ? { ownModel: true as const } : {}),
+    ...(worktreeStartOf(item.worktree) ? { worktree: worktreeStartOf(item.worktree)! } : {}),
+    ...(fork
+      ? {
+          forkOf: {
+            taskId: fork.taskId as string,
+            upToMessageId: fork.upToMessageId as string,
+            ...(fork.moved ? { moved: true as const } : {}),
+            ...(fork.brief ? { brief: true as const } : {}),
+          },
+        }
+      : {}),
+    ...(edit ? { editOf: { taskId: edit.taskId as string } } : {}),
+    ...(Array.isArray(item.fileRefs) ? { fileRefs: item.fileRefs as FileMention[] } : {}),
+    ...(Array.isArray(item.attachmentIds) ? { attachmentIds: item.attachmentIds as string[] } : {}),
+    ...(Array.isArray(item.config)
+      ? { config: (item.config as Array<{ configId: string; value: string }>).map(({ configId, value }) => ({ configId, value })) }
+      : {}),
+    ...(typeof item.startMode === 'string' && item.startMode ? { startMode: item.startMode } : {}),
+  }
+}
+
+/** Reads every stored pending submission for this device, keyed by its target (or customAgentId for delegations). */
+export function readPendingMap(
+  key: string,
+  slotOf: (submission: PendingSubmission) => string = submissionTargetKey,
+): Map<string, PendingSubmission> {
+  const result = new Map<string, PendingSubmission>()
   try {
     const value: unknown = JSON.parse(readStorage('localStorage', key) ?? 'null')
-    if (typeof value !== 'object' || value === null) return null
-    const item = value as Record<string, unknown>
-    if (typeof item.requestId !== 'string' || typeof item.prompt !== 'string') return null
-    // An assistant's message cannot be sent again: sent without it, it would start an ordinary session.
-    if (item.assistantId !== undefined) return null
-    for (const field of ['sessionId', 'harnessId', 'workspaceId', 'customAgentId'] as const)
-      if (item[field] !== undefined && typeof item[field] !== 'string') return null
-    // A start of a 待办 sent anywhere else would open a session outside it: dropped rather than retried as `POST /tasks`.
-    if (
-      item.itemId !== undefined
-      && (typeof item.itemId !== 'string'
-        || !/^itm_[A-Za-z0-9_-]{22}$/u.test(item.itemId)
-        || typeof item.itemRevision !== 'number'
-        || !Number.isInteger(item.itemRevision)
-        || item.itemRevision < 1
-        || item.sessionId !== undefined
-        || item.forkOf !== undefined
-        || item.editOf !== undefined
-        || item.customAgentId !== undefined)
-    )
-      return null
-    if (item.mode !== undefined && item.mode !== 'chat' && item.mode !== 'agent') return null
-    if (
-      item.pluginCreation !== undefined
-      && (item.pluginCreation !== true
-        || item.mode !== 'agent'
-        || item.sessionId !== undefined
-        || item.workspaceId !== undefined
-        || item.forkOf !== undefined
-        || item.editOf !== undefined
-        || item.worktree !== undefined
-        || item.fileRefs !== undefined
-        || item.customAgentId !== undefined
-        || item.itemId !== undefined)
-    )
-      return null
-    if (item.model !== undefined && modelRef(item.model) === undefined) return null
-    if (item.queue !== undefined && item.queue !== true) return null
-    if (item.teamRequest !== undefined && (item.teamRequest !== true || typeof item.sessionId !== 'string' || item.steer)) return null
-    if (item.teamSplit !== undefined && (item.teamSplit !== true || typeof item.sessionId !== 'string' || item.steer)) return null
-    if (item.acceptance !== undefined && (typeof item.acceptance !== 'string' || item.teamSplit !== true)) return null
-    if (item.stay !== undefined && (item.stay !== true || item.sessionId !== undefined)) return null
-    if (item.steer !== undefined && item.steer !== true) return null
-    if (item.resent !== undefined && (item.resent !== true || typeof item.sessionId !== 'string')) return null
-    if (item.freshContext !== undefined && (item.freshContext !== true || typeof item.sessionId !== 'string')) return null
-    if (item.worktree !== undefined && (worktreeStartOf(item.worktree) === undefined || item.sessionId !== undefined)) return null
-    const fork = item.forkOf as { taskId?: unknown; upToMessageId?: unknown; moved?: unknown; brief?: unknown } | undefined
-    if (fork !== undefined && (!fork || typeof fork.taskId !== 'string' || typeof fork.upToMessageId !== 'string')) return null
-    if (fork?.moved !== undefined && fork.moved !== true) return null
-    if (fork?.brief !== undefined && (fork.brief !== true || fork.moved !== true)) return null
-    const edit = item.editOf as { taskId?: unknown } | undefined
-    if (edit !== undefined && (!edit || typeof edit.taskId !== 'string' || fork !== undefined)) return null
-    if (
-      item.attachmentIds !== undefined
-      && (!Array.isArray(item.attachmentIds)
-        || item.attachmentIds.length > 8
-        || !item.attachmentIds.every(id => typeof id === 'string' && /^[A-Za-z0-9_-]{22}$/u.test(id)))
-    )
-      return null
-    if (item.fileRefs !== undefined && (!Array.isArray(item.fileRefs) || item.fileRefs.length > 32 || !item.fileRefs.every(isFileMention)))
-      return null
-    if (
-      item.config !== undefined
-      && (!Array.isArray(item.config)
-        || item.config.length > 16
-        || !item.config.every(
-          (pick: unknown) =>
-            typeof pick === 'object'
-            && pick !== null
-            && typeof (pick as Record<string, unknown>).configId === 'string'
-            && typeof (pick as Record<string, unknown>).value === 'string',
-        ))
-    )
-      return null
-    const model = modelRef(item.model)
-    return {
-      requestId: item.requestId,
-      prompt: item.prompt,
-      ...(item.pluginCreation === true ? { pluginCreation: true } : {}),
-      ...(typeof item.sessionId === 'string' ? { sessionId: item.sessionId } : {}),
-      ...(item.mode === 'chat' || item.mode === 'agent' ? { mode: item.mode } : {}),
-      ...(typeof item.harnessId === 'string' ? { harnessId: item.harnessId } : {}),
-      ...(typeof item.workspaceId === 'string' ? { workspaceId: item.workspaceId } : {}),
-      ...(typeof item.customAgentId === 'string' && item.sessionId === undefined ? { customAgentId: item.customAgentId } : {}),
-      ...(typeof item.itemId === 'string' ? { itemId: item.itemId, itemRevision: item.itemRevision as number } : {}),
-      ...(model ? { model } : {}),
-      ...(item.queue === true ? { queue: true as const } : {}),
-      ...(item.teamRequest === true ? { teamRequest: true } : {}),
-      ...(item.teamSplit === true ? { teamSplit: true as const } : {}),
-      ...(typeof item.acceptance === 'string' && item.teamSplit === true ? { acceptance: item.acceptance } : {}),
-      ...(item.stay === true ? { stay: true as const } : {}),
-      ...(item.steer === true ? { steer: true as const } : {}),
-      ...(item.resent === true ? { resent: true as const } : {}),
-      ...(item.freshContext === true ? { freshContext: true as const } : {}),
-      ...(item.ownModel === true && item.sessionId === undefined ? { ownModel: true as const } : {}),
-      ...(worktreeStartOf(item.worktree) ? { worktree: worktreeStartOf(item.worktree)! } : {}),
-      ...(fork
-        ? {
-            forkOf: {
-              taskId: fork.taskId as string,
-              upToMessageId: fork.upToMessageId as string,
-              ...(fork.moved ? { moved: true as const } : {}),
-              ...(fork.brief ? { brief: true as const } : {}),
-            },
-          }
-        : {}),
-      ...(edit ? { editOf: { taskId: edit.taskId as string } } : {}),
-      ...(Array.isArray(item.fileRefs) ? { fileRefs: item.fileRefs as FileMention[] } : {}),
-      ...(Array.isArray(item.attachmentIds) ? { attachmentIds: item.attachmentIds as string[] } : {}),
-      ...(Array.isArray(item.config)
-        ? { config: (item.config as Array<{ configId: string; value: string }>).map(({ configId, value }) => ({ configId, value })) }
-        : {}),
+    if (typeof value !== 'object' || value === null) return result
+    const record = value as Record<string, unknown>
+    if (record.version === 2 && typeof record.items === 'object' && record.items !== null && !Array.isArray(record.items)) {
+      for (const entry of Object.values(record.items as Record<string, unknown>)) {
+        const parsed = parsePendingSubmission(entry)
+        if (!parsed) continue
+        result.set(slotOf(parsed), parsed)
+        if (result.size >= MAX_PENDING_SUBMISSIONS) break
+      }
+      return result
     }
+    const single = parsePendingSubmission(value)
+    if (single) result.set(slotOf(single), single)
   } catch {
-    return null
+    /* Corrupted storage reads as empty. */
   }
+  return result
+}
+
+export function writePendingMap(key: string, entries: ReadonlyMap<string, PendingSubmission>): void {
+  if (entries.size === 0) {
+    localStorage.removeItem(key)
+    return
+  }
+  if (entries.size === 1) {
+    const only = entries.values().next().value!
+    localStorage.setItem(key, JSON.stringify(only))
+    return
+  }
+  const items: Record<string, PendingSubmission> = {}
+  let count = 0
+  for (const [slot, submission] of entries) {
+    items[slot] = submission
+    if (++count >= MAX_PENDING_SUBMISSIONS) break
+  }
+  localStorage.setItem(key, JSON.stringify({ version: 2, items }))
+}
+
+export function writePendingEntry(
+  key: string,
+  submission: PendingSubmission,
+  slotOf: (submission: PendingSubmission) => string = submissionTargetKey,
+): void {
+  const entries = readPendingMap(key, slotOf)
+  entries.set(slotOf(submission), submission)
+  writePendingMap(key, entries)
+}
+
+export function removePendingEntry(
+  key: string,
+  requestId: string,
+  slotOf: (submission: PendingSubmission) => string = submissionTargetKey,
+): void {
+  const entries = readPendingMap(key, slotOf)
+  let changed = false
+  for (const [slot, submission] of entries) {
+    if (submission.requestId === requestId) {
+      entries.delete(slot)
+      changed = true
+    }
+  }
+  if (changed) writePendingMap(key, entries)
+}
+
+export function readPending(key: string): PendingSubmission | null {
+  return readPendingMap(key).values().next().value ?? null
 }
 
 export function writePending(key: string, value: PendingSubmission | null): void {
@@ -652,6 +827,13 @@ export function writePending(key: string, value: PendingSubmission | null): void
 /** Maps a stored submission to its HTTP request; optional fields are sent only when chosen. */
 export function submissionRequest(submission: PendingSubmission): { path: string; body: Record<string, unknown> } {
   const { requestId, prompt, model } = submission
+  const autoTeam = submission.autoTeam
+    ? {
+        autoTeam: true,
+        ...(submission.autoTeamAgents?.length ? { autoTeamAgents: submission.autoTeamAgents } : {}),
+        ...(submission.autoTeamEdits ? { autoTeamEdits: true } : {}),
+      }
+    : {}
   const attachments = {
     ...(submission.attachmentIds?.length ? { attachmentIds: submission.attachmentIds } : {}),
     ...(submission.fileRefs?.length ? { fileRefs: submission.fileRefs } : {}),
@@ -666,6 +848,8 @@ export function submissionRequest(submission: PendingSubmission): { path: string
         ...(submission.queue ? { queue: true } : {}),
         ...(submission.teamRequest ? { teamRequest: true } : {}),
         ...(submission.teamSplit ? { teamSplit: true } : {}),
+        ...(submission.teamPresetId ? { teamPresetId: submission.teamPresetId } : {}),
+        ...autoTeam,
         ...(submission.acceptance ? { acceptance: submission.acceptance } : {}),
         ...(submission.steer ? { steer: true } : {}),
         ...(submission.freshContext ? { freshContext: true } : {}),
@@ -698,6 +882,8 @@ export function submissionRequest(submission: PendingSubmission): { path: string
       prompt,
       requestId,
       ...(submission.pluginCreation ? { pluginCreation: true } : {}),
+      ...autoTeam,
+      ...(submission.autoTeam && submission.acceptance ? { acceptance: submission.acceptance } : {}),
       mode: submission.mode ?? 'agent',
       ...attachments,
       ...(submission.harnessId ? { harnessId: submission.harnessId } : {}),
@@ -706,6 +892,7 @@ export function submissionRequest(submission: PendingSubmission): { path: string
       ...(submission.forkOf ? { forkOf: submission.forkOf } : {}),
       ...(submission.editOf ? { editOf: submission.editOf } : {}),
       ...(submission.config?.length ? { config: submission.config } : {}),
+      ...(submission.startMode ? { startMode: submission.startMode } : {}),
       ...(submission.ownModel && !model ? { ownModel: true } : {}),
       ...(submission.worktree ? { worktree: submission.worktree } : {}),
       ...(submission.customAgentId ? { customAgentId: submission.customAgentId } : {}),

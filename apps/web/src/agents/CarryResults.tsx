@@ -10,10 +10,10 @@ import { defineCopy } from '../core/i18n.ts'
 
 const COPY = defineCopy(
   {
-    untitled: '未命名会话',
+    untitled: '未命名聊天',
     attach: '带入',
-    noTopics: '还没有话题',
-    previousTopics: '之前的话题',
+    noTopics: '还没有聊天',
+    previousTopics: '之前的聊天',
     scheduled: '定时',
     loading: '正在读取',
     lastReply: '最后的回复',
@@ -23,10 +23,10 @@ const COPY = defineCopy(
     cancel: '取消',
   },
   {
-    untitled: 'Untitled session',
+    untitled: 'Untitled chat',
     attach: 'Quote',
-    noTopics: 'No topics yet',
-    previousTopics: 'Previous topics',
+    noTopics: 'No chats yet',
+    previousTopics: 'Previous chats',
     scheduled: 'Scheduled',
     loading: 'Loading',
     lastReply: 'Last reply',

@@ -143,7 +143,7 @@ describe('model usage in 额度与用量, prices and budgets in settings', () =>
   }
 
   async function openPrimary(settings: Locator) {
-    await openSection(settings, '模型')
+    await openSection(settings, '模型服务')
     await settings.getByRole('button', { name: '编辑 主服务', exact: true }).click()
     await settings.getByRole('heading', { name: '主服务', exact: true }).waitFor()
   }

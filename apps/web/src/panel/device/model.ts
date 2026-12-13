@@ -1,9 +1,12 @@
 import {
+  SIMULATOR_AGENT_ACTIONS,
   SIMULATOR_BUNDLE_ID,
   SIMULATOR_INPUT_OWNERS,
   SIMULATOR_LOG_LIMITS,
+  type SimulatorAgentAction,
   type SimulatorAppView,
   type SimulatorCatalogView,
+  type SimulatorGestureHint,
   type SimulatorInputOwner,
   type SimulatorOrientationView,
   type SimulatorRecordingView,
@@ -13,11 +16,63 @@ import { defineCopy } from '../../core/i18n.ts'
 const COPY = defineCopy(
   {
     device: '设备',
+    actions: {
+      list: 'Agent 正在查看模拟器列表',
+      boot: 'Agent 正在启动模拟器',
+      shutdown: 'Agent 正在关闭模拟器',
+      screenshot: 'Agent 正在截取画面',
+      'open-url': 'Agent 正在打开地址',
+      appearance: 'Agent 正在切换外观',
+      rotate: 'Agent 正在旋转设备',
+      apps: 'Agent 正在查看 App 列表',
+      launch: 'Agent 正在启动 App',
+      tap: 'Agent 正在点按屏幕',
+      swipe: 'Agent 正在滑动屏幕',
+      'type-text': 'Agent 正在输入文字',
+      'press-key': 'Agent 正在按键',
+      'press-button': 'Agent 正在按硬件按钮',
+      'ui-tree': 'Agent 正在读取界面元素',
+      xcode: 'Agent 正经 Xcode 操作设备',
+      'shell-boot': '检测到会话启动了新模拟器',
+    } as Record<SimulatorAgentAction, string>,
   },
   {
     device: 'Device',
+    actions: {
+      list: 'Agent is listing simulators',
+      boot: 'Agent is booting the simulator',
+      shutdown: 'Agent is shutting down the simulator',
+      screenshot: 'Agent is taking a screenshot',
+      'open-url': 'Agent is opening a URL',
+      appearance: 'Agent is changing appearance',
+      rotate: 'Agent is rotating the device',
+      apps: 'Agent is listing apps',
+      launch: 'Agent is launching an app',
+      tap: 'Agent is tapping the screen',
+      swipe: 'Agent is swiping the screen',
+      'type-text': 'Agent is typing text',
+      'press-key': 'Agent is pressing a key',
+      'press-button': 'Agent is pressing a hardware button',
+      'ui-tree': 'Agent is reading the UI hierarchy',
+      xcode: 'Agent is using the device via Xcode',
+      'shell-boot': 'New simulator booted during this session',
+    } as Record<SimulatorAgentAction, string>,
   },
 )
+
+/** Live Agent activity handed from the shell's `/simulators/events` stream to the 设备 panel. */
+export interface DeviceAgentActivity {
+  udid?: string
+  action: SimulatorAgentAction
+  active: boolean
+  gesture?: SimulatorGestureHint
+  nonce: number
+}
+
+/** Human-readable localized line for an Agent simulator action. */
+export function agentActionLabel(action: SimulatorAgentAction): string {
+  return COPY.actions[action]
+}
 
 /** A simulator as the Host lists it (`GET /simulators`). */
 export interface SimulatorView {
@@ -29,8 +84,9 @@ export interface SimulatorView {
   ours: boolean
   /** The device this panel last showed a frame of. */
   shown?: true
-  /** An agent's device session through Xcode's tools holds it. */
+  /** An agent holds or acts on this simulator (via device_* tools or Xcode). */
   agent?: true
+  agentAction?: SimulatorAgentAction
   inputOwner?: SimulatorInputOwner
 }
 
@@ -64,6 +120,8 @@ export function parseSimulators(value: unknown): SimulatorList {
     if (typeof state !== 'string' || !STATES.has(state)) continue
     const owner: unknown = Reflect.get(item, 'inputOwner')
     const inputOwner = SIMULATOR_INPUT_OWNERS.find(value => value === owner)
+    const rawAction: unknown = Reflect.get(item, 'agentAction')
+    const agentAction = SIMULATOR_AGENT_ACTIONS.find(value => value === rawAction)
     devices.push({
       udid,
       name: name.slice(0, 120),
@@ -72,6 +130,7 @@ export function parseSimulators(value: unknown): SimulatorList {
       ours: Reflect.get(item, 'ours') === true,
       ...(Reflect.get(item, 'shown') === true ? { shown: true as const } : {}),
       ...(Reflect.get(item, 'agent') === true ? { agent: true as const } : {}),
+      ...(agentAction ? { agentAction } : {}),
       ...(inputOwner ? { inputOwner } : {}),
     })
   }
@@ -175,6 +234,11 @@ export function chooseDevice(devices: readonly SimulatorView[], chosen: string |
 export function sortDevices(devices: readonly SimulatorView[]): SimulatorView[] {
   const rank = (device: SimulatorView) => (device.state === 'booted' ? 0 : device.state === 'booting' ? 1 : 2)
   return devices.toSorted((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name))
+}
+
+/** Running or starting simulators, for the multi-device quick switcher strip. */
+export function activeSimulators(devices: readonly SimulatorView[]): SimulatorView[] {
+  return devices.filter(device => device.state === 'booted' || device.state === 'booting')
 }
 
 /** Between frames while the panel shows a running device: the next is asked for once the last arrived. */

@@ -10,6 +10,13 @@ const scheduler = new HighlightScheduler({
 /** A block's text that has not changed is asked for at once; only text still changing waits to settle. */
 const CHANGING_MS = 300
 
+/**
+ * Whether the block's tokens are already held. A block coloured before is drawn coloured from its first frame when it
+ * mounts again (a session opened again), instead of plain until it is seen to be near the view.
+ */
+export const hasHighlightedTokens = (source: string, language: string | undefined): boolean =>
+  language !== undefined && scheduler.peek(source.replaceAll('\r\n', '\n'), language) !== undefined
+
 /** Finite role tokens, with the original text and newline boundaries preserved. */
 export function useHighlightedTokens(source: string, language?: string, enabled = true): SyntaxLines | undefined {
   // A grammar splits lines on either ending and keeps neither, and each line must read back as this text.

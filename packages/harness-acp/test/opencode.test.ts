@@ -2,6 +2,7 @@ import http from 'node:http'
 import { chmod, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AppError } from '@latch-code/sdk'
 import { PERMISSION_FACTS, RELEASE_CLAIM, RPC, RpcError } from '../src/protocol.ts'
@@ -161,6 +162,10 @@ async function startFake(options: { version?: string; wrongPid?: boolean; noApi?
     emit(type: string, data: Record<string, unknown>) {
       const line = `data: ${JSON.stringify({ id: `evt_${type}`, type, data })}\n\n`
       for (const stream of streams) stream.write(line)
+    },
+    /** Writes raw event-stream text, for events cut across writes. */
+    write(text: string) {
+      for (const stream of streams) stream.write(text)
     },
     dropStreams() {
       for (const stream of streams) stream.destroy()
@@ -424,6 +429,77 @@ describe('OpenCode server wire', () => {
       size: 100000,
       cost: { amount: 0.25, currency: 'USD' },
     })
+  })
+
+  it('reads events cut anywhere across writes, with CRLF line ends, no space after `data:` and data over several lines', async () => {
+    const { fake, wire, created, updates } = await started()
+    const sessionID = created.sessionId
+    const answer = wire.request('session/prompt', { sessionId: sessionID, prompt: [{ type: 'text', text: 'Say hello' }] })
+    await vi.waitFor(() => expect(promptOf(fake)).toBeDefined())
+    const event = (type: string, data: Record<string, unknown>) => JSON.stringify({ id: `evt_${type}`, type, data })
+    const delta = (text: string) => event('session.text.delta', { sessionID, assistantMessageID: 'msg_a', ordinal: 0, delta: text })
+    const split = delta('two')
+    const cut = split.indexOf(',') + 1
+    const stream = [
+      `data:${event('session.execution.started', { sessionID })}\r\n\r\n`,
+      `data: ${event('session.inbox.delivered', { sessionID, inboxID: (promptOf(fake).body as { id: string }).id })}\n\n`,
+      `: a comment\r\nid: 7\r\ndata: ${event('session.step.started', { sessionID, assistantMessageID: 'msg_a' })}\r\n\r\n`,
+      `data: ${delta('one')}\r\n\r\n`,
+      `data: ${split.slice(0, cut)}\r\ndata:${split.slice(cut)}\r\n\r\n`,
+      `data: ${delta('three')}\n\n`,
+    ].join('')
+    // Cut inside the prefix, between CR and LF, between an event's lines and inside its JSON.
+    const cuts = [3, stream.indexOf('\r\n') + 1, stream.indexOf('data: {', 200) + 2, stream.indexOf(',"type"') + 4, stream.length - 3]
+    let from = 0
+    for (const at of [...cuts.sort((a, b) => a - b), stream.length]) {
+      fake.write(stream.slice(from, at))
+      from = at
+      await sleep(15)
+    }
+    await vi.waitFor(() =>
+      expect(updates.filter(item => item.update.sessionUpdate === 'agent_message_chunk').map(item => item.update.content)).toEqual([
+        { type: 'text', text: 'one' },
+        { type: 'text', text: 'two' },
+        { type: 'text', text: 'three' },
+      ]),
+    )
+    fake.emit('session.step.ended', {
+      sessionID,
+      finish: 'stop',
+      tokens: { input: 1, output: 1, reasoning: 0, cache: { read: 0, write: 0 } },
+    })
+    fake.emit('session.execution.succeeded', { sessionID })
+    await answer
+  })
+
+  it('sends a running tool’s input once, then progress only as the tool still running', async () => {
+    const { fake, wire, created, updates, cwd } = await started()
+    const sessionID = created.sessionId
+    const answer = wire.request('session/prompt', { sessionId: sessionID, prompt: [{ type: 'text', text: 'Build it' }] })
+    await vi.waitFor(() => expect(promptOf(fake)).toBeDefined())
+    fake.emit('session.execution.started', { sessionID })
+    fake.emit('session.inbox.delivered', { sessionID, inboxID: (promptOf(fake).body as { id: string }).id })
+    fake.emit('session.step.started', { sessionID, assistantMessageID: 'msg_a' })
+    fake.emit('session.tool.input.started', { sessionID, id: 'call_1', name: 'shell' })
+    fake.emit('session.tool.progress', { sessionID, id: 'call_1', metadata: {} })
+    fake.emit('session.tool.called', { sessionID, id: 'call_1', input: { command: 'make', description: 'x' } })
+    for (const output of ['a', 'ab', 'abc']) fake.emit('session.tool.progress', { sessionID, id: 'call_1', metadata: { output } })
+    fake.emit('session.tool.success', { sessionID, id: 'call_1', content: [{ type: 'text', text: 'abc' }], metadata: { exit: 0 } })
+    fake.emit('session.step.ended', {
+      sessionID,
+      finish: 'stop',
+      tokens: { input: 1, output: 1, reasoning: 0, cache: { read: 0, write: 0 } },
+    })
+    await vi.waitFor(() => expect(updates.some(item => item.update.status === 'completed')).toBe(true))
+    fake.emit('session.execution.succeeded', { sessionID })
+    await answer
+    const running = updates.filter(item => item.update.status === 'in_progress').map(item => item.update)
+    expect(running).toHaveLength(5)
+    // Progress before the call's input is known goes out whole, as does the call; later progress adds nothing to them.
+    expect(running[0]).toMatchObject({ toolCallId: 'call_1', kind: 'execute' })
+    expect(running[1]).toMatchObject({ toolCallId: 'call_1', title: 'make', rawInput: { command: 'make', cwd } })
+    for (const update of running.slice(2))
+      expect(update).toEqual({ sessionUpdate: 'tool_call_update', toolCallId: 'call_1', status: 'in_progress' })
   })
 
   it('keeps explicit zero cache counts, sums subagent steps into the turn, and attaches consumed tokens when a later step fails', async () => {

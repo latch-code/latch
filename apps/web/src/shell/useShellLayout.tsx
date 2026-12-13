@@ -1,13 +1,17 @@
 import { openControlWhenShown } from '../composer/ComposerControl.tsx'
+import { SessionDrafts } from '../core/sessionDrafts.ts'
+import { appendCodeQuestion } from '../core/draftHandoff.ts'
 import { requestLeave } from '../preview/editDrafts.ts'
+import { codeSession } from '../board/items.ts'
 import { requestBoard } from '../board/requests.ts'
 import {
-  GENERAL_AGENT_ID,
   escapeSecurityText,
+  holdsOlder,
   readsProjectFiles,
   type AgentMention,
   type AppSnapshot,
   type BoardGroup,
+  type TaskDetail,
   type TerminalTarget,
   type WorkspaceInfo,
 } from '@latch-code/protocol'
@@ -46,7 +50,13 @@ import { basename } from '../format.ts'
 import { readPreferences, setPreference, switchWorkView, toggleWorkView, usePreferences } from '../preferences.ts'
 import { openItemPage, type WorkItemSessionTarget } from '../board/itemPage.ts'
 import { useProposalWrites } from '../board/proposals.ts'
-import { shortcutMatches, shortcutWorksOnPage, workbenchShortcut, type TerminalPaneAction } from '../workbenchShortcuts.ts'
+import {
+  shortcutMatches,
+  shortcutWorksOnPage,
+  workbenchShortcut,
+  type TerminalPaneAction,
+  type WorkbenchAction,
+} from '../workbenchShortcuts.ts'
 import { frameShortcutAllowed, listedApps } from '../plugin-pages/model.ts'
 import { isMarketplaceLink, marketplaceAvailable, marketplaceUrl, type MarketplaceTab } from '../plugin-marketplace/route.ts'
 import { conversationShown } from '../composer/useArmed.ts'
@@ -57,6 +67,7 @@ import {
   rightPanelMax,
   DOCK_DEFAULT,
   DOCK_MIN,
+  SIDEBAR_DEFAULT,
   SIDEBAR_SNAP_MS,
   changesPanelWidth,
   clampDockHeight,
@@ -68,23 +79,36 @@ import {
   sidebarAfterDrag,
   sidebarMax,
 } from './panelLayout.ts'
-import { backRoute, initialRoute, readHomeShown, useSpaces, writeHomeShown } from './spaces.ts'
+import { backRoute, initialRoute, keepSwitchFocus, readHomeShown, useSpaces, writeHomeShown } from './spaces.ts'
 import { visibleEntries, type AgentPageTarget, type AppTarget, type MyAgentTarget, type ShellEntry, type ShellRoute } from './routes.ts'
 import { useAgentRemoval, useDelegation } from '../agents/useAgentWrites.ts'
 import { useAgentMentions } from '../agents/AgentMentions.tsx'
-import { openAgent, isPersonalChat, ownerName, personalChat, topicOwner, type ProfileSection } from '../agents/chat.ts'
+import { openAgent, isPersonalChat, newTopicShowing, ownerName, personalChat, topicOwner, type ProfileSection } from '../agents/chat.ts'
 import type { SchedulePrefill } from '../agents/activity.ts'
 import { askDelegateFocus } from '../agents/delegateFocus.ts'
-import { readsAgents } from '../agents/model.ts'
+import { findAgent, listedAgents, readsAgents } from '../agents/model.ts'
 import { defaultAddressee, rosterRows, rosterTopics } from '../agents/roster.ts'
+import { fillDraft } from '../agents/opening.ts'
+import {
+  DEFAULT_PROJECT_SELECTION,
+  PROJECT_WORK_COPY,
+  projectDecisions,
+  projectQueryAvailable,
+  projectQuestion,
+  projectSourceTask,
+  projectWorkIndex as indexProjectWork,
+  type ProjectQueryScope,
+  type ProjectSessionSource,
+} from '../agents/projectWork.ts'
 import { useSessionHandoffs } from '../handoffs/useHandoffs.ts'
 import { writeFailure } from '../handoffs/model.ts'
-import { api, newRequestId, setErrorComputer } from '../core/api.ts'
+import { api, errorMessage, newRequestId, setErrorComputer } from '../core/api.ts'
 import type { Handoff } from '@latch-code/protocol'
 
 import type { PaletteLevel } from '../palette/model.ts'
 import { projectOf, listedSessions, readFolded, shelvesKey, spaceOf, steppedSession, type SessionFilter } from '../sessions.ts'
 import { connectionWords, hostNoticeCopy } from '../core/hostState.ts'
+import { hostNow } from '../core/hostClock.ts'
 import { computerLabel } from '../core/securityCopy.ts'
 import { deviceAccess } from '../core/permissions.ts'
 import { hostIsOlder, oldHostWords } from '../core/build.ts'
@@ -93,6 +117,9 @@ import { currentShell, shellBrowser, shellFolders } from '../core/shell.ts'
 import { browserNotificationsFor } from '../core/browserNotifications.ts'
 import { useDrawer } from '../hooks/useDrawer.ts'
 import { useEndedSessionTabs } from '../panel/browser/useBrowserTabs.ts'
+import { isAutoPanelKey, PanelAutoOpenGuard, type AutoPanelKey } from '../panel/panelAutoOpen.ts'
+import type { DeviceAgentActivity } from '../panel/device/model.ts'
+import { useSimulatorEvents } from '../panel/device/useSimulatorEvents.ts'
 import { useRevealedLogin } from '../panel/terminal/loginRuns.ts'
 import { terminalPath } from '../panel/terminal/model.ts'
 import { useStableCallback } from '../hooks/useStableCallback.ts'
@@ -103,6 +130,8 @@ import { useSessionSearch } from '../hooks/useSessionSearch.ts'
 import { SessionSearchResults } from '../components/SessionSearchResults.tsx'
 import { ArchiveBatch } from '../components/ArchiveBatch.tsx'
 import { offersPluginPanel, surfaceKey, type PanelSurface } from '../components/SessionPanels.tsx'
+import { requestTranscriptRow } from '../components/transcriptWindow.ts'
+import { awaitingHistory, holdsMessage, loadHistoryUntil, wholeDetail } from '../core/sessionHistory.ts'
 import {
   closePanelTab,
   freshPanelMemory,
@@ -184,10 +213,35 @@ function focusNextFrame(target: RefObject<PromptInput | null>) {
   })
 }
 
+/**
+ * The keys that open and shut something: a held key's repeats would flap it open and shut, so only the first press
+ * counts. Moving between sessions and pages still repeats.
+ */
+const TOGGLES: ReadonlySet<WorkbenchAction> = new Set([
+  'sidebar',
+  'side-panel',
+  'panel-add',
+  'terminal',
+  'changes',
+  'browser',
+  'view',
+  'shortcuts',
+  'usage',
+])
+export const ignoresRepeat = (action: WorkbenchAction, repeat: boolean): boolean => repeat && TOGGLES.has(action)
+
 /** Everything the signed-in shell holds beside the open session: its columns, its pages, its keys and its lists. */
 export function useShellLayout({ harness, snapshot }: { harness: Harness; snapshot: AppSnapshot }) {
   const { selectedId, refresh, resync, connection, confirmedDetailRead, currentSyncPass } = harness
   const proposalWrites = useProposalWrites(refresh, snapshot)
+  const [projectBrowserOpen, setProjectBrowserOpen] = useState(false)
+  const [projectWorkSelection, setProjectWorkSelection] = useState(DEFAULT_PROJECT_SELECTION)
+  const [agentDraftSeed, setAgentDraftSeed] = useState<{ owner: string; text: string; scope: SessionDrafts; fromCode?: true }>()
+  const [projectVisit, setProjectVisit] = useState<{
+    target: ProjectSessionSource
+    origin: { kind: 'overview'; scrollTop: number } | { kind: 'chat'; owner: string; sessionId: string; anchor: string; offset?: number }
+    phase: 'target' | 'returning'
+  }>()
   const [mentionVisit, setMentionVisit] = useState<{
     source: string
     sourceSession: string | null
@@ -262,11 +316,16 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   const route: ShellRoute = marketplace ? { entry: 'marketplace' } : pageUnderMarket
   const hasStart = pageUnderMarket.start === true
   const routeRef = useRef(route)
-  const [settings, setSettings] = useState<Pick<ShellRoute, 'section' | 'pluginId' | 'agent'> | null>(null)
+  const [settings, setSettings] = useState<Pick<ShellRoute, 'section' | 'pluginId' | 'providerId' | 'agent'> | null>(null)
   const closeSettings = useCallback(() => setSettings(null), [])
   const [projectEditor, setProjectEditor] = useState<{ id: string } | null>(null)
   /** The panel as a page in the conversation's place: on phones, and on tablets too narrow for the column. */
-  const [infoPage, setInfoPage] = useState(false)
+  const [panelPageOpen, setInfoPage] = useState(false)
+  const [subagentView, setSubagentView] = useState<{ sessionId: string; id: string } | null>(null)
+  const subagentOpener = useRef<HTMLElement | null>(null)
+  const inspectedSubagentId = subagentView?.sessionId === selectedId && snapshot.device.scopes.includes('view') ? subagentView.id : null
+  if (subagentView && !inspectedSubagentId) setSubagentView(null)
+  const infoPage = panelPageOpen || inspectedSubagentId !== null
   routeRef.current = route
   // Where Code was left: its start screen or the open session. A page over it (设置, 应用) returns there, and a reload of
   // this tab finds the start screen again when that was what showed.
@@ -299,6 +358,10 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
       if (target.entry === 'marketplace') return
       if (!!target.start !== hasStart && !parkInput.current()) return
       setMentionVisit(undefined)
+      setSubagentView(null)
+      setProjectBrowserOpen(false)
+      setProjectVisit(undefined)
+      setAgentDraftSeed(undefined)
       closeMarketplace()
       // 我的 Agent and 应用 are pages of 对话.
       if (target.entry !== 'sessions') leaveBoard()
@@ -307,6 +370,23 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     },
     [hasStart, closeMarketplace],
   )
+  const [appFocused, setAppFocused] = useState(
+    () => typeof document !== 'undefined' && document.visibilityState === 'visible' && document.hasFocus(),
+  )
+  useEffect(() => {
+    const syncFocus = () => {
+      setAppFocused(document.visibilityState === 'visible' && document.hasFocus())
+    }
+    window.addEventListener('focus', syncFocus)
+    window.addEventListener('blur', syncFocus)
+    document.addEventListener('visibilitychange', syncFocus)
+    return () => {
+      window.removeEventListener('focus', syncFocus)
+      window.removeEventListener('blur', syncFocus)
+      document.removeEventListener('visibilitychange', syncFocus)
+    }
+  }, [])
+  const [notificationsOpen, setNotificationsOpen] = useState(false)
   const sessionInFront = route.entry === 'sessions' && !hasStart && !board && settings === null && !infoPage
   const session = useSessionController({
     board: keepBoard,
@@ -314,12 +394,16 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     snapshot,
     inputTarget: hasStart ? 'new' : 'session',
     inFront: sessionInFront,
+    appFocused,
     atStart: () => {
       const place = routeRef.current
       return place.entry === 'sessions' && place.start === true
     },
     onBeforeSelect: id => {
       setMentionVisit(undefined)
+      setProjectBrowserOpen(false)
+      setProjectVisit(undefined)
+      setAgentDraftSeed(undefined)
       // A session opens in 对话, from a card, a notification, the palette or a key alike.
       if (id !== null) leaveBoard()
       clearTimeout(popTimer.current)
@@ -337,7 +421,8 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     onForegroundSent: () => {
       // A late receipt may settle the input, but must not undo an explicit navigation away from it.
       if (routeRef.current.entry !== 'sessions') return
-      updateRoute({ entry: 'sessions' })
+      routeRef.current = { entry: 'sessions' }
+      updateRoute(routeRef.current)
       setFilter('all')
       setSearch('')
       setPhoneSearching(false)
@@ -377,7 +462,8 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     askProject,
   } = session
 
-  const conversationEpoch = `${harness.resyncs}:${selectedId ?? ''}`
+  // Rows that catch a cached conversation up to its first confirmed detail arrived while the reader was away.
+  const conversationEpoch = harness.cachedDetail ? null : `${harness.resyncs}:${selectedId ?? ''}`
   const coarse = useCoarsePointer()
   const drawerMode = usesDrawer(viewport)
   // From 1024px the sidebar can be dragged wider or narrower, or shut.
@@ -505,6 +591,47 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
       : conversationVisible && summary && summary.id === selectedId && isPersonalChat(snapshot, summary)
         ? topicOwner(summary)
         : undefined
+  const projectWorkAllowed = readsAgents(snapshot) && access.scopes.has('view')
+  // Unsent first messages belong to this device and private window. Keep them in memory across visits.
+  const firstChatDraftScope = JSON.stringify([
+    snapshot.instanceId,
+    snapshot.device.id,
+    snapshot.device.status,
+    projectWorkAllowed,
+    access.scopes.has('run'),
+  ])
+  const firstChatDrafts = useMemo(() => new SessionDrafts(), [firstChatDraftScope])
+  const activeFirstChatDrafts = useStableCallback(() => firstChatDrafts)
+  const canBrowseCodeProjects =
+    projectWorkAllowed
+    && route.entry === 'sessions'
+    && !board
+    && mentionSource === undefined
+    && catalog?.workspaces.some(project => project.id !== 'default') === true
+  const projectBrowserVisible = canBrowseCodeProjects && projectBrowserOpen
+  const projectView = projectWorkAllowed && (projectBrowserVisible || mentionSource !== undefined)
+  const projectWorkIndex = useMemo(
+    () => (projectView ? indexProjectWork(snapshot.tasks, catalog?.workspaces ?? []) : undefined),
+    [projectView, snapshot.tasks, catalog?.workspaces],
+  )
+  const projectWorkDecisions = useMemo(() => projectDecisions(projectView ? snapshot.approvals : []), [projectView, snapshot.approvals])
+  const projectChat = projectVisit?.origin.kind === 'chat' ? projectVisit.origin : undefined
+  const projectChatSlot = projectChat ? personalChat(snapshot, projectChat.owner) : undefined
+  const projectVisitAuthorized =
+    projectWorkAllowed && (!projectChat || (projectChatSlot?.state === 'ready' && projectChatSlot.sessionId === projectChat.sessionId))
+  const projectReturn =
+    projectVisit?.phase === 'target' && projectVisitAuthorized && conversationVisible && selectedId === projectVisit.target.sessionId
+      ? projectVisit
+      : undefined
+  const restoringProject = projectVisit?.phase === 'returning' && projectVisitAuthorized ? projectVisit : undefined
+  useEffect(() => {
+    if (projectVisit && !projectReturn && !restoringProject) setProjectVisit(undefined)
+    if (!canBrowseCodeProjects) setProjectBrowserOpen(false)
+    if (!projectWorkAllowed) {
+      setAgentDraftSeed(undefined)
+      setProjectWorkSelection(DEFAULT_PROJECT_SELECTION)
+    }
+  }, [projectVisit, projectReturn, restoringProject, projectWorkAllowed, canBrowseCodeProjects])
   const agentMentions = useAgentMentions(snapshot, mentionSource, connection === 'connected', access.scopes.has('run'))
   const wasConversationVisible = useRef(conversationVisible)
   const settingsOpen = settings !== null && entries.includes('settings')
@@ -732,7 +859,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     setOutputsTarget(undefined)
     setChangesTotals(undefined)
   }, [contextKey, fileAuthority])
-  const storedSidebar = preferences.sidebar.width ?? 264
+  const storedSidebar = preferences.sidebar.width ?? SIDEBAR_DEFAULT
   const sidebarWidth = clampSidebar(storedSidebar, windowWidth)
   const sidebarCollapsed = sidebarShut
   // What stands left of the conversation: the open sidebar, or a tablet's rail.
@@ -743,31 +870,35 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   const showingFileDiff = fileTabs.active?.target.view === 'changes'
   const panelWidth =
     preferences.rightPanel.width
-    ?? (homeInspector
-      ? undefined
-      : showingChanges || showingFileDiff
-        ? changesPanelWidth(
-            windowWidth,
-            panelLeft,
-            showingChanges ? (preferences.diffTree ?? (changesTotals?.files ?? 0) >= TREE_FROM_FILES) : false,
-          )
-        : !fileTabs.active && (panelSelected === undefined || panelSelected === 'overview')
-          ? 400
-          : undefined)
+    ?? (inspectedSubagentId
+      ? RIGHT_PANEL_DEFAULT
+      : homeInspector
+        ? undefined
+        : showingChanges || showingFileDiff
+          ? changesPanelWidth(
+              windowWidth,
+              panelLeft,
+              showingChanges ? (preferences.diffTree ?? (changesTotals?.files ?? 0) >= TREE_FROM_FILES) : false,
+            )
+          : !fileTabs.active && (panelSelected === undefined || panelSelected === 'overview')
+            ? 400
+            : undefined)
   const placed = placeRightPanel({
     windowWidth,
     ...(panelWidth !== undefined ? { width: panelWidth } : {}),
     left: panelLeft,
   })
-  const placement = homeInspector
+  const placement = inspectedSubagentId
     ? placed
-    : !summary && !filesVisible
-      ? null
-      : !profileColumn && (!!fileTabs.active || panelSelected !== undefined) && fileExpanded
-        ? { kind: 'page' as const }
-        : profileColumn && placed.kind === 'page'
-          ? null
-          : placed
+    : homeInspector
+      ? placed
+      : !summary && !filesVisible
+        ? null
+        : !profileColumn && (!!fileTabs.active || panelSelected !== undefined) && fileExpanded
+          ? { kind: 'page' as const }
+          : profileColumn && placed.kind === 'page'
+            ? null
+            : placed
   const pageMode = placement?.kind === 'page'
   const hasRememberedSurface =
     !!summary
@@ -778,9 +909,9 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
       || canDeliver
       || canBrowser
       || offeredPanels.length > 0)
-  const columnOpen =
-    placement !== null
-    && placement.kind !== 'page'
+  const hasColumn = placement !== null && placement.kind !== 'page'
+  const workspaceColumnOpen =
+    hasColumn
     && !(findOpen && placement.kind === 'sheet')
     && (hasStart
       ? homeInspectorOpen
@@ -790,14 +921,15 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
         || outputsOpen
         || deliveryOpen
         || browserOpen
-        // A saved layout opens real surfaces on wide windows; a tablet overlay or an empty launcher needs an explicit action.
-        // A helper's chat opens it only on a tab this session kept: its conversation is the page, not a launcher beside it.
+        // Only remembered, visible surfaces reopen beside a conversation; floating panels wait for an explicit visit.
         || (!!summary
           && preferences.rightPanel.open
-          && (infoPage
+          && (panelPageOpen
             || (hasRememberedSurface
               && placement.kind === 'column'
               && (spaceOf(summary) !== 'agents' || !!fileTabs.active || panelSelected !== undefined)))))
+  const workspacePanelOpen = workspaceColumnOpen || (pageMode && panelPageOpen)
+  const columnOpen = workspaceColumnOpen || (hasColumn && inspectedSubagentId !== null)
   const inspectorWidth = placement !== null && placement.kind !== 'page' ? placement.width : RIGHT_PANEL_DEFAULT
   // Beside the conversation the panel widens only as far as the conversation keeps its minimum.
   const inspectorMax =
@@ -869,6 +1001,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     }
     setProfile(null)
     setRoute({ entry: 'sessions' })
+    if (options?.focus !== false) setSubagentView(null)
     if (target.sessionId !== selectedId) choose(target.sessionId)
     const task = current?.summary.id === target.sessionId ? current.summary : snapshot.tasks.find(item => item.id === target.sessionId)
     const roots = task?.folders?.length ? task.folders : task?.cwd ? [{ id: 'default', path: task.cwd }] : []
@@ -881,6 +1014,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     const match = recordedFileHistory(current, target.messageId, target.diffIndex)
     if (!match) return
     const canPreview = match.insideRoot && snapshot.catalog?.features?.filePreview === true
+    setSubagentView(null)
     toolDiffNonce.current += 1
     setProfile(null)
     setRoute({ entry: 'sessions' })
@@ -970,6 +1104,10 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
       returnToWorkItem()
       return
     }
+    if (projectReturn) {
+      returnToProjectWork()
+      return
+    }
     const id = selectedId
     // Keep the page in place while its unsaved editor asks; only an accepted leave starts the exit animation.
     if (id !== null && requestLeave(id, () => back(instant))) return
@@ -1003,9 +1141,9 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
       }),
     [choose, closeSettings],
   )
-  const openSettings = (section?: SettingsSection) => {
+  const openSettings = (section?: SettingsSection, extra?: Pick<ShellRoute, 'providerId'>) => {
     if (!marketplace) leaveBoard()
-    setSettings(section ? { section } : {})
+    setSettings(section ? { section, ...extra } : {})
   }
   /** 会话 returns to the last open session. 设置 covers the current route without changing it. */
   const goEntry = (entry: ShellEntry) => {
@@ -1038,19 +1176,9 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     },
   })
   const goSpace = (target: 'code' | 'agents') => {
-    const before = document.activeElement
-    const fromSwitch = before instanceof HTMLElement && before.closest('.space-switch, .space-buttons, .phone-tabs')
+    const refocus = keepSwitchFocus(document.activeElement)
     moveSpace(target)
-    if (!fromSwitch) return
-    requestAnimationFrame(() => {
-      if (document.activeElement !== before && document.activeElement !== document.body) return
-      const control = [
-        ...document.querySelectorAll<HTMLElement>(
-          '.space-switch [aria-checked="true"], .space-buttons [aria-pressed="true"], .phone-tabs [aria-current="page"]',
-        ),
-      ].find(element => element.checkVisibility({ visibilityProperty: true }) && !element.closest('[inert]'))
-      control?.focus({ preventScroll: true })
-    })
+    if (refocus) requestAnimationFrame(refocus)
   }
   // Moving between Code and 我的 Agent fades the arriving page in; 对话 ⇄ 看板 cross-fades the whole window
   // (`switchWorkView`) and unmounts nothing of 对话.
@@ -1150,24 +1278,31 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
    * archived ones.
    */
   const steppedRows = () => {
-    if (entries.includes('agents') && space === 'agents' && agentsFilter !== 'archived')
-      return rosterTopics(rosterRows(snapshot, { general: readsAgents(snapshot) }))
+    if (entries.includes('agents') && space === 'agents' && agentsFilter !== 'archived') return rosterTopics(rosterRows(snapshot))
     return listedSessions(snapshot.tasks, catalog?.workspaces, {
       filter,
       search: phone ? search : '',
       folded: readFolded(shelvesKey(snapshot.device.id)),
       projectTree: !phone,
       teams: snapshot.teams,
+      layout: readPreferences().sessionLayout,
+      sort: readPreferences().sessionSort,
+      selectedId,
       ...listSpace,
     })
   }
   /**
-   * The key of 新会话 in 我的 Agent: the chat of the Agent last spoken with (else 通用), its input ready. Its chat opens as
-   * any opening of it does, a new one or the one the Host keeps.
+   * The key of 新会话 in 我的 Agent: the chat of the Agent last spoken with, its input ready. Its chat opens as any opening
+   * of it does, a new one or the one the Host keeps. With no Agent yet it opens the creation page.
    */
   const delegate = () => {
+    const id = defaultAddressee(rosterRows(snapshot))
+    if (!id) {
+      openMyAgent({ id: 'new' })
+      return
+    }
     askDelegateFocus()
-    openMyAgent({ id: defaultAddressee(rosterRows(snapshot, { general: snapshot.device.dataScope === 'all' })) })
+    openMyAgent({ id })
   }
   /**
    * 我的 Agent opens its Host-selected chat. The first-message page also holds this device's unconfirmed receipt.
@@ -1177,7 +1312,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     const opening = openAgent(target, snapshot)
     const owner = opening.kind === 'topic' ? opening.owner : opening.target?.id !== 'new' ? opening.target?.id : undefined
     if (owner && opening.section) setProfile(previous => ({ owner, section: opening.section, nonce: (previous?.nonce ?? 0) + 1 }))
-    if (opening.kind === 'topic' && (target?.tab || delegation.pending?.customAgentId !== opening.owner)) {
+    if (opening.kind === 'topic' && (target?.tab || delegation.pendingFor(opening.owner) === null)) {
       if (opening.sessionId !== selectedId) choose(opening.sessionId)
       setRoute({ entry: 'sessions' })
       return
@@ -1185,6 +1320,201 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     const page = opening.kind === 'topic' ? { id: opening.owner } : opening.target
     setRoute({ entry: 'agents', ...(page ? { myAgent: page } : {}) })
   }
+  const projectWorkRecipients = useMemo(() => {
+    if (!projectBrowserVisible || !projectWorkAllowed || !access.scopes.has('run') || connection !== 'connected') return []
+    if (catalog?.features?.projectSessionLookup !== true || !catalog.workspaces.some(project => project.id !== 'default')) return []
+    const chats = new Map<string, NonNullable<typeof summary>>()
+    for (const task of snapshot.tasks) {
+      const id = topicOwner(task)
+      if (id && isPersonalChat(snapshot, task)) chats.set(id, task)
+    }
+    const recipients: { id: string; name: string }[] = []
+    for (const agent of listedAgents(snapshot) ?? []) {
+      if (agent.available && projectQueryAvailable(snapshot, agent.id, chats.get(agent.id), agent))
+        recipients.push({ id: agent.id, name: agent.name })
+    }
+    return recipients.toSorted((a, b) => (chats.get(b.id)?.updatedAt ?? '').localeCompare(chats.get(a.id)?.updatedAt ?? ''))
+  }, [projectBrowserVisible, projectWorkAllowed, access, connection, snapshot, catalog])
+  /**
+   * Puts `text` in the draft of `owner`'s fixed chat and opens it, never sending: the first message's draft while the chat
+   * is empty, after what the open chat's input holds otherwise.
+   */
+  const fillAgentDraft = useStableCallback((owner: string, text: string) => {
+    if (connection !== 'connected' || !access.scopes.has('run')) return
+    const chat = personalChat(snapshot, owner)
+    if (!chat || chat.state === 'starting') return
+    if (chat.state === 'empty') {
+      if (delegation.isBusy(owner)) return
+      if (!newTopicShowing(routeRef.current, owner)) openMyAgent({ id: owner })
+      if (newTopicShowing(routeRef.current, owner)) setAgentDraftSeed({ owner, text, scope: firstChatDrafts })
+      return
+    }
+    if (chat.state !== 'ready' || submission.isTargetBusy(`session:${chat.sessionId}`)) return
+    if (selectedId === chat.sessionId && conversationVisible) {
+      submission.setDraft(previous => fillDraft(previous, text))
+      focusNextFrame(composerRef)
+    } else {
+      choose(chat.sessionId, () => focusNextFrame(composerRef), { appendDraft: text })
+    }
+  })
+  const askAgentAboutProject = useStableCallback(
+    (owner: string, projectId: string, scope: ProjectQueryScope = { filter: 'recent', recentRange: 'day' }) => {
+      if (connection !== 'connected' || !projectWorkAllowed || !access.scopes.has('run') || !projectWorkIndex) return
+      const project = projectWorkIndex.projects.get(projectId)
+      const chat = personalChat(snapshot, owner)
+      if (!project || !chat || chat.state === 'starting') return
+      const agent = findAgent(snapshot, owner)
+      const target = chat.state === 'ready' ? snapshot.tasks.find(task => task.id === chat.sessionId) : undefined
+      if (!projectQueryAvailable(snapshot, owner, target, agent)) return
+      fillAgentDraft(owner, projectQuestion(project, projectWorkIndex, hostNow(), scope))
+    },
+  )
+  const canContinueCodeQuestion = useStableCallback((owner: string): boolean => {
+    if (
+      connection !== 'connected'
+      || !conversationVisible
+      || !projectWorkAllowed
+      || !access.scopes.has('run')
+      || snapshot.device.status !== 'active'
+      || !selectedId
+      || selectedId !== current?.summary.id
+      || summary?.id !== selectedId
+      || !codeSession(summary)
+      || summary.archived
+      || summary.origin
+      || summary.pluginCreation
+      || !catalog?.features?.sideQuestions
+    )
+      return false
+    const agent = findAgent(snapshot, owner)
+    if (!agent?.available || agent.workComputer) return false
+    const slot = personalChat(snapshot, owner)
+    if (slot?.state === 'empty') return agent.harnessId === 'standard' && !delegation.isBusy(owner)
+    if (slot?.state !== 'ready') return false
+    if (submission.isTargetBusy(`session:${slot.sessionId}`)) return false
+    const target = snapshot.tasks.find(task => task.id === slot.sessionId)
+    return (
+      !!target
+      && topicOwner(target) === owner
+      && target.harnessId === 'standard'
+      && !target.archived
+      && !target.forkOf
+      && !target.imported
+      && !target.permissionDrift
+    )
+  })
+  const codeQuestionKey = useStableCallback((owner: string) => {
+    const slot = personalChat(snapshot, owner)
+    return JSON.stringify([
+      snapshot.instanceId,
+      snapshot.device.id,
+      selectedId,
+      owner,
+      slot?.state,
+      slot?.state === 'ready' && slot.sessionId,
+    ])
+  })
+  const continueCodeQuestion = useStableCallback((owner: string, text: string): boolean => {
+    if (!text.trim() || !canContinueCodeQuestion(owner)) return false
+    const key = codeQuestionKey(owner)
+    if (
+      selectedId
+      && requestLeave(selectedId, () => {
+        if (activeFirstChatDrafts() === firstChatDrafts && codeQuestionKey(owner) === key) continueCodeQuestion(owner, text)
+      })
+    )
+      return false
+    const slot = personalChat(snapshot, owner)
+    if (slot?.state === 'empty') {
+      openMyAgent({ id: owner })
+      if (!newTopicShowing(routeRef.current, owner)) return false
+      setAgentDraftSeed({ owner, text, scope: firstChatDrafts, fromCode: true })
+      return true
+    }
+    if (slot?.state !== 'ready') return false
+    let opened = false
+    choose(
+      slot.sessionId,
+      () => {
+        opened = true
+        focusNextFrame(composerRef)
+      },
+      { appendDraft: previous => appendCodeQuestion(previous, text) },
+    )
+    return opened
+  })
+  const openProjectSession = useStableCallback((source: ProjectSessionSource, control: HTMLButtonElement, anchor?: string): void => {
+    if (connection !== 'connected' || !projectView || !projectWorkIndex || !control.isConnected) return
+    const task = projectSourceTask(projectWorkIndex, source)
+    if (!task) return
+    if (selectedId && selectedId !== task.id && requestLeave(selectedId, () => openProjectSession(source, control, anchor))) return
+    let origin: NonNullable<typeof projectVisit>['origin']
+    if (anchor && conversationVisible && mentionSource && selectedId) {
+      const body = reading.containerRef.current
+      const card = control.closest<HTMLElement>('.project-work-sources')
+      if (!body || !card || !body.contains(card)) return
+      origin = {
+        kind: 'chat',
+        owner: mentionSource,
+        sessionId: selectedId,
+        anchor,
+        offset: card.getBoundingClientRect().top - body.getBoundingClientRect().top,
+      }
+    } else if (!anchor && projectBrowserVisible) {
+      origin = { kind: 'overview', scrollTop: control.closest('.ui-dialog-body')?.scrollTop ?? 0 }
+    } else return
+    const retain = () => setProjectVisit({ target: source, origin, phase: 'target' })
+    const approval = projectWorkDecisions.get(task.id)
+    if (approval && !session.stopping.has(task.id)) session.openApproval(task.id, approval.id, retain)
+    else choose(task.id, retain)
+  })
+  const returnToProjectWork = useStableCallback((): void => {
+    if (!projectReturn) return
+    const restore = () => setProjectVisit({ ...projectReturn, phase: 'returning' })
+    if (projectReturn.origin.kind === 'chat') {
+      if (selectedId && requestLeave(selectedId, returnToProjectWork)) return
+      choose(projectReturn.origin.sessionId, restore)
+    } else {
+      if (selectedId && requestLeave(selectedId, returnToProjectWork)) return
+      setProjectBrowserOpen(true)
+      restore()
+    }
+  })
+  useLayoutEffect(() => {
+    if (!restoringProject) return undefined
+    const { origin, target } = restoringProject
+    if (origin.kind === 'chat' && (!conversationVisible || selectedId !== origin.sessionId || current?.summary.id !== selectedId))
+      return undefined
+    if (origin.kind === 'chat') {
+      // Its turn may be in older history than the newest pages read: those are read first, then this runs again.
+      if (awaitingHistory(current, [origin.anchor])) return undefined
+      requestTranscriptRow(origin.anchor)
+    }
+    const frame = requestAnimationFrame(() => {
+      const selector = `[data-project-session-link="${CSS.escape(target.sessionId)}"]`
+      if (origin.kind === 'overview') {
+        const section = document.querySelector<HTMLElement>('.code-project-browser .project-work')
+        const scroller = section?.closest<HTMLElement>('.ui-dialog-body')
+        if (scroller) scroller.scrollTop = origin.scrollTop
+        const trigger = section?.querySelector<HTMLButtonElement>(selector)
+        const input = trigger && !trigger.disabled ? trigger : section?.querySelector<HTMLElement>('.project-work-project')
+        input?.focus({ preventScroll: true })
+      } else {
+        const card = reading.contentRef.current?.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(origin.anchor)}"]`)
+        const trigger = card?.querySelector<HTMLButtonElement>(selector)
+        if (card) {
+          reveal(origin.anchor, origin.offset, true)
+          const focus = trigger ?? card
+          focus.focus({ preventScroll: true })
+        } else composerRef.current?.focus({ preventScroll: true })
+      }
+      setProjectVisit(undefined)
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [restoringProject, conversationVisible, selectedId, current, reading.contentRef, composerRef, reveal])
+  const consumeAgentDraftSeed = useStableCallback((owner: string) => {
+    if (agentDraftSeed?.owner === owner) setAgentDraftSeed(undefined)
+  })
   const showComputerDestination = useStableCallback((agentId?: string) => {
     if (!agentId) {
       showHome()
@@ -1219,11 +1549,16 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     if (!phone && route.entry === 'sessions' && placed.kind === 'sheet') setFindOpen(false)
     openProfile(owner)
   }
-  /** 全部话题: every topic of 我的 Agent grouped by its Agent; `archived` opens it on the archived ones. */
+  /** 全部聊天: every topic of 我的 Agent grouped by its Agent; `archived` opens it on the archived ones. */
   const openAgentTopics = (archived = false) => {
     drawer.setOpen(false)
     setAgentsFilter(archived ? 'archived' : 'all')
     setRoute({ entry: 'agents', topics: true })
+  }
+  /** 定时任务: every Agent's schedules grouped by its Agent. */
+  const openAgentSchedules = () => {
+    drawer.setOpen(false)
+    setRoute({ entry: 'agents', schedules: true })
   }
   /** 应用, at a page or at the list. */
   const openApp = (target?: AppTarget) => {
@@ -1365,53 +1700,46 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   // The desktop app reads the Host itself, so its notification can be ahead of this page, even about a session the page
   // already lists: go as soon as the session is known, and keep looking for its request until the page has read again.
   const [computerTurn, setComputerTurn] = useState<{ id: string; messageId: string; afterPass: number } | null>(null)
-  const [notified, setNotified] = useState<{ id: string; read: boolean; arrived: boolean; messageId?: string } | null>(null)
+  const [notified, setNotified] = useState<{ id: string; read: boolean; arrived: boolean; messageId?: string; approvalId?: string } | null>(
+    null,
+  )
   useEffect(() => {
-    const open = (id: string, messageId?: string) => {
-      setNotified({ id, read: false, arrived: false, ...(messageId ? { messageId } : {}) })
+    const open = (id: string, messageId?: string, approvalId?: string) => {
+      setNotified({ id, read: false, arrived: false, ...(messageId ? { messageId } : {}), ...(approvalId ? { approvalId } : {}) })
       void refresh().finally(() => {
-        setNotified(previous => (previous?.id === id && previous.messageId === messageId ? { ...previous, read: true } : previous))
+        setNotified(previous =>
+          previous?.id === id && previous.messageId === messageId && previous.approvalId === approvalId
+            ? { ...previous, read: true }
+            : previous,
+        )
       })
     }
     const shell = currentShell()
     const browserNotifications = browserNotificationsFor(snapshot.device.id)
     // Another computer's window: main asks it to open a session of its own Host (from this Mac's 等你处理 or a notification).
     const stops = [
-      shell?.notifications?.subscribe(open),
-      browserNotifications?.subscribe(open),
+      shell?.notifications?.subscribe((id, approvalId) => open(id, undefined, approvalId)),
+      browserNotifications?.subscribe((id, approvalId) => open(id, undefined, approvalId)),
       shell?.computers?.subscribeSession?.((id, messageId) => open(id, shell.remote ? messageId : undefined)),
     ]
     return () => {
       for (const stop of stops) stop?.()
     }
   }, [refresh, snapshot.device.id])
-  const [appFocused, setAppFocused] = useState(
-    () => typeof document !== 'undefined' && document.visibilityState === 'visible' && document.hasFocus(),
-  )
   useEffect(() => {
-    const syncFocus = () => {
-      setAppFocused(document.visibilityState === 'visible' && document.hasFocus())
-    }
-    window.addEventListener('focus', syncFocus)
-    window.addEventListener('blur', syncFocus)
-    document.addEventListener('visibilitychange', syncFocus)
-    return () => {
-      window.removeEventListener('focus', syncFocus)
-      window.removeEventListener('blur', syncFocus)
-      document.removeEventListener('visibilitychange', syncFocus)
-    }
-  }, [])
-  useEffect(() => {
-    browserNotificationsFor(snapshot.device.id)?.observe(snapshot, {
-      appFocused,
-      visibleSessionId: sessionInFront ? selectedId : null,
-    })
-  }, [snapshot, appFocused, sessionInFront, selectedId])
-  // The ?sessionId= stream updates `current` directly without fetching a full snapshot; pull one snapshot when a hidden or
-  // covered selected session settles or asks for input so the Host notification feed catches up at once.
+    browserNotificationsFor(snapshot.device.id)?.observe(
+      { notifications: snapshot.notifications },
+      {
+        appFocused,
+        visibleSessionId: sessionInFront ? selectedId : null,
+      },
+    )
+  }, [snapshot.device.id, snapshot.notifications, appFocused, sessionInFront, selectedId])
+  // The ?sessionId= stream updates `current` directly without fetching a full snapshot; pull one snapshot when a hidden,
+  // unfocused or covered selected session settles or asks for input so the Host notification feed catches up at once.
   const selectedFeedKey =
     current?.summary.id === selectedId
-      ? `${current.summary.id}:${current.summary.status}:${current.summary.runOutcome ?? ''}:${current.approvals.length}:${current.summary.pendingQuestions ?? 0}`
+      ? `${current.summary.id}:${current.summary.status}:${current.summary.runOutcome ?? ''}:${current.summary.runEnd?.reason ?? ''}:${current.approvals.length}:${current.summary.pendingQuestions ?? 0}`
       : ''
   const previousSelectedFeedKey = useRef(selectedFeedKey)
   useEffect(() => {
@@ -1423,16 +1751,12 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     const settledOrWaiting =
       current.summary.status === 'idle'
       || current.summary.status === 'failed'
+      || current.summary.status === 'interrupted'
       || current.summary.status === 'waiting-approval'
       || current.approvals.length > 0
       || (current.summary.pendingQuestions ?? 0) > 0
     if (!settledOrWaiting) return
-    const browserGranted =
-      !currentShell()?.notifications
-      && typeof window !== 'undefined'
-      && 'Notification' in window
-      && window.Notification.permission === 'granted'
-    if (!sessionInFront || (!appFocused && browserGranted)) {
+    if (!sessionInFront || !appFocused) {
       void refresh()
     }
   }, [selectedFeedKey, current, selectedId, sessionInFront, appFocused, refresh])
@@ -1448,19 +1772,28 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
       setNotified(null)
       return
     }
+    if (
+      notified.approvalId
+      && snapshot.approvals.some(approval => approval.id === notified.approvalId && approval.sessionId === notified.id)
+    ) {
+      session.openApproval(notified.id, notified.approvalId)
+      setNotified(null)
+      return
+    }
     const done = openNotified(notified.id, !notified.arrived)
     // Unchanged once it has arrived: a new object here would run this again at once, for as long as the page's read takes,
     // and each run would put this session back over a newer click.
     if (done || notified.read) setNotified(null)
     else if (!notified.arrived) setNotified({ ...notified, arrived: true })
-  }, [notified, snapshot.tasks, snapshot.approvals, openNotified, choose, currentSyncPass])
+  }, [notified, snapshot.tasks, snapshot.approvals, openNotified, session.openApproval, choose, currentSyncPass])
   useEffect(() => {
     if (!computerTurn) return
     if (!conversationVisible || selectedId !== computerTurn.id) {
       setComputerTurn(null)
       return
     }
-    if (current?.summary.id !== computerTurn.id) return
+    if (current?.summary.id !== computerTurn.id || awaitingHistory(current, [computerTurn.messageId])) return
+    requestTranscriptRow(computerTurn.messageId)
     const frame = requestAnimationFrame(() => {
       const row = reading.contentRef.current?.querySelector(`[data-message-id="${CSS.escape(computerTurn.messageId)}"]`)
       if (row) reading.show(computerTurn.id, computerTurn.messageId)
@@ -1473,11 +1806,15 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     })
     return () => cancelAnimationFrame(frame)
   }, [computerTurn, conversationVisible, selectedId, current, confirmedDetailRead, reading.show, reading.contentRef, setToast])
-  const manageProviders = owner
-    ? () => {
-        openSettings('providers')
-      }
-    : undefined
+  const openProvidersSettings = useCallback(
+    (providerId?: string) => {
+      openSettings('providers', providerId ? { providerId } : undefined)
+    },
+    [openSettings],
+  )
+  const manageProviders = owner ? openProvidersSettings : undefined
+  const openProjectBrowser = useCallback(() => setProjectBrowserOpen(true), [])
+  const closeProjectBrowser = useCallback(() => setProjectBrowserOpen(false), [])
   /** A project or 不选项目 from the list: the person was on their way to sending, so the input takes the keys again. */
   const chooseProject = (workspaceId: string) => {
     submission.updateChoice({ workspaceId, projectSkipped: workspaceId === 'default' })
@@ -1565,6 +1902,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   const newChoicesLocked =
     submission.pending !== null
     || submission.sending
+    || session.preparingSend
     || attachmentDraft.preparing
     || (route.start ? session.homeComposerState.gate : gate).kind !== 'open'
   // The open column stands beside the conversation, which keeps its minimum width between the two.
@@ -1601,11 +1939,20 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   /** The panel is on screen: beside the conversation, over it, or as its page. */
   const panelVisible = columnOpen || (pageMode && infoPage)
   const showingTab = (key: PanelKey) => panelVisible && panelSelected === key
+  const autoOpenGuard = useRef(new PanelAutoOpenGuard())
   /** Shows one surface of the panel, opening the panel if it is shut; a tab not yet open joins the strip. */
-  const showSurface = (surface: PanelSurface) => {
+  const showSurface = (surface: PanelSurface, options?: { automatic?: boolean }) => {
+    if (options?.automatic && inspectedSubagentId) return
+    setSubagentView(null)
+    const key = surfaceKey(surface)
+    if (!options?.automatic) {
+      if (panelVisible && isAutoPanelKey(panelSelected) && panelSelected !== key) {
+        autoOpenGuard.current.dismiss(summary?.id, summary?.runId, panelSelected)
+      }
+      if (isAutoPanelKey(key)) autoOpenGuard.current.clear(summary?.id, summary?.runId, key)
+    }
     setProfile(null)
     emptyAsked.current = surface.kind === 'empty'
-    const key = surfaceKey(surface)
     if (key) changePanel(memory => openPanelTab(memory, key))
     fileTabs.select(surface.kind === 'file' ? surface.id : undefined)
     setSurfaceShown(true)
@@ -1630,6 +1977,8 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   }
   /** Shuts the panel; its tabs and the selected one stay for the next opening. */
   const closePanel = () => {
+    setSubagentView(null)
+    if (isAutoPanelKey(panelSelected)) autoOpenGuard.current.dismiss(summary?.id, summary?.runId, panelSelected)
     setProfile(null)
     lastFile.current = fileTabs.active?.id
     setSurfaceShown(false)
@@ -1643,9 +1992,165 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   }
   /** Closes one tab; the panel stays open on its neighbour, or on the choices once none is left. */
   const closePanelTabKey = (key: PanelKey) => {
+    if (isAutoPanelKey(key)) autoOpenGuard.current.dismiss(summary?.id, summary?.runId, key)
     changePanel(memory => closePanelTab(memory, key))
     if (key === 'terminal') setTerminalIntent(undefined)
   }
+  /** Opens 浏览器 or 设备 automatically when the Agent acts in the session in view, unless the person dismissed it. */
+  const autoRevealPanel = useStableCallback((panel: AutoPanelKey, sessionId: string) => {
+    const available = panel === 'browser' ? canBrowser && browserShell !== null : canDevice
+    const hasModalDialog = typeof document !== 'undefined' && document.querySelector('dialog[open]') !== null
+    if (
+      !autoOpenGuard.current.canAutoOpen({
+        panel,
+        sessionId,
+        viewingSessionId: summary?.id,
+        runId: summary?.runId,
+        available,
+        workbenchActive: conversationVisible && !settingsOpen && !profileColumn,
+        hasModalDialog,
+      })
+    )
+      return
+    if (showingTab(panel)) return
+    showSurface({ kind: panel }, { automatic: true })
+  })
+  const [browserAgentSessions, setBrowserAgentSessions] = useState<ReadonlySet<string>>(() => new Set())
+  useEffect(() => {
+    if (!browserShell) {
+      setBrowserAgentSessions(new Set())
+      return
+    }
+    let alive = true
+    const tabs = new Map<string, { sessionId: string; active: boolean }>()
+    const sync = () => {
+      const next = new Set<string>()
+      for (const tab of tabs.values()) if (tab.active) next.add(tab.sessionId)
+      setBrowserAgentSessions(previous => {
+        if (previous.size === next.size && [...previous].every(id => next.has(id))) return previous
+        return next
+      })
+    }
+    const isActive = (state: { control?: 'agent' | 'person' | null; activity?: string | null }) =>
+      state.control === 'agent' || (typeof state.activity === 'string' && state.activity.length > 0)
+    void browserShell
+      .list()
+      .then(answer => {
+        if (!alive || !answer.ok) return
+        for (const tab of answer.tabs) tabs.set(tab.tabId, { sessionId: tab.sessionId, active: isActive(tab.state) })
+        sync()
+      })
+      .catch(() => undefined)
+    const stop = browserShell.subscribe(event => {
+      if (event.type === 'reveal-panel') {
+        autoRevealPanel('browser', event.sessionId)
+        return
+      }
+      if (event.type === 'opened') {
+        tabs.set(event.tabId, { sessionId: event.sessionId, active: isActive(event.state) })
+        sync()
+        return
+      }
+      if (event.type === 'state') {
+        const known = tabs.get(event.tabId)
+        if (!known) return
+        const active = isActive(event.state)
+        if (known.active === active) return
+        tabs.set(event.tabId, { ...known, active })
+        sync()
+        return
+      }
+      if (event.type === 'closed') {
+        if (tabs.delete(event.tabId)) sync()
+      }
+    })
+    return () => {
+      alive = false
+      stop()
+    }
+  }, [browserShell, autoRevealPanel])
+  const browserAgentActive = !!summary && browserAgentSessions.has(summary.id)
+  const [deviceActivities, setDeviceActivities] = useState<ReadonlyMap<string, DeviceAgentActivity>>(() => new Map())
+  const [simulatorDevicesRevision, setSimulatorDevicesRevision] = useState(0)
+  const deviceActivityNonce = useRef(0)
+  const deviceActivityTimers = useRef(new Map<string, ReturnType<typeof setTimeout>>())
+  useEffect(() => {
+    const timers = deviceActivityTimers.current
+    return () => {
+      for (const timer of timers.values()) clearTimeout(timer)
+      timers.clear()
+    }
+  }, [])
+  const onSimulatorActivity = useStableCallback((event: Parameters<Parameters<typeof useSimulatorEvents>[1]['onActivity']>[0]) => {
+    const existing = deviceActivityTimers.current.get(event.sessionId)
+    if (existing !== undefined) {
+      clearTimeout(existing)
+      deviceActivityTimers.current.delete(event.sessionId)
+    }
+    if (event.phase === 'start') {
+      const nonce = ++deviceActivityNonce.current
+      const entry: DeviceAgentActivity = {
+        ...(event.udid ? { udid: event.udid } : {}),
+        action: event.action,
+        ...(event.gesture ? { gesture: event.gesture } : {}),
+        active: true,
+        nonce,
+      }
+      setDeviceActivities(previous => {
+        const next = new Map(previous)
+        next.set(event.sessionId, entry)
+        return next
+      })
+      if (event.action === 'shell-boot') {
+        const timer = setTimeout(() => {
+          deviceActivityTimers.current.delete(event.sessionId)
+          setDeviceActivities(previous => {
+            if (previous.get(event.sessionId)?.nonce !== nonce) return previous
+            const next = new Map(previous)
+            next.delete(event.sessionId)
+            return next
+          })
+        }, 3_000)
+        deviceActivityTimers.current.set(event.sessionId, timer)
+      }
+      if (event.action !== 'list') autoRevealPanel('device', event.sessionId)
+      return
+    }
+    setDeviceActivities(previous => {
+      const current = previous.get(event.sessionId)
+      const next = new Map(previous)
+      const udid = event.udid ?? current?.udid
+      const gesture = event.gesture ?? current?.gesture
+      next.set(event.sessionId, {
+        ...(udid ? { udid } : {}),
+        action: event.action,
+        ...(gesture ? { gesture } : {}),
+        active: false,
+        nonce: current?.nonce ?? ++deviceActivityNonce.current,
+      })
+      return next
+    })
+    const timer = setTimeout(() => {
+      deviceActivityTimers.current.delete(event.sessionId)
+      setDeviceActivities(previous => {
+        const current = previous.get(event.sessionId)
+        if (!current || current.active) return previous
+        const next = new Map(previous)
+        next.delete(event.sessionId)
+        return next
+      })
+    }, 1_200)
+    deviceActivityTimers.current.set(event.sessionId, timer)
+  })
+  const onSimulatorDevices = useStableCallback(() => {
+    setSimulatorDevicesRevision(revision => revision + 1)
+  })
+  useSimulatorEvents(catalog?.features?.simulators === true && !phone && access.local, {
+    onActivity: onSimulatorActivity,
+    onDevices: onSimulatorDevices,
+  })
+  const deviceAgentActivity = summary ? deviceActivities.get(summary.id) : undefined
+  const deviceAgentActive = deviceAgentActivity !== undefined
   const openChangesTab = (target?: Omit<ChangesPanelTarget, 'nonce'>) => {
     if (!canViewChanges) return
     showSurface({ kind: 'changes' })
@@ -1760,6 +2265,10 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   }
   /** `keyboard`: opened from a key, so focus moves into the panel's strip and returns on close. */
   const togglePanel = (keyboard = false) => {
+    if (inspectedSubagentId) {
+      inspectSubagent(null)
+      return
+    }
     const opening = !(columnOpen || (pageMode && infoPage)) || profileColumn
     if (keyboard && opening && !pageMode) {
       panelReturn.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
@@ -1878,6 +2387,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
       if (route.start) homeComposerRef.current?.focus()
       else if (phone && selectedId === null) showHome()
       else if (pageMode && infoPage) {
+        setSubagentView(null)
         setInfoPage(false)
         requestAnimationFrame(() => composerRef.current?.focus())
       } else composerRef.current?.focus()
@@ -1892,6 +2402,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
       return
     }
     event.preventDefault()
+    if (ignoresRepeat(action, event.repeat)) return
     if (action === 'view') {
       toggleWorkView()
       return
@@ -1984,18 +2495,33 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   }
   type ContextRow = { sessionId: string; kind: 'turn' | 'tool' | 'subagent'; messageId: string; resultId: string | undefined }
   const [contextRow, setContextRow] = useState<ContextRow | null>(null)
-  const [inspectedSubagent, setInspectedSubagent] = useState<{ sessionId: string; id: string } | null>(null)
   const canViewContext = access.scopes.has('view')
   if (contextRow && (!canViewContext || contextRow.sessionId !== selectedId)) setContextRow(null)
-  if (inspectedSubagent && (!canViewContext || inspectedSubagent.sessionId !== selectedId)) setInspectedSubagent(null)
-  const inspectSubagent = useStableCallback((subagentId: string | null) => {
-    if (!subagentId) {
-      setInspectedSubagent(null)
+  const inspectSubagent = useStableCallback((id: string | null, opener?: HTMLElement) => {
+    if (id === null) {
+      setSubagentView(null)
+      const target = subagentOpener.current
+      subagentOpener.current = null
+      requestAnimationFrame(() => (target?.isConnected ? target : panelToggle.current)?.focus({ preventScroll: true }))
       return
     }
-    if (!canViewContext || selectedId === null || !panelAvailable('overview')) return
-    setInspectedSubagent({ sessionId: selectedId, id: subagentId })
-    showSurface({ kind: 'overview' })
+    if (!canViewContext || !selectedId) return
+    if (placed.kind === 'sheet') setFindOpen(false)
+    if (!inspectedSubagentId)
+      subagentOpener.current = opener ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null)
+    setSubagentView({ sessionId: selectedId, id })
+  })
+  const stopSubagent = useStableCallback(async (subagentId: string) => {
+    if (!current) return
+    try {
+      await api(`tasks/${encodeURIComponent(current.summary.id)}/stop-subagent`, {
+        method: 'POST',
+        body: { subagentId },
+      })
+    } catch (cause) {
+      setToast({ text: errorMessage(cause), tone: 'error' })
+      throw cause
+    }
   })
   const readContextRow = useStableCallback((sessionId: string, kind: ContextRow['kind'], messageId: string) => {
     if (!canViewContext || current?.summary.id !== sessionId) return undefined
@@ -2023,29 +2549,70 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     const message = readContextRow(sessionId, kind, messageId)
     return message && message.contextToolId === resultId
   })
-  const revealContextRow = (sessionId: string, kind: ContextRow['kind'], messageId: string) => {
+  const revealContextRow = (sessionId: string, kind: ContextRow['kind'], messageId: string, tries = 0): boolean => {
     const message = readContextRow(sessionId, kind, messageId)
+    if (!message && current?.summary.id === sessionId && holdsOlder(current) && !holdsMessage(current, messageId) && tries < 8) {
+      // A row of older turns than the pages held: read up to it, then show it as any other.
+      void loadHistoryUntil(sessionId, messageId).then(found => {
+        if (found) requestAnimationFrame(() => revealContextRow(sessionId, kind, messageId, tries + 1))
+      })
+      return true
+    }
     if (!message) return false
     setContextRow({ sessionId, kind, messageId, resultId: message.contextToolId })
     return true
   }
   const activeContextRow = canViewContext && current?.summary.id === contextRow?.sessionId ? contextRow : null
   const shownContextRow = useRef<ContextRow | null>(null)
+  const [revealMessageId, setRevealMessageId] = useState<string | undefined>(undefined)
+  useEffect(() => {
+    setRevealMessageId(undefined)
+  }, [selectedId])
   /** Open each enclosing process disclosure before giving the exact row to the reading position. */
-  const revealRow = useStableCallback((messageId: string, offset?: number, hold?: boolean, scoped?: ContextRow) => {
-    if (scoped && !canRevealContextRow(scoped)) return
-    const selector = `[data-message-id="${CSS.escape(messageId)}"]`
-    const rows = reading.contentRef.current?.querySelectorAll(selector)
-    if (scoped && rows?.length !== 1) return
-    const row = rows?.[0]
-    for (let hidden = row?.closest('[hidden="until-found"]'); hidden; hidden = hidden.parentElement?.closest('[hidden="until-found"]')) {
-      hidden.dispatchEvent(new Event('beforematch'))
-    }
-    requestAnimationFrame(() => {
-      if (scoped && (!canRevealContextRow(scoped) || reading.contentRef.current?.querySelectorAll(selector).length !== 1)) return
-      reveal(messageId, offset, hold)
-    })
-  })
+  const revealRow = useStableCallback(
+    (messageId: string, offset?: number, hold?: boolean, scoped?: ContextRow, tries: number = 0): void => {
+      if (scoped && !canRevealContextRow(scoped)) return
+      // A row in older history than the pages held: read up to it, then reveal it once its turn is drawn.
+      if (current && holdsOlder(current) && !holdsMessage(current, messageId)) {
+        if (tries >= 8) return
+        const sessionId = current.summary.id
+        void loadHistoryUntil(sessionId, messageId).then(found => {
+          if (!found || selectedId !== sessionId) return
+          requestAnimationFrame(() => {
+            requestTranscriptRow(messageId)
+            revealRow(messageId, offset, hold, scoped, tries + 1)
+          })
+        })
+        return
+      }
+      const selector = `[data-message-id="${CSS.escape(messageId)}"]`
+      const openEnclosing = () => {
+        const rows = reading.contentRef.current?.querySelectorAll(selector)
+        if (!rows?.length) return false
+        if (scoped && rows.length !== 1) return true
+        const row = rows[0]
+        for (
+          let hidden: Element | null = row?.closest('[hidden="until-found"]') ?? null;
+          hidden;
+          hidden = hidden.parentElement?.closest('[hidden="until-found"]') ?? null
+        ) {
+          hidden.dispatchEvent(new Event('beforematch'))
+        }
+        requestAnimationFrame(() => {
+          if (scoped && (!canRevealContextRow(scoped) || reading.contentRef.current?.querySelectorAll(selector).length !== 1)) return
+          reveal(messageId, offset, hold)
+        })
+        return true
+      }
+      if (openEnclosing()) return
+      // The row lives inside a deferred closed disclosure: mount its enclosing disclosure first, then open and reveal it.
+      setRevealMessageId(messageId)
+      requestAnimationFrame(() => {
+        if (scoped && !canRevealContextRow(scoped)) return
+        openEnclosing()
+      })
+    },
+  )
   useEffect(() => {
     if (!activeContextRow || !conversationVisible || (pageMode && infoPage) || shownContextRow.current === activeContextRow)
       return undefined
@@ -2063,8 +2630,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     && readsAgents(snapshot)
     && access.scopes.has('view')
     && catalog?.features?.agentMentions === true
-    && (mentionVisit.source === GENERAL_AGENT_ID
-      || snapshot.customAgents?.some(agent => agent.id === mentionVisit.source && !agent.workComputer))
+    && listedAgents(snapshot)?.some(agent => agent.id === mentionVisit.source && !agent.workComputer) === true
     && !!sourceSlot
     && (mentionVisit.sourceSession === null || (sourceSlot.state === 'ready' && sourceSlot.sessionId === mentionVisit.sourceSession))
   const atMentionTarget =
@@ -2080,14 +2646,15 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
 
   const openMentionTarget = useStableCallback((item: AgentMention) => {
     const target = snapshot.tasks.find(task => task.id === item.targetSessionId)
-    if (agentMentions.source !== item.sourceAgentId || !target || topicOwner(target) !== item.targetAgentId) return
+    const source = item.sourceAgentId
+    if (!source || agentMentions.source !== source || !target || topicOwner(target) !== item.targetAgentId) return
     const sourceSession = route.entry === 'sessions' ? selectedId : null
     const body = sourceSession ? reading.containerRef.current : appShell.current?.querySelector('.agent-chat-body')
     const card = body?.querySelector(`[data-agent-mention-id="${CSS.escape(item.id)}"]`)
     const offset = card && body ? card.getBoundingClientRect().top - body.getBoundingClientRect().top : undefined
     choose(target.id, () => {
       setMentionVisit({
-        source: item.sourceAgentId,
+        source,
         sourceSession,
         targetSession: target.id,
         messageId: item.reply?.messageId ?? item.targetMessageId,
@@ -2108,6 +2675,8 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     if (!mentionVisit.messageId || current?.summary.id !== mentionVisit.targetSession || revealedMention.current === mentionVisit) return
     // An empty source page can cover an already-selected target. Reveal after that transcript is back on screen.
     const id = mentionVisit.messageId
+    if (awaitingHistory(current, [id])) return
+    requestTranscriptRow(id)
     const frame = requestAnimationFrame(() => {
       const decision = mentionVisit.approval
       if (decision && current.summary.runId === decision.runId && current.approvals.some(row => row.id === decision.id)) {
@@ -2190,6 +2759,31 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     openItemPage(snapshot.device.id, id)
     switchWorkView('board')
   })
+  // A delegation on a work computer has no session here: its system notification opens its 待办, as its row in the
+  // notification center does, once this page lists it (the desktop app can be a read ahead of the page).
+  const [notifiedItem, setNotifiedItem] = useState<{ id: string; read: boolean } | null>(null)
+  const markNotificationRead = session.markNotificationRead
+  useEffect(() => {
+    const open = (id: string, eventId?: string) => {
+      if (eventId) markNotificationRead(eventId)
+      setNotifiedItem({ id, read: false })
+      void refresh().finally(() => setNotifiedItem(previous => (previous?.id === id ? { ...previous, read: true } : previous)))
+    }
+    const stops = [
+      currentShell()?.notifications?.subscribeWorkItem?.(open),
+      browserNotificationsFor(snapshot.device.id)?.subscribeWorkItem(open),
+    ]
+    return () => {
+      for (const stop of stops) stop?.()
+    }
+  }, [refresh, snapshot.device.id, markNotificationRead])
+  useEffect(() => {
+    if (notifiedItem === null) return
+    if (snapshot.items?.some(item => item.id === notifiedItem.id)) {
+      setNotifiedItem(null)
+      openWorkItem(notifiedItem.id)
+    } else if (notifiedItem.read) setNotifiedItem(null)
+  }, [notifiedItem, snapshot.items, openWorkItem])
   const openWorkItemSession = useStableCallback((itemId: string, target: WorkItemSessionTarget) => {
     if (!snapshot.items?.some(item => item.id === itemId) || !snapshot.tasks.some(task => task.id === target.sessionId)) return
     const control = document.activeElement instanceof HTMLElement ? document.activeElement : undefined
@@ -2216,6 +2810,9 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     )
       return
     const { target } = itemReturn
+    // The original turn may be older than the pages read so far: unavailable only once the whole history is held.
+    if (awaitingHistory(current, [target.messageId, target.userMessageId])) return
+    for (const id of [target.userMessageId, target.messageId]) if (id !== undefined) requestTranscriptRow(id)
     const frame = requestAnimationFrame(() => {
       const transcript = document.querySelector('.workspace-view .transcript')
       const ids = [target.messageId, target.userMessageId].filter(id => id !== undefined)
@@ -2244,7 +2841,8 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     return () => cancelAnimationFrame(frame)
   }, [itemReturn, conversationVisible, current])
   useEffect(() => {
-    if (!searchTarget || current?.summary.id !== searchTarget.sessionId) return
+    if (!searchTarget || current?.summary.id !== searchTarget.sessionId || awaitingHistory(current, [searchTarget.messageId])) return
+    requestTranscriptRow(searchTarget.messageId)
     const frame = requestAnimationFrame(() => {
       revealRow(searchTarget.messageId)
       const row = document.querySelector(`.transcript [data-message-id="${CSS.escape(searchTarget.messageId)}"]`)
@@ -2258,7 +2856,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
       cancelAnimationFrame(frame)
       clearTimeout(timer)
     }
-  }, [searchTarget, current?.summary.id])
+  }, [searchTarget, current?.summary.id, current?.history?.start])
   const selectSearchHit = (hit: SearchHit) => {
     setSearchTarget(hit)
     choose(hit.sessionId)
@@ -2302,9 +2900,23 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     }
     if (selectedId === null || !target.path) return
     // The per-file history is built from the tools' own edits, so a file only a command changed opens as itself.
-    const edited = current?.messages.some(message => message.tool?.diffs?.some(diff => diff.path === target.path))
+    const editedIn = (detail: TaskDetail | null | undefined) =>
+      detail?.messages.some(message => message.tool?.diffs?.some(diff => diff.path === target.path)) === true
+    if (current && !editedIn(current) && holdsOlder(current)) {
+      // Older turns than the pages held may have edited it: the whole session decides.
+      const sessionId = selectedId
+      void wholeDetail(current)
+        .then(whole => editedIn(whole))
+        .catch(() => false)
+        .then(edited => openChangesFile(sessionId, target, edited))
+      return
+    }
+    openChangesFile(selectedId, target, editedIn(current))
+  })
+  const openChangesFile = useStableCallback((sessionId: string, target: ChangesTarget, edited: boolean) => {
+    if (selectedId !== sessionId || !target.path) return
     openFile({
-      sessionId: selectedId,
+      sessionId,
       reference: target.path,
       ...(target.root ? { rootId: target.root } : {}),
       ...(edited ? { view: 'changes' as const } : {}),
@@ -2384,7 +2996,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     setErrorComputer(computer)
   }, [computer])
   // The Host started before this page was built: it may lack what the page calls (core/build.ts).
-  const oldHost = hostIsOlder(snapshot.build) ? oldHostWords(computer) : null
+  const oldHost = hostIsOlder(snapshot.build) ? oldHostWords(computer, shellHost !== undefined) : null
   const notice = harness.hostNotice ? hostNoticeCopy(harness.hostNotice, computer) : null
   // The title and 重试 say it; only a reason of the Host's own, or how it comes back, adds a line.
   const { title: connectionTitle, text: connectionText } = connectionWords(connection, notice, hostProblem, harness.failure, computer)
@@ -2453,8 +3065,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
       !context
       || quote.contextKey !== fileContextKey(context)
       || (!fromDraft && active)
-      || submission.pending
-      || submission.sending
+      || (fromDraft ? submission.isTargetBusy(session.creator ? 'creator' : 'new') : submission.pending !== null || submission.sending)
       || (fromDraft ? session.homeComposerState.gate : gate).kind !== 'open'
     )
       return
@@ -2467,9 +3078,10 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     )
       return
     const formatted = quoteDraft(quote, mention && mentionMarker(mention))
+    const before = submission.readDraft()
     submission.setDraft(previous => previous.trimEnd() + (previous.trim() ? '\n\n' : '') + formatted.text)
     if (mention) setFileMentions(previous => [...previous.filter(ref => ref.root !== mention.root || ref.path !== mention.path), mention])
-    for (const [key, value] of quoteSnapshots.current) if (!submission.draft.includes(value.marker)) quoteSnapshots.current.delete(key)
+    for (const [key, value] of quoteSnapshots.current) if (!before.includes(value.marker)) quoteSnapshots.current.delete(key)
     if (quoteSnapshots.current.size >= 32) quoteSnapshots.current.delete(quoteSnapshots.current.keys().next().value!)
     quoteSnapshots.current.set(quote.contextKey + '\n' + quote.file.root + '\n' + quote.file.path, {
       etag: quote.file.etag,
@@ -2495,8 +3107,14 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   const folding = columns.current.folding
   const page = usePresence(pageMode && infoPage, MOTION.pushExit)
   const closeInfoPage = () => {
+    setSubagentView(null)
     setInfoPage(false)
-    if (panelSelected === 'changes') setFileExpanded(false)
+    setFileExpanded(false)
+    if (placed.kind === 'sheet') {
+      lastFile.current = fileTabs.active?.id
+      fileTabs.select(undefined)
+      setSurfaceShown(false)
+    }
     if (phone && selectedId === null) {
       lastFile.current = fileTabs.active?.id
       fileTabs.select(undefined)
@@ -2504,6 +3122,12 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
       showHome()
     }
     panelToggle.current?.focus({ preventScroll: true })
+  }
+  const leaveSubagentForChat = () => {
+    setSubagentView(null)
+    if (placement?.kind === 'sheet') closePanel()
+    else if (pageMode) closeInfoPage()
+    switchWorkView('chat')
   }
   // A pushed page holds a place in the browser's history, so the platform's back returns to the page under it.
   const underMarket = marketplace ? pageUnderMarket : route
@@ -2513,7 +3137,8 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
       back(instant)
     },
   )
-  useBackLayer(pageMode && infoPage, closeInfoPage)
+  useBackLayer(pageMode && panelPageOpen, closeInfoPage)
+  useBackLayer(pageMode && inspectedSubagentId !== null, () => inspectSubagent(null))
   // Phones: the list a session is pushed over can no longer hold focus (nor the sheet a new one started from, sliding
   // away), so the page takes it at its way back, as a settings page does; focus already on the page, or in a dialog
   // still open, stays where it is.
@@ -2536,7 +3161,13 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     askBoardNew,
     entries,
     goEntry,
-    phoneBackLabel: itemReturn ? SHELL_COPY.backToItem : COPY.backToSessions,
+    phoneBackLabel: itemReturn
+      ? SHELL_COPY.backToItem
+      : projectReturn
+        ? projectReturn.origin.kind === 'chat'
+          ? PROJECT_WORK_COPY.backToChat
+          : PROJECT_WORK_COPY.back
+        : COPY.backToSessions,
     space,
     goSpace,
     waits,
@@ -2660,6 +3291,10 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     canBrowser,
     browserList,
     browserOpen,
+    browserAgentActive,
+    deviceAgentActivity,
+    deviceAgentActive,
+    simulatorDevicesRevision,
     toggleBrowser,
     browserRequest,
     openInBrowser,
@@ -2673,6 +3308,9 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     panelAvailable,
     choosePanel,
     closePanelTabKey,
+    appFocused,
+    notificationsOpen,
+    setNotificationsOpen,
     panelAdd,
     terminalInPanel,
     terminalRequest,
@@ -2694,6 +3332,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     placement,
     pageMode,
     columnOpen,
+    workspacePanelOpen,
     inspectorWidth,
     sidebarCollapsed,
     drawer,
@@ -2709,6 +3348,27 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     openAgentPage,
     openMyAgent,
     openAgentTopics,
+    openAgentSchedules,
+    projectWorkIndex,
+    projectWorkSelection,
+    setProjectWorkSelection,
+    projectBrowserVisible,
+    browseCodeProjects: canBrowseCodeProjects ? openProjectBrowser : undefined,
+    closeProjectBrowser,
+    projectWorkDecisions,
+    projectWorkRecipients,
+    firstChatDrafts,
+    firstChatDraftScope,
+    agentDraftSeed: agentDraftSeed?.scope === firstChatDrafts ? agentDraftSeed : undefined,
+    consumeAgentDraftSeed,
+    askAgentAboutProject,
+    fillAgentDraft,
+    canContinueCodeQuestion,
+    continueCodeQuestion,
+    openProjectSession,
+    projectReturnLabel:
+      projectReturn?.origin.kind === 'chat' ? PROJECT_WORK_COPY.backToChat : projectReturn ? PROJECT_WORK_COPY.back : undefined,
+    returnToProjectWork,
     profileOwner,
     profileShown,
     profileColumn,
@@ -2722,7 +3382,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     agentMentions,
     openMentionTarget,
     mentionReturnLabel: atMentionTarget
-      ? COPY.backToAgent(escapeSecurityText(ownerName(snapshot.customAgents, mentionVisit.source)))
+      ? COPY.backToAgent(escapeSecurityText(ownerName(listedAgents(snapshot), mentionVisit.source)))
       : undefined,
     returnToMention,
     editingProject,
@@ -2772,9 +3432,12 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     workbenchKeys,
     resizeInspector,
     revealContextRow,
-    inspectedSubagentId: inspectedSubagent?.sessionId === selectedId ? inspectedSubagent.id : null,
+    inspectedSubagentId,
     inspectSubagent,
+    stopSubagent,
+    leaveSubagentForChat,
     contextToolMessageId: activeContextRow?.kind === 'tool' ? activeContextRow.messageId : undefined,
+    revealMessageId,
     itemReturn,
     returnToWorkItem,
     openWorkItem,
@@ -2796,6 +3459,8 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     canStart,
     startIn,
     connectionProblem,
+    /** Why the open session could not be read while the Host answers; shown at that session, never as the connection. */
+    sessionError: harness.sessionError,
     frozenAt,
     changesLink,
     openToolDiff,
@@ -2817,6 +3482,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     column,
     page,
     closeInfoPage,
+    liveDetail: harness.liveDetail,
   }
 }
 

@@ -3,9 +3,9 @@ import { randomUUID } from 'node:crypto'
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
-import type { AppSnapshot, CustomAgent, CustomAgentDetail, CustomAgentList, TaskDetail, WorkspaceInfo } from '@latch-code/protocol'
+import type { AppSnapshot, CustomAgent, CustomAgentDetail, CustomAgentList, Handoff, TaskDetail, WorkspaceInfo } from '@latch-code/protocol'
 import type { HarnessPlugin } from '@latch-code/sdk'
-import { FAKE_ACP_AGENT, type TestDevice } from '@latch-code/testkit'
+import { FAKE_ACP_AGENT, seedLegacyAgents, type TestDevice } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 import { noHorizontalOverflow, reachable, settleShell } from './helpers/layout.ts'
@@ -68,7 +68,13 @@ const choice = (page: Page, name: RegExp) => page.getByRole('menuitemradio', { n
 
 it('opens an Agent profile from the header with mouse, keyboard, and touch, including over Find on a tablet', async () => {
   await mkdir(OUT, { recursive: true })
-  const host = await startTestHost({ hostName: '工作 Mac', now: () => VISUAL_TIME, clock: () => VISUAL_TIME })
+  // Latch has no built-in 通用: this data directory is one an earlier version left one in.
+  const host = await startTestHost({
+    hostName: '工作 Mac',
+    now: () => VISUAL_TIME,
+    clock: () => VISUAL_TIME,
+    seed: seedLegacyAgents({ general: { instructions: '先说结论', skills: [] } }),
+  })
   const browser = await chromium.launch(browserLaunchOptions())
   try {
     const owner = await host.enroll({ listener: 'unix' })
@@ -101,7 +107,7 @@ it('opens an Agent profile from the header with mouse, keyboard, and touch, incl
         return { x, y }
       })
     }
-    const hint = page.getByRole('tooltip', { name: '查看设置、动态和记忆', exact: true })
+    const hint = page.getByRole('tooltip', { name: '查看记忆、资料库和设置', exact: true })
     await reachable(trigger(page, name))
     const firstArrow = await arrowPoint(page, name)
     await page.mouse.move(firstArrow.x, firstArrow.y)
@@ -169,7 +175,7 @@ it('opens an Agent profile from the header with mouse, keyboard, and touch, incl
         await arrowPoint(narrow, name)
         await noHorizontalOverflow(narrow)
         await narrow.mouse.move(0, 0)
-        await narrow.getByRole('tooltip', { name: '查看设置、动态和记忆', exact: true }).waitFor({ state: 'hidden' })
+        await narrow.getByRole('tooltip', { name: '查看记忆、资料库和设置', exact: true }).waitFor({ state: 'hidden' })
         await narrow.screenshot({ path: `${OUT}/profile-trigger-long-name-${width}-${colorScheme}.png`, animations: 'disabled' })
       }
     }
@@ -190,7 +196,8 @@ it('opens an Agent profile from the header with mouse, keyboard, and touch, incl
 
 it('creates an Agent, continues its one chat, keeps its profile, talks with 通用, and says when a start is refused or unknown', async () => {
   await mkdir(OUT, { recursive: true })
-  const host = await startTestHost({ plugins: [fixture] })
+  // Latch has no built-in 通用: this data directory is one an earlier version left one in.
+  const host = await startTestHost({ plugins: [fixture], seed: seedLegacyAgents({ general: { instructions: '先说结论', skills: [] } }) })
   const browser = await chromium.launch(browserLaunchOptions())
   try {
     const owner = await host.enroll({ listener: 'unix' })
@@ -215,28 +222,41 @@ it('creates an Agent, continues its one chat, keeps its profile, talks with 通�
     page.setDefaultTimeout(15_000)
     await fullScopeBrowser(page, host, owner, '我的 Agent 1440')
 
-    // 我的 Agent is the other place beside Code; its list starts with 通用, built in, and nothing of the person's own yet.
+    // 我的 Agent is the other place beside Code; its list holds the 通用 kept here and nothing of the person's own yet.
     await place(page, '我的 Agent').click()
     await page.getByRole('list', { name: '我的 Agent', exact: true }).locator('[data-agent-id="general"]').waitFor()
     const overview = page.locator('.agents-home')
-    await overview.getByRole('button', { name: '和通用聊聊' }).waitFor()
+    await overview.getByRole('button', { name: '开始聊天' }).waitFor()
     expect(await overview.getByRole('textbox').count()).toBe(0)
     expect(await page.getByRole('button', { name: '新建 Agent', exact: true }).filter({ visible: true }).count()).toBe(1)
     await page.screenshot({ path: `${OUT}/list-empty-1440.png` })
-    await overview.getByRole('button', { name: '和通用聊聊' }).click()
+    await overview.getByRole('button', { name: '开始聊天' }).click()
     await expect.poll(() => page.evaluate(() => document.activeElement?.getAttribute('aria-label'))).toBe('给通用发消息')
     expect((await owner.json<AppSnapshot>('snapshot')).tasks.some(item => item.generalChat)).toBe(false)
+    await page.getByRole('button', { name: '总览', exact: true }).filter({ visible: true }).first().click()
+
+    // The first use shows what the Agent it addresses is for through at most three starters; one fills its draft and opens the chat, and
+    // nothing is sent until the person sends it.
+    const starters = overview.getByRole('group', { name: '可以这样开始', exact: true }).getByRole('button')
+    expect(await starters.count()).toBeGreaterThan(0)
+    expect(await starters.count()).toBeLessThanOrEqual(3)
+    expect(await overview.locator('.agents-first-task p').count()).toBe(0)
+    await overview.locator('[data-starter="remember"]').click()
+    const firstInput = page.getByRole('textbox', { name: '给通用发消息', exact: true })
+    await expect.poll(() => promptValue(firstInput)).toBe('记住：')
+    await expect.poll(() => page.evaluate(() => document.activeElement?.getAttribute('aria-label'))).toBe('给通用发消息')
+    expect((await owner.json<AppSnapshot>('snapshot')).tasks.some(item => item.generalChat)).toBe(false)
+    await firstInput.fill('')
     await page.getByRole('button', { name: '总览', exact: true }).filter({ visible: true }).first().click()
 
     // Create one on the fake ACP Harness, working in the project, from the sidebar's own 新建 Agent: first who, then
     // its name and duty, with the project under 更多.
     await page.locator('button:not([inert] *):visible', { hasText: '新建 Agent' }).first().click()
-    await page.getByRole('heading', { name: '你想让谁成为你的帮手？' }).waitFor()
+    await page.getByRole('heading', { name: '用哪个 Harness 运行' }).waitFor()
     await page.getByRole('list', { name: '候选' }).getByRole('button', { name: 'Fake Agent', exact: true }).click()
     const form = page.getByRole('form', { name: '新建 Agent' })
     await form.getByLabel('名字').fill('资料助手')
     await form.getByLabel('职责').fill('查资料，写成一页摘要')
-    await form.getByRole('button', { name: '多说几句' }).click()
     await form.getByLabel('指令').fill('只用中文回答。')
     await form.getByRole('button', { name: '更多' }).click()
     await form.getByRole('button', { name: /^项目：/u }).click()
@@ -261,7 +281,8 @@ it('creates an Agent, continues its one chat, keeps its profile, talks with 通�
       name: '资料助手',
       harnessId: 'fake-agent',
       defaultProjectId: project.id,
-      avatar: { kind: 'face', bracket: 'round', eyes: 'dot', hue: 'ink' },
+      // The kept 通用 already wears the first colour, so a new Agent takes the next one.
+      avatar: { kind: 'face', bracket: 'round', eyes: 'dot', hue: 'slate' },
     })
 
     // The face opens the profile; its big face opens the picker, and a choice is the Host's at once.
@@ -269,7 +290,7 @@ it('creates an Agent, continues its one chat, keeps its profile, talks with 通�
     const profile = page.getByRole('region', { name: '资料助手 的资料', exact: true })
     await profile.getByText('查资料，写成一页摘要').waitFor()
     await profile.getByRole('button', { name: '资料助手 的头像', exact: true }).click()
-    expect(await pickAvatar(page, owner, agent.id, '括号', '花括号')).toEqual({ kind: 'face', bracket: 'curly', eyes: 'dot', hue: 'ink' })
+    expect(await pickAvatar(page, owner, agent.id, '括号', '花括号')).toEqual({ kind: 'face', bracket: 'curly', eyes: 'dot', hue: 'slate' })
     expect(await pickAvatar(page, owner, agent.id, '颜色', '藤')).toEqual({ kind: 'face', bracket: 'curly', eyes: 'dot', hue: 'wisteria' })
     // The keyboard: arrows move focus from the focused face (twice in a row), Space picks it, Tab goes to the next row.
     const focusedLabel = () => page.evaluate(() => document.activeElement?.getAttribute('aria-label'))
@@ -336,7 +357,7 @@ it('creates an Agent, continues its one chat, keeps its profile, talks with 通�
     await place(page, '我的 Agent').click()
     await page.locator('.topbar .agent-frame').waitFor()
 
-    // Native tasks can be saved closed; the profile must not offer a background grant above the Host's ceiling.
+    // Native tasks can be saved closed; enabled by default under the L3 ceiling, and disabled once tightened to L1.
     const automation = await owner.json<{ id: string }>('automations', {
       method: 'POST',
       body: {
@@ -353,7 +374,9 @@ it('creates an Agent, continues its one chat, keeps its profile, talks with 通�
     const panel = page.getByRole('region', { name: '资料助手 的资料', exact: true })
     const toggle = panel.getByRole('switch', { name: '每周汇率 开启' })
     await expect.poll(() => toggle.getAttribute('aria-checked')).toBe('false')
-    expect(await toggle.isDisabled()).toBe(true)
+    expect(await toggle.isDisabled()).toBe(false)
+    await owner.json('policy', { method: 'PATCH', body: { unattended: { maxLevel: 'L1' } } })
+    await expect.poll(() => toggle.isDisabled()).toBe(true)
     expect((await owner.json<AppSnapshot>('snapshot')).automations?.find(item => item.id === automation.id)?.enabled).toBe(false)
     await panel.getByRole('tab', { name: '记忆', exact: true }).click()
     await panel.getByText('还没有记忆').waitFor()
@@ -456,17 +479,16 @@ it('creates an Agent, continues its one chat, keeps its profile, talks with 通�
     const generalMessage = page.locator('.transcript-shell').getByText('今天先做什么？', { exact: true })
     await generalMessage.waitFor()
     await page.screenshot({ path: `${OUT}/general-1440.png` })
-    // The Code schedule shortcut opens General's existing chat and its own profile without collapsing the page.
+    // Code's 定时任务 opens every Agent's schedules, grouped by Agent, and leaves General's chat as it was.
     await place(page, 'Code').click()
     await page.getByRole('button', { name: '定时任务', exact: true }).filter({ visible: true }).first().click()
-    const generalProfile = page.getByRole('region', { name: '通用 的资料', exact: true })
-    await generalProfile.getByText('没有定时任务', { exact: true }).waitFor()
-    await expect.poll(async () => (await generalProfile.boundingBox())?.width ?? 0).toBeGreaterThan(0)
-    await generalMessage.waitFor()
+    const schedulePage = page.locator('.agent-all-schedules')
+    await schedulePage.getByRole('region', { name: '通用', exact: true }).getByText('没有定时任务', { exact: true }).waitFor()
+    await expect.poll(async () => (await schedulePage.boundingBox())?.width ?? 0).toBeGreaterThan(0)
     expect((await owner.json<AppSnapshot>('snapshot')).agentChats?.general).toEqual({ state: 'ready', sessionId: talk!.id })
     await noHorizontalOverflow(page)
     await page.screenshot({ path: `${OUT}/general-from-code-schedule-1440.png` })
-    await generalProfile.getByRole('button', { name: '关闭资料', exact: true }).click()
+    await page.getByRole('button', { name: '总览', exact: true }).filter({ visible: true }).first().click()
 
     const fresh = async (name: string) =>
       owner.json<CustomAgent>('custom-agents', {
@@ -702,10 +724,10 @@ it('keeps the Agent, the topic and what was typed through a layout change, and p
     await narrow.getByRole('button', { name: '返回', exact: true }).first().click()
     await expect.poll(() => narrow.locator('.app-shell').getAttribute('data-entry')).toBe('agents')
     await row.waitFor()
-    // 全部话题 is pushed the same way, and comes back to the roster.
-    await narrow.getByRole('button', { name: '全部话题', exact: true }).click()
-    await narrow.getByRole('region', { name: '全部话题', exact: true }).locator(`[data-task-id="${topic!.id}"]`).waitFor()
-    await narrow.getByRole('region', { name: '全部话题', exact: true }).getByRole('button', { name: '返回', exact: true }).click()
+    // 全部聊天 is pushed the same way, and comes back to the roster.
+    await narrow.getByRole('button', { name: '全部聊天', exact: true }).click()
+    await narrow.getByRole('region', { name: '全部聊天', exact: true }).locator(`[data-task-id="${topic!.id}"]`).waitFor()
+    await narrow.getByRole('region', { name: '全部聊天', exact: true }).getByRole('button', { name: '返回', exact: true }).click()
     await row.waitFor()
     await phone.close()
   } finally {
@@ -803,7 +825,7 @@ it('decides a topic’s approval from the space’s 总览, raises the toast onl
     await card.waitFor()
     expect(await home.getByRole('region', { name: '等你处理', exact: true }).innerText()).toContain('小满')
     await page.waitForTimeout(1_000)
-    const toast = page.locator('.toast').filter({ hasText: '另一个话题等你处理' })
+    const toast = page.locator('.toast').filter({ hasText: '另一个聊天等你处理' })
     expect(await toast.count()).toBe(0)
     expect(await hidden()).toEqual({ inert: true, opacity: 0 })
     await page.screenshot({ path: `${OUT}/home-approval-1440.png` })
@@ -837,6 +859,51 @@ it('decides a topic’s approval from the space’s 总览, raises the toast onl
     await card.waitFor({ state: 'detached' })
     // The Code session's own approval was never touched from here.
     expect((await owner.json<AppSnapshot>('snapshot')).approvals.some(item => item.id === codeApproval)).toBe(true)
+
+    const child = await owner.json<Handoff>('handoffs', {
+      method: 'POST',
+      body: {
+        requestId: randomUUID(),
+        sourceSessionId: waiting,
+        target: { kind: 'new-session', mode: 'agent', model },
+        requirements: '把任务结论记下来',
+        decisions: [],
+        materials: [],
+        returnScope: 'summary',
+      },
+    })
+    const childId = child.targetSessionId!
+    await expect.poll(async () => (await owner.json<AppSnapshot>('snapshot')).approvals.some(item => item.sessionId === childId)).toBe(true)
+    const childApproval = await approvalOf(childId)
+    const notice = page.locator(`[data-delegated-session="${childId}"]`).filter({ visible: true })
+    await notice.waitFor()
+    expect(await notice.innerText()).toContain('小满派出的代码会话')
+    const captureNotice = async (place: 'overview' | 'chat') => {
+      for (const width of [390, 820, 1440]) {
+        await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
+        for (const colorScheme of ['light', 'dark'] as const) {
+          await page.emulateMedia({ colorScheme })
+          await notice.waitFor()
+          if (place === 'overview') expect(await page.locator('.toast').filter({ hasText: '另一个会话等你处理' }).count()).toBe(0)
+          await noHorizontalOverflow(page)
+          await page.screenshot({ path: `${OUT}/delegated-approval-${place}-${width}-${colorScheme}.png`, animations: 'disabled' })
+        }
+      }
+    }
+    await captureNotice('overview')
+    await notice.click()
+    const original = page.locator(`main.workspace [data-approval-id="${childApproval}"]`).filter({ visible: true })
+    await original.waitFor()
+    // Opening the notice leaves the decision pending. The original chat has the same route back to it.
+    await place(page, '我的 Agent').click()
+    await agentRow(page, agent.id).click()
+    await captureNotice('chat')
+    await notice.click()
+    await original.getByRole('button', { name: '允许', exact: true }).click()
+    await expect.poll(async () => (await owner.json<AppSnapshot>('snapshot')).approvals.some(item => item.id === childApproval)).toBe(false)
+    await place(page, '我的 Agent').click()
+    await overview()
+    expect(await notice.count()).toBe(0)
     await context.close()
   } finally {
     await browser.close()
@@ -846,7 +913,8 @@ it('decides a topic’s approval from the space’s 总览, raises the toast onl
 
 it('opens the Agent row actions by keyboard and retries a lost deletion response after navigation and scope changes', async () => {
   await mkdir(OUT, { recursive: true })
-  const host = await startTestHost({ plugins: [fixture] })
+  // Latch has no built-in 通用: this data directory is one an earlier version left one in.
+  const host = await startTestHost({ plugins: [fixture], seed: seedLegacyAgents({ general: { instructions: '先说结论', skills: [] } }) })
   const browser = await chromium.launch(browserLaunchOptions())
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' })
   try {
@@ -878,7 +946,8 @@ it('opens the Agent row actions by keyboard and retries a lost deletion response
     await page.keyboard.press('Enter')
     const general = page.getByRole('menu', { name: '通用 的操作' })
     await general.getByRole('menuitem', { name: '设置' }).waitFor()
-    expect(await general.getByRole('menuitem', { name: '删除 Agent' }).count()).toBe(0)
+    // A kept 通用 is deleted like any other Agent.
+    expect(await general.getByRole('menuitem', { name: '删除 Agent' }).count()).toBe(1)
     await page.keyboard.press('Escape')
 
     const writes: string[] = []
@@ -1020,6 +1089,175 @@ it('keeps the second device’s first-message draft and explicitly opens the sha
     proceed()
     await desktop.close()
     await phone.close()
+    await browser.close()
+    await host.close()
+  }
+})
+
+it('gives a Host with no Agents one way on, 新建 Agent, on a phone, a tablet and a desktop, light and dark', async () => {
+  await mkdir(OUT, { recursive: true })
+  const host = await startTestHost({ plugins: [fixture] })
+  const browser = await chromium.launch(browserLaunchOptions())
+  try {
+    const owner = await host.enroll({ listener: 'unix' })
+    const shots = async (page: Page, width: number) => {
+      const empty = page.locator('[data-empty="agents"]').filter({ visible: true })
+      await empty.waitFor()
+      await empty.getByRole('button', { name: '新建 Agent', exact: true }).waitFor()
+      expect(await empty.locator('[data-onboard-template]').count()).toBeGreaterThanOrEqual(5)
+      expect(await page.locator('[data-agent-id]').count()).toBe(0)
+      expect(await page.getByText('通用', { exact: true }).count()).toBe(0)
+      await settled(page)
+      await noHorizontalOverflow(page)
+      for (const colorScheme of ['light', 'dark'] as const) {
+        await page.emulateMedia({ colorScheme })
+        await page.screenshot({ path: `${OUT}/no-agents-${width}-${colorScheme}.png`, animations: 'disabled' })
+      }
+      return empty
+    }
+
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' })
+    await stillMotion(context)
+    const page = await context.newPage()
+    page.setDefaultTimeout(15_000)
+    await fullScopeBrowser(page, host, owner, '我的 Agent 空')
+    await place(page, '我的 Agent').click()
+    await shots(page, 1440)
+    await page.setViewportSize({ width: 768, height: 1024 })
+    await page.locator('.app-shell[data-viewport="tablet"]').waitFor()
+    await settleShell(page)
+    const empty = await shots(page, 768)
+    await page.emulateMedia({ colorScheme: 'light' })
+    await empty.getByRole('button', { name: '新建 Agent', exact: true }).click()
+    const tabletForm = page.getByRole('form', { name: '新建 Agent' })
+    await tabletForm.waitFor()
+    await tabletForm.getByRole('button', { name: '选择模板', exact: true }).click()
+    await page.getByRole('dialog', { name: '从场景模板开始', exact: true }).waitFor()
+    await page.screenshot({ path: `${OUT}/template-gallery-popover-768-light.png`, animations: 'disabled' })
+    await context.close()
+
+    const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, reducedMotion: 'reduce' })
+    await stillMotion(phone)
+    const narrow = await phone.newPage()
+    narrow.setDefaultTimeout(15_000)
+    await fullScopeBrowser(narrow, host, owner, '我的 Agent 空 390')
+    await narrow.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '我的 Agent', exact: true }).click()
+    const narrowEmpty = await shots(narrow, 390)
+    await narrow.emulateMedia({ colorScheme: 'light' })
+    await narrowEmpty.getByRole('button', { name: '新建 Agent', exact: true }).click()
+    const phoneForm = narrow.getByRole('form', { name: '新建 Agent' })
+    await phoneForm.waitFor()
+    await phoneForm.getByRole('button', { name: '选择模板', exact: true }).click()
+    await narrow.getByRole('dialog', { name: '从场景模板开始', exact: true }).waitFor()
+    await narrow.screenshot({ path: `${OUT}/template-gallery-sheet-390-light.png`, animations: 'disabled' })
+    await narrow.emulateMedia({ colorScheme: 'dark' })
+    await narrow.screenshot({ path: `${OUT}/template-gallery-sheet-390-dark.png`, animations: 'disabled' })
+    await phone.close()
+    expect((await owner.json<CustomAgentList>('custom-agents')).agents).toEqual([])
+  } finally {
+    await browser.close()
+    await host.close()
+  }
+})
+
+it('creates an Agent from a template with core capabilities and navigates its Per-Agent Home across desktop, tablet, and phone', async () => {
+  await mkdir(OUT, { recursive: true })
+  const host = await startTestHost({ plugins: [fixture] })
+  const browser = await chromium.launch(browserLaunchOptions())
+  try {
+    const owner = await host.enroll({ listener: 'unix' })
+    await owner.json('team-presets', {
+      method: 'POST',
+      body: {
+        requestId: randomUUID(),
+        name: '双角色攻坚',
+        description: '架构先行与实现验证',
+        splitWay: 'manual',
+        notesShared: true,
+        roles: [
+          { id: 'rol_arch00000001', name: '架构', duty: '梳理模块接口', harnessId: 'standard', owns: ['src/core'] },
+          { id: 'rol_impl00000002', name: '实现', duty: '编写代码与测试', harnessId: 'standard', owns: ['src/app'] },
+        ],
+      },
+    })
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' })
+    await stillMotion(context)
+    const page = await context.newPage()
+    page.setDefaultTimeout(15_000)
+    await fullScopeBrowser(page, host, owner, '模板与主页')
+    await place(page, '我的 Agent').click()
+
+    // Start from the empty state by clicking the 「研发统筹」 scenario pill directly into the single-screen creation form.
+    const templateCard = page.locator('[data-onboard-template="chief"]').filter({ visible: true })
+    await templateCard.waitFor()
+    await templateCard.click()
+    const form = page.getByRole('form', { name: '新建 Agent' })
+    const builtinCard = page.getByRole('list', { name: '候选' }).getByRole('button', { name: 'Latch 内置', exact: true })
+    await builtinCard.waitFor()
+    expect(await builtinCard.getAttribute('aria-pressed')).toBe('true')
+    await expect.poll(() => form.getByLabel('名字').inputValue()).toBe('研发统筹')
+    await form.getByText('已套用：研发统筹', { exact: true }).waitFor()
+    await form.getByText('默认已开启', { exact: true }).waitFor()
+    await page.screenshot({ path: `${OUT}/template-create-1440-light.png`, animations: 'disabled' })
+    await page.emulateMedia({ colorScheme: 'dark' })
+    await page.screenshot({ path: `${OUT}/template-create-1440-dark.png`, animations: 'disabled' })
+    await page.emulateMedia({ colorScheme: 'light' })
+    // Open the progressive template gallery popover to inspect master-detail preview without pushing the form down.
+    await form.getByRole('button', { name: '换模板', exact: true }).click()
+    const gallery = page.getByRole('dialog', { name: '从场景模板开始', exact: true })
+    await gallery.waitFor()
+    await gallery.locator('[data-template-id="pr-review"]').hover()
+    await gallery.getByText('指令预览', { exact: true }).waitFor()
+    await page.screenshot({ path: `${OUT}/template-gallery-popover-1440-light.png`, animations: 'disabled' })
+    await page.emulateMedia({ colorScheme: 'dark' })
+    await page.screenshot({ path: `${OUT}/template-gallery-popover-1440-dark.png`, animations: 'disabled' })
+    await page.emulateMedia({ colorScheme: 'light' })
+    await page.keyboard.press('Escape')
+    await gallery.waitFor({ state: 'hidden' })
+    await form.getByRole('button', { name: '更多', exact: true }).click()
+    await form.getByRole('switch', { name: '允许派出代码会话' }).waitFor()
+    expect(await form.getByRole('switch', { name: '允许派出代码会话' }).getAttribute('aria-checked')).toBe('true')
+    await form.getByRole('button', { name: '创建', exact: true }).click()
+
+    // Opens directly into empty chat with active capability pills, saved TeamPreset quick-dispatch pill, and tailored starters.
+    await page.getByRole('textbox', { name: '给研发统筹发消息', exact: true }).waitFor()
+    const created = (await owner.json<CustomAgentList>('custom-agents')).agents[0]!
+    expect(created).toMatchObject({ name: '研发统筹', canDispatchCode: true, canSearchWeb: true, canUseGitHub: true })
+    await page.locator('[data-opening^="preset:"]').first().waitFor()
+    await page.screenshot({ path: `${OUT}/template-chat-1440-light.png`, animations: 'disabled' })
+
+    // Switch to Per-Agent Home via the header segmented control.
+    const viewSwitch = page.getByRole('radiogroup', { name: '视图切换', exact: true }).filter({ visible: true })
+    await viewSwitch.getByRole('radio', { name: '主页', exact: true }).click()
+    const workbench = page.locator('[data-agent-workbench]')
+    await workbench.waitFor()
+    await workbench.getByText('代码派发', { exact: true }).waitFor()
+    await noHorizontalOverflow(page)
+    for (const [width, height, colorScheme] of [
+      [1440, 900, 'light'],
+      [1440, 900, 'dark'],
+      [820, 1024, 'light'],
+      [390, 844, 'light'],
+      [390, 844, 'dark'],
+    ] as const) {
+      await page.setViewportSize({ width, height })
+      await page.emulateMedia({ colorScheme })
+      await noHorizontalOverflow(page)
+      // Verify workbench cards stay strictly inside the viewport (no inner scroll clipping).
+      const overflow = await workbench.evaluate((root, vw) => {
+        const cards = [...root.querySelectorAll('.agent-wb-hero, .agent-wb-card, .agent-wb-empty')]
+        return cards.some(card => card.getBoundingClientRect().right > vw + 1)
+      }, width)
+      expect(overflow).toBe(false)
+      await page.screenshot({ path: `${OUT}/agent-workbench-${width}-${colorScheme}.png`, animations: 'disabled' })
+    }
+    // On phone width, the header uses a compact toggle button to return to chat without crowding the name.
+    await page.locator('.topbar').getByRole('button', { name: '对话', exact: true }).click()
+    await page.getByRole('textbox', { name: '给研发统筹发消息', exact: true }).waitFor()
+    await page.locator('.topbar').getByRole('button', { name: '主页', exact: true }).click()
+    await workbench.waitFor()
+    await context.close()
+  } finally {
     await browser.close()
     await host.close()
   }

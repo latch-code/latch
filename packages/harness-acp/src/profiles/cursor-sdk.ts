@@ -27,9 +27,17 @@ export const cursorSdkProfile: HarnessProfile = {
     expectedMode: 'read-only',
     modeLadder: CURSOR_SDK_MODES,
     modeTiers: {
-      'read-only': { tier: 'plan', name: '只读', line: '只给读取与搜索工具；没有命令、写入、子 Agent 与 MCP。' },
-      sandbox: { tier: 'rule', name: '沙箱', line: '命令在 Cursor 沙箱里运行，写入限工作目录与临时目录，默认不联网；不问你。' },
-      full: { tier: 'never', name: '完全访问', line: '不加沙箱，所有工具不问你。' },
+      'read-only': {
+        tier: 'plan',
+        line: '只给读取与搜索工具；没有命令、写入、子 Agent 与 MCP。',
+        sets: 'tools: read, grep, glob, ls',
+      },
+      sandbox: {
+        tier: 'rule',
+        line: '命令在 Cursor 沙箱里运行，写入限工作目录与临时目录，默认不联网；不问你。',
+        sets: 'sandboxOptions.enabled: true',
+      },
+      full: { tier: 'never', line: '不加沙箱，所有工具不问你。', sets: 'sandboxOptions.enabled: false' },
     },
     readback: 'mode',
     notes: [

@@ -306,13 +306,14 @@ for (const variant of variants)
           await capture(page, join(output, 'schedule-pending-1440-light.png'))
           await scheduleRow.getByRole('button', { name: '打开', exact: true }).click()
           const form = page.getByRole('form', { name: '新建定时任务', exact: true })
-          await form.getByRole('button', { name: '保存为关闭', exact: true }).waitFor()
+          // An ACP Harness is L3, within the default unattended ceiling: the person's save creates it switched on.
+          await form.getByRole('button', { name: '创建', exact: true }).waitFor()
           expect((await owner.json<AutomationList>('automations')).automations).toEqual([])
           await captureWidths(page, output, 'schedule-open')
-          await form.getByRole('button', { name: '保存为关闭', exact: true }).click()
+          await form.getByRole('button', { name: '创建', exact: true }).click()
           await expect.poll(async () => (await owner.json<AutomationList>('automations')).automations.length).toBe(1)
           const saved = (await owner.json<AutomationList>('automations')).automations[0]!
-          expect(saved).toMatchObject({ name: SCHEDULE, customAgentId: agent.id, enabled: false })
+          expect(saved).toMatchObject({ name: SCHEDULE, customAgentId: agent.id, enabled: true })
           await expect
             .poll(async () => (await proposals()).proposals.find(item => item.id === schedule.id))
             .toMatchObject({ state: 'saved', automationId: saved.id })

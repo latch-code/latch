@@ -9,16 +9,9 @@ import { deviceAccess } from '../core/permissions.ts'
 import { computerLabel } from '../core/securityCopy.ts'
 import { currentShell } from '../core/shell.ts'
 import { keepAwakeLine, loginItemNote, useShellLifecycle } from '../core/shellLifecycle.ts'
-import {
-  backdropLevel,
-  setPreference,
-  usePreferences,
-  type FollowUpDefault,
-  type SendKey,
-  type ThemePreference,
-  type WorkDisplay,
-} from '../preferences.ts'
-import { SettingsGroup, SettingsRow } from './common.tsx'
+import { backdropLevel, setPreference, usePreferences, type FollowUpDefault, type SendKey, type ThemePreference } from '../preferences.ts'
+import { SettingsFold, SettingsGroup, SettingsRow } from './common.tsx'
+import { SETTINGS_COPY } from './settings.copy.ts'
 import { NotificationSettings } from './NotificationSettings.tsx'
 import { chooseEditor, useEditors } from '../components/OpenInEditor.tsx'
 import { PromptTemplatesSettings } from './PromptTemplatesSettings.tsx'
@@ -33,6 +26,7 @@ import {
   PaletteTiles,
 } from './AppearanceTiles.tsx'
 import { CliSettings } from './CliSettings.tsx'
+import { requestOnboarding } from '../onboarding/gate.ts'
 
 const COPY = defineCopy(
   {
@@ -41,8 +35,7 @@ const COPY = defineCopy(
     backdrop: '背景效果',
     density: '密度',
     motion: '动效',
-    onlyHere: '仅此设备',
-    use: '使用',
+    look: '材质、背景与动效',
     language: '界面语言',
     system: '跟随系统',
     chinese: '简体中文',
@@ -54,16 +47,14 @@ const COPY = defineCopy(
     enter: '⏎ 发送',
     commandEnter: '⌘⏎ 发送',
     controlEnter: 'Ctrl ⏎ 发送',
-    work: '工作过程',
-    showAll: '全部显示',
-    failures: '只留失败',
-    fold: '收起',
     autoOpen: '新文档生成后自动打开',
     name: '名称',
     editor: '编辑器',
     editorFailed: '没有保存编辑器，请重试',
     login: '登录时打开 Latch',
     awake: '有任务时保持 Mac 唤醒',
+    onboarding: '首次引导',
+    reopen: '重新查看引导',
   },
   {
     appearance: 'Theme',
@@ -71,8 +62,7 @@ const COPY = defineCopy(
     backdrop: 'Background effects',
     density: 'Density',
     motion: 'Motion',
-    onlyHere: 'This device only',
-    use: 'General',
+    look: 'Material, background and motion',
     language: 'Display language',
     system: 'System',
     chinese: '简体中文',
@@ -84,22 +74,20 @@ const COPY = defineCopy(
     enter: '⏎ Send',
     commandEnter: '⌘⏎ Send',
     controlEnter: 'Ctrl ⏎ Send',
-    work: 'Work details',
-    showAll: 'Show all',
-    failures: 'Failures',
-    fold: 'Collapsed',
     autoOpen: 'Open new documents automatically',
     name: 'Name',
     editor: 'Editor',
     editorFailed: 'Could not save the editor. Try again.',
     login: 'Open Latch at login',
     awake: 'Keep Mac awake during tasks',
+    onboarding: 'First-run guide',
+    reopen: 'View guide again',
   },
 )
 const THEMES: readonly ThemePreference[] = ['system', 'light', 'dark']
 
 /** The three looks as small windows; the tile itself is the choice. Arrows move between them, as a radio group does. */
-function ThemeTiles({ value, onValueChange }: { value: ThemePreference; onValueChange: (value: ThemePreference) => void }) {
+export function ThemeTiles({ value, onValueChange }: { value: ThemePreference; onValueChange: (value: ThemePreference) => void }) {
   return (
     <div
       className="theme-tiles"
@@ -163,7 +151,7 @@ function ThisMac({ hostName, local }: { hostName: string; local: boolean }) {
   const editors = useEditors()
   const chosenEditor = editors?.editors.find(editor => editor.id === editors.chosen)
   return (
-    <SettingsGroup title={computerLabel(local, hostName)}>
+    <SettingsGroup title={computerLabel(local, hostName)} anchor="computer">
       <SettingsRow title={COPY.name} trailing={<span className="settings-row-value">{hostName || computerLabel(true)}</span>} />
       {local && editors && editors.editors.length > 0 && (
         <SettingsRow
@@ -236,7 +224,8 @@ export function GeneralSettings({ snapshot, admin, onChanged }: { snapshot: AppS
   const usage = !phone
   return (
     <>
-      <SettingsGroup title={COPY.use}>
+      {/* The page's name is the group's: only where it is kept says anything. */}
+      <SettingsGroup meta={SETTINGS_COPY.onlyHere}>
         <SettingsRow
           title={COPY.language}
           trailing={
@@ -275,7 +264,7 @@ export function GeneralSettings({ snapshot, admin, onChanged }: { snapshot: AppS
         )}
         <SettingsRow
           title={DICTATION_SETTINGS_COPY.language}
-          description={dictationMicrophoneNote()}
+          tip={dictationMicrophoneNote()}
           trailing={
             <SegmentedControl<DictationLanguage>
               label={DICTATION_SETTINGS_COPY.language}
@@ -299,25 +288,6 @@ export function GeneralSettings({ snapshot, admin, onChanged }: { snapshot: AppS
             />
           }
         />
-        {/* What the conversation shows of a turn's work, on this device. Approvals, questions and failures show at every level. */}
-        <SettingsRow
-          title={COPY.work}
-          trailing={
-            <SegmentedControl<WorkDisplay>
-              className="work-details-choice"
-              label={COPY.work}
-              value={preferences.workDisplay}
-              options={[
-                { value: 'all', label: COPY.showAll },
-                { value: 'failures', label: COPY.failures },
-                { value: 'folded', label: COPY.fold },
-              ]}
-              onValueChange={value => {
-                setPreference('workDisplay', value)
-              }}
-            />
-          }
-        />
         {usage && snapshot.catalog?.features?.filePreview && (
           <SwitchRow
             className="settings-row"
@@ -326,8 +296,18 @@ export function GeneralSettings({ snapshot, admin, onChanged }: { snapshot: AppS
             onCheckedChange={enabled => setPreference('autoOpenDocuments', enabled)}
           />
         )}
+        {admin && (
+          <SettingsRow
+            title={COPY.onboarding}
+            trailing={
+              <Button size="sm" onClick={requestOnboarding}>
+                {COPY.reopen}
+              </Button>
+            }
+          />
+        )}
       </SettingsGroup>
-      {(usage || Boolean(currentShell()?.notifications)) && <NotificationSettings deviceId={snapshot.device.id} />}
+      <NotificationSettings deviceId={snapshot.device.id} />
       <ThisMac hostName={snapshot.hostName} local={deviceAccess(snapshot, currentShell()).local} />
       {admin && snapshot.catalog?.features?.promptTemplates && <PromptTemplatesSettings snapshot={snapshot} onChanged={onChanged} />}
     </>
@@ -341,7 +321,7 @@ export function AppearanceSettings({ snapshot, admin, onChanged }: { snapshot: A
   const writer = useContext(CustomizationActionsContext)
   return (
     <>
-      <SettingsGroup title={COPY.appearance} bare>
+      <SettingsGroup title={COPY.appearance} anchor="theme" meta={SETTINGS_COPY.onlyHere} bare>
         <ThemeTiles
           value={preferences.theme}
           onValueChange={value => {
@@ -350,44 +330,38 @@ export function AppearanceSettings({ snapshot, admin, onChanged }: { snapshot: A
         />
         <PaletteTiles value={preferences.palette} onValueChange={value => setPreference('palette', value)} />
         <AccentTiles value={preferences.accent} onValueChange={value => setPreference('accent', value)} />
-        <FloatingMaterialChoice value={preferences.floatingMaterial} onValueChange={value => setPreference('floatingMaterial', value)} />
-        <div className="layout-choice-head">
-          <span>{COPY.backdrop}</span>
-          <span>{COPY.onlyHere}</span>
-        </div>
-        <BackdropStyleTiles
-          value={preferences.backdropStyle}
-          onValueChange={value => {
-            setPreference('backdropStyle', value)
-          }}
-        />
-        <BackdropTiles
-          kind={preferences.backdropStyle}
-          value={backdropLevel(preferences, phone)}
-          onValueChange={value => {
-            setPreference('backdrop', value)
-          }}
-        />
-        <div className="layout-choice-head">
-          <span>{COPY.density}</span>
-          <span>{COPY.onlyHere}</span>
-        </div>
+        <div className="layout-choice-head">{COPY.density}</div>
         <DensityTiles
           value={preferences.density}
           onValueChange={value => {
             setPreference('density', value)
           }}
         />
-        <div className="layout-choice-head">
-          <span>{COPY.motion}</span>
-          <span>{COPY.onlyHere}</span>
-        </div>
-        <MotionChoice
-          value={preferences.motion}
-          onValueChange={value => {
-            setPreference('motion', value)
-          }}
-        />
+        {/* What is changed less often stays folded, named by what it holds. */}
+        <SettingsFold label={COPY.look} anchor="look">
+          <FloatingMaterialChoice value={preferences.floatingMaterial} onValueChange={value => setPreference('floatingMaterial', value)} />
+          <div className="layout-choice-head">{COPY.backdrop}</div>
+          <BackdropStyleTiles
+            value={preferences.backdropStyle}
+            onValueChange={value => {
+              setPreference('backdropStyle', value)
+            }}
+          />
+          <BackdropTiles
+            kind={preferences.backdropStyle}
+            value={backdropLevel(preferences, phone)}
+            onValueChange={value => {
+              setPreference('backdrop', value)
+            }}
+          />
+          <div className="layout-choice-head">{COPY.motion}</div>
+          <MotionChoice
+            value={preferences.motion}
+            onValueChange={value => {
+              setPreference('motion', value)
+            }}
+          />
+        </SettingsFold>
       </SettingsGroup>
       {snapshot.catalog?.features?.customization && (admin || writer.pending) && (
         <CustomizationSettings admin={admin} writer={writer} onChanged={onChanged} />

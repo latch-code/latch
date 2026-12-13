@@ -8,8 +8,14 @@ struct AgentsTabView: View {
     private var selection: Binding<String?> {
         Binding(get: { model.agentPath.first }, set: { model.agentPath = $0.map { [$0] } ?? [] })
     }
-    private var activeComputer: UUID? {
-        model.tab == .agents && model.connected && model.snapshot["catalog"]["features"]["customAgents"].bool ? model.generation : nil
+    private struct ActiveComputerKey: Equatable {
+        let host: UUID
+        let transport: NativeTransportEpoch?
+    }
+    private var activeComputer: ActiveComputerKey? {
+        guard model.tab == .agents, model.connected, model.transportReady,
+              model.snapshot["catalog"]["features"]["customAgents"].bool else { return nil }
+        return ActiveComputerKey(host: model.generation, transport: model.installedTransport)
     }
     var body: some View {
         NavigationSplitView(preferredCompactColumn: $column) {
@@ -19,9 +25,11 @@ struct AgentsTabView: View {
             if let id = model.agentPath.first {
                 NavigationStack { AgentChat(id: id) }.id([model.generation.uuidString, id])
             }
-            else {
-                ContentUnavailableView("选择 Agent", systemImage: "person.crop.circle")
-                    .frame(maxWidth: .infinity, maxHeight: .infinity).background(PhoneTheme.canvas)
+            // Only a list with Agents in it asks for a choice; a list showing its own state leaves the detail empty.
+            else if model.agentAccess == .ready && !PhoneAgents.entries(model.snapshot, windowOpen: model.verifiedUntil != nil).isEmpty {
+                PhoneStateView(title: "选择 Agent", symbol: "person.crop.circle").background(PhoneTheme.canvas)
+            } else {
+                PhoneTheme.canvas.ignoresSafeArea()
             }
         }
         .onChange(of: model.agentPath.first, initial: true) { _, id in column = id == nil ? .sidebar : .detail }
@@ -50,32 +58,18 @@ struct HintButton: View {
     }
 }
 
-struct BuiltInMark: View {
-    var body: some View {
-        Text("内置").font(.system(size: 11, weight: .medium)).foregroundStyle(PhoneTheme.muted)
-            .padding(.horizontal, 6).padding(.vertical, 2).overlay(Capsule().stroke(PhoneTheme.lineStrong))
-    }
-}
-
 /** A smaller data scope: what is locked, with the fine print behind ⓘ. Never an empty list. */
 struct LockedAgents: View {
     var body: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "lock").font(.system(size: 13)).foregroundStyle(PhoneTheme.muted)
-            Text("这台设备看不到 Agent").font(PhoneTheme.body).foregroundStyle(PhoneTheme.ink2)
-            HintButton(label: "为什么看不到", text: "Agent 的指令、记忆和会话只对能读取全部数据的设备开放。在这台 Mac 的 设置 › 设备 里为这台设备打开「可以看项目文件」后可见。")
-        }.frame(maxWidth: .infinity).padding(.top, 48)
+        PhoneStateView(title: "这台设备看不到 Agent", symbol: "lock",
+            hint: "Agent 的指令、记忆和会话只对能读取全部数据的设备开放。在这台 Mac 的 设置 › 设备 里为这台设备打开「可以看项目文件」后可见。")
     }
 }
 
 /** The Host confirms an earlier write and leaves Agents out until it knows. */
 struct ConfirmingAgents: View {
     var body: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "clock").font(.system(size: 13))
-            Text("正在确认上一项修改").font(PhoneTheme.body)
-            HintButton(label: "正在确认", text: "结果确认前不能读取或修改 Agent，Mac 会自己重试。")
-        }.foregroundStyle(PhoneTheme.amber).frame(maxWidth: .infinity).padding(.top, 48)
+        PhoneStateView(title: "正在确认上一项修改", symbol: "clock", hint: "结果确认前不能读取或修改 Agent，Mac 会自己重试。")
     }
 }
 
@@ -95,17 +89,22 @@ private struct AgentList: View {
     @EnvironmentObject private var model: PhoneModel
     @Binding var selection: String?
     @State private var creating = false
+    @State private var reply: PhoneSourceReply.Target?
+    @State private var larkInbox: (host: UUID, window: UUID, response: NativeJSON)?
     var body: some View {
         let access = model.agentAccess
         let entries = PhoneAgents.entries(model.snapshot, windowOpen: model.verifiedUntil != nil)
+        let readsInbox = access == .ready && model.tab == .agents && model.connected && model.hasContentWindow
+            && model.snapshot["catalog"]["features"]["larkConversations"].bool && !model.snapshot["pluginTopics"].array.isEmpty
+        let inboxKeys = readsInbox ? model.snapshot["pluginTopics"].array.flatMap { [$0["sessionId"].string ?? "", $0["receivedAt"].string ?? ""] } : []
+        let delegated = access == .ready ? model.delegatedAttention() : []
+        let replies = access == .ready ? PhoneSourceReply.attention(model.snapshot) : []
+        // A list with nothing in it draws its state in the middle of the page, not as a row under the title.
+        let bare = access != .ready || (entries.isEmpty && delegated.isEmpty && model.createdHelper == nil)
         List(selection: $selection) {
-            if !model.connected && (model.offline || model.hostNotice != nil) { CodeConnectionRow() }
+            if !model.connected && (model.hostNotice != nil || (model.offline && !bare)) { CodeConnectionRow() }
             switch access {
-            case .loading: LoadingAgents().plainAgentRow()
-            case .locked: LockedAgents().plainAgentRow()
-            case .confirming: ConfirmingAgents().plainAgentRow()
-            case .closed: ClosedAgents().plainAgentRow()
-            case .hidden: EmptyView()
+            case .loading, .locked, .confirming, .closed, .hidden: EmptyView()
             case .ready:
                 if let receipt = model.createdHelper {
                     if entries.contains(where: { $0.id == receipt.id }) {
@@ -121,40 +120,53 @@ private struct AgentList: View {
                         }.plainAgentRow()
                     }
                 }
-                if let general = entries.first(where: \.general) {
-                    AgentRow(entry: general, selected: general.id == selection)
-                        .padding(16)
-                        .background(selection == general.id ? PhoneTheme.selectedRow : PhoneTheme.bubble, in: RoundedRectangle(cornerRadius: 18))
-                        .tag(general.id)
-                        .listRowInsets(EdgeInsets(top: 10, leading: 20, bottom: 20, trailing: 20))
-                        .listRowSeparator(.hidden).listRowBackground(Color.clear)
+                if !delegated.isEmpty || !replies.isEmpty {
+                    Section {
+                        ForEach(replies) { item in
+                            Button { reply = item.target } label: {
+                                PhoneNavigationLabel { Text("审阅回复 · " + PhoneConversation.visible(PhoneAgents.record(model.snapshot, id: item.owner)["name"].string ?? "Agent")) }
+                            }.buttonStyle(.plain).plainAgentRow()
+                        }
+                        ForEach(delegated) { DelegatedTaskRow(task: $0).plainAgentRow() }
+                    } header: {
+                        Text("等你处理").font(.headline).foregroundStyle(PhoneTheme.ink).textCase(nil)
+                    }.listSectionSeparator(.hidden)
                 }
-                let personal = entries.filter { !$0.general }
-                Section {
-                    ForEach(personal) { entry in
-                        AgentRow(entry: entry, selected: entry.id == selection).tag(entry.id)
-                            .listRowInsets(EdgeInsets(top: 14, leading: 20, bottom: 14, trailing: 20))
-                            .listRowBackground(entry.id == selection ? PhoneTheme.selectedRow : Color.clear)
-                            .listRowSeparatorTint(PhoneTheme.line)
+                let shownLarkInbox: NativeJSON? = {
+                    if let larkInbox, larkInbox.host == model.generation, larkInbox.window == model.privateSnapshot.epoch {
+                        return larkInbox.response
                     }
-                    if personal.isEmpty && model.canRun {
-                        Button { creating = true } label: {
-                            Label("创建第一个 Agent", systemImage: "plus.circle").font(.subheadline.weight(.medium))
-                                .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
-                        }.foregroundStyle(PhoneTheme.ink).plainAgentRow()
-                    }
-                } header: {
-                    HStack(spacing: 8) {
-                        Text("个人 Agent").font(.headline).foregroundStyle(PhoneTheme.ink)
-                        if !personal.isEmpty { Text("\(personal.count)").font(.subheadline.monospacedDigit()).foregroundStyle(PhoneTheme.muted) }
-                    }.textCase(nil).accessibilityElement(children: .combine)
-                }.listSectionSeparator(.hidden)
+                    return model.cachedAgentPart("/link/api/lark-conversations")
+                }()
+                if readsInbox, let shownLarkInbox {
+                    LarkConversationList(topics: PhoneSourceReply.conversations(shownLarkInbox, snapshot: model.snapshot))
+                }
+                if entries.isEmpty && !bare { NoAgents(creating: $creating, fill: false).plainAgentRow() }
+                ForEach(entries) { entry in
+                    AgentRow(entry: entry, selected: entry.id == selection).tag(entry.id)
+                        .tint(PhoneTheme.ink)
+                        .listRowInsets(EdgeInsets(top: 14, leading: 20, bottom: 14, trailing: 20))
+                        .listRowBackground(entry.id == selection ? PhoneTheme.selectedRow : Color.clear)
+                        .listRowSeparatorTint(PhoneTheme.line)
+                }
             }
         }
         .listStyle(.plain)
         .tint(PhoneTheme.selectedRow)
         .scrollContentBackground(.hidden)
         .background(PhoneTheme.canvas)
+        .overlay {
+            if bare {
+                switch access {
+                case .loading: LoadingAgents()
+                case .locked: LockedAgents()
+                case .confirming: ConfirmingAgents()
+                case .closed: ClosedAgents()
+                case .hidden: if !model.connected { AgentsAway() }
+                case .ready: NoAgents(creating: $creating, fill: true)
+                }
+            }
+        }
         .navigationTitle("我的 Agent")
         .navigationBarTitleDisplayMode(.large)
         .toolbar {
@@ -168,9 +180,24 @@ private struct AgentList: View {
             HelperCreateSheet { id in creating = false; selection = id; model.createdHelper = nil }.presentationCornerRadius(28)
         }
         #if LATCH_SCREENS
-        .onAppear { if ScreensStage.scene == "agent-create" { creating = true } }
+        .onAppear {
+            if ScreensStage.scene == "agent-create" { creating = true }
+            if ScreensStage.scene == "agent-source-reply" { reply = replies.first?.target }
+        }
         #endif
-        .onChange(of: model.privateSnapshot.epoch) { _, _ in creating = false }
+        .sheet(item: $reply) { SourceReplySheet(target: $0) }
+        .onChange(of: model.privateSnapshot.epoch) { _, _ in creating = false; reply = nil; larkInbox = nil }
+        .task(id: [String(readsInbox), model.generation.uuidString, model.privateSnapshot.epoch.uuidString,
+                   model.snapshot["sourceReplyRevision"].string ?? ""] + inboxKeys) {
+            guard readsInbox else { larkInbox = nil; return }
+            let generation = model.generation, window = model.privateSnapshot.epoch
+            if larkInbox == nil, let cached = model.cachedAgentPart("/link/api/lark-conversations") {
+                larkInbox = (generation, window, cached)
+            }
+            let next = await model.readAgentPart("/link/api/lark-conversations")
+            guard !Task.isCancelled, generation == model.generation, model.privateSnapshot.accepts(window) else { return }
+            if case let .ready(value) = next { larkInbox = (generation, window, value) } else if larkInbox == nil { larkInbox = nil }
+        }
         .refreshable {
             if model.agentAccess == .closed && model.connected { await model.openAgents() }
             else { await model.refreshInbox() }
@@ -178,26 +205,77 @@ private struct AgentList: View {
     }
 }
 
-struct LoadingAgents: View {
+/** Previews are fetched only while the private Agent list is open. */
+private struct LarkConversationList: View {
+    @EnvironmentObject private var model: PhoneModel
+    let topics: [PhoneSourceReply.Conversation]
+    @State private var expanded = false
     var body: some View {
-        HStack(spacing: 10) {
-            ProgressView().controlSize(.small).tint(PhoneTheme.muted).accessibilityHidden(true)
-            Text("正在读取 Agent…").font(PhoneTheme.body).foregroundStyle(PhoneTheme.muted)
-        }.frame(maxWidth: .infinity).padding(.top, 36)
+        if !topics.isEmpty {
+            Section("飞书对话") {
+                ForEach(expanded ? topics : Array(topics.prefix(5))) { topic in
+                    Button {
+                        guard model.hasContentWindow, model.agentAccess == .ready,
+                              PhoneSourceReply.visibleSession(model.snapshot, session: topic.id) else { return }
+                        model.agentPath = [topic.owner]
+                        model.agentTopicToOpen = topic.id
+                    } label: {
+                        PhoneNavigationLabel {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(verbatim: PhoneConversation.visible(topic.title)).lineLimit(1)
+                                Text(verbatim: PhoneConversation.visible(topic.preview)).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.ink2).lineLimit(1)
+                                if topic.status != .available && topic.status != .sent {
+                                    Text(topic.status.words).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.ink2)
+                                }
+                            }
+                        }
+                    }.buttonStyle(.plain).plainAgentRow()
+                }
+                if topics.count > 5 {
+                    Button(expanded ? "收起" : "查看其余 \(topics.count - 5) 个对话") { expanded.toggle() }.plainAgentRow()
+                }
+            }
+        }
     }
 }
 
-/** Outside a content window the list is not sent; one tap opens it. */
+struct LoadingAgents: View {
+    var body: some View { PhoneStateView.loading("正在读取 Agent") }
+}
+
+/** None is built in: people make their own, here when this device may run sessions, otherwise on the Mac. */
+private struct NoAgents: View {
+    @EnvironmentObject private var model: PhoneModel
+    @Binding var creating: Bool
+    let fill: Bool
+    var body: some View {
+        PhoneStateView(title: "还没有 Agent", detail: model.canRun ? nil : "在 Mac 上新建", symbol: "person.crop.circle.badge.plus",
+            action: model.canRun ? ("新建 Agent", { creating = true }) : nil, prominent: true, fill: fill)
+    }
+}
+
+/** The Host has not told this phone about Agents and is out of reach. */
+struct AgentsAway: View {
+    @EnvironmentObject private var model: PhoneModel
+    var body: some View {
+        PhoneStateView(title: "\(model.currentComputerName) 不在线", detail: "连上后可以查看", symbol: "wifi.slash",
+            action: model.offline ? ("重试", { model.retryConnection() }) : nil)
+    }
+}
+
+/** Outside a content window the list is not sent; one tap opens it. A failed read says so and offers the same tap. */
 struct ClosedAgents: View {
     @EnvironmentObject private var model: PhoneModel
     @AppStorage(PhoneFaceID.key) private var faceID = false
     var body: some View {
-        Group {
-            if model.connected {
-                Button(model.hasContentWindow ? "重新读取 Agent" : PhoneUnlock.reopenWords(faceID: faceID)) { Task { await model.openAgents() } }
-                    .buttonStyle(PhoneActionStyle(.secondary))
-            } else { Text("Mac 不在线，连上后可以查看").font(PhoneTheme.body).foregroundStyle(PhoneTheme.muted) }
-        }.frame(maxWidth: .infinity).padding(.top, 48)
+        if !model.connected {
+            AgentsAway()
+        } else if model.agentsReadFailed == model.generation {
+            PhoneStateView(title: "没能读取 Agent", symbol: "exclamationmark.triangle", action: ("重试", { Task { await model.openAgents() } }), tone: .failure)
+        } else {
+            PhoneStateView(title: "Agent 已锁定", symbol: faceID ? "faceid" : "lock",
+                action: (model.hasContentWindow ? "重新读取" : PhoneUnlock.reopenWords(faceID: faceID), { Task { await model.openAgents() } }), prominent: true)
+        }
     }
 }
 
@@ -212,12 +290,11 @@ private struct AgentRow: View {
     let selected: Bool
     var body: some View {
         HStack(alignment: .center, spacing: 14) {
-            AgentFace(avatar: entry.avatar, size: entry.general ? 52 : 46, face: entry.face)
+            AgentFace(avatar: entry.avatar, size: 46, face: entry.face)
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 7) {
-                    Text(PhoneConversation.visible(entry.name)).font(entry.general ? .title3.weight(.semibold) : .headline.weight(selected ? .bold : .semibold))
+                    Text(PhoneConversation.visible(entry.name)).font(.headline.weight(selected ? .bold : .semibold))
                         .foregroundStyle(PhoneTheme.ink).lineLimit(2)
-                    if entry.general { BuiltInMark() }
                 }
                 if !entry.duty.isEmpty {
                     Text(PhoneConversation.visible(entry.duty)).font(.subheadline).foregroundStyle(PhoneTheme.ink2).lineLimit(2)
@@ -291,10 +368,10 @@ struct AgentReadState: View {
     var body: some View {
         Group {
             switch read {
-            case .loading, .ready: ProgressView().controlSize(.small).tint(PhoneTheme.muted)
+            case .loading, .ready: PhoneStateView.loading(fill: false)
             case .locked: LockedAgents()
             case .confirming: ConfirmingAgents()
-            case .offline: Text("Mac 不在线，连上后可以查看").font(PhoneTheme.body).foregroundStyle(PhoneTheme.muted)
+            case .offline: Text("\(model.currentComputerName) 不在线，连上后可以查看").font(PhoneTheme.body).foregroundStyle(PhoneTheme.muted)
             case .closed:
                 Button(PhoneUnlock.reopenWords(faceID: faceID)) { Task { await model.openAgents(); retry() } }
                     .buttonStyle(PhoneActionStyle(.secondary)).disabled(!model.connected || model.verifying)
@@ -500,7 +577,15 @@ struct AutomationRuns: View {
             }
         }
         .navigationTitle(name).navigationBarTitleDisplayMode(.inline)
-        .task(id: reading) { read = .loading; read = await model.readAutomation(id) }
+        .task(id: reading) {
+            if case .ready = read {} else if let cached = model.cachedAgentPart("/link/api/automations/" + id) {
+                read = .ready(cached)
+            } else {
+                read = .loading
+            }
+            let next = await model.readAutomation(id)
+            if next != .loading, !Task.isCancelled { read = next }
+        }
     }
 }
 
@@ -511,13 +596,13 @@ struct AgentSettingsSection: View {
     let general: Bool
     private var catalog: NativeJSON { model.snapshot["catalog"] }
     var body: some View {
-        let agent = general ? detail["general"] : detail["agent"]
+        let agent = detail["agent"]
         VStack(alignment: .leading, spacing: 14) {
             if !general {
                 field("名称") { Text(agent["name"].string ?? "") }
                 if let described = agent["description"].string, !described.isEmpty { field("说明") { Text(described) } }
                 field("Harness · 模型") { Text(PhoneAgents.runsWith(catalog, agent: agent)) }
-                field("默认项目") { Text(PhoneAgents.worksIn(catalog, projectId: agent["defaultProjectId"].string)) }
+                field("工作位置") { Text(PhoneAgents.worksIn(catalog, projectId: agent["defaultProjectId"].string)) }
             }
             field("指令") {
                 let text = agent["instructions"].string ?? ""
@@ -525,7 +610,7 @@ struct AgentSettingsSection: View {
             }
             field("技能") { Text(PhoneAgents.skillWords(catalog, skills: agent["skills"])) }
             if !general { field("可以使用") { Text(PhoneAgents.toolWords(agent["tools"])) } }
-            NotYet(text: general ? "修改通用指令" : "修改名字、职责与指令")
+            NotYet(text: general ? "修改指令" : "修改名字、职责与指令")
         }
     }
     private func field<Value: View>(_ label: String, @ViewBuilder value: () -> Value) -> some View {

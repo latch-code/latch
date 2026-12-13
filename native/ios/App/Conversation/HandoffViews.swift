@@ -1,6 +1,30 @@
 import LatchNativeCore
 import SwiftUI
 
+struct DelegatedTaskRow: View {
+    @EnvironmentObject private var model: PhoneModel
+    let task: PhoneDelegatedTask
+    var sourceId: String? = nil
+
+    var body: some View {
+        Button {
+            Task { await model.openDelegatedTask(task, sourceId: sourceId) }
+        } label: {
+            PhoneNavigationLabel {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(PhoneConversation.visible(task.title)).font(.subheadline.weight(.medium)).foregroundStyle(PhoneTheme.ink)
+                    Text(PhoneConversation.visible(task.ownerName) + "派出的代码会话").font(.caption).foregroundStyle(PhoneTheme.muted)
+                    Text(task.action).font(.caption.weight(.medium)).foregroundStyle(PhoneTheme.amber)
+                }.padding(.vertical, 4)
+            }
+        }
+        .buttonStyle(.plain)
+        .disabled(!model.connected)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("handoff.attention." + task.id)
+    }
+}
+
 /** 交回的结果 in the source's timeline: drawn from the record, not a message. */
 struct ReturnedResultCard: View {
     @EnvironmentObject private var model: PhoneModel
@@ -8,9 +32,9 @@ struct ReturnedResultCard: View {
     let sessionId: String
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Label("交回的结果", systemImage: "arrow.uturn.backward").font(.system(size: 13, weight: .medium)).foregroundStyle(PhoneTheme.ink2)
+            Label("交回的结果", systemImage: "arrow.uturn.backward").font(.footnote.weight(.medium)).foregroundStyle(PhoneTheme.ink2)
             if result.removed { Text("内容已随会话删除").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
-            else if let summary = result.summary { Text(PhoneConversation.visible(summary)).font(.system(size: 14)).foregroundStyle(PhoneTheme.ink).lineLimit(12) }
+            else if let summary = result.summary { Text(PhoneConversation.visible(summary)).foregroundStyle(PhoneTheme.ink).lineLimit(12).scaledFont(14) }
             else { Text("无权查看").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
             ForEach(Array(result.evidence.enumerated()), id: \.offset) { _, item in
                 Label(PhoneConversation.visible(item), systemImage: "paperclip").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).lineLimit(1)
@@ -133,11 +157,11 @@ struct HandoffSheet: View {
                     }
                 }
                 Section {
-                    Picker("回传", selection: $scope) { ForEach(PhoneHandoffs.scopes, id: \.value) { Text($0.label).tag($0.value) } }.pickerStyle(.segmented)
-                } header: { HStack { Text("回传"); InfoHint(text: PhoneHandoffs.scopeFacts[scope] ?? "") } }
+                    Picker("交回", selection: $scope) { ForEach(PhoneHandoffs.scopes, id: \.value) { Text($0.label).tag($0.value) } }.pickerStyle(.segmented)
+                } header: { HStack { Text("交回"); InfoHint(text: PhoneHandoffs.scopeFacts[scope] ?? "") } }
                 if let failure { Text(failure).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber) }
             }
-            .navigationTitle("交给代码任务").navigationBarTitleDisplayMode(.inline)
+            .navigationTitle("交给代码会话").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {

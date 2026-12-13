@@ -458,6 +458,86 @@ describe('isolated document renderers', () => {
     expect(await page.locator('iframe').count()).toBe(0)
     expect(await page.locator('.message-content').textContent()).toContain('securityLevel')
   })
+  it('draws a ```svg fence through the same frame and keeps anything active, external or oversized as code', async () => {
+    const external: string[] = []
+    page.on('request', request => {
+      if (!request.url().startsWith(origin) && !request.url().startsWith('blob:') && !request.url().startsWith('data:'))
+        external.push(request.url())
+    })
+    const root = '<svg viewBox="0 0 320 120" width="320">'
+    const fence = (body: string, head = root) => `前文\n\n\`\`\`svg\n${head}${body}</svg>\n\`\`\``
+    // Written as models write it: an XML declaration, a comment, no namespace, editor metadata, a filter and an animation.
+    await page.evaluate(
+      text => window.startRichPreview(text),
+      `前文\n\n\`\`\`svg\n<?xml version="1.0"?>\n<!-- 两步 -->\n${root}<title>读 &amp; 写 -> 两步</title><metadata>x</metadata><defs><filter id="f"><feGaussianBlur stdDeviation="2"/></filter></defs><rect width="120" height="48" rx="8" fill="var(--latch-surface)" stroke="currentColor" filter="url(#f)" data-x="1"><animate attributeName="x" to="40" dur="1s"/></rect><text x="60" y="28" text-anchor="middle" fill="var(--latch-text)">读 -&gt; 写 &lt;</text></svg>\n\`\`\``,
+    )
+    const image = page.getByRole('img', { name: '读 & 写 -> 两步', exact: true })
+    await image.waitFor()
+    expect(await image.getAttribute('src')).toMatch(/^blob:/u)
+    expect(await image.evaluate((element: HTMLImageElement) => [element.naturalWidth, element.naturalHeight])).toEqual([320, 120])
+    expect(await page.locator('.message-content :is(svg:not(button .ui-icon), foreignObject)').count()).toBe(0)
+    const drawn = () => image.evaluate(async (element: HTMLImageElement) => (await fetch(element.src)).text())
+    const light = await drawn()
+    expect(light).toContain('#f3f3f6')
+    expect(light).toContain('stroke="#17171a"')
+    expect(light).not.toMatch(/var\(|currentColor|metadata|filter|animate|data-x|<!--|<\?/u)
+    await page.evaluate(() => {
+      document.documentElement.dataset.theme = 'dark'
+    })
+    await expect.poll(drawn).toContain('#ececef')
+    await page.evaluate(() => {
+      document.documentElement.dataset.theme = 'light'
+    })
+    await page.getByRole('button', { name: '图表操作', exact: true }).click()
+    const [download] = await Promise.all([
+      page.waitForEvent('download'),
+      page.getByRole('menuitem', { name: '下载图像', exact: true }).click(),
+    ])
+    expect(download.suggestedFilename()).toBe('drawing.svg')
+    // A huge size is drawn at most 4096 pixels on its longer side, at its own shape.
+    await page.evaluate(text => window.startRichPreview(text), fence('<rect width="10" height="10"/>', '<svg viewBox="0 0 100000 50000">'))
+    const big = page.getByRole('img', { name: 'SVG 图', exact: true })
+    await big.waitFor()
+    expect(await big.evaluate((element: HTMLImageElement) => [element.naturalWidth, element.naturalHeight])).toEqual([4096, 2048])
+    const refused = [
+      '<script>parent.SVG_RAN=true</script>',
+      '<rect width="10" height="10" onload="parent.SVG_RAN=true"/>',
+      '<foreignObject width="10" height="10"><div xmlns="http://www.w3.org/1999/xhtml">x</div></foreignObject>',
+      '<use href="https://example.invalid/sprite.svg#a"/>',
+      '<image href="https://example.invalid/beacon.png" width="10" height="10"/>',
+      '<image href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciLz4=" width="10" height="10"/>',
+      '<a href="https://example.invalid/"><text>x</text></a>',
+      '<rect width="10" height="10" style="fill:url(https://example.invalid/fill)"/>',
+      '<style>@import url(https://example.invalid/x.css);</style>',
+      '<style>rect{fill:url(&#x68;ttps://example.invalid/x)}</style>',
+      `${'<g>'.repeat(40)}<rect/>${'</g>'.repeat(40)}`,
+    ]
+    const sources = [
+      ...refused.map(body => fence(body)),
+      `\`\`\`svg\n<!DOCTYPE svg [<!ENTITY a "aaaaaaaaaa"><!ENTITY b "&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;">]>${root}<text>&b;</text></svg>\n\`\`\``,
+      fence(`<desc>${'x'.repeat(101_000)}</desc>`),
+      fence('<rect/>', '<svg>'),
+    ]
+    const note = page.locator('.message-code .message-code-note')
+    for (const text of sources) {
+      await page.evaluate(() => window.startRichPreview('下一段'))
+      await expect.poll(() => note.count()).toBe(0)
+      await page.evaluate(text => window.startRichPreview(text), text)
+      await expect
+        .poll(
+          () =>
+            page.evaluate(
+              () =>
+                document.querySelector('.message-code .message-code-note')?.textContent === '按代码显示'
+                && !document.querySelector('.message-diagram, .message-content img'),
+            ),
+          { timeout: 15_000 },
+        )
+        .toBe(true)
+    }
+    expect(await page.evaluate(() => (window as unknown as { SVG_RAN?: boolean }).SVG_RAN)).toBeUndefined()
+    expect(external).toEqual([])
+  })
   it('zooms and pans a large Mermaid diagram, fits it again, and restores focus after closing the expanded view', async ({
     onTestFinished,
   }) => {

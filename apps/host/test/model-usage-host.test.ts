@@ -9,7 +9,7 @@ import type {
   Automation,
   AutomationDetail,
   CustomAgent,
-  CustomAgentList,
+  Handoff,
   ModelSpend,
   ModelUsageSummary,
   ProviderSettings,
@@ -20,7 +20,7 @@ import type {
 import { AppError, type ModelProvider } from '@latch-code/sdk'
 import { sha256Hex } from '@latch-code/core/node-kit'
 import { createAcpAgentPlugin } from '@latch-code/harness-acp'
-import { FAKE_ACP_AGENT, startFakeModels, type FakeModels, type FakeReply, type TestDevice } from '@latch-code/testkit'
+import { FAKE_ACP_AGENT, seedLegacyAgents, startFakeModels, type FakeModels, type FakeReply, type TestDevice } from '@latch-code/testkit'
 import { HarnessHub } from '../src/hub.ts'
 import { ModelSpendStore } from '../src/model-budgets.ts'
 import { UsageLedger } from '../src/model-usage.ts'
@@ -371,7 +371,8 @@ describe('usage, prices and budgets in the Host', () => {
 
   it('refuses a cost budget that could not count what is spent: every model it covers needs prices in its currency', async () => {
     const fake = await models([{ text: 'one' }, { text: 'two' }])
-    const { desktop, admin, service } = await host()
+    // A 通用 an earlier version left, kept as an Agent with no model of its own.
+    const { desktop, admin, service } = await host({ seed: seedLegacyAgents({ general: { instructions: '先说结论', skills: [] } }) })
     const first = await service('First', `${fake.origin}/v1`)
     const added = await admin.request(`providers/${first.id}`, { method: 'PUT', body: { models: ['fake-model', 'other-model'] } })
     expect(added.status).toBe(200)
@@ -626,19 +627,58 @@ describe('usage, prices and budgets in the Host', () => {
     'anonymizes a private non-Agent session if access changes while reading the ledger: %s',
     async change => {
       const fake = await models([{ text: 'one' }])
-      const { t, desktop, admin, service } = await host()
+      // The source Agent answers on a plugin's own provider, so the service's ledger holds only the derived session.
+      const plugged: ModelProvider = {
+        id: 'plugged',
+        name: 'Plugged fixture',
+        model: 'plugged-model',
+        async *stream() {
+          yield { type: 'text', text: 'Private plan' }
+          yield { type: 'finish', reason: 'stop' }
+        },
+      }
+      const plugin = { id: 'plugged', name: 'Plugged fixture', version: '1', description: 'fixture' }
+      const { t, desktop, admin, service } = await host({ plugins: [{ ...plugin, activate: ctx => ctx.registerProvider(plugged) }] })
       const first = await service('First', `${fake.origin}/v1`)
       await desktop.confirmedJson(`devices/${admin.id}`, { method: 'PATCH', body: { dataScope: 'all' } })
-      const { general } = await desktop.json<CustomAgentList>('custom-agents')
-      await desktop.json('custom-agents/general', {
-        method: 'PATCH',
-        body: { requestId: randomUUID(), baseRevision: general.revision, instructions: 'Private general instructions' },
+      // A plain session carries no Agent context any more: the private session with no Agent is one handed off from an
+      // Agent's private session, which is as private as its source and belongs to no Agent.
+      const agent = await desktop.json<CustomAgent>('custom-agents', {
+        method: 'POST',
+        body: {
+          requestId: randomUUID(),
+          name: '私密',
+          description: '',
+          harnessId: 'standard',
+          mode: 'chat',
+          model: { providerId: plugged.id, model: plugged.model },
+          instructions: 'Private agent instructions',
+          skills: [],
+        },
       })
-      const sessionId = await start(admin, first.id)
+      const source = await desktop.json<{ sessionId: string }>('tasks', {
+        method: 'POST',
+        body: { requestId: randomUUID(), customAgentId: agent.id, prompt: 'Plan it' },
+      })
+      await settled(desktop, source.sessionId)
+      const handoff = await admin.json<Handoff>('handoffs', {
+        method: 'POST',
+        body: {
+          requestId: randomUUID(),
+          sourceSessionId: source.sessionId,
+          target: { kind: 'new-session', mode: 'chat', harnessId: 'standard', model: { providerId: first.id, model: 'fake-model' } },
+          materials: [],
+          requirements: PROMPT,
+          decisions: [],
+          returnScope: 'none',
+        },
+      })
+      const sessionId = handoff.targetSessionId!
       await settled(admin, sessionId)
       const { summary } = await admin.json<TaskDetail>(`tasks/${sessionId}`)
       expect(summary.agentPrivate).toBe(true)
       expect(summary.agent).toBeUndefined()
+      expect(summary.generalChat).toBeUndefined()
       await vi.waitFor(async () => expect(JSON.parse((await ledgerText(t)).trim())).toMatchObject({ sessionId }))
       expect(JSON.parse((await ledgerText(t)).trim())).not.toHaveProperty('agentId')
       expect((await usage(admin, 'session')).rows).toMatchObject([{ sessionId, requests: 1 }])
@@ -834,7 +874,7 @@ describe('usage, prices and budgets in the Host', () => {
   })
 
   it('checks Agent data scope again after an in-flight budget audit', async () => {
-    const { t, desktop, admin } = await host()
+    const { t, desktop, admin } = await host({ seed: seedLegacyAgents({ general: { instructions: '先说结论', skills: [] } }) })
     await desktop.confirmedJson(`devices/${admin.id}`, { method: 'PATCH', body: { dataScope: 'all' } })
     const path = join(t.dataDir, 'gateway', 'budgets.json')
     const setup = { scope: 'agent', id: 'general', budget: { unit: 'tokens', limit: 10 } }

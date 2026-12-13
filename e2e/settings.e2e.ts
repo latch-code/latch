@@ -248,7 +248,7 @@ describe('adding a model service', () => {
       const page = await context.newPage()
       await enrollBrowser(page, testHost, { name: '模型服务电脑', scopes: ['view', 'run', 'approve:standard', 'admin'] })
       const settings = await openSettings(page, '设置')
-      await openSection(settings, '模型')
+      await openSection(settings, '模型服务')
       const addService = settings.getByRole('button', { name: '添加模型服务', exact: true })
       const sheet = page.getByRole('dialog', { name: '添加模型服务', exact: true })
       await addService.click()
@@ -291,7 +291,7 @@ describe('adding a model service', () => {
 
       // A preset that needs a key, saved from a device that cannot type one: said before saving, and after it the row
       // and the page say the key is missing instead of checking with none.
-      await settings.getByRole('button', { name: '模型', exact: true }).click()
+      await settings.getByRole('button', { name: '模型服务', exact: true }).click()
       await addService.click()
       await sheet.getByRole('button', { name: 'DeepSeek', exact: true }).click()
       await sheet.getByText('保存后在 工作室 上填写密钥', { exact: true }).waitFor()
@@ -305,12 +305,12 @@ describe('adding a model service', () => {
       expect(await deepseek.getByRole('button', { name: '设置密钥', exact: true }).getAttribute('aria-disabled')).toBe('true')
       await settings.getByRole('button', { name: '编辑 DeepSeek', exact: true }).click()
       await settings.getByText('还没有密钥，Latch 不会使用它', { exact: true }).waitFor()
-      await settings.getByText('在 工作室 上的 Latch 里填写密钥：设置 › 模型 › DeepSeek。').waitFor()
+      await settings.getByText('在 工作室 上的 Latch 里填写密钥：设置 › 模型服务 › DeepSeek。').waitFor()
       expect(await settings.getByRole('button', { name: '检测连接', exact: true }).getAttribute('aria-disabled')).toBe('true')
       expect(await settings.getByRole('button', { name: '获取模型', exact: true }).getAttribute('aria-disabled')).toBe('true')
       expect(await settings.getByText('密钥不对或已过期', { exact: false }).count()).toBe(0)
       await page.screenshot({ path: 'test-results/settings-provider-missing-key.png', animations: 'disabled' })
-      await settings.getByRole('button', { name: '模型', exact: true }).click()
+      await settings.getByRole('button', { name: '模型服务', exact: true }).click()
 
       // An address nobody has confirmed: saved from here, never used, and the page says where to confirm it.
       await addService.click()
@@ -330,7 +330,7 @@ describe('adding a model service', () => {
       await settings.getByRole('button', { name: '编辑 Ollama', exact: true }).click()
       await settings.getByText('地址还没确认，Latch 不会使用它', { exact: true }).waitFor()
       // The notice's sentence follows its title in the same element.
-      await settings.getByText('需要在 工作室 上确认这个地址：设置 › 模型 › Ollama。').waitFor()
+      await settings.getByText('需要在 工作室 上确认这个地址：设置 › 模型服务 › Ollama。').waitFor()
       expect(await settings.getByRole('button', { name: '获取模型', exact: true }).getAttribute('aria-disabled')).toBe('true')
       // The check says why it cannot run, and no command for the computer running Latch is offered on this device.
       expect(await settings.getByRole('button', { name: '检测连接', exact: true }).getAttribute('aria-disabled')).toBe('true')

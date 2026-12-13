@@ -706,6 +706,10 @@ div.ui-board-hint {
   margin: 0;
   padding: 0 0 var(--sp-4) var(--sp-20);
 }
+:where(:root[data-motion='reduce']) .ui-board-heading-chevron > .ui-icon,
+:where(:root[data-motion='reduce']) .ui-board-heading-fold[aria-expanded='true'] > .ui-board-heading-chevron > .ui-icon {
+  transition: none;
+}
 @media (prefers-reduced-motion: reduce) {
   .ui-board-heading-chevron > .ui-icon,
   .ui-board-heading-fold[aria-expanded='true'] > .ui-board-heading-chevron > .ui-icon {

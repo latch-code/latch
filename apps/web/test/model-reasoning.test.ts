@@ -272,12 +272,12 @@ describe('the 权限 chip', () => {
   const view = (currentValue: string, access = local) =>
     permissionView({ harness, permission, config: [{ ...modes, currentValue }], access })!
 
-  it("titles each mode by Latch's word with the Harness's own line, amber only where it never asks", () => {
-    expect(view('read-only')).toMatchObject({ amber: false, label: '先问你', icon: 'shield', line: modeTiers['read-only'].line })
-    expect(view('workspace-write')).toMatchObject({ amber: false, label: '按规则放行', icon: 'list-checks' })
+  it("titles each mode by the Harness's own name, with its own line, amber only where it never asks", () => {
+    expect(view('read-only')).toMatchObject({ amber: false, label: 'Read-only', icon: 'shield', line: modeTiers['read-only'].line })
+    expect(view('workspace-write')).toMatchObject({ amber: false, label: 'Workspace access', icon: 'list-checks' })
     // The model reviewing requests itself is said so, not as asking the person, and is not amber.
-    expect(view('agent')).toMatchObject({ amber: false, label: '由模型判断', icon: 'scale', line: modeTiers.agent.line })
-    expect(view('agent-full-access')).toMatchObject({ amber: true, label: '不再询问', icon: 'shield-alert' })
+    expect(view('agent')).toMatchObject({ amber: false, label: 'Auto review', icon: 'scale', line: modeTiers.agent.line })
+    expect(view('agent-full-access')).toMatchObject({ amber: true, label: 'Full access', icon: 'shield-alert' })
     // Whose setting it is, with its mark; that Latch does not isolate it stays findable on the chip's tooltip.
     expect(view('read-only').note?.detail).toContain('也不隔离它')
   })
@@ -291,6 +291,51 @@ describe('the 权限 chip', () => {
     expect(own).toMatchObject({ name: 'Profile X', icon: 'circle' })
     expect(own.tier).toBeUndefined()
     expect(view('permission-profile:x')).toMatchObject({ label: 'Profile X', amber: false })
+  })
+
+  it('marks a mode the profile does not know 未归类: last, amber, and counted as one that may not ask', () => {
+    const known = { ...permission, knownModes: Object.keys(modeTiers) }
+    const listed = (current: string) =>
+      permissionView({ harness, permission: known, config: [{ ...modes, currentValue: current }], access: local })!
+    expect(listed('read-only').rows!.map(row => row.value)).toEqual([...Object.keys(modeTiers), 'permission-profile:x'])
+    const stray = listed('read-only').rows!.find(row => row.value === 'permission-profile:x')!
+    // Its own name and description, with the word; no tier, so nothing of Latch's is claimed about it.
+    expect(stray).toMatchObject({ name: 'Profile X', line: '未归类', unclassified: true, neverAsks: true })
+    expect(stray.tier).toBeUndefined()
+    expect(listed('permission-profile:x')).toMatchObject({ label: 'Profile X', amber: true })
+  })
+
+  it("keeps the tier's title for a mode Latch implements and says what Latch hands the program", () => {
+    const implemented = {
+      ...permission,
+      modeTiers: { ...modeTiers, 'agent-full-access': { tier: 'never' as const, line: '直接运行', sets: '--yolo' } },
+    }
+    const view = permissionView({
+      harness,
+      permission: implemented,
+      config: [{ ...modes, currentValue: 'agent-full-access' }],
+      access: local,
+    })!
+    const row = view.rows!.find(item => item.value === 'agent-full-access')!
+    // The Harness has no name of its own for it, so the reported 'Full access' is not taken for one.
+    expect(row).toMatchObject({ name: '不再询问', sets: '--yolo' })
+    expect(view.label).toBe('不再询问')
+  })
+
+  it("says a mode taken from the Harness's own settings comes from them", () => {
+    const configured = (cliStartMode?: string) =>
+      permissionView({
+        harness,
+        permission,
+        config: [{ ...modes, currentValue: 'workspace-write' }],
+        access: local,
+        ...(cliStartMode !== undefined ? { cliStartMode } : {}),
+      })!
+    expect(configured('workspace-write').note?.label).toBe('来自 Fake Agent 的设置')
+    expect(configured('workspace-write').note?.detail).toContain('无人值守')
+    // Only of the mode it will actually start in; any other row stays the Harness's own setting.
+    expect(configured('agent').note?.label).toBe('Fake Agent 自己的设置')
+    expect(configured().note?.label).toBe('Fake Agent 自己的设置')
   })
 
   it("puts the current row's line and whose setting it is in the chip's tooltip, not in the menu", () => {
@@ -560,16 +605,16 @@ describe("a draft's list of a Harness's own options", () => {
     expect(startConfig(listed, { model: 'vendor/typed' })).toEqual([])
   })
 
-  it('lists the modes as a session does, in Latch words, the picked one current and the never-asking one amber', () => {
+  it("lists the modes as a session does, under the Harness's own names, the picked one current and the never-asking one amber", () => {
     const view = draftPermission(listed, 'agent', draftConfig(listed, { mode: 'full' })!.config)!
     expect(view.rows?.map(row => [row.value, row.name, row.line, row.current, row.neverAsks])).toEqual([
-      ['read', '先问你', '只读；改文件前问你', false, false],
-      ['write', '按规则放行', '项目里不问你', false, false],
-      ['full', '不再询问', '直接运行', true, true],
+      ['read', 'READ', '只读；改文件前问你', false, false],
+      ['write', 'WRITE', '项目里不问你', false, false],
+      ['full', 'FULL', '直接运行', true, true],
     ])
-    expect(view).toMatchObject({ amber: true, label: '不再询问', line: '直接运行', icon: 'shield-alert' })
+    expect(view).toMatchObject({ amber: true, label: 'FULL', line: '直接运行', icon: 'shield-alert' })
     // Nothing picked: the mode a session starts in, never a wider one.
-    expect(draftPermission(listed, 'agent', draftConfig(listed, undefined)!.config)!.label).toBe('先问你')
+    expect(draftPermission(listed, 'agent', draftConfig(listed, undefined)!.config)!.label).toBe('READ')
     // Without a list: what the Harness declares, and no promise about later.
     expect(draftPermission(testHarness('codex', { permission: { approvals: 'prompts', readback: 'mode' } }), 'agent')?.note).toBeUndefined()
   })
@@ -849,12 +894,14 @@ describe('thinking on a service model before the session starts', () => {
     expect(startConfig(info, { '~service': 'relay\u0000plain', reasoning_effort: 'medium' })).toEqual([])
   })
 
-  it('shows only 默认 for a model with no declaration, with what it means on hover only', () => {
-    const draft = draftOf(codex(declared), 'plain')
+  it('shows 默认 with guidance to declare levels in Model services for an undeclared service model', () => {
+    const draft = { ...draftOf(codex(declared), 'plain'), onManageModels() {} }
     const thinking = renderToStaticMarkup(createElement(DraftThinkingControl, draft))
     expect(named(thinking, '思考')).toBe('默认')
     expect(levelNames(thinking)).toEqual(['默认'])
-    expect(levelsColumn(thinking)).not.toContain('model-note')
+    expect(levelsColumn(thinking)).toContain('用模型默认值')
+    expect(levelsColumn(thinking)).toContain('可以在 设置 › 模型服务 里为它选择。')
+    expect(levelsColumn(thinking)).toContain('设置思考档位')
     for (const words of ['开始后', '发第一条消息后可以换']) expect(thinking).not.toContain(words)
   })
 
@@ -915,12 +962,12 @@ describe('the service a session started on through Latch', () => {
     const stopped = { ...route, off: true as const }
     expect(header(off, stopped)).toMatchObject({ label: 'OpenAI · 已停用', options: [{ disabledReason: '下一轮会失败：服务已停用' }] })
     expect(routeService(off, stopped).unusable?.note).toBe(
-      '这个会话开始时用的「OpenAI」已停用，下一轮会失败。在设置 › 模型里重新打开它，或新开一个会话。',
+      '这个会话开始时用的「OpenAI」已停用，下一轮会失败。在设置 › 模型服务里重新打开它，或新开一个会话。',
     )
     // Held back for a missing key, it says that instead; deleted, there is no name left to give.
     const keyless = { ...off, unusableProviders: [{ id: 'openai', name: 'OpenAI', reason: 'key-missing' as const }] }
     expect(routeService(keyless, route).unusable?.note).toBe(
-      '这个会话开始时用的「OpenAI」没有密钥，下一轮会失败。在设置 › 模型里添加密钥，或新开一个会话。',
+      '这个会话开始时用的「OpenAI」没有密钥，下一轮会失败。在设置 › 模型服务里添加密钥，或新开一个会话。',
     )
     const { name: _name, ...deleted } = route
     expect(header(off, deleted as typeof route).label).toBe('模型服务 · 已经删除')

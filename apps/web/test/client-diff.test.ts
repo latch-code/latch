@@ -115,6 +115,17 @@ describe('line diff', () => {
     expect(diff).toMatchObject({ added: 1200, removed: 1200 })
     expect(diff.hunks).toHaveLength(1)
   })
+
+  it('pairs common lines in a changed middle up to 250,000 table cells, and replaces it whole beyond', () => {
+    const side = (prefix: string, half: number) => [
+      ...Array.from({ length: half }, (_, index) => `${prefix}${index}`),
+      'same',
+      ...Array.from({ length: half }, (_, index) => `${prefix}${half + index}`),
+    ]
+    const at = (half: number) => diffLines(side('a', half).join('\n'), side('b', half).join('\n'))
+    expect(at(240)).toMatchObject({ added: 480, removed: 480 })
+    expect(at(300)).toMatchObject({ added: 601, removed: 601 })
+  })
 })
 
 describe('word ranges', () => {

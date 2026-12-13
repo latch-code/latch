@@ -1,5 +1,6 @@
+import type { TaskHistory } from './task-history.ts'
 import type { SessionOrigin } from './apps.ts'
-import type { FileChange } from './files.ts'
+import type { FileChange, FileObservationReason } from './files.ts'
 import type { FileMention } from './file-refs.ts'
 import type { AttachmentRef } from './attachments.ts'
 import type { PromptQueueItem } from './features.ts'
@@ -213,15 +214,15 @@ export interface DriverTaskSummary {
   pluginIds?: string[]
   /** A session of an assistant or of a group chat, which Latch no longer runs: private, and it only opens to be read. */
   personal?: { assistantId: string; groupId?: string }
-  /** One of 我的 Agent; absent: 通用. The session's agent is fixed once it starts. */
+  /** One of 我的 Agent; absent on a Code session and on a chat with a kept 通用 (`generalChat`). Fixed once it starts. */
   agent?: SessionAgentRef
-  /** It received private context with no agent named, such as 通用, an automation's run or a fork of a private session: reading it takes the same scope as an agent. */
+  /** It received private context with no agent named, such as a kept 通用's chat, an automation's run or a fork of a private session: reading it takes the same scope as an agent. */
   agentPrivate?: true
   /** The automation this session is a run of. */
   automationId?: string
   /**
-   * A conversation with 通用 in 我的 Agent (started with `customAgentId: 'general'`): it names no Agent, so 通用 applies as
-   * to any session, but it belongs to 我的 Agent rather than Code. Host metadata; a driver's claim is dropped.
+   * A conversation with a kept 通用 in 我的 Agent (started with `customAgentId: 'general'`): it names no `agent`, but it
+   * belongs to 我的 Agent rather than Code. Host metadata; a driver's claim is dropped.
    */
   generalChat?: true
   /** The plugin page that started this session (Host metadata; a driver's claim is dropped). */
@@ -516,7 +517,10 @@ export interface ToolAction {
 }
 
 /** How outside content reached a user's turn (`Message.origin`). */
-export type MessageOrigin = 'mcp-prompt' | 'conversation-reference' | 'agent-mention'
+export type MessageOrigin = 'mcp-prompt' | 'conversation-reference' | 'agent-mention' | 'personal-chat-history' | 'project-session-lookup'
+
+/** The Host's result envelope keeps personal-chat excerpts labeled as past material. */
+export const CHAT_HISTORY_RESULT_SOURCE = 'Current personal chat: historical material'
 
 /** Structured presentation of one tool call. `Message.text` keeps the plain-text form. */
 export interface ToolDetail {
@@ -532,6 +536,8 @@ export interface ToolDetail {
   input?: string
   /** Result text, when the call produced one. */
   output?: string
+  /** Process exit code reported by the Harness for a finished command, independent of its output. */
+  exitCode?: number
   /** Host-only producer result without file contents; empty means file-only output. Removed from every device response. */
   outputWithoutFiles?: string
   locations?: string[]
@@ -596,6 +602,7 @@ export interface Message {
   /** Changes observed during this run, including other writers; never attributed to the agent alone. */
   outputs?: FileChange[]
   outputsTruncated?: true
+  outputsReason?: FileObservationReason
   outputsPending?: true
   outputsUnavailable?: true
   fileRefs?: FileMention[]
@@ -603,13 +610,18 @@ export interface Message {
   id: string
   role: 'user' | 'assistant' | 'tool' | 'system'
   text: string
+  /** Codex assistant item provenance. An unconfirmed stream has no matching completed item; older records omit this. */
+  codexPhase?: 'commentary' | 'partial_answer' | 'final_answer' | 'unknown' | 'unconfirmed'
   /** User input request identity, kept across retries and restarts. */
   requestId?: string
+  /** Host-recorded source of a personal chat turn. Older rows may have no evidence of the source. */
+  personalChatInput?: 'direct' | 'other'
   /**
    * User: outside content was allowed into this turn by a way the message itself does not show. `mcp-prompt`: the local
    * `latch-mcp` bridge was allowed to fetch an MCP prompt (来自 MCP 提示). `conversation-reference`: the Host was about
-   * to hand over a referenced conversation's messages (读取了引用的会话). The context's proposals are marked external
-   * until it starts over.
+   * to hand over a referenced conversation's messages (读取了引用的会话). `personal-chat-history`: the Host searched
+   * earlier messages in this same chat. `project-session-lookup`: the Host read saved Code session summaries. The
+   * context's proposals are marked external until it starts over.
    */
   origin?: MessageOrigin
   /** When this input entered the Host queue, before it was actually sent. */
@@ -688,7 +700,15 @@ export interface Message {
   turnId?: string
   /** Tool row: a subagent the harness started for this turn, as it reported it. */
   subagent?: Subagent
+  /**
+   * Response-only, never stored: a native reader's window sent a stand-in of this message with the same identity and
+   * times. The named fields are shortened (head and tail kept), `details` means structured fields were left out. The
+   * whole message stays readable by row.
+   */
+  clipped?: MessageClip[]
 }
+
+export type MessageClip = 'text' | 'reasoning' | 'input' | 'output' | 'details'
 
 export type SubagentWorkspaceMode = 'inherit' | 'branch' | 'share' | 'worktree'
 export type SubagentObservability = 'streamed' | 'envelope'
@@ -780,6 +800,8 @@ export type ApprovalRiskReason =
   | 'unparsable-arguments'
   | 'sensitive-field'
   | 'mcp-tool'
+  | 'web-fetch'
+  | 'github-read'
 
 export interface Approval {
   id: string
@@ -797,6 +819,8 @@ export interface Approval {
   risk?: 'R1' | 'R2'
   /** Set by the Host on an R2 request of the built-in harness when its classifier names the reason. */
   riskReason?: ApprovalRiskReason
+  /** Third-party plugin owning this tool when its per-tool approval trust can be configured in Latch. */
+  plugin?: { id: string; name: string }
   /** Asked by an L3 harness: a prompt, not a security boundary. */
   advisory?: true
   /** Asked by a subagent of the session (`Message.subagent`), by its name. */
@@ -836,6 +860,14 @@ export interface SessionConfigOption {
 /** A session as clients read it. Every one has a harness: the Host fills it in for every driver. */
 export interface TaskSummary extends DriverTaskSummary {
   harnessId: string
+}
+
+/** One pending start choice (`TaskDetail.startChoices`): an option of the Harness by ID, or `LADDER_MODE`, and its value. */
+export interface StartChoiceView {
+  configId: string
+  value: string
+  category?: string
+  label?: string
 }
 
 export interface DriverTaskDetail extends Omit<TaskDetail, 'summary'> {
@@ -907,9 +939,27 @@ export interface TaskDetail {
   /** Actual availability on this conversation's local Codex process, when known. */
   codexTeam?: 'available' | 'disabled'
   /** Authorized detail projection only, never an unverified list/status snapshot. */
-  fileChanges?: { runId: string; files: FileChange[]; state: 'watching' | 'settling'; truncated?: true; unavailable?: true }
+  fileChanges?: {
+    runId: string
+    files: FileChange[]
+    state: 'watching' | 'settling'
+    truncated?: true
+    unavailable?: true
+    reason?: FileObservationReason
+  }
   summary: TaskSummary
   messages: Message[]
+  /**
+   * Only on a native reader's read of a detail it cannot hold whole: `messages` holds the newest ones, after `start`
+   * earlier messages of `total`, read on demand. Present even with `start` 0: some message or field was shaped, and the
+   * detail is not the complete one. `clipped` names the other fields left out or shortened.
+   */
+  messageWindow?: { start: number; total: number; clipped?: string[] }
+  /**
+   * Only on a paged read (`?history=tail`, a paged stream, an older page): `messages` are whole turns from `start` of
+   * `total`, every message whole and unchanged. Absent: `messages` is the complete history.
+   */
+  history?: TaskHistory
   queue?: PromptQueueItem[]
   questions?: AgentQuestion[]
   /** The person's 「记住…」 in this session that the Host did not keep, by the message's request, with why; never the text. */
@@ -920,10 +970,11 @@ export interface TaskDetail {
   liveText: string
   cursor: number
   /**
-   * Optional live projection; external HarnessDrivers may omit it. `starting`: an agent's process and session are being
-   * prepared and nothing has been sent yet. `since`: when this phase began.
+   * Optional live projection; external HarnessDrivers may omit it. `tracking`: the project folders' state is being recorded
+   * before the turn, so its file changes can be shown; nothing has been sent yet. `starting`: an agent's process and session
+   * are being prepared and nothing has been sent yet. `since`: when this phase began.
    */
-  activity?: { phase: 'starting' | 'model' | 'tool' | 'approval' | 'cancelling'; toolName?: string; since?: string }
+  activity?: { phase: 'tracking' | 'starting' | 'model' | 'tool' | 'approval' | 'cancelling'; toolName?: string; since?: string }
   /** Retained as the assistant message ID when this streamed reply settles. */
   liveMessageId?: string
   /** Reasoning streamed for the live reply; settles into `Message.reasoning`. */
@@ -949,6 +1000,12 @@ export interface TaskDetail {
   plan?: PlanEntry[]
   /** Options the harness lets the user change for this session. */
   config?: SessionConfigOption[]
+  /**
+   * What the person chose when starting the session that the Host has not set on the agent yet, such as after the first
+   * turn was stopped: the next send sets it first, so it is what that send runs on. Gone once set or replaced in the
+   * session. `category` and `label` are what the Harness's list said at the start.
+   */
+  startChoices?: StartChoiceView[]
   /**
    * Transport version within one Host lifetime, not a durable replay cursor. `hostTime`: the Host's clock when it sent
    * a streamed state, which the client uses to measure live times on the Host's clock.
@@ -987,12 +1044,20 @@ export type PermissionTier = 'plan' | 'ask' | 'rule' | 'model' | 'never'
  */
 export type ModeGlyph = 'plan' | 'question'
 
-/** One of a harness's own modes as Latch states it: its tier and one Chinese line on what the harness really does there. */
+/**
+ * One of a harness's own modes as Latch states it: its tier (icon, amber and order only) and one Chinese line on what the
+ * harness really does there. The row's title is the harness's own name for the mode: the one it reports, else `name`.
+ */
 export interface ModeTier {
   tier: PermissionTier
   line: string
-  /** A documented mode whose own name distinguishes it from another mode in the same tier. */
+  /** The harness's own name for the mode, as it documents and reports it. Absent on a mode it has no name for: the tier's. */
   name?: string
+  /**
+   * A mode Latch itself puts the harness in: what it hands the program for it (a variable, a flag, or a short form of the
+   * configuration it writes), shown with the row. A mode of this kind with no `name` is titled by its tier.
+   */
+  sets?: string
 }
 
 export interface SessionPermission {
@@ -1008,6 +1073,11 @@ export interface SessionPermission {
   modeTiers?: Record<string, ModeTier>
   /** Display only: a glyph for a mode, tiered or not, from what the harness documents it does (`ModeGlyph`). */
   modeGlyphs?: Record<string, ModeGlyph>
+  /**
+   * Every mode Latch's profile of the harness knows. A mode the harness reports outside it is 未归类: listed last under
+   * its own name, amber, and counted as the widest. Absent: Latch has no profile, so no mode is unclassified.
+   */
+  knownModes?: string[]
   drift?: { at: string; observed: string }
   /** Display-only Chinese notes on how far the harness's own permissions go. */
   notes: string[]

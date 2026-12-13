@@ -258,6 +258,74 @@ describe('the Git process', () => {
     ])
   })
 
+  it('lists the configured hooks again for a command a hook can run for, or once the configuration files change', async () => {
+    const out = await directory()
+    const fake = join(out, 'git'),
+      calls = join(out, 'calls')
+    await writeFile(fake, `#!/bin/sh\nprintf '%s\\n' "$*" >> '${calls}'\n`)
+    await chmod(fake, 0o755)
+    const gitdir = join(out, '.git')
+    await mkdir(gitdir)
+    const layout = { root: out, gitdir, head: { branch: 'main' } }
+    const reader = new GitReader({ binary: fake, home: out })
+    const listings = async () =>
+      (await readFile(calls, 'utf8')).split('\n').filter(line => line.endsWith('config --null --name-only --list')).length
+    await reader.run(layout, ['rev-parse', 'HEAD'], { maxBytes: 100 })
+    await reader.run(layout, ['-c', 'core.excludesFile=/dev/null', 'ls-files', '-z'], { maxBytes: 100 })
+    expect(await listings()).toBe(1)
+    // A write lists them every time, and so does a run with its own environment.
+    await reader.run(layout, ['add', '--', 'a.txt'], { maxBytes: 100 })
+    await reader.run(layout, ['rev-parse', 'HEAD'], { maxBytes: 100, env: { GIT_NO_REPLACE_OBJECTS: '1' } })
+    expect(await listings()).toBe(3)
+    await reader.run(layout, ['rev-parse', 'HEAD'], { maxBytes: 100 })
+    expect(await listings()).toBe(3)
+    // The repository's or the global configuration changing lists them again.
+    await writeFile(join(gitdir, 'config'), '[core]\n')
+    await reader.run(layout, ['rev-parse', 'HEAD'], { maxBytes: 100 })
+    expect(await listings()).toBe(4)
+    await writeFile(join(out, '.gitconfig'), '[core]\n')
+    await reader.run(layout, ['rev-parse', 'HEAD'], { maxBytes: 100 })
+    expect(await listings()).toBe(5)
+    await reader.run(layout, ['rev-parse', 'HEAD'], { maxBytes: 100 })
+    expect(await listings()).toBe(5)
+  })
+
+  it('reads commondir bounded and without waiting: a FIFO or an oversized one only costs the reuse', async () => {
+    const out = await directory()
+    const fake = join(out, 'git'),
+      calls = join(out, 'calls')
+    await writeFile(fake, `#!/bin/sh\nprintf '%s\\n' "$*" >> '${calls}'\n`)
+    await chmod(fake, 0o755)
+    const gitdir = join(out, '.git')
+    await mkdir(gitdir)
+    const layout = { root: out, gitdir, head: { branch: 'main' } }
+    const reader = new GitReader({ binary: fake, home: out })
+    const listings = async () =>
+      (await readFile(calls, 'utf8')).split('\n').filter(line => line.endsWith('config --null --name-only --list')).length
+    const twice = async () => {
+      await reader.run(layout, ['rev-parse', 'HEAD'], { maxBytes: 100 })
+      await reader.run(layout, ['rev-parse', 'HEAD'], { maxBytes: 100 })
+    }
+    // A FIFO no one writes to: opened without waiting, refused, and the listing runs every time.
+    execFileSync('mkfifo', [join(gitdir, 'commondir')])
+    await twice()
+    expect(await listings()).toBe(2)
+    // More than a pointer can hold is not read at all.
+    await rm(join(gitdir, 'commondir'))
+    await writeFile(join(gitdir, 'commondir'), `${'x'.repeat(64 * 1024)}\n`)
+    await twice()
+    expect(await listings()).toBe(4)
+    // A pointer of the usual size is read and the listing reused, keyed on the common directory's configuration.
+    const common = join(out, 'common')
+    await mkdir(common)
+    await writeFile(join(gitdir, 'commondir'), '../common\n')
+    await twice()
+    expect(await listings()).toBe(5)
+    await writeFile(join(common, 'config'), '[core]\n')
+    await reader.run(layout, ['rev-parse', 'HEAD'], { maxBytes: 100 })
+    expect(await listings()).toBe(6)
+  })
+
   it('stops a Git that prints too much or takes too long', async () => {
     const out = await directory()
     const noisy = join(out, 'noisy'),
@@ -390,5 +458,25 @@ describe.skipIf(!hookGit)('hooks from configuration (Git 2.54 and later)', () =>
     )
     await expect(reader.run(layout, ['add', '--', 'a.txt'], { maxBytes: 1024 })).rejects.toEqual(new GitError('unsafe-config'))
     expect(existsSync(marker)).toBe(false)
+  })
+
+  it('lists tracked index paths without walking untracked files and refreshes immediately when .git/index changes', async () => {
+    const repo = await repository()
+    await writeFile(join(repo.root, 'tracked.txt'), 'a\n')
+    await writeFile(join(repo.root, 'untracked.txt'), 'b\n')
+    repo.run('add', 'tracked.txt')
+    const layout = (await readGitLayout(repo.root))!
+    const reader = new GitReader({ binary: git! })
+    const first = await reader.tracked(layout, 100)
+    expect(first?.tracked).toEqual(new Set(['tracked.txt']))
+    expect(first?.skipped).toEqual(new Set())
+    // Second read with unchanged `.git/index` hits the stat-validated cache.
+    const cached = await reader.tracked(layout, 100)
+    expect(cached).toBe(first)
+    // Adding another file atomically replaces `.git/index` and invalidates immediately.
+    repo.run('add', 'untracked.txt')
+    const after = await reader.tracked(layout, 100)
+    expect(after).not.toBe(first)
+    expect(after?.tracked).toEqual(new Set(['tracked.txt', 'untracked.txt']))
   })
 })

@@ -1,22 +1,11 @@
 import { useMemo, type ReactNode } from 'react'
-import { readsProjectFiles, type FileChange, type Message, type TaskSummary } from '@latch-code/protocol'
-import {
-  Button,
-  Count,
-  DiffGlyph,
-  Icon,
-  BranchGlyph,
-  PullRequestGlyph,
-  LockGlyph,
-  WarningGlyph,
-  Tooltip,
-  type IconComponent,
-} from '@latch-code/ui'
+import { readsProjectFiles, type TaskSummary } from '@latch-code/protocol'
+import { useWholeHistory } from '../core/sessionHistory.ts'
+import { Button, Icon, BranchGlyph, PullRequestGlyph, LockGlyph, WarningGlyph, Tooltip, type IconComponent } from '@latch-code/ui'
 import { overviewAgents } from './overviewAgents.ts'
+import { OverviewChangesSection } from './OverviewChangesSection.tsx'
 import { OverviewAgentSection } from './OverviewAgentSection.tsx'
-import { SubagentInspector } from './SubagentInspector.tsx'
 import { OverviewPendingSection, OverviewPlanSection, OverviewProjectSection, OverviewSessionSection } from './SessionOverviewMeta.tsx'
-import { api, errorMessage } from '../core/api.ts'
 import { switchWorkView } from '../preferences.ts'
 import { BranchName } from '../components/MiddleEllipsis.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
@@ -35,17 +24,7 @@ const COPY = defineCopy(
     push: '推送提交…',
     pullRequest: '查看 PR',
     openPR: '开 PR…',
-    changes: '这次改动',
-    sessionChanges: '本会话改动',
-    all: '全部',
-    changesDenied: '这台设备不能读取项目改动',
     loading: '正在读取…',
-    added: '新增',
-    deleted: '删除',
-    modified: '修改',
-    changesFailed: '读不到本轮改动',
-    checking: '正在核对…',
-    partial: '只列出部分',
     delivery: '交付',
     deliveryDenied: '这台设备不能交付',
     retry: '重试',
@@ -68,17 +47,7 @@ const COPY = defineCopy(
     push: 'Push commits…',
     pullRequest: 'View PR',
     openPR: 'Open PR…',
-    changes: 'Changes',
-    sessionChanges: 'Session changes',
-    all: 'All',
-    changesDenied: 'This device can’t read project changes',
     loading: 'Loading…',
-    added: 'Added',
-    deleted: 'Deleted',
-    modified: 'Modified',
-    changesFailed: 'Can’t read changes from this turn',
-    checking: 'Checking…',
-    partial: 'Partial list',
     delivery: 'Delivery',
     deliveryDenied: 'This device can’t deliver changes',
     retry: 'Retry',
@@ -96,22 +65,6 @@ const COPY = defineCopy(
 )
 
 const clock = (at: string) => new Date(at).toLocaleTimeString(currentLocale(), { hour: '2-digit', minute: '2-digit' })
-
-/** Earlier turns' recorded file outputs, newest touch first, used when the latest turn was a pure reply or question. */
-function sessionOutputs(messages: readonly Message[]): FileChange[] {
-  const byKey = new Map<string, { first: FileChange['change']; latest: FileChange }>()
-  for (const message of messages) {
-    for (const file of message.outputs ?? []) {
-      const key = `${file.root}:${file.path}`
-      const previous = byKey.get(key)
-      byKey.delete(key)
-      byKey.set(key, { first: previous ? previous.first : file.change, latest: file })
-    }
-  }
-  return [...byKey.values()]
-    .toReversed()
-    .map(({ first, latest }) => (first === 'created' && latest.change === 'modified' ? { ...latest, change: 'created' as const } : latest))
-}
 
 /**
  * One row of the summary, the same for every section: a 14px glyph, what it is about, then its state (an icon and a
@@ -143,12 +96,11 @@ function Row({
   )
 }
 
-function Section({ title, count, action, children }: { title: string; count?: number; action?: ReactNode; children: ReactNode }) {
+function Section({ title, action, children }: { title: string; action?: ReactNode; children: ReactNode }) {
   return (
     <section className="session-overview-section" aria-label={title}>
       <header>
         <h3>{title}</h3>
-        {count !== undefined && <Count value={count} />}
         {action}
       </header>
       <ul>{children}</ul>
@@ -162,7 +114,13 @@ export function SessionOverview({ shell, summary }: { shell: ShellState; summary
   const canReadChanges = shell.canViewChanges && readsProjectFiles(shell.snapshot.device.dataScope)
   const detail = shell.current?.summary.id === summary.id ? shell.current : null
   const panelActive =
-    shell.route.entry === 'sessions' && !shell.route.start && !shell.board && (shell.pageMode ? shell.infoPage : shell.columnOpen)
+    !shell.inspectedSubagentId
+    && shell.route.entry === 'sessions'
+    && !shell.route.start
+    && !shell.board
+    && (shell.pageMode ? shell.infoPage : shell.columnOpen)
+  // The roster is every agent the session ever started: with the panel shown, older turns not yet read are read.
+  useWholeHistory(detail, panelActive)
   const roster = useMemo(
     () => overviewAgents(summary.id, shell.snapshot.teams, detail?.messages ?? [], detail?.approvals ?? []),
     [summary.id, shell.snapshot.teams, detail?.messages, detail?.approvals],
@@ -177,7 +135,7 @@ export function SessionOverview({ shell, summary }: { shell: ShellState; summary
     harnesses: shell.catalog?.harnesses ?? [],
     actions: {
       openSession: (id: string) => shell.choose(id, showConversation),
-      inspect: (id: string) => shell.inspectSubagent(id),
+      inspect: shell.inspectSubagent,
       reveal: (id: string) => {
         if (shell.revealContextRow(summary.id, 'subagent', id)) showConversation()
       },
@@ -195,29 +153,6 @@ export function SessionOverview({ shell, summary }: { shell: ShellState; summary
     () => (shell.snapshot.workProposals ?? []).filter(proposal => proposal.from.sessionId === summary.id),
     [shell.snapshot.workProposals, summary.id],
   )
-  const history = detail?.messages
-  const turn = useMemo(() => {
-    if (!history?.length) return undefined
-    const start = history.findLastIndex(message => message.role === 'user' && !message.steered)
-    return { user: history[start], replies: start < 0 ? history : history.slice(start + 1) }
-  }, [history])
-  const files = detail?.fileChanges
-  const { turnDistinct, unavailable, pending, truncated } = useMemo(() => {
-    const messages = turn?.replies ?? []
-    const changes = files?.files ?? messages.flatMap(message => message.outputs ?? [])
-    return {
-      turnDistinct: [...new Map(changes.map(file => [`${file.root}:${file.path}`, file])).values()],
-      unavailable: files?.unavailable || messages.some(message => message.outputsUnavailable),
-      pending: files?.state === 'settling' || messages.some(message => message.outputsPending),
-      truncated: files?.truncated || messages.some(message => message.outputsTruncated),
-    }
-  }, [turn, files])
-  const earlierDistinct = useMemo(
-    () => (history && turnDistinct.length === 0 && !unavailable && !pending && !truncated ? sessionOutputs(history) : []),
-    [history, pending, truncated, turnDistinct.length, unavailable],
-  )
-  const usingSessionScope = turnDistinct.length === 0 && earlierDistinct.length > 0
-  const distinct = usingSessionScope ? earlierDistinct : turnDistinct
   const evidence = useWorkbenchDelivery(shell.snapshot, shell.connection, panelActive, [summary.id])
   const entry = evidence.entries.get(summary.id)
   const state = entry?.state
@@ -242,7 +177,6 @@ export function SessionOverview({ shell, summary }: { shell: ShellState; summary
       {label}
     </Button>
   )
-  const showChanges = !canReadChanges || !detail || unavailable || pending || truncated || distinct.length > 0
   // A folder without Git has nothing to deliver, and what this device may not read is already said once above.
   const showDelivery =
     readsProjectFiles(shell.snapshot.device.dataScope) && (!shell.canDeliver || !!failure || entry?.notApplicable !== 'not-repository')
@@ -253,39 +187,6 @@ export function SessionOverview({ shell, summary }: { shell: ShellState; summary
     && shell.access.scopes.has('view')
     && readsProjectFiles(shell.snapshot.device.dataScope)
   const activeRun = connected && (summary.status === 'running' || summary.status === 'waiting-approval')
-  const inspected = shell.inspectedSubagentId ? roster.children.find(row => row.id === shell.inspectedSubagentId) : undefined
-  const canStopSubagent = connected && !summary.personal && shell.access.scopes.has('run')
-  const stopSubagent = canStopSubagent
-    ? async (subagentId: string) => {
-        try {
-          await api(`tasks/${encodeURIComponent(summary.id)}/stop-subagent`, {
-            method: 'POST',
-            body: { subagentId },
-          })
-        } catch (cause) {
-          shell.setToast({ text: errorMessage(cause), tone: 'error' })
-          throw cause
-        }
-      }
-    : undefined
-
-  if (inspected) {
-    return (
-      <div className="session-overview">
-        <SubagentInspector
-          row={inspected}
-          approvals={approvals}
-          connected={connected}
-          onBack={() => shell.inspectSubagent(null)}
-          onInspect={id => shell.inspectSubagent(id)}
-          onReveal={agentSection.actions.reveal}
-          onReview={agentSection.actions.review}
-          {...(stopSubagent ? { onStop: stopSubagent } : {})}
-        />
-      </div>
-    )
-  }
-
   return (
     <div className="session-overview">
       <OverviewAgentSection team rows={roster.members} {...agentSection} />
@@ -312,66 +213,13 @@ export function SessionOverview({ shell, summary }: { shell: ShellState; summary
         }}
       />
       {detail?.plan && detail.plan.length > 0 && <OverviewPlanSection plan={detail.plan} active={activeRun} />}
-      {showChanges && (
-        <Section
-          title={usingSessionScope ? COPY.sessionChanges : COPY.changes}
-          {...(canReadChanges && detail && !unavailable && !pending ? { count: distinct.length } : {})}
-          {...(distinct.length > 0
-            ? {
-                action: (
-                  <Button
-                    size="xs"
-                    variant="ghost"
-                    onClick={() =>
-                      shell.openChangesTab(
-                        usingSessionScope ? { scope: 'session' } : turn?.user?.turnId ? { turnId: turn.user.turnId } : undefined,
-                      )
-                    }>
-                    {COPY.all}
-                  </Button>
-                ),
-              }
-            : {})}>
-          {!canReadChanges ? (
-            <Row icon={LockGlyph}>{COPY.changesDenied}</Row>
-          ) : !detail ? (
-            <Row icon={DiffGlyph}>{COPY.loading}</Row>
-          ) : (
-            <>
-              {distinct.slice(0, 6).map(file => (
-                <Row
-                  key={`${file.root}:${file.path}`}
-                  icon={DiffGlyph}
-                  state={
-                    <span className="session-overview-word">
-                      {file.change === 'created' ? COPY.added : file.change === 'deleted' ? COPY.deleted : COPY.modified}
-                    </span>
-                  }>
-                  <button
-                    type="button"
-                    className="session-overview-link"
-                    onClick={() =>
-                      shell.openChangesTab({
-                        file: { root: file.root, path: file.path },
-                        ...(usingSessionScope ? { scope: 'session' as const } : turn?.user?.turnId ? { turnId: turn.user.turnId } : {}),
-                      })
-                    }>
-                    <VisibleText text={file.path} />
-                  </button>
-                </Row>
-              ))}
-              {unavailable ? (
-                <Row icon={WarningGlyph} tone="warn">
-                  {COPY.changesFailed}
-                </Row>
-              ) : pending ? (
-                <Row icon={DiffGlyph}>{COPY.checking}</Row>
-              ) : null}
-              {truncated && <Row icon={DiffGlyph}>{COPY.partial}</Row>}
-            </>
-          )}
-        </Section>
-      )}
+      <OverviewChangesSection
+        summary={summary}
+        detail={detail}
+        canRead={canReadChanges}
+        readRecord={panelActive && connected && !activeRun}
+        onOpen={shell.openChangesTab}
+      />
       {showDelivery && (
         <Section title={COPY.delivery} {...(state && !failure && shell.canDeliver ? { action: deliver(next) } : {})}>
           {!shell.canDeliver ? (

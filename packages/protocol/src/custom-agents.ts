@@ -32,8 +32,8 @@ export const AGENT_AVATAR_IMAGE = { bytes: 2 * 1024 * 1024, maxSide: 1024, minSi
 
 export const GENERAL_AGENT_ID = 'general'
 /**
- * What every Agent's turn may carry of 通用's confirmed memories (「认识你」): whole entries only, the newest first, at
- * most this many and this many UTF-8 bytes together.
+ * What every Agent's turn may carry of a kept 通用's confirmed memories (「认识你」; none without one): whole entries
+ * only, the newest first, at most this many and this many UTF-8 bytes together.
  */
 export const GENERAL_FACT_LIMITS = { count: 24, bytes: 6 * 1024 } as const
 
@@ -126,6 +126,16 @@ export interface AgentWorkComputer {
   agentId: string
 }
 
+/** A Markdown procedure written for one Agent. Its ID is local to the owner. */
+export interface PersonalAgentSkill {
+  id: string
+  name: string
+  description: string
+  content: string
+}
+
+export const PERSONAL_SKILL_LIMITS = { count: 8, name: 80, description: 200, content: 8_000, total: 24_000 } as const
+
 /** 名称、图标、说明、指令、技能、Harness 与模型 of one of 我的 Agent. */
 export interface CustomAgentConfig {
   /** Explicit destination for new work. The paired client opens this assistant on that Host. */
@@ -139,7 +149,8 @@ export interface CustomAgentConfig {
   /** On engines that run on the Host's model services. Absent: the Host's default model. */
   model?: ModelRef
   /**
-   * External engines' own defaults (their model, 思考 and 权限), as `configId` to value. Saved here and offered to the
+   * An explicit foreground permission mode for Standard, or an external engine’s own model, thinking and permission defaults.
+   * Keys are config IDs. Saved here and offered to the
    * Host, which applies them through the Harness's start configuration and verifies them before its first prompt.
    */
   engineOptions?: Record<string, string>
@@ -147,6 +158,7 @@ export interface CustomAgentConfig {
   instructions: string
   /** `pluginId:skillId` from `catalog.skills`. */
   skills: string[]
+  ownSkills?: PersonalAgentSkill[]
   /** 「可以使用」, built-in engine only: plugin IDs whose tools it may call. Absent: every enabled plugin. */
   tools?: string[]
   /** Project a new session starts in unless the client names another. */
@@ -170,6 +182,10 @@ export interface AgentConsultationSettings {
   useOwnPermissionsForConsultations?: boolean
   /** Outgoing grant on a person's own turn: allows starting isolated Code worktree sessions via Handoffs. */
   canDispatchCode?: boolean
+  /** Allows this Agent's sessions to call Latch's controlled `web_search` and read-only `web_fetch` tools. */
+  canSearchWeb?: boolean
+  /** Allows this Agent's turns `github_read`, through the person's own `gh` on this Mac. */
+  canUseGitHub?: boolean
 }
 
 export function consultationScope(agent: AgentConsultationSettings): 'off' | 'builtin' | 'legacy-dsh' | 'local' {
@@ -180,6 +196,11 @@ export function consultationScope(agent: AgentConsultationSettings): 'off' | 'bu
 
 export interface CustomAgent extends CustomAgentConfig, AgentConsultationSettings {
   id: string
+  /**
+   * Repositories `github_read` reads without asking while nothing from outside has entered the turn: `owner/name` on
+   * github.com, `host/owner/name` elsewhere (`GITHUB_REPOS_MAX`). Absent: none.
+   */
+  githubRepos?: string[]
   /** Host-allocated path relative to its start directory. Clients cannot choose or change it. */
   home?: string
   avatar: AgentAvatar
@@ -199,7 +220,7 @@ export interface CustomAgent extends CustomAgentConfig, AgentConsultationSetting
   updatedAt: string
 }
 /** Without instructions or skills: they stay in the detail route, behind the same gates as the memories. */
-export type CustomAgentSummary = Omit<CustomAgent, 'instructions' | 'skills' | 'tools' | 'createdAt' | 'updatedAt'> & {
+export type CustomAgentSummary = Omit<CustomAgent, 'instructions' | 'skills' | 'ownSkills' | 'tools' | 'createdAt' | 'updatedAt'> & {
   skillCount: number
   memoryCount: number
   sessionCount: number
@@ -215,7 +236,13 @@ export type CustomAgentSummary = Omit<CustomAgent, 'instructions' | 'skills' | '
   generalFacts?: { sent: number; total: number }
 }
 /** `avatar`: the face chosen while creating (never a picture); absent, the Host assigns an unused one. */
-export type CustomAgentCreate = CustomAgentConfig & { requestId: string; avatar?: AgentAvatar }
+export type CustomAgentCreate = CustomAgentConfig
+  & AgentConsultationSettings & {
+    requestId: string
+    avatar?: AgentAvatar
+    /** Watched repositories `github_read` may read without asking (`GITHUB_REPOS_MAX`). */
+    githubRepos?: string[]
+  }
 /** `harnessId` may only repeat the Agent's own: another one is refused with 409 `agent-harness-fixed`. */
 export type CustomAgentPatch = Partial<Omit<CustomAgentConfig, 'model' | 'tools' | 'defaultProjectId' | 'workComputer' | 'engineOptions'>>
   & AgentConsultationSettings & {
@@ -233,25 +260,28 @@ export type CustomAgentPatch = Partial<Omit<CustomAgentConfig, 'model' | 'tools'
     tools?: string[] | null
     defaultProjectId?: string | null
     workComputer?: AgentWorkComputer | null
+    /** The whole list; an empty one removes them all. */
+    githubRepos?: string[]
   }
 
 /**
- * 通用: the built-in agent. What you add applies to every session that picks no other agent; it has no engine of its
- * own, since those sessions choose one.
+ * 通用 is not built in any more: a new data directory has no Agents at all. A 通用 an earlier version wrote is kept as
+ * an ordinary Agent under the same ID `general` (other records and older phones name it), and it is renamed, edited and
+ * deleted like any other. Absent once it is gone, or where there never was one.
  */
-export interface GeneralAgent extends AgentConsultationSettings {
-  id: typeof GENERAL_AGENT_ID
-  /** The Host's fixed home for new Standard Agent topics; existing topics keep their original directory. */
-  home?: string
-  instructions: string
-  /** Absent until you choose: such sessions load every enabled skill. An array, empty included, is exactly those. */
-  skills?: string[]
-  revision: number
-  updatedAt?: string
-}
+export type GeneralAgent = CustomAgent & { id: typeof GENERAL_AGENT_ID }
+export type GeneralAgentSummary = CustomAgentSummary & { id: typeof GENERAL_AGENT_ID }
+/**
+ * The 通用 patch older clients send (`PATCH /custom-agents/general`): as `CustomAgentPatch`, except that `harnessId`
+ * may only repeat the Agent's own (409 `agent-harness-fixed` otherwise) and `skills` must name the skills it takes
+ * (`null`, which once meant 「all of them」, is refused with 400 `agent-skills-required`).
+ */
 export interface GeneralAgentPatch extends AgentConsultationSettings {
   requestId: string
   baseRevision: number
+  harnessId?: string | null
+  model?: ModelRef | null
+  engineOptions?: Record<string, string> | null
   instructions?: string
   skills?: string[] | null
 }
@@ -459,18 +489,20 @@ export interface AgentMemoryPatch {
 }
 
 export interface CustomAgentList {
-  general: GeneralAgent & { memoryCount: number }
+  /** The 通用 kept from an earlier version, apart from the list; absent where there is none. */
+  general?: GeneralAgent & { memoryCount: number }
   agents: CustomAgentSummary[]
   /** Enabled plugins, for 「可以使用」: identity and capability names only, so no admin scope is needed to choose among them. */
   plugins: Array<Pick<PluginInfo, 'id' | 'name' | 'description' | 'capabilities'>>
 }
 export interface CustomAgentDetail {
-  agent: CustomAgentSummary & Pick<CustomAgent, 'instructions' | 'skills' | 'tools' | 'createdAt' | 'updatedAt'>
+  agent: CustomAgentSummary & Pick<CustomAgent, 'instructions' | 'skills' | 'ownSkills' | 'tools' | 'createdAt' | 'updatedAt'>
   memories: AgentMemory[]
   /** Each memory's last edit or delete that can still be undone, newest first. */
   memoryChanges: AgentMemoryChange[]
   sessions: TaskSummary[]
 }
+/** `GET /custom-agents/general` while that Agent exists; 404 `agent-not-found` once it is gone. */
 export interface GeneralAgentDetail {
   general: GeneralAgent
   memories: AgentMemory[]
@@ -602,9 +634,9 @@ export interface AgentSkillBody {
 
 /** Host-to-driver context; never accepted as authority from an HTTP client or included in public messages. */
 export interface AgentExecutionContext {
-  /** The session belongs to this agent. Absent on a 通用 session, which has no agent but is just as private. */
+  /** The session belongs to this agent. Absent on a kept 通用's session, which names no agent but is just as private. */
   agent?: SessionAgentRef
-  /** The explicit 通用 chat in Standard; persistent alongside the accepted first message. */
+  /** A chat with a kept 通用; persistent alongside the accepted first message. */
   generalChat?: true
   /** Profile model for a canonical Standard chat's next turn, overridden by an explicit request model. */
   defaultModel?: ModelRef
@@ -622,12 +654,14 @@ export interface AgentExecutionContext {
   note?: AgentNote
   /** For a driver with `skills: 'server'`, which attaches a read-only skills server at session start. */
   skillBodies?: AgentSkillBody[]
+  /** Host-bound inbound turn: hides the originating plugin’s ordinary outbound tools for this turn. */
+  sourceReplyPlugin?: { id: string; revision: string }
   /** Plugins whose tools it may call, and with no `skillIds`, whose skills it may load. Absent: every enabled plugin. */
   pluginIds?: string[]
   /** `pluginId:skillId`. Absent: the skills of `pluginIds`. */
   skillIds?: string[]
   /**
-   * A session of one of 我的 Agent or a conversation with 通用: its agent may propose memories (`propose_memory`), which
+   * A session of one of 我的 Agent, a kept 通用 included: its agent may propose memories (`propose_memory`), which
    * the Host keeps pending until the person saves one. Set by the Host only.
    */
   proposals?: true

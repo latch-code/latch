@@ -1,4 +1,9 @@
-import { CONSULT_AGENT, LIST_AGENTS, LIST_CODE_PROJECTS, START_CODE_SESSION } from './agent-consultations.ts'
+import { CONSULT_AGENT, LIST_AGENTS, isCodeDispatchTool } from './agent-consultations.ts'
+import { CHAT_HISTORY_TOOL } from './agent-chat-history.ts'
+import { PROJECT_SESSIONS_TOOL_NAME } from '@latch-code/protocol'
+import { WEB_FETCH_TOOL, WEB_SEARCH_TOOL } from './web-search.ts'
+import { GITHUB_READ_TOOL } from './github-read.ts'
+import { DRAFT_DELIVERY_TOOL } from './delivery-draft.ts'
 import { posix, win32 } from 'node:path'
 import type { ApprovalRiskReason, RiskLevel } from '@latch-code/protocol'
 import { BROWSER_READS, isBrowserTool, type OriginClass } from './browser-broker.ts'
@@ -29,7 +34,22 @@ export interface StandardCallInput {
   browser?: BrowserCallFacts
   /** The Host itself put its conversation-reference read among this run's tools; no plugin's tool has that name in it. */
   hostReference?: boolean
+  hostOwnChat?: boolean
   hostConsultation?: boolean
+  /** The Host offered its controlled `web_search` and `web_fetch` tools on this Agent's session. */
+  hostWebSearch?: boolean
+  directWebRead?: boolean
+  /** The Host offered its `github_read` on this Agent's run. */
+  hostGitHub?: boolean
+  /** That read needs nobody's answer (`githubReadGrant`): the watched repository, or the item the person named. */
+  githubFree?: boolean
+  /** The Host offered its `draft_delivery` on this Agent's run. */
+  hostDraftDelivery?: boolean
+  /**
+   * Confirmed per-tool trust for a non-built-in plugin tool (`policy.json` `pluginToolTrust`).
+   * Ignored for Host tools, MCP tools and built-in plugins.
+   */
+  pluginToolTrust?: 'session' | 'auto'
 }
 
 /** What the Host knows of the tab a browser call names, from the desktop app's reports. */
@@ -47,6 +67,15 @@ export const MCP_TOOL_PREFIX = 'mcp__'
 export const BROWSER_PLUGIN = 'browser'
 /** The plugin of the built-in simulator tools. */
 export const DEVICE_PLUGIN = 'device'
+/** Built-in plugins whose tools always follow Latch's own classifier and never `pluginToolTrust`. */
+export const BUILTIN_TOOL_PLUGINS: ReadonlySet<string> = new Set([
+  'workspace-files',
+  'user-questions',
+  'agent-plan',
+  BROWSER_PLUGIN,
+  DEVICE_PLUGIN,
+  'safe-tools',
+])
 
 export type RiskReason = ApprovalRiskReason
 
@@ -104,22 +133,30 @@ export function targetFolder<T extends { id: string }>(args: unknown, folders: r
  * only the listed built-in tools and the Host's own conversation-reference read are below R2; a remote MCP server's tool is R2 (`mcp-tool`). Reads in any folder of the session are R0 and ordinary writes R1; a call
  * that names a folder outside the session is R2. Pure and synchronous; the tools themselves refuse symlinks.
  */
-export function classifyStandardCall(input: StandardCallInput): { risk: RiskLevel; reason?: RiskReason } {
+export function classifyStandardCall(input: StandardCallInput): { risk: RiskLevel; reason?: RiskReason; external?: true } {
   // A remote MCP server's tool (`mcp__<server>__<tool>`, no plugin's): asked every time, whatever the server says of it.
   if (input.pluginId === undefined && input.toolName.startsWith(MCP_TOOL_PREFIX)) return { risk: 'R2', reason: 'mcp-tool' }
   // A read, like the file reads. Only the tool the Host offered this run: a plugin's tool of this name is not it,
   // with an owner or (its plugin switched off mid-run) without one.
   if (input.hostReference === true && input.pluginId === undefined && input.toolName === REFERENCE_READ_TOOL) return { risk: 'R0' }
+  if (
+    input.hostOwnChat
+    && input.pluginId === undefined
+    && (input.toolName === CHAT_HISTORY_TOOL.name || input.toolName === PROJECT_SESSIONS_TOOL_NAME)
+  )
+    return { risk: 'R0' }
   if (input.hostConsultation && input.pluginId === undefined) {
     // Consultation and code dispatch are pre-authorized by this Agent's own switches on a human turn.
-    if (
-      input.toolName === LIST_AGENTS
-      || input.toolName === CONSULT_AGENT
-      || input.toolName === LIST_CODE_PROJECTS
-      || input.toolName === START_CODE_SESSION
-    )
-      return { risk: 'R0' }
+    if (input.toolName === LIST_AGENTS || input.toolName === CONSULT_AGENT || isCodeDispatchTool(input.toolName)) return { risk: 'R0' }
   }
+  if (input.hostWebSearch && input.pluginId === undefined) {
+    if (input.toolName === WEB_SEARCH_TOOL) return { risk: 'R0' }
+    if (input.toolName === WEB_FETCH_TOOL) return input.directWebRead ? { risk: 'R0' } : { risk: 'R2', reason: 'web-fetch' }
+  }
+  if (input.hostGitHub && input.pluginId === undefined && input.toolName === GITHUB_READ_TOOL)
+    return input.githubFree === true ? { risk: 'R0' } : { risk: 'R2', reason: 'github-read' }
+  // Text kept on the Host's own record; only a person's press commits, pushes or opens the pull request.
+  if (input.hostDraftDelivery && input.pluginId === undefined && input.toolName === DRAFT_DELIVERY_TOOL) return { risk: 'R0' }
   const key = `${input.pluginId ?? ''}:${input.toolName}`
   const builtin = input.pluginId !== undefined
   if (input.pluginId === BROWSER_PLUGIN && isBrowserTool(input.toolName))
@@ -140,6 +177,10 @@ export function classifyStandardCall(input: StandardCallInput): { risk: RiskLeve
     if (DEMO_TOOLS.R0.includes(key)) return { risk: 'R0' }
     if (DEMO_TOOLS.R1.includes(key)) return { risk: 'R1' }
   }
+  if (input.pluginId !== undefined && !BUILTIN_TOOL_PLUGINS.has(input.pluginId)) {
+    if (input.pluginToolTrust === 'auto') return { risk: 'R0', external: true }
+    if (input.pluginToolTrust === 'session') return { risk: 'R1', external: true }
+  }
   return { risk: 'R2', reason: 'unlisted-tool' }
 }
 
@@ -159,10 +200,11 @@ export function classifyBrowserCall(tool: string, _args: unknown, facts: Browser
 }
 
 /**
- * The simulator tools: listing, a picture and the apps are R0; opening an address, the appearance, rotating, launching a
- * listed app, and tapping, swiping, typing and pressing are R1. The Host refuses an address that is not this Mac's own,
- * and any deep link, whatever was approved; a launch takes no arguments; input runs only for a full-access (L3) session a
- * person started. There is no tool that boots, shuts down, erases, installs or records.
+ * The simulator tools: listing, a picture, UI tree and the apps are R0; booting, shutting down, opening an address,
+ * the appearance, rotating, launching a listed app, and tapping, swiping, typing and pressing are R1. The Host refuses
+ * an address that is not this Mac's own, and any deep link, whatever was approved; a launch takes no arguments;
+ * input and lifecycle tools run only for a full-access (L3) session a person started. There is no tool that erases,
+ * deletes, installs or records.
  */
 export function classifyDeviceCall(tool: string): { risk: RiskLevel; reason?: RiskReason } {
   if (!isDeviceTool(tool)) return { risk: 'R2', reason: 'unlisted-tool' }

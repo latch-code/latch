@@ -74,6 +74,11 @@ const SCENARIOS: Record<string, (detail: DriverTaskDetail, transcript: Transcrip
       expect(detail.commands?.map(command => command.name)).toEqual(['compact', 'check-project'])
       expect(JSON.stringify(detail.commands)).not.toContain('/extensions/')
     }
+    // Copilot reports `allow_all` and an autopilot mode, both of which approve everything: neither is offered.
+    if (transcript.header.harness === 'copilot') {
+      expect(detail.config?.map(option => option.id)).not.toContain('allow_all')
+      expect(detail.config?.map(option => option.id)).not.toContain('mode')
+    }
     // Where Latch reads the mode back, the agent reported the one Latch expects before the turn, and nothing drifted.
     if (detail.permission?.readback === 'mode') {
       expect(detail.permission.drift).toBeUndefined()

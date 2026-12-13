@@ -26,6 +26,7 @@
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
+  min-height: var(--lh-work-wide-title);
   gap: var(--sp-8) var(--sp-16);
 }
 
@@ -208,8 +209,9 @@
 .plugin-market-list-heading {
   display: flex;
   justify-content: space-between;
-  align-items: baseline;
+  align-items: center;
   flex-wrap: wrap;
+  min-height: 28px;
   gap: var(--sp-8);
   margin-bottom: var(--sp-12);
 }
@@ -832,13 +834,22 @@
 
 /* Installed packages share one management grid, whatever source supplied them. */
 .plugin-market-installed {
-  display: grid;
-  gap: var(--sp-16);
+  display: flex;
+  flex-direction: column;
   padding-block-start: var(--sp-4);
 }
 
-.plugin-market-installed .plugin-market-npm-content:empty {
-  display: none;
+.plugin-market-installed > :is(.ui-inline-notice, .ui-loading, .ui-collapse[data-open='true']) {
+  margin-block-end: var(--sp-16);
+}
+
+.plugin-market-installed > .plugin-market-npm-content {
+  gap: 0;
+}
+
+.plugin-market-installed > .plugin-market-npm-content:has(> :not(.sr-only, .ui-collapse[data-open='false'])) {
+  gap: var(--sp-16);
+  margin-block-end: var(--sp-16);
 }
 
 .plugin-installed-list {
@@ -905,6 +916,13 @@
 .plugin-installed-status[data-update] {
   color: var(--ink);
   font-weight: 600;
+}
+
+.plugin-installed-version > span + .plugin-installed-status::before {
+  content: '·';
+  margin-inline-end: var(--sp-8);
+  color: var(--muted);
+  font-weight: 400;
 }
 
 .plugin-installed-card footer {

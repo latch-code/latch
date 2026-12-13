@@ -33,7 +33,7 @@ import { HtmlPreview } from './HtmlPreview.tsx'
 import { ImagePreview } from './ImagePreview.tsx'
 import { FileOpenContext, FolderOpenContext, contextOf, fileContextBody, fileContextKey, fileRoute, targetIn } from './fileContext.ts'
 import { resolvedFolder } from './treeFiles.ts'
-import { resolveFileImage } from './fileImages.ts'
+import { resolveFileImageCached } from './mediaCache.ts'
 import type { FileTab } from './useFileTabs.ts'
 import { selectedQuote, type FileQuote, type PreviewQuote } from './quote.ts'
 import { FileBreadcrumb, writtenPlace } from './FileBreadcrumb.tsx'
@@ -476,7 +476,7 @@ export function FilePreview({
     : ''
   const imageRoot = file?.root ?? rootId
   const resolveImage = useCallback(
-    (reference: string, signal: AbortSignal) => resolveFileImage(context, reference, imageRoot, signal),
+    (reference: string, signal: AbortSignal) => resolveFileImageCached(context, reference, imageRoot, signal),
     [contextKey, imageRoot],
   )
   // A document's own renderer knows its selection and page. In text, the selection quotes, and without one the file itself.
@@ -567,16 +567,19 @@ export function FilePreview({
           browsable={browsable && file?.folder === undefined}
           onOpen={path => openFile?.(targetIn(context, path, file?.root))}
         />
-        {updated && !saved && (
+        {updatingText && text !== undefined ? (
+          <span className="file-preview-updated" role="status">
+            {COPY.updating}
+          </span>
+        ) : updated && !saved ? (
           <span className="file-preview-updated" role="status">
             {COPY.updated}
           </span>
-        )}
-        {saved && (
+        ) : saved ? (
           <span className="file-preview-updated" role="status">
             {COPY.saved}
           </span>
-        )}
+        ) : null}
         <span className="file-preview-actions">
           {editRefusal && (
             <IconButton size="xs" label={describeFailure(403, editRefusal, { fallback: COPY.editRestricted })} icon={EditGlyph} disabled />
@@ -614,26 +617,6 @@ export function FilePreview({
               onClick={quoteAction.run}
             />
           )}
-          {nativeFiles && file?.actions.reveal && (
-            <IconButton
-              size="xs"
-              label={revealLabel(currentShell()?.platform)}
-              icon={FolderOpenGlyph}
-              onClick={() => {
-                void native('reveal')
-              }}
-            />
-          )}
-          {nativeFiles && file?.actions.open && (
-            <IconButton
-              size="xs"
-              label={COPY.defaultApp}
-              icon={ExternalGlyph}
-              onClick={() => {
-                void native('open')
-              }}
-            />
-          )}
           {file && (
             <Menu
               label={COPY.actions}
@@ -659,6 +642,30 @@ export function FilePreview({
                                 if (result.status === 'refused' || result.status === 'failed') setError(fileRefusalText(result.code))
                                 if (result.status === 'busy') setError(COPY.busy)
                               })
+                            },
+                          },
+                        ]
+                      : []),
+                    ...(nativeFiles && file.actions.reveal
+                      ? [
+                          {
+                            id: 'reveal',
+                            label: revealLabel(currentShell()?.platform),
+                            icon: FolderOpenGlyph,
+                            onSelect: () => {
+                              void native('reveal')
+                            },
+                          },
+                        ]
+                      : []),
+                    ...(nativeFiles && file.actions.open
+                      ? [
+                          {
+                            id: 'open',
+                            label: COPY.defaultApp,
+                            icon: ExternalGlyph,
+                            onSelect: () => {
+                              void native('open')
                             },
                           },
                         ]
@@ -735,11 +742,6 @@ export function FilePreview({
           }>
           {error}
         </InlineNotice>
-      )}
-      {updatingText && text !== undefined && (
-        <p className="file-preview-caption" role="status">
-          {COPY.updating}
-        </p>
       )}
       {folder && (
         <InlineNotice

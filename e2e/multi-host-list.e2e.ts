@@ -133,6 +133,7 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
           await trustBootstrap(directory, tls.ca),
           '--latch-host-state=' + join(a.dataDir, 'host.json'),
           '--latch-user-data=' + join(directory, 'electron'),
+          '--latch-onboarding=done',
           '--use-mock-keychain',
         ],
         cwd: process.cwd(),
@@ -170,6 +171,7 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
       await settings.getByRole('heading', { name: '电脑', exact: true }).first().waitFor()
       await settings.locator(`[data-computer="${a.host.hostId}"]`).waitFor()
       await settings.getByRole('button', { name: '添加电脑', exact: true }).click()
+      await settings.getByRole('button', { name: '粘贴链接', exact: true }).click()
       await settings.locator(`[data-computer="${b.host.hostId}"]`).getByText('在线', { exact: true }).waitFor({ timeout: 30_000 })
       const lookAtB = () =>
         app.evaluate(async (_electron, hostId) => {
@@ -511,9 +513,10 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
       await page.getByRole('button', { name: '本地负责人 的资料', exact: true }).click()
       const profile = page.getByRole('region', { name: '本地负责人 的资料', exact: true })
       const field = profile.locator('[data-work-computer]')
-      await profile.getByRole('tab', { name: '动态', exact: true, selected: true }).waitFor()
+      await profile.getByRole('tab', { name: '记忆', exact: true, selected: true }).waitFor()
       await field.waitFor({ state: 'hidden' })
-      await profile.getByRole('tab', { name: '运行设置', exact: true }).click()
+      await profile.getByRole('button', { name: '设置', exact: true }).click()
+      await profile.getByRole('button', { name: '电脑、通知与导出', exact: true }).click()
       const pick = field.getByRole('button').first()
       await pick.press('ArrowDown')
       const thisMac = computersMenu.getByRole('menuitemradio', { name: '这台 Mac', exact: true, checked: true })
@@ -545,10 +548,11 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
         .poll(async () => (await aOwner.json<CustomAgentList>('custom-agents')).agents.find(item => item.id === chief.id)?.workComputer)
         .toEqual({ hostId: b.host.hostId, agentId: worker.id })
       await profile.getByRole('group', { name: '原电脑', exact: true }).waitFor()
+      await profile.getByRole('button', { name: '本地负责人', exact: true }).click()
       await profile.getByRole('tab', { name: '资料库', exact: true }).click()
       await field.waitFor({ state: 'hidden' })
       expect(await profile.getByRole('group', { name: '原电脑', exact: true }).count()).toBe(0)
-      await profile.getByRole('tab', { name: '运行设置', exact: true }).click()
+      await profile.getByRole('button', { name: '设置', exact: true }).click()
       await pick.click()
       await computersMenu.getByText(/已暂停的定时任务需手动开启/u).waitFor()
       await page.keyboard.press('Escape')

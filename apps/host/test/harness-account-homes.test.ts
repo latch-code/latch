@@ -8,6 +8,7 @@ import type { AgentRecord, AgentSettings } from '@latch-code/protocol'
 import { FAKE_ACP_AGENT } from '@latch-code/testkit'
 import { createAcpAgentPlugin, forgetCommandLookups } from '@latch-code/harness-acp'
 import { buildHomeHelper } from '../scripts/build-home.ts'
+import { accountHomeIntact, accountHomeName, accountHomePath, createAccountHome, resolveAccountHome } from '../src/harness-account-homes.ts'
 import { latchCodeRoot } from '../src/paths.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 
@@ -175,5 +176,37 @@ describe.skipIf(process.platform !== 'darwin')('an account directory Latch makes
     expect(await body(refused)).toMatchObject({ error: 'agent-account-directory-kept' })
     expect((await desktop.json<{ agents: AgentSettings[] }>('agents?recheck=0')).agents.some(item => item.id === bound.agent.id)).toBe(true)
     expect((await lstat(chosen)).isDirectory()).toBe(true)
+  })
+
+  it('keeps account directories removable after a macOS st_dev reboot shift while rejecting another volume', async () => {
+    const { t, desktop, homes } = await host()
+    const { agent } = await add(desktop, randomUUID())
+    const [name] = await readdir(homes)
+    const directory = join(homes, name!)
+    const settingsPath = join(t.dataDir, 'settings.json')
+    const settings = JSON.parse(await readFile(settingsPath, 'utf8')) as {
+      agents: Array<{ id: string; accountHome?: { root: string; helpers: string; home: string; vol?: string } }>
+    }
+    const stored = settings.agents.find(item => item.id === agent.id)!.accountHome!
+    expect(stored.vol).toMatch(/^[0-9A-F-]{8,}$/u)
+    const shift = (pair: string) => {
+      const [dev, ino] = pair.split(':')
+      return `${BigInt(dev!) + 2n}:${ino}`
+    }
+    const shifted = { root: shift(stored.root), helpers: shift(stored.helpers), home: shift(stored.home), vol: stored.vol }
+    const base = join(homes, '..', '..')
+    expect(await accountHomeIntact(base, directory, shifted)).toBe(true)
+    const live = await resolveAccountHome(base, directory, shifted)
+    expect(live).toMatchObject({ rootId: stored.root, helpersId: stored.helpers, homeId: stored.home })
+    // Different VolumeUUID is rejected even with matching inodes.
+    expect(await accountHomeIntact(base, directory, { ...shifted, vol: '00000000-0000-0000-0000-000000000000' })).toBe(false)
+    // Legacy record without vol still resolves on the same darwin volume, and rejects on linux.
+    const legacyShifted = { root: shifted.root, helpers: shifted.helpers, home: shifted.home }
+    expect(await accountHomeIntact(base, directory, legacyShifted)).toBe(true)
+    expect(await accountHomeIntact(base, directory, legacyShifted, { platform: 'linux', volumeOf: async () => undefined })).toBe(false)
+    // Direct createAccountHome binds VolumeUUID on darwin.
+    const extraPath = await accountHomePath(base, accountHomeName('k', 'goose', randomUUID()))
+    const created = await createAccountHome(extraPath)
+    expect(created.vol).toBe(stored.vol)
   })
 })

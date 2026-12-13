@@ -172,32 +172,38 @@ it('a run comes back to the conversation as a card, the Agent proposes a schedul
     await page.getByRole('menuitemradio', { name: 'news', exact: true }).click()
     await still(page)
     await page.screenshot({ path: `${OUT}/editor-prefilled-1440-light.png` })
-    await form.getByRole('button', { name: '保存为关闭', exact: true }).click()
+    // Under the default unattended ceiling (L3) the added Harness may run schedules, so saving creates it switched on.
+    await form.getByRole('button', { name: '创建', exact: true }).click()
     await expect.poll(async () => (await owner.json<AutomationList>('automations')).automations.length).toBe(2)
     const created = (await owner.json<AutomationList>('automations')).automations.find(item => item.name === '晚间精选')!
     expect(created).toMatchObject({
-      enabled: false,
+      enabled: true,
       customAgentId: agent.id,
       projectId: project.id,
       prompt: '整理今天的新闻',
       schedule: { kind: 'daily', time: '20:00' },
     })
+    // Off for the rest of the test, so a run at 20:00 cannot join the cards and files counted below.
+    await owner.json(`automations/${created.id}/enabled`, {
+      method: 'POST',
+      body: { requestId: randomUUID(), baseRevision: created.revision, enabled: false },
+    })
     const proposals = await owner.json<MemoryProposalList>(`custom-agents/${agent.id}/proposals`)
     expect(proposals.proposals[0]).toMatchObject({ kind: 'schedule', state: 'saved', automationId: created.id })
     await proposalRow(page).getByText('已保存').waitFor()
 
-    // 动态: the run's card, the proposal saved and the topic, newest first. 资料库: the run's files, opened in the preview.
+    // 资料库: the run's files (opened in the preview) and the folded 最近记录 log (run card, saved proposal, topic).
     await profile.getByRole('button', { name: '资讯', exact: true }).click()
-    await profile.getByRole('tab', { name: '动态', exact: true }).click()
+    await profile.getByRole('tab', { name: '资料库', exact: true }).click()
+    const group = profile.getByRole('region', { name: '早间精选' })
+    await group.getByRole('button', { name: 'agent-edit.txt' }).waitFor()
+    await group.getByRole('button', { name: 'command-edit.txt' }).waitFor()
+    await profile.getByRole('button', { name: '最近记录', exact: true }).click()
     await profile.getByText(/定时结果 · 早间精选/u).waitFor()
     await profile.getByText('提议定时').waitFor()
     await profile.getByText(/开始聊天 ·/u).waitFor()
     await still(page)
     await page.screenshot({ path: `${OUT}/activity-1440-light.png` })
-    await profile.getByRole('tab', { name: '资料库', exact: true }).click()
-    const group = profile.getByRole('region', { name: '早间精选' })
-    await group.getByRole('button', { name: 'agent-edit.txt' }).waitFor()
-    await group.getByRole('button', { name: 'command-edit.txt' }).waitFor()
     // The topic changed nothing itself: what the run wrote into the shared folder is the run's, not the topic's.
     const topicTitle = (await owner.json<TaskDetail>(`tasks/${topic.id}`)).summary.title
     expect(await profile.locator('.agent-library-group').count()).toBe(1)
@@ -271,15 +277,16 @@ it('a run comes back to the conversation as a card, the Agent proposes a schedul
         await view.screenshot({ path: `${OUT}/card-${width}-${scheme}.png` })
         await view.locator('.topbar').getByRole('button', { name: '资讯 的资料', exact: true }).first().click()
         const panel = profileOf(view)
-        await panel.getByText(/定时结果 · 早间精选/u).waitFor()
-        await still(view)
-        await noHorizontalOverflow(view)
-        await view.screenshot({ path: `${OUT}/activity-${width}-${scheme}.png` })
         await panel.getByRole('tab', { name: '资料库', exact: true }).click()
         await panel.getByRole('region', { name: '早间精选' }).waitFor()
         await still(view)
         await noHorizontalOverflow(view)
         await view.screenshot({ path: `${OUT}/library-${width}-${scheme}.png` })
+        await panel.getByRole('button', { name: '最近记录', exact: true }).click()
+        await panel.getByText(/定时结果 · 早间精选/u).waitFor()
+        await still(view)
+        await noHorizontalOverflow(view)
+        await view.screenshot({ path: `${OUT}/activity-${width}-${scheme}.png` })
         await sized.close()
         // A fresh window opens 周报, which has no topic: its card waits on the new topic.
         const fresh = await browser.newContext({ viewport: { width, height }, colorScheme: scheme, reducedMotion: 'reduce' })

@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useState, type KeyboardEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { Store } from 'lucide-react'
 
-import { GENERAL_AGENT_ID, type AgentWorkComputer } from '@latch-code/protocol'
+import type { AgentWorkComputer } from '@latch-code/protocol'
 import { Button, ICON_STROKE, IconButton, InlineNotice, ChevronLeftGlyph, HistoryGlyph, PlusGlyph, OfflineGlyph } from '@latch-code/ui'
 import { useBackLayer } from '../hooks/backStack.ts'
+import { useRowPrefetch } from '../hooks/useRowPrefetch.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import { NavTop, shellOverview, shellSpaces, ShellNewAgent, ShellNavFoot } from '../shell/SpaceNav.tsx'
 import { WorkbenchComputer } from '../shell/WorkbenchNav.tsx'
@@ -15,31 +16,34 @@ import { useAgentList } from './useAgentData.ts'
 import { HelperCreate } from './HelperCreate.tsx'
 import { AgentImport } from './AgentTransfer.tsx'
 import { AgentChat } from './AgentChat.tsx'
+import { AgentWorkbench } from './AgentWorkbench.tsx'
 import { AgentsHome } from './AgentsHome.tsx'
-import { AgentTopics } from './AgentTopics.tsx'
-import { readsAgents } from './model.ts'
+import { AgentTopics, hasAgentTopics } from './AgentTopics.tsx'
+import { AgentSchedules } from './AgentSchedules.tsx'
+import { findAgent, listedAgents, readsAgents } from './model.ts'
 import { LockedAgents } from './parts.tsx'
 import { AGENT_SPACE_COPY as COPY } from './spaceCopy.ts'
 import { useAgentWrites } from './useAgentWrites.ts'
-import { CONNECTION_COPY } from '../core/hostState.ts'
 import { SHELL_COPY } from '../shell/copy.ts'
+import { unreachableWords } from './connection.ts'
 
 /**
  * The left of 我的 Agent on wide windows: the sidebar's own top (the switch, 总览, 新建 Agent, 搜索, 定时任务), the roster
  * and the shared foot.
  */
 function AgentsNav({ shell }: { shell: ShellState }) {
+  const navRef = useRef<HTMLDivElement>(null)
+  useRowPrefetch(navRef, shell.prefetchSession, !shell.phone)
   return (
-    <div className="sidebar-body agents-nav-body agents-sidebar" data-space="agents">
+    <div ref={navRef} className="sidebar-body agents-nav-body agents-sidebar" data-space="agents">
       <NavTop
         snapshot={shell.snapshot}
         spaces={shellSpaces(shell)}
         overview={shellOverview(shell)}
         primary={<ShellNewAgent shell={shell} />}
         onSearch={shell.openSearch}
-        {...(shell.catalog?.features?.automations
-          ? { onSchedules: () => shell.openMyAgent({ id: GENERAL_AGENT_ID, tab: 'schedules' }) }
-          : {})}
+        {...(shell.catalog?.features?.automations ? { onSchedules: shell.openAgentSchedules } : {})}
+        {...(shell.catalog?.features?.teamPresets ? { onTeamPresets: () => shell.openSettings('teams') } : {})}
         onMarketplace={shell.canBrowseMarketplace ? shell.openMarketplace : undefined}
         drawer={false}
         computerAtFoot
@@ -56,12 +60,14 @@ function AgentsNav({ shell }: { shell: ShellState }) {
 
 /**
  * 我的 Agent. Like 设置, it covers the session's columns without unmounting them. On wide windows the people stand at the
- * left and the work panel shows the space's 总览, 全部话题, the creation page or a new topic with an Agent. On phones the
- * roster is the root page, and a topic, the creation page and 全部话题 are pushed over it.
+ * left and the work panel shows the space's 总览, 全部聊天, the creation page or a new topic with an Agent. On phones the
+ * roster is the root page, and a topic, the creation page and 全部聊天 are pushed over it.
  */
 export function AgentsPage({ shell }: { shell: ShellState }) {
   const { snapshot, route, phone, connection, titleSlot } = shell
-  const offline = connection === 'offline'
+  // A write waits for the Host, not only for the network: reconnecting holds it as offline does.
+  const unreachable = unreachableWords(connection, snapshot.hostName)
+  const offline = unreachable !== undefined
   const target = route.myAgent
   const id = target?.id
   const { read: creationList } = useAgentList(snapshot, id === 'new')
@@ -80,7 +86,8 @@ export function AgentsPage({ shell }: { shell: ShellState }) {
   }, [id])
   const creating = importing ? COPY.importAgent : COPY.newAgent
   const topics = id === undefined && route.topics === true
-  const home = id === undefined && !topics
+  const schedules = id === undefined && !topics && route.schedules === true
+  const home = id === undefined && !topics && !schedules
   const locked = !readsAgents(snapshot)
   const refreshShell = shell.refresh
   const writes = useAgentWrites(
@@ -109,7 +116,7 @@ export function AgentsPage({ shell }: { shell: ShellState }) {
       aria-label={COPY.myAgents}
       className="settings-page agents-page"
       data-entry="agents"
-      data-view={home ? 'home' : topics ? 'topics' : chat ? 'chat' : 'new'}
+      data-view={home ? 'home' : topics ? 'topics' : schedules ? 'schedules' : chat ? 'chat' : 'new'}
       data-chat={chat ? '' : undefined}
       onKeyDown={escape}>
       {!locked && id !== 'new' && writes.held && writes.state?.write.key === 'agent:new' && (
@@ -129,7 +136,7 @@ export function AgentsPage({ shell }: { shell: ShellState }) {
             {offline && (
               <span className="agents-offline">
                 <OfflineGlyph size={12} nonScalingStroke strokeWidth={ICON_STROKE[12]} aria-hidden="true" />
-                {CONNECTION_COPY.offline}
+                {unreachable}
               </span>
             )}
           </div>,
@@ -153,7 +160,7 @@ export function AgentsPage({ shell }: { shell: ShellState }) {
                 )}
                 <h2>{COPY.myAgents}</h2>
                 {offline ? (
-                  <span className="agents-offline">
+                  <span className="agents-offline" title={unreachable}>
                     <OfflineGlyph size={12} nonScalingStroke strokeWidth={ICON_STROKE[12]} aria-hidden="true" />
                     {COPY.offline}
                   </span>
@@ -173,7 +180,7 @@ export function AgentsPage({ shell }: { shell: ShellState }) {
               <div className="settings-scroll">
                 <div className="settings-content agents-root">
                   {home && !locked ? <AgentsHome shell={shell} compact /> : <AgentsSpaceList shell={shell} page />}
-                  {!locked && (
+                  {!locked && hasAgentTopics(shell) && (
                     <Button
                       variant="ghost"
                       className="agents-root-topics"
@@ -195,21 +202,28 @@ export function AgentsPage({ shell }: { shell: ShellState }) {
           className={chat ? 'settings-panel agent-chat-panel' : 'settings-panel'}
           aria-label={
             chat
-              ? id === GENERAL_AGENT_ID
-                ? COPY.general
-                : (snapshot.customAgents?.find(agent => agent.id === id)?.name ?? 'Agent')
+              ? (findAgent(snapshot, id)?.name ?? 'Agent')
               : topics
                 ? COPY.allTopics
-                : home
-                  ? COPY.overview
-                  : creating
+                : schedules
+                  ? SHELL_COPY.schedules
+                  : home
+                    ? COPY.overview
+                    : creating
           }
           aria-hidden={(phone && !pushed) || undefined}
           inert={(phone && !pushed) || undefined}>
-          {chat && (!phone || pushed) && <AgentChat key={id} shell={shell} owner={id} onBack={back} />}
+          {chat
+            && (!phone || pushed)
+            && (target?.tab === 'home' ? (
+              <AgentWorkbench key={`home:${id}`} shell={shell} owner={id} onBack={back} />
+            ) : (
+              <AgentChat key={JSON.stringify([shell.firstChatDraftScope, id])} shell={shell} owner={id} onBack={back} />
+            ))}
           {/* A phone's root page is the roster; the 总览 is a wide window's. */}
           {home && !phone && <AgentsHome shell={shell} />}
           {topics && <AgentTopics shell={shell} onBack={back} />}
+          {schedules && <AgentSchedules shell={shell} onBack={back} />}
           {id === 'new' && (
             <>
               {phone && (
@@ -225,6 +239,7 @@ export function AgentsPage({ shell }: { shell: ShellState }) {
                     <AgentImport
                       writes={writes}
                       offline={offline}
+                      unreachable={unreachable}
                       onImported={agent => {
                         writes.clear()
                         void shell.refresh()
@@ -239,16 +254,20 @@ export function AgentsPage({ shell }: { shell: ShellState }) {
                   )}
                   {!locked && !importing && snapshot.catalog && (
                     <div className="agent-page">
-                      <Button
-                        variant="ghost"
-                        className="agents-import"
-                        disabled={offline || writes.saving || writes.held}
-                        onClick={() => {
-                          writes.clear()
-                          setImporting(true)
-                        }}>
-                        {COPY.importFile}
-                      </Button>
+                      <div className="agents-create-head">
+                        {!phone && <h1 className="settings-title">{COPY.newAgent}</h1>}
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="agents-import"
+                          disabled={offline || writes.saving || writes.held}
+                          onClick={() => {
+                            writes.clear()
+                            setImporting(true)
+                          }}>
+                          {COPY.importFile}
+                        </Button>
+                      </div>
                       {snapshot.catalog.features?.agentWorkComputer && shell.access.local && canCreate && (
                         <AgentWorkComputerField
                           target={workComputer}
@@ -261,12 +280,15 @@ export function AgentsPage({ shell }: { shell: ShellState }) {
                       )}
                       <HelperCreate
                         workComputer={workComputer}
-                        key={snapshot.device.id}
+                        initialTemplate={target?.template}
+                        key={`${snapshot.device.id}:${target?.template ?? ''}`}
                         catalog={snapshot.catalog}
+                        hostName={snapshot.hostName}
                         access={shell.access}
-                        agents={snapshot.customAgents ?? []}
+                        agents={listedAgents(snapshot) ?? []}
                         plugins={creationList.state === 'ready' ? creationList.value.plugins : undefined}
                         writes={writes}
+                        onOptionsRead={() => shell.refresh()}
                         disabled={offline || locked || pickingComputer}
                         onCreated={agent => {
                           writes.clear()

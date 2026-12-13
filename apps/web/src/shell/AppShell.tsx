@@ -1,6 +1,6 @@
 import { SHELL_COPY } from './copy.ts'
 import { DETACHED, DetachedPlace } from '../panel/terminal/fills.ts'
-import { useLayoutEffect, useMemo } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo } from 'react'
 import { dropAttachments } from '../composer/AttachmentDrafts.tsx'
 import { overlayDismissed } from '../escapeGrace.ts'
 import { FileOpenContext, FolderOpenContext } from '../preview/fileContext.ts'
@@ -8,10 +8,11 @@ import { FileOpenContext, FolderOpenContext } from '../preview/fileContext.ts'
 import { SIDEBAR_MIN } from './panelLayout.ts'
 import { keepAwakeLine } from '../core/shellLifecycle.ts'
 import { openLayer, useBackLayer } from '../hooks/backStack.ts'
+import { useRowPrefetch } from '../hooks/useRowPrefetch.ts'
 import { FoundHarnessesCard } from '../newSession/NewSession.tsx'
 import { HistoryImportEntry } from '../history/HistoryImport.tsx'
 import { harnessName as harnessLabel, usesDemoModel, listsFoundHarnesses } from '../composerChoice.ts'
-import { MoveCarry, MoveHistory, MovingThread } from '../conversation/HarnessMove.tsx'
+import { MoveHistory, MovingThread } from '../conversation/HarnessMove.tsx'
 import { PhoneSessionList } from '../components/PhoneSessionList.tsx'
 import { Sidebar } from '../components/Sidebar.tsx'
 import { ConversationHeader } from './ConversationHeader.tsx'
@@ -31,18 +32,21 @@ import {
 import { ConnectionBanners } from './ConnectionBanners.tsx'
 import { PhoneTabBar } from './PhoneTabBar.tsx'
 import { PhoneReview } from '../phone-review/PhoneReview.tsx'
+import { NotificationCenter } from './NotificationCenter.tsx'
 import { TitleBar } from './TitleBar.tsx'
 import { RIGHT_PANEL_MIN } from './panelLayout.ts'
 import { SettingsPage } from '../settings/SettingsPage.tsx'
-import { deferredComponent } from '../components/DeferredContent.tsx'
+import { deferredComponent, preloadWhenIdle } from '../components/DeferredContent.tsx'
 import type { PluginMarketplace as MarketplaceView } from '../plugin-marketplace/PluginMarketplace.tsx'
-import { AgentsPage } from '../agents/AgentsPage.tsx'
+import type { AgentsPage as AgentsView } from '../agents/AgentsPage.tsx'
 import { ProfileLayer } from '../agents/AgentProfile.tsx'
 import { AppsPage } from '../plugin-pages/AppsPage.tsx'
 import { AgentsSpaceList } from '../agents/AgentsSpaceList.tsx'
+import { listedAgents } from '../agents/model.ts'
 import { ShellNewAgent, shellOverview, shellSpaces } from './SpaceNav.tsx'
 import { ConversationView } from './ConversationView.tsx'
 import { Overlays } from './Overlays.tsx'
+import { OnboardingLayer } from '../onboarding/OnboardingLayer.tsx'
 import { EditLeaveGuard } from '../preview/EditLeaveGuard.tsx'
 import { EditorChooser } from '../components/OpenInEditor.tsx'
 import { RightPanel, SessionDraftEntry } from './RightPanel.tsx'
@@ -52,13 +56,17 @@ import { useStagingWrites } from '../panel/changes/useStaging.ts'
 import { DraftFilePanel } from './DraftFilePanel.tsx'
 import { SendingBubble, SessionComposer, SetupNotices } from './SessionComposers.tsx'
 import { useSideQuestionForks, withoutSideForks } from '../conversation/SideQuestion.tsx'
+import { CodeSideQuestions } from '../conversation/CodeSideQuestions.tsx'
 import { useShellLayout } from './useShellLayout.tsx'
 import { PhoneComputer, SidebarComputer, TabletRail, WorkbenchConnection } from './WorkbenchNav.tsx'
 import { UsageEntry } from '../usage/UsageEntry.tsx'
 import { ShellUpdateCheck } from './UpdateCheck.tsx'
 import { ViewSwitch } from './ViewSwitch.tsx'
 import { StartCounts } from './StartCounts.tsx'
-import { BoardSurface } from '../board/BoardSurface.tsx'
+import { codeSession } from '../board/items.ts'
+import type { BoardSurface as BoardView } from '../board/BoardSurface.tsx'
+import { FilePreview } from '../components/SessionPanels.tsx'
+import { DocumentPreview } from '../composer/AttachmentDrafts.tsx'
 import { boardCounts } from '../sessions.ts'
 import { conversationInFront } from './conversationShown.ts'
 import { backdropLevel } from '../preferences.ts'
@@ -72,11 +80,27 @@ const PluginMarketplace = deferredComponent<Parameters<typeof MarketplaceView>[0
   (_props, body) => <div className="marketplace-workspace-status">{body}</div>,
 )
 
+// 看板 and 我的 Agent can be what a reload opens on, so they start loading with the page itself, beside the first read.
+const AgentsPage = deferredComponent<Parameters<typeof AgentsView>[0]>(
+  () => import('../agents/AgentsPage.tsx').then(module => ({ default: module.AgentsPage })),
+  () => SHELL_COPY.agents,
+  (_props, body) => <section className="settings-page agents-page">{body}</section>,
+)
+const BoardSurface = deferredComponent<Parameters<typeof BoardView>[0]>(
+  () => import('../board/BoardSurface.tsx').then(module => ({ default: module.BoardSurface })),
+  () => SHELL_COPY.board,
+  (_props, body) => <section className="board-surface work-board">{body}</section>,
+)
+AgentsPage.preload()
+BoardSurface.preload()
+
 type Harness = ReturnType<typeof useHarness>
 
 /** The signed-in shell. Mounted once per device identity, so per-device state starts fresh. */
 export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: AppSnapshot }) {
   const shell = useShellLayout({ harness, snapshot })
+  // Opening a file or an attachment for the first time draws at once.
+  useEffect(() => preloadWhenIdle(FilePreview, DocumentPreview), [])
   const {
     phoneSession: selectedPhoneSession,
     phoneReview,
@@ -99,7 +123,7 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
     unread,
     sessionMenu,
     gate,
-    noteComposer,
+    rejectionNote,
     conversationEpoch,
     viewport,
     phone,
@@ -164,6 +188,7 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
   const stagingWrites = useStagingWrites(summary, snapshot)
   // The fork behind an open /btw panel is the panel's: it joins the list once opened as a session.
   const sideForks = useSideQuestionForks()
+  useRowPrefetch(navigation, shell.prefetchSession, !phone)
   const listed = useMemo(() => withoutSideForks(snapshot, sideForks, selectedId), [snapshot, sideForks, selectedId])
   const board = shell.board
   // 对话's start screen: the new session's input over the session kept under it. Under 看板 it is not drawn at all, so
@@ -181,13 +206,11 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
   const movingFork = (start || coveredHome) && submission.fork?.moved ? submission.fork : undefined
   const movingSource = movingFork ? snapshot.tasks.find(task => task.id === movingFork.taskId) : undefined
   const movingTo = movingFork ? catalog?.harnesses.find(item => item.id === choice.harnessId) : undefined
-  const movingFrom = movingSource ? catalog?.harnesses.find(item => item.id === movingSource.harnessId) : undefined
   const moving =
     movingFork && movingSource
       ? {
           taskId: movingFork.taskId,
           from: movingSource.harnessId,
-          fromName: movingFrom ? harnessLabel(movingFrom) : movingSource.harnessId,
           to: { name: movingTo ? harnessLabel(movingTo) : (choice.harnessId ?? ''), harness: movingTo },
         }
       : undefined
@@ -214,6 +237,10 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
     if (shell.mentionReturnLabel && document.activeElement === document.body)
       main.current?.querySelector<HTMLElement>('[data-mention-return]')?.focus({ preventScroll: true })
   }, [main, shell.mentionReturnLabel])
+  useLayoutEffect(() => {
+    if (shell.projectReturnLabel && document.activeElement === document.body)
+      main.current?.querySelector<HTMLElement>('[data-project-return]')?.focus({ preventScroll: true })
+  }, [main, shell.projectReturnLabel])
   // The right panel's strip starts where the session's head ends, so the head's foot runs on as one line.
   useLayoutEffect(() => {
     const frame = appShell.current
@@ -323,6 +350,7 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                   </div>
                   <PhoneSessionList
                     host={<PhoneComputer shell={shell} />}
+                    notifications={<NotificationCenter shell={shell} size="lg" />}
                     space={entries.includes('agents') ? 'code' : undefined}
                     snapshot={listed}
                     searchResults={searchResults}
@@ -344,6 +372,7 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                     onMarketplace={shell.canBrowseMarketplace ? shell.openMarketplace : undefined}
                     onNewIn={startIn}
                     onEditProject={openProjectEditor}
+                    onBrowseProjects={shell.browseCodeProjects}
                     onRefresh={resync}
                     sessionMenu={sessionMenu}
                     now={now}
@@ -365,7 +394,7 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                   <Sidebar
                     projectTree
                     overview={shellOverview(shell)}
-                    onSchedules={catalog?.features?.automations ? () => shell.openMyAgent({ id: 'general', tab: 'schedules' }) : undefined}
+                    onSchedules={catalog?.features?.automations ? shell.openAgentSchedules : undefined}
                     onMarketplace={shell.canBrowseMarketplace ? shell.openMarketplace : undefined}
                     marketplaceActive={shell.marketplace}
                     computerAtFoot={viewport !== 'tablet' && access.scopes.has('view')}
@@ -400,6 +429,7 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                     }
                     hostProblem={hostProblem}
                     onEditProject={openProjectEditor}
+                    onBrowseProjects={shell.browseCodeProjects}
                     newActive={false}
                     drawer={drawerMode}
                     onClose={() => {
@@ -412,6 +442,7 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                     sessionMenu={shell.rowMenu}
                     onPinSession={shell.pinTask}
                     onArchiveSession={shell.archiveTask}
+                    onRenameSession={shell.renameTask}
                     clearing={shell.selectedClearing}
                     now={now}
                     apps={entries.includes('apps') ? { current: false, onOpen: () => shell.openApp() } : undefined}
@@ -462,7 +493,7 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                     }}
                     onDropCapture={event => {
                       attachmentDraft.setDragging(false)
-                      if (catalog?.features?.attachments === true && gate.kind === 'open' && !noteComposer)
+                      if (catalog?.features?.attachments === true && gate.kind === 'open' && !rejectionNote?.open)
                         dropAttachments(event, attachmentDraft)
                       else if ([...event.dataTransfer.types].includes('Files')) event.preventDefault()
                     }}
@@ -484,6 +515,18 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                         <div className="item-conversation-back">
                           <Button size="xs" variant="ghost" icon={ChevronLeftGlyph} data-mention-return="" onClick={shell.returnToMention}>
                             {shell.mentionReturnLabel}
+                          </Button>
+                        </div>
+                      )}
+                      {shell.projectReturnLabel && !phone && (
+                        <div className="item-conversation-back">
+                          <Button
+                            size="xs"
+                            variant="ghost"
+                            icon={ChevronLeftGlyph}
+                            data-project-return=""
+                            onClick={shell.returnToProjectWork}>
+                            {shell.projectReturnLabel}
                           </Button>
                         </div>
                       )}
@@ -512,32 +555,41 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                         onKeyDown={event => {
                           if (event.key === 'Escape' && !event.defaultPrevented) {
                             event.preventDefault()
-                            closeInfoPage()
+                            if (shell.inspectedSubagentId) shell.inspectSubagent(null)
+                            else closeInfoPage()
                           }
                         }}>
-                        <header className="info-page-head">
-                          {shell.itemReturn ? (
-                            <Button ref={infoBack} size="sm" variant="ghost" icon={ChevronLeftGlyph} onClick={shell.returnToWorkItem}>
-                              {SHELL_COPY.backToItem}
-                            </Button>
-                          ) : phone ? (
-                            <IconButton ref={infoBack} size="lg" label={SHELL_COPY.back} icon={ChevronLeftGlyph} onClick={closeInfoPage} />
-                          ) : (
-                            <Button ref={infoBack} variant="ghost" icon={ChevronLeftGlyph} onClick={closeInfoPage}>
-                              {SHELL_COPY.backToChat}
-                            </Button>
-                          )}
-                          <div className="info-page-title">
-                            <h2>
-                              {fileTabs.active?.target.view === 'changes'
-                                ? SHELL_COPY.codeReview
-                                : fileTabs.active
-                                  ? SHELL_COPY.filePreview
-                                  : (shell.panelChoiceList.find(choice => choice.key === shell.panelSelected)?.label ?? SHELL_COPY.panel)}
-                            </h2>
-                            <span>{summary?.title || workspaceForFiles?.name || SHELL_COPY.projectFiles}</span>
-                          </div>
-                        </header>
+                        {!shell.inspectedSubagentId && (
+                          <header className="info-page-head">
+                            {shell.itemReturn ? (
+                              <Button ref={infoBack} size="sm" variant="ghost" icon={ChevronLeftGlyph} onClick={shell.returnToWorkItem}>
+                                {SHELL_COPY.backToItem}
+                              </Button>
+                            ) : phone ? (
+                              <IconButton
+                                ref={infoBack}
+                                size="lg"
+                                label={SHELL_COPY.back}
+                                icon={ChevronLeftGlyph}
+                                onClick={closeInfoPage}
+                              />
+                            ) : (
+                              <Button ref={infoBack} variant="ghost" icon={ChevronLeftGlyph} onClick={closeInfoPage}>
+                                {SHELL_COPY.backToChat}
+                              </Button>
+                            )}
+                            <div className="info-page-title">
+                              <h2>
+                                {fileTabs.active?.target.view === 'changes'
+                                  ? SHELL_COPY.codeReview
+                                  : fileTabs.active
+                                    ? SHELL_COPY.filePreview
+                                    : (shell.panelChoiceList.find(choice => choice.key === shell.panelSelected)?.label ?? SHELL_COPY.panel)}
+                              </h2>
+                              <span>{summary?.title || workspaceForFiles?.name || SHELL_COPY.projectFiles}</span>
+                            </div>
+                          </header>
+                        )}
                         <div className="info-page-body">
                           <RightPanel shell={shell} stagingWrites={stagingWrites} />
                         </div>
@@ -549,6 +601,8 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                   <aside
                     className="inspector-column"
                     aria-label={SHELL_COPY.sidePanel}
+                    // A floating panel that closes keeps its place while it fades out.
+                    data-leaving={column.leaving && placement.kind === 'sheet' && !shell.marketplace ? '' : undefined}
                     inert={!columnOpen || route.entry !== 'sessions' || board || (start && !shell.homeInspectorOpen) || undefined}
                     onKeyDown={event => {
                       // Esc inside the panel shuts it, after what is inside had its turn; it never reaches a run or a request.
@@ -563,7 +617,8 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                         return
                       event.preventDefault()
                       overlayDismissed()
-                      if (shell.homeInspector) shell.togglePanel()
+                      if (shell.inspectedSubagentId) shell.inspectSubagent(null)
+                      else if (shell.homeInspector) shell.togglePanel()
                       else shell.closePanel()
                     }}>
                     {column.present && (
@@ -642,6 +697,7 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                       <IconButton size="lg" label={SHELL_COPY.backToSessions} icon={ChevronLeftGlyph} onClick={toPhoneList} />
                       <h1>{SHELL_COPY.newSession}</h1>
                       {draftSummary}
+                      <NotificationCenter shell={shell} size="lg" />
                       <IconButton size="lg" label={SHELL_COPY.search} icon={SearchGlyph} onClick={openSearch} />
                       {access.scopes.has('view') && <UsageEntry />}
                       <ShellUpdateCheck shell={shell} />
@@ -650,32 +706,27 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                   {/* Going on with another Harness: what was said so far stays in view, over a line that says where it goes next. */}
                   {moving && (
                     <MovingThread>
-                      <>
-                        <MoveHistory
-                          // Read again once the Harness being left has written its note: it is the record's last reply.
-                          key={movingFork?.brief ? `brief:${movingFork.upToMessageId}` : 'record'}
-                          fork={{ taskId: moving.taskId, moved: { from: moving.from } }}
-                          harnesses={catalog?.harnesses}
-                          to={moving.to}
-                          pending
-                          onCancel={() => {
-                            submission.setFork(null)
-                            choose(moving.taskId)
-                          }}
-                        />
-                        <MoveCarry
-                          sourceId={moving.taskId}
-                          from={moving.fromName}
-                          brief={movingFork?.brief === true}
-                          canWrite={access.scopes.has('run')}
-                          onRecord={upToMessageId => {
+                      <MoveHistory
+                        snapshot={snapshot}
+                        fork={{ taskId: moving.taskId, moved: { from: moving.from } }}
+                        harnesses={catalog?.harnesses}
+                        to={moving.to}
+                        pending
+                        onCancel={() => {
+                          submission.setFork(null)
+                          choose(moving.taskId)
+                        }}
+                        carry={{
+                          brief: movingFork?.brief === true,
+                          canWrite: access.scopes.has('run'),
+                          onRecord: upToMessageId => {
                             if (movingFork) submission.setFork({ ...movingFork, upToMessageId, brief: undefined } as typeof movingFork)
-                          }}
-                          onBrief={messageId => {
+                          },
+                          onBrief: messageId => {
                             if (movingFork) submission.setFork({ ...movingFork, upToMessageId: messageId, brief: true })
-                          }}
-                        />
-                      </>
+                          },
+                        }}
+                      />
                     </MovingThread>
                   )}
                   {/* The whole column of words keeps the background clear: notices, counts and the history entry too. */}
@@ -725,12 +776,13 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                     onClose={closeSettings}
                     section={settings.section}
                     initialPluginId={settings.pluginId}
+                    {...(settings.providerId ? { initialProviderId: settings.providerId } : {})}
                     {...(shell.canBrowseMarketplace ? { onMarketplace: shell.openMarketplace } : {})}
                     {...(shell.canAddPlugins ? { onAddPlugin: shell.openAddPlugin } : {})}
                     {...(shell.creatorAvailable ? { onCreatePlugin: shell.openCreator } : {})}
                     {...(shell.creatorBlockedReason ? { creatorBlockedReason: shell.creatorBlockedReason } : {})}
                     {...(settings.agent ? { initialAgent: settings.agent } : {})}
-                    onSection={openSettings}
+                    onSection={section => openSettings(section)}
                     onOpenSession={id => choose(id, closeSettings)}
                     onOpenApp={app => {
                       closeSettings()
@@ -789,6 +841,7 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
               {entries.includes('agents') && <ProfileLayer shell={shell} />}
               {phone && <DraftFilePanel shell={shell} />}
               <Overlays shell={shell} />
+              <OnboardingLayer shell={shell} />
               <EditLeaveGuard />
               <EditorChooser />
             </div>
@@ -797,5 +850,60 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
       </DetachedPlace.Provider>
     </FileOpenContext.Provider>
   )
-  return <FolderOpenContext.Provider value={shell.openFolder}>{workbench}</FolderOpenContext.Provider>
+  const questionSource =
+    catalog?.features?.sideQuestions === true
+    && shell.space === 'code'
+    && route.entry === 'sessions'
+    && !startRoute
+    && !board
+    && access.scopes.has('view')
+    && snapshot.device.dataScope === 'all'
+    && summary?.id === selectedId
+    && codeSession(summary)
+    && !summary.origin
+    && !summary.pluginCreation
+      ? summary.id
+      : undefined
+  const canAskQuestion = access.scopes.has('run') && summary?.archived !== true
+  const canInsertAnswer =
+    questionSource !== undefined
+    && canAskQuestion
+    && gate.kind === 'open'
+    && !shell.approvals.length
+    && !shell.current?.questions?.length
+    && shell.sessionBlock === undefined
+    && submission.pending === null
+  const sideQuestionAgents = useMemo(() => listedAgents(snapshot), [snapshot.customAgents, snapshot.generalAgent])
+  const focusCodeComposer = useCallback(() => shell.composerRef.current?.focus({ preventScroll: true }), [shell.composerRef])
+  return (
+    <FolderOpenContext.Provider value={shell.openFolder}>
+      <CodeSideQuestions
+        identity={JSON.stringify([snapshot.instanceId, snapshot.device.id, questionSource, canAskQuestion])}
+        sessionId={questionSource}
+        deviceId={snapshot.device.id}
+        privateEpoch={JSON.stringify([
+          snapshot.instanceId,
+          snapshot.device.id,
+          snapshot.device.dataScope,
+          access.scopes.has('view'),
+          access.scopes.has('run'),
+        ])}
+        connected={connection === 'connected'}
+        canAsk={canAskQuestion}
+        agents={sideQuestionAgents}
+        sendKey={shell.preferences.sendKey}
+        focusCode={focusCodeComposer}
+        canContinue={shell.canContinueCodeQuestion}
+        onContinue={shell.continueCodeQuestion}
+        onInsert={
+          canInsertAnswer
+            ? text => {
+                submission.setDraft(previous => (previous ? `${previous}\n\n${text}` : text))
+              }
+            : undefined
+        }>
+        {workbench}
+      </CodeSideQuestions>
+    </FolderOpenContext.Provider>
+  )
 }

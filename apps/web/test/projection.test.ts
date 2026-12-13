@@ -1,7 +1,19 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AppSnapshot, CurrentDevice, HostView, TaskDetail } from '@latch-code/protocol'
 import { api, ApiTimeoutError } from '../src/core/api.ts'
-import { detailOwnsSummary, mergeTaskSnapshot, parseTaskState, ProjectionGuard } from '../src/core/projection.ts'
+import {
+  AHEAD_LIMIT,
+  detailOwnsSummary,
+  MAX_DETAIL_SLOTS,
+  MAX_SINGLE_DETAIL_COST,
+  mergeTaskSnapshot,
+  parseTaskState,
+  ProjectionGuard,
+  RECENT_DETAIL_BUDGET,
+  RECENT_DETAILS,
+  shareSnapshot,
+} from '../src/core/projection.ts'
+import { sameJson, structuralShare } from '../src/core/structuralShare.ts'
 
 const device: CurrentDevice = {
   id: 'dev_owner',
@@ -68,17 +80,17 @@ describe('authoritative stream projection', () => {
     expect(guard.select('A', true)).toBe(fresh)
   })
 
-  it('retains eight details by recent use and removes them on deletion or a change of authority', () => {
+  it('retains recent details up to the warm cache limit by recent use and removes them on deletion or a change of authority', () => {
     const guard = new ProjectionGuard()
     guard.bind('host')
-    const details = Array.from({ length: 9 }, (_, index) => detail(String(index), 2))
-    for (const row of details.slice(0, 8)) {
+    const details = Array.from({ length: RECENT_DETAILS + 1 }, (_, index) => detail(String(index), 2))
+    for (const row of details.slice(0, RECENT_DETAILS)) {
       expect(guard.select(row.summary.id, true)).toBeNull()
       expect(guard.accept(guard.capture(), row)).toBe(true)
     }
     expect(guard.select('0', true)).toBe(details[0])
-    expect(guard.select('8', true)).toBeNull()
-    expect(guard.accept(guard.capture(), details[8]!)).toBe(true)
+    expect(guard.select(String(RECENT_DETAILS), true)).toBeNull()
+    expect(guard.accept(guard.capture(), details[RECENT_DETAILS]!)).toBe(true)
     expect(guard.select('1', true)).toBeNull()
     guard.retain({ tasks: [], revision: 3 }) // A partial listing does not remove anything.
     expect(guard.select('0', true)).toBe(details[0])
@@ -120,10 +132,15 @@ describe('authoritative stream projection', () => {
     const guard = new ProjectionGuard()
     guard.bind('host')
     const long = detail('large-text', 8)
-    long.messages = [{ id: 'reply', role: 'assistant', text: 'a'.repeat(3 * 1024 * 1024) }]
+    long.messages = [{ id: 'reply', role: 'assistant', text: 'a'.repeat(Math.floor(MAX_SINGLE_DETAIL_COST / 2) + 1024) }]
     const nested = detail('large-tool', 9)
     nested.messages = [
-      { id: 'tool', role: 'tool', text: '', tool: { actions: Array.from({ length: 24_000 }, () => ({ kind: 'read', path: 'file.txt' })) } },
+      {
+        id: 'tool',
+        role: 'tool',
+        text: '',
+        tool: { actions: Array.from({ length: Math.ceil(MAX_DETAIL_SLOTS / 3) + 10 }, () => ({ kind: 'read', path: 'file.txt' })) },
+      },
     ]
     for (const large of [long, nested]) {
       expect(guard.select(large.summary.id, true)).toBeNull()
@@ -138,19 +155,105 @@ describe('authoritative stream projection', () => {
     }
   })
 
-  it('keeps recent details within a shared budget and releases the oldest warm entry first', () => {
+  it('keeps heavy multi-step details warm within the shared budget and releases the oldest warm entry first', () => {
     const guard = new ProjectionGuard()
     guard.bind('host')
-    const first = detail('first', 1)
-    const second = detail('second', 2)
-    for (const large of [first, second]) {
-      large.messages = [{ id: 'reply', role: 'assistant', text: large.summary.id[0]!.repeat(1_200_000) }]
-      guard.select(large.summary.id)
-      expect(guard.accept(guard.capture(), large)).toBe(true)
-    }
+    const heavy = detail('heavy-305', 1)
+    heavy.messages = Array.from({ length: 305 }, (_, i) => ({
+      id: `tool:${i}`,
+      role: 'tool',
+      text: 'ok',
+      state: 'completed',
+      toolName: 'exec_command',
+      tool: { kind: 'execute', input: '{"command":"ls"}', output: 'line\n'.repeat(100) },
+    }))
+    guard.select('heavy-305')
+    expect(guard.accept(guard.capture(), heavy)).toBe(true)
     guard.select('other')
-    expect(guard.select('first', true) === null).toBe(true)
-    expect(guard.select('second', true)).toBe(second)
+    expect(guard.select('heavy-305', true)).toBe(heavy)
+
+    const budgetGuard = new ProjectionGuard()
+    budgetGuard.bind('host')
+    const quarterChars = Math.floor(RECENT_DETAIL_BUDGET / 6)
+    const batch = ['first', 'second', 'third', 'fourth'].map((id, index) => {
+      const value = detail(id, index + 1)
+      value.messages = [{ id: 'reply', role: 'assistant', text: id[0]!.repeat(quarterChars) }]
+      return value
+    })
+    for (const item of batch) {
+      budgetGuard.select(item.summary.id)
+      expect(budgetGuard.accept(budgetGuard.capture(), item)).toBe(true)
+    }
+    budgetGuard.select('other')
+    expect(budgetGuard.select('first', true)).toBeNull()
+    expect(budgetGuard.select('fourth', true)).toBe(batch[3])
+  })
+
+  it('keeps bounded read-ahead sessions in LRU order, draws them on opening, and never lets them displace opened ones', () => {
+    const guard = new ProjectionGuard()
+    guard.bind('host')
+    guard.select('open')
+    expect(guard.accept(guard.capture(), detail('open', 1))).toBe(true)
+    expect(guard.wantsAhead('open')).toBe(false)
+    expect(guard.wantsAhead('next')).toBe(true)
+    const next = detail('next', 2)
+    expect(guard.keepAhead(guard.aheadTicket(), next)).toBe(true)
+    expect(guard.wantsAhead('next')).toBe(false)
+    // Additional reads ahead stay in the LRU up to AHEAD_LIMIT, evicting the oldest once full.
+    const extras = Array.from({ length: AHEAD_LIMIT }, (_, index) => detail(`extra-${index}`, index + 3))
+    for (const item of extras) expect(guard.keepAhead(guard.aheadTicket(), item)).toBe(true)
+    expect(guard.wantsAhead('next')).toBe(true)
+    const other = extras.at(-1)!
+    expect(guard.select(other.summary.id, true)).toBe(other)
+    // Opened, it is a recent one like any other.
+    expect(guard.wantsAhead(other.summary.id)).toBe(false)
+    expect(guard.select('open', true)?.summary.id).toBe('open')
+    expect(guard.select(other.summary.id, true)).toBe(other)
+    // Unopened it is never drawn for a session the listing does not hold (`warm` false), and it is gone after that.
+    expect(guard.keepAhead(guard.aheadTicket(), next)).toBe(true)
+    expect(guard.select('next', false)).toBeNull()
+    expect(guard.wantsAhead('next')).toBe(false)
+    guard.select('open', true)
+    expect(guard.select('next', true)).toBeNull()
+  })
+
+  it('refuses a read ahead begun before a change of authority or Host, one that opened meanwhile, and one that does not fit', () => {
+    const guard = new ProjectionGuard()
+    guard.bind('host')
+    guard.select('open')
+    const before = guard.aheadTicket()
+    guard.invalidate()
+    expect(guard.keepAhead(before, detail('next', 2))).toBe(false)
+    expect(guard.keepAhead(guard.aheadTicket(), detail('next', 2, 'other-host'))).toBe(false)
+    const unsynced = detail('next', 2)
+    delete unsynced.sync
+    expect(guard.keepAhead(guard.aheadTicket(), unsynced)).toBe(false)
+    const ticket = guard.aheadTicket()
+    guard.select('next')
+    expect(guard.keepAhead(ticket, detail('next', 2))).toBe(false)
+    // The opened sessions' budget comes first: a read ahead too large beside them is not kept, and a later one pushes it out.
+    const thirdChars = Math.floor(RECENT_DETAIL_BUDGET / 5)
+    const large = (id: string) => {
+      const value = detail(id, 4)
+      value.messages = [{ id: 'reply', role: 'assistant', text: id[0]!.repeat(thirdChars) }]
+      return value
+    }
+    for (const id of ['a', 'b', 'c']) {
+      guard.select(id)
+      expect(guard.accept(guard.capture(), large(id))).toBe(true)
+    }
+    guard.select('d')
+    expect(guard.keepAhead(guard.aheadTicket(), large('e'))).toBe(false)
+    expect(guard.keepAhead(guard.aheadTicket(), detail('f', 5))).toBe(true)
+    // A whole listing without it, a deletion, or a change of authority drops it.
+    expect(guard.retain({ tasks: [], tasksComplete: true, revision: 6 })).toBeNull()
+    expect(guard.wantsAhead('f')).toBe(true)
+    expect(guard.keepAhead(guard.aheadTicket(), detail('f', 5))).toBe(true)
+    guard.forget('f')
+    expect(guard.wantsAhead('f')).toBe(true)
+    expect(guard.keepAhead(guard.aheadTicket(), detail('f', 5))).toBe(true)
+    guard.invalidate()
+    expect(guard.wantsAhead('f')).toBe(true)
   })
 
   it('rejects older revisions, old Host instances and old selection generations, including A → B → A', () => {
@@ -191,6 +294,146 @@ describe('authoritative stream projection', () => {
     expect(merged.tasks.find(task => task.id === 'B')).toEqual(snapshot.tasks[1])
     expect(merged.approvals).toEqual(newest.approvals)
     expect(mergeTaskSnapshot({ ...snapshot, revision: 30 }, newest).approvals).toEqual([])
+  })
+
+  it('keeps the listed summary, approvals and lists that a detail does not change', () => {
+    const approval = { id: 'approval', sessionId: 'A', toolName: 'write', reason: 'write', requestedAt: 'today' }
+    const other = { id: 'other', sessionId: 'B', toolName: 'write', reason: 'write', requestedAt: 'today' }
+    const snapshot: AppSnapshot = {
+      instanceId: 'host',
+      revision: 10,
+      device,
+      host,
+      tasks: [{ ...detail('A', 10).summary, updatedAt: '2026-01-02' }, detail('B', 10).summary],
+      approvals: [approval, other],
+      demo: false,
+      hostName: 'node',
+    }
+    const same = { ...detail('A', 10), approvals: [{ ...approval }] }
+    same.summary = { ...same.summary, updatedAt: '2026-01-02' }
+    const merged = mergeTaskSnapshot(snapshot, same)
+    expect(merged).not.toBe(snapshot)
+    expect(merged.tasks).toBe(snapshot.tasks)
+    // The order of equal entities follows the merge, as before; only the objects are kept.
+    expect(merged.approvals).toEqual([other, approval])
+    expect(merged.approvals[0]).toBe(other)
+    expect(merged.approvals[1]).toBe(approval)
+    const moved = detail('A', 11)
+    moved.summary.status = 'idle'
+    const next = mergeTaskSnapshot(snapshot, moved)
+    expect(next.tasks).not.toBe(snapshot.tasks)
+    expect(next.tasks.find(task => task.id === 'A')?.status).toBe('idle')
+    expect(next.tasks.find(task => task.id === 'B')).toBe(snapshot.tasks[1])
+    expect(next.approvals).toEqual([other])
+    expect(next.approvals[0]).toBe(other)
+  })
+
+  it('places a merged summary where a full newest-first sort would, ties after the tasks already there', () => {
+    const at = (id: string, updatedAt: string) => ({ ...detail(id, 10).summary, updatedAt })
+    const snapshot: AppSnapshot = {
+      instanceId: 'host',
+      revision: 10,
+      device,
+      host,
+      tasks: [at('A', '2026-01-04'), at('B', '2026-01-03'), at('C', '2026-01-02'), at('D', '2026-01-01')],
+      approvals: [],
+      demo: false,
+      hostName: 'node',
+    }
+    const ids = (next: AppSnapshot) => next.tasks.map(task => task.id).join('')
+    const withSummary = (id: string, updatedAt: string) => ({ ...detail(id, 11), summary: at(id, updatedAt) })
+    expect(ids(mergeTaskSnapshot(snapshot, withSummary('C', '2026-01-05')))).toBe('CABD')
+    expect(ids(mergeTaskSnapshot(snapshot, withSummary('A', '2026-01-03')))).toBe('BACD')
+    expect(ids(mergeTaskSnapshot(snapshot, withSummary('E', '2026-01-02')))).toBe('ABCED')
+    // A delta that leaves the summary as listed leaves the list itself.
+    expect(mergeTaskSnapshot(snapshot, withSummary('B', '2026-01-03')).tasks).toBe(snapshot.tasks)
+    // A listing out of order is sorted as a whole.
+    expect(ids(mergeTaskSnapshot({ ...snapshot, tasks: snapshot.tasks.toReversed() }, withSummary('B', '2026-01-03')))).toBe('ABCD')
+  })
+
+  it('keeps what an equal listing repeats, and still publishes a new listing', () => {
+    const previous: AppSnapshot = {
+      instanceId: 'host',
+      revision: 10,
+      device,
+      host,
+      tasks: [detail('A', 10).summary, detail('B', 10).summary],
+      approvals: [],
+      demo: false,
+      hostName: 'node',
+    }
+    const copy = structuredClone(previous)
+    const shared = shareSnapshot(previous, copy)
+    expect(shared).not.toBe(previous)
+    expect(shared).toEqual(copy)
+    expect(shared.tasks).toBe(previous.tasks)
+    expect(shared.device).toBe(previous.device)
+    // B moved to the top with a new time: A stays the same object, B and the list are new.
+    const moved = structuredClone(previous)
+    moved.tasks = [{ ...moved.tasks[1], updatedAt: '2026-02-01' }, moved.tasks[0]]
+    moved.revision = 11
+    const next = shareSnapshot(previous, moved)
+    expect(next).toEqual(moved)
+    expect(next.tasks).not.toBe(previous.tasks)
+    expect(next.tasks[1]).toBe(previous.tasks[0])
+    expect(next.tasks[0]).not.toBe(previous.tasks[1])
+    expect(next.host).toBe(previous.host)
+    expect(shareSnapshot(null, moved)).toBe(moved)
+  })
+
+  it('shares only parts that are equal, by id where every item has one', () => {
+    const before = {
+      list: [
+        { id: 'a', n: 1 },
+        { id: 'b', n: 2 },
+      ],
+      plain: [1, 2],
+      optional: undefined as number | undefined,
+    }
+    expect(structuralShare(before, structuredClone(before))).toBe(before)
+    const changed = structuralShare(before, {
+      list: [
+        { id: 'b', n: 3 },
+        { id: 'a', n: 1 },
+      ],
+      plain: [1, 2],
+      optional: 1,
+    })
+    expect(changed).toEqual({
+      list: [
+        { id: 'b', n: 3 },
+        { id: 'a', n: 1 },
+      ],
+      plain: [1, 2],
+      optional: 1,
+    })
+    expect(changed.list[1]).toBe(before.list[0])
+    expect(changed.plain).toBe(before.plain)
+    // A key that appears or goes away is a change.
+    expect(structuralShare<Record<string, unknown>>({ a: 1 }, { a: 1, b: undefined })).toEqual({ a: 1, b: undefined })
+    expect(structuralShare<Record<string, unknown>>({ a: 1, b: undefined }, { a: 1 })).toEqual({ a: 1 })
+    // Duplicate or missing ids fall back to positions.
+    const dup = [
+      { id: 'a', n: 1 },
+      { id: 'a', n: 2 },
+    ]
+    expect(
+      structuralShare(dup, [
+        { id: 'a', n: 1 },
+        { id: 'a', n: 3 },
+      ])[0],
+    ).toBe(dup[0])
+  })
+
+  it('tells equal JSON-like values part for part, whatever the key order', () => {
+    const list = { scope: 'turn', files: [{ path: 'a.ts', add: 1 }], totals: { files: 1 } }
+    expect(sameJson(list, structuredClone(list))).toBe(true)
+    expect(sameJson({ a: 1, b: [2] }, { b: [2], a: 1 })).toBe(true)
+    expect(sameJson(list, { ...list, files: [{ path: 'a.ts', add: 2 }] })).toBe(false)
+    expect(sameJson(list, { ...list, running: true })).toBe(false)
+    expect(sameJson([1, 2], [1, 2, 3])).toBe(false)
+    expect(sameJson([], {})).toBe(false)
+    expect(sameJson(null, {})).toBe(false)
   })
 
   it('never revives stale approval summaries when delayed SSE trails a newer HTTP snapshot', () => {
@@ -275,7 +518,7 @@ describe('authoritative stream projection', () => {
     await vi.advanceTimersByTimeAsync(200)
     await rejected
     expect(signal?.aborted).toBe(true)
-    expect(new ApiTimeoutError().message).toContain('Mac 可能仍在处理')
+    expect(new ApiTimeoutError().message).toContain('Latch 可能仍在处理')
     expect(vi.getTimerCount()).toBe(0)
   })
 })

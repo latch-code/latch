@@ -237,7 +237,7 @@ describe('the Host reading local Git for 可交付', () => {
     const { board, pr, read, changed } = delivery({ a: { folder: '/w/a', updatedAt: T0, holds: true } }, { '/w/a': state(1) })
     board.settled('a')
     await vi.waitFor(() => expect(board.local('a')).toBe(true))
-    expect(read).toHaveBeenCalledWith('/w/a')
+    expect(read).toHaveBeenCalledWith('/w/a', expect.any(AbortSignal))
     expect(pr).not.toHaveBeenCalled()
     expect(changed).toHaveBeenCalledWith('a')
   })

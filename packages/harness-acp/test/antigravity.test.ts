@@ -1022,7 +1022,7 @@ it('normalizes delegation calls across Claude, OpenCode, Goose and Antigravity a
     revision: 1,
     acp: { turnSeq: 1, cwd: storeDir },
   }
-  await store.write(JSON.stringify(state))
+  await store.write(state, { sessions: 'all', header: true })
   await store.close()
   const reloadedStore = createAcpStore(storeDir)
   const reloaded = await reloadedStore.load()

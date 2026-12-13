@@ -13,12 +13,20 @@ export interface HarnessLogin {
   note?: string
   /** The Host can ask the program whether it is logged in. Absent: it finds out only when a session is refused. */
   checkable?: true
+  /**
+   * Absent for a checkable harness. Present when reading the harness's catalogue (`POST /agents/:id/catalogue`, an empty
+   * session with no prompt) verifies its login, so Settings can offer an explicit check.
+   */
+  verifyByRead?: true
   /** The logins the harness itself advertised, each its own program run in a terminal; `command` as a person would type it. */
   methods?: Array<{ id: string; name: string; description?: string; command: string }>
   /** The harness logs out when asked, so a person can sign in with another account. */
   logout?: true
-  /** What a running process of the harness last said: whether it holds a credential, and its own name for which kind. */
-  reported?: { status: HarnessLoginStatus; label?: string }
+  /**
+   * What a running process of the harness last said: whether it holds a credential, and its own name for which kind; or
+   * (`observed: true`, uncheckable harnesses only) what the last session or catalogue read on its own login observed.
+   */
+  reported?: { status: HarnessLoginStatus; label?: string; observed?: true }
 }
 
 /** Only a clear answer from the program is `unauthenticated`; everything else is `unknown`, which no client treats as logged out. */
@@ -40,7 +48,8 @@ export function canPropose(harness: Pick<HarnessInfo, 'agentContext' | 'skills'>
   return harness.agentContext === 'private' || harness.skills === 'server'
 }
 
-const samePush = (a: HarnessLogin['reported'], b: HarnessLogin['reported']) => a?.status === b?.status && a?.label === b?.label
+const samePush = (a: HarnessLogin['reported'], b: HarnessLogin['reported']) =>
+  a?.status === b?.status && a?.label === b?.label && a?.observed === b?.observed
 
 /**
  * One answer from a check and a running process's push, the newer clear one deciding. `pushedThen`: the push known when
@@ -136,6 +145,11 @@ export interface HarnessCapabilities {
      * run (`HarnessInfo.quotaRead`). Absent: it never does, and a client says so rather than waiting for them.
      */
     quota?: true
+    /**
+     * Its own program can redeem one of its subscription's rate-limit reset passes (`HarnessQuota.resetCredits`), without
+     * opening a session or running a turn. Absent: it cannot.
+     */
+    quotaReset?: true
   }
   permission: {
     /** Who decides whether a tool call runs. Only the built-in harness can be `latch`. */
@@ -190,6 +204,12 @@ export interface HarnessCatalogue {
   reportedAt: string
   /** `session`: a real session started with them. `check`: Latch read them without running a turn; see `CatalogueRead`. */
   source: 'session' | 'check'
+  /**
+   * The mode the harness's own CLI is configured to start in, as Latch read that CLI's own settings; absent when Latch
+   * cannot read them or they name none. A session a person starts by hand begins in it unless the draft picks another,
+   * and the draft shows it as the harness's own setting. An unattended run never takes it.
+   */
+  cliStartMode?: string
 }
 
 /**
@@ -293,6 +313,8 @@ export interface HarnessInfo {
     modeTiers?: Record<string, ModeTier>
     /** Display only: a glyph for a mode from what the harness documents it does, as `SessionPermission.modeGlyphs`. */
     modeGlyphs?: Record<string, ModeGlyph>
+    /** As `SessionPermission.knownModes`. */
+    knownModes?: string[]
     /**
      * The modes Latch knows this harness has, strictest first, and the one a session starts in: a draft may choose one
      * before anything is read, as `LADDER_MODE`. A start the agent then does not offer it to fails before sending.
@@ -345,7 +367,7 @@ export interface HarnessInfo {
   bound?: { id: string; path?: string }
   /**
    * Why its command cannot run yet (`CommandDetection.outdated`), or a newer published release of its command
-   * (`CommandDetection.update`), sent only to a device with `admin`. Latch never runs the command.
+   * (`CommandDetection.update`), sent only to a device with `admin`. The command runs only when a person presses 「更新」.
    */
   outdated?: { need: string; upgrade: string }
   update?: { current: string; latest: string; command?: string }
@@ -358,6 +380,8 @@ export interface AccountHomeIds {
   root: string
   helpers: string
   home: string
+  /** Persistent volume identifier (macOS APFS/HFS+ VolumeUUID) so `st_dev` changes across reboots stay verifiable. */
+  vol?: string
 }
 
 /**
@@ -448,7 +472,7 @@ export interface CommandDetection {
   versionUnread?: true
   /**
    * A newer release than the one it printed is published: its version, and the command that updates it the way it was
-   * installed when its path says how. Latch never runs it. Absent with `outdated`, which names its own command.
+   * installed when its path says how; it runs only when a person presses 「更新」. Absent with `outdated`, which names its own.
    */
   update?: { current: string; latest: string; command?: string }
 }

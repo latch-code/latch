@@ -1,9 +1,10 @@
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import type { AppSnapshot, HostCatalog, TaskSummary } from '@latch-code/protocol'
+import type { AgentMention, AppSnapshot, GeneralAgentSummary, HostCatalog, TaskSummary } from '@latch-code/protocol'
+import { AgentMentionHistory } from '../src/agents/AgentMentions.tsx'
 import {
   agentTopics,
-  generalMode,
-  generalSubmission,
   newTopicShowing,
   openAgent,
   isPersonalChat,
@@ -15,7 +16,10 @@ import {
 import { agentActivity, agentSessions, sessionAgent } from '../src/agents/model.ts'
 import { delegationRows, spaceOf } from '../src/sessions.ts'
 import { submissionRequest } from '../src/core/api.ts'
+import { FileSession } from '../src/components/FileChip.tsx'
 import { markMounted } from '../src/hooks/useMounted.ts'
+import { FillPlace } from '../src/panel/terminal/fills.ts'
+import { FileOpenContext } from '../src/preview/fileContext.ts'
 
 const task = (id: string, minute: number, extra: Partial<TaskSummary> = {}): TaskSummary => ({
   harnessId: 'standard',
@@ -28,6 +32,151 @@ const task = (id: string, minute: number, extra: Partial<TaskSummary> = {}): Tas
 const mine = (id: string, minute: number, extra: Partial<TaskSummary> = {}) =>
   task(id, minute, { agent: { customAgentId: 'agt_a' }, ...extra })
 const general = (id: string, minute: number, extra: Partial<TaskSummary> = {}) => task(id, minute, { generalChat: true, ...extra })
+
+describe('Agent exchanges in the chat', () => {
+  const createdAt = new Date(2026, 10, 12, 9, 0).toISOString()
+  const exchange = (extra: Partial<AgentMention> = {}): AgentMention => ({
+    id: 'contact-1',
+    requestId: 'request-1',
+    sourceAgentId: 'agt_a',
+    targetAgentId: 'general',
+    targetSessionId: 'target-1',
+    initiator: 'person',
+    text: '帮我看看同步方案',
+    createdAt,
+    status: 'completed',
+    ...extra,
+  })
+  const target = general('target-1', 0, { runId: 'run-1' })
+  const catalogue: HostCatalog = {
+    harnesses: [],
+    providers: [],
+    workspaces: [],
+    defaults: { harnessId: 'standard', mode: 'agent', workspaceId: 'default' },
+    features: { singleAgentChat: true },
+  }
+  const snapshotWithChat: Parameters<typeof AgentMentionHistory>[0]['snapshot'] = {
+    tasks: [target],
+    approvals: [],
+    catalog: catalogue,
+    agentChats: { general: { state: 'ready', sessionId: target.id } },
+    // 通用 is named only where the Host kept it and sent it beside the list.
+    customAgents: [],
+    generalAgent: {
+      id: 'general',
+      name: '通用',
+      avatar: { kind: 'face', bracket: 'round', eyes: 'dot', hue: 'ink' },
+    } as GeneralAgentSummary,
+  }
+  const render = (item: AgentMention, expanded = false, snapshot = snapshotWithChat, { canRun = true, online = true } = {}) => {
+    const history = createElement(AgentMentionHistory, {
+      mentions: {
+        source: item.sourceAgentId,
+        rows: [item],
+        readError: undefined,
+        attempt: undefined,
+        canRun,
+        online,
+        reload: () => {},
+        expanded: new Set(expanded ? [item.id] : []),
+        toggleReply: () => {},
+        retry: async () => false,
+      },
+      snapshot,
+      open: () => {},
+    })
+    const terminal = createElement(FillPlace.Provider, { value: 'source-1' }, history)
+    const preview = createElement(FileOpenContext.Provider, { value: () => {} }, terminal)
+    return renderToStaticMarkup(createElement(FileSession.Provider, { value: { id: 'source-1', folder: '/work/source' } }, preview))
+  }
+
+  it('shows a person’s question once and reads a medium Markdown answer without an expansion', () => {
+    const html = render(
+      exchange({
+        reply: {
+          messageId: 'reply-1',
+          text: '建议先测三种场景。\n\n1. **离线编辑后重连**\n2. 重复提交\n3. 两台设备同时编辑',
+        },
+      }),
+    )
+    expect(html).toContain('message agent-exchange-prompt message-user')
+    expect(html.match(/帮我看看同步方案/gu)).toHaveLength(1)
+    expect(html).toContain('发给通用')
+    expect(html).toContain('assistant-meta-name">通用')
+    expect(html).toContain('<strong>离线编辑后重连</strong>')
+    expect(html).toContain('两台设备同时编辑')
+    expect(html).not.toContain('展开回复')
+    expect(html).not.toContain('已完成')
+    expect(html).toMatch(/data-open-agent-mention=""[^>]*>继续聊/u)
+  })
+
+  it('still opens the recorded conversation when it can only be read', () => {
+    const item = exchange({ reply: { messageId: 'reply-1', text: '可以了。' } })
+    const previousTopic = { ...snapshotWithChat, agentChats: { general: { state: 'ready' as const, sessionId: 'new-chat' } } }
+    const archived = { ...snapshotWithChat, tasks: [{ ...target, archived: true }] }
+    const permissionDrift = { ...snapshotWithChat, tasks: [{ ...target, permissionDrift: true as const }] }
+    const olderHost = { ...snapshotWithChat, catalog: { ...catalogue, features: {} } }
+    for (const html of [
+      render(item, false, snapshotWithChat, { canRun: false }),
+      render(item, false, snapshotWithChat, { online: false }),
+      render(item, false, previousTopic),
+      render(item, false, archived),
+      render(item, false, permissionDrift),
+      render(item, false, olderHost),
+    ]) {
+      expect(html).toMatch(/data-open-agent-mention=""[^>]*>查看原对话/u)
+    }
+  })
+
+  it('leaves a long, incomplete reply expandable and links to the recorded full reply', () => {
+    const item = exchange({
+      initiator: 'agent',
+      consultationMode: 'text-only',
+      reply: { messageId: 'reply-1', text: `**验收方案**\n\n${'前置步骤。'.repeat(400)}\n\n最后一步`, more: true },
+    })
+    const collapsed = render(item)
+    expect(collapsed).toContain('message agent-exchange-prompt message-assistant')
+    expect(collapsed).toContain('仅回复文字')
+    expect(collapsed).toContain('<strong>验收方案</strong>')
+    expect(collapsed).toContain('aria-expanded="false"')
+    expect(collapsed).not.toContain('最后一步')
+    expect(collapsed).toMatch(/data-open-agent-mention=""[^>]*>查看完整回复/u)
+    const expanded = render(item, true)
+    expect(expanded).toContain('aria-expanded="true"')
+    expect(expanded).toContain('最后一步')
+  })
+
+  it('keeps safe links and code copy without using the source session’s files or terminal', () => {
+    const html = render(
+      exchange({
+        reply: {
+          messageId: 'reply-1',
+          text: '[网页](https://example.org/sync) 和 [./report.md](./report.md)\n\n```sh\npwd\n```',
+        },
+      }),
+    )
+    expect(html).toContain('href="https://example.org/sync"')
+    expect(html).toContain('aria-label="./report.md"')
+    expect(html).not.toContain('aria-label="预览文件：')
+    expect(html).toContain('aria-label="复制代码"')
+    expect(html).not.toContain('aria-label="在终端里打开"')
+  })
+
+  it('keeps receipt states and opens an approval only if it still belongs to the recorded run', () => {
+    const waiting = exchange({ status: 'waiting-approval', approval: { id: 'approval-1', runId: 'run-1' } })
+    const approvals = [{ id: 'approval-1', sessionId: target.id, toolName: 'write', reason: '', requestedAt: createdAt }]
+    const html = render(waiting, false, { tasks: [target], approvals })
+    expect(html).toContain('等待批准')
+    expect(html).toMatch(/data-open-agent-mention=""[^>]*>查看待审批操作/u)
+    expect(render(waiting, false, { tasks: [{ ...target, runId: 'run-2' }], approvals })).not.toContain('查看待审批操作')
+
+    const failed = render(exchange({ status: 'failed', failure: '无法处理这条请求。' }), false, { tasks: [], approvals: [] })
+    expect(failed).toContain('无法处理这条请求。')
+    expect(failed).not.toContain('data-open-agent-mention')
+    expect(render(exchange({ status: 'unknown', canRetry: true }))).toContain('重试同一请求')
+    expect(render(exchange())).toContain('没有收到文字回复。')
+  })
+})
 
 describe('topics', () => {
   const tasks = [
@@ -71,11 +220,13 @@ describe('topics', () => {
     expect(topicWords(mine('r', 0, { status: 'running' }), true)).toBeUndefined()
   })
 
-  it('gives a face its state from its own topics, 通用 included', () => {
+  it('gives a face its state from its own topics, a kept 通用 included, and names 通用 only where the Host kept it', () => {
     const snapshot = { tasks: [general('g', 1, { status: 'running' })], approvals: [] }
     expect(agentActivity(snapshot, { id: 'general', available: true })).toBe('running')
     expect(agentActivity(snapshot, { id: 'agt_a', available: true })).toBe('idle')
-    expect(sessionAgent({ customAgents: [] }, general('g', 1))).toEqual({ id: 'general', name: '通用' })
+    const kept = { id: 'general', name: '通用' } as GeneralAgentSummary
+    expect(sessionAgent({ customAgents: [], generalAgent: kept }, general('g', 1))).toEqual({ id: 'general', name: '通用' })
+    expect(sessionAgent({ customAgents: [] }, general('g', 1))?.name).toBe('已删除的 Agent')
     expect(sessionAgent({ customAgents: [] }, mine('a', 1))?.name).toBe('已删除的 Agent')
     expect(sessionAgent({ customAgents: undefined }, mine('a', 1))?.name).toBe('Agent')
     expect(ownerName([{ id: 'agt_a', name: '资料助手' }], 'agt_a')).toBe('资料助手')
@@ -122,32 +273,6 @@ describe('links into 我的 Agent', () => {
     expect(openAgent({ id: 'agt_a', tab: 'delegate' }, snapshot)).toEqual({ kind: 'topic', sessionId: 'a1', owner: 'agt_a' })
     expect(profileSection('delegate')).toBeUndefined()
     expect(profileSection(undefined)).toBeUndefined()
-  })
-})
-
-describe('a new topic with 通用', () => {
-  it('starts a new 通用 topic in Standard Agent mode, independently of other Harness choices', () => {
-    const submission = generalSubmission({
-      model: { providerId: 'p', model: 'm' },
-      prompt: '你好',
-    })
-    expect(submission).toEqual({
-      customAgentId: 'general',
-      prompt: '你好',
-      mode: 'agent',
-      harnessId: 'standard',
-      workspaceId: 'default',
-      model: { providerId: 'p', model: 'm' },
-    })
-    expect(submissionRequest({ ...submission, requestId: 'r1' }).body).toMatchObject({ customAgentId: 'general', mode: 'agent' })
-    expect(generalSubmission({ model: undefined, prompt: 'x' })).toEqual({
-      customAgentId: 'general',
-      prompt: 'x',
-      mode: 'agent',
-      harnessId: 'standard',
-      workspaceId: 'default',
-    })
-    expect(generalMode()).toBe('agent')
   })
 })
 

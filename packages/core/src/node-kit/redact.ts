@@ -42,6 +42,8 @@ const KEYS: readonly RegExp[] = [
 /**
  * What must never reach a log line; every Host log line passes through `redactSecrets`. Order matters: whole Latch
  * credentials first, then the cookie, header and parameter forms that may carry them, then keys by their shape.
+ * `redactKnownSecretsAppended` relies on each one matching within a line (no `\n` or `\r`, and no look past one), except
+ * `Latch-Device\s+`, which it handles by name: a new pattern that can cross a line goes there too.
  */
 export const PATTERNS: readonly RegExp[] = [...LATCH_CREDENTIALS, ...CARRIERS, ...KEYS]
 /**
@@ -58,10 +60,20 @@ export function redactSecrets(text: string): string {
 /** Secrets the Host keeps that have no shape of their own (an MCP server's secret variables), by source. */
 const known = new Map<string, readonly string[]>()
 let knownValues: readonly string[] = []
+/** Changes with every `setKnownSecrets`, so text redacted before it is redacted again. */
+let knownVersion = 0
+/** A known value that runs over a line: text is then only redacted whole. */
+let knownSpansLines = false
 
 /** A value as it may appear in text: itself, JSON-escaped and URL-encoded. */
 function forms(value: string): string[] {
-  return [value, JSON.stringify(value).slice(1, -1), encodeURIComponent(value)]
+  const list = [value, JSON.stringify(value).slice(1, -1)]
+  try {
+    list.push(encodeURIComponent(value))
+  } catch {
+    // Lone surrogates have no valid URI encoding; keep raw and JSON-escaped forms.
+  }
+  return list
 }
 
 /**
@@ -75,16 +87,49 @@ export function setKnownSecrets(source: string, values: readonly string[]): void
   )
   // Longest first, so a value that contains another is masked whole.
   knownValues = [...new Set([...known.values()].flat().flatMap(forms))].toSorted((a, b) => b.length - a.length)
+  knownVersion++
+  knownSpansLines = knownValues.some(value => /[\n\r]/u.test(value))
 }
 
-/** Every value `setKnownSecrets` holds, in any of its forms, masked; nothing else changes. */
+/**
+ * Every value `setKnownSecrets` holds, in any of its forms, masked; nothing else changes.
+ * All matches are located on the original input and overlapping spans are merged so one secret's mask can never hide
+ * half of an overlapping secret and leak its remainder.
+ */
 export function maskKnownSecrets(text: string): string {
-  let output = String(text)
-  for (const value of knownValues) if (output.includes(value)) output = output.replaceAll(value, '[redacted]')
-  return output
+  const output = String(text)
+  if (knownValues.length === 0 || output.length === 0) return output
+  const spans: Array<[number, number]> = []
+  for (const value of knownValues) {
+    if (!value) continue
+    let at = output.indexOf(value)
+    while (at >= 0) {
+      spans.push([at, at + value.length])
+      at = output.indexOf(value, at + 1)
+    }
+  }
+  if (spans.length === 0) return output
+  spans.sort((a, b) => a[0] - b[0] || b[1] - a[1])
+  let result = ''
+  let cursor = 0
+  let currentStart = spans[0]![0]
+  let currentEnd = spans[0]![1]
+  for (let index = 1; index < spans.length; index++) {
+    const [start, end] = spans[index]!
+    if (start < currentEnd) {
+      if (end > currentEnd) currentEnd = end
+    } else {
+      result += output.slice(cursor, currentStart) + '[redacted]'
+      cursor = currentEnd
+      currentStart = start
+      currentEnd = end
+    }
+  }
+  result += output.slice(cursor, currentStart) + '[redacted]' + output.slice(currentEnd)
+  return result
 }
 
-/** `maskKnownSecrets` over every string of a JSON-shaped value (an agent's update), returning the same shape. */
+/** `maskKnownSecrets` over every string and object key of a JSON-shaped value (an agent's update), returning the same shape. */
 export function maskKnownSecretsIn<T>(value: T): T {
   if (knownValues.length === 0) return value
   const walk = (item: unknown): unknown =>
@@ -93,7 +138,7 @@ export function maskKnownSecretsIn<T>(value: T): T {
       : Array.isArray(item)
         ? item.map(walk)
         : item && typeof item === 'object'
-          ? Object.fromEntries(Object.entries(item).map(([key, entry]) => [key, walk(entry)]))
+          ? Object.fromEntries(Object.entries(item).map(([key, entry]) => [maskKnownSecrets(key), walk(entry)]))
           : item
   return walk(value) as T
 }
@@ -105,6 +150,43 @@ export function maskKnownSecretsIn<T>(value: T): T {
  */
 export function redactKnownSecrets(text: string): string {
   return redactSecrets(maskKnownSecrets(text))
+}
+
+/** What `redactKnownSecretsAppended` keeps of a text: its lines up to `raw`, redacted (`text`). */
+export interface AppendedRedaction {
+  readonly raw: number
+  readonly text: string
+  readonly version: number
+}
+
+/** Where a line ends: `\n`, and `\r` too (a progress bar rewrites its line with it). */
+function lineEnd(text: string, before: number): number {
+  return Math.max(text.lastIndexOf('\n', before), text.lastIndexOf('\r', before))
+}
+
+/**
+ * `redactKnownSecrets` of a text that only grows (a command's output), redacting only what follows the lines `previous`
+ * already holds: the same result, without the whole text again per piece. A line is kept once it ends, unless a secret
+ * could still run on from it: a `Latch-Device` header followed by nothing but space, or any known value that spans a
+ * line, which leaves the text to be redacted whole. `previous` must come from this text's own earlier, shorter state.
+ */
+export function redactKnownSecretsAppended(text: string, previous?: AppendedRedaction): { text: string; state?: AppendedRedaction } {
+  if (knownSpansLines) return { text: redactKnownSecrets(text) }
+  const kept = previous && previous.version === knownVersion && previous.raw <= text.length ? previous : undefined
+  let raw = kept?.raw ?? 0
+  let done = kept?.text ?? ''
+  let end = lineEnd(text, text.length - 1) + 1
+  if (end > raw) {
+    const ended = text.slice(raw, end)
+    // Its value may still come on a later line: from that header's own line on stays open.
+    const header = ended.search(/Latch-Device\s*$/u)
+    if (header >= 0) end = raw + lineEnd(ended, header) + 1
+  }
+  if (end > raw) {
+    done += redactKnownSecrets(text.slice(raw, end))
+    raw = end
+  }
+  return { text: done + redactKnownSecrets(text.slice(raw)), state: { raw, text: done, version: knownVersion } }
 }
 
 /**

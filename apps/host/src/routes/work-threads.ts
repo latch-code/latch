@@ -13,6 +13,7 @@ import {
   type TaskSummary,
   type WorkPost,
   type WorkPostAnswer,
+  type WorkPostRemote,
   type WorkPostReplyAnswer,
   type WorkThreadAnswer,
 } from '@latch-code/protocol'
@@ -81,6 +82,10 @@ export interface WorkThreadRoutes extends RouteModule {
 }
 
 const POSTS = /^\/link\/api\/work\/items\/(itm_[A-Za-z0-9_-]{22})\/posts(?:\/(pst_[A-Za-z0-9_-]{22})(\/reply)?)?$/u
+/** The desktop app's own delegations still to follow: read in the background, then each looked up as 刷新 does. */
+const REMOTE_FOLLOW = '/link/api/work/remote-posts'
+/** Statuses a work computer may still change: an end, a refusal or an unsent post needs a person, not a poll. */
+const REMOTE_FOLLOWED = new Set<WorkPostRemote['status']>(['unknown', 'running', 'waiting-approval'])
 const REMOTE_POSTS = /^\/link\/api\/work\/items\/(itm_[A-Za-z0-9_-]{22})\/posts(?:\/(pst_[A-Za-z0-9_-]{22}))?\/remote$/u
 const POSTS_PAGE = 32
 const REPLY_PAGE = 16_000
@@ -627,6 +632,20 @@ export function createWorkThreadRoutes(context: RouteContext, deps: WorkThreadRo
     return post
   }
 
+  /**
+   * This device's delegations a work computer may still move on, in open 待办 it can see: only their IDs, so a poll
+   * reads each receipt through the same checked lookup as 刷新. A post never handed to a work computer has no receipt.
+   */
+  function followedRemote(caller: DeviceCaller): Array<{ itemId: string; postId: string }> {
+    return threads.remotePosts().flatMap(({ itemId, post }) => {
+      const item = items.get(itemId)
+      if (!item || item.closedAt || post.deviceId !== caller.device.id || !post.remote?.deviceId) return []
+      if (!REMOTE_FOLLOWED.has(post.remote.status)) return []
+      if (itemIsPrivate(item, sessionPrivate) && !fullData(caller)) return []
+      return [{ itemId, postId: post.id }]
+    })
+  }
+
   function remoteAnswer(caller: DeviceCaller, id: string, postId: string, dispatch: boolean) {
     const post = authoredRemote(caller, id, postId)
     if (dispatch) {
@@ -640,6 +659,13 @@ export function createWorkThreadRoutes(context: RouteContext, deps: WorkThreadRo
     attention,
     features: () => ({ workItemTurns: true, remoteWorkPosts: true }) satisfies HostFeatures,
     async route({ req, res, caller, path, method }) {
+      if (path === REMOTE_FOLLOW) {
+        if (method !== 'GET') throw new AppError(405, 'method-not-allowed', '不支持此操作')
+        context.requireScope(caller, 'view')
+        requireRemote(caller)
+        json(res, { posts: followedRemote(caller) })
+        return true
+      }
       const remote = REMOTE_POSTS.exec(path)
       if (remote) {
         context.requireScope(caller, 'view')

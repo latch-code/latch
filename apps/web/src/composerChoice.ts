@@ -12,6 +12,7 @@ import {
   type ProviderSummary,
   type ServiceModelOptions,
   type SessionConfigOption,
+  type StartChoiceView,
   type TaskMode,
   type TaskSummary,
   type WorkspaceInfo,
@@ -50,7 +51,7 @@ const CHOICE_COPY = defineCopy(
     newFolder: '在一个新的空文件夹里开始',
     chatsOnly: (name: string) => `${name} 只回复文字，不读写文件`,
     startsInNewFolder: (name: string) => `${name} 在一个新的空文件夹里开始`,
-    oldHost: '这台 Mac 上的 Latch 较旧，不能在这里连接模型服务。',
+    oldHost: 'Latch 服务较旧，不能在这里连接模型服务。',
     oldHostHint: '更新 Latch 并重新启动后再添加。',
     executionDown: '当前模型接口不可用，请检查模型插件状态。',
     noHarness: '没有可用的 Harness。',
@@ -70,7 +71,7 @@ const CHOICE_COPY = defineCopy(
     newFolder: 'Starts in a new empty folder',
     chatsOnly: name => `${name} replies with text only, no files`,
     startsInNewFolder: name => `${name} starts in a new empty folder`,
-    oldHost: 'Latch on this Mac is too old to connect a model service here.',
+    oldHost: 'The Latch service is too old to connect a model service here.',
     oldHostHint: 'Update Latch and restart it, then add one.',
     executionDown: 'The model interface is unavailable. Check the model plugin.',
     noHarness: 'No Harness available.',
@@ -192,13 +193,13 @@ export function draftConfig(
  * without one, or none at all. The pick is kept as `LADDER_MODE`; the start sets it as whatever mode the agent reports.
  */
 export function ladderMode(
-  harness: Pick<HarnessInfo, 'permission'> | undefined,
+  harness: (Pick<HarnessInfo, 'permission'> & { id?: string }) | undefined,
   picks: Record<string, string> | undefined,
 ): SessionConfigOption | undefined {
   const declared = harness?.permission
   const modes = declared?.modes
   if (!modes?.length || !declared?.startMode) return undefined
-  const picked = picks?.[LADDER_MODE]
+  const picked = (harness?.id === 'standard' ? picks?.mode : undefined) ?? picks?.[LADDER_MODE]
   return {
     id: LADDER_MODE,
     name: COMPOSER_WORDS.permissions,
@@ -210,12 +211,16 @@ export function ladderMode(
 
 /** The draft's options with the declared modes when what it knows has none. */
 export function withLadderMode(
-  harness: Pick<HarnessInfo, 'permission'> | undefined,
+  harness: (Pick<HarnessInfo, 'permission'> & { id?: string }) | undefined,
   config: readonly SessionConfigOption[] | undefined,
   picks: Record<string, string> | undefined,
 ): SessionConfigOption[] | undefined {
   const reported = config?.find(option => option.category === 'mode')
   if (reported) {
+    if (harness?.id === 'standard' && picks?.mode !== undefined) {
+      const currentValue = offers(reported, picks.mode) ? picks.mode : (harness.permission?.startMode ?? reported.currentValue)
+      return config!.map(option => (option === reported ? { ...option, currentValue } : option))
+    }
     const early = picks?.[LADDER_MODE]
     return config!.map(option =>
       option === reported && !offers(option, picks?.[option.id]) && offers(option, early) ? { ...option, currentValue: early! } : option,
@@ -225,13 +230,81 @@ export function withLadderMode(
   return ladder ? [...(config ?? []), ladder] : config && [...config]
 }
 
+/**
+ * The mode the Harness's own CLI is configured to start in, when this draft would start in it: Latch read one, the draft
+ * picked no mode of its own, and the Harness offers it. The start names it (`startMode`) and the draft shows it; the
+ * Host reads those settings back itself before a session starts in it, and takes it for no unattended run.
+ */
+export function cliStartMode(
+  harness: Pick<HarnessInfo, 'catalogue' | 'customModels' | 'permission'> | undefined,
+  picks: Record<string, string> | undefined,
+): string | undefined {
+  const configured = harness?.catalogue?.cliStartMode
+  if (!configured) return undefined
+  const shown = withLadderMode(harness, draftConfig(harness, picks)?.config, picks) ?? []
+  const mode = shown.find(option => option.category === 'mode')
+  if (!mode || picks?.[LADDER_MODE] !== undefined || picks?.[mode.id] !== undefined) return undefined
+  return offers(mode, configured) ? configured : undefined
+}
+
+/** A draft's options with the Harness's own configured mode (`cliStartMode`) shown as the one it will start in. */
+export function withCliStartMode(
+  configured: string | undefined,
+  config: readonly SessionConfigOption[] | undefined,
+): SessionConfigOption[] | undefined {
+  if (configured === undefined || !config) return config as SessionConfigOption[] | undefined
+  return config.map(option => (option.category === 'mode' && offers(option, configured) ? { ...option, currentValue: configured } : option))
+}
+
+/**
+ * A session's options with what the Host still holds of its start (`TaskDetail.startChoices`) in place of what the agent
+ * reported, since the next send sets those first. A mode picked from the profile's ladder (`LADDER_MODE`) is the reported mode's.
+ */
+export function withStartChoices(
+  config: readonly SessionConfigOption[],
+  choices: readonly StartChoiceView[] | undefined,
+): SessionConfigOption[] {
+  if (!choices?.length) return config as SessionConfigOption[]
+  return config.map(option => {
+    const choice =
+      choices.find(item => item.configId === option.id)
+      ?? (option.category === 'mode' ? choices.find(item => item.configId === LADDER_MODE) : undefined)
+    return choice && offers(option, choice.value) ? { ...option, currentValue: choice.value } : option
+  })
+}
+
+/**
+ * The same start as a draft's picks, over what the agent reported (`reported`): the choices the next send sets first win.
+ * A pending mode replaces the reported one, and a mode the Host took from the Harness's own settings (`cliStartMode`) is
+ * left out, so the draft's faces show it as that setting, as they did before the send.
+ */
+export function startPicks(
+  harness: Pick<HarnessInfo, 'catalogue'> | undefined,
+  choices: readonly StartChoiceView[],
+  reported: readonly SessionConfigOption[] = [],
+): Record<string, string> {
+  const configured = harness?.catalogue?.cliStartMode
+  const reportedMode = reported.find(option => option.category === 'mode')
+  const modeIds = new Set([LADDER_MODE, harness?.catalogue?.options.find(option => option.category === 'mode')?.id, reportedMode?.id])
+  const isMode = (choice: StartChoiceView) => modeIds.has(choice.configId) || choice.category === 'mode'
+  const modePending = choices.some(isMode)
+  return Object.fromEntries([
+    ...reported.filter(option => !(modePending && option === reportedMode)).map(option => [option.id, option.currentValue] as const),
+    ...choices
+      .filter(choice => configured === undefined || choice.value !== configured || !isMode(choice))
+      .map(choice => [choice.configId, choice.value] as const),
+  ])
+}
+
 /** The picks a start carries: only what the person chose, and only what the list still offers. */
 export function startConfig(
-  harness: Pick<HarnessInfo, 'catalogue' | 'customModels' | 'permission'> | undefined,
+  harness: (Pick<HarnessInfo, 'catalogue' | 'customModels' | 'permission' | 'serviceOptions'> & { id?: string }) | undefined,
   picks: Record<string, string> | undefined,
 ) {
   const shown = withLadderMode(harness, draftConfig(harness, picks)?.config, picks) ?? []
   const mode = shown.find(option => option.category === 'mode')
+  if (harness?.id === 'standard' && picks?.mode !== undefined)
+    return offers(mode, picks.mode) ? [{ configId: 'mode', value: picks.mode }] : []
   return Object.entries(picks ?? {}).flatMap(([configId, value]) => {
     if (configId === LADDER_MODE && mode?.id !== LADDER_MODE) {
       // A catalogue arriving after a choice must not replace it with the Harness's default.
@@ -561,6 +634,57 @@ function projectStart(
   return servicePick(catalog, harness, config) ? { harnessId: harness.id, config: config! } : undefined
 }
 
+/**
+ * What 设为新会话默认 writes (`PUT preferences`): the Harness, with the model only on Latch 内置, since a Harness with its
+ * own models is pinned alone; null takes the pin back and leaves the Host's fallback Harness as it is.
+ */
+export function pinDefaults(
+  pin: { harness: Pick<HarnessInfo, 'id' | 'capabilities'>; model?: ModelRef | undefined } | null,
+): { harnessId: string; model?: ModelRef; pinned: true } | { pinned: false } {
+  if (!pin) return { pinned: false }
+  const { harness, model } = pin
+  return { harnessId: harness.id, ...(harness.capabilities.models.owner === 'latch' && model ? { model } : {}), pinned: true }
+}
+
+/** The value of 「上次所用」 in 设置 › Harness › 新会话默认. */
+export const LAST_USED = '~last'
+
+/** 设置 › Harness › 新会话默认: the pin 设为新会话默认 writes, read the way a draft on the Host computer reads it. */
+export interface DefaultHarnessChoice {
+  /** `LAST_USED` or the pinned Harness's ID. */
+  value: string
+  /** What can be pinned: saved Harnesses that can start now. */
+  options: EngineEntry[]
+  /** The pinned Harness while it or its model cannot start, so the pin is not applied. */
+  unavailable?: { id: string; label: string }
+  /** What a new session here starts on now: the pin, or this device's last choice while there is none to apply. */
+  now?: string
+  /** What schedules and sessions created through the API without a Harness run on (`defaults.harnessId`). */
+  fallback?: string
+}
+
+export function defaultHarnessChoice(
+  catalog: HostCatalog,
+  memory: Partial<ComposerChoice> | null,
+  access: PinAccess,
+): DefaultHarnessChoice {
+  const label = (id: string) => {
+    const harness = findHarness(catalog, id)
+    return harness ? harnessName(harness) : id
+  }
+  const options = engineEntries(catalog).filter(entry => entry.harness.status === 'ready' && !entry.harness.offer && !entry.disabledReason)
+  const pinned = catalog.defaults.pinned ? catalog.defaults.harnessId : undefined
+  const held = catalog.defaults.pinnedUnavailable
+  const now = resolveChoice(catalog, draftStart(catalog, memory, null, access)).harnessId
+  return {
+    value: pinned ?? held ?? LAST_USED,
+    options,
+    ...(held !== undefined && !pinned ? { unavailable: { id: held, label: label(held) } } : {}),
+    ...(now !== undefined ? { now: label(now) } : {}),
+    fallback: label(catalog.defaults.harnessId),
+  }
+}
+
 /** Whether the draft shows exactly the pinned start. An engine with its own models is the engine alone. */
 export function isPinnedChoice(
   catalog: HostCatalog,
@@ -871,4 +995,34 @@ function otherPicks(value: unknown): Record<string, Record<string, string>> | un
 
 export function writeChoice(deviceId: string, choice: ComposerChoice): void {
   storageSet(choiceKey(deviceId), JSON.stringify(choice))
+}
+
+const worktreeHabitKey = (deviceId: string) => `latch.worktree-habit.${location.origin}.${deviceId}`
+/** Projects remembered at most; the oldest choice goes first. */
+const WORKTREE_HABITS = 64
+
+/**
+ * The projects (by ID) whose last new session on this device started in a new worktree: only whether to use one, never
+ * the start point, which names that project's branches. Unreadable or malformed storage remembers none.
+ */
+export function readWorktreeHabit(deviceId: string): string[] {
+  try {
+    const value: unknown = JSON.parse(storageGet(worktreeHabitKey(deviceId)) ?? 'null')
+    if (typeof value !== 'object' || value === null || (value as { version?: unknown }).version !== 1) return []
+    const projects = (value as { projects?: unknown }).projects
+    return Array.isArray(projects)
+      ? projects.filter((id): id is string => typeof id === 'string' && id.length > 0 && id.length <= 128).slice(-WORKTREE_HABITS)
+      : []
+  } catch {
+    return []
+  }
+}
+
+/** Remembers whether the project's last new session started in a new worktree; returns the projects now remembered. */
+export function writeWorktreeHabit(deviceId: string, projectId: string, worktree: boolean): string[] {
+  const projects = readWorktreeHabit(deviceId).filter(id => id !== projectId)
+  if (worktree && projectId.length <= 128) projects.push(projectId)
+  const kept = projects.slice(-WORKTREE_HABITS)
+  storageSet(worktreeHabitKey(deviceId), kept.length ? JSON.stringify({ version: 1, projects: kept }) : null)
+  return kept
 }

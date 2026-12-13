@@ -599,7 +599,7 @@ export default defineApp({ page: Page })
         item => item.offer?.pluginId === 'desk-runner',
       )!
       expect(provider.unusable).toEqual({ reason: 'key-missing' })
-      // 设置 › 模型 is 管理此 Host.
+      // 设置 › 模型服务 is 管理此 Host.
       const context = await browser.newContext({ viewport: { width: 1440, height: 960 } })
       contexts.push(context)
       const page = await context.newPage()
@@ -609,7 +609,7 @@ export default defineApp({ page: Page })
       })
       await enrollBrowser(page, host, { scopes: ['view', 'run', 'admin'] })
       const settings = await openSettings(page)
-      await openSection(settings, '模型')
+      await openSection(settings, '模型服务')
       const row = settings.locator('.provider-row').filter({ hasText: '桌面模型' })
       const status = row.locator('.service-status')
       await expect.poll(() => status.textContent(), { timeout: 15_000 }).toBe('需要 Key')

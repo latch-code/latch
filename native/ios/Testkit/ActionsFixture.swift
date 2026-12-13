@@ -68,6 +68,16 @@ func phoneActionsFixture(_ input: [String: Any]) throws -> [String: Any] {
             return result
         }
     }
+    // The same session once its permission says which modes the profile knows: a mode outside that list is 未归类.
+    func classifiedRows() -> Any {
+        var permission = config["permission"].object
+        permission["knownModes"] = .array(config["permission"]["modeTiers"].object.keys.sorted().map { .string($0) })
+        var detail = config.object
+        detail["permission"] = .object(permission)
+        guard let control = PhoneSessionConfig.controls(.object(detail), harness: value["harness"]).first(where: { $0.kind == .permission })
+        else { return NSNull() }
+        return control.rows.map { "\($0.name)|\($0.line ?? "")|\($0.neverAsks)" }
+    }
     return [
         "subagents": value["subagents"].array.map { entry -> Any in
             guard let row = PhoneSubagents.row(entry["message"], requested: entry["requested"].bool, canStop: entry["canStop"].bool, approval: entry["approval"]) else { return NSNull() }
@@ -98,7 +108,14 @@ func phoneActionsFixture(_ input: [String: Any]) throws -> [String: Any] {
             return [String(describing: choices.primary), choices.alternate.map { String(describing: $0) } ?? ""]
         },
         "controls": controls(config),
+        "classifiedModes": classifiedRows(),
         "launchControls": value["launchConfigs"].array.map(controls),
+        "heldControls": value["heldConfigs"].array.map(controls),
+        "heldWrites": value["heldWrites"].array.map { probe -> Any in
+            let held = value["heldConfigs"].array, at = Int(probe["at"].integer ?? 0)
+            return write { try PhoneSessionConfig.write(sessionId: "ses_1", configId: probe["configId"].string ?? "", value: probe["value"].string ?? "",
+                detail: at < held.count ? held[at] : .null) }
+        },
         "chatControls": PhoneSessionConfig.controls(.object(["config": config["config"], "summary": .object(["mode": .string("chat"), "level": .string("L3")])]), harness: value["harness"]).map(\.kind.rawValue),
         "configWrites": [
             write { try PhoneSessionConfig.write(sessionId: "ses_1", configId: "model", value: "large", detail: config) },
@@ -128,7 +145,7 @@ func phoneActionsFixture(_ input: [String: Any]) throws -> [String: Any] {
             request { try PhoneSessionWrite.remove("ses_1") },
             request { try PhoneSessionWrite.remove("ses/../x") },
         ],
-        "fork": ["origin": fork.origin, "harness": forkChoice.harnessId ?? "", "workspace": forkChoice.workspaceId ?? "", "model": forkChoice.model?.model ?? "",
+        "fork": ["origin": fork.origin, "windowedOrigin": PhoneForkDraft(taskId: "ses_source", upToMessageId: "m4", title: "源会话", turn: 0).origin, "harness": forkChoice.harnessId ?? "", "workspace": forkChoice.workspaceId ?? "", "model": forkChoice.model?.model ?? "",
                  "fields": json(.object(fork.fields(value["catalog"], plan: fork.plan(value["catalog"], source: .object(["summary": value["forkSource"]]), choice: forkChoice), prompt: PhoneForkDraft.prompt))),
                  "words": write { try NativePendingWrite(method: .post, path: "/link/api/tasks", fields: fork.fields(value["catalog"], plan: PhoneForkPlan(choice: forkChoice), prompt: "x")) },
                  "from": PhoneForkDraft.origin(value["forked"]).map { [$0.taskId, $0.words] } ?? []],

@@ -195,7 +195,7 @@ it('opens a bundled plugin in a dialog without install actions or package reads 
   expect(dialog().open).toBe(true)
   expect(dialog().querySelector('.ui-dialog-title')?.textContent).toBe('交接清单')
   expect(dialog().textContent).toContain('运行权限')
-  expect(dialog().textContent).toContain('请在这台 Mac 的 Latch 桌面端安装插件。')
+  expect(dialog().textContent).toContain('请用 Latch 桌面端安装插件。')
   expect(buttons(dialog(), '审阅并安装')).toHaveLength(0)
   expect(buttons(dialog(), '确认安装')).toHaveLength(0)
   expect(buttons(element, '检查更新')).toHaveLength(0)
@@ -569,17 +569,14 @@ it('holds a confirmation back while a full-access session runs without moving or
     await act(async () => releaseApply())
     await settle()
     expect(dialog().open).toBe(true)
-    // Once the page knows the session, the action is off before anyone asks, and comes back when it ends.
+    // A running L3 session in the snapshot does not preemptively lock out Desktop apply; the Host's presence-blocked fallback still offers stop & dismiss.
     await links([task])
-    expect(enabled(apply())).toBe(false)
+    expect(enabled(apply())).toBe(true)
     expect(footer.textContent).toContain('正在运行「修复设置页」，结束后才能应用插件。')
-    await act(async () => apply().click())
-    expect(applies()).toBe(2)
     await act(async () => buttons(footer, '停止')[0]!.click())
     expect(stop).toHaveBeenCalledWith('session-1')
     await links([{ ...task, status: 'cancelled' }])
     expect(enabled(apply())).toBe(true)
-    // The line stays to say so, where the action is, until the person answers it.
     expect(footer.textContent).toContain('「修复设置页」已经结束，可以再试一次了。')
     await act(async () => buttons(footer, '好')[0]!.click())
     expect(footer.textContent).not.toContain('修复设置页')
@@ -756,4 +753,268 @@ it('can explicitly stop checking a lost installation receipt while offline witho
   await render(owner)
   await settle()
   expect(writes).toBe(1)
+})
+
+it('checks installed external plugin updates in place without loading banners, disabled tabs, or jumping away from the list', async () => {
+  const extId = 'feishu-lark'
+  const extRev = '5'.repeat(64)
+  const nextRev = '6'.repeat(64)
+  const extToken = 't'.repeat(32)
+  const extBundle = createPluginPackageTemplate('skill', extId, '飞书 / Lark')
+  extBundle.manifest.version = '0.3.2'
+  const extRecord: PluginPackageSummary = {
+    id: extId,
+    name: '飞书 / Lark',
+    version: '0.3.2',
+    appliedVersion: '0.3.2',
+    description: '在会话中访问飞书文档与消息。',
+    revision: extRev,
+    appliedRevision: extRev,
+    enabled: true,
+    trusted: true,
+    capabilities: ['skill:guide'],
+    state: 'applied',
+    external: {
+      source: {
+        kind: 'git',
+        repository: 'https://git.example.test/fe/plugins.git',
+        ref: 'main',
+        commit: 'c'.repeat(40),
+      },
+      pluginId: extId,
+      path: 'plugins/feishu-lark',
+      version: '0.3.2',
+      revision: extRev,
+    },
+  }
+  let releasePreview!: () => void
+  let available = false
+  let staged = false
+  const extSource = {
+    kind: 'git' as const,
+    repository: 'https://git.example.test/fe/plugins.git',
+    ref: 'main',
+    commit: 'c'.repeat(40),
+  }
+  const extDetail = (version: string, rev: string): PluginPackageDetail => ({
+    ...extRecord,
+    version,
+    revision: rev,
+    state: rev === extRev ? 'applied' : 'update-available',
+    bundle: { ...extBundle, manifest: { ...extBundle.manifest, version } },
+    review: {
+      ...review,
+      revision: rev,
+      version,
+      baseAppliedRevision: extRev,
+      ...(rev !== extRev
+        ? {
+            comparison: {
+              revision: extRev,
+              version: '0.3.2',
+              expandedPageCapabilities: false,
+              changedExecution: false,
+              manifestChanged: true,
+              changedSource: false,
+              changedFiles: [{ path: 'SKILL.md', change: 'modified' as const }],
+            },
+          }
+        : {}),
+      source: {
+        kind: 'external',
+        source: extSource,
+        pluginId: extId,
+        path: 'plugins/feishu-lark',
+        version,
+      },
+    },
+  })
+  vi.stubGlobal('fetch', async (url: string) => {
+    const path = new URL(url, 'http://host.test').pathname.replace(/^.*\/(plugin-packages|plugins)/u, '$1')
+    if (path === 'plugins') return Response.json({ plugins: [{ id: extId, enabled: true, activeRuns: 0 }] })
+    if (path === 'plugin-packages')
+      return Response.json({
+        packages: [staged ? { ...extRecord, version: '0.4.0', revision: nextRev, state: 'update-available' } : extRecord],
+      })
+    if (path === 'plugin-packages/catalog/check') return Response.json(checkedCatalog('1.0.0'))
+    if (path === 'plugin-packages/external/find') {
+      const version = available ? '0.4.0' : '0.3.2'
+      return Response.json({
+        token: extToken,
+        source: extSource,
+        packages: [{ id: extId, name: '飞书 / Lark', path: 'plugins/feishu-lark', version, description: extRecord.description }],
+      })
+    }
+    if (path === 'plugin-packages/external/preview') {
+      await new Promise<void>(resolve => {
+        releasePreview = resolve
+      })
+      const version = available ? '0.4.0' : '0.3.2'
+      const rev = available ? nextRev : extRev
+      return Response.json({
+        token: extToken,
+        source: extSource,
+        revision: rev,
+        entry: { id: extId, name: '飞书 / Lark', path: 'plugins/feishu-lark', version, description: extRecord.description },
+        bundle: { ...extBundle, manifest: { ...extBundle.manifest, version } },
+        review: extDetail(version, rev).review,
+        installed: { id: extId, installId, revision: extRev, version: '0.3.2', modified: false },
+        updateAvailable: available,
+        updateStatus: available ? 'available' : 'current',
+      })
+    }
+    if (path === 'plugin-packages/external/stage') {
+      staged = true
+      return Response.json({ package: extDetail('0.4.0', nextRev) })
+    }
+    if (path === `plugin-packages/${extId}`) return Response.json({ package: extDetail('0.4.0', nextRev) })
+    if (path === `plugin-packages/${extId}/review`) return Response.json({ review: { ...extDetail('0.4.0', nextRev).review, installId } })
+    return new Response(null, { status: 404 })
+  })
+
+  const device = { id: 'owner', dataScope: 'all' } as AppSnapshot['device']
+  const owner = {
+    snapshot: {
+      revision: 0,
+      device,
+      host: { hostId: 'external-inline' },
+      catalog: { features: { pluginPackages: true, pluginExternalSources: true } },
+    } as AppSnapshot,
+    access: { legacy: false, local: true, admin: true, scopes: new Set(['view', 'admin'] as const), device },
+  }
+  await render({ ...owner, source: 'installed' })
+  await settle()
+
+  const panel = () => element.querySelector('[role="tabpanel"]:not([hidden])')!
+  const checkBtn = () => buttons(panel(), '检查更新')[0]!
+  await act(async () => checkBtn().click())
+  await settle()
+
+  // While checking: button spins in place, no top loading banner shifts the grid, and top tabs stay enabled.
+  expect(checkBtn().getAttribute('aria-busy')).toBe('true')
+  expect(panel().querySelector('.ui-loading')).toBeNull()
+  expect([...element.querySelectorAll('[role="tab"]')].every(tab => tab.getAttribute('aria-disabled') !== 'true')).toBe(true)
+
+  // Up-to-date result stays right on the installed list and shows status inside the card's version line.
+  await act(async () => releasePreview())
+  await settle()
+  expect(panel().querySelector('.plugin-installed-list')).not.toBeNull()
+  expect(panel().querySelector('.plugin-installed-version .plugin-installed-status')?.textContent).toBe('已是最新')
+  expect(buttons(panel(), '返回已安装')).toHaveLength(0)
+
+  // Available update also stays on the installed list and offers an in-place 审阅更新 button opening the review dialog.
+  available = true
+  await act(async () => checkBtn().click())
+  await settle()
+  await act(async () => releasePreview())
+  await settle()
+  expect(panel().querySelector('.plugin-installed-list')).not.toBeNull()
+  expect(panel().querySelector('.plugin-installed-version .plugin-installed-status')?.textContent).toBe('可更新到 v0.4.0')
+  const reviewUpdate = buttons(panel(), '审阅更新')[0]!
+  await act(async () => reviewUpdate.click())
+  await settle()
+  expect(dialog().open).toBe(true)
+  expect(dialog().getAttribute('data-secure')).toBe('')
+  expect(buttons(dialog(), '确认更新')).toHaveLength(1)
+})
+
+it('lists and stages a non-bundled official plugin returned by the remote catalog check', async () => {
+  const larkRevision = 'c'.repeat(64)
+  const commit = 'd'.repeat(40)
+  const stage = vi.fn()
+  const remoteCatalog: PluginCatalogCheckResult = {
+    plugins: [
+      ...checkedCatalog('2.0.0').plugins,
+      {
+        id: 'lark',
+        name: '飞书 / Lark',
+        version: '1.3.1',
+        revision: larkRevision,
+        commit,
+        listing: {
+          facets: ['tool', 'skill'],
+          zh: {
+            name: '飞书 / Lark',
+            kind: '工具 · 技能',
+            summary: '连接飞书机器人和个人 Agent。',
+            use: '安装官方 lark-cli 后在插件设置中选择个人 Agent。',
+            agent: '将外部消息送入对应个人 Agent 的独立话题会话。',
+            access: '可信本机 Host 模块与回环桥接服务。',
+          },
+          en: {
+            name: 'Lark / Feishu',
+            kind: 'Tools · Skill',
+            summary: 'Connect a Lark or Feishu bot to a Personal Agent.',
+            use: 'Connect your bot with the official lark-cli and select a Personal Agent.',
+            agent: 'Routes external messages into dedicated threads.',
+            access: 'Trusted local Host module and loopback bridge service.',
+          },
+        },
+      },
+    ],
+  }
+  const larkBundle = {
+    manifest: {
+      formatVersion: 1 as const,
+      id: 'lark',
+      name: '飞书 / Lark',
+      version: '1.3.1',
+      description: '连接飞书机器人和个人 Agent。',
+      host: [],
+      config: {},
+      skills: [{ id: 'lark', name: '飞书协作', description: '协作说明。', file: 'SKILL.md' }],
+      panels: [],
+    },
+    files: [{ path: 'SKILL.md', content: '# Lark\n' }],
+  }
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/catalog/check')) return Response.json(remoteCatalog)
+    if (url.endsWith('/plugin-packages')) return Response.json({ packages: [] })
+    if (url.endsWith('/catalog/preview')) {
+      expect(JSON.parse(String(init?.body))).toEqual({ pluginId: 'lark' })
+      return Response.json({
+        bundle: larkBundle,
+        review: {
+          ...review,
+          revision: larkRevision,
+          version: '1.3.1',
+          source: { kind: 'catalog', version: '1.3.1', commit },
+        },
+      } satisfies PluginCatalogPreview)
+    }
+    if (url.endsWith('/catalog/stage')) {
+      stage(JSON.parse(String(init?.body)) as unknown)
+      return Response.json({
+        package: { ...summary, id: 'lark', name: '飞书 / Lark', version: '1.3.1', revision: larkRevision },
+      })
+    }
+    if (url.includes('/plugin-packages/lark/review')) {
+      return Response.json({
+        review: {
+          ...review,
+          revision: larkRevision,
+          version: '1.3.1',
+          source: { kind: 'catalog', version: '1.3.1', commit },
+        },
+      })
+    }
+    return new Response(null, { status: 404 })
+  })
+
+  await render(admin('official-extra'))
+  await settle()
+
+  const larkCard = card('飞书 / Lark')
+  expect(larkCard).toBeDefined()
+  expect(element.textContent).toContain('连接飞书机器人和个人 Agent。')
+  expect(element.textContent).toContain('v1.3.1')
+
+  await act(async () => larkCard.click())
+  await settle()
+  expect(dialog().textContent).toContain('安装官方 lark-cli 后在插件设置中选择个人 Agent。')
+  expect(dialog().querySelector('a[href*="/tree/"]')?.getAttribute('href')).toBe(
+    `https://github.com/latch-code/plugin-market/tree/${commit}/plugins/lark`,
+  )
+  await act(async () => buttons(dialog(), '审阅并安装')[0]!.click())
+  expect(stage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ pluginId: 'lark', revision: larkRevision }))
 })

@@ -195,6 +195,7 @@ export function PanelTabs<T extends string>({
   const selected = tabs.findIndex(tab => tab.value === value)
   const [shown, setShown] = useState<readonly number[] | null>(null)
   const signature = tabs.map(tab => `${tab.value}:${tab.label}:${tab.stat ? `${tab.stat.added}/${tab.stat.removed}` : ''}`).join('|')
+  const lastFit = useRef<{ available: number; selected: number; signature: string } | null>(null)
   const fit = useCallback(() => {
     const element = row.current
     if (!element) return
@@ -202,24 +203,38 @@ export function PanelTabs<T extends string>({
     const gap = parseFloat(style.columnGap) || 0
     const ending = (end.current ? end.current.offsetWidth + gap : 0) + (adder.current ? adder.current.offsetWidth + gap : 0)
     const available = element.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) - ending
+    const previous = lastFit.current
+    if (previous && Math.abs(previous.available - available) < 0.5 && previous.selected === selected && previous.signature === signature)
+      return
+    lastFit.current = { available, selected, signature }
     // Choose what goes into +N at the tabs' natural widths. In the row, the selected tab can give up label space.
     element.dataset.measuringTabs = ''
     const widths = boxes.current.slice(0, tabs.length).map(box => box?.offsetWidth ?? 0)
     delete element.dataset.measuringTabs
     const next = fitTabs({ widths, selected, available, gap: TAB_GAP, more: MORE_WIDTH })
-    setShown(previous => {
+    setShown(current => {
       const all = next.length === tabs.length
-      if (all) return previous === null ? previous : null
-      return previous && previous.length === next.length && previous.every((index, at) => index === next[at]) ? previous : next
+      if (all) return current === null ? current : null
+      return current && current.length === next.length && current.every((index, at) => index === next[at]) ? current : next
     })
-  }, [selected, tabs.length])
-  useLayoutEffect(fit, [fit, signature])
+  }, [selected, signature, tabs.length])
+  useLayoutEffect(fit, [fit])
   useEffect(() => {
     const element = row.current
     if (!element || typeof ResizeObserver === 'undefined') return undefined
-    const observer = new ResizeObserver(() => fit())
+    let frame: number | undefined
+    const observer = new ResizeObserver(() => {
+      if (frame !== undefined) return
+      frame = requestAnimationFrame(() => {
+        frame = undefined
+        fit()
+      })
+    })
     observer.observe(element)
-    return () => observer.disconnect()
+    return () => {
+      if (frame !== undefined) cancelAnimationFrame(frame)
+      observer.disconnect()
+    }
   }, [fit])
   const standing = (index: number) => shown === null || shown.includes(index)
   const hidden = tabs.flatMap((tab, index) => (standing(index) ? [] : [{ tab, index }]))

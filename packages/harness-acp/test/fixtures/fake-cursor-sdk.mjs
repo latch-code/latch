@@ -55,6 +55,25 @@ class FakeRun {
       }
       return
     }
+    if (this.text === 'shell-output') {
+      const finish = (call_id, result) => ({
+        type: 'tool_call',
+        agent_id: this.agentId,
+        run_id: this.id,
+        name: 'shell',
+        call_id,
+        status: 'completed',
+        result,
+      })
+      yield finish('quiet', { status: 'success', value: { stdout: '', stderr: '', exitCode: 0 } })
+      yield finish('verbose', {
+        status: 'success',
+        value: { stdout: 'o'.repeat(70000), stderr: `last error ${process.env.FAKE_CURSOR_PRINTED}\n`, exitCode: 3 },
+      })
+      const gateway = ['lmg1', 'x'.repeat(43)].join('.')
+      yield finish('spawn-error', { status: 'error', error: { message: `Failed to spawn command ${gateway}` } })
+      return
+    }
     this.onDelta?.({ update: { type: 'thinking-delta', text: 'Thinking it over' } })
     say('Hel')
     say('lo')
@@ -98,8 +117,8 @@ class FakeRun {
       run_id: this.id,
       call_id: 'call-2',
       name: 'shell',
-      status: 'error',
-      result: { exitCode: 1 },
+      status: 'completed',
+      result: { status: 'success', value: { stdout: 'first line\nsecond line\n', stderr: 'error message\n', exitCode: 1 } },
     }
     say('Done')
     yield { type: 'usage', agent_id: this.agentId, run_id: this.id, usage: USAGE }

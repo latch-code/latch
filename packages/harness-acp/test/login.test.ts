@@ -10,11 +10,14 @@ import { FAKE_ACP_AGENT } from '@latch-code/testkit'
 import { personCommandDirectories, redactor, resolveCommand, setCommandSearch } from '../src/command.ts'
 import { agentEnvironment, assertAccountWorkspace, programPaths } from '../src/environment.ts'
 import { assertCommandVersion, createAcpAgentPlugin } from '../src/index.ts'
-import { checkLogin, harnessLogin, loginTerminalScript, presetRecord, setLoginPrograms } from '../src/login.ts'
+import { checkLogin, forgetObservedLogin, harnessLogin, loginTerminalScript, presetRecord, setLoginPrograms } from '../src/login.ts'
 import { ALWAYS_INHERITED, loadLoginShell, loginShellValues, readLoginShell, setLoginShellValues } from '../src/login-shell.ts'
 import { launchHash, selectProfile } from '../src/permission.ts'
 import { agentProbePreview, probeAgent } from '../src/probe.ts'
+import { readCursorStatus } from '../src/profiles/cursor.ts'
 import { FALLBACK_PROFILES, HARNESS_PROFILES, profileFor } from '../src/profiles/index.ts'
+import { readOpenCodeAuthList } from '../src/profiles/opencode.ts'
+import { readPiModelsStatus } from '../src/profiles/pi.ts'
 import { AcpWire } from '../src/wires/acp.ts'
 import { activate, openBridge } from './helpers/replay.ts'
 
@@ -775,9 +778,146 @@ describe('the login command', () => {
     await expect(checkLogin(adapter)).resolves.toEqual({ status: 'unknown' })
     const both = 'claude auth status --json\nclaude-agent-acp --cli auth status --json\n'
     expect(await readFile(ran, 'utf8')).toBe(both)
-    expect(harnessLogin(presetRecord('cursor')!)).toEqual({ command: 'cursor-agent login' })
+    expect(harnessLogin(presetRecord('cursor')!)).toEqual({ command: 'cursor-agent login', checkable: true })
     expect(loginTerminalScript(presetRecord('cursor')!)).toContain(`'${join(bin, 'cursor-agent')}' 'login'`)
-    // Cursor has no status command, and a script is only written.
+    // Constructing the login description and script runs nothing.
     expect(await readFile(ran, 'utf8')).toBe(both)
+    await expect(checkLogin(presetRecord('cursor')!)).resolves.toEqual({ status: 'unknown' })
+    expect(await readFile(ran, 'utf8')).toBe(`${both}cursor-agent status --format json\n`)
+  })
+
+  it('parses Cursor, OpenCode and pi status outputs without leaking account details', () => {
+    expect(
+      readCursorStatus(
+        JSON.stringify({
+          status: 'authenticated',
+          isAuthenticated: true,
+          hasAccessToken: true,
+          hasRefreshToken: true,
+          userInfo: { email: 'person@example.com', userId: 'u_1' },
+        }),
+      ),
+    ).toEqual({ status: 'authenticated' })
+    expect(readCursorStatus(JSON.stringify({ status: 'unauthenticated', isAuthenticated: false, message: 'Not logged in' }))).toEqual({
+      status: 'unauthenticated',
+    })
+    expect(readCursorStatus(JSON.stringify({ status: 'partially-authenticated', isAuthenticated: false }))).toEqual({ status: 'unknown' })
+    expect(readCursorStatus('Tip: use agent\n{"status":"authenticated","isAuthenticated":true}\n')).toEqual({ status: 'authenticated' })
+    expect(readCursorStatus('not json')).toEqual({ status: 'unknown' })
+
+    expect(
+      readOpenCodeAuthList({
+        code: 0,
+        stdout: JSON.stringify([{ id: 'anthropic', name: 'Anthropic', connections: [{ type: 'credential', label: 'API key' }] }]),
+      }),
+    ).toBe('authenticated')
+    // Empty integrations stay unknown so free-model or custom-provider OpenCode setups are not flagged as logged out.
+    expect(readOpenCodeAuthList({ code: 0, stdout: '[]\n' })).toBe('unknown')
+    expect(readOpenCodeAuthList({ code: 1, stdout: '[{"id":"a","connections":[{}]}]' })).toBe('unknown')
+
+    expect(
+      readPiModelsStatus({
+        code: 0,
+        stdout: 'provider  model       context  max-out  thinking  images\nopenai    gpt-4.1     1.0M     32.8K    no        yes\n',
+      }),
+    ).toBe('authenticated')
+    expect(readPiModelsStatus({ code: 0, stdout: 'No models available. Use /login to log into a provider.\n' })).toBe('unknown')
+    expect(readPiModelsStatus({ code: 1, stdout: 'provider  model  context  max-out  thinking  images\nopenai gpt-4.1\n' })).toBe('unknown')
+  })
+
+  it('checks Antigravity and Grok Build through their no-session loginRequest without leaving processes running', async () => {
+    const directory = await root()
+    const bin = join(directory, 'bin')
+    await mkdir(bin)
+    const loginFile = join(directory, 'login')
+    const agyLog = join(directory, 'agy.jsonl')
+    const grokLog = join(directory, 'grok.jsonl')
+    await writeFile(
+      join(bin, 'agy'),
+      [
+        '#!/bin/sh',
+        `export FAKE_ACP_LOGIN_FILE='${loginFile}'`,
+        'export FAKE_ACP_CAPS=list,load',
+        `export FAKE_ACP_LOG='${agyLog}'`,
+        `exec '${process.execPath}' '${FAKE_ACP_AGENT}' "$@"`,
+      ].join('\n'),
+      { mode: 0o755 },
+    )
+    await writeFile(
+      join(bin, 'grok'),
+      [
+        '#!/bin/sh',
+        `export FAKE_ACP_LOGIN_FILE='${loginFile}'`,
+        `export FAKE_ACP_LOG='${grokLog}'`,
+        `exec '${process.execPath}' '${FAKE_ACP_AGENT}' "$@"`,
+      ].join('\n'),
+      { mode: 0o755 },
+    )
+    useOnly(bin)
+
+    const agy = presetRecord('antigravity')!
+    const grok = presetRecord('grok')!
+    expect(harnessLogin(agy)).toMatchObject({ command: 'agy acp --login', checkable: true })
+    expect(harnessLogin(grok)).toMatchObject({ command: 'grok login', checkable: true })
+
+    await expect(checkLogin(agy)).resolves.toEqual({ status: 'unauthenticated' })
+    await expect(checkLogin(grok)).resolves.toEqual({ status: 'unauthenticated' })
+    // An explicit XAI_API_KEY on the definition suppresses a false unauthenticated verdict from _x.ai/billing.
+    await expect(checkLogin({ ...grok, env: { XAI_API_KEY: 'xai-fixture-token' } })).resolves.toEqual({ status: 'unknown' })
+
+    await writeFile(loginFile, 'yes')
+    await expect(checkLogin(agy)).resolves.toEqual({ status: 'authenticated' })
+    await expect(checkLogin(grok)).resolves.toEqual({ status: 'authenticated' })
+
+    const agyEvents = (await readFile(agyLog, 'utf8'))
+      .trim()
+      .split('\n')
+      .map(line => JSON.parse(line) as { pid: number; event: string; method?: string })
+    expect(agyEvents.filter(entry => entry.event === 'recv').map(entry => entry.method)).toEqual([
+      'initialize',
+      'session/list',
+      'initialize',
+      'session/list',
+    ])
+    for (const pid of new Set(agyEvents.map(entry => entry.pid))) expect(() => process.kill(pid, 0)).toThrow()
+
+    const grokEvents = (await readFile(grokLog, 'utf8'))
+      .trim()
+      .split('\n')
+      .map(line => JSON.parse(line) as { pid: number; event: string; method?: string })
+    expect(grokEvents.filter(entry => entry.event === 'recv').map(entry => entry.method)).toEqual([
+      'initialize',
+      '_x.ai/billing',
+      'initialize',
+      '_x.ai/billing',
+      'initialize',
+      '_x.ai/billing',
+    ])
+    for (const pid of new Set(grokEvents.map(entry => entry.pid))) expect(() => process.kill(pid, 0)).toThrow()
+
+    // Disabled loginPrograms never spawns any preset binary.
+    setLoginPrograms(undefined)
+    expect(harnessLogin(agy)?.checkable).toBeUndefined()
+    await expect(checkLogin(agy)).resolves.toEqual({ status: 'unknown' })
+    expect(forgetObservedLogin(agy)).toBe(false)
+  })
+
+  it('marks Copilot and Qwen Code as verifyByRead while leaving goose without it', async () => {
+    const directory = await root()
+    const bin = join(directory, 'bin')
+    await mkdir(bin)
+    for (const name of ['copilot', 'qwen', 'goose', 'opencode', 'pi']) {
+      await writeFile(join(bin, name), '#!/bin/sh\n', { mode: 0o755 })
+    }
+    useOnly(bin)
+    expect(harnessLogin(presetRecord('copilot')!)).toEqual({ command: 'copilot login', verifyByRead: true })
+    expect(harnessLogin(presetRecord('qwen')!)).toEqual({
+      command: 'qwen',
+      note: expect.stringContaining('/auth'),
+      verifyByRead: true,
+    })
+    expect(harnessLogin(presetRecord('goose')!)).toEqual({ command: 'goose configure' })
+    expect(harnessLogin(presetRecord('opencode')!)).toEqual({ command: 'opencode auth login', checkable: true })
+    expect(harnessLogin(presetRecord('pi')!)).toEqual({ command: 'pi', note: expect.stringContaining('/login'), checkable: true })
   })
 })

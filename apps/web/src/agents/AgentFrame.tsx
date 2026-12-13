@@ -24,7 +24,7 @@ export function AgentFrame({
 }: {
   duty?: string
   name: string
-  avatar: AgentAvatarValue | 'general'
+  avatar: AgentAvatarValue | 'unknown'
   state: AvatarState
   /** The state word, or what the place says instead (不在线). */
   word: ReactNode

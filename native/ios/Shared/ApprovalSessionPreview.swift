@@ -3,23 +3,35 @@ import Foundation
 import LocalAuthentication
 import Security
 
-/** This non-migrating App Group key protects only the public approval preview rendered by the widget. */
+/** Non-migrating App Group keys protecting public approval and local companion session previews rendered by the widget. */
 enum ApprovalSessionPreview {
-    struct Details: Decodable {
+    struct Details: Codable {
         let title: String
         let fileName: String?
     }
 
-    private static func query(route: String) -> [CFString: Any]? {
-        guard UUID(uuidString: route) != nil,
+    private static let companionAccount = "local-companion"
+    private static let companionContext = Data("latch-ios-companion-session:v1".utf8)
+
+    private static func query(route: String, service: String = "codes.latch.approval-preview.v1") -> [CFString: Any]? {
+        guard (service != "codes.latch.approval-preview.v1" || UUID(uuidString: route) != nil),
               let group = Bundle.main.object(forInfoDictionaryKey: "LatchAppGroup") as? String,
               group.hasPrefix("group.") else { return nil }
-        return [kSecClass: kSecClassGenericPassword, kSecAttrService: "codes.latch.approval-preview.v1",
+        return [kSecClass: kSecClassGenericPassword, kSecAttrService: service,
                 kSecAttrAccount: route, kSecAttrAccessGroup: group, kSecAttrSynchronizable: false]
     }
 
     static func key(route: String, create: Bool = false) -> Data? {
         guard let query = query(route: route) else { return nil }
+        return readOrCreate(query: query, create: create)
+    }
+
+    private static func companionKey(create: Bool = false) -> Data? {
+        guard let query = query(route: companionAccount, service: "codes.latch.companion-preview.v1") else { return nil }
+        return readOrCreate(query: query, create: create)
+    }
+
+    private static func readOrCreate(query: [CFString: Any], create: Bool) -> Data? {
         let (status, data) = read(query)
         if status == errSecSuccess { return data }
         guard status == errSecItemNotFound, create else { return nil }
@@ -27,7 +39,7 @@ enum ApprovalSessionPreview {
         let generated = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
         switch store(generated, query: query) {
         case errSecSuccess: return generated
-        case errSecDuplicateItem: return key(route: route)
+        case errSecDuplicateItem: return read(query).1
         default: return nil
         }
     }
@@ -58,6 +70,11 @@ enum ApprovalSessionPreview {
         _ = SecItemDelete(query as CFDictionary)
     }
 
+    static func removeCompanionKey() {
+        guard let query = query(route: companionAccount, service: "codes.latch.companion-preview.v1") else { return }
+        _ = SecItemDelete(query as CFDictionary)
+    }
+
     static func open(_ sealed: String?, attributes: LatchQuestionAttributes) -> Details? {
         guard attributes.approval == true, let route = attributes.route,
               let ticket = attributes.ticket, ticket.count == 32,
@@ -66,6 +83,25 @@ enum ApprovalSessionPreview {
               let box = try? AES.GCM.SealedBox(combined: bytes), let key = key(route: route) else { return nil }
         let context = Data("latch-ios-approval-session:v1\n\(route)\n\(ticket)".utf8)
         return decrypt(box, key: key, context: context)
+    }
+
+    /** Seals a non-private single-session title for the local companion Live Activity; never leaves the device in plaintext. */
+    static func sealCompanionTitle(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard safe(trimmed, limit: 96), let key = companionKey(create: true),
+              let payload = try? JSONEncoder().encode(Details(title: trimmed, fileName: nil)),
+              let sealed = try? AES.GCM.seal(payload, using: SymmetricKey(data: key), authenticating: companionContext),
+              let combined = sealed.combined else { return nil }
+        return combined.base64EncodedString()
+    }
+
+    static func openCompanionTitle(_ sealed: String?, attributes: LatchQuestionAttributes) -> String? {
+        guard attributes.route == nil, let sealed, sealed.utf8.count <= 2_048,
+              let bytes = Data(base64Encoded: sealed),
+              let box = try? AES.GCM.SealedBox(combined: bytes),
+              let key = companionKey(create: false) else { return nil }
+        return decrypt(box, key: key, context: companionContext)?.title
     }
 
     #if LATCH_SCREENS && targetEnvironment(simulator)

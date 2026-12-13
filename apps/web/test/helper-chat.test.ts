@@ -184,12 +184,18 @@ describe('a conversation of 我的 Agent reads as the helper', () => {
     const snapshot = { customAgents: agents as never }
     expect(speakerOf(snapshot, {})).toBeUndefined()
     expect(speakerOf(snapshot, { agent: { customAgentId: 'agt_1' } })).toEqual({ name: '资料助手', avatar: agents[0]!.avatar })
-    expect(speakerOf(snapshot, { generalChat: true })).toEqual({ name: '通用', avatar: 'general' })
-    expect(speakerOf({ customAgents: [] }, { agent: { customAgentId: 'agt_gone' } })).toEqual({ name: '已删除的 Agent', avatar: 'general' })
+    // A 通用 chat is named only where the Host kept that Agent; otherwise it reads as a deleted one's.
+    expect(speakerOf(snapshot, { generalChat: true })).toEqual({ name: '已删除的 Agent', avatar: 'unknown' })
+    const general = { id: 'general', name: '通用', avatar: agents[0]!.avatar }
+    expect(speakerOf({ ...snapshot, generalAgent: general as never }, { generalChat: true })).toEqual({
+      name: '通用',
+      avatar: general.avatar,
+    })
+    expect(speakerOf({ customAgents: [] }, { agent: { customAgentId: 'agt_gone' } })).toEqual({ name: '已删除的 Agent', avatar: 'unknown' })
   })
 })
 
-describe('creating a helper: 「你想让谁成为你的帮手？」', () => {
+describe('creating a helper: 「用哪个 Harness 运行」', () => {
   it('offers each ready Harness that can take an Agent, Latch 内置 first, and greys the rest with their reason', () => {
     const { ready, waiting } = helperCandidates(catalog())
     expect(ready.map(item => item.harness.id)).toEqual(['standard', 'codex', 'pi', 'fake-agent'])
@@ -229,7 +235,7 @@ describe('creating a helper: 「你想让谁成为你的帮手？」', () => {
     expect(firstFace(undefined, [])).toEqual({ kind: 'face', bracket: 'round', eyes: 'dot', hue: 'ink' })
   })
 
-  it('sends the Harness once, with the face and what was written; a model only where the Harness runs on Latch’s', () => {
+  it('sends the Harness once, with the face and what was written; a chosen model service goes with either kind of Harness', () => {
     const avatar = { kind: 'face' as const, bracket: 'square' as const, eyes: 'dot' as const, hue: 'pine' as const }
     const draft = {
       harnessId: 'codex',
@@ -247,7 +253,9 @@ describe('creating a helper: 「你想让谁成为你的帮手？」', () => {
       mode: 'agent',
       skills: [],
       avatar,
+      model: { providerId: 'svc', model: 'm1' },
     })
+    expect(helperRequest(codex, { ...draft, model: undefined } as never)).not.toHaveProperty('model')
     expect(helperRequest(builtin, { ...draft, harnessId: 'standard', defaultProjectId: 'notes' })).toMatchObject({
       harnessId: 'standard',
       model: { providerId: 'svc', model: 'm1' },
@@ -255,6 +263,22 @@ describe('creating a helper: 「你想让谁成为你的帮手？」', () => {
     })
     const assembled = { ...draft, skills: ['notes:summary'], tools: [] }
     expect(helperRequest(builtin, assembled)).toMatchObject({ skills: ['notes:summary'], tools: [] })
+    expect(
+      helperRequest(builtin, {
+        ...draft,
+        harnessId: 'standard',
+        canDispatchCode: true,
+        canConsultLocal: true,
+        canSearchWeb: true,
+        canUseGitHub: true,
+      }),
+    ).toMatchObject({
+      canDispatchCode: true,
+      canConsultAgents: true,
+      canConsultLocalAgents: true,
+      canSearchWeb: true,
+      canUseGitHub: true,
+    })
     expect(helperRequest(codex, assembled)).not.toHaveProperty('tools')
     expect(helperRequest({ ...codex, skills: undefined } as never, assembled).skills).toEqual([])
     expect(helperMode({ modes: ['chat'] })).toBe('chat')
@@ -275,7 +299,7 @@ describe('creating a helper: 「你想让谁成为你的帮手？」', () => {
     )
     expect(html).toContain('添加工作电脑上的 Agent')
     expect(html).toContain('给它起个名字')
-    expect(html).not.toContain('你想让谁成为你的帮手？')
+    expect(html).not.toContain('用哪个 Harness 运行')
   })
 
   it('draws the question and the cards before anything is created', () => {
@@ -291,15 +315,18 @@ describe('creating a helper: 「你想让谁成为你的帮手？」', () => {
         onCancel: () => {},
       }),
     )
-    expect(html).toContain('你想让谁成为你的帮手？')
+    expect(html).toContain('用哪个 Harness 运行')
     expect(html).toContain('稳当，动手前每次问你。')
     // 不先问你 stands beside the name of the one it is said of, not among what it can do.
     expect(html).toMatch(/class="helper-card-name">(?:(?!helper-card-line).)*helper-unasked[^>]*>(?:<[^>]*>)*不先问你/u)
     expect(html.match(/不先问你/gu)).toHaveLength(1)
     expect(html).toContain('还有 2 位没准备好')
     expect(html.indexOf('Latch 内置')).toBeLessThan(html.indexOf('Codex'))
-    // Nothing of step two yet.
-    expect(html).not.toContain('创建')
+    // Single-step creation pre-selects the primary ready Harness, enables core capabilities, and exposes 创建 immediately.
+    expect(html).toContain('建好后不可更换')
+    expect(html).toContain('默认已开启')
+    expect(html).toContain('代码派发与组队')
+    expect(html).toContain('创建')
   })
 })
 

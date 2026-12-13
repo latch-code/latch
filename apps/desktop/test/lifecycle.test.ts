@@ -639,6 +639,32 @@ describe('Host supervision', () => {
     ])
     expect(w.state.terminated).toEqual([pid])
   })
+
+  it('coalesces overlapping supervisor check() calls into a single in-flight probe', async () => {
+    const w = world()
+    w.launched()
+    let calls = 0
+    const inspect = vi.fn(async (state: HostState) => {
+      calls++
+      await new Promise(resolve => setTimeout(resolve, 25))
+      return { ok: true as const, info: { instanceId: `instance-${state.pid}`, activity: { running: 0, waiting: 0 } } }
+    })
+    const supervisor = lifecycle.createHostSupervisor({
+      hostId: w.state.hostJson!.hostId,
+      readState: async () => w.state.hostJson,
+      inspect,
+      readLaunch: async () => w.state.record,
+      writeLaunch: async () => {},
+      spawn: () => ({ pid: 999, exited: Promise.resolve({ code: 0, signal: null }) }),
+      alive: (pid: number) => w.alive.has(pid),
+      signal: () => {},
+      report: async () => {},
+      log: () => {},
+    })
+    await Promise.all([supervisor.check(), supervisor.check(), supervisor.check()])
+    expect(calls).toBe(1)
+    expect(supervisor.view().status).toBe('running')
+  })
 })
 
 describe('a logout, restart or shutdown', () => {
@@ -856,6 +882,48 @@ describe('keeping awake around scheduled times', () => {
     await reports.stop()
     expect(sent.at(-1)).toEqual({ state: 'desktop', keepAwake: null })
     expect(sent).toHaveLength(9)
+  })
+
+  it('clamps keep-awake schedule timers to 1 hour and delivers trailing desktop reports queued while sending', async () => {
+    const delays: number[] = []
+    const b = blocker()
+    const keepAwake = lifecycle.createKeepAwake({
+      blocker: b,
+      onBattery: () => false,
+      now: () => Date.parse('2026-11-13T08:00:00Z'),
+      setTimer: (_fn: () => void, ms: number) => {
+        delays.push(ms)
+        return delays.length
+      },
+      clearTimer: () => {},
+    })
+    // 30 days ahead exceeds Node's 32-bit setTimeout maximum (~24.8 days) and must be clamped to 1 hour.
+    keepAwake.setActivity({ running: 0, waiting: 0, schedule: { next: '2026-12-13T08:00:00.000Z', running: 0 } })
+    expect(delays.at(-1)).toBe(60 * 60 * 1000)
+    keepAwake.stop()
+
+    let releaseFirst!: () => void
+    const sent: unknown[] = []
+    const reports = lifecycle.createDesktopReports({
+      send: async body => {
+        sent.push(body)
+        if (sent.length === 1) {
+          await new Promise<void>(resolve => {
+            releaseFirst = resolve
+          })
+        }
+        return true
+      },
+    })
+    const first = reports.update({ active: true, cause: 'running' }, 'one')
+    // A second state change arrives while the first report is still in flight.
+    const second = reports.update({ active: false, cause: null }, 'one')
+    releaseFirst()
+    await Promise.all([first, second])
+    expect(sent).toEqual([
+      { state: 'desktop', keepAwake: 'busy' },
+      { state: 'desktop', keepAwake: null },
+    ])
   })
 })
 

@@ -5,15 +5,27 @@ public enum NativePaddingWire {
     public static func cell(_ payload: Data, large: Bool = false) throws -> Data {
         let size = large ? 16_384 : 1024
         guard payload.count <= size - 3 else { throw NativeFailure.invalidRecord }
-        return Data([(large ? 128 : 0) | (payload.isEmpty ? 1 : 0)]) + (try LinkBytes.integer(UInt64(payload.count), size: 2)) + payload + Data(repeating: 0, count: size - 3 - payload.count)
+        var buffer = Data(count: size)
+        buffer[0] = (large ? 128 : 0) | (payload.isEmpty ? 1 : 0)
+        buffer[1] = UInt8((payload.count >> 8) & 0xFF)
+        buffer[2] = UInt8(payload.count & 0xFF)
+        if !payload.isEmpty { buffer.replaceSubrange(3..<(3 + payload.count), with: payload) }
+        return buffer
     }
     public struct Decoder: Sendable {
         private var pending = Data()
+        private var readOffset = 0
         public init() {}
         public mutating func feed(_ data: Data) throws -> [Data] {
             guard data.count <= 65_536 else { throw NativeFailure.invalidRecord }
+            let unread = pending.count - readOffset
+            if readOffset > 0, (unread == 0 || readOffset >= 32_768) {
+                if unread == 0 { pending.removeAll(keepingCapacity: true) }
+                else { pending = Data(pending.dropFirst(readOffset)) }
+                readOffset = 0
+            }
             pending.append(data)
-            var output: [Data] = [], offset = 0
+            var output: [Data] = [], offset = readOffset
             while pending.count - offset >= 3 {
                 let kind = pending[offset], size = kind & 128 == 0 ? 1024 : 16_384,
                     length = Int(pending[offset + 1]) * 256 + Int(pending[offset + 2])
@@ -23,8 +35,16 @@ public enum NativePaddingWire {
                 if length > 0 { output.append(Data(pending[(offset + 3)..<(offset + 3 + length)])) }
                 offset += size
             }
-            pending = Data(pending.dropFirst(offset))
-            guard pending.count < 16_384 else { throw NativeFailure.invalidRecord }
+            readOffset = offset
+            let remaining = pending.count - readOffset
+            if remaining == 0 {
+                pending.removeAll(keepingCapacity: true)
+                readOffset = 0
+            } else if readOffset >= 32_768 {
+                pending = Data(pending.dropFirst(readOffset))
+                readOffset = 0
+            }
+            guard remaining < 16_384 else { throw NativeFailure.invalidRecord }
             return output
         }
     }
@@ -120,6 +140,7 @@ final class NativePaddingHandler: ChannelDuplexHandler, @unchecked Sendable {
     private var pacer: NativePaddingPacer
     private var permitted: (@Sendable () -> Bool)?
     private var timer: Scheduled<Void>?
+    private var timerAt: UInt64 = .max
     private var wakeup: Scheduled<Void>?
     private var inboundAt: UInt64
     private var stopped = false
@@ -139,13 +160,21 @@ final class NativePaddingHandler: ChannelDuplexHandler, @unchecked Sendable {
     private func schedule(_ context: ChannelHandlerContext, in delay: UInt64) {
         guard !stopped else { return }
         timer?.cancel()
-        timer = context.eventLoop.scheduleTask(in: .milliseconds(Int64(delay))) { [self] in if let context = self.context { tick(context) } }
+        let now = milliseconds()
+        timerAt = now &+ delay
+        timer = context.eventLoop.scheduleTask(in: .milliseconds(Int64(delay))) { [self] in
+            self.timerAt = .max
+            if let context = self.context { tick(context) }
+        }
     }
-    /** Queued bytes or a hold: the next 40 ms slot, as the Host's `wake()`; the pacer still sends one cell per slot. */
+    /** Queued bytes or a hold: the next 40 ms slot, as the Host's `wake()`; never pushes an already-sooner slot back. */
     private func rearm(_ context: ChannelHandlerContext) {
         let now = milliseconds()
         guard !stopped, !pacer.unclocked(nowMs: now) else { return }
-        schedule(context, in: NativePaddingPacer.activeGridMs - now % NativePaddingPacer.activeGridMs)
+        let delay = NativePaddingPacer.activeGridMs - now % NativePaddingPacer.activeGridMs
+        let target = now &+ delay
+        guard target < timerAt else { return }
+        schedule(context, in: delay)
     }
     private func tick(_ context: ChannelHandlerContext) {
         guard !stopped, context.channel.isActive else { return }
@@ -222,7 +251,7 @@ final class NativePaddingHandler: ChannelDuplexHandler, @unchecked Sendable {
     func channelInactive(context: ChannelHandlerContext) { settle(); context.fireChannelInactive() }
     func handlerRemoved(context: ChannelHandlerContext) { settle(); self.context = nil }
     private func settle() {
-        stopped = true; timer?.cancel(); timer = nil; wakeup?.cancel(); wakeup = nil
+        stopped = true; timer?.cancel(); timer = nil; timerAt = .max; wakeup?.cancel(); wakeup = nil
         for entry in pending { entry.promise?.fail(NativeFailure.unavailable) }
         pending.removeAll(); queued = 0
     }

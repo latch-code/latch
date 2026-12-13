@@ -3,15 +3,19 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { testHarness } from '@latch-code/testkit'
 import { describe, expect, it } from 'vitest'
 import {
+  GENERAL_AGENT_ID,
   waitKindOf,
   type AppSnapshot,
   type BoardPlace,
   type CustomAgentSummary,
+  type GeneralAgentSummary,
   type HostCatalog,
   type TaskSummary,
 } from '@latch-code/protocol'
 import { AgentsSpaceList, currentAgent, faceState, RosterMark } from '../src/agents/AgentsSpaceList.tsx'
+import { delegatedAttention } from '../src/agents/DelegatedAttention.tsx'
 import { AgentsHome, agentsHomeData } from '../src/agents/AgentsHome.tsx'
+import { hasAgentTopics } from '../src/agents/AgentTopics.tsx'
 import { addressee, agentsOverview, defaultAddressee, rosterRows, rosterTopics, topicState, waitingTopic } from '../src/agents/roster.ts'
 import { TopicFrame } from '../src/agents/TopicFrame.tsx'
 import { shellOverview } from '../src/shell/SpaceNav.tsx'
@@ -59,17 +63,26 @@ const topic = (id: string, owner: string, minute: number, extra: Partial<TaskSum
 
 const live = (activity: NonNullable<TaskSummary['live']>['activity']) => ({ activity, since: at(0) }) as NonNullable<TaskSummary['live']>
 
-const snapshot = (tasks: TaskSummary[], agents: CustomAgentSummary[] | undefined, approvals: string[] = []) =>
+const snapshot = (
+  tasks: TaskSummary[],
+  agents: CustomAgentSummary[] | undefined,
+  approvals: string[] = [],
+  general?: GeneralAgentSummary,
+) =>
   ({
     tasks,
     customAgents: agents,
     approvals: approvals.map(sessionId => ({ sessionId })),
-  }) as unknown as Pick<AppSnapshot, 'tasks' | 'approvals' | 'customAgents'>
+    ...(general ? { generalAgent: general } : {}),
+  }) as unknown as Pick<AppSnapshot, 'tasks' | 'approvals' | 'customAgents' | 'generalAgent'>
+
+/** 通用 as a Host that kept one sends it, beside the list. */
+const kept = (extra: Partial<CustomAgentSummary> = {}) => agent(GENERAL_AGENT_ID, '通用', extra) as GeneralAgentSummary
 
 describe('the roster of 我的 Agent', () => {
   const agents = [agent('man', '小满'), agent('zhou', '老周'), agent('review', '审阅')]
 
-  it('has one row per Agent in the Host’s order, then 通用, each with its open topics newest first', () => {
+  it('has one row per Agent in the Host’s order, then a kept 通用, each with its open topics newest first', () => {
     const rows = rosterRows(
       snapshot(
         [
@@ -80,6 +93,8 @@ describe('the roster of 我的 Agent', () => {
           topic('c1', '', 9, { agent: undefined }),
         ],
         agents,
+        [],
+        kept(),
       ),
     )
     expect(rows.map(row => row.name)).toEqual(['小满', '老周', '审阅', '通用'])
@@ -87,8 +102,14 @@ describe('the roster of 我的 Agent', () => {
     expect(rows[0].updatedAt).toBe(at(5))
     expect(rows[1].topics).toEqual([])
     expect(rows[3].topics.map(task => task.id)).toEqual(['g1'])
-    // A device that cannot read Agents is not offered 通用 either.
-    expect(rosterRows(snapshot([], agents), { general: false }).map(row => row.id)).toEqual(['man', 'zhou', 'review'])
+    // None is built in: a Host with no 通用 lists none, and a topic still running from one that is gone is a deleted one's.
+    expect(rosterRows(snapshot([], agents)).map(row => row.id)).toEqual(['man', 'zhou', 'review'])
+    expect(rosterRows(snapshot([], [])).map(row => row.id)).toEqual([])
+    expect(rosterRows(snapshot([topic('g1', 'general', 2, { status: 'running' })], agents)).at(-1)).toMatchObject({
+      id: 'general',
+      name: '已删除的 Agent',
+      gone: true,
+    })
   })
 
   it('says a state only from the topics’ own events: waiting before working, a failure only of the newest topic', () => {
@@ -103,6 +124,8 @@ describe('the roster of 我的 Agent', () => {
           topic('g0', 'general', 1, { status: 'failed' }),
         ],
         agents,
+        [],
+        kept(),
       ),
     )
     expect(rows.map(row => row.state)).toEqual(['waiting', 'running', 'failed', 'idle'])
@@ -123,9 +146,14 @@ describe('the roster of 我的 Agent', () => {
   it('keeps an Agent that cannot start, with the Host’s reason, and still says what its topics do', () => {
     const old = agent('old', '旧版', { available: false, unavailableReason: 'OpenCode 需要 1.2 或更高版本' })
     const bare = agent('bare', '没装', { available: false })
-    const rows = rosterRows(snapshot([topic('o1', 'old', 1, { status: 'running', live: live('model') })], [old, bare]), {
-      generalBlocked: '先接上一个模型服务',
-    })
+    const rows = rosterRows(
+      snapshot(
+        [topic('o1', 'old', 1, { status: 'running', live: live('model') })],
+        [old, bare],
+        [],
+        kept({ available: false, unavailableReason: '先接上一个模型服务' }),
+      ),
+    )
     expect(rows[0]).toMatchObject({ unavailable: 'OpenCode 需要 1.2 或更高版本', state: 'running' })
     expect(rows[1]).toMatchObject({ unavailable: '现在不能开始', state: 'idle' })
     expect(rows[2]).toMatchObject({ id: 'general', unavailable: '先接上一个模型服务' })
@@ -155,9 +183,9 @@ describe('the roster of 我的 Agent', () => {
     ]
     const rows = rosterRows(snapshot(tasks, undefined))
     expect(rows.map(row => [row.id, row.name, row.gone, row.confirming ?? false])).toEqual([
-      ['general', '通用', false, false],
       ['man', 'Agent', false, true],
       ['zhou', 'Agent', false, true],
+      ['general', 'Agent', false, true],
     ])
     // What waits for you is still said, and still reachable: every open topic hangs under exactly one row.
     expect(rows.find(row => row.id === 'man')).toMatchObject({ state: 'waiting', word: { words: '等你点头' } })
@@ -167,7 +195,7 @@ describe('the roster of 我的 Agent', () => {
         .toSorted(),
     ).toEqual(['g1', 'm1', 'm2', 'z1'])
     // A row nobody can name yet is not somebody to address.
-    expect(defaultAddressee(rows)).toBe('general')
+    expect(defaultAddressee(rows)).toBeUndefined()
     // Once the list is back the same topics belong to their Agents again.
     expect(rosterRows(snapshot(tasks, agents)).some(row => row.confirming || row.gone)).toBe(false)
   })
@@ -212,6 +240,39 @@ describe('the space’s own 总览', () => {
     expect(work.running.map(task => task.id)).toEqual(['run'])
   })
 
+  it('returns each delegated decision once, only from visible active handoffs to a Code session that still needs attention', () => {
+    const source = topic('source', 'man', 1)
+    const other = topic('other', 'general', 3)
+    const code = topic('code', '', 2, { agent: undefined, status: 'waiting-approval' })
+    const handoff = {
+      id: 'first',
+      sourceSessionId: source.id,
+      targetSessionId: code.id,
+      status: 'started',
+      returnScope: 'summary',
+      updatedAt: at(2),
+    } as const
+    const data = {
+      tasks: [source, other, code],
+      device: { dataScope: 'all' } as AppSnapshot['device'],
+      handoffs: [handoff, { ...handoff, id: 'second', sourceSessionId: other.id, updatedAt: at(3) }],
+    }
+    const none = new Set<string>()
+    const selected = delegatedAttention(data, none)
+    expect([...selected.values()]).toEqual([{ owner: 'general', target: code }])
+    expect(agentsOverview(data.tasks, none, selected).attention.map(task => task.id)).toEqual(['code'])
+    expect([...delegatedAttention(data, none, source.id).values()]).toEqual([{ owner: 'man', target: code }])
+    expect(delegatedAttention(data, none, 'another-topic').size).toBe(0)
+    expect(delegatedAttention({ ...data, tasks: [code] }, none).size).toBe(0)
+    expect(delegatedAttention({ ...data, tasks: [source, other] }, none).size).toBe(0)
+    expect(delegatedAttention({ ...data, tasks: [source, { ...code, archived: true }] }, none).size).toBe(0)
+    expect(delegatedAttention({ ...data, tasks: [source, { ...code, board: { group: 'done' } }] }, none).size).toBe(0)
+    expect(delegatedAttention({ ...data, device: { ...data.device, dataScope: 'work' } }, none).size).toBe(0)
+    expect(delegatedAttention(data, new Set([code.id])).size).toBe(0)
+    for (const status of ['returned', 'closed', 'withdrawn'] as const)
+      expect(delegatedAttention({ ...data, handoffs: [{ ...handoff, status }] }, none).size).toBe(0)
+  })
+
   it('keeps a stop that has not settled among those working, and a topic in one group only', () => {
     const work = agentsOverview(tasks, new Set(['wait']))
     expect(work.attention.map(task => task.id)).toEqual(['ask', 'fail'])
@@ -234,25 +295,28 @@ describe('the space’s own 总览', () => {
     // 老周 stirs while the person types to 小满: the default would now be 老周, the chip is not.
     const after = rosterRows(snapshot([topic('m1', 'man', 9), topic('z1', 'zhou', 30, { status: 'running', live: live('tool') })], agents))
     expect(defaultAddressee(after)).toBe('zhou')
-    expect(addressee(after, picked)?.id).toBe('man')
+    expect(addressee(after, picked!)?.id).toBe('man')
     // The person's own pick holds the same way, also when the picked one cannot start now (the input says why).
-    expect(addressee(after, 'general')?.id).toBe('general')
+    expect(addressee(after, 'zhou')?.id).toBe('zhou')
     const blocked = rosterRows(snapshot([], [agent('man', '小满', { available: false })]))
     expect(addressee(blocked, 'man')).toMatchObject({ id: 'man', unavailable: '现在不能开始' })
-    // Only when the picked Agent is gone does it move: to 通用, or the first of yours where 通用 is not offered.
+    // Only when the picked Agent is gone does it move: to the first that can be addressed, 通用 only where it was kept.
     const deleted = rosterRows(snapshot([topic('m1', 'man', 9)], [agent('zhou', '老周')]))
-    expect(addressee(deleted, 'man')?.id).toBe('general')
-    expect(addressee(rosterRows(snapshot([], [agent('zhou', '老周')]), { general: false }), 'man')?.id).toBe('zhou')
-    // While the list is withheld the unnamed rows are not addressable either.
-    expect(addressee(rosterRows(snapshot([topic('m1', 'man', 9)], undefined)), 'man')?.id).toBe('general')
+    expect(addressee(deleted, 'man')?.id).toBe('zhou')
+    expect(addressee(rosterRows(snapshot([], [], [], kept())), 'man')?.id).toBe('general')
+    // With no Agent, or while the list is withheld and its rows are unnamed, nobody is addressed.
+    expect(addressee(rosterRows(snapshot([], [])), 'man')).toBeUndefined()
+    expect(addressee(rosterRows(snapshot([topic('m1', 'man', 9)], undefined)), 'man')).toBeUndefined()
   })
 
-  it('addresses the Agent last spoken with, else 通用, never a deleted one', () => {
+  it('addresses the Agent last spoken with, else the first one listed, never a deleted one, and nobody on an empty list', () => {
     const agents = [agent('man', '小满'), agent('zhou', '老周')]
     expect(defaultAddressee(rosterRows(snapshot([topic('z1', 'zhou', 9), topic('m1', 'man', 3)], agents)))).toBe('zhou')
-    expect(defaultAddressee(rosterRows(snapshot([], agents)))).toBe('general')
-    expect(defaultAddressee(rosterRows(snapshot([topic('x1', 'gone', 9)], agents)))).toBe('general')
-    expect(defaultAddressee(rosterRows(snapshot([], agents), { general: false }))).toBe('man')
+    expect(defaultAddressee(rosterRows(snapshot([], agents)))).toBe('man')
+    expect(defaultAddressee(rosterRows(snapshot([topic('x1', 'gone', 9)], agents)))).toBe('man')
+    expect(defaultAddressee(rosterRows(snapshot([], [])))).toBeUndefined()
+    // A kept 通用 is addressed like the others: by when it was last spoken with.
+    expect(defaultAddressee(rosterRows(snapshot([topic('g1', 'general', 12), topic('m1', 'man', 3)], agents, [], kept())))).toBe('general')
   })
 })
 
@@ -337,13 +401,15 @@ describe('what the rows draw', () => {
     expect(list({ route: { entry: 'agents' } } as never)).not.toContain('aria-current="page"')
   })
 
-  it('offers row settings for every visible Agent and leaves General and view-only menus without deletion', () => {
-    const html = list()
+  it('offers row settings and deletion for every visible Agent, a kept 通用 too, and none on view-only menus', () => {
+    // 通用 is not built in: the roster draws it only where the Host still has that Agent, as one of them.
+    const withGeneral = { ...shell().snapshot, generalAgent: kept() }
+    const html = list({ snapshot: withGeneral } as never)
     expect(html).toContain('aria-label="更多操作：通用"')
     const generalMenu = html.slice(html.indexOf('role="menu" aria-label="通用 的操作"'))
     expect(generalMenu).toContain('data-label="设置"')
-    expect(generalMenu).not.toContain('data-label="删除 Agent"')
-    expect(html).toContain('data-label="删除 Agent"')
+    expect(generalMenu).toContain('data-label="删除 Agent"')
+    expect(list()).not.toContain('通用')
     expect(list({ access: { scopes: new Set(['view']) } } as never)).not.toContain('data-label="删除 Agent"')
   })
 
@@ -364,11 +430,12 @@ describe('what the rows draw', () => {
     expect(html).toContain('等你点头')
   })
 
-  it('lists General alone on first use', () => {
+  it('lists nothing on first use, when this Host has no Agent at all', () => {
     const none = { ...snapshot([], []), device: { id: 'd1', dataScope: 'all' } }
     const html = list({ snapshot: none, selectedId: null } as never)
     expect(html).not.toContain('还没有自己的 Agent')
-    expect(html).toContain('通用')
+    expect(html).not.toContain('通用')
+    expect(html).not.toContain('agent-row')
   })
 
   it('finds the Agent in view from the open topic or the new topic, and none on the 总览 or under Code’s start screen', () => {
@@ -498,11 +565,40 @@ describe('the 总览 while the Host withholds the list of Agents', () => {
     expect(html).not.toContain('还没有自己的 Agent')
   })
 
+  it('offers only 新建 Agent on a Host with no Agents, to a device that may create one', () => {
+    const shell = {
+      snapshot: { ...snapshot([], []), device: { id: 'd1', dataScope: 'all', scopes: ['view', 'run'] } },
+      catalog: undefined,
+      connection: 'connected',
+      route: { entry: 'agents' },
+      selectedId: null,
+      stopping: new Set<string>(),
+      statuses: new Map(),
+      now: Date.UTC(2026, 10, 14, 10, 0),
+      preferences: {},
+      access: { scopes: new Set(['view', 'run']) },
+      submission: { pending: null, sending: false },
+      delegation: { sending: false, pending: null },
+      lifecycle: {},
+      audit: {},
+    } as unknown as ShellState
+    const html = renderToStaticMarkup(createElement(AgentsHome, { shell }))
+    expect(html).toContain('data-empty="agents"')
+    expect(html).toContain('还没有 Agent')
+    expect(html.match(/新建 Agent/gu)).toHaveLength(1)
+    // Nothing to address: no input, no starter, and no 通用 made up for it.
+    expect(html).not.toContain('<textarea')
+    expect(html).not.toContain('data-starter')
+    expect(html).not.toContain('通用')
+  })
+
   it('shows the skeleton only while there is nothing to draw, and the empty state only once the list is known', () => {
     expect(home(undefined, [])).toContain('agents-home-loading')
     expect(home([], [])).toContain('这台设备可以查看已有的聊天。')
     expect(home([], [])).not.toContain('和通用聊聊')
     expect(home([], [])).not.toContain('agents-home-loading')
+    // A device that cannot write gets no starters to fill a draft it could not send.
+    expect(home([], [])).not.toContain('data-starter')
   })
 })
 
@@ -528,4 +624,19 @@ it('resumes only the latest chat selected by the Host, ignoring newer retired, a
   } as unknown as Pick<ShellState, 'snapshot' | 'stopping'>
   expect(agentsHomeData(state).recent?.id).toBe('gen')
   expect(agentsHomeData({ ...state, snapshot: { ...state.snapshot, agentChats: {} } }).recent).toBeUndefined()
+})
+
+describe('the phone root’s 全部聊天', () => {
+  const shell = (tasks: TaskSummary[], agents: CustomAgentSummary[] = [agent('man', '小满')]) =>
+    ({ snapshot: { ...snapshot(tasks, agents), device: { id: 'd1', dataScope: 'all' } }, catalog: undefined }) as unknown as ShellState
+
+  it('is offered only when there is a chat to list, open or archived', () => {
+    expect(hasAgentTopics(shell([]))).toBe(false)
+    // A Code session is not a chat.
+    expect(hasAgentTopics(shell([{ ...topic('code', 'man', 1), agent: undefined }]))).toBe(false)
+    expect(hasAgentTopics(shell([topic('m1', 'man', 1)]))).toBe(true)
+    expect(hasAgentTopics(shell([topic('g1', 'general', 1, { archived: true })]))).toBe(true)
+    // The archived chat of an Agent since deleted is still listed.
+    expect(hasAgentTopics(shell([topic('gone', 'agt_gone', 1, { archived: true })], []))).toBe(true)
+  })
 })

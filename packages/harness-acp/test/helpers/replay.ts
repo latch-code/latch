@@ -41,7 +41,7 @@ export async function openBridge(
   driver: HarnessDriver,
   paths: { dataDir: string; workspace: string; tmpRoot: string },
   cleanups: Cleanups,
-  host: Pick<HarnessHostOptions, 'toolGateway' | 'projects' | 'workspaces' | 'readAttachment'> = {},
+  host: Pick<HarnessHostOptions, 'toolGateway' | 'projects' | 'workspaces' | 'readAttachment' | 'modeWidened'> = {},
 ): Promise<Bridge> {
   const bridge = driver.create({
     ...host,

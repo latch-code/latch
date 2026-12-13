@@ -1,23 +1,38 @@
 import { SHELL_COPY } from './copy.ts'
-import { useEffect, useState } from 'react'
+import { removeAgentAnswers } from '../core/sessionDrafts.ts'
+import { SIDE_QUESTION_COPY, useCodeSideQuestionEditor, useCodeSideQuestions } from '../conversation/CodeSideQuestions.tsx'
+import { useEffect, useMemo, useState } from 'react'
 import { FAILURE_ACTION_LABEL, failureAction, type FailureStep } from '../conversation/failureAction.ts'
 import { Eraser, GitFork } from 'lucide-react'
-import { NOT_ACCEPTED_5XX, type ModelRef, type QueuedPromptContent, type SessionConfigOption, type TaskSummary } from '@latch-code/protocol'
+import {
+  NOT_ACCEPTED_5XX,
+  codeContextStart,
+  type ModelRef,
+  type QueuedPromptContent,
+  type SessionConfigOption,
+  type TaskSummary,
+  type WorkspaceInfo,
+} from '@latch-code/protocol'
 import {
   Button,
+  CloseGlyph,
+  IconButton,
   Collapse,
   Hint,
   Icon,
   InlineNotice,
   FolderGlyph,
   HistoryGlyph,
+  MessageGlyph,
   ShieldAlertGlyph,
+  CopyButton,
   Drawer,
   ValuePicker,
 } from '@latch-code/ui'
 import { escapeHiddenCharacters, VisibleText } from '../components/VisibleText.tsx'
 import {
   draftConfig,
+  findHarness,
   harnessName,
   nothingInstalled,
   projectFor,
@@ -27,10 +42,16 @@ import {
   moveTargets,
   sessionAccounts,
   startConfig,
+  startPicks,
+  cliStartMode,
+  withCliStartMode,
   withLadderMode,
+  withStartChoices,
   worktreeProject,
 } from '../composerChoice.ts'
 import { harnessCommandSource } from '../composer/SlashCommands.tsx'
+import { sentPrompts } from '../composer/promptHistory.ts'
+import { loadOlderHistory } from '../core/sessionHistory.ts'
 import { FORK_CONTINUATION_PROMPT, forkSource } from '../forkChoice.ts'
 import { APPROVAL_COPY, CODE_ROOT_COPY, computerName } from '../core/securityCopy.ts'
 import { CONNECTION_COPY } from '../core/hostState.ts'
@@ -38,17 +59,20 @@ import { projectOf } from '../sessions.ts'
 import { seedWaiting } from '../history/model.ts'
 import { basename, isActive } from '../format.ts'
 import { scopedTemplates } from '../hooks/usePromptTemplates.ts'
+import { useDraftSelect } from '../hooks/draftStore.ts'
 import { useHarnessCommandsState } from '../hooks/useHarnessCommands.ts'
 import { ApprovalDrawer } from '../composer/ApprovalDrawer.tsx'
 import { ConversationReferencePicker, REFERENCE_COPY } from '../conversation/ConversationReferencePicker.tsx'
 import { Composer } from '../composer/Composer.tsx'
+import { AutoTeamEntry } from '../teams/AutoTeamEntry.tsx'
 import { TeamEntry } from '../teams/TeamEntry.tsx'
 import { TeamStartComposer } from '../teams/TeamStartComposer.tsx'
-import { canStartTeam } from '../teams/model.ts'
+import { canHostAutoTeam, canStartTeam, supportsAutoTeam, supportsAutoTeamEdits, teamOpen, teamSpecialists } from '../teams/model.ts'
+import { isPersonalChat } from '../agents/chat.ts'
 import { draftRound, leadTeamOf, memberChoices, useTeamRound } from '../teams/rounds.ts'
 import { MemberTile } from '../teams/TeamGraph.tsx'
 import { TEAM_COPY, memberWords } from '../teams/copy.ts'
-import { HarnessLimitChip, ServiceBudgetChip } from '../usage/UsageChip.tsx'
+import { ComposerQuotaResetNotice, HarnessLimitChip, ServiceBudgetChip } from '../usage/UsageChip.tsx'
 import { ComposerControl, openControlWhenShown } from '../composer/ComposerControl.tsx'
 import { composerActions } from './composerActions.ts'
 import { MoreMenu } from '../composer/Footer.tsx'
@@ -66,10 +90,11 @@ import { helperPermissionBlocked } from '../agents/personWords.ts'
 import { prefetchOnDraft, readOnSelect, readOnSlash, readsOnPermission, useReading } from '../composer/harnessCatalogue.tsx'
 import { QuestionDrawer, useQuestionDrawer } from '../composer/QuestionDrawer.tsx'
 import { QueueEditForm } from '../composer/QueueEditForm.tsx'
+import { RejectNoteForm } from '../composer/RejectNoteForm.tsx'
 import { QueueDrawer } from '../composer/QueueDrawer.tsx'
 import { WorkspaceRecovery } from '../composer/WorkspaceRecovery.tsx'
 import { InlineConfirm } from '../components/InlineConfirm.tsx'
-import { ModeSwitch, ProjectPicker } from '../components/Pickers.tsx'
+import { ModeSwitch, ProjectPicker, projectWhere } from '../components/Pickers.tsx'
 import { HarnessInstallCard, SetupCard } from '../newSession/NewSession.tsx'
 import { StartComputer } from '../newSession/StartComputer.tsx'
 import { hostView } from '../core/permissions.ts'
@@ -93,7 +118,6 @@ import { defineCopy } from '../core/i18n.ts'
 const COMPOSER_COPY = defineCopy(
   {
     service: (harness: string) => `${harness} 用的模型服务`,
-    project: (name: string) => `项目 ${name}`,
     rebuild: '第一条消息会把重建的对话文字一起发给',
     fork: (title: string) => `从「${title}」分叉`,
     moved: (title: string) => `接着「${title}」聊`,
@@ -103,6 +127,7 @@ const COMPOSER_COPY = defineCopy(
     ask: '想做什么？',
     skipProject: '不选项目直接开始',
     pickProject: '选一个项目',
+    addProject: '添加项目…',
     place: '在哪里开始',
     purpose: '模式',
     regular: '常规',
@@ -113,6 +138,8 @@ const COMPOSER_COPY = defineCopy(
     creatorUnsupported: '请选择支持创造模式的 Harness。',
     creatorPrompt: '描述想要的功能、界面或工作方法',
     busy: '正在切换，请稍后。',
+    startingSettings: '显示发送时的选择，正在等待 Harness 确认设置。',
+    pendingSettings: '下一条消息发出前会先设置这些选择。',
     accountIdle: '会话空闲后才能换账号',
     files: '输入消息 · @ 引用文件',
     commands: '输入消息 · / 选择命令',
@@ -120,7 +147,6 @@ const COMPOSER_COPY = defineCopy(
   },
   {
     service: (harness: string) => `Model service used by ${harness}`,
-    project: (name: string) => `Project ${name}`,
     rebuild: 'The first message sends the reconstructed conversation to',
     fork: (title: string) => `Fork from “${title}”`,
     moved: (title: string) => `Continue “${title}”`,
@@ -130,6 +156,7 @@ const COMPOSER_COPY = defineCopy(
     ask: 'What should we build?',
     skipProject: 'Start without a project',
     pickProject: 'Choose a project',
+    addProject: 'Add project…',
     place: 'Where it starts',
     purpose: 'Mode',
     regular: 'Standard',
@@ -140,6 +167,8 @@ const COMPOSER_COPY = defineCopy(
     creatorUnsupported: 'Choose a Harness that supports creation mode.',
     creatorPrompt: 'Describe the feature, interface or workflow you want',
     busy: 'Switching. Try again in a moment.',
+    startingSettings: 'Showing the submitted choices while the Harness confirms the settings.',
+    pendingSettings: 'These choices are set before the next message is sent.',
     accountIdle: 'Change accounts once the session is idle',
     files: 'Message · @ mention files',
     commands: 'Message · / commands',
@@ -154,14 +183,25 @@ export function SendingBubble({ shell }: { shell: ShellState }) {
   return <SendingMessage key={sendingView.submission.requestId} view={sendingView} />
 }
 
-/** A project's name on the headline is cut past this many characters; its hover shows it whole. */
-const LONG_PROJECT = 28
+/** Saved projects by their newest session, newest first: the project list's 最近使用, read from the sessions themselves. */
+export function recentProjects(tasks: readonly TaskSummary[], workspaces: readonly WorkspaceInfo[]): string[] {
+  const newest = new Map<string, number>()
+  for (const task of tasks) {
+    const id = projectOf(task, workspaces)?.id
+    const at = Date.parse(task.updatedAt)
+    if (id === undefined || id === 'default' || !Number.isFinite(at)) continue
+    if (at > (newest.get(id) ?? -Infinity)) newest.set(id, at)
+  }
+  return [...newest].sort((a, b) => b[1] - a[1]).map(([id]) => id)
+}
 
 /**
  * The start page's headline over its input: 「想在 〈项目〉 里做什么？」, the project's name with a dotted underline that
- * opens the project list, and under it one small action, 「不选项目直接开始」. With no project chosen it asks
- * 「想做什么？」 and the small line 「选一个项目」 opens the list. What the list offers (不选项目, adding one, the reason a
- * folder was refused) is the project picker's own.
+ * opens the project list (its hover: the whole name and where it is), and under it one small action, 「不选项目直接开始」.
+ * With no project chosen it asks 「想做什么？」 and the small line 「选一个项目」 opens the list. What the list offers (不选项目,
+ * adding one, the reason a folder was refused) is the project picker's own. With no saved project yet, where this
+ * device adds projects, the small line is 「添加项目…」 and opens the system's folder panel at once; a refusal stands
+ * beside it.
  */
 function HomeHeadline({ shell }: { shell: ShellState }) {
   const { catalog, choice, newChoicesLocked, access, owner, openSettings, createProject, projectAsk, chooseProject } = shell
@@ -176,6 +216,7 @@ function HomeHeadline({ shell }: { shell: ShellState }) {
     )
   const project = catalog.workspaces.find(item => item.id === choice.workspaceId && item.id !== 'default')
   const name = project ? escapeHiddenCharacters(project.name || basename(project.path)) : undefined
+  const firstProject = createProject && !catalog.workspaces.some(item => item.id !== 'default')
   const picker = (face: string | undefined) => (
     <ProjectPicker
       inline
@@ -190,8 +231,8 @@ function HomeHeadline({ shell }: { shell: ShellState }) {
       openRequest={projectAsk.request}
       notice={projectAsk.notice}
       onClosed={projectAsk.clearNotice}
+      recent={recentProjects(shell.snapshot.tasks, catalog.workspaces)}
       {...(face !== undefined ? { face } : {})}
-      {...(name && name.length > LONG_PROJECT ? { hint: name } : {})}
     />
   )
   return (
@@ -212,10 +253,23 @@ function HomeHeadline({ shell }: { shell: ShellState }) {
           <button type="button" className="home-headline-skip" disabled={newChoicesLocked} onClick={() => chooseProject('default')}>
             {COMPOSER_COPY.skipProject}
           </button>
+        ) : firstProject ? (
+          <button
+            type="button"
+            className="home-headline-skip"
+            data-add-project=""
+            disabled={newChoicesLocked}
+            onClick={() => {
+              projectAsk.clearNotice()
+              createProject()
+            }}>
+            {COMPOSER_COPY.addProject}
+          </button>
         ) : (
           <span className="home-headline-pick">{picker(COMPOSER_COPY.pickProject)}</span>
         )}
       </p>
+      {!name && firstProject && projectAsk.notice && <InlineNotice tone="error">{projectAsk.notice}</InlineNotice>}
     </div>
   )
 }
@@ -333,18 +387,37 @@ export function SessionComposer({
   home = false,
   pendingInTranscript = false,
   visible = true,
+  historyHint,
   sidePanel,
 }: {
   shell: ShellState
   home?: boolean
   pendingInTranscript?: boolean
   visible?: boolean
+  historyHint?: string | undefined
   sidePanel?: SideQuestion | undefined
 }) {
   const shell = home
-    ? { ...base, ...base.homeComposerState, composerRef: base.homeComposerRef }
+    ? { ...base, ...base.homeComposerState, composerRef: pendingInTranscript ? base.composerRef : base.homeComposerRef }
     : base.inputTarget === 'new'
-      ? { ...base, submission: { ...base.submission, draft: base.sessionInput.draft }, attachmentDraft: base.sessionInput.attachments }
+      ? {
+          ...base,
+          submission: {
+            ...base.submission,
+            readDraft: () => base.sessionInput.storedDraft,
+            pending: base.sessionInput.pending,
+            sending: base.sessionInput.sending,
+            pendingReason: base.sessionInput.pendingReason,
+            sendingElsewhere: base.sessionInput.sendingElsewhere,
+            error: base.sessionInput.error,
+            errorCode: base.sessionInput.errorCode,
+            sendingMessage: base.sessionInput.sendingMessage,
+          },
+          preparingSend: base.sessionInput.preparingSend,
+          abandoning: base.sessionInput.abandoning,
+          sendingView: base.sessionInput.sendingView,
+          attachmentDraft: base.sessionInput.attachments,
+        }
       : base
   const {
     chosenHarness,
@@ -381,7 +454,7 @@ export function SessionComposer({
     gate,
     sessionBlock,
     earlierDraft,
-    noteComposer,
+    rejectionNote,
     codeRootChoice,
     currentModel,
     effectiveModel,
@@ -411,6 +484,13 @@ export function SessionComposer({
     cancelling,
     choose,
   } = shell
+  // While the new-session input has the text, this one stands aside with the session's own draft, and typing there
+  // does not render it.
+  const parked = !home && base.inputTarget === 'new'
+  const liveText = useDraftSelect(base.submission.draftStore, text => (parked ? '' : text))
+  const draftText = parked ? base.sessionInput.storedDraft : liveText
+  const sideQuestions = useCodeSideQuestions()
+  const sideQuestionEditor = useCodeSideQuestionEditor('composer')
   const draftCommandsEnabled = visible && selectedId === null && (!home || shell.route.start === true)
   const draftPrefetchEnabled = draftCommandsEnabled && !newChoicesLocked && shell.connection === 'connected'
   const { catalogue: cachedCommands, loading: commandsLoading } = useDraftHarnessCommands(shell, draftCommandsEnabled)
@@ -429,15 +509,15 @@ export function SessionComposer({
       : undefined
   const choices = leadTeam ? memberChoices(leadTeam, shell.snapshot.tasks) : undefined
   const textOnly = (attachmentDraft?.items.length ?? 0) > 0 || (mentionChoice?.refs.length ?? 0) > 0
-  const named = choices ? draftRound(submission.draft, choices, mentionChoice.refs) : undefined
+  const named = choices ? draftRound(draftText, choices, mentionChoice.refs) : undefined
   const roundDraft = named && textOnly ? { ...named, ready: false, reason: TEAM_COPY.textOnly } : named
   const teamRound = useTeamRound(leadTeam?.id, refresh)
-  const roundFailure = teamRound.status.state === 'failed' && teamRound.status.key === submission.draft ? teamRound.status.reason : ''
+  const roundFailure = teamRound.status.state === 'failed' && teamRound.status.key === draftText ? teamRound.status.reason : ''
   const sendRound = async () => {
     if (!roundDraft?.ready) return
     const sent = await teamRound.send(
       roundDraft.itemIds.map(itemId => ({ itemId, prompt: roundDraft.prompt })),
-      submission.draft,
+      draftText,
     )
     if (sent) setSubmissionDraft('')
   }
@@ -445,7 +525,7 @@ export function SessionComposer({
   const seedService =
     current && current.summary.id === selectedId && seedWaiting(current.summary, current.messages)
       ? (current.summary.providerId && shell.providerName(current.summary.providerId))
-        || COMPOSER_COPY.service(harnessInfo ? harnessName(harnessInfo) : 'Harness')
+        || COMPOSER_COPY.service(runningInfo ? harnessName(runningInfo) : 'Harness')
       : undefined
   // Latch's own sentences name the computer on any page but the Latch app on it.
   const computer = access.local ? undefined : computerName(shell.snapshot.hostName)
@@ -457,7 +537,7 @@ export function SessionComposer({
       ? {
           ...(shell.active ? { blocked: forkBusy() } : {}),
           onFork: () => {
-            const draft = submission.draft.trim() ? submission.draft : FORK_CONTINUATION_PROMPT
+            const draft = draftText.trim() ? draftText : FORK_CONTINUATION_PROMPT
             shell.startNewDraft({ draft }, () => {
               submission.setFork({
                 taskId: current.summary.id,
@@ -479,7 +559,7 @@ export function SessionComposer({
             .map(item => ({
               harness: item,
               onMove: () => {
-                const draft = submission.draft
+                const draft = draftText
                 shell.startNewDraft({ draft }, () => {
                   submission.setFork({
                     taskId: current.summary.id,
@@ -507,22 +587,65 @@ export function SessionComposer({
   const asked = useQuestionDrawer(current?.questions?.[0], selectedId ?? '', questionActions)
   const answersQuestion = asked !== undefined && !asked.locked && gate.kind === 'open' && !earlierDraft.held
   const draftReading = useReading(chosenHarness)
+  const startingChoice = selectedId === null ? undefined : shell.startingChoice
+  const displayedChoice = startingChoice?.choice ?? choice
+  // What the Host still holds of the session's start, which the next send sets first: after a first turn stopped before
+  // it was set, and on a page or device that did not send it. This page's own start under way shows its submitted choices.
+  const heldChoices = selectedId !== null && !startingChoice && current?.summary.id === selectedId ? current.startChoices : undefined
+  // Choices the Host carries across a new context or an account move repeat what the session already reports: only a
+  // choice the report does not show yet changes what is drawn.
+  const startChoices = heldChoices?.some(
+    choice => current?.config?.find(option => option.id === choice.configId)?.currentValue !== choice.value,
+  )
+    ? heldChoices
+    : undefined
+  const sessionConfig = withStartChoices(current?.config ?? [], startChoices)
+  // The chips show them as a draft would, over what the agent reported, from what the Harness lists: what follows the
+  // model is the chosen model's. The open panels stay with the live session, with the choices marked where it offers them.
+  const pendingStart =
+    startChoices?.length && summary && catalog
+      ? {
+          choice: {
+            mode: summary.mode ?? 'agent',
+            harnessId: summary.harnessId,
+            config: startPicks(findHarness(catalog, summary.harnessId), startChoices, current?.config),
+          },
+          catalog,
+        }
+      : undefined
+  const shownStart = startingChoice ?? pendingStart
+  const shownChoice = shownStart?.choice ?? choice
+  const draftHarness = shownStart ? findHarness(shownStart.catalog, shownChoice.harnessId) : chosenHarness
+  // The mode the Harness's own CLI is configured for, where this start would take it: shown as the one it starts in.
+  const draftCliMode = cliStartMode(draftHarness, shownChoice.config)
+  const draftMode =
+    selectedId === null || shownStart
+      ? draftPermission(
+          draftHarness,
+          shownChoice.mode,
+          withCliStartMode(
+            draftCliMode,
+            withLadderMode(draftHarness, draftConfig(draftHarness, shownChoice.config)?.config, shownChoice.config),
+          ),
+          draftRead(draftHarness, access, draftReading),
+          access.scopes,
+          draftCliMode,
+        )
+      : undefined
+  const shownStartHint =
+    startingChoice || current?.activity?.phase === 'starting' || current?.activity?.phase === 'tracking'
+      ? COMPOSER_COPY.startingSettings
+      : COMPOSER_COPY.pendingSettings
   const permission =
     selectedId === null
-      ? draftPermission(
-          chosenHarness,
-          choice.mode,
-          withLadderMode(chosenHarness, draftConfig(chosenHarness, choice.config)?.config, choice.config),
-          draftRead(chosenHarness, access, draftReading),
-          access.scopes,
-        )
+      ? draftMode
       : !summary
         ? undefined
         : permissionView({
             harness: harnessInfo,
             mode: summary.mode,
             ...(current?.permission ? { permission: current.permission } : {}),
-            config: current?.config ?? [],
+            config: sessionConfig,
             access,
             ...(gate.kind === 'open' ? {} : { locked: gate.kind === 'read-only' ? gate.text : SHELL_COPY.noInput }),
           })
@@ -539,13 +662,27 @@ export function SessionComposer({
     if (!summary) return
     submission.setOverride(summary.id, model && sameModel(model, currentModel) ? undefined : model)
   }
-  const otherOptions = composerOptions(current?.config ?? [], harnessInfo?.capabilities.models.owner === 'latch')
+  const otherOptions = composerOptions(sessionConfig, harnessInfo?.capabilities.models.owner === 'latch')
   // A new-context send that did not start has cleared it on the Host already: there is nothing left to keep.
   const hostCleared = current?.contextCleared === true && current.summary.id === selectedId
-  // A topic of 我的 Agent talks to the helper: the input, ＋ and send only. Its model, thinking and permission are the
-  // helper's settings, and what the permission means for safety stays in its frame (TopicFrame), not here.
+  // A personal Agent's persistent chat exposes model, thinking and permission directly on its composer bar while
+  // keeping its Harness fixed; old read-only helper topics keep no live controls.
   const speaker = selectedId !== null ? speakerOf(shell.snapshot, summary) : undefined
-  const showControls = speaker === undefined && (selectedId === null || (!!summary && !summary.personal && gate.kind !== 'stopped'))
+  const personalAgentChat = speaker !== undefined && !!summary && isPersonalChat(shell.snapshot, summary) && gate.kind !== 'stopped'
+  const showControls =
+    (speaker === undefined && (selectedId === null || (!!summary && !summary.personal && gate.kind !== 'stopped'))) || personalAgentChat
+  const activeRunning = runningInfo ?? harnessInfo
+  const rawAccounts = sessionAccounts(catalog, harnessInfo, activeRunning)
+  const filteredAccounts =
+    personalAgentChat && activeRunning
+      ? rawAccounts.filter(
+          account =>
+            account.id === activeRunning.id || (account.sessionStore !== undefined && account.sessionStore === activeRunning.sessionStore),
+        )
+      : rawAccounts
+  const composerAccounts = filteredAccounts.length > 1 ? filteredAccounts : []
+  // After the start receipt the first summary can still be in flight. Only the submitted controls may be drawn then.
+  const awaitingSummary = !!startingChoice && !summary && gate.kind === 'open'
   const permissionChange = selectedId !== null ? configFeedback.get(selectedId) : undefined
   // The permission is a control of its own, right after the Harness: its glyph on the line, its modes in its popover.
   const configRequest = selectedId === null ? undefined : shell.configRequests.current.get(selectedId)
@@ -606,10 +743,7 @@ export function SessionComposer({
         />
       ) : project && choice.mode !== 'chat' ? (
         <>
-          <FolderSegment
-            name={project.name || basename(project.path)}
-            tip={COMPOSER_COPY.project(project.name || basename(project.path))}
-          />
+          <FolderSegment name={project.name || basename(project.path)} tip={projectWhere(project)} />
           {project.branch && <ProjectBranch projectId={project.id} branch={project.branch} switchable={branchSwitchable} />}
         </>
       ) : undefined
@@ -624,6 +758,12 @@ export function SessionComposer({
     if (!summary || (!speaker && summary.personal)) return null
     return summary.modelRoute && catalog ? <RouteWarning catalog={catalog} route={summary.modelRoute} /> : null
   })()
+  // A note for the shown approval is being written: its form takes the input's place, over the untouched draft.
+  const noteMode = rejectionNote?.open ? rejectionNote : undefined
+  const noting = noteMode !== undefined
+  // A note whose approval went without the person: why, and the words, to put back in the input or copy.
+  const noteLeft = home ? undefined : base.rejection.left
+  const shownApprovalId = approvals[Math.min(approvalIndex, approvals.length - 1)]?.id
   const [queueEdit, setQueueEdit] = useState<{ sessionId: string; deviceId: string; id: string; content: QueuedPromptContent }>()
   // A queue edit has its own draft and uploads. Its content stays with the device and session that opened it.
   const editing =
@@ -634,7 +774,7 @@ export function SessionComposer({
     && shell.snapshot.device.id === queueEdit.deviceId
     && gate.kind === 'open'
     && !asked
-    && !noteComposer
+    && !noting
     && !submission.pending
     && !submission.sending
       ? queueEdit
@@ -658,7 +798,7 @@ export function SessionComposer({
         }
         phase={submission.pending ? 'unknown' : submission.sending || cancelling.has(current.summary.id) ? 'busy' : 'idle'}
         onFork={(taskId, upToMessageId, workspaceId) => {
-          const draft = submission.draft
+          const draft = draftText
           shell.startNewDraft({ draft }, () => {
             submission.setFork({
               taskId,
@@ -676,7 +816,7 @@ export function SessionComposer({
         key="question"
         presentation="conversation"
         state={asked}
-        asker={speaker?.name ?? (harnessInfo ? harnessName(harnessInfo) : 'Harness')}
+        asker={speaker?.name ?? (activeRunning ? harnessName(activeRunning) : 'Harness')}
         canAnswer={questionActions.canAnswer}
         onOther={() => {
           earlierDraft.release()
@@ -700,10 +840,44 @@ export function SessionComposer({
         onDecide={onDecide}
         canRetry={shell.canRetryApproval}
         onCheck={shell.checkApproval}
-        rejectWithNote={noteComposer?.rejectWithNote}
+        canTrustPluginTool={shell.canTrustPluginTool}
+        onTrustPluginTool={shell.trustPluginTool}
+        {...(shell.access.admin ? { onOpenDevices: () => shell.openSettings('devices') } : {})}
+        rejectWithNote={noteMode?.ready}
+        noting={noting}
+        {...(rejectionNote && !noting && !editing ? { onRejectWithNote: rejectionNote.begin } : {})}
         onInspectSubagent={shell.inspectSubagent}
         {...(run ? { onStop: run.onCancel } : {})}
       />
+    ),
+    noteLeft && !noting && (
+      <Drawer key="note-left" className="note-left-drawer" label={APPROVAL_COPY.noteTitle}>
+        <p role="status">
+          {noteLeft.why === 'locked'
+            ? APPROVAL_COPY.noteLeftLocked
+            : noteLeft.why === 'elsewhere'
+              ? APPROVAL_COPY.noteLeftElsewhere
+              : APPROVAL_COPY.noteLeftSettled}
+        </p>
+        <span className="banner-actions">
+          {noteLeft.why !== 'locked' && (
+            <Button
+              size="xs"
+              onClick={() => {
+                const input = composerRef.current
+                if (!input || input.disabled) return
+                const before = input.value.trim() === '' ? '' : '\n\n'
+                input.focus({ preventScroll: true })
+                input.setSelectionRange(input.value.length, input.value.length)
+                if (input.insertText(before + noteLeft.text)) noteLeft.dismiss()
+              }}>
+              {APPROVAL_COPY.noteBack}
+            </Button>
+          )}
+          <CopyButton size="xs" label={APPROVAL_COPY.noteCopy} text={noteLeft.text} />
+          <IconButton size="xs" label={APPROVAL_COPY.noteLeftDismiss} icon={CloseGlyph} onClick={noteLeft.dismiss} />
+        </span>
+      </Drawer>
     ),
     selectedId !== null && (submission.clearing || hostCleared) && (
       <Drawer key="clearing" className="clearing-drawer" label={SHELL_COPY.clearContext}>
@@ -733,7 +907,7 @@ export function SessionComposer({
         running={shell.active || current.approvals.length > 0}
         editing={!!editing}
         onEdit={
-          asked || noteComposer || submission.sending
+          asked || noting || submission.sending
             ? undefined
             : (id, content) => setQueueEdit({ sessionId: selectedId, deviceId: shell.snapshot.device.id, id, content })
         }
@@ -742,24 +916,14 @@ export function SessionComposer({
       />
     ),
   ]
-  const words = submission.pending === null ? (noteComposer?.placeholder ?? placeholder) : placeholder
-  // A session no longer listed cannot be opened, so its retry stays here and gets the Host's definitive answer.
-  const held = submission.pending
-  const pendingHome =
-    held === null
-      ? undefined
-      : held.sessionId === undefined
-        ? null
-        : shell.snapshot.tasks.some(task => task.id === held.sessionId)
-          ? held.sessionId
-          : undefined
+  const words = placeholder
   // /btw: a side question beside this session, offered where its Harness can fork into a chat; it never joins the turn.
   const sideOffered =
     selectedId !== null && !!current && current.summary.id === selectedId && !!summary && !summary.personal && access.scopes.has('run')
   const sideRefusal = sideOffered ? sideQuestionRefusal(catalog, harnessInfo) : undefined
-  const sideQuestion = sideOffered && !sideRefusal ? sideQuestionOf(submission.draft) : undefined
+  const sideQuestion = sideOffered && !sideRefusal ? sideQuestionOf(draftText) : undefined
   // `/btw …` where it is not available stays in the input with the reason; it never goes to the Harness.
-  const sideBlocked = sideQuestionBlock(submission.draft, sideOffered, sideRefusal)
+  const sideBlocked = sideQuestionBlock(draftText, sideOffered, sideRefusal)
   // No network on this device: the text stays a draft, and Enter obeys the same gate as the button.
   const offline = shell.connection === 'offline'
   const mayAskSide =
@@ -777,7 +941,7 @@ export function SessionComposer({
       : undefined
   const [replaceSide, setReplaceSide] = useState<{ draft: string; question: string; requestId: string }>()
   const replacement =
-    mayAskSide && sidePanel && replaceSide?.requestId === sidePanel.body.requestId && replaceSide.draft === submission.draft
+    mayAskSide && sidePanel && replaceSide?.requestId === sidePanel.body.requestId && replaceSide.draft === draftText
       ? replaceSide
       : undefined
   if (replaceSide && !replacement) setReplaceSide(undefined)
@@ -785,8 +949,8 @@ export function SessionComposer({
     if (!mayAskSide || !question) return
     const previous = currentSideQuestion(mayAskSide.summary.id)
     if (previous) {
-      const draft = sideQuestion === question ? submission.draft : `/btw ${question}`
-      if (draft !== submission.draft) setSubmissionDraft(draft)
+      const draft = sideQuestion === question ? draftText : `/btw ${question}`
+      if (draft !== draftText) setSubmissionDraft(draft)
       setReplaceSide({ draft, question, requestId: previous.body.requestId })
       return
     }
@@ -798,49 +962,75 @@ export function SessionComposer({
       ? {
           kind: 'question' as const,
           onSubmit: () => {
-            asked.answerOther(submission.draft.trim())
+            const reply = removeAgentAnswers(draftText).trim()
+            if (!reply) return
+            asked.answerOther(reply)
             setSubmissionDraft('')
           },
         }
       : undefined
-    : noteComposer
-      ? { kind: 'reject' as const, onSubmit: noteComposer.submit }
-      : sideQuestion !== undefined && current
-        ? {
-            kind: 'question' as const,
-            onSubmit: () => sendSideQuestion(sideQuestion),
-          }
-        : undefined
+    : sideQuestion !== undefined && current
+      ? {
+          kind: 'question' as const,
+          onSubmit: () => sendSideQuestion(sideQuestion),
+        }
+      : undefined
   // A Harness on its own login shows its subscription's limits; a draft or session on one of Latch's services shows that
   // service's budget instead, never the subscription's.
+  const showHomeChrome = home && !pendingInTranscript
+  const startOwnConfig = shownStart ? draftConfig(draftHarness, shownChoice.config)?.config : undefined
+  const startOwnModel =
+    startOwnConfig?.find(option => option.category === 'model')?.currentValue
+    ?? ownModelName(startOwnConfig)
+    ?? (shownStart ? defaultModelOf(draftHarness) : undefined)
+  const startService = shownStart && catalog && draftHarness ? servicePick(catalog, draftHarness, shownChoice.config) : undefined
   const draftService = selectedId === null && catalog && chosenHarness ? servicePick(catalog, chosenHarness, choice.config) : undefined
   const sessionService =
     selectedId === null || !summary
       ? undefined
       : (summary.modelRoute?.providerId ?? (harnessInfo?.capabilities.models.owner === 'latch' ? summary.providerId : undefined))
-  const serviceId = draftService?.providerId ?? sessionService
+  const serviceId = draftService?.providerId ?? sessionService ?? (!summary ? startService?.providerId : undefined)
   // A session's limits are the account it runs as, scoped to the model in use when the Harness groups limits by model.
-  const ownLogin = selectedId === null ? (draftService ? undefined : chosenHarness) : summary && !serviceId ? runningInfo : undefined
+  const ownLogin =
+    selectedId === null ? (draftService ? undefined : chosenHarness) : !serviceId ? (summary ? runningInfo : draftHarness) : undefined
   const draftOwnConfig = selectedId === null ? draftConfig(chosenHarness, choice.config)?.config : undefined
   const ownModel =
     selectedId === null
       ? (draftOwnConfig?.find(option => option.category === 'model')?.currentValue
         ?? ownModelName(draftOwnConfig)
         ?? defaultModelOf(chosenHarness))
-      : (current?.config?.find(option => option.category === 'model')?.currentValue ?? ownModelName(current?.config) ?? summary?.model)
+      : ((startingChoice ? startOwnModel : undefined)
+        ?? current?.config?.find(option => option.category === 'model')?.currentValue
+        ?? ownModelName(current?.config)
+        ?? summary?.model
+        ?? startOwnModel)
+  const spendRevision = shell.active
+    ? `active:${summary?.id ?? ''}:${Math.floor((Date.parse(summary?.updatedAt ?? '') || 0) / 15_000)}`
+    : `settled:${summary?.id ?? ''}:${summary?.status ?? ''}:${current?.history?.total ?? current?.messages.length ?? 0}`
   const usageChip = !catalog ? undefined : serviceId ? (
     <ServiceBudgetChip
       providerId={serviceId}
       name={catalog.providers.find(provider => provider.id === serviceId)?.name ?? serviceId}
-      revision={current?.messages.length}
+      revision={spendRevision}
     />
   ) : ownLogin && ownLogin.capabilities.models.owner === 'harness' ? (
-    <HarnessLimitChip harness={ownLogin} model={ownModel} />
+    <HarnessLimitChip harness={ownLogin} model={ownModel} active={shell.active} />
   ) : undefined
+  const quotaResetNotice =
+    !serviceId && ownLogin && ownLogin.capabilities.models.owner === 'harness' ? (
+      <ComposerQuotaResetNotice
+        harness={ownLogin}
+        model={ownModel}
+        supported={Boolean(catalog?.features?.quotaReset && ownLogin.capabilities.models.quotaReset)}
+        asks={access.scopes.has('run')}
+        offline={offline}
+        active={shell.active}
+      />
+    ) : undefined
   // Where in the project the new session starts, one quiet line under the input: the computer, then the project folder
   // or a new worktree, then the branch. The project itself is the headline's.
   const teamAvailable = Boolean(catalog?.features?.teams && access.scopes.has('run'))
-  const homePlace = home ? (
+  const homePlace = showHomeChrome ? (
     <div className="home-place" role="group" aria-label={COMPOSER_COPY.place}>
       <StartComputer hostId={hostView(base.snapshot)?.hostId} disabled={newChoicesLocked} />
       {(teamAvailable || base.creatorAvailable || base.creator || base.teamMode) && !submission.fork && !base.board && (
@@ -895,6 +1085,10 @@ export function SessionComposer({
       {!phone && showControls && !base.teamMode && <span className="home-place-end">{usageChip}</span>}
     </div>
   ) : undefined
+  // What the running turn takes from the input: queued behind it, or added to it now.
+  const hasAttachments = (attachmentDraft?.items.length ?? 0) > 0
+  const followUpQueueable = canQueue && !answer && (!hasAttachments || catalog?.features?.queueAttachments === true)
+  const followUpSteerable = steer && !answer && shell.canSteerDraft(draftText, hasAttachments)
   // The input can take a request for the agent: nothing runs, waits or is being sent.
   const teamPrepare =
     gate.kind === 'open'
@@ -945,7 +1139,7 @@ export function SessionComposer({
     selectedId === null ? choice.harnessId : summary?.harnessId,
   )
   // During a turn or an answer, the placeholder says how to send that message.
-  const showHints = canSend && !shell.active && !asked && !answer && !noteComposer && !submission.pending && !submission.sending && !speaker
+  const showHints = canSend && !shell.active && !asked && !answer && !submission.pending && !submission.sending && !speaker
   const mentionFiles = showHints && mentionChoice.enabled && (selectedId === null ? !!mentionChoice.workspaceId : !!summary?.cwd)
   const chooseCommand =
     showHints
@@ -959,26 +1153,52 @@ export function SessionComposer({
       ? COMPOSER_COPY.commands
       : words
   const [referencing, setReferencing] = useState<string>()
+  const sentMessages = current?.messages
+  const prompts = useMemo(() => (sentMessages ? sentPrompts(sentMessages) : undefined), [sentMessages])
+  // ↑ past the oldest prompt held reads one page before it, only then.
+  const olderSessionId = current?.history?.hasOlder ? current.summary.id : undefined
+  const olderPrompts = useMemo(() => (olderSessionId ? () => loadOlderHistory(olderSessionId) : undefined), [olderSessionId])
   const referenceTarget =
     current?.canReferenceConversation && current.summary.id === selectedId && !answer && gate.kind === 'open' && canSend
       ? current.summary
       : undefined
+  const personalAutoTeam =
+    !home
+    && !seedService
+    && current
+    && selectedId === current.summary.id
+    && isPersonalChat(shell.snapshot, current.summary)
+    && !current.summary.archived
+    && current.summary.mode !== 'chat'
+    && supportsAutoTeam(catalog, harnessInfo)
+    && shell.snapshot.device.dataScope === 'all'
+    && access.scopes.has('run')
+    && !!(current.summary.generalChat
+      ? shell.snapshot.generalAgent?.canDispatchCode
+      : shell.snapshot.customAgents?.find(agent => agent.id === current.summary.agent?.customAgentId && !agent.workComputer)
+          ?.canDispatchCode)
+    && !shell.snapshot.teams?.some(team => team.leadSessionId === current.summary.id && teamOpen(team))
+    && !shell.agentMentions.targetId
+    && !shell.agentMentions.attempt
   const composer = (
     <>
       {referenceTarget && referencing === referenceTarget.id && (
         <ConversationReferencePicker
           key={referenceTarget.id + shell.snapshot.device.id}
           target={referenceTarget}
+          catalog={catalog}
           tasks={shell.snapshot.tasks}
           phone={phone}
           close={() => setReferencing(undefined)}
           select={(id, title) => {
-            submission.setDraft(
-              previous =>
-                [previous.trimEnd(), `[conversation-ref:${id}] ${title.replace(/[\r\n]/gu, ' ')} · read_conversation_reference`]
-                  .filter(Boolean)
-                  .join('\n') + '\n',
-            )
+            const marker = `[conversation-ref:${id}] ${title.replace(/[\r\n]/gu, ' ')} · read_conversation_reference`
+            submission.setDraft(previous => {
+              // The Host only accepts explicit reference markers outside the Code quotation.
+              const quote = codeContextStart(previous)
+              const text = quote === undefined ? previous : previous.slice(0, quote)
+              const typed = [text.trimEnd(), marker].filter(Boolean).join('\n') + '\n'
+              return quote === undefined ? typed : `${typed}\n${previous.slice(quote)}`
+            })
             setReferencing(undefined)
             requestAnimationFrame(() => composerRef.current?.focus())
           }}
@@ -990,28 +1210,40 @@ export function SessionComposer({
             ? JSON.stringify([shell.snapshot.host.hostId, shell.snapshot.device.id, home ? 'home' : base.inputTarget, selectedId])
             : undefined
         }
-        queueEditForm={
-          editing && (
-            <QueueEditForm
-              key={editing.id}
-              sessionId={editing.sessionId}
-              itemId={editing.id}
-              original={editing.content}
-              selection={{ harnessId: summary?.harnessId ?? '', ...(editing.content.model ? { model: editing.content.model } : {}) }}
-              allowAttachments={catalog?.features?.queueAttachments === true}
-              writable={
-                sessionBlock === undefined
-                && !!current?.queue?.some(item => item.id === editing.id && item.state !== 'dropped' && !item.delivery)
-              }
-              online={shell.connection === 'connected'}
+        inPlaceForm={
+          noteMode ? (
+            <RejectNoteForm
+              key={shownApprovalId}
+              note={noteMode}
+              busy={shownApprovalId !== undefined && approvalBusy.has(shownApprovalId)}
               sendKey={preferences.sendKey}
               coarse={coarse}
-              onClose={() => {
-                setQueueEdit(undefined)
-                requestAnimationFrame(() => composerRef.current?.focus({ preventScroll: true }))
-              }}
-              onChanged={refresh}
+              onClose={noteMode.end}
+              returnFocus={() => composerRef.current?.focus({ preventScroll: true })}
             />
+          ) : (
+            editing && (
+              <QueueEditForm
+                key={editing.id}
+                sessionId={editing.sessionId}
+                itemId={editing.id}
+                original={editing.content}
+                selection={{ harnessId: summary?.harnessId ?? '', ...(editing.content.model ? { model: editing.content.model } : {}) }}
+                allowAttachments={catalog?.features?.queueAttachments === true}
+                writable={
+                  sessionBlock === undefined
+                  && !!current?.queue?.some(item => item.id === editing.id && item.state !== 'dropped' && !item.delivery)
+                }
+                online={shell.connection === 'connected'}
+                sendKey={preferences.sendKey}
+                coarse={coarse}
+                onClose={() => {
+                  setQueueEdit(undefined)
+                  requestAnimationFrame(() => composerRef.current?.focus({ preventScroll: true }))
+                }}
+                onChanged={refresh}
+              />
+            )
           )
         }
         attachmentMenu={
@@ -1026,7 +1258,9 @@ export function SessionComposer({
         }
         showSlashButton={speaker === undefined}
         textareaRef={composerRef}
-        lastPrompt={current?.messages.findLast(message => message.role === 'user')?.text}
+        prompts={prompts}
+        onOlderPrompts={olderPrompts}
+        onPage={home ? undefined : base.reading.page}
         attachments={
           !(home && base.creator) && catalog?.features?.attachments === true && gate.kind === 'open' && !answer
             ? attachmentDraft
@@ -1034,17 +1268,34 @@ export function SessionComposer({
         }
         fileMentions={mentionChoice}
         agentMentions={
-          !home
-          && visible
-          && speaker
-          && !asked
-          && !noteComposer
-          && !sideQuestion
-          && gate.kind === 'open'
-          && selectedId === current?.summary.id
+          !home && visible && speaker && !asked && !sideQuestion && gate.kind === 'open' && selectedId === current?.summary.id
             ? shell.agentMentions
             : undefined
         }
+        sideQuestionMentions={
+          visible && !home && !asked && selectedId === current?.summary.id && sideQuestions?.canOpen && sideQuestions.targets.length
+            ? {
+                label: SIDE_QUESTION_COPY.agents,
+                items: sideQuestions.targets.map(target => ({
+                  id: `ask:${target.id}`,
+                  token: `@${target.name}`,
+                  name: `@${target.name}`,
+                  title: SIDE_QUESTION_COPY.agents,
+                  media: <MessageGlyph size={16} aria-hidden="true" />,
+                  onChoose: () => {
+                    const latest = current.messages.findLast(message => message.role === 'user' && !message.steered)
+                    sideQuestions.open(
+                      { kind: 'session', ...(latest ? { messageId: latest.id } : {}) },
+                      'composer',
+                      () => composerRef.current?.focus({ preventScroll: true }),
+                      target.id,
+                    )
+                  },
+                })),
+              }
+            : undefined
+        }
+        sideQuestionEditor={visible && !home && selectedId === current?.summary.id ? sideQuestionEditor : undefined}
         members={
           choices && catalog
             ? {
@@ -1086,31 +1337,16 @@ export function SessionComposer({
         historyScope={{ deviceId: shell.snapshot.device.id, harnessId: selectedId === null ? choice.harnessId : summary?.harnessId }}
         templates={templates}
         variant={selectedId === null ? 'new' : 'session'}
-        label={noteComposer ? APPROVAL_COPY.rejectPlaceholder : selectedId === null ? SHELL_COPY.message : SHELL_COPY.continueChat}
+        label={selectedId === null ? SHELL_COPY.message : SHELL_COPY.continueChat}
         placeholder={home && base.creator ? COMPOSER_COPY.creatorPrompt : inputHint}
-        draft={submission.draft}
+        draft={draftText}
         onDraft={setSubmissionDraft}
         pending={submission.pending}
         pendingInTranscript={pendingInTranscript}
         outgoingInTranscript={shell.sendingView !== null}
-        {...(pendingHome === undefined || pendingHome === selectedId
-          ? {}
-          : {
-              onOpenPending: () => {
-                choose(pendingHome, () => {
-                  if (pendingHome === null) base.showHome()
-                })
-              },
-            })}
         sending={submission.sending || shell.preparingSend}
-        error={
-          noteComposer?.error
-          || refusal
-          || roundFailure
-          || (actionError?.sessionId === selectedId ? actionError.text : '')
-          || (sideBlocked ?? '')
-        }
-        {...(!noteComposer?.error && refusal
+        error={refusal || roundFailure || (actionError?.sessionId === selectedId ? actionError.text : '') || (sideBlocked ?? '')}
+        {...(refusal
           ? composerFailure(submission.errorCode, owner, openSettings, () => {
               void sendDraft()
             })
@@ -1136,20 +1372,27 @@ export function SessionComposer({
                 : (block?.message ?? sessionBlock ?? sideBlocked)
         }
         readOnly={
-          gate.kind === 'read-only' ? gate.text : gate.kind === 'stopped' ? placeholder : helperBlocked ? SHELL_COPY.unverified : undefined
+          gate.kind === 'read-only'
+            ? (historyHint ?? gate.text)
+            : gate.kind === 'stopped'
+              ? placeholder
+              : helperBlocked
+                ? SHELL_COPY.unverified
+                : undefined
         }
         {...(gate.kind === 'read-only' && gate.reason ? { readOnlyReason: gate.reason } : {})}
         {...(answer ? { answer } : {})}
+        approvalWaits={approvals.length > 0}
         drawers={drawers}
         stepBack={approvals.length > 0 || answersQuestion}
         status={home ? undefined : status}
         vitals={
           !home && selectedId !== null && summary && !speaker && !summary.personal ? (
-            <SessionVitalsLine summary={summary} detail={current} harness={harnessInfo} phone={phone} />
+            <SessionVitalsLine summary={summary} detail={current} harness={activeRunning} phone={phone} />
           ) : undefined
         }
         below={
-          selectedId === null && catalog ? (
+          showHomeChrome && selectedId === null && catalog ? (
             <>
               {!phone && homePlace}
               {/* Captions open under the input like disclosures, so the input and everything above it stay put. */}
@@ -1182,12 +1425,32 @@ export function SessionComposer({
           ) : undefined
         }
         vitalsLead={
-          !seedService
-          && current
-          && selectedId === current.summary.id
-          && shell.catalog?.features?.teams
-          && access.scopes.has('run')
-          && canStartTeam(current.summary, shell.snapshot.teams) ? (
+          personalAutoTeam && current && catalog ? (
+            <AutoTeamEntry
+              key={current.summary.id}
+              draft={draftText}
+              open={teamSend && teamPrepare}
+              projectReady={canHostAutoTeam(catalog, current.summary.workspaceId)}
+              editsOffered={supportsAutoTeamEdits(catalog, access.scopes, harnessInfo)}
+              hasOutsideContent={(attachmentDraft?.items.length ?? 0) > 0 || mentionChoice.refs.length > 0}
+              completion={{
+                deviceId: shell.snapshot.device.id,
+                dataScope: shell.snapshot.device.dataScope,
+                sessionId: current.summary.id,
+                workspaceId: current.summary.workspaceId,
+                commands,
+                skills,
+                templates,
+              }}
+              specialists={teamSpecialists(shell.snapshot.customAgents, current.summary.agent?.customAgentId)}
+              onSend={({ acceptance, ...options }) => sendSplitDraft(acceptance, { autoTeam: true, ...options })}
+            />
+          ) : !seedService
+            && current
+            && selectedId === current.summary.id
+            && shell.catalog?.features?.teams
+            && access.scopes.has('run')
+            && canStartTeam(current.summary, shell.snapshot.teams) ? (
             <TeamEntry
               key={current.summary.id}
               summary={current.summary}
@@ -1203,18 +1466,47 @@ export function SessionComposer({
               templates={templates}
               refresh={shell.refresh}
               onManageModels={manageProviders}
+              onManagePresets={() => shell.openSettings('teams')}
+              teamPresets={shell.snapshot.teamPresets}
+              personalAgents={
+                shell.snapshot.device.dataScope === 'all'
+                  ? [...(shell.snapshot.customAgents ?? []), ...(shell.snapshot.generalAgent ? [shell.snapshot.generalAgent] : [])]
+                  : undefined
+              }
               computer={computer}
+              specialists={
+                current.summary.agentPrivate && shell.snapshot.device.dataScope === 'all'
+                  ? teamSpecialists(shell.snapshot.customAgents)
+                  : undefined
+              }
               prepare={{
-                draft: submission.draft,
+                draft: draftText,
                 hasAttachments: (attachmentDraft?.items.length ?? 0) > 0,
+                hasFileRefs: mentionChoice.refs.length > 0,
                 open: teamSend && teamPrepare,
+                insertDraft: snippet => {
+                  const prefix = draftText && !/\s$/u.test(draftText) ? ' ' : ''
+                  setSubmissionDraft(`${draftText}${prefix}${snippet}`)
+                },
                 sendSplit: sendSplitDraft,
               }}
             />
           ) : undefined
         }
         // A phone keeps the place over its input, first in reading order as it is on screen.
-        {...(phone && homePlace ? { over: homePlace } : {})}
+        {...((phone && homePlace) || quotaResetNotice
+          ? {
+              over:
+                phone && homePlace && quotaResetNotice ? (
+                  <>
+                    {quotaResetNotice}
+                    {homePlace}
+                  </>
+                ) : (
+                  (quotaResetNotice ?? homePlace)
+                ),
+            }
+          : {})}
         confirmation={
           <InlineConfirm active={submission.sending || (selectedId !== null && configBusy.has(selectedId))} className="composer-confirm" />
         }
@@ -1237,16 +1529,22 @@ export function SessionComposer({
           retryConfig,
           abandonConfig,
         )}
-        queueable={canQueue && !answer && (!attachmentDraft?.items.length || catalog?.features?.queueAttachments === true)}
-        steerable={steer && !answer && shell.canSteerDraft(submission.draft, !!attachmentDraft?.items.length)}
+        queueable={followUpQueueable}
+        steerable={followUpSteerable}
+        attachmentsHeld={
+          hasAttachments
+          && !followUpQueueable
+          && !followUpSteerable
+          && ((canQueue && !answer) || (steer && !answer && shell.canSteerDraft(draftText, false)))
+        }
         inline={phone}
         meta={!showControls || phone ? undefined : <MoreMenu options={otherOptions} disabled={newChoicesLocked} onOption={chooseOption} />}
         // The limit arrives seconds after a turn starts and leaves with the Host's memory: last before send at every width,
         // so the controls before it stay where they are.
         // On the start page the limit ends the line that says where the session starts.
-        usage={showControls && !(home && !phone) ? usageChip : undefined}
+        usage={showControls && !(showHomeChrome && !phone) ? usageChip : undefined}
         controls={
-          !showControls ? null : !catalog ? (
+          !showControls && !awaitingSummary ? null : !catalog ? (
             selectedId === null ? (
               <ModeSwitch
                 value={choice.mode}
@@ -1256,70 +1554,71 @@ export function SessionComposer({
                 }}
               />
             ) : null
-          ) : selectedId === null ? (
+          ) : (
             <>
-              <ComposerControl name="harness">
-                <DraftHarnessControl
-                  catalog={catalog}
-                  choice={choice}
-                  onChoice={submission.updateChoice}
-                  access={access}
-                  disabled={newChoicesLocked}
-                  onManage={manageEngines}
-                  onAdded={agent => {
-                    submission.updateChoice({ harnessId: agent.id })
-                    void refresh()
-                  }}
-                  onDefaultsChanged={async () => {
-                    await refresh()
-                    submission.forgetDraftPick()
-                  }}
-                  onRead={refresh}
-                  computer={computer}
-                />
-              </ComposerControl>
+              {selectedId === null || awaitingSummary ? (
+                <ComposerControl name="harness">
+                  <DraftHarnessControl
+                    catalog={startingChoice?.catalog ?? catalog}
+                    choice={displayedChoice}
+                    onChoice={submission.updateChoice}
+                    access={access}
+                    disabled={awaitingSummary || newChoicesLocked}
+                    onManage={manageEngines}
+                    onAdded={agent => {
+                      submission.updateChoice({ harnessId: agent.id })
+                      void refresh()
+                    }}
+                    onDefaultsChanged={async () => {
+                      await refresh()
+                      submission.forgetDraftPick()
+                    }}
+                    onRead={refresh}
+                    computer={computer}
+                  />
+                </ComposerControl>
+              ) : !personalAgentChat && runningInfo ? (
+                <ComposerControl name="harness">
+                  <SessionHarnessControl harness={runningInfo} admin={access.admin} onNewSession={startNew} fork={fork} />
+                </ComposerControl>
+              ) : null}
               <ComposerControl name="permission">
-                <ComposerPermission permission={composerPermission} />
+                <ComposerPermission
+                  permission={composerPermission}
+                  submitted={shownStart && draftMode ? { view: draftMode, hint: shownStartHint } : undefined}
+                  named={selectedId === null}
+                />
               </ComposerControl>
               <ComposerControl name="model">
-                <DraftModelControl
-                  chooseAccount
-                  withLevel
-                  catalog={catalog}
-                  choice={choice}
-                  onChoice={submission.updateChoice}
-                  access={access}
-                  disabled={newChoicesLocked}
-                  onManageModels={manageProviders}
-                  onProvidersChanged={() => {
-                    void refresh()
-                  }}
-                  onRead={refresh}
-                  computer={computer}
-                />
-              </ComposerControl>
-            </>
-          ) : (
-            summary && (
-              <>
-                {runningInfo && (
-                  <ComposerControl name="harness">
-                    <SessionHarnessControl harness={runningInfo} admin={access.admin} onNewSession={startNew} fork={fork} />
-                  </ComposerControl>
-                )}
-                <ComposerControl name="permission">
-                  <ComposerPermission permission={composerPermission} />
-                </ComposerControl>
-                <ComposerControl name="model">
+                {selectedId === null || awaitingSummary ? (
+                  <DraftModelControl
+                    chooseAccount
+                    withLevel
+                    catalog={startingChoice?.catalog ?? catalog}
+                    choice={displayedChoice}
+                    onChoice={submission.updateChoice}
+                    access={access}
+                    disabled={!!startingChoice || newChoicesLocked}
+                    readbackHint={startingChoice ? COMPOSER_COPY.startingSettings : undefined}
+                    onManageModels={manageProviders}
+                    onProvidersChanged={() => {
+                      void refresh()
+                    }}
+                    onRead={refresh}
+                    computer={computer}
+                  />
+                ) : summary ? (
                   <SessionModelControl
                     withLevel
+                    // A service's model is the route's, which the start's picks do not name.
+                    submitted={shownStart && (startingChoice || !summary.modelRoute) ? { ...shownStart, hint: shownStartHint } : undefined}
                     catalog={catalog}
                     harness={runningInfo}
                     model={effectiveModel}
                     current={currentModel}
                     reported={summary.model}
                     onModel={switchSessionModel}
-                    config={current?.config ?? []}
+                    config={sessionConfig}
                     busy={configBusy.get(summary.id) ?? null}
                     {...(configFeedback.get(summary.id) ? { feedback: configFeedback.get(summary.id)! } : {})}
                     onRefresh={refreshConfig}
@@ -1328,19 +1627,19 @@ export function SessionComposer({
                     locked={gate.kind === 'read-only' ? gate.text : undefined}
                     route={summary.modelRoute}
                     computer={computer}
-                    accounts={sessionAccounts(catalog, harnessInfo, runningInfo)}
+                    accounts={composerAccounts}
                     onAccount={(account, configId, value) => setConfig(configId, value, { account })}
                     accountBlocked={isActive(summary.status) ? COMPOSER_COPY.accountIdle : undefined}
                   />
-                </ComposerControl>
-              </>
-            )
+                ) : null}
+              </ComposerControl>
+            </>
           )
         }
         trailing={
-          !showControls || !catalog || (selectedId !== null && !summary) ? null : (
-            <>{phone && selectedId !== null && <MoreMenu options={otherOptions} disabled={newChoicesLocked} onOption={chooseOption} />}</>
-          )
+          showControls && catalog && phone && selectedId !== null && summary ? (
+            <MoreMenu options={otherOptions} disabled={newChoicesLocked} onOption={chooseOption} />
+          ) : null
         }
       />
     </>
@@ -1396,13 +1695,14 @@ export function SessionComposer({
 }
 
 export function SetupNotices({ shell }: { shell: ShellState }) {
-  const { catalog, access, owner, submission, block, setupTrigger, openSettings, refresh, chosenHarness, choice } = shell
+  const { catalog, access, owner, submission, block, setupTrigger, openSettings, refresh, chosenHarness, choice, snapshot } = shell
   return (
     <>
       <DraftLoginNotice
         harness={loginHarness(catalog, chosenHarness, choice.config)}
         allowed={access.scopes.has('run')}
         surface={loginSurface(catalog?.features)}
+        hostId={snapshot.host?.hostId}
         onRead={refresh}
       />
       {/* A move to another Harness says itself on the line over the input, with its own way back. */}

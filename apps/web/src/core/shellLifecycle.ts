@@ -18,8 +18,7 @@ const LIFECYCLE_COPY = defineCopy(
     batteryLimit: '用电池时每次最长 1 小时',
     starting: 'Latch 服务正在启动…',
     restarting: (seconds: number, crashes: number) => `Latch 服务意外退出，${seconds} 秒后重新启动（10 分钟内第 ${crashes} 次）。`,
-    crashLoop: (crashes: number) =>
-      `Latch 服务在 10 分钟内意外退出 ${crashes} 次，已停止自动重启。请查看数据目录中的 host.log，再重新启动。`,
+    crashLoop: (crashes: number) => `Latch 服务在 10 分钟内意外退出 ${crashes} 次，已停止自动重启。看看 host.log 里的原因，再启动 Latch。`,
     crashedEnvironment: 'Latch 服务意外退出。它的设置来自环境变量，请在原启动终端重新启动。',
     crashedExternal: 'Latch 服务意外退出。它不是由 Latch 应用启动的，不会自动重新启动。',
     stopped: 'Latch 服务已停止。',
@@ -42,7 +41,7 @@ const LIFECYCLE_COPY = defineCopy(
     restarting: (seconds: number, crashes: number) =>
       `The Latch service quit unexpectedly. Restarting in ${plural(seconds, { one: '{n} second', other: '{n} seconds' })} (${ordinal(crashes)} time in 10 minutes).`,
     crashLoop: (crashes: number) =>
-      `The Latch service quit unexpectedly ${plural(crashes, { one: '{n} time', other: '{n} times' })} in 10 minutes, so automatic restarts stopped. Check host.log in the data folder, then start it again.`,
+      `The Latch service quit unexpectedly ${plural(crashes, { one: '{n} time', other: '{n} times' })} in 10 minutes, so automatic restarts stopped. Check host.log for why, then start Latch.`,
     crashedEnvironment:
       'The Latch service quit unexpectedly. Its settings came from environment variables, so restart it from the terminal where it was started.',
     crashedExternal: 'The Latch service quit unexpectedly. The Latch app did not start it, so it will not restart automatically.',
@@ -114,6 +113,28 @@ export function hostNeedsStart(view: ShellLifecycle['host']): boolean {
 }
 
 /**
+ * Whether the connection banner's 重试 can help. A Host that quit and that this app did not start, or started from the
+ * terminal's environment, comes back only from where it was started: reading it again finds nothing, so no 重试.
+ */
+export function hostRetryHelps(view: ShellLifecycle['host'] | undefined): boolean {
+  return view?.status !== 'crashed'
+}
+
+/**
+ * The words 复制诊断 puts on the clipboard for a Host that keeps quitting: what main saw and on which system, nothing
+ * from the log, no path and no name.
+ */
+export function hostDiagnostics(view: ShellLifecycle['host'], system: { platform: string; build: string }): string {
+  return [
+    `Latch ${system.build || '(development)'}`,
+    `host: ${view.status}${view.reason ? ` (${view.reason})` : ''}`,
+    `crashes in 10 minutes: ${view.crashes}`,
+    `supervised: ${view.supervised ? 'yes' : 'no'}`,
+    `platform: ${system.platform}`,
+  ].join('\n')
+}
+
+/**
  * The desktop app's lifecycle state, kept current from main's pushes; null in a browser or an older shell. Actions
  * resolve with main's refusal message, or an empty string when they worked.
  */
@@ -152,5 +173,7 @@ export function useShellLifecycle() {
     setLoginItem: (enabled: boolean) => (api ? run(() => api.setLoginItem(enabled)) : Promise.resolve('')),
     setKeepAwake: (enabled: boolean) => (api ? run(() => api.setKeepAwake(enabled)) : Promise.resolve('')),
     restartHost: () => (api ? run(() => api.restartHost()) : Promise.resolve('')),
+    /** host.log in the file manager; undefined in a browser or a shell from before it. */
+    showLog: api?.showLog ? () => run(() => api.showLog!()) : undefined,
   }
 }

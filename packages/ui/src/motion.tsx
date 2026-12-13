@@ -72,6 +72,7 @@ export function Collapse({
   open,
   onReveal,
   lazy = false,
+  immediate = false,
   className,
   children,
   ...props
@@ -80,6 +81,8 @@ export function Collapse({
   /** The browser's find matched text inside the closed body: the owner should open it. */
   onReveal?: () => void
   lazy?: boolean
+  /** Skip the grid-row transition when an enclosing surface animates the net height across a swap. */
+  immediate?: boolean
   children: ReactNode
 }) {
   const inner = useRef<HTMLDivElement>(null)
@@ -89,14 +92,16 @@ export function Collapse({
   // Once open and still, the content may overflow the box (focus rings, rows that reach past the column).
   const [settled, setSettled] = useState(open)
   const [mounted, setMounted] = useState(open || !lazy)
+  if (!lazy && !mounted) setMounted(true)
   if (shownOpen !== open) {
     setShownOpen(open)
     if (open) {
       setMounted(true)
       setPhase('open')
+      if (immediate) setSettled(true)
     } else {
       setSettled(false)
-      setPhase(phase === 'closed' ? 'closed' : 'closing')
+      setPhase(immediate || phase === 'closed' ? 'closed' : 'closing')
     }
   }
   const reveal = useRef(onReveal)
@@ -154,6 +159,7 @@ export function Collapse({
       {...props}
       className={cx('ui-collapse', className)}
       data-state={phase}
+      data-immediate={immediate ? '' : undefined}
       data-settled={settled && phase === 'open' ? '' : undefined}
       onTransitionEnd={event => {
         if (event.target !== event.currentTarget || event.propertyName !== 'grid-template-rows') return

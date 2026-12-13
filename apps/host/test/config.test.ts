@@ -171,7 +171,7 @@ describe('HostConfig', () => {
     expect((await readdir(directory)).sort()).toEqual([file])
   })
 
-  it('writes 0600 files atomically and returns deep copies', async () => {
+  it('writes 0600 files atomically and returns read-only views', async () => {
     const directory = await dataDir()
     const config = await HostConfig.open(directory)
     await config.updateProviders(draft => {
@@ -201,11 +201,22 @@ describe('HostConfig', () => {
     expect(reopened.settings()).toEqual(config.settings())
     expect(reopened.settings().agents[0]?.env).toEqual({ OPENAI_API_KEY: 'agent-secret' })
 
-    const copy = config.providers()
-    copy[0]!.models.push('mutated')
-    config.settings().workspaces.length = 0
+    // Readers share one read-only view per published state: a write to it fails instead of reaching other readers.
+    const view = config.providers()
+    expect(config.providers()).toBe(view)
+    expect(() => view[0]!.models.push('mutated')).toThrow(TypeError)
+    expect(() => {
+      config.settings().workspaces.length = 0
+    }).toThrow(TypeError)
     expect(config.provider('openai')?.models).toEqual(['model-a', 'model-b'])
     expect(config.settings().workspaces).toHaveLength(1)
+    // A write publishes a new state, and readers get a new view of it.
+    await config.updateProviders(draft => {
+      draft[0]!.models.push('model-c')
+    })
+    expect(config.providers()).not.toBe(view)
+    expect(config.provider('openai')?.models).toEqual(['model-a', 'model-b', 'model-c'])
+    expect(view[0]!.models).toEqual(['model-a', 'model-b'])
   })
 
   it('keeps whether an agent definition has started, and leaves records from before that without it', async () => {

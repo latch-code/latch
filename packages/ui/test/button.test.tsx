@@ -214,9 +214,9 @@ describe('buttons', () => {
     expect(settings.element().hasAttribute('aria-describedby')).toBe(false)
     await userEvent.hover(screen.getByRole('button', { name: '添加' }))
     await expect.poll(openTooltips).toEqual(['添加'])
-    // The neighbour's tooltip glides from where the last one stood instead of popping in again.
+    // The neighbour's tooltip glides via compositor transform instead of popping in again or transitioning layout offsets.
     const next = document.querySelector<HTMLElement>('.ui-tooltip:popover-open')!
-    expect([next.hasAttribute('data-glide'), style(next).transitionProperty]).toEqual([true, 'left, top'])
+    expect([next.hasAttribute('data-glide'), style(next).animationName]).toEqual([true, 'none'])
     await userEvent.hover(screen.getByText('别处'))
     expect(openTooltips()).toEqual([])
   })

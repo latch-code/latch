@@ -42,7 +42,7 @@ export function ConfirmedAddresses({
   }, [load, revision])
   if (error)
     return (
-      <SettingsGroup title={PROVIDER_COPY.confirmedAddressesTitle} bare>
+      <SettingsGroup title={PROVIDER_COPY.confirmedAddressesTitle} anchor="confirmed-addresses" bare>
         <InlineNotice
           tone="error"
           action={
@@ -62,7 +62,10 @@ export function ConfirmedAddresses({
   // The last removal empties the list, and what it failed to record still has to be said.
   if (addresses.length === 0 && allowances.length === 0 && !auditMissing) return null
   return (
-    <SettingsGroup title={PROVIDER_COPY.confirmedAddressesTitle} note={<NoteLine brief={PROVIDER_COPY.confirmedAddressesCaption} />}>
+    <SettingsGroup
+      title={PROVIDER_COPY.confirmedAddressesTitle}
+      anchor="confirmed-addresses"
+      note={<NoteLine brief={PROVIDER_COPY.confirmedAddressesCaption} />}>
       {addresses.map(row => (
         <SettingsRow
           key={row.address}

@@ -19,7 +19,8 @@ struct MermaidDiagramView: View {
 
 private struct MermaidPreview: View {
     let source: String
-    @EnvironmentObject private var model: PhoneModel
+    @Environment(\.phoneContentWindow) private var window
+    @Environment(\.phoneModel) private var phone
     @Environment(\.scenePhase) private var phase
     @Environment(\.colorScheme) private var scheme
     @State private var showing = true
@@ -32,12 +33,32 @@ private struct MermaidPreview: View {
     @State private var saveRequest: MermaidImageSave?
     @State private var choosingFolder = false
     @State private var selectedFolder: URL?
+    @State private var containerWidth: CGFloat = 340
 
-    private var available: Bool { phase == .active && model.hasContentWindow }
-    private var requestedTheme: Bool? { showing && available && (inView || expanded) ? scheme == .dark : nil }
-    private var current: MermaidDiagramImage? { showing && drawnDark == (scheme == .dark) ? drawing : nil }
+    private var available: Bool { phase == .active && window.open }
+    private var isDark: Bool { scheme == .dark }
+    /** A save that finishes later checks the window as the model has it then. */
+    private func matches(_ request: MermaidImageSave) -> Bool { phone.model.map(request.matches) ?? false }
+    private var requestedTheme: Bool? { showing && available && (inView || expanded) ? isDark : nil }
+    private var current: MermaidDiagramImage? {
+        guard showing, available else { return nil }
+        if let drawing, drawnDark == isDark { return drawing }
+        return phone.model?.cachedMermaid(source: source, dark: isDark)
+    }
+    private var placeholderHeight: CGFloat {
+        if let known = phone.model?.cachedMermaidSize(source: source, dark: isDark)
+            ?? phone.model?.cachedMermaidSize(source: source, dark: !isDark),
+           known.width > 0, known.height > 0 {
+            let fitted = known.height * min(1, max(120, containerWidth) / known.width)
+            return min(360, max(60, ceil(fitted))) + 96
+        }
+        return 180
+    }
 
     var body: some View {
+        #if LATCH_SCREENS
+        let _ = RenderProbe.note("mermaid")
+        #endif
         VStack(alignment: .leading, spacing: 4) {
             if available {
                 if let current {
@@ -53,7 +74,7 @@ private struct MermaidPreview: View {
                             Button("复制图像", systemImage: "photo.on.rectangle") { copyImage(current) }
                                 .accessibilityIdentifier("mermaid-copy-image")
                             Button("存储图像…", systemImage: "square.and.arrow.down") {
-                                guard available, saveRequest == nil else { return }
+                                guard available, saveRequest == nil, let model = phone.model else { return }
                                 saveRequest = MermaidImageSave(image: current.image, model: model)
                                 choosingFolder = true
                             }.disabled(saveRequest != nil).accessibilityIdentifier("mermaid-save-image")
@@ -66,7 +87,12 @@ private struct MermaidPreview: View {
                     }
                     MermaidCanvas(diagram: current, expanded: false)
                 } else if showing {
-                    ProgressView("正在绘制图表…").font(.caption).padding(.vertical, 8)
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 12).fill(PhoneTheme.sunken)
+                            .overlay(RoundedRectangle(cornerRadius: 12).stroke(PhoneTheme.line, lineWidth: 0.5))
+                        ProgressView("正在绘制图表…").font(.caption).foregroundStyle(PhoneTheme.muted)
+                    }
+                    .frame(maxWidth: .infinity).frame(height: placeholderHeight)
                 } else {
                     Button {
                         failed = false
@@ -89,7 +115,7 @@ private struct MermaidPreview: View {
             if let request = saveRequest {
                 Color.clear.fileImporter(isPresented: $choosingFolder, allowedContentTypes: [.folder], allowsMultipleSelection: false) { result in
                     guard saveRequest?.id == request.id else { return }
-                    guard available, request.matches(model) else { clearSave(); return }
+                    guard available, matches(request) else { clearSave(); return }
                     if case .success(let urls) = result, let folder = urls.first {
                         selectedFolder = folder
                     } else {
@@ -104,13 +130,18 @@ private struct MermaidPreview: View {
         .task(id: selectedFolder) {
             guard let folder = selectedFolder, let request = saveRequest else { return }
             defer { if saveRequest?.id == request.id { clearSave() } }
-            guard available, request.matches(model) else { return }
+            guard available, matches(request) else { return }
             do {
                 let name = try await MermaidImageWriter.shared.save(request, in: folder)
-                if !Task.isCancelled, available, request.matches(model) { report("已存储为 " + name) }
+                if !Task.isCancelled, available, matches(request) { report("已存储为 " + name) }
             } catch {
-                if !Task.isCancelled, available, request.matches(model) { report("图像未能存储，请重选文件夹。") }
+                if !Task.isCancelled, available, matches(request) { report("图像未能存储，请重选文件夹。") }
             }
+        }
+        .onGeometryChange(for: CGFloat.self) { geometry in
+            geometry.size.width
+        } action: { width in
+            if width > 40, abs(width - containerWidth) > 0.5 { containerWidth = width }
         }
         .onGeometryChange(for: Bool.self) { geometry in
             guard !geometry.size.equalTo(.zero) else { return false }
@@ -119,10 +150,16 @@ private struct MermaidPreview: View {
         } action: { inView = $0 }
         .task(id: requestedTheme) {
             guard let dark = requestedTheme else { return }
+            if let hit = phone.model?.cachedMermaid(source: source, dark: dark) {
+                drawing = hit
+                drawnDark = dark
+                return
+            }
             if drawing != nil, drawnDark == dark { return }
             do {
                 let next = try await NativeMermaidRenderer.render(source, dark: dark)
                 guard !Task.isCancelled, available else { return }
+                phone.model?.storeMermaid(next, source: source, dark: dark)
                 drawing = next
                 drawnDark = dark
             } catch {
@@ -190,8 +227,8 @@ private struct MermaidPreview: View {
 private struct DiagramGlyph: View {
     let name: String
     var body: some View {
-        Image(systemName: name).font(.system(size: 15, weight: .medium)).foregroundStyle(PhoneTheme.ink2)
-            .frame(width: 44, height: 44).contentShape(Rectangle())
+        Image(systemName: name).font(.subheadline.weight(.medium)).foregroundStyle(PhoneTheme.ink2)
+            .dynamicTypeSize(...DynamicTypeSize.accessibility2).frame(width: 44, height: 44).contentShape(Rectangle())
     }
 }
 

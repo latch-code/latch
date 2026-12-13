@@ -91,6 +91,13 @@
 .ui-popover[data-side='top'][data-align='center'] {
   transform-origin: bottom center;
 }
+/* A submenu grows out of the row that opened it. */
+.ui-popover[data-side='right'] {
+  transform-origin: top left;
+}
+.ui-popover[data-side='left'] {
+  transform-origin: top right;
+}
 .ui-popover:popover-open {
   opacity: 1;
   transform: none;
@@ -209,8 +216,10 @@
   place-items: center;
   height: var(--item-line);
 }
+/* The row whose submenu is open stays lit while the pointer is in the submenu. */
 .ui-menu-item:hover,
-.ui-menu-item:focus-visible {
+.ui-menu-item:focus-visible,
+.ui-menu-item[aria-expanded='true'] {
   background: var(--hover);
 }
 .ui-menu-item:focus-visible {
@@ -406,8 +415,7 @@
 /*
  * Value picker: a ghost control that shows the current value (13/18·400 in ink-2) and ends in chevrons-up-down, the
  * three 6 apart. Hover and an open menu lay the hover fill under it and turn the value to ink. One possible value is
- * plain text without an arrow. The value fades in over --m-micro when it changes (the component animates it);
- * 「等待验证…」 takes its place while a raise is verified, without moving the arrow.
+ * plain text without an arrow. 「等待验证…」 takes its place while a raise is verified, without moving the arrow.
  */
 .ui-value-picker {
   display: inline-flex;
@@ -642,6 +650,15 @@
 }
 
 /* Reduced motion: a layer only fades in and out. */
+:where(:root[data-motion='reduce']) .ui-popover,
+:where(:root[data-motion='reduce']) .ui-popover:popover-open {
+  transform: none;
+}
+@starting-style {
+  :where(:root[data-motion='reduce']) .ui-popover:popover-open {
+    transform: none;
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   .ui-popover,
   .ui-popover:popover-open {

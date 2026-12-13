@@ -509,4 +509,71 @@ describe('what a running harness says about its login', () => {
     expect(scripts[0]).toContain(`FAKE_ACP_LOGIN_VIA='terminal' '${join(bin, 'fake-agent')}' 'login'`)
     expect((await audited(t, 'agent.login.opened')).map(entry => entry.detail)).toEqual([{ agentId: 'fake', source: 'harness' }])
   })
+
+  it('clears observed login on an uncheckable harness when a login terminal opens', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'latch-observed-login-'))
+    cleanups.push(() => rm(directory, { recursive: true, force: true }))
+    const bin = join(directory, 'bin')
+    await mkdir(bin)
+    const loginFile = join(directory, 'login')
+    await writeFile(
+      join(bin, 'copilot'),
+      [
+        '#!/bin/sh',
+        'if [ "$2" = "--version" ]; then echo "GitHub Copilot CLI 1.0.121."; exit 0; fi',
+        `export FAKE_ACP_LOGIN_FILE='${loginFile}'`,
+        'export FAKE_ACP_LOGOUT=1',
+        'export FAKE_ACP_CONFIG=options',
+        `exec '${process.execPath}' '${FAKE_ACP_AGENT}' "$@"`,
+      ].join('\n'),
+      { mode: 0o755 },
+    )
+    const scripts: string[] = []
+    const t = await startTestHost({
+      tls: true,
+      demo: false,
+      detectPreset: preset => (preset.id === 'copilot' ? { found: true, path: join(bin, 'copilot') } : { found: false }),
+      loginPrograms: name => (existsSync(join(bin, name)) ? join(bin, name) : undefined),
+      commandDirectories: () => [bin],
+      loginTerminal: script => {
+        scripts.push(script)
+        return Promise.resolve()
+      },
+    })
+    cleanups.push(() => t.close())
+    const desktop = await t.enroll({ listener: 'unix', name: 'Mac', scopes: ['view', 'run', 'admin'] })
+    await desktop.confirmedJson('agents', {
+      method: 'POST',
+      body: {
+        id: 'copilot',
+        name: 'GitHub Copilot',
+        presetId: 'copilot',
+        command: 'copilot',
+        args: ['--no-auto-update', '--acp', '--stdio'],
+        env: {},
+      },
+    })
+    const login = async () =>
+      (await desktop.json<{ catalog: { harnesses: HarnessInfo[] } }>('snapshot')).catalog.harnesses.find(item => item.id === 'copilot')
+        ?.login
+    expect(await login()).toEqual({ command: 'copilot login', verifyByRead: true })
+
+    // Verify login via catalogue read while logged out -> observed unauthenticated.
+    expect((await desktop.request('agents/copilot/catalogue', { body: { auto: false } })).status).toBe(200)
+    expect((await login())?.reported).toEqual({ status: 'unauthenticated', observed: true })
+
+    // Opening the login terminal clears the stale observed state; re-verifying after login observes authenticated.
+    expect((await desktop.request('harnesses/copilot/login-terminal', { body: {} })).status).toBe(200)
+    expect(scripts).toHaveLength(1)
+    expect((await login())?.reported).toBeUndefined()
+
+    await writeFile(loginFile, 'yes')
+    expect((await desktop.request('agents/copilot/catalogue', { body: { auto: false } })).status).toBe(200)
+    expect(await login()).toMatchObject({
+      command: 'copilot login',
+      verifyByRead: true,
+      logout: true,
+      reported: { status: 'authenticated', observed: true },
+    })
+  })
 })

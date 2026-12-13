@@ -158,6 +158,12 @@ export class RelayOuterPadding {
   bufferedBytes(): number {
     return this.queuedBytes
   }
+  /** True once the initial cover window has elapsed and all queued/in-flight outer writes have drained. */
+  isDone(): boolean {
+    return (
+      !this.stopped && performance.now() >= this.start + OUTER_PADDING.durationMs && this.queue.length === 0 && this.active === undefined
+    )
+  }
   statistics(): { paddingBytes: number; batches: number } {
     return { paddingBytes: this.paddingBytes, batches: this.batches }
   }

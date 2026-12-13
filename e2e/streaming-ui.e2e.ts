@@ -10,7 +10,16 @@ import { latchEnv } from '@latch-code/host/env'
 import { FAKE_ACP_AGENT, type TestDevice } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
-import { backToPhoneSessions, closeSettings, openSection, openSession, openSettings, settleShell } from './helpers/layout.ts'
+import {
+  backToPhoneSessions,
+  closeSettings,
+  openAppearanceFold,
+  openSection,
+  openSession,
+  openSettings,
+  settleShell,
+} from './helpers/layout.ts'
+import { promptSelection, promptValue } from './helpers/prompt.ts'
 import { homeInput } from './helpers/workbench.ts'
 
 /** Shows the new draft, which is the home's input: already in sight, or where 新建会话 leads. */
@@ -92,8 +101,12 @@ interface RequestCounts {
 const FIXTURE_REVISION = 100_000
 
 async function pinDetailRevision(page: Page, id: string): Promise<void> {
-  await page.route(`**/link/api/tasks/${id}`, async route => {
+  await page.route(`**/link/api/tasks/${id}?history=tail`, async route => {
     const response = await route.fetch()
+    if (response.status() === 304) {
+      await route.fulfill({ response, headers: { ...response.headers(), 'x-latch-revision': String(FIXTURE_REVISION) } })
+      return
+    }
     const detail = (await response.json()) as TaskDetail
     expect(response.ok()).toBe(true)
     expect(detail.sync).toBeDefined()
@@ -321,6 +334,7 @@ describe('streamed messages in the real workspace', () => {
     try {
       const settings = await openSettings(page)
       await openSection(settings, '外观')
+      await openAppearanceFold(settings)
       await settings.getByRole('radiogroup', { name: '背景效果' }).getByRole('radio', { name: '标准', exact: true }).click()
       await closeSettings(settings)
       const { id, reply: history } = await start(page, '准备阅读旧的会话记录')
@@ -438,20 +452,26 @@ describe('streamed messages in the real workspace', () => {
     try {
       const { id, reply } = await start(page, '检查正文之后继续思考')
       reply.reasoning('先读第一份材料。')
-      await page.getByText('先读第一份材料。', { exact: true }).waitFor()
+      const toggle = page.locator('.thinking-toggle').last()
+      await toggle.waitFor()
+      expect(await toggle.getAttribute('aria-expanded')).toBe('false')
       reply.append('第一段正文。')
       await page.getByText('第一段正文。', { exact: true }).waitFor()
       const thinking = page.locator('.thinking').last()
-      await thinking.locator('.thinking-toggle').click()
+      const indicator = toggle.locator('.ui-spinner')
+      await toggle.click()
       const body = thinking.locator('.thinking-scroll')
       await expect.poll(() => body.getAttribute('data-streaming')).toBeNull()
+      expect(await indicator.count()).toBe(0)
       reply.reasoning('\n\n再核对第二份材料。')
       await expect.poll(async () => (await host.bridge.detail(id)).liveReasoning).toContain('再核对第二份材料。')
       await expect.poll(() => body.getAttribute('data-streaming')).toBe('')
+      await indicator.waitFor()
       await expect.poll(() => thinking.locator('.thinking-toggle').getAttribute('aria-expanded')).toBe('true')
       reply.append('\n\n第二段正文。')
       await page.getByText('第二段正文。', { exact: true }).waitFor()
       await expect.poll(() => body.getAttribute('data-streaming')).toBeNull()
+      expect(await indicator.count()).toBe(0)
       reply.finish()
     } finally {
       await context.close()
@@ -466,6 +486,7 @@ describe('streamed messages in the real workspace', () => {
       expect(await canvas.count()).toBe(0)
       const settings = await openSettings(page)
       await openSection(settings, '外观')
+      await openAppearanceFold(settings)
       const backdrop = settings.getByRole('radiogroup', { name: '背景效果' })
       expect(await backdrop.getByRole('radio', { name: '关', exact: true }).getAttribute('aria-checked')).toBe('true')
       await backdrop.getByRole('radio', { name: '轻', exact: true }).click()
@@ -484,6 +505,7 @@ describe('streamed messages in the real workspace', () => {
 
       await openSettings(page)
       await openSection(settings, '外观')
+      await openAppearanceFold(settings)
       expect(await backdrop.getByRole('radio', { name: '轻', exact: true }).getAttribute('aria-checked')).toBe('true')
       await backdrop.getByRole('radio', { name: '关', exact: true }).click()
       await closeSettings(settings)
@@ -557,6 +579,145 @@ describe('streamed messages in the real workspace', () => {
     }
   })
 
+  it('walks the sent prompts with ↑ and ↓, pages the conversation from the input, names the session in the title and shows what ⌘Enter does', async () => {
+    const { context, page } = await open(1280, 820)
+    try {
+      const first = '核对输入历史：第一条'
+      const { id, reply } = await start(page, first)
+      reply.append(Array.from({ length: 60 }, (_, index) => `第 ${index + 1} 段：供翻页阅读的回复内容。`).join('\n\n'))
+      reply.finish()
+      await expect.poll(async () => (await host.bridge.detail(id)).summary.status, { interval: 20 }).toBe('idle')
+      const input = page.getByRole('textbox', { name: '继续对话', exact: true })
+      const send = async (prompt: string) => {
+        const next = new ControlledReply()
+        replies.set(prompt, next)
+        await input.fill(prompt)
+        expect(await promptValue(input)).toBe(prompt)
+        // A mention's menu opens as it is typed; Esc shuts it, so Enter sends.
+        if (await input.getAttribute('aria-controls')) await input.press('Escape')
+        await input.press('Enter')
+        await expect.poll(async () => (await host.bridge.detail(id)).messages.some(message => message.text === prompt)).toBe(true)
+        next.append('已收到。')
+        next.finish()
+        await expect.poll(async () => (await host.bridge.detail(id)).summary.status, { interval: 20 }).toBe('idle')
+        await expect.poll(() => promptValue(input)).toBe('')
+      }
+      const second = '核对输入历史：第二条 @文档'
+      const third = '核对输入历史：第三条\n它有第二行'
+      await send(second)
+      await send(third)
+      // The tab names the open session, after what waits for this person.
+      const title = (await host.bridge.detail(id)).summary.title
+      expect(title).toBeTruthy()
+      await expect
+        .poll(async () => (await page.title()).endsWith(` ${title} · Latch`) || (await page.title()) === `${title} · Latch`)
+        .toBe(true)
+
+      await input.focus()
+      const walk = async (key: 'ArrowUp' | 'ArrowDown', draft: string, caret: number) => {
+        await input.press(key)
+        await expect.poll(() => promptValue(input)).toBe(draft)
+        expect((await promptSelection(input)).head).toBe(caret)
+      }
+      // Back from the empty input, newest first; a prompt of several lines opens at its first line so ↑ goes on at once.
+      await walk('ArrowUp', third, 0)
+      await walk('ArrowUp', second, second.length)
+      // A recalled mention does not open its menu.
+      expect(await input.getAttribute('aria-controls')).toBeNull()
+      await walk('ArrowUp', first, first.length)
+      await input.press('ArrowUp')
+      expect(await promptValue(input)).toBe(first)
+      await walk('ArrowDown', second, second.length)
+      await walk('ArrowDown', third, third.length)
+      await walk('ArrowDown', '', 0)
+      // Keys an input method is composing with stay its own.
+      const composing = (key: string) =>
+        input.evaluate((element, key) => {
+          element.dispatchEvent(new KeyboardEvent('keydown', { key, isComposing: true, bubbles: true, cancelable: true }))
+        }, key)
+      await composing('ArrowUp')
+      expect(await promptValue(input)).toBe('')
+      // An edit ends the walk: the arrows move the caret through the text again.
+      await walk('ArrowUp', third, 0)
+      await input.press('End')
+      await input.pressSequentially('。')
+      const edited = third.replace('第三条', '第三条。')
+      await input.press('ArrowDown')
+      await input.press('ArrowDown')
+      expect(await promptValue(input)).toBe(edited)
+      await input.fill('')
+
+      // Page Up and Page Down read the conversation without leaving the input.
+      await settleShell(page)
+      await expect.poll(async () => (await geometry(page)).gap, { interval: 20 }).toBeLessThanOrEqual(4)
+      await composing('PageUp')
+      await page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))))
+      expect((await geometry(page)).gap).toBeLessThanOrEqual(4)
+      expect(await page.getByRole('button', { name: '回到最新', exact: true }).count()).toBe(0)
+      const bottom = (await geometry(page)).top
+      await input.press('PageUp')
+      await page.getByRole('button', { name: '回到最新', exact: true }).waitFor()
+      const paged = (await geometry(page)).top
+      expect(bottom - paged).toBeGreaterThan(400)
+      expect(await input.evaluate(element => element.contains(document.activeElement))).toBe(true)
+      await input.press('PageUp')
+      await expect.poll(async () => (await geometry(page)).top).toBeLessThan(paged - 400)
+      await input.press('PageDown')
+      await input.press('PageDown')
+      await expect.poll(async () => (await geometry(page)).gap, { interval: 20 }).toBeLessThanOrEqual(4)
+      await page.getByRole('button', { name: '回到最新', exact: true }).waitFor({ state: 'hidden' })
+
+      // While a turn runs, holding ⌘ in the input shows what ⌘Enter does instead; the button's name stays the default.
+      const running = new ControlledReply()
+      replies.set('核对按住修饰键', running)
+      await input.fill('核对按住修饰键')
+      await input.press('Enter')
+      await page.getByRole('button', { name: '停止', exact: true }).waitFor()
+      await input.fill('排在后面的话')
+      const button = page.locator('form.composer:visible').getByRole('button', { name: '立即发送', exact: true })
+      const face = button.locator('.queue-button-face:not([aria-hidden])')
+      const shown = face.locator('.queue-button-label')
+      // Layout width: the button may still be scaling in.
+      const width = await button.evaluate(element => (element as HTMLElement).offsetWidth)
+      await expect.poll(() => shown.textContent()).toBe('立即发送')
+      const composer = page.locator('form.composer:visible')
+      await composer.screenshot({ path: 'test-results/streaming/held-modifier-none.png', animations: 'disabled' })
+      await page.keyboard.down('Meta')
+      await expect.poll(() => shown.textContent()).toBe('排队')
+      expect(await button.evaluate(element => (element as HTMLElement).offsetWidth)).toBe(width)
+      const inset = await button.evaluate(element => {
+        const buttonBox = element.getBoundingClientRect()
+        const faceBox = element.querySelector('.queue-button-face:not([aria-hidden])')!.getBoundingClientRect()
+        return { left: faceBox.left - buttonBox.left, right: buttonBox.right - faceBox.right }
+      })
+      expect(Math.abs(inset.left - inset.right)).toBeLessThanOrEqual(1)
+      for (const theme of ['light', 'dark'] as const) {
+        await page.emulateMedia({ colorScheme: theme })
+        await composer.screenshot({ path: `test-results/streaming/held-modifier-${theme}.png`, animations: 'disabled' })
+      }
+      await page.emulateMedia({ colorScheme: 'light' })
+      await page.keyboard.up('Meta')
+      await expect.poll(() => shown.textContent()).toBe('立即发送')
+      expect(await promptValue(input)).toBe('排在后面的话')
+      running.finish()
+      await expect.poll(async () => (await host.bridge.detail(id)).summary.status, { interval: 20 }).toBe('idle')
+
+      // A double click on a session's row in the sidebar opens it and edits its title in place.
+      await newDraft(page)
+      const entry = page.locator(`.session-entry[data-flip-id="${id}"] .session-item`)
+      await entry.locator('button.session-item-main').dblclick()
+      const field = entry.locator('input.session-title-field')
+      await expect.poll(() => field.evaluate(element => element === document.activeElement)).toBe(true)
+      await page.waitForTimeout(300)
+      expect(await field.evaluate(element => element === document.activeElement)).toBe(true)
+      expect(await field.inputValue()).toBe(title)
+      await page.keyboard.press('Escape')
+      await expect.poll(() => entry.locator('button.session-item-main').getAttribute('aria-current')).toBe('page')
+    } finally {
+      await context.close()
+    }
+  })
+
   it("says what the run does once, beside the reply's author, and settles it into the facts the Host recorded, the same after a reload", async () => {
     const { context, page } = await open(1280, 820)
     try {
@@ -571,8 +732,9 @@ describe('streamed messages in the real workspace', () => {
       expect(await said.count()).toBe(1)
       await expect.poll(() => said.first().textContent(), { interval: 50, timeout: 5000 }).toMatch(/\d+:\d{2}/)
       expect(await page.locator('.workspace .topbar .ui-status-word').filter({ visible: true }).count()).toBe(0)
-      const announced = page.locator('.transcript p.sr-only[role="status"]')
-      await expect.poll(() => announced.last().textContent(), { interval: 20 }).toContain('运行中')
+      // The Host first records the project files. Wait for the model phase's announcement after the ordinary status hold.
+      const announced = turn.locator('p.sr-only[role="status"]').filter({ hasText: '运行中' })
+      await announced.waitFor({ state: 'attached' })
       expect(await status.count()).toBe(0)
       expect(await page.locator('.status-clock').count()).toBe(0)
       expect(await page.locator('.run-bar-collapse[data-state="open"]').count()).toBe(0)
@@ -659,14 +821,30 @@ describe('streamed messages in the real workspace', () => {
       other.reply.append('另一个会话。')
       other.reply.finish()
       await expect.poll(async () => (await host.bridge.detail(other.id)).summary.status, { interval: 20 }).toBe('idle')
+      const awayPrompt = '在另一个会话时发送'
+      const awayText = '在另一个会话时已收到的回复。'
+      const away = new ControlledReply()
+      replies.set(awayPrompt, away)
+      const receipt = await page.request.post(`${host.origin}/link/api/tasks/${first.id}/prompt`, {
+        data: { requestId: randomUUID(), prompt: awayPrompt },
+      })
+      expect(receipt.ok()).toBe(true)
+      away.append(awayText)
+      away.finish()
+      await expect.poll(async () => (await host.bridge.detail(first.id)).summary.status).toBe('idle')
       await page.evaluate(() => {
         document.documentElement.dataset.seen = ''
       })
       await openSession(page, first.id)
       await page.locator(`[data-task-id="${first.id}"][aria-current="page"]`).waitFor({ state: 'attached' })
       await page.locator('[data-message-id]').filter({ hasText: '第一轮。' }).waitFor()
+      await page.locator('.turn-reply').getByText(awayText, { exact: true }).waitFor()
       expect(await seen()).not.toContain('animate:transcript-content')
-      expect(await page.locator('[data-arrived]').count()).toBe(0)
+      expect(await page.locator('[data-arrived]').allTextContents()).toEqual([])
+      expect(await seen()).not.toContain('message-rise')
+      expect(await seen()).not.toContain('message-fade')
+      await send('切回来以后新发送的一轮')
+      await expect.poll(seen).toEqual(expect.arrayContaining(['message-rise', 'message-fade']))
 
       // A reload draws the conversation as it is, without arrivals.
       await page.reload()
@@ -1033,26 +1211,32 @@ describe('streamed messages in the real workspace', () => {
     const { page, context, counts } = await open(1440, 900)
     const listing = pauseRequest()
     try {
-      await watchAnimations(page)
-      const before = { ...counts }
+      let selecting = false
       await pinDetailRevision(page, id)
       await page.route('**/link/api/snapshot', async route => {
-        await listing.waiting
+        if (selecting) await listing.waiting
         const response = await route.fetch()
         const snapshot = (await response.json()) as AppSnapshot
         expect(response.ok()).toBe(true)
         expect(snapshot.tasksComplete).toBe(true)
         await route.fulfill({ response, json: { ...snapshot, revision: FIXTURE_REVISION } })
       })
+      // Start the reader on the same fixed revision, so unrelated changes on this suite's shared Host do not ask it to sync.
+      await page.reload()
+      await connected(page)
+      await watchAnimations(page)
+      const before = { ...counts }
+      selecting = true
       const read = page.waitForResponse(response => new URL(response.url()).pathname === `/link/api/tasks/${id}` && response.ok())
-      await page.locator(`[data-task-id="${id}"]`).filter({ visible: true }).click()
+      // Keyboard activation opens the cold row directly, without starting a separate pointer prefetch.
+      await page.locator(`[data-task-id="${id}"]`).filter({ visible: true }).press('Enter')
       await read
       expect(counts.snapshot - before.snapshot).toBe(1)
       const answer = page.locator('.transcript').getByText(text, { exact: true })
       expect(await answer.count()).toBe(0)
       listing.release()
       await answer.waitFor()
-      expect(await seenAnimations(page)).toContain('animate:transcript-content')
+      expect(await seenAnimations(page)).not.toContain('animate:transcript-content')
       await connected(page)
       expect(counts.detail - before.detail).toBe(1)
       expect(counts.snapshot - before.snapshot).toBe(1)

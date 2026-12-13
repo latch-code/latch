@@ -1,4 +1,5 @@
-import { FilePreview } from '../preview/FilePreview.tsx'
+import type { FilePreview as FilePreviewBody } from '../preview/FilePreview.tsx'
+import { deferredComponent } from './DeferredContent.tsx'
 import { FileHistoryPreview } from '../preview/FileHistoryPreview.tsx'
 import { fileHistories, recordedFileHistory } from '../preview/fileHistory.ts'
 import type { FileTab } from '../preview/useFileTabs.ts'
@@ -7,7 +8,7 @@ import { FileTree } from '../preview/FileTree.tsx'
 import { fileContextKey } from '../preview/fileContext.ts'
 import type { FileQuote } from '../preview/quote.ts'
 import type { FileTreeView } from '../preview/treeFiles.ts'
-import { useEffect, useId, useState, type ReactNode, type RefObject } from 'react'
+import { memo, useEffect, useId, useMemo, useState, type ReactNode, type RefObject } from 'react'
 import {
   escapeSecurityText,
   isUiPanelDocument,
@@ -28,6 +29,14 @@ import { isBundledContextPanel, panelFace, type PanelChoice, type PanelKey } fro
 import { referenceIcon } from '../fileReference.ts'
 import { SessionContextPanel } from '../panel/SessionContextPanel.tsx'
 import { useSessionContext } from '../panel/sessionContext.ts'
+import { useWholeHistory } from '../core/sessionHistory.ts'
+
+/** The preview stack (editors, documents, sheets) loads on first use; the shell warms it when idle. */
+export const FilePreview = deferredComponent<Parameters<typeof FilePreviewBody>[0]>(
+  () => import('../preview/FilePreview.tsx').then(module => ({ default: module.FilePreview })),
+  () => COPY.filePreview,
+  (_props, body) => <section className="file-preview">{body}</section>,
+)
 
 const COPY = defineCopy(
   {
@@ -44,6 +53,7 @@ const COPY = defineCopy(
     empty: '这个会话暂时没有面板内容。',
     retry: '重试',
     loading: '正在读取扩展面板…',
+    filePreview: '文件预览',
   },
   {
     closeTab: (name: string) => `Close ${name}`,
@@ -59,6 +69,7 @@ const COPY = defineCopy(
     empty: 'There is no panel content for this session yet.',
     retry: 'Retry',
     loading: 'Loading extension panel…',
+    filePreview: 'file preview',
   },
 )
 
@@ -106,7 +117,7 @@ function useStarted(showing: boolean): boolean {
  * The right panel: a strip of the tabs opened here (概要, 改动, 文件, 浏览器, 终端, 交付, plugin panels), then the opened
  * files, then 「+」 with everything else this session can open. With no tab open it shows those choices.
  */
-export function SessionPanels({
+export const SessionPanels = memo(function SessionPanels({
   open = [],
   active,
   choices,
@@ -150,7 +161,9 @@ export function SessionPanels({
   changesTotals,
   delivery,
   browser,
+  browserActive = false,
   device,
+  deviceActive = false,
   terminal,
   launcherNote,
   emptyTakesFocus,
@@ -176,8 +189,12 @@ export function SessionPanels({
   delivery?: ReactNode
   /** The desktop app's own window on this Mac: the browser; elsewhere a read-only list of its tabs. */
   browser?: ReactNode
+  /** True while the Agent is actively driving a browser tab of this session. */
+  browserActive?: boolean
   /** This Mac's simulators (设备), only on the desktop app with what the terminal needs. */
   device?: ReactNode
+  /** True while the Agent is actively driving a simulator for this session. */
+  deviceActive?: boolean
   /** The session's terminals, when they live here rather than in the dock. */
   terminal?: ReactNode
   /** The number on the tab, only while another tab is showing. */
@@ -249,23 +266,36 @@ export function SessionPanels({
   const deviceStarted = useStarted(showing('device'))
   const terminalStarted = useStarted(showing('terminal'))
   const treeStarted = useStarted(showing('files'))
-  const histories = detail ? fileHistories(detail) : []
-  const turnStart = Math.max(0, detail?.messages.findLastIndex(message => message.role === 'user' && !message.steered) ?? 0)
-  const observedFiles = detail?.fileChanges?.files ?? detail?.messages.slice(turnStart).flatMap(message => message.outputs ?? []) ?? []
-  const treeRevision = JSON.stringify([
-    fileRevision,
-    summary?.runId,
-    summary?.status,
-    // The folder's branch moved: its files are another branch's now.
-    summary?.branch,
-    observedFiles.map(file => [file.root, file.path, file.change]),
-  ])
-  const history = activeFile
-    ? (histories.find(item => item.path === activeFile.target.reference && item.root === activeFile.target.rootId)
-      ?? (detail && activeFile.diffFocus
-        ? recordedFileHistory(detail, activeFile.diffFocus.messageId, activeFile.diffFocus.diffIndex)?.history
-        : undefined))
-    : undefined
+  // A file's history is the whole session's edits: with its preview open, older turns not yet read are read.
+  useWholeHistory(detail, activeFile !== undefined)
+  // Only parse tool call histories when a file preview tab is actually open, memoized per detail reference.
+  const histories = useMemo(() => (activeFile && detail ? fileHistories(detail) : []), [activeFile !== undefined, detail])
+  const observedFiles = useMemo(() => {
+    const turnStart = Math.max(0, detail?.messages.findLastIndex(message => message.role === 'user' && !message.steered) ?? 0)
+    return detail?.fileChanges?.files ?? detail?.messages.slice(turnStart).flatMap(message => message.outputs ?? []) ?? []
+  }, [detail?.fileChanges?.files, detail?.messages])
+  const treeRevision = useMemo(
+    () =>
+      JSON.stringify([
+        fileRevision,
+        summary?.runId,
+        summary?.status,
+        // The folder's branch moved: its files are another branch's now.
+        summary?.branch,
+        observedFiles.map(file => [file.root, file.path, file.change]),
+      ]),
+    [fileRevision, summary?.runId, summary?.status, summary?.branch, observedFiles],
+  )
+  const history = useMemo(
+    () =>
+      activeFile
+        ? (histories.find(item => item.path === activeFile.target.reference && item.root === activeFile.target.rootId)
+          ?? (detail && activeFile.diffFocus
+            ? recordedFileHistory(detail, activeFile.diffFocus.messageId, activeFile.diffFocus.diffIndex)?.history
+            : undefined))
+        : undefined,
+    [activeFile, histories, detail],
+  )
   const plugin = showing('context')
     ? bundledContext
     : selected?.startsWith('plugin:')
@@ -299,6 +329,9 @@ export function SessionPanels({
         ...closable(label),
         ...(key === 'changes' && !showing('changes') && changesTotals?.files
           ? { stat: { added: changesTotals.add, removed: changesTotals.del } }
+          : {}),
+        ...((key === 'browser' && browserActive && !showing('browser')) || (key === 'device' && deviceActive && !showing('device'))
+          ? { fresh: true }
           : {}),
       }
     }),
@@ -459,7 +492,7 @@ export function SessionPanels({
       </div>
     </div>
   )
-}
+})
 
 function BuiltInContextPanel({
   detail,
@@ -552,11 +585,17 @@ function BlockContent({ block }: { block: UiPanelBlock }) {
   }
 }
 
-/** A response belongs to its panel and session revision. Late reads never replace the next session's content. */
+/** A response belongs to its panel and session. Refreshing keeps the shown content in place without jumping to a spinner. */
 function PluginPanel({ panel, summary }: { panel: UiPanelInfo; summary: TaskSummary }) {
   const [retry, setRetry] = useState(0)
-  const key = JSON.stringify([panel.id, summary.id, summary.runId, summary.status, summary.title, retry])
-  const [result, setResult] = useState<{ key: string; document?: UiPanelDocument; error?: 'unsupported' | { cause: unknown } } | null>(null)
+  const identityKey = JSON.stringify([panel.id, summary.id])
+  const fetchKey = JSON.stringify([panel.id, summary.id, summary.runId, summary.status, summary.title, retry])
+  const [result, setResult] = useState<{
+    identityKey: string
+    fetchKey: string
+    document?: UiPanelDocument
+    error?: 'unsupported' | { cause: unknown }
+  } | null>(null)
   useEffect(() => {
     const controller = new AbortController()
     void api<{ panel: unknown }>(`tasks/${encodeURIComponent(summary.id)}/ui-panels/${encodeURIComponent(panel.id)}`, {
@@ -564,16 +603,21 @@ function PluginPanel({ panel, summary }: { panel: UiPanelInfo; summary: TaskSumm
     })
       .then(data => {
         if (controller.signal.aborted) return
-        setResult(isUiPanelDocument(data.panel) ? { key, document: data.panel } : { key, error: 'unsupported' })
+        setResult(
+          isUiPanelDocument(data.panel) ? { identityKey, fetchKey, document: data.panel } : { identityKey, fetchKey, error: 'unsupported' },
+        )
       })
       .catch(cause => {
-        if (!controller.signal.aborted) setResult({ key, error: { cause } })
+        if (!controller.signal.aborted) setResult({ identityKey, fetchKey, error: { cause } })
       })
     return () => {
       controller.abort()
     }
-  }, [key, panel.id, summary.id])
-  const current = result?.key === key ? result : null
+  }, [identityKey, fetchKey, panel.id, summary.id])
+  const current = result?.identityKey === identityKey ? result : null
+  const hasContent = Boolean(current?.document && current.document.blocks.length > 0)
+  const refreshing = hasContent && current !== null && current.fetchKey !== fetchKey
+  const showing = hasContent || current?.fetchKey === fetchKey ? current : null
   return (
     <section className="plugin-panel" aria-label={panel.title}>
       <header className="plugin-panel-head">
@@ -585,7 +629,7 @@ function PluginPanel({ panel, summary }: { panel: UiPanelInfo; summary: TaskSumm
             <VisibleText text={COPY.providedBy(panel.pluginName)} />
           </p>
         </div>
-        <Button size="xs" variant="ghost" onClick={() => setRetry(value => value + 1)}>
+        <Button size="xs" variant="ghost" loading={refreshing} onClick={() => setRetry(value => value + 1)}>
           {COPY.refresh}
         </Button>
       </header>
@@ -594,14 +638,14 @@ function PluginPanel({ panel, summary }: { panel: UiPanelInfo; summary: TaskSumm
           <VisibleText text={panel.description} />
         </p>
       )}
-      {current?.document ? (
+      {showing?.document ? (
         <div className="plugin-panel-content">
-          {current.document.blocks.map((block, index) => (
+          {showing.document.blocks.map((block, index) => (
             <BlockContent key={index} block={block} />
           ))}
-          {current.document.blocks.length === 0 && <p className="plugin-panel-caption">{COPY.empty}</p>}
+          {showing.document.blocks.length === 0 && <p className="plugin-panel-caption">{COPY.empty}</p>}
         </div>
-      ) : current?.error ? (
+      ) : showing?.error ? (
         <InlineNotice
           tone="error"
           action={
@@ -609,7 +653,7 @@ function PluginPanel({ panel, summary }: { panel: UiPanelInfo; summary: TaskSumm
               {COPY.retry}
             </Button>
           }>
-          {current.error === 'unsupported' ? COPY.unsupported : errorMessage(current.error.cause)}
+          {showing.error === 'unsupported' ? COPY.unsupported : errorMessage(showing.error.cause)}
         </InlineNotice>
       ) : (
         <Loading label={COPY.loading} />

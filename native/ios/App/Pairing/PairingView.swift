@@ -39,8 +39,9 @@ struct PairingView: View {
             PairingStep {
                 if let code = comparisonCode {
                     Text("核对 Mac 上的数字").font(.title2.weight(.semibold))
-                    Text(verbatim: code).font(.largeTitle.monospacedDigit().weight(.semibold)).privacySensitive()
-                        .accessibilityLabel("核对码 \(code.map(String.init).joined(separator: " "))")
+                    // In groups of three, as 482 913, so it can be checked against the Mac a few digits at a time.
+                    Text(verbatim: PairingView.grouped(code)).font(.largeTitle.monospacedDigit().weight(.semibold)).privacySensitive()
+                        .accessibilityLabel("核对码 \(PairingView.spoken(code))")
                     Text("仅当 Mac 的系统窗口也显示这六位数字时，才在 Mac 上允许连接。").foregroundStyle(.secondary).multilineTextAlignment(.center)
                     Button("数字不一致，取消连接", role: .cancel) { model.cancelPairing(); close() }.buttonStyle(PhoneActionStyle(.secondary))
                 } else {
@@ -72,6 +73,18 @@ struct PairingView: View {
                 }
             }
         }
+    }
+}
+
+extension PairingView {
+    /** 482913 as 482 913; any other length as it is. */
+    static func grouped(_ code: String) -> String {
+        guard code.count == 6 else { return code }
+        return String(code.prefix(3)) + " " + String(code.suffix(3))
+    }
+    /** Read digit by digit, with a pause between the two groups. */
+    static func spoken(_ code: String) -> String {
+        grouped(code).split(separator: " ").map { $0.map(String.init).joined(separator: " ") }.joined(separator: "，")
     }
 }
 
@@ -126,11 +139,16 @@ private struct PairingScanner: View {
                 QRScanner(found: { accept($0, pasted: false) }, started: {
                     if !submitting, camera == .starting { camera = .scanning }
                 }, failed: scannerFailed)
-                .ignoresSafeArea().accessibilityHidden(true)
+                .ignoresSafeArea()
+                // Named rather than hidden: VoiceOver finds the viewfinder, hears what to aim at, and that 粘贴 below is the other way.
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("二维码取景框")
+                .accessibilityHint("对准 Mac 上「设置 › 设备」里的二维码，认出后会自动连接。也可以用屏幕下方的「粘贴」。")
             }
             if showingPreview {
                 VStack(spacing: 8) {
                     statusTitle(camera.title)
+                    Text("扫不了时，可以用下方「粘贴」填入配对内容。").font(.footnote).opacity(0.85)
                     inputNotice
                 }.multilineTextAlignment(.center).padding(12).foregroundStyle(.white)
                     .background(.black.opacity(0.8), in: RoundedRectangle(cornerRadius: 12))
@@ -143,12 +161,18 @@ private struct PairingScanner: View {
                 }.frame(maxWidth: .infinity, maxHeight: .infinity).background(PhoneTheme.canvas)
             }
         }
+        // 取消 where every sheet keeps it; the bottom holds the one thing to do besides scanning.
+        .safeAreaInset(edge: .top, spacing: 0) {
+            HStack {
+                Button("取消") { if !submitting { close() } }
+                    .buttonStyle(PhoneActionStyle(.quiet)).font(.body).tint(showingPreview ? .white : PhoneTheme.ink)
+                    .foregroundStyle(showingPreview ? Color.white : PhoneTheme.ink)
+                Spacer()
+            }.padding(.horizontal, PhoneSpace.page - 4).padding(.top, PhoneSpace.xs)
+        }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 12) { actions }
-                VStack(spacing: 12) { actions }
-            }.controlSize(.large).padding(16).frame(maxWidth: .infinity)
-                .background(showingPreview ? Color.black.opacity(0.8) : PhoneTheme.canvas)
+            PhoneBottomBar { paste }
+                .background((showingPreview ? Color.black.opacity(0.8) : PhoneTheme.canvas).ignoresSafeArea(edges: .bottom))
         }
         .background((showingPreview ? Color.black : PhoneTheme.canvas).ignoresSafeArea())
         .task(id: cameraReady) {
@@ -173,50 +197,56 @@ private struct PairingScanner: View {
         if let inputError { Text(inputError).font(.footnote) }
     }
 
-    private var cameraMessage: some View {
-        VStack(spacing: 12) {
+    /** One state at a time in the shared shape: a symbol, a title, a few words and at most one action. */
+    @ViewBuilder private var cameraMessage: some View {
+        VStack(spacing: PhoneSpace.m) {
             if case .unavailable = model.storeState {
-                statusTitle("无法打开安全存储")
-                Text("请返回 Latch 重试。").foregroundStyle(PhoneTheme.ink2)
+                PhoneStateView(title: "无法打开安全存储", detail: "返回 Latch 重试", symbol: "exclamationmark.triangle", fill: false, tone: .failure)
             } else if !cameraReady || camera == .checking || camera == .starting {
-                ProgressView().accessibilityHidden(true)
-                statusTitle(model.storeState == .opening ? "正在打开 Latch…" : Camera.checking.title)
+                PhoneStateView.loading(model.storeState == .opening ? "正在打开 Latch" : "正在准备相机", fill: false)
             } else {
-                statusTitle(camera.title)
                 switch camera {
                 case .denied:
-                    Text("在系统设置中允许 Latch 使用相机，然后返回扫码。")
-                    Button("打开设置") {
-                        if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
-                    }.buttonStyle(PhoneActionStyle(.primary))
+                    PhoneStateView(title: camera.title, detail: "在系统设置中允许使用相机", symbol: "camera",
+                        action: ("打开设置", { if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) } }), prominent: true, fill: false)
                 case .restricted:
-                    Text("请检查这台设备的相机访问限制。")
+                    PhoneStateView(title: camera.title, detail: "这台设备限制了相机访问", symbol: "hand.raised", fill: false)
                 case .unavailable, .failed:
-                    Button("重试扫码") { camera = cameraAvailability() }.buttonStyle(PhoneActionStyle(.primary))
-                case .checking, .starting, .scanning, .unsupported:
+                    PhoneStateView(title: camera.title, symbol: "exclamationmark.triangle",
+                        action: ("重试扫码", { camera = cameraAvailability() }), prominent: true, fill: false)
+                case .unsupported:
+                    PhoneStateView(title: camera.title, detail: "可以粘贴配对内容", symbol: "qrcode.viewfinder", fill: false)
+                case .checking, .starting, .scanning:
                     EmptyView()
                 }
-                Text("如果已复制二维码里的配对内容，可以用下方的「粘贴」。")
-                    .font(.footnote).foregroundStyle(PhoneTheme.ink2)
-                inputNotice
+                if let inputError {
+                    Label(inputError, systemImage: "exclamationmark.circle").font(.footnote).foregroundStyle(PhoneTheme.red)
+                        .multilineTextAlignment(.center).padding(.horizontal, PhoneSpace.l).frame(maxWidth: 460)
+                }
             }
-        }.multilineTextAlignment(.center).foregroundStyle(PhoneTheme.ink)
-            .padding(24).frame(maxWidth: 460).frame(maxWidth: .infinity)
+        }
+        .padding(.bottom, 40).frame(maxWidth: .infinity)
     }
 
-    private var actions: some View {
-        Group {
-            PasteButton(payloadType: String.self) { values in
-                if let value = values.first { _ = accept(value, pasted: true) }
-            }.labelStyle(.titleAndIcon).buttonBorderShape(.roundedRectangle(radius: 8))
-                .accessibilityHint("粘贴 Mac 上的 Latch App 配对内容")
-                .disabled(model.storeState != .ready)
-            Button("取消") { if !submitting { close() } }.buttonStyle(.bordered).buttonBorderShape(.roundedRectangle(radius: 8))
-        }.tint(showingPreview ? .white : PhoneTheme.ink)
+    /** 粘贴 is the system's control, sized by the system: it dims by itself while nothing pasteable is copied. */
+    private var paste: some View {
+        PasteButton(payloadType: String.self) { values in
+            if let value = values.first { _ = accept(value, pasted: true) }
+        }
+        .labelStyle(.titleAndIcon).buttonBorderShape(.capsule).controlSize(.large)
+        .tint(showingPreview ? .white : PhoneTheme.ink)
+        .frame(minHeight: 50)
+        .accessibilityHint("不扫码，改为粘贴 Mac 上的 Latch App 配对内容")
+        .disabled(model.storeState != .ready)
     }
 
     private func prepareCamera() async {
         camera = .checking
+        #if LATCH_SCREENS
+        // The simulator has no camera; these scenes stand in for a phone that refused or lost it.
+        if model.staged, ScreensStage.scene == "pairing-denied" { camera = .denied; return }
+        if model.staged, ScreensStage.scene == "pairing-unavailable" { camera = .unavailable; return }
+        #endif
         if DataScannerViewController.isSupported, AVCaptureDevice.authorizationStatus(for: .video) == .notDetermined {
             _ = await AVCaptureDevice.requestAccess(for: .video)
         }

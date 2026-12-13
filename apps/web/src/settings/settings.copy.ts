@@ -11,6 +11,7 @@ export const SETTINGS_COPY = defineCopy(
     removeTitle: (name: string) => `移除 ${name}？`,
     back: '返回',
     backTo: (name: string) => `返回${name}`,
+    onlyHere: '仅此设备',
   },
   {
     loading: 'Loading…',
@@ -21,5 +22,6 @@ export const SETTINGS_COPY = defineCopy(
     removeTitle: (name: string) => `Remove ${name}?`,
     back: 'Back',
     backTo: (name: string) => `Back to ${name}`,
+    onlyHere: 'This device only',
   },
 )

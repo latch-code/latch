@@ -191,12 +191,23 @@ public enum PhoneSessions {
         summary["teamOf"] = listed.object["teamOf"]
         return .object(summary)
     }
+    /** Two list readings that differ at most in `hostTime`, which every read of an unchanged list moves. */
+    public static func sameListing(_ left: NativeJSON, _ right: NativeJSON) -> Bool {
+        guard case let .object(a) = left, case let .object(b) = right else { return left == right }
+        guard a.count == b.count, (a["hostTime"] == nil) == (b["hostTime"] == nil) else { return false }
+        for (key, value) in a where key != "hostTime" { guard b[key] == value else { return false } }
+        return true
+    }
     /** A displayed body may update its existing list row without inventing a metadata revision or adding hidden rows. */
     public static func projectingCurrentSummary(snapshot: NativeJSON, detail: NativeJSON, sessionId: String?, cached: Bool) -> NativeJSON {
+        projectedCurrentSummary(snapshot: snapshot, detail: detail, sessionId: sessionId, cached: cached) ?? snapshot
+    }
+    /** The projection only when it changes the list; nil leaves the snapshot, and what is drawn from it, as it is. */
+    public static func projectedCurrentSummary(snapshot: NativeJSON, detail: NativeJSON, sessionId: String?, cached: Bool) -> NativeJSON? {
         let summary = currentSummary(snapshot: snapshot, detail: detail, sessionId: sessionId, cached: cached)
         guard let id = summary["id"].string,
               let index = snapshot["tasks"].array.firstIndex(where: { $0["id"].string?.utf8.elementsEqual(id.utf8) == true }),
-              snapshot["tasks"].array[index] != summary else { return snapshot }
+              snapshot["tasks"].array[index] != summary else { return nil }
         var fields = snapshot.object, tasks = snapshot["tasks"].array
         tasks[index] = summary; fields["tasks"] = .array(tasks)
         return .object(fields)
@@ -441,7 +452,8 @@ public enum PhoneSessions {
         }.max { (trim($0["path"].string ?? "").count) < (trim($1["path"].string ?? "").count) }
     }
     /**
-     * 等你处理 while something waits, then saved projects by their latest session, then conversations outside a project.
+     * 等你处理 while something waits, 置顶 (as the web: every pinned session, newest first), 运行中, then saved projects by their
+     * latest session, then conversations outside a project. A pinned session also stays at the head of its own shelf.
      * Archived sessions stay out; a search keeps every row in its own place.
      */
     public static func shelves(tasks: [NativeJSON], workspaces: [NativeJSON], teams: [NativeJSON]? = [], query: String = "",
@@ -457,6 +469,7 @@ public enum PhoneSessions {
             if let group = task["board"]["group"].string { return group == "running" }
             return ["running", "waiting-approval"].contains(task["status"].string ?? "")
         } : []
+        let pinned = needle.isEmpty ? listed.filter { $0["pinned"].bool } : []
         let shelved = waitingIds.union(working.compactMap { $0["id"].string })
         var order: [String] = [], grouped: [String: [NativeJSON]] = [:], labels: [String: String] = [:], other: [NativeJSON] = []
         for task in listed where !shelved.contains(task["id"].string ?? "") {
@@ -471,6 +484,7 @@ public enum PhoneSessions {
         let memberOrder = teams.map(PhoneTeamOrder.init)
         var result: [PhoneShelf] = []
         if !waiting.isEmpty { result.append(PhoneShelf(id: "waiting", label: "等你处理", tasks: pinnedFirst(waiting))) }
+        if !pinned.isEmpty { result.append(PhoneShelf(id: "pinned", label: "置顶", tasks: pinned)) }
         if !working.isEmpty { result.append(PhoneShelf(id: "running", label: "运行中", tasks: working)) }
         for id in order { result.append(PhoneShelf(id: "project:" + id, label: labels[id] ?? id, tasks: pinnedFirst(grouped[id] ?? []), order: memberOrder)) }
         if !other.isEmpty { result.append(PhoneShelf(id: "other", label: "对话", tasks: pinnedFirst(other), order: memberOrder)) }
@@ -498,3 +512,22 @@ public enum PhoneSessions {
         return .object(value)
     }
 }
+
+/**
+ * What VoiceOver says when the open session's state moves on its own: it waits for the person, it finished, or it
+ * failed. Nothing for the first state seen, a state that stays, a stop the person asked for, or a connection that
+ * dropped or came back; each delta of a reply is never spoken.
+ */
+public enum PhoneStatusSpeech {
+    public static func words(from previous: PhoneRowStatus?, to next: PhoneRowStatus) -> String? {
+        guard let previous, previous != next, previous != .frozen else { return nil }
+        let live: Bool = switch previous { case .running, .silent, .waiting: true; default: false }
+        switch next {
+        case .waiting: return "等你处理"
+        case .failed where live: return "运行失败"
+        case .read where live, .unknown where live: return "已完成"
+        default: return nil
+        }
+    }
+}
+

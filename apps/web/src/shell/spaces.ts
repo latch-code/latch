@@ -80,6 +80,25 @@ export function spaceMove({
   return { route: { entry: 'agents', ...(left?.kind === 'page' && left.myAgent ? { myAgent: left.myAgent } : {}) } }
 }
 
+/** The place switches: the segmented one, the tablet rail's buttons and the phone's tabs. */
+const SPACE_SWITCHES = '.space-switch, .space-buttons, .phone-tabs'
+const SPACE_CHECKED = '.space-switch [aria-checked="true"], .space-buttons [aria-pressed="true"], .phone-tabs [aria-current="page"]'
+
+/**
+ * Focus that stands on a place switch when the place changes: the switch it stood on may leave with the place, so once
+ * the other place is drawn, focus goes to the checked segment of the switch now in sight. Elsewhere focus stays put.
+ */
+export function keepSwitchFocus(before: Element | null): (() => void) | undefined {
+  if (!(before instanceof HTMLElement) || !before.closest(SPACE_SWITCHES)) return undefined
+  return () => {
+    if (document.activeElement !== before && document.activeElement !== document.body) return
+    const control = [...document.querySelectorAll<HTMLElement>(SPACE_CHECKED)].find(
+      element => element.checkVisibility({ visibilityProperty: true }) && !element.closest('[inert]'),
+    )
+    control?.focus({ preventScroll: true })
+  }
+}
+
 /** Whether the home was showing over the open session when this tab last drew Code; kept for the tab, per device. */
 const homeKey = (deviceId: string) => `latch.home.${location.origin}.${deviceId}`
 

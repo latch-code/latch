@@ -5,7 +5,9 @@ import {
   CUSTOM_AGENT_ID,
   GENERAL_AGENT_ID,
   HANDOFF_LIMITS,
+  TEAM_LIMITS,
   type AgentMention,
+  type GitHubItemRef,
   type TaskSummary,
   type consultationScope,
 } from '@latch-code/protocol'
@@ -16,7 +18,20 @@ export const LIST_AGENTS = 'list_personal_agents'
 export const CONSULT_AGENT = 'consult_personal_agent'
 export const LIST_CODE_PROJECTS = 'list_code_projects'
 export const START_CODE_SESSION = 'start_code_session'
+export const LIST_TEAM_PRESETS = 'list_team_presets'
+export const START_TEAM_PRESET = 'start_team_preset'
+export const CONTINUE_CODE_SESSION = 'continue_code_session'
 export const MAX_CODE_DISPATCHES_PER_TURN = 3
+
+export function isCodeDispatchTool(name: string): boolean {
+  return (
+    name === LIST_CODE_PROJECTS
+    || name === START_CODE_SESSION
+    || name === LIST_TEAM_PRESETS
+    || name === START_TEAM_PRESET
+    || name === CONTINUE_CODE_SESSION
+  )
+}
 export const CONSULT_TOOLS = [
   {
     name: LIST_AGENTS,
@@ -50,7 +65,7 @@ export const CODE_DISPATCH_TOOLS = [
   {
     name: START_CODE_SESSION,
     description:
-      'Start an isolated Code session (in its own Git worktree when supported) to investigate a bug, run tests, or write code changes, and link it in this chat so the person can open its editor, diff, terminal, browser, or PR review. Up to 3 code sessions may be started per user turn.',
+      "Start an isolated Code session (in its own Git worktree when supported) to investigate a bug, run tests, or write code changes, and link it in this chat so the person can open its editor, diff, terminal, browser, or PR review. Without harnessId it runs on the default Harness for new Code sessions on this computer, not this chat's. When it ends, its result comes back to this chat by itself. Up to 3 code sessions may be started per user turn.",
     parameters: {
       type: 'object',
       properties: {
@@ -64,7 +79,64 @@ export const CODE_DISPATCH_TOOLS = [
       required: ['projectId', 'requirements'],
       additionalProperties: false,
     },
-    title: '派出代码任务',
+    title: '派出代码会话',
+  },
+  {
+    name: LIST_TEAM_PRESETS,
+    description:
+      'List reusable Team Presets (团队编制) configured on this computer, including each role slot (@name, duty, Harness, thinking/speed, owned paths, dependencies). Call this before start_team_preset when the person asks to dispatch a team or use a saved preset.',
+    parameters: { type: 'object', properties: {}, additionalProperties: false },
+    title: '查看团队编制',
+  },
+  {
+    name: START_TEAM_PRESET,
+    description:
+      'Start a Lead Code session and dispatch a saved Team Preset (团队编制) in isolated Git worktrees for each active role. Pass goal for the overall team mission, and optionally tasks to give specific roles (@name or role id) tailored instructions or mark a role skipped. When all members finish and the Lead synthesizes their verified work, the final summary returns to this chat automatically.',
+    parameters: {
+      type: 'object',
+      properties: {
+        presetId: { type: 'string', maxLength: 80, description: 'Saved preset id (tpr_...) or exact preset name from list_team_presets.' },
+        projectId: { type: 'string', maxLength: 64 },
+        goal: { type: 'string', maxLength: TEAM_LIMITS.promptChars },
+        acceptance: { type: 'string', maxLength: TEAM_LIMITS.acceptanceChars },
+        leadHarnessId: { type: 'string', maxLength: 64 },
+        tasks: {
+          type: 'array',
+          maxItems: TEAM_LIMITS.members,
+          items: {
+            type: 'object',
+            properties: {
+              role: { type: 'string', maxLength: 64, description: 'Role id (rol_...) or role name (without @).' },
+              prompt: { type: 'string', maxLength: TEAM_LIMITS.promptChars },
+              skipped: { type: 'boolean' },
+            },
+            required: ['role'],
+            additionalProperties: false,
+          },
+        },
+        returnScope: { type: 'string', enum: ['none', 'summary', 'summary-and-evidence'] },
+      },
+      required: ['presetId', 'projectId', 'goal'],
+      additionalProperties: false,
+    },
+    title: '按编制派出团队',
+  },
+  {
+    name: CONTINUE_CODE_SESSION,
+    description:
+      'Send follow-up instructions to a settled Code session that this Agent previously dispatched, continuing in its existing worktree and returning the new turn result back to this chat automatically.',
+    parameters: {
+      type: 'object',
+      properties: {
+        sessionId: { type: 'string', maxLength: 128 },
+        requirements: { type: 'string', maxLength: 8000 },
+        decisions: { type: 'array', items: { type: 'string', maxLength: 1000 }, maxItems: 8 },
+        returnScope: { type: 'string', enum: ['none', 'summary', 'summary-and-evidence'] },
+      },
+      required: ['sessionId', 'requirements'],
+      additionalProperties: false,
+    },
+    title: '追问代码会话',
   },
 ] as const
 
@@ -93,15 +165,54 @@ export const startCodeSessionInput = z.strictObject({
   returnScope: z.enum(['none', 'summary', 'summary-and-evidence']).optional(),
 })
 
+export const startTeamPresetInput = z.strictObject({
+  presetId: z.string().trim().min(1).max(80).refine(plainLine),
+  projectId: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/u),
+  goal: z.string().trim().min(1).max(TEAM_LIMITS.promptChars).refine(plainLine),
+  acceptance: z.string().trim().min(1).max(TEAM_LIMITS.acceptanceChars).refine(plainLine).optional(),
+  leadHarnessId: z
+    .string()
+    .regex(/^[a-zA-Z0-9_-]{1,64}$/u)
+    .optional(),
+  tasks: z
+    .array(
+      z.strictObject({
+        role: z.string().trim().min(1).max(64).refine(plainLine),
+        prompt: z.string().trim().min(1).max(TEAM_LIMITS.promptChars).refine(plainLine).optional(),
+        skipped: z.boolean().optional(),
+      }),
+    )
+    .max(TEAM_LIMITS.members)
+    .optional(),
+  returnScope: z.enum(['none', 'summary', 'summary-and-evidence']).optional(),
+})
+
+export const continueCodeSessionInput = z.strictObject({
+  sessionId: z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/u),
+  requirements: z
+    .string()
+    .trim()
+    .min(1)
+    .max(8000)
+    .refine(value => Buffer.byteLength(value, 'utf8') <= HANDOFF_LIMITS.requirementsBytes)
+    .refine(plainLine),
+  decisions: z.array(z.string().trim().min(1).max(HANDOFF_LIMITS.decisionChars).refine(plainLine)).max(8).optional(),
+  returnScope: z.enum(['none', 'summary', 'summary-and-evidence']).optional(),
+})
+
 interface PersonPrompt {
   scope?: Exclude<ReturnType<typeof consultationScope>, 'off'>
   codeDispatch?: boolean
+  deviceScopeEpoch?: string
   owner: string
   requestId: string
   caller: DeviceCaller
+  /** The issue and pull request URLs in the person's own message: `github_read` reads these without asking. */
+  githubItems?: GitHubItemRef[]
 }
 
 type BoundPrompt = PersonPrompt & {
+  projectRead?: true
   agentsGrant: symbol
   externalGrant: symbol
   codeGrant: symbol
@@ -118,7 +229,7 @@ export class ConsultationTurns {
   private readonly receiverChanges = new Map<string, number>()
 
   prompt<T>(person: PersonPrompt | undefined, start: () => T): T {
-    if (!person || (!person.scope && !person.codeDispatch)) return this.input.run(undefined, start)
+    if (!person) return this.input.run(undefined, start)
     let granted = this.grants.get(person.owner)
     if (!granted) {
       granted = { agents: Symbol(), external: Symbol(), code: Symbol() }
@@ -166,6 +277,21 @@ export class ConsultationTurns {
     if (runId === undefined || this.runs.get(sessionId)?.runId === runId) this.runs.delete(sessionId)
   }
 
+  personForRun(sessionId: string, runId: string) {
+    const person = this.runs.get(sessionId)
+    return person?.runId === runId ? person : undefined
+  }
+
+  isPersonPrompt(owner: string, requestId: string): boolean {
+    const person = this.input.getStore()
+    return person?.owner === owner && person.requestId === requestId
+  }
+
+  allowProjectRead(owner: string, requestId: string): void {
+    const person = this.input.getStore()
+    if (person?.owner === owner && person.requestId === requestId) person.projectRead = true
+  }
+
   offeredTo(sessionId: string, runId: string): string | undefined {
     const turn = this.runs.get(sessionId)
     return turn?.runId === runId && turn.scope && turn.agentsGrant === this.grants.get(turn.owner)?.agents ? turn.owner : undefined
@@ -199,7 +325,7 @@ export class ConsultationTurns {
       requestId: person.requestId,
       takeSlot: () => {
         if (person.codeDispatches >= MAX_CODE_DISPATCHES_PER_TURN)
-          throw new AppError(429, 'agent-code-dispatch-limit', `每轮最多派出 ${MAX_CODE_DISPATCHES_PER_TURN} 个代码任务。`)
+          throw new AppError(429, 'agent-code-dispatch-limit', `每轮最多派出 ${MAX_CODE_DISPATCHES_PER_TURN} 个代码会话。`)
         return ++person.codeDispatches
       },
     }
@@ -274,4 +400,4 @@ export class ConsultationReplies {
 }
 
 export const consultDenied = () => new AppError(403, 'agent-consult-denied', '当前聊天、设备或 Agent 设置不允许主动协作。')
-export const codeDispatchDenied = () => new AppError(403, 'agent-code-dispatch-denied', '当前聊天、设备或 Agent 设置不允许派出代码任务。')
+export const codeDispatchDenied = () => new AppError(403, 'agent-code-dispatch-denied', '当前聊天、设备或 Agent 设置不允许派出代码会话。')

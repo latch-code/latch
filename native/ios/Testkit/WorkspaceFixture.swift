@@ -51,8 +51,86 @@ import LatchNativeCore
         do { _ = try await workspace.cachedDetail("none") }
         catch { cacheNeedsWindow = (error as? NativeFailure) == .expired }
         guard cacheNeedsWindow else { throw NativeFailure.identityMismatch }
+        if input["vaultAssetCheck"] as? Bool == true {
+            let lease = try await workspace.verify()
+            let secret = Data("LATCH-ASSET-SECRET-MARKER-987654321".utf8)
+            try await vault.storeAsset(secret, name: "thumb_etag1_960", lease: lease)
+            let roundTrip = try await vault.asset(name: "thumb_etag1_960", lease: lease) == secret
+            // Verify zero plaintext leakage on disk across every file in the vault directory.
+            let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+            var leakedPlaintext = false
+            for file in files {
+                if let raw = try? Data(contentsOf: file), raw.range(of: secret) != nil { leakedPlaintext = true }
+            }
+            let metadataIntact = (try? await vault.metadata(name: "device")) != nil
+            await workspace.invalidateContentWindow(lease)
+            var readRefused = false
+            do { _ = try await vault.asset(name: "thumb_etag1_960", lease: lease) }
+            catch { readRefused = (error as? NativeFailure) == .expired }
+            var writeRefused = false
+            do { try await vault.storeAsset(secret, name: "thumb_etag2_960", lease: lease) }
+            catch { writeRefused = (error as? NativeFailure) == .expired }
+            let lease2 = try await workspace.verify()
+            await vault.lock()
+            var lockedRefused = false
+            do { _ = try await vault.asset(name: "thumb_etag1_960", lease: lease2) }
+            catch { lockedRefused = (error as? NativeFailure) == .storageUnavailable }
+            return [
+                "roundTrip": roundTrip,
+                "leakedPlaintext": leakedPlaintext,
+                "metadataIntact": metadataIntact,
+                "readRefused": readRefused,
+                "writeRefused": writeRefused,
+                "lockedRefused": lockedRefused,
+            ]
+        }
+        if let session = input["conditionalDetailSession"] as? String {
+            let lease = try await workspace.verify()
+            _ = try await workspace.snapshot()
+            let prefetched = try await workspace.prefetchDetail(session)
+            let cachedAfterPrefetch = try await workspace.cachedDetail(session)
+            let cursorsUntouchedByPrefetch = (try? await workspace.storedCursors(vault)) == nil
+            let reading = try await workspace.beginBody(session)
+            let first = try await workspace.readBody(for: reading)
+            guard let receipt = reading.publication.apply(first, to: { _ in true }) else { throw NativeFailure.invalidRecord }
+            try await workspace.applied(receipt)
+            let second = try await workspace.readBody(for: reading)
+            var turns = PhoneTranscriptTurns()
+            turns.update(first.detail)
+            let gen1 = turns.settledGeneration
+            turns.update(second.detail)
+            let turnsReused = turns.settledGeneration == gen1 && !turns.turns.isEmpty
+            let chipMsg = NativeJSON.object(["attachments": .array([.object([
+                "id": .string("abcdefghijklmnopqrstuv"), "name": .string("shot.png"), "kind": .string("image"),
+                "mime": .string("image/png"), "size": .number(1024),
+                "sha256": .string("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"),
+            ])])])
+            let chipHashPrefix = PhoneAttachments.chips(chipMsg).first?.etagPrefix ?? ""
+            // Verify EncryptedVault asset cache exceeds old 160-file cap (raised to 512).
+            let sample = Data("img-thumb".utf8)
+            for i in 0..<180 {
+                try await vault.storeAsset(sample, name: "thumb-cap-\(i)", lease: lease)
+            }
+            let firstStillPresent = (try? await vault.asset(name: "thumb-cap-0", lease: lease)) == sample
+            let lastStillPresent = (try? await vault.asset(name: "thumb-cap-179", lease: lease)) == sample
+            await workspace.endBody(reading)
+            _ = await workspace.closeOpening()
+            return [
+                "prefetched": prefetched?["summary"]["id"].string == session,
+                "cachedAfterPrefetch": cachedAfterPrefetch?["summary"]["id"].string == session,
+                "cursorsUntouchedByPrefetch": cursorsUntouchedByPrefetch,
+                "sameMessageCount": first.detail["messages"].array.count == second.detail["messages"].array.count
+                    && !first.detail["messages"].array.isEmpty,
+                "turnsReused": turnsReused,
+                "chipHashPrefix": chipHashPrefix,
+                "vaultAssetCapacityOk": firstStillPresent && lastStillPresent,
+            ]
+        }
         if let markers = input["initialListMarkers"] as? String {
             return try await transports.exerciseInitialList(workspace, markers: URL(fileURLWithPath: markers, isDirectory: true))
+        }
+        if let session = input["sideQuestionSession"] as? String {
+            return try await sideQuestionFixture(workspace, session: session)
         }
         if let lead = input["mentionLead"] as? String {
             _ = try await workspace.verify()
@@ -161,6 +239,9 @@ import LatchNativeCore
         if let id = input["workChangesItem"] as? String, let memberItem = input["workMemberItem"] as? String, let session = input["workMember"] as? String {
             return try await workChangesFixture(workspace, item: id, memberItem: memberItem, session: session, denied: input["workChangesDenied"] as? Bool == true)
         }
+        if let standalone = input["boardLifecycleSession"] as? String {
+            return try await boardLifecycleFixture(workspace, standaloneSession: standalone)
+        }
         if let profile, let itemId = input["workCacheItem"] as? String {
             return try await transports.exerciseLockOpen(workspace, vault: vault, keys: keys, store: profile.store,
                 host: profile.host, directory: directory, vaultKey: vaultKey, itemId: itemId)
@@ -193,6 +274,15 @@ import LatchNativeCore
             await workspace.closeOpening(); await vault.lock()
             return ["unknown": unknown, "sameRequest": same, "createdId": id, "cleared": cleared]
         }
+        if input["bodyScript"] as? String == "transcript", let id = input["sessionId"] as? String {
+            return try await bodyTranscriptFixture(workspace, id: id)
+        }
+        if input["bodyScript"] as? String == "window", let id = input["sessionId"] as? String {
+            return try await bodyWindowFixture(workspace, id: id)
+        }
+        if input["bodyScript"] as? String == "shaped", let id = input["sessionId"] as? String, let reads = input["reads"] as? Int {
+            return try await bodyShapedFixture(workspace, id: id, reads: reads)
+        }
         if input["bodyScript"] as? String == "cadence", let id = input["sessionId"] as? String {
             return try await bodyCadenceFixture(workspace, id: id)
         }
@@ -216,6 +306,11 @@ import LatchNativeCore
         }
         if let mode = input["bodyScript"] as? String, ["scope", "scope-no-view"].contains(mode), let id = input["sessionId"] as? String {
             return try await bodyScopeFixture(workspace, vault: vault, lease: lease, keys: keys, id: id, mode: mode)
+        }
+        if let mode = input["bodyScript"] as? String, ["cursor-close", "cursor-scheduled"].contains(mode), let id = input["sessionId"] as? String {
+            return try await cursorCoalescingFixture(workspace, vault: vault, id: id, scheduled: mode == "cursor-scheduled") {
+                try EncryptedVault(directory: directory, key: vaultKey, binding: invitation.hostId)
+            }
         }
         if let mode = input["bodyScript"] as? String, let id = input["sessionId"] as? String {
             return try await bodyOrderingFixture(workspace, vault: vault, id: id, mode: mode)

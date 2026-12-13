@@ -1,16 +1,26 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { publishAppData, publishAppUpdated } from './appEvents.ts'
-import type { AppSnapshot, ChangeEvent, TaskDetail } from '@latch-code/protocol'
+import type { AppSnapshot, ChangeEvent, TaskDetail, TaskHistoryPage } from '@latch-code/protocol'
 import { api, ApiError, errorMessage, setAuthHooks } from './api.ts'
 import { browserRenewal, RenewalScheduler } from './credentials.ts'
 import type { EnrolledResult } from './enrollment.ts'
-import { connectEventStream, type EventStreamConnection } from './eventStream.ts'
+import { backoffDelay, connectEventStream, STREAM_STALE_MS, type EventStreamConnection } from './eventStream.ts'
 import { frameGate } from './frameGate.ts'
-import { connectionFailure, noticeOf, parseHostState, type ConnectionFailure, type HostNotice } from './hostState.ts'
+import { bodyOnlyChange, LiveDetail } from './liveDetail.ts'
+import { connectionFailure, noticeOf, parseHostState, refusesOnlySession, type ConnectionFailure, type HostNotice } from './hostState.ts'
 import { hostView } from './permissions.ts'
 import { observeHostTime } from './hostClock.ts'
-import { detailOwnsSummary, mergeTaskSnapshot, ProjectionGuard, type ProjectionTicket } from './projection.ts'
+import {
+  detailOwnsSummary,
+  mergeTaskSnapshot,
+  ProjectionGuard,
+  shareSnapshot,
+  type AheadTicket,
+  type ProjectionTicket,
+} from './projection.ts'
+import { mergeTaskActivity } from './task-list-activity.ts'
 import { TaskStreamProjection } from './taskStream.ts'
+import { announceOlderRows, holdsMessage, registerHistoryLoader, setHistoryLoad } from './sessionHistory.ts'
 import type { EnrollmentReason } from './securityCopy.ts'
 import { currentShell } from './shell.ts'
 import { readStorage } from './storageKeys.ts'
@@ -19,7 +29,10 @@ import { forgetStoredDrafts } from './sessionDrafts.ts'
 export type ConnectionStatus = 'connecting' | 'connected' | 'reconnecting' | 'offline'
 type SyncMode = 'list' | 'poll' | 'all'
 const SYNC_PRIORITY: Record<SyncMode, number> = { list: 0, poll: 1, all: 2 }
-const streamAuthority = (snapshot: AppSnapshot) =>
+function streamIsFresh(stream: EventStreamConnection | undefined): boolean {
+  return stream?.open === true && stream.lastActivityAt !== undefined && Date.now() - stream.lastActivityAt < STREAM_STALE_MS
+}
+export const snapshotAuthority = (snapshot: AppSnapshot) =>
   JSON.stringify([
     snapshot.instanceId,
     snapshot.host?.hostId,
@@ -44,9 +57,44 @@ export interface AuthState {
 export const missingMeansDeleted = (snapshot: Pick<AppSnapshot, 'tasksComplete'>): boolean => snapshot.tasksComplete === true
 export const isMissingTask = (cause: unknown) => cause instanceof ApiError && cause.status === 404 && cause.code === 'task-not-found'
 
-async function readTaskDetail(id: string, signal: AbortSignal): Promise<TaskDetail | null> {
+async function readTaskDetail(
+  id: string,
+  signal: AbortSignal,
+  conditional?: { detail: TaskDetail; etag: string },
+): Promise<{ detail: TaskDetail; etag?: string } | null> {
   try {
-    return await api<TaskDetail>(`tasks/${encodeURIComponent(id)}`, { signal })
+    let meta: { status: number; headers: Headers } | undefined
+    const data = await api<TaskDetail | undefined>(`tasks/${encodeURIComponent(id)}?history=tail`, {
+      signal,
+      ...(conditional ? { ifNoneMatch: conditional.etag, allowNotModified: true } : {}),
+      onMeta: value => {
+        meta = value
+      },
+    })
+    const etag = meta?.headers.get('etag') ?? undefined
+    if (meta?.status === 304) {
+      const headerInstance = meta.headers.get('x-latch-instance')
+      const rawRevision = meta.headers.get('x-latch-revision')
+      const headerRevision = rawRevision !== null && /^\d+$/u.test(rawRevision) ? Number(rawRevision) : NaN
+      if (
+        conditional
+        && headerInstance
+        && headerInstance === conditional.detail.sync?.instanceId
+        && Number.isSafeInteger(headerRevision)
+        && headerRevision >= 0
+      ) {
+        return {
+          detail: {
+            ...conditional.detail,
+            sync: { ...conditional.detail.sync, instanceId: headerInstance, revision: headerRevision },
+          },
+          etag: etag ?? conditional.etag,
+        }
+      }
+      return await readTaskDetail(id, signal)
+    }
+    if (data === undefined) return null
+    return { detail: data, ...(etag ? { etag } : {}) }
   } catch (cause) {
     if (isMissingTask(cause)) return null
     throw cause
@@ -67,7 +115,7 @@ export function authStateFor(error: ApiError, renewalFailure: EnrollmentReason |
   return { reason: ENROLLMENT_CODES.has(error.code) ? (error.code as EnrollmentReason) : 'unauthorized' }
 }
 
-/** How often, at most, text-only frames redraw the session list (its times are all they change there). */
+/** How often, at most, text-only frames redraw the page around the transcript (the list's times, the head's clocks). */
 const BODY_LIST_PACE_MS = 1000
 
 /**
@@ -82,8 +130,26 @@ export function useHarness(startAtHome = false) {
   const [auth, setAuth] = useState<AuthState | null>(null)
   const [pageError, setPageError] = useState<{ cause: unknown } | null>(null)
   const [failure, setFailure] = useState<ConnectionFailure | null>(null)
+  /** The Host refused or failed one session's read while answering the rest: shown at that session, not as the connection. */
+  const [sessionRefusal, setSessionRefusal] = useState<{ sessionId: string; cause: unknown } | null>(null)
+  const settleSessionRead = useCallback((sessionId: string) => {
+    setSessionRefusal(refusal => (refusal?.sessionId === sessionId ? null : refusal))
+  }, [])
   const [loading, setLoading] = useState(true)
-  const [connection, setConnection] = useState<ConnectionStatus>('connecting')
+  const [connection, setConnectionState] = useState<ConnectionStatus>('connecting')
+  const connectionRef = useRef<ConnectionStatus>('connecting')
+  const setConnection = useCallback((next: ConnectionStatus) => {
+    connectionRef.current = next
+    setConnectionState(next)
+  }, [])
+  /** Local Electron windows talk to this Mac's Host over host.sock and do not depend on OS network interfaces. */
+  const isLocalShell = () => {
+    const shell = currentShell()
+    return shell != null && shell.remote !== true
+  }
+  const isOnline = () => isLocalShell() || navigator.onLine
+  const lastHostStatusRef = useRef<string | undefined>(undefined)
+  const workspaceActiveRef = useRef(true)
   /** The Host said it is stopping or the computer is going to sleep; cleared once the Host answers again. */
   const [hostNotice, setHostNotice] = useState<HostNotice | null>(null)
   const noticeRef = useRef<HostNotice | null>(null)
@@ -101,7 +167,16 @@ export function useHarness(startAtHome = false) {
   const [refreshHints, setRefreshHints] = useState(0)
   const guard = useRef(new ProjectionGuard())
   const latestSnapshot = useRef<AppSnapshot | null>(null)
+  /** An accepted HTTP listing; the selected slice can add rows to the published snapshot. */
+  const listedTaskIds = useRef<ReadonlySet<string> | null>(null)
   const latestDetail = useRef(EMPTY_DETAIL)
+  /** The one read of older history under way, for the session it was asked for. */
+  const olderRead = useRef<{ ticket: ProjectionTicket; controller: AbortController; promise: Promise<boolean> } | null>(null)
+  const cancelOlderRead = useCallback((sessionId: string | null) => {
+    olderRead.current?.controller.abort()
+    olderRead.current = null
+    setHistoryLoad({ sessionId, loading: false, failed: false })
+  }, [])
   const restoredDevice = useRef<string | null>(null)
   const skipInitialSelection = useRef(startAtHome)
   const alive = useRef(true)
@@ -113,6 +188,14 @@ export function useHarness(startAtHome = false) {
   const pendingResync = useRef(false)
   const request = useRef<AbortController | null>(null)
   const readSelection = useRef<ProjectionTicket | null>(null)
+  /** In-flight prefetch adopted by `select(id)` so pointerdown/hover clicks reuse the same HTTP request instead of restarting it. */
+  const adoptedAhead = useRef<{
+    ticket: ProjectionTicket
+    controller: AbortController
+    promise: Promise<{ detail: TaskDetail; etag?: string } | null>
+  } | null>(null)
+  /** Fresh detail returned inline with `POST /tasks` or `POST /tasks/:id/prompt`; cleared on any global refresh or re-select. */
+  const seededDetail = useRef<{ sessionId: string; instanceId: string; revision: number } | null>(null)
   const selectionSync = useRef<{ ticket: ProjectionTicket; done: Promise<boolean> } | null>(null)
   const detailRequest = useRef<AbortController | null>(null)
   const globalInvalidations = useRef(0)
@@ -121,6 +204,7 @@ export function useHarness(startAtHome = false) {
     ticket: ProjectionTicket
     clear: () => void
     ready: () => boolean
+    confirmRead: () => () => void
   } | null>(null)
   /** Renews and then reloads state; set once synchronize exists. */
   const retryRenewal = useRef<() => void>(() => {})
@@ -136,37 +220,89 @@ export function useHarness(startAtHome = false) {
   )
   const signedOut = useRef(false)
   const lastSyncFailure = useRef<unknown>(null)
+  const syncRetryTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const syncRetryAttempt = useRef(0)
+  const clearSyncRetry = useCallback(() => {
+    if (syncRetryTimer.current !== null) {
+      clearTimeout(syncRetryTimer.current)
+      syncRetryTimer.current = null
+    }
+  }, [])
 
-  const publishDetail = useCallback((next: TaskDetail | null, cached = false) => {
-    latestDetail.current = next === null ? EMPTY_DETAIL : { detail: next, cached }
+  /** The newest accepted detail for the transcript: set with every publication, and with every drawn text-only frame. */
+  const [liveDetail] = useState(() => new LiveDetail())
+  /** The detail last handed to the root state, and the one its last render committed. */
+  const rootDetail = useRef(EMPTY_DETAIL)
+  const committedDetail = useRef(EMPTY_DETAIL)
+  useLayoutEffect(() => {
+    committedDetail.current = detailView
+  }, [detailView])
+  const drawRoot = useCallback(() => {
+    rootDetail.current = latestDetail.current
     setDetailView(latestDetail.current)
   }, [])
+  const publishDetail = useCallback(
+    (next: TaskDetail | null, cached = false) => {
+      if (!next) cancelOlderRead(guard.current.sessionId)
+      const previous = latestDetail.current.detail
+      // Rows can be added above the reader or trimmed by a refresh. Capture the visible row before either commit.
+      if (next && previous?.summary.id === next.summary.id) {
+        const change = (next.history?.start ?? 0) - (previous.history?.start ?? 0)
+        if (change !== 0) announceOlderRows(next.summary.id, change > 0)
+      }
+      latestDetail.current = next === null ? EMPTY_DETAIL : { detail: next, cached }
+      // Quietly: the transcript takes it with the root's render, never before it, so it cannot show a body with a stale history.
+      liveDetail.set(next, false)
+      drawRoot()
+    },
+    [liveDetail, drawRoot, cancelOlderRead],
+  )
   const publishSnapshot = useCallback((next: AppSnapshot | null, resync: boolean) => {
-    latestSnapshot.current = next
-    setSnapshot(next)
+    const shared = next === null ? null : shareSnapshot(latestSnapshot.current, next)
+    latestSnapshot.current = shared
+    setSnapshot(shared)
     if (resync) setResyncs(count => count + 1)
   }, [])
   /**
    * A frame in which only the reply's text grew is accepted at once and drawn at most once per animation frame: several
    * that arrive within one frame draw as the last of them, and a hidden page draws none until it is shown again. What is
-   * drawn is always the newest accepted state, so a drawing can never bring an older one back. Such a frame changes the
-   * session's entry in the list only in its times, so the list's copy is drawn at most once a second while they come.
-   * Every other frame (a status, a tool, an approval, a settled turn) is published at once, list and all: notices and
-   * counts depend on it while hidden.
+   * drawn is always the newest accepted state, so a drawing can never bring an older one back. Such a frame changes
+   * nothing but the transcript's text and some times, so only the transcript draws it (`LiveDetail`); the rest of the page
+   * (the list's times, the head) takes the newest state at most once a second while they come. A reply or thinking that
+   * starts, or a root render still on its way, goes to the root at once. Every other frame (a status, a tool, an approval,
+   * a settled turn) is published at once, list and all: notices and counts depend on it while hidden.
    */
-  const listTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const [drawBody] = useState(() =>
-    frameGate(() => {
-      if (!alive.current) return
-      setDetailView(latestDetail.current)
-      if (listTimer.current !== null) return
+  const paceTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const pacedBehind = useRef(false)
+  const [drawBody] = useState(() => {
+    const drawAll = () => {
+      pacedBehind.current = false
+      drawRoot()
       setSnapshot(latestSnapshot.current)
-      listTimer.current = setTimeout(() => {
-        listTimer.current = null
-        if (alive.current) setSnapshot(latestSnapshot.current)
+      paceTimer.current = setTimeout(() => {
+        paceTimer.current = null
+        if (alive.current && pacedBehind.current) drawAll()
       }, BODY_LIST_PACE_MS)
-    }),
-  )
+    }
+    return frameGate(() => {
+      if (!alive.current) return
+      const next = latestDetail.current
+      const root = rootDetail.current
+      const transcriptOnly =
+        paceTimer.current !== null
+        && root === committedDetail.current
+        && root.detail !== null
+        && next.detail !== null
+        && root.cached === next.cached
+        && bodyOnlyChange(root.detail, next.detail)
+      liveDetail.set(next.detail, transcriptOnly)
+      if (paceTimer.current === null) drawAll()
+      else {
+        pacedBehind.current = true
+        if (!transcriptOnly) drawRoot()
+      }
+    })
+  })
   const publishBody = useCallback(
     (next: TaskDetail, merged: AppSnapshot | null) => {
       latestDetail.current = { detail: next, cached: false }
@@ -201,19 +337,24 @@ export function useHarness(startAtHome = false) {
     (state: AuthState) => {
       // A retry left over from before must not replace the reason shown on the enrollment page.
       signedOut.current = true
+      clearSyncRetry()
+      syncRetryAttempt.current = 0
       // Signed out, removed or no longer accepted: what this origin's devices were writing goes now.
       forgetStoredDrafts(location.origin)
       renewal.stop()
       setAuth(state)
+      setSessionRefusal(null)
+      listedTaskIds.current = null
       publishSnapshot(null, true)
       publishDetail(null)
       restoredDevice.current = null
       guard.current.invalidate()
+      seededDetail.current = null
       guard.current.bind(null)
       guard.current.select(null)
       setSelectedId(null)
     },
-    [publishDetail, publishSnapshot, renewal],
+    [clearSyncRetry, publishDetail, publishSnapshot, renewal],
   )
 
   /**
@@ -226,7 +367,11 @@ export function useHarness(startAtHome = false) {
     const current = latestSnapshot.current
     const host = current ? hostView(current) : undefined
     if (current && !host) return false
-    return renewal.renew(host ? { hostId: host.hostId, deviceId: current!.device.id } : {})
+    const renewed = await renewal.renew(host ? { hostId: host.hostId, deviceId: current!.device.id } : {})
+    if (renewed && activeStream.current?.stream.open === true) {
+      activeStream.current.stream.reconnect({ force: true })
+    }
+    return renewed
   }, [renewal])
 
   /** `resync`: the request re-establishes state (first load, reconnect) rather than following a change. */
@@ -238,44 +383,75 @@ export function useHarness(startAtHome = false) {
       const sync = async () => {
         let synchronized = false
         while (pending.current && alive.current) {
+          clearSyncRetry()
           const pass = ++syncPass.current
           const invalidationsAtStart = globalInvalidations.current
-          const currentMode = pending.current
+          // A list read may have been queued while the previous pass was still healthy.
+          const currentMode = pending.current === 'list' && connectionRef.current !== 'connected' ? 'all' : pending.current
+          if (currentMode !== 'list') synchronized = false
           const currentResync = pendingResync.current
           pending.current = null
           pendingResync.current = false
           const ticket = guard.current.capture()
+          let readTicket = ticket
+          const confirmRead = activeStream.current?.confirmRead()
+          const finishSync = () => {
+            synchronized = true
+            syncRetryAttempt.current = 0
+            lastSyncFailure.current = null
+            setPageError(null)
+            setFailure(null)
+            confirmRead?.()
+          }
           const controller = new AbortController()
           request.current = controller
+          let listingSucceeded = false
+          let detailSession: string | null = null
           try {
             // Overlap a listed session's read with the listing. Only the fresh listing can authorize publication.
             const prefetch = readSelection.current
             readSelection.current = null
+            const adopted = adoptedAhead.current
+            adoptedAhead.current = null
+            let earlyDetail: Promise<{ detail: TaskDetail; etag?: string } | null> | undefined
+            if (prefetch && ticket.sessionId !== null && guard.current.current(prefetch) && !currentResync) {
+              if (adopted && adopted.ticket === prefetch) {
+                // A newer selection or invalidation must release this pass even while it awaits the adopted read.
+                controller.signal.addEventListener('abort', () => adopted.controller.abort(), { once: true })
+                earlyDetail = adopted.promise.catch(() => null)
+              } else {
+                adopted?.controller.abort()
+                earlyDetail = readTaskDetail(ticket.sessionId, controller.signal, guard.current.conditionalOf(ticket.sessionId)).catch(
+                  () => null,
+                )
+              }
+            } else {
+              adopted?.controller.abort()
+            }
             const listing = api<AppSnapshot>('snapshot', { signal: controller.signal })
-            const earlyDetail =
-              prefetch && ticket.sessionId !== null && guard.current.current(prefetch) && !currentResync
-                ? readTaskDetail(ticket.sessionId, controller.signal).catch(() => null)
-                : undefined
             const next = await listing
+            listingSucceeded = true
             observeHostTime(next.hostTime)
-            if (!alive.current || !guard.current.current(ticket)) continue
+            if (!alive.current || controller.signal.aborted || !guard.current.current(ticket)) continue
+            listedTaskIds.current = next.tasksComplete === true ? new Set(next.tasks.map(task => task.id)) : null
             const previous = latestSnapshot.current
-            const sameAuthority = previous !== null && streamAuthority(previous) === streamAuthority(next)
+            const sameAuthority = previous !== null && snapshotAuthority(previous) === snapshotAuthority(next)
             const recovering = lastSyncFailure.current !== null
             guard.current.bind(next.instanceId)
             if (previous && !sameAuthority) {
               // Revoke the old reader/shadow before React commits the new permission projection and runs effect cleanup.
               guard.current.invalidate()
+              seededDetail.current = null
               activeStream.current?.clear()
               activeStream.current?.stream.close()
               publishDetail(null)
             }
             signedOut.current = false
             setAuth(null)
-            setPageError(null)
-            setFailure(null)
+            // A successful listing proves reachability; a failed sync clears only after its selected detail is settled.
+            if (recovering) setFailure({ kind: 'sync-failed' })
+            if (noticeRef.current !== null) publishNotice(null)
             renewal.failure = null
-            lastSyncFailure.current = null
             if (restoredDevice.current !== next.device.id) {
               guard.current.invalidate()
               restoredDevice.current = next.device.id
@@ -309,41 +485,80 @@ export function useHarness(startAtHome = false) {
             if (currentMode === 'list' && id !== null && !listed) pending.current = 'all'
             if (currentMode !== 'list') {
               const detailTicket = guard.current.capture()
+              readTicket = detailTicket
               const { cached, detail } = latestDetail.current
               const tracked = activeStream.current
-              // A periodic listing may confirm exactly the already-accepted revision. Fetching that detail again would
-              // parse its full history only for the version gate to reject it.
-              const unchanged =
-                currentMode === 'poll'
+              const seeded = seededDetail.current
+              const seededCurrent =
+                seeded !== null
                 && !currentResync
                 && !recovering
                 && earlyDetail === undefined
                 && sameAuthority
-                && tracked?.ready() === true
-                && navigator.onLine
-                && guard.current.current(tracked.ticket)
                 && listed
-                && previous.tasksComplete === true
-                && next.tasksComplete === true
+                && invalidationsAtStart === globalInvalidations.current
                 && next.revision !== undefined
-                && previous.revision === next.revision
                 && !cached
                 && detail?.summary.id === id
+                && seeded.sessionId === id
+                && seeded.instanceId === next.instanceId
                 && detail.sync?.instanceId === next.instanceId
-                && detail.sync.revision === next.revision
+                && detail.sync.revision >= next.revision
+              // A periodic listing may confirm exactly the already-accepted revision, and a freshly seeded inline detail
+              // already holds the state for that revision (cleared on any global refresh).
+              const unchanged =
+                seededCurrent
+                || (currentMode === 'poll'
+                  && !currentResync
+                  && !recovering
+                  && earlyDetail === undefined
+                  && sameAuthority
+                  && tracked?.ready() === true
+                  && isOnline()
+                  && guard.current.current(tracked.ticket)
+                  && listed
+                  && previous.tasksComplete === true
+                  && next.tasksComplete === true
+                  && next.revision !== undefined
+                  && previous.revision === next.revision
+                  && !cached
+                  && detail?.summary.id === id
+                  && detail.sync?.instanceId === next.instanceId
+                  && detail.sync.revision === next.revision)
+              if (seeded && seeded.sessionId === id) seededDetail.current = null
               if (detailTicket.sessionId !== null && !unchanged) {
                 // The queued full sync will read this detail after rechecking that the device can still see it.
                 if (invalidationsAtStart !== globalInvalidations.current) continue
                 detailRequest.current = controller
                 const early = earlyDetail && guard.current.current(ticket) ? await earlyDetail : null
                 if (controller.signal.aborted || !guard.current.current(detailTicket)) continue
+                const earlyUsable =
+                  early !== null
+                  && sameAuthority
+                  && listed
+                  && early.detail.summary.id === detailTicket.sessionId
+                  && early.detail.sync?.instanceId === next.instanceId
+                if (earlyUsable && !detailOwnsSummary(next, early.detail)) {
+                  if (early.etag) guard.current.rememberEtag(detailTicket.sessionId, early.etag)
+                  // Show the authorized parallel read immediately as warm state while revalidating via 304/200.
+                  if (latestDetail.current.detail?.summary.id !== detailTicket.sessionId) {
+                    const shown = guard.current.admit(detailTicket, early.detail)
+                    if (shown) publishDetail(shown, true)
+                  }
+                }
+                const conditional = sameAuthority
+                  ? earlyUsable && early.etag
+                    ? { detail: early.detail, etag: early.etag }
+                    : guard.current.conditionalOf(detailTicket.sessionId)
+                  : undefined
                 // Older Hosts, an earlier revision, a missing task, or changed authority need a read after the listing.
-                let nextDetail: TaskDetail | null
+                let nextRead: { detail: TaskDetail; etag?: string } | null
+                detailSession = detailTicket.sessionId
                 try {
-                  nextDetail =
-                    early && detailOwnsSummary(next, early) && listed
+                  nextRead =
+                    early && detailOwnsSummary(next, early.detail) && listed
                       ? early
-                      : await readTaskDetail(detailTicket.sessionId, controller.signal)
+                      : await readTaskDetail(detailTicket.sessionId, controller.signal, conditional)
                 } catch (cause) {
                   if (holdForDetail && alive.current && guard.current.current(detailTicket))
                     publishSnapshot(
@@ -353,6 +568,10 @@ export function useHarness(startAtHome = false) {
                   throw cause
                 }
                 if (!alive.current || !guard.current.current(detailTicket)) continue
+                settleSessionRead(detailTicket.sessionId)
+                const nextDetail = nextRead?.detail ?? null
+                let shownRead: TaskDetail | undefined
+                if (nextRead?.etag) guard.current.rememberEtag(detailTicket.sessionId, nextRead.etag)
                 // Missing while a Harness is off, starting or failed to list is not a deletion: only a whole listing
                 // proves the session is gone. Until then it stays selected with what was last read.
                 if (nextDetail === null) {
@@ -366,24 +585,47 @@ export function useHarness(startAtHome = false) {
                     guard.current.select(null)
                     publishRemoval(detailTicket.sessionId, true)
                   }
-                } else if (guard.current.accept(detailTicket, nextDetail)) {
-                  publishDetail(nextDetail)
+                } else if ((shownRead = guard.current.admit(detailTicket, nextDetail))) {
+                  publishDetail(shownRead)
                   setConfirmedDetailRead({ sessionId: detailTicket.sessionId, pass })
-                  publishSnapshot(mergeTaskSnapshot(holdForDetail ? next : (latestSnapshot.current ?? next), nextDetail), currentResync)
-                } else if (holdForDetail) {
-                  publishSnapshot(mergeTaskSnapshot(next, latestDetail.current.cached ? null : latestDetail.current.detail), currentResync)
+                  publishSnapshot(mergeTaskSnapshot(holdForDetail ? next : (latestSnapshot.current ?? next), shownRead), currentResync)
+                } else {
+                  // Authoritative HTTP/304 confirmed an equal-revision warm cached detail: clear `cached` so 30s polls
+                  // use the `unchanged` fast path instead of re-fetching forever.
+                  if (
+                    latestDetail.current.cached
+                    && latestDetail.current.detail?.summary.id === detailTicket.sessionId
+                    && latestDetail.current.detail.sync?.instanceId === nextDetail.sync?.instanceId
+                    && (latestDetail.current.detail.sync?.revision ?? -1) >= (nextDetail.sync?.revision ?? -1)
+                  ) {
+                    publishDetail(latestDetail.current.detail, false)
+                    setConfirmedDetailRead({ sessionId: detailTicket.sessionId, pass })
+                  }
+                  if (holdForDetail)
+                    publishSnapshot(
+                      mergeTaskSnapshot(next, latestDetail.current.cached ? null : latestDetail.current.detail),
+                      currentResync,
+                    )
                 }
               } else {
                 if (holdForDetail)
                   publishSnapshot(mergeTaskSnapshot(next, latestDetail.current.cached ? null : latestDetail.current.detail), currentResync)
                 if (detailTicket.sessionId === null) publishDetail(null)
+                else if (unchanged) {
+                  setConfirmedDetailRead({ sessionId: detailTicket.sessionId, pass })
+                  settleSessionRead(detailTicket.sessionId)
+                }
               }
-              synchronized = true
-              const active = activeStream.current
-              if (active && guard.current.current(active.ticket) && active.stream.open && navigator.onLine) setConnection('connected')
+              finishSync()
             }
           } catch (cause) {
-            if (!alive.current || controller.signal.aborted) continue
+            if (!alive.current || controller.signal.aborted || !guard.current.current(readTicket)) continue
+            if (detailSession !== null && refusesOnlySession(cause, listingSucceeded)) {
+              // The Host answered this pass: the connection holds, and the session says why.
+              setSessionRefusal({ sessionId: detailSession, cause })
+              finishSync()
+              continue
+            }
             synchronized = false
             lastSyncFailure.current = cause
             const renewalPending = cause instanceof ApiError && cause.code === 'renewal-required' && renewal.failure === null
@@ -391,8 +633,29 @@ export function useHarness(startAtHome = false) {
             else {
               // Includes a renewal that failed for a transient reason: retry with the connection, not re-enrollment.
               setPageError({ cause })
-              setFailure(connectionFailure(cause))
-              setConnection(navigator.onLine ? 'reconnecting' : 'offline')
+              const active = activeStream.current
+              const hostAnswered =
+                listingSucceeded || (active !== null && guard.current.current(active.ticket) && streamIsFresh(active.stream))
+              setFailure(connectionFailure(cause, hostAnswered))
+              setConnection(isOnline() ? 'reconnecting' : 'offline')
+              // Retry with bounded backoff when no closed SSE reconnect loop is already driving recovery:
+              // during initial load (before a stream exists) or after a transient read error while SSE stays open.
+              if (
+                isOnline()
+                && noticeRef.current === null
+                && !signedOut.current
+                && (latestSnapshot.current === null || activeStream.current?.stream.open === true)
+              ) {
+                clearSyncRetry()
+                syncRetryTimer.current = setTimeout(
+                  () => {
+                    syncRetryTimer.current = null
+                    if (!alive.current || signedOut.current || !isOnline() || noticeRef.current !== null) return
+                    if (latestSnapshot.current === null || activeStream.current?.stream.open === true) void synchronize('all', true)
+                  },
+                  backoffDelay(syncRetryAttempt.current++),
+                )
+              }
             }
           } finally {
             controller.abort() // Also cancel an unused prefetched detail if the listing failed or removed the selection.
@@ -408,17 +671,39 @@ export function useHarness(startAtHome = false) {
       })
       return running.current
     },
-    [publishDetail, publishRemoval, publishSnapshot, signOut, renewal, storeSelection],
+    [
+      clearSyncRetry,
+      publishDetail,
+      publishNotice,
+      publishRemoval,
+      publishSnapshot,
+      setConnection,
+      signOut,
+      renewal,
+      storeSelection,
+      settleSessionRead,
+    ],
   )
 
   /** Reloads state after something this page did, as a change it follows. */
   const refresh = useCallback(async (): Promise<void> => {
     await synchronize('all')
   }, [synchronize])
-  /** Reloads state when the person asks to sync the latest state: a resynchronization. */
-  const resync = useCallback(async (): Promise<void> => {
-    await synchronize('all', true)
+  /** Waits for the sync already started by `select` (or runs one if none is running) without queuing a second pass. */
+  const waitSync = useCallback(async (): Promise<void> => {
+    if (running.current) await running.current
+    else await synchronize('all')
   }, [synchronize])
+  /** Retry a failed read on a healthy stream; a stalled connection also needs a new reader. */
+  const resync = useCallback(async (): Promise<void> => {
+    clearSyncRetry()
+    syncRetryAttempt.current = 0
+    request.current?.abort()
+    const active = activeStream.current
+    if (active && (lastSyncFailure.current === null || !guard.current.current(active.ticket) || !streamIsFresh(active.stream)))
+      active.stream.reconnect({ force: true })
+    await synchronize('all', true)
+  }, [clearSyncRetry, synchronize])
   // A cause that needs re-enrollment is acted on by the snapshot, which then signs out.
   useEffect(() => {
     retryRenewal.current = () => {
@@ -443,23 +728,202 @@ export function useHarness(startAtHome = false) {
       },
     }
   }, [synchronize, signOut])
+  /**
+   * Reads the whole turns just before what the open session shows and puts them in front (docs/STREAMING.md#分段读取历史).
+   * One read at a time; a failure keeps every row held and the next ask reads again. A cursor the Host no longer knows
+   * means the history changed: the session is read again from its newest page. A page that a change after it was read
+   * covers is read again, at most twice.
+   */
+  const loadOlder = useCallback(
+    (sessionId: string, attempt = 0, publish = true): Promise<boolean> => {
+      const ticket = guard.current.capture()
+      const history = guard.current.shown(ticket)?.history
+      if (ticket.sessionId !== sessionId || !history?.hasOlder || history.cursor === undefined) return Promise.resolve(false)
+      const running = olderRead.current
+      if (running && guard.current.current(running.ticket)) return running.promise
+      const controller = new AbortController()
+      const cursor = history.cursor
+      setHistoryLoad({ sessionId, loading: true, failed: false })
+      const promise = api<TaskHistoryPage>(`tasks/${encodeURIComponent(sessionId)}/history?before=${encodeURIComponent(cursor)}`, {
+        signal: controller.signal,
+      })
+        .then(page => {
+          if (!alive.current || !guard.current.current(ticket)) return false
+          const shown = guard.current.prepend(ticket, page)
+          if (shown === 'stale' && attempt < 2) {
+            olderRead.current = null
+            return loadOlder(sessionId, attempt + 1, publish)
+          }
+          if (shown && shown !== 'stale') {
+            // A reader of every page shows them once, when the last is in (`loadUntil`).
+            if (publish) publishDetail(shown, latestDetail.current.cached)
+            setHistoryLoad({ sessionId, loading: false, failed: false })
+            return true
+          }
+          // What is shown moved on while the page was read (it now starts elsewhere): asking again reads the right one.
+          const moved = guard.current.shown(ticket)?.history?.cursor !== cursor
+          setHistoryLoad({ sessionId, loading: false, failed: !moved })
+          return moved
+        })
+        .catch(async (cause: unknown) => {
+          if (!alive.current || !guard.current.current(ticket)) return false
+          let moved = false
+          if (cause instanceof ApiError && cause.status === 409 && cause.code === 'history-cursor-stale') {
+            // Keep this cursor's read pending until the Host has supplied its replacement.
+            guard.current.distrustHistory()
+            const refreshed = await synchronize('all', true)
+            if (!alive.current || !guard.current.current(ticket)) return false
+            const shown = guard.current.shown(ticket)
+            moved = refreshed && shown !== undefined && shown.history?.cursor !== cursor
+          }
+          setHistoryLoad({ sessionId, loading: false, failed: !moved })
+          return moved
+        })
+        .finally(() => {
+          if (olderRead.current?.controller !== controller) return
+          olderRead.current = null
+          // A permission refresh can invalidate this reader while leaving the same session selected.
+          if (alive.current && !guard.current.current(ticket) && guard.current.sessionId === sessionId)
+            setHistoryLoad({ sessionId, loading: false, failed: false })
+        })
+      olderRead.current = { ticket, controller, promise }
+      return promise
+    },
+    [publishDetail, synchronize],
+  )
+  /**
+   * Older pages until `until` (a message ID) is held, or all of them for `'all'`. The pages go in one after another and
+   * the page shows them once, when the reading stops: a find or a print over a long session lays the transcript out
+   * once rather than once per page.
+   */
+  const loadUntil = useCallback(
+    async (sessionId: string, until: string): Promise<boolean> => {
+      const ticket = guard.current.capture()
+      let read = false
+      const show = () => {
+        if (!read || !alive.current || !guard.current.current(ticket)) return
+        const shown = guard.current.shown(ticket)
+        if (!shown || shown.summary.id !== sessionId || shown === latestDetail.current.detail) return
+        publishDetail(shown, latestDetail.current.cached)
+      }
+      try {
+        for (;;) {
+          const shown = guard.current.shown(ticket)
+          if (!shown || shown.summary.id !== sessionId) return false
+          if (until !== 'all' && holdsMessage(shown, until)) return true
+          if (!shown.history?.hasOlder) return until === 'all'
+          if (!(await loadOlder(sessionId, 0, false))) return false
+          read = true
+        }
+      } finally {
+        show()
+      }
+    },
+    [loadOlder, publishDetail],
+  )
+  useEffect(() => {
+    registerHistoryLoader({ older: loadOlder, until: loadUntil })
+    return () => registerHistoryLoader(null)
+  }, [loadOlder, loadUntil])
+  const ahead = useRef<{
+    id: string
+    ticket: AheadTicket
+    controller: AbortController
+    promise: Promise<{ detail: TaskDetail; etag?: string } | null>
+  } | null>(null)
+  /**
+   * Reads a session's detail before it is opened, so opening it draws at once (`ProjectionGuard.keepAhead`); `null`
+   * stops the read under way. One at a time, only for a listed session, never on a hidden page. The caller decides
+   * which sessions this device may read ahead; the Host checks the read as any other.
+   */
+  const prefetch = useCallback((id: string | null, onLoaded?: (detail: TaskDetail) => void) => {
+    const running = ahead.current
+    if (running && running.id === id) return
+    running?.controller.abort()
+    ahead.current = null
+    if (id === null || !alive.current || document.visibilityState !== 'visible' || !guard.current.wantsAhead(id)) return
+    if (!latestSnapshot.current?.tasks.some(task => task.id === id)) return
+    const ticket = guard.current.aheadTicket()
+    const controller = new AbortController()
+    const promise = readTaskDetail(id, controller.signal, guard.current.conditionalOf(id))
+    ahead.current = { id, ticket, controller, promise }
+    void promise
+      .then(read => {
+        if (read && alive.current && !controller.signal.aborted && guard.current.keepAhead(ticket, read.detail)) {
+          guard.current.rememberEtag(id, read.etag)
+          onLoaded?.(read.detail)
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (ahead.current?.controller === controller) ahead.current = null
+      })
+  }, [])
+  const adoptDetail = useCallback(
+    (next: TaskDetail): boolean => {
+      if (guard.current.sessionId !== next.summary.id) return false
+      const shown = guard.current.admit(guard.current.capture(), next, 'http')
+      if (!shown) return false
+      seededDetail.current = next.sync
+        ? { sessionId: next.summary.id, instanceId: next.sync.instanceId, revision: next.sync.revision }
+        : null
+      publishDetail(shown, false)
+      if (latestSnapshot.current) publishSnapshot(mergeTaskSnapshot(latestSnapshot.current, shown), false)
+      return true
+    },
+    [publishDetail, publishSnapshot],
+  )
   const select = useCallback(
-    (id: string | null) => {
+    (id: string | null, initialDetail?: TaskDetail): void => {
+      // Reuse an in-flight read-ahead for the exact session being opened (e.g. from pointerdown/hover) instead of
+      // aborting and starting a duplicate request; cancel any read-ahead targeting another session.
+      const pendingAhead = ahead.current
+      ahead.current = null
+      const reusableAhead = id !== null && pendingAhead?.id === id && guard.current.currentAhead(pendingAhead.ticket) ? pendingAhead : null
+      if (!reusableAhead) pendingAhead?.controller.abort()
       if (id !== guard.current.sessionId) {
+        adoptedAhead.current?.controller.abort()
+        adoptedAhead.current = null
+        cancelOlderRead(id)
         const listed = id !== null && latestSnapshot.current?.tasks.some(task => task.id === id) === true
         const cached = guard.current.select(id, listed)
         request.current?.abort()
-        publishDetail(cached, cached !== null)
-        setSelectedId(id)
         const ticket = guard.current.capture()
-        if (listed) readSelection.current = ticket
-        const reuse = activeStream.current?.stream.open && navigator.onLine && noticeRef.current === null
+        const seeded =
+          initialDetail !== undefined
+          && id !== null
+          && initialDetail.summary.id === id
+          && guard.current.accept(ticket, initialDetail, 'http')
+        if (seeded) {
+          reusableAhead?.controller.abort()
+          seededDetail.current = initialDetail.sync
+            ? { sessionId: id, instanceId: initialDetail.sync.instanceId, revision: initialDetail.sync.revision }
+            : null
+          publishDetail(initialDetail, false)
+          if (latestSnapshot.current) publishSnapshot(mergeTaskSnapshot(latestSnapshot.current, initialDetail), false)
+        } else {
+          seededDetail.current = null
+          publishDetail(cached, cached !== null)
+        }
+        setSelectedId(id)
+        if (listed && !seeded) {
+          readSelection.current = ticket
+          if (reusableAhead) adoptedAhead.current = { ticket, controller: reusableAhead.controller, promise: reusableAhead.promise }
+        } else {
+          reusableAhead?.controller.abort()
+        }
+        // A second switch can precede the replacement stream's open event while the Host is still connected.
+        const reuse = connectionRef.current === 'connected' && isOnline() && noticeRef.current === null
         const done = synchronize('all')
         selectionSync.current = reuse ? { ticket, done } : null
-      } else void synchronize('all')
+      } else {
+        reusableAhead?.controller.abort()
+        if (initialDetail !== undefined) adoptDetail(initialDetail)
+        void synchronize('all')
+      }
       storeSelection(id)
     },
-    [synchronize, publishDetail, storeSelection],
+    [adoptDetail, synchronize, publishDetail, publishSnapshot, storeSelection, cancelOlderRead],
   )
   const forgetSession = useCallback(
     (id: string) => {
@@ -486,19 +950,57 @@ export function useHarness(startAtHome = false) {
     void synchronize('all', true)
     const recoverInitialConnection = () => {
       if (latestSnapshot.current === null) {
+        syncRetryAttempt.current = 0
+        clearSyncRetry()
+        request.current?.abort()
         setConnection('connecting')
         void synchronize('all', true)
       }
     }
+    const visibleInitial = () => {
+      if (document.visibilityState === 'visible' && latestSnapshot.current === null && lastSyncFailure.current !== null && isOnline()) {
+        recoverInitialConnection()
+      }
+    }
+    const shell = currentShell()
+    const shellLifecycle = shell?.lifecycle
+    void Promise.resolve(shellLifecycle?.get?.())
+      .then(result => {
+        if (result && result.ok) lastHostStatusRef.current = result.lifecycle.host.status
+      })
+      .catch(() => {})
+    const stopResume = shellLifecycle?.onResume?.(recoverInitialConnection)
+    const stopLifecycle = shellLifecycle?.subscribe?.(next => {
+      if (next.host.status === 'running' && latestSnapshot.current === null && lastSyncFailure.current !== null) recoverInitialConnection()
+    })
+    void Promise.resolve(shell?.computers?.isWorkspaceActive?.())
+      .then(active => {
+        if (typeof active === 'boolean') workspaceActiveRef.current = active
+      })
+      .catch(() => {})
+    const stopWorkspaceActive = shell?.computers?.subscribeWorkspaceActive?.(active => {
+      workspaceActiveRef.current = active
+    })
     window.addEventListener('online', recoverInitialConnection)
+    document.addEventListener('visibilitychange', visibleInitial)
     return () => {
       alive.current = false
+      clearSyncRetry()
       guard.current.invalidate()
+      cancelOlderRead(null)
+      ahead.current?.controller.abort()
+      ahead.current = null
+      adoptedAhead.current?.controller.abort()
+      adoptedAhead.current = null
       request.current?.abort()
       renewal.stop()
+      stopResume?.()
+      stopLifecycle?.()
+      stopWorkspaceActive?.()
       window.removeEventListener('online', recoverInitialConnection)
+      document.removeEventListener('visibilitychange', visibleInitial)
     }
-  }, [synchronize, renewal])
+  }, [clearSyncRetry, setConnection, synchronize, renewal, cancelOlderRead])
 
   // Browsers renew at `renewAfter` (and on any 401 renewal-required); a hidden tab catches up when shown.
   const renewAfter = snapshot && hostView(snapshot) && !currentShell() ? snapshot.device.renewAfter : null
@@ -525,29 +1027,71 @@ export function useHarness(startAtHome = false) {
     }
   }, [renewAfter])
 
-  const identity = snapshot === null ? null : streamAuthority(snapshot)
+  const identity = snapshot === null ? null : snapshotAuthority(snapshot)
   useEffect(() => {
     if (identity === null) return
     let disposed = false
     let repairing = false
     let openGeneration = 0
     let synchronizedOpen = -1
+    let lastListSyncAt = 0
+    let lastActivityRevision = -1
+    let listSyncTimer: ReturnType<typeof setTimeout> | undefined
+    const clearListSync = () => {
+      if (listSyncTimer !== undefined) {
+        clearTimeout(listSyncTimer)
+        listSyncTimer = undefined
+      }
+    }
+    const scheduleListSync = () => {
+      const elapsed = Date.now() - lastListSyncAt
+      if (elapsed >= 200 && listSyncTimer === undefined) {
+        lastListSyncAt = Date.now()
+        void synchronize('list')
+        return
+      }
+      if (listSyncTimer !== undefined) return
+      listSyncTimer = setTimeout(
+        () => {
+          listSyncTimer = undefined
+          if (disposed || !guard.current.current(ticket)) return
+          lastListSyncAt = Date.now()
+          void synchronize('list')
+        },
+        Math.max(16, 200 - elapsed),
+      )
+    }
     const ticket = guard.current.capture()
     const shadow = ticket.sessionId === null ? null : new TaskStreamProjection(guard.current.instanceId!, ticket.sessionId)
-    const query = ticket.sessionId === null ? '' : `?sessionId=${encodeURIComponent(ticket.sessionId)}`
-    setConnection(navigator.onLine ? 'connecting' : 'offline')
+    // The selected session's complete states carry only its newest page (docs/STREAMING.md#分段读取历史).
+    const query = ticket.sessionId === null ? 'activity=1' : `activity=1&sessionId=${encodeURIComponent(ticket.sessionId)}&history=tail`
     // Selection already requested a full read. The opening refresh carries the Host revision and will request another
     // if anything changed while the subscription was rotating. Every later reconnect re-establishes state from scratch.
-    let openingRead = selectionSync.current && guard.current.current(selectionSync.current.ticket) ? selectionSync.current.done : undefined
+    const reused = selectionSync.current && guard.current.current(selectionSync.current.ticket) ? selectionSync.current.done : undefined
+    let openingRead = reused
+    let wakeRead: Promise<boolean> | undefined
     selectionSync.current = null
-    const syncConnection = (done = synchronize('all', true)) => {
-      const attempt = ++openGeneration
-      void done.then(ok => {
-        if (!disposed && attempt === openGeneration && guard.current.current(ticket) && ok && stream.open && navigator.onLine) {
+    // Rotating an already-healthy stream for a session switch keeps connection steady so header/composer controls do not flash.
+    if (!isOnline()) setConnection('offline')
+    else if (!reused) setConnection('connecting')
+    let lastErrorSyncAt = 0
+    let lastErrorStatus: number | null | undefined = null
+    // A read may finish after a disconnect or a session switch. Only the stream it belongs to can become ready.
+    const confirmRead = () => {
+      const attempt = stream.open ? openGeneration : -1
+      return () => {
+        if (!disposed && attempt === openGeneration && guard.current.current(ticket) && stream.open && isOnline()) {
           synchronizedOpen = attempt
           setConnection('connected')
           publishNotice(null)
         }
+      }
+    }
+    const syncConnection = (done?: Promise<boolean>) => {
+      openGeneration++
+      const confirm = confirmRead()
+      void (done ?? synchronize('all', true)).then(ok => {
+        if (ok) confirm()
       })
     }
     /** The Host's own word on why it stops answering decides when to try again and what the page says meanwhile. */
@@ -561,9 +1105,42 @@ export function useHarness(startAtHome = false) {
         return
       }
       openGeneration++
+      wakeRead = undefined
+      pending.current = null
+      pendingResync.current = false
+      request.current?.abort()
       publishNotice(notice)
-      setConnection(navigator.onLine ? 'reconnecting' : 'offline')
+      setConnection(isOnline() ? 'reconnecting' : 'offline')
       stream.deferReconnect(notice.retryAfter * 1000)
+    }
+    const applyActivityUpdate = (event: ChangeEvent): boolean => {
+      const current = latestSnapshot.current
+      if (
+        event.activityUpdate === undefined
+        || typeof event.sessionId !== 'string'
+        || event.sessionId === ticket.sessionId
+        || event.revision < lastActivityRevision
+        || current === null
+        || connectionRef.current !== 'connected'
+        || !isOnline()
+        || activeStream.current?.ready() !== true
+        || noticeRef.current !== null
+        || running.current !== null
+        || pending.current !== null
+        || listSyncTimer !== undefined
+        || syncRetryTimer.current !== null
+        || lastSyncFailure.current !== null
+        || !listedTaskIds.current?.has(event.sessionId)
+      )
+        return false
+      const updated = mergeTaskActivity(current, event)
+      if (updated === undefined) return false
+      lastActivityRevision = event.revision
+      if (updated !== current) {
+        latestSnapshot.current = updated
+        setSnapshot(updated)
+      }
+      return true
     }
     const invalidate = (data: string) => {
       if (disposed || !guard.current.current(ticket)) return
@@ -576,44 +1153,64 @@ export function useHarness(startAtHome = false) {
         if (!Number.isSafeInteger(event.revision)) return
         if (event.type === 'refresh') setRefreshHints(value => value + 1)
         if (event.revision <= (latestSnapshot.current?.revision ?? -1)) return
+        if (event.type === 'tasks-invalidated') {
+          if (!applyActivityUpdate(event)) scheduleListSync()
+          return
+        }
+        clearListSync()
         // A global refresh can withdraw private content. A stalled detail cannot delay its newer listing.
         if (event.type === 'refresh') {
+          seededDetail.current = null
           globalInvalidations.current++
           detailRequest.current?.abort()
         }
-        void synchronize(event.type === 'tasks-invalidated' ? 'list' : 'all')
+        void synchronize('all')
       } catch {
         /* Malformed events cannot replace browser state. */
       }
     }
     const stream = connectEventStream(
-      `/link/api/events${query}`,
+      `/link/api/events?${query}`,
       {
         onOpen: () => {
+          if (disposed || !guard.current.current(ticket)) return
+          setFailure(previous => (previous?.kind === 'unreachable' ? { kind: 'sync-failed' } : previous))
+          lastErrorSyncAt = 0
+          lastErrorStatus = null
+          lastActivityRevision = -1
           shadow?.reset()
           repairing = false
-          const selection = openingRead
+          const selection = wakeRead ?? openingRead
           openingRead = undefined
           syncConnection(selection?.then(ok => (ok || disposed || !guard.current.current(ticket) ? ok : synchronize('all', true))))
         },
         onEvent: message => {
           if (disposed || repairing || !guard.current.current(ticket)) return
-          if (message.event === 'task-state' || message.event === 'task-delta') {
+          if (message.event === 'task-state' || message.event === 'task-delta' || message.event === 'task-messages') {
             const result = shadow?.receive(message)
             if (result?.kind === 'repair') {
+              shadow?.reset()
+              if (result.history) guard.current.distrustHistory()
               if (stream.repair()) {
                 repairing = true
-                shadow?.reset()
+                // A planned replacement leaves the view in place, but must establish its own state.
+                openingRead = undefined
+                wakeRead = undefined
+                openGeneration++
+              } else {
+                // Already repaired once on this connection: fall back to authoritative HTTP sync instead of stalling.
+                void synchronize('all', true)
               }
               return
             }
             if (result?.kind !== 'detail') return
             observeHostTime(result.detail.sync?.hostTime)
-            if (!guard.current.accept(ticket, result.detail, 'stream')) return
-            const merged = latestSnapshot.current ? mergeTaskSnapshot(latestSnapshot.current, result.detail) : null
-            if (message.event === 'task-delta') publishBody(result.detail, merged)
+            const shown = guard.current.admit(ticket, result.detail, 'stream', result.outside, result.continuous === true)
+            if (!shown) return
+            const merged = latestSnapshot.current ? mergeTaskSnapshot(latestSnapshot.current, shown) : null
+            if (message.event === 'task-delta') publishBody(shown, merged)
             else {
-              publishDetail(result.detail)
+              publishDetail(shown)
               if (merged) publishSnapshot(merged, false)
             }
           } else if (message.event === 'refresh' || message.event === 'tasks-invalidated') invalidate(message.data)
@@ -623,15 +1220,26 @@ export function useHarness(startAtHome = false) {
           else if (message.event === 'app.updated' && publishAppUpdated(message.data, guard.current.instanceId ?? undefined))
             void synchronize('all')
         },
-        onError: () => {
-          if (disposed) return
+        onError: status => {
+          if (disposed || !guard.current.current(ticket)) return
           openingRead = undefined
           shadow?.reset()
+          wakeRead = undefined
           openGeneration++
-          setConnection(navigator.onLine ? 'reconnecting' : 'offline')
-          // After an announced stop the Host is known to be away; the next attempt comes when it said to try again. Only a
-          // connection that failed waits like this: onUnauthorized clears the notice once the Host answers with a 401.
-          if (!repairing && navigator.onLine && noticeRef.current === null) void synchronize('all', true)
+          setFailure(previous => (previous?.kind === 'sync-failed' ? null : previous))
+          setConnection(isOnline() ? 'reconnecting' : 'offline')
+          // Probe /snapshot immediately on first disconnect or failure-status change (e.g. network -> 503/401),
+          // while throttling repeated identical disconnect probes to avoid hammering a down Host.
+          const now = Date.now()
+          if (
+            isOnline()
+            && noticeRef.current === null
+            && (lastErrorStatus === null || status !== lastErrorStatus || now - lastErrorSyncAt >= 10_000)
+          ) {
+            lastErrorStatus = status
+            lastErrorSyncAt = now
+            void synchronize('all', true)
+          }
         },
         // Otherwise onError's snapshot decides between re-enrollment and a transient failure, after the backoff. A 401
         // means the Host is answering again, so an announcement it made before no longer holds that snapshot back.
@@ -642,70 +1250,136 @@ export function useHarness(startAtHome = false) {
           return 'retry'
         },
       },
-      { taskDelta: ticket.sessionId !== null && currentShell()?.remote !== true },
+      {
+        taskDelta: ticket.sessionId !== null && currentShell()?.remote !== true,
+        jitter: currentShell()?.remote === true,
+      },
     )
     activeStream.current = {
       stream,
       ticket,
       clear: () => shadow?.reset(),
       ready: () => !disposed && !repairing && stream.open && synchronizedOpen === openGeneration,
+      confirmRead,
     }
     // Offline emulation and some networks keep an open response streaming; the authority is fetched again on reconnect.
     const offline = () => {
+      if (isLocalShell()) return
+      clearListSync()
+      clearSyncRetry()
+      syncRetryAttempt.current = 0
       openingRead = undefined
+      wakeRead = undefined
       openGeneration++
       setConnection('offline')
       request.current?.abort()
       stream.suspend()
     }
+    const reconnect = (forceStream = false) => {
+      clearListSync()
+      clearSyncRetry()
+      syncRetryAttempt.current = 0
+      lastErrorSyncAt = 0
+      lastErrorStatus = null
+      if (forceStream) {
+        wakeRead = undefined
+        request.current?.abort()
+      }
+      stream.reconnect(forceStream ? { force: true } : undefined)
+      const done = wakeRead ?? synchronize('all', true)
+      if (!stream.open) {
+        // Visibility, online, and opening during the same authority check can share it. Recheck a later opening.
+        wakeRead = done
+        void done.then(() => {
+          if (wakeRead === done) wakeRead = undefined
+        })
+      }
+      syncConnection(done)
+    }
     const online = () => {
+      if (isLocalShell()) {
+        if (connectionRef.current !== 'reconnecting' && lastSyncFailure.current === null) return
+        reconnect()
+        return
+      }
+      const freshStream =
+        streamIsFresh(stream) && connectionRef.current === 'connected' && lastSyncFailure.current === null && noticeRef.current === null
+      if (freshStream) {
+        void synchronize('poll')
+        return
+      }
       setConnection('reconnecting')
-      stream.reconnect()
-      syncConnection()
+      reconnect()
     }
     const visible = () => {
-      if (document.visibilityState === 'visible' && navigator.onLine) {
-        stream.reconnect()
-        syncConnection()
+      if (document.visibilityState !== 'visible' || !isOnline()) return
+      const freshStream =
+        streamIsFresh(stream) && connectionRef.current === 'connected' && lastSyncFailure.current === null && noticeRef.current === null
+      if (freshStream) {
+        // Quick tab/window switch on a live stream: use light conditional poll instead of full state rebuild.
+        void synchronize('poll')
+        return
       }
+      reconnect()
     }
+    const shellLifecycle = currentShell()?.lifecycle
+    const stopResume = shellLifecycle?.onResume?.(() => {
+      if (!disposed && isOnline()) reconnect(true)
+    })
+    const stopLifecycle = shellLifecycle?.subscribe?.(next => {
+      const previous = lastHostStatusRef.current
+      lastHostStatusRef.current = next.host.status
+      if (!disposed && previous !== undefined && previous !== 'running' && next.host.status === 'running' && isOnline()) reconnect(true)
+    })
     const metadataTimer = setInterval(() => {
-      if (!document.hidden && navigator.onLine) void synchronize('poll')
+      if (!document.hidden && workspaceActiveRef.current && isOnline() && noticeRef.current === null) void synchronize('poll')
     }, 30_000)
     window.addEventListener('offline', offline)
     window.addEventListener('online', online)
     document.addEventListener('visibilitychange', visible)
     return () => {
       disposed = true
+      clearListSync()
+      clearSyncRetry()
       shadow?.reset()
       clearInterval(metadataTimer)
       openGeneration++
       stream.close()
       if (activeStream.current?.stream === stream) activeStream.current = null
+      stopResume?.()
+      stopLifecycle?.()
       window.removeEventListener('offline', offline)
       window.removeEventListener('online', online)
       document.removeEventListener('visibilitychange', visible)
     }
-  }, [identity, selectedId, synchronize, publishDetail, publishSnapshot, publishBody, publishNotice, renew])
+  }, [clearSyncRetry, identity, selectedId, setConnection, synchronize, publishDetail, publishSnapshot, publishBody, publishNotice, renew])
 
   return {
     startAtHome,
     snapshot,
     detail: detailView.detail,
+    /** The open session's newest text, ahead of `detail` while a reply streams; only the transcript reads it. */
+    liveDetail,
     cachedDetail: detailView.cached,
     confirmedDetailRead,
     currentSyncPass,
     selectedId,
     select,
+    adoptDetail,
+    prefetch,
     forgetSession,
     refresh,
+    waitSync,
     resync,
     confirmEnrollment,
     auth,
     loading,
     connection,
     hostNotice,
+    /** The connection's failure: no answer, or the Host refusing the page as a whole. */
     error: pageError ? errorMessage(pageError.cause) : '',
+    /** Why the open session could not be read, while the Host answers otherwise. */
+    sessionError: sessionRefusal !== null && sessionRefusal.sessionId === selectedId ? errorMessage(sessionRefusal.cause) : '',
     failure,
     removed,
     resyncs,

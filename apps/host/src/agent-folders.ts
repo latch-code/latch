@@ -432,7 +432,7 @@ export class AgentFolders {
     /** After a failure while deleting: whether the Agent is already gone, so the page says what really happened. */
     gone?: () => boolean
   }): Promise<AgentFolderExport> {
-    if (this.closing) throw new AppError(503, 'host-closing', '运行节点正在关闭')
+    if (this.closing) throw new AppError(503, 'host-closing', 'Latch 服务正在关闭')
     this.forgetOld()
     const id = sha256Hex(`${input.deviceId}\n${input.requestId}`).slice(0, 32)
     const known = this.jobs.get(id)

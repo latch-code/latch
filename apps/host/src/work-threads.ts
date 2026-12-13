@@ -133,6 +133,14 @@ export class WorkThreadStore {
     return this.threads.get(itemId)
   }
 
+  /** Every post sent to another computer's Agent, with its 待办's ID: what the notifications follow. */
+  remotePosts(): Array<{ itemId: string; post: WorkPostRecord }> {
+    const found: Array<{ itemId: string; post: WorkPostRecord }> = []
+    for (const thread of this.threads.values())
+      for (const post of thread.posts) if (post.remote) found.push({ itemId: thread.itemId, post })
+    return found
+  }
+
   revisionOf(itemId: string): number | undefined {
     return this.threads.get(itemId)?.revision
   }

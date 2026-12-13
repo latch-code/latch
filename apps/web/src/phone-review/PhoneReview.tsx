@@ -327,7 +327,7 @@ function ReviewChanges({
   const hostName = computerName(snapshot.hostName)
   const reviewNotes = features?.reviewNotes === true && canRead
   const choice = useMemo(() => choiceOf(target.scope), [target.scope])
-  const { list, turns, running, failure, revision, reload, readFile } = useChanges(summary, choice, offline || !canRead)
+  const { list, turns, running, failure, revision, reload, readFile } = useChanges(summary, choice, offline || !canRead, true)
   const review = useReviewNotes(summary.id, {
     enabled: reviewNotes,
     revision: snapshot.reviewNotes?.find(counts => counts.sessionId === summary.id)?.revision ?? 0,

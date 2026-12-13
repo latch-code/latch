@@ -318,7 +318,7 @@ describe('model and usage settings reads', () => {
       const modelsSection = settings.getByRole('region', { name: '显示的模型', exact: true })
       const edit = settings.getByRole('button', { name: `编辑 ${service}`, exact: true })
       const coldProviders = await hold('providers')
-      await openSection(settings, '模型')
+      await openSection(settings, '模型服务')
       await coldProviders.wait()
       expect.soft(await add.isVisible()).toBe(true)
       expect.soft(await modelsSection.isVisible()).toBe(true)
@@ -346,7 +346,7 @@ describe('model and usage settings reads', () => {
       // Back to 模型 from another section: what was read shows at once while it is read again.
       await openSection(settings, '通用')
       const warmProviders = await hold('providers')
-      await openSection(settings, '模型')
+      await openSection(settings, '模型服务')
       await warmProviders.wait()
       expect.soft(await edit.isVisible()).toBe(true)
       await capture('model-warm')
@@ -465,15 +465,15 @@ describe('model and usage settings reads', () => {
       const device = host.host.security.devices.list().find(item => item.name === name)!
       const scopes = [...device.scopes]
       const settings = await openSettings(page)
-      await openSection(settings, '模型')
+      await openSection(settings, '模型服务')
       const edit = settings.getByRole('button', { name: `编辑 ${service}`, exact: true })
-      const tab = settings.getByRole('tab', { name: '模型', exact: true })
+      const tab = settings.getByRole('tab', { name: '模型服务', exact: true })
       await edit.waitFor()
       await openSection(settings, '通用')
 
       const old = await holdRead(page, 'providers')
       holds.push(old)
-      await openSection(settings, '模型')
+      await openSection(settings, '模型服务')
       await old.wait()
       await edit.waitFor()
       await owner.json(`devices/${device.id}`, { method: 'PATCH', body: { scopes: ['view'] } })
@@ -487,7 +487,7 @@ describe('model and usage settings reads', () => {
         window.dispatchEvent(new Event('focus'))
       })
       await tab.waitFor()
-      await openSection(settings, '模型')
+      await openSection(settings, '模型服务')
       await current.wait()
       await settings.getByText('正在读取模型服务…', { exact: true }).waitFor()
       old.release()
@@ -512,7 +512,7 @@ describe('model and usage settings reads', () => {
       const device = host.host.security.devices.list().find(item => item.name === name)!
       const settings = await openSettings(page)
       const row = settings.getByRole('button', { name: `编辑 ${service}`, exact: true })
-      await openSection(settings, '模型')
+      await openSection(settings, '模型服务')
       await row.waitFor()
       await openSection(settings, '通用')
 
@@ -520,7 +520,7 @@ describe('model and usage settings reads', () => {
       const refused = await holdRead(page, 'providers')
       holds.push(snapshot, refused)
       await owner.json(`devices/${device.id}`, { method: 'PATCH', body: { scopes: ['view'] } })
-      await openSection(settings, '模型')
+      await openSection(settings, '模型服务')
       await refused.wait()
       await row.click()
       const privatePage = settings.locator('.settings-level')
@@ -537,6 +537,62 @@ describe('model and usage settings reads', () => {
     }
   })
 
+  it('takes a kept section list away when the read on return is denied', async () => {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce', locale: 'zh-CN' })
+    const page = await context.newPage()
+    page.setDefaultTimeout(12_000)
+    const holds: Array<Awaited<ReturnType<typeof holdRead>>> = []
+    try {
+      const name = 'Harness 读取拒绝'
+      await enrollBrowser(page, host, { name, scopes: ['view', 'run', 'admin'] })
+      const device = host.host.security.devices.list().find(item => item.name === name)!
+      const settings = await openSettings(page)
+      await openSection(settings, 'Harness')
+      const kept = settings.getByRole('heading', { name: '可以安装', exact: true })
+      await kept.waitFor()
+      await openSection(settings, '通用')
+
+      // The page has not heard of the change yet: Harness opens from what it read before, and the Host refuses the next read.
+      const snapshot = await holdRead(page, 'snapshot')
+      holds.push(snapshot)
+      await owner.json(`devices/${device.id}`, { method: 'PATCH', body: { scopes: ['view', 'run'] } })
+      await openSection(settings, 'Harness')
+      await kept.waitFor({ state: 'detached' })
+      await settings.locator('.ui-notice[data-tone="error"]').first().waitFor()
+      expect(await settings.getByRole('heading', { name: '已安装', exact: true }).count()).toBe(0)
+    } finally {
+      holds.forEach(item => item.release())
+      await context.close()
+    }
+  })
+
+  it('reads an open section again when its audience changes and draws its rows back', async () => {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce', locale: 'zh-CN' })
+    const page = await context.newPage()
+    page.setDefaultTimeout(12_000)
+    try {
+      const name = 'MCP 换权限'
+      await enrollBrowser(page, host, { name, scopes: ['view', 'run', 'admin'] })
+      const device = host.host.security.devices.list().find(item => item.name === name)!
+      const settings = await openSettings(page)
+      await openSection(settings, 'MCP')
+      const rows = settings.locator('.settings-group').first().locator('.settings-row:not(.settings-skeleton-row)')
+      await rows.first().waitFor()
+      let reads = 0
+      page.on('request', request => {
+        if (new URL(request.url()).pathname === '/link/api/mcp/servers') reads++
+      })
+
+      // Another scope set is another audience: the section stays open, drops what it read before and reads again.
+      await owner.json(`devices/${device.id}`, { method: 'PATCH', body: { scopes: ['view', 'admin'] } })
+      await vi.waitFor(() => expect(reads).toBeGreaterThan(0), { timeout: 12_000 })
+      await rows.first().waitFor()
+      expect(await settings.locator('.settings-skeleton-row').count()).toBe(0)
+    } finally {
+      await context.close()
+    }
+  })
+
   it('keeps a completed service edit when the previous read is delivered afterwards', async () => {
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' })
     const page = await context.newPage()
@@ -546,7 +602,7 @@ describe('model and usage settings reads', () => {
     try {
       await enrollBrowser(page, host, { scopes: ['view', 'admin'] })
       const settings = await openSettings(page)
-      await openSection(settings, '模型')
+      await openSection(settings, '模型服务')
       await settings.getByRole('button', { name: `编辑 ${service}`, exact: true }).click()
       const pending = new Promise<void>(done => {
         releaseWrite = done
@@ -567,7 +623,7 @@ describe('model and usage settings reads', () => {
       await openSection(settings, '通用')
       const stale = await holdRead(page, 'providers')
       holds.push(stale)
-      await openSection(settings, '模型')
+      await openSection(settings, '模型服务')
       await stale.wait()
       const changed = settings.locator('.provider-row[data-dim]')
       expect(await changed.count()).toBe(0)
@@ -604,7 +660,7 @@ describe('model and usage settings reads', () => {
       const settings = await openSettings(page)
       const row = settings.getByRole('button', { name: `编辑 ${service}`, exact: true })
       const disabledService = settings.locator('.provider-row[data-dim]')
-      await openSection(settings, '模型')
+      await openSection(settings, '模型服务')
       await row.click()
 
       const first = await holdRead(page, route)
@@ -613,7 +669,7 @@ describe('model and usage settings reads', () => {
       await first.wait()
 
       await openSection(settings, '通用')
-      await openSection(settings, '模型')
+      await openSection(settings, '模型服务')
       await disabledService.waitFor()
       await row.click()
       await page.route(`**/link/api/${route}`, request => request.continue(), { times: 1 })
@@ -623,7 +679,7 @@ describe('model and usage settings reads', () => {
       await settings.getByRole('switch', { name: '启用', exact: true }).click()
       expect((await committed).status()).toBe(200)
       if (next) await next.wait()
-      await openSection(settings, '模型')
+      await openSection(settings, '模型服务')
       if (order === 'after') await disabledService.waitFor({ state: 'detached' })
 
       const reconciled = await holdRead(page, 'providers')
@@ -656,7 +712,7 @@ describe('model and usage settings reads', () => {
     try {
       await enrollBrowser(page, host, { scopes: ['view', 'admin'] })
       const settings = await openSettings(page)
-      await openSection(settings, '模型')
+      await openSection(settings, '模型服务')
       await settings.getByRole('button', { name: `编辑 ${service}`, exact: true }).click()
       const modify = settings.getByRole('button', { name: '修改…', exact: true })
       await modify.click()

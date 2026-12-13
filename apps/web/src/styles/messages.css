@@ -16,6 +16,10 @@
   content-visibility: auto;
   contain-intrinsic-block-size: auto 400px;
 }
+/*
+ * A long conversation stands far turns in as empty `.turn-slot`s of their measured height (useTranscriptWindow); a turn
+ * mounted out of view takes the same height through an inline `contain-intrinsic-block-size`.
+ */
 /* Skipping far turns contains their paint, so keep the gap for an overlay footer inside the turn. */
 .turn[data-settled]:not([data-has-insert]) {
   padding-bottom: var(--sp-32);
@@ -34,7 +38,7 @@
 .message {
   min-width: 0;
 }
-.message-user + .turn-reply {
+.message-user + :is(.turn-reply, .code-side-answer) {
   margin-top: var(--sp-32);
 }
 .transcript-skeleton .turn-reply {
@@ -51,7 +55,7 @@
  * into a block is not animated. Under reduced motion they appear at once.
  */
 @media (prefers-reduced-motion: no-preference) {
-  .message-user[data-arrived] > .user-bubble {
+  .message-user[data-arrived]:not([data-arrived-settled]) > :is(.user-bubble, .message-attachments) {
     animation: message-rise var(--m-enter) var(--e-enter);
   }
   .turn-reply[data-arrived] {
@@ -256,7 +260,7 @@
   }
 }
 
-/* The reply: the author line, then blocks 12 apart. The work's groups keep their own gap, so a folded one takes none. */
+/* The reply: the author line, then blocks 12 apart. */
 .turn-reply {
   position: relative;
   display: flex;
@@ -483,27 +487,23 @@
 /*
  * The work rows hang on a thin rail at the answer's left edge, one small step (12) in: 26 high (28 on phones), the kind's
  * glyph in a 16px slot, the verb in the muted ink, the object after it (a file's path in mono with its folder quieter
- * than its name, commands coloured as shell, queries in mono), the lines it changed right after, and at the row's end
+ * than its name, commands and queries in mono), the lines it changed right after, and at the row's end
  * its state and, under the pointer, its duration. Whatever a row opens to starts under its words (24 past the row).
- * A row lights under the pointer; its chevron shows there, on focus, while open and on touch. A command that runs or
- * went wrong is a block across the column, off the rail (tool-card.css).
+ * A row lights under the pointer; its chevron shows there, on focus, in an expanded section and on touch. A command that runs or
+ * has an uncertain outcome is a block across the column, off the rail (tool-card.css).
  */
 .work-rows {
   display: flex;
   flex-direction: column;
   gap: var(--sp-2);
   min-width: 0;
-  margin-top: var(--sp-12);
   padding-left: var(--sp-12);
 }
-.work-fold + .work-group > .ui-collapse-inner > .work-rows {
-  margin-top: var(--sp-8);
-}
-/* The rail is drawn by each row it carries, so a command block between rows breaks it. */
+/* A segment summary carries its own rail when opened. Command blocks interrupt the rail too. */
 .work-rows > :not(.is-block) {
   position: relative;
 }
-.work-rows > :not(.is-block)::before {
+.work-rows > :not(.is-block, .steps-row)::before {
   content: '';
   position: absolute;
   top: -1px;
@@ -538,15 +538,19 @@
   padding: 0 var(--sp-8);
   transition: background-color var(--m-micro) var(--e-micro);
 }
-.work-rows :is(.process-row, .tool-tray > .tool-card-header):hover {
+.work-rows :is(.process-row, .tool-tray > .tool-card-header):focus-visible {
   background: var(--hover);
+}
+@media (hover: hover) {
+  .work-rows :is(.process-row, .tool-tray > .tool-card-header):hover {
+    background: var(--hover);
+  }
 }
 .work-rows :is(.process-row, .tool-tray > .tool-card-header):active {
   background: var(--press);
 }
 .process-row:focus-visible,
-.tool-tray > .tool-card-header:focus-visible,
-.work-fold:focus-visible {
+.tool-tray > .tool-card-header:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
@@ -602,6 +606,10 @@
 }
 .kind-glyph[data-tint='agent'] {
   color: var(--kind-agent);
+}
+/* The transcript distinguishes tools by shape. Colour in this column draws attention to their state. */
+.work-rows .kind-glyph {
+  color: var(--faint);
 }
 .process-verb {
   flex-shrink: 0;
@@ -713,21 +721,28 @@
 .process-unknown {
   color: var(--amber-icon);
 }
-/* The chevron sits right after the words, in the muted ink; opening turns it a quarter. */
+/* The chevron sits right after the words, in the muted ink; opening turns it a quarter, closing in 70% on the exit curve. */
 .process-chevron {
   flex-shrink: 0;
   margin-left: var(--sp-6);
   color: var(--muted);
   transition:
+    transform calc(var(--m-panel) * 0.7) var(--e-exit),
+    opacity var(--m-micro) var(--e-micro);
+}
+:is(.process-row, .tool-card-header, .plan-card-head)[aria-expanded='true'] > .process-chevron {
+  transform: rotate(90deg);
+  transition:
     transform var(--m-panel) var(--e-panel),
     opacity var(--m-micro) var(--e-micro);
 }
-:is(.process-row, .tool-card-header, .work-fold, .plan-card-head)[aria-expanded='true'] > .process-chevron {
-  transform: rotate(90deg);
+/* Opening a section exposes its actionable steps. In the full trace, keep the resting row quiet. */
+.steps-row .tool-card-header[aria-expanded='false'] > .process-chevron {
+  color: var(--faint);
 }
-/* A tool row is read, not operated: its chevron waits for the pointer or the focus, unless the row is open. */
 @media (hover: hover) {
-  .tool-card-header[aria-expanded='false']:not(:hover, :focus-visible) > .process-chevron {
+  .tool-card-header[aria-expanded='false']:not(.steps-row *, .tool-failed[data-kind='execute'] *, :hover, :focus-visible)
+    > .process-chevron {
     opacity: 0;
   }
 }
@@ -815,7 +830,7 @@
 
 /*
  * A subagent: a row on the rail, its glyph, 「子 Agent」, its name, what it last said of itself and the chevron, with 停止
- * in a column of its own at the end. Opened, what it said and did stands on a rail of its own under the glyph.
+ * in a column of its own at the end. Its conversation opens from the row.
  */
 .subagent-head {
   display: flex;
@@ -933,83 +948,44 @@
 .subagent-status {
   flex-shrink: 0;
 }
-.subagent-steps {
+.subagent-conversation {
+  display: grid;
+  gap: var(--sp-16);
+  min-width: 0;
+}
+.subagent-conversation > * {
+  min-width: 0;
+}
+.subagent-delegation,
+.subagent-reply {
   display: flex;
   flex-direction: column;
-  gap: var(--sp-2);
-  /* A rail of its own under the glyph's centre; its rows' glyphs line up with the subagent's words. */
-  margin: 0 0 var(--sp-6) var(--sp-8);
-  padding: var(--sp-2) 0 var(--sp-2) var(--sp-16);
-  box-shadow: inset 1px 0 0 var(--line);
+  align-items: stretch;
+  gap: var(--sp-4);
+  overflow-wrap: anywhere;
 }
+.subagent-delegation {
+  align-items: flex-end;
+}
+.subagent-byline,
 .subagent-note {
+  margin: 0;
   color: var(--muted);
   font-size: var(--fs-caption);
   line-height: var(--lh-caption-para);
 }
-.subagent-text {
-  color: var(--ink-2);
-}
-.subagent-section-label {
+.subagent-delegation .user-bubble {
   display: block;
-  color: var(--muted);
-  font-size: var(--fs-meta);
-  line-height: var(--lh-meta);
-  font-weight: 500;
 }
-.subagent-brief {
-  min-width: 0;
-  padding-block: var(--sp-2);
-}
-.subagent-brief-head {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-8);
-  padding-block: var(--sp-2);
-  color: var(--muted);
-  font-size: var(--fs-caption);
-  line-height: var(--lh-caption);
+.subagent-tool-history > summary {
+  list-style: none;
   cursor: pointer;
 }
-.subagent-brief-head > .subagent-section-label {
-  display: inline;
-  font-size: var(--fs-caption);
-  line-height: var(--lh-caption);
+.subagent-tool-history > summary::-webkit-details-marker {
+  display: none;
 }
-.subagent-brief-meta {
-  color: var(--faint);
-  font-family: var(--mono);
-  font-size: var(--fs-meta);
-  line-height: var(--lh-meta);
-}
-.subagent-brief-body {
-  margin: var(--sp-4) 0;
-  color: var(--ink-2);
-  font-size: var(--fs-caption);
-  line-height: var(--lh-caption-para);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-.subagent-followup {
-  display: grid;
-  gap: var(--sp-2);
-  padding-block: var(--sp-4);
-  color: var(--ink-2);
-  font-size: var(--fs-caption);
-  line-height: var(--lh-caption-para);
-}
-.subagent-followup > p {
-  margin: 0;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-.subagent-result {
-  display: grid;
-  gap: var(--sp-4);
-  margin-block-start: var(--sp-4);
-  padding-block-start: var(--sp-6);
-  border-top: 1px solid var(--line);
-  min-width: 0;
+.subagent-tool-history[open] > summary > .process-chevron {
+  transform: rotate(90deg);
 }
 .subagent-error {
   display: grid;
@@ -1028,14 +1004,6 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.subagent-error > .subagent-section-label {
-  color: var(--red);
-}
-.subagent-foot {
-  display: flex;
-  align-items: center;
-  padding-block-start: var(--sp-2);
-}
 .subagent-nested-link {
   display: grid;
   grid-template-columns: 16px minmax(0, 1fr) max-content max-content;
@@ -1045,14 +1013,124 @@
   min-height: 30px;
 }
 
-/* A settled turn's reads, as one row that opens to the rows they were, on a rail of their own. */
+/* An opened run or section: its steps on a rail of their own, with breathing room between rows and before each new thought. */
 .reads-rows {
+  --reads-gap: var(--sp-4);
+  --reads-phase-gap: var(--sp-8);
   display: flex;
   flex-direction: column;
-  gap: var(--sp-2);
-  margin: 0 0 var(--sp-4) var(--sp-8);
-  padding: var(--sp-2) 0 var(--sp-2) var(--sp-16);
+  gap: var(--reads-gap);
+  margin: var(--sp-4) 0 var(--sp-8) var(--sp-8);
+  padding: var(--sp-4) 0 var(--sp-4) var(--sp-16);
   box-shadow: inset 1px 0 0 var(--line);
+}
+/* Closed disclosure takes no flex gap; once opened its first item restores the list's normal step gap. */
+.reads-rows > .steps-rest-body {
+  margin-top: calc(-1 * var(--reads-gap));
+}
+.reads-rows > .steps-rest-body > .ui-collapse-inner {
+  display: flex;
+  flex-direction: column;
+  gap: var(--reads-gap);
+}
+.reads-rows > .steps-rest-body > .ui-collapse-inner > :first-child {
+  margin-top: var(--reads-gap);
+}
+/* A thought after tool steps opens a new burst of activity: add extra space above it so phases separate visually. */
+.reads-rows > :not(.thinking) + .thinking,
+.reads-rows > .steps-rest-body > .ui-collapse-inner > :not(.thinking) + .thinking {
+  margin-top: var(--reads-phase-gap);
+}
+.reads-rows > .steps-rest-body > .ui-collapse-inner > .thinking:first-child {
+  margin-top: calc(var(--reads-gap) + var(--reads-phase-gap));
+}
+/*
+ * A step in the list is 26 high with a 12px glyph. A file is in the proportional face, its name in the second ink and
+ * its folder fainter; a query and a command are 12px mono, the command quiet with only its program in the second ink.
+ * A command that runs or whose outcome is uncertain keeps its block.
+ */
+.work-rows .reads-rows .tool-card:not(.is-block) > .tool-tray > .tool-card-header,
+.work-rows .reads-rows .steps-rest {
+  min-height: 26px;
+  font-size: var(--fs-mono);
+  line-height: var(--lh-mono);
+}
+.work-rows .reads-rows .tool-card:not(.is-block) .kind-glyph svg {
+  width: 12px;
+  height: 12px;
+}
+.work-rows .reads-rows .tool-card:not(.is-block) .process-object.is-path {
+  color: var(--ink-2);
+  font-family: inherit;
+  font-size: inherit;
+  line-height: inherit;
+}
+.work-rows .reads-rows .tool-card:not(.is-block) .process-object.is-mono {
+  font-size: var(--fs-code);
+}
+.work-rows .reads-rows .tool-card.is-command:not(.is-block) .process-object.is-mono {
+  color: var(--muted);
+}
+.work-rows .reads-rows .tool-card:not(.is-block) .command-program {
+  color: var(--ink-2);
+}
+/* A thought between steps is a 24 high line of faint 12px words, without a glyph, aligned with the steps' words. */
+.work-rows .reads-rows .thinking > .thinking-toggle {
+  min-height: 24px;
+  color: var(--faint);
+  font-size: var(--fs-code);
+  line-height: var(--lh-mono);
+}
+.work-rows .reads-rows .thinking > .thinking-toggle > .kind-glyph {
+  visibility: hidden;
+}
+.work-rows .reads-rows .thinking > .thinking-toggle > .thinking-label {
+  color: inherit;
+}
+.work-rows .reads-rows .steps-rest {
+  color: var(--muted);
+}
+/* How many more lines a command has after the one its row shows. */
+.process-more {
+  flex-shrink: 0;
+  color: var(--faint);
+  font-size: var(--fs-code);
+  line-height: var(--lh-mono);
+  white-space: nowrap;
+}
+/* The disclosure clips its contents on the right. Keep the whole keyboard focus ring inside it. */
+.work-rows .steps-row :is(.process-row, .tool-tray > .tool-card-header) {
+  width: calc(100% + var(--sp-8));
+  margin-right: 0;
+}
+.work-rows .steps-row > .process-row {
+  min-height: 32px;
+  color: var(--muted);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.work-rows .steps-row > .process-row:is(:focus-visible, [aria-expanded='true']) {
+  color: var(--ink-2);
+}
+@media (hover: hover) {
+  .work-rows .steps-row > .process-row:hover {
+    color: var(--ink-2);
+  }
+}
+@media (pointer: coarse) {
+  .reads-rows {
+    --reads-gap: 0;
+    --reads-phase-gap: var(--sp-4);
+  }
+  .work-rows .steps-row .process-row,
+  .work-rows .steps-row .reads-rows .tool-card > .tool-tray > .tool-card-header,
+  .work-rows .reads-row > .process-row,
+  .work-rows .reads-rows .tool-card:not(.is-block) > .tool-tray > .tool-card-header,
+  .work-rows .reads-rows .steps-rest,
+  .work-rows .reads-rows .thinking > .thinking-toggle {
+    min-height: 44px;
+    -webkit-tap-highlight-color: transparent;
+  }
 }
 /* The agent's inline checklist card inside a turn: open while active or on the latest turn, foldable on earlier turns. */
 .plan-card {
@@ -1121,25 +1199,6 @@
 .plan-card-body {
   padding: var(--sp-4) var(--sp-12) var(--sp-10);
   border-top: 1px solid var(--line);
-}
-
-/* 「已工作 2 分 13 秒 ›」: the turn's work on one line, over a hairline. Prose stays where it is whether it is open or not. */
-.work-fold {
-  display: flex;
-  align-items: center;
-  width: 100%;
-  min-height: 24px;
-  padding: 0 0 var(--sp-4);
-  border: 0;
-  border-bottom: 1px solid color-mix(in srgb, var(--line) 60%, transparent);
-  background: transparent;
-  color: var(--muted);
-  text-align: left;
-  font-size: var(--fs-prose);
-  line-height: var(--lh-ui);
-}
-.work-fold:hover {
-  color: var(--ink-2);
 }
 
 /*
@@ -1268,10 +1327,11 @@
   color: var(--ink-2);
 }
 .changed-files-toggle > svg {
-  transition: transform var(--m-panel) var(--e-panel);
+  transition: transform calc(var(--m-panel) * 0.7) var(--e-exit);
 }
 .changed-files-toggle[aria-expanded='true'] > svg {
   transform: rotate(180deg);
+  transition: transform var(--m-panel) var(--e-panel);
 }
 .changed-files-why {
   color: var(--muted);
@@ -1432,15 +1492,20 @@ button.summary-file:hover {
   min-width: 0;
   margin-top: var(--sp-2);
 }
-/* Inserted cards stand below the full action row, including larger touch targets. */
+/* Inserted cards and blocks after a mid-turn steered prompt stand below the full action row, including larger touch targets. */
 .turn[data-has-insert] > .turn-reply > .turn-footer,
-.turn[data-has-insert] > .message-user:last-child > .message-meta {
+.turn[data-has-insert] > .message-user:last-child > .message-meta,
+.turn-reply > .message-user > .message-meta {
   position: relative;
   top: auto;
 }
-.turn[data-has-insert] > .message-user:last-child > .message-meta {
+.turn[data-has-insert] > .message-user:last-child > .message-meta,
+.turn-reply > .message-user > .message-meta {
   height: auto;
   min-height: 24px;
+}
+.turn-reply > .message-user + :not(.ui-collapse) {
+  margin-top: var(--sp-4);
 }
 .turn-footer-row {
   display: flex;
@@ -1474,12 +1539,11 @@ button.summary-file:hover {
   text-overflow: ellipsis;
 }
 @media (max-width: 767.98px) {
-  .turn-fact-unit,
-  .turn-fact-worked {
+  .turn-fact-unit {
     display: none;
   }
 }
-.sending-message {
+.sending-message:not(:first-child) {
   margin-top: var(--sp-32);
 }
 .sending-message-status,
@@ -1779,24 +1843,53 @@ button.summary-file:hover {
   display: inline-flex;
 }
 .file-output-picture-pending {
-  width: 1px;
-  height: 1px;
+  width: var(--sp-48);
+  height: var(--sp-32);
   flex: none;
   align-self: center;
+  border-radius: var(--r-6);
 }
 .file-output-thumbnail.ui-button {
+  position: relative;
   padding: 0;
   height: var(--sp-32);
   width: var(--sp-48);
   overflow: hidden;
+  border-radius: var(--r-6);
+}
+.file-output-thumbnail-skeleton {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
 }
 .file-output-thumbnail img {
   width: 100%;
   height: 100%;
-  object-fit: contain;
+  object-fit: cover;
+  opacity: 0;
+  transition: opacity var(--m-micro) var(--e-micro);
+}
+.file-output-thumbnail img[data-loaded] {
+  opacity: 1;
+}
+.file-output-thumbnail img[data-instant] {
+  transition: none;
+}
+:root[data-motion='reduce'] .file-output-thumbnail img {
+  transition: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .file-output-thumbnail img {
+    transition: none;
+  }
 }
 
 /* Reduced motion: chevrons turn at once. */
+:root[data-motion='reduce']
+  :is(.process-chevron, .changed-files-toggle > svg, .info-block-chevron, .info-disclosure-chevron, .info-track > i) {
+  transition: none;
+}
 @media (prefers-reduced-motion: reduce) {
   .process-chevron,
   .changed-files-toggle > svg,
@@ -1871,14 +1964,37 @@ button.summary-file:hover {
   font-size: var(--fs-ui);
   line-height: var(--lh-ui);
 }
+/*
+ * Under the reply, in the room its action row hangs in: the line comes and goes between steps without taking or giving
+ * back any height, so nothing above it moves for a reader following the end. The action row waits while it shows.
+ */
+.turn-reply > .thinking-line {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  margin-top: var(--sp-4);
+}
+.turn-reply > .thinking-line ~ .turn-footer {
+  visibility: hidden;
+}
 .thinking-clock {
   font-variant-numeric: tabular-nums;
 }
+.steps-row > .process-row > .thinking-clock {
+  flex: none;
+  margin-left: var(--sp-8);
+  color: var(--faint);
+  font-size: var(--fs-caption);
+  font-weight: 400;
+  white-space: nowrap;
+}
 /* In a block the head already says they are subagents: a row starts with its name. */
-.subagent-group-rows .subagent-toggle > .process-verb {
+.subagent-group-rows .subagent-toggle > .process-verb,
+.subagent-toggle[data-unnamed] > .process-verb {
   display: none;
 }
-.subagent-group-rows .subagent-head > .subagent-toggle {
+.subagent-group-rows .subagent-head > .subagent-toggle,
+.subagent-head > .subagent-toggle[data-unnamed] {
   grid-template-columns: 16px minmax(0, max-content) minmax(0, 1fr) max-content max-content;
 }
 
@@ -2137,13 +2253,378 @@ button.summary-file:hover {
   text-decoration: underline;
 }
 
-.conversation-reference-picker {
-  display: grid;
-  gap: var(--sp-8);
-  padding: var(--sp-16);
-  overflow: auto;
-  max-height: 60vh;
+/* The phone attachment menu can still be modal when the picker opens. Once it closes, the picker owns the scrim. */
+body:not(:has(dialog:modal:not(.reference-dialog))) .reference-dialog[data-stacked]::backdrop {
+  background: var(--scrim);
+  -webkit-backdrop-filter: blur(var(--scrim-blur));
+  backdrop-filter: blur(var(--scrim-blur));
 }
-.conversation-reference-picker button {
-  justify-content: flex-start;
+
+/* The search and authorization stay in place while the list scrolls. */
+.reference-dialog .ui-modal-header,
+.reference-dialog .ui-sheet-header {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-4);
+  min-height: 0;
+  padding: var(--sp-16) var(--sp-20) var(--sp-12) var(--sp-24);
+}
+
+.reference-dialog .ui-modal-header h2,
+.reference-dialog .ui-sheet-title {
+  flex: 1;
+  margin: 0;
+  min-width: 0;
+  text-align: start;
+  font-size: var(--fs-title);
+  line-height: var(--lh-title);
+  font-weight: 600;
+}
+
+.reference-dialog h2 span:focus {
+  outline: none;
+}
+
+.reference-dialog .ui-sheet-title {
+  order: -2;
+}
+
+.reference-dialog .ui-sheet-action {
+  order: -1;
+}
+
+.reference-search {
+  flex: none;
+  padding: 0 var(--sp-24) var(--sp-12);
+}
+
+.reference-search .ui-search {
+  width: 100%;
+}
+
+.reference-results,
+.reference-grants {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: min(45dvh, 26rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scroll-padding-block: var(--sp-8);
+  padding: 0 var(--sp-16) var(--sp-12);
+}
+
+.reference-results[data-many] {
+  height: min(45dvh, 26rem);
+}
+
+.reference-list-label {
+  margin: 0;
+  padding: var(--sp-4) var(--sp-8) var(--sp-6);
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+  font-weight: 500;
+}
+
+.reference-row,
+.reference-grant {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-12);
+  min-height: 52px;
+  padding: var(--sp-8);
+}
+
+.reference-row {
+  border-radius: var(--r-8);
+  cursor: pointer;
+}
+
+.reference-row + .reference-row::before,
+.reference-grant + .reference-grant::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  inset-inline: calc(var(--sp-8) + 28px + var(--sp-12)) var(--sp-8);
+  border-top: 1px solid var(--line);
+}
+
+.reference-row input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+}
+
+.reference-row:has(input:checked) {
+  background: var(--hover);
+}
+
+.reference-row:has(input:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+@media (hover: hover) {
+  .reference-row:hover:not(:has(input:disabled)) {
+    background: var(--hover);
+  }
+}
+
+.reference-row-mark {
+  display: grid;
+  flex: 0 0 28px;
+  height: 28px;
+  place-items: center;
+  color: var(--ink-2);
+}
+
+.reference-row-text {
+  display: grid;
+  flex: 1 1 auto;
+  min-width: 0;
+  gap: var(--sp-2);
+}
+
+.reference-row-title {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  color: var(--ink);
+  font-size: var(--fs-ui);
+  line-height: var(--lh-ui);
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.reference-row-date,
+.reference-row-text small,
+.reference-scope,
+.reference-empty {
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption-para);
+  overflow-wrap: anywhere;
+}
+
+.reference-row-date {
+  flex: none;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.reference-row-check {
+  display: flex;
+  flex: 0 0 16px;
+  color: var(--ink);
+}
+
+.reference-grant + .reference-grant::before {
+  inset-inline-start: var(--sp-8);
+}
+
+.reference-empty {
+  display: grid;
+  min-height: 7rem;
+  align-content: center;
+  justify-items: center;
+  gap: var(--sp-4);
+  margin: 0;
+}
+
+.reference-empty p,
+.reference-scope p {
+  margin: 0;
+}
+
+.reference-footer {
+  display: grid;
+  flex: none;
+  gap: var(--sp-8);
+  border-top: 1px solid var(--line);
+  padding: var(--sp-12) var(--sp-24) var(--sp-16);
+}
+
+.reference-decision {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-20);
+  justify-content: space-between;
+}
+
+.reference-permission {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.reference-output-choice {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-8);
+  min-height: 28px;
+  color: var(--ink);
+  font-size: var(--fs-ui);
+  line-height: var(--lh-ui);
+  cursor: pointer;
+}
+
+.reference-scope {
+  display: grid;
+  gap: var(--sp-4);
+  margin-top: var(--sp-2);
+}
+
+.reference-confirm {
+  flex: none;
+  min-width: 5rem;
+}
+
+.reference-dialog.ui-sheet .ui-sheet-header {
+  padding: var(--sp-4) var(--sp-12) var(--sp-4) var(--sp-20);
+}
+
+.reference-dialog.ui-sheet .reference-search {
+  padding: var(--sp-4) var(--sp-20) var(--sp-12);
+}
+
+.reference-dialog.ui-sheet .reference-results,
+.reference-dialog.ui-sheet .reference-grants {
+  padding-inline: var(--sp-12);
+}
+
+.reference-dialog.ui-sheet .reference-footer {
+  padding: var(--sp-8) var(--sp-20) var(--sp-16);
+}
+
+.reference-dialog.ui-sheet .reference-decision {
+  align-items: stretch;
+  flex-direction: column;
+  gap: var(--sp-12);
+}
+
+.reference-dialog.ui-sheet .reference-output-choice {
+  min-height: 44px;
+}
+
+.reference-dialog.ui-sheet .reference-confirm {
+  min-height: 44px;
+}
+
+@media (max-height: 480px) {
+  .reference-dialog .ui-modal-surface,
+  .reference-dialog .ui-sheet-surface {
+    overflow-y: auto;
+  }
+
+  .reference-dialog .reference-results {
+    flex-shrink: 0;
+    max-height: 40dvh;
+  }
+}
+
+.chat-history-sources {
+  color: var(--ink-2);
+  font-size: var(--fs-caption);
+}
+.chat-history-sources summary {
+  min-height: var(--touch);
+  padding-block: var(--sp-8);
+  width: fit-content;
+  cursor: pointer;
+}
+.chat-history-sources ul {
+  margin-block: var(--sp-6);
+  padding-inline-start: var(--sp-16);
+}
+.chat-history-sources button {
+  min-height: var(--touch);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  text-decoration: underline;
+  max-width: 100%;
+  text-align: start;
+  color: inherit;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+/* A source-bound turn uses the same reading order as a local conversation. Delivery belongs under the actual reply. */
+.source-chat-incoming {
+  min-width: 0;
+}
+.source-chat-incoming + :is(.turn-reply, .source-chat-delivery, .code-side-answer) {
+  margin-top: var(--sp-32);
+}
+.source-chat-byline,
+.source-chat-delivery {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-8);
+  min-width: 0;
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  overflow-wrap: anywhere;
+}
+.source-chat-byline {
+  justify-content: flex-end;
+  margin-bottom: var(--sp-4);
+}
+.source-chat-outgoing,
+.source-chat-original p,
+.source-chat-reply-context {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  unicode-bidi: plaintext;
+}
+.source-chat-outgoing {
+  color: var(--ink);
+  font-size: var(--fs-prose);
+  line-height: var(--lh-prose);
+}
+.source-chat-outgoing .message-code pre {
+  padding-block: var(--sp-12);
+}
+.source-chat-delivery {
+  margin-top: var(--sp-4);
+}
+.source-chat-original,
+.source-chat-local,
+.source-chat-technical {
+  min-width: 0;
+}
+.source-chat-original {
+  margin-top: var(--sp-24);
+  text-align: end;
+}
+.source-chat-original p {
+  text-align: start;
+  margin: var(--sp-8) 0;
+  padding: var(--sp-12);
+  border-inline-start: 2px solid var(--line);
+}
+:is(.source-chat-original, .source-chat-local, .source-chat-technical) summary {
+  width: fit-content;
+  max-width: 100%;
+  color: var(--muted);
+  cursor: pointer;
+  font-size: var(--fs-caption);
+}
+.source-chat-original summary {
+  margin-inline-start: auto;
+}
+.source-chat-local[open] > summary,
+.source-chat-technical[open] > summary {
+  margin-bottom: var(--sp-8);
+}
+.source-chat-reply-context span:first-child {
+  color: var(--muted);
+}
+.source-chat-technical {
+  margin-top: var(--sp-16);
 }

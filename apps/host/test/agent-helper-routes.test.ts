@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { afterEach, expect, test } from 'vitest'
 import type { AppSnapshot, Automation, AutomationDetail, CustomAgent, CustomAgentList, TaskDetail } from '@latch-code/protocol'
 import type { HarnessPlugin, ModelMessage } from '@latch-code/sdk'
-import { FAKE_ACP_AGENT } from '@latch-code/testkit'
+import { FAKE_ACP_AGENT, seedLegacyAgents } from '@latch-code/testkit'
 import { DIGEST_HEADING } from '../src/agent-digest.ts'
 import { GENERAL_FACTS } from '../src/custom-agents.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
@@ -44,9 +44,11 @@ const definition = (overrides = {}) => ({
   skills: [],
   ...overrides,
 })
-async function fixture() {
+/** `withGeneral`: a data directory an earlier version left with a 通用 in it, which the Host keeps as an Agent. */
+async function fixture(withGeneral = false) {
   const seen: ModelMessage[][] = []
-  const host = await startTestHost({ plugins: [plugin(seen)] })
+  const seed = withGeneral ? { seed: seedLegacyAgents({ general: { instructions: '先说结论', skills: [] } }) } : {}
+  const host = await startTestHost({ plugins: [plugin(seen)], ...seed })
   hosts.push(host)
   const owner = await host.enroll({ listener: 'unix' })
   return { host, owner, seen }
@@ -57,7 +59,7 @@ const settled = (device: Device, id: string) =>
 const system = (messages: ModelMessage[] | undefined) => String(messages?.[1]?.content ?? '')
 
 test("a fact the person confirmed in 通用 reaches every Agent's turn, read-only, and can be turned off per Agent", async () => {
-  const { owner, seen } = await fixture()
+  const { owner, seen } = await fixture(true)
   await owner.json('custom-agents/general/memories', { method: 'POST', body: { requestId: randomUUID(), content: '我对花生过敏' } })
   const agent = await owner.json<CustomAgent>('custom-agents', { method: 'POST', body: definition() })
   const list = await owner.json<CustomAgentList>('custom-agents')
@@ -101,7 +103,7 @@ test('a device without data scope all can neither read 我的 Agent nor warm one
 })
 
 test("warming starts only the Agent's own ready chat, at most once in a while, and never from a GET", async () => {
-  const { host, owner } = await fixture()
+  const { host, owner } = await fixture(true)
   const log = join(host.root, 'warm.jsonl')
   await owner.confirmedJson('agents', {
     method: 'POST',

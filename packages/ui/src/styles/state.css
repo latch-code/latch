@@ -34,6 +34,18 @@
   justify-content: center;
   min-height: 100%;
 }
+/*
+ * A load that answers at once never flashes its line: it fades in one --m-enter after it mounts, while the status is
+ * there to be read from the start. Security surfaces show it at once, and so does reduced motion.
+ */
+@media (prefers-reduced-motion: no-preference) {
+  .ui-loading {
+    animation: ui-fade-in var(--m-enter) var(--e-enter) var(--m-enter) backwards;
+  }
+}
+[data-secure] .ui-loading {
+  animation: none;
+}
 
 /*
  * Skeletons breathe (opacity 1 to .55 in four steps over 2.4s) in the box of the content they stand for; they never
@@ -124,6 +136,16 @@
   transition:
     transform 150ms var(--e-micro),
     opacity var(--m-micro) var(--e-micro) 150ms;
+}
+:where(:root[data-motion='reduce']) .ui-progress-fill,
+:where(:root[data-motion='reduce']) .ui-progress[data-state='done'] > .ui-progress-fill {
+  transform: none;
+  transition: opacity var(--m-micro) var(--e-micro);
+}
+@starting-style {
+  :where(:root[data-motion='reduce']) .ui-progress-fill {
+    transform: none;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   .ui-progress-fill,

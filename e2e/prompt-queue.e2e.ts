@@ -103,7 +103,8 @@ describe('queued follow-ups', () => {
           expect((await reply).status()).toBe(202)
         }
         await enqueue(`下一句 ${width}`, width === 1440)
-        await tray.getByText(`下一句 ${width}`, { exact: true }).waitFor()
+        // The row's text, not its tooltip, which repeats it when the line is cut off.
+        await tray.locator('.prompt-queue-text', { hasText: `下一句 ${width}` }).waitFor()
         await enqueue(second)
         await expect.poll(() => tray.locator('.prompt-queue-title').textContent()).toBe('接下来 · 2')
         await expect.poll(async () => (await owner.json<TaskDetail>(path)).queue?.length).toBe(2)
@@ -116,7 +117,7 @@ describe('queued follow-ups', () => {
         await expect.poll(() => promptValue(editInput)).toBe(`下一句 ${width}`)
         await editInput.fill(edited)
         await composer.getByRole('button', { name: /^保存/u }).click()
-        await tray.getByText(edited, { exact: true }).waitFor()
+        await tray.locator('.prompt-queue-text', { hasText: edited }).waitFor()
         const rows = tray.getByRole('listitem')
         const grip = rows.nth(1).getByRole('button', { name: '调整顺序', exact: true })
         if (width === 1440) {
@@ -148,7 +149,7 @@ describe('queued follow-ups', () => {
         await tray.getByRole('button', { name: '移除', exact: true }).click()
         await expect.poll(async () => (await owner.json<TaskDetail>(path)).queue).toEqual([])
         await enqueue(`权限改变后不发送 ${width}`)
-        await tray.getByText(`权限改变后不发送 ${width}`, { exact: true }).waitFor()
+        await tray.locator('.prompt-queue-text', { hasText: `权限改变后不发送 ${width}` }).waitFor()
         await owner.json(`devices/${deviceId}`, { method: 'PATCH', body: { scopes: ['view'] } })
         releases.get(edited)!()
         await tray.getByText('未发送 · 请检查排队内容', { exact: true }).waitFor()
@@ -406,7 +407,7 @@ describe('queued follow-ups', () => {
         ])
         expect(queued.status()).toBe(202)
         expect(queued.request().postDataJSON()).toMatchObject({ prompt: text, queue: true })
-        await tray.getByText(text, { exact: true }).waitFor()
+        await tray.locator('.prompt-queue-text', { hasText: text }).waitFor()
       }
       await input.fill(draft)
       const row = tray.getByRole('listitem').filter({ hasText: now })
@@ -479,7 +480,7 @@ describe('queued follow-ups', () => {
       const queued = '下一轮再检查'
       await input.fill(queued)
       await page.getByRole('button', { name: '排队发送', exact: true }).click()
-      await tray.getByText(queued, { exact: true }).waitFor()
+      await tray.locator('.prompt-queue-text', { hasText: queued }).waitFor()
       await tray.getByText('本轮暂不能从队列引导', { exact: true }).waitFor()
       expect(await tray.getByRole('button', { name: '引导', exact: true }).count()).toBe(0)
       const detail = await owner.json<TaskDetail>(`tasks/${sessionId}`)
@@ -631,10 +632,13 @@ describe('queued follow-ups', () => {
       expect(directResponse.request().postDataJSON()).toMatchObject({ steer: true, prompt: '', attachmentIds: [expect.any(String)] })
       await expect.poll(async () => (await detail()).messages.filter(message => message.steered).length).toBe(2)
       const immediate = '使用快捷键立即发送'
+      // The sent file leaves the input a moment after the Host has it; typing before that would send it a second time.
+      await expect.poll(() => composer.locator('.attachment-draft').count()).toBe(0)
       await input.fill(immediate)
       const [shortcutResponse] = await Promise.all([promptResponse(), input.press(directChord)])
       expect(shortcutResponse.status()).toBe(200)
       expect(shortcutResponse.request().postDataJSON()).toMatchObject({ steer: true, prompt: immediate })
+      expect(shortcutResponse.request().postDataJSON()).not.toHaveProperty('attachmentIds')
       await expect.poll(async () => (await detail()).messages.filter(message => message.steered).length).toBe(3)
       expect((await detail()).queue?.map(item => item.text)).toEqual([earlier])
       const received = (await readFile(log, 'utf8'))

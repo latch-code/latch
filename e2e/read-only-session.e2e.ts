@@ -1,6 +1,6 @@
 import { chromium, type Browser } from '@playwright/test'
 import { randomUUID } from 'node:crypto'
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, expect, it, vi } from 'vitest'
@@ -8,6 +8,7 @@ import type { AppSnapshot } from '@latch-code/protocol'
 import type { HarnessPlugin } from '@latch-code/sdk'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
+import { editStoredTask } from './helpers/stored-sessions.ts'
 
 /** A session an earlier build's assistant ran opens only to be read: nothing on the page offers what the Host refuses. */
 
@@ -46,13 +47,9 @@ beforeAll(async () => {
   }))
   await vi.waitFor(async () => expect((await host.host.bridge.detail(sessionId)).summary.status).toBe('idle'), { timeout: 15_000 })
   await host.close()
-  const file = join(
-    dirs.dataDir,
-    (await readdir(dirs.dataDir, { recursive: true })).find(path => path.endsWith('runtime.json'))!,
-  )
-  const runtime = JSON.parse(await readFile(file, 'utf8'))
-  runtime.tasks[sessionId].summary.personal = { assistantId: `asst_${randomUUID()}` }
-  await writeFile(file, JSON.stringify(runtime))
+  await editStoredTask(dirs.dataDir, sessionId, task => {
+    ;(task.summary as Record<string, unknown>).personal = { assistantId: `asst_${randomUUID()}` }
+  })
   host = await startTestHost({ demo: false, plugins: [plugin], ...dirs })
   // No preset lookup: nothing on this computer can be offered as a Harness.
   const owner = await host.enroll({ listener: 'unix' })

@@ -110,6 +110,7 @@ require(${JSON.stringify(resolve('apps/desktop/src/main.cjs'))})
         bootstrap,
         `--latch-host-state=${join(host.dataDir, 'host.json')}`,
         `--latch-user-data=${join(directory, 'electron')}`,
+        '--latch-onboarding=done',
         '--use-mock-keychain',
         '-AppleLanguages',
         '(zh-CN)',
@@ -242,6 +243,16 @@ it.skipIf(!enabled)('inserts only completed click dictation and stops on cancel,
       await expect.poll(() => application.evaluate(() => Reflect.get(globalThis, 'dictationFixture'))).toEqual({ launches: 4, closes: 4 })
       await application.evaluate(({ BrowserWindow }, id) => BrowserWindow.fromId(id)?.destroy(), otherWindow)
       expect(await promptValue(draft)).toBe(first)
+
+      // A refreshed renderer can load the new preload while the desktop main process still runs the previous build.
+      await application.evaluate(({ ipcMain }) => ipcMain.removeHandler('latch:dictation:available'))
+      await clickDictation(application, begin)
+      await page
+        .getByRole('status')
+        .filter({ hasText: /完全退出.*重新打开 Latch|quit Latch completely and reopen it/iu })
+        .waitFor()
+      expect(await promptValue(draft)).toBe(first)
+      expect(await application.evaluate(() => Reflect.get(globalThis, 'dictationFixture'))).toEqual({ launches: 4, closes: 4 })
       expect(await host.host.bridge.listTasks()).toEqual([])
     },
     { holdReady: true },

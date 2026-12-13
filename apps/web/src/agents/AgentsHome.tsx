@@ -1,39 +1,102 @@
-import { useState, type ReactNode } from 'react'
+import { useId, useMemo, useState, type ReactNode } from 'react'
 
-import { GENERAL_AGENT_ID, type TaskSummary } from '@latch-code/protocol'
+import type { TaskSummary } from '@latch-code/protocol'
 import {
   Button,
+  CodeGlyph,
+  CommitGlyph,
   Count,
   ChevronRightGlyph,
+  Hint,
   Icon,
   MessageGlyph,
   OverviewGlyph,
+  PinGlyph,
+  PlusGlyph,
   RunningGlyph,
   ScheduleGlyph,
   Skeleton,
   StatusWord,
+  Tooltip,
   WaitingGlyph,
 } from '@latch-code/ui'
+import { HarnessTile } from '../components/BrandTile.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
-import { startBlock } from '../composerChoice.ts'
 import { useLastConfirmed } from '../components/SessionStatus.tsx'
+import { harnessName } from '../composerChoice.ts'
+import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
 import { ConnectionBanners } from '../shell/ConnectionBanners.tsx'
 import { WorkbenchDecision } from '../shell/WorkbenchDecision.tsx'
 import type { ShellState } from '../shell/useShellLayout.tsx'
+import { DelegatedAttention, delegatedAttention } from './DelegatedAttention.tsx'
+import { BatchApprovalAction } from './BatchApprovalAction.tsx'
 import { AgentAvatar } from './AgentAvatar.tsx'
+import { ExternalMessages, externalTopics } from './ExternalMessages.tsx'
+import { agentOpening } from './AgentChat.tsx'
 import { AgentsSpaceList, shellRoster } from './AgentsSpaceList.tsx'
-import { generalChoice, readsAgents, RUN_WORDS } from './model.ts'
-import { isPersonalChat, personalChat } from './chat.ts'
+import { AGENT_DELIVERY_COPY, findAgent, readsAgents, RUN_WORDS } from './model.ts'
+import { isPersonalChat, personalChat, topicOwner } from './chat.ts'
 import { askDelegateFocus } from './delegateFocus.ts'
 import { LockedAgents } from './parts.tsx'
-import { addressable, agentsOverview, OVERVIEW_ROWS, rowFor, type RosterRow } from './roster.ts'
+import { addressable, agentsOverview, defaultAddressee, OVERVIEW_ROWS, rowFor, type RosterRow } from './roster.ts'
 import { scheduleOverview, whenWords } from './scheduleModel.ts'
 import { AGENT_SPACE_COPY as COPY } from './spaceCopy.ts'
+import { agentTemplates, templateBadges } from './templates.ts'
+import { agentWorkbenchData } from './workbench.ts'
+import { unreachableWords } from './connection.ts'
+
+const HOME_COPY = defineCopy(
+  {
+    onboardLead: '替你统筹项目、派发独立工作树代码会话、跟进 PR 与定时汇报，结果全部回到这里由你确认交付。',
+    onboardTemplates: '选一个常见场景直接开始',
+    yourAgents: '你的 Agent',
+    openChat: '对话',
+    openHome: '主页',
+    pendingProposals: (count: number) => `${formatNumber(count)} 条待确认提议`,
+    pendingReplies: (count: number) => `${formatNumber(count)} 条待审回复`,
+    reviewInHome: '去主页处理',
+    deliveryReady: '交付草稿就绪',
+    goDeliver: '去交付',
+    startFailed: '代码会话启动失败',
+    startUnknown: '代码会话结果未知',
+    runningCode: '代码会话运行中',
+    codeTask: '代码会话',
+    goChat: '去对话',
+    needsBadge: (count: number) => `${formatNumber(count)} 项等你`,
+    runningBadge: '运行中',
+    capCode: '代码派发',
+    capGitHub: 'GitHub',
+    capWeb: '联网',
+  },
+  {
+    onboardLead:
+      'Coordinate projects, dispatch isolated worktree code tasks, follow PRs, and schedule updates — everything returns here for your confirmation.',
+    onboardTemplates: 'Start with a common role',
+    yourAgents: 'Your Agents',
+    openChat: 'Chat',
+    openHome: 'Home',
+    pendingProposals: (count: number) => plural(count, { one: '{n} pending proposal', other: '{n} pending proposals' }),
+    pendingReplies: (count: number) => plural(count, { one: '{n} reply to review', other: '{n} replies to review' }),
+    reviewInHome: 'Review in Home',
+    deliveryReady: 'Delivery draft ready',
+    goDeliver: 'Deliver',
+    startFailed: 'Code task failed to start',
+    startUnknown: 'Code task start unknown',
+    runningCode: 'Code task running',
+    codeTask: 'Code task',
+    goChat: 'Open chat',
+    needsBadge: (count: number) => plural(count, { one: '{n} needs you', other: '{n} need you' }),
+    runningBadge: 'Running',
+    capCode: 'Code tasks',
+    capGitHub: 'GitHub',
+    capWeb: 'Web',
+  },
+)
 
 /** A topic's row is signed by its helper: the face and the name, never a project, Harness or model. */
 const personOf = (rows: readonly RosterRow[], task: TaskSummary) => {
   const row = rowFor(rows, task)
-  return { name: row?.name ?? 'Agent', avatar: row?.avatar ?? ('general' as const) }
+  return { name: row?.name ?? 'Agent', avatar: row?.avatar ?? ('unknown' as const) }
 }
 
 /** 「还有 N 件」 under a group that holds more than it shows. */
@@ -65,7 +128,7 @@ function WorkRow({
 }) {
   const content = (
     <>
-      <AgentAvatar avatar={agent?.avatar ?? 'general'} size={22} />
+      <AgentAvatar avatar={agent?.avatar ?? 'unknown'} size={22} />
       <span className="agents-home-schedule-text">
         <span className="work-overview-row-title">
           <VisibleText text={title} />
@@ -100,47 +163,135 @@ function WorkRow({
 
 /** Only the Host's current chat can be resumed. A recent scheduled run or retired chat has its own destination. */
 export function agentsHomeData({ snapshot, stopping }: Pick<ShellState, 'snapshot' | 'stopping'>) {
-  const { attention, running } = agentsOverview(snapshot.tasks, stopping)
+  const delegated = delegatedAttention(snapshot, stopping)
+  const { attention, running } = agentsOverview(snapshot.tasks, stopping, delegated)
   const { results, upcoming } = scheduleOverview(snapshot.automations, attention)
   const recent = snapshot.tasks
     .filter(task => !task.archived && !task.automationId && isPersonalChat(snapshot, task))
     .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id))[0]
-  return { attention, running, results, upcoming, recent }
+  return { attention, delegated, running, results, upcoming, recent }
 }
 
-function FirstTask({ shell }: { shell: ShellState }) {
-  const { snapshot, access, connection, catalog } = shell
-  const chat = personalChat(snapshot, GENERAL_AGENT_ID)
-  const block = startBlock(snapshot, generalChoice(catalog ?? undefined))
+/** A Host with no Agents: clear onboarding with quick-start role templates and explicit creation. */
+export function NoAgents({ shell }: { shell: Pick<ShellState, 'access' | 'connection' | 'openMyAgent' | 'snapshot'> }) {
+  const canCreate = shell.access.scopes.has('run')
+  const unreachable = unreachableWords(shell.connection, shell.snapshot.hostName)
+  const offline = unreachable !== undefined
+  const title = useId()
+  const templates = agentTemplates()
+  return (
+    <section className="agents-first-task agents-no-agents" aria-labelledby={title} data-empty="agents">
+      <AgentAvatar avatar="unknown" size={40} />
+      <h2 id={title}>{COPY.noAgents}</h2>
+      <p className="agents-onboard-lead">{HOME_COPY.onboardLead}</p>
+      {canCreate ? (
+        <>
+          <div className="agents-onboard-actions">
+            <Button
+              variant="primary"
+              icon={PlusGlyph}
+              disabled={offline}
+              onClick={() => {
+                shell.openMyAgent({ id: 'new' })
+              }}>
+              {COPY.newAgent}
+            </Button>
+            {unreachable && (
+              <StatusWord tone="warn" role="status">
+                {unreachable}
+              </StatusWord>
+            )}
+          </div>
+          <div className="agents-onboard-templates" role="group" aria-label={HOME_COPY.onboardTemplates}>
+            <h3>{HOME_COPY.onboardTemplates}</h3>
+            <ul className="agents-onboard-pills">
+              {templates.map(template => {
+                const badges = templateBadges(template)
+                const tip = badges.length ? `${template.tagline}（${badges.join(' · ')}）` : template.tagline
+                return (
+                  <li key={template.id}>
+                    <Tooltip content={tip} describe={false}>
+                      <button
+                        type="button"
+                        className="agents-onboard-pill"
+                        data-onboard-template={template.id}
+                        disabled={offline}
+                        onClick={() => {
+                          shell.openMyAgent({ id: 'new', template: template.id })
+                        }}>
+                        <AgentAvatar avatar={{ kind: 'face', ...template.face }} size={20} />
+                        <span>{template.name}</span>
+                      </button>
+                    </Tooltip>
+                  </li>
+                )
+              })}
+            </ul>
+          </div>
+        </>
+      ) : (
+        <div className="agents-first-state">{COPY.viewOnly}</div>
+      )}
+    </section>
+  )
+}
+
+/**
+ * The space before anything has happened: the Agent the input would address and what it can be handed here. A starter
+ * fills its draft and opens the chat; nothing is sent until the person sends it.
+ */
+function FirstTask({ shell, row }: { shell: ShellState; row: RosterRow }) {
+  const { snapshot, access, connection } = shell
+  const owner = row.id
+  const chat = personalChat(snapshot, owner)
   const canRun = access.scopes.has('run')
   const online = connection === 'connected'
-  const model = block?.kind === 'model-required'
-  const setup = model ? shell.manageProviders : shell.owner ? () => shell.openSettings('engines') : undefined
-  const pending = shell.delegation.pending?.customAgentId === GENERAL_AGENT_ID
-  const canAddress = chat?.state === 'ready' || pending || (online && canRun && chat?.state === 'empty' && !block)
-  const blocked = !pending && chat?.state === 'empty' && block
-  let detail = COPY.firstTaskDetail
-  if (!canRun) detail = COPY.viewOnly
-  else if (blocked) detail = setup ? blocked.message : model ? COPY.needsModel : COPY.needsHarness
-  else if (catalog && !catalog.features?.singleAgentChat) detail = COPY.updateChat
-  else if (!chat || chat.state === 'starting') detail = COPY.confirming
+  const pending = shell.delegation.pendingFor(owner) !== null
+  const canAddress = chat?.state === 'ready' || pending || (online && canRun && chat?.state === 'empty' && !row.unavailable)
+  const blocked = !pending && chat?.state === 'empty' && row.unavailable
+  const starters = canAddress && canRun && online && chat?.state !== 'starting' && !pending ? agentOpening(shell, owner) : []
+  const repair = shell.owner && online ? () => shell.openSettings('engines') : undefined
+  let state: ReactNode = null
+  if (!canRun) state = COPY.viewOnly
+  else if (blocked) state = <Hint label={COPY.cannotStart}>{blocked}</Hint>
+  else if (shell.catalog && !shell.catalog.features?.singleAgentChat) state = COPY.updateChat
+  else if (!chat || chat.state === 'starting') state = COPY.confirming
   return (
     <section className="agents-first-task" aria-labelledby="agents-first-title">
-      <AgentAvatar avatar="general" size={40} />
-      <h2 id="agents-first-title">{canAddress && canRun ? COPY.firstTask : COPY.general}</h2>
-      <p>{detail}</p>
+      <AgentAvatar avatar={row.avatar} size={40} />
+      <h2 id="agents-first-title">
+        <VisibleText text={row.name} />
+      </h2>
+      {state && <div className="agents-first-state">{state}</div>}
+      {starters.length > 0 && (
+        <div className="agents-first-starters" role="group" aria-label={COPY.starters}>
+          {starters.map(action => (
+            <Button
+              key={action.id}
+              size="sm"
+              className="agent-opening-action"
+              data-starter={action.id}
+              disabled={shell.delegation.sendingFor(owner)}
+              onClick={() => {
+                shell.fillAgentDraft(owner, action.text)
+              }}>
+              {action.label}
+            </Button>
+          ))}
+        </div>
+      )}
       {canAddress && (
         <Button
-          variant="primary"
+          variant={starters.length ? 'ghost' : 'primary'}
           icon={MessageGlyph}
           onClick={() => {
             if (chat?.state === 'empty' && !pending) askDelegateFocus()
-            shell.openMyAgent({ id: GENERAL_AGENT_ID })
+            shell.openMyAgent({ id: owner })
           }}>
-          {COPY.talkToGeneral}
+          {COPY.startChat}
         </Button>
       )}
-      {blocked && canRun && setup && online && <Button onClick={setup}>{model ? COPY.configureModel : COPY.configureHarness}</Button>}
+      {blocked && canRun && repair && <Button onClick={repair}>{COPY.configureHarness}</Button>}
     </section>
   )
 }
@@ -148,55 +299,185 @@ function FirstTask({ shell }: { shell: ShellState }) {
 /** Decisions come first, then a way back to the work represented by the snapshot. */
 export function AgentsHome({ shell, compact = false }: { shell: ShellState; compact?: boolean }) {
   const { snapshot, now } = shell
-  const { attention, running, results, upcoming, recent } = agentsHomeData(shell)
+  const online = shell.connection === 'connected' && shell.access.scopes.has('run')
+  const { attention, delegated, running, results, upcoming, recent } = useMemo(
+    () => agentsHomeData({ snapshot, stopping: shell.stopping }),
+    [snapshot, shell.stopping],
+  )
+  const incoming = useMemo(() => externalTopics(snapshot.tasks, snapshot.pluginTopics), [snapshot.pluginTopics, snapshot.tasks])
   const frozen = useLastConfirmed(shell.connection, snapshot)
   const locked = !readsAgents(snapshot)
   const rows = locked ? [] : shellRoster(shell)
   const [opened, setOpened] = useState<string>()
   const [expanded, setExpanded] = useState(false)
   const [allRunning, setAllRunning] = useState(false)
+  const liveAgents = useMemo(() => rows.filter(addressable), [rows])
+  const workbenches = useMemo(
+    () =>
+      locked
+        ? new Map<string, ReturnType<typeof agentWorkbenchData>>()
+        : new Map(liveAgents.map(row => [row.id, agentWorkbenchData(snapshot, row.id, shell.stopping)])),
+    [locked, liveAgents, snapshot, shell.stopping],
+  )
+  const extraAttention = useMemo(() => {
+    if (locked) return { proposals: [], deliveries: [], failedStarts: [], held: [], runningDelegated: [] }
+    const proposals = liveAgents.flatMap(row => {
+      const bench = workbenches.get(row.id)
+      if (!bench) return []
+      return [
+        ...(bench.pendingProposals ? [{ row, kind: 'proposal', title: HOME_COPY.pendingProposals(bench.pendingProposals) }] : []),
+        ...(bench.replyDrafts.length ? [{ row, kind: 'reply', title: HOME_COPY.pendingReplies(bench.replyDrafts.length) }] : []),
+      ]
+    })
+    const deliveries = liveAgents.flatMap(row => (workbenches.get(row.id)?.readyDeliveries ?? []).map(item => ({ row, item })))
+    const failedStarts = liveAgents.flatMap(row =>
+      (workbenches.get(row.id)?.attentionDelegated ?? [])
+        .filter(item => item.handoff.status === 'start-failed' || item.handoff.status === 'start-unknown')
+        .map(item => ({ row, item })),
+    )
+    // Results back from a Code task that wait for the person's next message before the Agent has them.
+    const held = liveAgents.flatMap(row =>
+      (workbenches.get(row.id)?.attentionDelegated ?? [])
+        .filter(item => item.handoff.status === 'returned' && item.handoff.agentDelivery?.state === 'carry')
+        .map(item => ({ row, item })),
+    )
+    const runningDelegated = liveAgents.flatMap(row => (workbenches.get(row.id)?.runningDelegated ?? []).map(item => ({ row, item })))
+    return { proposals, deliveries, failedStarts, held, runningDelegated }
+  }, [locked, liveAgents, workbenches])
+  const batchApprovalTasks = useMemo(
+    () => (locked ? [] : [...attention, ...[...delegated.values()].map(item => item.target)]),
+    [locked, attention, delegated],
+  )
   if (locked)
     return (
       <div className="workbench-home agents-home">
         <LockedAgents />
       </div>
     )
-  const activeDecision = attention.some(task => task.id === opened) ? opened : attention[0]?.id
-  const agentOf = (automation: { customAgentId?: string }) => rows.find(row => row.id === (automation.customAgentId ?? GENERAL_AGENT_ID))
+  const firstId = defaultAddressee(rows)
+  const first = rows.find(row => row.id === firstId)
+  const activeDecision = attention.some(task => task.id === opened) ? opened : attention.find(task => !delegated.has(task.id))?.id
+  const agentOf = (automation: { customAgentId?: string }) => rows.find(row => row.id === automation.customAgentId)
+  const attentionTotal =
+    attention.length
+    + extraAttention.proposals.length
+    + extraAttention.deliveries.length
+    + extraAttention.failedStarts.length
+    + extraAttention.held.length
+  const runningTotal = running.length + extraAttention.runningDelegated.length
+  const showAgentCards =
+    !compact
+    && liveAgents.length > 0
+    && (liveAgents.length > 1 || attentionTotal > 0 || runningTotal > 0 || Boolean(recent) || results.length > 0 || upcoming.length > 0)
   return (
     <div className={compact ? 'agents-home agents-home-compact' : 'workbench-home agents-home'}>
       <div className="agents-home-content">
         {!compact && <ConnectionBanners shell={shell} />}
-        {attention.length > 0 && (
+        {attentionTotal > 0 && (
           <section className="work-overview work-overview-group agents-home-waiting" data-group="attention" aria-label={COPY.needsYou}>
             <header className="work-overview-group-heading">
               <Icon icon={WaitingGlyph} size={16} />
               <h3>{COPY.needsYou}</h3>
-              <Count value={attention.length} />
+              <Count value={attentionTotal} />
+              <BatchApprovalAction shell={shell} tasks={batchApprovalTasks} agentNameFor={task => rowFor(rows, task)?.name} />
             </header>
             <ul className="work-overview-list">
-              {(expanded ? attention : attention.slice(0, OVERVIEW_ROWS)).map(task => (
-                <li key={task.id}>
-                  <WorkbenchDecision
-                    task={task}
-                    shell={shell}
-                    person={personOf(rows, task)}
-                    emphasis={task.id === activeDecision}
-                    expanded={task.id === activeDecision}
-                    onExpand={() => setOpened(task.id)}
+              {(expanded ? attention : attention.slice(0, OVERVIEW_ROWS)).map(task => {
+                const child = delegated.get(task.id)
+                return (
+                  <li key={task.id}>
+                    {child ? (
+                      <DelegatedAttention shell={shell} task={child} />
+                    ) : (
+                      <WorkbenchDecision
+                        task={task}
+                        shell={shell}
+                        person={personOf(rows, task)}
+                        emphasis={task.id === activeDecision}
+                        expanded={task.id === activeDecision}
+                        onExpand={() => setOpened(task.id)}
+                      />
+                    )}
+                  </li>
+                )
+              })}
+              {extraAttention.deliveries.map(({ row, item }) => (
+                <li key={`delivery:${item.handoff.id}`}>
+                  <WorkRow
+                    title={item.target?.title || COPY.untitled}
+                    agent={row}
+                    at={item.handoff.updatedAt}
+                    now={now}
+                    action={() => shell.choose(item.handoff.sourceSessionId)}
+                    status={<StatusWord tone="warn">{HOME_COPY.deliveryReady}</StatusWord>}
+                    link={HOME_COPY.goDeliver}
                   />
+                </li>
+              ))}
+              {extraAttention.failedStarts.map(({ row, item }) => (
+                <li key={`failed:${item.handoff.id}`}>
+                  <WorkRow
+                    title={item.handoff.status === 'start-failed' ? HOME_COPY.startFailed : HOME_COPY.startUnknown}
+                    agent={row}
+                    at={item.handoff.updatedAt}
+                    now={now}
+                    action={() => shell.choose(item.handoff.sourceSessionId)}
+                    status={
+                      <StatusWord tone={item.handoff.status === 'start-failed' ? 'failed' : 'warn'}>
+                        {item.handoff.status === 'start-failed' ? RUN_WORDS.failed : RUN_WORDS.unknown}
+                      </StatusWord>
+                    }
+                    link={HOME_COPY.reviewInHome}
+                  />
+                </li>
+              ))}
+              {extraAttention.held.map(({ row, item }) => (
+                <li key={`held:${item.handoff.id}`}>
+                  <WorkRow
+                    title={item.target?.title || HOME_COPY.codeTask}
+                    agent={row}
+                    at={item.handoff.agentDelivery?.since ?? item.handoff.updatedAt}
+                    now={now}
+                    action={() =>
+                      online ? shell.fillAgentDraft(row.id, AGENT_DELIVERY_COPY.handNowDraft) : shell.choose(item.handoff.sourceSessionId)
+                    }
+                    status={<StatusWord tone="warn">{AGENT_DELIVERY_COPY.carry}</StatusWord>}
+                    link={online ? AGENT_DELIVERY_COPY.handNow : HOME_COPY.goChat}
+                  />
+                </li>
+              ))}
+              {extraAttention.proposals.map(({ row, kind, title }) => (
+                <li key={`${kind}:${row.id}`}>
+                  <Button
+                    variant="ghost"
+                    className="agents-home-schedule-row"
+                    onClick={() => shell.openMyAgent({ id: row.id, tab: 'home' })}>
+                    <AgentAvatar avatar={row.avatar} size={22} />
+                    <span className="agents-home-schedule-text">
+                      <span className="work-overview-row-title">{title}</span>
+                      <span className="work-overview-row-context">
+                        <VisibleText text={row.name} />
+                      </span>
+                    </span>
+                    <Icon icon={PinGlyph} size={14} />
+                    <span className="agents-home-link">
+                      {HOME_COPY.reviewInHome}
+                      <Icon icon={ChevronRightGlyph} size={14} />
+                    </span>
+                  </Button>
                 </li>
               ))}
             </ul>
             <More total={attention.length} open={expanded} onToggle={() => setExpanded(value => !value)} />
           </section>
         )}
-        {running.length > 0 && (
+        <ExternalMessages shell={shell} topics={incoming} showOwner />
+        {runningTotal > 0 && (
           <section aria-label={COPY.working} className="agents-home-working">
             <header className="work-overview-group-heading">
               <Icon icon={RunningGlyph} size={16} />
               <h3>{COPY.working}</h3>
-              <Count value={running.length} />
+              <Count value={runningTotal} />
             </header>
             <ul className="work-overview-list">
               {(allRunning ? running : running.slice(0, OVERVIEW_ROWS)).map(task => (
@@ -211,8 +492,114 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
                   />
                 </li>
               ))}
+              {extraAttention.runningDelegated.map(({ row, item }) => (
+                <li key={`run-code:${item.handoff.id}`}>
+                  <WorkRow
+                    title={item.target?.title || HOME_COPY.runningCode}
+                    agent={row}
+                    at={item.handoff.updatedAt}
+                    now={now}
+                    action={() => shell.choose(item.handoff.targetSessionId ?? item.handoff.sourceSessionId)}
+                    status={
+                      <span className="agents-home-code-tag">
+                        <Icon icon={item.handoff.hasDeliveryDraft ? CommitGlyph : CodeGlyph} size={12} />
+                        {item.target?.worktree?.branch ?? HOME_COPY.runningCode}
+                      </span>
+                    }
+                  />
+                </li>
+              ))}
             </ul>
             <More total={running.length} open={allRunning} onToggle={() => setAllRunning(value => !value)} />
+          </section>
+        )}
+        {showAgentCards && (
+          <section className="agents-home-roster" aria-label={HOME_COPY.yourAgents}>
+            <header className="work-overview-group-heading">
+              <Icon icon={OverviewGlyph} size={16} />
+              <h3>{HOME_COPY.yourAgents}</h3>
+              <Count value={liveAgents.length} />
+              {online && (
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  icon={PlusGlyph}
+                  className="agents-roster-add"
+                  onClick={() => shell.openMyAgent({ id: 'new' })}>
+                  {COPY.newAgent}
+                </Button>
+              )}
+            </header>
+            <ul className="agents-roster-cards">
+              {liveAgents.map(row => {
+                const summary = findAgent(snapshot, row.id)
+                const cardHarness = summary ? shell.catalog?.harnesses.find(item => item.id === summary.harnessId) : undefined
+                const wb = workbenches.get(row.id)
+                const needs = wb?.needsYouCount ?? 0
+                const caps = [
+                  ...(summary?.canDispatchCode ? [HOME_COPY.capCode] : []),
+                  ...(summary?.canUseGitHub ? [HOME_COPY.capGitHub] : []),
+                  ...(summary?.canSearchWeb ? [HOME_COPY.capWeb] : []),
+                ]
+                return (
+                  <li key={row.id} className="agent-overview-card" data-overview-agent={row.id}>
+                    <div className="agent-overview-card-head">
+                      <AgentAvatar avatar={row.avatar} size={32} state={row.state} />
+                      <div className="agent-overview-card-info">
+                        <strong className="agent-overview-card-name">
+                          <VisibleText text={row.name} />
+                        </strong>
+                        {row.duty && (
+                          <span className="agent-overview-card-duty">
+                            <VisibleText text={row.duty} />
+                          </span>
+                        )}
+                      </div>
+                      {needs > 0 ? (
+                        <StatusWord tone="warn">{HOME_COPY.needsBadge(needs)}</StatusWord>
+                      ) : row.state === 'running' ? (
+                        <StatusWord tone="running">{HOME_COPY.runningBadge}</StatusWord>
+                      ) : null}
+                    </div>
+                    {(cardHarness || caps.length > 0) && (
+                      <div className="agent-overview-card-caps">
+                        {cardHarness && (
+                          <span className="agent-wb-cap agent-overview-harness">
+                            <HarnessTile harness={cardHarness} size={14} />
+                            <span>{harnessName(cardHarness)}</span>
+                          </span>
+                        )}
+                        {caps.map(cap => (
+                          <span key={cap} className="agent-wb-cap">
+                            {cap}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    <div className="agent-overview-card-actions">
+                      <Button
+                        size="xs"
+                        variant={needs > 0 ? 'outline' : 'ghost'}
+                        icon={OverviewGlyph}
+                        onClick={() => shell.openMyAgent({ id: row.id, tab: 'home' })}>
+                        {HOME_COPY.openHome}
+                      </Button>
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        icon={MessageGlyph}
+                        onClick={() => {
+                          const chat = personalChat(snapshot, row.id)
+                          if (chat?.state === 'empty') askDelegateFocus()
+                          shell.openMyAgent({ id: row.id, tab: 'delegate' })
+                        }}>
+                        {HOME_COPY.openChat}
+                      </Button>
+                    </div>
+                  </li>
+                )
+              })}
+            </ul>
           </section>
         )}
         {results.length > 0 && (
@@ -242,8 +629,8 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
             </ul>
           </section>
         )}
-        {attention.length === 0
-          && running.length === 0
+        {attentionTotal === 0
+          && runningTotal === 0
           && (recent
             ? !compact && (
                 <section aria-label={COPY.recentChat} className="agents-home-resume">
@@ -257,8 +644,8 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
                     at={recent.updatedAt}
                     now={now}
                     action={() => {
-                      const owner = recent.agent?.customAgentId ?? GENERAL_AGENT_ID
-                      if (shell.delegation.pending?.customAgentId === owner) shell.openMyAgent({ id: owner })
+                      const owner = topicOwner(recent)
+                      if (owner && shell.delegation.pendingFor(owner) !== null) shell.openMyAgent({ id: owner })
                       else shell.choose(recent.id)
                     }}
                     link={COPY.continueChat}
@@ -277,7 +664,10 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
                     ))}
                   </ul>
                 )
-              : !results.length && !upcoming.length && <FirstTask shell={shell} />)}
+              : !incoming.length
+                && !results.length
+                && !upcoming.length
+                && (first ? <FirstTask shell={shell} row={first} /> : <NoAgents shell={shell} />))}
         {upcoming.length > 0 && (
           <section aria-label={COPY.nextRun}>
             <header className="work-overview-group-heading">

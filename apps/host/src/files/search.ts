@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { watch, type FSWatcher } from 'node:fs'
 import { lstat, opendir, realpath, stat } from 'node:fs/promises'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { AppError } from '@latch-code/sdk'
 import { ignoreVerdict, matchBudget, readIgnoreRules, type IgnoreRules } from './gitignore.ts'
 import { beginLoopWork, turnIfDue, yieldTurn } from './loop-turn.ts'
@@ -51,6 +51,15 @@ const PREVIEW_ENTRIES = 256
 const PAGE_CANDIDATES = 1024
 const PAGE_CURSORS = 16
 const PAGE_TTL_MS = 60_000
+/** How long a scan's names are fresh: while every folder is watched, or briefly when some could not be. */
+const WATCHED_FRESH_MS = 30_000
+const UNWATCHED_FRESH_MS = 1000
+/** How long a scan's names are kept for the `@` list, which resolves every answer again and rescans behind it. */
+const LENT_MS = 10 * 60_000
+const never = () => false
+/** A path as macOS and Windows compare it, one spelling in any case; elsewhere as it is. */
+const foldPath = (path: string) =>
+  process.platform === 'darwin' || process.platform === 'win32' ? path.normalize('NFC').toLowerCase() : path
 const MIN_NEEDLE_FOR_SKIPPED = 2
 const ENOUGH_TO_SKIP_SECOND_WALK = 8
 interface IgnoredNames {
@@ -82,6 +91,10 @@ interface Entry {
   promise: Promise<Snapshot>
   watchers: FSWatcher[]
   timer?: NodeJS.Timeout
+  /** Unset while the scan runs, which every caller shares; false once its names are only lent to `lenient` callers. */
+  fresh?: boolean
+  /** The names of the scan this one replaces, for `lenient` callers while it runs. */
+  stale?: Promise<Snapshot>
   dirty: boolean
   fullyWatched: boolean
   skippedNames?: Promise<IgnoredNames>
@@ -173,6 +186,14 @@ function wantsSkipped(candidates: readonly Candidate[], limit: number, needle: s
 
 /** Names are hints only; every returned candidate is resolved and classified again. */
 export class FileSearchIndex {
+  /**
+   * @param recursiveWatch One watcher sees a whole folder (macOS FSEvents, Windows ReadDirectoryChangesW), instead of one
+   * per directory the scan reads; its events count only for those directories, as theirs would. Not on Linux: Node has
+   * no native recursive inotify there and emulates it by reading and stat-ing every entry below the folder synchronously
+   * and opening a watcher per file, ignored folders like node_modules included, which would block the Host and use up
+   * the user's inotify watches.
+   */
+  constructor(private readonly recursiveWatch = process.platform === 'darwin' || process.platform === 'win32') {}
   private readonly entries = new Map<string, Entry>()
   private readonly operations = new Set<Promise<unknown>>()
   private readonly closing: FSWatcher[] = []
@@ -202,19 +223,33 @@ export class FileSearchIndex {
     current()
     const operation = (async () => {
       const end = beginLoopWork()
-      const indexed = (stopped = cancelled) =>
-        indexedCandidates(roots, query, limit, stopped, current, (root, key) => this.load(root, guard, identity, key, stopped, current))
+      // A page's scan outlives its request: the next keystroke replaces the request, and would otherwise restart the walk.
+      const indexed = (stopped = cancelled, lenient = false) =>
+        indexedCandidates(roots, query, limit, stopped, current, (root, key) =>
+          this.load(root, guard, identity, key, lenient ? never : stopped, current, lenient),
+        )
       try {
         if (page) {
           const owner = JSON.stringify([page.device, identity, query, limit])
           const ready = new Set(
             [...this.entries.values()]
-              .filter(entry => entry.guard === guard && entry.identity === identity && entry.timer)
+              .filter(entry => entry.guard === guard && entry.identity === identity && (entry.timer || entry.stale))
               .map(entry => entry.rootId),
           )
           const cold = roots.some(root => !ready.has(root.id))
           return await this.page(owner, page.cursor, guard, cancelled, current, (stopped, saved) =>
-            searchPage(roots, guard, query, limit, stopped, current, cold, saved, () => indexed(stopped)),
+            searchPage(
+              roots,
+              guard,
+              query,
+              limit,
+              stopped,
+              current,
+              cold,
+              saved,
+              () => indexed(stopped, true),
+              () => this.background(indexed(never, true)),
+            ),
           )
         }
         try {
@@ -234,6 +269,12 @@ export class FileSearchIndex {
     } finally {
       this.operations.delete(operation)
     }
+  }
+  /** Work no request waits for: counted until it settles, so closing the index waits for it like any other. */
+  private background(work: Promise<unknown>) {
+    const operation = work.catch(() => {})
+    this.operations.add(operation)
+    void operation.finally(() => this.operations.delete(operation))
   }
   private async page(
     owner: string,
@@ -324,6 +365,13 @@ export class FileSearchIndex {
     this.drainWatchers()
     if (this.entries.get(key) === entry) this.entries.delete(key)
   }
+  /** Stops watching for an entry whose names stay in use while the scan that replaces it runs. */
+  private retire(key: string, entry: Entry) {
+    clearTimeout(entry.timer)
+    this.closing.push(...entry.watchers.splice(0))
+    this.drainWatchers()
+    if (this.entries.get(key) === entry) this.entries.delete(key)
+  }
   /**
    * Closes watchers a few at a time, a timer turn apart: on macOS each close costs in proportion to how many are open,
    * so closing hundreds at once would hold the event loop for a tenth of a second or more.
@@ -345,17 +393,28 @@ export class FileSearchIndex {
     rootKey: string,
     cancelled: () => boolean,
     check: Check,
+    /**
+     * For the `@` list, whose every answer is resolved again: names past their freshness are used once more while a new
+     * scan replaces them, so a keystroke never waits for a walk the list has already had.
+     */
+    lenient = false,
   ): Promise<Snapshot> {
     const key = JSON.stringify([identity, rootKey])
     const previous = this.entries.get(key)
+    let stale: Promise<Snapshot> | undefined
     if (previous && previous.guard === guard) {
-      this.entries.delete(key)
-      this.entries.set(key, previous)
-      return previous.promise
+      const settled = previous.fresh !== undefined
+      if (previous.fresh !== false) {
+        this.entries.delete(key)
+        this.entries.set(key, previous)
+        return lenient && !settled && previous.stale ? previous.stale : previous.promise
+      }
+      if (lenient && !tooManyHung()) stale = previous.promise
     }
     // A new scan is not started while file operations that timed out still hang (a hung mount).
     if (tooManyHung()) throw busyWithHung()
-    if (previous) this.invalidate(key, previous)
+    if (previous && stale) this.retire(key, previous)
+    else if (previous) this.invalidate(key, previous)
     while (this.entries.size >= 8) {
       const [oldKey, old] = this.entries.entries().next().value!
       this.invalidate(oldKey, old)
@@ -375,16 +434,41 @@ export class FileSearchIndex {
       watchers: [],
       dirty: false,
       fullyWatched: true,
+      ...(stale ? { stale } : {}),
     }
     this.entries.set(key, entry)
+    // The directories the scan read, by real path: what a watcher per directory would have watched.
+    const observed = new Set<string>()
+    let recursive = this.recursiveWatch
     const observe = (path: string) => {
       if (entry.dirty) return
+      if (recursive) {
+        observed.add(foldPath(path))
+        if (entry.watchers.length) return
+        if (this.activeWatchers >= 256) {
+          entry.fullyWatched = false
+          return
+        }
+        // The scan reads the folder itself first: every directory it reads after lies below it.
+        const base = path
+        if (track(() => watch(base, { persistent: false, recursive: true }, (_event, name) => onEvent(base, name)))) return
+        recursive = false
+      }
       if (entry.watchers.length >= 32 || this.activeWatchers >= 256) {
         entry.fullyWatched = false
         return
       }
+      if (!track(() => watch(path, { persistent: false }, () => this.invalidate(key, entry)))) entry.fullyWatched = false
+    }
+    /** An event below the folder counts when it names a directory the scan read, or an entry of one. */
+    const onEvent = (base: string, name: string | Buffer | null | undefined) => {
+      if (typeof name !== 'string') return this.invalidate(key, entry)
+      const changed = join(base, name)
+      if (observed.has(foldPath(changed)) || observed.has(foldPath(dirname(changed)))) this.invalidate(key, entry)
+    }
+    const track = (open: () => FSWatcher): boolean => {
       try {
-        const watcher = watch(path, { persistent: false }, () => this.invalidate(key, entry))
+        const watcher = open()
         this.activeWatchers++
         let done!: () => void
         const closure = new Promise<void>(resolve => {
@@ -398,8 +482,9 @@ export class FileSearchIndex {
         })
         entry.watchers.push(watcher)
         watcher.once('error', () => this.invalidate(key, entry))
+        return true
       } catch {
-        entry.fullyWatched = false
+        return false
       }
     }
     const scanning = scan(root, guard, cancelled, check, observe)
@@ -419,8 +504,18 @@ export class FileSearchIndex {
       .then(snapshot => {
         check()
         if (entry.dirty || snapshot.truncated) throw new IndexChanged()
-        if (!cancelled()) entry.timer = setTimeout(() => this.invalidate(key, entry), entry.fullyWatched ? 30_000 : 1000).unref()
-        else this.invalidate(key, entry)
+        entry.stale = undefined
+        if (!cancelled()) {
+          const fresh = entry.fullyWatched ? WATCHED_FRESH_MS : UNWATCHED_FRESH_MS
+          entry.fresh = true
+          // Past its freshness an entry only lends its names to the `@` list: it stops watching then.
+          entry.timer = setTimeout(() => {
+            entry.fresh = false
+            this.closing.push(...entry.watchers.splice(0))
+            this.drainWatchers()
+            entry.timer = setTimeout(() => this.invalidate(key, entry), LENT_MS - fresh).unref()
+          }, fresh).unref()
+        } else this.invalidate(key, entry)
         const skippedNames = (late: () => boolean, lateCheck: Check) => {
           const names = (entry.skippedNames ??= walkSkipped(
             root,
@@ -446,7 +541,8 @@ export class FileSearchIndex {
         this.invalidate(key, entry)
         throw cause
       })
-    return entry.promise
+    if (stale) void entry.promise.catch(() => {})
+    return stale ?? entry.promise
   }
 }
 
@@ -514,6 +610,7 @@ async function walkFolders(
     return result
   }
   const matching = matchBudget(budget.deadline)
+  const within = guard.walk()
   /**
    * Ignored, kept, or undecided (counted, and then treated as ignored: never brought forward on a cut-short check). A
    * check cut short only because the loop had been held long enough is tried once more after a turn, with a fresh
@@ -546,7 +643,7 @@ async function walkFolders(
     const path = join(root.path, entry.relative)
     queueBytes -= Buffer.byteLength(entry.relative)
     const real = await checked(realpath(path).catch(() => undefined))
-    if (real === undefined || !isInsidePath(real, root.path) || (await checked(guard.contains(real)))) continue
+    if (real === undefined || !isInsidePath(real, root.path) || (await checked(within.contains(real)))) continue
     observe(real)
     const rules = honourIgnores ? await checked(readIgnoreRules(real, entry.relative, entry.rules, matching)) : undefined
     // Awaited operations above let the loop turn; the parse after the read is charged and linear.
@@ -566,7 +663,6 @@ async function walkFolders(
     }
     for await (const item of directory) {
       await turn()
-      check()
       if (++budget.visited > budget.maxVisited || performance.now() > budget.deadline || cancelled()) {
         truncated = true
         break
@@ -659,6 +755,8 @@ interface SearchResult {
   truncated: boolean
   unchecked?: Unchecked
   nextCursor?: string
+  /** Only the folders nearest the root were read: the whole project's ranking follows in the next pages. */
+  shallow?: true
 }
 interface SearchPage extends SearchResult {
   continuation?: PageContinuation
@@ -677,21 +775,30 @@ async function classify(
 ) {
   const files: FileSearchHit[] = []
   const deadline = performance.now() + 2000
+  const WAVE = 8
   while (offset < ranked.length && files.length < limit) {
     check()
     stale?.()
     if (cancelled() || performance.now() > deadline) break
-    const item = ranked[offset++]!
-    const resolved = await resolveRecorded(item.root.id, item.path, { roots: [item.root], protectedPaths: guard, home: '' })
+    const remaining = Math.min(WAVE, ranked.length - offset, Math.max(1, (limit - files.length) * 2))
+    const batch = ranked.slice(offset, offset + remaining)
+    const resolved = await Promise.all(
+      batch.map(item => resolveRecorded(item.root.id, item.path, { roots: [item.root], protectedPaths: guard, home: '' })),
+    )
     check()
     stale?.()
-    if (resolved.status !== 'ok' || resolved.file.secret || (keepRankedPath && resolved.file.relativePath !== item.path)) continue
-    files.push({
-      name: resolved.file.name,
-      path: resolved.file.relativePath,
-      root: item.root.id,
-      ...(item.ignored ? { ignored: true as const } : {}),
-    })
+    for (let i = 0; i < batch.length && files.length < limit; i++) {
+      offset += 1
+      const item = batch[i]!
+      const entry = resolved[i]!
+      if (entry.status !== 'ok' || entry.file.secret || (keepRankedPath && entry.file.relativePath !== item.path)) continue
+      files.push({
+        name: entry.file.name,
+        path: entry.file.relativePath,
+        root: item.root.id,
+        ...(item.ignored ? { ignored: true as const } : {}),
+      })
+    }
   }
   return { files, offset }
 }
@@ -719,6 +826,8 @@ async function searchPage(
   cold: boolean,
   saved: PageContinuation | undefined,
   indexed: () => Promise<Candidates>,
+  /** Starts the full scan without waiting for it, so what is typed next finds the names ready. */
+  warm: () => void,
 ): Promise<SearchPage> {
   const needle = normalizedNeedle(query)
   const fromRanked = async (state: RankedPage, stale?: Check) => {
@@ -745,7 +854,10 @@ async function searchPage(
     // While deeper folders remain unknown, avoid putting incidental path or fuzzy matches ahead of exact names.
     sample.candidates = sample.candidates.filter(item => item.tier === 0)
     const first = await rank(sample)
-    if (first.files.length) return { files: first.files, truncated: true, continuation: { preview: first.files } }
+    if (first.files.length) {
+      warm()
+      return { files: first.files, truncated: true, shallow: true, continuation: { preview: first.files } }
+    }
   }
   try {
     return await rank(await indexed())

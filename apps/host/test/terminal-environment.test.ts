@@ -2,7 +2,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { LOGIN_PATH, isLatchTerminal, loginShell, terminalEnvironment } from '../src/terminal/environment.ts'
+import { LOGIN_PATH, isLatchTerminal, loginShell, shellRunning, terminalEnvironment } from '../src/terminal/environment.ts'
 
 const cleanups: Array<() => Promise<void>> = []
 afterEach(async () => {
@@ -98,5 +98,27 @@ describe('terminal environment', () => {
         throw new Error('no account')
       }),
     ).toEqual({ file: '/bin/zsh', argv: ['-zsh'] })
+  })
+
+  it('detaches stdio during shell profile startup when running a quiet Host command', () => {
+    const plain = { file: '/bin/zsh', argv: ['-zsh'] }
+    expect(shellRunning(plain, 'exec /bin/sh /tmp/a.command')).toEqual({
+      file: '/bin/zsh',
+      argv: ['-zsh', '-i', '-c', 'exec /bin/sh /tmp/a.command'],
+    })
+    expect(shellRunning(plain, 'exec /bin/sh /tmp/a.command', { quietStartup: true })).toEqual({
+      file: '/bin/sh',
+      argv: [
+        '/bin/sh',
+        '-c',
+        'name="$1"; file="$2"; shift 2; exec -a "$name" "$file" "$@" </dev/null >/dev/null 2>&1',
+        '--',
+        '-zsh',
+        '/bin/zsh',
+        '-i',
+        '-c',
+        'exec /bin/sh /tmp/a.command',
+      ],
+    })
   })
 })

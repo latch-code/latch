@@ -3,26 +3,142 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
+/** Map a native selection back to its immutable source, including where text styling changes the visible run. */
+struct CodeSideTextSelection {
+    let raw: String
+    let fields: [String: NativeJSON]
+    let askLabel: String
+    let ask: @MainActor (NativeJSON, String?) -> Void
+    var sourceOffset = 0
+    var decorationLength = 0
+
+    func anchor(_ selected: String, block: String, offset: Int) -> NativeJSON? {
+        guard offset >= decorationLength else { return nil }
+        let shown = decorationLength == 0 ? block : String(decoding: block.utf16.dropFirst(decorationLength), as: UTF16.self)
+        guard let range = PhoneSideQuestions.textRange(raw: raw, shown: shown, selection: selected, offset: offset - decorationLength) else { return nil }
+        return .object(fields.merging(["start": .number(Double(sourceOffset + range.lowerBound)), "end": .number(Double(sourceOffset + range.upperBound)),
+            "text": .string(selected)], uniquingKeysWith: { _, value in value }))
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var codeSideTextSelection: CodeSideTextSelection? = nil
+}
+
 /**
  * Native selection stays in TextKit 2; no WebView, detectors, indexing or cloud clipboard is involved. Rich text comes
  * from `MarkdownView` with its links listed apart: a pressed link runs `onLink`, and its long-press preview, menu and
  * drag stay off, so nothing in a reply opens or leaves by itself.
  */
+/** Bounded O(1) measurement cache for TextKit 2 / UILabel layout passes so scroll re-layout never re-measures unchanged text. */
+@MainActor enum ConversationTextSizeCache {
+    private final class Entry: NSObject {
+        let rich: NSAttributedString
+        let size: CGSize
+        init(rich: NSAttributedString, size: CGSize) { self.rich = rich; self.size = size }
+    }
+    private final class PlainEntry: NSObject {
+        let text: String
+        let size: CGSize
+        init(text: String, size: CGSize) { self.text = text; self.size = size }
+    }
+    private static let cache: NSCache<NSString, Entry> = {
+        let store = NSCache<NSString, Entry>()
+        store.countLimit = 1024
+        return store
+    }()
+    private static let plainCache: NSCache<NSString, PlainEntry> = {
+        let store = NSCache<NSString, PlainEntry>()
+        store.countLimit = 512
+        return store
+    }()
+    private static var lastCategory: UIContentSizeCategory?
+
+    static func clear() {
+        cache.removeAllObjects()
+        plainCache.removeAllObjects()
+    }
+
+    private static func key(rich: NSAttributedString, width: CGFloat, wraps: Bool) -> NSString {
+        let bucket = wraps ? Int((width * 2).rounded()) : -1
+        let ptr = UInt(bitPattern: Unmanaged.passUnretained(rich).toOpaque())
+        return "\(ptr):\(rich.length):\(bucket):\(wraps ? 1 : 0)" as NSString
+    }
+
+    static func lookup(rich: NSAttributedString, width: CGFloat, wraps: Bool) -> CGSize? {
+        let category = UIApplication.shared.preferredContentSizeCategory
+        if lastCategory != category {
+            lastCategory = category
+            clear()
+            return nil
+        }
+        guard let hit = cache.object(forKey: key(rich: rich, width: width, wraps: wraps)),
+              hit.rich === rich else { return nil }
+        return hit.size
+    }
+
+    static func store(_ size: CGSize, rich: NSAttributedString, width: CGFloat, wraps: Bool) {
+        let category = UIApplication.shared.preferredContentSizeCategory
+        if lastCategory != category {
+            lastCategory = category
+            clear()
+        }
+        cache.setObject(Entry(rich: rich, size: size), forKey: key(rich: rich, width: width, wraps: wraps))
+    }
+
+    private static func plainKey(text: String, fontSize: CGFloat, monospaced: Bool, width: CGFloat, wraps: Bool) -> NSString {
+        let bucket = wraps ? Int((width * 2).rounded()) : -1
+        var hasher = Hasher()
+        hasher.combine(text)
+        return "p:\(hasher.finalize()):\(text.utf16.count):\(Int((fontSize * 10).rounded())):\(monospaced ? 1 : 0):\(bucket):\(wraps ? 1 : 0)" as NSString
+    }
+
+    static func lookupPlain(text: String, fontSize: CGFloat, monospaced: Bool, width: CGFloat, wraps: Bool) -> CGSize? {
+        guard text.utf16.count <= 8192 else { return nil }
+        let category = UIApplication.shared.preferredContentSizeCategory
+        if lastCategory != category {
+            lastCategory = category
+            clear()
+            return nil
+        }
+        let cacheKey = plainKey(text: text, fontSize: fontSize, monospaced: monospaced, width: width, wraps: wraps)
+        guard let hit = plainCache.object(forKey: cacheKey), hit.text == text else { return nil }
+        return hit.size
+    }
+
+    static func storePlain(_ size: CGSize, text: String, fontSize: CGFloat, monospaced: Bool, width: CGFloat, wraps: Bool) {
+        guard text.utf16.count <= 8192 else { return }
+        let category = UIApplication.shared.preferredContentSizeCategory
+        if lastCategory != category {
+            lastCategory = category
+            clear()
+        }
+        let cacheKey = plainKey(text: text, fontSize: fontSize, monospaced: monospaced, width: width, wraps: wraps)
+        plainCache.setObject(PlainEntry(text: text, size: size), forKey: cacheKey)
+    }
+}
+
 struct ConversationText: UIViewRepresentable {
     @Environment(\.replyCitation) private var replyCitation
-    init(text: String = "", monospaced: Bool = false, size: CGFloat = 16, rich: NSAttributedString? = nil,
-         links: [PhoneRichText.LinkTarget] = [], onLink: ((PhoneRichText.LinkTarget) -> Void)? = nil, wraps: Bool = true) {
-        self.text = text; self.monospaced = monospaced; self.size = size; self.rich = rich; self.links = links; self.onLink = onLink; self.wraps = wraps
+    @Environment(\.codeSideTextSelection) private var sideSelection
+    init(text: String = "", monospaced: Bool = false, size: CGFloat = 16, ink: UIColor = .label, rich: NSAttributedString? = nil,
+         links: [PhoneRichText.LinkTarget] = [], onLink: ((PhoneRichText.LinkTarget) -> Void)? = nil, wraps: Bool = true,
+         cachesSize: Bool = true) {
+        self.text = text; self.monospaced = monospaced; self.size = size; self.ink = ink; self.rich = rich
+        self.links = links; self.onLink = onLink; self.wraps = wraps; self.cachesSize = cachesSize
     }
     var text: String = ""
     var monospaced = false
     var size: CGFloat = 16
+    var ink: UIColor = .label
     /** Drawn as given instead of `text`; its `.link` values are `latch-link:<index>` into `links`. */
     var rich: NSAttributedString? = nil
     var links: [PhoneRichText.LinkTarget] = []
     var onLink: ((PhoneRichText.LinkTarget) -> Void)? = nil
     /** Off for code: the lines keep their width and the caller scrolls sideways. */
     var wraps = true
+    /** Off for text still arriving: each frame's text is new, and its sizes would push settled ones out of the cache. */
+    var cachesSize = true
     func makeCoordinator() -> Coordinator { Coordinator() }
     func makeUIView(context: Context) -> MarkdownTextView {
         let view = MarkdownTextView(usingTextLayoutManager: true)
@@ -40,45 +156,81 @@ struct ConversationText: UIViewRepresentable {
     }
     func updateUIView(_ view: MarkdownTextView, context: Context) {
         let coordinator = context.coordinator, trait = context.environment.sizeCategory
-        coordinator.links = links; coordinator.onLink = onLink; coordinator.citation = replyCitation
+        coordinator.links = links; coordinator.onLink = onLink; coordinator.citation = replyCitation; coordinator.sideSelection = sideSelection
         if !wraps { view.textContainer.lineBreakMode = .byClipping; view.textContainer.widthTracksTextView = false; view.textContainer.size.width = .greatestFiniteMagnitude }
         if let rich {
-            guard coordinator.shownRich.map({ !$0.isEqual(to: rich) }) ?? true || coordinator.category != trait else { return }
+            let sameRich = coordinator.shownRich.map { $0 === rich || $0.isEqual(to: rich) } ?? false
+            guard !sameRich || coordinator.category != trait else { return }
             coordinator.shownRich = rich; coordinator.shown = nil; coordinator.category = trait
             view.display(rich)
             return
         }
-        guard coordinator.shown != text || coordinator.category != trait else { return }
-        coordinator.shown = text; coordinator.shownRich = nil; coordinator.category = trait
+        guard coordinator.shown != text || coordinator.category != trait || coordinator.shownInk.map({ !$0.isEqual(ink) }) ?? true else { return }
+        coordinator.shown = text; coordinator.shownRich = nil; coordinator.shownInk = ink; coordinator.category = trait
         let scaled = UIFontMetrics(forTextStyle: .body).scaledValue(for: size)
         let font = monospaced ? UIFont.monospacedSystemFont(ofSize: scaled - 2, weight: .regular) : UIFont.systemFont(ofSize: scaled)
-        view.display(NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: UIColor.label]))
+        view.display(NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: ink]))
     }
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: MarkdownTextView, context: Context) -> CGSize? {
+        let width: CGFloat
+        if wraps {
+            guard let proposed = proposal.width, proposed > 0, proposed.isFinite else { return nil }
+            width = proposed
+        } else { width = 0 }
+        if let rich {
+            if cachesSize, let hit = ConversationTextSizeCache.lookup(rich: rich, width: width, wraps: wraps) { return hit }
+            // Text still arriving keeps only its own last measure, outside the shared cache.
+            if !cachesSize, let last = context.coordinator.measured, last.rich === rich, last.width == width { return last.size }
+        } else if cachesSize, let hit = ConversationTextSizeCache.lookupPlain(text: text, fontSize: size, monospaced: monospaced, width: width, wraps: wraps) {
+            return hit
+        }
+        let result: CGSize
         if !wraps {
             let size = uiView.attributedText.boundingRect(with: CGSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude),
                 options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil).size
-            return CGSize(width: ceil(size.width) + 2, height: ceil(size.height))
+            result = CGSize(width: ceil(size.width) + 2, height: ceil(size.height))
+        } else {
+            result = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
         }
-        guard let width = proposal.width, width > 0, width.isFinite else { return nil }
-        return uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
+        if let rich {
+            if cachesSize { ConversationTextSizeCache.store(result, rich: rich, width: width, wraps: wraps) }
+            else { context.coordinator.measured = (rich, width, result) }
+        } else if cachesSize {
+            ConversationTextSizeCache.storePlain(result, text: text, fontSize: size, monospaced: monospaced, width: width, wraps: wraps)
+        }
+        return result
     }
     final class Coordinator: NSObject, UITextViewDelegate {
+        var measured: (rich: NSAttributedString, width: CGFloat, size: CGSize)?
         var citation: ReplyCitation?
+        var sideSelection: CodeSideTextSelection?
         func textView(_ textView: UITextView, editMenuForTextIn range: NSRange, suggestedActions: [UIMenuElement]) -> UIMenu? {
-            guard let citation, let content = textView.attributedText, range.length > 0, NSMaxRange(range) <= content.length else { return nil }
+            guard citation != nil || sideSelection != nil, let content = textView.attributedText,
+                  range.length > 0, NSMaxRange(range) <= content.length else { return nil }
             let words = content.sourceText(in: range)
-            guard !words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, words.utf16.count <= 4000 else { return nil }
+            guard !words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, words.utf16.count <= 8000 else { return nil }
             let block = content.sourceText(in: NSRange(location: 0, length: content.length))
             let offset = content.sourceText(in: NSRange(location: 0, length: range.location)).utf16.count
-            let quote = UIAction(title: "引用这句话", image: UIImage(systemName: "quote.bubble")) { [weak textView] _ in
-                citation.insert(words, block, offset)
-                if textView?.selectedRange == range { textView?.selectedTextRange = nil }
+            var actions = [UIMenuElement]()
+            if let citation, words.utf16.count <= 4000 {
+                actions.append(UIAction(title: "引用这句话", image: UIImage(systemName: "quote.bubble")) { [weak textView] _ in
+                    citation.insert(words, block, offset)
+                    if textView?.selectedRange == range { textView?.selectedTextRange = nil }
+                })
             }
-            return UIMenu(children: [quote] + suggestedActions)
+            if let sideSelection, let anchor = sideSelection.anchor(words, block: block, offset: offset) {
+                actions.append(UIAction(title: sideSelection.askLabel, image: UIImage(systemName: "bubble.left")) { [weak textView] _ in
+                    guard let current = self.sideSelection, let currentAnchor = current.anchor(words, block: block, offset: offset),
+                          currentAnchor == anchor, current.askLabel == sideSelection.askLabel else { return }
+                    current.ask(anchor, nil)
+                    if textView?.selectedRange == range { textView?.selectedTextRange = nil }
+                })
+            }
+            return actions.isEmpty ? nil : UIMenu(children: actions + suggestedActions)
         }
         var shown: String?
         var shownRich: NSAttributedString?
+        var shownInk: UIColor?
         var category: ContentSizeCategory?
         var links: [PhoneRichText.LinkTarget] = []
         var onLink: ((PhoneRichText.LinkTarget) -> Void)?
@@ -201,7 +353,11 @@ struct LocalTextEditor: UIViewRepresentable {
         private var pastedImages: [any UITextPasteItem] = []
         private var imagePasteTask: Task<Void, Never>?
         func textPasteConfigurationSupporting(_ supporting: any UITextPasteConfigurationSupporting, transform item: any UITextPasteItem) {
-            guard let paste = parent.onPasteImages, item.itemProvider.hasItemConformingToTypeIdentifier(UTType.image.identifier) else {
+            let provider = item.itemProvider
+            let isMedia = provider.hasItemConformingToTypeIdentifier(UTType.image.identifier)
+                || provider.hasItemConformingToTypeIdentifier(UTType.movie.identifier)
+                || provider.hasItemConformingToTypeIdentifier(UTType.video.identifier)
+            guard let paste = parent.onPasteImages, isMedia else {
                 item.setDefaultResult(); return
             }
             let first = pastedImages.isEmpty
@@ -642,7 +798,7 @@ final class LocalPromptView: LocalTextView {
             originalPasteConfiguration = pasteConfiguration
             // UIKit's implicit configuration for a plain UITextView accepts NSString-readable content.
             let configuration = (pasteConfiguration?.copy() as? UIPasteConfiguration) ?? UIPasteConfiguration(forAccepting: NSString.self)
-            configuration.addAcceptableTypeIdentifiers([UTType.image.identifier])
+            configuration.addAcceptableTypeIdentifiers([UTType.image.identifier, UTType.movie.identifier, UTType.video.identifier])
             pasteConfiguration = configuration
         } else {
             pasteConfiguration = originalPasteConfiguration

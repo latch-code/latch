@@ -133,6 +133,7 @@ export function personStatus(detail: TaskDetail, opts: LivePhaseOptions): Person
     case 'reply':
       return running(COPY.replying)
     case 'starting':
+    case 'tracking':
       return running(COPY.starting)
     case 'thinking':
     case 'model':

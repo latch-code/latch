@@ -395,3 +395,29 @@
 .context-request-details thead {
   color: var(--muted);
 }
+
+.session-panel-host,
+.subagent-reader {
+  height: 100%;
+  min-height: 0;
+}
+.subagent-reader {
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+/* The window controls share the first row with the right column on wide screens. */
+@media (min-width: 1280px) {
+  .app-shell:not([data-inspector='sheet']) .inspector-column .subagent-inspector-nav {
+    padding-inline-end: var(--window-controls);
+  }
+  .inspector-column .subagent-inspector-nav button {
+    -webkit-app-region: no-drag;
+  }
+}
+
+@media (max-width: 767.98px) {
+  .info-page-body > .subagent-reader {
+    padding-block-start: env(safe-area-inset-top);
+  }
+}

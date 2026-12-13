@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react'
+import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react'
 import { Link2, MessageSquareQuote, TextSearch } from 'lucide-react'
 import {
   isFileDirectoryListing,
@@ -30,6 +30,7 @@ import {
   SearchGlyph,
 } from '@latch-code/ui'
 import { api, errorMessage, MessageError } from '../core/api.ts'
+import { fileTreeCache } from '../core/sessionCache.ts'
 import { fileRefusalText } from '../core/securityCopy.ts'
 import { currentShell, revealLabel, shellFiles } from '../core/shell.ts'
 import { referenceIcon } from '../fileReference.ts'
@@ -146,7 +147,7 @@ type TreeRow = {
 const PAGE_SIZE = 100
 
 /** Lazily reads one directory. Collapsed branches never issue recursive requests. */
-export function FileTree({
+export const FileTree = memo(function FileTree({
   context,
   onSearch,
   contentSearch = false,
@@ -181,12 +182,19 @@ export function FileTree({
   const open = useContext(FileOpenContext)
   const copy = useCopy()
   const editors = useEditors()
-  const [roots, setRoots] = useState<FileDirectoryListing['roots']>([])
-  const [branches, setBranches] = useState<Record<string, Branch>>({})
-  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set(initialView?.expanded ?? []))
+  const contextKey = fileContextKey(context)
+  const [showHidden, setShowHidden] = useState(initialView?.showHidden ?? false)
+  const treeCacheKey = `${contextKey}\0${showHidden ? '1' : '0'}`
+  const initialCachedTree = fileTreeCache.get(treeCacheKey)
+  const [roots, setRoots] = useState<FileDirectoryListing['roots']>(() => initialCachedTree?.roots ?? [])
+  const [branches, setBranches] = useState<Record<string, Branch>>(() => initialCachedTree?.branches ?? {})
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => {
+    if (initialView?.expanded?.length) return new Set(initialView.expanded)
+    const first = initialCachedTree?.roots[0]
+    return first ? new Set([branchKey(first.id, '')]) : new Set()
+  })
   const [selected, setSelected] = useState<string | undefined>(initialView?.selected)
   const reveal = useRef(initialView?.reveal && initialView.selected ? treeLocation(initialView.selected) : undefined)
-  const [showHidden, setShowHidden] = useState(initialView?.showHidden ?? false)
   /** 搜索内容 stands in for the tree while open; the tree keeps what it had expanded. `count` refocuses the field. */
   const [contentOpen, setContentOpen] = useState<{ count: number } | null>(null)
   const changedView = useRef(onViewChange)
@@ -194,7 +202,7 @@ export function FileTree({
   useEffect(() => {
     changedView.current?.({ expanded: [...expanded].slice(0, CACHE_LIMIT), selected, showHidden })
   }, [expanded, selected, showHidden])
-  const [loading, setLoading] = useState(true),
+  const [loading, setLoading] = useState(() => initialCachedTree === undefined),
     [refreshing, setRefreshing] = useState(false),
     [error, setError] = useState(''),
     [notice, setNotice] = useState(''),
@@ -202,10 +210,11 @@ export function FileTree({
   const tree = useRef<HTMLDivElement>(null)
   const controllers = useRef(new Map<string, AbortController>())
   const readTail = useRef(Promise.resolve())
-  const loadedBranches = useRef(new Set<string>())
+  const loadedBranches = useRef(
+    new Set<string>(initialCachedTree ? Object.entries(initialCachedTree.branches).flatMap(([k, b]) => (b.listing ? [k] : [])) : []),
+  )
   const openBranches = useRef(expanded)
   openBranches.current = expanded
-  const contextKey = fileContextKey(context)
   const contextRef = useRef(context)
   contextRef.current = context
   const lastContext = useRef<{ key: string; showHidden: boolean } | undefined>(undefined)
@@ -303,18 +312,36 @@ export function FileTree({
     [contextKey, showHidden],
   )
   useEffect(() => {
+    if (!roots.length) return
+    const cleanBranches: Record<string, Branch> = {}
+    for (const [key, branch] of Object.entries(branches)) {
+      if (branch.listing) cleanBranches[key] = { listing: branch.listing, shown: branch.shown }
+    }
+    if (Object.keys(cleanBranches).length > 0) fileTreeCache.set(treeCacheKey, { roots, branches: cleanBranches })
+  }, [treeCacheKey, roots, branches])
+  useEffect(() => {
     const controller = new AbortController()
     const priorExpanded = [...openBranches.current]
     const reset = lastContext.current?.key !== contextKey || lastContext.current.showHidden !== showHidden
     lastContext.current = { key: contextKey, showHidden }
-    if (reset) setLoading(true)
-    else setRefreshing(true)
+    const warm = reset ? fileTreeCache.get(treeCacheKey) : undefined
+    if (reset && !warm) setLoading(true)
+    else {
+      setLoading(false)
+      setRefreshing(true)
+    }
     setError('')
     setNotice('')
     if (reset) {
-      setRoots([])
-      setBranches({})
-      loadedBranches.current.clear()
+      if (warm) {
+        setRoots(warm.roots)
+        setBranches(warm.branches)
+        loadedBranches.current = new Set(Object.entries(warm.branches).flatMap(([k, b]) => (b.listing ? [k] : [])))
+      } else {
+        setRoots([])
+        setBranches({})
+        loadedBranches.current.clear()
+      }
     }
     const params = new URLSearchParams(fileContextBody(contextRef.current))
     void api<unknown>(`${fileRoute(contextRef.current, 'list')}?${params}`, { signal: controller.signal })
@@ -345,6 +372,7 @@ export function FileTree({
       })
       .catch(cause => {
         if (!controller.signal.aborted) {
+          fileTreeCache.delete(treeCacheKey)
           setRoots([])
           setBranches({})
           loadedBranches.current.clear()
@@ -362,7 +390,7 @@ export function FileTree({
       for (const request of controllers.current.values()) request.abort()
       controllers.current.clear()
     }
-  }, [contextKey, generation, showHidden, revision])
+  }, [contextKey, treeCacheKey, generation, showHidden, revision])
   // A folder whose only entry is a folder reads as one row, so opening one opens the rest of the run.
   useEffect(() => {
     for (const key of expanded) {
@@ -415,47 +443,49 @@ export function FileTree({
       }
     }
   }
-  const rows: TreeRow[] = []
-  let clipped = false
-  const append = (first: TreeRow) => {
-    if (rows.length >= 1000) {
-      clipped = true
-      return
-    }
-    let row = first
-    if (row.kind === 'directory' && row.depth > 0)
-      for (
-        let only = soleFolder(branches[row.key]?.listing);
-        only && expanded.has(row.key);
-        only = soleFolder(branches[row.key]?.listing)
-      ) {
-        const path = `${row.path}/${only}`
-        row = {
-          ...row,
-          key: branchKey(row.root, path),
-          path,
-          name: `${row.name}/${only}`,
-          chain: [...(row.chain ?? [row.key]), branchKey(row.root, path)],
-        }
+  const { rows, clipped, byKey } = useMemo(() => {
+    const nextRows: TreeRow[] = []
+    let nextClipped = false
+    const append = (first: TreeRow) => {
+      if (nextRows.length >= 1000) {
+        nextClipped = true
+        return
       }
-    rows.push(row)
-    if (!expanded.has(row.key) || row.depth >= 32) return
-    const branch = branches[row.key]
-    for (const entry of branch?.listing?.entries.slice(0, branch.shown) ?? []) {
-      const path = row.path ? `${row.path}/${entry.name}` : entry.name
-      append({
-        key: branchKey(row.root, path),
-        parent: row.key,
-        root: row.root,
-        path,
-        name: entry.name,
-        kind: entry.kind,
-        depth: row.depth + 1,
-      })
+      let row = first
+      if (row.kind === 'directory' && row.depth > 0)
+        for (
+          let only = soleFolder(branches[row.key]?.listing);
+          only && expanded.has(row.key);
+          only = soleFolder(branches[row.key]?.listing)
+        ) {
+          const path = `${row.path}/${only}`
+          row = {
+            ...row,
+            key: branchKey(row.root, path),
+            path,
+            name: `${row.name}/${only}`,
+            chain: [...(row.chain ?? [row.key]), branchKey(row.root, path)],
+          }
+        }
+      nextRows.push(row)
+      if (!expanded.has(row.key) || row.depth >= 32) return
+      const branch = branches[row.key]
+      for (const entry of branch?.listing?.entries.slice(0, branch.shown) ?? []) {
+        const path = row.path ? `${row.path}/${entry.name}` : entry.name
+        append({
+          key: branchKey(row.root, path),
+          parent: row.key,
+          root: row.root,
+          path,
+          name: entry.name,
+          kind: entry.kind,
+          depth: row.depth + 1,
+        })
+      }
     }
-  }
-  for (const root of roots) append({ key: branchKey(root.id, ''), root: root.id, path: '', name: root.name, kind: 'directory', depth: 0 })
-  const byKey = new Map(rows.map(row => [row.key, row]))
+    for (const root of roots) append({ key: branchKey(root.id, ''), root: root.id, path: '', name: root.name, kind: 'directory', depth: 0 })
+    return { rows: nextRows, clipped: nextClipped, byKey: new Map(nextRows.map(row => [row.key, row])) }
+  }, [roots, branches, expanded])
   // The selection can name a folder a merged row has since absorbed.
   const current = rows.find(row => row.key === selected || (selected !== undefined && row.chain?.includes(selected)))?.key
   useEffect(() => {
@@ -720,7 +750,7 @@ export function FileTree({
                         align="end"
                         context={rowOf('.file-tree-row')}
                         trigger={props => <IconButton {...props} label={COPY.actions(row.name)} size="xs" icon={MoreGlyph} />}
-                        sections={[
+                        sections={() => [
                           {
                             id: 'file',
                             items: row.path === '' ? rootItems(row) : fileItems(row),
@@ -783,4 +813,4 @@ export function FileTree({
       </span>
     </section>
   )
-}
+})

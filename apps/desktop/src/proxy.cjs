@@ -10,12 +10,12 @@ const { generateDeviceKey, enrollSigningText, renewSigningText } = require('./cr
 const { currentLocale, defineCopy } = require('./locale.cjs')
 
 const LINK_COPY = defineCopy(
-  { open: '打开', cancel: '取消', confirm: '在浏览器中打开以下链接？', unavailable: '无法连接到 Latch Host，请确认 Host 仍在运行。' },
+  { open: '打开', cancel: '取消', confirm: '在浏览器中打开以下链接？', unavailable: '无法连接到 Latch 服务，请确认它仍在运行。' },
   {
     open: 'Open',
     cancel: 'Cancel',
     confirm: 'Open this link in your browser?',
-    unavailable: 'Can’t reach Latch on this Mac. Check that it’s still running.',
+    unavailable: 'Can’t reach the Latch service. Check that it’s still running.',
   },
 )
 
@@ -33,6 +33,8 @@ const FILE_EDIT_PATH = /^\/link\/api\/tasks\/[^/]+\/files\/[A-Za-z0-9_-]{22}$/
 /** As the Host's `ATTACHMENT_FILE_BYTES`: one attachment on any entrance. */
 const UPLOAD_BODY_LIMIT = 50 * 1024 * 1024
 const JSON_RESPONSE_LIMIT = 1024 * 1024
+/** Byte budget buffered per streamed upstream response so 8 KiB Unix-socket chunks drain without per-chunk IPC pauses. */
+const STREAM_HIGH_WATER_BYTES = 512 * 1024
 const RENEW_INTERVAL_MS = 24 * 60 * 60 * 1000
 const RENEW_CHECK_MS = 12 * 60 * 60 * 1000
 const RENEW_RETRY_MS = 60 * 1000
@@ -71,7 +73,7 @@ const INVITATION_FRAGMENT = /^#pair=lpi1-[A-Z2-7]{26}$/
 const COPIED_LINK_MS = 10 * 60 * 1000
 /** The nspasteboard.org convention: clipboard managers and history tools do not keep an entry carrying this type. */
 const CONCEALED_FORMAT = 'electron application/osclipboard;format="org.nspasteboard.ConcealedType"'
-const HOST_UNAVAILABLE = '无法连接到 Latch Host，请确认 Host 仍在运行。'
+const HOST_UNAVAILABLE = '无法连接到 Latch 服务，请确认它仍在运行。'
 /** How long the Host may be gone without a restart this app made before the proxy logs it (another launch's restart). */
 const OUTAGE_GRACE_MS = 15_000
 const LINK_MANAGED = '设备链接只由 Latch 桌面端申请'
@@ -213,18 +215,21 @@ function isAppUrl(raw, home = LOCAL_HOME) {
   return url.protocol === 'latch:' && url.hostname === home && !url.port && !url.username && !url.password
 }
 
-/** How long after a native press another computer's page may still write the clipboard. */
-const CLIPBOARD_GESTURE_MS = 5000
+/** How long after a native press another computer's page may still use an allowed app permission. */
+const APP_PERMISSION_GESTURE_MS = 5000
+
+/** Browser permissions a window's own top-level app page may hold; never `automatic-fullscreen` or `clipboard-read`. */
+const APP_PERMISSIONS = new Set(['clipboard-sanitized-write', 'fullscreen'])
 
 /**
- * The one browser permission an app page gets: `clipboard-sanitized-write`, which the async Clipboard API
- * (`navigator.clipboard.writeText`) asks the session's request and check handlers for. Only the top-level page of a
- * window on its own computer; never `clipboard-read`, a subframe, a plugin page or a document frame. These handlers
- * govern only that API: `execCommand('copy')` after a press is Chromium's own and does not reach them.
+ * The browser permissions an app page gets: `clipboard-sanitized-write` for the async Clipboard API
+ * (`navigator.clipboard.writeText`), and `fullscreen` for user-activated HTML fullscreen (such as `<video controls>`).
+ * Only the top-level page of a window on its own computer; never `automatic-fullscreen`, `clipboard-read`, a subframe,
+ * a plugin page or a document frame. `execCommand('copy')` after a press is Chromium's own and does not reach them.
  */
 function allowsAppPermission(permission, details, pageUrl, home = LOCAL_HOME) {
   return (
-    permission === 'clipboard-sanitized-write'
+    APP_PERMISSIONS.has(permission)
     && details?.isMainFrame === true
     && isAppUrl(details.requestingUrl ?? '', home)
     && isAppUrl(pageUrl ?? '', home)
@@ -251,7 +256,7 @@ function appPermissionHandlers(home, window) {
     && !window.isPreviewTab(contents)
     && window.homeOf(contents) === home
     && window.fromWebContents(contents)?.webContents === contents
-    && (home === LOCAL_HOME || window.gestureOf(contents)?.recent(CLIPBOARD_GESTURE_MS) === true)
+    && (home === LOCAL_HOME || window.gestureOf(contents)?.recent(APP_PERMISSION_GESTURE_MS) === true)
   const allow = (contents, permission, details) => pageOf(contents) && allowsAppPermission(permission, details, contents.getURL(), home)
   return {
     request: (contents, permission, callback, details) => callback(allow(contents, permission, details)),
@@ -261,15 +266,17 @@ function appPermissionHandlers(home, window) {
 
 /** 系统设置 › 隐私与安全性 › 本地网络: the one system-settings page the app's own window may open, for 打开系统设置. */
 const LOCAL_NETWORK_SETTINGS = 'x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork'
+/** 系统设置 › 通知, for 「打开系统设置」 beside the notification switches; the pane itself, no app is preselected. */
+const NOTIFICATION_SETTINGS = 'x-apple.systempreferences:com.apple.Notifications-Settings.extension'
 
 /**
  * Requested web/mail links use the system handler; unprompted requests are HTTPS-only with a confirmation.
  * The serialized URL is printable ASCII, without credentials or privileged system protocols, except the one
- * Local Network settings page, compared whole and only on a click in this Mac's own window.
+ * Local Network and Notifications settings pages, compared whole and only on a click in this Mac's own window.
  */
 function externalUrl(raw, userGesture = false) {
   if (typeof raw !== 'string' || raw.length > EXTERNAL_URL_LIMIT) return undefined
-  if (raw === LOCAL_NETWORK_SETTINGS) return userGesture ? raw : undefined
+  if (raw === LOCAL_NETWORK_SETTINGS || raw === NOTIFICATION_SETTINGS) return userGesture ? raw : undefined
   let url
   try {
     url = new URL(raw)
@@ -521,7 +528,8 @@ function createExternalOpener({ confirm, open, gate = createDialogGate(), log = 
 const DEBUG_SWITCH =
   /^--?(inspect(-brk|-wait)?(-node)?|inspect-port|inspect-publish-uid|debug|debug-brk|debug-port|remote-debugging-[a-z-]+|use-mock-keychain)(=|$)/i
 const CODE_LOADING_OPTION = /^(-r|--require|--import|--loader|--experimental-loader)(=|$)/i
-const SHELL_ARGUMENT = /^--latch-(host-state|user-data)=./
+// `--latch-onboarding=done` only skips the first-run flow (tests start with a fresh userData).
+const SHELL_ARGUMENT = /^(--latch-(host-state|user-data)=.|--latch-onboarding=done$)/
 
 /**
  * Switches that would let another process attach to or run code in the shell (packaged builds refuse to
@@ -538,7 +546,7 @@ function debugFlagProblems(argv, env) {
   return [...found]
 }
 
-/** A packaged shell accepts only its own two arguments, once each, after the executable. Returns the rest. */
+/** A packaged shell accepts only its own three arguments, once each, after the executable. Returns the rest. */
 function unexpectedArguments(args) {
   const seen = new Set()
   const problems = []
@@ -613,6 +621,8 @@ function classifyRoute(method, pathname) {
   if (lower === '/link/api/browser-provider' || lower.startsWith('/link/api/browser-provider/')) return { kind: 'browser-provider' }
   // Sleep, wake and coming stops are reported by main itself (lifecycle.cjs), never on the page's behalf.
   if (lower === '/link/api/host/state' || lower.startsWith('/link/api/host/state/')) return { kind: 'host-state' }
+  // Headless CLI confirmation (`latch confirm`) runs only in an interactive terminal over host.sock, never from a page.
+  if (lower === '/link/api/presence' || lower.startsWith('/link/api/presence/')) return { kind: 'cli-presence' }
   // The install window is main's alone (updater.cjs): the page can ask main to install, never hold the Host's starts.
   if (lower === '/link/api/host/update-window' || lower.startsWith('/link/api/host/update-window/')) return { kind: 'host-update' }
   // 诊断导出 is main's: it asks the Host and writes the file the person chose in a save panel; the page only asks main.
@@ -758,8 +768,8 @@ async function discardRequestBody(request) {
 }
 
 /** Reads a whole (small) upstream response; `json` is undefined when the body is not JSON. */
-async function bufferUpstream({ response }) {
-  const buffer = await readBody(response, JSON_RESPONSE_LIMIT)
+async function bufferUpstream({ response }, timeoutMs = CONTROL_TIMEOUT_MS) {
+  const buffer = await readBody(response, JSON_RESPONSE_LIMIT, { timeoutMs })
   let json
   if (/json/i.test(String(response.headers['content-type'] ?? ''))) {
     try {
@@ -788,53 +798,181 @@ function streamedResponse({ request: upstreamRequest, response }, method, observ
     return new Response(null, { status, headers })
   }
   let finished = false
-  const body = new ReadableStream({
-    start(controller) {
-      response.on('data', chunk => {
-        if (finished) return
-        observe?.(chunk)
-        controller.enqueue(new Uint8Array(chunk))
-        if ((controller.desiredSize ?? 1) <= 0) response.pause()
-      })
-      response.once('end', () => {
-        if (!finished) {
+  const body = new ReadableStream(
+    {
+      start(controller) {
+        if (response.errored) {
           finished = true
-          controller.close()
+          controller.error(response.errored)
+          return
         }
-      })
-      response.once('error', error => {
-        if (!finished) {
+        if (response.destroyed || response.readableEnded) {
           finished = true
-          controller.error(error)
+          if (response.readableEnded && !response.errored) controller.close()
+          else controller.error(new Error('Latch 服务连接中断'))
+          return
         }
-      })
-      response.once('close', () => {
-        if (!finished) {
-          finished = true
-          controller.error(new Error('Latch 服务连接中断'))
-        }
-      })
+        response.on('data', chunk => {
+          if (finished) return
+          try {
+            observe?.(chunk)
+            const bytes = ArrayBuffer.isView(chunk)
+              ? new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength)
+              : new Uint8Array(chunk)
+            controller.enqueue(bytes)
+            if ((controller.desiredSize ?? 1) <= 0) response.pause()
+          } catch {
+            finished = true
+            upstreamRequest.destroy()
+            response.destroy()
+          }
+        })
+        response.once('end', () => {
+          if (!finished) {
+            finished = true
+            try {
+              controller.close()
+            } catch {
+              /* Stream already cancelled by renderer. */
+            }
+          }
+        })
+        response.once('error', error => {
+          if (!finished) {
+            finished = true
+            try {
+              controller.error(error)
+            } catch {
+              /* Stream already cancelled by renderer. */
+            }
+          }
+        })
+        response.once('close', () => {
+          if (!finished) {
+            finished = true
+            try {
+              controller.error(new Error('Latch 服务连接中断'))
+            } catch {
+              /* Stream already cancelled by renderer. */
+            }
+          }
+        })
+      },
+      pull() {
+        if (!finished) response.resume()
+      },
+      cancel() {
+        finished = true
+        upstreamRequest.destroy()
+        response.destroy()
+      },
     },
-    pull() {
-      response.resume()
+    {
+      highWaterMark: STREAM_HIGH_WATER_BYTES,
+      size(chunk) {
+        return chunk.byteLength
+      },
     },
-    cancel() {
-      finished = true
-      upstreamRequest.destroy()
-      response.destroy()
-    },
-  })
+  )
   return new Response(body, { status, headers })
 }
 
 const JSON_HEADERS = Object.freeze({ 'content-type': 'application/json', accept: 'application/json' })
 
+/** A page asset whose name carries its content hash (Vite's `/link/assets/<name>-<hash>.<ext>`). */
+const HASHED_ASSET = /^\/link\/assets\/[A-Za-z0-9][A-Za-z0-9._-]*-[A-Za-z0-9_-]{6,}\.[A-Za-z0-9]{1,8}$/u
+const ASSET_CACHE_BYTES = 32 * 1024 * 1024
+const ASSET_ENTRY_BYTES = 8 * 1024 * 1024
+
+/**
+ * Main's copy of the page's content-hashed assets. A `protocol.handle` answer never reaches Chromium's HTTP cache, so
+ * without it every load asks the Host again for files that cannot change. Only answers the Host itself marks
+ * `immutable` are kept, per Host instance (a restarted Host starts empty), least recently used first out, within
+ * `maxBytes` in all.
+ * @param {{ maxBytes?: number, maxEntryBytes?: number }} [options]
+ */
+function createAssetCache({ maxBytes = ASSET_CACHE_BYTES, maxEntryBytes = ASSET_ENTRY_BYTES } = {}) {
+  /** @type {Map<string, { status: number, headers: Array<[string, string]>, bytes: Buffer }>} */
+  const entries = new Map()
+  /** @type {string | undefined} */
+  let instance
+  let total = 0
+
+  function clear() {
+    entries.clear()
+    total = 0
+  }
+
+  /** Whether `id` is the instance the entries belong to; another one empties the cache first. */
+  function use(id) {
+    if (id === undefined) return false
+    if (id !== instance) {
+      clear()
+      instance = id
+    }
+    return true
+  }
+
+  return {
+    maxEntryBytes,
+    /** Whether a request may be answered or kept: a plain GET or HEAD of a hashed asset. */
+    eligible(method, target, headers) {
+      return (
+        (method === 'GET' || method === 'HEAD')
+        && target.path === target.pathname
+        && HASHED_ASSET.test(target.pathname)
+        && !target.pathname.includes('..')
+        && !headers.has('range')
+      )
+    },
+    /** Whether the Host's answer may be kept: a full 200 the Host marks immutable, setting no cookie. */
+    keepable(response) {
+      const control = String(response.headers['cache-control'] ?? '').toLowerCase()
+      return (
+        response.statusCode === 200
+        && /(?:^|,)\s*immutable\s*(?:,|$)/u.test(control)
+        && !/no-store|private/u.test(control)
+        && response.headers['set-cookie'] === undefined
+        && response.headers['content-range'] === undefined
+      )
+    },
+    get(id, path) {
+      if (!use(id)) return undefined
+      const entry = entries.get(path)
+      if (!entry) return undefined
+      entries.delete(path)
+      entries.set(path, entry)
+      return entry
+    },
+    put(id, path, entry) {
+      if (!use(id) || entry.bytes.length > maxEntryBytes || entry.bytes.length > maxBytes) return
+      const old = entries.get(path)
+      if (old) {
+        entries.delete(path)
+        total -= old.bytes.length
+      }
+      entries.set(path, entry)
+      total += entry.bytes.length
+      for (const [key, value] of entries) {
+        if (total <= maxBytes) break
+        entries.delete(key)
+        total -= value.bytes.length
+      }
+    },
+    clear,
+    stats: () => ({ entries: entries.size, bytes: total }),
+  }
+}
+
 /**
  * @param {object} options
  * @param {string} options.hostId
  * @param {() => Promise<string>} options.resolveSocket  socket path of the verified Host
- * @param {() => void} [options.invalidateSocket]  called after a connection error so the next request re-verifies the Host
+ * @param {(expectedGeneration?: number) => void} [options.invalidateSocket]  called after a connection error so the next request re-verifies the Host
+ * @param {() => number} [options.socketGeneration]  monotonically incremented whenever a Host socket is verified
  * @param {() => boolean} [options.hostTransitioning]  whether the Host is being stopped or started on purpose right now
+ * @param {() => string | undefined} [options.hostInstance]  the verified Host's instance ID; hashed assets are kept per instance
+ * @param {ReturnType<typeof createAssetCache>} [options.assetCache]
  * @param {Awaited<ReturnType<typeof import('./credentials.cjs').openCredentialStore>>} options.store
  * @param {(message: string) => void} [options.log]
  * @param {() => number} [options.now]
@@ -843,6 +981,7 @@ const JSON_HEADERS = Object.freeze({ 'content-type': 'application/json', accept:
 function createShellProxy(options) {
   const { hostId, store, log = () => {}, now = Date.now, generateKey = generateDeviceKey } = options
   const pending = new Map()
+  const assets = options.assetCache ?? createAssetCache()
   let renewing
   /** When the current credential should be rotated; 0 = unknown (renew at the next opportunity). */
   let renewAfter = 0
@@ -862,8 +1001,17 @@ function createShellProxy(options) {
   }
 
   function hostAnswered() {
+    if (outageSince !== undefined) {
+      retryAt = 0
+      failures = 0
+    }
     outageSince = undefined
     outageLogged = false
+  }
+
+  function resetRenewalBackoff() {
+    retryAt = 0
+    failures = 0
   }
 
   /**
@@ -882,19 +1030,47 @@ function createShellProxy(options) {
     log(`转发请求失败：${error instanceof Error ? error.message : '未知错误'}`)
   }
 
-  async function upstream(method, path, headers, body, timeoutMs) {
+  const CONNECT_FAILED_CODES = new Set(['ENOENT', 'ECONNREFUSED'])
+
+  async function upstream(method, path, headers, body, timeoutMs, signal) {
     let socketPath
     try {
       socketPath = await options.resolveSocket()
     } catch (error) {
       throw hostUnreachable(error)
     }
+    const usedGen = options.socketGeneration?.()
     try {
-      const result = await socketRequest(socketPath, { method, path, headers, body, timeoutMs })
+      const result = await socketRequest(socketPath, { method, path, headers, body, timeoutMs, signal })
       hostAnswered()
       return result
     } catch (error) {
-      options.invalidateSocket?.()
+      if (signal?.aborted) throw new ProxyError(499, 'request-aborted', '请求已取消')
+      const code = error && typeof error === 'object' ? Reflect.get(error, 'code') : undefined
+      // A slow request timing out must not invalidate a healthy Host socket for other requests.
+      if (code !== 'ETIMEDOUT') options.invalidateSocket?.(usedGen)
+      if (typeof code === 'string' && CONNECT_FAILED_CODES.has(code)) {
+        // connect() failed before any bytes could reach the Host; retry once if the Host restarted (even on the same path).
+        let nextSocketPath
+        try {
+          nextSocketPath = await options.resolveSocket()
+        } catch {
+          throw hostUnreachable(error)
+        }
+        const nextGen = options.socketGeneration?.()
+        if (nextSocketPath !== socketPath || (nextGen !== undefined && nextGen !== usedGen)) {
+          try {
+            const result = await socketRequest(nextSocketPath, { method, path, headers, body, timeoutMs, signal })
+            hostAnswered()
+            return result
+          } catch (retryError) {
+            if (signal?.aborted) throw new ProxyError(499, 'request-aborted', '请求已取消')
+            const retryCode = retryError && typeof retryError === 'object' ? Reflect.get(retryError, 'code') : undefined
+            if (retryCode !== 'ETIMEDOUT') options.invalidateSocket?.(nextGen)
+            throw hostUnreachable(retryError)
+          }
+        }
+      }
       throw hostUnreachable(error)
     }
   }
@@ -988,7 +1164,7 @@ function createShellProxy(options) {
    */
   async function shellCall(send, status) {
     if (!store.current()) return { refused: refusal(401, 'unauthorized', NOT_ENROLLED) }
-    if (renewAfter !== 0 && renewDue()) await renew()
+    if (renewing || (renewAfter !== 0 && renewDue())) await renew()
     for (let attempt = 0; ; attempt++) {
       const used = store.current()?.credential
       if (used === undefined) return { refused: refusal(401, 'unauthorized', NOT_ENROLLED) }
@@ -1149,6 +1325,7 @@ function createShellProxy(options) {
         },
       })
     } catch (error) {
+      if (request.signal?.aborted) throw new ProxyError(499, 'request-aborted', '请求已取消')
       if (error && typeof error === 'object' && Reflect.get(error, 'code') === 'body-too-large')
         throw new ProxyError(413, 'body-too-large', '请求内容过长')
       options.invalidateSocket?.()
@@ -1168,6 +1345,7 @@ function createShellProxy(options) {
       await discardRequestBody(request)
       return errorResponse(401, 'unauthorized', NOT_ENROLLED)
     }
+    if (route.public && assets.eligible(request.method, target, request.headers)) return forwardAsset(request, target, route)
     const pluginDraft =
       (request.method === 'POST' && target.pathname === '/link/api/plugin-packages')
       || (request.method === 'PUT' && /^\/link\/api\/plugin-packages\/[A-Za-z0-9_-]{1,64}$/u.test(target.pathname))
@@ -1189,13 +1367,14 @@ function createShellProxy(options) {
             ? BROWSER_IMAGE_BODY_LIMIT
             : REQUEST_BODY_LIMIT,
     )
-    if (renewAfter !== 0 && renewDue()) await renew()
-    let used = store.current()?.credential
+    if (renewing || (renewAfter !== 0 && renewDue())) await renew()
+    let used
     const send = () => {
-      // The credential can be gone by now: revoked or expired during renewal, or a concurrent self-revoke.
+      // Read the freshest credential right before writing so a concurrent renewal cannot leave this request stale.
+      used = store.current()?.credential
       if (used === undefined && !route.public) throw new ProxyError(401, 'unauthorized', NOT_ENROLLED)
       const headers = forwardRequestHeaders(request.headers, used)
-      return upstream(request.method, target.path, headers, body)
+      return upstream(request.method, target.path, headers, body, undefined, request.signal)
     }
     let result = await send()
     if (result.response.statusCode === 401) {
@@ -1205,9 +1384,7 @@ function createShellProxy(options) {
         // Another request may already have renewed the credential this one was sent with.
         const latest = store.current()?.credential
         const renewed = latest !== undefined && latest !== used ? true : await renewUnlessWaiting()
-        const current = renewed ? store.current() : undefined
-        if (current) {
-          used = current.credential
+        if (renewed && store.current()) {
           result = await send()
           if (result.response.statusCode !== 401) return finish(result, request.method, route)
           failure = await bufferUpstream(result)
@@ -1220,12 +1397,49 @@ function createShellProxy(options) {
     return finish(result, request.method, route)
   }
 
+  /** A hashed asset: from main's copy for the Host instance that served it, else from the Host, keeping a full answer. */
+  async function forwardAsset(request, target, route) {
+    const instance = options.hostInstance?.()
+    const kept = assets.get(instance, target.pathname)
+    if (kept)
+      return new Response(request.method === 'HEAD' ? null : kept.bytes, { status: kept.status, headers: new Headers(kept.headers) })
+    const result = await upstream(
+      request.method,
+      target.path,
+      forwardRequestHeaders(request.headers, undefined),
+      undefined,
+      undefined,
+      request.signal,
+    )
+    const { response } = result
+    if (request.method !== 'GET' || instance === undefined || !assets.keepable(response)) return finish(result, request.method, route)
+    /** @type {Buffer[] | undefined} */
+    let chunks = []
+    let size = 0
+    response.once('end', () => {
+      // Only a whole body, from the instance it was asked of, is kept.
+      if (!chunks || !response.complete || options.hostInstance?.() !== instance) return
+      const headers = /** @type {Array<[string, string]>} */ ([...forwardResponseHeaders(response.headers)])
+      assets.put(instance, target.pathname, { status: response.statusCode, headers, bytes: Buffer.concat(chunks, size) })
+      chunks = undefined
+    })
+    return streamedResponse(result, request.method, chunk => {
+      if (!chunks) return
+      size += chunk.length
+      if (size > assets.maxEntryBytes) chunks = undefined
+      else chunks.push(Buffer.from(chunk))
+    })
+  }
+
   async function finish(result, method, route) {
     const status = result.response.statusCode
     if (route.cancelEnrollment) pending.delete(route.cancelEnrollment)
     if (route.selfRevoke && status >= 200 && status < 300) {
+      // Buffer before awaiting store.clear() so short response bodies are not lost before ReadableStream attaches.
+      const buffered = await bufferUpstream(result)
       const current = store.current()
       if (current) await forget(current.credential)
+      return bufferedResponse(buffered, method)
     }
     return streamedResponse(result, method)
   }
@@ -1251,6 +1465,10 @@ function createShellProxy(options) {
       if (route.kind === 'host-state') {
         await discardRequestBody(request)
         return errorResponse(403, 'shell-managed', '电脑的运行状态由 Latch 桌面端报告')
+      }
+      if (route.kind === 'cli-presence') {
+        await discardRequestBody(request)
+        return errorResponse(403, 'shell-managed', '本机确认命令只能从终端调用')
       }
       if (route.kind === 'work-receipt') {
         if (origin !== 'shell') {
@@ -1317,13 +1535,20 @@ function createShellProxy(options) {
    * @param {string} method
    * @param {string} path  e.g. /link/api/workspaces
    * @param {unknown} [body]  sent as JSON
+   * @param {{ timeoutMs?: number, signal?: AbortSignal }} [options]
    */
-  async function shellRequest(method, path, body) {
+  async function shellRequest(method, path, body, options = {}) {
+    const { timeoutMs = 30_000, signal } = options
+    const boundSignal =
+      signal && timeoutMs > 0
+        ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)])
+        : (signal ?? (timeoutMs > 0 ? AbortSignal.timeout(timeoutMs) : undefined))
     const response = await dispatch(
       new Request(`${APP_ORIGIN}${path}`, {
         method,
         headers: body === undefined ? { accept: 'application/json' } : { accept: 'application/json', 'content-type': 'application/json' },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        ...(boundSignal ? { signal: boundSignal } : {}),
       }),
       'shell',
     )
@@ -1418,6 +1643,7 @@ function createShellProxy(options) {
     previewFrame,
     shellRequest,
     renew,
+    resetRenewalBackoff,
     browserInvitation,
     computerInvitation,
     startRenewalTimer,
@@ -1430,11 +1656,14 @@ function createShellProxy(options) {
 
 module.exports = {
   APP_ORIGIN,
+  createAssetCache,
   LOCAL_NETWORK_SETTINGS,
+  NOTIFICATION_SETTINGS,
   LOCAL_HOME,
   REMOTE_HOME,
   CLEARING_CODES,
   JSON_RESPONSE_LIMIT,
+  STREAM_HIGH_WATER_BYTES,
   PLUGIN_DRAFT_BODY_LIMIT,
   FILE_EDIT_BODY_LIMIT,
   FILE_EDIT_PATH,

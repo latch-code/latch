@@ -49,7 +49,9 @@ export function replyQuotes(text: string): Array<{ from: number; to: number; quo
 
 export function replyTextAt(target: EventTarget | null): Element | null {
   const element = target instanceof Element ? target : target instanceof Node ? target.parentElement : null
-  return element?.closest('.transcript .message-assistant:not(.is-live) .message-text') ?? null
+  const body = element?.closest('.message-text')
+  // Projected Agent replies can live inside the original message, but have their own source.
+  return body?.parentElement?.matches('.transcript .message-assistant[data-message-id]:not(.is-live)') ? body : null
 }
 
 export function quoteAtSelection(sessionId: string): { quote: ReplyQuote; rect: DOMRect } | undefined {

@@ -4,7 +4,7 @@ import CryptoKit
 import Security
 
 // Vitest supplies only synthetic, public vectors through stdin; this target is not part of the App product.
-let data = try FileHandle.standardInput.read(upToCount: 1_048_577) ?? Data()
+let data = try FileHandle.standardInput.read(upToCount: 8 * 1_048_576 + 1) ?? Data()
 
 final class FixtureKeys: NativeIdentityProvider, @unchecked Sendable {
     let connection: SecKey, verification: SecKey
@@ -74,7 +74,8 @@ func fixturePort(_ input: [String: Any]) throws -> UInt16 {
 }
 var stage = "input"
 do {
-    guard data.count <= 1_048_576 else { throw NativeFailure.invalidRecord }
+    // A script may carry several whole Host answers, each up to the 1 MiB a single read allows.
+    guard data.count <= 8 * 1_048_576 else { throw NativeFailure.invalidRecord }
     let input = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
     var result: [String: Any] = [:]
     switch input["operation"] as? String {
@@ -85,6 +86,9 @@ do {
         stage = "reconnect"
         result = try await runNativeReconnect(input)
     case "http2StreamOpening": result = try http2StreamOpeningFixture()
+    case "linkMatches": result = try linkMatchesFixture(data)
+    case "listStorage": result = try await listStorageFixture()
+    case "nativeJSONParity": result = try nativeJSONParityFixture()
     case "reconnectRules":
         stage = "reconnect-rules"
         result = try await runReconnectRules()
@@ -108,6 +112,15 @@ do {
     case "phoneFileMentionTokens": result = try phoneFileMentionTokensFixture(data)
     case "phoneMentionRecipients": result = try phoneMentionRecipientsFixture(data)
     case "phoneRichText": result = try phoneRichTextFixture(data)
+    case "phoneRichStream": result = try phoneRichStreamFixture(data)
+    case "phoneReveal": result = try phoneRevealFixture(data)
+    case "revealMeasure": result = try revealMeasureFixture(data)
+    case "rejectionNote": result = try rejectionNoteFixture(data)
+    case "phoneFailures": result = try phoneFailuresFixture(data)
+    case "phoneListUndo": result = try phoneListUndoFixture(data)
+    case "phoneTranscriptTurns": result = try phoneTranscriptTurnsFixture(data)
+    case "phoneWorkRuns": result = try phoneWorkRunsFixture(data)
+    case "phonePatchText": result = try phonePatchTextFixture(data)
     case "phoneDictationDraft": result = try phoneDictationDraftFixture(input)
     case "phoneTeamReturn": result = try phoneTeamReturnFixture(data)
     case "phoneTeamGraph": result = try phoneTeamGraphFixture(data)
@@ -116,7 +129,7 @@ do {
     case "phoneFlows": result = try await phoneFlowsFixture()
     case "phoneReview": result = try phoneReviewFixture(input)
     case "phoneWorkItems": result = try phoneWorkItemsFixture(data)
-    case "phoneAttachments": result = try phoneAttachmentsFixture(input)
+    case "phoneAttachments": result = try await phoneAttachmentsFixture(input)
     case "phoneRefusals": result = phoneRefusalsFixture()
     case "nativeAttachments":
         stage = "attachments"

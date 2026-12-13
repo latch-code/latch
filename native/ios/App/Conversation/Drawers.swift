@@ -13,15 +13,57 @@ private struct DrawerCard<Content: View>: View {
     }
 }
 
-/** As tall as its content up to a limit, then it scrolls; a plain ScrollView would always take the limit. */
-private struct BoundedScroll<Content: View>: View {
+/** As tall as its content up to a limit, then it scrolls; sizes synchronously on Frame 0 with no 0 -> limit jump. */
+struct BoundedScroll<Content: View>: View {
     let limit: CGFloat
     @ViewBuilder var content: Content
-    @State private var height: CGFloat = 0
     var body: some View {
-        ScrollView {
-            content.background(GeometryReader { proxy in Color.clear.onChange(of: proxy.size.height, initial: true) { _, value in height = value } })
-        }.frame(height: min(height, limit))
+        ViewThatFits(in: .vertical) {
+            content.fixedSize(horizontal: false, vertical: true)
+            ScrollView { content }.frame(height: limit)
+        }
+        .frame(maxHeight: limit)
+    }
+}
+
+/**
+ * Text as tall as it is up to a limit, then it scrolls. Unlike `BoundedScroll` it never grows past its text when a drawer
+ * offers more room, so a one-line prompt stays one line.
+ */
+private struct CappedScroll<Content: View>: View {
+    let limit: CGFloat
+    @ViewBuilder var content: Content
+    var body: some View {
+        CappedHeight(limit: limit) {
+            content.fixedSize(horizontal: false, vertical: true).hidden().accessibilityHidden(true)
+            ScrollView { content.frame(maxWidth: .infinity, alignment: .leading) }.scrollBounceBehavior(.basedOnSize)
+        }
+    }
+}
+
+/** Measures the first view at the offered width and gives the second that height, capped. */
+private struct CappedHeight: Layout {
+    let limit: CGFloat
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let measure = subviews.first else { return .zero }
+        let natural = measure.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
+        return CGSize(width: proposal.width ?? natural.width, height: min(natural.height, limit))
+    }
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for subview in subviews { subview.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size)) }
+    }
+}
+
+/** The answer chosen on a notification, which the card it opens marks and names; the person still presses it here. */
+enum ApprovalEmphasis: Equatable {
+    case allow, reject
+    /** Only 核对并批准 or 核对并拒绝 on the notification marks a button; a plain tap opens the approval as it is. */
+    init?(_ intent: PhonePushHint.Intent) {
+        switch intent {
+        case .view: return nil
+        case .approve: self = .allow
+        case .reject: self = .reject
+        }
     }
 }
 
@@ -32,18 +74,31 @@ private struct BoundedScroll<Content: View>: View {
 struct ApprovalDrawer: View {
     @EnvironmentObject private var model: PhoneModel
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let approval: NativeJSON
     let total: Int
     var context: PhoneDecisionContext? = nil
+    /** The open session's Harness, given only where this phone may type into that session: 拒绝 may then carry a note. */
+    var noteHarness: NativeJSON? = nil
+    /** Opened from a notification's 核对并批准 or 核对并拒绝: that button is the filled one, with a line saying so. */
+    var emphasis: ApprovalEmphasis? = nil
     @State private var details = false
+    @State private var stopTaps = 0
+    /**
+     * Written here on the approval, never taken from the input's draft; gone with the approval. A copy waits with the
+     * drafts (`keepNote`), so leaving the App or this session does not lose it.
+     */
+    @State private var note = PhoneRejectionNote()
+    @State private var noteFocused = false
+    @State private var noteSending: String?
     /** Cache only for the diff projection currently in view. */
     @State private var counted: (diffs: NativeJSON, stat: PhoneDiffStat?)?
-    private static let argumentsLimit = 16_000
     var body: some View {
         let gate = PhoneConversation.approvalGate(approval, canApproveStandard: model.canApproveStandard, canApproveElevated: model.canApproveElevated, canRun: model.canRun)
         // What may read as something else is drawn with its hidden characters marked, as the web does.
         let mark: (String) -> String = { gate.hidden ? PhoneConversation.visible($0) : $0 }
         let tool = approval["tool"], diffValue = tool["diffs"], diffs = diffValue.array
+        let planText = PhoneConversation.approvalPlan(approval)
         let command = PhoneConversation.approvalCommand(approval)
         let locations = tool["locations"].array.compactMap(\.string)
         let diffPaths = diffs.compactMap { $0["path"].string }
@@ -53,26 +108,42 @@ struct ApprovalDrawer: View {
         let arguments = (command != nil ? command?.details : tool["input"].string ?? approval["arguments"].string).map(mark)
         let patchText = fileEdit && diffs.isEmpty && tool["output"].string?.isEmpty == false ? tool["output"].string.map(mark) : nil
         let stat = counted?.diffs == diffValue && diffPaths.count == paths.count && Set(diffPaths) == Set(paths) ? counted?.stat : nil
-        let hasDetails = arguments != nil || !diffs.isEmpty || patchText != nil || (!fileEdit && locations.count > 1)
+        let hasDetails = planText == nil && (arguments != nil || !diffs.isEmpty || patchText != nil || (!fileEdit && locations.count > 1))
         let id = approval["id"].string
-        let rejecting = id.map { model.controlsInFlight.contains(PhoneModel.approvalPath($0)) } ?? false
+        let rejecting = (id != nil && noteSending == id) || (id.map { model.controlsInFlight.contains(PhoneModel.approvalPath($0)) } ?? false)
+        let offersNote = noteHarness.map { PhoneRejectionNote.offered(approval, harness: $0, mayType: model.canRun) } ?? false
+        let noting = offersNote && note.isOpen(for: id)
+        let carried = noting ? note.note(rejecting: id) : nil
+        // A write whose result is unknown holds back the next one, the note's included, until it is settled.
+        let uncertain = !model.pending.isEmpty || model.controlPending != .null
         let stopping = context.map { model.controlsInFlight.contains(PhoneModel.cancelPath($0.sessionId)) } ?? model.stoppingCurrent
         let stopContext = context ?? model.currentStopContext
         DrawerCard {
             HStack(spacing: 6) {
-                Image(systemName: "shield").font(.system(size: 14)).foregroundStyle(gate.riskClause == nil ? PhoneTheme.amberIcon : PhoneTheme.red)
-                Text("需要你允许").font(.system(size: 14, weight: .medium)).foregroundStyle(gate.riskClause == nil ? PhoneTheme.amber : PhoneTheme.red)
+                Image(systemName: planText != nil ? "list.bullet.clipboard" : "shield").scaledFont(14)
+                    .foregroundStyle(gate.riskClause == nil ? PhoneTheme.amberIcon : PhoneTheme.red)
+                Text(planText != nil ? "确认执行计划" : "需要你允许").scaledFont(14, weight: .medium)
+                    .foregroundStyle(gate.riskClause == nil ? PhoneTheme.amber : PhoneTheme.red)
                 if total > 1 { Text("1/\(total)").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
                 Spacer()
                 if hasDetails {
-                    Button { withAnimation(.easeOut(duration: 0.2)) { details.toggle() } } label: {
+                    Button { withAnimation(PhoneMotion.moving(.panel, reduce: reduceMotion)) { details.toggle() } } label: {
                         Label(details ? "收起详情" : "查看详情", systemImage: details ? "chevron.up" : "chevron.down")
                             .labelStyle(.iconOnly).font(.subheadline.weight(.medium)).foregroundStyle(PhoneTheme.ink2)
                             .frame(width: 44, height: 44).contentShape(Rectangle())
                     }.buttonStyle(.plain)
                 }
             }
-            if let command {
+            if let planText {
+                // Untrusted plan text from the Harness: links and images stay inert, as PC's PlanText does.
+                BoundedScroll(limit: 280) {
+                    MarkdownView(text: mark(planText), size: 15, inert: true, cacheParsedText: false)
+                        .padding(12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 12))
+                .overlay(RoundedRectangle(cornerRadius: 12).stroke(PhoneTheme.line, lineWidth: 0.5))
+            } else if let command {
                 if let asker = approval["subagent"].string { Text("子 Agent \(PhoneConversation.visible(asker, preservingLayout: false))").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
                 Label("运行命令", systemImage: "terminal").font(PhoneTheme.body.weight(.medium)).foregroundStyle(PhoneTheme.ink)
                 // What is being allowed is never cut by the drawer: a command's tail is where it does its damage.
@@ -95,7 +166,7 @@ struct ApprovalDrawer: View {
                     BoundedScroll(limit: 54) {
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
                             Text("工作目录").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).fixedSize()
-                            Text(PhoneConversation.visible(directory, preservingLayout: false)).font(.system(size: 12, design: .monospaced)).foregroundStyle(PhoneTheme.ink2)
+                            Text(PhoneConversation.visible(directory, preservingLayout: false)).font(.system(.caption, design: .monospaced)).foregroundStyle(PhoneTheme.ink2)
                         }.frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
@@ -114,20 +185,20 @@ struct ApprovalDrawer: View {
                     BoundedScroll(limit: 110) {
                         VStack(alignment: .leading, spacing: 6) {
                             ForEach(paths, id: \.self) { path in
-                                Text(PhoneConversation.visible(path, preservingLayout: false)).font(.system(size: 13, design: .monospaced)).foregroundStyle(PhoneTheme.ink2)
+                                Text(PhoneConversation.visible(path, preservingLayout: false)).font(.system(.footnote, design: .monospaced)).foregroundStyle(PhoneTheme.ink2)
                             }
                         }.frame(maxWidth: .infinity, alignment: .leading).padding(10)
                     }.background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 10))
                 }
             } else {
-                BoundedScroll(limit: 124) { Text(mark(gate.heading)).font(.system(size: 15)).foregroundStyle(PhoneTheme.ink).frame(maxWidth: .infinity, alignment: .leading) }
+                BoundedScroll(limit: 124) { Text(mark(gate.heading)).font(.subheadline).foregroundStyle(PhoneTheme.ink).frame(maxWidth: .infinity, alignment: .leading) }
             }
             if let clause = gate.riskClause { Text(clause).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.red) }
             if gate.hidden { Label(PhoneConversation.hiddenNote, systemImage: "exclamationmark.triangle").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber) }
             if details && hasDetails {
                 BoundedScroll(limit: fileEdit || command != nil ? 156 : 220) {
                     VStack(alignment: .leading, spacing: 8) {
-                        if !fileEdit && paths.count > 1 { ForEach(paths, id: \.self) { Text(mark($0)).font(.system(size: 12, design: .monospaced)).foregroundStyle(PhoneTheme.ink2) } }
+                        if !fileEdit && paths.count > 1 { ForEach(paths, id: \.self) { Text(mark($0)).font(.system(.caption, design: .monospaced)).foregroundStyle(PhoneTheme.ink2) } }
                         if let patchText, !patchText.isEmpty { argumentText(patchText) }
                         if !diffs.isEmpty {
                             ForEach(Array(diffs.enumerated()), id: \.offset) { _, diff in
@@ -147,52 +218,128 @@ struct ApprovalDrawer: View {
                     }
                 }
             }
-            if !model.connected { Text("Mac 不在线，连上后可以处理").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
+            if !model.connected { Text("\(model.currentComputerName) 不在线，连上后可以处理").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
             else {
                 if let line = gate.refusal { Text(line).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
+                if noting {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text("拒绝说明").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+                            Spacer()
+                            Button("取消") { if let open = note.approvalId { forgetNote(open) }; note.end() }.font(.subheadline).foregroundStyle(PhoneTheme.ink2)
+                                .frame(minHeight: 44).contentShape(Rectangle()).buttonStyle(.plain).disabled(rejecting)
+                        }
+                        ZStack(alignment: .topLeading) {
+                            LocalTextEditor(text: $note.text, placeholder: "拒绝并说明改做什么…", maximumLines: 4, focused: $noteFocused)
+                            if note.text.isEmpty { PromptHint(text: "拒绝并说明改做什么…") }
+                        }
+                        .padding(10).background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 12)).disabled(rejecting)
+                        // Focus is refused in the update that inserts the editor, and while the 更多 menu is still closing.
+                        .task {
+                            try? await Task.sleep(for: .milliseconds(400))
+                            noteFocused = true
+                        }
+                        if let problem = note.problem(for: id) { Text(problem).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber) }
+                    }
+                }
+                if let emphasis, planText == nil, emphasis == .reject || gate.canAllow && !gate.hidden {
+                    Label(emphasis == .reject ? "你在通知里选了拒绝，核对后点下方「拒绝」。" : "你在通知里选了批准，核对后点下方「\(gate.allowLabel)」。",
+                          systemImage: "hand.point.down")
+                        .font(PhoneTheme.caption).foregroundStyle(PhoneTheme.ink2).fixedSize(horizontal: false, vertical: true)
+                }
                 let actions = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
                     : AnyLayout(HStackLayout(spacing: 8))
                 actions {
-                    if !gate.more.isEmpty, let id {
+                    let notable = offersNote && !noting && !uncertain
+                    if !gate.more.isEmpty || notable, let id {
                         Menu {
+                            if notable { Button("拒绝并说明…") { openNote(id, hidden: gate.hidden) } }
                             ForEach(gate.more) { choice in
                                 Button(choice.label) { Task { await model.decide(id, option: choice.id, allows: choice.allows, context: context) } }
                             }
-                            Button("停止这一轮") { Task { if let stopContext { await model.stop(context: stopContext) } } }
-                                .disabled(stopContext == nil || stopping)
+                            if !gate.more.isEmpty {
+                                Button("停止这一轮") { if let stopContext { stopTaps += 1; Task { await model.stop(context: stopContext) } } }
+                                    .disabled(stopContext == nil || stopping)
+                            }
                         } label: {
                             Label("更多审批选项", systemImage: "ellipsis").labelStyle(.iconOnly)
                                 .font(.subheadline.weight(.semibold)).foregroundStyle(PhoneTheme.ink)
+                                .dynamicTypeSize(...DynamicTypeSize.accessibility2)
                                 .frame(width: 44, height: 44).background(PhoneTheme.bubble, in: Circle())
                                 .contentShape(Rectangle())
                         }.buttonStyle(.plain).disabled(rejecting || stopping)
                     }
                     // A stop on its way answers this request too, so a rejection could only be told it came second.
-                    button(rejecting ? "正在拒绝…" : "拒绝", prominent: false) { if let id { Task { await model.reject(id, context: context) } } }.disabled(rejecting || stopping)
+                    let rejectLabel = rejecting ? "正在拒绝…" : planText != nil ? "继续规划" : carried != nil ? "拒绝并发送" : "拒绝"
+                    let allowLabel = planText != nil ? "按计划执行" : gate.allowLabel
+                    button(rejectLabel, prominent: emphasis == .reject && planText == nil) {
+                        guard let id else { return }
+                        // The note goes only while it is open for this approval and can go; otherwise this is a plain 拒绝.
+                        if let carried {
+                            noteSending = id
+                            forgetNote(id)
+                            Task { await model.reject(id, note: carried, context: context); if noteSending == id { noteSending = nil } }
+                        } else {
+                            Task { await model.reject(id, context: context) }
+                        }
+                    }.disabled(rejecting || stopping || carried != nil && !model.pending.isEmpty)
                     if gate.canAllow {
-                        button(gate.allowLabel, prominent: !gate.hidden) { if let id { Task { await model.allow(id, option: gate.allowOption, context: context) } } }
-                            .accessibilityLabel(gate.riskClause.map { gate.allowLabel + "，" + $0 } ?? gate.allowLabel)
+                        // Marked characters keep allow unfilled even when the notification chose it.
+                        button(allowLabel, prominent: !gate.hidden && (emphasis != .reject || planText != nil)) { if let id { Task { await model.allow(id, option: gate.allowOption, context: context) } } }
+                            .accessibilityLabel(gate.riskClause.map { allowLabel + "，" + $0 } ?? allowLabel)
                             .disabled(stopping)
                     } else {
                         button(stopping ? "正在停止…" : "停止", prominent: false) {
-                            Task { if let stopContext { await model.stop(context: stopContext) } }
+                            if let stopContext { stopTaps += 1; Task { await model.stop(context: stopContext) } }
                         }.disabled(stopping || stopContext == nil)
                     }
                 }.disabled(model.busy)
             }
         }
+        .sensoryFeedback(.impact(weight: .light), trigger: stopTaps)
         .task(id: diffValue) { counted = (diffValue, PhoneConversation.diffStat(tool, requireComplete: true)) }
         .task(id: id) { details = gate.hidden }
         .onChange(of: gate.hidden) { _, hidden in if hidden { details = true } }
+        .onChange(of: id) { _, showing in note.follow(showing: showing, offered: offersNote); restoreNote(showing, offered: offersNote) }
+        .onChange(of: offersNote) { _, offered in note.follow(showing: id, offered: offered); restoreNote(id, offered: offered) }
+        .onChange(of: note) { _, next in keepNote(next) }
+        .onAppear { restoreNote(id, offered: offersNote) }
+        .onReceive(model.heldDrafts.adopted) { restoreNote(id, offered: offersNote) }
+        #if LATCH_SCREENS
+        .onAppear {
+            if model.staged, ScreensStage.scene == "approval-note", offersNote, let id { openNote(id, hidden: gate.hidden); note.text = "改用 2.103，别动 Package.resolved" }
+        }
+        #endif
     }
-    @ViewBuilder private func argumentText(_ text: String) -> some View {
-        ConversationText(text: String(text.prefix(Self.argumentsLimit)), monospaced: true, size: 14)
-        if text.count > Self.argumentsLimit { Text("还有 \(text.count - Self.argumentsLimit) 个字没有显示，到 Mac 上看全部").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber) }
+    private func argumentText(_ text: String) -> some View {
+        PagedConversationText(text: text, initial: .first)
     }
     private func button(_ title: String, prominent: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity)
         }.buttonStyle(PhoneActionStyle(prominent ? .primary : .secondary))
+    }
+    /** A note written for this approval before, kept with the drafts, opens again as it was left. */
+    private func restoreNote(_ id: String?, offered: Bool) {
+        guard offered, let id, !note.isOpen(for: id), noteSending != id,
+              let saved = model.heldDrafts.note(for: id), !saved.isEmpty else { return }
+        note.begin(id); note.text = saved
+    }
+    /**
+     * The open note's text waits with the drafts. Only 取消 and sending it take that copy away: the mode also closes while
+     * offline or with the content withdrawn, and the note comes back once it is offered again.
+     */
+    private func keepNote(_ next: PhoneRejectionNote) {
+        guard let open = next.approvalId else { return }
+        model.heldDrafts.setNote(next.text, for: open, opening: model.heldDrafts.opening)
+    }
+    private func forgetNote(_ id: String) { model.heldDrafts.setNote("", for: id, opening: model.heldDrafts.opening) }
+    /** 拒绝并说明…: an empty note of its own, focused once its editor is in place. */
+    private func openNote(_ id: String, hidden: Bool) {
+        note.begin(id)
+        // Room for the note and the keyboard: what is being refused stays above it, its marked characters too.
+        if !hidden { details = false }
+        noteFocused = false
     }
 }
 
@@ -204,6 +351,8 @@ struct QuestionDrawer: View {
     /** Who asks: the session's Harness, by the name the list shows. */
     let asker: String
     var work: PhoneWorkDecisionContext? = nil
+    /** About three lines of the prompt at any text size before it scrolls. */
+    @ScaledMetric(relativeTo: .caption) private var promptLimit: CGFloat = 60
     @State private var page = 0
     @State private var choices: [String: Set<String>] = [:]
     @State private var other: [String: String] = [:]
@@ -215,9 +364,9 @@ struct QuestionDrawer: View {
         let id = item["id"].string ?? ""
         DrawerCard {
             HStack(spacing: 6) {
-                Image(systemName: "questionmark.bubble").font(.system(size: 14)).foregroundStyle(PhoneTheme.amberIcon)
+                Image(systemName: "questionmark.bubble").scaledFont(14).foregroundStyle(PhoneTheme.amberIcon)
                 // The agent's words are untrusted: hidden characters (bidi controls among them) are drawn, never obeyed.
-                Text(PhoneConversation.visible(asker) + " 想问你").font(.system(size: 14, weight: .medium)).foregroundStyle(PhoneTheme.amber).lineLimit(1)
+                Text(PhoneConversation.visible(asker) + " 想问你").foregroundStyle(PhoneTheme.amber).scaledFont(14, weight: .medium).lineLimit(1)
                 if items.count > 1 { Text("\(page + 1)/\(items.count)").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
                 Spacer()
                 if page > 0 {
@@ -228,8 +377,12 @@ struct QuestionDrawer: View {
                     }.buttonStyle(.plain)
                 }
             }
-            if let prompt = question["prompt"].string, !prompt.isEmpty, page == 0 { Text(PhoneConversation.visible(prompt)).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).lineLimit(3) }
-            Text(PhoneConversation.visible(item["label"].string ?? "")).font(.system(size: 15, weight: .medium)).foregroundStyle(PhoneTheme.ink)
+            if let prompt = question["prompt"].string, !prompt.isEmpty, page == 0 {
+                CappedScroll(limit: promptLimit) {
+                    Text(PhoneConversation.visible(prompt)).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+                }
+            }
+            Text(PhoneConversation.visible(item["label"].string ?? "")).font(.subheadline.weight(.medium)).foregroundStyle(PhoneTheme.ink)
             BoundedScroll(limit: 240) {
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(item["options"].array, id: \.id) { option in optionRow(option, question: item).disabled(!mayEditAnswers) }
@@ -245,8 +398,12 @@ struct QuestionDrawer: View {
                     }
                 }
             }
-            if !mayEditAnswers && model.connected {
+            if !model.connected {
+                Text("\(model.currentComputerName) 不在线，连上后可以提交").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if !mayEditAnswers {
                 Text("回答需要运行权限").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             HStack {
                 Spacer()
@@ -255,7 +412,7 @@ struct QuestionDrawer: View {
                         .disabled(mayEditAnswers && !answered(item))
                 } else if mayEditAnswers {
                     Button("提交回答") { answer() }.buttonStyle(PhoneActionStyle(.primary))
-                        .disabled(!items.allSatisfy(answered) || model.busy || question["state"].string != "pending" || !model.canRun)
+                        .disabled(!model.connected || !items.allSatisfy(answered) || model.busy || question["state"].string != "pending" || !model.canRun)
                 }
             }
         }
@@ -272,7 +429,7 @@ struct QuestionDrawer: View {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Image(systemName: on ? "checkmark.circle.fill" : "circle").foregroundStyle(on ? PhoneTheme.accent : PhoneTheme.faint)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(PhoneConversation.visible(option["label"].string ?? "")).font(.system(size: 15)).foregroundStyle(PhoneTheme.ink)
+                    Text(PhoneConversation.visible(option["label"].string ?? "")).font(.subheadline).foregroundStyle(PhoneTheme.ink)
                     if let description = option["description"].string { Text(PhoneConversation.visible(description)).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
                 }
                 Spacer(minLength: 0)

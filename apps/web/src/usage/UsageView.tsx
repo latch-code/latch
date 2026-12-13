@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   USAGE_SOURCES,
   type AppSnapshot,
@@ -28,13 +28,13 @@ import {
 } from '@latch-code/ui'
 import { HarnessTile } from '../components/BrandTile.tsx'
 import { harnessName } from '../composerChoice.ts'
-import { api, errorMessage } from '../core/api.ts'
+import { errorMessage } from '../core/api.ts'
 import { exactTokens, formatTokens } from '../format.ts'
 import { useModelSpend } from '../settings/ModelSpend.tsx'
 import { budgetProgressText, costsText, notReported } from '../settings/modelSpend.ts'
 import { LimitWindow } from './LimitWindow.tsx'
 import { budgetLimit } from './limits.ts'
-import type { UsageRequest } from './surface.ts'
+import { readUsage, type UsageRequest } from './surface.ts'
 import {
   cachePoints,
   cacheShare,
@@ -356,7 +356,16 @@ function Panel({
 const tokens = (value: number) => (value === 0 ? '0' : formatTokens(value))
 const percent = (value: number) => formatNumber(value, { style: 'percent' })
 
-export function UsageView({ request, snapshot }: { request: UsageRequest; snapshot: AppSnapshot }) {
+export function UsageView({
+  request,
+  snapshot,
+  active = true,
+}: {
+  request: UsageRequest
+  snapshot: AppSnapshot
+  /** Shown. Hidden, it keeps its last answer for the next look, which reads afresh. */
+  active?: boolean
+}) {
   useLocale()
   const [period, choosePeriod] = useState<UsagePeriod>(chosen.period)
   const [chosenGroup, chooseGroup] = useState<UsageGroup>(chosen.group)
@@ -383,14 +392,26 @@ export function UsageView({ request, snapshot }: { request: UsageRequest; snapsh
   const key = scope ? `model-usage:${period}` : `usage:${period}:${group}:${by}`
   const main = useUsageRead(key, async signal =>
     scope
-      ? fromModelUsage(await api<ModelUsageSummary>('model-usage', { method: 'POST', body: { period, group }, signal }))
-      : await api<UsageSummary>('usage', { method: 'POST', body: { period, group, by }, signal }),
+      ? fromModelUsage(await readUsage<ModelUsageSummary>('model-usage', { period, group }, signal))
+      : await readUsage<UsageSummary>('usage', { period, group, by }, signal),
   )
   const dayKey = day === undefined ? undefined : `${key}:${day}`
-  const daily = useUsageRead(dayKey, signal =>
-    api<UsageSummary>('usage', { method: 'POST', body: { period, group: 'session', by, day }, signal }),
-  )
-  const spending = useModelSpend(true, snapshot.revision)
+  const daily = useUsageRead(dayKey, signal => readUsage<UsageSummary>('usage', { period, group: 'session', by, day }, signal))
+  const looked = useRef(false)
+  useEffect(() => {
+    if (!active) return
+    if (looked.current) {
+      main.retry()
+      if (dayKey !== undefined) daily.retry()
+    }
+    looked.current = true
+    // Only a new look reads again; the reads themselves follow their keys.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active])
+  // Hidden, the budgets are not read again on every change of the Host; the next look catches up.
+  const [spendRevision, setSpendRevision] = useState(snapshot.revision)
+  if (active && spendRevision !== snapshot.revision) setSpendRevision(snapshot.revision)
+  const spending = useModelSpend(true, spendRevision)
   const shown = main.shown
   const points = useMemo(
     () => (shown ? (scope ? shown.series.filter(point => point.providerId === scope) : shown.series) : []),
@@ -411,7 +432,7 @@ export function UsageView({ request, snapshot }: { request: UsageRequest; snapsh
   const dayRows = daily.shown?.rows
   const columns = shown ? tokenColumns(shown.buckets, points, shown.period, shown.timeZone) : []
   return (
-    <div className="usage-usage">
+    <div className="usage-usage" hidden={!active}>
       <div className="usage-controls">
         <SegmentedControl label={COPY.period} size="sm" value={period} options={PERIODS} onValueChange={setPeriod} />
         {!scope && <ValuePicker label={COPY.source} value={by} options={SOURCES} onValueChange={setBy} menuChevron width="xs" />}

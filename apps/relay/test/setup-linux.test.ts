@@ -9,11 +9,13 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { afterEach, describe, expect, it } from 'vitest'
 import { createTransportCertificate } from '@latch-code/link-client'
+import { createSelfSignedRelayCertificate } from '../src/self-tls.ts'
 import { readRelayTls } from '../src/config.ts'
 import { runLinuxAcceptance } from '../scripts/accept-linux.ts'
 import {
   buildSshRemoteCommand,
   LinuxSetupError,
+  readExportedRelayProfile,
   runLinuxRemoteStatus,
   runLinuxSetup,
   runLinuxUninstall,
@@ -602,5 +604,76 @@ describe('latch relay setup linux core workflow', () => {
       wrongServer.closeAllConnections()
       await new Promise<void>(r => wrongServer.close(() => r()))
     }
+  })
+
+  it('probes bare-IP self-signed healthz directly, retries transient resets, and reports clear privacy-safe failure reasons', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'latch-linux-verify-'))
+    cleanup.push(dir)
+    const bareCert = createSelfSignedRelayCertificate('127.0.0.1')
+    let connections = 0
+    let dropFirstHealth = true
+    const server = createHttpsServer(
+      { cert: bareCert.cert, key: bareCert.key, minVersion: 'TLSv1.3', maxVersion: 'TLSv1.3', ALPNProtocols: ['http/1.1'] },
+      (req, res) => {
+        if (req.url === '/healthz' && dropFirstHealth) {
+          dropFirstHealth = false
+          req.socket.destroy()
+          return
+        }
+        res.writeHead(200)
+        res.end('ok\n')
+      },
+    )
+    server.on('connection', () => {
+      connections++
+    })
+    server.listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    try {
+      const port = (server.address() as AddressInfo).port
+      // Wrong SPKI fails immediately on the probe without retrying and explains the key mismatch without leaking the URL.
+      const mismatch = await runLinuxAcceptance(
+        { relayId: 'a'.repeat(32), url: `https://127.0.0.1:${port}/`, spkiHash: '0'.repeat(64) },
+        { healthAttempts: 3, healthRetryDelayMs: 0 },
+      )
+      expect(mismatch).toEqual([{ name: 'healthz', result: 'fail', detail: '证书公钥与配置文件不一致（可能连到了其他服务或反代）' }])
+      expect(connections).toBe(1)
+
+      // A transient ECONNRESET on the first /healthz request is retried and passes.
+      const recovered = await runLinuxAcceptance(
+        { relayId: 'a'.repeat(32), url: `https://127.0.0.1:${port}/`, spkiHash: bareCert.spkiHash },
+        { healthAttempts: 3, healthRetryDelayMs: 10 },
+      )
+      expect(recovered[0]).toEqual({ name: 'healthz', result: 'pass', detail: 'HTTP 200' })
+    } finally {
+      server.closeAllConnections()
+      await new Promise<void>(r => server.close(() => r()))
+    }
+
+    // Closed port reports ECONNREFUSED clearly without leaking host/port.
+    const unused = createHttpsServer({ cert: bareCert.cert, key: bareCert.key })
+    unused.listen(0, '127.0.0.1')
+    await once(unused, 'listening')
+    const closedPort = (unused.address() as AddressInfo).port
+    await new Promise<void>(r => unused.close(() => r()))
+    const refused = await runLinuxAcceptance(
+      { relayId: 'a'.repeat(32), url: `https://127.0.0.1:${closedPort}/`, spkiHash: bareCert.spkiHash },
+      { healthAttempts: 1, healthRetryDelayMs: 0 },
+    )
+    expect(refused).toEqual([{ name: 'healthz', result: 'fail', detail: '连接被拒绝（端口未开放或服务未监听）' }])
+
+    // readExportedRelayProfile validates 0600 private profile files and refuses wide permissions or symlinks.
+    const profilePath = join(dir, 'ip-127-0-0-1.json')
+    await writeFile(
+      profilePath,
+      JSON.stringify({ version: 1, profile: { relayId: 'a'.repeat(32), url: 'https://127.0.0.1/', spkiHash: bareCert.spkiHash } }),
+      {
+        mode: 0o600,
+      },
+    )
+    const loaded = await readExportedRelayProfile(profilePath)
+    expect(loaded.keyHash).toBe(bareCert.spkiHash.slice(0, 8))
+    await chmod(profilePath, 0o644)
+    await expect(readExportedRelayProfile(profilePath)).rejects.toThrow(/0600/)
   })
 })

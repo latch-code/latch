@@ -345,7 +345,7 @@ describe('a Harness with its own models on a saved service', () => {
     await expect
       .poll(() => page.locator('form.composer .composer-notice[data-tint="warn"]').filter({ visible: true }).first().innerText())
       .toContain('下一轮会失败：模型服务')
-    await menuText(page, '这个会话开始时用的「OpenAI」已停用，下一轮会失败。在设置 › 模型里重新打开它，或新开一个会话。').waitFor()
+    await menuText(page, '这个会话开始时用的「OpenAI」已停用，下一轮会失败。在设置 › 模型服务里重新打开它，或新开一个会话。').waitFor()
     await expect
       .poll(() =>
         layer(page)

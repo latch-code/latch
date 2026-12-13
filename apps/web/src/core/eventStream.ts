@@ -4,13 +4,15 @@
  * renew or re-enroll, not "retry forever") and the request goes through the
  * Electron shell's proxy like every other API call.
  */
-import { TASK_DELTA_HEADER, TASK_DELTA_PROTOCOL } from '@latch-code/protocol'
+import { TASK_DELTA_HEADER, TASK_MESSAGES_PROTOCOL } from '@latch-code/protocol'
 
 export interface StreamEvent {
   event: string
   data: string
   id?: string
 }
+
+const LF = 0x0a
 
 /** Incremental text/event-stream parser: CR, LF and CRLF line ends (also split across chunks), multi-line data, comments. */
 export class EventStreamParser {
@@ -29,22 +31,26 @@ export class EventStreamParser {
       if (text.charCodeAt(0) === 0xfeff) text = text.slice(1)
     }
     let start = 0
-    for (let index = 0; index < text.length; index++) {
-      const character = text[index]
-      if (this.skipLineFeed) {
-        this.skipLineFeed = false
-        if (character === '\n') {
-          start = index + 1
-          continue
-        }
-      }
-      if (character !== '\r' && character !== '\n') continue
-      this.line += text.slice(start, index)
-      const event = this.processLine(this.line)
-      if (event) events.push(event)
+    if (this.skipLineFeed && text.length > 0) {
+      this.skipLineFeed = false
+      if (text.charCodeAt(0) === LF) start = 1
+    }
+    // Each kind of line end is searched for again only once the line it ended is behind, so a chunk is scanned once.
+    let cr = text.indexOf('\r', start)
+    let lf = text.indexOf('\n', start)
+    while (cr !== -1 || lf !== -1) {
+      const end = cr === -1 ? lf : lf === -1 ? cr : Math.min(cr, lf)
+      const line = this.line === '' ? text.slice(start, end) : this.line + text.slice(start, end)
       this.line = ''
-      start = index + 1
-      if (character === '\r') this.skipLineFeed = true
+      const event = this.processLine(line)
+      if (event) events.push(event)
+      start = end + 1
+      if (end === cr) {
+        if (start === text.length) this.skipLineFeed = true
+        else if (text.charCodeAt(start) === LF) start++
+      }
+      if (cr !== -1 && cr < start) cr = text.indexOf('\r', start)
+      if (lf !== -1 && lf < start) lf = text.indexOf('\n', start)
     }
     this.line += text.slice(start)
     return events
@@ -78,7 +84,7 @@ export interface EventStreamHandlers {
   onOpen: () => void
   onEvent: (event: StreamEvent) => void
   /** A connection attempt failed or an open stream ended; another attempt follows after a backoff. */
-  onError: () => void
+  onError: (status?: number) => void
   /**
    * HTTP 401 with the Host's error code. 'renewed' (a renewal just succeeded) reconnects at once, 'retry' after the
    * usual backoff, and 'stop' ends the stream.
@@ -93,18 +99,24 @@ export interface EventStreamOptions {
   /** Reconnect delays grow from `initialDelayMs` to `maxDelayMs`. */
   initialDelayMs?: number
   maxDelayMs?: number
+  /** Maximum wait for response headers before aborting a hung connect attempt. */
+  connectTimeoutMs?: number
   /** No bytes for this long (the Host sends a heartbeat every 15 s) counts as a disconnect. */
   stallMs?: number
   /** Fixed non-identity capability. No caller-supplied headers or credentials. */
   taskDelta?: boolean
+  /** Add ±20% jitter to reconnect backoff (useful on shared remote HTTPS Hosts). */
+  jitter?: boolean
 }
 
 export interface EventStreamConnection {
   /** True between onOpen and the next disconnect. */
   readonly open: boolean
+  /** Wall-clock timestamp of the most recent stream open or received chunk. */
+  readonly lastActivityAt?: number
   /** Skip the remaining backoff, e.g. when the browser comes back online; also ends a suspension. */
-  reconnect: () => void
-  /** Abort the reader once, discard its buffered frames, and immediately reconnect with the full-state protocol. */
+  reconnect: (options?: { force?: boolean }) => void
+  /** Silently replace the reader once with the full-state protocol, discarding its buffered frames. */
   repair: () => boolean
   /** Drop the connection and stay disconnected until reconnect(), e.g. while the browser is offline. */
   suspend: () => void
@@ -120,22 +132,38 @@ export function backoffDelay(attempt: number, initialMs = 1000, maxMs = 15_000):
   return Math.min(maxMs, initialMs * 2 ** Math.max(0, attempt))
 }
 
+/** Maximum quiet interval (2x the Host's 15 s heartbeat) before a wake check replaces an open stream instead of polling. */
+export const STREAM_STALE_MS = 30_000
+/** Delay before the first retry when an already-live stream drops unexpectedly, avoiding a 1 s stall on transient blips. */
+const FAST_RETRY_MS = 50
+/** Minimum lifetime before a replacement stream re-arms silent EOF/background-stall rotation and fast-retry allowances. */
+const STABLE_STREAM_MS = 5_000
+
 export function connectEventStream(url: string, handlers: EventStreamHandlers, options: EventStreamOptions = {}): EventStreamConnection {
   const fetchImpl = options.fetch ?? globalThis.fetch.bind(globalThis)
   const stallMs = options.stallMs ?? 45_000
+  const connectTimeoutMs = options.connectTimeoutMs ?? Math.min(10_000, stallMs)
   let closed = false
   let suspended = false
   let open = false
+  let lastActivityAt = 0
   let request: AbortController | null = null
   let wake: (() => void) | null = null
   let attempt = 0
   /** One immediate reconnect per renewal: a Host that keeps answering renewal-required falls back to the backoff. */
   let immediateUsed = false
+  /** First live stream (and any later stream open >= 5 s) may silently rotate once on clean EOF or background/wake stall. */
+  let initialLiveArmed = false
+  let silentRecoveryArmed = false
+  /** First live stream (and any later stream open >= 5 s) retries after `FAST_RETRY_MS` once before normal 1 s+ backoff. */
+  let fastRetryArmed = false
   /** The shortest wait between attempts the Host asked for; cleared once a stream opens. */
   let floorMs = 0
   let delta = options.taskDelta === true
   let repaired = false
   let restartRequested = false
+  let silentRestart = false
+  let lastStatus: number | undefined
   let activeReader: ReadableStreamDefaultReader<Uint8Array> | null = null
 
   const wait = (ms: number) =>
@@ -152,32 +180,53 @@ export function connectEventStream(url: string, handlers: EventStreamHandlers, o
     })
 
   async function connectOnce(): Promise<'retry-now' | 'backoff' | 'stop'> {
+    lastStatus = undefined
     const controller = new AbortController()
     request = controller
     let stall: ReturnType<typeof setTimeout> | undefined
     let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
-    const armStall = () => {
+    let receivedBytes = false
+    const armTimer = (ms: number) => {
       clearTimeout(stall)
+      const armedAt = Date.now()
       stall = setTimeout(() => {
+        // Background tab throttling or an OS sleep/wake clock jump can delay heartbeat delivery past `stallMs` while the
+        // Host is healthy: rotate silently once; if the immediate replacement fails, normal error reporting takes over.
+        if (
+          open
+          && receivedBytes
+          && silentRecoveryArmed
+          && !closed
+          && !suspended
+          && floorMs === 0
+          && ((typeof document !== 'undefined' && document.visibilityState === 'hidden') || Date.now() - armedAt >= ms + 15_000)
+        ) {
+          silentRecoveryArmed = false
+          restartRequested = true
+          silentRestart = true
+        }
         controller.abort()
         void reader?.cancel().catch(() => {})
-      }, stallMs)
+      }, ms)
     }
     try {
-      armStall()
+      armTimer(connectTimeoutMs)
       const response = await fetchImpl(url, {
         credentials: 'same-origin',
         cache: 'no-store',
-        headers: { Accept: 'text/event-stream', ...(delta ? { [TASK_DELTA_HEADER]: TASK_DELTA_PROTOCOL } : {}) },
+        headers: { Accept: 'text/event-stream', ...(delta ? { [TASK_DELTA_HEADER]: TASK_MESSAGES_PROTOCOL } : {}) },
         signal: controller.signal,
       })
       if (response.status === 401) {
-        clearTimeout(stall)
+        lastStatus = 401
+        // Keep the connect timeout armed while reading the 401 body so a stalled error payload cannot hang the loop.
         let code = 'unauthorized'
         try {
           code = ((await response.json()) as { error?: string }).error ?? code
         } catch {
           /* A non-JSON 401 is still an authentication failure. */
+        } finally {
+          clearTimeout(stall)
         }
         if (closed) return 'stop'
         const decision = await handlers.onUnauthorized(code)
@@ -189,6 +238,7 @@ export function connectEventStream(url: string, handlers: EventStreamHandlers, o
         return 'backoff'
       }
       if (!response.ok || response.body === null) {
+        lastStatus = response.status
         void response.body?.cancel().catch(() => {})
         return 'backoff'
       }
@@ -197,7 +247,8 @@ export function connectEventStream(url: string, handlers: EventStreamHandlers, o
         return closed ? 'stop' : 'backoff'
       }
       open = true
-      attempt = 0
+      const openedAt = Date.now()
+      lastActivityAt = openedAt
       immediateUsed = false
       floorMs = 0
       handlers.onOpen()
@@ -205,15 +256,42 @@ export function connectEventStream(url: string, handlers: EventStreamHandlers, o
       activeReader = reader
       const decoder = new TextDecoder()
       const parser = new EventStreamParser()
-      armStall()
+      armTimer(stallMs)
+      let cleanEof = false
       while (!closed && !suspended && !controller.signal.aborted) {
         const { value, done } = await reader.read()
-        if (done) break
-        armStall()
+        if (done) {
+          cleanEof = true
+          break
+        }
+        receivedBytes = true
+        lastActivityAt = Date.now()
+        // Only reset backoff once bytes actually arrive (or the stream stayed open >= 5 s) to stop flapping 200-EOF loops.
+        attempt = 0
+        if (!initialLiveArmed || Date.now() - openedAt >= STABLE_STREAM_MS) {
+          initialLiveArmed = true
+          silentRecoveryArmed = true
+          fastRetryArmed = true
+        }
+        armTimer(stallMs)
         for (const event of parser.feed(decoder.decode(value, { stream: true }))) {
           if (closed || suspended || controller.signal.aborted) break
           handlers.onEvent(event)
         }
+      }
+      if (Date.now() - openedAt >= STABLE_STREAM_MS) {
+        attempt = 0
+        if (receivedBytes) {
+          silentRecoveryArmed = true
+          fastRetryArmed = true
+        }
+      }
+      // When the Host cleanly ends an active stream (e.g. after background credential rotation's 60 s grace window),
+      // rotate immediately without flashing the interruption banner; if the reopen fails, the next pass reports it.
+      if (cleanEof && receivedBytes && silentRecoveryArmed && !closed && !suspended && !controller.signal.aborted && floorMs === 0) {
+        silentRecoveryArmed = false
+        restartRequested = true
+        silentRestart = true
       }
       return 'backoff'
     } catch {
@@ -245,12 +323,24 @@ export function connectEventStream(url: string, handlers: EventStreamHandlers, o
       const result = await connectOnce()
       if (closed || result === 'stop') break
       const restart = restartRequested
+      const silent = silentRestart
       restartRequested = false
+      silentRestart = false
       open = false
-      handlers.onError()
+      if (!silent && result !== 'retry-now') handlers.onError(lastStatus)
+      if (closed) break
       if (suspended) continue
       if (restart || result === 'retry-now') continue
-      await wait(Math.max(floorMs, backoffDelay(attempt++, options.initialDelayMs, options.maxDelayMs)))
+      let delay: number
+      if (fastRetryArmed && floorMs === 0) {
+        fastRetryArmed = false
+        const base = backoffDelay(0, options.initialDelayMs, options.maxDelayMs)
+        delay = Math.min(FAST_RETRY_MS, base)
+      } else {
+        const base = backoffDelay(attempt++, options.initialDelayMs, options.maxDelayMs)
+        delay = options.jitter ? Math.round(base * (0.8 + Math.random() * 0.4)) : base
+      }
+      await wait(Math.max(floorMs, delay))
     }
     open = false
   })()
@@ -259,11 +349,32 @@ export function connectEventStream(url: string, handlers: EventStreamHandlers, o
     get open() {
       return open
     },
-    reconnect: () => {
+    get lastActivityAt() {
+      return lastActivityAt
+    },
+    reconnect: reconnectOptions => {
       if (closed) return
       suspended = false
       attempt = 0
-      if (wake) wake()
+      floorMs = 0
+      if (wake) {
+        wake()
+        return
+      }
+      if (request !== null) {
+        // Abort hung connect attempts immediately; for an open stream, silently reopen on forced wake or stale heartbeat.
+        if (!open) {
+          restartRequested = true
+          request.abort()
+          void activeReader?.cancel().catch(() => {})
+        } else if (reconnectOptions?.force || (lastActivityAt > 0 && Date.now() - lastActivityAt > STREAM_STALE_MS)) {
+          restartRequested = true
+          silentRestart = true
+          open = false
+          request.abort()
+          void activeReader?.cancel().catch(() => {})
+        }
+      }
     },
     repair: () => {
       if (closed || repaired || suspended) return false
@@ -273,6 +384,7 @@ export function connectEventStream(url: string, handlers: EventStreamHandlers, o
       attempt = 0
       floorMs = 0
       restartRequested = request !== null
+      silentRestart = restartRequested
       request?.abort()
       void activeReader?.cancel().catch(() => {})
       wake?.()

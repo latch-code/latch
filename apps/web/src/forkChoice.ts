@@ -87,7 +87,9 @@ export function forkSource(detail: TaskDetail, harness: Pick<HarnessInfo, 'permi
     ? { providerId: summary.providerId!, model: summary.model!, ...(summary.effort ? { effort: summary.effort } : {}) }
     : route && { providerId: route.providerId, model: route.model }
   const model = builtin ? undefined : reported(detail.config, 'model')
-  const thinking = builtin ? undefined : reported(detail.config, 'thought_level')
+  const rawThinking = builtin ? undefined : reported(detail.config, 'thought_level')
+  // Codex's gateway default (`~default`) sends no effort override, matching a built-in session with no `effort`.
+  const thinking = rawThinking?.value === '~default' ? undefined : rawThinking
   // A session that only chats has no mode, so it has no row to keep.
   const modeOption = summary.mode === 'chat' ? undefined : categoryOption(detail.config, 'mode')
   // The mode Latch holds the session to is the one the person chose; the reported one can be a mode the agent moved
@@ -106,7 +108,10 @@ export function forkSource(detail: TaskDetail, harness: Pick<HarnessInfo, 'permi
   }
 }
 
-/** The row for a tier: the same tier, else the widest stricter one, else the strictest there is. */
+/**
+ * The row for a tier: the same tier, else the widest stricter one, else the strictest there is. `name` is Latch's word
+ * for the tier, since it is said beside another Harness's row, never the Harness's own name for the mode.
+ */
 export function tierRow(
   option: SessionConfigOption,
   tiers: Readonly<Record<string, ModeTier>>,
@@ -114,7 +119,7 @@ export function tierRow(
 ): { value: string; tier: PermissionTier; name: string } | undefined {
   const rows = option.options.flatMap(item => {
     const known = tiers[item.value]
-    return known ? [{ value: item.value, tier: known.tier, name: known.name ?? MODE_COPY.tierTitles[known.tier] }] : []
+    return known ? [{ value: item.value, tier: known.tier, name: MODE_COPY.tierTitles[known.tier] }] : []
   })
   const stricter = rows.filter(row => TIER_ORDER[row.tier] <= TIER_ORDER[tier])
   if (stricter.length) return stricter.reduce((found, row) => (TIER_ORDER[row.tier] > TIER_ORDER[found.tier] ? row : found))
@@ -171,14 +176,15 @@ function carry(catalog: HostCatalog, base: ComposerChoice, source: ForkSource): 
   else if (unread && source.model) pending.push(FORK_COPY.model(String(modelWords)))
   else if (modelWords !== undefined) lost.push(FORK_COPY.model(modelWords))
   if (thinkingValue !== undefined) {
-    // On a service's model the Harness says which levels it has only once it starts.
-    const option = routed ? undefined : find('thought_level', source.thinking)
+    // On a service's model, `find` reads `HarnessInfo.serviceOptions` via `draftConfig` once `withServicePick` is applied.
+    const option = find('thought_level', source.thinking)
     if (option && offers(option, thinkingValue)) config[option.id] = thinkingValue
     else if (unread && !routed) pending.push(FORK_COPY.thinking(String(thinkingWords)))
     else lost.push(FORK_COPY.thinking(String(thinkingWords)))
   }
   let permission: Carried['permission']
   const from = source.mode
+  // What a fork keeps compares two Harnesses, so it is said in Latch's five words, not in either one's own names.
   const was = from && (from.tier ? MODE_COPY.tierTitles[from.tier] : from.name)
   const rows = base.mode !== 'chat' && harness.level === 'L3'
   // A Harness whose profile lists no rows (pi, one Latch cannot read back) has none to carry the source's onto.

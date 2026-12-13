@@ -22,8 +22,6 @@ export type SendKey = 'enter' | 'mod-enter'
 export type FollowUpDefault = 'steer' | 'queue'
 /** 对话 (the sessions, the composer and the panels) or 看板 (every session as a card in its group). */
 export type WorkView = 'chat' | 'board'
-/** How much of a turn's work the conversation shows: every row, only what went wrong, or one folded row. */
-export type WorkDisplay = 'all' | 'failures' | 'folded'
 export const VIEW_NAMES = defineCopy<Record<WorkView, string>>({ chat: '对话', board: '看板' }, { chat: 'Chat', board: 'Board' })
 /** 背景效果: 关, 轻 or 标准. */
 export type BackdropPreference = 'off' | 'light' | 'standard'
@@ -36,6 +34,13 @@ export type BackdropStyle = 'field' | 'digits'
 export type MotionPreference = 'system' | 'reduce'
 /** 密度: 标准 or 紧凑. */
 export type DensityPreference = 'standard' | 'compact'
+/**
+ * 整理侧边栏: this computer's sessions each under its project, all on one shelf named for the computer (beside the
+ * shelves of the other computers), or as one list.
+ */
+export type SessionLayout = 'project' | 'computer' | 'merged'
+/** 聊天排序方式: what orders a shelf's sessions after the pinned ones, the latest change or when each was started. */
+export type SessionSort = 'updated' | 'created'
 const APPEARANCE_COPY = defineCopy(
   {
     mono: '黑白',
@@ -116,8 +121,6 @@ export interface Preferences {
   dictationLanguage: DictationLanguage
   /** 对话 or 看板 on this device. */
   workView: WorkView
-  /** 工作过程: this device only. Approvals, questions, failures and unknown results show at every level. */
-  workDisplay: WorkDisplay
   /** 背景效果 on this device; absent until the person chooses, so the palette and viewport set the default. */
   backdrop?: BackdropPreference
   /** 粒子 or 01 behind the page, on this device. */
@@ -138,6 +141,10 @@ export interface Preferences {
   dockOpen: boolean
   /** Shelves of the session list the person folded, by ID. */
   foldedShelves: string[]
+  /** 整理侧边栏: how the sidebar arranges this computer's sessions, on this device. */
+  sessionLayout: SessionLayout
+  /** 聊天排序方式: what orders the sidebar's sessions after the pinned ones, on this device. */
+  sessionSort: SessionSort
 }
 
 const KEY = 'latch.preferences'
@@ -154,7 +161,6 @@ const defaults: Preferences = {
   locale: 'system',
   dictationLanguage: 'system',
   workView: 'chat',
-  workDisplay: 'all',
   backdropStyle: 'field',
   motion: 'system',
   density: 'standard',
@@ -164,6 +170,8 @@ const defaults: Preferences = {
   sidebar: { collapsed: false },
   dockOpen: false,
   foldedShelves: [],
+  sessionLayout: 'project',
+  sessionSort: 'updated',
 }
 
 /** Reads `key`, first moving a value saved under its name from before the rename (`readStorage`). */
@@ -209,7 +217,6 @@ export function parsePreferences(raw: string | null): Preferences {
       locale: isLocalePreference(item.locale) ? item.locale : 'system',
       dictationLanguage: item.dictationLanguage === 'zh-CN' || item.dictationLanguage === 'en-US' ? item.dictationLanguage : 'system',
       workView: storedView(item),
-      workDisplay: item.workDisplay === 'failures' || item.workDisplay === 'folded' ? item.workDisplay : 'all',
       ...(item.backdrop === 'off' || item.backdrop === 'light' || item.backdrop === 'standard' ? { backdrop: item.backdrop } : {}),
       backdropStyle: item.backdropStyle === 'digits' ? 'digits' : 'field',
       motion: item.motion === 'reduce' ? 'reduce' : 'system',
@@ -228,6 +235,8 @@ export function parsePreferences(raw: string | null): Preferences {
       foldedShelves: Array.isArray(item.foldedShelves)
         ? [...new Set(item.foldedShelves.filter((shelf): shelf is string => typeof shelf === 'string'))].slice(0, 256)
         : [],
+      sessionLayout: item.sessionLayout === 'computer' || item.sessionLayout === 'merged' ? item.sessionLayout : 'project',
+      sessionSort: item.sessionSort === 'created' ? 'created' : 'updated',
     }
   } catch {
     return { ...defaults }

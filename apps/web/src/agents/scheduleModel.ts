@@ -127,12 +127,12 @@ export function scheduleProblem(draft: ScheduleDraft): string | undefined {
 
 const projectOf = (location: string | undefined) => (location && location !== 'default' ? location : undefined)
 
-/** The new automation as the Host takes it, for one of 我的 Agent or, without an ID, for 通用. */
-export function scheduleCreate(draft: ScheduleDraft, customAgentId: string | undefined): AutomationConfig {
+/** The new automation as the Host takes it: every schedule names its Agent (400 `automation-agent-required` otherwise). */
+export function scheduleCreate(draft: ScheduleDraft, customAgentId: string): AutomationConfig {
   const projectId = projectOf(draft.location)
   return {
     name: draft.name.trim(),
-    ...(customAgentId ? { customAgentId } : {}),
+    customAgentId,
     ...(projectId ? { projectId } : {}),
     prompt: draft.prompt.trim(),
     schedule: scheduleOf(draft),
@@ -245,11 +245,13 @@ export function automationsVersion(automations: readonly AutomationSummary[]): s
 /** Background grants and explicit manual runs share device checks, but only the former need unattended capability. */
 export function scheduleBlock(input: {
   offline: boolean
+  /** Why the Host cannot be reached, where the caller knows it (reconnecting is not the same as no network). */
+  unreachable?: string | undefined
   canRun: boolean
   agent?: { available?: boolean; canAutomate: boolean; unavailableReason?: string } | undefined
   trigger?: 'schedule' | 'manual'
 }): string | undefined {
-  if (input.offline) return COPY.pauseOffline(CONNECTION_COPY.offline)
+  if (input.offline) return COPY.pauseOffline(input.unreachable ?? CONNECTION_COPY.offline)
   if (!input.canRun) return COPY.viewOnly
   if (input.agent?.available === false || input.agent?.unavailableReason) return input.agent.unavailableReason ?? COPY.unavailable
   if (input.trigger !== 'manual' && input.agent && !input.agent.canAutomate) return COPY.manualOnly

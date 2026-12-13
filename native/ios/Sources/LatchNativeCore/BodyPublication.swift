@@ -60,20 +60,34 @@ final class NativeBodyAuthority: @unchecked Sendable {
     }
 }
 
+/** A read beside the body: earlier messages or one field's page. It can never produce an applied receipt. */
+public struct NativeReadOffer<Value: Sendable>: Sendable {
+    let value: Value
+    let evidence: NativeBodyEvidence
+    @MainActor public func apply(to publish: (Value) -> Bool) -> Bool {
+        evidence.authority.whileCurrent(evidence) { publish(value) } ?? false
+    }
+}
+
 /** Only Workspace constructs updates. A pure TaskStreamProjection candidate cannot be submitted directly to a publication. */
 public struct NativeBodyUpdate: Sendable {
-    public let detail: NativeJSON
+    public var detail: NativeJSON { candidate?.detail ?? .null }
     public let checkpoint: NativeListCheckpoint?
     public var snapshot: NativeJSON? { checkpoint?.value }
     let evidence: NativeBodyEvidence
-    fileprivate let stream: NativeTaskCandidate?
+    fileprivate let candidate: NativeTaskCandidate?
+    fileprivate let streamed: Bool
 
-    init(http detail: NativeJSON, checkpoint: NativeListCheckpoint? = nil, evidence: NativeBodyEvidence) {
-        self.detail = detail; self.checkpoint = checkpoint; self.evidence = evidence; self.stream = nil
+    init(http candidate: NativeTaskCandidate, checkpoint: NativeListCheckpoint? = nil, evidence: NativeBodyEvidence) {
+        self.candidate = candidate; self.checkpoint = checkpoint; self.evidence = evidence; self.streamed = false
+    }
+
+    init(checkpointOnly checkpoint: NativeListCheckpoint, evidence: NativeBodyEvidence) {
+        self.candidate = nil; self.checkpoint = checkpoint; self.evidence = evidence; self.streamed = false
     }
 
     init(stream candidate: NativeTaskCandidate, evidence: NativeBodyEvidence) {
-        self.detail = candidate.detail; self.checkpoint = nil; self.evidence = evidence; self.stream = candidate
+        self.candidate = candidate; self.checkpoint = nil; self.evidence = evidence; self.streamed = true
     }
 }
 
@@ -116,23 +130,24 @@ public struct NativeBodyValue: Sendable {
         guard !applying, update.evidence.authority === authority else { return nil }
         applying = true; defer { applying = false }
 
-        // JSON bounds and source ordering may visit the body. Do them before taking the lifecycle lock, with no await.
+        // Bounds were checked when the immutable candidate was made. Recheck ordering and authority at publication.
         // A refused App assignment must not commit the proposed revision/source floor.
         var next = gate
         let ticket = next.capture()
         let accepted: NativeJSON?
+        if let candidate = update.candidate {
+            accepted = update.streamed ? next.acceptStream(candidate, ticket: ticket) : next.acceptHTTP(candidate, ticket: ticket)
+        } else {
+            accepted = nil
+        }
         var checkpoint: NativeListCheckpoint?
         var nextSnapshotFloor = snapshotFloor
-        do {
-            if let candidate = update.stream { accepted = next.acceptStream(candidate, ticket: ticket) }
-            else { accepted = try next.acceptHTTP(update.detail.encoded(), ticket: ticket) }
-            if let list = update.checkpoint {
-                guard let instance = list.value["instanceId"].string, instance.utf8.elementsEqual(instanceId.utf8),
-                      let revision = list.value["revision"].integer else { return nil }
-                let position = (revision: revision, order: list.order)
-                if snapshotFloor.map({ position > $0 }) ?? true { checkpoint = list; nextSnapshotFloor = position }
-            }
-        } catch { return nil }
+        if let list = update.checkpoint {
+            guard let instance = list.value["instanceId"].string, instance.utf8.elementsEqual(instanceId.utf8),
+                  let revision = list.value["revision"].integer else { return nil }
+            let position = (revision: revision, order: list.order)
+            if snapshotFloor.map({ position > $0 }) ?? true { checkpoint = list; nextSnapshotFloor = position }
+        }
         guard accepted != nil || checkpoint != nil else { return nil }
 
         return authority.whileCurrent(update.evidence) {

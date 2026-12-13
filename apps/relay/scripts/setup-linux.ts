@@ -12,6 +12,7 @@ import {
   buildSshRemoteCommand,
   extractSshHost,
   LinuxSetupError,
+  readExportedRelayProfile,
   runLinuxRemoteStatus,
   runLinuxSetup,
   runLinuxUninstall,
@@ -128,6 +129,7 @@ const { values } = parseArgs({
     key: { type: 'string' },
     'acme-email': { type: 'string' },
     bundle: { type: 'string' },
+    file: { type: 'string' },
     out: { type: 'string' },
     'skip-accept': { type: 'boolean' },
     upgrade: { type: 'boolean' },
@@ -144,13 +146,24 @@ try {
   const action = values.action ?? 'setup'
   const sshPort = parsePort(values['ssh-port'], '--ssh-port')
 
-  if (!values.server) {
+  if (action === 'verify') {
+    if (!values.file) throw new LinuxSetupError('用法：latch relay verify [--name <名称> | --file <中继文件>]')
+    const { profile, keyHash } = await readExportedRelayProfile(resolve(values.file))
+    process.stdout.write(`地址：${profile.url}\n`)
+    process.stdout.write(`密钥短哈希：${keyHash}\n`)
+    process.stdout.write('从这台电脑运行端到端连接、验签与转发验收\n')
+    const items = await runLinuxAcceptance(profile, {
+      progress: item => process.stdout.write(`${item.result === 'pass' ? '✓' : '✗'} ${item.name}：${item.detail}\n`),
+    })
+    if (items.some(item => item.result === 'fail')) {
+      throw new LinuxSetupError('远端中继尚未通过公网验收；请按上方失败原因排查端口、防火墙或证书配置后重试')
+    }
+    process.stdout.write('下一步：打开这台电脑的 Latch「设置 › 连接转发」，找到该配置并点「核对并连接」。\n')
+  } else if (!values.server) {
     throw new LinuxSetupError(
       '用法：latch relay setup linux --server <user@host> [--domain <域名> | --ip <公网IP>] [--port <端口>] [--behind-proxy | --cert <路径> --key <路径>] [--upgrade]',
     )
-  }
-
-  if (action === 'status') {
+  } else if (action === 'status') {
     for (const line of await runLinuxRemoteStatus({ server: values.server, sshPort }, runSsh)) {
       process.stdout.write(`${line}\n`)
     }

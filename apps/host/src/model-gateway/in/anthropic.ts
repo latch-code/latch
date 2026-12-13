@@ -87,8 +87,9 @@ function content(value: unknown, dropped: Set<GatewayLoss>): Content[] {
 export function decodeAnthropic(
   source: string,
   openReasoning: (value: string) => GatewayReasoning | undefined = () => undefined,
+  /** `JSON.parse(source)`, when the caller already has it: it is only read. */
+  value: unknown = JSON.parse(source),
 ): GatewayRequest {
-  const value: unknown = JSON.parse(source)
   const parsed = schema.safeParse(value)
   if (!parsed.success) throw invalidRequest('Anthropic 请求字段格式无效')
   const body = parsed.data

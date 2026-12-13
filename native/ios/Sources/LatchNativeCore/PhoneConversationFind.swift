@@ -31,8 +31,8 @@ public struct PhoneConversationFinder: Sendable {
 
     public init() {}
 
-    /** One excerpt per matching message in the readable transcript, including the live reply. */
-    public mutating func find(_ query: String, in turns: [PhoneTurn]) -> [PhoneConversationMatch] {
+    /** One excerpt per matching message in the readable transcript, including the live reply and optionally tool/thinking work. */
+    public mutating func find(_ query: String, in turns: [PhoneTurn], includeWork: Bool = false) -> [PhoneConversationMatch] {
         let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return [] }
         var matches: [PhoneConversationMatch] = []
@@ -40,9 +40,21 @@ public struct PhoneConversationFinder: Sendable {
         for (index, turn) in turns.enumerated() {
             for (row, message) in ((turn.user.map { [$0] } ?? []) + turn.replies).enumerated() {
                 if Task.isCancelled { return [] }
-                guard let body = message["text"].string, !body.isEmpty else { continue }
-                let prompt = message["role"].string == "user"
-                guard prompt || message["role"].string == "assistant" else { continue }
+                let role = message["role"].string
+                let prompt = role == "user"
+                let isTool = role == "tool"
+                guard prompt || role == "assistant" || (includeWork && isTool) else { continue }
+                let body: String
+                if isTool {
+                    let cmd = PhoneConversation.commandInfo(message)?.command ?? ""
+                    let out = PhoneAnsi.strip(message["tool"]["output"].string ?? message["text"].string ?? "")
+                    body = [cmd, out].filter { !$0.isEmpty }.joined(separator: "\n")
+                } else {
+                    let main = message["text"].string ?? ""
+                    let thought = includeWork ? (message["reasoning"].string ?? "") : ""
+                    body = thought.isEmpty ? main : (main.isEmpty ? thought : main + "\n" + thought)
+                }
+                guard !body.isEmpty else { continue }
                 let id = message["id"].string.map(PhoneConversationMatch.ID.message) ?? .row(turn: turn.id, index: row)
                 seen.insert(id)
                 let text = prompt ? PhoneHistory.fold(message)?.rest ?? body : body

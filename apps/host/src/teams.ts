@@ -4,12 +4,16 @@ import { join } from 'node:path'
 import { z } from 'zod'
 import { AppError } from '@latch-code/sdk'
 import {
+  CUSTOM_AGENT_ID,
   LADDER_MODE,
   LISTENER_CLASSES,
   TEAM_LIMITS,
+  TEAM_PRESET_ID,
+  TEAM_PRESET_LIMITS,
   TEAM_RETURN_ASK,
   TEAM_RETURN_CHECK,
   TEAM_RETURN_HEADING,
+  TEAM_ROLE_ID,
   WORK_ITEM_LIMITS,
   type HarnessInfo,
   type Message,
@@ -20,7 +24,7 @@ import {
   type TeamSummary,
 } from '@latch-code/protocol'
 import { canonicalJson, redactSecrets, sha256Hex, writeFileAtomic } from '@latch-code/core/node-kit'
-import { HARNESS_ID, modelRefSchema, ownsSchema } from './work-items.ts'
+import { HARNESS_ID, modelRefSchema, ownsSchema, type WorkItemStore } from './work-items.ts'
 
 const TEAMS_FILE = join('work', 'teams.json')
 /** A member's `said`: the first line of its last reply, at most this long. */
@@ -79,7 +83,10 @@ const memberSchema = z.strictObject({
     .min(1)
     .max(TEAM_LIMITS.nameChars * 4)
     .optional(),
+  roleId: z.string().regex(TEAM_ROLE_ID).optional(),
+  roleDuty: z.string().min(1).max(TEAM_PRESET_LIMITS.dutyChars).optional(),
   harnessId: z.string().regex(HARNESS_ID),
+  specialist: z.strictObject({ id: z.string().regex(CUSTOM_AGENT_ID), revision: hex64 }).optional(),
   state: memberState,
   held: z.literal(true).optional(),
   mode: z.string().min(1).max(256).optional(),
@@ -107,6 +114,10 @@ const memberSchema = z.strictObject({
    */
   queuedBy: actorSchema.optional(),
   start: startChoicesSchema.optional(),
+  /** The to-do start this automatic team's original member may recover, including a person's Start now. */
+  startRequest: z
+    .strictObject({ deviceId: z.string().min(1).max(64), requestId: z.string().uuid(), automatic: z.literal(true).optional() })
+    .optional(),
   /** The latest instruction it was sent: its start prompt, or a later continue, resume or round. */
   prompt: z.string().min(1).max(WORK_ITEM_LIMITS.promptChars).optional(),
   diff: memberDiffSchema.optional(),
@@ -186,9 +197,20 @@ const teamSchema = z.strictObject({
   id: z.string().regex(TEAM_ID),
   leadSessionId: sessionIdText,
   messageId: z.string().min(1).max(256).optional(),
+  automatic: z.literal(true).optional(),
+  automaticEdits: z.literal(true).optional(),
+  automaticEditsActor: actorSchema.optional(),
+  automaticProjectId: z.string().min(1).max(64).optional(),
+  automaticMembers: z.array(ITEM_ID).min(2).max(TEAM_LIMITS.autoMembers).optional(),
   proposalId: z
     .string()
     .regex(/^wpp_[A-Za-z0-9_-]{22}$/u)
+    .optional(),
+  presetId: z.string().regex(TEAM_PRESET_ID).optional(),
+  presetName: z
+    .string()
+    .min(1)
+    .max(TEAM_PRESET_LIMITS.nameChars * 4)
     .optional(),
   goal: z
     .string()
@@ -348,6 +370,15 @@ export const teamOpen = (team: Pick<TeamRecord, 'state'>): boolean => team.state
 export const newTeamId = (): string => `tem_${randomBytes(16).toString('base64url')}`
 
 /** A UUID from a hash of `parts`: the same parts, the same ID. */
+/** Recover an automatic team's original worker only from the to-do start that team actually sent. */
+export function startedMemberSession(items: WorkItemStore, team: TeamRecord, member: TeamMemberRecord): string | undefined {
+  if (!team.automaticMembers?.includes(member.itemId)) return items.get(member.itemId)?.sessionIds.at(-1)
+  const request = member.startRequest
+  if (!request) return undefined
+  const receipt = items.receipt('start', request.deviceId, request.requestId)
+  return receipt?.state === 'done' && receipt.itemId === member.itemId ? receipt.sessionId : undefined
+}
+
 export function derivedUuid(parts: readonly unknown[]): string {
   const hex = sha256Hex(canonicalJson(parts))
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-${((parseInt(hex[16]!, 16) & 0x3) | 0x8).toString(16)}${hex.slice(17, 20)}-${hex.slice(20, 32)}`
@@ -624,6 +655,7 @@ export function teamMemberBrief(
         : '你是一个团队的成员，和其他成员同时工作，每人在自己的工作树（分支）里。',
       ...(team.goal ? [`总任务：${clipped(team.goal, goalChars)}`] : []),
       `你的职责：${calledOf(member)} — ${member.title}`,
+      ...(member.roleDuty ? [`岗位职责与约定：${clipped(member.roleDuty, Math.max(goalChars, 600))}`] : []),
       `你负责的范围：${member.owns ? member.owns.join('、') : '没有指定，按你的任务自行判断'}`,
       ...(waits.length ? [`你在${waits.join('')}做完之后开始；它们的交付附在下面。`] : []),
       ...(others.length
@@ -949,12 +981,19 @@ const checkedSince = (member: TeamMemberRecord | undefined, at: string): boolean
   member !== undefined && memberEnded(member) && (member.endedAt ?? '') <= at
 
 /** A member as a device reads it; `readable`: it may read the member's session; `files`: its dataScope sees file diffs. */
-function memberView(member: TeamMemberRecord, readable: boolean, files: boolean, conflicts: TeamMember['conflicts'] = []): TeamMember {
+function memberView(
+  member: TeamMemberRecord,
+  readable: boolean,
+  files: boolean,
+  conflicts: TeamMember['conflicts'] = [],
+  unchecked?: TeamMember['unchecked'],
+): TeamMember {
   return {
     itemId: member.itemId,
     ...(member.sessionId && readable ? { sessionId: member.sessionId } : {}),
     title: member.title,
     name: member.name ?? nameOf(member.title),
+    ...(member.roleId ? { roleId: member.roleId } : {}),
     harnessId: member.harnessId,
     state: member.state,
     ...(member.held ? { held: true as const } : {}),
@@ -967,12 +1006,47 @@ function memberView(member: TeamMemberRecord, readable: boolean, files: boolean,
     ...(member.diff && readable && files ? { diff: { ...member.diff } } : {}),
     ...(member.outOfBounds && readable && files ? { outOfBounds: member.outOfBounds.map(entry => ({ ...entry })) } : {}),
     ...(conflicts.length && readable && files ? { conflicts } : {}),
+    ...(unchecked && readable && files ? { unchecked } : {}),
     ...(member.stuck && readable ? { stuck: member.stuck } : {}),
     ...(member.refusal ? { refusal: member.refusal } : {}),
     ...(member.said && readable ? { said: member.said } : {}),
     ...(member.startedAt ? { startedAt: member.startedAt } : {}),
     ...(member.endedAt ? { endedAt: member.endedAt } : {}),
   }
+}
+
+export function teamFileEditsActor(team: TeamRecord, caller: TeamActor): boolean {
+  const actor = team.automaticEditsActor
+  return (
+    team.automaticEdits === true
+    && actor?.deviceId === caller.deviceId
+    && actor.listener === caller.listener
+    && actor.nativeWindowHash === caller.nativeWindowHash
+  )
+}
+
+export function authorizeTeamFileEdits(
+  store: TeamStore,
+  teamId: string,
+  itemId: string,
+  caller: TeamActor,
+  turn: { firstRequestId: string } | { verificationRequestId: string; sessionId: string },
+): void {
+  const team = store.get(teamId)
+  const member = team?.members.find(one => one.itemId === itemId)
+  if (
+    !team
+    || !teamFileEditsActor(team, caller)
+    || team.state !== 'running'
+    || !team.automaticMembers?.includes(itemId)
+    || !member
+    || member.held
+    || !['starting', 'running', 'waiting'].includes(member.state)
+    || ('firstRequestId' in turn
+      ? roundOf(team) !== 1 || member.startRequest?.requestId !== turn.firstRequestId || member.startRequest.deviceId !== caller.deviceId
+      : roundOf(team) !== 2 || member.sendRequestId !== turn.verificationRequestId || member.sessionId !== turn.sessionId)
+  )
+    throw new AppError(409, 'auto-team-edits-stopped', '这次自动组队的项目内编辑权限已结束。')
 }
 
 /** The latest round's number: 1 until a later one is made. */
@@ -1043,6 +1117,8 @@ export function teamSummary(
     leadSessionId: team.leadSessionId,
     ...(team.messageId ? { messageId: team.messageId } : {}),
     ...(team.proposalId ? { proposalId: team.proposalId } : {}),
+    ...(team.presetId ? { presetId: team.presetId } : {}),
+    ...(team.presetName ? { presetName: team.presetName } : {}),
     ...(team.goal ? { goal: team.goal } : {}),
     ...(team.acceptance ? { acceptance: team.acceptance } : {}),
     state: team.state,
@@ -1067,7 +1143,13 @@ export function teamSummary(
           return [{ with: other, files: [...pair.files], source: kind === 'overlaps' ? ('record' as const) : ('git' as const) }]
         }),
       )
-      return memberView(member, sees(member), filesReadable, conflicts)
+      // Why Git left it out of the check, while the check stands for its work.
+      const left = team.merge?.unchecked?.find(entry => entry.itemId === member.itemId)
+      const unchecked =
+        left && checkedSince(member, team.merge!.at)
+          ? { reason: left.reason, ...(left.reason === 'uncommitted' && left.count ? { count: left.count } : {}) }
+          : undefined
+      return memberView(member, sees(member), filesReadable, conflicts, unchecked)
     }),
     ...(team.returnedMessageId ? { returnedMessageId: team.returnedMessageId } : {}),
     createdAt: team.createdAt,

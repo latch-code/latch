@@ -6,6 +6,7 @@ import { connect, createServer } from 'node:net'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
 import { createHash, generateKeyPairSync, randomUUID, sign } from 'node:crypto'
+import { brotliCompressSync, gzipSync } from 'node:zlib'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 import {
   ascii,
@@ -42,20 +43,27 @@ import {
   paddingBucket,
 } from '@latch-code/link-wire'
 import { nodeCrypto } from '@latch-code/link-client/crypto'
-import { FAKE_ACP_AGENT, fakeConversation, swiftFixturePath, testHarness, writeFakeHistory } from '@latch-code/testkit'
+import { FAKE_ACP_AGENT, fakeConversation, seedLegacyAgents, swiftFixturePath, testHarness, writeFakeHistory } from '@latch-code/testkit'
 import {
   AGENT_PRESETS,
   BUILTIN_HELPER_CARD,
   NOT_ACCEPTED_5XX,
   TEAM_RETURN_HEADING,
   pairRoute,
+  rejectionNote,
   type AppSnapshot,
   type TaskDetail,
   type CustomAgent,
+  type FileChangeDetail,
   type HarnessInfo,
   type HostCatalog,
+  type Message,
+  type SideQuestionList,
 } from '@latch-code/protocol'
 import { startTestHost } from './helpers/host.ts'
+import { nativeJsonFits, nativeJsonGrowth } from '../src/native-json.ts'
+import { allTaskContent } from '../src/task-content.ts'
+import { transcriptResponse } from '../src/transcript-page.ts'
 import { startNativeHost } from '../src/native.ts'
 import { NativeNetwork } from '../src/native-network.ts'
 import { nativeComparisonCode } from '../src/auth.ts'
@@ -64,8 +72,13 @@ import { base32 } from '../src/crypto.ts'
 import { shapeContent, textShape } from '../src/files/edit.ts'
 
 const root = fileURLToPath(new URL('../../../', import.meta.url))
+/** A data directory an earlier version left with a 通用 in it, which the Host keeps as an Agent: there is no built-in one. */
+const withGeneral = () => seedLegacyAgents({ general: { instructions: '先说结论', skills: [] } })
+/** 通用 as a Host that kept one describes it in the snapshot; a Host without one sends nothing. */
+const generalSummary = { id: 'general', name: '通用', harnessId: 'standard', mode: 'agent', available: true }
 /** Every request the Hosts' native listeners received, by the device that sent it, as the Host saw it. */
 const nativeSeen = vi.hoisted(() => [] as Array<{ deviceId: string; method: string; path: string }>)
+const nativeDetailChecks = vi.hoisted(() => [] as Array<{ path: string; hadIfNoneMatch: boolean; status: number }>)
 /** `METHOD path` of requests the native listener answers 503 once without passing on: a write the Host never saw. */
 const nativeDrop = vi.hoisted(() => new Set<string>())
 /** `METHOD path` of requests the native listener holds once for the given milliseconds before passing on. */
@@ -112,9 +125,18 @@ vi.mock('../src/native.ts', async importOriginal => {
         ...options,
         async handler(req, res, opening) {
           nativeSeen.push({ deviceId: opening.deviceId, method: req.method ?? '', path: req.url ?? '' })
+          if ((req.method ?? '') === 'GET' && (req.url ?? '').startsWith('/link/api/tasks/')) {
+            const hadIfNoneMatch = typeof req.headers['if-none-match'] === 'string' && req.headers['if-none-match'].length > 0
+            const writeHead = res.writeHead.bind(res)
+            res.writeHead = ((...args: Parameters<typeof res.writeHead>) => {
+              nativeDetailChecks.push({ path: req.url ?? '', hadIfNoneMatch, status: args[0] })
+              return writeHead(...args)
+            }) as typeof res.writeHead
+          }
           const key = `${req.method ?? ''} ${req.url ?? ''}`
           const work = nativeSnapshotRace.current
           if (work && key === 'GET /link/api/snapshot') {
+            delete req.headers['accept-encoding']
             const end = res.end.bind(res)
             res.end = ((...args: Parameters<typeof res.end>) => {
               if (res.statusCode !== 200 || typeof args[0] !== 'string') return end(...args)
@@ -167,6 +189,7 @@ vi.mock('../src/native.ts', async importOriginal => {
             }) as typeof res.end
           }
           if (nativeWorkLostAccess.has(key)) {
+            delete req.headers['accept-encoding']
             const writeHead = res.writeHead.bind(res),
               end = res.end.bind(res)
             let denied: number | undefined
@@ -208,6 +231,7 @@ vi.mock('../src/native.ts', async importOriginal => {
             }) as typeof res.end
           }
           if (nativeMalformedSuccess.has(key)) {
+            delete req.headers['accept-encoding']
             const end = res.end.bind(res)
             res.end = ((...args: Parameters<typeof res.end>) => {
               if (res.statusCode >= 200 && res.statusCode < 300 && nativeMalformedSuccess.delete(key)) return end('{"id":"malformed"}')
@@ -238,6 +262,7 @@ vi.mock('../src/native.ts', async importOriginal => {
             await before(opening.deviceId)
           }
           if (metadataScript) {
+            if (metadataScript.completingList) delete req.headers['accept-encoding']
             const end = res.end.bind(res)
             res.end = ((...args: Parameters<typeof res.end>) => {
               if (res.statusCode !== 200) return end(...args)
@@ -311,7 +336,9 @@ vi.mock('../src/native.ts', async importOriginal => {
                 ;(script.closedBeforeData ??= []).push(!delivered)
                 timers.forEach(clearTimeout)
               })
-            } else if (url.pathname === `/link/api/tasks/${selected}`) {
+            } else if (url.pathname === `/link/api/tasks/${selected}` && !url.searchParams.has('row')) {
+              delete req.headers['accept-encoding']
+              delete req.headers['if-none-match']
               const end = res.end.bind(res)
               res.end = ((...args: Parameters<typeof res.end>) => {
                 if (res.statusCode === 200)
@@ -361,8 +388,8 @@ async function invoke(input: unknown, timeoutMs = 15_000): Promise<Record<string
       child.kill('SIGKILL')
       reject(new Error('Swift fixture timeout'))
     }, timeoutMs)
-    child.stdout.on('data', (data: Buffer) => {
-      output += data.toString()
+    child.stdout.setEncoding('utf8').on('data', (data: string) => {
+      output += data
       if (output.length > 1_048_576) child.kill('SIGKILL')
     })
     child.stderr.on('data', (data: Buffer) => {
@@ -473,6 +500,368 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
     })
   })
 
+  it('supports built-in service thinking levels, preserves compatible effort, and reconciles per-Harness new-session picks', async () => {
+    const standard = {
+      id: 'standard',
+      status: 'ready',
+      modes: ['chat', 'agent'],
+      capabilities: {
+        display: { label: 'Latch 内置', mark: 'latch' },
+        models: { owner: 'latch' },
+        permission: { enforcement: 'latch' },
+      },
+      permission: {
+        startMode: 'ask',
+        modes: ['ask', 'standard'],
+        modeTiers: { ask: { tier: 'ask', name: '先问你' }, standard: { tier: 'auto', name: '常规自动' } },
+      },
+    }
+    const codex = {
+      id: 'codex',
+      status: 'ready',
+      level: 'L3',
+      modes: ['agent'],
+      capabilities: {
+        display: { label: 'Codex', mark: 'codex' },
+        models: { owner: 'harness' },
+        permission: { enforcement: 'agent' },
+      },
+      permission: {
+        startMode: 'auto',
+        modes: ['read-only', 'auto'],
+        modeTiers: { 'read-only': { tier: 'plan' }, auto: { tier: 'ask' } },
+      },
+      catalogue: {
+        options: [
+          {
+            id: 'model',
+            category: 'model',
+            currentValue: 'gpt-5-mini',
+            options: [
+              { value: 'gpt-5-mini', name: 'GPT-5 Mini' },
+              { value: 'gpt-5', name: 'GPT-5' },
+            ],
+          },
+          {
+            id: 'effort',
+            category: 'thought_level',
+            currentValue: 'medium',
+            options: [
+              { value: 'low', name: '低' },
+              { value: 'medium', name: '中' },
+              { value: 'high', name: '高' },
+            ],
+          },
+          {
+            id: 'approval',
+            category: 'mode',
+            currentValue: 'auto',
+            options: [
+              { value: 'read-only', name: 'Read Only' },
+              { value: 'auto', name: 'Auto' },
+            ],
+          },
+        ],
+        perModel: [
+          {
+            model: 'gpt-5',
+            options: [
+              {
+                id: 'effort',
+                category: 'thought_level',
+                currentValue: 'medium',
+                options: [
+                  { value: 'medium', name: '中' },
+                  { value: 'high', name: '高' },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    }
+    const providers = [
+      {
+        id: 'deepseek',
+        name: 'DeepSeek',
+        kind: 'openai-compatible',
+        models: ['deepseek-reasoner', 'deepseek-chat'],
+        modelCapabilities: { 'deepseek-reasoner': { thinking: ['low', 'medium', 'high'] } },
+      },
+      {
+        id: 'anthropic',
+        name: 'Anthropic',
+        kind: 'anthropic',
+        models: ['claude-sonnet'],
+        modelCapabilities: { 'claude-sonnet': { thinking: ['medium', 'high', 'xhigh'] } },
+      },
+    ]
+    const workspaces = [
+      { id: 'proj-a', name: 'Project A' },
+      { id: 'proj-b', name: 'Project B' },
+    ]
+    const catalog = { harnesses: [standard, codex], providers, workspaces, defaults: { harnessId: 'standard', workspaceId: 'proj-a' } }
+    const reducedCatalog = {
+      ...catalog,
+      harnesses: [
+        standard,
+        {
+          ...codex,
+          catalogue: {
+            options: [
+              { id: 'model', category: 'model', currentValue: 'gpt-5-mini', options: [{ value: 'gpt-5-mini', name: 'GPT-5 Mini' }] },
+              { id: 'effort', category: 'thought_level', currentValue: 'low', options: [{ value: 'low', name: '低' }] },
+            ],
+            perModel: [],
+          },
+        },
+      ],
+    }
+
+    expect(await invoke({ operation: 'phoneProjection', newSessionDraftCases: true, catalog, reducedCatalog })).toEqual({
+      sameModelIgnoresEffort: true,
+      serviceThinking: ['low', 'medium', 'high'],
+      serviceThinkingLabels: ['低', '中', '高'],
+      switchedCompatEffort: 'high',
+      switchedIncompatEffort: '',
+      toCodexWorkspace: 'proj-a',
+      backToStandardModel: 'deepseek-reasoner',
+      backToStandardEffort: 'high',
+      backToCodexModel: 'gpt-5',
+      backToCodexThinking: 'high',
+      backToCodexPermission: 'read-only',
+      codexDefaultThinking: '中',
+      sanitizedFields: {
+        harnessId: 'standard',
+        workspaceId: 'proj-a',
+        mode: 'agent',
+        prompt: 'hello',
+        model: { providerId: 'deepseek', model: 'deepseek-chat' },
+      },
+      validEffortFields: {
+        harnessId: 'standard',
+        workspaceId: 'proj-a',
+        mode: 'agent',
+        prompt: 'hello',
+        model: { providerId: 'deepseek', model: 'deepseek-reasoner', effort: 'high' },
+      },
+      reconciledReducedModel: '',
+      reconciledReducedThinking: '',
+    })
+  })
+
+  it('offers the start permission a web draft offers and sends only a mode this device may pick', async () => {
+    const codexTiers = { 'read-only': { tier: 'plan' }, auto: { tier: 'ask' }, 'full-access': { tier: 'never' } }
+    const modeOption = {
+      id: 'approval',
+      category: 'mode',
+      currentValue: 'auto',
+      options: [
+        { value: 'read-only', name: 'Read Only' },
+        { value: 'auto', name: 'Auto' },
+        { value: 'full-access', name: 'Full Access', unavailable: '管理策略不允许' },
+      ],
+    }
+    const external = (id: string, label: string, permission: object, catalogue?: object) => ({
+      id,
+      status: 'ready',
+      level: 'L3',
+      modes: ['agent', 'chat'],
+      capabilities: { display: { label, mark: id }, models: { owner: 'harness' }, permission: { enforcement: 'harness' } },
+      permission,
+      ...(catalogue ? { catalogue } : {}),
+    })
+    const codex = external(
+      'codex',
+      'Codex',
+      { approvals: 'prompts', readback: 'mode', modeTiers: codexTiers, modes: ['read-only', 'auto', 'full-access'], startMode: 'auto' },
+      {
+        options: [
+          {
+            id: 'model',
+            category: 'model',
+            currentValue: 'gpt',
+            options: [
+              { value: 'gpt', name: 'GPT' },
+              { value: 'mini', name: 'Mini' },
+            ],
+          },
+          modeOption,
+        ],
+        perModel: [],
+      },
+    )
+    const ladder = {
+      approvals: 'prompts',
+      readback: 'mode',
+      modeTiers: {
+        default: { tier: 'ask', name: 'Default' },
+        acceptEdits: { tier: 'rule', name: 'Accept Edits' },
+        bypass: { tier: 'never', name: 'Bypass' },
+      },
+      modes: ['default', 'acceptEdits', 'bypass'],
+      startMode: 'default',
+    }
+    const claude = external('claude', 'Claude Agent', ladder)
+    const configured = external('configured', 'Configured', ladder, { options: [], perModel: [], cliStartMode: 'acceptEdits' })
+    const standard = {
+      id: 'standard',
+      status: 'ready',
+      level: 'L1',
+      modes: ['chat', 'agent'],
+      capabilities: { display: { label: 'Latch', mark: 'latch' }, models: { owner: 'latch' }, permission: { enforcement: 'latch' } },
+      permission: {
+        approvals: 'prompts',
+        readback: 'mode',
+        modeTiers: Object.fromEntries(['plan', 'ask', 'rule', 'model', 'never'].map(tier => [tier, { tier }])),
+        modes: ['plan', 'ask', 'rule', 'model', 'never'],
+        startMode: 'ask',
+      },
+    }
+    const undeclared = external('goose', 'goose', {})
+    delete (undeclared as { permission?: object }).permission
+    const catalog = {
+      harnesses: [standard, codex, claude, configured, undeclared],
+      providers: [{ id: 'gateway', name: 'Gateway', kind: 'openai-responses', models: ['routed'] }],
+      workspaces: [{ id: 'project', name: 'Project' }],
+    }
+    const both = { standard: true, elevated: true }
+    const at = (harnessId: string, extra: object = {}) => ({ catalog, harnessId, workspaceId: 'project', ...both, ...extra })
+    const source = {
+      summary: { harnessId: 'codex', mode: 'agent', workspaceId: 'project' },
+      config: [modeOption],
+      permission: { modeTiers: codexTiers },
+    }
+    const startPermissionCases = [
+      at('codex'),
+      at('codex', { ownModel: 'mini', permission: 'read-only' }),
+      at('codex', { service: 'routed', permission: 'read-only' }),
+      at('codex', { permission: 'full-access' }),
+      { ...at('codex', { permission: 'read-only' }), workspaceId: undefined },
+      at('claude', { permission: 'acceptEdits' }),
+      at('configured'),
+      at('configured', { permission: 'default' }),
+      at('standard', { permission: 'rule', elevated: false }),
+      at('standard', { permission: 'rule', standard: false, elevated: false }),
+      at('standard'),
+      { ...at('standard', { permission: 'rule' }), workspaceId: undefined },
+      at('goose'),
+      at('codex', { carried: 'auto', source }),
+      at('codex', { carried: 'auto', permission: 'read-only', source }),
+    ]
+    const codexRows = (current: string) =>
+      [
+        ['read-only', 'Read Only', ''],
+        ['auto', 'Auto', ''],
+        ['full-access', 'Full Access', '管理策略不允许'],
+      ].map(row => [...row, row[0] === current ? 'current' : ''])
+    const ladderRows = (current: string) =>
+      [
+        ['default', 'Default'],
+        ['acceptEdits', 'Accept Edits'],
+        ['bypass', 'Bypass'],
+      ].map(row => [...row, '', row[0] === current ? 'current' : ''])
+    const start = (harnessId: string, extra: object = {}) => ({ prompt: 'x', harnessId, workspaceId: 'project', mode: 'agent', ...extra })
+    const view = (label: string, rows: string[][], extra: object = {}) => ({ label, rows, amber: false, own: '', chosen: '', ...extra })
+    const ownStart = (extra: object = {}) => start('codex', { ownModel: true, ...extra })
+    const commands = (extra: object = {}) => ({ workspaceId: 'project', mode: 'agent', ...extra })
+    const { answers } = await invoke({ operation: 'phoneProjection', startPermissionCases })
+    expect(answers).toEqual([
+      { ...view('Auto', codexRows('auto')), fields: ownStart(), commands: commands() },
+      {
+        ...view('Read Only', codexRows('read-only'), { chosen: 'read-only' }),
+        fields: ownStart({
+          config: [
+            { configId: 'model', value: 'mini' },
+            { configId: 'approval', value: 'read-only' },
+          ],
+        }),
+        commands: commands({ config: [{ configId: 'model', value: 'mini' }] }),
+      },
+      {
+        ...view('Read Only', codexRows('read-only'), { chosen: 'read-only' }),
+        fields: start('codex', {
+          model: { providerId: 'gateway', model: 'routed' },
+          config: [{ configId: 'approval', value: 'read-only' }],
+        }),
+        commands: commands({ model: { providerId: 'gateway', model: 'routed' } }),
+      },
+      { ...view('Auto', codexRows('auto')), fields: ownStart(), commands: commands() },
+      {
+        ...view('不读写文件', []),
+        fields: { prompt: 'x', harnessId: 'codex', mode: 'chat', ownModel: true },
+        commands: { mode: 'chat' },
+      },
+      {
+        ...view('Accept Edits', ladderRows('acceptEdits'), { chosen: 'acceptEdits' }),
+        fields: start('claude', { ownModel: true, config: [{ configId: '~mode', value: 'acceptEdits' }] }),
+        commands: commands(),
+      },
+      {
+        ...view('Accept Edits', ladderRows('acceptEdits'), { own: '来自 Configured 的设置' }),
+        fields: start('configured', { ownModel: true, startMode: 'acceptEdits' }),
+        commands: commands(),
+      },
+      {
+        ...view('Default', ladderRows('default'), { chosen: 'default' }),
+        fields: start('configured', { ownModel: true, config: [{ configId: '~mode', value: 'default' }] }),
+        commands: commands(),
+      },
+      {
+        ...view(
+          '按规则放行',
+          [
+            ['plan', '只看不改', '', ''],
+            ['ask', '先问你', '', ''],
+            ['rule', '按规则放行', '', 'current'],
+          ],
+          { chosen: 'rule' },
+        ),
+        fields: start('standard', { config: [{ configId: '~mode', value: 'rule' }] }),
+        commands: commands(),
+      },
+      {
+        ...view('先问你', [
+          ['plan', '只看不改', '', ''],
+          ['ask', '先问你', '', 'current'],
+        ]),
+        fields: start('standard'),
+        commands: commands(),
+      },
+      {
+        ...view('先问你', [
+          ['plan', '只看不改', '', 'more'],
+          ['ask', '先问你', '', 'current'],
+          ['rule', '按规则放行', '', 'more'],
+          ['model', '由模型判断', '', ''],
+          ['never', '不再询问', '', ''],
+        ]),
+        fields: start('standard'),
+        commands: commands(),
+      },
+      { ...view('不读写文件', []), fields: { prompt: 'x', harnessId: 'standard', mode: 'chat' }, commands: { mode: 'chat' } },
+      { ...view('默认', []), fields: start('goose', { ownModel: true }), commands: commands() },
+      {
+        ...view('Auto', codexRows('auto')),
+        fields: ownStart(),
+        commands: commands(),
+        fork: { ...start('codex'), config: [{ configId: 'approval', value: 'auto' }], forkOf: { taskId: 'source', upToMessageId: 'turn' } },
+        forkMissed: [],
+      },
+      {
+        ...view('Read Only', codexRows('read-only'), { chosen: 'read-only' }),
+        fields: ownStart({ config: [{ configId: 'approval', value: 'read-only' }] }),
+        commands: commands(),
+        fork: {
+          ...start('codex'),
+          config: [{ configId: 'approval', value: 'read-only' }],
+          forkOf: { taskId: 'source', upToMessageId: 'turn' },
+        },
+        forkMissed: [],
+      },
+    ])
+  })
+
   it('shows one local prompt until its own Host echo and keeps a resumed run off the previous reply', async () => {
     const summary = { id: 'selected', runId: 'new' }
     const previous = { role: 'user', id: 'old-prompt', text: 'same', turnId: 'old', requestId: 'different-request' }
@@ -558,6 +947,8 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
       step(1100, 1200, -100), // A larger viewport fits all the text again.
       step(1800, 400, 1400),
       step(900, 400, 1400), // A long reply folds, leaving the old offset past all the content.
+      step(1800, 400, 0, 1), // Scroll up to the row above a window.
+      step(2600, 400, 800), // Earlier messages join above; the place is kept from the bottom.
     ]
     const history = [true, false]
     const latest = [false, false]
@@ -581,8 +972,27 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
         latest,
         latest,
         follow,
+        history,
+        history,
       ],
     })
+  })
+
+  it('reads every character of a long work detail in either direction and holds an earlier page during append', async () => {
+    const glyphs = ['开', 'e\u0301', '👩🏽‍💻', '🇨🇳', '\r\n', '中', '末', '尾']
+    const read = (text: string, pageLength: number) => invoke({ operation: 'phoneProjection', pageText: text, pageLength })
+    expect(await read(glyphs.join(''), 3)).toEqual({
+      forwards: [glyphs.slice(0, 3).join(''), glyphs.slice(3, 6).join(''), glyphs.slice(6).join('')],
+      backwards: [glyphs.slice(5).join(''), glyphs.slice(2, 5).join(''), glyphs.slice(0, 2).join('')],
+      afterAppend: glyphs.slice(2, 5).join(''),
+    })
+    const long = '中'.repeat(16_000)
+    expect(await read('始' + long + '终', 16_000)).toEqual({
+      forwards: ['始' + long.slice(1), '中终'],
+      backwards: [long.slice(1) + '终', '始中'],
+      afterAppend: '始中',
+    })
+    expect(await read('', 3)).toEqual({ forwards: [''], backwards: [''], afterAppend: '' })
   })
 
   it('finds native prompt and reply excerpts with their original turn, including a streaming reply', async () => {
@@ -628,6 +1038,240 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
     ).toEqual({ hits: [hits.slice(0, 3), hits, hits, [], [], [hit('next', 'next', 2, true, '', 'Quoted context', '')], []] })
   })
 
+  it('links native personal chat history excerpts only to the verified earlier turn in that chat', async () => {
+    const result = (sessionId: string, matches: { messageId: string; role: string; excerpt: string }[]) =>
+      JSON.stringify({ source: 'Current personal chat: historical material', sessionId, partial: false, matches })
+    const row = (id: string, text: string, toolName = 'search_own_chat') => ({ id, role: 'tool', state: 'completed', toolName, text })
+    const valid = { messageId: 'answer', role: 'assistant', excerpt: '周四验收' }
+    const messages = [
+      { id: 'earlier', role: 'user', text: '什么时候验收？' },
+      { id: 'answer', role: 'assistant', text: '周四验收。' },
+      { id: 'current', role: 'user', text: '我们约好了哪一天？' },
+      row('wrong-chat', result('other', [valid])),
+      row('invalid', '{"matches":'),
+      row(
+        'unverified',
+        result('selected', [
+          { ...valid, role: 'user' },
+          { ...valid, excerpt: '伪造的原话' },
+        ]),
+      ),
+      row(
+        'approved',
+        result('selected', [valid, { messageId: 'current', role: 'user', excerpt: '我们约好了哪一天' }]),
+        'latch-browser: search_own_chat',
+      ),
+      row('repeat', result('selected', [valid])),
+    ]
+    expect(await invoke({ operation: 'phoneProjection', chatHistorySession: 'selected', messages })).toEqual({
+      sources: { current: [{ id: 'answer', turn: 'earlier', excerpt: '周四验收' }] },
+    })
+  })
+
+  it('projects native project activity and resolves tool receipts only against current eligible sessions', async () => {
+    const task = (id: string, group: string, updatedAt = '2026-12-03T23:00:00Z') => ({
+      id,
+      title: id,
+      status: group === 'running' ? 'running' : 'idle',
+      workspaceId: 'release',
+      updatedAt,
+      board: { group },
+    })
+    const ready = task('prepare release', 'attention', '2026-12-02T23:00:00Z')
+    const snapshot = {
+      catalog: { features: { projectSessionLookup: true }, workspaces: [{ id: 'default' }, { id: 'release' }, { id: 'elsewhere' }] },
+      device: { status: 'active', scopes: ['view'], dataScope: 'all' },
+      tasks: [
+        task('check changelog', 'done'),
+        { ...task('outside', 'attention'), workspaceId: 'elsewhere' },
+        { ...task('private', 'attention'), agentPrivate: true },
+        { ...task('general', 'attention'), generalChat: true },
+        { ...task('agent', 'attention'), agent: { customAgentId: 'agt_private' } },
+        { ...task('legacy assistant', 'attention'), personal: { assistantId: 'ast_private' } },
+        { ...task('schedule', 'attention'), automationId: 'run' },
+        { ...task('page', 'attention'), origin: { pluginId: 'page' } },
+        { ...task('creation', 'attention'), pluginCreation: true },
+        { ...task('imported', 'attention'), imported: { from: 'codex' } },
+        { ...task('archived failure', 'attention'), archived: true },
+        ready,
+        { ...task('legacy Code', 'done'), workspaceId: undefined },
+        task('run tests', 'running'),
+        task('deliver PR', 'deliver'),
+      ],
+    }
+    const output = (project: string) =>
+      JSON.stringify({
+        source: 'Host Code project sessions: summary data',
+        status: 'ok',
+        partial: true,
+        project: { id: project, name: 'forged' },
+        sessions: [
+          { sessionId: 'prepare release', title: 'false title' },
+          { sessionId: 'prepare release' },
+          { sessionId: 'outside' },
+          { sessionId: 'private' },
+          { sessionId: 'schedule' },
+        ],
+      })
+    const receipt = { role: 'tool', toolName: 'mcp__latch-browser__list_project_sessions', state: 'completed' }
+    const messages = [
+      { id: 'ask', role: 'user', text: 'Where is this release?' },
+      { ...receipt, id: 'result', text: output('release') },
+      { id: 'next', role: 'user', text: 'What needs a decision?' },
+      { ...receipt, id: 'wrong', text: output('missing') },
+      { ...receipt, id: 'failed', state: 'failed', text: output('release') },
+      { ...receipt, id: 'forged', role: 'assistant', text: output('release') },
+    ]
+    const entry = { snapshot, project: 'release', now: '2026-12-04T00:00:00Z', messages }
+    const sources = {
+      ask: { titles: ['prepare release'], partial: true, missing: true },
+      next: { titles: [], partial: true, missing: true },
+    }
+    const extraRows = Array.from({ length: 1024 }, (_, index) => task('session ' + String(index).padStart(4, '0'), 'done'))
+    const bulk = { ...snapshot, tasks: [...extraRows.map(task => ({ ...task, workspaceId: 'elsewhere' })), ...snapshot.tasks] }
+    const moved = { ...snapshot, tasks: snapshot.tasks.map(task => (task.id === ready.id ? { ...task, workspaceId: 'elsewhere' } : task)) }
+    expect(
+      await invoke({
+        operation: 'phoneProjection',
+        projectActivity: [
+          entry,
+          { ...entry, filter: 'day' },
+          { ...entry, snapshot: bulk },
+          { ...entry, project: 'default', messages: [] },
+          { ...entry, previous: entry, snapshot: { ...snapshot, device: { ...snapshot.device, dataScope: 'work' } } },
+          { ...entry, previous: entry, snapshot: moved },
+          { ...entry, snapshot: { ...snapshot, tasks: extraRows }, messages: [messages[0], messages[messages.length - 1]] },
+          { ...entry, snapshot: { ...snapshot, tasks: extraRows }, page: 4, messages: [] },
+        ],
+      }),
+    ).toEqual({
+      activity: [
+        { rows: ['prepare release', 'run tests', 'deliver PR', 'check changelog', 'archived failure'], hasMore: false, sources },
+        { rows: ['check changelog', 'deliver PR', 'run tests'], hasMore: false, sources },
+        { rows: ['prepare release', 'run tests', 'deliver PR', 'check changelog', 'archived failure'], hasMore: false, sources },
+        { rows: ['legacy Code'], hasMore: false, sources: {} },
+        { rows: [], hasMore: false, sources: {} },
+        {
+          rows: ['run tests', 'deliver PR', 'check changelog', 'archived failure'],
+          hasMore: false,
+          sources: { ...sources, ask: { titles: [], partial: true, missing: true } },
+        },
+        { rows: extraRows.slice(0, 12).map(row => row.id), hasMore: true, sources: {} },
+        { rows: extraRows.slice(48, 60).map(row => row.id), hasMore: true, sources: {} },
+      ],
+    })
+  })
+
+  it('offers native project questions to eligible local assistants by their current names', async () => {
+    const ready = 'agt_11111111-1111-1111-1111-111111111111'
+    const empty = 'agt_22222222-2222-2222-2222-222222222222'
+    const other = 'agt_33333333-3333-3333-3333-333333333333'
+    const remote = 'agt_44444444-4444-4444-4444-444444444444'
+    const task = { id: 'private-chat', harnessId: 'standard', mode: 'agent', agent: { customAgentId: ready } }
+    const assistant = { harnessId: 'standard', mode: 'agent', available: true }
+    const snapshot = {
+      device: { status: 'active', scopes: ['view', 'run'], dataScope: 'all' },
+      catalog: {
+        features: { projectSessionLookup: true, customAgents: true, singleAgentChat: true },
+        harnesses: [{ id: 'standard', status: 'ready', agentContext: 'private', capabilities: { models: { owner: 'latch' } } }],
+        providers: [{ id: 'p', name: 'Fixture', models: ['m'] }],
+      },
+      agentChats: {
+        general: { state: 'empty' },
+        [ready]: { state: 'ready', sessionId: task.id },
+        [empty]: { state: 'empty' },
+        [other]: { state: 'empty' },
+        [remote]: { state: 'empty' },
+      },
+      tasks: [task],
+      customAgents: [
+        { ...assistant, id: ready, name: '发布助手' },
+        { ...assistant, id: empty, name: '代码管家' },
+        { ...assistant, id: other, name: '只聊天', mode: 'chat' },
+        { ...assistant, id: remote, name: '另一台电脑', workComputer: { hostId: 'a'.repeat(52), agentId: ready } },
+      ],
+      generalAgent: generalSummary,
+    }
+    const summaries = Array.from({ length: 1_000 }, (_, index) => ({ ...task, id: 'history-' + index }))
+    const available = [
+      ['general', '通用'],
+      [ready, '发布助手'],
+      [empty, '代码管家'],
+    ]
+    expect(
+      await invoke({
+        operation: 'phoneProjection',
+        projectQuestionRecipients: [
+          snapshot,
+          { ...snapshot, tasks: [...summaries, task] },
+          { ...snapshot, tasks: [{ ...task, archived: true }] },
+          { ...snapshot, tasks: [{ ...task, agent: { customAgentId: empty } }] },
+          {
+            ...snapshot,
+            generalAgent: { available: false },
+            customAgents: snapshot.customAgents.map(agent => (agent.id === ready ? { ...agent, name: '发布协调' } : agent)),
+          },
+          { ...snapshot, device: { ...snapshot.device, scopes: ['view'] } },
+          { ...snapshot, device: { ...snapshot.device, dataScope: 'work' } },
+          // A Host that has no 通用 offers none.
+          { ...snapshot, generalAgent: undefined },
+        ],
+      }),
+    ).toEqual({
+      recipients: [
+        available,
+        available,
+        [available[0], available[2]],
+        [available[0], available[2]],
+        [[ready, '发布协调'], available[2]],
+        [],
+        [],
+        available.slice(1),
+      ],
+    })
+  })
+
+  it('marks one native project only from a complete authenticated list and includes updates at its boundary', async () => {
+    const boundary = '2026-12-03T23:10:30Z'
+    const snapshot = {
+      catalog: { features: { projectSessionLookup: true }, workspaces: [{ id: 'release' }, { id: 'another' }] },
+      device: { status: 'active', scopes: ['view'], dataScope: 'all' },
+      hostTime: '2026-12-03T23:11:00Z',
+      tasksAsOf: boundary,
+      tasksComplete: true,
+      tasks: [
+        { id: 'before', workspaceId: 'release', updatedAt: '2026-12-03T23:10:29Z' },
+        { id: 'at', workspaceId: 'release', updatedAt: boundary },
+        { id: 'after', workspaceId: 'release', updatedAt: '2026-12-03T23:10:31Z' },
+        { id: 'archived', workspaceId: 'release', updatedAt: boundary, archived: true },
+        { id: 'outside', workspaceId: 'another', updatedAt: boundary },
+      ],
+    }
+    const step = (overrides = {}, project = 'release') => ({ project, snapshot: { ...snapshot, ...overrides } })
+    expect(
+      await invoke({
+        operation: 'phoneProjection',
+        projectViewMarks: [
+          step({ tasksComplete: false }),
+          step({ tasksAsOf: undefined }),
+          step({ device: { ...snapshot.device, dataScope: 'work' } }),
+          step(),
+          step({ tasksComplete: false, tasksAsOf: '2026-12-03T23:11:00Z' }),
+          step({ tasksComplete: false }, 'another'),
+        ],
+      }),
+    ).toEqual({
+      marks: [
+        { proof: '', mark: '', rows: [] },
+        { proof: '', mark: '', rows: [] },
+        { proof: '', mark: '', rows: [] },
+        { proof: boundary, mark: boundary, rows: ['after', 'at'] },
+        { proof: '', mark: boundary, rows: ['after', 'at'] },
+        { proof: '', mark: '', rows: [] },
+      ],
+    })
+  })
+
   it('projects a delivered body into its existing list row and helper face without fabricating global revision', async () => {
     const summary = (id: string, title: string, status: string) => ({ id, title, status, agent: { customAgentId: 'helper' } })
     const snapshot = {
@@ -642,14 +1286,17 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
       { snapshot, detail, cached: true },
       { snapshot: { ...snapshot, tasks: [snapshot.tasks[1]] }, detail },
       { snapshot, detail: { ...detail, sync: { instanceId: 'host-b', revision: 99 } } },
+      // A publication that repeats the row the list already has leaves the snapshot alone, so nothing redraws from it.
+      { snapshot: { ...snapshot, tasks: [detail.summary, snapshot.tasks[1]] }, detail },
     ].map(value => ({ ...value, sessionId: 'selected' }))
     expect(await invoke({ operation: 'phoneProjection', projectedSummaryCases: cases })).toEqual({
       projected: [
-        { revision: 20, tasks: ['ended', 'other'], face: 'idle' },
-        { revision: 22, tasks: ['old-running', 'other'], face: 'running' },
-        { revision: 20, tasks: ['old-running', 'other'], face: 'running' },
-        { revision: 20, tasks: ['other'], face: 'idle' },
-        { revision: 20, tasks: ['old-running', 'other'], face: 'running' },
+        { revision: 20, tasks: ['ended', 'other'], face: 'idle', changed: true },
+        { revision: 22, tasks: ['old-running', 'other'], face: 'running', changed: false },
+        { revision: 20, tasks: ['old-running', 'other'], face: 'running', changed: false },
+        { revision: 20, tasks: ['other'], face: 'idle', changed: false },
+        { revision: 20, tasks: ['old-running', 'other'], face: 'running', changed: false },
+        { revision: 20, tasks: ['ended', 'other'], face: 'idle', changed: false },
       ],
     })
   })
@@ -842,6 +1489,7 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
       ],
       customAgents: [{ id: agentId, name: 'API 助手' }],
       agentChats: { general: { state: 'ready', sessionId: 'existing' } },
+      generalAgent: generalSummary,
     }
     const run = (scope: string) =>
       invoke({
@@ -1252,6 +1900,64 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
     }
   })
 
+  it('keeps native Standard defaults and the current personal chat permission separate', async () => {
+    const host = await startTestHost({ seed: withGeneral() })
+    try {
+      const owner = await host.enroll({ listener: 'unix' })
+      const limited = await host.enroll({ listener: 'unix', scopes: ['view', 'run', 'approve:standard'], dataScope: 'all' })
+      const { catalog } = await owner.json<AppSnapshot>('snapshot')
+      const wire = { operation: 'phoneHelperCreate', catalog }
+      const drafted = await invoke({ ...wire, cases: [{ harnessId: 'standard', selectPermission: 'never' }] })
+      const [{ body }] = drafted.cases as [{ body: Record<string, unknown> }]
+      expect(body.engineOptions).toEqual({ mode: 'never' })
+      const created = await owner.json<CustomAgent>('custom-agents', { method: 'POST', body })
+      const { sessionId } = await owner.json<{ sessionId: string }>('tasks', {
+        method: 'POST',
+        body: { customAgentId: created.id, requestId: randomUUID(), prompt: 'Hello' },
+      })
+      const detail = () => owner.json<TaskDetail>(`tasks/${sessionId}`)
+      await expect.poll(async () => (await detail()).summary.status).toBe('idle')
+      const general = await owner.json<{ general: { revision: number } }>('custom-agents/general')
+      const current = await detail()
+      const checked = await invoke({
+        ...wire,
+        changes: [
+          { agent: created },
+          { agent: { ...created, engineOptions: { '~mode': 'never' } }, selectPermission: 'rule', requestId: randomUUID() },
+          { agent: general.general, general: true, selectPermission: 'plan', requestId: randomUUID() },
+        ],
+        permissions: [
+          { detail: current, standard: true, select: 'rule' },
+          { detail: current, standard: true, elevated: true },
+          { detail: { ...current, summary: { ...current.summary, agent: undefined } }, standard: true, elevated: true },
+        ],
+      })
+      const changes = checked.changes as Array<{ path: string; savedMode: string | null; body: Record<string, unknown> }>
+      expect(changes[0]!.body).not.toHaveProperty('engineOptions')
+      expect(changes[1]).toMatchObject({ savedMode: 'never', body: { engineOptions: { mode: 'rule' } } })
+      expect(changes[1]!.body.engineOptions).toEqual({ mode: 'rule' })
+      expect(changes[2]).toMatchObject({ path: '/link/api/custom-agents/general', body: { engineOptions: { mode: 'plan' } } })
+      await limited.json(`custom-agents/${created.id}`, { method: 'PATCH', body: changes[1]!.body })
+      await limited.json('custom-agents/general', { method: 'PATCH', body: changes[2]!.body })
+      expect((await detail()).permission?.expectedMode).toBe('never')
+      const permissions = checked.permissions as Array<{ current?: string; allowed?: string[]; body?: Record<string, unknown> }>
+      expect(permissions).toMatchObject([
+        { current: '不再询问', allowed: ['plan', 'ask', 'rule'], body: { configId: 'mode', value: 'rule' } },
+        { current: '不再询问', allowed: ['plan', 'ask', 'rule', 'model', 'never'] },
+        {},
+      ])
+      expect(permissions[2]).toEqual({})
+      const requestBody = permissions[0]!.body!
+      const request = { method: 'POST' as const, body: requestBody }
+      const response = await limited.json(`tasks/${sessionId}/config`, request)
+      expect(await limited.json(`tasks/${sessionId}/config`, request)).toEqual(response)
+      expect(await limited.json(`tasks/${sessionId}/config-requests/${requestBody.requestId}`)).toEqual({ state: 'applied' })
+      expect((await detail()).permission?.expectedMode).toBe('rule')
+    } finally {
+      await host.close()
+    }
+  })
+
   it('keeps a native helper at home by default and refuses a project beyond its Harness folder limit', async () => {
     const catalog = {
       harnesses: [{ ...testHarness('limited'), agentContext: 'first-turn', projectFolders: { access: 'all', max: 1 } }],
@@ -1298,6 +2004,193 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
     }
   })
 
+  it('projects delta-v2 task-messages frames in Swift with prefix reuse, bounds checks and protocol consistency', async () => {
+    const baseSummary = {
+      id: 'ses_v2',
+      harnessId: 'standard',
+      title: 'Delta v2',
+      status: 'running',
+      runId: 'run-1',
+      updatedAt: '2026-12-10T00:00:00.000Z',
+      live: {
+        activity: 'model',
+        runId: 'run-1',
+        since: '2026-12-10T00:00:00.000Z',
+        lastEventAt: '2026-12-10T00:00:01.000Z',
+        lastOutputAt: '2026-12-10T00:00:01.000Z',
+      },
+    }
+    const m0 = { id: 'u1', role: 'user', text: 'First prompt', createdAt: '2026-12-10T00:00:00.000Z' }
+    const m1 = { id: 'a1', role: 'assistant', text: 'First answer', createdAt: '2026-12-10T00:00:00.500Z' }
+    const m1Updated = { id: 'a1', role: 'assistant', text: 'First answer (annotated)', createdAt: '2026-12-10T00:00:00.500Z' }
+    const m2 = { id: 'u2', role: 'user', text: 'Second prompt', createdAt: '2026-12-10T00:00:01.000Z' }
+    const m3 = { id: 'a2', role: 'assistant', text: 'Streamed reply done', createdAt: '2026-12-10T00:00:02.000Z' }
+
+    const result = await invoke({
+      operation: 'taskStreamProjection',
+      strings: [],
+      streams: [
+        {
+          name: 'delta-v2-happy-and-guards',
+          instanceId: 'host-v2',
+          sessionId: 'ses_v2',
+          actions: [
+            {
+              frame: {
+                type: 'task-state',
+                instanceId: 'host-v2',
+                sessionId: 'ses_v2',
+                revision: 10,
+                hostTime: '2026-12-10T00:00:01.000Z',
+                stream: { protocol: 'delta-v2', subscriptionId: 'subscription-v2-a', stateSeq: 1 },
+                detail: {
+                  summary: baseSummary,
+                  messages: [m0, m1, m2],
+                  approvals: [],
+                  questions: [],
+                  queue: [],
+                  cursor: 2,
+                  liveMessageId: 'a2',
+                  liveText: 'Streamed ',
+                  lastOutputAt: '2026-12-10T00:00:01.000Z',
+                },
+              },
+            },
+            {
+              frame: {
+                type: 'task-delta',
+                instanceId: 'host-v2',
+                sessionId: 'ses_v2',
+                revision: 11,
+                hostTime: '2026-12-10T00:00:01.500Z',
+                baseSeq: 1,
+                stream: { protocol: 'delta-v2', subscriptionId: 'subscription-v2-a', stateSeq: 2 },
+                runId: 'run-1',
+                liveMessageId: 'a2',
+                text: { offset: 9, append: 'reply done' },
+                reasoning: null,
+                cursor: 3,
+                updatedAt: '2026-12-10T00:00:01.500Z',
+                lastOutputAt: '2026-12-10T00:00:01.500Z',
+                live: {
+                  lastEventAt: '2026-12-10T00:00:01.500Z',
+                  lastOutputAt: '2026-12-10T00:00:01.500Z',
+                },
+              },
+            },
+            {
+              frame: {
+                type: 'task-messages',
+                instanceId: 'host-v2',
+                sessionId: 'ses_v2',
+                revision: 12,
+                hostTime: '2026-12-10T00:00:02.000Z',
+                baseSeq: 2,
+                stream: { protocol: 'delta-v2', subscriptionId: 'subscription-v2-a', stateSeq: 3 },
+                set: {
+                  summary: {
+                    id: 'ses_v2',
+                    harnessId: 'standard',
+                    title: 'Delta v2',
+                    status: 'idle',
+                    updatedAt: '2026-12-10T00:00:02.000Z',
+                  },
+                  liveText: '',
+                  cursor: 4,
+                },
+                unset: ['liveMessageId', 'lastOutputAt'],
+                messages: {
+                  from: 3,
+                  keep: 3,
+                  update: [{ index: 1, message: m1Updated }],
+                  append: [m3],
+                },
+              },
+            },
+            {
+              // Out-of-range `from` (!= shadow.messages.count) must trigger repair without mutating prior candidate.
+              frame: {
+                type: 'task-messages',
+                instanceId: 'host-v2',
+                sessionId: 'ses_v2',
+                revision: 13,
+                hostTime: '2026-12-10T00:00:03.000Z',
+                baseSeq: 3,
+                stream: { protocol: 'delta-v2', subscriptionId: 'subscription-v2-a', stateSeq: 4 },
+                set: {},
+                unset: [],
+                messages: {
+                  from: 9,
+                  keep: 3,
+                  update: [],
+                  append: [],
+                },
+              },
+            },
+          ],
+        },
+        {
+          name: 'delta-v2-protocol-mismatch-repairs',
+          instanceId: 'host-v2',
+          sessionId: 'ses_v2',
+          actions: [
+            {
+              frame: {
+                type: 'task-state',
+                instanceId: 'host-v2',
+                sessionId: 'ses_v2',
+                revision: 10,
+                hostTime: '2026-12-10T00:00:01.000Z',
+                stream: { protocol: 'delta-v1', subscriptionId: 'subscription-v2-b', stateSeq: 1 },
+                detail: {
+                  summary: baseSummary,
+                  messages: [m0],
+                  approvals: [],
+                  liveText: '',
+                },
+              },
+            },
+            {
+              // A delta-v1 baseline must refuse a task-messages frame claiming delta-v2.
+              frame: {
+                type: 'task-messages',
+                instanceId: 'host-v2',
+                sessionId: 'ses_v2',
+                revision: 11,
+                hostTime: '2026-12-10T00:00:02.000Z',
+                baseSeq: 1,
+                stream: { protocol: 'delta-v2', subscriptionId: 'subscription-v2-b', stateSeq: 2 },
+                set: {},
+                unset: [],
+                messages: {
+                  from: 1,
+                  keep: 1,
+                  update: [],
+                  append: [m1],
+                },
+              },
+            },
+          ],
+        },
+      ],
+    })
+    expect(result.priorValuesUnchanged).toBe(true)
+    const streams = result.streams as Array<{ name: string; steps: Array<Record<string, unknown>> }>
+    expect(streams[0]!.steps[0]).toMatchObject({ kind: 'detail', detail: { liveText: 'Streamed ' } })
+    expect(streams[0]!.steps[1]).toMatchObject({ kind: 'detail', detail: { liveText: 'Streamed reply done' } })
+    expect(streams[0]!.steps[2]).toMatchObject({
+      kind: 'detail',
+      detail: {
+        summary: { status: 'idle' },
+        liveText: '',
+        messages: [m0, m1Updated, m2, m3],
+      },
+    })
+    expect(streams[0]!.steps[3]).toMatchObject({ kind: 'repair' })
+    expect(streams[1]!.steps[0]).toMatchObject({ kind: 'detail' })
+    expect(streams[1]!.steps[1]).toMatchObject({ kind: 'repair' })
+  })
+
   it('keeps native task candidates inside one MiB and rejects old connection tickets without resetting the revision floor', async () => {
     const vectors = JSON.parse(await readFile(join(root, 'packages/testkit/vectors/task-delta-v1.json'), 'utf8')) as {
       streams: Array<{ actions: Array<{ frame: unknown }> }>
@@ -1323,6 +2216,7 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
       otherInstanceRejected: true,
       invalidUTF8Rejected: true,
       surrogateUTF8Rejected: true,
+      deltaKeepsTurns: true,
     })
   })
 
@@ -1761,6 +2655,75 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
       rootHash: directory.rootHash,
       hash: directory.hash,
     })
+  })
+  it('keeps an unchanged list reading and its stored copy, and stores a changed one or the last one at close', async () => {
+    expect(await invoke({ operation: 'listStorage' })).toEqual({
+      clockOnlySame: true,
+      taskChangeSame: false,
+      clockDroppedSame: false,
+      extraKeySame: false,
+      unchangedKept: true,
+      keptOlderClock: true,
+      forcedWritten: true,
+      forcedClock: true,
+      sameRevisionChangeWritten: true,
+      newRevisionWritten: true,
+      rewrittenAfterRemoval: true,
+    })
+  })
+  it('reads wire JSON in one pass exactly as JSONDecoder would, and hands it everything else', async () => {
+    const result = await invoke({ operation: 'nativeJSONParity' }, 60_000)
+    const read = 'read/accepted',
+      decoderAccepted = 'decoder/accepted',
+      rejected = 'decoder/rejected'
+    expect(result.named).toEqual({
+      array10000: read,
+      array10001: rejected,
+      badNumbers: rejected,
+      barePoint: rejected,
+      bom: decoderAccepted,
+      boolAndNumber: read,
+      depth48Array: read,
+      depth48Object: read,
+      depth49Array: rejected,
+      depth49Object: rejected,
+      duplicateKeys: decoderAccepted,
+      empty: rejected,
+      equivalentKeys: decoderAccepted,
+      escapes: read,
+      formFeedSpace: rejected,
+      highThenLetter: rejected,
+      invalidUTF8: rejected,
+      key256: read,
+      key257: rejected,
+      keys512: read,
+      keys513: rejected,
+      loneHigh: rejected,
+      loneLow: rejected,
+      maxInteger: read,
+      overLimit: rejected,
+      overflow: rejected,
+      pastInteger: rejected,
+      pastIntegerFraction: rejected,
+      plusNumber: rejected,
+      rawControl: rejected,
+      spellings: read,
+      stringAtLimit: read,
+      subnormal: decoderAccepted,
+      surrogatePair: read,
+      surrogateUTF8: rejected,
+      topScalar: read,
+      trailing: rejected,
+      underflow: rejected,
+      utf16: decoderAccepted,
+      whitespace: read,
+      zeros: rejected,
+    })
+    expect(result.mismatches).toEqual([])
+    expect(result.boundViolations).toEqual([])
+    expect(result.cases).toBeGreaterThan(370_000)
+    // A valid document is handed over only for a duplicate key or a number spelling JSONDecoder reads its own way.
+    expect(result.readGenerated as number).toBeGreaterThan((result.validGenerated as number) * 0.95)
   })
   it('matches padding cells and every fragmented small-cell boundary with the shared wire vector', async () => {
     const { padding } = JSON.parse(await readFile(join(root, 'packages/testkit/vectors/link-v1.json'), 'utf8')) as {
@@ -2249,6 +3212,90 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
     for (const invalid of [Buffer.from([100, 97, 116, 97, 58, 0xff, 10, 10]), Buffer.from('event: unsafe.event\n\n')])
       await expect(invoke({ operation: 'events', chunks: [invalid.toString('hex')] })).rejects.toThrow('rejected')
   })
+  it('binds native source replies to the private topic, frozen revision and exact decision request', async () => {
+    const owner = 'agt_11111111-1111-4111-8111-111111111111'
+    const id = '12340000-1111-4555-8555-123400000000'
+    const sourceReply = {
+      id,
+      sessionId: 'topic',
+      turnRequestId: '33330000-1111-4555-8555-333300000000',
+      policy: { mode: 'direct', revision: 1, audience: 'private' },
+      account: 'Bot',
+      destination: '原私聊',
+      message: '你好',
+      status: 'draft',
+      revision: 2,
+      text: '草稿',
+    }
+    const snapshot = {
+      device: { status: 'active', scopes: ['view', 'approve:elevated', 'admin'], dataScope: 'all' },
+      catalog: { features: { customAgents: true, sourceReplies: true } },
+      tasks: [{ id: 'topic', agent: { customAgentId: owner } }],
+      pluginTopics: [{ sessionId: 'topic', receivedAt: '2026-01-01T10:00:00Z' }],
+      customAgents: [{ id: owner, name: '文档助手' }],
+      sourceReplyAttention: [
+        { ...sourceReply, agentId: owner },
+        { ...sourceReply, id, agentId: 'general' },
+      ],
+    }
+    expect(
+      await invoke({
+        operation: 'phoneAgents',
+        sourceReply,
+        draftTexts: ['```latch-reply\n草稿\n```', '````latch-reply\n旧版本\n````', '工作说明'],
+        deliveries: [
+          { status: 'sent', format: 'markdown' },
+          { status: 'sent', format: 'text' },
+          { status: 'sent' },
+          { status: 'draft', format: 'markdown' },
+          { status: 'unknown', format: 'markdown' },
+          { status: 'sent', pluginId: 'other', format: 'markdown' },
+        ].map(record => ({ ...sourceReply, pluginId: 'lark', receipt: 'fixture-receipt', ...record })),
+        inbox: {
+          conversations: ['topic', 'removed'].map(sessionId => ({
+            sessionId,
+            kind: 'private',
+            sender: '值班同事',
+            preview: '交接已完成',
+            status: 'sent',
+            outgoing: true,
+          })),
+        },
+        snapshot,
+        oldHost: { ...snapshot, catalog: { features: { customAgents: true } } },
+        viewer: { ...snapshot, device: { ...snapshot.device, scopes: ['view'] } },
+      }),
+    ).toEqual({
+      draftTexts: ['', '旧版本', '工作说明'],
+      deliveredFormats: [
+        [true, true],
+        [true, false],
+        [true, false],
+        [false, false],
+        [false, false],
+        [false, false],
+      ],
+      conversations: [['topic', '值班同事', '回复 · 交接已完成']],
+      revokeAllowed: true,
+      viewerRevoke: false,
+      revokeConfirmed: true,
+      stalePolicy: false,
+      attention: [id],
+      withdrawn: true,
+      oldHost: true,
+      elevated: true,
+      viewer: false,
+      draft: '修改后的全文',
+      listPath: '/link/api/tasks/topic/source-replies?summary=1',
+      detailPath: `/link/api/tasks/topic/source-replies/${id}`,
+      queryAllowed: true,
+      indexIsNotBody: true,
+      decisionPath: `/link/api/tasks/topic/source-replies/${id}/decision`,
+      unknownAcknowledged: true,
+      wrongRequest: false,
+      wrongSession: false,
+    })
+  })
   it('addresses only the chosen local personal agent and requires a matching confirmed mention receipt', async () => {
     const owner = 'agt_11111111-1111-1111-1111-111111111111'
     const target = 'agt_22222222-2222-2222-2222-222222222222'
@@ -2266,10 +3313,11 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
             { id: target, name: '架构师' },
             { id: remote, name: '架构师', workComputer: { hostId: 'b'.repeat(52), agentId: target } },
           ],
+          generalAgent: generalSummary,
         },
       }),
     ).toEqual({
-      choices: ['general', target],
+      choices: [target, 'general'],
       query: [target],
       token: '架',
       quoted: false,
@@ -2608,6 +3656,41 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
       ],
     })
   })
+  it('puts pinned sessions on a 置顶 shelf after 等你处理, newest first, and keeps them at the head of their own shelf', async () => {
+    const row = (id: string, minute: number, facts = {}) => ({
+      id,
+      title: id,
+      workspaceId: 'p',
+      updatedAt: `2026-11-01T10:${String(minute).padStart(2, '0')}:00Z`,
+      ...facts,
+    })
+    const tasks = [
+      row('old-pin', 1, { pinned: true }),
+      row('chat-pin', 2, { mode: 'chat', workspaceId: undefined, pinned: true }),
+      row('plain', 3),
+      row('waits', 4, { status: 'waiting-approval', pinned: true, board: { group: 'attention', reason: 'approval' } }),
+      row('runs', 5, { status: 'running', workspaceId: 'q', pinned: true, board: { group: 'running' } }),
+      row('gone', 6, { pinned: true, archived: true }),
+    ]
+    const workspaces = [
+      { id: 'p', name: 'P' },
+      { id: 'q', name: 'Q' },
+    ]
+    const shelves = async (query: string) =>
+      ((await invoke({ operation: 'phoneProjection', tasks, workspaces, query, shelfDisclosure: [] })) as { shelves: unknown }).shelves
+    expect(await shelves('')).toEqual([
+      { id: 'waiting', tasks: ['waits'] },
+      { id: 'pinned', tasks: ['runs', 'waits', 'chat-pin', 'old-pin'] },
+      { id: 'running', tasks: ['runs'] },
+      { id: 'project:p', tasks: ['old-pin', 'plain'] },
+      { id: 'other', tasks: ['chat-pin'] },
+    ])
+    // A search keeps every row in its own place, as the web does.
+    expect(await shelves('pin')).toEqual([
+      { id: 'project:p', tasks: ['old-pin'] },
+      { id: 'other', tasks: ['chat-pin'] },
+    ])
+  })
   it('uses Host attention for the native Code shelf and dot, with live waits as the fallback for old summaries', async () => {
     const row = (id: string, minute: number, facts = {}) => ({
       id,
@@ -2667,6 +3750,7 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
           rows: [
             ['waiting', ...release],
             ['waiting', ...build],
+            ['pinned', ...release],
           ],
         },
         {
@@ -2675,6 +3759,7 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
           codeDot: false,
           agentsDot: false,
           rows: [
+            ['pinned', ...release],
             ['project:p', ...release],
             ['project:p', ...build],
           ],
@@ -3133,7 +4218,9 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
         blocks: [
           {
             work: [
-              'reads:2',
+              // Two reads are no run: the web joins three or more finished steps.
+              '读取 one.ts',
+              '读取 two.ts',
               '编辑 a.ts',
               '编辑 no.ts',
               'Codex 的模型审阅',
@@ -3162,6 +4249,32 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
       },
     ])
     // The second turn began a new context; a refused first message after a clear leaves the next one on a new context too.
+    // Rows are drawn by what they show: every id is unique, and settling keeps each block's and each row's identity,
+    // so a row's own state (an expanded tool) stays on its message when steps join into a run.
+    type Keyed = { id: string; rows?: string[] }
+    const keys = result.keys as Array<{ live: Keyed[]; settled: Keyed[] }>
+    for (const side of keys.flatMap(turn => [turn.live, turn.settled])) {
+      expect(new Set(side.map(block => block.id)).size).toBe(side.length)
+      for (const block of side) expect(new Set(block.rows ?? []).size).toBe(block.rows?.length ?? 0)
+    }
+    expect(keys.map(turn => turn.settled.map(block => block.id))).toEqual([
+      ['work:t1', 'prose:a1'],
+      ['work:t5', 'note:s1', 'work:sub', 'prose:live:c'],
+    ])
+    expect(keys.map(turn => turn.live.map(block => block.id))).toEqual(keys.map(turn => turn.settled.map(block => block.id)))
+    expect(keys[0].settled[0].rows).toEqual([
+      'tool:t1',
+      'tool:t2',
+      'tool:t3',
+      'tool:t4',
+      'tool:r1',
+      'tool:r2',
+      'tool:b1',
+      'tool:b2',
+      'tool:b3',
+    ])
+    expect(keys[0].live[0].rows).toEqual(expect.arrayContaining(keys[0].settled[0].rows ?? []))
+    expect(result.fallbackKeys).toEqual(['tool:a', 'tool:#1', 'tool:a#2', '#3', 'prose:b'])
     expect(result.dividers).toEqual(['', '清空了上下文'])
     expect(result.switches).toEqual({
       '2': '思考 低 → 高',
@@ -3171,7 +4284,8 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
     })
     expect(result.cleared).toEqual([[], ['下一条消息开始新的上下文', '上下文已经清空，Codex 看不到之前的消息，记录仍留在这里。']])
     expect(result.status).toEqual({ text: '命令运行中 · pnpm test', clock: '1:00', tone: 'plain' })
-    expect(result.subtitle).toEqual(['Codex', '不再询问', 'main', '62%'])
+    // The mode under Codex's own name for it; Latch's tier still decides that the row is amber.
+    expect(result.subtitle).toEqual(['Codex', 'Yolo', 'main', '62%'])
     expect(result.neverAsks).toBe(true)
     expect(result.judged).toEqual(['true:拦下', 'false:没有问你', 'false:拦下'])
     expect(result.blocked).toEqual([
@@ -3743,7 +4857,8 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
     }
   })
   it('distinguishes a Host Agent write awaiting confirmation from failed native reads without dropping the transport', async () => {
-    const host = await startTestHost({ native: { host: '127.0.0.1', port: 0 } })
+    // The fixture reads 通用's detail, which only a Host that kept one answers.
+    const host = await startTestHost({ native: { host: '127.0.0.1', port: 0 }, seed: withGeneral() })
     const path = 'GET /link/api/custom-agents/general'
     try {
       const owner = await host.enroll({ listener: 'unix' })
@@ -3788,6 +4903,7 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
         editingCanClear: true,
         resetRejectsOldWriter: true,
         onlyPermittedCodeEditsOffline: true,
+        archiveBoundToAccess: true,
       },
       presentation: {
         boundedRelayRetry: true,
@@ -3800,7 +4916,8 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
     })
   })
   it('reconnects the phone: late direct wins, relay upgrades to direct, the window is rechecked and nothing is resent', async () => {
-    const host = await startTestHost({ native: { host: '127.0.0.1', port: 0 } })
+    // The held read is of 通用's detail, which only a Host that kept one answers.
+    const host = await startTestHost({ native: { host: '127.0.0.1', port: 0 }, seed: withGeneral() })
     // Refuses every dial at once, as a vanished LAN address does.
     const refused = createServer(socket => socket.destroy())
     // Forwards to the Host until the fixture writes the marker, then goes quiet without closing: a peer that stopped answering.
@@ -3910,6 +5027,106 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
       await host.close()
     }
   }, 30_000)
+  it('keeps Swift Code side questions private, recovers the exact UTF-16 receipt and pages large answers', async () => {
+    const providerId = 'swift-side-question-model'
+    const host = await startTestHost({
+      native: { host: '127.0.0.1', port: 0 },
+      // The fixture asks 通用, which only a Host that kept one has.
+      seed: withGeneral(),
+      demo: false,
+      providerId,
+      plugins: [
+        {
+          id: providerId,
+          name: 'Native fixture',
+          version: '1',
+          description: '',
+          activate(context) {
+            context.registerProvider({
+              id: providerId,
+              name: 'Native fixture',
+              model: 'fixture',
+              async *stream({ messages }) {
+                const prompt = messages.at(-1)?.content
+                const text =
+                  prompt === 'Start Code.' ? '摘'.repeat(8_000) : prompt?.includes('长旁问') ? '答'.repeat(12_000) : 'Read it once.'
+                yield { type: 'text', text }
+                yield { type: 'finish', reason: 'stop' }
+              },
+            })
+          },
+        },
+      ],
+    })
+    let route = ''
+    const from = nativeSeen.length
+    try {
+      const git = (...args: string[]) =>
+        execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], {
+          cwd: host.workspaceRoot,
+          env: { PATH: process.env.PATH, HOME: host.root, GIT_CONFIG_NOSYSTEM: '1' },
+          stdio: 'pipe',
+        })
+      git('init', '-q', '-b', 'main')
+      const file = join(host.workspaceRoot, 'tracked.txt')
+      await writeFile(file, '🧭 unchanged context\nold line\n')
+      git('add', 'tracked.txt')
+      git('commit', '-qm', 'First revision')
+      const owner = await host.enroll({ listener: 'unix' })
+      const { sessionId } = await owner.json<{ sessionId: string }>('tasks', {
+        body: { requestId: randomUUID(), prompt: 'Start Code.', harnessId: 'standard', mode: 'agent', workspaceId: 'default' },
+      })
+      await expect.poll(async () => (await owner.json<TaskDetail>(`tasks/${sessionId}`)).summary.status).toBe('idle')
+      const text = '选中的 line 🧪'
+      await writeFile(file, `🧭 unchanged context\n${text}\n`)
+      const diff = await owner.json<FileChangeDetail>(
+        `tasks/${sessionId}/changes/file?scope=uncommitted&root=default&path=tracked.txt&context=100000`,
+      )
+      const offset = diff
+        .hunks![0]!.lines.map(line => line.text)
+        .join('\n')
+        .indexOf(text)
+      expect(offset).toBeGreaterThan(0)
+      const { invitation } = await owner.json<{ invitation: { payload: string } }>('native/pairings', { method: 'POST', body: {} })
+      route = `POST /link/api/tasks/${sessionId}/side-questions`
+      nativeMalformedSuccess.add(route)
+      const result = await invoke(
+        { operation: 'nativeWorkspace', sideQuestionSession: sessionId, payload: invitation.payload, port: host.host.nativePort },
+        40_000,
+      )
+      expect(result).toEqual({
+        sameReceipt: true,
+        pendingPrivate: true,
+        windowRequired: true,
+        ordinaryContinued: true,
+        cleared: true,
+        completed: true,
+        text,
+        start: offset,
+        end: offset + text.length,
+        retained: 17,
+      })
+      const calls = nativeSeen.slice(from)
+      expect(calls.filter(row => `${row.method} ${row.path}` === route)).toHaveLength(18)
+      expect(
+        calls.some(
+          row =>
+            row.method === 'GET'
+            && row.path.startsWith(`/link/api/tasks/${sessionId}/side-questions?page=`)
+            && !row.path.endsWith('=latest'),
+        ),
+      ).toBe(true)
+      expect((await owner.json<SideQuestionList>(`tasks/${sessionId}/side-questions`)).questions).toEqual([])
+      const { messages } = await owner.json<TaskDetail>(`tasks/${sessionId}`)
+      expect(messages.some(message => message.role === 'user' && message.text === 'Continue working in Code.')).toBe(true)
+      expect(messages.some(message => message.text.includes('What does this line say?'))).toBe(false)
+      const audit = await readFile(join(host.dataDir, 'audit', 'audit.jsonl'), 'utf8')
+      expect(audit.match(/agent\.side-question\.asked/gu)).toHaveLength(17)
+    } finally {
+      nativeMalformedSuccess.delete(route)
+      await host.close()
+    }
+  }, 50_000)
   it('requires an actual native reader origin for event acceptance and cursor acknowledgement', async () => {
     const host = await startTestHost({ native: { host: '127.0.0.1', port: 0 } })
     try {
@@ -3974,6 +5191,364 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
     },
     150_000,
   )
+
+  it('opens a multi-MiB reply as the conversation with the reply clipped, reads it whole by row, and fails on a stale Host page', async () => {
+    const model = { providerId: 'transcript-fixture', model: 'fixture' }
+    const host = await startTestHost({
+      native: { host: '127.0.0.1', port: 0 },
+      demo: false,
+      plugins: [
+        {
+          id: model.providerId,
+          name: 'Transcript fixture',
+          version: '1',
+          description: '',
+          activate(context) {
+            context.registerProvider({
+              id: model.providerId,
+              name: 'Transcript fixture',
+              model: model.model,
+              async *stream() {
+                yield { type: 'text', text: '字'.repeat(720_000) + 'FINISH' }
+                yield { type: 'finish', reason: 'stop' }
+              },
+            })
+          },
+        },
+      ],
+    })
+    try {
+      const { sessionId } = await host.host.bridge.createTask({ requestId: randomUUID(), prompt: 'oldest prompt', mode: 'chat', model })
+      await vi.waitFor(async () => expect((await host.host.bridge.detail(sessionId)).summary.status).toBe('idle'))
+      const owner = await host.enroll({ listener: 'unix' })
+      const read = async () => {
+        const { invitation } = await owner.json<{ invitation: { payload: string } }>('native/pairings', { method: 'POST', body: {} })
+        return invoke({
+          operation: 'nativeWorkspace',
+          bodyScript: 'transcript',
+          sessionId,
+          payload: invitation.payload,
+          port: host.host.nativePort,
+        })
+      }
+      // Too large to show beside the rest, the reply comes clipped: still the conversation, the whole of it read by row.
+      expect(await read()).toEqual({
+        mode: 'conversation',
+        window: [0, 2],
+        clipped: ['text'],
+        lastText: 'FINISH',
+        first: 'oldest prompt',
+        tail: 'FINISH',
+        // 720,006 UTF-16 units in the Host's largest pages, 96,000 each, as the phone asks for them.
+        parts: 8,
+        mismatch: 'changedElsewhere',
+        cached: true,
+        stale: false,
+      })
+      // An older Host answers with one message's page; the phone shows its ordinary failure instead of a reader.
+      const page = { bodyFormat: 'transcript-v1', instanceId: 'x', sessionId, revision: 1, index: 1, count: 2, role: 'assistant' }
+      nativeBodyScripts.set(sessionId, {
+        details: [{ ...page, fields: 'text', part: 0, parts: 1, text: 'x' }],
+        streams: [],
+        opened: [],
+        closed: 0,
+      })
+      try {
+        expect(await read()).toEqual({ mode: 'failed:unsupported' })
+      } finally {
+        nativeBodyScripts.delete(sessionId)
+      }
+    } finally {
+      await host.close()
+    }
+  }, 30_000)
+
+  it('opens a long session and a path-dense one as the conversation, loading earlier messages that survive a re-read', async () => {
+    const model = { providerId: 'window-fixture', model: 'fixture' }
+    let reply = ''
+    const host = await startTestHost({
+      native: { host: '127.0.0.1', port: 0 },
+      demo: false,
+      plugins: [
+        {
+          id: model.providerId,
+          name: 'Window fixture',
+          version: '1',
+          description: '',
+          activate(context) {
+            context.registerProvider({
+              id: model.providerId,
+              name: 'Window fixture',
+              model: model.model,
+              async *stream() {
+                yield { type: 'text', text: reply }
+                yield { type: 'finish', reason: 'stop' }
+              },
+            })
+          },
+        },
+      ],
+    })
+    try {
+      const idle = async (sessionId: string) =>
+        vi.waitFor(async () => expect((await host.host.bridge.detail(sessionId)).summary.status).toBe('idle'))
+      // Under 1 MiB on the wire, twice that once every `/` is written `\/`: the reader used to open on this.
+      reply = '[file](file:///Users/me/project/src/index.ts) ' + '/'.repeat(700_000) + 'PATHS!'
+      const dense = (await host.host.bridge.createTask({ requestId: randomUUID(), prompt: 'paths', mode: 'chat', model })).sessionId
+      await idle(dense)
+      // Fourteen turns of 90 KB replies: over 1 MiB in all, as a 228-message agent session easily is.
+      reply = 'x'.repeat(90_000) + 'TURN00'
+      const long = (await host.host.bridge.createTask({ requestId: randomUUID(), prompt: 'turn 0', mode: 'chat', model })).sessionId
+      await idle(long)
+      for (let turn = 1; turn < 14; turn++) {
+        reply = 'x'.repeat(90_000) + 'TURN' + String(turn).padStart(2, '0')
+        await host.host.bridge.prompt(long, `turn ${turn}`, randomUUID())
+        await idle(long)
+      }
+      const owner = await host.enroll({ listener: 'unix' })
+      const read = async (sessionId: string) => {
+        const { invitation } = await owner.json<{ invitation: { payload: string } }>('native/pairings', { method: 'POST', body: {} })
+        return invoke({
+          operation: 'nativeWorkspace',
+          bodyScript: 'window',
+          sessionId,
+          payload: invitation.payload,
+          port: host.host.nativePort,
+        })
+      }
+      expect(await read(dense)).toEqual({
+        mode: 'conversation',
+        messages: 2,
+        window: [],
+        lastText: 'PATHS!',
+        reads: 0,
+        held: -1,
+        carried: 0,
+        firstText: 'paths',
+        refused: '',
+        cached: 2,
+      })
+      const windowed = (await read(long)) as { window: number[]; messages: number; reads: number; cached: number }
+      // Every earlier message loads in a few reads and stays above the window when it is read again.
+      expect(windowed).toMatchObject({ mode: 'conversation', lastText: 'TURN13', held: 0, carried: 28, firstText: 'turn 0' })
+      expect(windowed).toMatchObject({ refused: 'changedElsewhere' })
+      expect(windowed.window[1]).toBe(28)
+      expect(windowed.window[0]).toBe(28 - windowed.messages)
+      expect(windowed.messages).toBeGreaterThan(0)
+      expect(windowed.reads).toBeGreaterThan(0)
+      // Only the window is cached; what loaded above it stays in memory.
+      expect(windowed.cached).toBe(windowed.messages)
+    } finally {
+      await host.close()
+    }
+  }, 60_000)
+
+  it('decodes in Swift exactly what the Host checker accepts at each NativeJSON boundary', async () => {
+    const nested = (depth: number) => '['.repeat(depth) + '1' + ']'.repeat(depth)
+    const keys = (count: number) => JSON.stringify(Object.fromEntries(Array.from({ length: count }, (_, index) => [`k${index}`, index])))
+    const cases = [
+      nested(48),
+      nested(49),
+      keys(512),
+      keys(513),
+      JSON.stringify(Array(10_000).fill(0)),
+      JSON.stringify(Array(10_001).fill(0)),
+      '9007199254740991',
+      '-9007199254740991',
+      '9007199254740992',
+      '1e300',
+      '0.5',
+      '"\\ud83d\\ude00"',
+      '"\\ud800"',
+      '{"\\udc00":1}',
+      JSON.stringify({ ['k'.repeat(256)]: 1 }),
+      JSON.stringify({ ['k'.repeat(257)]: 1 }),
+      JSON.stringify({ messages: [{ tool: { diffs: JSON.parse(nested(44)) } }] }),
+      JSON.stringify({ messages: [{ tool: { diffs: JSON.parse(nested(45)) } }] }),
+    ]
+    const expected = cases.map(text => nativeJsonFits(JSON.parse(text)))
+    expect(expected).toEqual([
+      true,
+      false,
+      true,
+      false,
+      true,
+      false,
+      true,
+      true,
+      false,
+      false,
+      true,
+      true,
+      false,
+      false,
+      true,
+      false,
+      true,
+      false,
+    ])
+    expect(await invoke({ operation: 'phoneProjection', nativeJsonCases: cases })).toEqual({ decoded: expected })
+  })
+
+  it('writes a detail again no larger than the Host counts for it', async () => {
+    // Exact where Swift and JS differ only in what the Host counts; Swift writes small decimals shorter (1e-06).
+    const exact = [
+      { text: 'é/\b\f\u0001\u2028😀"\\', path: '/a/b' },
+      [1e-7, 2.5e-8, 9.5e-9, -1e-7],
+      { b: 1, a: [true, null, 'x'], nested: { z: 1e-7, y: 'y' } },
+    ]
+    const shorter = [[1e-6, 0.000015, 1e-10, 0.1, -0, 100, 1.5, 9007199254740991]]
+    const values = [...exact, ...shorter]
+    const cases = values.map(value => JSON.stringify(value))
+    const counted = values.map((value, index) => Buffer.byteLength(cases[index]!) + nativeJsonGrowth(value))
+    const { stored } = (await invoke({ operation: 'phoneProjection', storedSizes: cases })) as { stored: number[] }
+    expect(stored.slice(0, exact.length)).toEqual(counted.slice(0, exact.length))
+    for (const [index, size] of stored.entries()) expect(size, cases[index]).toBeLessThanOrEqual(counted[index]!)
+    expect(stored.at(-1)).toBeGreaterThan(0)
+  })
+
+  it('opens every hostile session the Host shapes as a conversation, approvals and questions as sent', async () => {
+    const host = await startTestHost({ native: { host: '127.0.0.1', port: 0 } })
+    let sessionId = ''
+    try {
+      const owner = await host.enroll({ listener: 'unix' })
+      ;({ sessionId } = await owner.json<{ sessionId: string }>('tasks', {
+        method: 'POST',
+        body: { mode: 'chat', prompt: 'Shaped fixture', requestId: randomUUID() },
+      }))
+      await expect.poll(async () => (await owner.json<TaskDetail>(`tasks/${sessionId}`)).summary.status).toBe('idle')
+      const actual = await owner.json<TaskDetail & { sync: { instanceId: string } }>(`tasks/${sessionId}`)
+      const reply = (index: number, text = `reply ${index}`): Message => ({ id: `m${index}`, role: index % 2 ? 'assistant' : 'user', text })
+      const nested = (depth: number): unknown => (depth === 0 ? 1 : [nested(depth - 1)])
+      const approval = {
+        id: 'approval-1',
+        sessionId,
+        toolName: 'bash',
+        reason: 'Run the build',
+        arguments: JSON.stringify({ command: 'pnpm build', note: 'n'.repeat(60_000) }),
+        requestedAt: '2026-12-07T00:00:00.000Z',
+      }
+      const question = {
+        id: 'question-1',
+        sessionId,
+        requestedAt: '2026-12-07T00:00:00.000Z',
+        questions: [{ question: 'Which?', options: [] }],
+      }
+      const base = (messages: Message[], changes: object = {}): TaskDetail =>
+        ({ ...actual, summary: { ...actual.summary, status: 'running' }, messages, approvals: [], liveText: '', ...changes }) as TaskDetail
+      const sessions: TaskDetail[] = [
+        base([reply(0), reply(1)], {
+          approvals: [approval],
+          questions: [question],
+          liveText: 'L'.repeat(1_100_000),
+          liveReasoning: 'R'.repeat(400_000),
+          contextSteps: Array(8).fill({
+            sequence: 1,
+            turnId: 'm0',
+            status: 'completed',
+            toolCalls: 0,
+            bytes: {},
+            note: 's'.repeat(40_000),
+          }),
+        }),
+        base([
+          reply(0),
+          {
+            id: 'tool-1',
+            role: 'tool',
+            text: 'ran',
+            reasoning: 'r'.repeat(300_000),
+            tool: { kind: 'execute', output: 'o'.repeat(2_000_000) },
+          },
+        ]),
+        base(Array.from({ length: 10_001 }, (_, index) => reply(index, ''))),
+        base([
+          reply(0),
+          { ...reply(1), tool: { kind: 'other', diffs: nested(60) as never } },
+          { ...reply(2), turn: Object.fromEntries(Array.from({ length: 513 }, (_, index) => [`k${index}`, index])) } as unknown as Message,
+          { ...reply(3), reasoningMs: 2 ** 60 },
+          { ...reply(4), text: 'half ' + String.fromCharCode(0xd83d) + ' pair' },
+        ]),
+      ]
+      const bodies = sessions.map((detail, index) => {
+        const body = transcriptResponse(detail, allTaskContent, actual.sync.instanceId, 100 + index, new URLSearchParams(), undefined)
+        return JSON.parse(body) as TaskDetail
+      })
+      nativeBodyScripts.set(sessionId, { details: [...bodies, bodies.at(-1)], streams: [], opened: [], closed: 0 })
+      const { invitation } = await owner.json<{ invitation: { payload: string } }>('native/pairings', { method: 'POST', body: {} })
+      const result = (await invoke(
+        {
+          operation: 'nativeWorkspace',
+          bodyScript: 'shaped',
+          reads: bodies.length,
+          sessionId,
+          payload: invitation.payload,
+          port: host.host.nativePort,
+        },
+        60_000,
+      )) as { reads: Array<{ mode: string; window: number[]; last: string; clipped: string[]; approvals: string; questions: string }> }
+      expect(result.reads.map(read => read.mode)).toEqual(bodies.map(() => 'conversation'))
+      expect(result.reads.map(read => read.last)).toEqual(['m1', 'tool-1', 'm10000', 'm4'])
+      expect(result.reads.map(read => read.window[1])).toEqual([2, 2, 10_001, 5])
+      expect(result.reads[1]!.clipped).toEqual(['reasoning', 'output'])
+      expect(JSON.parse(result.reads[0]!.approvals)).toEqual(bodies[0]!.approvals)
+      expect(JSON.parse(result.reads[0]!.questions)).toEqual(bodies[0]!.questions)
+      expect(bodies[0]!.approvals).toEqual(allTaskContent(sessions[0]!).approvals)
+    } finally {
+      nativeBodyScripts.delete(sessionId)
+      await host.close()
+    }
+  }, 90_000)
+
+  it('joins earlier ranges above the window, keeps them through later reads and drops them on a rewind', async () => {
+    const session = 'ses_earlier',
+      instance = 'host-instance'
+    const history = (count: number): TaskDetail => ({
+      summary: { harnessId: 'standard', id: session, title: 'Long', status: 'idle', updatedAt: '2026-12-07T00:00:00.000Z' },
+      messages: Array.from({ length: count }, (_, index) => ({
+        id: `m${index}`,
+        role: index % 2 ? 'assistant' : 'user',
+        text: `${index} ` + 'w'.repeat(1_500),
+      })),
+      approvals: [],
+      liveText: '',
+      cursor: 0,
+    })
+    const read = (count: number, query = '') =>
+      JSON.parse(transcriptResponse(history(count), allTaskContent, instance, 1, new URLSearchParams(query), undefined)) as TaskDetail & {
+        following?: string
+      }
+    const tail = read(700)
+    const ranges: Array<{ value: unknown; following?: string }> = [
+      { value: read(700, `before=${tail.messageWindow!.start}`), following: 'm1' },
+    ]
+    for (let before = tail.messageWindow!.start; before > 0;) {
+      const range = read(700, `before=${before}`)
+      ranges.push({ value: range })
+      before = range.messageWindow!.start
+    }
+    expect(ranges.length).toBeGreaterThan(2)
+    const grown = read(701),
+      moved = read(750)
+    const result = await invoke(
+      {
+        operation: 'phoneProjection',
+        earlierScript: { session, instance, tail, ranges, next: grown, moved, rewound: read(690), whole: read(3) },
+      },
+      30_000,
+    )
+    expect(result).toEqual({
+      held: [0, tail.messageWindow!.start],
+      refused: ['changedElsewhere'],
+      next: [0, grown.messageWindow!.start],
+      moved: [0, moved.messageWindow!.start],
+      rewound: [],
+      whole: [],
+      contiguous: true,
+      turns: 350,
+      more: -1,
+    })
+  }, 60_000)
 
   it('publishes native body offers synchronously before committing progress and withdraws old selections and leases', async () => {
     const host = await startTestHost({ native: { host: '127.0.0.1', port: 0 } })
@@ -4356,6 +5931,69 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
           join(output, `${mode}.json`),
           JSON.stringify({ ...result, readers: script.opened, closed: script.closed }, null, 2) + '\n',
         )
+      } finally {
+        nativeBodyScripts.delete(sessionId)
+        await host.close()
+      }
+    },
+    30_000,
+  )
+
+  it.each(['cursor-close', 'cursor-scheduled'] as const)(
+    'keeps an applied cursor off the event path and stores it coalesced or at close: %s',
+    async mode => {
+      const host = await startTestHost({ native: { host: '127.0.0.1', port: 0 } })
+      let sessionId = ''
+      try {
+        const owner = await host.enroll({ listener: 'unix' })
+        ;({ sessionId } = await owner.json<{ sessionId: string }>('tasks', {
+          method: 'POST',
+          body: { mode: 'chat', prompt: 'Native cursor fixture', requestId: randomUUID() },
+        }))
+        await expect.poll(async () => (await owner.json<{ summary: { status: string } }>(`tasks/${sessionId}`)).summary.status).toBe('idle')
+        const actual = await owner.json<{ sync: { instanceId: string; revision: number } }>(`tasks/${sessionId}`)
+        const snapshot = await owner.json<{ revision: number }>('snapshot')
+        const vectors = JSON.parse(await readFile(join(root, 'packages/testkit/vectors/task-delta-v1.json'), 'utf8')) as {
+          streams: Array<{ actions: Array<{ frame: Record<string, unknown> }> }>
+        }
+        const base = vectors.streams[0]!.actions[0]!.frame as Record<string, unknown> & {
+          detail: { summary: Record<string, unknown> }
+          stream: Record<string, unknown>
+        }
+        const instanceId = actual.sync.instanceId
+        base.detail.summary.id = sessionId
+        const lifecycle = { type: 'host-state', instanceId, state: 'awake', at: '2026-11-14T00:00:00.000Z' }
+        const frames: Array<Record<string, unknown>> = [
+          { ...lifecycle, instanceId: 'another-host' },
+          lifecycle,
+          { ...base, instanceId, sessionId, revision: snapshot.revision + 21, stream: { ...base.stream, stateSeq: 1 } },
+        ]
+        const script = {
+          details: [{ ...base.detail, liveText: 'Old HTTP body', sync: { instanceId, revision: actual.sync.revision } }],
+          streams: [
+            frames.map(
+              (frame, index) =>
+                `${frame.type === 'host-state' ? '' : `id: ${instanceId}:${index + 1}\n`}event: ${frame.type}\ndata: ${JSON.stringify(frame)}\n\n`,
+            ),
+          ],
+          opened: [] as Array<{ delta: string | string[] | undefined; resume: boolean }>,
+          closed: 0,
+        }
+        nativeBodyScripts.set(sessionId, script)
+        const { invitation } = await owner.json<{ invitation: { payload: string } }>('native/pairings', { method: 'POST', body: {} })
+        expect(
+          await invoke({
+            operation: 'nativeWorkspace',
+            bodyScript: mode,
+            sessionId,
+            payload: invitation.payload,
+            port: host.host.nativePort,
+          }),
+        ).toEqual({
+          heldOffEventPath: true,
+          writtenBeforeClose: mode === 'cursor-scheduled',
+          cursor: 3,
+        })
       } finally {
         nativeBodyScripts.delete(sessionId)
         await host.close()
@@ -4813,7 +6451,8 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
     }
   }, 60_000)
   it('delegates to an Agent and writes its memories from the actual Swift workspace against a real Host', async () => {
-    const host = await startTestHost({ native: { host: '127.0.0.1', port: 0 } })
+    // The fixture also talks to 通用, which only a Host that kept one has.
+    const host = await startTestHost({ native: { host: '127.0.0.1', port: 0 }, seed: withGeneral() })
     try {
       const owner = await host.enroll({ listener: 'unix' })
       const agent = await owner.json<{ id: string }>('custom-agents', {
@@ -5054,6 +6693,41 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
     expect(result.refusal).toBe('Flaky Agent 启动失败：进程退出（退出码 1）')
     expect(result.bare).toEqual([true, true])
   })
+  it('keeps a rejection note apart from the draft on the phone and checks it as the Host does', async () => {
+    const vectors = JSON.parse(await readFile(join(root, 'packages/testkit/vectors/security-v1.json'), 'utf8')) as {
+      escapePreviewText: { input: string }[]
+    }
+    const notes = [
+      ...vectors.escapePreviewText.map(item => item.input),
+      '',
+      ' \n\t ',
+      '  \r\n改用 rebase\r\n  ',
+      'a\rb\r\nc',
+      '﻿换个办法﻿',
+      '换个办法\u0085',
+      '　全角空格　',
+      ' 分隔 ',
+      'tab\tinside',
+      '👨‍💻 ❤️ 1️⃣',
+      'lone‍joiner',
+      'é́́́',
+      'é́́́́',
+      '字'.repeat(500),
+      '字'.repeat(501),
+      ` ${'字'.repeat(500)}\n`,
+      '😀'.repeat(500),
+    ]
+    const result = await invoke({ operation: 'rejectionNote', notes })
+    // Open on its own approval only, closed by 取消 or the approval going, never for a plan or where typing is refused.
+    expect(result.mismatches).toEqual([])
+    // What the phone would send is exactly what the Host takes; what the Host refuses the phone never sends.
+    expect(result.checked).toEqual(
+      notes.map(text => {
+        const note = rejectionNote(text)
+        return note === null ? { problem: true } : note === undefined ? {} : { note }
+      }),
+    )
+  })
   it('bounds phone diagrams and preserves line breaks inside native flowchart labels', async () => {
     const flow = String.raw`flowchart TD
 S0["1. 入口接收\nChatCompletions 校验身份与会话"] --> S4{有无动作\n进入分支}
@@ -5164,6 +6838,547 @@ S4 -->|是\n继续| End["保留\\n"]`
       'text',
     ])
   })
+  it('parses a streaming reply’s tail after its last closed block to the same blocks as the whole reply', async () => {
+    const cases = [
+      '# 标题\n\n第一段，**粗体** 与 `code`。\n\n## 二级\n\n- 一\n- 二\n  - 嵌套\n\n1. 第一\n2. 第二\n\n3. 松散的第三\n\n后文。',
+      '前文\n\n```swift\nlet a = 1\n\nlet b = 2\n```\n\n中间\n\n~~~\n未关的波浪线\n\n还在代码里',
+      '> 引用开头\n>\n> ```\n> 引用里的代码\n>\n> ```\n\n> 第二段引用\n懒续行\n\n正文',
+      '- 列表项\n\n  ```py\n  x = 1\n\n  y = 2\n  ```\n\n- 第二项\n\n  续段\n\n结束',
+      '| 文件 | 结论 |\n|---|:---:|\n| `a.swift` | 通过 |\n\n| 新表 | 列 |\n|---|---|\n| 一 | 二 |\n\n段落\n\n---\n\n收尾',
+      '标题\n===\n\n副标题\n---\n\n段落\n\n    缩进代码\n\n    续\n\n正文',
+      '<details>\n<summary>摘要</summary>\n\n内容\n\n</details>\n\n<!-- 注释\n\n跨空行 -->\n\n后文',
+      '见 [文档][ref]。\n\n段落\n\n[ref]: https://a.example/doc\n\n后文 [ref]',
+      '公式：\n\n$$\nE=mc^2\n\n$$\n\n后文',
+      '图：\n\n```mermaid\ngraph TD\nA-->B\n```\n\n正文\n\n```mermaid\ngraph LR\n',
+      '1. 一\n\n2. 二\n\n10. 十\n\n* 星号\n\n+ 加号\n\n\t制表缩进\n\n中文段落，没有空格也能断开。第二句。\n\n最后',
+    ]
+    const { mismatches, ticks, reused } = await invoke(
+      {
+        operation: 'phoneRichStream',
+        cases: [...cases, cases.join('\n\n')],
+        steps: [1, 7, 40],
+        pairs: [
+          ['- a\n\n正文', '- a\n\n  b'],
+          ['> 引用\n\n正文', '> 引用\n\n> 续'],
+          ['标题\n\n正文\n\n后文', '标题\n\n正文\n===\n\n后文'],
+        ],
+      },
+      60_000,
+    )
+    expect(mismatches).toEqual([])
+    expect(ticks).toBeGreaterThan(1000)
+    expect(reused).toBeGreaterThan(0)
+  })
+  it('reveals a streamed reply at an even pace, within its lag, and never shrinks or passes what arrived', async () => {
+    type Sample = [number, number, number]
+    type Arrival = [number, number] | [number, number, boolean]
+    const steady = Array.from({ length: 30 }, (_, index): Arrival => [index * 100, (index + 1) * 24])
+    const scenarios: Array<{ arrivals: Arrival[]; settles?: number[]; untilMs: number }> = [
+      { arrivals: steady, untilMs: 3600 },
+      // Bursts and pauses: a large delta after a quiet second, then deltas closer than the window.
+      {
+        arrivals: [
+          [0, 10],
+          [1000, 1010],
+          [1030, 1040],
+          [1060, 1100],
+          [1500, 1120],
+        ],
+        untilMs: 2200,
+      },
+      // The run ends or is cancelled part-way: whatever arrived shows at once.
+      { arrivals: steady.slice(0, 8), settles: [760], untilMs: 1200 },
+      // Markdown closing (`**word**`) draws fewer characters than arrived before it.
+      {
+        arrivals: [
+          [0, 40],
+          [100, 80],
+          [200, 76],
+          [300, 120],
+        ],
+        untilMs: 1000,
+      },
+      // A reply that does not continue the last one is shown whole, as is the first one seen.
+      {
+        arrivals: [
+          [0, 500],
+          [100, 520],
+          [200, 30, false],
+          [300, 60],
+        ],
+        untilMs: 1000,
+      },
+    ]
+    const reveal = [
+      '第一段，**粗体** 与 `code`，还有 [链接](https://a.example/x)。\n\n## 二级标题\n\n- 一\n- 二 ~~删去~~\n\n后文。',
+      '家人 👨‍👩‍👧‍👦 与旗 🇯🇵🇨🇳，带变音的 é 和 é，表情 👍🏽。',
+      '前文\n\n```swift\nlet a = 1\nlet b = 2\n```\n\n| 列 | 值 |\n|---|---|\n| a | 1 |\n| b | 2 |\n\n---\n\n收尾 _斜体_',
+      '图：\n\n```mermaid\ngraph TD\nA-->B\n```\n\n正文',
+    ]
+    const result = await invoke({ operation: 'phoneReveal', scenarios, reveal })
+    expect(result.mismatches).toEqual([])
+    expect(result.units).toHaveLength(reveal.length)
+    const runs = (result.scenarios as Array<{ samples: Sample[] }>).map(item => item.samples)
+    const frame = 1000 / 60
+    for (const [index, samples] of runs.entries()) {
+      for (const [at, shown, target] of samples) expect(shown, `scenario ${index} at ${at}`).toBeLessThanOrEqual(target)
+      const arrivals = scenarios[index]!.arrivals
+      // Each arrival is fully shown within 250 ms, unless a later total already took it back.
+      for (const [time, total] of arrivals) {
+        if (arrivals.some(([later, value], position) => later > time && position > 0 && value < total)) continue
+        const shown = samples.find(([at, value]) => at >= time && value >= total)
+        expect(shown, `scenario ${index} arrival at ${time}`).toBeDefined()
+        expect(shown![0] - time, `scenario ${index} arrival at ${time}`).toBeLessThanOrEqual(250 + frame)
+      }
+    }
+    const [even, burst, cancelled, closing, replaced] = runs as [Sample[], Sample[], Sample[], Sample[], Sample[]]
+    // Growing text never shows less than the frame before.
+    for (const samples of [even, burst, cancelled])
+      for (let index = 1; index < samples.length; index++) expect(samples[index]![1]).toBeGreaterThanOrEqual(samples[index - 1]![1])
+    // The first arrival shows whole; later ones arrive spread over frames rather than in 24-character lumps.
+    expect(even[0]![1]).toBe(24)
+    const steps = even.slice(1, 180).map((sample, index) => sample[1] - even[index]![1])
+    const moving = steps.filter(step => step > 0)
+    expect(moving.length).toBeGreaterThan(29 * 4)
+    expect(Math.max(...moving)).toBeLessThanOrEqual(8)
+    // A burst of a thousand characters is spread too, but still shown within its lag.
+    expect(burst.filter(([at, shown]) => at > 1000 && at < 1250 && shown > 10 && shown < 1010).length).toBeGreaterThan(5)
+    // Settling shows what arrived at once.
+    expect(cancelled.find(([at]) => at >= 760)?.[1]).toBe(192)
+    // Fewer drawn characters never show more than there are, and the reveal goes on from there.
+    expect(closing.find(([at]) => at >= 200)?.[1]).toBeLessThanOrEqual(76)
+    expect(closing.at(-1)?.[1]).toBe(120)
+    // Text that does not continue the last is shown whole at once; the first total too.
+    expect(replaced[0]![1]).toBe(500)
+    expect(replaced.find(([at]) => at >= 200)?.[1]).toBe(30)
+  })
+  it('cuts a reveal frame from blocks counted once exactly as counting every block again, from any block on, and carries counts across streamed parses', async () => {
+    const texts = [
+      '第一段，**粗体** 与 `code`，还有 [链接](https://a.example/x)。\n\n## 二级标题\n\n- 一\n- 二 ~~删去~~\n\n后文。',
+      '家人 👨‍👩‍👧‍👦 与旗 🇯🇵🇨🇳，带变音的 é 和 é，表情 👍🏽。',
+      '前文\n\n```swift\nlet a = 1\nlet b = 2\n```\n\n| 列 | 值 |\n|---|---|\n| a | 1 |\n| b | 2 |\n\n---\n\n收尾 _斜体_',
+      '图：\n\n```mermaid\ngraph TD\nA-->B\n```\n\n正文',
+      '空代码：\n\n```\n\n```\n\n```js\n\n```\n\n> 引用一\n> 引用二\n>> 更深\n\n1. 甲\n   - 乙\n2. 丙\n\n![图](a.png)\n\n- [x] 完成\n- [ ] 未完\n\n```\n\n```',
+      Array.from({ length: 12 }, (_, index) => `第 ${index} 段：${'字'.repeat(index * 3)} **重点 ${index}**`).join('\n\n'),
+    ]
+    const result = await invoke({ operation: 'revealMeasure', texts })
+    expect(result.mismatches).toEqual([])
+    expect(result.checked).toBeGreaterThan(400)
+    expect(result.zeroUnitBlocks).toBeGreaterThan(0)
+    expect(result.keptBlocks).toBeGreaterThan(1000)
+  })
+  it('matches wire patterns compiled once exactly as a fresh regular-expression search, first match against the whole value', async () => {
+    const patterns = [
+      '[A-Za-z0-9_-]{22}',
+      '[A-Za-z0-9_-]*',
+      '[a-f0-9]{64}',
+      'dev_[A-Za-z0-9_-]{22}',
+      '[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?',
+      '[a-fA-F0-9]{1,8}(;[\\x20-\\x7e]*)?',
+      'https://([a-z0-9.-]{1,253}|\\[[a-f0-9:]{2,45}\\])(:[0-9]{1,5})?/?',
+      'bytes 0-99/[0-9]+',
+      'a|ab',
+      '[0-9.]+',
+    ]
+    const values = [
+      '',
+      'a',
+      'ab',
+      'A'.repeat(22),
+      'A'.repeat(23),
+      `dev_${'x'.repeat(22)}`,
+      'f'.repeat(64),
+      'ab-',
+      '-ab',
+      'ffff;x y',
+      'https://[fe80::1]:443/',
+      'https://a.example',
+      'bytes 0-99/100',
+      'bytes 0-99/',
+      '1.2',
+      '\n',
+      'a\n',
+      'aé',
+      ' a',
+    ]
+    const result = await invoke({ operation: 'linkMatches', patterns, values })
+    expect(result.mismatches).toEqual([])
+    expect(result.checked).toBe(2 * patterns.length * values.length)
+    expect(result.matched).toBeGreaterThan(10)
+  })
+  it('stops the person only for trust, identity, storage and unknown results, and offers 重试 only for a transient failure of a repeatable call', async () => {
+    const alerts = [
+      'invalidRecord',
+      'identityMismatch',
+      'revoked',
+      'storageUnavailable',
+      'forbidden',
+      'contextChanged',
+      'notVerified',
+      'resultUnknown',
+      'sessionLost',
+      'terminalOpen',
+    ]
+    const transient = ['unavailable', 'busy', 'eventOverflow', 'other']
+    const final = ['unsupported', 'changedElsewhere', 'notStoppable', 'declined', 'expired']
+    const result = await invoke({ operation: 'phoneFailures', failures: [...alerts, ...transient, ...final] })
+    const shown = result.shown as Record<string, [string, string]>
+    for (const name of alerts) expect(shown[name], name).toEqual(['alert', 'alert'])
+    for (const name of transient) expect(shown[name], name).toEqual(['retry', 'notice'])
+    for (const name of final) expect(shown[name], name).toEqual(['notice', 'notice'])
+  })
+  it('marks a session read or unread on this device and back again, and speaks only a session waiting, finished or failed', async () => {
+    const result = await invoke({
+      operation: 'phoneListUndo',
+      baseline: '2026-11-01T10:00:00.000Z',
+      tasks: [
+        { id: 'ses_new', updatedAt: '2026-11-01T12:00:00.000Z' },
+        // Changed before this device began keeping its record: read, until marked unread.
+        { id: 'ses_old', updatedAt: '2026-11-01T09:00:00.000Z' },
+      ],
+      moves: [
+        ['none', 'running'],
+        ['running', 'running'],
+        ['running', 'waiting'],
+        ['waiting', 'running'],
+        ['running', 'read'],
+        ['silent', 'unknown'],
+        ['running', 'failed'],
+        ['stopping', 'read'],
+        ['running', 'ended'],
+        ['running', 'frozen'],
+        ['frozen', 'read'],
+        ['read', 'failed'],
+        ['read', 'waiting'],
+      ],
+    })
+    expect(result.seen).toEqual([
+      {
+        id: 'ses_new',
+        trace: [
+          true,
+          ['read', true, false],
+          ['unread', true, true],
+          ['unread', false, true],
+          ['read', true, false],
+          ['read', false, false],
+          ['unread', true, true],
+        ],
+        kept: true,
+      },
+      {
+        id: 'ses_old',
+        trace: [
+          false,
+          ['read', true, false],
+          ['unread', true, true],
+          ['unread', false, true],
+          ['read', true, false],
+          ['read', false, false],
+          ['unread', true, true],
+        ],
+        kept: true,
+      },
+    ])
+    expect(result.speech).toEqual([null, null, '等你处理', null, '已完成', '已完成', '运行失败', null, null, null, null, null, '等你处理'])
+  })
+  it('keeps settled turns while a reply streams and rebuilds them when the messages change', async () => {
+    const user = (id: string, text: string) => ({ id, role: 'user', text })
+    const reply = (id: string, text: string, extra: Record<string, unknown> = {}) => ({ id, role: 'assistant', text, ...extra })
+    const messages = [user('u1', '一'), reply('a1', '答一', { model: 'm1' }), user('u2', '二')]
+    const live = (text: string, list = messages, id = 'live') => ({
+      summary: { id: 's' },
+      messages: list,
+      liveMessageId: id,
+      liveText: text,
+    })
+    const { matches, rebuilt } = await invoke({
+      operation: 'phoneTranscriptTurns',
+      details: [
+        live('开'),
+        { delta: '开始' },
+        { delta: '开始回答' },
+        live('开始回答', [...messages, reply('live', '开始回答')]),
+        { summary: { id: 's' }, messages: [...messages, reply('live', '完整的回答', { model: 'm2' })] },
+        { summary: { id: 's' }, messages: [] },
+        live('无人提问', [], 'x'),
+        { delta: '无人提问的回答' },
+        null,
+      ],
+    })
+    expect(matches).toEqual(Array(9).fill(true))
+    expect(rebuilt).toEqual([true, false, false, true, true, true, false, false, false])
+  })
+  it('joins consecutive finished steps into one counted row by the web’s rule, and cuts an opened run after 8 steps', async () => {
+    // The same cases as the web's 'runs of work' tests (apps/web/test/conversation.test.ts).
+    const tool = (id: string, extra: Record<string, unknown> = {}) => ({
+      id,
+      role: 'tool',
+      text: '',
+      toolName: 'read_file',
+      state: 'completed',
+      ...extra,
+    })
+    const run = (id: string, command = id, extra: Record<string, unknown> = {}) =>
+      tool(id, { tool: { kind: 'execute', input: JSON.stringify({ command }) }, ...extra })
+    const read = (id: string) => tool(id, { tool: { kind: 'read', locations: [`src/${id}.ts`] } })
+    const search = (id: string) => tool(id, { tool: { kind: 'search', input: '{"query":"x"}' } })
+    const list = (id: string) =>
+      tool(id, { tool: { kind: 'execute', input: '{"command":"ls src"}', actions: [{ kind: 'list', path: 'src' }] } })
+    const thought = (id: string) => ({ id, role: 'assistant', text: '', state: 'completed', reasoning: '想' })
+    const failed = run('f', 'pnpm test', { state: 'failed', text: 'boom' })
+    const edit = tool('e', { tool: { kind: 'edit', diffs: [{ path: 'a.ts', newText: 'x' }] } })
+    const judged = (id: string, judgement: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
+      tool(id, { tool: { kind: 'execute', input: JSON.stringify({ command: id }), judged: judgement }, ...extra })
+    const unasked = (id: string) => judged(id, { by: 'Codex', outcome: 'unasked' })
+    const approved = (id: string) => judged(id, { by: 'Latch 内置', outcome: 'approved', own: true, reason: '只读' })
+    const apart = [
+      judged('d', { by: 'Codex', outcome: 'denied' }),
+      judged('n', { by: 'Codex', outcome: 'none' }),
+      judged('r', { by: 'Latch 内置', outcome: 'referred', own: true }),
+      judged('ou', { by: 'Latch 内置', outcome: 'unasked', own: true }),
+      tool('rv', { tool: { kind: 'think', judged: { by: 'Codex', outcome: 'approved' } } }),
+      run('p', 'p', { tool: { kind: 'execute', input: '{"command":"p"}', decision: { outcome: 'allowed', at: '2026-12-01T00:00:00Z' } } }),
+      run('cua', 'cua-driver click 10 10'),
+    ]
+    const many = (prefix: string, count: number) => Array.from({ length: count }, (_, index) => run(`${prefix}${index + 1}`))
+    const cases: Array<[unknown[], boolean?]> = [
+      [[run('c1'), read('r1'), run('c2')]],
+      [[run('c1'), thought('t1'), run('c2'), run('c3')]],
+      [[thought('t0'), run('c1'), run('c2'), run('c3'), thought('t9')]],
+      [[run('c1'), thought('t1'), run('c2')]],
+      [[thought('t1'), thought('t2'), thought('t3')]],
+      [[run('c1'), run('c2'), run('c3'), failed, run('c4'), run('c5'), run('c6')]],
+      [[run('c1'), run('c2'), run('c3'), thought('t1'), edit, thought('t2'), run('c4')]],
+      [[run('c1'), run('c2'), { id: 'a', role: 'assistant', text: '先说一句。', state: 'completed' }, run('c3'), run('c4')]],
+      [[run('c1'), run('c2'), run('c3'), run('c4', 'sleep 3', { state: 'running' })], true],
+      // The thought still streaming stays below the run; once settled it joins.
+      [[run('c1'), run('c2'), run('c3'), thought('live')], true],
+      [[run('c1'), run('c2'), run('c3'), thought('live')]],
+      [[unasked('u1'), unasked('u2'), unasked('u3')]],
+      [[approved('o1'), run('c1'), approved('o2')]],
+      ...apart.map(step => [[run('c1'), run('c2'), step, run('c3'), run('c4')]] as [unknown[]]),
+    ]
+    const steps = [...['r1', 'r2', 'r3', 'r4', 'r5'].map(read), ...many('c', 6), search('s1'), search('s2'), list('l1')]
+    const result = await invoke({
+      operation: 'phoneWorkRuns',
+      cases: cases.map(([replies, live]) => ({ replies, live: live === true })),
+      words: [steps, [read('r1'), read('r2'), read('r3')], [unasked('u1'), unasked('u2'), approved('o1')]],
+      glyphs: [
+        [read('r1'), read('r2'), read('r3')],
+        [search('s1'), search('s2'), search('s3')],
+        [read('r1'), run('c1'), read('r2')],
+      ],
+      caps: [
+        { items: many('a', 12) },
+        { items: [thought('t0'), ...many('a', 10)] },
+        { items: many('a', 9) },
+        { items: [...many('a', 10), failed, ...many('b', 4)] },
+        { items: [...many('a', 12), run('now', 'sleep 3', { state: 'running' })] },
+      ],
+      disclosures: [
+        // Standalone command opened while < 3 steps keeps both the merged run and step open, then closes cleanly.
+        {
+          frames: [
+            {
+              live: true,
+              replies: [run('c1'), run('c2', 'c2', { state: 'running' })],
+              actions: [{ kind: 'toggleStep', id: 'c1' }],
+            },
+            { live: true, replies: [run('c1'), run('c2'), run('c3'), thought('live')] },
+            {
+              live: true,
+              replies: [run('c1'), run('c2'), run('c3'), thought('live')],
+              actions: [{ kind: 'toggleStep', id: 'c1' }],
+            },
+            { live: true, replies: [run('c1'), run('c2'), run('c3'), run('c4'), run('c5'), thought('live')] },
+            {
+              live: true,
+              replies: [run('c1'), run('c2'), run('c3'), run('c4'), run('c5'), thought('live')],
+              actions: [{ kind: 'toggleRun', id: 'c1' }],
+            },
+          ],
+        },
+        // Parallel out-of-order completion changing a run's leading ID preserves both run and rest expansion.
+        {
+          frames: [
+            {
+              live: true,
+              replies: [run('c0', 'c0', { state: 'running' }), ...many('a', 10)],
+              actions: [
+                { kind: 'toggleRun', id: 'a1' },
+                { kind: 'openRest', id: 'a1' },
+              ],
+            },
+            { live: false, replies: [run('c0'), ...many('a', 10)] },
+          ],
+        },
+        // An opened run that later splits around a failed step keeps both remaining runs open.
+        {
+          frames: [
+            {
+              live: true,
+              replies: [run('c1'), run('c2'), run('c3'), run('m'), run('c4'), run('c5'), run('c6')],
+              actions: [{ kind: 'toggleRun', id: 'c1' }],
+            },
+            {
+              live: false,
+              replies: [run('c1'), run('c2'), run('c3'), run('m', 'm', { state: 'failed', text: 'boom' }), run('c4'), run('c5'), run('c6')],
+            },
+          ],
+        },
+        // Collapsing a live thought does not force the run open when it settles; opening a settled standalone thought does.
+        {
+          frames: [
+            {
+              live: true,
+              replies: [run('c1'), run('c2'), run('c3'), thought('live')],
+              actions: [{ kind: 'setThought', id: 'live', open: false, live: true }],
+            },
+            { live: false, replies: [run('c1'), run('c2'), run('c3'), thought('live')] },
+          ],
+        },
+        {
+          frames: [
+            {
+              live: true,
+              replies: [run('c1'), thought('t1'), run('c2')],
+              actions: [{ kind: 'setThought', id: 't1', open: true, live: false }],
+            },
+            { live: true, replies: [run('c1'), thought('t1'), run('c2'), run('c3'), thought('live')] },
+          ],
+        },
+      ],
+    })
+    expect(result.cases).toEqual([
+      [['run[c1,r1,c2]']],
+      [['run[c1,~t1,c2,c3]']],
+      [['run[~t0,c1,c2,c3,~t9]']],
+      [['c1', '~t1', 'c2']],
+      [['~t1', '~t2', '~t3']],
+      [['run[c1,c2,c3]', 'f', 'run[c4,c5,c6]']],
+      [['run[c1,c2,c3,~t1]', 'e', '~t2', 'c4']],
+      [['c1', 'c2'], 'a', ['c3', 'c4']],
+      [['run[c1,c2,c3]', 'c4']],
+      [['run[c1,c2,c3]', '~live']],
+      [['run[c1,c2,c3,~live]']],
+      [['run[u1,u2,u3]']],
+      [['run[o1,c1,o2]']],
+      ...apart.map(step => [['c1', 'c2', step.id, 'c3', 'c4']]),
+    ])
+    expect(result.words).toEqual(['运行 6 条命令，读取 5 个文件，另 3 项', '读取 3 个文件', '运行 3 条命令'])
+    expect(result.glyphs).toEqual(['read', 'search', 'steps'])
+    const ids = (prefix: string, from: number, to: number) =>
+      Array.from({ length: to - from + 1 }, (_, index) => `${prefix}${from + index}`)
+    expect(result.caps).toEqual([
+      { shown: ids('a', 1, 8), rest: ids('a', 9, 12), tail: [], count: 4 },
+      // Thoughts are no steps: they show among the first eight and do not count toward the rest.
+      { shown: ['~t0', ...ids('a', 1, 8)], rest: ids('a', 9, 10), tail: [], count: 2 },
+      // A rest of one step shows rather than a button.
+      { shown: ids('a', 1, 9), rest: [], tail: [], count: 0 },
+      // A row that always shows is never cut: the list shows up to it.
+      { shown: [...ids('a', 1, 10), 'f'], rest: ids('b', 1, 4), tail: [], count: 4 },
+      // What still runs stays below the button.
+      { shown: ids('a', 1, 8), rest: ids('a', 9, 12), tail: ['now'], count: 4 },
+    ])
+    expect(result.disclosures).toEqual([
+      [
+        [['c1*', 'c2']],
+        [['run*[c1*,c2,c3]', '~live']],
+        [['run*[c1,c2,c3]', '~live']],
+        [['run*[c1,c2,c3,c4,c5]', '~live']],
+        [['run[c1,c2,c3,c4,c5]', '~live']],
+      ],
+      [[['c0', `run*+[${ids('a', 1, 10).join(',')}]`]], [[`run*+[c0,${ids('a', 1, 10).join(',')}]`]]],
+      [[['run*[c1,c2,c3,m,c4,c5,c6]']], [['run*[c1,c2,c3]', 'm', 'run*[c4,c5,c6]']]],
+      [[['run[c1,c2,c3]', '~live-']], [['run[c1,c2,c3,~live-]']]],
+      [[['c1', '~t1*', 'c2']], [['run*[c1,~t1*,c2,c3]', '~live']]],
+    ])
+  })
+
+  it('reads an edit step’s patch-only text as files of hunks for display, and leaves other text plain', async () => {
+    const a = '/work/latch/apps/host/src/a.ts'
+    const b = '/work/latch/apps/host/src/b.ts'
+    // Codex's file change: each path, then its diff, joined by a newline (harness-acp `changesText`).
+    const codex = [
+      a,
+      '@@ -1,3 +1,3 @@',
+      ' import x',
+      '-const a = 1',
+      '+const a = 2',
+      ' export {}',
+      '',
+      b,
+      '@@ -10,2 +10,3 @@',
+      ' one',
+      '+two',
+      ' three',
+      '',
+    ].join('\n')
+    const git = [
+      'diff --git a/src/new.ts b/src/new.ts',
+      'new file mode 100644',
+      'index 0000000..e69de29',
+      '--- /dev/null',
+      '+++ b/src/new.ts',
+      '@@ -0,0 +1,2 @@',
+      '+export const a = 1',
+      '+export const b = 2',
+      '\\ No newline at end of file',
+    ].join('\n')
+    const result = await invoke({
+      operation: 'phonePatchText',
+      cases: [
+        { text: codex, paths: [a, b] },
+        // An added file is its content under the path, with no hunk.
+        { text: `${a}\n@@ -1 +1 @@\n-x\n+y\n\n${b}\nexport const relay = 1\n\nexport default relay\n\n`, paths: [a, b] },
+        { text: git, paths: [] },
+        { text: `${codex.slice(0, codex.indexOf('+const'))}+const a\n…（内容过长，已截断）`, paths: [a, b] },
+        { text: `${codex}\nApplied the patch.`, paths: [a, b] },
+        // The fake Codex app server's added file (packages/testkit/fixtures/fake-codex-app-server.mjs) through `changesText`.
+        { text: 'notes.txt\n+hello\n', paths: ['notes.txt'] },
+        { text: 'Success. Updated the following files:\nM src/a.ts', paths: ['src/a.ts'] },
+        { text: 'src/a.ts\nhello', paths: [] },
+        { text: '@@ -1 +1 @@\n-x\n+y', paths: [] },
+      ],
+      languages: ['apps/a.ts', 'native/Main.SWIFT', 'Dockerfile', 'LICENSE'],
+    })
+    const first = { path: a, whole: false, lines: ['@@ -1,3 +1,3 @@', ' import x', '-const a = 1', '+const a = 2', ' export {}'] }
+    const second = { path: b, whole: false, lines: ['@@ -10,2 +10,3 @@', ' one', '+two', ' three'] }
+    expect(result.cases).toEqual([
+      { files: [first, second], truncated: false, rest: null },
+      {
+        files: [
+          { path: a, whole: false, lines: ['@@ -1 +1 @@', '-x', '+y'] },
+          { path: b, whole: true, lines: [' export const relay = 1', ' ', ' export default relay'] },
+        ],
+        truncated: false,
+        rest: null,
+      },
+      {
+        files: [
+          {
+            path: 'src/new.ts',
+            whole: false,
+            lines: ['@@ -0,0 +1,2 @@', '+export const a = 1', '+export const b = 2', '\\ No newline at end of file'],
+          },
+        ],
+        truncated: false,
+        rest: null,
+      },
+      {
+        files: [{ path: a, whole: false, lines: ['@@ -1,3 +1,3 @@', ' import x', '-const a = 1', '+const a'] }],
+        truncated: true,
+        rest: null,
+      },
+      { files: [first, second], truncated: false, rest: 'Applied the patch.' },
+      { files: [{ path: 'notes.txt', whole: true, lines: ['+hello'] }], truncated: false, rest: null },
+      null,
+      null,
+      null,
+    ])
+    expect(result.languages).toEqual(['ts', 'swift', 'dockerfile', null])
+  })
   it('draws a team’s returned results from its record: the round’s members, each reply in its own session', async () => {
     const member = (id: string, name: string, extra: Record<string, unknown> = {}) => ({
       itemId: `itm_${id}`,
@@ -5255,6 +7470,69 @@ S4 -->|是\n继续| End["保留\\n"]`
     expect(result.replies).toEqual(['第一轮', '第二轮', '', ''])
     expect(result.words).toEqual(['排队', '正在开始', '运行中', '等你处理', '已完成', '失败', '已停止', '未回报结果', '没有开始'])
   })
+  it('offers automatic team creation only in an eligible current native conversation', async () => {
+    const owner = 'agt_aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
+    const specialist = 'agt_bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'
+    const lead = 'ses_lead'
+    const snapshot = {
+      catalog: { features: { autoTeam: true, singleAgentChat: true }, sessionFolders: true },
+      device: { dataScope: 'all' },
+      agentChats: { [owner]: { state: 'ready', sessionId: lead } },
+      customAgents: [
+        { id: owner, name: '带队', canDispatchCode: true, available: true },
+        { id: specialist, name: '审阅', available: true },
+      ],
+    }
+    const summary = { id: lead, status: 'idle', harnessId: 'standard', mode: 'agent' }
+    const code = { snapshot, detail: { summary }, session: lead }
+    const personal = { ...code, detail: { summary: { ...summary, agent: { customAgentId: owner } } } }
+    const chosen = { snapshot, privateLead: true, owner, chosen: [specialist] }
+    const editGrant = {
+      catalog: { features: { autoTeam: true, autoTeamEdits: true } },
+      device: { scopes: ['run', 'approve:standard'] },
+    }
+    const editCase = { snapshot: editGrant, autoTeam: true, edits: true }
+    const result = await invoke({
+      operation: 'phoneTeamGraph',
+      autoTeamTurns: [
+        code,
+        personal,
+        { ...code, snapshot: { catalog: { features: { teams: true } } } },
+        { ...code, detail: { summary: { ...summary, harnessId: 'codex' } } },
+        { ...code, detail: { summary: { ...summary, mode: 'chat' } } },
+        { ...code, detail: { summary: { ...summary, teamOf: { teamId: 'team' } } } },
+        { ...code, snapshot: { ...snapshot, teams: [{ leadSessionId: lead, state: 'returning' }] } },
+        { ...personal, snapshot: { ...snapshot, customAgents: [{ id: owner }] } },
+        { ...personal, snapshot: { ...snapshot, agentChats: { [owner]: { state: 'ready', sessionId: 'session-other' } } } },
+        { ...personal, snapshot: { ...snapshot, device: { dataScope: 'work' } } },
+        { ...code, detail: { summary, permission: { drift: { at: 'now', observed: 'full' } } } },
+      ],
+      autoTeamSpecialists: [
+        chosen,
+        { ...chosen, chosen: [] },
+        { ...chosen, chosen: [specialist, specialist] },
+        { ...chosen, chosen: [owner] },
+        { ...chosen, privateLead: false },
+        { ...chosen, snapshot: { ...snapshot, device: { dataScope: 'work' } } },
+      ],
+      autoTeamEdits: [
+        editCase,
+        { ...editCase, edits: false },
+        { ...editCase, autoTeam: false },
+        { ...editCase, snapshot: { ...editGrant, device: { scopes: ['run', 'approve:elevated'] } } },
+        { ...editCase, snapshot: { ...editGrant, catalog: { features: { autoTeam: true } } } },
+      ],
+      autoTeamEditRetries: [
+        { ...editGrant, device: { scopes: ['run'] } },
+        { ...editGrant, device: { scopes: ['run'] }, catalog: { features: { autoTeam: true } } },
+      ],
+    })
+    expect(result.autoTeamTurns).toEqual([true, true, false, false, false, false, false, false, false, false, false])
+    expect(result.autoTeamSpecialists).toEqual([[specialist], [], 'refused', 'refused', 'refused', 'refused'])
+    expect(result.autoTeamEdits).toEqual([true, false, 'refused', 'refused', 'refused'])
+    expect(result.autoTeamEditRetries).toEqual([true, false])
+  })
+
   it('places each 团队分工 card after the turn its latest round came from and says where the results are', async () => {
     const team = (id: string, createdAt: string, extra: Record<string, unknown>) => ({
       id: `tem_${id.repeat(22)}`,
@@ -6275,7 +8553,7 @@ S4 -->|是\n继续| End["保留\\n"]`
     })
     // A GIF is listed but not previewed: Quick Look stays with text and PNG/JPEG; a PDF is listed by its type and name;
     // a malformed reference is left out.
-    expect(result.chips).toEqual(['shot.png|true|200 KB|true|image', 'anim.gif|true|1 KB|false|image', 'spec.pdf|false|2 MB|false|pdf'])
+    expect(result.chips).toEqual(['shot.png|true|200 KB|true|image', 'anim.gif|true|1 KB|true|image', 'spec.pdf|false|2 MB|true|pdf'])
     expect(result.image).toEqual({
       sourceMetadata: ['gps', 'make', 'comment'],
       metadata: [],
@@ -6286,6 +8564,36 @@ S4 -->|是\n继续| End["保留\\n"]`
       alphaExt: 'png',
       alphaMetadata: [],
       tooBig: true,
+    })
+    expect(result.video).toEqual({
+      takesVideos: [false, false, false, true],
+      names: ['视频.mov', '视频.mov', 'IMG_0042.mov'],
+      capturedInStage: true,
+      sourceRemoved: true,
+      sourceMetadata: ['gps', 'make', 'model'],
+      metadata: [],
+      containsLeak: false,
+      name: 'IMG_0042.mov',
+      kind: 'file',
+      thumbnail: true,
+      rotationPreserved: true,
+      symlinkRefused: true,
+      cancelledClean: true,
+      oversized: true,
+      corrupt: true,
+      fromFilesMov: true,
+      fromFilesWebm: true,
+    })
+    expect(result.pickerGate).toEqual({
+      cancelDismissesWhenUnready: true,
+      repeatCancelStillDismisses: true,
+      cancelMidPrepCancelsTask: true,
+      lateAfterCancelDropsStaged: true,
+      unreadyDeliveryStillDismissesAndDrops: true,
+      swipeCancelsExport: true,
+      filePickerContinuesAfterSelfDismiss: true,
+      vanishedReportsLostOnce: true,
+      presentationIsolation: [true, false, false],
     })
   })
   it('uploads in bounded chunks and in parts, resumes and aborts by requestId, sends with a message and reads back from the actual Swift workspace', async () => {
@@ -6324,8 +8632,8 @@ S4 -->|是\n继续| End["保留\\n"]`
         plainOffers: true,
         plainTaken: true,
         earlyRefusal: 'attachment-image-unsupported:refused',
-        // A PDF as its own bytes, and text past 256 KB by its path: both declared files, kept as what they are.
-        files: ['file', 'application/pdf', 'text', '300000'],
+        // A PDF, text past 256 KB, and a metadata-stripped QuickTime video: declared files, kept as what they are.
+        files: ['file', 'application/pdf', 'text', '300000', 'file', 'video/quicktime'],
         cancelMid: { stopped: true, afterCancel: 0, partial: true },
         queue: 'accepted',
       })
@@ -6693,10 +9001,11 @@ S4 -->|是\n继续| End["保留\\n"]`
           summary: { mode: 'agent', level: 'L3' },
           permission: {
             modeTiers: {
-              ask: { tier: 'plan', name: 'Ask' },
+              // A mode of its own that Latch selects with a flag keeps its name; one Latch builds from a flag takes the tier's word.
+              ask: { tier: 'plan', name: 'Ask', sets: '--mode ask' },
               plan: { tier: 'plan', name: 'Plan' },
               agent: { tier: 'ask', name: 'Agent' },
-              force: { tier: 'never', name: 'Agent --force' },
+              force: { tier: 'never', sets: '--force' },
             },
           },
           config: [
@@ -7078,16 +9387,26 @@ S4 -->|是\n继续| End["保留\\n"]`
       ['steer', ''],
     ])
     expect(result.controls).toEqual([
-      // The main rows are asking, the model's and never; reading and the rules' go under 更多, a mode with no tier is left out.
+      // Every row under the Harness's own name; the main ones are asking, the model's and never, the rest under 更多.
       {
         kind: 'permission',
         id: 'mode',
-        label: '不再询问',
+        label: 'Bypass',
         amber: true,
-        rows: ['只看不改+', '先问你', '按规则放行+', '由模型判断', '不再询问*'],
+        rows: ['Plan+', 'Default', 'Accept edits+', 'Auto', 'Bypass*', 'Odd+'],
       },
       { kind: 'model', id: 'model', label: 'Small', amber: false, rows: ['Small*', 'Large'] },
       { kind: 'thinking', id: 'effort', label: '高', amber: false, rows: ['高*'] },
+    ])
+    // Once the session says which modes the profile knows: the rest keep their own name, marked 未归类, last, and are
+    // counted as modes that may not ask.
+    expect(result.classifiedModes).toEqual([
+      'Plan||false',
+      'Default|每一步先问你|false',
+      'Accept edits||false',
+      'Auto||false',
+      'Bypass||true',
+      'Odd|未归类|true',
     ])
     expect(result.chatControls).toEqual(['model', 'thinking'])
     expect(result.launchControls).toEqual([
@@ -7107,9 +9426,9 @@ S4 -->|是\n继续| End["保留\\n"]`
         {
           kind: 'permission',
           id: 'mode',
-          label: 'Agent --force',
+          label: '不再询问',
           amber: true,
-          rows: ['Ask+', 'Plan+', 'Agent', 'Agent --force*'],
+          rows: ['Ask+', 'Plan native+', 'Agent native', '不再询问*'],
           source: 'launch',
           note: '启动设置 · 未独立读回',
           noteDetail: '这项设置通过进程启动参数应用；Agent 没有独立报告该参数的有效值。',
@@ -7167,6 +9486,8 @@ S4 -->|是\n继续| End["保留\\n"]`
     ])
     expect(result.fork).toEqual({
       origin: '从「源会话」第 2 轮分叉',
+      // A windowed session counts its turns from the window, so the draft names no turn.
+      windowedOrigin: '从「源会话」分叉',
       harness: 'codex',
       workspace: 'site',
       model: '',
@@ -7198,7 +9519,8 @@ S4 -->|是\n继续| End["保留\\n"]`
             { configId: 'mode', value: 'auto' },
           ],
         },
-        rows: ['', '高', '由模型判断'],
+        // The picked row under the Harness's own name for it, as its own menu titles it.
+        rows: ['', '高', 'Auto'],
       },
       // Another Harness takes the widest row no wider than the source's and says what it could not keep.
       other: {
@@ -7295,6 +9617,117 @@ S4 -->|是\n继续| End["保留\\n"]`
       { allow: '允许', option: 'o1', more: [], hidden: true, places: [] },
       // A place is shown as it is, so a hidden character there counts and is drawn marked.
       { allow: '这个会话都允许这类操作', option: 'o2', more: [], hidden: true, places: ['src/a\\u{200B}.ts'] },
+    ])
+  })
+  it('shows the start choices the Host still holds in the input box controls, as the web does', async () => {
+    const session = {
+      summary: { id: 'ses_1', harnessId: 'codex', mode: 'agent', level: 'L3' },
+      permission: {
+        modeTiers: { 'read-only': { tier: 'plan' }, default: { tier: 'ask' }, auto: { tier: 'model' }, full: { tier: 'never' } },
+      },
+      config: [
+        {
+          id: 'mode',
+          category: 'mode',
+          currentValue: 'default',
+          options: [
+            { value: 'read-only', name: 'Read only' },
+            { value: 'default', name: 'Default' },
+            { value: 'auto', name: 'Auto' },
+            { value: 'full', name: 'Full access' },
+          ],
+        },
+        {
+          id: 'model',
+          category: 'model',
+          currentValue: 'gpt-5.5',
+          options: [
+            { value: 'gpt-5.5', name: 'gpt-5.5' },
+            { value: 'gpt-5.5-mini', name: 'gpt-5.5-mini' },
+          ],
+        },
+        {
+          id: 'effort',
+          category: 'thought_level',
+          currentValue: 'medium',
+          options: [
+            { value: 'low', name: '低' },
+            { value: 'medium', name: '中' },
+            { value: 'high', name: '高' },
+          ],
+        },
+      ],
+    }
+    const held = (startChoices: unknown) => ({ ...session, startChoices })
+    const choice = (configId: unknown, value: unknown, extra: object = {}) => ({ configId, value, ...extra })
+    const malformed = [
+      { model: 'gpt-5.5-mini' },
+      [],
+      Array.from({ length: 33 }, () => choice('model', 'gpt-5.5-mini')),
+      [choice('model', 'gpt-5.5-mini'), 'effort'],
+      [choice('model', 'gpt-5.5-mini'), choice('effort', 3)],
+      [choice('', 'gpt-5.5-mini')],
+      [choice('m'.repeat(129), 'gpt-5.5-mini')],
+      [choice('model', 'x'.repeat(1025))],
+      [choice('model', 'gpt-5.5-mini', { category: 7 })],
+      [choice('model', 'gpt-5.5-mini', { label: 'l'.repeat(513) })],
+    ]
+    const result = await invoke({
+      operation: 'phoneActions',
+      heldConfigs: [
+        session,
+        // A model, thinking and a mode from the profile's ladder, each one the session offers.
+        held([
+          choice('model', 'gpt-5.5-mini', { category: 'model', label: 'gpt-5.5-mini' }),
+          choice('effort', 'high'),
+          choice('~mode', 'auto', { category: 'mode' }),
+        ]),
+        // A value the session does not offer stays as reported; the option's own ID wins over the ladder's.
+        held([choice('model', 'huge'), choice('~mode', 'full'), choice('mode', 'auto')]),
+        // Choices that repeat what the agent reports change nothing.
+        held([choice('model', 'gpt-5.5'), choice('mode', 'default')]),
+        ...malformed.map(held),
+      ],
+      heldWrites: [0, 1].flatMap(at => [
+        choice('model', 'gpt-5.5', { at }),
+        choice('model', 'gpt-5.5-mini', { at }),
+        choice('mode', 'auto', { at }),
+      ]),
+    })
+    const reported = [
+      { kind: 'permission', id: 'mode', label: 'Default', amber: false, rows: ['Read only+', 'Default*', 'Auto', 'Full access'] },
+      { kind: 'model', id: 'model', label: 'gpt-5.5', amber: false, rows: ['gpt-5.5*', 'gpt-5.5-mini'] },
+      { kind: 'thinking', id: 'effort', label: '中', amber: false, rows: ['低', '中*', '高'] },
+    ]
+    const [plain, chosen, partly, same, ...broken] = result.heldControls as unknown[]
+    expect(plain).toEqual(reported)
+    expect(chosen).toEqual([
+      { kind: 'permission', id: 'mode', label: 'Auto', amber: false, rows: ['Read only+', 'Default', 'Auto*', 'Full access'] },
+      { kind: 'model', id: 'model', label: 'gpt-5.5-mini', amber: false, rows: ['gpt-5.5', 'gpt-5.5-mini*'] },
+      { kind: 'thinking', id: 'effort', label: '高', amber: false, rows: ['低', '中', '高*'] },
+    ])
+    expect(partly).toEqual([
+      { kind: 'permission', id: 'mode', label: 'Auto', amber: false, rows: ['Read only+', 'Default', 'Auto*', 'Full access'] },
+      reported[1],
+      reported[2],
+    ])
+    expect(same).toEqual(reported)
+    expect(broken).toEqual(malformed.map(() => reported))
+    const sent = (configId: string, value: string) => ({
+      method: 'POST',
+      path: '/link/api/tasks/ses_1/config',
+      body: { configId, value, requestId: '<id>' },
+      words: '切换结果待确认',
+    })
+    // What is identical is what the controls show: with a model held, choosing the reported one is sent (the Host then
+    // drops the held choice) and choosing the held one stays local. A mode is always sent.
+    expect(result.heldWrites).toEqual([
+      'refused',
+      sent('model', 'gpt-5.5-mini'),
+      sent('mode', 'auto'),
+      sent('model', 'gpt-5.5'),
+      'refused',
+      sent('mode', 'auto'),
     ])
   })
   it('recovers the first native session list and keeps it when an older equal-revision response arrives', async () => {
@@ -7705,6 +10138,203 @@ S4 -->|是\n继续| End["保留\\n"]`
     expect(closed).not.toHaveProperty(secret)
   })
 
+  it('builds a unified PC-parity Kanban board with proposals, items, standalone sessions, priority/reason ordering, 7-day done cap, and window privacy', async () => {
+    const now = '2026-11-20T12:00:00.000Z'
+    const itemTodo = `itm_${'t'.repeat(22)}`
+    const itemAttnLow = `itm_${'l'.repeat(22)}`
+    const itemAttnHigh = `itm_${'h'.repeat(22)}`
+    const itemDoneRecent = `itm_${'r'.repeat(22)}`
+    const itemDoneOld = `itm_${'o'.repeat(22)}`
+    const itemPrivate = `itm_${'p'.repeat(22)}`
+    const proposalTodo = `wpp_${'a'.repeat(22)}`
+    const proposalChange = `wpp_${'b'.repeat(22)}`
+
+    const result = await invoke({
+      operation: 'phoneWorkItems',
+      boardSnapshot: true,
+      now,
+      privateId: itemPrivate,
+      snapshot: {
+        catalog: {
+          features: { workItems: true, workItemTurns: true, workProposals: true },
+          workspaces: [{ id: 'latch', name: 'Latch' }],
+        },
+        tasks: [
+          {
+            id: 'ses-held',
+            title: 'Member session',
+            workspaceId: 'latch',
+            updatedAt: '2026-11-20T11:55:00.000Z',
+            status: 'waiting-approval',
+            board: { group: 'attention', reason: 'approval', card: true },
+          },
+          {
+            id: 'ses-standalone',
+            title: 'Standalone active session',
+            workspaceId: 'latch',
+            updatedAt: '2026-11-20T11:00:00.000Z',
+            status: 'running',
+            priority: 'high',
+            tags: ['看板'],
+            note: '只在窗口显示',
+            board: { group: 'running', card: true },
+          },
+          {
+            id: 'ses-attn-question',
+            title: 'Question session',
+            workspaceId: 'latch',
+            updatedAt: '2026-11-20T11:50:00.000Z',
+            status: 'waiting-approval',
+            priority: 'high',
+            pendingQuestions: 1,
+            board: { group: 'attention', reason: 'question', card: true },
+          },
+          {
+            id: 'ses-archived',
+            title: 'Archived session',
+            workspaceId: 'latch',
+            updatedAt: '2026-11-19T10:00:00.000Z',
+            archived: true,
+          },
+        ],
+        items: [
+          {
+            id: itemTodo,
+            title: 'Unstarted todo',
+            revision: 1,
+            updatedAt: '2026-11-20T11:30:00.000Z',
+            projectId: 'latch',
+            priority: 'high',
+            tags: ['看板'],
+            sessionIds: [],
+            board: { group: 'todo' },
+          },
+          {
+            id: itemAttnLow,
+            title: 'Low priority approval',
+            revision: 1,
+            updatedAt: '2026-11-20T11:59:00.000Z',
+            projectId: 'latch',
+            priority: 'low',
+            sessionIds: [],
+            board: { group: 'attention', reason: 'approval' },
+          },
+          {
+            id: itemAttnHigh,
+            title: 'High priority approval via member',
+            revision: 1,
+            updatedAt: '2026-11-18T00:00:00.000Z',
+            projectId: 'latch',
+            priority: 'high',
+            sessionIds: ['ses-held'],
+            board: { group: 'attention', reason: 'approval' },
+          },
+          {
+            id: itemDoneRecent,
+            title: 'Recent ended',
+            revision: 1,
+            updatedAt: '2026-11-18T12:00:00.000Z',
+            closedAt: '2026-11-18T12:00:00.000Z',
+            sessionIds: [],
+            board: { group: 'done' },
+          },
+          {
+            id: itemDoneOld,
+            title: 'older-ended task',
+            revision: 1,
+            updatedAt: '2026-11-01T12:00:00.000Z',
+            closedAt: '2026-11-01T12:00:00.000Z',
+            sessionIds: [],
+            board: { group: 'done' },
+          },
+          {
+            id: itemPrivate,
+            title: 'Private running item',
+            private: true,
+            revision: 1,
+            updatedAt: '2026-11-20T10:00:00.000Z',
+            sessionIds: [],
+            board: { group: 'running' },
+          },
+        ],
+        workProposals: [
+          {
+            id: proposalTodo,
+            kind: 'todo',
+            from: { sessionId: 'ses-standalone' },
+            revision: 1,
+            updatedAt: '2026-11-20T10:00:00.000Z',
+            entries: [{ index: 0, state: 'pending', title: 'Proposed follow-up', hasPrompt: true, projectId: 'latch', tags: ['看板'] }],
+          },
+          {
+            id: proposalChange,
+            kind: 'change',
+            from: { sessionId: 'ses-standalone' },
+            revision: 1,
+            updatedAt: '2026-11-20T11:10:00.000Z',
+            change: { target: { sessionId: 'ses-standalone' }, state: 'pending', note: '建议备注' },
+          },
+        ],
+      },
+    })
+
+    expect(result).toEqual({
+      todoOrder: [proposalTodo, itemTodo],
+      attentionOrder: [itemAttnHigh, 'ses-attn-question', itemAttnLow],
+      runningOrder: ['ses-standalone', itemPrivate],
+      doneRecent: [itemDoneRecent],
+      hiddenOlderDone: 1,
+      doneAll: [itemDoneRecent, itemDoneOld],
+      searchRevealsOlderDone: [itemDoneOld],
+      tagAndPriority: [itemTodo, 'ses-standalone'],
+      originProposed: [proposalTodo, 'ses-standalone'],
+      hasSessionSuggestion: true,
+      heldSessionExcluded: true,
+      closedHidesProposals: true,
+      closedHidesPrivate: true,
+      closedHidesNotes: true,
+      joinable: ['ses-attn-question', 'ses-standalone'],
+      openItemsForSession: [itemAttnLow, itemTodo, itemPrivate, itemAttnHigh],
+      defaultFocus: 'attention',
+    })
+  })
+
+  it('executes full native Kanban board write lifecycle (create, edit, start + idempotent retry, join/leave, session metadata, delete)', async () => {
+    const host = await startTestHost({ native: { host: '127.0.0.1', port: 0 } })
+    try {
+      const owner = await host.enroll({ listener: 'unix' })
+      const { sessionId: standaloneSession } = await owner.json<{ sessionId: string }>('tasks', {
+        method: 'POST',
+        body: { mode: 'chat', prompt: 'Standalone Code session', requestId: randomUUID() },
+      })
+      await expect
+        .poll(async () => (await owner.json<{ summary: { status: string } }>(`tasks/${standaloneSession}`)).summary.status)
+        .toBe('idle')
+      const { invitation } = await owner.json<{ invitation: { payload: string } }>('native/pairings', { method: 'POST', body: {} })
+
+      expect(
+        await invoke({
+          operation: 'nativeWorkspace',
+          payload: invitation.payload,
+          port: host.host.nativePort,
+          boardLifecycleSession: standaloneSession,
+        }),
+      ).toEqual({
+        createdWithMeta: true,
+        edited: true,
+        startedSession: true,
+        startIdempotent: true,
+        joined: true,
+        left: true,
+        standaloneUpdated: true,
+        deleted: true,
+        sessionPreserved: true,
+      })
+    } finally {
+      await host.close()
+    }
+  }, 30_000)
+
   it('keeps native work-item reads within the window, exact turn, decision and commit', async () => {
     const at = '2026-11-18T12:00:00.000Z'
     const sessionId = 'session-code'
@@ -7964,6 +10594,16 @@ S4 -->|是\n继续| End["保留\\n"]`
             status: 'started',
             returnScope: 'none',
             updatedAt: at('11:00'),
+          },
+          // An Agent's dispatched Code session: the Host returns its result by itself, so the list marks nothing.
+          {
+            id: 'h3',
+            sourceSessionId: 'ses_chat',
+            targetSessionId: 'ses_old',
+            status: 'started',
+            returnScope: 'summary-and-evidence',
+            autoReturn: true,
+            updatedAt: at('10:30'),
           },
         ],
       },
@@ -8471,6 +11111,79 @@ S4 -->|是\n继续| End["保留\\n"]`
       await rm(scratch, { recursive: true, force: true })
     }
   }, 90_000)
+  it('brings delegated Code attention back to the original agent chat and the original approval', async () => {
+    const owner = 'agt_23232323-2323-2323-2323-232323232323'
+    const status = { group: 'attention', reason: 'approval' }
+    const handoff = (targetSessionId: string, sourceSessionId = 'source', updatedAt = '2026-05-05', handoffStatus = 'started') => ({
+      id: [targetSessionId, sourceSessionId, updatedAt].join('-'),
+      sourceSessionId,
+      targetSessionId,
+      status: handoffStatus,
+      updatedAt,
+    })
+    const snapshot = {
+      catalog: { features: { customAgents: true } },
+      customAgents: [{ id: owner, name: '代码审阅' }],
+      generalAgent: { id: 'general', name: '通用' },
+      device: { status: 'active', dataScope: 'all', scopes: ['view'] },
+      tasks: [
+        { id: 'source', agent: { customAgentId: owner } },
+        { id: 'other', generalChat: true },
+        { id: 'approval', title: '核对发布说明', board: status },
+        { id: 'question', board: { group: 'attention', reason: 'question' } },
+        { id: 'archived', board: status, archived: true },
+        { id: 'cancelled', board: status },
+        { id: 'returned', board: status },
+        { id: 'code-source' },
+        { id: 'code-target', board: status },
+        { id: 'agent-target', generalChat: true, board: status },
+      ],
+      approvals: [{ sessionId: 'approval', id: 'apr_original' }],
+      handoffs: [
+        handoff('approval', 'other', '2026-05-03'),
+        handoff('approval', 'source', '2026-05-06'),
+        handoff('approval', 'source', '2026-05-04'),
+        handoff('question', 'other'),
+        handoff('archived'),
+        handoff('cancelled'),
+        handoff('code-target', 'code-source'),
+        handoff('agent-target'),
+        handoff('returned', 'source', '2026-05-05', 'returned'),
+        handoff('hidden'),
+      ],
+    }
+    const after = {
+      ...snapshot,
+      approvals: [],
+      tasks: snapshot.tasks.map(task => (task.id === 'approval' ? { ...task, board: { group: 'running' } } : task)),
+    }
+    const details = [
+      { summary: { id: 'approval' }, approvals: [{ id: 'apr_different' }, { id: 'apr_original' }] },
+      { summary: { id: 'approval' }, approvals: [{ id: 'apr_different' }] },
+      { summary: { id: 'question' }, approvals: [{ id: 'apr_original' }] },
+    ]
+    expect(
+      await invoke({
+        operation: 'phoneAgents',
+        delegatedProbe: true,
+        snapshot,
+        after,
+        details,
+        sourceId: 'source',
+        stopping: ['cancelled'],
+      }),
+    ).toEqual({
+      all: [
+        ['approval', '代码审阅', '查看原请求', 'apr_original'],
+        ['question', '通用', '查看问题', ''],
+      ],
+      source: ['approval'],
+      after: ['question'],
+      closed: [],
+      records: ['apr_original', '', ''],
+    })
+  })
+
   it('derives the tabs, 我的 Agent and 应用 the phone shows, and the memory writes it sends', async () => {
     const at = (minute: number) => `2026-11-01T10:${String(minute).padStart(2, '0')}:00.000Z`
     const review = `agt_${'1'.repeat(8)}-1111-4111-8111-${'1'.repeat(12)}`
@@ -8596,7 +11309,7 @@ S4 -->|是\n继续| End["保留\\n"]`
           enabled: false,
           state: 'paused',
         },
-        { id: 'auto_c', name: '早报', schedule: { kind: 'daily', time: '08:00' }, enabled: false, state: 'off' },
+        { id: 'auto_c', name: '早报', customAgentId: 'general', schedule: { kind: 'daily', time: '08:00' }, enabled: false, state: 'off' },
       ],
       apps: [
         { pluginId: 'release-check', appId: 'main', title: '发布检查', pluginName: '发布检查', status: 'ready' },
@@ -8613,6 +11326,8 @@ S4 -->|是\n继续| End["保留\\n"]`
         { id: 'r', title: '定时的运行', status: 'idle', updatedAt: at(10), agent: { customAgentId: review }, automationId: schedule },
       ],
       agentProposals: { general: { pending: 2, at: at(3) } },
+      pluginTopics: [{ sessionId: 'g', receivedAt: at(7) }],
+      generalAgent: { ...generalSummary, description: '', avatar: { kind: 'face', bracket: 'round', eyes: 'dot', hue: 'ink' } },
     }
     const waiting = { ...snapshot, tasks: [{ id: 'w', status: 'waiting-approval', updatedAt: at(2) }] }
     const mine = (id: string, extra: Record<string, unknown>) => ({ id, updatedAt: at(5), agent: { customAgentId: review }, ...extra })
@@ -8696,6 +11411,7 @@ S4 -->|是\n继续| End["保留\\n"]`
         { ...snapshot, tasks: [{ id: 'aw', status: 'waiting-approval', updatedAt: at(2), agent: { customAgentId: review } }] },
       ],
       unsplit: { ...snapshot, catalog: { ...catalog, features: {} } },
+      withoutGeneral: { ...snapshot, generalAgent: undefined },
     })
     expect(result.tabs).toEqual([
       ['Code', '设置'],
@@ -8736,21 +11452,15 @@ S4 -->|是\n继续| End["保留\\n"]`
       ['ready', 'closed'],
       ['ready', 'closed'],
     ])
+    // A kept 通用 starts from its own record, like any Agent: its Harness, never the Code defaults or a built-in one.
     expect(result.generalDefaults).toEqual([
       {
         harness: 'standard',
         block: '',
-        fields: {
-          prompt: '你好',
-          customAgentId: 'general',
-          harnessId: 'standard',
-          mode: 'agent',
-          workspaceId: 'default',
-          model: { providerId: 'svc', model: 'm1' },
-        },
+        fields: { prompt: '你好', customAgentId: 'general', harnessId: 'standard', mode: 'agent', workspaceId: 'default' },
       },
-      { harness: 'standard', block: 'Latch 内置暂不可用', fields: null },
-      { harness: 'standard', block: 'Latch 内置暂不可用', fields: null },
+      { harness: '', block: '先选 Harness', fields: null },
+      { harness: '', block: '先选 Harness', fields: null },
     ])
     expect(result.destinations).toEqual([
       { route: ['local'], canStart: true },
@@ -8761,18 +11471,6 @@ S4 -->|是\n继续| End["保留\\n"]`
     ])
     expect(result.matchedAgents).toEqual([daily, '', ''])
     expect(result.entries).toEqual([
-      {
-        id: 'general',
-        name: '通用',
-        general: true,
-        duty: '未指定 Agent 时使用',
-        runs: '内置 · 每个会话自己选 Harness',
-        place: null,
-        available: true,
-        reason: null,
-        avatar: ['round', 'dot', 'neutral'],
-        face: 'idle',
-      },
       {
         id: review,
         name: '代码审阅',
@@ -8808,6 +11506,20 @@ S4 -->|是\n继续| End["保留\\n"]`
         reason: '没有安装。',
         avatar: ['round', 'dot', 'neutral'],
         face: 'resting',
+      },
+      // 通用 as the Host kept it, last as the web lists it: an ordinary Agent with no description of its own, on Latch with
+      // no model chosen.
+      {
+        id: 'general',
+        name: '通用',
+        general: true,
+        duty: '',
+        runs: 'Latch · 默认模型',
+        place: null,
+        available: true,
+        reason: null,
+        avatar: ['round', 'dot', 'ink'],
+        face: 'idle',
       },
     ])
     // The face from the Agent's own sessions: 等你处理, 运行中, 休息, then a failure of its latest unarchived session.
@@ -8847,19 +11559,19 @@ S4 -->|是\n继续| End["保留\\n"]`
     ])
     expect(result.topicWords).toEqual(['', '', '', '', '', '运行中', ''])
     expect(result.placeholder).toBe('给 代码审阅 发消息…')
-    expect(result.generalChoice).toEqual(['standard', '', 'm1'])
-    expect(result.generalFields).toEqual([
-      {
-        prompt: '你好',
-        customAgentId: 'general',
-        harnessId: 'standard',
-        mode: 'agent',
-        workspaceId: 'default',
-        model: { providerId: 'svc', model: 'm1' },
-      },
-      null,
-    ])
-    expect(result.generalBlockers).toEqual(['', 'Latch 内置暂不可用', 'Mac 不在线，恢复后再发'])
+    expect(result.generalChoice).toEqual(['standard', 'default', ''])
+    // A stale pick moves 通用 to no other Harness or project.
+    const generalStart = {
+      prompt: '你好',
+      customAgentId: 'general',
+      harnessId: 'standard',
+      mode: 'agent',
+      workspaceId: 'default',
+      model: { providerId: 'svc', model: 'm1' },
+    }
+    expect(result.generalFields).toEqual([generalStart, generalStart])
+    expect(result.generalBlockers).toEqual(['', '先选 Harness', 'Mac 不在线，恢复后再发'])
+    expect(result.withoutGeneral).toEqual({ record: true, entries: [review, daily, docs], fields: true, owner: '已删除的 Agent' })
     expect(result.kits).toEqual(['2 个技能 · 全部插件', '全部已启用的技能 · 全部插件', '全部已启用的技能 · 全部插件'])
     expect(result.owners).toEqual(['代码审阅', '代码审阅', '代码审阅', '', '已删除的 Agent', '通用', '代码审阅'])
     // Outside a window nothing of an Agent shows, and closing one takes the lists and proposal counts out of memory.
@@ -9266,7 +11978,8 @@ S4 -->|是\n继续| End["保留\\n"]`
         projectId: 'app',
       },
     })
-    expect((creates[1] as { body: Record<string, unknown> }).body).not.toHaveProperty('customAgentId')
+    // Every schedule names its Agent, 通用 included.
+    expect((creates[1] as { body: Record<string, unknown> }).body).toMatchObject({ customAgentId: 'general' })
     expect((creates[1] as { body: Record<string, unknown> }).body).not.toHaveProperty('projectId')
     expect(creates[2]).toBe('refused')
     expect(creates[3]).toMatchObject({ body: { enabled: false, customAgentId: owner } })
@@ -9278,7 +11991,7 @@ S4 -->|是\n继续| End["保留\\n"]`
       ['定时', '早间精选', '运行中', 'running', 'session:run1'],
       ['记忆 −1', '', '', 'neutral', 'memory'],
       ['提议定时', '', '等你决定', 'warn', 'session:t1'],
-      ['新话题', '未命名会话', '', 'neutral', 'session:t1'],
+      ['新话题', '未命名聊天', '', 'neutral', 'session:t1'],
       ['定时', '周报', '错过', 'warn', ''],
     ])
     expect(result.buckets).toEqual([
@@ -9297,7 +12010,7 @@ S4 -->|是\n继续| End["保留\\n"]`
         ],
         3,
       ],
-      ['未命名会话', false, [], 0],
+      ['未命名聊天', false, [], 0],
     ])
     expect(result.paths).toEqual([
       `/link/api/custom-agents/${owner}/activity`,
@@ -9530,12 +12243,23 @@ S4 -->|是\n继续| End["保留\\n"]`
         scanned: 5,
         truncated: true,
       },
+      moreLists: [
+        { rows: [], truncated: true },
+        { rows: [], withheld: 2 },
+        {
+          rows: Array.from({ length: 50 }, (_, i) => ({ handle: `hh_${i.toString(16).padStart(32, '0')}` })),
+          matched: 51,
+          truncated: true,
+        },
+        { rows: [{ handle: handle('a') }], matched: 1, withheld: 0 },
+      ],
       preview: {
         previewId: `hp_${'c'.repeat(32)}`,
         title: 'Web build',
         model: 'gpt-5.5',
         turns: 2,
         truncated: false,
+        useUnknown: true,
         messages: [
           { role: 'user', text: 'Fix it' },
           { role: 'tool', text: 'Run printenv', outputHidden: true, status: 'completed' },
@@ -9565,6 +12289,14 @@ S4 -->|是\n继续| End["保留\\n"]`
     expect(result.folders).toEqual(['web/', 'app'])
     expect(result.imported).toEqual(['', 'task-1'])
     expect(result.others).toEqual(['', '另有 2 个在项目的其他文件夹里 · 尚未支持'])
+    expect(result.summaries).toEqual([
+      ['最近读取的 Codex 会话中没有匹配项', '只读取了部分会话，可能还有更早的记录'],
+      ['主文件夹里没有可接入的 Codex 会话', '另有 2 个带额外目录授权的会话未列出'],
+      ['本次找到 51 个会话，只显示最近 50 个', '只读取了部分会话，可能还有更早的记录'],
+      [],
+    ])
+    expect(result.useUnknown).toBe(true)
+    expect(result.confirmed).toEqual([true, false, false])
     expect(result.preview).toEqual(['gpt-5.5 · 2 轮', ['Fix it', '完成 · 输出已隐藏', '失败 · 输出已隐藏', 'Done …'], false, true])
     expect(result.previewFailures).toEqual(['busy', 'expired', 'failed 不行'])
     expect(result.reads).toEqual([
@@ -9588,7 +12320,7 @@ S4 -->|是\n继续| End["保留\\n"]`
     expect(writes.slice(2)).toEqual(['refused', 'refused', 'refused'])
     expect(result.attempt).toEqual([true, true, true])
     // A retry refused for a closed preview (nothing came in) or a deleted session (it came in, then went) is settled.
-    expect(result.answered).toEqual([true, false, false, true, true, false, true])
+    expect(result.answered).toEqual([true, false, false, true, true, false, true, false])
     expect(result.outcomes).toEqual(['open task-9', 'busy', 'expired', 'failed Pi 当前不可用', 'not done', 'deleted since'])
     expect(result.receiptPath).toEqual([true, true])
     const other = `hp_${'f6'.repeat(16)}`
@@ -9694,4 +12426,129 @@ S4 -->|是\n继续| End["保留\\n"]`
     for (const hex of ['ffffffffffffffff', '0020000000000000', '000000000000000100'])
       await expect(invoke({ operation: 'reader', hex, size: 8 })).rejects.toThrow('rejected')
   })
+
+  it('holds Swift property invariants across shell tokens, ANSI stripping, earlier-message stitching, Plan Mode, and delta projection', async () => {
+    expect(await invoke({ operation: 'phoneProjection', invariantsProperty: true })).toEqual({
+      ok: true,
+      shellChecked: 200,
+      ansiChecked: 200,
+      carriedChecked: 100,
+      deltasChecked: 40,
+      bodyOnlyChecked: 12,
+    })
+  })
+
+  it('verifies Node-to-Swift Brotli/Gzip decompression, bomb caps, unrolled RelayWire masking, and O(N) transport parsers', async () => {
+    const payloads = [
+      Buffer.from(JSON.stringify({ ok: true, msg: '你好 Latch 🚀' }), 'utf8'),
+      Buffer.from(JSON.stringify({ tasks: Array.from({ length: 120 }, (_, i) => ({ id: `t${i}`, title: `会话 ${i}` })) }), 'utf8'),
+      Buffer.from('x'.repeat(24_576), 'utf8'),
+    ]
+    const samples = payloads.flatMap(expected => [
+      { encoding: 'br', compressed: brotliCompressSync(expected).toString('base64'), expected: expected.toString('base64') },
+      { encoding: 'gzip', compressed: gzipSync(expected).toString('base64'), expected: expected.toString('base64') },
+    ])
+    const bombRaw = Buffer.alloc(1_048_576, 0x41)
+    const bombs = [
+      { encoding: 'br', compressed: brotliCompressSync(bombRaw).toString('base64'), maximum: 65_536 },
+      { encoding: 'gzip', compressed: gzipSync(bombRaw).toString('base64'), maximum: 65_536 },
+    ]
+    expect(
+      await invoke({
+        operation: 'phoneProjection',
+        transportCompression: {
+          samples,
+          bombs,
+          validGzip: gzipSync(payloads[1]!).toString('base64'),
+        },
+      }),
+    ).toEqual({
+      ok: true,
+      samplesChecked: 6,
+      bombsRejected: 2,
+      corruptRejected: 7,
+      maskChecked: 15,
+      framesDecoded: 40,
+      eventsParsed: 80,
+    })
+  })
+
+  it('encrypts iOS vault asset cache entries, enforces live BodyLease, and wipes on purge', async () => {
+    const host = await startTestHost({ native: { host: '127.0.0.1', port: 0 } })
+    try {
+      const owner = await host.enroll({ listener: 'unix' })
+      const { invitation } = await owner.json<{ invitation: { payload: string } }>('native/pairings', { method: 'POST', body: {} })
+      const output = await invoke(
+        {
+          operation: 'nativeWorkspace',
+          payload: invitation.payload,
+          port: host.host.nativePort,
+          vaultAssetCheck: true,
+        },
+        30_000,
+      )
+      expect(output).toEqual({
+        roundTrip: true,
+        leakedPlaintext: false,
+        metadataIntact: true,
+        readRefused: true,
+        writeRefused: true,
+        lockedRefused: true,
+      })
+    } finally {
+      await host.close()
+    }
+  }, 45_000)
+
+  it('revalidates unchanged iOS session details via conditional 304, prefetches without cursor mutation, and reuses settled turns', async () => {
+    const host = await startTestHost({ native: { host: '127.0.0.1', port: 0 } })
+    try {
+      const owner = await host.enroll({ listener: 'unix' })
+      const created = await owner.json<{ sessionId: string }>('tasks', {
+        method: 'POST',
+        body: {
+          requestId: randomUUID(),
+          prompt: 'Conditional ETag test message',
+          harnessId: 'standard',
+          mode: 'agent',
+          workspaceId: 'default',
+        },
+      })
+      const sessionId = created.sessionId
+      // Wait briefly for demo/standard reply to settle so content is stable.
+      for (let i = 0; i < 40; i++) {
+        const detail = await owner.json<TaskDetail>(`tasks/${sessionId}`)
+        if (detail.summary.status === 'idle') break
+        await new Promise(resolve => setTimeout(resolve, 50))
+      }
+      const { invitation } = await owner.json<{ invitation: { payload: string } }>('native/pairings', { method: 'POST', body: {} })
+      nativeDetailChecks.length = 0
+      const output = await invoke(
+        {
+          operation: 'nativeWorkspace',
+          payload: invitation.payload,
+          port: host.host.nativePort,
+          conditionalDetailSession: sessionId,
+        },
+        30_000,
+      )
+      expect(output).toEqual({
+        prefetched: true,
+        cachedAfterPrefetch: true,
+        cursorsUntouchedByPrefetch: true,
+        sameMessageCount: true,
+        turnsReused: true,
+        chipHashPrefix: '0123456789abcdef0123456789abcdef',
+        vaultAssetCapacityOk: true,
+      })
+      const readerReads = nativeDetailChecks.filter(entry => entry.path === `/link/api/tasks/${sessionId}`)
+      expect(readerReads).toEqual([
+        { path: `/link/api/tasks/${sessionId}`, hadIfNoneMatch: false, status: 200 },
+        { path: `/link/api/tasks/${sessionId}`, hadIfNoneMatch: true, status: 304 },
+        { path: `/link/api/tasks/${sessionId}`, hadIfNoneMatch: true, status: 304 },
+      ])
+    } finally {
+      await host.close()
+    }
+  }, 45_000)
 })

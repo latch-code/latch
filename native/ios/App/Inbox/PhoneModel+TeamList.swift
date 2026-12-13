@@ -51,9 +51,10 @@ extension PhoneModel {
             if current() { teamListRetry = hasContentWindow && privateSnapshot.confirmed ? nil : transport }
         } catch {
             guard current(), !(error is CancellationError) else { return }
-            // A declined prompt or failed read retries only when the person chooses the list's control.
+            if wentAway(error) { return }
+            // A declined prompt or non-network failure retries only when the person chooses the list's control.
             teamListRetry = transport
-            if (error as? NativeFailure) != .declined, !wentAway(error) { report(error) }
+            if (error as? NativeFailure) != .declined { report(error) }
         }
     }
 }

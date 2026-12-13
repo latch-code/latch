@@ -7,25 +7,83 @@ import SwiftUI
     @Published var listFailure: String?
     @Published var denied = false
     @Published var current: String? {
-        didSet { if oldValue != current { lines = nil; fileFailure = nil; fileAsked += 1 } }
+        didSet {
+            if oldValue != current {
+                fileFailure = nil
+                fileAsked += 1
+                if let current {
+                    let entryKey = cacheKey(for: current)
+                    if let cached = fileCache[entryKey] {
+                        lines = cached.lines
+                        fileDetail = cached.detail
+                        displayedFileKey = current
+                        loadingFile = false
+                    } else {
+                        // Never leave File A's diff lines visible under File B's filename header.
+                        lines = nil
+                        fileDetail = nil
+                        displayedFileKey = nil
+                        loadingFile = true
+                    }
+                } else {
+                    lines = nil
+                    fileDetail = nil
+                    displayedFileKey = nil
+                    loadingFile = false
+                }
+            }
+        }
     }
     @Published var lines: [PhoneReviewLine]?
+    @Published var fileDetail: NativeJSON?
+    @Published var displayedFileKey: String?
     @Published var fileFailure: String?
+    @Published var loadingFile = false
+    @Published var loadingScope = false
     @Published var notes: [PhoneReviewNote]?
     @Published var noteList = NativeJSON.null
     @Published var notesFailure: String?
     @Published var error: String?
     private var asked = 0, fileAsked = 0, notesAsked = 0
     private var displayedScope: PhoneReviewScope?
+    /** Window-scoped LRU cache of parsed file diffs so Prev/Next navigation and prefetches render in 0 ms. */
+    private var fileCache: [String: (detail: NativeJSON, lines: [PhoneReviewLine])] = [:]
+    private var fileCacheOrder: [String] = []
+    private var prefetchTask: Task<Void, Never>?
     var files: [NativeJSON] { list.map(PhoneReview.files) ?? [] }
     static func key(_ file: NativeJSON) -> String { (file["root"].string ?? "") + "\n" + (file["path"].string ?? "") }
 
-    func load(_ model: PhoneModel, target: PhoneReviewTarget) async {
+    private func cacheKey(for fileKey: String, scope: PhoneReviewScope? = nil, turnId: String? = nil) -> String {
+        let activeScope = (scope ?? displayedScope)?.rawValue ?? ""
+        let turn = turnId ?? list?["turnId"].string ?? ""
+        return "\(activeScope)|\(turn)|\(fileKey)"
+    }
+
+    private func rememberFile(_ key: String, detail: NativeJSON, lines: [PhoneReviewLine]) {
+        fileCache[key] = (detail, lines)
+        fileCacheOrder.removeAll { $0 == key }
+        fileCacheOrder.append(key)
+        while fileCacheOrder.count > 24 {
+            fileCache.removeValue(forKey: fileCacheOrder.removeFirst())
+        }
+    }
+
+    func clearCache() {
+        prefetchTask?.cancel(); prefetchTask = nil
+        fileCache.removeAll(); fileCacheOrder.removeAll()
+        fileDetail = nil; displayedFileKey = nil
+    }
+
+    func load(_ model: PhoneModel, target: PhoneReviewTarget, force: Bool = false) async {
         asked += 1; let mine = asked
-        if displayedScope != target.scope {
-            list = nil; lines = nil; current = nil; listFailure = nil
+        let scopeChanged = displayedScope != target.scope
+        if scopeChanged {
+            listFailure = nil
+            loadingScope = list != nil
             displayedScope = target.scope
         }
+        // Keep `fileCache` and currently displayed `lines` alive during SWR pull-to-refresh (`force == true`)
+        // so the diff never collapses into a blank loading state while revalidating!
         do {
             let value = try await model.reviewRead(try PhoneReview.listPath(target.sessionId, scope: target.scope, turnId: target.turnId),
                 work: target.work)
@@ -33,15 +91,22 @@ import SwiftUI
             if let turn = target.turnId, !turn.utf8.elementsEqual((value["turnId"].string ?? "").utf8) {
                 throw PhoneWorkReadFailure.versionChanged
             }
+            var selectedChanged = false
             guard model.publishReview(target.work, {
-                list = value; listFailure = nil; denied = false
+                let previousCurrent = current
+                list = value; listFailure = nil; denied = false; loadingScope = false
                 let files = PhoneReview.files(value)
                 if let wanted = target.file, let found = files.first(where: { $0["path"].string == wanted }) { current = Self.key(found) }
                 else if !files.contains(where: { Self.key($0) == current }) { current = files.first.map(Self.key) }
+                selectedChanged = current != previousCurrent
             }) else { return }
-            await readFile(model, target: target)
+            // Fetch directly when `current` stayed unchanged, or immediately on initial open so we save an extra SwiftUI turn.
+            if !selectedChanged || lines == nil {
+                await readFile(model, target: target, force: force)
+            }
         } catch {
             guard mine == asked, !Task.isCancelled, !(error is CancellationError) else { return }
+            loadingScope = false
             if (error as? PhoneWorkReadFailure) == .versionChanged {
                 list = nil; current = nil; listFailure = "这轮没有可读取的改动记录"
                 return
@@ -51,22 +116,84 @@ import SwiftUI
             else { listFailure = "没有刷新成功 · 这是上次的列表" }
         }
     }
-    func readFile(_ model: PhoneModel, target: PhoneReviewTarget) async {
+
+    private func fetchDiff(_ model: PhoneModel, target: PhoneReviewTarget, turnId: String?, root: String, path: String) async throws -> NativeJSON {
+        do {
+            return try await model.reviewRead(
+                try PhoneReview.filePath(target.sessionId, scope: target.scope, turnId: turnId, root: root, path: path),
+                work: target.work)
+        } catch let failure as NativeFailure where failure == .invalidRecord {
+            // Very large files (>1 MiB decompressed) fall back automatically to focused 8-line hunk context instead of failing.
+            return try await model.reviewRead(
+                try PhoneReview.filePath(target.sessionId, scope: target.scope, turnId: turnId, root: root, path: path, context: 8),
+                work: target.work)
+        }
+    }
+
+    func readFile(_ model: PhoneModel, target: PhoneReviewTarget, force: Bool = false) async {
         fileAsked += 1; let mine = fileAsked
         guard let file = files.first(where: { Self.key($0) == current }), !PhoneReview.contentHidden(file), let root = file["root"].string,
-              let path = file["path"].string else { lines = nil; fileFailure = nil; return }
+              let path = file["path"].string else {
+            lines = nil; fileDetail = nil; fileFailure = nil; loadingFile = false
+            return
+        }
+        let key = Self.key(file)
+        let turnId = list?["turnId"].string
+        let entryKey = cacheKey(for: key, scope: target.scope, turnId: turnId)
+        if !force, let cached = fileCache[entryKey] {
+            lines = cached.lines; fileDetail = cached.detail; displayedFileKey = key; fileFailure = nil; loadingFile = false
+            schedulePrefetchNeighbors(model, target: target, aroundKey: key, turnId: turnId)
+            return
+        }
+        if displayedFileKey != key {
+            lines = nil
+            fileDetail = nil
+        }
+        loadingFile = true
         do {
-            let key = Self.key(file)
-            let value = try await model.reviewRead(try PhoneReview.filePath(target.sessionId, scope: target.scope, turnId: list?["turnId"].string, root: root, path: path),
-                work: target.work)
+            let value = try await fetchDiff(model, target: target, turnId: turnId, root: root, path: path)
             guard mine == fileAsked, key == current, !Task.isCancelled else { return }
             let next = PhoneReview.lines(value)
-            model.publishReview(target.work) { lines = next; fileFailure = nil }
+            model.publishReview(target.work) {
+                rememberFile(entryKey, detail: value, lines: next)
+                lines = next; fileDetail = value; displayedFileKey = key; fileFailure = nil; loadingFile = false
+            }
+            schedulePrefetchNeighbors(model, target: target, aroundKey: key, turnId: turnId)
         } catch {
             guard mine == fileAsked, !Task.isCancelled, !(error is CancellationError) else { return }
-            lines = nil
-            // A whole file past one response never arrives here: the Mac shows it.
-            fileFailure = (error as? NativeFailure) == .invalidRecord ? "文件太大，到 Mac 上看" : "读不到这个文件"
+            loadingFile = false
+            if lines == nil || fileDetail == nil {
+                lines = nil; displayedFileKey = nil
+                fileFailure = (error as? NativeFailure) == .invalidRecord ? "文件太大，到 Mac 上看" : "读不到这个文件"
+            }
+        }
+    }
+
+    private func schedulePrefetchNeighbors(_ model: PhoneModel, target: PhoneReviewTarget, aroundKey: String, turnId: String?) {
+        prefetchTask?.cancel()
+        guard let idx = files.firstIndex(where: { Self.key($0) == aroundKey }) else { return }
+        let neighborIndices = [idx + 1, idx - 1].filter { files.indices.contains($0) }
+        let candidates: [(entryKey: String, root: String, path: String)] = neighborIndices.compactMap { neighborIdx in
+            let candidate = files[neighborIdx]
+            guard !PhoneReview.contentHidden(candidate),
+                  let root = candidate["root"].string,
+                  let path = candidate["path"].string else { return nil }
+            let key = Self.key(candidate)
+            let entryKey = cacheKey(for: key, scope: target.scope, turnId: turnId)
+            guard fileCache[entryKey] == nil else { return nil }
+            return (entryKey, root, path)
+        }
+        guard !candidates.isEmpty else { return }
+        prefetchTask = Task(priority: .utility) { [weak self, weak model] in
+            try? await Task.sleep(for: .milliseconds(120))
+            for item in candidates {
+                guard !Task.isCancelled, let self, let model, model.connected, model.hasContentWindow else { return }
+                if self.fileCache[item.entryKey] != nil { continue }
+                guard let value = try? await self.fetchDiff(model, target: target, turnId: turnId, root: item.root, path: item.path),
+                      !Task.isCancelled else { continue }
+                let parsed = PhoneReview.lines(value)
+                self.rememberFile(item.entryKey, detail: value, lines: parsed)
+            }
         }
     }
     func loadNotes(_ model: PhoneModel, sessionId: String, work: PhoneWorkReadStamp? = nil) async {
@@ -102,6 +229,7 @@ struct ReviewReturnButton: View {
 /** The phone's review of a session, pushed from a row's 「复核 N 处改动」: one file at a time, line notes, and 提交 over it. */
 struct ReviewView: View {
     @EnvironmentObject private var model: PhoneModel
+    @Environment(\.codeSideQuestions) private var side
     @StateObject private var store = ReviewStore()
     @State var target: PhoneReviewTarget
     var returnLabel: String?
@@ -117,8 +245,9 @@ struct ReviewView: View {
     @State private var wideToolbar = false
     @Environment(\.dynamicTypeSize) private var textSize
     private var summary: NativeJSON { model.summary(of: target.sessionId) }
+    private var filesPermitted: Bool { model.hasScope("view") && PhoneWorkItems.canReadFiles(model.snapshot) }
     private var canRead: Bool {
-        guard model.hasScope("view"), PhoneWorkItems.canReadFiles(model.snapshot) else { return false }
+        guard filesPermitted else { return false }
         guard target.taskReview else { return true }
         guard let itemId = model.workItemId, let work = target.work, model.workStamp(itemId) == work else { return false }
         return model.workDestinationAllowed(.review(session: target.sessionId, turn: target.turnId), itemId: itemId)
@@ -166,7 +295,9 @@ struct ReviewView: View {
         .safeAreaInset(edge: .bottom, spacing: 0) { if !target.taskReview || canRead { foot } }
         .navigationDestination(isPresented: $delivering) {
             DeliveryView(sessionId: target.sessionId, returnLabel: returnLabel ?? "会话", leaveReview: leaveReview) { path in
-                target.file = path; target.scope = .uncommitted; delivering = false; Task { await store.load(model, target: target) }
+                let sameScope = target.scope == .uncommitted
+                target.file = path; target.scope = .uncommitted; delivering = false
+                if sameScope { Task { await store.load(model, target: target) } }
             }
         }
         .sheet(isPresented: Binding(get: { writing && selection != nil && canRead }, set: { if !$0 { writing = false } })) {
@@ -188,26 +319,52 @@ struct ReviewView: View {
         .task(id: target.scope) {
             selection = nil; expanded = []; await store.load(model, target: target)
             #if LATCH_SCREENS
-            if model.staged { try? await Task.sleep(for: .milliseconds(300)); selection = ScreensStage.reviewSelection; delivering = ScreensStage.delivering }
+            if model.staged {
+                try? await Task.sleep(for: .milliseconds(300))
+                selection = ScreensStage.reviewSelection; delivering = ScreensStage.delivering
+            }
             #endif
         }
+        #if LATCH_SCREENS
+        .task(id: canSelectForQuestion && selection != nil) {
+            if model.staged, ScreensStage.scene == "code-side-question-diff-inline", let side, let anchor = selectedQuestionAnchor {
+                side.ask(anchor, nil)
+            }
+        }
+        #endif
         .task(id: revision) { await store.loadNotes(model, sessionId: target.sessionId, work: target.work) }
+        .task(id: running && model.connected && canRead) {
+            #if LATCH_SCREENS
+            if model.staged { return }
+            #endif
+            guard running, model.connected, canRead else { return }
+            while !Task.isCancelled, running, model.connected, canRead {
+                do { try await Task.sleep(for: .seconds(8)) } catch { return }
+                guard !Task.isCancelled, running, model.connected, canRead else { return }
+                await store.load(model, target: target, force: true)
+            }
+        }
         .onChange(of: running) { _, isRunning in
             if !isRunning {
                 Task {
-                    await store.load(model, target: target)
+                    await store.load(model, target: target, force: true)
                     await store.loadNotes(model, sessionId: target.sessionId, work: target.work)
                 }
             }
         }
-        .onChange(of: store.current) { _, _ in selection = nil; expanded = []; Task { await store.readFile(model, target: target) } }
+        .onChange(of: store.current) { _, next in
+            selection = nil; expanded = []
+            if next != nil, store.displayedFileKey != next {
+                Task { await store.readFile(model, target: target) }
+            }
+        }
         .onAppear {
             model.markSeen(target.sessionId)
             #if LATCH_SCREENS
             #endif
         }
         .onChange(of: model.summary(of: target.sessionId)["updatedAt"].string) { _, _ in model.markSeen(target.sessionId) }
-        .onChange(of: model.privateSnapshot.epoch) { _, _ in showFiles = false; writing = false; noteText = ""; selection = nil }
+        .onChange(of: model.privateSnapshot.epoch) { _, _ in showFiles = false; writing = false; noteText = ""; selection = nil; store.clearCache() }
     }
 
     private func reviewLayout(fileColumn: CGFloat?) -> some View {
@@ -231,7 +388,7 @@ struct ReviewView: View {
                             content.padding(.horizontal, 12).padding(.bottom, 16)
                         }
                     }.background(PhoneTheme.canvas)
-                        .refreshable { await store.load(model, target: target) }
+                        .refreshable { await store.load(model, target: target, force: true) }
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
@@ -330,35 +487,30 @@ struct ReviewView: View {
     }
 
     @ViewBuilder private var content: some View {
-        if !canRead || store.denied {
-            VStack(spacing: 10) {
-                Image(systemName: "lock").font(.system(size: 20)).foregroundStyle(PhoneTheme.muted)
-                Text("这台设备看不到会话文件夹里的文件").font(PhoneTheme.body).foregroundStyle(PhoneTheme.ink)
-                Text("在 \(model.selectedHost?.name ?? "Mac") 上开启「可以看项目文件」").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
-            }.frame(maxWidth: .infinity).padding(.top, 64)
+        if !filesPermitted || store.denied {
+            PhoneStateView(title: "这台设备看不到会话文件夹里的文件", detail: "在 \(model.currentComputerName) 上开启「可以看项目文件」",
+                symbol: "lock", fill: false).padding(.top, 16)
+        } else if !canRead {
+            PhoneStateView.loading("正在同步改动", fill: false).padding(.top, 16)
         } else if let failure = store.listFailure, store.list == nil {
-            VStack(spacing: 10) {
-                Text("读不到改动").font(PhoneTheme.body)
-                Text(failure).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
-                Button("重试") { Task { await store.load(model, target: target) } }.buttonStyle(PhoneActionStyle(.secondary))
-            }.frame(maxWidth: .infinity).padding(.top, 64)
+            PhoneStateView(title: "读不到改动", detail: failure, action: ("重试", { Task { await store.load(model, target: target, force: true) } }), fill: false)
+                .padding(.top, 16)
         } else if let list = store.list {
             LazyVStack(alignment: .leading, spacing: 8) {
                 if list["running"].bool { Label("运行中 · 下拉刷新", systemImage: "circle.dotted").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
                 if list["partial"].bool { Label(PhoneReview.partialWords, systemImage: "exclamationmark.triangle").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber) }
                 if let failure = store.listFailure { Label(failure, systemImage: "exclamationmark.circle").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
                 if let empty = PhoneReview.empty(list), store.files.isEmpty || empty.title.hasPrefix("这个文件夹") {
-                    VStack(spacing: 6) {
-                        Text(empty.title).font(PhoneTheme.body).foregroundStyle(PhoneTheme.ink2)
-                        if let detail = empty.detail { Text(detail).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
-                    }.frame(maxWidth: .infinity).padding(.top, 48)
+                    PhoneStateView(title: empty.title, detail: empty.detail, symbol: "doc.text.magnifyingglass", fill: false)
                 } else if let file {
                     if PhoneReview.contentHidden(file) {
-                        Text(PhoneReview.fileNote(file) ?? "没有可以显示的内容").font(PhoneTheme.body).foregroundStyle(PhoneTheme.muted).frame(maxWidth: .infinity).padding(.top, 48)
-                    } else if let failure = store.fileFailure {
-                        Text(failure).font(PhoneTheme.body).foregroundStyle(PhoneTheme.muted).frame(maxWidth: .infinity).padding(.top, 48)
-                    } else if let lines = store.lines { diff(lines) }
-                    else { ProgressView().controlSize(.small).frame(maxWidth: .infinity).padding(.top, 48) }
+                        PhoneStateView(title: PhoneReview.fileNote(file) ?? "没有可以显示的内容", symbol: "eye.slash", fill: false)
+                    } else if let failure = store.fileFailure, store.lines == nil {
+                        PhoneStateView(title: failure, symbol: "exclamationmark.triangle", fill: false, tone: .failure)
+                    } else if let lines = store.lines, store.displayedFileKey == store.current {
+                        diff(lines).opacity(store.loadingFile ? 0.65 : 1)
+                    } else { PhoneStateView.loading("正在读取差异", fill: false) }
+                    sideQuestionCards(file)
                 }
                 let apart = notes.filter { note in !store.files.contains { note.same(root: $0["root"].string ?? "", path: $0["path"].string ?? "") } }
                 if !apart.isEmpty {
@@ -366,8 +518,43 @@ struct ReviewView: View {
                     ForEach(apart) { NoteCard(note: $0, where: $0.path, quote: true, sessionId: target.sessionId, canWrite: canWrite, write: write) }
                 }
                 if let failure = store.notesFailure, store.notes == nil { Label("读不到反馈 · " + failure, systemImage: "exclamationmark.circle").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
-            }.padding(.top, 8)
-        } else { ProgressView().controlSize(.small).frame(maxWidth: .infinity).padding(.top, 64) }
+            }
+            .opacity(store.loadingScope ? 0.55 : 1)
+            .padding(.top, 8)
+        } else { PhoneStateView.loading("正在读取改动", fill: false).padding(.top, 16) }
+    }
+
+    @ViewBuilder private func sideQuestionCards(_ file: NativeJSON) -> some View {
+        if let side, side.session == target.sessionId, let root = file["root"].string, let path = file["path"].string {
+            let turn = target.scope == .turn ? store.list?["turnId"].string : nil
+            CodeSideQuestionTurns(rows: side.rows.filter {
+                let anchor = $0["anchor"]
+                return anchor["kind"].string == "diff" && anchor["scope"].string == target.scope.rawValue
+                    && anchor["turnId"].string == turn && anchor["root"].string == root && anchor["path"].string == path
+            }, session: target.sessionId)
+        }
+    }
+
+    private var canSelectForQuestion: Bool {
+        canRead && side?.canAsk == true && side?.targets.isEmpty == false && side?.session == target.sessionId
+            && store.fileDetail?["revision"].string != nil && store.listFailure == nil
+    }
+
+    private var selectedQuestionAnchor: NativeJSON? {
+        guard canSelectForQuestion, let selection, let file, let detail = store.fileDetail,
+              let root = file["root"].string, let path = file["path"].string else { return nil }
+        return PhoneSideQuestions.diffAnchor(detail, scope: target.scope.rawValue, turn: detail["turnId"].string,
+            root: root, path: path, selection: selection)
+    }
+
+    @ViewBuilder private var askAboutSelection: some View {
+        if canSelectForQuestion, let side, selection != nil {
+            if let anchor = selectedQuestionAnchor {
+                Button(side.askLabel, systemImage: "bubble.left") { side.ask(anchor, nil) }.buttonStyle(PhoneActionStyle(.secondary))
+            } else {
+                Text("请在同一段差异里选择连续的行。").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+            }
+        }
     }
 
     /** The diff in runs: lines in view (each run a TextKit 2 view), folded unchanged lines, and the cards under their last line. */
@@ -405,7 +592,8 @@ struct ReviewView: View {
         }()
         ForEach(Array(parts.enumerated()), id: \.offset) { _, part in
             DiffTextView(lines: part.lines, selection: selection, noted: Set(part.lines.indices.filter { placed.noted(part.lines[$0], notes: fileNotes) }),
-                onTap: canWrite && !model.busy && store.listFailure == nil ? { line in selection = PhoneReview.tap(selection, line) } : nil)
+                onTap: (canWrite && !model.busy && store.listFailure == nil || canSelectForQuestion)
+                    ? { line in selection = PhoneReview.tap(selection, line) } : nil)
             ForEach(part.cards) { NoteCard(note: $0, where: nil, quote: false, sessionId: target.sessionId, canWrite: canWrite, write: write).padding(8) }
         }
     }
@@ -414,12 +602,26 @@ struct ReviewView: View {
 
     private var reviewPending: NativePendingWrite? { model.pending.first { $0.path.hasPrefix("/link/api/tasks/\(target.sessionId)/review-notes") } }
     @ViewBuilder private var foot: some View {
+        if side?.editor?.form.anchor["kind"].string == "diff" {
+            CodeSideQuestionInline { $0["kind"].string == "diff" }
+                .padding(.horizontal, 12).padding(.vertical, 6).background(PhoneTheme.canvas)
+        } else { reviewFoot }
+    }
+
+    @ViewBuilder private var reviewFoot: some View {
         let tally = PhoneReview.tally(notes)
         let open = PhoneReview.openSend(store.noteList)
         let action = PhoneReview.foot(tally: tally, selection: selection, running: running, canQueue: model.snapshot["catalog"]["features"]["queue"].bool,
             offline: !model.connected, unknownSend: open != nil && !model.busy, canWrite: canWrite, canDeliver: !target.taskReview && model.snapshot["catalog"]["features"]["gitDelivery"].bool)
         VStack(spacing: 6) {
-            if !model.connected { Text("\(model.selectedHost?.name ?? "Mac") 不在线，反馈留在待发").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber) }
+            askAboutSelection
+            if canSelectForQuestion, !canWrite, selection != nil {
+                Button("取消选行") { selection = nil }.buttonStyle(PhoneActionStyle(.quiet))
+            }
+            if !model.connected {
+                Text(model.offline ? "\(model.currentComputerName) 不在线，反馈留在待发" : "正在连接 \(model.currentComputerName)…")
+                    .font(PhoneTheme.caption).foregroundStyle(model.offline ? PhoneTheme.amber : PhoneTheme.muted)
+            }
             else if let error = store.error { Text(error).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber) }
             if let pending = reviewPending {
                 let row = textSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 8))

@@ -8,13 +8,21 @@ import { deviceAccess } from './core/permissions.ts'
 import { computerLabel } from './core/securityCopy.ts'
 import { currentShell } from './core/shell.ts'
 import { shortcutBindings, useShortcutBindings } from './core/shortcutBindings.ts'
-import { useHarness } from './core/useHarness.ts'
+import { snapshotAuthority, useHarness } from './core/useHarness.ts'
+import { bindSessionCacheAuthority } from './core/sessionCache.ts'
+import { bindMediaAuthority } from './preview/mediaCache.ts'
+import { bindTurnChangesAuthority } from './conversation/useTurnChanges.ts'
+import { bindKnownFilesAuthority } from './components/FileReferences.tsx'
+import { bindAgentDataAuthority } from './agents/useAgentData.ts'
+import { bindModelSpendAuthority } from './settings/ModelSpend.tsx'
+import { bindQuotaRefreshAuthority } from './usage/UsageChip.tsx'
 import { AppShell } from './shell/AppShell.tsx'
 import { ConnectScreen, CrashScreen, EnrollmentPage } from './components/EnrollmentPage.tsx'
 import { ErrorBoundary } from './components/ErrorBoundary.tsx'
 import { SafeModeBanner } from './components/SafeModeBanner.tsx'
 import { aboutAppearance } from './hooks/aboutAppearance.ts'
 import { ModelSpendWritesProvider } from './settings/modelSpendWrites.tsx'
+import { HistoryWritesProvider } from './history/useImport.tsx'
 
 const COPY = defineCopy(
   { description: 'Latch：在桌面和手机之间接续的 Agent 工作台，自由组合 Harness、模型与项目。' },
@@ -65,6 +73,15 @@ export function App({ startAtHome = false }: { startAtHome?: boolean } = {}) {
     document.documentElement.toggleAttribute('data-host-accent-preview', accentPreview)
   }, [accentPreview])
   const snapshot = harness.snapshot
+  // Synchronously purge in-memory media, attachment, diagram, and SWR session caches before children render under a new authority or sign-out.
+  const authority = snapshot ? snapshotAuthority(snapshot) : null
+  bindMediaAuthority(authority)
+  bindSessionCacheAuthority(authority)
+  bindTurnChangesAuthority(authority)
+  bindKnownFilesAuthority(authority)
+  bindAgentDataAuthority(authority)
+  bindModelSpendAuthority(authority)
+  bindQuotaRefreshAuthority(authority)
   const [writes] = useState(() => new CustomizationWrites())
   const identity = snapshot ? { hostId: snapshot.host.hostId, deviceId: snapshot.device.id } : null
   const writer = useCustomizationActions(writes, identity)
@@ -98,6 +115,30 @@ export function App({ startAtHome = false }: { startAtHome?: boolean } = {}) {
   }, [safe])
   // A flip of the system's light or dark preference switches the colours at once too.
   useEffect(() => followSystemTheme(), [])
+  // While waiting for the first snapshot in the desktop shell, treat an actively starting/restarting Host as connecting.
+  const [shellStarting, setShellStarting] = useState(false)
+  useEffect(() => {
+    if (harness.snapshot !== null || harness.auth !== null) {
+      setShellStarting(false)
+      return undefined
+    }
+    const lifecycle = currentShell()?.lifecycle
+    if (!lifecycle) return undefined
+    let active = true
+    const apply = (status: string) => {
+      if (active) setShellStarting(status === 'starting' || status === 'restarting')
+    }
+    void Promise.resolve(lifecycle.get?.())
+      .then(result => {
+        if (result && result.ok) apply(result.lifecycle.host.status)
+      })
+      .catch(() => {})
+    const stop = lifecycle.subscribe?.(next => apply(next.host.status))
+    return () => {
+      active = false
+      stop?.()
+    }
+  }, [harness.snapshot, harness.auth])
   const page =
     harness.snapshot !== null ? (
       <ErrorBoundary
@@ -112,14 +153,16 @@ export function App({ startAtHome = false }: { startAtHome?: boolean } = {}) {
           />
         )}>
         <ModelSpendWritesProvider>
-          <AppShell harness={harness} snapshot={harness.snapshot} />
+          <HistoryWritesProvider snapshot={harness.snapshot}>
+            <AppShell harness={harness} snapshot={harness.snapshot} />
+          </HistoryWritesProvider>
         </ModelSpendWritesProvider>
       </ErrorBoundary>
     ) : harness.auth !== null ? (
       <EnrollmentPage key={harness.auth.reason} auth={harness.auth} onEnrolled={harness.confirmEnrollment} />
     ) : (
       <ConnectScreen
-        error={harness.loading ? '' : harness.error}
+        error={harness.loading || shellStarting ? '' : harness.error}
         onRetry={() => {
           void harness.resync()
         }}

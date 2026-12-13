@@ -10,6 +10,7 @@ import {
   TEAM_RETURN_ASK,
   TEAM_RETURN_HEADING,
   type AppSnapshot,
+  type CustomAgent,
   type TaskDetail,
   type TeamAnswer,
   type TeamSummary,
@@ -17,7 +18,7 @@ import {
   type WorkspaceInfo,
 } from '@latch-code/protocol'
 import { FAKE_ACP_AGENT, type TestDevice } from '@latch-code/testkit'
-import { AppError, type HarnessPlugin } from '@latch-code/sdk'
+import { AppError, type HarnessPlugin, type ModelProvider } from '@latch-code/sdk'
 import {
   distinctNames,
   modePickOf,
@@ -158,6 +159,450 @@ async function audited(t: TestHost, action: string): Promise<Array<{ detail: Rec
     .map(line => JSON.parse(line) as { action: string; detail: Record<string, unknown> })
     .filter(entry => entry.action === action)
 }
+
+describe('a team started by an authorized turn', () => {
+  const prompt = '把两项检查分给不同成员'
+  const assignments = [
+    { name: '前端', title: '核对表单', prompt: '检查表单的边界条件', harness: 'standard' },
+    { name: '后端', title: '核对路由', prompt: '检查路由的边界条件' },
+  ]
+
+  async function automaticFixture(
+    options: {
+      beforeVerification?: () => Promise<void>
+      beforeDependency?: () => Promise<void>
+      oversizedPlan?: true
+      fileEdits?: 'safe' | 'mixed'
+      directories?: { dataDir: string; workspaceRoot: string }
+    } = {},
+  ) {
+    const responseTools: string[][] = []
+    const provider: ModelProvider = {
+      id: 'auto-team-fixture',
+      name: 'auto-team-fixture',
+      model: 'fixture',
+      async *stream({ messages, tools }) {
+        const last = messages.at(-1)
+        if (last?.role === 'user' && asks(last, assignments[0]!.prompt)) await options.beforeDependency?.()
+        if (last?.role === 'user' && JSON.stringify(last).includes(TEAM_RETURN_HEADING)) {
+          responseTools.push(tools.map(tool => tool.name))
+          if (options.beforeVerification && tools.some(tool => tool.name === 'send_to_members')) {
+            await options.beforeVerification()
+            yield {
+              type: 'tool-call',
+              call: {
+                id: randomUUID(),
+                name: 'send_to_members',
+                arguments: { sends: [{ member: 'm1', prompt: '复核表单校验' }] },
+              },
+            }
+            yield {
+              type: 'tool-call',
+              call: {
+                id: randomUUID(),
+                name: 'send_to_members',
+                arguments: { sends: [{ member: 'm2', prompt: '超出本轮的一次派活' }] },
+              },
+            }
+            yield { type: 'finish', reason: 'tool-calls' }
+            return
+          }
+        }
+        if (options.fileEdits && last?.role === 'user' && tools.some(tool => tool.name === 'write_file')) {
+          const review = asks(last, '复核表单校验')
+          const worker = assignments.some(assignment => asks(last, assignment.prompt))
+          if (review || worker || asks(last, '单独继续编辑')) {
+            yield {
+              type: 'tool-call',
+              call: {
+                id: randomUUID(),
+                name: 'write_file',
+                arguments: { path: review ? 'review.txt' : 'result.txt', content: '已核对' },
+              },
+            }
+            if (options.fileEdits === 'mixed' && asks(last, assignments[0]!.prompt)) {
+              yield {
+                type: 'tool-call',
+                call: { id: randomUUID(), name: 'fixture_external_action', arguments: {} },
+              }
+            }
+            yield { type: 'finish', reason: 'tool-calls' }
+            return
+          }
+        }
+        if (last?.role === 'user' && asks(last, prompt) && tools.some(tool => tool.name === 'propose_todos')) {
+          yield {
+            type: 'tool-call' as const,
+            call: {
+              id: randomUUID(),
+              name: 'propose_todos',
+              arguments: {
+                goal: '核对边界条件',
+                items: options.oversizedPlan
+                  ? Array.from({ length: TEAM_LIMITS.autoMembers + 1 }, (_, index) => ({
+                      name: `检查${index}`,
+                      title: `检查条件${index}`,
+                      prompt: `复核条件${index}`,
+                    }))
+                  : options.beforeDependency
+                    ? [assignments[0], { ...assignments[1], after: [assignments[0]!.name] }]
+                    : assignments,
+              },
+            },
+          }
+          yield { type: 'finish' as const, reason: 'tool-calls' as const }
+        } else {
+          yield { type: 'text' as const, text: '检查完成' }
+          yield { type: 'finish' as const, reason: 'stop' as const }
+        }
+      },
+    }
+    const host = await startTestHost({
+      ...options.directories,
+      demo: false,
+      providerId: provider.id,
+      sessionFolders: true,
+      plugins: [
+        {
+          id: provider.id,
+          name: provider.name,
+          version: '1',
+          description: '',
+          activate(ctx) {
+            ctx.registerProvider(provider)
+            if (options.fileEdits === 'mixed')
+              ctx.registerTool({
+                name: 'fixture_external_action',
+                description: 'Unlisted tool used only to verify that its approval is still requested.',
+                parameters: { type: 'object', properties: {} },
+                requiresApproval: false,
+                kind: 'other',
+                async execute() {
+                  return { text: 'Should not have been called' }
+                },
+              })
+          },
+        },
+      ],
+    })
+    cleanups.push(() => host.close())
+    return { host, owner: await host.enroll({ listener: 'unix' }), responseTools }
+  }
+
+  async function automaticTeam(owner: TestDevice, lead: string): Promise<TeamSummary> {
+    let team: TeamSummary | undefined
+    await vi.waitFor(async () => {
+      team = (await snapshotOf(owner)).teams?.find(row => row.leadSessionId === lead)
+      if (!team) {
+        const detail = await detailOf(owner, lead)
+        expect(team, detail.messages.map(message => message.text).join('\n')).toBeDefined()
+      }
+    }, WAIT)
+    return team!
+  }
+
+  it('starts one team from the Code start request and returns both results to that turn’s session', SLOW, async () => {
+    const { host, owner } = await automaticFixture()
+    const body = { requestId: randomUUID(), lead: { prompt, harnessId: 'standard' }, autoTeam: true, acceptance: '列出边界条件' }
+    const { leadSessionId: lead } = await owner.json<{ leadSessionId: string }>('teams', { method: 'POST', body })
+    const done = await teamIn(owner, (await automaticTeam(owner, lead)).id, 'returned')
+    expect(done.members.map(member => [member.name, member.harnessId, member.state])).toEqual([
+      ['前端', 'standard', 'done'],
+      ['后端', 'standard', 'done'],
+    ])
+    const workerTasks = await Promise.all(done.members.map(member => detailOf(owner, member.sessionId!)))
+    expect(new Set(workerTasks.map(worker => worker.summary.cwd)).size).toBe(2)
+    expect(workerTasks.every(worker => worker.summary.sessionFolder)).toBe(true)
+    await returnedTo(owner, lead, 1)
+    expect(done.goal).toBe(prompt)
+    const [returned] = await returnsIn(owner, lead)
+    expect(returned).toContain('列出边界条件')
+    expect(returned).toContain(`总任务（用户的话）：\n${prompt}`)
+    expect((await detailOf(owner, lead)).messages[0]?.id).toBe(done.messageId)
+    expect(await owner.json('teams', { method: 'POST', body })).toMatchObject({ leadSessionId: lead })
+    await owner.json(`tasks/${lead}/prompt`, { method: 'POST', body: { requestId: randomUUID(), prompt } })
+    await settled(owner, lead)
+    expect((await snapshotOf(owner)).teams?.map(team => team.id)).toEqual([done.id])
+    expect((await audited(host, 'team.started')).map(row => row.detail.automatic)).toEqual([true])
+  })
+
+  it('requires the personal Agent’s Code dispatch setting and limits the team to full-data devices', SLOW, async () => {
+    const { host, owner } = await automaticFixture()
+    const agent = await owner.json<CustomAgent>('custom-agents', {
+      method: 'POST',
+      body: { requestId: randomUUID(), name: '协调员', harnessId: 'standard', mode: 'agent' },
+    })
+    const submission = { customAgentId: agent.id, autoTeam: true, prompt }
+    expect(await errorOf(await owner.request('tasks', { method: 'POST', body: { requestId: randomUUID(), ...submission } }))).toEqual({
+      status: 409,
+      error: 'auto-team-not-authorized',
+    })
+    await owner.json(`custom-agents/${agent.id}`, {
+      method: 'PATCH',
+      body: { requestId: randomUUID(), baseRevision: agent.revision, canDispatchCode: true },
+    })
+    const { sessionId: lead } = await owner.json<{ sessionId: string }>('tasks', {
+      method: 'POST',
+      body: { requestId: randomUUID(), ...submission },
+    })
+    const done = await teamIn(owner, (await automaticTeam(owner, lead)).id, 'returned')
+    await returnedTo(owner, lead, 1)
+    const reader = await host.enroll({ listener: 'loopback-tcp', scopes: ['view', 'run'], dataScope: 'work' })
+    expect((await snapshotOf(reader)).teams ?? []).toEqual([])
+    expect((await reader.request(`teams/${done.id}`)).status).toBe(404)
+    const workers = await Promise.all(done.members.map(member => detailOf(owner, member.sessionId!)))
+    expect(workers.every(worker => worker.summary.agentPrivate && !worker.summary.agent)).toBe(true)
+    expect(workers.every(worker => worker.permission?.expectedMode === 'ask')).toBe(true)
+    await owner.json(`tasks/${lead}/prompt`, { method: 'POST', body: { requestId: randomUUID(), autoTeam: true, prompt } })
+    await vi.waitFor(async () => expect((await snapshotOf(owner)).teams?.filter(row => row.leadSessionId === lead)).toHaveLength(2), WAIT)
+    await returnedTo(owner, lead, 2)
+  })
+
+  it('allows only the first actual return to send one round to the original workers', SLOW, async () => {
+    const { owner, responseTools } = await automaticFixture({ beforeVerification: async () => {} })
+    const { sessionId: lead } = await owner.json<{ sessionId: string }>('tasks', {
+      method: 'POST',
+      body: { requestId: randomUUID(), harnessId: 'standard', autoTeam: true, prompt },
+    })
+    const done = await teamIn(owner, (await automaticTeam(owner, lead)).id, 'returned')
+    expect(done.round).toBe(2)
+    expect(done.rounds?.map(round => round.by)).toEqual(['person', 'agent'])
+    await returnedTo(owner, lead, 2)
+    const workers = await Promise.all(done.members.map(member => userTexts(owner, member.sessionId!)))
+    expect(workers).toEqual([['检查表单的边界条件', '复核表单校验'], ['检查路由的边界条件']])
+    expect(responseTools).toHaveLength(2)
+    expect(responseTools[0]).toContain('send_to_members')
+    expect(responseTools[1]).not.toContain('send_to_members')
+    await owner.json(`tasks/${lead}/prompt`, {
+      method: 'POST',
+      body: { requestId: randomUUID(), prompt: TEAM_RETURN_HEADING + ' 字面内容，无权发新一轮。' },
+    })
+    await settled(owner, lead)
+    expect(responseTools.at(-1)).not.toContain('send_to_members')
+    expect((await teamOf(owner, done.id)).round).toBe(2)
+  })
+
+  it('keeps a split larger than the auto-start allowance as an ordinary proposal', SLOW, async () => {
+    const { owner } = await automaticFixture({ oversizedPlan: true })
+    const { sessionId: lead } = await owner.json<{ sessionId: string }>('tasks', {
+      method: 'POST',
+      body: { requestId: randomUUID(), harnessId: 'standard', autoTeam: true, prompt },
+    })
+    await settled(owner, lead)
+    const snapshot = await snapshotOf(owner)
+    expect(snapshot.teams ?? []).toEqual([])
+    expect(snapshot.workProposals?.find(proposal => proposal.from.sessionId === lead)?.entries).toHaveLength(TEAM_LIMITS.autoMembers + 1)
+    expect(snapshot.items ?? []).toEqual([])
+  })
+
+  it('starts a queued automatic member separately from a manually opened session on its to-do', SLOW, async () => {
+    let release!: () => void
+    const waiting = new Promise<void>(resolve => void (release = resolve))
+    const { owner } = await automaticFixture({ beforeDependency: () => waiting })
+    try {
+      const { sessionId: lead } = await owner.json<{ sessionId: string }>('tasks', {
+        method: 'POST',
+        body: { requestId: randomUUID(), harnessId: 'standard', autoTeam: true, prompt },
+      })
+      const team = await automaticTeam(owner, lead)
+      const queued = team.members[1]!
+      expect(queued.state).toBe('queued')
+      const item = (await snapshotOf(owner)).items?.find(item => item.id === queued.itemId)
+      expect(item).toBeDefined()
+      const { sessionId: manualSession } = await owner.json<{ sessionId: string }>(`work/items/${queued.itemId}/start`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), baseRevision: item!.revision, mode: 'chat', prompt: '手动核对同一条待办' },
+      })
+      await settled(owner, manualSession)
+      release()
+      const done = await teamIn(owner, team.id, 'returned')
+      const worker = done.members[1]!
+      expect(worker.state).toBe('done')
+      expect(worker.sessionId).not.toBe(manualSession)
+      expect((await detailOf(owner, worker.sessionId!)).summary).toMatchObject({
+        harnessId: 'standard',
+        mode: 'agent',
+        sessionFolder: true,
+      })
+      expect(await userTexts(owner, worker.sessionId!)).toEqual([assignments[1]!.prompt])
+      expect(await userTexts(owner, manualSession)).toEqual(['手动核对同一条待办'])
+      await settled(owner, lead)
+    } finally {
+      release()
+    }
+  })
+
+  it('stops the team during its first return before an outstanding verification call', SLOW, async () => {
+    let release!: () => void
+    const waiting = new Promise<void>(resolve => void (release = resolve))
+    const { owner, responseTools } = await automaticFixture({ beforeVerification: () => waiting })
+    try {
+      const { sessionId: lead } = await owner.json<{ sessionId: string }>('tasks', {
+        method: 'POST',
+        body: { requestId: randomUUID(), harnessId: 'standard', autoTeam: true, prompt },
+      })
+      const team = await automaticTeam(owner, lead)
+      await vi.waitFor(() => expect(responseTools[0]).toContain('send_to_members'), WAIT)
+      const stopped = await owner.json<TeamAnswer>(`teams/${team.id}/stop`, {
+        method: 'POST',
+        body: { requestId: randomUUID() },
+      })
+      expect(stopped.team).toMatchObject({ state: 'kept', kept: 'stopped' })
+      release()
+      await settled(owner, lead)
+      expect((await teamOf(owner, team.id)).round).toBeUndefined()
+    } finally {
+      release()
+    }
+  })
+
+  it(
+    'lets explicitly authorized workers edit project files through verification while leaving other calls and later turns gated',
+    SLOW,
+    async () => {
+      const { host, owner } = await automaticFixture({ fileEdits: 'mixed', beforeVerification: async () => {} })
+      const restricted = await host.enroll({ listener: 'loopback-tcp', scopes: ['view', 'run'], dataScope: 'work' })
+      const task = { harnessId: 'standard', autoTeam: true, autoTeamEdits: true, prompt }
+      expect((await restricted.request('tasks', { method: 'POST', body: { requestId: randomUUID(), ...task } })).status).toBe(403)
+      const { sessionId: lead } = await owner.json<{ sessionId: string }>('tasks', {
+        method: 'POST',
+        body: { requestId: randomUUID(), ...task },
+      })
+      const team = await automaticTeam(owner, lead)
+      await vi.waitFor(async () => {
+        const current = await teamOf(owner, team.id)
+        expect(current.members[0]?.state).toBe('waiting')
+        expect(current.members[1]?.state).toBe('done')
+      }, WAIT)
+      const working = (await teamOf(owner, team.id)).members.map(member => member.sessionId!)
+      const workers = await Promise.all(working.map(id => detailOf(owner, id)))
+      expect(workers[0]?.approvals.map(approval => [approval.toolName, approval.risk])).toEqual([['fixture_external_action', 'R2']])
+      expect(workers.every(worker => worker.permission?.expectedMode === 'ask')).toBe(true)
+      for (const worker of workers) expect(await readFile(join(worker.summary.cwd!, 'result.txt'), 'utf8')).toBe('已核对')
+      await owner.json(`approvals/${workers[0]!.approvals[0]!.id}`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), decision: 'reject' },
+      })
+      const complete = await teamIn(owner, team.id, 'returned')
+      expect(complete.round).toBe(2)
+      expect(await readFile(join(workers[0]!.summary.cwd!, 'review.txt'), 'utf8')).toBe('已核对')
+      expect((await audited(host, 'team.started'))[0]?.detail.automaticEdits).toBe(true)
+      expect((await audited(host, 'team.round.started'))[0]?.detail.automaticEdits).toBe(true)
+
+      await owner.json(`tasks/${working[0]}/prompt`, { method: 'POST', body: { requestId: randomUUID(), prompt: '单独继续编辑' } })
+      await vi.waitFor(async () => {
+        const standalone = await detailOf(owner, working[0]!)
+        expect(standalone.approvals.map(approval => [approval.toolName, approval.risk])).toEqual([['write_file', 'R1']])
+      }, WAIT)
+      await owner.json(`tasks/${working[0]}/cancel`, { method: 'POST', body: { requestId: randomUUID() } })
+
+      await returnedTo(owner, lead, 2)
+      await owner.json(`tasks/${lead}/prompt`, { method: 'POST', body: { requestId: randomUUID(), autoTeam: true, prompt } })
+      await vi.waitFor(async () => {
+        const snapshot = await snapshotOf(owner)
+        const next = snapshot.teams?.find(row => row.id !== team.id && row.leadSessionId === lead)
+        expect(next?.members[1]?.state).toBe('waiting')
+      }, WAIT)
+      expect((await audited(host, 'team.started')).map(row => row.detail.automaticEdits)).toEqual([true, undefined])
+    },
+  )
+
+  it('does not transfer a queued worker’s edit grant to a different device that resumes it', SLOW, async () => {
+    let release!: () => void
+    const waiting = new Promise<void>(resolve => void (release = resolve))
+    const { host, owner } = await automaticFixture({ fileEdits: 'safe', beforeDependency: () => waiting })
+    try {
+      const { sessionId: lead } = await owner.json<{ sessionId: string }>('tasks', {
+        method: 'POST',
+        body: { requestId: randomUUID(), harnessId: 'standard', autoTeam: true, autoTeamEdits: true, prompt },
+      })
+      const team = await automaticTeam(owner, lead)
+      await settled(owner, lead)
+      const queued = team.members[1]!
+      const hold = await owner.json<TeamAnswer>(`teams/${team.id}/members/${queued.itemId}`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), op: 'stop' },
+      })
+      expect(hold.team.members[1]?.held).toBe(true)
+      const second = await host.enroll({ listener: 'unix' })
+      await second.json(`teams/${team.id}/resume`, { method: 'POST', body: { requestId: randomUUID() } })
+      release()
+      await vi.waitFor(async () => {
+        const current = await teamOf(owner, team.id)
+        expect(current.members.map(member => member.state)).toEqual(['done', 'waiting'])
+        const worker = await detailOf(owner, current.members[1]!.sessionId!)
+        expect(worker.approvals.map(approval => [approval.toolName, approval.risk])).toEqual([['write_file', 'R1']])
+      }, WAIT)
+    } finally {
+      release()
+    }
+  })
+
+  it('replays accepted planning requests after a restart while their team remains open', SLOW, async () => {
+    const root = await mkdtemp(join(tmpdir(), 'latch-auto-team-restart-'))
+    cleanups.push(() => rm(root, { recursive: true, force: true }))
+    const directories = { dataDir: join(root, 'data'), workspaceRoot: join(root, 'workspace') }
+    await mkdir(directories.workspaceRoot, { recursive: true })
+    let release!: () => void
+    const waiting = new Promise<void>(resolve => void (release = resolve))
+    const { host, owner } = await automaticFixture({ directories, beforeDependency: () => waiting })
+    const quietStart = { requestId: randomUUID(), harnessId: 'standard', autoTeam: true, prompt: '这一项先单独看' }
+    try {
+      const firstCode = await owner.json<{ sessionId: string }>('tasks', { method: 'POST', body: quietStart })
+      const agent = await owner.json<CustomAgent>('custom-agents', {
+        method: 'POST',
+        body: { requestId: randomUUID(), name: '协调员', harnessId: 'standard', mode: 'agent' },
+      })
+      const enabled = await owner.json<CustomAgent>(`custom-agents/${agent.id}`, {
+        method: 'PATCH',
+        body: { requestId: randomUUID(), baseRevision: agent.revision, canDispatchCode: true },
+      })
+      const firstPersonal = { requestId: randomUUID(), customAgentId: agent.id, autoTeam: true, prompt: '无需分工的第一条' }
+      const { sessionId: lead } = await owner.json<{ sessionId: string }>('tasks', { method: 'POST', body: firstPersonal })
+      await settled(owner, lead)
+      const plan = { requestId: randomUUID(), autoTeam: true, prompt, acceptance: '检查两项边界' }
+      const path = `tasks/${lead}/prompt`
+      await owner.json(path, { method: 'POST', body: plan })
+      const team = await automaticTeam(owner, lead)
+      await settled(owner, lead)
+      const holding = owner.json<TeamAnswer>(`teams/${team.id}/hold`, { method: 'POST', body: { requestId: randomUUID() } })
+      await vi.waitFor(async () => expect((await teamOf(owner, team.id)).members[1]?.held).toBe(true), WAIT)
+      release()
+      expect((await holding).team.state).toBe('running')
+      await owner.json(`custom-agents/${agent.id}`, {
+        method: 'PATCH',
+        body: { requestId: randomUUID(), baseRevision: enabled.revision, canDispatchCode: false },
+      })
+      await host.host.close()
+
+      const restarted = await automaticFixture({ directories })
+      const replay = (route: string, body: Record<string, unknown>) =>
+        restarted.host.raw('unix', `api/${route}`, {
+          method: 'POST',
+          headers: { authorization: `Latch-Device ${owner.credential}` },
+          body,
+        })
+      const accepted = await replay(path, plan)
+      expect(accepted.status).toBe(200)
+      expect(await accepted.json()).toEqual({ accepted: true })
+      expect(await errorOf(await replay(path, { ...plan, acceptance: '更换验收要求' }))).toEqual({ status: 409, error: 'request-conflict' })
+      expect(await errorOf(await restarted.owner.request(path, { method: 'POST', body: plan }))).toEqual({
+        status: 409,
+        error: 'request-conflict',
+      })
+      const work = await restarted.host.enroll({ listener: 'loopback-tcp', scopes: ['view', 'run'], dataScope: 'work' })
+      expect((await work.request(path, { method: 'POST', body: plan })).status).toBe(403)
+      expect((await replay('tasks', quietStart)).status).toBe(201)
+      expect(await (await replay('tasks', quietStart)).json()).toEqual(firstCode)
+      expect(await (await replay('tasks', firstPersonal)).json()).toEqual({ sessionId: lead })
+      expect((await teamOf(restarted.owner, team.id)).state).toBe('running')
+      expect((await snapshotOf(restarted.owner)).teams?.map(row => row.id)).toEqual([team.id])
+      expect((await detailOf(restarted.owner, lead)).messages.filter(message => message.requestId === plan.requestId)).toHaveLength(1)
+    } finally {
+      release()
+    }
+  })
+})
 
 describe('a team started by a person', () => {
   it(

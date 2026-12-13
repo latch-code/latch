@@ -35,6 +35,21 @@ export const approvalCommand = z.enum([
 export const approvalFileType = z.enum(['Swift', 'TypeScript', 'JavaScript', 'Python', 'Rust', 'Go', 'JSON', 'Markdown', 'TOML', 'YAML'])
 export const approvalAgent = z.enum(AGENT_PRESETS.map(preset => preset.id))
 export const approvalTargetLimit = 10_000
+export const alertDetail = z.enum([
+  'elevated',
+  'plan-approval',
+  'proposal-ready',
+  'stuck',
+  'login-required',
+  'process-exited',
+  'turn-ended',
+  'unknown-outcome',
+  'schedule-paused',
+  'schedule-result',
+  'team-ready',
+  'pr-feedback',
+])
+export type AlertDetail = z.infer<typeof alertDetail>
 const approvalPreview = z.strictObject({
   approvalOperation: z.enum([
     'readFile',
@@ -67,6 +82,8 @@ export interface AppleMessage {
   kind: 'alert' | 'start' | 'end'
   route: string
   ticket: string
+  detail?: AlertDetail
+  badge?: number
   approvalPreview?: ApprovalPreview
   approvalSession?: string
 }
@@ -92,23 +109,55 @@ export async function readPushFile(path: string): Promise<Buffer | undefined> {
   }
 }
 
+function closedAlertBody(attention: AppleMessage['attention'], detail: AlertDetail | undefined): string {
+  if (attention === 'approval') {
+    if (detail === 'elevated') return '有一个高风险审批等你确认，解锁后查看。'
+    if (detail === 'plan-approval') return '实现方案已就绪，解锁后确认。'
+    if (detail === 'proposal-ready') return '团队分工草案待确认，解锁后查看。'
+    return '有审批等你处理，解锁后查看。'
+  }
+  if (attention === 'question') {
+    if (detail === 'stuck') return '一个会话遇到阻塞，点按处理。'
+    return 'Agent 有问题等你回答。'
+  }
+  if (attention === 'completed') {
+    if (detail === 'schedule-result') return '定时任务已完成，点按查看结果。'
+    if (detail === 'team-ready') return '团队本轮已完成汇总，点按查看。'
+    if (detail === 'pr-feedback') return 'PR 有新反馈，点按查看。'
+    return '一个会话已完成，点按查看结果。'
+  }
+  if (detail === 'login-required') return '一个会话需要重新登录才能继续。'
+  if (detail === 'process-exited') return 'Agent 进程意外退出，点按查看。'
+  if (detail === 'turn-ended') return '一个会话回合意外中断，点按查看。'
+  if (detail === 'unknown-outcome') return '一个会话有结果未知待核对。'
+  if (detail === 'schedule-paused') return '定时任务已暂停，点按检查。'
+  return '一个会话需要你查看。'
+}
+
 /** Public approval previews have a closed wire vocabulary. Session and decision identifiers stay on the Host. */
 export function applePayload(message: AppleMessage, timestamp: number) {
-  const body =
-    message.attention === 'approval'
-      ? '有审批等你处理，解锁后查看。'
-      : message.attention === 'question'
-        ? 'Agent 有问题等你回答。'
-        : message.attention === 'completed'
-          ? '一个会话已完成，点按查看结果。'
-          : '一个会话需要你查看。'
+  const safeDetail = message.detail ? alertDetail.safeParse(message.detail).data : undefined
+  const body = closedAlertBody(message.attention, safeDetail)
   const alert = { title: 'Latch', body }
-  if (message.kind === 'alert')
+  if (message.kind === 'alert') {
+    const group = message.attention === 'completed' ? 'ready' : message.attention === 'failed' ? 'problem' : 'decision'
+    const safeBadge =
+      typeof message.badge === 'number' && Number.isInteger(message.badge) && message.badge >= 0 && message.badge <= 999
+        ? message.badge
+        : undefined
     return {
-      aps: { alert, sound: 'default', ...(message.attention === 'approval' ? { category: 'latch.pending.approval' } : {}) },
+      aps: {
+        alert,
+        sound: 'default',
+        'thread-id': `latch.${message.route}.${group}`,
+        'interruption-level': message.attention === 'completed' ? 'active' : 'time-sensitive',
+        ...(safeBadge !== undefined ? { badge: safeBadge } : {}),
+        ...(message.attention === 'approval' ? { category: 'latch.pending.approval' } : {}),
+      },
       route: message.route,
       ticket: message.ticket,
     }
+  }
   if (message.kind === 'end') return { aps: { timestamp, event: 'end', 'content-state': {}, 'dismissal-date': timestamp } }
   const preview = message.attention === 'approval' ? approvalPreview.safeParse(message.approvalPreview).data : undefined
   const session = message.attention === 'approval' ? sealedApprovalSession.safeParse(message.approvalSession).data : undefined

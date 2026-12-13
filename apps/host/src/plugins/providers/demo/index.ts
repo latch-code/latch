@@ -54,7 +54,7 @@ export function createDemoPlugin(): HarnessPlugin {
           '',
           '### 一个读取状态的例子',
           '',
-          '下面是浏览器读取当前节点快照的示例，可用代码块上的按钮复制：',
+          '下面是浏览器读取当前 Latch 服务快照的示例，可用代码块上的按钮复制：',
           '',
           '```javascript',
           'const controller = new AbortController();',

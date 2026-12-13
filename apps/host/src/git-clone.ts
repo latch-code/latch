@@ -159,7 +159,7 @@ export class GitClones {
    * path is what the project rules check.
    */
   async start(input: { deviceId: string; address: CloneAddress; parent: string; hooks: CloneHooks }): Promise<GitCloneState> {
-    if (this.closing) throw new AppError(503, 'host-closing', '运行节点正在关闭')
+    if (this.closing) throw new AppError(503, 'host-closing', 'Latch 服务正在关闭')
     if (!this.binary) throw new AppError(409, 'git-no-git', '这台电脑上找不到 Git。安装 Git（或 Xcode 命令行工具）后再试。')
     this.forgetOld()
     if ([...this.jobs.values()].some(job => job.state.state === 'running'))

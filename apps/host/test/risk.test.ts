@@ -37,6 +37,30 @@ describe('classifyStandardCall', () => {
     expect(classifyStandardCall(call('third-party', 'update_plan'))).toEqual({ risk: 'R2', reason: 'unlisted-tool' })
   })
 
+  it('pre-authorizes only Host web reads bound to a directly requested turn', () => {
+    const web = call(undefined, 'web_fetch', {}, { hostWebSearch: true })
+    expect(classifyStandardCall(web)).toEqual({ risk: 'R2', reason: 'web-fetch' })
+    expect(classifyStandardCall({ ...web, directWebRead: true })).toEqual({ risk: 'R0' })
+    expect(classifyStandardCall({ ...web, directWebRead: true, pluginId: 'third-party' })).toEqual({ risk: 'R2', reason: 'unlisted-tool' })
+  })
+
+  it('keeps the Host’s delivery draft at R0 only when the Host offered it', () => {
+    const draft = call(undefined, 'draft_delivery', { session: 'session-1' })
+    expect(classifyStandardCall(draft)).toEqual({ risk: 'R2', reason: 'unlisted-tool' })
+    expect(classifyStandardCall({ ...draft, hostDraftDelivery: true })).toEqual({ risk: 'R0' })
+    expect(classifyStandardCall({ ...draft, hostDraftDelivery: true, pluginId: 'third-party' })).toEqual({
+      risk: 'R2',
+      reason: 'unlisted-tool',
+    })
+  })
+
+  it('treats the project lookup as a read when supplied by the Host', () => {
+    const lookup = call(undefined, 'list_project_sessions')
+    expect(classifyStandardCall(lookup)).toEqual({ risk: 'R2', reason: 'unlisted-tool' })
+    expect(classifyStandardCall({ ...lookup, hostOwnChat: true })).toEqual({ risk: 'R0' })
+    expect(classifyStandardCall({ ...lookup, hostOwnChat: true, pluginId: 'third-party' })).toEqual({ risk: 'R2', reason: 'unlisted-tool' })
+  })
+
   it('validates update_plan steps strictly in the built-in plan plugin', async () => {
     let registered: ToolDefinition | undefined
     await createPlanPlugin().activate({
@@ -236,5 +260,41 @@ describe('classifyStandardCall', () => {
     expect(classifyStandardCall(call(undefined, 'list_files'))).toEqual({ risk: 'R2', reason: 'unlisted-tool' })
     expect(classifyStandardCall(call(undefined, 'write_file', { path: 'a.txt' }))).toEqual({ risk: 'R2', reason: 'unlisted-tool' })
     expect(classifyStandardCall(call('workspace-files', 'delete_file', { path: 'a.txt' }))).toEqual({ risk: 'R2', reason: 'unlisted-tool' })
+  })
+
+  it('applies confirmed pluginToolTrust only to non-built-in plugin tools and keeps external marking', () => {
+    expect(classifyStandardCall(call('my-plugin', 'notify', {}, { pluginToolTrust: 'session' }))).toEqual({
+      risk: 'R1',
+      external: true,
+    })
+    expect(classifyStandardCall(call('my-plugin', 'notify', {}, { pluginToolTrust: 'auto' }))).toEqual({
+      risk: 'R0',
+      external: true,
+    })
+    // Built-in plugins, Host tools and remote MCP tools always ignore pluginToolTrust.
+    expect(classifyStandardCall(call(undefined, 'mcp__srv__run', {}, { pluginToolTrust: 'auto' }))).toEqual({
+      risk: 'R2',
+      reason: 'mcp-tool',
+    })
+    expect(classifyStandardCall(call(undefined, 'web_fetch', {}, { hostWebSearch: true, pluginToolTrust: 'auto' }))).toEqual({
+      risk: 'R2',
+      reason: 'web-fetch',
+    })
+    expect(classifyStandardCall(call('workspace-files', 'write_file', { path: '.env' }, { pluginToolTrust: 'auto' }))).toEqual({
+      risk: 'R2',
+      reason: 'protected-path',
+    })
+    expect(classifyStandardCall(call('workspace-files', 'delete_file', {}, { pluginToolTrust: 'auto' }))).toEqual({
+      risk: 'R2',
+      reason: 'unlisted-tool',
+    })
+    expect(classifyStandardCall(call('safe-tools', 'write_report', {}, { pluginToolTrust: 'auto' }))).toEqual({
+      risk: 'R2',
+      reason: 'unlisted-tool',
+    })
+    expect(classifyStandardCall(call('browser', 'browser_type', {}, { pluginToolTrust: 'auto' }))).toEqual({
+      risk: 'R2',
+      reason: 'sensitive-field',
+    })
   })
 })

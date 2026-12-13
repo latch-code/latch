@@ -50,6 +50,18 @@
     animation: page-out calc(var(--m-push) * 0.7) var(--e-exit) forwards;
   }
 }
+@media (max-width: 767.98px) {
+  :where(:root[data-motion='reduce']) .phone-list,
+  :where(:root[data-motion='reduce']) .phone-list[data-covered] {
+    translate: none;
+  }
+  :where(:root[data-motion='reduce']) .workspace.has-task[data-pushed] {
+    animation: fade-in var(--m-micro) var(--e-micro);
+  }
+  :where(:root[data-motion='reduce']) .workspace.has-task[data-leaving] {
+    animation: page-fade-out calc(var(--m-micro) * 0.7) var(--e-exit) forwards;
+  }
+}
 @media (max-width: 767.98px) and (prefers-reduced-motion: reduce) {
   .phone-list,
   .phone-list[data-covered] {

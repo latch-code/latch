@@ -19,13 +19,13 @@ public enum PhoneAgentChat {
 
     public static func model(_ snapshot: NativeJSON, task: NativeJSON) -> PhoneModelChoice? {
         guard task["harnessId"].string == "standard", isCurrent(snapshot, task: task), let owner = owner(task),
-              let agent = snapshot["customAgents"].array.first(where: { $0["id"].string == owner && $0["harnessId"].string == "standard" }),
+              case let agent = PhoneAgents.record(snapshot, id: owner), agent["harnessId"].string == "standard",
               let provider = agent["model"]["providerId"].string, let model = agent["model"]["model"].string else { return nil }
         return PhoneStart.models(snapshot["catalog"]).first { $0.providerId == provider && $0.model == model }
             ?? PhoneModelChoice(providerId: provider, providerName: provider, model: model)
     }
 
-    /** The Agent a session belongs to in 我的 Agent: one of yours, 通用 for a conversation with it, or none. */
+    /** The Agent a session belongs to in 我的 Agent: one of yours, a kept 通用 for a conversation with it, or none. */
     public static func owner(_ task: NativeJSON) -> String? {
         if let id = task["agent"]["customAgentId"].string { return id }
         return task["generalChat"].bool ? PhoneAgents.generalId : nil
@@ -54,28 +54,6 @@ public enum PhoneAgentChat {
         case let .ended(word, _): word
         case .frozen, .read: nil
         }
-    }
-    /** New General topics use Standard Agent, independently of the Code defaults. */
-    public static func generalChoice(_ catalog: NativeJSON) -> PhoneStartChoice {
-        PhoneStartChoice(harnessId: "standard", workspaceId: nil, model: PhoneStart.defaultModel(catalog, harnessId: "standard"))
-    }
-    /** New requests only; an old pending write retains its original body and request ID. */
-    public static func generalFields(_ catalog: NativeJSON, choice: PhoneStartChoice, prompt: String) throws -> [String: NativeJSON] {
-        guard choice.harnessId == "standard", PhoneAgents.harnesses(catalog).contains(where: { $0.id == "standard" }) else { throw NativeFailure.invalidRecord }
-        var result: [String: NativeJSON] = ["prompt": .string(prompt), "customAgentId": .string(PhoneAgents.generalId),
-            "harnessId": .string("standard"), "mode": .string("agent"), "workspaceId": .string("default")]
-        if let model = choice.model {
-            result["model"] = .object(["providerId": .string(model.providerId), "model": .string(model.model)])
-        }
-        return result
-    }
-    /** Why a new topic with 通用 cannot start now; nil when it can. */
-    public static func generalBlocker(_ catalog: NativeJSON, choice: PhoneStartChoice, connected: Bool, canRun: Bool) -> String? {
-        if !connected { return "Mac 不在线，恢复后再发" }
-        if !canRun { return "这台设备不能开始会话" }
-        guard choice.harnessId == "standard", PhoneAgents.harnesses(catalog).contains(where: { $0.id == "standard" }) else { return "Latch 内置暂不可用" }
-        if choice.model == nil { return "还没有模型服务。在 Mac 上的 Latch 里添加。" }
-        return nil
     }
     /** Counts of 技能 and 工具 for the profile, as the web's facts line has them. */
     public static func kitWords(_ catalog: NativeJSON, agent: NativeJSON) -> String {
@@ -255,7 +233,7 @@ extension PhoneAgentChat {
 public enum PhonePendingPlace: Equatable, Sendable {
     /** A session's conversation. */
     case session(String)
-    /** The new topic of an Agent or 通用. */
+    /** The new topic of an Agent. */
     case newTopic(String)
     /** The session list, which offers every write so none blocks the others unseen. */
     case list

@@ -243,6 +243,57 @@ describe('a fork keeps what its source ran with', () => {
     expect(gone.missed).toEqual(['没有沿用来源会话的模型「gpt-5.5-mini」：CODEX 在这里不能选。'])
   })
 
+  it('preserves a gateway model’s declared thinking level on fork and treats gateway ~default as default', () => {
+    const gatewayThinking: SessionConfigOption = {
+      id: 'reasoning_effort',
+      name: '思考',
+      category: 'thought_level',
+      currentValue: '~default',
+      options: [
+        { value: '~default', name: '默认' },
+        { value: 'low', name: 'Low' },
+        { value: 'high', name: 'High' },
+      ],
+    }
+    const speaking: HarnessInfo = {
+      ...codex,
+      capabilities: {
+        ...codex.capabilities,
+        models: { ...codex.capabilities.models, wires: ['responses' as const], serviceThinking: true },
+      },
+      serviceOptions: [{ providerId: 'openai', model: 'gpt-5.5-mini', options: [gatewayThinking], source: 'declared' }],
+    }
+    const services: HostCatalog = {
+      ...catalog,
+      harnesses: [catalog.harnesses[0]!, speaking],
+      providers: [
+        {
+          id: 'openai',
+          name: 'OpenAI',
+          kind: 'openai-responses',
+          models: ['gpt-5.5', 'gpt-5.5-mini'],
+          defaultModel: 'gpt-5.5',
+          modelCapabilities: { 'gpt-5.5-mini': { thinking: ['low', 'high'] } },
+        },
+      ],
+    }
+    const highSession = detail({ harnessId: 'codex', modelRoute: { providerId: 'openai', model: 'gpt-5.5-mini', name: 'OpenAI' } }, [
+      option('mode', 'mode', 'review', Object.keys(codexModes)),
+      { ...gatewayThinking, currentValue: 'high' },
+    ])
+    const forkedHigh = forkedChoice(services, null, { harnessId: 'codex' }, forkSource(highSession, speaking))
+    expect(forkedHigh.choice.config).toEqual({ '~service': 'openai\u0000gpt-5.5-mini', reasoning_effort: 'high', mode: 'review' })
+    expect(forkedHigh.missed).toEqual([])
+
+    const defaultSession = detail({ harnessId: 'codex', modelRoute: { providerId: 'openai', model: 'gpt-5.5-mini', name: 'OpenAI' } }, [
+      option('mode', 'mode', 'review', Object.keys(codexModes)),
+      { ...gatewayThinking, currentValue: '~default' },
+    ])
+    const toBuiltin = forkedChoice(services, null, { harnessId: 'standard' }, forkSource(defaultSession, speaking))
+    expect(toBuiltin.choice.model).toEqual({ providerId: 'openai', model: 'gpt-5.5-mini' })
+    expect(toBuiltin.missed).toEqual([])
+  })
+
   it('takes the row Latch held the source to, never one the Harness moved itself into', () => {
     const permission = (expectedMode?: string): SessionPermission => ({
       level: 'L3',

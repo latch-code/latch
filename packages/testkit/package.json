@@ -6,7 +6,8 @@
   "description": "Latch test kit, for tests only: an in-process Host fixture, the test presence backend, the shared security vectors, a fake ACP agent, replay transcripts, fake model services, a recorder and a test TLS certificate",
   "license": "MIT",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./property": "./src/property.ts"
   },
   "dependencies": {
     "@latch-code/protocol": "workspace:*",

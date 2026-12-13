@@ -2,7 +2,7 @@ import { z } from 'zod'
 import { dirname } from 'node:path'
 import { bareVersion } from '../version-line.ts'
 import { prefixedModels } from './gateway-model.ts'
-import type { HarnessProfile, ProjectedChild, ReleaseSource } from './types.ts'
+import type { HarnessProfile, LoginStatus, ProjectedChild, ReleaseSource } from './types.ts'
 import { routeContextTokens } from './route-window.ts'
 import { readOpenCodeSubagentCall } from './subagent-calls.ts'
 
@@ -157,6 +157,35 @@ const OPENCODE_SOURCE: ReleaseSource = {
 }
 
 /**
+ * `opencode auth list --format json` (checked on 2.x in temporary XDG homes): lists connected integrations and
+ * environment-key providers without printing secrets. An empty list stays `unknown` rather than `unauthenticated`,
+ * since OpenCode also offers free built-in models and custom local providers in `opencode.json` without `auth login`.
+ */
+export function readOpenCodeAuthList({ code, stdout, output }: { code: number | null; stdout?: string; output?: string }): LoginStatus {
+  if (code !== 0) return 'unknown'
+  const text = stdout ?? output ?? ''
+  const start = text.indexOf('[')
+  const end = text.lastIndexOf(']')
+  if (start < 0 || end < start) return 'unknown'
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text.slice(start, end + 1))
+  } catch {
+    return 'unknown'
+  }
+  if (!Array.isArray(parsed)) return 'unknown'
+  const connected = parsed.some(
+    item =>
+      item !== null
+      && typeof item === 'object'
+      && !Array.isArray(item)
+      && Array.isArray((item as { connections?: unknown }).connections)
+      && (item as { connections: unknown[] }).connections.length > 0,
+  )
+  return connected ? 'authenticated' : 'unknown'
+}
+
+/**
  * `opencode acp`: definitions saved with it, and OpenCode before 2.2.6, which a draft saves on it. Unchanged from when it
  * was the preset's only route, so its sessions keep their launch fingerprint.
  */
@@ -230,10 +259,14 @@ export const opencodeAcpProfile: HarnessProfile = {
     expectedMode: 'build',
     modeLadder: ['plan', 'build', EDIT_AGENT, YOLO_AGENT],
     modeTiers: {
-      plan: { tier: 'plan', line: '只看和规划，不改文件' },
-      build: { tier: 'ask', line: '读文件不问，其余问你' },
-      [EDIT_AGENT]: { tier: 'rule', line: '直接改文件，命令和目录外问你' },
-      [YOLO_AGENT]: { tier: 'never', line: '直接改文件和运行命令，.env 不读' },
+      plan: { tier: 'plan', name: 'Plan', line: '只看和规划，不改文件' },
+      build: { tier: 'ask', name: 'Build', line: '读文件不问，其余问你' },
+      [EDIT_AGENT]: { tier: 'rule', line: '直接改文件，命令和目录外问你', sets: "permission: { '*': ask, edit: allow }" },
+      [YOLO_AGENT]: {
+        tier: 'never',
+        line: '直接改文件和运行命令，.env 不读',
+        sets: "permission: { '*': allow, external_directory: allow, subagent: allow }",
+      },
     },
     readback: 'mode',
     // The configuration keys above are those of OpenCode 1.x, which 2.x still reads as the same ordered rules (`task` as
@@ -277,6 +310,10 @@ export const opencodeAcpProfile: HarnessProfile = {
   readProjectedChild: projectedChild,
   readChildEnd: childEnd,
   readSubagentCall: fields => readOpenCodeSubagentCall(fields),
+  loginStatus: {
+    args: ['auth', 'list', '--format', 'json'],
+    read: readOpenCodeAuthList,
+  },
 }
 
 /** `opencode --version` prints `opencode v2.2.6`; a bare version is read as well. Anything else is no answer. */

@@ -637,16 +637,19 @@ export class GitDelivery {
     return this.options.home ?? this.hostEnv.HOME ?? homedir()
   }
 
-  async state(folder: string): Promise<GitDeliveryState> {
+  async state(folder: string, signal?: AbortSignal): Promise<GitDeliveryState> {
     const git = this.git(),
       layout = await this.layout(folder)
     try {
       const [config, common, operation] = await Promise.all([
-        readRepositoryConfig(git, layout),
-        commonDirOf(git, layout),
+        readRepositoryConfig(git, layout, signal),
+        commonDirOf(git, layout, signal),
         gitOperation(layout),
       ])
-      const [status, hooks] = await Promise.all([readStatus(git, layout, config.drivers), listHooks(config, layout, common, this.home())])
+      const [status, hooks] = await Promise.all([
+        readStatus(git, layout, config.drivers, signal),
+        listHooks(config, layout, common, this.home()),
+      ])
       const running = this.running.get(common)
       let remote: string | undefined
       try {
@@ -656,11 +659,11 @@ export class GitDelivery {
       }
       const shownRemote = remote && REMOTE_NAME.test(remote) ? remote : undefined
       const [base, fetchedAt, remoteAhead] = await Promise.all([
-        status.head ? aheadOfBase(git, layout, status.head, remote) : undefined,
+        status.head ? aheadOfBase(git, layout, status.head, remote, signal) : undefined,
         lastFetch(layout.gitdir, common),
         // Without an upstream the branch may still be there already, pushed without `-u`: not a new branch.
         !status.upstream && shownRemote && status.branch && status.head
-          ? aheadOfRemoteBranch(git, layout, status.head, shownRemote)
+          ? aheadOfRemoteBranch(git, layout, status.head, shownRemote, signal)
           : undefined,
       ])
       return {
@@ -675,6 +678,7 @@ export class GitDelivery {
         ...(fetchedAt ? { fetchedAt } : {}),
         ...(base ? { base } : {}),
         staged: status.staged,
+        stagedCount: status.stagedCount,
         unstaged: status.unstaged,
         untracked: status.untracked,
         conflicted: status.conflicted,
@@ -724,7 +728,7 @@ export class GitDelivery {
     requestId: string,
     work: (running: Running, common: string) => Promise<T>,
   ): Promise<T> {
-    if (this.closing) throw new AppError(503, 'host-closing', '运行节点正在关闭')
+    if (this.closing) throw new AppError(503, 'host-closing', 'Latch 服务正在关闭')
     let common: string
     try {
       common = await commonDirOf(this.git(), layout)
@@ -1974,7 +1978,7 @@ export class GitDelivery {
   private async allowHost(layout: GitLayout, sessionId: string, repo: GhRepo): Promise<void> {
     if (knownGitHub(repo.host)) return
     if ((this.hostLogins.get(repo.host) ?? 0) > this.now()) return
-    if (this.closing) throw new AppError(503, 'host-closing', '运行节点正在关闭')
+    if (this.closing) throw new AppError(503, 'host-closing', 'Latch 服务正在关闭')
     const running: Running = { kind: 'pr', requestId: '', startedAt: new Date(this.now()).toISOString(), sessionId }
     this.reading.add(running)
     try {
@@ -1993,7 +1997,7 @@ export class GitDelivery {
 
   /** A read through your `gh`: its standard output, or the fixed reason it gave none. */
   private async ghRead(layout: GitLayout, sessionId: string, args: string[], timeoutMs = this.timeouts.gh): Promise<string> {
-    if (this.closing) throw new AppError(503, 'host-closing', '运行节点正在关闭')
+    if (this.closing) throw new AppError(503, 'host-closing', 'Latch 服务正在关闭')
     const running: Running = { kind: 'pr', requestId: '', startedAt: new Date(this.now()).toISOString(), sessionId }
     this.reading.add(running)
     try {

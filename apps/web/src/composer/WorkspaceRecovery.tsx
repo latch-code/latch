@@ -6,6 +6,7 @@ import { basename, middleEllipsis } from '../format.ts'
 import { ProjectIcon, projectName } from '../projects.tsx'
 import { escapeHiddenCharacters } from '../components/VisibleText.tsx'
 import { workspaceRecovery, type WorkspaceRecoveryInput } from './workspaceRecovery.ts'
+import { useWholeHistory } from '../core/sessionHistory.ts'
 
 const COPY = defineCopy(
   {
@@ -29,7 +30,10 @@ export interface WorkspaceRecoveryProps extends WorkspaceRecoveryInput {
 }
 
 /** Keep history readable while the user explicitly chooses the next project's actual Host-owned identity. */
-export function WorkspaceRecovery(props: WorkspaceRecoveryProps) {
+export function WorkspaceRecovery(given: WorkspaceRecoveryProps) {
+  // The settled prefix is the whole history's: until older turns are read, what to continue from is not known yet.
+  const whole = useWholeHistory(given.source, true)
+  const props = whole ? given : { ...given, phase: 'unknown' as const }
   const state = workspaceRecovery(props)
   const selected = state.workspaces.find(workspace => workspace.id === props.workspaceId)
   const locked = props.phase !== 'idle'

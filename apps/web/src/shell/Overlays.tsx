@@ -1,25 +1,58 @@
 import { SHELL_COPY } from './copy.ts'
+import { delegatedAttention } from '../agents/DelegatedAttention.tsx'
 import { agentsOverview, OVERVIEW_ROWS } from '../agents/roster.ts'
-import { useLayoutEffect } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
+import { CheckCircle2, CircleAlert, Hand } from 'lucide-react'
 import { readsProjectFiles } from '@latch-code/protocol'
 import { api, errorMessage, MessageError } from '../core/api.ts'
+import { notificationActionLabel, notificationDescription } from '../core/notificationCenter.ts'
 import { ShellPalette } from '../palette/ShellPalette.tsx'
 import { PromptDialog } from '../components/overlays.tsx'
 import { toolRowId } from '../conversation.ts'
 import { DeleteSessionDialog } from '../components/DeleteSessionDialog.tsx'
-import { Button, Toast } from '@latch-code/ui'
+import { ProjectWork } from '../agents/ProjectWork.tsx'
+import { PROJECT_WORK_COPY } from '../agents/projectWork.ts'
+import { Button, CloseGlyph, Dialog, Icon, IconButton, MOTION, Toast, usePresence } from '@latch-code/ui'
 import { settingsSections } from '../settings/SettingsPage.tsx'
 import { ShortcutsOverlay } from './ShortcutsOverlay.tsx'
 import { UsageSurface } from '../usage/UsageSurface.tsx'
 import { LoginTerminalDialog } from '../panel/terminal/LoginTerminalDialog.tsx'
 import { FillTerminalDialog } from '../panel/terminal/FillTerminalDialog.tsx'
+import { RunOutputDialog } from '../panel/terminal/RunOutputDialog.tsx'
+import { detachedWorkspace } from './detached.ts'
 import { EditProjectDialog } from '../components/EditProjectDialog.tsx'
 import { RemoveWorktreeDialog, removalWords } from '../components/RemoveWorktreeDialog.tsx'
 import { knownTags, SessionTagsDialog } from '../components/SessionTagsDialog.tsx'
 import { ItemJoinDialog } from '../board/ItemPageJoin.tsx'
+import { triggerNotificationCenter } from './NotificationCenter.tsx'
 import type { ShellState } from './useShellLayout.tsx'
 import { spaceOf } from '../sessions.ts'
 import { canDelegate } from '../agents/model.ts'
+import { defineCopy } from '../core/i18n.ts'
+
+const TOAST_COPY = defineCopy(
+  {
+    dismiss: '关闭提醒',
+    more: (count: number) => `+${count} 条`,
+  },
+  {
+    dismiss: 'Dismiss notification',
+    more: (count: number) => `+${count} more`,
+  },
+)
+
+/**
+ * Whether changes to the document can change what covers the composer. Those inside a conversation's transcript (a
+ * reply streaming in, a row unfolding) cannot: reading the layout for them would cost a layout every frame of a reply.
+ */
+export function changesClearance(records: Iterable<Pick<MutationRecord, 'target'>>): boolean {
+  for (const { target } of records) {
+    // The document itself has no `closest`.
+    const element = target as Partial<Pick<Element, 'closest'>>
+    if (!element.closest?.('.transcript')) return true
+  }
+  return false
+}
 
 /**
  * Lifts the window's toast 12 above the composer while one is on screen and not covered, centred on it, so it never lies
@@ -27,7 +60,8 @@ import { canDelegate } from '../agents/model.ts'
  * standing at its resting place would otherwise read as covering it and stay there. It tracks the composer's height, which
  * drawers and typing change while a toast shows, and a composer that appears only after the toast does.
  */
-function ToastClearance() {
+function ToastClearance({ route }: { route: ShellState['route'] }) {
+  const remeasure = useRef<() => void>(() => {})
   useLayoutEffect(() => {
     const root = document.documentElement
     const composerInView = (composers: readonly HTMLElement[]) =>
@@ -66,29 +100,64 @@ function ToastClearance() {
     }
     measure()
     let frame = 0
-    // Pages and dialogs that open or close change what is in view without resizing anything.
-    const changed = new MutationObserver(() => {
+    const later = () => {
       if (frame === 0)
         frame = requestAnimationFrame(() => {
           frame = 0
           measure()
         })
+    }
+    remeasure.current = later
+    // Pages, dialogs and popovers that open or close change what is in view without resizing anything.
+    const changed = new MutationObserver(records => {
+      if (changesClearance(records)) later()
     })
-    changed.observe(document.body, { childList: true, subtree: true })
+    changed.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['open', 'hidden'] })
+    document.addEventListener('toggle', later, true)
     window.addEventListener('resize', measure)
     return () => {
       cancelAnimationFrame(frame)
+      remeasure.current = () => {}
       changed.disconnect()
       resized.disconnect()
+      document.removeEventListener('toggle', later, true)
       window.removeEventListener('resize', measure)
       root.style.removeProperty('--toast-clearance')
       root.style.removeProperty('--toast-center')
     }
   }, [])
+  useLayoutEffect(() => {
+    remeasure.current()
+  }, [route])
   return null
 }
 
 /** What opens over the shell: the palette, the shortcuts, dialogs and toasts. */
+/**
+ * The window's toast as it is on screen: taken when the controller raises it and kept until its own time has run, so a
+ * mouse or focus resting on it holds it, whenever the controller lets it go. A new one replaces it with a fresh time.
+ */
+function useShownToast<T extends object>(toast: T | null): [{ message: T; key: number } | null, () => void] {
+  const [seen, setSeen] = useState(toast)
+  const [shown, setShown] = useState<{ message: T; key: number } | null>(toast ? { message: toast, key: 0 } : null)
+  if (toast !== seen) {
+    setSeen(toast)
+    if (toast) setShown(previous => ({ message: toast, key: (previous?.key ?? 0) + 1 }))
+  }
+  return [shown, () => setShown(null)]
+}
+
+/**
+ * A toast on its way out: the last one shown stays `leaving` for the shorter exit after it goes, also while another
+ * takes its place, so it fades instead of vanishing. Without motion it goes at once.
+ */
+function useLeavingToast<T extends object>(toast: T | null): { toast: T | null; leaving: boolean } {
+  const [last, setLast] = useState(toast)
+  if (toast !== null && toast !== last) setLast(toast)
+  const { present, leaving } = usePresence(toast !== null, MOTION.enterExit)
+  return { toast: present ? (toast ?? last) : null, leaving }
+}
+
 export function Overlays({ shell }: { shell: ShellState }) {
   const {
     renaming,
@@ -102,12 +171,15 @@ export function Overlays({ shell }: { shell: ShellState }) {
     removingWorktree,
     setRemovingWorktree,
     setToast,
-    toast,
+    toast: raisedToast,
     setStopped,
     reading,
     choose,
     approvalToast,
-    setApprovalToast,
+    attentionQueueCount,
+    dismissApprovalToast,
+    markNotificationRead,
+    notificationsOpen,
     commandOpen,
     snapshot,
     selectedId,
@@ -119,44 +191,68 @@ export function Overlays({ shell }: { shell: ShellState }) {
     composerRef,
     access,
   } = shell
-  // A 总览 already shows what waits in its own place as a card: Code's home for Code's sessions, 我的 Agent's for its topics.
+  const [toast, dropToast] = useShownToast(raisedToast)
   const toastTask = approvalToast ? snapshot.tasks.find(task => task.id === approvalToast.sessionId) : undefined
   const toastSpace = toastTask ? spaceOf(toastTask) : undefined
-  // Only a card that is really in sight stands in for the toast: on a wide window's 总览, among the rows drawn before
-  // 「还有 N 件」, and not while the Host withholds the list of Agents.
+  // A visible overview decision already points to the original request. Leave the toast for work below the fold.
+  const homeDelegated = approvalToast && route.entry === 'agents' ? delegatedAttention(snapshot, shell.stopping) : undefined
   const onAgentsHome =
     route.entry === 'agents'
     && route.myAgent === undefined
     && !route.topics
-    && !shell.phone
+    && !route.schedules
     && snapshot.customAgents !== undefined
     && approvalToast !== null
-    && (approvalToast.category === 'ready'
-      || agentsOverview(snapshot.tasks, shell.stopping)
+    && (!shell.phone || homeDelegated?.has(approvalToast.sessionId))
+    && ((approvalToast.category === 'ready' && toastSpace === 'agents')
+      || agentsOverview(snapshot.tasks, shell.stopping, homeDelegated)
         .attention.slice(0, OVERVIEW_ROWS)
         .some(task => task.id === approvalToast.sessionId))
   // Plugin frames turn inert whenever `.ui-toast` shows; only interrupt a plugin frame for a decision waiting on the person.
   const onAppsNonDecision = route.entry === 'apps' && approvalToast?.category !== 'decision'
   const maskedByActionToast = toast !== null && approvalToast?.category !== 'decision'
   const shownApprovalToast =
-    approvalToast && !shell.board && !(onAgentsHome && toastSpace === 'agents') && !onAppsNonDecision && !maskedByActionToast
-      ? approvalToast
-      : null
+    approvalToast && !notificationsOpen && !onAgentsHome && !onAppsNonDecision && !maskedByActionToast ? approvalToast : null
+  // Each keeps its words while it fades out, an ordinary one also while a decision takes its place.
+  const approval = useLeavingToast(shownApprovalToast)
+  const ordinary = useLeavingToast(!shownApprovalToast && toast ? toast : null)
+  const approvalTask = approval.toast ? snapshot.tasks.find(task => task.id === approval.toast?.sessionId) : undefined
+  const approvalSpace = approvalTask ? spaceOf(approvalTask) : undefined
   const toastWords =
-    shownApprovalToast?.category === 'ready'
-      ? toastSpace === 'agents'
+    approval.toast?.category === 'ready'
+      ? approvalSpace === 'agents'
         ? SHELL_COPY.otherTopicReady
         : SHELL_COPY.otherSessionReady
-      : shownApprovalToast?.category === 'problem'
-        ? toastSpace === 'agents'
+      : approval.toast?.category === 'problem'
+        ? approvalSpace === 'agents'
           ? SHELL_COPY.otherTopicFailed
           : SHELL_COPY.otherSessionFailed
-        : toastSpace === 'agents'
+        : approvalSpace === 'agents'
           ? SHELL_COPY.otherTopic
           : SHELL_COPY.otherSession
+  const toastTitle = approval.toast?.sessionTitle || approvalTask?.title
+  const toastDetail = approval.toast ? notificationDescription(approval.toast) : ''
+  const toastSubParts = [
+    toastTitle,
+    approval.toast && (approval.toast.endReason || approval.toast.kind !== 'completed') && toastDetail !== toastWords ? toastDetail : '',
+    approval.toast?.projectName,
+  ].filter(Boolean)
+  const toastSubtitle = toastSubParts.join(' · ')
+  const toastGlyph = approval.toast?.category === 'problem' ? CircleAlert : approval.toast?.category === 'ready' ? CheckCircle2 : Hand
+  const extraQueued = Math.max(0, attentionQueueCount - 1)
   const deletionListed = snapshot.tasks.some(task => task.id === deleting?.id)
   return (
     <>
+      {shell.projectBrowserVisible && (
+        <Dialog
+          open
+          size="xl"
+          title={PROJECT_WORK_COPY.codeProjectTitle}
+          className="code-project-browser"
+          onClose={shell.closeProjectBrowser}>
+          <ProjectWork shell={shell} />
+        </Dialog>
+      )}
       {commandOpen && <ShellPalette shell={shell} />}
       <UsageSurface
         snapshot={snapshot}
@@ -166,6 +262,7 @@ export function Overlays({ shell }: { shell: ShellState }) {
       />
       {snapshot.catalog?.features?.terminal === true && <LoginTerminalDialog />}
       {snapshot.catalog?.features?.terminal === true && <FillTerminalDialog {...detachedWorkspace(snapshot.catalog)} />}
+      {snapshot.catalog?.features?.terminal === true && <RunOutputDialog />}
       {shortcutsOpen && (
         <ShortcutsOverlay
           spaces={shell.entries.includes('agents')}
@@ -287,37 +384,78 @@ export function Overlays({ shell }: { shell: ShellState }) {
           }}
         />
       )}
-      {(shownApprovalToast || toast) && <ToastClearance />}
-      {shownApprovalToast && (
-        <Toast className="toast" duration={null}>
-          <span>{toastWords}</span>
-          <Button
-            variant="ghost"
-            onClick={() => {
-              choose(shownApprovalToast.sessionId)
-              const target = shownApprovalToast.approvalId
-                ? snapshot.approvals.find(item => item.id === shownApprovalToast.approvalId)
-                : undefined
-              if (target) reading.show(target.sessionId, toolRowId(target))
-              setApprovalToast(null)
-            }}>
-            {SHELL_COPY.view}
-          </Button>
+      {(approval.toast || ordinary.toast) && <ToastClearance route={route} />}
+      {ordinary.toast && (
+        <Toast
+          key={ordinary.toast.key}
+          className="toast"
+          tone={ordinary.toast.message.tone === 'error' ? 'error' : 'neutral'}
+          {...(ordinary.toast.message.tone === 'error' ? {} : { duration: 3500 })}
+          leaving={ordinary.leaving}
+          onDismiss={dropToast}>
+          {ordinary.toast.message.text}
         </Toast>
       )}
-      {!shownApprovalToast && toast && (
-        <Toast className="toast" tone={toast.tone === 'error' ? 'error' : 'neutral'} duration={null}>
-          {toast.text}
+      {approval.toast && (
+        <Toast
+          key={approval.toast.eventId}
+          className="toast"
+          tone={approval.toast.category === 'problem' ? 'error' : 'neutral'}
+          // A failure elsewhere stays until it is closed or opened, as any failure toast does.
+          duration={approval.toast.category === 'ready' ? 7000 : approval.toast.category === 'problem' ? null : 10_000}
+          leaving={approval.leaving}
+          onDismiss={() => {
+            if (approval.toast) dismissApprovalToast(approval.toast.eventId)
+          }}>
+          <div className="attention-toast-content" data-attention-category={approval.toast.category}>
+            <span className="attention-toast-icon" data-category={approval.toast.category} aria-hidden="true">
+              <Icon icon={toastGlyph} size={14} />
+            </span>
+            <span className="attention-toast-text">
+              <span className="attention-toast-headline">{toastWords}</span>
+              {toastSubtitle && <span className="attention-toast-sub">{toastSubtitle}</span>}
+            </span>
+            <span className="attention-toast-actions">
+              {extraQueued > 0 && (
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  onClick={() => {
+                    dismissApprovalToast()
+                    triggerNotificationCenter()
+                  }}>
+                  {TOAST_COPY.more(extraQueued)}
+                </Button>
+              )}
+              <Button
+                size="xs"
+                variant="ghost"
+                onClick={() => {
+                  if (!approval.toast) return
+                  markNotificationRead(approval.toast.eventId)
+                  choose(approval.toast.sessionId)
+                  const target = approval.toast.approvalId
+                    ? snapshot.approvals.find(item => item.id === approval.toast?.approvalId)
+                    : undefined
+                  if (target) reading.show(target.sessionId, toolRowId(target))
+                  dismissApprovalToast(approval.toast.eventId)
+                }}>
+                {notificationActionLabel(approval.toast.category)}
+              </Button>
+              {approval.toast.category !== 'problem' && (
+                <IconButton
+                  size="xs"
+                  label={TOAST_COPY.dismiss}
+                  icon={CloseGlyph}
+                  onClick={() => {
+                    if (approval.toast) dismissApprovalToast(approval.toast.eventId)
+                  }}
+                />
+              )}
+            </span>
+          </div>
         </Toast>
       )}
     </>
   )
-}
-
-/** The project a command typed in outside any session goes to: the Host's default one. */
-function detachedWorkspace(catalog: NonNullable<ShellState['snapshot']['catalog']>): { workspaceId: string; unavailable?: string } {
-  const workspaceId = catalog.defaults.workspaceId ?? 'default'
-  const workspace = catalog.workspaces.find(item => item.id === workspaceId)
-  const unavailable = workspace ? workspace.unavailable : SHELL_COPY.defaultFolderMissing
-  return { workspaceId, ...(unavailable ? { unavailable } : {}) }
 }

@@ -15,7 +15,9 @@ extension PhoneModel {
         let ran = try await workspace.refreshHarnessModels(id, automatic: automatic, selectedModel: selectedModel)
         guard host == generation, installedTransport === transport, bodyLease?.sameWindow(as: lease) == true,
               !Task.isCancelled else { throw CancellationError() }
-        _ = await refresh(includeSelectedBody: false)
+        if ran {
+            _ = await refresh(includeSelectedBody: false)
+        }
         return ran
     }
     func readHarnessCommands(_ id: String, fields: [String: NativeJSON]) async -> NativeJSON? {
@@ -37,7 +39,8 @@ extension PhoneModel {
         PhoneSessionAccounts.running(summary, harnesses: snapshot["catalog"]["harnesses"].array)
     }
     func engineInfo(_ harnessId: String?) -> NativeJSON {
-        snapshot["catalog"]["harnesses"].array.first { $0["id"].string == harnessId } ?? .null
+        guard let harnessId else { return .null }
+        return inboxDerived().harnessesById[harnessId] ?? .null
     }
     func engineMark(_ harnessId: String?) -> String? {
         let info = engineInfo(harnessId)

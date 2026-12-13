@@ -118,10 +118,10 @@ export const gooseProfile: HarnessProfile = {
     modeLadder: ['chat', 'approve', 'smart_approve', 'auto'],
     // Tools the person set to always allow in goose run without asking in `approve` and `smart_approve` alike.
     modeTiers: {
-      chat: { tier: 'plan', line: '只聊天，不用工具' },
-      approve: { tier: 'ask', line: '运行工具前问你' },
-      smart_approve: { tier: 'model', line: '只读的不问，其余问你' },
-      auto: { tier: 'never', line: '直接运行所有工具' },
+      chat: { tier: 'plan', name: 'chat', line: '只聊天，不用工具' },
+      approve: { tier: 'ask', name: 'approve', line: '运行工具前问你' },
+      smart_approve: { tier: 'model', name: 'smart_approve', line: '只读的不问，其余问你' },
+      auto: { tier: 'never', name: 'auto', line: '直接运行所有工具' },
     },
     readback: 'mode',
     inheritEnv: ['GOOSE_PATH_ROOT', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME'],

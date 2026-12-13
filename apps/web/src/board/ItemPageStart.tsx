@@ -25,7 +25,7 @@ export function ItemPageStart({
   const { submission } = shell
   const ready = shell.inputTarget === 'new'
   const before = useRef<ShellState['route'] | null>(null)
-  const since = useRef(submission.sendingMessage)
+  const since = useRef(submission.acceptedStartMessage)
   const kept = useRef<string | null>(null)
   const [filled, setFilled] = useState(false)
   const sent = useRef(false)
@@ -53,7 +53,7 @@ export function ItemPageStart({
   // Once the input is the new-session one: its text becomes the 要求 (what was there is kept), its project the 待办's.
   useEffect(() => {
     if (!ready || kept.current !== null) return
-    kept.current = submission.draft
+    kept.current = submission.readDraft()
     submission.setDraft(item.prompt)
     if (item.projectId && submission.choice.workspaceId !== item.projectId) submission.updateChoice({ workspaceId: item.projectId })
     setFilled(true)
@@ -75,7 +75,7 @@ export function ItemPageStart({
   useEffect(() => {
     if (refused === 'item-changed') void latest.current.shell.refresh()
   }, [refused])
-  const sending = submission.sendingMessage
+  const sending = submission.acceptedStartMessage
   useEffect(() => {
     if (!sending || sending === since.current) return
     if (sending.state !== 'accepted' || sending.submission.itemId !== item.id || !sending.sessionId) return

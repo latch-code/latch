@@ -305,6 +305,47 @@ describe('Host-authorized notifications', () => {
     })
     expect(handlers.get('latch:notifications:get')!('child-frame')).toBeUndefined()
   })
+  it('sends a test notification with fixed words and opens system settings only after a real press in the top frame', async () => {
+    const show = vi.fn((_options: { title: string; body: string }) => ({ close: vi.fn() }))
+    let supported = true
+    const controller = createNotifications({
+      snapshot: async () => undefined,
+      focused: () => true,
+      supported: () => supported,
+      show,
+      open: vi.fn(),
+    })
+    cleanup.push(() => controller.close())
+    const handlers = new Map<string, (event: unknown, input?: unknown) => unknown>()
+    const pressed = new Set(['press'])
+    const openSettings = vi.fn(async () => true)
+    handleNotificationRequests({
+      ipcMain: { handle: (channel: string, handler: (event: unknown, input?: unknown) => unknown) => handlers.set(channel, handler) },
+      trusted: (event: unknown) => event !== 'child-frame',
+      controller,
+      gesture: (event: unknown) => pressed.delete(event as string),
+      openSettings,
+    })
+    const test = handlers.get('latch:notifications:test')!
+    expect(await test('child-frame', { title: 'forged', body: 'forged' })).toBe(false)
+    expect(await test('no-press')).toBe(false)
+    expect(show).not.toHaveBeenCalled()
+    expect(await test('press', { title: 'forged', body: 'forged' })).toBe(true)
+    expect(show).toHaveBeenCalledTimes(1)
+    expect(show.mock.calls[0]![0]).toMatchObject({ title: 'Latch', body: '这是一条测试通知。' })
+    // The press is spent once.
+    expect(await test('press')).toBe(false)
+    supported = false
+    pressed.add('press')
+    expect(await test('press')).toBe(false)
+    const open = handlers.get('latch:notifications:open-settings')!
+    expect(await open('child-frame')).toBe(false)
+    expect(await open('no-press')).toBe(false)
+    expect(openSettings).not.toHaveBeenCalled()
+    pressed.add('press')
+    expect(await open('press')).toBe(true)
+    expect(openSettings).toHaveBeenCalledTimes(1)
+  })
   it('exposes only finite state/choice values through the real preload and retains the old session-click subscription', async () => {
     const state = { completion: false, approval: false, title: false, supported: true, consent: 'unasked' },
       invoke = vi.fn(async () => state)
@@ -316,6 +357,7 @@ describe('Host-authorized notifications', () => {
             set: (input: unknown) => Promise<unknown>
             subscribeState: (listener: (value: unknown) => void) => () => void
             subscribe: (listener: (value: unknown) => void) => () => void
+            subscribeWorkItem: (listener: (itemId: string, eventId?: string) => void) => () => void
           }
         }
       | undefined
@@ -357,6 +399,19 @@ describe('Host-authorized notifications', () => {
     listeners.get('latch:notifications:open')!({}, 'a')
     listeners.get('latch:notifications:open')!({}, 'not a session id')
     expect(clicked.mock.calls).toEqual([['early'], ['a']])
+    // A remote delegation's notification opens its 待办: only a well-formed item ID, and only a delegation's event ID.
+    const workItem = 'itm_' + 'c'.repeat(22)
+    const openItem = listeners.get('latch:notifications:open-item') as unknown as (...args: unknown[]) => void
+    openItem({}, 'itm_short', 'rwd:pst_1')
+    openItem({}, workItem, 'rwa:pst_' + 'p'.repeat(22) + ':2')
+    const opened = vi.fn(),
+      unopen = shell!.notifications.subscribeWorkItem(opened)
+    expect(opened.mock.calls).toEqual([[workItem, 'rwa:pst_' + 'p'.repeat(22) + ':2']])
+    const live = listeners.get('latch:notifications:open-item') as unknown as (...args: unknown[]) => void
+    live({}, workItem, 'apr:not-a-delegation')
+    live({}, 'not an item', 'rwd:pst_1')
+    expect(opened.mock.calls).toEqual([[workItem, 'rwa:pst_' + 'p'.repeat(22) + ':2'], [workItem]])
+    unopen()
     unsubscribe()
     unclick()
     // Only the early holders for 新会话 from another window and 「检查更新…」 are left, until the page subscribes to them.
@@ -611,6 +666,61 @@ describe('Host-authorized notifications', () => {
     await vi.waitFor(() => expect(signaled).toBe(1))
     watcher.close()
   })
+
+  it('recovers a stalled notification event stream and wakes retry backoff on reconnect()', async () => {
+    const encoder = new TextEncoder()
+    let opens = 0
+    let signaled = 0
+    const aborts: boolean[] = []
+    const watcher = watchNotificationEvents({
+      openStream: async (signal: AbortSignal) => {
+        const index = ++opens
+        signal.addEventListener('abort', () => {
+          aborts[index - 1] = true
+        })
+        if (index === 1) {
+          // Stream opens and then goes silent past stallMs.
+          return new Response(new ReadableStream({ start() {} }), { status: 200 })
+        }
+        if (index === 2) {
+          // Transient failure puts the watcher into long retry backoff until reconnect() wakes it.
+          throw new Error('host restarting')
+        }
+        return new Response(
+          new ReadableStream({
+            start(streamController) {
+              streamController.enqueue(encoder.encode('event: refresh\ndata: {"type":"refresh"}\n\n'))
+            },
+          }),
+          { status: 200 },
+        )
+      },
+      onSignal: () => {
+        signaled++
+      },
+      stallMs: 120,
+      initialDelayMs: 60_000,
+    })
+    try {
+      await vi.waitFor(() => expect(opens).toBe(1), { interval: 10 })
+      await vi.waitFor(() => expect(watcher.open).toBe(true), { interval: 10 })
+      // Stall watchdog aborts the silent stream cleanly and drops into retry backoff.
+      await vi.waitFor(() => expect(aborts[0]).toBe(true), { interval: 10 })
+      await vi.waitFor(() => expect(watcher.open).toBe(false), { interval: 10 })
+      // Wake from backoff immediately without waiting 60 s -> attempt 2 throws and enters backoff again.
+      watcher.reconnect()
+      await vi.waitFor(() => expect(opens).toBe(2), { interval: 10 })
+      await new Promise(resolve => setTimeout(resolve, 10))
+      expect(watcher.open).toBe(false)
+      // Wake from attempt 2's backoff -> attempt 3 opens and delivers refresh.
+      watcher.reconnect()
+      await vi.waitFor(() => expect(opens).toBe(3), { interval: 10 })
+      await vi.waitFor(() => expect(signaled).toBe(1), { interval: 10 })
+      expect(watcher.open).toBe(true)
+    } finally {
+      watcher.close()
+    }
+  })
 })
 
 describe('what waits, from Host snapshots', () => {
@@ -760,5 +870,308 @@ describe('what waits, from Host snapshots', () => {
     cleanup.push(() => controller.close())
     await controller.poll()
     expect(badge).toHaveBeenCalledWith(4)
+  })
+
+  it('supports independent failure & sound preferences, project subtitle unless private, per-workspace focus, dock badge on failed board items, and dock bounce', async () => {
+    const closed: string[] = []
+    const show = vi.fn((options: { title: string; subtitle?: string; body: string; silent?: boolean }) => ({
+      close: () => closed.push(options.body),
+    }))
+    const badge = vi.fn()
+    const bounce = vi.fn()
+    let activeWorkspace = 'local'
+    let feed = { sequence: 0, activeIds: [] as string[], items: [] as Array<Record<string, unknown>> }
+    const snapshot = {
+      tasks: [{ id: 's-fail', title: 'Build API', status: 'failed', board: { group: 'attention', reason: 'failed', settle: 'r1' } }],
+      approvals: [],
+      get notifications() {
+        return feed
+      },
+    }
+    const controller = createNotifications({
+      snapshot: async () => snapshot,
+      focused: (sourceKey?: string) => sourceKey === activeWorkspace,
+      supported: () => true,
+      show,
+      open: vi.fn(),
+      openRemote: vi.fn(),
+      badge,
+      bounce,
+    })
+    cleanup.push(() => controller.close())
+
+    // Completion OFF, failure ON, title ON, sound OFF.
+    await controller.set({ completion: false, failure: true, approval: true, title: true, sound: false })
+    await controller.poll()
+    // Dock badge includes unhandled failed board attention item!
+    expect(badge).toHaveBeenLastCalledWith(1)
+
+    // Switch active workspace to a remote computer -> local Mac is now unfocused and MUST notify!
+    activeWorkspace = 'h-' + 'b'.repeat(52)
+    feed = {
+      sequence: 2,
+      activeIds: ['err:s-fail:r1'],
+      items: [
+        {
+          seq: 1,
+          eventId: 'rdy:s-ok:r1',
+          category: 'ready',
+          kind: 'completed',
+          at: '2026-12-01T12:00:01.000Z',
+          active: true,
+          sessionId: 's-ok',
+          sessionTitle: 'Done task',
+          projectName: 'Latch',
+          agentName: 'Codex',
+        },
+        {
+          seq: 2,
+          eventId: 'err:s-fail:r1',
+          category: 'problem',
+          kind: 'failed',
+          endReason: 'login-required',
+          at: '2026-12-01T12:00:02.000Z',
+          active: true,
+          sessionId: 's-fail',
+          sessionTitle: 'Build API',
+          projectName: 'Latch',
+          agentName: 'Codex',
+        },
+      ],
+    }
+    await controller.poll()
+    // Completion muted, failure delivered with subtitle, silent: true, specific endReason body, and gentle dock bounce!
+    expect(show).toHaveBeenCalledTimes(1)
+    expect(show.mock.calls[0]![0]).toMatchObject({
+      title: 'Build API',
+      subtitle: 'Latch · Codex',
+      body: '一个会话需要重新登录后才能继续。',
+      silent: true,
+    })
+    expect(bounce).toHaveBeenCalledTimes(1)
+
+    // With title OFF the session title is withheld, but the banner still names the project it is about.
+    await controller.set({ completion: true, failure: true, approval: true, title: false, sound: true })
+    feed = {
+      sequence: 3,
+      activeIds: ['apr:elev-1'],
+      items: [
+        {
+          seq: 3,
+          eventId: 'apr:elev-1',
+          category: 'decision',
+          kind: 'approval',
+          risk: 'elevated',
+          at: '2026-12-01T12:00:05.000Z',
+          active: true,
+          sessionId: 's-fail',
+          sessionTitle: 'Secret Title',
+          projectName: 'Secret Repo',
+          private: false,
+        },
+      ],
+    }
+    await controller.poll()
+    expect(show).toHaveBeenCalledTimes(2)
+    expect(show.mock.calls[1]![0].title).toBe('Latch')
+    expect(show.mock.calls[1]![0].subtitle).toBe('Secret Repo')
+    expect(show.mock.calls[1]![0].body).toBe('有一个高风险操作等你确认。')
+    expect(show.mock.calls[1]![0].silent).toBeUndefined()
+    // A private session's banner names nothing beyond Latch while titles are off.
+    feed = {
+      sequence: 4,
+      activeIds: ['apr:elev-1', 'apr:priv-1'],
+      items: [
+        ...feed.items,
+        {
+          seq: 4,
+          eventId: 'apr:priv-1',
+          category: 'decision',
+          kind: 'approval',
+          at: '2026-12-01T12:00:09.000Z',
+          active: true,
+          sessionId: 's-priv',
+          sessionTitle: 'Private Title',
+          projectName: 'Private Repo',
+          private: true,
+        },
+      ],
+    }
+    await controller.poll()
+    expect(show).toHaveBeenCalledTimes(3)
+    expect(show.mock.calls[2]![0].title).toBe('Latch')
+    expect(show.mock.calls[2]![0].subtitle).toBeUndefined()
+    // An older Host sends no marker at all, even on a private session's item: it names nothing either.
+    feed = {
+      sequence: 5,
+      activeIds: ['apr:elev-1', 'apr:priv-1', 'apr:old-1'],
+      items: [
+        ...feed.items,
+        {
+          seq: 5,
+          eventId: 'apr:old-1',
+          category: 'decision',
+          kind: 'approval',
+          at: '2026-12-01T12:00:12.000Z',
+          active: true,
+          sessionId: 's-old',
+          sessionTitle: 'Old Host Title',
+          projectName: 'Old Host Repo',
+          agentName: 'Old Host Agent',
+        },
+      ],
+    }
+    await controller.poll()
+    expect(show).toHaveBeenCalledTimes(4)
+    expect(show.mock.calls[3]![0].title).toBe('Latch')
+    expect(show.mock.calls[3]![0].subtitle).toBeUndefined()
+    // Retracting session closes open OS notification for that session.
+    controller.retractSession('local', 's-fail')
+    expect(closed).toContain('有一个高风险操作等你确认。')
+  })
+
+  it('forwards approval targetId on click, provides native action labels, and coalesces >2 background items into one summary', async () => {
+    const shown: Array<Record<string, unknown>> = []
+    const open = vi.fn()
+    const bounce = vi.fn()
+    let feed = {
+      sequence: 0,
+      activeIds: [] as string[],
+      items: [] as Array<Record<string, unknown>>,
+    }
+    const controller = createNotifications({
+      snapshot: async () => ({ tasks: [], approvals: [], notifications: feed }),
+      focused: () => false,
+      supported: () => true,
+      bounce,
+      show: (payload: Record<string, unknown>) => {
+        shown.push(payload)
+        return { close: () => {} }
+      },
+      open,
+    })
+    cleanup.push(() => controller.close())
+    await controller.set({ completion: true, failure: true, approval: true, title: false, sound: true })
+    await controller.poll()
+
+    // Single approval forwards targetId + actionText on click.
+    feed = {
+      sequence: 1,
+      activeIds: ['apr:ap-42'],
+      items: [
+        {
+          seq: 1,
+          eventId: 'apr:ap-42',
+          category: 'decision',
+          kind: 'approval',
+          targetId: 'ap-42',
+          at: '2026-12-01T12:00:01.000Z',
+          active: true,
+          sessionId: 'sess-1',
+        },
+      ],
+    }
+    await controller.poll()
+    expect(shown).toHaveLength(1)
+    expect(shown[0]).toMatchObject({ actionText: '去处理', closeText: '忽略' })
+    ;(shown[0]!.onClick as () => void)()
+    expect(open).toHaveBeenCalledWith('sess-1', 'ap-42')
+
+    // Returning from sleep with 3 fresh background settlements coalesces into ONE summary banner (zero flood).
+    controller.noteResume()
+    feed = {
+      sequence: 4,
+      activeIds: ['apr:ap-99', 'err:s2:r1', 'rdy:s3:r1'],
+      items: [
+        {
+          seq: 2,
+          eventId: 'rdy:s3:r1',
+          category: 'ready',
+          kind: 'completed',
+          at: '2026-12-01T12:01:00.000Z',
+          active: true,
+          sessionId: 's3',
+        },
+        {
+          seq: 3,
+          eventId: 'err:s2:r1',
+          category: 'problem',
+          kind: 'failed',
+          at: '2026-12-01T12:01:05.000Z',
+          active: true,
+          sessionId: 's2',
+        },
+        {
+          seq: 4,
+          eventId: 'apr:ap-99',
+          category: 'decision',
+          kind: 'approval',
+          targetId: 'ap-99',
+          at: '2026-12-01T12:01:10.000Z',
+          active: true,
+          sessionId: 's4',
+        },
+      ],
+    }
+    await controller.poll()
+    expect(shown).toHaveLength(2)
+    expect(shown[1]).toMatchObject({
+      title: 'Latch',
+      body: '1 个待处理 · 1 个异常 · 1 个已完成，点击查看。',
+      actionText: '去处理',
+    })
+    ;(shown[1]!.onClick as () => void)()
+    expect(open).toHaveBeenLastCalledWith('s4', 'ap-99')
+    expect(bounce).toHaveBeenCalledTimes(2)
+  })
+
+  it('opens the 待办 of a delegation on a work computer from its banner, as the notification center does', async () => {
+    const shown: Array<Record<string, unknown>> = []
+    const closed: string[] = []
+    const open = vi.fn()
+    const openItem = vi.fn()
+    const itemId = 'itm_' + 'a'.repeat(22)
+    const postId = 'pst_' + 'b'.repeat(22)
+    let feed = { sequence: 0, activeIds: [] as string[], items: [] as Array<Record<string, unknown>> }
+    const controller = createNotifications({
+      snapshot: async () => ({ tasks: [], approvals: [], notifications: feed }),
+      focused: () => false,
+      supported: () => true,
+      show: (payload: Record<string, unknown>) => {
+        shown.push(payload)
+        return { close: () => closed.push(String(payload.body)) }
+      },
+      open,
+      openItem,
+    })
+    cleanup.push(() => controller.close())
+    await controller.set({ completion: true, failure: true, approval: true, title: false, sound: true })
+    await controller.poll()
+    const delegation = (seq: number, eventId: string, extra: Record<string, unknown>) => ({
+      seq,
+      eventId,
+      at: '2026-12-01T12:00:01.000Z',
+      active: true,
+      itemId,
+      ...extra,
+    })
+    feed = {
+      sequence: 2,
+      activeIds: [`rwa:${postId}:2`],
+      items: [
+        delegation(1, `rwa:${postId}:2`, { category: 'decision', kind: 'approval' }),
+        // A malformed item ID opens nothing.
+        delegation(2, `rwf:${postId}`, { category: 'problem', kind: 'failed', itemId: 'itm_short' }),
+      ],
+    }
+    await controller.poll()
+    expect(shown).toHaveLength(2)
+    expect(shown[0]).toMatchObject({ actionText: '去处理', body: '工作电脑上的委托等你审批，请到那台电脑处理。' })
+    ;(shown[0]!.onClick as () => void)()
+    expect(openItem).toHaveBeenCalledExactlyOnceWith(itemId, `rwa:${postId}:2`)
+    expect(closed).toEqual(['工作电脑上的委托等你审批，请到那台电脑处理。'])
+    ;(shown[1]!.onClick as () => void)()
+    expect(openItem).toHaveBeenCalledTimes(1)
+    expect(open).not.toHaveBeenCalled()
   })
 })

@@ -245,6 +245,7 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
           await notificationBootstrap(directory),
           '--latch-host-state=' + join(testHost.dataDir, 'host.json'),
           '--latch-user-data=' + join(directory, 'electron'),
+          '--latch-onboarding=done',
           '--use-mock-keychain',
         ],
         cwd: process.cwd(),
@@ -313,7 +314,7 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
       await settled(host, approval.sessionId, 'waiting-approval')
       await poll(app)
       await vi.waitFor(async () => expect(await rows(app)).toHaveLength(3))
-      expect((await rows(app))[2]).toEqual({ title: 'Latch', body: '有一个请求等你处理。' })
+      expect((await rows(app))[2]).toEqual({ title: 'Latch', body: '有一个高风险操作等你确认。' })
       await app.evaluate(() => (Reflect.get(globalThis, 'notificationFixture') as MainFixture).items[2]!.emit('click'))
       await page.locator(`[data-task-id="${approval.sessionId}"][aria-current="page"]`).waitFor()
       // Straight to what waits: its tool row is marked and holds focus, not just the session opened at its latest line.

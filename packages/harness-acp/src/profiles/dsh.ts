@@ -112,9 +112,13 @@ export const dshProfile: HarnessProfile = {
     expectedMode: 'read-only',
     modeLadder: [...DSH_MODES],
     modeTiers: {
-      'read-only': { tier: 'plan', line: '只读，不改文件' },
-      'workspace-write': { tier: 'rule', line: '直接写工作目录与允许的临时目录；扩大范围前问你' },
-      'danger-full-access': { tier: 'never', line: '直接改文件和运行命令' },
+      'read-only': { tier: 'plan', line: '只读，不改文件', sets: 'DSH_PERMISSION_MODE=read-only' },
+      'workspace-write': {
+        tier: 'rule',
+        line: '直接写工作目录与允许的临时目录；扩大范围前问你',
+        sets: 'DSH_PERMISSION_MODE=workspace-write',
+      },
+      'danger-full-access': { tier: 'never', line: '直接改文件和运行命令', sets: 'DSH_PERMISSION_MODE=danger-full-access' },
     },
     readback: 'mode',
     inheritEnv: ['DSH_HOME'],

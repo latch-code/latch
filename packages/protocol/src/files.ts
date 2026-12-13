@@ -185,11 +185,25 @@ export interface FileChange {
   size?: number
   /** Absent from a complete pre-run folder scan on platforms where `change` stays `modified`. */
   fresh?: true
+  /** The path was absent before the run and its file identity is new. Cleanup also requires the settled digest. */
+  creationVerified?: true
   /** Matched by `.gitignore` in a Git repository and not tracked by Git. */
   gitIgnored?: true
   /** SHA-256 of a created file's content when recorded at run settlement. */
   sha256?: string
 }
+
+/** The first known reason a turn's file observation is incomplete. No path or system error crosses this boundary. */
+export const FILE_OBSERVATION_REASONS = [
+  'scan-time',
+  'entry-limit',
+  'depth-limit',
+  'path-limit',
+  'unreadable',
+  'watch-gap',
+  'interrupted',
+] as const
+export type FileObservationReason = (typeof FILE_OBSERVATION_REASONS)[number]
 
 export const FILE_KINDS: readonly FileKind[] = [
   'text',

@@ -36,6 +36,7 @@ import { hashDisplay } from '../src/crypto.ts'
 import { PolicyStore, defaultPolicy, type Policy } from '../src/policy.ts'
 import {
   CONFIRMATION_LIFETIME_MS,
+  CliPresenceBackend,
   PRESENCE_ACTIONS,
   PresenceService,
   REASON_FORMS,
@@ -637,7 +638,7 @@ describe('PresenceService', () => {
     expect(() => backend.approveNext()).toThrow()
   })
 
-  it('while a full-access session runs or waits, refuses what outlives it and names it only when asked to', async () => {
+  it('while a full-access session runs or waits, refuses anonymous requests and warns authenticated local confirmations', async () => {
     let blocking: BlockingTask[] = [
       { id: 'task-1', title: '修复设置页密钥丢失', harnessId: 'codex' },
       { id: 'task-2', title: '整理发布说明', harnessId: 'opencode' },
@@ -645,7 +646,7 @@ describe('PresenceService', () => {
     const backend = createTestPresence()
     const { presence } = await service(backend, { blocking: async () => blocking })
     const anonymous = { listener: 'unix', remoteAddress: '本机 host.sock' } as never
-    const refused = [
+    const actions = [
       'device.enroll',
       'device.enroll-native',
       'device.grant',
@@ -655,33 +656,49 @@ describe('PresenceService', () => {
       'mcp.server.apply',
       'harness.command.apply',
     ] as const
-    for (const action of refused) {
-      const enrolling = action === 'device.enroll' || action === 'device.enroll-native'
-      const error = await presence.request(request(action, { action }, enrolling ? anonymous : requester)).catch(e => e)
+    // Anonymous / uninvited requests are still held back with 409 presence-blocked and learn nothing about the sessions.
+    for (const action of actions) {
+      const error = await presence.request(request(action, { action }, anonymous)).catch(e => e)
       expect(error, action).toMatchObject({ status: 409, code: 'presence-blocked', details: { action } })
       expect(error.details.blockingTasks, action).toBeUndefined()
     }
-    const named = await presence.request({ ...request('policy.change', { a: 1 }), revealBlocking: true }).catch(e => e)
+    const named = await presence.request({ ...request('policy.change', { a: 1 }, anonymous), revealBlocking: true }).catch(e => e)
     expect(named.details).toEqual({ action: 'policy.change', blockingTasks: blocking })
+
+    // Authenticated local Desktop requests (and explicitly local-admin-backed enrollments) proceed through Touch ID with an L3 warning.
+    const warned = await presence.request(request('policy.change', { a: 1 }, requester))
+    await expect(warned.settled).resolves.toMatchObject({ result: 'approved' })
+    expect(backend.requests.at(-1)?.preview.warnings).toContain('当前有 2 个完全访问会话正在运行或等待审批，请确认这项操作由你本人发起。')
+    const invitedNative = await presence.request({
+      ...request('device.enroll-native', {}, anonymous),
+      allowDuringActiveL3: true,
+    })
+    await expect(invitedNative.settled).resolves.toMatchObject({ result: 'approved' })
+    expect(backend.requests.at(-1)?.preview).toMatchObject({
+      action: 'device.enroll-native',
+      reason: '允许「x」连接这台 Mac',
+      warnings: expect.arrayContaining(['当前有 2 个完全访问会话正在运行或等待审批，请确认这项操作由你本人发起。']),
+    })
+
     blocking = []
-    await expect(presence.request(request('policy.change', { a: 1 }))).resolves.toBeTruthy()
-    // Pairing a phone waits like any other device; then it asks for nothing but the system sheet, which names the phone.
-    const native = await presence.request(request('device.enroll-native', {}))
-    await expect(native.settled).resolves.toMatchObject({ result: 'approved' })
-    expect(backend.requests.at(-1)?.preview).toMatchObject({ action: 'device.enroll-native', reason: '允许「x」连接这台 Mac' })
+    const idle = await presence.request(request('policy.change', { a: 2 }, requester))
+    await expect(idle.settled).resolves.toMatchObject({ result: 'approved' })
+    expect(backend.requests.at(-1)?.preview.warnings).toEqual([])
   })
 
   it('lists at most ten blocking sessions, with only their id, title and harness', async () => {
     const many = Array.from({ length: 12 }, (_, index) => ({ id: `t-${index}`, title: `会话 ${index}`, harnessId: 'codex', extra: 1 }))
     const { presence } = await service(createTestPresence(), { blocking: async () => many })
-    const error = await presence.request({ ...request('device.grant', { a: 1 }), revealBlocking: true }).catch(e => e)
+    const anonymous = { listener: 'unix', remoteAddress: '本机 host.sock' } as never
+    const error = await presence.request({ ...request('device.grant', { a: 1 }, anonymous), revealBlocking: true }).catch(e => e)
     expect(error.details.blockingTasks).toEqual(many.slice(0, 10).map(({ id, title, harnessId }) => ({ id, title, harnessId })))
   })
 
-  it('refuses every confirmation while a full-access session runs or waits, naming it to those who may see it', async () => {
+  it('refuses unauthenticated confirmations while a full-access session runs, while local admin confirmations carry an L3 warning', async () => {
     let running: BlockingTask[] = [{ id: 'acp-1', title: '修复设置页密钥丢失', harnessId: 'codex' }]
     const backend = createTestPresence()
     const { presence } = await service(backend, { blocking: async () => running })
+    const anonymous = { listener: 'unix', remoteAddress: '本机 host.sock' } as never
     for (const action of [
       'device.enroll',
       'device.enroll-native',
@@ -690,22 +707,27 @@ describe('PresenceService', () => {
       'provider.confirm-origin',
       'plugin.package.apply',
     ] as const) {
-      await expect(presence.request({ ...request(action), revealBlocking: true }), action).rejects.toMatchObject({
+      await expect(presence.request({ ...request(action, { action }, anonymous), revealBlocking: true }), action).rejects.toMatchObject({
         status: 409,
         code: 'presence-blocked',
         message: '有完全访问会话正在运行或等你处理。为防止 Agent 冒用你的确认，这项确认要等它结束。',
-        details: { action: action, blockingTasks: running },
+        details: { action, blockingTasks: running },
       })
     }
     // A requester that may not see sessions (a device asking to enroll) learns nothing about them.
-    const anonymous = await presence
+    const remoteAnonymous = await presence
       .request({ ...request('device.enroll'), requester: { listener: 'loopback-tcp', remoteAddress: '127.0.0.1' } })
       .catch((error: unknown) => error)
-    expect(anonymous).toMatchObject({ code: 'presence-blocked', details: { action: 'device.enroll' } })
-    expect((anonymous as AppError).details).not.toHaveProperty('blockingTasks')
+    expect(remoteAnonymous).toMatchObject({ code: 'presence-blocked', details: { action: 'device.enroll' } })
+    expect((remoteAnonymous as AppError).details).not.toHaveProperty('blockingTasks')
+    // Authenticated local Desktop requests proceed with the active L3 warning on the native confirmation sheet.
+    const localChange = await presence.request(request('plugin.package.apply', { id: 'demo' }, requester))
+    await expect(localChange.settled).resolves.toMatchObject({ result: 'approved' })
+    expect(backend.requests.map(item => item.preview.action)).toEqual(['plugin.package.apply'])
+    expect(backend.requests[0]?.preview.warnings).toContain('当前有 1 个完全访问会话正在运行或等待审批，请确认这项操作由你本人发起。')
     running = []
-    await expect(presence.request(request('policy.change'))).resolves.toBeTruthy()
-    expect(backend.requests.map(item => item.preview.action)).toEqual(['policy.change'])
+    await expect(presence.request(request('policy.change', {}, anonymous))).resolves.toBeTruthy()
+    expect(backend.requests.map(item => item.preview.action)).toEqual(['plugin.package.apply', 'policy.change'])
   })
 
   it('binds anonymous host.sock requests to the anonymous requester', async () => {
@@ -919,6 +941,63 @@ describe('macOS helper backend', () => {
     expect(reopened.get().presence.helperCdhash).toBeNull()
   })
 
+  it('coalesces concurrent availability checks and revalidates in the background after 60 s while confirm always checks fresh', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(100_000)
+    let release!: () => void
+    let gate: Promise<void> | undefined
+    const context = await setup()
+    const baseExec = context.execFile
+    let invocations = 0
+    const backend = createPresenceBackend({
+      platform: 'darwin',
+      codeRoot: context.codeRoot,
+      policy: context.policy,
+      execFile: async (file, args) => {
+        invocations++
+        if (gate) await gate
+        return baseExec(file, args)
+      },
+      spawn: context.spawn,
+    })
+    // Concurrent cold calls share a single codesign check.
+    gate = new Promise<void>(resolve => {
+      release = resolve
+    })
+    const first = backend.availability()
+    const second = backend.availability()
+    await vi.waitFor(() => expect(invocations).toBe(1))
+    release()
+    gate = undefined
+    await expect(Promise.all([first, second])).resolves.toEqual([
+      { status: 'available', backend: 'macos-helper' },
+      { status: 'available', backend: 'macos-helper' },
+    ])
+    const afterCold = invocations
+
+    // After 60 s, availability() returns the cached result immediately without blocking on a slow background codesign.
+    vi.setSystemTime(161_000)
+    context.codesign.requirement = 3
+    gate = new Promise<void>(resolve => {
+      release = resolve
+    })
+    await expect(backend.availability()).resolves.toEqual({ status: 'available', backend: 'macos-helper' })
+    await vi.waitFor(() => expect(invocations).toBeGreaterThan(afterCold))
+    release()
+    gate = undefined
+    // Once background refresh finishes, subsequent availability() sees the new status.
+    await vi.waitFor(async () => {
+      expect(await backend.availability()).toMatchObject({ status: 'unavailable', reason: 'cdhash-mismatch' })
+    })
+    // Confirm never trusts the cache: even immediately after restoring the binary, confirm() checks live.
+    context.codesign.requirement = 0
+    const live = backend.confirm({ ...confirmInput(), signal: new AbortController().signal })
+    await expect.poll(() => context.children.length).toBe(1)
+    context.children[0]!.reply('{"v":1,"result":"denied"}\n')
+    await expect(live).resolves.toEqual({ result: 'denied' })
+    vi.useRealTimers()
+  })
+
   it('sends the full preview to the helper with an empty environment and parses one result line', async () => {
     const context = await setup()
     const input = confirmInput()
@@ -1010,6 +1089,76 @@ describe('macOS helper backend', () => {
     controller.abort()
     await expect(aborted).resolves.toEqual({ result: 'cancelled' })
     expect(context.children[1]!.killed).toBe('SIGTERM')
+  })
+})
+
+describe('Linux CLI presence backend', () => {
+  it('is enabled by default on Linux policy and unavailable when disabled', async () => {
+    const codeRoot = temp()
+    const { audit, dataDir } = await auditLog()
+    const policy = await PolicyStore.open({ dataDir, audit, platform: 'linux' })
+    expect(policy.get().presence.backend).toBe('cli')
+    const backend = createPresenceBackend({ platform: 'linux', codeRoot, policy })
+    expect(backend).toBeInstanceOf(CliPresenceBackend)
+    await expect(backend.availability()).resolves.toEqual({ status: 'available', backend: 'cli' })
+
+    await policy.update({ ...policy.get(), presence: { backend: 'none', helperCdhash: null } }, { listener: 'cli', via: 'cli' }, 'offline')
+    await expect(createPresenceBackend({ platform: 'linux', codeRoot, policy }).availability()).resolves.toMatchObject({
+      status: 'unavailable',
+      reason: 'disabled',
+    })
+  })
+
+  it('exposes the pending preview, rejects mismatched nonce or hash, settles approve and deny, and clears on cancel', async () => {
+    const backend = new CliPresenceBackend()
+    const { presence } = await service(backend)
+    expect(presence.pendingCliConfirmation()).toBeUndefined()
+    expect(presence.decideCliConfirmation({ nonce: 'x', previewHash: 'y', decision: 'approve' })).toBe('none')
+
+    const first = await presence.request(request())
+    const pending = presence.pendingCliConfirmation()
+    expect(pending).toBeDefined()
+    expect(pending!.hashDisplay).toBe(first.hashDisplay)
+    expect(presence.decideCliConfirmation({ nonce: 'wrong', previewHash: pending!.previewHash, decision: 'approve' })).toBe('mismatch')
+    expect(presence.decideCliConfirmation({ nonce: pending!.preview.nonce, previewHash: 'wrong', decision: 'approve' })).toBe('mismatch')
+    expect(presence.get(first.id, deviceId)?.status).toBe('pending')
+
+    expect(
+      presence.decideCliConfirmation({
+        nonce: pending!.preview.nonce,
+        previewHash: pending!.previewHash,
+        decision: 'approve',
+      }),
+    ).toBe('approved')
+    await expect(first.settled).resolves.toMatchObject({ result: 'approved', method: 'cli' })
+    expect(presence.pendingCliConfirmation()).toBeUndefined()
+    expect(
+      presence.consume(first.id, {
+        action: 'policy.change',
+        requesterDeviceId: deviceId,
+        paramsHash: first.paramsHash,
+      }),
+    ).toEqual({ stepup: 'lpc-local', method: 'cli' })
+
+    const denied = await presence.request(request())
+    const deniedPending = presence.pendingCliConfirmation()!
+    expect(
+      presence.decideCliConfirmation({
+        nonce: deniedPending.preview.nonce,
+        previewHash: deniedPending.previewHash,
+        decision: 'deny',
+      }),
+    ).toBe('denied')
+    await expect(denied.settled).resolves.toEqual({ result: 'denied' })
+
+    const cancelled = await presence.request(request())
+    expect(presence.pendingCliConfirmation()).toBeDefined()
+    presence.cancel(cancelled.id, deviceId)
+    await expect(cancelled.settled).resolves.toEqual({ result: 'cancelled' })
+    expect(presence.pendingCliConfirmation()).toBeUndefined()
+
+    const nonCli = await service(createTestPresence())
+    expect(nonCli.presence.decideCliConfirmation({ nonce: 'a', previewHash: 'b', decision: 'approve' })).toBe('unsupported')
   })
 })
 

@@ -5,6 +5,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { Http2ServerResponse, type IncomingHttpHeaders, type ServerHttp2Stream } from 'node:http2'
+import { brotliCompressSync, brotliDecompressSync, gunzipSync, gzipSync } from 'node:zlib'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { createSelfSignedRelayCertificate, startRelay } from '@latch-code/relay'
 import { createTransportCertificate, PaddedStream } from '@latch-code/link-client'
@@ -111,6 +112,22 @@ describe.skipIf(process.platform !== 'darwin')('Swift native relay interoperabil
       if (headers[':method'] === 'POST' && path === '/link/api/attachments/uploads') startSessions.add(stream.session)
       if (headers[':method'] === 'PUT' && uploadPart.test(path)) partSessions.add(stream.session)
     }
+    const originalWriteHead = Http2ServerResponse.prototype.writeHead
+    const headSpy = vi.spyOn(Http2ServerResponse.prototype, 'writeHead').mockImplementation(function (
+      this: Http2ServerResponse,
+      ...args: Parameters<typeof originalWriteHead>
+    ) {
+      if (operation === 'nativeRelayBulkLegacy' && this.req.url?.startsWith('/link/api/snapshot')) {
+        const idx = typeof args[1] === 'string' ? 2 : 1
+        const headers = args[idx]
+        if (headers && typeof headers === 'object' && !Array.isArray(headers)) {
+          const copy = { ...(headers as Record<string, unknown>) }
+          delete copy['content-length']
+          ;(args as unknown[])[idx] = copy
+        }
+      }
+      return Reflect.apply(originalWriteHead, this, args) as Http2ServerResponse
+    })
     const originalEnd = Http2ServerResponse.prototype.end
     const responseSpy = vi.spyOn(Http2ServerResponse.prototype, 'end').mockImplementation(function (
       this: Http2ServerResponse,
@@ -123,11 +140,27 @@ describe.skipIf(process.platform !== 'darwin')('Swift native relay interoperabil
       if (part && this.req.method === 'PUT' && this.statusCode === 200 && typeof args[0] === 'string' && args[0].startsWith('{"upload"')) {
         partsAnswered.push(Number(part[1]))
       }
-      if (operation === 'nativeRelayBulkLegacy' && typeof args[0] === 'string' && this.req.url?.startsWith('/link/api/snapshot')) {
-        const value = JSON.parse(args[0]) as { catalog?: { features?: Record<string, unknown> } }
-        if (value.catalog?.features) {
-          delete value.catalog.features.nativeBulkStream
-          args[0] = JSON.stringify(value)
+      if (operation === 'nativeRelayBulkLegacy' && this.req.url?.startsWith('/link/api/snapshot') && args[0] !== undefined) {
+        const encoding = this.getHeader('content-encoding')
+        const raw =
+          typeof args[0] === 'string'
+            ? args[0]
+            : Buffer.isBuffer(args[0])
+              ? encoding === 'br'
+                ? brotliDecompressSync(args[0]).toString('utf8')
+                : encoding === 'gzip'
+                  ? gunzipSync(args[0]).toString('utf8')
+                  : args[0].toString('utf8')
+              : undefined
+        if (raw) {
+          const value = JSON.parse(raw) as { catalog?: { features?: Record<string, unknown> } }
+          if (value.catalog?.features) {
+            delete value.catalog.features.nativeBulkStream
+            const next = JSON.stringify(value)
+            if (encoding === 'br') args[0] = brotliCompressSync(Buffer.from(next, 'utf8'))
+            else if (encoding === 'gzip') args[0] = gzipSync(Buffer.from(next, 'utf8'))
+            else args[0] = next
+          }
         }
       }
       return Reflect.apply(originalEnd, this, args) as Http2ServerResponse
@@ -307,6 +340,7 @@ describe.skipIf(process.platform !== 'darwin')('Swift native relay interoperabil
       }
     } finally {
       if (operation === 'nativeRelayUpload') streamCreated.unsubscribe(rememberUploadSession)
+      headSpy.mockRestore()
       responseSpy.mockRestore()
       bulkSpy.mockRestore()
       await host?.close()

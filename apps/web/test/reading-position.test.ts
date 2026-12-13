@@ -420,3 +420,166 @@ it('measures the extent after finding the anchor, which can draw the turns aroun
   f.controller.layout(f.viewport)
   expect(f.geometry.top).toBe(530)
 })
+
+it('holds the viewport steady when opening a disclosure from follow, and resumes follow when closing back to the bottom', () => {
+  const f = fixture()
+  f.controller.sync('a', true, f.viewport)
+  expect(f.geometry.top).toBe(800)
+  expect(f.controller.isFollowing).toBe(true)
+
+  f.controller.disclosure(true, f.viewport)
+  expect(f.controller.isFollowing).toBe(false)
+  for (const step of [60, 80, 60]) {
+    f.rows[8]!.height += step
+    f.rows[9]!.top += step
+    f.geometry.extent += step
+    f.controller.layout(f.viewport)
+    expect(f.geometry.top).toBe(800)
+  }
+
+  f.controller.disclosure(false, f.viewport)
+  for (const step of [60, 80, 60]) {
+    f.rows[8]!.height -= step
+    f.rows[9]!.top -= step
+    f.geometry.extent -= step
+    f.controller.layout(f.viewport)
+  }
+  expect(f.geometry.top).toBe(800)
+  expect(f.controller.isFollowing).toBe(true)
+})
+
+it('keeps following on a short page until an opened disclosure actually overflows the viewport', () => {
+  const f = fixture()
+  f.geometry.extent = 140
+  f.controller.sync('a', true, f.viewport)
+  expect(f.geometry.top).toBe(0)
+
+  f.controller.disclosure(true, f.viewport, { position: () => 0 })
+  f.geometry.extent = 190
+  f.controller.layout(f.viewport)
+  expect(f.controller.isFollowing).toBe(true)
+  expect(f.geometry.top).toBe(0)
+
+  f.geometry.extent = 360
+  f.controller.layout(f.viewport)
+  expect(f.controller.isFollowing).toBe(false)
+  expect(f.geometry.top).toBe(0)
+})
+
+it('pins a disclosure header situated above the first message anchor across expansion frames', () => {
+  const f = fixture()
+  f.controller.sync('a', true, f.viewport)
+  f.controller.input(-1, f.viewport)
+  f.userScroll(500)
+  f.settle()
+  // Suppose a turn-level work-fold button sits at y = 500 while message-5 sits below the expanding work group.
+  const headerTop = 500
+  f.controller.disclosure(true, f.viewport, { position: () => headerTop })
+  for (const step of [50, 70, 80]) {
+    for (const row of f.rows) if (row.top >= 500) row.top += step
+    f.geometry.extent += step
+    f.controller.layout(f.viewport)
+    expect(f.geometry.top).toBe(500)
+  }
+})
+
+it('keeps following a trailing disclosure to the bottom while its header stays in view, and pins only when it overflows', () => {
+  const f = fixture()
+  f.controller.sync('a', true, f.viewport)
+  expect(f.geometry.top).toBe(800)
+
+  // Header starts near the bottom (y = 160 -> topLimit = 16, so followLimit = 800 + 144 = 944).
+  let settled = false
+  const pinTop = () => 944
+  f.controller.disclosure(true, f.viewport, {
+    position: () => 800,
+    followLimit: () => (settled ? null : pinTop()),
+    followPin: pinTop,
+  })
+  expect(f.controller.isFollowing).toBe(true)
+
+  for (const step of [40, 40, 40]) {
+    f.geometry.extent += step
+    f.controller.layout(f.viewport)
+    expect(f.controller.isFollowing).toBe(true)
+    expect(f.geometry.top).toBe(f.geometry.extent - f.geometry.height)
+  }
+  expect(f.geometry.top).toBe(920)
+
+  // Once the open transition settles, later streaming growth continues following without tripping the old limit.
+  settled = true
+  f.geometry.extent += 200
+  f.controller.layout(f.viewport)
+  expect(f.controller.isFollowing).toBe(true)
+  expect(f.geometry.top).toBe(1120)
+
+  // A tall trailing disclosure whose growth exceeds the viewport pins its header at followLimit and resumes follow on close.
+  const limit = f.geometry.top + 140
+  f.controller.disclosure(true, f.viewport, {
+    position: () => f.geometry.top,
+    followLimit: () => limit,
+  })
+  f.geometry.extent += 80
+  f.controller.layout(f.viewport)
+  expect(f.controller.isFollowing).toBe(true)
+  expect(f.geometry.top).toBe(1200)
+
+  f.geometry.extent += 160
+  f.controller.layout(f.viewport)
+  expect(f.controller.isFollowing).toBe(false)
+  expect(f.geometry.top).toBe(limit)
+
+  f.controller.disclosure(false, f.viewport, { position: () => limit })
+  f.geometry.extent -= 160
+  f.controller.layout(f.viewport)
+  expect(f.controller.isFollowing).toBe(true)
+  expect(f.geometry.top).toBe(1200)
+
+  // Shrinking the viewport itself right after opening a trailing disclosure keeps following rather than tripping followLimit.
+  f.controller.disclosure(true, f.viewport, {
+    position: () => 1200,
+    followLimit: () => 1210,
+  })
+  f.geometry.height = 120
+  f.controller.layout(f.viewport)
+  expect(f.controller.isFollowing).toBe(true)
+  expect(f.geometry.top).toBe(f.geometry.extent - f.geometry.height)
+})
+
+it('pages from the input: upwards holds the row it reached while output grows, a page to the bottom follows again', () => {
+  const f = fixture()
+  f.controller.sync('a', true, f.viewport)
+  f.controller.scroll(f.viewport)
+  expect(f.geometry.top).toBe(800)
+  f.controller.page(-1, f.viewport)
+  expect(f.geometry.top).toBe(625)
+  expect(f.controller.isFollowing).toBe(false)
+  expect(f.changed).toHaveBeenLastCalledWith(false)
+  // Its own write is not a reader's scroll, and new output below leaves the page where it was.
+  f.controller.scroll(f.viewport)
+  f.geometry.extent = 1400
+  f.controller.layout(f.viewport)
+  expect(f.geometry.top).toBe(625)
+  f.controller.page(-1, f.viewport)
+  expect(f.geometry.top).toBe(450)
+  f.controller.page(1, f.viewport)
+  expect(f.geometry.top).toBe(625)
+  expect(f.controller.isFollowing).toBe(false)
+  for (let i = 0; i < 4; i++) f.controller.page(1, f.viewport)
+  expect(f.controller.isFollowing).toBe(true)
+  expect(f.geometry.top).toBe(1200)
+  f.geometry.extent = 1500
+  f.controller.layout(f.viewport)
+  expect(f.geometry.top).toBe(1300)
+})
+
+it('pages nowhere before the detail is ready, and upwards only where there is something to read', () => {
+  const f = fixture()
+  f.controller.sync('a', false, f.viewport)
+  f.controller.page(-1, f.viewport)
+  expect(f.write).not.toHaveBeenCalled()
+  f.geometry.extent = 150
+  f.controller.sync('a', true, f.viewport)
+  f.controller.page(-1, f.viewport)
+  expect(f.controller.isFollowing).toBe(true)
+})

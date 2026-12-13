@@ -3,6 +3,7 @@ export type SettingsSection =
   | 'appearance'
   | 'providers'
   | 'engines'
+  | 'teams'
   | 'mcp'
   | 'extensions'
   | 'workspaces'
@@ -31,12 +32,16 @@ export interface ShellRoute {
   section?: SettingsSection
   /** The plugin whose details should open in 设置 › 插件. */
   pluginId?: string
+  /** The model service whose details should open in 设置 › 模型服务. */
+  providerId?: string
   /** The page an Agent section opens on. */
   agent?: AgentPageTarget
   /** 我的 Agent: the Agent whose page is open, and its tab; absent, the space's own 总览 (a phone's roster). */
   myAgent?: MyAgentTarget
-  /** 我的 Agent: 全部话题, every topic grouped by its Agent, in the place of the 总览. */
+  /** 我的 Agent: 全部聊天, every topic grouped by its Agent, in the place of the 总览. */
   topics?: boolean
+  /** 我的 Agent: 定时任务, every Agent's schedules grouped by Agent, in the place of the 总览. */
+  schedules?: boolean
   /** 应用: the plugin page that is open (`apps/<pluginId>/<appId>`); absent, the list. */
   app?: AppTarget
 }
@@ -46,12 +51,14 @@ export interface AppTarget {
   appId: string
 }
 
-/** The profile's section a link opens at (`agents/:id/memory` …); `delegate`, the old 委托 tab, opens the conversation. */
-export type MyAgentTab = 'delegate' | 'memory' | 'schedules' | 'settings'
+/** The profile's section a link opens at (`agents/:id/memory` …); `home` opens this Agent's workbench, `delegate` opens chat. */
+export type MyAgentTab = 'delegate' | 'home' | 'memory' | 'schedules' | 'settings'
 export interface MyAgentTarget {
-  /** An Agent's ID, `general` for 通用, or `new` for the form that creates one. */
+  /** An Agent's ID (`general` for a kept 通用), or `new` for the form that creates one. */
   id: string
   tab?: MyAgentTab
+  /** Optional starting template ID when `id === 'new'`. */
+  template?: string
   /** A new topic: the next message starts a new session of the Agent instead of continuing the current one. */
   topic?: 'new'
 }
@@ -59,7 +66,7 @@ export interface MyAgentTarget {
 /** Sections in reading and keyboard order. Each group is shown only when it contains an available section. */
 export const SETTINGS_GROUPS = {
   preferences: ['general', 'appearance', 'shortcuts'],
-  tools: ['providers', 'engines', 'mcp', 'extensions', 'plugins'],
+  tools: ['providers', 'engines', 'teams', 'mcp', 'extensions', 'plugins'],
   workspace: ['workspaces', 'data'],
   connections: ['devices', 'computers', 'relays'],
   product: ['about'],

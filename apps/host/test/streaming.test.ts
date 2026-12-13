@@ -1,14 +1,20 @@
-import { randomUUID } from 'node:crypto'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { generateKeyPairSync, randomUUID } from 'node:crypto'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { ChangeEvent, TaskDetail, TaskStateEvent } from '@latch-code/protocol'
+import type { AppSnapshot, ChangeEvent, TaskDetail, TaskStateEvent } from '@latch-code/protocol'
 import type { Bridge, ModelProvider, ToolDefinition } from '@latch-code/sdk'
 import { createRuntime } from '@latch-code/core'
 import type { TestDevice } from '@latch-code/testkit'
 import { createOfflineTicket } from '../src/auth.ts'
+import { HarnessHub } from '../src/hub.ts'
+import { HostRelayController } from '../src/relay/controller.ts'
+import { NativePush } from '../src/native-push.ts'
+import { NativeReplay } from '../src/native-replay.ts'
+import { HostNotificationHub } from '../src/notifications.ts'
+import type { TrafficSummary } from '../src/traffic.ts'
 import { startTestHost, type TestHost, type TestHostOptions } from './helpers/host.ts'
 
 const cleanups: Array<() => Promise<void>> = []
@@ -143,7 +149,9 @@ describe('streamed task state', () => {
     })
     notify(current.summary.id)
     await entered.promise
-    current.liveText = 'new'
+    // The selected reader must receive the new state and the other session's list hint in this same batch,
+    // even when the first frame alone exceeds the stream's normal backlog limit.
+    current.liveText = 'x'.repeat(384 * 1024)
     current.cursor++
     notify(current.summary.id)
     notify(other.summary.id)
@@ -154,7 +162,7 @@ describe('streamed task state', () => {
     await vi.waitFor(() =>
       expect(received.some(event => event.type === 'tasks-invalidated' && event.sessionId === other.summary.id)).toBe(true),
     )
-    expect(received.some(event => event.type === 'task-state' && event.detail.liveText === 'new')).toBe(true)
+    expect(received.some(event => event.type === 'task-state' && event.detail.liveText === current.liveText)).toBe(true)
     expect(received.every(event => event.revision >= initialRevision)).toBe(true)
     expect(received.some(event => event.type === 'task-state' && event.detail.liveText === 'old')).toBe(false)
     // Different event types in one pending batch legitimately share a revision.
@@ -221,6 +229,95 @@ describe('streamed task state', () => {
     expect(received.map(event => event.type)).toEqual(['refresh', 'refresh'])
   })
 
+  it('disconnects an unread session stream when a later update arrives behind an undrained large frame', async () => {
+    const { t, device } = await testHost({ dataDir: await directory() })
+    const bridge = t.host.bridge
+    const { sessionId } = await bridge.createTask({ prompt: 'hello', mode: 'chat', requestId: randomUUID() })
+    await expect.poll(async () => (await bridge.summary(sessionId)).status).toBe('idle')
+
+    const detail = bridge.detail.bind(bridge)
+    const text = 'x'.repeat(4 * 1024 * 1024)
+    const large = vi.spyOn(bridge, 'detail').mockImplementation(async id => ({
+      ...(await detail(id)),
+      messages: [{ id: 'large', role: 'assistant', text }],
+    }))
+    const controller = new AbortController()
+    try {
+      const response = await device.request(`events?sessionId=${sessionId}`, { signal: controller.signal })
+      expect(response.status).toBe(200)
+      // Leave the response body unread. Observe writes from a separate request so the stalled peer never drains.
+      const traffic = async () => (await device.json<TrafficSummary>('traffic')).connections[0]
+      await bridge.updateMeta(sessionId, { title: 'First state' })
+      await expect.poll(async () => (await traffic())?.bytes ?? 0).toBeGreaterThan(text.length)
+      await bridge.updateMeta(sessionId, { title: 'Next state' })
+      await expect.poll(async () => (await traffic())?.closedAt).toBeDefined()
+    } finally {
+      controller.abort()
+      large.mockRestore()
+    }
+  })
+
+  it('keeps an actively draining session stream connected when follow-up updates arrive while a large frame is still draining', async () => {
+    const { t, device } = await testHost({ dataDir: await directory() })
+    const bridge = t.host.bridge
+    const { sessionId } = await bridge.createTask({ prompt: 'hello', mode: 'chat', requestId: randomUUID() })
+    await expect.poll(async () => (await bridge.summary(sessionId)).status).toBe('idle')
+
+    const detail = bridge.detail.bind(bridge)
+    const largeText = 'x'.repeat(600 * 1024)
+    let mode: 'large' | 'follow' = 'large'
+    const spy = vi.spyOn(bridge, 'detail').mockImplementation(async id => ({
+      ...(await detail(id)),
+      messages: [
+        {
+          id: 'msg-1',
+          role: 'assistant',
+          text: mode === 'large' ? largeText : largeText + '-done',
+        },
+      ],
+    }))
+    const controller = new AbortController()
+    try {
+      const response = await device.request(`events?sessionId=${sessionId}`, {
+        signal: controller.signal,
+        headers: { 'x-latch-state': 'delta-v2' },
+      })
+      expect(response.status).toBe(200)
+      const reader = response.body!.getReader()
+      // Drain the initial refresh frame.
+      const firstChunk = await reader.read()
+      expect(firstChunk.done).toBe(false)
+
+      // Queue a ~600 KiB baseline frame (> 256 KiB writableLimit over unix socket).
+      await bridge.updateMeta(sessionId, { title: 'Large baseline' })
+      const traffic = async () => (await device.json<TrafficSummary>('traffic')).connections[0]
+      await expect.poll(async () => (await traffic())?.bytes ?? 0).toBeGreaterThan(600 * 1024)
+
+      // Read a partial slice so `writableLength` strictly decreases while still staying above 256 KiB,
+      // then trigger a follow-up update before draining the rest.
+      let drained = 0
+      while (drained < 64 * 1024) {
+        const step = await reader.read()
+        expect(step.done).toBe(false)
+        drained += step.value!.byteLength
+      }
+      mode = 'follow'
+      await bridge.updateMeta(sessionId, { title: 'Follow-up while draining' })
+
+      const decoder = new TextDecoder()
+      let transcript = decoder.decode(firstChunk.value, { stream: true })
+      while (!transcript.includes('Follow-up while draining')) {
+        const next = await reader.read()
+        expect(next.done).toBe(false)
+        transcript += decoder.decode(next.value, { stream: true })
+      }
+      expect((await traffic())?.closedAt).toBeUndefined()
+    } finally {
+      controller.abort()
+      spy.mockRestore()
+    }
+  })
+
   it('coalesces a 1000-token flood, targets only the selected session, and delivers the final authoritative message with the same ID', async () => {
     const dataDir = await directory()
     const start = deferred()
@@ -270,7 +367,9 @@ describe('streamed task state', () => {
     const streaming = selected.filter((event): event is TaskStateEvent => event.type === 'task-state')
     expect(streaming.length).toBeGreaterThan(0)
     expect(streaming.length).toBeLessThanOrEqual(12)
-    expect(streaming.every(event => event.sessionId === sessionId && event.detail.activity?.phase === 'model')).toBe(true)
+    expect(
+      streaming.every(event => event.sessionId === sessionId && ['tracking', 'model'].includes(event.detail.activity?.phase ?? '')),
+    ).toBe(true)
     expect(other.filter(event => event.type === 'task-state')).toHaveLength(0)
     // Starting a turn changes the list row a few times, and how many of those the other stream sees depends on when it
     // subscribed. The flood itself must add none: nothing after the first streamed text reaches another session's stream.
@@ -289,6 +388,54 @@ describe('streamed task state', () => {
     const current = await device.json<TaskDetail>(`tasks/${sessionId}`)
     expect(current.sync?.instanceId).toBe(t.host.instanceId)
     expect(current.sync!.revision).toBeGreaterThanOrEqual(settled.revision)
+  })
+
+  it('keeps relay reconciliation off the per-chunk path while a selected stream still receives the reply', async () => {
+    const dataDir = await directory()
+    const provider: ModelProvider = {
+      id: 'chunks',
+      name: 'Chunk fixture',
+      model: 'fixture',
+      async *stream({ signal }) {
+        for (let token = 0; token < 400; token++) {
+          yield { type: 'text', text: '字' }
+          if (token % 20 === 19) await delay(2, undefined, { signal })
+        }
+        yield { type: 'finish', reason: 'stop' }
+      },
+    }
+    const reconcile = vi.spyOn(HostRelayController.prototype, 'reconcile')
+    const { device } = await testHost({
+      dataDir,
+      demo: false,
+      providerId: 'chunks',
+      native: { host: '127.0.0.1', port: 0 },
+      officialRelays: [],
+      plugins: [
+        {
+          id: 'chunks',
+          name: 'Chunk fixture',
+          version: '1',
+          description: 'Deterministic transport fixture',
+          activate(ctx) {
+            ctx.registerProvider(provider)
+          },
+        },
+      ],
+    })
+    cleanups.push(async () => reconcile.mockRestore())
+    const before = reconcile.mock.calls.length
+    const { sessionId } = await device.json<{ sessionId: string }>('tasks', {
+      method: 'POST',
+      body: { prompt: 'chunks', requestId: randomUUID() },
+    })
+    const selected = await events(device, `?sessionId=${sessionId}`)
+    await vi.waitFor(() => expect(selected.some(event => event.type === 'task-state' && event.detail.summary.status === 'idle')).toBe(true))
+    expect(selected.findLast(event => event.type === 'task-state')).toMatchObject({
+      detail: { messages: expect.arrayContaining([expect.objectContaining({ text: '字'.repeat(400) })]) },
+    })
+    // Each of the 400 chunks notified the Host; only its once-a-second interval and changes without a session reconcile.
+    expect(reconcile.mock.calls.length - before).toBeLessThan(40)
   })
 
   it('stamps snapshots and streamed task states with the Host clock, which also times the runs', async () => {
@@ -350,6 +497,97 @@ describe('streamed task state', () => {
     finish.resolve()
   })
 
+  it('only gives a full session list a reading watermark from before the asynchronous read', async () => {
+    const dataDir = await directory()
+    let time = Date.parse('2026-10-24T06:00:00.000Z')
+    const { device } = await testHost({ dataDir, clock: () => time })
+    const original = HarnessHub.prototype.listTasksProven
+    const list = vi.spyOn(HarnessHub.prototype, 'listTasksProven').mockImplementation(async function (this: HarnessHub, scope) {
+      const result = await original.call(this, scope)
+      time += 1_000
+      return result
+    })
+    try {
+      const snapshot = await device.json<AppSnapshot>('snapshot')
+      expect(snapshot.tasksComplete).toBe(true)
+      expect(snapshot.tasksAsOf).toBeDefined()
+      expect(Date.parse(snapshot.hostTime!) - Date.parse(snapshot.tasksAsOf!)).toBeGreaterThanOrEqual(1_000)
+      list.mockImplementation(async function (this: HarnessHub, scope) {
+        return { ...(await original.call(this, scope)), complete: false }
+      })
+      const partial = await device.json<AppSnapshot>('snapshot')
+      expect(partial.hostTime).toBeDefined()
+      expect(partial).not.toHaveProperty('tasksComplete')
+      expect(partial).not.toHaveProperty('tasksAsOf')
+    } finally {
+      list.mockRestore()
+    }
+  })
+
+  it.each([
+    { change: 'revocation', request: { method: 'DELETE' }, status: 401, error: 'device-revoked' },
+    {
+      change: 'a narrower data scope',
+      request: { method: 'PATCH', body: { dataScope: 'files' } },
+      status: 403,
+      error: 'device-scope-changed',
+    },
+    {
+      change: 'loss of the run scope',
+      request: { method: 'PATCH', body: { scopes: ['view'] } },
+      status: 403,
+      error: 'device-scope-changed',
+    },
+  ])('refuses a snapshot after $change during notification reconciliation', async ({ request, status, error }) => {
+    const { t, device: owner } = await testHost({ dataDir: await directory() })
+    const reader = await t.enroll({ listener: 'unix', scopes: ['view', 'run'], dataScope: 'all' })
+    const entered = deferred()
+    const release = deferred()
+    const waiting = {
+      id: 'notification-fixture',
+      harnessId: 'standard',
+      title: 'Private fixture title',
+      status: 'waiting-approval',
+      updatedAt: '2026-10-24T06:00:00.000Z',
+      agentPrivate: true,
+    } as const
+    const originalList = HarnessHub.prototype.listTasksProven
+    const list = vi.spyOn(HarnessHub.prototype, 'listTasksProven').mockImplementationOnce(async function (this: HarnessHub, scope) {
+      const result = await originalList.call(this, scope)
+      return { ...result, tasks: [...result.tasks, waiting] }
+    })
+    const originalDetail = HarnessHub.prototype.detail
+    const detail = vi.spyOn(HarnessHub.prototype, 'detail').mockImplementation(async function (this: HarnessHub, id) {
+      if (id !== waiting.id) return originalDetail.call(this, id)
+      // The apparent pending approval isn't in approvals(), so notification reconciliation consults its detail.
+      entered.resolve()
+      await release.promise
+      return { summary: waiting, messages: [], approvals: [], cursor: 1, liveText: '' }
+    })
+    const pending = reader.request('snapshot')
+    try {
+      await Promise.race([
+        entered.promise,
+        pending.then(() => {
+          throw new Error('Snapshot finished before notification reconciliation')
+        }),
+      ])
+      await owner.json(`devices/${reader.id}`, request)
+      release.resolve()
+      const response = await pending
+      expect(response.status).toBe(status)
+      const body: unknown = await response.json()
+      expect(body).toMatchObject({ error })
+      expect(body).not.toHaveProperty('tasks')
+      expect(body).not.toHaveProperty('tasksAsOf')
+    } finally {
+      release.resolve()
+      await pending.catch(() => undefined)
+      detail.mockRestore()
+      list.mockRestore()
+    }
+  })
+
   it('reports queued, approval, executing and cancelling phases without claiming a cancelled tool has finished early', async () => {
     const dataDir = await directory()
     const entered = deferred()
@@ -408,5 +646,230 @@ describe('streamed task state', () => {
     expect(cancelled.activity).toBeUndefined()
     expect(cancelled.summary.status).toBe('cancelled')
     expect(cancelled.messages.filter(message => message.role === 'tool').map(message => message.state)).toEqual(['cancelled', 'cancelled'])
+  })
+
+  it('uses the O(1) summary fast path for unwatched background sessions without invoking detail() or spamming other sessions', async () => {
+    const dataDir = await directory()
+    await mkdir(join(dataDir, 'identity'), { recursive: true, mode: 0o700 })
+    const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
+    await writeFile(
+      join(dataDir, 'identity', 'apns.json'),
+      JSON.stringify({
+        environment: 'sandbox',
+        teamId: 'ABCDEFGHIJ',
+        keyId: '1234567890',
+        privateKey: privateKey.export({ type: 'pkcs8', format: 'pem' }),
+      }),
+      { mode: 0o600 },
+    )
+    let notify: (sessionId?: string) => void = () => {}
+    const baseMs = Math.floor(Date.now() / 60_000) * 60_000
+    const ts = (offsetMs: number) => new Date(baseMs + offsetMs).toISOString()
+    const bg: TaskDetail = {
+      summary: {
+        harnessId: 'fast-bg',
+        id: 'bg-session',
+        title: 'Background',
+        status: 'running',
+        runId: 'r1',
+        updatedAt: ts(1_000),
+        usage: { inputTokens: 100, outputTokens: 10 },
+        live: { runId: 'r1', activity: 'tool', since: ts(0), lastEventAt: ts(1_000) },
+      },
+      messages: [{ id: 'm1', role: 'user', text: 'bg' }],
+      approvals: [],
+      liveText: '',
+      cursor: 1,
+    }
+    const fg: TaskDetail = {
+      summary: { harnessId: 'fast-bg', id: 'fg-session', title: 'Foreground', status: 'idle', updatedAt: ts(0) },
+      messages: [{ id: 'm2', role: 'user', text: 'fg' }],
+      approvals: [],
+      liveText: '',
+      cursor: 1,
+    }
+    const detailCalls: string[] = []
+    const bridge: Bridge = {
+      async start() {},
+      async close() {},
+      async listTasks() {
+        return [bg.summary, fg.summary]
+      },
+      async taskSummary(sessionId) {
+        if (sessionId === bg.summary.id) return structuredClone(bg.summary)
+        if (sessionId === fg.summary.id) return structuredClone(fg.summary)
+        return undefined
+      },
+      async detail(sessionId) {
+        detailCalls.push(sessionId)
+        if (sessionId === bg.summary.id) return structuredClone(bg)
+        if (sessionId === fg.summary.id) return structuredClone(fg)
+        throw new Error('Not found')
+      },
+      async createTask() {
+        throw new Error('Unused fixture operation')
+      },
+      async prompt() {},
+      async cancel() {},
+      approvals() {
+        return []
+      },
+      async decide() {
+        return false
+      },
+      subscribe(listener) {
+        notify = listener
+        return () => {
+          notify = () => {}
+        }
+      },
+    }
+    // The fixture can enroll both readers before an external run starts.
+    const running = bg.summary
+    bg.summary = { ...running, status: 'idle', live: undefined }
+    const { t, device } = await testHost({
+      dataDir,
+      demo: false,
+      harnessId: 'fast-bg',
+      plugins: [
+        {
+          id: 'fast-bg-driver',
+          name: 'Fast background fixture',
+          version: '1',
+          description: 'Driver implementing taskSummary',
+          activate(ctx) {
+            ctx.registerHarness({ id: 'fast-bg', name: 'Fast BG', version: '1', create: () => bridge })
+          },
+        },
+      ],
+    })
+    const work = await t.enroll({ listener: 'loopback-tcp', scopes: ['view'], dataScope: 'work' })
+    const narrowEvents = await events(work, '?activity=1')
+    const legacyEvents = await events(device, '')
+    const push = vi.spyOn(NativePush.prototype, 'schedule')
+    const replay = vi.spyOn(NativeReplay.prototype, 'publish')
+    const reconciled = vi.spyOn(HostNotificationHub.prototype, 'reconcile')
+    const listings = vi.spyOn(t.host.bridge, 'listTasksProven')
+    cleanups.push(async () => {
+      push.mockRestore()
+      replay.mockRestore()
+      reconciled.mockRestore()
+      listings.mockRestore()
+    })
+    const fgEvents = await events(device, `?sessionId=${fg.summary.id}&activity=1`)
+    await vi.waitFor(() => expect(fgEvents.length).toBeGreaterThanOrEqual(1))
+    detailCalls.length = 0
+
+    // First background update establishes its summary signature and invalidates once.
+    bg.summary = running
+    notify(bg.summary.id)
+    await vi.waitFor(() => expect(fgEvents.some(e => e.type === 'tasks-invalidated' && e.sessionId === bg.summary.id)).toBe(true))
+    expect(detailCalls).toEqual([])
+    await vi.waitFor(() => expect(reconciled).toHaveBeenCalled())
+    expect(push).toHaveBeenCalled()
+
+    // Repeated sub-minute running ticks (updatedAt + usage + lastEventAt) must call neither detail() nor tasks-invalidated.
+    const countBefore = fgEvents.filter(e => e.type === 'tasks-invalidated').length
+    for (let step = 2; step <= 10; step++) {
+      bg.summary = {
+        ...bg.summary,
+        updatedAt: ts(step * 1_000),
+        usage: { inputTokens: step * 1000, outputTokens: step * 100 },
+        live: { ...bg.summary.live!, lastEventAt: ts(step * 1_000) },
+      }
+      notify(bg.summary.id)
+      await delay(50)
+    }
+    expect(detailCalls).toEqual([])
+    expect(fgEvents.filter(e => e.type === 'tasks-invalidated')).toHaveLength(countBefore)
+
+    const backgroundEvents = (stream: typeof fgEvents) =>
+      stream.filter((event): event is ChangeEvent => event.type === 'tasks-invalidated' && event.sessionId === bg.summary.id)
+    const baseRevision = backgroundEvents(fgEvents)[0]!.revision
+    listings.mockClear()
+    reconciled.mockClear()
+    push.mockClear()
+    for (const [step, activity] of (['model', 'command', 'tool', 'model'] as const).entries()) {
+      const at = ts(11_000 + step * 1_000)
+      bg.summary = {
+        ...bg.summary,
+        updatedAt: at,
+        live: { ...bg.summary.live!, activity, commandName: 'detail-only command', since: at, lastEventAt: at },
+      }
+      notify(bg.summary.id)
+      await vi.waitFor(() => {
+        for (const stream of [fgEvents, narrowEvents])
+          expect(backgroundEvents(stream).at(-1)).toMatchObject({
+            activityUpdate: { baseRevision, updatedAt: at, live: { runId: 'r1', activity } },
+          })
+      })
+      const event = backgroundEvents(fgEvents).at(-1)
+      await vi.waitFor(() => expect(backgroundEvents(legacyEvents).at(-1)?.revision).toBe(event?.revision))
+      expect(backgroundEvents(legacyEvents).at(-1)?.activityUpdate).toBeUndefined()
+      expect(JSON.stringify(event)).not.toContain('detail-only command')
+      expect(replay.mock.calls.some(([retained]) => retained.type === 'tasks-invalidated' && retained.revision === event?.revision)).toBe(
+        true,
+      )
+      expect(replay.mock.calls.every(([retained]) => retained.type !== 'tasks-invalidated' || retained.activityUpdate === undefined)).toBe(
+        true,
+      )
+    }
+    expect(detailCalls).toEqual([])
+    expect(listings).not.toHaveBeenCalled()
+    expect(reconciled).not.toHaveBeenCalled()
+    expect(push).not.toHaveBeenCalled()
+
+    // Real decisions can still come from a driver's detail, and need the full notification path.
+    bg.approvals = [
+      { id: 'background-approval', sessionId: bg.summary.id, toolName: 'shell', reason: 'Fixture request', requestedAt: ts(15_000) },
+    ]
+    bg.summary = {
+      ...bg.summary,
+      status: 'waiting-approval',
+      updatedAt: ts(15_000),
+      live: { ...bg.summary.live!, activity: 'approval', since: ts(15_000), lastEventAt: ts(15_000) },
+    }
+    notify(bg.summary.id)
+    await vi.waitFor(() => expect(reconciled.mock.calls.at(-1)?.[0].approvals).toMatchObject([{ id: 'background-approval' }]))
+    expect(listings).toHaveBeenCalled()
+    expect(push).toHaveBeenCalled()
+    expect(backgroundEvents(fgEvents).at(-1)?.activityUpdate).toBeUndefined()
+    expect(detailCalls).toContain(bg.summary.id)
+
+    // Completion still needs an ordinary invalidation without a detail read.
+    detailCalls.length = 0
+    reconciled.mockClear()
+    bg.approvals = []
+    bg.summary = { ...bg.summary, status: 'idle', updatedAt: ts(16_000), live: undefined }
+    notify(bg.summary.id)
+    await vi.waitFor(() => {
+      expect(backgroundEvents(fgEvents)).toHaveLength(countBefore + 6)
+      expect(reconciled.mock.calls.at(-1)?.[0].tasks).toEqual(
+        expect.arrayContaining([expect.objectContaining({ id: bg.summary.id, status: 'idle' })]),
+      )
+    })
+    expect(backgroundEvents(fgEvents).at(-1)?.activityUpdate).toBeUndefined()
+    expect(detailCalls).toEqual([])
+
+    bg.summary = {
+      ...bg.summary,
+      agentPrivate: true,
+      status: 'running',
+      runId: 'private-run',
+      updatedAt: ts(17_000),
+      live: { runId: 'private-run', activity: 'model', since: ts(17_000), lastEventAt: ts(17_000) },
+    }
+    notify(bg.summary.id)
+    await vi.waitFor(() => expect(backgroundEvents(fgEvents)).toHaveLength(countBefore + 7))
+    bg.summary = { ...bg.summary, live: { ...bg.summary.live!, activity: 'tool', since: ts(18_000), lastEventAt: ts(18_000) } }
+    notify(bg.summary.id)
+    await vi.waitFor(() => expect(backgroundEvents(fgEvents)).toHaveLength(countBefore + 8))
+    expect(backgroundEvents(fgEvents).at(-1)?.activityUpdate).toBeUndefined()
+    fg.summary = { ...fg.summary, title: 'Public update after the private changes' }
+    notify(fg.summary.id)
+    await vi.waitFor(() =>
+      expect(narrowEvents.some(event => event.type === 'tasks-invalidated' && event.sessionId === fg.summary.id)).toBe(true),
+    )
+    expect(backgroundEvents(narrowEvents)).toHaveLength(countBefore + 6)
   })
 })

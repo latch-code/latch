@@ -6,7 +6,7 @@ import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { AgentSettings, DeviceScope, TaskDetail, WorkspaceInfo } from '@latch-code/protocol'
-import { FAKE_ACP_AGENT, type TestDevice } from '@latch-code/testkit'
+import { FAKE_ACP_AGENT, seedLegacyAgents, type TestDevice } from '@latch-code/testkit'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { homeInput, switchView } from './helpers/workbench.ts'
@@ -31,7 +31,8 @@ describe('the shell', () => {
   let browser: Browser
 
   beforeAll(async () => {
-    host = await startTestHost({ hostName: '验收电脑' })
+    // 通用 is not built in: this data directory is one an earlier version left it in, so the schedule page has its row.
+    host = await startTestHost({ hostName: '验收电脑', seed: seedLegacyAgents({ general: { instructions: '先说结论', skills: [] } }) })
     browser = await chromium.launch(browserLaunchOptions())
   })
   afterAll(async () => {
@@ -468,8 +469,9 @@ describe('the shell', () => {
       '通用',
       '外观',
       '快捷键',
-      '模型',
+      '模型服务',
       'Harness',
+      '团队编制',
       'MCP',
       '扩展',
       '插件',
@@ -481,7 +483,7 @@ describe('the shell', () => {
     ])
     await owner.context().close()
     const guest = await open(1440, 900, '壳层分区只读')
-    expect(await tabsOf(guest)).toEqual(['通用', '外观', '快捷键', '设备', '关于'])
+    expect(await tabsOf(guest)).toEqual(['通用', '外观', '快捷键', '团队编制', '设备', '关于'])
     await guest.context().close()
   })
 
@@ -490,22 +492,20 @@ describe('the shell', () => {
     await allData(page)
     const sidebar = page.locator('#session-navigation')
     await sidebar.getByRole('button', { name: '定时任务', exact: true }).click()
-    const profile = page.getByRole('region', { name: '通用 的资料', exact: true })
-    await profile.waitFor()
-    await profile.locator('.agent-schedules').getByText('没有定时任务', { exact: true }).waitFor()
-    const closeProfile = profile.getByRole('button', { name: '关闭资料', exact: true })
-    const box = await profile.boundingBox()
+    const schedules = page.locator('.agent-all-schedules')
+    await schedules.waitFor()
+    await schedules.getByRole('region', { name: '通用', exact: true }).getByText('没有定时任务', { exact: true }).waitFor()
+    const box = await schedules.boundingBox()
     expect(box?.width).toBeGreaterThan(200)
     expect(box!.x + box!.width).toBeLessThanOrEqual(1440)
     await page.screenshot({ path: 'test-results/schedule-after-1440.png', animations: 'disabled' })
-    await closeProfile.click()
     await openEntry(page, '设置')
     const settings = page.locator('.settings-overlay:modal')
     await settings.getByRole('tab', { name: '通用', exact: true }).waitFor()
     expect(await settings.getByRole('tab', { name: 'Agent', exact: true }).count()).toBe(0)
     expect(await settings.getByRole('tab', { name: '定时任务', exact: true }).count()).toBe(0)
     await openSessions(page)
-    await page.locator('.agents-page[data-chat]').waitFor()
+    await page.locator('.agents-page[data-view="schedules"]').waitFor()
     expect(await page.locator('.app-shell').getAttribute('data-entry')).toBe('agents')
     await page.context().close()
   })
@@ -721,7 +721,7 @@ describe('the shell', () => {
       await openSessions(page)
       const pending = page.locator('main.workspace[data-pending-start]:not([inert])')
       await pending.locator('.sending-message').waitFor()
-      expect(await pending.locator('form[hidden] .composer-input [role="textbox"]').isDisabled()).toBe(true)
+      expect(await pending.locator('form.composer:not([hidden]) .composer-input [role="textbox"]').isDisabled()).toBe(true)
       const created = page.waitForResponse(response => response.url().endsWith('/tasks') && response.request().method() === 'POST')
       release()
       await created

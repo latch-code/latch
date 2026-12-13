@@ -8,6 +8,7 @@ import { defineConfig, type ProxyOptions, type UserConfig } from 'vite'
 import { latchEnv } from '@latch-code/host/env'
 import { readHostState } from '@latch-code/host/host-state'
 import { resolveLatchPaths } from '@latch-code/host/paths'
+import { precompressAssets } from '@latch-code/host/static-assets'
 
 /**
  * Cookies are not isolated by port, so a device credential set while the page is on
@@ -214,6 +215,8 @@ export default defineConfig(async ({ command }): Promise<UserConfig> => {
           await buildDiagramFrame()
           await buildHtmlFrames()
           await buildAppFrame()
+          // The Host serves these compressed copies to a browser that takes them: a remote device's first load.
+          await precompressAssets(resolve(import.meta.dirname, '../../dist/web'))
         },
       },
     ],

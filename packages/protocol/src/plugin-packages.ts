@@ -250,10 +250,37 @@ export interface PluginMarketplaceInstallation {
 
 export type PluginCatalogUpdateStatus = 'available' | 'current' | 'older' | 'local-changes' | 'different-source' | 'same-version-changed'
 
+export type PluginCatalogFacet = 'skill' | 'panel' | 'app' | 'tool'
+
+export interface PluginCatalogLocaleListing {
+  name: string
+  kind: string
+  summary: string
+  use: string
+  agent: string
+  access: string
+}
+
+export interface PluginCatalogListing {
+  facets: PluginCatalogFacet[]
+  zh: PluginCatalogLocaleListing
+  en: PluginCatalogLocaleListing
+}
+
+export interface PluginCatalogEntryResult {
+  id: string
+  name?: string
+  version: string
+  revision: string
+  commit?: string
+  updateStatus?: PluginCatalogUpdateStatus
+  listing?: PluginCatalogListing
+}
+
 export const OFFICIAL_PLUGIN_CATALOG_REPOSITORY = 'https://github.com/latch-code/plugin-market'
 
 export interface PluginCatalogCheckResult {
-  plugins: Array<{ id: string; version: string; revision: string; commit?: string; updateStatus?: PluginCatalogUpdateStatus }>
+  plugins: PluginCatalogEntryResult[]
 }
 
 export interface PluginCatalogPreview {

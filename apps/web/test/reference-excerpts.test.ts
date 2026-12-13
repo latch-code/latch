@@ -3,7 +3,7 @@ import { expect, it } from 'vitest'
 import { referenceExcerptField } from '../src/composer/referenceExcerptDecorations.tsx'
 import { quotedExcerpt } from '../src/composer/quotedExcerpt.ts'
 import { hookExcerpt, checkExcerpt, commentExcerpt } from '../src/panel/delivery/model.ts'
-import { elementDraft, logsDraft } from '../src/panel/browser/model.ts'
+import { elementDraft, logsDraft, regionDraft } from '../src/panel/browser/model.ts'
 import { quoteDraft } from '../src/preview/quote.ts'
 import { carriedText } from '../src/agents/scheduleModel.ts'
 
@@ -44,6 +44,16 @@ it('keeps each inserted source and its original editable payload together when r
         selector: '.action',
         text: 'Start',
         rect: { x: 0, y: 0, width: 50, height: 20 },
+      }).text,
+    ],
+    [
+      'element',
+      regionDraft({
+        id: 1,
+        kind: 'region',
+        url: 'http://localhost:5173/app',
+        rect: { x: 10, y: 10, width: 120, height: 60 },
+        note: '',
       }).text,
     ],
     ['hook', hookExcerpt({ hook: 'pre-commit', exitCode: 1, tail: 'check ```text\nfailed' })],

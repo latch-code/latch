@@ -136,10 +136,10 @@ export interface BucketSpec {
 export const RATE_LIMITS = {
   authFailure: { capacity: 100, refill: 20, perMs: 1_000 },
   enrollmentCreate: { capacity: 3, refill: 1, perMs: 20_000 },
-  enrollmentPoll: { capacity: 5, refill: 2, perMs: 1_000 },
-  classC: { capacity: 60, refill: 1, perMs: 1_000 },
+  enrollmentPoll: { capacity: 12, refill: 4, perMs: 1_000 },
+  classC: { capacity: 60, refill: 4, perMs: 1_000 },
   anonymousRevoke: { capacity: 10, refill: 1, perMs: 6_000 },
-  confirmationPoll: { capacity: 5, refill: 2, perMs: 1_000 },
+  confirmationPoll: { capacity: 12, refill: 4, perMs: 1_000 },
   /** `POST /host-proof`, per peer address: no credential travels, so the address is all there is to count. */
   certificateProof: { capacity: 10, refill: 1, perMs: 6_000 },
   /** The desktop app's file routes, per device. */

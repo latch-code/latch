@@ -7,7 +7,7 @@ import type { HarnessPlugin, ModelMessage, ToolDefinition } from '@latch-code/sd
 import type { TestDevice } from '@latch-code/testkit'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 
-const cleanups: Array<() => Promise<void>> = []
+const cleanups: Array<() => Promise<void> | void> = []
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
 })
@@ -22,8 +22,16 @@ const TAB = `brw_${'T'.repeat(22)}`
 /** A 1×1 PNG. */
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64')
 
+function tabRegistration() {
+  let resolve!: () => void
+  const promise = new Promise<void>(done => {
+    resolve = done
+  })
+  return { promise, resolve }
+}
+
 /** A model that calls the tools in `steps` one per step and remembers what each request offered and carried. */
-function scripted(steps: Array<{ name: string; arguments: Record<string, unknown> }>, vision = true) {
+function scripted(steps: Array<{ name: string; arguments: Record<string, unknown> }>, vision = true, tabsReady?: Promise<void>) {
   const seen: Array<{ tools: string[]; messages: ModelMessage[] }> = []
   const plugin: HarnessPlugin = {
     id: 'scripted',
@@ -39,6 +47,7 @@ function scripted(steps: Array<{ name: string; arguments: Record<string, unknown
         async *stream({ messages, tools }: { messages: ModelMessage[]; tools: ToolDefinition[] }) {
           seen.push({ tools: tools.map(tool => tool.name), messages })
           const done = messages.filter(message => message.role === 'tool').length
+          if (done === 0 && tabsReady) await tabsReady
           const step = steps[done]
           if (!step) {
             yield { type: 'text', text: 'done' }
@@ -146,11 +155,17 @@ describe('browser provider routes', () => {
   })
 
   it('runs a screenshot of the built-in harness through the provider into the tool row, and shows the tab list to the phone', async () => {
-    const { plugin, seen } = scripted([
-      { name: 'browser_screenshot', arguments: { tabId: TAB } },
-      { name: 'browser_click', arguments: { tabId: TAB, ref: 'e1' } },
-    ])
+    const tabsReady = tabRegistration()
+    const { plugin, seen } = scripted(
+      [
+        { name: 'browser_screenshot', arguments: { tabId: TAB } },
+        { name: 'browser_click', arguments: { tabId: TAB, ref: 'e1' } },
+      ],
+      true,
+      tabsReady.promise,
+    )
     const t = await testHost({ demo: false, providerId: 'scripted', plugins: [plugin], tls: true })
+    cleanups.push(tabsReady.resolve)
     const desktop = await t.enroll({ listener: 'unix' })
     const phone = await t.enroll({ listener: 'tls', scopes: ['view', 'run'] })
     const provider = await openProvider(desktop)
@@ -166,6 +181,7 @@ describe('browser provider routes', () => {
       },
     })
     expect(tabs.status).toBe(200)
+    tabsReady.resolve()
     const listed = await phone.json<{ available: boolean; tabs: unknown[] }>(`tasks/${sessionId}/browser-tabs`)
     expect(listed).toEqual({
       available: true,
@@ -233,11 +249,17 @@ describe('browser provider routes', () => {
 
 describe('browser classes from what main reported', () => {
   it('asks R1 to type into a field a read found ordinary, and R2 into one it found sensitive or never read', async () => {
-    const { plugin } = scripted([
-      { name: 'browser_read', arguments: { tabId: TAB } },
-      { name: 'browser_type', arguments: { tabId: TAB, ref: 'e2', text: 'Latch' } },
-    ])
+    const tabsReady = tabRegistration()
+    const { plugin } = scripted(
+      [
+        { name: 'browser_read', arguments: { tabId: TAB } },
+        { name: 'browser_type', arguments: { tabId: TAB, ref: 'e2', text: 'Latch' } },
+      ],
+      true,
+      tabsReady.promise,
+    )
     const t = await testHost({ demo: false, providerId: 'scripted', plugins: [plugin] })
+    cleanups.push(tabsReady.resolve)
     const desktop = await t.enroll({ listener: 'unix' })
     const provider = await openProvider(desktop)
     const { sessionId } = await desktop.json<{ sessionId: string }>('tasks', {
@@ -251,6 +273,7 @@ describe('browser classes from what main reported', () => {
         tabs: [{ tabId: TAB, sessionId, title: '夹具', url: 'http://127.0.0.1:5173/', loading: false, control: null, opener: 'agent' }],
       },
     })
+    tabsReady.resolve()
     const read = await provider.next('call')
     await desktop.json('browser-provider/results', {
       method: 'POST',

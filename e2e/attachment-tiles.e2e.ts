@@ -107,7 +107,8 @@ describe('attachment tiles', () => {
     try {
       const contentRequests: string[] = []
       page.on('request', request => {
-        if (request.url().includes('/attachments/') && request.url().endsWith('/content'))
+        const pathname = new URL(request.url()).pathname
+        if (pathname.includes('/attachments/') && pathname.endsWith('/content'))
           contentRequests.push(`${request.resourceType()} ${request.headers().range ?? 'whole'}`)
       })
       await enrollBrowser(page, host, { name: '附件样式', scopes: ['admin'] })

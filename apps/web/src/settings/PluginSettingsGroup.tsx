@@ -105,12 +105,18 @@ export function PluginSettingsGroup({
   /** The editor a page opened (`only`) starts its secret in edit mode, once, after the first read. */
   const primed = useRef(false)
 
+  const loadRequest = useRef<AbortController | null>(null)
   const load = useCallback(async () => {
+    loadRequest.current?.abort()
+    const controller = new AbortController()
+    loadRequest.current = controller
     try {
-      setView(await api<PluginSettingsView>(settingsPath(pluginId)))
+      const next = await api<PluginSettingsView>(settingsPath(pluginId), { signal: controller.signal })
+      if (controller.signal.aborted) return
+      setView(next)
       setError('')
     } catch (cause) {
-      setError(errorMessage(cause))
+      if (!controller.signal.aborted) setError(errorMessage(cause))
     }
   }, [pluginId])
   useEffect(() => {
@@ -120,6 +126,9 @@ export function PluginSettingsGroup({
     pending.current = null
     primed.current = false
     void load()
+    return () => {
+      loadRequest.current?.abort()
+    }
   }, [load])
   useEffect(() => {
     if (!view || only === undefined || primed.current) return

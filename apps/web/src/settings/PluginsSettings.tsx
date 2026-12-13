@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useId, useState, type ReactNode } from 'react'
+import { useCallback, useContext, useEffect, useId, useMemo, useState, type ReactNode } from 'react'
 import { Upload } from 'lucide-react'
 import {
   PLUGIN_MARKETPLACE_PAGE,
@@ -11,9 +11,11 @@ import {
   type PluginPackageSummary,
 } from '@latch-code/protocol'
 import { api, errorMessage, inlineError } from '../core/api.ts'
-import type { DeviceAccess } from '../core/permissions.ts'
+import { hostView, type DeviceAccess } from '../core/permissions.ts'
 import { Button, ChevronRightGlyph, EmptyState, Icon, InlineNotice, Switch, PlusGlyph } from '@latch-code/ui'
 import { Loading, SectionHeading, SettingsGroup, SettingsRow } from './common.tsx'
+import { readDenied } from './modelSettingsReads.ts'
+import { useSectionRead } from './sectionMemory.ts'
 import { NavigationContext, SettingsPages } from './navigation.tsx'
 import { packageState, PluginReachGroup, usePluginAssets } from './PluginAssetsSettings.tsx'
 import { canEditPluginPackages, needsPageBuild, packageReach, pluginInUseReason, pluginReach, type PluginReach } from './pluginAssets.ts'
@@ -24,6 +26,7 @@ import { PluginSettingsPage } from '../plugin-pages/PluginSettingsPage.tsx'
 import { appRef, settingsPage } from '../plugin-pages/model.ts'
 import { PluginProvidesGroup } from './PluginProvidesGroup.tsx'
 import { PluginServicesGroup } from './PluginServicesGroup.tsx'
+import { PluginToolTrustGroup } from './PluginToolTrustGroup.tsx'
 import { isPluginPackageReview, PluginSourceText } from './PluginMutationReview.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { isAppleMobile } from '../plugin-marketplace/route.ts'
@@ -186,14 +189,14 @@ const BUILTIN_NAMES: Readonly<Record<string, { name: string; englishName: string
   'workspace-files': {
     name: '项目文件',
     englishName: 'Project files',
-    description: '列出、读取和编辑项目各文件夹中的文件；每次写入需要审批，节点私有数据不可访问。',
+    description: '列出、读取和编辑项目各文件夹中的文件；每次写入需要审批，Latch 服务的私有数据不可访问。',
     englishDescription:
       'List, read, and edit files in project folders. Each write requires approval. Private Latch data on this computer stays inaccessible.',
   },
   'safe-tools': {
     name: '安全文件工具',
     englishName: 'Safe file tools',
-    description: '需要审批的报告写入，以及固定 30 秒的可取消任务；文件只能写入执行节点的 artifacts 目录。',
+    description: '需要审批的报告写入，以及固定 30 秒的可取消任务；文件只能写入 Latch 服务的 artifacts 目录。',
     englishDescription:
       'Write reports with approval and run a cancellable 30-second task. Files can only be written to the artifacts folder on this computer.',
   },
@@ -230,7 +233,7 @@ type Item = { key: string; name: string; description: string; state: string; att
   | { kind: 'package'; record: PluginPackageSummary; plugin?: PluginInfo }
 )
 
-/** What 设置 › 模型 and 设置 › Harness already list. A person's own package offering either is still a plugin. */
+/** What 设置 › 模型服务 and 设置 › Harness already list. A person's own package offering either is still a plugin. */
 function managedElsewhere(plugin: PluginInfo): boolean {
   if (plugin.managed === 'provider' || plugin.managed === 'agent') return true
   return plugin.managed === 'core' && kindsOf(plugin.capabilities).some(kind => kind === 'harness' || kind === 'provider')
@@ -243,9 +246,10 @@ function pluginState(plugin: PluginInfo): string {
 
 export function pluginItems(plugins: readonly PluginInfo[], records: readonly PluginPackageSummary[]): Item[] {
   const owned = new Map(records.map(record => [record.id, record]))
+  const pluginById = new Map(plugins.map(item => [item.id, item]))
   return [
     ...records.map((record): Item => {
-      const plugin = plugins.find(item => item.id === record.id)
+      const plugin = pluginById.get(record.id)
       return {
         key: `package:${record.id}`,
         kind: 'package',
@@ -516,7 +520,7 @@ export function PluginsSettings({
 }) {
   useLocale()
   const reasonId = useId()
-  const [plugins, setPlugins] = useState<PluginInfo[] | null>(null)
+  const [plugins, setPlugins] = useSectionRead('plugins')
   const [chosen, setChosen] = useState<string | null>(initialPluginId ? `package:${initialPluginId}` : null)
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState('')
@@ -528,8 +532,9 @@ export function PluginsSettings({
       setError('')
     } catch (cause) {
       setError(errorMessage(cause))
+      if (readDenied(cause)) setPlugins(null)
     }
-  }, [])
+  }, [setPlugins])
   useEffect(() => {
     void load()
   }, [load])
@@ -574,10 +579,15 @@ export function PluginsSettings({
     }
   }
 
-  const visiblePlugins = isAppleMobile(navigator)
-    ? (plugins ?? []).filter(plugin => !plugin.builtIn || plugin.id !== PLUGIN_MARKETPLACE_PAGE.pluginId)
-    : (plugins ?? [])
-  const items = pluginItems(visiblePlugins, canEdit ? (assets.records ?? []) : [])
+  const visiblePlugins = useMemo(
+    () =>
+      isAppleMobile(navigator)
+        ? (plugins ?? []).filter(plugin => !plugin.builtIn || plugin.id !== PLUGIN_MARKETPLACE_PAGE.pluginId)
+        : (plugins ?? []),
+    [plugins],
+  )
+  const packageRecords = canEdit ? assets.records : null
+  const items = useMemo(() => pluginItems(visiblePlugins, packageRecords ?? []), [visiblePlugins, packageRecords])
   const selected = items.find(item => item.key === chosen)
   const selectedRecord = selected?.kind === 'package' ? selected.record : undefined
   useEffect(() => {
@@ -666,6 +676,20 @@ export function PluginsSettings({
           <>
             {selected.plugin && (
               <PluginProvidesGroup key={`provides:${selected.plugin.id}`} pluginId={selected.plugin.id} revision={snapshot.revision} />
+            )}
+            {selected.plugin?.toolTrust && snapshot.catalog?.features?.pluginToolTrust && (
+              <PluginToolTrustGroup
+                key={`tool-trust:${selected.plugin.id}`}
+                pluginId={selected.plugin.id}
+                local={access.local}
+                presence={hostView(snapshot)?.presence}
+                revision={snapshot.revision}
+                disabled={busy !== null || assets.locked}
+                onChanged={() => {
+                  void load()
+                  onChanged()
+                }}
+              />
             )}
             {selected.plugin?.settings && (
               <PluginSettingsGroup

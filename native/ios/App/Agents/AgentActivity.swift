@@ -232,7 +232,7 @@ struct ScheduleProposalForm: View {
     @State private var saving = false
     @State private var state: PhoneAgentWrite?
     private var catalog: NativeJSON { model.snapshot["catalog"] }
-    private var agent: NativeJSON { owner == PhoneAgents.generalId ? .null : model.snapshot["customAgents"].array.first { $0["id"].string == owner } ?? .null }
+    private var agent: NativeJSON { PhoneAgents.record(model.snapshot, id: owner) }
     private var held: NativePendingWrite? { PhoneScheduleProposals.held(model.pending, proposalId: proposal.id) }
     private var places: [PhoneScheduleLocation] { PhoneScheduleProposals.locations(catalog, harness: PhoneScheduleProposals.harness(catalog, agent: agent)) }
     private var enabled: Bool { agent == .null || agent["canAutomate"].bool }
@@ -325,6 +325,11 @@ struct ScheduleProposalForm: View {
     let parse: (NativeJSON) -> [Row]
     init(parse: @escaping (NativeJSON) -> [Row]) { self.parse = parse }
     func load(_ model: PhoneModel, owner: String, part: String) async {
+        if !read.loaded, let path = try? PhoneActivity.path(owner: owner, part: part, before: nil),
+           let cached = model.cachedAgentPart(path) {
+            let seedToken = read.begin()
+            _ = read.finish(seedToken, rows: parse(cached), next: cached["next"].string, more: false, windowOpen: model.verifiedUntil != nil)
+        }
         let token = read.begin()
         let answer = await model.readAgentPage(owner: owner, part: part, before: nil)
         if case let .ready(value) = answer {
@@ -349,7 +354,7 @@ private struct PagedFrame<Row: Equatable & Sendable, Content: View>: View {
     @ViewBuilder let content: () -> Content
     var body: some View {
         if let failure = pages.failure, pages.read.rows.isEmpty { AgentReadState(read: failure, retry: retry) }
-        else if !pages.read.loaded { ProgressView().controlSize(.small).tint(PhoneTheme.muted).frame(maxWidth: .infinity).padding(.vertical, 16) }
+        else if !pages.read.loaded { PhoneStateView.loading(fill: false) }
         else if pages.read.rows.isEmpty && !pages.read.more { Text(empty).font(PhoneTheme.body).foregroundStyle(PhoneTheme.muted).frame(maxWidth: .infinity).padding(.vertical, 16) }
         else {
             content()
@@ -386,8 +391,8 @@ struct ActivitySection: View {
                 }
             }
         }
-        .task(id: [PhoneActivity.signature(model.snapshot, owner: owner), model.verifiedUntil == nil ? "closed" : "open"]) { await load() }
-        .onChange(of: model.contentGeneration) { _, _ in pages.clear() }
+        .task(id: [PhoneActivity.signature(model.snapshot, owner: owner), model.privateSnapshot.epoch.uuidString, model.verifiedUntil == nil ? "closed" : "open"]) { await load() }
+        .onChange(of: model.privateSnapshot.epoch) { _, _ in pages.clear() }
     }
     private func load() async {
         guard model.verifiedUntil != nil else { pages.clear(); return }
@@ -440,8 +445,8 @@ struct LibrarySection: View {
                 ForEach(pages.read.rows) { group in groupView(group) }
             }
         }
-        .task(id: [PhoneActivity.signature(model.snapshot, owner: owner), model.verifiedUntil == nil ? "closed" : "open"]) { await load() }
-        .onChange(of: model.contentGeneration) { _, _ in pages.clear() }
+        .task(id: [PhoneActivity.signature(model.snapshot, owner: owner), model.privateSnapshot.epoch.uuidString, model.verifiedUntil == nil ? "closed" : "open"]) { await load() }
+        .onChange(of: model.privateSnapshot.epoch) { _, _ in pages.clear() }
     }
     private func load() async {
         guard model.verifiedUntil != nil else { pages.clear(); return }

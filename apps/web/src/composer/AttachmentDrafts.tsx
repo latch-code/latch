@@ -24,13 +24,15 @@ import { MessageAttachment } from '../components/MessageAttachments.tsx'
 import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
 import { PictureGroup, usePictureViewer } from '../components/PictureViewer.tsx'
 import { Menu, type MenuSection } from '../components/overlays.tsx'
-import { DocumentPreview } from '../preview/DocumentPreview.tsx'
+import type { DocumentPreview as DocumentPreviewBody } from '../preview/DocumentPreview.tsx'
+import { deferredComponent } from '../components/DeferredContent.tsx'
 import { FileOpenContext } from '../preview/fileContext.ts'
 import { FileSandbox } from '../preview/FileSandbox.tsx'
 import { HighlightedCode } from '../preview/HighlightedCode.tsx'
 import { languageForPath } from '../preview/highlight-protocol.ts'
 import { MarkdownPreview } from '../preview/MarkdownPreview.tsx'
 import { ViewerActionsProvider, useViewerActionsHost } from '../preview/viewerActions.tsx'
+import { acquireDraftFilePreview } from '../preview/mediaCache.ts'
 
 const PREVIEW_TEXT_BYTES = 256 * 1024
 
@@ -65,6 +67,7 @@ const COPY = defineCopy(
     readFailed: '无法读取这个附件的内容。',
     truncatedText: '文件较大，仅显示前 256 KB。',
     close: '关闭',
+    document: '文档预览',
   },
   {
     folderSettings: 'Add folders in Settings › Projects.',
@@ -97,7 +100,14 @@ const COPY = defineCopy(
     readFailed: 'Could not read this attachment.',
     truncatedText: 'Large file · Showing the first 256 KB.',
     close: 'Close',
+    document: 'document preview',
   },
+)
+
+/** Documents and sheets load on first use; the shell warms them when idle. */
+export const DocumentPreview = deferredComponent<Parameters<typeof DocumentPreviewBody>[0]>(
+  () => import('../preview/DocumentPreview.tsx').then(module => ({ default: module.DocumentPreview })),
+  () => COPY.document,
 )
 
 const uploadBytes = (value: number) =>
@@ -504,13 +514,7 @@ function DraftAttachmentCard({
   const mime = item.ref?.mime || item.file.type
   const type = tileType({ name: item.file.name, mime, ...(item.ref ? { kind: item.ref.kind } : {}) })
   const drawn = type === 'image' || type === 'video' || type === 'audio'
-  const [url, setUrl] = useState<{ file: File; url: string }>()
-  useEffect(() => {
-    if (!drawn || !item.file.size) return
-    const value = URL.createObjectURL(item.file)
-    setUrl({ file: item.file, url: value })
-    return () => URL.revokeObjectURL(value)
-  }, [item.file, drawn])
+  const previewUrl = drawn && item.file.size > 0 ? acquireDraftFilePreview(item.file) : undefined
   const failed = item.status === 'failed' || item.status === 'refused'
   const opens = canPreviewDraft({
     name: item.file.name,
@@ -524,8 +528,8 @@ function DraftAttachmentCard({
   // on the same dimmed stage in the composer's own preview.
   const face = useRef<HTMLButtonElement>(null)
   const picture = usePictureViewer(
-    type === 'image' && opens && url?.file === item.file
-      ? { url: url.url, name: item.file.name, download: false, element: () => face.current }
+    type === 'image' && opens && previewUrl
+      ? { url: previewUrl, name: item.file.name, download: false, element: () => face.current }
       : undefined,
   )
   const size = uploadBytes(draftSize(item))
@@ -568,13 +572,13 @@ function DraftAttachmentCard({
         ref={face}
         name={name}
         type={type}
-        {...(url?.file === item.file ? { src: url.url } : {})}
+        {...(previewUrl ? { src: previewUrl } : {})}
         {...(item.status === 'uploading' ? (item.shrink || item.source ? { busy: true } : { progress: item.progress }) : {})}
         failed={failed}
         title={title}
         label={name}
         disabled={locked}
-        {...(opens ? { onOpen: type === 'image' && url?.file === item.file ? picture.open : onPreview } : {})}
+        {...(opens ? { onOpen: type === 'image' && previewUrl ? picture.open : onPreview } : {})}
         corner={<RemoveAttachment name={item.file.name} locked={locked} onRemove={() => controller.remove(item.key)} />}
       />
       {state}

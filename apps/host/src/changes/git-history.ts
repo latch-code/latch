@@ -58,15 +58,16 @@ export async function aheadOfBase(
   layout: GitLayout,
   head: string,
   remote: string | undefined,
+  signal?: AbortSignal,
 ): Promise<{ name: string; ahead: number } | undefined> {
   if (!('branch' in layout.head)) return undefined
   for (const name of BASES) {
     if (layout.head.branch === name) return { name, ahead: 0 }
     const refs = [...(remote ? [`refs/remotes/${remote}/${name}` as const] : []), `refs/heads/${name}` as const]
     for (const ref of refs) {
-      const tip = await git.commit(layout, ref)
+      const tip = await git.commit(layout, ref, signal)
       if (!tip) continue
-      const ahead = await git.ahead(layout, tip, head)
+      const ahead = await git.ahead(layout, tip, head, signal)
       return ahead === undefined ? undefined : { name, ahead }
     }
   }
@@ -78,12 +79,18 @@ export async function aheadOfBase(
  * another tool), as this repository last saw it: the commits HEAD has that `refs/remotes/<remote>/<branch>` lacks.
  * Undefined when there is no such ref.
  */
-export async function aheadOfRemoteBranch(git: GitReader, layout: GitLayout, head: string, remote: string): Promise<number | undefined> {
+export async function aheadOfRemoteBranch(
+  git: GitReader,
+  layout: GitLayout,
+  head: string,
+  remote: string,
+  signal?: AbortSignal,
+): Promise<number | undefined> {
   if (!('branch' in layout.head)) return undefined
   // HEAD is read as written: a name with revision syntax in it is no branch Git made, and names no remote branch.
   if (/[~^:?*[\\]|\.\.|@\{/u.test(layout.head.branch)) return undefined
-  const tip = await git.commit(layout, `refs/remotes/${remote}/${layout.head.branch}`)
-  return tip ? git.ahead(layout, tip, head) : undefined
+  const tip = await git.commit(layout, `refs/remotes/${remote}/${layout.head.branch}`, signal)
+  return tip ? git.ahead(layout, tip, head, signal) : undefined
 }
 
 async function listCommits(

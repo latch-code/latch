@@ -7,6 +7,7 @@ import {
   BOARD_TAG_CHARS,
   CARD_NOTE_CHARS,
   BOARD_TAG_LIMIT,
+  projectSessionEligible,
   type BoardPriority,
   type GitPrBinding,
   type TaskSummary,
@@ -222,6 +223,7 @@ const sessionEntrySchema = z.object({
     .optional(),
   /** Started from a 待办 whose 要求 came from outside content: what it proposes is external. */
   outsideStart: z.literal(true).optional(),
+  pluginContext: z.enum(['external', 'closed']).optional(),
   origin: z
     .strictObject({
       app: z.string().regex(APP_REF),
@@ -272,6 +274,8 @@ const sessionEntrySchema = z.object({
       mode: z.enum(['native', 'text']),
       agentSessionId: z.string().min(1).max(512).optional(),
       fromTaskId: z.string().min(1).max(256).optional(),
+      target: z.string().min(1).max(128).optional(),
+      payloadHash: hex64Text.optional(),
       prefixLength: z.number().int().min(1).max(201_000).optional(),
       truncated: z.literal(true).optional(),
     })
@@ -325,6 +329,7 @@ export interface StoredMeta {
   pluginCreation?: string
   /** Host-recorded outside provenance from the start, or a delegated turn whose plugin lacks its own marker. */
   outsideStart?: true
+  pluginContext?: 'external' | 'closed'
   /** The plugin page that started the session, with the page's own request ID. */
   origin?: PageOrigin
   agentPrivate?: true
@@ -366,6 +371,10 @@ export interface ImportedMeta {
   mode: 'native' | 'text'
   agentSessionId?: string
   fromTaskId?: string
+  /** The driver holding the new text task. Native tasks belong to `from`. */
+  target?: string
+  /** The text import that created this task, including its request ID. Never projected to clients. */
+  payloadHash?: string
   prefixLength?: number
   truncated?: true
 }
@@ -420,10 +429,18 @@ export interface SessionMetaOptions {
  * decisions, cancels and configuration changes. Decisions/cancels expire after seven days; config identities remain
  * until session deletion. All receipts share finite device/Host capacities; config insertion fails closed.
  */
+/** One change of a batch: the metadata to write, from `current` with the batch's earlier changes; `undefined` for none. */
+type Change = (current: Map<string, StoredMeta>, unsure: boolean) => Map<string, StoredMeta> | undefined
+
 export class SessionMetaStore implements SessionReceipts {
   private queue: Promise<void> = Promise.resolve()
-  /** A receipt write that is queued and not yet started: receipts recorded meanwhile share it. */
-  private pendingWrite: Promise<void> | undefined
+  /**
+   * The changes and receipt writes asked for since the queued write started: they share the next one (group commit), so
+   * a burst writes and syncs the file once, and each caller's promise still settles only once its change is on disk.
+   */
+  private batch: Array<{ change?: Change; resolve: () => void; reject: (error: unknown) => void }> = []
+  /** The answer of the batch's receipt writes, while that batch is still to start. */
+  private receiptsCommit: Promise<void> | undefined
   /** Insertion order is age order: entries are added with the current time and loaded sorted by it. */
   private readonly entries = new Set<Entry>()
   private readonly approvals = new Map<string, Entry>()
@@ -432,6 +449,11 @@ export class SessionMetaStore implements SessionReceipts {
   private readonly gits = new Map<string, Entry>()
   private readonly perDevice = new Map<string, number>()
   private readonly agentPrompts = new Map<string, AgentPromptRecord>()
+  /**
+   * The file may differ from what memory would write: it was read, not written, by this store (an older form, receipts
+   * left out), or the last write failed. The next change then writes even if it changes nothing.
+   */
+  private unsure = true
 
   private constructor(
     private readonly path: string,
@@ -503,6 +525,25 @@ export class SessionMetaStore implements SessionReceipts {
     return this.meta.get(sessionId)
   }
 
+  /** A disabled or unavailable Harness may own a known project session it could not list. */
+  hasUnlistedCodeSession(projectId: string, listed: ReadonlySet<string>, isPrivate: (id: string) => boolean): boolean {
+    for (const [id, meta] of this.meta) {
+      if (
+        !listed.has(id)
+        && projectSessionEligible({ ...meta, pluginCreation: meta.pluginCreation ? true : undefined }, projectId)
+        && !isPrivate(id)
+      )
+        return true
+    }
+    return false
+  }
+
+  /** Whether a session here is 通用's own chat, which the 通用 migration reads as that Agent having been used. */
+  hasGeneralChat(): boolean {
+    for (const meta of this.meta.values()) if (meta.generalChat) return true
+    return false
+  }
+
   /** The session a plugin page started with this request ID. */
   findOrigin(app: string, requestId: string, install: string): string | undefined {
     for (const [sessionId, meta] of this.meta)
@@ -548,18 +589,13 @@ export class SessionMetaStore implements SessionReceipts {
     return false
   }
 
-  /** Publishes in memory only after the rename, so a failed write leaves the previous metadata visible. */
+  /**
+   * Publishes in memory only after the rename, so a failed write leaves the previous metadata visible. A change that
+   * leaves the session's entry as it was writes nothing once this store has written the file and no write failed since:
+   * the file already holds those bytes.
+   */
   update(sessionId: string, change: (meta: StoredMeta) => StoredMeta | undefined): Promise<void> {
-    return this.enqueue(async () => {
-      const next = new Map(this.meta)
-      const meta = change({ ...next.get(sessionId) })
-      if (meta && Object.keys(meta).length && !sessionEntrySchema.safeParse({ id: sessionId, ...meta }).success)
-        throw new AppError(500, 'session-meta-invalid', '会话设置无法保存：内容不符合格式，没有写入。')
-      if (meta && Object.keys(meta).length) next.set(sessionId, meta)
-      else next.delete(sessionId)
-      await this.write(next)
-      this.meta = next
-    })
+    return this.change(sessionId, change, false)
   }
 
   /** Drops the session's metadata and receipts. */
@@ -567,7 +603,68 @@ export class SessionMetaStore implements SessionReceipts {
     // Deleting the entry being visited is safe for a Set: iteration continues with the next one.
     for (const entry of this.entries) if (entry.sessionId === sessionId) this.delete(entry)
     for (const [key, record] of this.agentPrompts) if (record.sessionId === sessionId) this.agentPrompts.delete(key)
-    return this.update(sessionId, () => undefined)
+    // The receipts just dropped are only in the file until it is written again.
+    return this.change(sessionId, () => undefined, true)
+  }
+
+  private change(sessionId: string, change: (meta: StoredMeta) => StoredMeta | undefined, always: boolean): Promise<void> {
+    return this.commit((current, unsure) => {
+      const previous = current.get(sessionId)
+      const meta = change({ ...previous })
+      if (meta && Object.keys(meta).length && !sessionEntrySchema.safeParse({ id: sessionId, ...meta }).success)
+        throw new AppError(500, 'session-meta-invalid', '会话设置无法保存：内容不符合格式，没有写入。')
+      const kept = meta && Object.keys(meta).length ? meta : undefined
+      if (!always && !unsure && JSON.stringify(kept) === JSON.stringify(previous)) return undefined
+      const next = new Map(current)
+      if (kept) next.set(sessionId, kept)
+      else next.delete(sessionId)
+      return next
+    })
+  }
+
+  /**
+   * Joins the next write: `change` (none: the receipts in memory) runs when that write starts, on the metadata with the
+   * batch's earlier changes applied. A change that throws fails alone; a failed write fails every one in the batch.
+   * Memory shows the batch only after the rename, so a failed write leaves the previous metadata visible.
+   */
+  private commit(change?: Change): Promise<void> {
+    // Receipt writes of one batch are one write with one answer.
+    if (!change && this.receiptsCommit) return this.receiptsCommit
+    const joined = new Promise<void>((resolve, reject) => {
+      this.batch.push({ ...(change ? { change } : {}), resolve, reject })
+      if (this.batch.length > 1) return
+      void this.enqueue(async () => {
+        const batch = this.batch
+        this.batch = []
+        this.receiptsCommit = undefined
+        let next = this.meta
+        let write = false
+        const taken: typeof batch = []
+        for (const entry of batch) {
+          try {
+            // No change: the receipts in memory, which the write reads when it starts.
+            const changed = entry.change ? entry.change(next, this.unsure) : next
+            if (changed) {
+              next = changed
+              write = true
+            }
+            taken.push(entry)
+          } catch (error) {
+            entry.reject(error)
+          }
+        }
+        try {
+          if (write) await this.write(next)
+          this.meta = next
+        } catch (error) {
+          for (const entry of taken) entry.reject(error)
+          return
+        }
+        for (const entry of taken) entry.resolve()
+      })
+    })
+    if (!change) this.receiptsCommit = joined
+    return joined
   }
 
   agentPrompt(sessionId: string, requestId: string): AgentPromptRecord | undefined {
@@ -602,11 +699,7 @@ export class SessionMetaStore implements SessionReceipts {
 
   private saveReceipts(): Promise<void> {
     // The write reads the receipts when it starts, so every receipt recorded before then is in it.
-    this.pendingWrite ??= this.enqueue(async () => {
-      this.pendingWrite = undefined
-      await this.write(this.meta)
-    })
-    return this.pendingWrite
+    return this.commit()
   }
 
   config(sessionId: string, deviceId: string, requestId: string): ConfigRecord | undefined {
@@ -623,14 +716,10 @@ export class SessionMetaStore implements SessionReceipts {
     if (!previous && (this.entries.size >= MAX_RECEIPTS || (this.perDevice.get(receipt.deviceId) ?? 0) >= RECEIPTS_PER_DEVICE))
       throw new AppError(409, 'config-receipt-limit', '配置回执已满，请删除不需要的旧会话后再修改。')
     this.insert({ sessionId, receipt })
-    return this.enqueue(async () => {
-      try {
-        await this.write(this.meta)
-      } catch {
-        const current = this.config(sessionId, receipt.deviceId, receipt.requestId)
-        if (current?.payloadHash === receipt.payloadHash) this.insert({ sessionId, receipt: { ...current, state: 'unknown' } })
-        throw new AppError(503, 'config-outcome-unknown', '配置修改结果尚未确认，请查询原请求，不能重复执行。')
-      }
+    return this.commit().catch(() => {
+      const current = this.config(sessionId, receipt.deviceId, receipt.requestId)
+      if (current?.payloadHash === receipt.payloadHash) this.insert({ sessionId, receipt: { ...current, state: 'unknown' } })
+      throw new AppError(503, 'config-outcome-unknown', '配置修改结果尚未确认，请查询原请求，不能重复执行。')
     })
   }
 
@@ -647,7 +736,7 @@ export class SessionMetaStore implements SessionReceipts {
     this.insert(entry)
     this.prune()
     try {
-      await this.enqueue(() => this.write(this.meta))
+      await this.commit()
     } catch (error) {
       // A start that is not on record does not run, so it must not answer a retry either.
       if (receipt.state === 'pending' && this.gits.get(key) === entry) this.delete(entry)
@@ -726,6 +815,8 @@ export class SessionMetaStore implements SessionReceipts {
   }
 
   private async write(meta: Map<string, StoredMeta>): Promise<void> {
+    // Set until a write succeeds: after a failed one the file may lack what memory holds.
+    this.unsure = true
     await mkdir(this.dataDir, { recursive: true, mode: 0o700 })
     const receipts = new Map<string, StoredReceipt[]>()
     for (const { sessionId, receipt } of this.entries) {
@@ -739,5 +830,6 @@ export class SessionMetaStore implements SessionReceipts {
     await writeFileAtomic(this.path, JSON.stringify({ version: 1, sessions, ...(agentPrompts.length ? { agentPrompts } : {}) }) + '\n', {
       prefix: `${SESSION_META_FILE}.`,
     })
+    this.unsure = false
   }
 }

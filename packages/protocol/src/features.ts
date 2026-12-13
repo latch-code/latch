@@ -18,6 +18,8 @@ export const PLUGIN_MARKETPLACE_PAGE = {
 
 /** Optional feature discovery; older Hosts omit these fields. */
 export interface HostFeatures {
+  larkConversations?: true
+  sourceReplies?: true
   /** 设置 › MCP: Latch's own MCP servers (`/mcp/servers`). */
   mcp?: true
   /** 设置 › 扩展: `GET /extensions`, each Harness's reported commands and skills (docs/HARNESSES.md#扩展). */
@@ -40,6 +42,8 @@ export interface HostFeatures {
   /** This Host supports a locally approved registry for previewing and staging npm releases. */
   pluginNpmRegistry?: true
   pluginExternalSources?: true
+  /** Per-tool approval trust for third-party plugins (`GET/PUT /plugins/:id/tool-trust`). */
+  pluginToolTrust?: true
   /** This computer can prepare a fresh session with offline plugin-authoring material. */
   pluginCreation?: true
   filePreview?: true
@@ -63,6 +67,8 @@ export interface HostFeatures {
   /** Saved Harness instances can bind a distinct local login. */
   harnessAccounts?: true
   usage?: true
+  /** `POST /agents/:id/quota/reset` & `GET /agents/:id/quota/resets/:requestId`: redeem a subscription reset pass. */
+  quotaReset?: true
   /** `/model-usage`, `/model-spend`: the usage ledger's sums, prices and monthly budgets. */
   modelUsage?: true
   /** Updating an existing address, protocol or key compares the service target inside the Host write lock. */
@@ -96,6 +102,8 @@ export interface HostFeatures {
   agentWorkComputer?: true
   /** The Host owns the stable interactive conversation for each Personal Agent. */
   singleAgentChat?: true
+  /** A direct personal Agent turn can look up Code project session summaries. */
+  projectSessionLookup?: true
   automations?: true
   /** `/handoffs` exists: hand chosen material to a code session and take its result back. */
   handoffs?: true
@@ -103,6 +111,10 @@ export interface HostFeatures {
   agentMentions?: true
   /** A device can read its own manual mention by request ID without resending it. */
   agentMentionLookup?: true
+  /** `/agent-deliveries`: a person's message to one Agent from a device, sent from no Agent's chat, read back by request ID. */
+  agentDelivery?: true
+  /** `/tasks/:id/side-questions`: private text-only questions anchored to a Code session. */
+  sideQuestions?: true
   /** `/work/items`: 待办 with 0–16 sessions, started through the same path as `POST /tasks` (docs/ARCHITECTURE.md#待办). */
   workItems?: true
   /** A pending create can look up its original receipt without creating another item. */
@@ -115,6 +127,12 @@ export interface HostFeatures {
   workProposals?: true
   /** `POST /tasks/:id/team`, `GET /teams/:id`, `POST /teams/:id/stop`, `AppSnapshot.teams` and `TaskSummary.teamOf`. */
   teams?: true
+  /** `/team-presets` and `AppSnapshot.teamPresets`: reusable public team role rosters and compute profiles. */
+  teamPresets?: true
+  /** Direct user input can authorize automatic team creation for that turn. */
+  autoTeam?: true
+  /** A direct automatic team request can authorize routine project file edits for its own members. */
+  autoTeamEdits?: true
   mentions?: true
   pairingV3?: true
   nativeElevation?: true

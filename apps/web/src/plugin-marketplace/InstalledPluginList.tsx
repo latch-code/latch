@@ -1,10 +1,10 @@
-import { useState, type ReactNode } from 'react'
-import type { PluginCatalogUpdateStatus, PluginPackageSummary } from '@latch-code/protocol'
+import { useMemo, useState, type ReactNode } from 'react'
+import type { PluginCatalogLocaleListing, PluginCatalogUpdateStatus, PluginPackageSummary } from '@latch-code/protocol'
 import { Button, EmptyState } from '@latch-code/ui'
-import type { CatalogEntry } from '../../../../examples/marketplace/bundles.ts'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { defineCopy } from '../core/i18n.ts'
 import { pendingPluginChange } from '../settings/pluginAssets.ts'
+import type { InstalledPluginUpdateControl } from './PluginAddMarketplace.tsx'
 
 const COPY = defineCopy(
   {
@@ -37,16 +37,24 @@ const COPY = defineCopy(
   },
 )
 
+export interface OfficialCatalogListing {
+  id: string
+  facets: readonly string[]
+  zh: PluginCatalogLocaleListing
+  en: PluginCatalogLocaleListing
+  remoteListing?: boolean
+}
+
 interface OfficialRelease {
-  entry: CatalogEntry
+  entry: OfficialCatalogListing
   version: string
   status: PluginCatalogUpdateStatus | undefined
 }
 
-function updateText(release: OfficialRelease | undefined, checked: boolean, hasDraft: boolean) {
-  switch (release?.status) {
+function updateText(status: PluginCatalogUpdateStatus | undefined, version: string | undefined, checked: boolean, hasDraft: boolean) {
+  switch (status) {
     case 'available':
-      return COPY.availableVersion(release.version)
+      return version ? COPY.availableVersion(version) : undefined
     case 'current':
       return checked && !hasDraft ? COPY.current : undefined
     case 'older':
@@ -68,7 +76,7 @@ export function InstalledPluginList({
   officialStatus,
   failure,
   onCheck,
-  updateAction,
+  updateControl,
   switchControl,
   onReviewUpdate,
   onReviewDraft,
@@ -82,26 +90,36 @@ export function InstalledPluginList({
   officialStatus: 'checking' | 'checked' | 'failed' | undefined
   failure: string
   onCheck: () => void
-  updateAction: (record: PluginPackageSummary, disabled: boolean) => ReactNode
+  updateControl: (record: PluginPackageSummary, disabled: boolean, hasDraft: boolean) => InstalledPluginUpdateControl | null
   switchControl: (record: PluginPackageSummary, name: string) => ReactNode
-  onReviewUpdate: (entry: CatalogEntry) => void
+  onReviewUpdate: (entry: OfficialCatalogListing) => void
   onReviewDraft: (id: string) => void
   onManage: (id: string) => void
 }) {
   const [checkId, setCheckId] = useState<string>()
-  const installed = records.filter(record => record.appliedRevision !== undefined)
+  const installed = useMemo(() => records.filter(record => record.appliedRevision !== undefined), [records])
+  const releaseById = useMemo(() => new Map(releases.map(item => [item.entry.id, item])), [releases])
   if (!installed.length) return <EmptyState title={COPY.empty} />
   return (
     <ul className="plugin-installed-list" role="list" aria-label={COPY.installed}>
       {installed.map(record => {
-        const release = record.catalog ? releases.find(item => item.entry.id === record.id) : undefined
+        const isOfficial = Boolean(record.catalog)
+        const release = isOfficial ? releaseById.get(record.id) : undefined
         const change = pendingPluginChange(record)
         const applied = record.appliedVersion ?? (change ? undefined : record.version)
         const name = release?.entry[lang].name ?? record.name
         const description = release?.entry[lang].summary ?? record.description
-        const status = updateText(release, connected && officialStatus === 'checked', !!change)
+        const extraUpdate = !isOfficial ? updateControl(record, locked, !!change) : null
+        const statusKind = isOfficial ? release?.status : extraUpdate?.status
+        const statusVersion = isOfficial ? release?.version : extraUpdate?.version
+        const statusChecked = isOfficial ? Boolean(release) && connected && officialStatus === 'checked' : extraUpdate?.status !== undefined
+        const status = updateText(statusKind, statusVersion, statusChecked, !!change)
         const checking = officialStatus === 'checking' && connected
-        const failed = checkId === record.id && officialStatus === 'failed' && connected
+        const failed = isOfficial
+          ? checkId === record.id && officialStatus === 'failed' && connected
+            ? failure
+            : undefined
+          : extraUpdate?.error
         return (
           <li key={record.id} className="plugin-installed-card">
             <header>
@@ -118,7 +136,7 @@ export function InstalledPluginList({
                 {COPY.manage}
               </Button>
             </header>
-            {(applied || change) && (
+            {(applied || change || status) && (
               <div className="plugin-installed-version">
                 {applied && (
                   <span>
@@ -128,6 +146,11 @@ export function InstalledPluginList({
                 {change && (
                   <span>
                     <VisibleText text={`${change.status} v${record.version}`} />
+                  </span>
+                )}
+                {status && (
+                  <span className="plugin-installed-status" role="status" data-update={statusKind === 'available' || undefined}>
+                    {status}
                   </span>
                 )}
               </div>
@@ -145,17 +168,12 @@ export function InstalledPluginList({
             <footer>
               {switchControl(record, name)}
               <div className="plugin-market-actions">
-                {status && (
-                  <span className="plugin-installed-status" role="status" data-update={release?.status === 'available' || undefined}>
-                    {status}
-                  </span>
-                )}
                 {change && (
                   <Button variant="primary" disabled={!connected || locked} aria-haspopup="dialog" onClick={() => onReviewDraft(record.id)}>
                     {change.review}
                   </Button>
                 )}
-                {release ? (
+                {isOfficial ? (
                   <>
                     <Button
                       disabled={!connected || checking || locked}
@@ -166,7 +184,7 @@ export function InstalledPluginList({
                       }}>
                       {COPY.check}
                     </Button>
-                    {release.status === 'available' && (
+                    {release?.status === 'available' && (
                       <Button
                         variant={change ? 'outline' : 'primary'}
                         disabled={!connected || checking || locked}
@@ -177,13 +195,13 @@ export function InstalledPluginList({
                     )}
                   </>
                 ) : (
-                  updateAction(record, locked)
+                  extraUpdate?.actions
                 )}
               </div>
             </footer>
             {failed && (
               <p className="plugin-market-note" role="status">
-                {failure}
+                {failed}
               </p>
             )}
           </li>

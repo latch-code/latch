@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { advancePrFollow, followPrompt, observedPr, publicFollow } from '../pr-follow.ts'
+import { advancePrFollow, followPrompt, freshFeedback, observedPr, prFollowLive, publicFollow } from '../pr-follow.ts'
 import type { StoredPrFollow } from '../session-meta.ts'
 import { WorkbenchDeliveryReader, workbenchReadFailure, type WorkbenchDeliveryTarget } from '../workbench-delivery.ts'
 import { readsProjectFiles, type GitDeliveryKind } from '@latch-code/protocol'
@@ -97,7 +97,7 @@ export function createGitRoutes(context: RouteContext, options: GitRouteOptions 
   })
   const workbench = new WorkbenchDeliveryReader({
     now: context.now,
-    state: folder => delivery.state(folder),
+    state: (folder, signal) => delivery.state(folder, signal),
     pr: (sessionId, folder) => delivery.prState({ sessionId, folder, discussion: false, title: false, boundOnly: true }),
   })
   board.connect(workbench)
@@ -119,21 +119,7 @@ export function createGitRoutes(context: RouteContext, options: GitRouteOptions 
   options.registerPoll?.(startPoll)
 
   function grantLive(id: string, grant: StoredPrFollow): boolean {
-    const device = devices.get(grant.deviceId)
-    const record = hub.sessionRecord(id)
-    return Boolean(
-      record
-      && !record.archived
-      && device
-      && devices.standsBehind(device.id)
-      && devices.prFollowEpoch(device.id) === grant.deviceEpoch
-      && device.scopes.includes('run')
-      && device.scopes.includes('view')
-      && readsProjectFiles(device.dataScope)
-      && (!record.private || device.dataScope === 'all')
-      && hub.prOf(id)
-      && sha256Hex(hub.prOf(id)!.url) === grant.urlHash,
-    )
+    return prFollowLive(id, grant, devices, hub)
   }
 
   function currentFollow(id: string) {
@@ -219,6 +205,29 @@ export function createGitRoutes(context: RouteContext, options: GitRouteOptions 
               return next
             })
           }
+        }
+        const saved = hub.prFollow(id)
+        if (
+          newNotice
+          && !stopping
+          && saved?.enabled
+          && saved.revision === grant.revision
+          && saved.notice?.at === newNotice.at
+          && grantLive(id, saved)
+        ) {
+          // After the follow's own write (and its outcome), so the news carries what was decided; a crash between the two
+          // writes loses this notice's news, never repeats it.
+          const { checks, comments } = freshFeedback(state, grant)
+          await context
+            .prNews(id, {
+              revision: saved.revision,
+              urlHash: saved.urlHash,
+              notice: saved.notice,
+              pr: { number: state.pr.number, url: state.pr.url, state: state.pr.state },
+              checks: checks.map(check => check.name),
+              comments,
+            })
+            .catch(() => {})
         }
         if (!stopping && grantLive(id, grant)) {
           board.recordPr(id, state.pr.state)
@@ -368,7 +377,7 @@ export function createGitRoutes(context: RouteContext, options: GitRouteOptions 
       const conflict = () => new AppError(409, 'pr-follow-changed', '跟进设置已经改变，请刷新后再试。')
       if ((old?.revision ?? null) !== input.revision) throw conflict()
       const admission = input.enabled && input.automatic ? await context.prFollowBasis(sessionId, caller.device.id) : undefined
-      if (admission && 'reason' in admission) throw new AppError(409, 'pr-follow-unavailable', '无法授权此会话自动运行。可以选择后台提醒。')
+      if (admission && 'reason' in admission) throw new AppError(409, 'pr-follow-unavailable', '无法授权此会话自动运行。可以选择只提醒。')
       const basis = admission?.basis
       const hash = sha256Hex(bound.url)
       const baseline = input.enabled
@@ -487,9 +496,15 @@ export function createGitRoutes(context: RouteContext, options: GitRouteOptions 
       for (const id of unique) permitted(caller, id, 'state')
       const release = board.take()
       if (!release) throw new AppError(429, 'rate-limited', '正在读取交付状态，请稍后再试。', { retryAfter: 1 })
+      const controller = new AbortController()
+      const onClose = () => {
+        if (!res.writableEnded) controller.abort()
+      }
+      res.on('close', onClose)
       try {
         const targets: WorkbenchDeliveryTarget[] = []
         for (const sessionId of unique) {
+          if (controller.signal.aborted) return true
           permitted(caller, sessionId, 'state')
           try {
             targets.push({ sessionId, folder: await folderOf(sessionId), boundPr: !!hub.prOf(sessionId) })
@@ -497,13 +512,15 @@ export function createGitRoutes(context: RouteContext, options: GitRouteOptions 
             targets.push({ sessionId, boundPr: false, error: workbenchReadFailure(error) })
           }
         }
-        const result = await workbench.read(targets)
+        const result = await workbench.read(targets, controller.signal)
+        if (controller.signal.aborted || res.writableEnded) return true
         // What a device read refreshes the board's cache, whether or not the device may still see it.
         for (const entry of result.entries) void board.observe(entry)
         recheck(caller, 'view')
         for (const id of unique) permitted(caller, id, 'state')
         json(res, result)
       } finally {
+        res.off('close', onClose)
         release()
       }
       return true
@@ -627,10 +644,21 @@ export function createGitRoutes(context: RouteContext, options: GitRouteOptions 
       requireScope(caller, 'view')
       permitted(caller, sessionId, 'state')
       limits.files.take(caller.device.id)
-      const folder = await folderOf(sessionId)
-      const state = await delivery.state(folder)
-      permitted(caller, sessionId, 'state')
-      json(res, state)
+      const controller = new AbortController()
+      const onClose = () => {
+        if (!res.writableEnded) controller.abort()
+      }
+      res.on('close', onClose)
+      try {
+        const folder = await folderOf(sessionId)
+        if (controller.signal.aborted || res.writableEnded) return true
+        const state = await delivery.state(folder, controller.signal)
+        if (controller.signal.aborted || res.writableEnded) return true
+        permitted(caller, sessionId, 'state')
+        json(res, state)
+      } finally {
+        res.off('close', onClose)
+      }
       return true
     }
     if (method !== 'POST' || part === undefined) return false

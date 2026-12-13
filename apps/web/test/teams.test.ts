@@ -17,7 +17,7 @@ import { withServicePick } from '../src/composerChoice.ts'
 import { groupSessions, listedSessions, nestMembers } from '../src/sessions.ts'
 import { overviewAgents } from '../src/shell/overviewAgents.ts'
 import { CODEX_TEAM_REQUEST } from '../src/teams/copy.ts'
-import { blockerOf, memberMeets } from '../src/teams/TeamGraph.tsx'
+import { blockerOf, memberMeetings, memberMeets, resolvePrompt, uncheckedLines } from '../src/teams/TeamGraph.tsx'
 import { ownsSuggestions } from '../src/teams/OwnsPick.tsx'
 import { afterRefs } from '../src/teams/TeamMemberList.tsx'
 import { applyMemberTier, memberChoice, memberModel, memberStart, withPick } from '../src/teams/memberModel.ts'
@@ -30,6 +30,8 @@ import {
   nextHarness,
   proposalStart,
   returnOf,
+  supportsAutoTeam,
+  supportsAutoTeamEdits,
   taskOf,
   tasksOf,
   teamTurnKey,
@@ -63,6 +65,24 @@ const session = (id: string, minutes: number, extra: Partial<TaskSummary> = {}):
   ...extra,
 })
 const row = (text: string, harnessId = 'alpha'): TeamRow => ({ id: text, text, harnessId })
+
+it('offers auto-team on any ready agent-mode Harness that can propose, while restricting automatic file edits to standard', () => {
+  const catalog = { features: { autoTeam: true, autoTeamEdits: true } } as unknown as HostCatalog
+  const standard = testHarness('standard', { kind: 'builtin', status: 'ready', modes: ['agent', 'chat'], agentContext: 'private' })
+  const acp = testHarness('codex', { status: 'ready', modes: ['agent'], skills: 'server' })
+  const noProposals = testHarness('pi', { status: 'ready', modes: ['agent'] })
+  const unready = testHarness('claude-code', { status: 'unavailable', modes: ['agent'], skills: 'server' })
+
+  expect(supportsAutoTeam(catalog, standard)).toBe(true)
+  expect(supportsAutoTeam(catalog, acp)).toBe(true)
+  expect(supportsAutoTeam(catalog, noProposals)).toBe(false)
+  expect(supportsAutoTeam(catalog, unready)).toBe(false)
+
+  expect(supportsAutoTeamEdits(catalog, new Set(['run', 'approve:standard']), standard)).toBe(true)
+  expect(supportsAutoTeamEdits(catalog, new Set(['run', 'approve:standard']), acp)).toBe(false)
+  expect(supportsAutoTeamEdits(catalog, new Set(['run']), standard)).toBe(false)
+  expect(supportsAutoTeamEdits({ features: { autoTeam: true } }, new Set(['approve:standard']), standard)).toBe(false)
+})
 
 describe('the list a person writes', () => {
   const ready = [{ id: 'builtin' }, { id: 'alpha' }, { id: 'beta' }]
@@ -462,6 +482,34 @@ it('names whom a member meets on which files, Git conflicts apart from files bot
     record: ['与「后端」：README.md', '与「的任务」：x.md'],
   })
   expect(memberMeets(member('e', '空'), others)).toEqual({ git: [], record: [] })
+  // The row's own list names each one, Git's conflicts first, and the hand-back asks it to merge on every file.
+  expect(memberMeetings(one, others).map(entry => [entry.source, entry.name, entry.files])).toEqual([
+    ['git', '前端', ['src/api.ts', 'src/types.ts']],
+    ['git', 'gone', ['y.md']],
+    ['record', '后端', ['README.md']],
+    ['record', '的任务', ['x.md']],
+  ])
+  expect(resolvePrompt(one, others)).toBe(
+    '你和「前端、gone、后端、的任务」在这些文件上有冲突：src/api.ts、src/types.ts、y.md、README.md、x.md。请合并对方的改动，解决冲突后再交回结果。',
+  )
+  const wide = member('f', '大', [
+    { with: 'a', files: Array.from({ length: 400 }, (_, at) => `src/deep/folder/file-${at}.ts`), source: 'git' },
+  ])
+  expect(resolvePrompt(wide, others).length).toBeLessThanOrEqual(TEAM_LIMITS.promptChars)
+})
+
+it('says which members Git left out of the check and why, not while they are at work again', () => {
+  const member = (name: string, unchecked?: TeamMember['unchecked'], state: TeamMember['state'] = 'done'): TeamMember =>
+    ({ itemId: name, name, title: `${name}的任务`, harnessId: 'alpha', state, ...(unchecked ? { unchecked } : {}) }) as TeamMember
+  expect(
+    uncheckedLines([
+      member('前端', { reason: 'uncommitted', count: 3 }),
+      member('后端', { reason: 'no-commits' }),
+      member('文档', { reason: 'no-branch' }),
+      member('杂项'),
+      member('测试', { reason: 'uncommitted', count: 1 }, 'running'),
+    ]),
+  ).toEqual(['「前端」有 3 个未提交文件，未参与核对', '「后端」没有提交改动，未参与核对', '「文档」没有自己的分支，未参与核对'])
 })
 
 it('suggests a scope’s folders before files, from what the project search found, never one already chosen', () => {

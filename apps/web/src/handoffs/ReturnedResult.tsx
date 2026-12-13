@@ -5,10 +5,12 @@ import { MessageContent } from '../MessageContent.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { evidenceRow } from './model.ts'
 import { defineCopy } from '../core/i18n.ts'
+import { DeliveryDraft, type DeliveryAccess } from './DeliveryDraft.tsx'
 
 const COPY = defineCopy(
   {
     result: '交回的结果',
+    delivery: '交付',
     removed: '内容已随会话删除',
     withheld: '无权查看',
     evidence: '证据',
@@ -17,6 +19,7 @@ const COPY = defineCopy(
   },
   {
     result: 'Returned result',
+    delivery: 'Delivery',
     removed: 'Content deleted with the session',
     withheld: 'Unavailable to this device',
     evidence: 'Evidence',
@@ -27,8 +30,9 @@ const COPY = defineCopy(
 
 /**
  * 交回的结果 in the source's timeline, built from the handoff record, never a message: the summary, each piece of evidence
- * as a link (or 无权查看 when this reader may not read it), and 带入输入框, which only puts the summary in the draft. The
- * Host never sends it to this session's Agent.
+ * as a link (or 无权查看 when this reader may not read it), and 带入输入框, which only puts the summary in the draft. A
+ * person's handoff stops here; the result of a Code session an Agent dispatched also reaches that Agent from the Host,
+ * as a turn in this chat or with the person's next message here, so nobody needs to carry it over.
  */
 export function ReturnedResult({
   handoff,
@@ -37,6 +41,7 @@ export function ReturnedResult({
   onOpenFile,
   onOpenMessage,
   onQuote,
+  delivery,
 }: {
   handoff: Handoff
   targetTitle?: string | undefined
@@ -45,13 +50,31 @@ export function ReturnedResult({
   onOpenMessage?: ((messageId: string) => void) | undefined
   /** Absent when this device may not write here now. */
   onQuote?: ((summary: string) => void) | undefined
+  /** Absent when this device may not run the target session's delivery: the Agent's draft is then only shown. */
+  delivery?: DeliveryAccess | undefined
 }) {
   const result = handoff.result
+  const draft = !handoff.contentRemoved && handoff.targetSessionId ? handoff.deliveryDraft : undefined
+  const title = result || handoff.contentRemoved ? COPY.result : COPY.delivery
+  const actions = (
+    <>
+      {onOpenTarget && (
+        <Button size="xs" variant="ghost" onClick={onOpenTarget}>
+          {COPY.openCode}
+        </Button>
+      )}
+      {onQuote && result?.summary && !handoff.contentRemoved && (
+        <Button size="xs" icon={TextQuote} onClick={() => onQuote(result.summary!)}>
+          {COPY.insert}
+        </Button>
+      )}
+    </>
+  )
   return (
-    <section className="handoff-result" role="group" aria-label={COPY.result} data-handoff-id={handoff.id}>
+    <section className="handoff-result" role="group" aria-label={title} data-handoff-id={handoff.id}>
       <header className="handoff-result-head">
         <EnterGlyph size={14} nonScalingStroke strokeWidth={ICON_STROKE[14]} aria-hidden="true" />
-        <strong>{COPY.result}</strong>
+        <strong>{title}</strong>
         {targetTitle && (
           <span className="handoff-muted">
             <VisibleText text={targetTitle} />
@@ -102,18 +125,12 @@ export function ReturnedResult({
             })}
           </ul>
         )}
-        <div className="handoff-result-actions">
-          {onOpenTarget && (
-            <Button size="xs" variant="ghost" onClick={onOpenTarget}>
-              {COPY.openCode}
-            </Button>
-          )}
-          {onQuote && result?.summary && !handoff.contentRemoved && (
-            <Button size="xs" icon={TextQuote} onClick={() => onQuote(result.summary!)}>
-              {COPY.insert}
-            </Button>
-          )}
-        </div>
+        {draft && handoff.targetSessionId ? (
+          // A newer draft replaces texts nobody edited; edited ones stay, and the newer one is offered beside them.
+          <DeliveryDraft sessionId={handoff.targetSessionId} draft={draft} access={delivery} actions={actions} heading={!!result} />
+        ) : (
+          <div className="handoff-result-actions">{actions}</div>
+        )}
       </div>
     </section>
   )

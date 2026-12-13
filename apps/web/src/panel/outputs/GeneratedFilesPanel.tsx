@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { FileAudio, FileImage, FileVideo, LayoutGrid, List, Presentation, RotateCw, Sheet, Trash2 } from 'lucide-react'
 import type {
   FileMention,
@@ -29,8 +29,18 @@ import {
 } from '@latch-code/ui'
 import { VisibleText } from '../../components/VisibleText.tsx'
 import { api, errorMessage, newRequestId } from '../../core/api.ts'
+import { outputsListCache } from '../../core/sessionCache.ts'
 import { defineCopy, formatNumber, plural } from '../../core/i18n.ts'
-import { resolveFileImage } from '../../preview/fileImages.ts'
+import {
+  invalidateFileMedia,
+  isImageLoaded,
+  markImageLoaded,
+  peekFileMediaThumb,
+  resolveFileImageCached,
+  unmarkImageLoaded,
+  useMediaLoadSlot,
+} from '../../preview/mediaCache.ts'
+import { useSeen } from '../../preview/viewportGate.ts'
 
 export interface OutputsPanelTarget {
   turnId?: string
@@ -176,41 +186,46 @@ const folderOf = (path: string): string => {
 
 function OutputVisual({ sessionId, file, large = false }: { sessionId: string; file: SessionOutputFile; large?: boolean }) {
   const anchor = useRef<HTMLSpanElement>(null)
+  const imgRef = useRef<HTMLImageElement>(null)
   const key = `${sessionId}\n${file.root}\n${file.path}`
   const isImage = file.kind === 'image'
-  const [value, setValue] = useState<{ key: string; url: string; width: number; height: number }>()
+  const [value, setValue] = useState<{ key: string; url: string; thumbUrl?: string; width: number; height: number }>()
+  const [fallbackKey, setFallbackKey] = useState('')
+  const [loadedSrc, setLoadedSrc] = useState<string>()
   const [failedKey, setFailedKey] = useState('')
+  const seen = useSeen(anchor)
+  const cached = isImage ? peekFileMediaThumb(sessionId, file.path, file.root, 360) : undefined
+  const resolved = value?.key === key ? value : cached ? { key, ...cached } : undefined
+  const displaySrc = resolved ? (fallbackKey === key || !resolved.thumbUrl ? resolved.url : resolved.thumbUrl) : undefined
+  const cachedReady = !!displaySrc && (typeof window === 'undefined' || isImageLoaded(displaySrc))
+  const loaded = cachedReady || (!!displaySrc && loadedSrc === displaySrc)
+  const { src: imageSrc, done } = useMediaLoadSlot(isImage && failedKey !== key ? displaySrc : undefined, loaded, imgRef)
 
   useEffect(() => {
-    if (!isImage || !anchor.current) return
+    if (!isImage || !seen || resolved || failedKey === key) return
     const controller = new AbortController()
-    let started = false
-    const load = () => {
-      if (started || controller.signal.aborted) return
-      started = true
-      observer?.disconnect()
-      void resolveFileImage(sessionId, file.path, file.root, controller.signal).then(
-        image => {
-          if (!controller.signal.aborted) setValue({ key, ...image })
-        },
-        () => {
-          if (!controller.signal.aborted) setFailedKey(key)
-        },
-      )
-    }
-    const observer =
-      typeof IntersectionObserver === 'undefined'
-        ? undefined
-        : new IntersectionObserver(entries => {
-            if (entries.some(entry => entry.isIntersecting)) load()
-          })
-    if (observer) observer.observe(anchor.current)
-    else load()
+    void resolveFileImageCached(sessionId, file.path, file.root, controller.signal, { thumbMax: 360 }).then(
+      image => {
+        if (!controller.signal.aborted) setValue({ key, ...image })
+      },
+      () => {
+        if (!controller.signal.aborted) setFailedKey(key)
+      },
+    )
     return () => {
       controller.abort()
-      observer?.disconnect()
     }
-  }, [isImage, key, sessionId, file.path, file.root])
+  }, [isImage, seen, resolved, failedKey, key, sessionId, file.path, file.root])
+
+  useLayoutEffect(() => {
+    if (!imageSrc || loaded) return
+    const element = imgRef.current
+    if (element?.complete && element.naturalWidth > 0) {
+      markImageLoaded(imageSrc)
+      done()
+      setLoadedSrc(imageSrc)
+    }
+  }, [loaded, imageSrc, done])
 
   const Glyph = KIND_ICONS[file.kind ?? ''] ?? PageGlyph
   if (!isImage || failedKey === key) {
@@ -225,10 +240,36 @@ function OutputVisual({ sessionId, file, large = false }: { sessionId: string; f
   }
   return (
     <span ref={anchor} className={large ? 'outputs-card-media' : 'outputs-thumb-tile'} aria-hidden="true">
-      {value?.key === key ? (
-        <img src={value.url} alt="" width={value.width} height={value.height} loading="lazy" onError={() => setFailedKey(key)} />
-      ) : (
-        <Icon icon={FileImage} size={large ? 20 : 16} className="outputs-file-icon" />
+      {(!resolved || !loaded) && <span className="outputs-thumb-skeleton ui-skeleton" />}
+      {resolved && (
+        <img
+          ref={imgRef}
+          data-loaded={loaded ? '' : undefined}
+          data-instant={cachedReady ? '' : undefined}
+          src={imageSrc}
+          alt=""
+          width={resolved.width}
+          height={resolved.height}
+          loading={loaded ? 'lazy' : 'eager'}
+          decoding="async"
+          onLoad={() => {
+            if (!imageSrc) return
+            markImageLoaded(imageSrc)
+            done()
+            setLoadedSrc(imageSrc)
+          }}
+          onError={() => {
+            if (!imageSrc) return
+            unmarkImageLoaded(imageSrc)
+            done()
+            if (resolved.thumbUrl && fallbackKey !== key) {
+              setFallbackKey(key)
+              return
+            }
+            invalidateFileMedia(sessionId, file.path, file.root)
+            setFailedKey(key)
+          }}
+        />
       )}
     </span>
   )
@@ -285,7 +326,10 @@ export function GeneratedFilesPanel({
   onToast: (text: string, tone?: 'ok' | 'error') => void
 }) {
   const [reloadNonce, setReloadNonce] = useState(0)
-  const [state, setState] = useState<{ key: string; list?: SessionOutputsList; error?: unknown } | null>(null)
+  const [state, setState] = useState<{ sessionId: string; key: string; list?: SessionOutputsList; error?: unknown } | null>(() => {
+    const cached = outputsListCache.get(sessionId)
+    return cached ? { sessionId, key: '', list: cached } : null
+  })
   const [selected, setSelected] = useState<Set<string>>(() => new Set())
   const [collapsedFolders, setCollapsedFolders] = useState<Set<string>>(() => new Set())
   const [turnScope, setTurnScope] = useState<'all' | 'focused'>('all')
@@ -307,17 +351,24 @@ export function GeneratedFilesPanel({
     const controller = new AbortController()
     void api<SessionOutputsList>(`tasks/${encodeURIComponent(sessionId)}/outputs`, { signal: controller.signal })
       .then(list => {
-        if (!controller.signal.aborted) setState({ key: fetchKey, list })
+        if (!controller.signal.aborted) {
+          outputsListCache.set(sessionId, list)
+          setState({ sessionId, key: fetchKey, list })
+        }
       })
       .catch(error => {
-        if (!controller.signal.aborted) setState({ key: fetchKey, error })
+        if (!controller.signal.aborted) setState({ sessionId, key: fetchKey, error })
       })
     return () => {
       controller.abort()
     }
   }, [shown, sessionId, fetchKey])
 
-  const allFiles = state?.list?.files ?? []
+  const currentState = state?.sessionId === sessionId ? state : null
+  const effectiveList = currentState?.list ?? outputsListCache.get(sessionId)
+  const effectiveError = currentState?.error
+  const refreshing = shown && (currentState !== null || effectiveList !== undefined) && currentState?.key !== fetchKey
+  const allFiles = effectiveList?.files ?? []
   const existingFiles = useMemo(() => allFiles.filter(file => file.exists), [allFiles])
 
   const appliedTargetNonce = useRef<number | undefined>(undefined)
@@ -637,6 +688,7 @@ export function GeneratedFilesPanel({
           size="xs"
           icon={RotateCw}
           label={COPY.refresh}
+          busy={refreshing}
           onClick={() => {
             setReloadNonce(value => value + 1)
           }}
@@ -674,12 +726,12 @@ export function GeneratedFilesPanel({
       )}
 
       <div className="outputs-body">
-        {!state ? (
+        {!effectiveList && !effectiveError ? (
           <Loading label={COPY.loading} />
-        ) : state.error ? (
+        ) : effectiveError && !effectiveList ? (
           <ErrorState
             title={COPY.readFailed}
-            description={errorMessage(state.error)}
+            description={errorMessage(effectiveError)}
             actions={
               <Button size="xs" onClick={() => setReloadNonce(value => value + 1)}>
                 {COPY.retry}

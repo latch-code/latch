@@ -481,12 +481,14 @@ export function unixRequest(
         socketPath,
         path,
         method: init.method ?? 'GET',
+        // Avoid Node's globalAgent 5 s keep-alive pool racing on one-shot Unix socket requests.
+        agent: false,
         headers: {
           host: 'latch.unix',
           ...init.headers,
           ...(data === undefined ? {} : { 'content-type': 'application/json', 'content-length': String(Buffer.byteLength(data)) }),
         },
-        timeout: init.timeoutMs ?? 2_000,
+        timeout: init.timeoutMs ?? 5_000,
       },
       response => {
         const chunks: Buffer[] = []
@@ -519,7 +521,7 @@ export function unixRequest(
 }
 
 /** `GET /link/api/host-info` over the socket. */
-export async function queryHostInfo(socketPath: string, timeoutMs = 2_000): Promise<HostInfo> {
+export async function queryHostInfo(socketPath: string, timeoutMs = 5_000): Promise<HostInfo> {
   const response = await unixRequest(socketPath, '/link/api/host-info', { timeoutMs })
   if (response.status !== 200) throw new Error(`host-info returned ${response.status}`)
   return hostInfoSchema.parse(response.body)
@@ -543,7 +545,7 @@ export function processAlive(pid: number): boolean {
  * Socket dir is a 0700 non-symlink dir owned by this uid, socket owned by this uid, pid alive,
  * host-info pid/hostId/instanceId match. Anything else is not this Host.
  */
-export async function verifyHostState(state: HostState, timeoutMs = 2_000): Promise<HostInfo | undefined> {
+export async function verifyHostState(state: HostState, timeoutMs = 5_000): Promise<HostInfo | undefined> {
   try {
     const uid = currentUid()
     const directory = await lstat(dirname(state.socketPath))

@@ -304,6 +304,27 @@ describe('the background layer', () => {
     await expect.poll(() => drawn(canvas, late)).toBeGreaterThan(0)
   })
 
+  it('draws again where a security surface was once the part of the page holding it goes', async () => {
+    const stats = reader()
+    const screen = await render(<Stage kind="grid" stats={stats} />)
+    const canvas = screen.container.querySelector('canvas')!
+    const late = { left: 10, top: 180, width: 90, height: 90 }
+    const wrapper = document.createElement('section')
+    const inner = document.createElement('div')
+    wrapper.append(inner)
+    screen.getByTestId('host').element().append(wrapper)
+    surface(inner, late)
+    await expect.poll(() => drawn(canvas, late)).toBe(0)
+    // Removing other parts of the page changes nothing.
+    const other = document.createElement('div')
+    screen.getByTestId('host').element().append(other)
+    other.remove()
+    await pause(100)
+    expect(drawn(canvas, late)).toBe(0)
+    wrapper.remove()
+    await expect.poll(() => drawn(canvas, late)).toBeGreaterThan(0)
+  })
+
   it('follows a security surface that scrolls and one that changes size', async () => {
     const stats = reader()
     const screen = await render(

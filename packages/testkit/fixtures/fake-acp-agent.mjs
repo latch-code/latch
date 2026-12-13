@@ -8,7 +8,7 @@
 // Several processes may share FAKE_ACP_STATE (one per session), so every save merges into what is on disk.
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { zstdCompressSync } from 'node:zlib'
@@ -367,7 +367,9 @@ const configAnswerOf = () => {
 const firstEffort = () => (opencode ? 'default' : 'low')
 
 function log(event, data = {}) {
-  if (logFile) appendFileSync(logFile, `${JSON.stringify({ pid: process.pid, event, ...data })}\n`)
+  if (!logFile) return
+  const timing = env.FAKE_ACP_BENCHMARK_CLOCK === '1' ? { atMs: performance.timeOrigin + performance.now() } : {}
+  appendFileSync(logFile, `${JSON.stringify({ pid: process.pid, event, ...timing, ...data })}\n`)
 }
 
 const readDisk = () => {
@@ -735,6 +737,19 @@ function configOptions(session, shape = 'full') {
           },
         ]
       : ownLevels(session)),
+    // As Copilot 1.0.120: a permissions switch outside the modes, which approves every tool when on.
+    ...(env.FAKE_ACP_ALLOW_ALL === '1'
+      ? [
+          {
+            id: 'allow_all',
+            name: 'Permissions',
+            category: 'permissions',
+            type: 'select',
+            currentValue: session.allow_all ?? 'off',
+            options: ['off', 'auto', 'on'].map(value => ({ value, name: value })),
+          },
+        ]
+      : []),
   ]
 }
 
@@ -1117,12 +1132,13 @@ async function handle(method, params) {
       if (!caps.has('close')) throw rpcError(-32601, 'Method not found')
       existing(params.sessionId)
       return {}
-    // Grok Build's billing extension: FAKE_ACP_BILLING is the JSON it answers (`hang`: it never answers); without it the
-    // agent has no such method.
+    // Grok Build's billing extension: FAKE_ACP_BILLING is the JSON it answers (`hang`: it never answers); with
+    // FAKE_ACP_LOGIN_FILE set and no billing fixture, it answers `-32000` when logged out and `{}` when logged in.
     case '_x.ai/billing':
-      if (!env.FAKE_ACP_BILLING) throw rpcError(-32601, `Method not found: ${method}`)
+      if (!env.FAKE_ACP_BILLING && env.FAKE_ACP_LOGIN_FILE === undefined) throw rpcError(-32601, `Method not found: ${method}`)
+      if (notLoggedIn()) throw rpcError(-32000, 'Authentication required')
       if (env.FAKE_ACP_BILLING === 'hang') return new Promise(() => {})
-      return JSON.parse(env.FAKE_ACP_BILLING)
+      return env.FAKE_ACP_BILLING ? JSON.parse(env.FAKE_ACP_BILLING) : {}
     default:
       throw rpcError(-32601, `Method not found: ${method}`)
   }
@@ -1166,14 +1182,25 @@ const denial = (type, reason) => ({
 async function prompt({ sessionId, prompt: blocks }) {
   const session = existing(sessionId)
   if (env.FAKE_ACP_STORE) {
+    // A prompt that carries `durable-<id>` also says whether the client's store held that text when it arrived.
+    const marker = /durable-[0-9a-f-]+/u.exec(blocks.map(block => block.text ?? '').join(''))?.[0]
+    let stored = ''
     const durable = (() => {
       try {
-        return readFileSync(env.FAKE_ACP_STORE, 'utf8').includes(sessionId)
+        // A store directory (one file per session beside an index) is read whole, file by file.
+        const read = path =>
+          statSync(path).isDirectory()
+            ? readdirSync(path)
+                .map(name => read(join(path, name)))
+                .join('\n')
+            : readFileSync(path, 'utf8')
+        stored = read(env.FAKE_ACP_STORE)
+        return stored.includes(sessionId)
       } catch {
         return false
       }
     })()
-    log('prompt-store', { sessionId, durable })
+    log('prompt-store', { sessionId, durable, ...(marker ? { marker: stored.includes(marker) } : {}) })
   }
   if (env.FAKE_ACP_AUTH === 'prompt' || needsLogin()) throw rpcError(-32000, 'Authentication required')
   // What each block was, for a test to assert what reached the agent: no bytes, only their kind and size.
@@ -1189,7 +1216,15 @@ async function prompt({ sessionId, prompt: blocks }) {
   const input = blocks.map(block => block.text ?? '').join('')
   // The Host may send the Agent's updated digest before the user's schedule command as a separate text block.
   const lastText = blocks.at(-1)?.text ?? ''
-  const commandInput = blocks.length > 1 && /^schedule\s/u.test(lastText.trim()) ? lastText : input
+  // FAKE_ACP_FENCED_COMMAND: a prompt that opens with a line of its own (a result the Host passes on) runs the command
+  // in the last paragraph of its first fence, as if that had been the prompt.
+  const fenced = env.FAKE_ACP_FENCED_COMMAND
+    ? /^(`{3,})\n([\s\S]*?)\n\1$/mu
+        .exec(input)?.[2]
+        ?.split(/\n\s*\n/u)
+        .at(-1)
+    : undefined
+  const commandInput = fenced ?? (blocks.length > 1 && /^schedule\s/u.test(lastText.trim()) ? lastText : input)
   const [keyword, argument] = commandInput.trim().split(/\s+/)
   log('prompt-mode', { sessionId, mode: session.mode, textOnly: !!modeTools.checkGuards({}) })
   cancelled.delete(sessionId)

@@ -32,10 +32,10 @@ struct DictationInputSurface<Menu: View, Editor: View, Microphone: View, Action:
             ZStack { if !active { action() } }
             ZStack {
                 if active { DictationRecordingStatus(state: dictation).transition(arrival) }
-            }.animation(.easeOut(duration: 0.17), value: active)
+            }.animation(PhoneMotion.fading(.enter, reduce: reduceMotion), value: active)
             ZStack {
                 if active { DictationCancelButton(state: dictation).transition(arrival) }
-            }.animation(.easeOut(duration: 0.17), value: active)
+            }.animation(PhoneMotion.fading(.enter, reduce: reduceMotion), value: active)
         }
         .fixedSize(horizontal: false, vertical: true)
         .background {

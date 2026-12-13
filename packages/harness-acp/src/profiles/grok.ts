@@ -288,8 +288,10 @@ export const grokProfile: HarnessProfile = {
   projectConfigPaths: ['.grok', '.claude', '.mcp.json', '.cursor', '.agents'],
   // Worktrees Claude creates for its own subagents.
   projectConfigManaged: { skip: ['.claude/worktrees'] },
-  // The request Grok's own `/usage` makes; it needs no turn.
+  // The request Grok's own `/usage` makes; it needs no turn or session and rejects unauthenticated calls with -32000
+  // (checked on 1.0.92 in a temporary GROK_HOME). When a definition supplies XAI_API_KEY, -32000 stays `unknown`.
   quota: { request: { method: GROK_BILLING_METHOD, read: grokQuota } },
+  loginRequest: { method: GROK_BILLING_METHOD, ignoreUnauthWithEnv: ['XAI_API_KEY'] },
   usageScope: 'turn',
   turnUsage: grokTurnUsage,
   readSubagentCall: fields => readStandardSubagentCall(fields),

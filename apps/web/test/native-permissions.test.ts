@@ -69,9 +69,16 @@ describe('native permission semantics from the Host', () => {
     expect(antigravity.config?.find(item => item.category === 'mode')?.options.some(item => item.value === 'plan')).toBe(true)
   })
 
+  it('sends which modes the profile knows, and what Latch sets for one of its own, to a session and to a draft', () => {
+    // Planning has no tier and is still known: the profile draws it, so no client marks it 未归类.
+    for (const known of [antigravity.permission?.knownModes, initial.permission?.knownModes])
+      expect(known).toEqual(expect.arrayContaining(['default', 'accept-edits', 'auto', 'turbo', 'plan']))
+    expect(antigravity.permission?.modeTiers?.turbo?.sets).toBe('--dangerously-skip-permissions')
+  })
+
   it('labels the initial Antigravity draft with its actual default name', () => {
     expect(initial.catalogue).toBeUndefined()
-    expect(draftPermission(initial, 'agent')).toMatchObject({ label: '默认', line: '沿用 Antigravity 的工具权限规则' })
+    expect(draftPermission(initial, 'agent')).toMatchObject({ label: 'Default', line: '沿用 Antigravity 的工具权限规则' })
   })
 
   it('does not silently carry a read-only fork into Antigravity planning', () => {
@@ -82,7 +89,8 @@ describe('native permission semantics from the Host', () => {
     expect(source.mode).toMatchObject({ value: 'plan', tier: 'plan' })
     const forked = forkedChoice(catalog, null, { harnessId: 'antigravity' }, source)
     expect(forked.choice.config?.mode).toBe('default')
-    expect(forked.missed.some(line => line.includes('只看不改') && line.includes('默认'))).toBe(true)
+    // Both sides in Latch's words for the tiers: the two Harnesses' own names for a mode mean different things.
+    expect(forked.missed.some(line => line.includes('只看不改') && line.includes('先问你'))).toBe(true)
   })
 
   it('keeps the native planning option available for an explicit choice without calling it read-only', () => {

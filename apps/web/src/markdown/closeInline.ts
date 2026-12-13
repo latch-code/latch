@@ -4,6 +4,21 @@ const whitespace = (value: string | undefined) => value === undefined || /\s/u.t
 const punctuation = (value: string | undefined) => value !== undefined && /[\p{P}\p{S}]/u.test(value)
 const FENCE = /(?:^|\n)[ \t]*(?:(?:[-+*>]|\d{1,9}[.)])[ \t]+)?(?:`{3,}|~{3,})/u
 
+function charBefore(text: string, index: number): string | undefined {
+  if (index <= 0) return undefined
+  const low = text.charCodeAt(index - 1)
+  if (low >= 0xdc00 && low <= 0xdfff && index >= 2) {
+    const high = text.charCodeAt(index - 2)
+    if (high >= 0xd800 && high <= 0xdbff) return text.slice(index - 2, index)
+  }
+  return text[index - 1]
+}
+
+function charAt(text: string, index: number): string | undefined {
+  if (index < 0 || index >= text.length) return undefined
+  return String.fromCodePoint(text.codePointAt(index)!)
+}
+
 function canFlank(marker: string, outside: string | undefined, inside: string | undefined): boolean {
   if (whitespace(inside)) return false
   return !punctuation(inside) || whitespace(outside) || punctuation(outside) || (marker !== '~' && isEmphasisQuote(inside))
@@ -22,8 +37,10 @@ function tableHeader(source: string): string {
   for (let index = 0; index < header.length; index++) {
     const char = header[index]!
     if (char === '\\') {
-      result += header.slice(index, index + 2)
-      index++
+      const next = charAt(header, index + 1)
+      const step = 1 + (next?.length ?? 0)
+      result += header.slice(index, index + step)
+      index += step - 1
       continue
     }
     if (char === '`') {
@@ -57,7 +74,8 @@ function inCode(source: string): boolean {
   let code = 0
   for (let index = 0; index < source.length; index++) {
     if (source[index] === '\\' && !code) {
-      index++
+      const next = charAt(source, index + 1)
+      index += next?.length ?? 0
       continue
     }
     if (source[index] !== '`') continue
@@ -97,7 +115,8 @@ export function closeInline(source: string): string {
   for (let index = 0; index < text.length;) {
     const char = text[index]!
     if (char === '\\' && !code) {
-      index += 2
+      const next = charAt(text, index + 1)
+      index += 1 + (next?.length ?? 0)
       continue
     }
     if (char === '`') {
@@ -121,7 +140,8 @@ export function closeInline(source: string): string {
       index += 2
       while (index < text.length && depth) {
         if (text[index] === '\\') {
-          index += 2
+          const next = charAt(text, index + 1)
+          index += 1 + (next?.length ?? 0)
           continue
         }
         if (text[index] === '(') depth++
@@ -141,8 +161,8 @@ export function closeInline(source: string): string {
       index = end
       continue
     }
-    const before = text[index - 1],
-      after = text[end]
+    const before = charBefore(text, index),
+      after = charAt(text, end)
     const left = canFlank(char, before, after)
     const right = canFlank(char, after, before)
     const canOpen = left && (char !== '_' || !right || punctuation(before))
@@ -167,6 +187,15 @@ export function closeInline(source: string): string {
     const trailing = /`+$/u.exec(text)?.[0].length ?? 0
     if (trailing < code) text += '`'.repeat(code - trailing)
   }
-  for (const entry of open.toReversed()) if (/[^\s*_~`]/u.test(text.slice(entry.at))) text += entry.char.repeat(entry.size)
+  const closers = open.toReversed().filter(entry => {
+    const tail = text.slice(entry.at)
+    const trimmed = (/\\+$/u.exec(tail)?.[0].length ?? 0) % 2 === 1 ? tail.slice(0, -1) : tail
+    return /[^\s*_~`]/u.test(trimmed)
+  })
+  if (closers.length) {
+    // An odd run of trailing backslashes would escape the first synthetic closing delimiter.
+    if ((/\\+$/u.exec(text)?.[0].length ?? 0) % 2 === 1) text = text.slice(0, -1)
+    for (const entry of closers) text += entry.char.repeat(entry.size)
+  }
   return text
 }

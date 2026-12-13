@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { sessionFileName } from '@latch-code/core/node-kit'
 import type { TaskDetail, WorkspaceInfo } from '@latch-code/protocol'
 import type { HarnessPlugin, ModelMessage } from '@latch-code/sdk'
 import { startTestHost, type TestHost } from './helpers/host.ts'
@@ -80,7 +81,8 @@ describe('explicit file choices', () => {
         .status,
     ).toBe(400)
     expect(
-      JSON.parse(await readFile(join(host.dataDir, 'sessions', 'runtime.json'), 'utf8')).tasks[created.sessionId].messages[0].fileRefs,
+      JSON.parse(await readFile(join(host.dataDir, 'sessions', 'runtime-store', 'sessions', sessionFileName(created.sessionId)), 'utf8'))
+        .state.task.messages[0].fileRefs,
     ).toEqual(fileRefs)
     // A turn that names the file, taken before the file went away.
     const turn = { prompt: 'again', requestId: randomUUID(), fileRefs }

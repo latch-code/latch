@@ -46,17 +46,25 @@ export function PluginProvidesGroup({ pluginId, revision }: { pluginId: string; 
   useLocale()
   const [view, setView] = useState<PluginProvidesView | null>(null)
   const [error, setError] = useState('')
-  const load = useCallback(async () => {
-    try {
-      setView(await api<PluginProvidesView>(`plugins/${encodeURIComponent(pluginId)}/provides`))
-      setError('')
-    } catch (cause) {
-      if (cause instanceof ApiError && cause.status === 404) setView({ models: [], harnesses: [] })
-      else setError(errorMessage(cause))
-    }
-  }, [pluginId])
+  const load = useCallback(
+    async (signal?: AbortSignal) => {
+      try {
+        const next = await api<PluginProvidesView>(`plugins/${encodeURIComponent(pluginId)}/provides`, signal ? { signal } : undefined)
+        if (signal?.aborted) return
+        setView(next)
+        setError('')
+      } catch (cause) {
+        if (signal?.aborted) return
+        if (cause instanceof ApiError && cause.status === 404) setView({ models: [], harnesses: [] })
+        else setError(errorMessage(cause))
+      }
+    },
+    [pluginId],
+  )
   useEffect(() => {
-    void load()
+    const controller = new AbortController()
+    void load(controller.signal)
+    return () => controller.abort()
   }, [load, revision])
 
   if (!view || (!view.models.length && !view.harnesses.length)) return error ? <InlineNotice tone="error">{error}</InlineNotice> : null

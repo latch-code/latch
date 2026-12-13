@@ -23,10 +23,23 @@ public struct PhoneSeen: Codable, Equatable, Sendable {
         guard LinkBytes.matches(id, "[A-Za-z0-9_-]{1,160}"), PhoneTime.parse(.string(updatedAt)) != nil else { return nil }
         if let previous = seen[id].flatMap({ PhoneTime.parse(.string($0)) }), let next = PhoneTime.parse(.string(updatedAt)), previous >= next { return nil }
         var next = self; next.seen[id] = updatedAt
-        if next.seen.count > Self.limit {
-            let oldest = next.seen.sorted { (PhoneTime.parse(.string($0.value)) ?? .distantPast) < (PhoneTime.parse(.string($1.value)) ?? .distantPast) }
-            for (key, _) in oldest.prefix(next.seen.count - Self.limit) { next.seen.removeValue(forKey: key) }
-        }
+        return next.limited()
+    }
+    /**
+     * 标为未读: seen just before the Host's last change, so the session reads as new again on this device only. Nil when
+     * it already does.
+     */
+    public func unmarking(_ id: String, updatedAt: String) -> PhoneSeen? {
+        guard LinkBytes.matches(id, "[A-Za-z0-9_-]{1,160}"), let updated = PhoneTime.parse(.string(updatedAt)),
+              let current = PhoneTime.parse(.string(seen[id] ?? baseline)), current >= updated else { return nil }
+        var next = self; next.seen[id] = PhoneTime.format(updated.addingTimeInterval(-0.001))
+        return next.limited()
+    }
+    private func limited() -> PhoneSeen {
+        guard seen.count > Self.limit else { return self }
+        var next = self
+        let oldest = next.seen.sorted { (PhoneTime.parse(.string($0.value)) ?? .distantPast) < (PhoneTime.parse(.string($1.value)) ?? .distantPast) }
+        for (key, _) in oldest.prefix(next.seen.count - Self.limit) { next.seen.removeValue(forKey: key) }
         return next
     }
     /** Forgets sessions the Host no longer lists. */
@@ -422,12 +435,12 @@ public enum PhoneReview {
         if let turnId, scope != .turn || PhoneWorkItems.message(.string(turnId)) == nil { throw NativeFailure.invalidRecord }
         return try session(id) + "/changes?scope=" + scope.rawValue + (turnId.map { "&turn=" + PhoneWorkItems.query($0) } ?? "")
     }
-    /** Whole-file context, as the web asks: the page folds what it does not show and opens it without asking again. */
-    public static func filePath(_ id: String, scope: PhoneReviewScope, turnId: String?, root: String, path: String) throws -> String {
-        guard !root.isEmpty, root.utf8.count <= 160, !path.isEmpty, path.utf8.count <= 1024 else { throw NativeFailure.invalidRecord }
+    /** Whole-file context by default (compressed on the wire), with optional smaller `context` fallback for >1 MiB files. */
+    public static func filePath(_ id: String, scope: PhoneReviewScope, turnId: String?, root: String, path: String, context: Int = 100_000) throws -> String {
+        guard !root.isEmpty, root.utf8.count <= 160, !path.isEmpty, path.utf8.count <= 1024, context >= 0, context <= 100_000 else { throw NativeFailure.invalidRecord }
         var query = "scope=" + scope.rawValue
         if let turnId { query += "&turn=" + encode(turnId) }
-        return try session(id) + "/changes/file?" + query + "&root=" + encode(root) + "&path=" + encode(path) + "&context=100000"
+        return try session(id) + "/changes/file?" + query + "&root=" + encode(root) + "&path=" + encode(path) + "&context=\(context)"
     }
     public static func notesPath(_ id: String) throws -> String { try session(id) + "/review-notes" }
 

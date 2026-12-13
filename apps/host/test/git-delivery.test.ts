@@ -203,6 +203,19 @@ describe('git delivery', () => {
     expect(Date.parse(fetched.fetchedAt ?? '')).toBeGreaterThan(Date.now() - 60_000)
   })
 
+  it('counts every staged file past the 2,000 it lists, so a client can say what a commit takes', SLOW, async () => {
+    const f = await fixture()
+    await mkdir(join(f.repo, 'many'))
+    await Promise.all(Array.from({ length: 2_001 }, (_, index) => writeFile(join(f.repo, 'many', `f${index}.txt`), `${index}\n`)))
+    f.git('add', 'many')
+    const state = await (await f.delivery()).state(f.repo)
+    expect(state.staged).toHaveLength(2_000)
+    expect(state.stagedCount).toBe(2_001)
+    expect(state.more).toBe(1)
+    const small = await fixture()
+    expect((await (await small.delivery()).state(small.repo)).stagedCount).toBe(0)
+  })
+
   it(
     'tells a branch pushed without -u from a new one: the remote has it, HEAD is ahead of it, and a push sets the upstream',
     SLOW,

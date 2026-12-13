@@ -103,6 +103,9 @@
 }
 
 /* Reduced motion: the thumb moves at once; the track still changes colour. */
+:where(:root[data-motion='reduce']) .ui-switch-thumb {
+  transition: none;
+}
 @media (prefers-reduced-motion: reduce) {
   .ui-switch-thumb {
     transition: none;

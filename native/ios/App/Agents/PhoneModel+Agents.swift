@@ -12,6 +12,11 @@ struct CreatedHelper: Equatable {
 }
 
 extension PhoneModel {
+    func delegatedAttention(sourceId: String? = nil) -> [PhoneDelegatedTask] {
+        guard agentAccess == .ready else { return [] }
+        return PhoneHandoffs.delegatedAttention(snapshot, sourceId: sourceId) { self.controlsInFlight.contains(Self.cancelPath($0)) }
+    }
+
     func agentDestination(_ owner: String?) -> PhoneAgentDestination {
         guard let owner, let agent = snapshot["customAgents"].array.first(where: { $0["id"].string == owner }) else { return .local }
         return PhoneAgentDestination(agent)
@@ -28,6 +33,10 @@ extension PhoneModel {
         otherOpening = nil
         agentPath = [target]
     }
+    func cachedAgentPart(_ path: String) -> NativeJSON? {
+        windowCache.agentPart(path, key: currentWindowKey)
+    }
+
     func readAgentPart(_ path: String) async -> PhoneAgentRead {
         #if LATCH_SCREENS
         if staged { return ScreensStage.read(path) }
@@ -41,6 +50,7 @@ extension PhoneModel {
             let value = try await workspace.read(path, body: true)
             guard current == generation, privateSnapshot.accepts(content), !Task.isCancelled else { return .loading }
             guard lease.valid, verifiedUntil != nil else { return .closed }
+            windowCache.storeAgentPart(value, for: path, key: currentWindowKey)
             return .ready(value)
         } catch {
             // A read superseded by a newer one (its task cancelled) says nothing about the Host: the newer one answers.
@@ -51,25 +61,33 @@ extension PhoneModel {
         }
     }
     /** A phone gets 我的 Agent only inside a content window, so the tab opens one as a conversation does. */
-    func openAgents() async {
+    func openAgents(prearmed: Bool = false) async {
         #if LATCH_SCREENS
         if staged { return }
         #endif
         let host = generation
-        guard workspace != nil, connected, !verifying, openingAgentsFor != host else { return }
+        guard workspace != nil, connected, (prearmed || (!verifying && openingAgentsFor != host)) else {
+            if prearmed && openingAgentsFor == host { openingAgentsFor = nil }
+            return
+        }
         openingAgentsFor = host
         defer { if openingAgentsFor == host { openingAgentsFor = nil } }
         do {
+            if let opening = teamListOpening, opening.transport === installedTransport {
+                try? await opening.task.value
+            }
+            guard host == generation, !Task.isCancelled else { return }
             try await ensureVerified()
             guard host == generation, !Task.isCancelled else { return }
-            _ = await refresh()
+            _ = await refresh(includeSelectedBody: !agentPath.isEmpty && sessionId != nil)
+            if agentsReadFailed == host { agentsReadFailed = nil }
         } catch {
             guard host == generation, !Task.isCancelled, !(error is CancellationError), (error as? NativeFailure) != .declined else { return }
-            if !wentAway(error) { report(error) }
+            if !wentAway(error) { agentsReadFailed = host; report(error) }
         }
     }
     var agentAccess: PhoneAgentAccess {
-        let reading = !offline && (snapshot == .null || verifying || openingAgentsFor == generation)
+        let reading = !offline && (!connected || snapshot == .null || verifying || openingAgentsFor == generation || resumingHold || reopeningContent)
         return PhoneAgents.access(snapshot, windowOpen: hasContentWindow, privateConfirmed: privateSnapshot.confirmed, reading: reading)
     }
     func readAgent(_ id: String) async -> PhoneAgentRead {
@@ -107,6 +125,7 @@ extension PhoneModel {
             let response = try await workspace.submit(write, explain: true, retryAnswered: PhoneAgentWrites.retryAnswered(write))
             guard current == generation else { return .done }
             pending.removeAll { $0.requestId == write.requestId }
+            windowCache.invalidateAgentParts()
             _ = await refresh()
             // Only the actual creation receipt supplies this identity; a retry away from the form never navigates.
             if current == generation, privateSnapshot.accepts(content), lease?.valid == true,
@@ -162,6 +181,7 @@ extension PhoneModel {
         do { try await workspace.settlePending(write.requestId) } catch { return nil }
         guard current == generation, privateSnapshot.accepts(content) else { return nil }
         pending.removeAll { $0.requestId == write.requestId }
+        windowCache.invalidateAgentParts()
         _ = await refresh()
         guard current == generation, privateSnapshot.accepts(content) else { return nil }
         if let owner = PhoneAgentWrites.owner(write) ?? PhoneAgentWrites.decisionOwner(write) { await loadProposals(owner) }
@@ -193,10 +213,10 @@ extension PhoneModel {
         return await readAgentPart(path)
     }
     /**
-     * A new topic: the first message to an Agent (or 通用) starts its session through the same start as 新会话, with the same
+     * A new topic: the first message to an Agent starts its session through the same start as 新会话, with the same
      * request kept while its result is unknown. Only while the new topic is still what is shown does the answer open it.
      */
-    func startTopic(owner: String, agent: NativeJSON, choice: PhoneStartChoice, prompt: String, attachments: [String] = [], fileRefs: [PhoneFileMatches.Hit] = []) async -> Bool {
+    func startTopic(owner: String, agent: NativeJSON, choice: PhoneStartChoice, prompt: String, attachments: [String] = [], fileRefs: [PhoneFileMatches.Hit] = [], autoTeam: Bool = false, autoTeamAgents: [String] = [], autoTeamEdits: Bool = false) async -> Bool {
         guard transportReady else { return false }
         let current = generation
         do {
@@ -209,13 +229,22 @@ extension PhoneModel {
             guard current == generation else { return false }
             guard pending.isEmpty else { throw NativeFailure.resultUnknown }
             guard PhoneAgentChat.slot(snapshot, owner: owner)["state"].string == "empty" else { return false }
+            if autoTeam {
+                guard PhoneAutoTeam.supports(snapshot, harnessId: fields["harnessId"]?.string, mode: fields["mode"]?.string),
+                      PhoneAutoTeam.supportsProject(snapshot, workspaceId: fields["workspaceId"]?.string),
+                      PhoneAutoTeam.allowsOwner(snapshot, owner: owner), attachments.isEmpty, fileRefs.isEmpty else {
+                    throw NativeFailure.forbidden
+                }
+                fields["autoTeam"] = .bool(true)
+                try PhoneAutoTeam.addSpecialists(autoTeamAgents, to: &fields,
+                    available: PhoneAutoTeam.specialists(snapshot, privateLead: true, owner: owner))
+            }
+            try PhoneAutoTeam.addEdits(autoTeamEdits, to: &fields, snapshot: snapshot)
             return await finishTopic(try NativePendingWrite(method: .post, path: "/link/api/tasks", fields: fields))
         } catch { report(error); return false }
     }
     func topicFields(owner: String, agent: NativeJSON, choice: PhoneStartChoice, prompt: String) throws -> [String: NativeJSON] {
-        let catalog = snapshot["catalog"]
-        return owner == PhoneAgents.generalId ? try PhoneAgentChat.generalFields(catalog, choice: choice, prompt: prompt)
-            : try PhoneAgents.fields(catalog, agent: agent, choice: choice, prompt: prompt)
+        try PhoneAgents.fields(snapshot["catalog"], agent: agent, choice: choice, prompt: prompt)
     }
     /** The first try, or a retry of the very same request; true once the Host answered with the new topic, now open. */
     func finishTopic(_ write: NativePendingWrite) async -> Bool {

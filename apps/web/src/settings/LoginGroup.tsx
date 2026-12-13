@@ -1,25 +1,33 @@
 import { useState } from 'react'
 import { CircleHelp, LogOut } from 'lucide-react'
-import type { AgentProbeResult, HarnessInfo } from '@latch-code/protocol'
-import { Button, AlertGlyph, CircleCheckGlyph, RefreshGlyph } from '@latch-code/ui'
+import type { AgentProbeResult, HarnessInfo, HarnessLoginStatus } from '@latch-code/protocol'
+import { Button, AlertGlyph, CircleCheckGlyph, InlineNotice, RefreshGlyph, Spinner } from '@latch-code/ui'
 import { ConfirmDialog } from '../components/overlays.tsx'
 import { HarnessLoginSteps, loginDoubted, loginEndDay, loginEndsSoon, useLoginStatus } from '../components/HarnessLogin.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
-import { api, errorMessage, MessageError } from '../core/api.ts'
+import { readHarnessCatalogue, readNeedsLogin } from '../composer/harnessCatalogue.tsx'
+import { api, errorMessage, inlineError, MessageError } from '../core/api.ts'
 import type { LoginSurface } from '../panel/terminal/loginRuns.ts'
 import { IconTile, SettingsGroup, SettingsRow } from './common.tsx'
 import { defineCopy } from '../core/i18n.ts'
 
 const COPY = defineCopy(
   {
+    checking: '正在检查登录状态',
     maybeExpired: '登录可能已失效',
     loggedIn: '已登录',
     loggedOut: '已退出登录',
     notLoggedIn: '还没登录',
     unknown: '登录状态未知',
+    unreported: '不报告登录状态',
+    unreportedVerify: '这个程序不提供登录状态查询；点「验证登录」或开始会话时会确认。',
+    unreportedSession: '这个程序不提供登录状态查询；开始会话时由程序确认。',
+    fromConnection: '按最近一次连接判断',
     testDisagrees: '测试启动说还没登录',
     login: '登录',
     check: '重新检查',
+    verify: '验证登录',
+    reverify: '重新验证',
     logout: '退出登录',
     switchAccount: '换账号',
     expires: (day: string) => `${day}到期`,
@@ -27,14 +35,21 @@ const COPY = defineCopy(
       `退出 ${name} 的登录？之后要重新登录才能开始会话。这台 Mac 上别处用的是同一份登录时，那里也会退出。有会话正在运行时不能退出。`,
   },
   {
+    checking: 'Checking login status',
     maybeExpired: 'Login may have expired',
     loggedIn: 'Logged in',
     loggedOut: 'Logged out',
     notLoggedIn: 'Not logged in',
     unknown: 'Login status unknown',
+    unreported: 'Login status not reported',
+    unreportedVerify: 'This program has no login status check. Select Verify login or start a session to confirm.',
+    unreportedSession: 'This program has no login status check. It verifies login when a session starts.',
+    fromConnection: 'Based on the last connection',
     testDisagrees: 'Launch test says not logged in',
     login: 'Login',
     check: 'Check again',
+    verify: 'Verify login',
+    reverify: 'Verify again',
     logout: 'Log out',
     switchAccount: 'Switch account',
     expires: (day: string) => `Expires ${day}`,
@@ -60,36 +75,74 @@ export function LoginGroup({
   probe?: AgentProbeResult | undefined
 }) {
   const login = harness.login
-  const { status, label, expiresAt, check } = useLoginStatus(harness, allowed, probe)
+  const { status, label, expiresAt, loading, check } = useLoginStatus(harness, allowed, probe)
   const [checking, setChecking] = useState(false)
+  const [verifyError, setVerifyError] = useState('')
   const [leaving, setLeaving] = useState(false)
   const [switching, setSwitching] = useState(false)
   // The harness may not say it again once the process that logged out is gone, but this page just did it.
   const [left, setLeft] = useState(false)
   if (!login) return null
   const name = harness.capabilities.display.label
-  const signedIn = status === 'authenticated'
-  const doubted = loginDoubted(status, probe)
-  const soon = signedIn && loginEndsSoon(expiresAt)
-  const runnable = login.methods !== undefined || login.command !== undefined
-  const title = doubted
-    ? COPY.maybeExpired
-    : signedIn
-      ? COPY.loggedIn
-      : left
-        ? COPY.loggedOut
-        : status === 'unauthenticated'
-          ? COPY.notLoggedIn
-          : COPY.unknown
-  const details = [signedIn && label, signedIn && expiresAt && COPY.expires(loginEndDay(expiresAt)), doubted && COPY.testDisagrees].filter(
-    (part): part is string => Boolean(part),
+  const canCheck = Boolean(login.checkable && allowed)
+  const canVerify = Boolean(
+    !login.checkable && login.verifyByRead && allowed && harness.catalogueRead && harness.status === 'ready' && harness.offer === undefined,
   )
-  const steps = (!signedIn || switching || doubted) && (runnable || login.note)
+  const needsLogin = status === 'unauthenticated' || (!login.checkable && readNeedsLogin(harness))
+  const signedIn = status === 'authenticated' && !needsLogin
+  const doubted = loginDoubted(signedIn ? 'authenticated' : status, probe)
+  const soon = signedIn && loginEndsSoon(expiresAt)
+  const observed = signedIn && login.reported?.observed === true
+  const unreported = !login.checkable && !signedIn && !needsLogin && !left
+  const runnable = login.methods !== undefined || login.command !== undefined
+  const title = loading
+    ? COPY.checking
+    : doubted
+      ? COPY.maybeExpired
+      : signedIn
+        ? COPY.loggedIn
+        : left
+          ? COPY.loggedOut
+          : needsLogin
+            ? COPY.notLoggedIn
+            : unreported
+              ? COPY.unreported
+              : COPY.unknown
+  const details = loading
+    ? []
+    : unreported
+      ? [canVerify ? COPY.unreportedVerify : COPY.unreportedSession]
+      : [
+          signedIn && label,
+          signedIn && expiresAt && COPY.expires(loginEndDay(expiresAt)),
+          signedIn && !label && observed && COPY.fromConnection,
+          doubted && COPY.testDisagrees,
+        ].filter((part): part is string => Boolean(part))
+  const steps = !loading && (!signedIn || switching || doubted) && (runnable || login.note)
+  const verify = async (): Promise<HarnessLoginStatus | undefined> => {
+    setVerifyError('')
+    setLeft(false)
+    try {
+      const read = await readHarnessCatalogue(harness, false)
+      if (read?.last?.ok) return 'authenticated'
+      if (read?.last?.loginRequired) return 'unauthenticated'
+      if (read?.last?.message) setVerifyError(read.last.message)
+      return 'unknown'
+    } catch (cause) {
+      setVerifyError(inlineError(cause))
+      return undefined
+    }
+  }
+  const onEnded = () => {
+    if (login.checkable) return check(true)
+    if (canVerify && harness.catalogueRead?.when === 'select') return verify()
+    return Promise.resolve(undefined)
+  }
   return (
     <SettingsGroup
       title={COPY.login}
       meta={
-        login.checkable && allowed ? (
+        canCheck ? (
           <Button
             variant="ghost"
             size="xs"
@@ -97,21 +150,38 @@ export function LoginGroup({
             loading={checking}
             onClick={() => {
               setChecking(true)
+              setLeft(false)
               void check(true).finally(() => {
                 setChecking(false)
               })
             }}>
             {COPY.check}
           </Button>
+        ) : canVerify ? (
+          <Button
+            variant="ghost"
+            size="xs"
+            icon={RefreshGlyph}
+            loading={checking}
+            onClick={() => {
+              setChecking(true)
+              void verify().finally(() => {
+                setChecking(false)
+              })
+            }}>
+            {signedIn ? COPY.reverify : COPY.verify}
+          </Button>
         ) : undefined
       }>
       <SettingsRow
         leading={
-          <IconTile
-            icon={
-              signedIn ? (soon || doubted ? AlertGlyph : CircleCheckGlyph) : status === 'unauthenticated' || left ? AlertGlyph : CircleHelp
-            }
-          />
+          loading ? (
+            <span className="settings-icon-tile" aria-hidden="true">
+              <Spinner size={16} />
+            </span>
+          ) : (
+            <IconTile icon={signedIn ? (soon || doubted ? AlertGlyph : CircleCheckGlyph) : needsLogin || left ? AlertGlyph : CircleHelp} />
+          )
         }
         title={title}
         description={details.length ? <VisibleText text={details.join(' · ')} /> : undefined}
@@ -138,9 +208,12 @@ export function LoginGroup({
           ) : undefined
         }
       />
-      {steps && (
+      {(steps || verifyError) && (
         <div className="settings-card-body">
-          <HarnessLoginSteps harnessId={harness.id} account={harness.account} login={login} surface={surface} onEnded={() => check(true)} />
+          {verifyError && <InlineNotice tone="error">{verifyError}</InlineNotice>}
+          {steps && (
+            <HarnessLoginSteps harnessId={harness.id} account={harness.account} login={login} surface={surface} onEnded={onEnded} />
+          )}
         </div>
       )}
       {leaving && (

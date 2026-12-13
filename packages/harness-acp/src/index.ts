@@ -13,9 +13,9 @@ import {
 import { AppError, type HarnessDriver, type HarnessPlugin } from '@latch-code/sdk'
 import { catalogueReadOf } from './catalogue.ts'
 import { AgentRuntime, CLIENT_VERSION } from './runtime.ts'
-import { commandMoved, RETIRED_HARNESS_NOTE, resolveCommand } from './command.ts'
-import { harnessLogin, presetRecord, readOwnVersion } from './login.ts'
-import { commandName, selectProfile, validateAgentDefinition } from './permission.ts'
+import { cachedResolveCommand, clearCommandLookupCache, commandMoved, RETIRED_HARNESS_NOTE, resolveCommand } from './command.ts'
+import { clearLoginLocateCache, harnessLogin, presetRecord, readOwnVersion } from './login.ts'
+import { commandName, knownModes, selectProfile, validateAgentDefinition } from './permission.ts'
 import type { HarnessProfile } from './profiles/index.ts'
 import type { ReleaseLookup } from './update-command.ts'
 import {
@@ -35,12 +35,20 @@ import {
 import { AgentHealth, resolveOptions, type AcpAgentOptions, type AgentRecord } from './types.ts'
 
 export { agentProbePreview, probeAgent } from './probe.ts'
-export { checkLogin, harnessLogin, loginCheckAddsDate, loginTerminalScript, presetRecord, setLoginPrograms } from './login.ts'
+export {
+  checkLogin,
+  forgetObservedLogin,
+  harnessLogin,
+  loginCheckAddsDate,
+  loginTerminalScript,
+  presetRecord,
+  setLoginPrograms,
+} from './login.ts'
 export { accountEnvironment } from './environment.ts'
 export { loadLoginShell, loginShellValues } from './login-shell.ts'
 export { compareVersions, onVersionChange } from './version.ts'
 export { claudeConfigDir } from './claude-store.ts'
-export { personCommandDirectories, personPathDirectories, resolveCommand, setCommandSearch } from './command.ts'
+export { cachedResolveCommand, personCommandDirectories, personPathDirectories, resolveCommand, setCommandSearch } from './command.ts'
 export { DSH_CONSULTATION_GUARD_VERSION } from './profiles/dsh-mode.ts'
 export { commandName, isRetiredAdapterDefinition, launchHash, selectProfile, validateAgentDefinition } from './permission.ts'
 export type { AccountBindingRecord, AccountBindings, AcpAgentOptions, AgentRecord, CliStoreAccess } from './types.ts'
@@ -56,6 +64,8 @@ let lookupEpoch = 0
 /** Drops every agent's cached command lookup; the next status looks again. */
 export function forgetCommandLookups(): void {
   lookupEpoch++
+  clearCommandLookupCache()
+  clearLoginLocateCache()
   forgetVersions()
 }
 
@@ -125,16 +135,20 @@ const outdatedLine = (record: AgentRecord, path: string | undefined): string | u
  * A preset as a draft would save it now: its own command, or its `fallback` adapter when only the adapter is installed.
  * A command that is here but too old is refused, never swapped: the adapter would run that same program (`CODEX_PATH`).
  */
-export function presetRoute(presetId: string): AgentRecord | undefined {
+function presetRouteWith(presetId: string, find: (command: string) => string | undefined): AgentRecord | undefined {
   const record = presetRecord(presetId)
   const fallback = AGENT_PRESETS.find(item => item.id === presetId)?.fallback
   if (!record || !fallback) return record
-  const path = resolveCommand(record.command)
+  const path = find(record.command)
   // An adapter that is the same program takes over when that program is known to be too old for the preset's own
   // protocol: OpenCode before 2.2.6 still answers `opencode acp`.
   if (path !== undefined)
     return fallback.command === record.command && outdatedCommand(record, path) ? { ...record, args: [...fallback.args] } : record
-  return resolveCommand(fallback.command) ? { ...record, command: fallback.command, args: [...fallback.args] } : record
+  return find(fallback.command) ? { ...record, command: fallback.command, args: [...fallback.args] } : record
+}
+
+export function presetRoute(presetId: string): AgentRecord | undefined {
+  return presetRouteWith(presetId, resolveCommand)
 }
 
 /**
@@ -254,12 +268,14 @@ function permissionDeclaration(profile: HarnessProfile | undefined): Pick<Harnes
   const { approvals, readback, modeTiers, modeGlyphs, modeLadder, expectedMode } = profile.permission
   // Only modes Latch has a word for are offered before a read: a ladder mode without one is the harness's own.
   const modes = modeLadder?.filter(mode => modeTiers?.[mode])
+  const known = knownModes(profile.permission)
   return {
     permission: {
       approvals,
       readback,
       ...(modeTiers ? { modeTiers: structuredClone(modeTiers) } : {}),
       ...(modeGlyphs ? { modeGlyphs: structuredClone(modeGlyphs) } : {}),
+      ...(known ? { knownModes: known } : {}),
       ...(readback === 'mode' && expectedMode && modes?.includes(expectedMode) ? { modes, startMode: expectedMode } : {}),
     },
   }
@@ -302,6 +318,7 @@ function agentFacts(
       // Codex's app-server reports its limits on its own wire; another profile through its own quota source, or the Host
       // reads them for it (`readQuota`).
       ...(profile?.quota || profile?.wire === 'codex' || hostQuota ? { quota: true as const } : {}),
+      ...(profile?.wire === 'codex' ? { quotaReset: true as const } : {}),
     },
     permission: { enforcement: profile?.permission.approvals === 'prompts' ? 'harness' : 'none', rejectionNote: false },
     tools: { shell: true, fileMentions: true },
@@ -325,13 +342,13 @@ const extensionPresetOf = (presetId: string | undefined): string | undefined =>
  * Describing it starts nothing and saves nothing.
  */
 export function presetOffer(preset: AgentPreset): HarnessInfo {
-  const record = presetRoute(preset.id)!
+  const record = presetRouteWith(preset.id, cachedResolveCommand)!
   const { profile } = selectProfile(record)
   const wire = profile?.wire
   const { reports, plugins } = extensionProfile(wire ?? extensionPresetOf(preset.id))
   const login = harnessLogin(record)
   const folders = folderDeclaration(profile)
-  const outdated = outdatedLine(record, resolveCommand(record.command))
+  const outdated = outdatedLine(record, cachedResolveCommand(record.command))
   return {
     id: preset.id,
     description:

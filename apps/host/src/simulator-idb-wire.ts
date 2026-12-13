@@ -115,6 +115,145 @@ export function screenPoints(response: Buffer): { width: number; height: number 
   return width && height && width <= 10_000 && height <= 10_000 ? { width, height } : undefined
 }
 
+/** The JSON payload from an `AccessibilityInfoResponse` (`string json = 1;`); undefined when malformed or missing. */
+export function accessibilityJson(response: Buffer): string | undefined {
+  const raw = field(response, 1)
+  return raw ? raw.toString('utf8') : undefined
+}
+
+const UNPRINTABLE_AX = /[\p{Cc}\p{Cf}\u2028\u2029]/gu
+const SECURE_AX = /secure/iu
+const INTERACTIVE_AX = new Set([
+  'Button',
+  'Link',
+  'TextField',
+  'SearchField',
+  'SecureTextField',
+  'TextArea',
+  'TextView',
+  'Switch',
+  'CheckBox',
+  'RadioButton',
+  'Slider',
+  'Stepper',
+  'Tab',
+  'Cell',
+  'MenuItem',
+  'SegmentedControl',
+  'PopUpButton',
+  'PickerWheel',
+  'AXButton',
+  'AXLink',
+  'AXTextField',
+  'AXSearchField',
+  'AXSecureTextField',
+  'AXTextArea',
+  'AXCheckBox',
+  'AXRadioButton',
+  'AXSlider',
+  'AXTab',
+  'AXCell',
+  'AXMenuItem',
+])
+
+function cleanAxText(value: unknown, max = 120): string {
+  if (typeof value !== 'string') return ''
+  return value.replace(UNPRINTABLE_AX, ' ').replace(/\s+/gu, ' ').trim().slice(0, max)
+}
+
+function axFrame(raw: unknown): { x: number; y: number; width: number; height: number } | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const x = Reflect.get(raw, 'x')
+  const y = Reflect.get(raw, 'y')
+  const width = Reflect.get(raw, 'width')
+  const height = Reflect.get(raw, 'height')
+  if (
+    typeof x !== 'number'
+    || typeof y !== 'number'
+    || typeof width !== 'number'
+    || typeof height !== 'number'
+    || ![x, y, width, height].every(Number.isFinite)
+    || width <= 0
+    || height <= 0
+  )
+    return undefined
+  return { x, y, width, height }
+}
+
+/**
+ * Turns idb_companion's accessibility JSON (either a flat LEGACY array or a NESTED tree) into a compact, bounded
+ * outline with exact center `tap=(x, y)` coordinates in device points. Secure text field values are never emitted.
+ */
+export function formatAccessibilityTree(rawJson: string, options: { interactive?: boolean; maxChars?: number } = {}): string {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(rawJson)
+  } catch {
+    return '无法解析设备的界面树。'
+  }
+  const interactiveOnly = options.interactive === true
+  const maxChars = Math.min(40_000, Math.max(1_000, options.maxChars ?? 12_000))
+  const lines: string[] = []
+  let size = 0
+  let cut = false
+  const push = (line: string): boolean => {
+    if (size + line.length + 1 > maxChars) {
+      cut = true
+      return false
+    }
+    lines.push(line)
+    size += line.length + 1
+    return true
+  }
+
+  const visit = (node: unknown, depth: number) => {
+    if (cut || depth > 24 || !node || typeof node !== 'object') return
+    if (Array.isArray(node)) {
+      for (const item of node) {
+        if (cut) return
+        visit(item, depth)
+      }
+      return
+    }
+    const type = cleanAxText(Reflect.get(node, 'type') ?? Reflect.get(node, 'role'), 48)
+    const role = cleanAxText(Reflect.get(node, 'role'), 48)
+    const label = cleanAxText(Reflect.get(node, 'AXLabel') ?? Reflect.get(node, 'title'), 120)
+    const id = cleanAxText(Reflect.get(node, 'AXUniqueId'), 80)
+    const enabled = Reflect.get(node, 'enabled')
+    const secure = SECURE_AX.test(type) || SECURE_AX.test(role) || SECURE_AX.test(id)
+    const value = secure ? '' : cleanAxText(Reflect.get(node, 'AXValue'), 100)
+    const frame = axFrame(Reflect.get(node, 'frame') ?? Reflect.get(node, 'AXFrame'))
+    const children = Reflect.get(node, 'children')
+    const isInteractive = INTERACTIVE_AX.has(type) || INTERACTIVE_AX.has(role) || (enabled === true && Boolean(id || label))
+    const meaningful = Boolean(type || label || id || value)
+    if (meaningful && (!interactiveOnly || isInteractive)) {
+      const parts: string[] = [type || role || 'Element']
+      if (label) parts.push(JSON.stringify(label))
+      if (id && id !== label) parts.push(`id=${JSON.stringify(id)}`)
+      if (secure) parts.push('(secure, value hidden)')
+      else if (value && value !== label) parts.push(`value=${JSON.stringify(value)}`)
+      if (enabled === false) parts.push('disabled')
+      if (frame) {
+        const cx = Math.round((frame.x + frame.width / 2) * 10) / 10
+        const cy = Math.round((frame.y + frame.height / 2) * 10) / 10
+        parts.push(`tap=(${cx}, ${cy}) [${Math.round(frame.width)}×${Math.round(frame.height)}]`)
+      }
+      if (!push(`${'  '.repeat(Math.min(depth, 10))}- ${parts.join(' ')}`)) return
+    }
+    if (Array.isArray(children)) {
+      for (const child of children) {
+        if (cut) return
+        visit(child, meaningful && !interactiveOnly ? depth + 1 : depth)
+      }
+    }
+  }
+
+  visit(parsed, 0)
+  if (lines.length === 0) return '没有可读的界面元素。'
+  if (cut) lines.push('…（已截断，可用 interactive: true 只看可交互元素）')
+  return lines.join('\n')
+}
+
 /** Walks one message's fields; undefined for bytes that are not a well-formed message. */
 function fields(data: Buffer): Array<{ field: number; type: number; value: Buffer | number }> | undefined {
   const out: Array<{ field: number; type: number; value: Buffer | number }> = []

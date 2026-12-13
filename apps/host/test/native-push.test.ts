@@ -4,7 +4,14 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
-import { approvalPresentation, NativePush, pushChange, type PendingPush, type SettlementPush } from '../src/native-push.ts'
+import {
+  approvalPresentation,
+  NativePush,
+  pushChange,
+  type PartialPending,
+  type PendingPush,
+  type SettlementPush,
+} from '../src/native-push.ts'
 import { appleSender, applePayload, type AppleMessage, type AppleSend } from '../src/apple-push.ts'
 import type { DeviceScope, FileDiff } from '@latch-code/protocol'
 
@@ -50,9 +57,11 @@ function scenario(deliver?: AppleSend, persist: () => Promise<void> = async () =
   ]
   const settlements: SettlementPush[] = []
   let settlementSeq = 0
+  /** Set to make the list partial: what it then says of the sessions it speaks for. */
+  const listing: { partial?: Omit<PartialPending, 'partial' | 'items'> } = {}
   const push = new NativePush(
     {
-      pending: async () => pending,
+      pending: async () => (listing.partial ? { partial: true, items: pending.slice(), ...listing.partial } : pending),
       active: id => access.get(id),
       privateNow: id => privateNow.has(id),
       settledApproval: id => settled.has(id),
@@ -69,7 +78,7 @@ function scenario(deliver?: AppleSend, persist: () => Promise<void> = async () =
   instances.push(push)
   const token = randomBytes(32).toString('hex'),
     start = randomBytes(32).toString('hex')
-  const register = (previewKey?: string, completions?: boolean) =>
+  const register = (previewKey?: string, completions?: boolean, failures?: boolean) =>
     push.change(
       'phone',
       {
@@ -78,6 +87,7 @@ function scenario(deliver?: AppleSend, persist: () => Promise<void> = async () =
         start,
         ...(previewKey ? { previewKey } : {}),
         ...(completions !== undefined ? { completions } : {}),
+        ...(failures !== undefined ? { failures } : {}),
       },
       () => {},
     )
@@ -86,7 +96,7 @@ function scenario(deliver?: AppleSend, persist: () => Promise<void> = async () =
     settlements.push(record)
     return record
   }
-  return { push, access, pending, settlements, addSettlement, privateNow, settled, route, messages, register, token, start }
+  return { push, access, pending, listing, settlements, addSettlement, privateNow, settled, route, messages, register, token, start }
 }
 
 it('projects only known operations and names a known manifest only for a single structured target', () => {
@@ -357,6 +367,45 @@ it('withdraws an in-flight sealed preview if a session becomes private, even for
   expect(s.messages[1]!.approvalPreview).toBeUndefined()
   expect(s.messages[1]!.approvalSession).toBeUndefined()
   expect(applePayload(s.messages[1]!, 100).aps).toHaveProperty('content-state', {})
+})
+it('withdraws an in-flight preview on a sweep, which plans no pass of its own', async () => {
+  let ready!: (signal: AbortSignal) => void, accept!: () => void
+  const started = new Promise<AbortSignal>(resolve => {
+    ready = resolve
+  })
+  const s = scenario((message, signal) =>
+    message.approvalSession
+      ? new Promise(resolve => {
+          accept = () => resolve('accepted')
+          ready(signal)
+        })
+      : Promise.resolve('accepted'),
+  )
+  s.access.get('phone')!.private = true
+  s.pending[0]!.approvalPreview = undefined
+  s.pending[0]!.sessionPreview = { title: 'Session about to go private' }
+  await s.register(randomBytes(32).toString('base64'))
+  const inflight = s.push.flush()
+  const signal = await started
+  s.privateNow.add(s.pending[0]!.sessionId)
+  s.push.sweep()
+  expect(signal.aborted).toBe(true)
+  accept()
+  await inflight
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    // Let the passes the flush planned run, then sweep as every streamed chunk does.
+    await vi.advanceTimersByTimeAsync(31_000)
+    const pending = vi.spyOn(Reflect.get(s.push, 'options') as { pending: () => Promise<PendingPush[]> }, 'pending')
+    for (let chunk = 0; chunk < 50; chunk++) s.push.sweep()
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(pending).not.toHaveBeenCalled()
+    s.push.schedule()
+    await vi.advanceTimersByTimeAsync(400)
+    expect(pending).toHaveBeenCalledTimes(1)
+  } finally {
+    vi.useRealTimers()
+  }
 })
 it('cancels an in-flight preview when the phone rotates its preview key on the same route', async () => {
   let begin!: (signal: AbortSignal) => void, finish!: () => void
@@ -665,12 +714,24 @@ it('delivers privacy-preserving Session Ready and failure alerts when completion
   expect(s.messages[0]).toMatchObject({ kind: 'alert', token: s.token, attention: 'completed' })
   expect(s.messages[1]).toMatchObject({ kind: 'alert', token: s.token, attention: 'failed' })
   expect(applePayload(s.messages[0]!, 100)).toEqual({
-    aps: { alert: { title: 'Latch', body: '一个会话已完成，点按查看结果。' }, sound: 'default' },
+    aps: {
+      alert: { title: 'Latch', body: '一个会话已完成，点按查看结果。' },
+      sound: 'default',
+      'thread-id': `latch.${s.route}.ready`,
+      'interruption-level': 'active',
+      badge: 1,
+    },
     route: s.route,
     ticket: s.messages[0]!.ticket,
   })
   expect(applePayload(s.messages[1]!, 100)).toEqual({
-    aps: { alert: { title: 'Latch', body: '一个会话需要你查看。' }, sound: 'default' },
+    aps: {
+      alert: { title: 'Latch', body: '一个会话需要你查看。' },
+      sound: 'default',
+      'thread-id': `latch.${s.route}.problem`,
+      'interruption-level': 'time-sensitive',
+      badge: 1,
+    },
     route: s.route,
     ticket: s.messages[1]!.ticket,
   })
@@ -684,4 +745,85 @@ it('delivers privacy-preserving Session Ready and failure alerts when completion
   // If the session turns private and the phone lacks private dataScope, resolving the ticket refuses to disclose it.
   s.privateNow.add('ready-session')
   expect(await s.push.resolve('phone', { route: s.route, ticket: s.messages[0]!.ticket }, () => {})).toBeUndefined()
+})
+
+it('supports independent completion vs failure switches, closed-vocabulary detail, and strips detail for private sessions', async () => {
+  const s = scenario()
+  s.access.get('phone')!.private = true
+  await s.register(undefined, false, true)
+  s.pending.length = 0
+
+  // Completed session should be skipped because completions=false.
+  s.addSettlement({
+    eventId: 'cmp:skip:r1',
+    sessionId: 'done-session',
+    kind: 'completed',
+    private: false,
+    scope: 'view',
+    detail: 'schedule-result',
+  })
+  // Public failure keeps closed-vocabulary detail.
+  s.addSettlement({
+    eventId: 'fld:login:r1',
+    sessionId: 'login-session',
+    kind: 'failed',
+    private: false,
+    scope: 'view',
+    detail: 'login-required',
+  })
+  // Private failure strips detail back to generic wording.
+  s.addSettlement({
+    eventId: 'fld:priv:r1',
+    sessionId: 'priv-session',
+    kind: 'failed',
+    private: true,
+    scope: 'view',
+    detail: 'process-exited',
+  })
+  await s.push.flush()
+  await s.push.flush()
+
+  expect(s.messages).toHaveLength(2)
+  expect(applePayload(s.messages[0]!, 100).aps).toMatchObject({
+    alert: { title: 'Latch', body: '一个会话需要重新登录才能继续。' },
+    'interruption-level': 'time-sensitive',
+    badge: 2,
+  })
+  expect(applePayload(s.messages[1]!, 100).aps).toMatchObject({
+    alert: { title: 'Latch', body: '一个会话需要你查看。' },
+    'interruption-level': 'time-sensitive',
+    badge: 2,
+  })
+})
+
+it('keeps pushing the decisions a partial list has, and ends only what that list speaks for', async () => {
+  const s = scenario()
+  s.pending.push({ sessionId: 'second-session', kind: 'question', id: 'question-B', private: false, scope: 'run' })
+  // One session of a Harness could not be read: the list has every other.
+  s.listing.partial = { present: new Set(['sensitive-session-name', 'second-session']), held: new Set(['unreadable-session']) }
+  await s.register()
+  await s.push.flush()
+  await s.push.flush()
+  expect(s.messages.map(message => message.attention)).toEqual(['approval', 'question'])
+  const [first, second] = s.messages
+  const updateA = randomBytes(32).toString('hex')
+  const updateB = randomBytes(32).toString('hex')
+  await s.push.change('phone', { route: s.route, ticket: first!.ticket, update: updateA }, () => {})
+  await s.push.change('phone', { route: s.route, ticket: second!.ticket, update: updateB }, () => {})
+  // Settled on the Mac: its session is one the list speaks for, so it ends.
+  s.settled.add('decision-A')
+  await s.push.flush()
+  expect(s.messages[2]).toMatchObject({ kind: 'end', token: updateA, ticket: first!.ticket })
+  // A Harness not listed at all: its session's question is absent, but nothing says it is over.
+  s.pending.splice(
+    s.pending.findIndex(item => item.id === 'question-B'),
+    1,
+  )
+  s.listing.partial = { present: new Set(['sensitive-session-name']) }
+  await s.push.flush()
+  expect(s.messages).toHaveLength(3)
+  // A whole list that no longer has it: now it ends.
+  delete s.listing.partial
+  await s.push.flush()
+  expect(s.messages[3]).toMatchObject({ kind: 'end', token: updateB, ticket: second!.ticket })
 })

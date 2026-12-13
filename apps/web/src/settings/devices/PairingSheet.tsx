@@ -221,8 +221,8 @@ export function PairingSheet({ snapshot, onClose, onChanged }: { snapshot: AppSn
           <span className="pair-glyph" aria-hidden="true">
             <Icon icon={OfflineGlyph} size={20} />
           </span>
-          <p className="pair-note">{COPY.noNetwork}</p>
-          <p className="pair-note">{COPY.networkHelp}</p>
+          <p className="pair-note">{COPY.noNetwork()}</p>
+          <p className="pair-note">{COPY.networkHelp()}</p>
         </Center>
       </>
     )
@@ -258,7 +258,6 @@ export function PairingSheet({ snapshot, onClose, onChanged }: { snapshot: AppSn
   else
     body = (
       <>
-        {holding && <PairingBlocked snapshot={snapshot} />}
         {said}
         {offNetwork && !busy && <p className="pair-line">{COPY.offNetwork}</p>}
         <div className="pair-code" data-dim={busy ? '' : undefined}>
@@ -282,10 +281,10 @@ export function PairingSheet({ snapshot, onClose, onChanged }: { snapshot: AppSn
           <p className="pair-foot-title">{COPY.scan}</p>
           <p className="pair-foot-note pair-foot-wifi">
             <Icon icon={invitation?.cable ? Cable : Wifi} size={12} />
-            <span>{invitation?.cable ? COPY.byCable : COPY.sameWifi}</span>
+            <span>{invitation?.cable ? COPY.byCable() : COPY.sameWifi()}</span>
           </p>
           <LocalNetworkHint state={localNetwork} openable={canOpenSystemSettings(true)} />
-          <p className="pair-foot-note">{COPY.drivesAgents}</p>
+          <p className="pair-foot-note">{COPY.drivesAgents()}</p>
         </div>
         <WaitingDevices place="sheet" />
       </>

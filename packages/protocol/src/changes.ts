@@ -135,6 +135,8 @@ export interface FileChangeDetail {
   scope: ChangeScope
   turnId?: string
   file: ChangedFile
+  /** Host digest of the file and hunk details as returned for this context. */
+  revision?: string
   /** Absent when the content is not shown: binary, large, secret or not retained. */
   hunks?: ChangeHunk[]
 }

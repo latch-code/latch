@@ -1,5 +1,14 @@
-import { describe, expect, it } from 'vitest'
-import { containsSecret, CREDENTIALS, PATTERNS, redactSecrets } from '@latch-code/core/node-kit'
+import { describe, expect, it, onTestFinished } from 'vitest'
+import {
+  containsSecret,
+  CREDENTIALS,
+  PATTERNS,
+  redactKnownSecrets,
+  redactKnownSecretsAppended,
+  redactSecrets,
+  setKnownSecrets,
+  type AppendedRedaction,
+} from '@latch-code/core/node-kit'
 import {
   containsSecret as pageContainsSecret,
   CREDENTIAL_CARRIERS,
@@ -148,6 +157,69 @@ describe('redactSecrets', () => {
 
   it('redacts every occurrence', () => {
     expect(redactSecrets(`${credential} and ${credential}`)).toBe('[redacted] and [redacted]')
+  })
+})
+
+describe('redactKnownSecretsAppended', () => {
+  /** Feeds `text` in pieces of `size`, checking each redaction against the whole text's so far. */
+  function feed(text: string, size: number): AppendedRedaction | undefined {
+    let state: AppendedRedaction | undefined
+    for (let at = size; ; at += size) {
+      const sofar = text.slice(0, Math.min(at, text.length))
+      const next = redactKnownSecretsAppended(sofar, state)
+      expect(next.text).toBe(redactKnownSecrets(sofar))
+      state = next.state
+      if (at >= text.length) return state
+    }
+  }
+  const opaque = 'opaque-secret-' + 'Q'.repeat(12)
+  const lines = [
+    `key ${modelKey} at the end`,
+    `${credential}`,
+    'cookie: harness_link=abc-DEF_123; Path=/link',
+    'authorization: Latch-Device',
+    '   ',
+    `\t${credential} after a header line`,
+    'Latch-Device \r\n  sk-tail-' + 'z'.repeat(20),
+    'clone https://user:pa55word@git.example/repo and http://token-only@x.example/',
+    `${pem('OPENSSH PRIVATE')}`,
+    `progress 10%\rprogress 50%\r${awsKey} 100%`,
+    `GET /x?a=1&token=secret_1 ${githubToken}`,
+    `the known value ${opaque} and its JSON form ${JSON.stringify(opaque)}`,
+    'plain text with no secret',
+  ]
+
+  it('masks as the whole text would at every piece, whatever the piece size, across lines and returns', () => {
+    setKnownSecrets('appended-test', [opaque])
+    onTestFinished(() => setKnownSecrets('appended-test', []))
+    const text = lines.join('\n')
+    for (const size of [1, 2, 3, 7, 16, 61, 4096]) feed(text, size)
+    // Lines that ended are kept; what may still continue is not.
+    expect(feed(text, 5)!.raw).toBeGreaterThan(0)
+  })
+
+  it('masks a key split inside it and one split at a line break', () => {
+    const [head, tail] = [modelKey.slice(0, 9), modelKey.slice(9)]
+    let state = redactKnownSecretsAppended(`one\nkey ${head}`).state
+    const split = redactKnownSecretsAppended(`one\nkey ${head}${tail}\n`, state)
+    expect(split.text).toBe('one\nkey [redacted]\n')
+    state = redactKnownSecretsAppended('authorization: Latch-Device\n', split.state).state
+    expect(state?.raw).toBe(0)
+    expect(redactKnownSecretsAppended(`authorization: Latch-Device\n${credential}`, state).text).toBe('authorization: [redacted]')
+  })
+
+  it('redacts the whole text again when a known value spans lines or the known values change', () => {
+    const value = 'first-line-secret\nsecond-line-secret'
+    setKnownSecrets('appended-test', [value])
+    onTestFinished(() => setKnownSecrets('appended-test', []))
+    const first = redactKnownSecretsAppended('output first-line-secret\n')
+    expect(first.state).toBeUndefined()
+    expect(redactKnownSecretsAppended('output first-line-secret\nsecond-line-secret done', first.state).text).toBe('output [redacted] done')
+    setKnownSecrets('appended-test', [])
+    const before = redactKnownSecretsAppended(`line ${opaque}\n`)
+    expect(before.text).toBe(`line ${opaque}\n`)
+    setKnownSecrets('appended-test', [opaque])
+    expect(redactKnownSecretsAppended(`line ${opaque}\nmore`, before.state).text).toBe('line [redacted]\nmore')
   })
 })
 

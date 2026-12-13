@@ -25,6 +25,12 @@ public struct PhoneSubagentRow: Equatable, Sendable, Identifiable {
 public enum PhoneSubagentBlockItem: Equatable, Sendable {
     case work(PhoneWorkItem)
     case group([NativeJSON])
+    public var key: String {
+        switch self {
+        case let .work(item): item.key
+        case let .group(messages): "group:" + (messages.first?["id"].string ?? "")
+        }
+    }
 }
 
 public enum PhoneSubagents {
@@ -149,6 +155,8 @@ public struct PhoneSubagentStops: Equatable, Sendable {
     /** Answered: kept only while the Host has not yet said otherwise; failed or unknown: gone. */
     public mutating func answered(_ id: String, ok: Bool) { if !ok { requested.remove(id) } }
     public mutating func observe(_ detail: NativeJSON) {
+        // Called on every streamed delta: with no stop asked for there is nothing to keep or drop.
+        guard !requested.isEmpty else { return }
         func rows(_ messages: [NativeJSON]) -> [NativeJSON] {
             messages.flatMap { message -> [NativeJSON] in message["subagent"] == .null ? [] : [message] + rows(message["subagent"]["steps"].array) }
         }
@@ -348,11 +356,56 @@ public enum PhoneSessionConfig {
         var seen = Set<String>()
         return option["options"].array.prefix(64).filter { item in item["value"].string.map { seen.insert($0).inserted } ?? false }
     }
+    /** Standard's selected level answers these approvals for the person. */
+    public static func allowsBuiltinMode(_ mode: String, standard: Bool, elevated: Bool) -> Bool {
+        switch mode {
+        case "plan", "ask": true
+        case "rule": standard
+        case "model", "never": standard && elevated
+        default: false
+        }
+    }
+    /** `TaskDetail.startChoices` as the Host bounds it, or nothing when any part is out of shape. */
+    private static func heldChoices(_ detail: NativeJSON) -> [(configId: String, value: String)]? {
+        guard case let .array(items) = detail["startChoices"], (1...32).contains(items.count) else { return nil }
+        func optional(_ field: NativeJSON, _ limit: Int) -> Bool { field == .null || field.string.map { $0.utf16.count <= limit } == true }
+        var result: [(configId: String, value: String)] = []
+        for item in items {
+            guard case .object = item, let configId = item["configId"].string, (1...128).contains(configId.utf16.count),
+                  let value = item["value"].string, value.utf16.count <= 1024,
+                  optional(item["category"], 128), optional(item["label"], 512) else { return nil }
+            result.append((configId, value))
+        }
+        return result
+    }
+    /**
+     * The session's options as the input box shows them: what the Host still holds of the start (`detail.startChoices`) in
+     * place of what the agent reported, since the next send sets those first; a mode picked from the profile's ladder
+     * (`~mode`) is the reported mode's. Choices that only repeat what the agent reports, as after a new context, change nothing.
+     */
+    public static func shownConfig(_ detail: NativeJSON) -> [NativeJSON] {
+        let config = detail["config"].array
+        guard let held = heldChoices(detail),
+              held.contains(where: { choice in config.first(where: { $0["id"].string == choice.configId })?["currentValue"].string != choice.value })
+        else { return config }
+        return config.map { option in
+            guard case var .object(fields) = option else { return option }
+            let choice = held.first { $0.configId == option["id"].string }
+                ?? (option["category"].string == "mode" ? held.first { $0.configId == "~mode" } : nil)
+            guard let choice, values(option).contains(where: { $0["value"].string == choice.value }) else { return option }
+            fields["currentValue"] = .string(choice.value)
+            return .object(fields)
+        }
+    }
     public static func controls(_ detail: NativeJSON, harness: NativeJSON) -> [PhoneConfigControl] {
-        let config = detail["config"].array, summary = detail["summary"]
+        let config = shownConfig(detail), summary = detail["summary"]
+        let level = summary["level"].string ?? harness["level"].string
+        let personalBuiltin = (summary["harnessId"].string ?? harness["id"].string) == "standard"
+            && PhoneAgentChat.owner(summary) != nil
         var result: [PhoneConfigControl] = []
-        if summary["mode"].string != "chat", (summary["level"].string ?? harness["level"].string) == "L3",
-           let option = config.first(where: { $0["category"].string == "mode" }), let control = permission(option, tiers: detail["permission"]["modeTiers"]) {
+        if summary["mode"].string != "chat", level == "L3" || personalBuiltin,
+           let option = config.first(where: { $0["category"].string == "mode" }),
+           let control = permission(option, tiers: detail["permission"]["modeTiers"], known: detail["permission"]["knownModes"]) {
             result.append(control)
         }
         for (kind, category) in [(PhoneConfigControl.Kind.model, "model"), (.thinking, "thought_level")] {
@@ -369,21 +422,29 @@ public enum PhoneSessionConfig {
         return result
     }
     /**
-     * Where Latch knows the Harness's modes each is titled by its tier, in tier order, and a mode it has no word for is
-     * left out unless it is the current one. At most three main rows: asking first, the model's (else the rules'), never.
+     * Each row is titled by the Harness's own name for the mode (`PhoneConversation.modeTitle`); where Latch knows its
+     * modes the tier decides the order and the amber only. A mode its profile does not know (`known`) keeps its own name
+     * and description, marked 未归类, last and amber. At most three main rows: asking first, the model's (else the
+     * rules'), never.
      */
-    private static func permission(_ option: NativeJSON, tiers: NativeJSON) -> PhoneConfigControl? {
+    static func permission(_ option: NativeJSON, tiers: NativeJSON, known: NativeJSON) -> PhoneConfigControl? {
         guard let id = option["id"].string else { return nil }
-        let known = !tiers.object.isEmpty, current = option["currentValue"].string
-        var rows: [(row: PhoneConfigRow, tier: String?)] = values(option).compactMap { item in
+        let ranked = !tiers.object.isEmpty, current = option["currentValue"].string
+        let classified = known != .null ? known.array.compactMap { $0.string } : nil
+        var rows: [(row: PhoneConfigRow, tier: String?, stray: Bool)] = values(option).compactMap { item in
             guard let value = item["value"].string else { return nil }
             let tier = tiers[value]["tier"].string.flatMap { order[$0] == nil ? nil : $0 }
-            if known && tier == nil && value != current { return nil }
-            let name = tiers[value]["name"].string ?? tier.flatMap { PhoneConversation.tierTitles[$0] } ?? item["name"].string ?? value
-            return (PhoneConfigRow(value: value, name: name, line: tiers[value]["line"].string ?? item["description"].string, current: value == current, more: false,
-                neverAsks: tier == "never"), tier)
+            let stray = classified.map { !$0.contains(value) } ?? false
+            let name = PhoneConversation.modeTitle(value, reported: item["name"].string, tier: tiers[value])
+            let own = item["description"].string
+            let line = tiers[value]["line"].string
+                ?? (stray ? [PhoneConversation.unclassifiedWord, own].compactMap { $0 }.joined(separator: " · ") : own)
+            let sets = tiers[value]["sets"].string.map { PhoneConversation.modeSets($0) }
+            let parts = [line, sets].compactMap { $0 }
+            return (PhoneConfigRow(value: value, name: name, line: parts.isEmpty ? nil : parts.joined(separator: " · "),
+                current: value == current, more: false, neverAsks: tier == "never" || stray), tier, stray)
         }
-        if known { rows.sort { (order[$0.tier ?? ""] ?? 5) < (order[$1.tier ?? ""] ?? 5) } }
+        if ranked { rows.sort { (($0.stray ? 6 : order[$0.tier ?? ""] ?? 5)) < (($1.stray ? 6 : order[$1.tier ?? ""] ?? 5)) } }
         guard !rows.isEmpty else { return nil }
         var main = Set(rows.map(\.row.value))
         if rows.count > 3, rows.contains(where: { $0.tier != nil }) {
@@ -399,10 +460,13 @@ public enum PhoneSessionConfig {
         return PhoneConfigControl(kind: .permission, configId: id, label: now?.name ?? current ?? "权限", rows: shown, amber: now?.neverAsks == true,
             source: option["source"].string.flatMap { PhoneConfigControl.Source(rawValue: $0) })
     }
-    /** Reasserting a mode or startup setting can replace a stale start choice; other identical settings stay local. */
+    /**
+     * Reasserting a mode or startup setting can replace a stale start choice; other identical settings stay local. What is
+     * identical is what the input box shows: the agent's reported value while a start choice is held replaces that choice.
+     */
     public static func write(sessionId: String, configId: String, value: String, detail: NativeJSON) throws -> NativePendingWrite {
         guard LinkBytes.matches(sessionId, "[A-Za-z0-9_-]{1,160}"), !configId.isEmpty, configId.utf8.count <= 128, value.utf8.count <= 1024,
-              let option = detail["config"].array.first(where: { $0["id"].string == configId }),
+              let option = shownConfig(detail).first(where: { $0["id"].string == configId }),
               option["currentValue"].string != value || option["category"].string == "mode" || option["source"].string == "launch",
               values(option).contains(where: { $0["value"].string == value }) else { throw NativeFailure.invalidRecord }
         return try NativePendingWrite(method: .post, path: "/link/api/tasks/\(sessionId)/config", fields: ["configId": .string(configId), "value": .string(value)])
@@ -572,6 +636,27 @@ public enum PhoneSessionWrite {
     public static func archive(_ id: String, archived: Bool) throws -> PhoneSessionRequest {
         PhoneSessionRequest(method: .patch, path: try path(id), fields: ["archived": .bool(archived)])
     }
+    public static func priority(_ id: String, _ priority: PhoneWorkPriority) throws -> PhoneSessionRequest {
+        PhoneSessionRequest(method: .patch, path: try path(id), fields: ["priority": .string(priority.rawValue)])
+    }
+    public static func tags(_ id: String, _ rawTags: [String]?) throws -> PhoneSessionRequest {
+        if let rawTags {
+            guard let normalized = PhoneWorkItems.normalizeTags(rawTags) else { throw NativeFailure.invalidRecord }
+            return PhoneSessionRequest(method: .patch, path: try path(id),
+                fields: ["tags": normalized.isEmpty ? .null : .array(normalized.map(NativeJSON.string))])
+        }
+        return PhoneSessionRequest(method: .patch, path: try path(id), fields: ["tags": .null])
+    }
+    public static func note(_ id: String, _ rawNote: String?) throws -> PhoneSessionRequest {
+        guard let rawNote else { return PhoneSessionRequest(method: .patch, path: try path(id), fields: ["note": .null]) }
+        let trimmed = rawNote.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return PhoneSessionRequest(method: .patch, path: try path(id), fields: ["note": .null]) }
+        guard trimmed.unicodeScalars.count <= 140,
+              !trimmed.unicodeScalars.contains(where: { CharacterSet.newlines.contains($0) || CharacterSet.controlCharacters.contains($0) }) else {
+            throw NativeFailure.invalidRecord
+        }
+        return PhoneSessionRequest(method: .patch, path: try path(id), fields: ["note": .string(trimmed)])
+    }
     public static func remove(_ id: String) throws -> PhoneSessionRequest {
         PhoneSessionRequest(method: .delete, path: try path(id), fields: [:])
     }
@@ -582,7 +667,7 @@ public struct PhoneForkDraft: Equatable, Sendable, Identifiable {
     public let taskId: String
     public let upToMessageId: String
     public let title: String
-    /** The turn it forks from, counted from one, as the Host numbers it. */
+    /** The turn it forks from, counted from one, as the Host numbers it; 0 when the phone holds only the newest window and cannot count. */
     public let turn: Int
     public var id: String { taskId + "\u{0}" + upToMessageId }
     public init(taskId: String, upToMessageId: String, title: String, turn: Int) {
@@ -590,7 +675,7 @@ public struct PhoneForkDraft: Equatable, Sendable, Identifiable {
     }
     /** The web's words where the draft begins. */
     public static let prompt = "请接着这个会话继续。"
-    public var origin: String { "从「" + String(title.prefix(80)) + "」第 \(turn) 轮分叉" }
+    public var origin: String { "从「" + String(title.prefix(80)) + "」" + (turn > 0 ? "第 \(turn) 轮" : "") + "分叉" }
     /** The source's Harness and project where they can still start; the rest as a new session would. */
     public func choice(_ catalog: NativeJSON, source: NativeJSON) -> PhoneStartChoice {
         var choice = PhoneStart.defaults(catalog)
@@ -641,6 +726,12 @@ public struct PhoneForkDraft: Equatable, Sendable, Identifiable {
         var lost: [String] = [], pending: [String] = []
         func listed(_ items: [String]) -> String { items.count > 2 ? items.dropLast().joined(separator: "、") + "与" + items.last! : items.joined(separator: "与") }
         let models = PhoneStart.models(catalog)
+        // A mode picked in the sheet replaces whatever the source would carry.
+        let explicit: PhoneConfigPick? = {
+            let view = PhoneStart.permission(catalog, choice: base, own: false)
+            guard let value = view.chosen, let id = view.configId else { return nil }
+            return PhoneConfigPick(kind: .permission, configId: id, value: value, name: view.label)
+        }()
         if PhoneStart.usesServices(harness) {
             var model = picked
             if model == nil, let service { model = models.first { $0.providerId == service.provider && $0.model == service.model } }
@@ -687,8 +778,9 @@ public struct PhoneForkDraft: Equatable, Sendable, Identifiable {
                 else if unread && plan.forwarded == nil { pending.append("思考「\(thinkingName ?? thinkingValue)」") }
                 else { lost.append("思考「\(thinkingName ?? thinkingValue)」") }
             }
+            // What a fork keeps compares two Harnesses, so it is said in Latch's five words, not in either one's own names.
             let was = from.map { $0.tier.flatMap { PhoneConversation.tierTitles[$0] } ?? $0.name }
-            let rows = base.workspaceId != nil && harness["level"].string == "L3"
+            let rows = base.workspaceId != nil && harness["level"].string == "L3" && explicit == nil
             let hasRows = harness["permission"] == .null || harness["permission"]["modeTiers"] != .null
             if rows && unread && hasRows, let was { pending.append("权限「\(was)」") }
             let tiers = harness["permission"]["modeTiers"]
@@ -705,7 +797,7 @@ public struct PhoneForkDraft: Equatable, Sendable, Identifiable {
                     row = stricter.max { PhoneForkPlan.order[$0.tier]! < PhoneForkPlan.order[$1.tier]! } ?? known.min { PhoneForkPlan.order[$0.tier]! < PhoneForkPlan.order[$1.tier]! }
                 }
                 func rowName(_ value: String) -> String {
-                    tiers[value]["tier"].string.flatMap { PhoneConversation.tierTitles[$0] } ?? option["options"].array.first { $0["value"].string == value }?["name"].string ?? value
+                    PhoneConversation.modeTitle(value, reported: option["options"].array.first { $0["value"].string == value }?["name"].string, tier: tiers[value])
                 }
                 if let exact {
                     plan.picks.append(PhoneConfigPick(kind: .permission, configId: id, value: exact, name: rowName(exact)))
@@ -720,6 +812,7 @@ public struct PhoneForkDraft: Equatable, Sendable, Identifiable {
                 else if chat { plan.missed.append("来源不读写文件，用 \(name) 的默认项") }
             } else if rows && chat { plan.missed.append("来源不读写文件，用 \(name) 的默认项") }
         }
+        if let explicit { plan.picks.append(explicit) }
         var lines: [String] = []
         if !lost.isEmpty { lines.append("没有沿用来源会话的" + listed(lost) + "：" + name + " 在这里不能选。") }
         if !pending.isEmpty { lines.append("来源会话的" + listed(pending) + "要等读到 " + name + " 的选项后才能沿用。") }

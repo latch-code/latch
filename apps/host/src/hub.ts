@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { withHarnessPromptSource } from '@latch-code/harness-acp'
 import { pairRoute, PROVIDER_WIRES, readSessionSkills } from '@latch-code/protocol'
 import { setTimeout as delay } from 'node:timers/promises'
+import { z } from 'zod'
 import type {
   Approval,
   AttachmentRef,
@@ -11,10 +12,12 @@ import type {
   HarnessInfo,
   HarnessCapabilities,
   HarnessCommandCatalogue,
+  HarnessQuota,
   KeepWaitingResult,
   MessageOrigin,
   ModelCapabilities,
   ProviderKind,
+  QuotaResetOutcome,
   RunEnd,
   SessionPermission,
   TaskDetail,
@@ -26,6 +29,8 @@ import type {
 } from '@latch-code/protocol'
 import {
   AppError,
+  selectConversationText,
+  type ConversationSelection,
   type HarnessDriver,
   type Bridge,
   type CancelOptions,
@@ -53,6 +58,19 @@ import type { BoardAttended } from './board.ts'
 import { projectIdOf, type LifecycleEvent, type SessionLifecycle } from './session-lifecycle.ts'
 import { RunSilence, SILENCE_THRESHOLDS, type LiveRun } from './run-silence.ts'
 
+/** An ACP session's start choices not yet set on its agent (`TaskDetail.startChoices`), bounded like a config write. */
+const startChoicesSchema = z
+  .array(
+    z.object({
+      configId: z.string().min(1).max(128),
+      value: z.string().max(1024),
+      category: z.string().max(128).optional(),
+      label: z.string().max(512).optional(),
+    }),
+  )
+  .min(1)
+  .max(32)
+
 /**
  * `harnessId` is Host-only. Only drivers declaring `projectFolders: 'all'` receive the folders. A command-cache reader
  * also receives the project ID, so suggestions from different projects never share a scope; its files remain `cwd` alone.
@@ -72,6 +90,8 @@ export interface HubCreateInput extends CreateTaskInput {
   /** Kept in the Host's session metadata; never sent to the driver. */
   firstStart?: true
   forkOf?: TaskSummary['forkOf']
+  /** Host-only provenance, written with the seeded session's first metadata. */
+  historyImport?: ImportedMeta
   initialTitle?: string
   /** The automation this session is a run of. */
   automationId?: string
@@ -79,6 +99,8 @@ export interface HubCreateInput extends CreateTaskInput {
   generalChat?: true
   /** Started from a 待办 whose 要求 came from outside content; kept in the Host's metadata, never sent to the driver. */
   outsideStart?: true
+  /** Only the plugin trigger service may start a reusable external conversation. */
+  pluginTopic?: true
 }
 
 /** Host-level session metadata; it applies to every harness. `title: null` removes an override. */
@@ -121,6 +143,8 @@ export interface HubOptions {
   now?: () => number
   /** Told when an announced run settles and when a session is archived or deleted. */
   lifecycle?: SessionLifecycle
+  /** Called as soon as any session starts a new turn via `createTask` or `prompt` (including chat mode and fast failures). */
+  onSessionActive?: (sessionId: string) => void
   /** Silence thresholds other than the defaults, for tests. */
   silenceThresholds?: typeof SILENCE_THRESHOLDS
   /** A saved model service as 设置 › 模型 has it, turned on or off; undefined once it is deleted. */
@@ -148,6 +172,11 @@ export interface HubOptions {
   teamOf?: (sessionId: string) => TeamMembership | undefined
   /** Before a session is removed, with whether it is private now: what holds it may need to remember that. A throw keeps it. */
   beforeRemove?: (sessionId: string, isPrivate: boolean) => Promise<void>
+  /**
+   * Outside content is about to reach the session: marked (`markOutsideContent`), or carried by a prompt
+   * (`PromptOptions.outsideContent`). Told before the driver is, so a run never holds it unannounced.
+   */
+  outsideContent?: (sessionId: string, via: 'mark' | 'prompt') => void
 }
 
 interface Entry {
@@ -218,44 +247,26 @@ export function runEndOutline({ reason, at, unknownResults, unknownResultsTrunca
   }
 }
 
-/** A list entry: the list can be read without opening a session's content, so what a run is running stays in its detail. */
-function listed(task: TaskSummary): TaskSummary {
-  const entry = task.runEnd ? { ...task, runEnd: runEndOutline(task.runEnd) } : task
-  if (!entry.live) return entry
-  const { commandName: _commandName, awaitingSubagents: _awaitingSubagents, unrecognized, harnessQueue, ...live } = entry.live
+async function listedSummary(bridge: Bridge, sessionId: string): Promise<DriverTaskSummary | undefined> {
+  if (!bridge.taskSummary) return (await bridge.listTasks()).find(task => task.id === sessionId)
+  const summary = await bridge.taskSummary(sessionId)
+  return summary?.id === sessionId ? summary : undefined
+}
+
+/** What a run is running stays in its detail, even for readers that are allowed to see the session in the list. */
+export function listedRun(live: RunLive): RunLive {
+  const { commandName: _commandName, awaitingSubagents: _awaitingSubagents, unrecognized, harnessQueue, ...rest } = live
   return {
-    ...entry,
-    live: {
-      ...live,
-      ...(unrecognized ? { unrecognized: { count: unrecognized.count, at: unrecognized.at } } : {}),
-      // The program's words and its place are the session's: the list says only that it waits in a queue.
-      ...(harnessQueue ? { harnessQueue: {} } : {}),
-    },
+    ...rest,
+    ...(unrecognized ? { unrecognized: { count: unrecognized.count, at: unrecognized.at } } : {}),
+    // The program's words and its place are the session's: the list says only that it waits in a queue.
+    ...(harnessQueue ? { harnessQueue: {} } : {}),
   }
 }
 
-/**
- * What makes other devices read the list again. Every word of a stream moves `lastEventAt`, and a list read per word
- * would cost far more than it tells: a row needs to know when the activity or the silence changes, and when an engine
- * goes on from a request Latch did not recognise.
- */
-export function listSignature({ live, ...summary }: TaskSummary): unknown {
-  if (!live) return summary
-  const { activity, runId, silenceThresholdMs, silent, unrecognized, lastEventAt, queued, queuedFor, harnessQueue } = live
-  return {
-    ...summary,
-    live: {
-      activity,
-      queued,
-      queuedFor,
-      harnessQueue: harnessQueue !== undefined,
-      runId,
-      silenceThresholdMs,
-      silent,
-      unrecognized: unrecognized?.count,
-      wentOn: unrecognized && Date.parse(lastEventAt) > Date.parse(unrecognized.at),
-    },
-  }
+function listed(task: TaskSummary): TaskSummary {
+  const entry = task.runEnd ? { ...task, runEnd: runEndOutline(task.runEnd) } : task
+  return entry.live ? { ...entry, live: listedRun(entry.live) } : entry
 }
 
 function message(error: unknown): string {
@@ -278,6 +289,8 @@ export class HarnessHub implements Bridge {
     agentId: string | undefined
     automation: boolean
   }>()
+  /** Sessions with a turn nobody pressed on its way (`holdUnattended`), by how many holds are open. */
+  private readonly unattendedTurns = new Map<string, number>()
   private readonly personalOwners = new Map<string, NonNullable<TaskSummary['personal']>>()
   private readonly agentOwners = new Map<string, NonNullable<TaskSummary['agent']>>()
   private readonly briefSessions = new Set<string>()
@@ -285,6 +298,10 @@ export class HarnessHub implements Bridge {
   private readonly proposalSessions = new Set<string>()
   private readonly workProposalSessions = new Set<string>()
   private readonly outsideStarts = new Set<string>()
+  /** Only completed imports participate in lookups, even if their driver is currently switched off. */
+  private readonly imports = new Map<string, ImportedMeta>()
+  private readonly rebuilds = new Map<string, Set<string>>()
+  private readonly rebuilding = new Set<string>()
   /** Conversations with 通用, in memory as soon as they start, before their record is written. */
   private readonly generalChats = new Set<string>()
   /** Approvals seen only through `detail()`, for drivers that do not list them in `approvals()`. */
@@ -306,6 +323,7 @@ export class HarnessHub implements Bridge {
     private readonly meta: SessionMetaStore,
   ) {
     this.log = options.log ?? (text => console.error(`[Latch] ${text}`))
+    for (const { sessionId, imported } of meta.imported()) this.rememberImport(sessionId, imported)
     this.branches = new BranchReader({
       now: options.now,
       changed: () => {
@@ -339,7 +357,7 @@ export class HarnessHub implements Bridge {
   async attach(driver: HarnessDriver, mount: HarnessMount): Promise<HarnessInfo> {
     const current = this.entries.get(driver.id)
     const refusal = this.closing
-      ? new AppError(503, 'host-closing', '运行节点正在关闭')
+      ? new AppError(503, 'host-closing', 'Latch 服务正在关闭')
       : current?.bridge || current?.starting
         ? new AppError(409, 'harness-exists', `Harness ${driver.id} 已加载`)
         : undefined
@@ -372,12 +390,24 @@ export class HarnessHub implements Bridge {
       // close() or detach() ran while this driver was starting; it was never visible, so retire it here.
       if (this.closing || this.entries.get(driver.id) !== entry)
         throw new AppError(503, 'harness-detached', `Harness ${driver.id} 已在启动期间停用`)
-      if (driver.agentContext)
+      if (driver.agentContext) {
+        // A crash can leave a private marker without a task. Reconcile only against its own mounted store.
+        const missing = new Set<string>()
+        if (mount.kind === 'acp') {
+          for (const [id, record] of this.imports)
+            if ((record.mode === 'native' ? record.from : record.target) === driver.id) missing.add(id)
+        }
         for (const task of await bridge.listTasks()) {
+          missing.delete(task.id)
           if (task.personal) await this.recordPersonal(task.id, task.personal)
           if (task.agent) await this.recordAgent(task.id, task.agent)
           if (task.agentPrivate) this.briefSessions.add(task.id)
         }
+        if (missing.size) {
+          for (const id of bridge.heldTaskIds?.() ?? []) missing.delete(id)
+          for (const id of missing) this.dropImport(id)
+        }
+      }
       Object.assign(entry, { bridge, release: mount.release })
     } catch (error) {
       entry.unsubscribe?.()
@@ -442,6 +472,18 @@ export class HarnessHub implements Bridge {
     }
   }
 
+  /** Updates a mounted harness's display label in place without detaching running sessions. */
+  rename(id: string, name: string): void {
+    const entry = this.entries.get(id)
+    if (!entry) return
+    entry.driver = { ...entry.driver, name }
+    entry.capabilities = {
+      ...entry.capabilities,
+      display: { ...entry.capabilities.display, label: name },
+    }
+    this.emit()
+  }
+
   has(id: string): boolean {
     return Boolean(this.entries.get(id)?.bridge)
   }
@@ -464,6 +506,16 @@ export class HarnessHub implements Bridge {
     } catch {
       return false
     }
+  }
+
+  /** Only Standard can prove the Host's original device and payload alongside a durable planning request. */
+  async teamPlanningReceipt(
+    requestId: string,
+    sessionId?: string,
+  ): Promise<{ sessionId: string; deviceId: string; bodyHash: string } | undefined> {
+    const standard = this.member('standard')
+    if (standard?.trust.kind !== 'builtin') return undefined
+    return standard.bridge.teamPlanningReceipt?.(requestId, sessionId)
   }
 
   /** Unknown harnesses count as L3, the level that allows the least. */
@@ -514,6 +566,16 @@ export class HarnessHub implements Bridge {
       ...(modelRoute ? { modelRoute } : {}),
       ...(config ? { config } : {}),
     })
+  }
+
+  /**
+   * The mode this Harness's own CLI is configured to start a session in `cwd` in, as its driver reads that CLI's own
+   * settings (`Bridge.cliStartMode`); undefined when the driver cannot read them or they name no mode Latch would run.
+   */
+  async cliStartModeOf(harnessId: string, cwd: string): Promise<{ mode: string; wider: boolean } | undefined> {
+    const member = this.member(harnessId)
+    if (!member?.bridge.cliStartMode) return undefined
+    return member.bridge.cliStartMode(cwd)
   }
 
   /** Draft command suggestions: a previous real session's report or the Harness's own definition-level commands. */
@@ -637,24 +699,26 @@ export class HarnessHub implements Bridge {
   }
 
   async start(): Promise<void> {
-    if (this.closing) throw new AppError(503, 'host-closing', '运行节点正在关闭')
+    if (this.closing) throw new AppError(503, 'host-closing', 'Latch 服务正在关闭')
   }
 
   close(): Promise<void> {
     return (this.closing ??= (async () => {
       this.silence.close()
-      const failures: unknown[] = []
-      for (const entry of [...this.entries.values()].reverse()) {
-        if (!entry.bridge) continue
-        entry.unsubscribe?.()
-        try {
-          await entry.bridge.close()
-        } catch (error) {
-          failures.push(error)
-        } finally {
-          entry.release?.()
-        }
-      }
+      // Every driver stops at once, the last mounted first: each may wait out a grace for a turn that ignores its cancel,
+      // and those waits overlap rather than add up.
+      const closed = await Promise.allSettled(
+        [...this.entries.values()].reverse().map(async entry => {
+          if (!entry.bridge) return
+          entry.unsubscribe?.()
+          try {
+            await entry.bridge.close()
+          } finally {
+            entry.release?.()
+          }
+        }),
+      )
+      const failures: unknown[] = closed.flatMap(result => (result.status === 'rejected' ? [result.reason] : []))
       this.entries.clear()
       this.routes.clear()
       this.listeners.clear()
@@ -677,41 +741,191 @@ export class HarnessHub implements Bridge {
     return merged.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
   }
 
+  /** Lightweight running/waiting counts for `host-info`, skipping presentation, branch reads and sorting. */
+  async activityCounts(): Promise<{ running: number; waiting: number }> {
+    let running = 0
+    let waiting = 0
+    const slow: Member[] = []
+    for (const member of this.members()) {
+      if (member.bridge.activityCounts) {
+        try {
+          const counts = await Promise.resolve(member.bridge.activityCounts())
+          running += counts.running
+          waiting += counts.waiting
+          continue
+        } catch {
+          // Fall back to bounded discovery if a driver's fast counter threw.
+        }
+      }
+      slow.push(member)
+    }
+    if (slow.length > 0) {
+      for (const [member, tasks] of await this.discover(slow, 500)) {
+        for (const task of tasks) {
+          if (this.routes.get(task.id) !== member.driver.id) continue
+          if (task.status === 'running') running++
+          else if (task.status === 'waiting-approval') waiting++
+        }
+      }
+    }
+    return { running, waiting }
+  }
+
   /**
-   * Every session, and whether the list is whole: every mounted harness listed, and none failed to mount or is still
-   * starting. Only a whole list can prove that no session holds something.
+   * Every session, and whether the list is whole: every mounted harness listed, none failed to mount or is still
+   * starting, and none holds a session it could not read (`held`, by ID: on record, not deleted, yet not listed). A
+   * project read presents only its members and the initiating chat, without scheduling branch reads.
    */
-  async listTasksProven(): Promise<{ tasks: TaskSummary[]; complete: boolean; listed: ReadonlySet<string> }> {
-    const members = this.members()
-    const discovered = await this.discover()
+  async listTasksProven(scope?: { projectId?: string; sourceSessionId: string }): Promise<{
+    tasks: TaskSummary[]
+    complete: boolean
+    listed: ReadonlySet<string>
+    held: ReadonlySet<string>
+    /** Not `complete` only for `held`: every Harness listed, and the sessions it could not read are all it leaves out. */
+    onlyHeld: boolean
+  }> {
+    const members = this.members().filter(
+      member => !scope || scope.projectId !== undefined || this.ownerOf(scope.sourceSessionId) === member.driver.id,
+    )
+    const discovered = await this.discover(members)
     const tasks: TaskSummary[] = []
-    for (const [member, list] of discovered)
-      for (const task of list) if (this.routes.get(task.id) === member.driver.id) tasks.push(listed(this.present(member.driver.id, task)))
-    const complete = discovered.length === members.length && [...this.entries.values()].every(entry => !entry.failure && !entry.starting)
-    return { tasks, complete, listed: new Set(discovered.map(([member]) => member.driver.id)) }
+    for (const [member, list] of discovered) {
+      if (scope && this.member(member.driver.id) !== member) continue
+      for (const task of list) {
+        if (
+          scope
+          && task.id !== scope.sourceSessionId
+          && (this.meta.get(task.id)?.workspaceId ?? task.workspaceId ?? 'default') !== scope.projectId
+        )
+          continue
+        if (this.routes.get(task.id) === member.driver.id) tasks.push(listed(this.present(member.driver.id, task, scope !== undefined)))
+      }
+    }
+    const held = new Set<string>()
+    let heldUnknown = false
+    for (const [member] of discovered) {
+      try {
+        for (const id of member.bridge.heldTaskIds?.() ?? []) held.add(id)
+      } catch (error) {
+        // Not knowing what a driver holds is not knowing that its list is whole.
+        this.log(`Harness ${member.driver.id} 无法说出未能读取的会话：${message(error)}`)
+        heldUnknown = true
+      }
+    }
+    const whole =
+      discovered.length === members.length
+      && !heldUnknown
+      && [...this.entries.values()].every(entry => !entry.failure && !entry.starting)
+      && (scope?.projectId === undefined
+        || (this.members().length === members.length
+          && members.every(member => this.member(member.driver.id) === member)
+          && !this.meta.hasUnlistedCodeSession(scope.projectId, new Set(tasks.map(task => task.id)), id => this.agentPrivate(id))))
+    const complete = whole && held.size === 0
+    return { tasks, complete, listed: new Set(discovered.map(([member]) => member.driver.id)), held, onlyHeld: whole && !complete }
+  }
+
+  /**
+   * One routed session's list entry, as `listTasksProven` lists it, from its driver's own summary: undefined where that
+   * driver has none, does not answer or no longer owns the session. Never falls back to listing every session.
+   */
+  async fastListedTask(sessionId: string): Promise<TaskSummary | undefined> {
+    const member = this.owner(sessionId)
+    if (!member?.bridge.taskSummary) return undefined
+    try {
+      const found = await listedSummary(member.bridge, sessionId)
+      return found && this.owner(sessionId) === member ? listed(this.present(member.driver.id, found)) : undefined
+    } catch {
+      return undefined
+    }
+  }
+
+  /** Find one list entry with the list's content restrictions. Discovery remains authoritative for unclaimed IDs. */
+  async listedTask(sessionId: string): Promise<TaskSummary | undefined> {
+    const member = this.owner(sessionId)
+    if (member?.bridge.taskSummary) {
+      try {
+        const found = await listedSummary(member.bridge, sessionId)
+        if (found && this.owner(sessionId) === member) return listed(this.present(member.driver.id, found))
+      } catch {
+        // Fall through to the normal discovery, logging and partial-list behavior.
+      }
+    }
+    return (await this.listTasks()).find(task => task.id === sessionId)
   }
 
   /** A session's summary as its own driver lists it: no other driver is waited for, and the session is routed from here on. */
   async runSummary(harnessId: string, sessionId: string): Promise<TaskSummary | undefined> {
-    const found = (await this.member(harnessId)?.bridge.listTasks())?.find(task => task.id === sessionId)
+    const member = this.member(harnessId)
+    const found = member && (await listedSummary(member.bridge, sessionId))
     if (!found || !this.claim(harnessId, sessionId)) return undefined
     const summary = this.present(harnessId, found)
     const creating = this.creatingTask.getStore()?.workspaceId
     return creating !== undefined && summary.workspaceId === undefined ? { ...summary, workspaceId: creating } : summary
   }
 
+  /** Whether this session's driver provides O(1) summaries without reading full message transcripts. */
+  hasFastSummary(sessionId: string): boolean {
+    const id = this.routes.get(sessionId)
+    return id !== undefined && this.member(id)?.bridge.taskSummary !== undefined
+  }
+
   /** One session's summary, without reading its messages. */
   async summary(sessionId: string): Promise<TaskSummary> {
-    const member = await this.route(sessionId)
-    const found = (await member.bridge.listTasks()).find(task => task.id === sessionId)
+    return this.requiredSummary(await this.route(sessionId), sessionId, 'list')
+  }
+
+  private async requiredSummary(member: Member, sessionId: string, fallback: 'list' | 'detail'): Promise<TaskSummary> {
+    const found =
+      member.bridge.taskSummary || fallback === 'list'
+        ? await listedSummary(member.bridge, sessionId)
+        : (await this.driverDetail(member, sessionId)).summary
     if (!found) throw new AppError(404, 'task-not-found', '找不到该任务')
     return this.present(member.driver.id, found)
   }
 
-  async detail(sessionId: string): Promise<TaskDetail> {
-    const member = await this.route(sessionId)
+  /** A caller that formerly read detail.summary still gets the detail projection and errors of an older driver. */
+  async detailSummary(sessionId: string): Promise<TaskSummary> {
+    return this.requiredSummary(await this.route(sessionId), sessionId, 'detail')
+  }
+
+  private async driverDetail(member: Member, sessionId: string) {
     const detail = await member.bridge.detail(sessionId)
     for (const approval of detail.approvals) this.rememberApproval(approval.id, member.driver.id)
+    return detail
+  }
+
+  async conversationText(sessionId: string, selection: ConversationSelection, includeToolOutputs = false) {
+    const member = await this.route(sessionId)
+    if (member.bridge.conversationText && (!includeToolOutputs || member.trust.kind !== 'plugin')) {
+      const result = await member.bridge.conversationText(sessionId, selection, includeToolOutputs)
+      if (result.summary.id !== sessionId) throw new AppError(404, 'task-not-found', '找不到该任务')
+      return { summary: this.present(member.driver.id, result.summary), messages: result.messages }
+    }
+    const detail = await this.driverDetail(member, sessionId)
+    if (detail.summary.id !== sessionId) throw new AppError(404, 'task-not-found', '找不到该任务')
+    return {
+      summary: this.present(member.driver.id, detail.summary),
+      messages: selectConversationText(detail.messages, selection, includeToolOutputs),
+    }
+  }
+
+  /** Special first-message projections and older drivers reuse the full presentation, including plugin trust rules. */
+  async transcriptMessage(sessionId: string, index: number | 'latest') {
+    const member = await this.route(sessionId)
+    const meta = this.meta.get(sessionId)
+    if (member.bridge.taskMessage && member.trust.kind !== 'plugin' && !meta?.forkOf && meta?.imported?.mode !== 'text') {
+      const row = await member.bridge.taskMessage(sessionId, index)
+      if (row.summary.id !== sessionId) throw new AppError(409, 'transcript-page-changed', '这条记录已变化，请重新打开。')
+      return { ...row, summary: this.present(member.driver.id, row.summary) }
+    }
+    const detail = await this.detail(sessionId)
+    const count = detail.messages.length
+    return { summary: detail.summary, count, message: detail.messages[index === 'latest' ? count - 1 : index] }
+  }
+
+  async detail(sessionId: string): Promise<TaskDetail> {
+    const member = await this.route(sessionId)
+    const detail = await this.driverDetail(member, sessionId)
     const meta = this.meta.get(sessionId)
     const fork = meta?.forkOf
     const firstUser = detail.messages.findIndex(message => message.role === 'user')
@@ -734,6 +948,7 @@ export class HarnessHub implements Bridge {
       contextEvents,
       usageReport,
       steerAttachments,
+      startChoices: reportedChoices,
       ...rest
     } = detail
     const messages =
@@ -761,6 +976,7 @@ export class HarnessHub implements Bridge {
             cost: usageReport.cost,
           })
     const skills = readSessionSkills(reportedSkills)
+    const startChoices = acp && reportedChoices !== undefined ? startChoicesSchema.safeParse(reportedChoices).data : undefined
     return {
       ...rest,
       ...(detail.steer && steerAttachments && member.bridge.steerWithAttachments ? { steerAttachments: true as const } : {}),
@@ -769,13 +985,24 @@ export class HarnessHub implements Bridge {
       ...(acp && contextEvents ? { contextEvents } : {}),
       ...(usage ? { usageReport: usage } : {}),
       ...(skills ? { skills, ...(skillsTruncated === true ? { skillsTruncated: true as const } : {}) } : {}),
+      ...(startChoices ? { startChoices } : {}),
       messages,
       summary: this.present(member.driver.id, detail.summary),
       permission: this.permission(member, detail.permission),
     }
   }
 
-  async createTask(input: HubCreateInput): Promise<{ sessionId: string }> {
+  private pendingPluginStarts = 0
+
+  createTask(input: HubCreateInput): Promise<{ sessionId: string }> {
+    if (!input.pluginTopic) return this.create(input)
+    this.pendingPluginStarts++
+    return this.create(input).finally(() => {
+      this.pendingPluginStarts--
+    })
+  }
+
+  private async create(input: HubCreateInput): Promise<{ sessionId: string }> {
     const {
       harnessId,
       workspaceId,
@@ -785,10 +1012,12 @@ export class HarnessHub implements Bridge {
       worktree,
       firstStart,
       forkOf,
+      historyImport,
       initialTitle,
       automationId,
       generalChat,
       outsideStart,
+      pluginTopic,
       authorizeMention,
       extensionReportReady: _extensionReportReady,
       ...rest
@@ -811,8 +1040,17 @@ export class HarnessHub implements Bridge {
           settleReportSource = resolve
         })
       : undefined
+    let reserved: string | undefined
     const task: CreateTaskInput = {
       ...rest,
+      ...(historyImport && entry.trust.kind === 'acp'
+        ? {
+            beforeSeededStart: async (sessionId: string) => {
+              await this.recordImported(sessionId, historyImport, workspaceId)
+              reserved = sessionId
+            },
+          }
+        : {}),
       // The driver reports the session before the Host's own record of it is written: it starts with this name, not
       // one from the prompt, which for a fork or a moved conversation begins with the Host's record of the source.
       ...(initialTitle ? { title: initialTitle.slice(0, 120) } : {}),
@@ -831,79 +1069,136 @@ export class HarnessHub implements Bridge {
           },
         ),
       ),
-    ).catch((error: unknown) => {
+    ).catch(async (error: unknown) => {
       settleReportSource?.()
+      if (reserved) await this.forgetImported(reserved).catch(() => {})
       throw error
     })
     if (!this.claim(id, result.sessionId)) {
       settleReportSource?.()
       throw new AppError(502, 'session-id-collision', `Harness ${id} 返回的会话标识已属于另一个 Harness`)
     }
-    if (input.agentContext?.agent) await this.recordAgent(result.sessionId, input.agentContext.agent)
-    if (input.agentContext && !input.agentContext.agent)
-      await this.recordPrivate(result.sessionId).catch(error => this.log(`会话 ${result.sessionId} 的私有标记写入失败：${message(error)}`))
-    if (automationId)
-      await this.meta
-        .update(result.sessionId, current => ({ ...current, automationId, ...(initialTitle ? { title: initialTitle.slice(0, 120) } : {}) }))
-        .catch(error => this.log(`会话 ${result.sessionId} 的定时任务记录写入失败：${message(error)}`))
-    if (outsideStart) {
-      // In memory before any write: its first turn may propose before the record is on disk.
-      this.outsideStarts.add(result.sessionId)
-      await this.meta
-        .update(result.sessionId, current => ({ ...current, outsideStart: true as const }))
-        .catch(error => this.log(`会话 ${result.sessionId} 的外部内容标记写入失败：${message(error)}`))
+    if (historyImport && reserved === result.sessionId) this.rememberImport(result.sessionId, historyImport)
+    this.options.onSessionActive?.(result.sessionId)
+    // Mark security-relevant flags in memory before any disk write so a failed write or early turn never widens visibility.
+    const agentOwner = input.agentContext?.agent
+    const agentPrivate = Boolean(input.agentContext && !agentOwner)
+    const proposals = Boolean(input.agentContext?.proposals)
+    if (agentOwner) {
+      try {
+        this.rememberAgent(result.sessionId, agentOwner)
+      } catch (error) {
+        settleReportSource?.()
+        throw error
+      }
     }
-    if (input.workProposals) {
-      this.workProposalSessions.add(result.sessionId)
-      await this.meta
-        .update(result.sessionId, current => ({ ...current, workProposals: true as const }))
-        .catch(error => this.log(`会话 ${result.sessionId} 的看板提议标记写入失败：${message(error)}`))
+    if (agentPrivate) {
+      const withdrawReport = this.meta.get(result.sessionId)?.extensionReportSource && !this.agentPrivate(result.sessionId)
+      this.briefSessions.add(result.sessionId)
+      if (withdrawReport) this.emit(result.sessionId)
     }
-    if (input.agentContext?.proposals) {
-      // In memory before the write: its first turn may propose before the record is on disk.
-      this.proposalSessions.add(result.sessionId)
-      await this.meta
-        .update(result.sessionId, current => ({ ...current, proposals: true as const }))
-        .catch(error => this.log(`会话 ${result.sessionId} 的记忆提议标记写入失败：${message(error)}`))
+    if (outsideStart) this.outsideStarts.add(result.sessionId)
+    if (input.workProposals) this.workProposalSessions.add(result.sessionId)
+    if (proposals) this.proposalSessions.add(result.sessionId)
+    if (generalChat) {
+      this.briefSessions.add(result.sessionId)
+      this.generalChats.add(result.sessionId)
     }
-    if (generalChat) await this.recordGeneralChat(result.sessionId)
-    if (initialTitle && !automationId && !forkOf)
-      await this.meta
-        .update(result.sessionId, current => ({ ...current, title: initialTitle.slice(0, 120) }))
-        .catch(error => this.log(`会话 ${result.sessionId} 的标题写入失败：${message(error)}`))
-    // Without it the session is grouped and matched by its directory, as sessions from before projects had several folders.
-    if (workspaceId || worktree)
-      await this.meta
-        .update(result.sessionId, current => ({
-          ...current,
-          ...(workspaceId ? { workspaceId } : {}),
-          ...(ordinary && this.member(id) === entry && !this.agentPrivate(result.sessionId)
-            ? { extensionReportSource: true as const }
-            : {}),
-          ...(sessionFolder ? { sessionFolder } : {}),
-          ...(input.pluginCreation && authoringSource ? { pluginCreation: authoringSource } : {}),
-          ...(worktree
-            ? {
-                worktree: {
-                  path: worktree.path,
-                  branch: worktree.branch,
-                  ...(worktree.unfiltered ? { unfiltered: worktree.unfiltered } : {}),
-                },
-              }
-            : {}),
-          ...(firstStart ? { firstStart } : {}),
-        }))
-        .finally(settleReportSource)
-        .catch(error => {
-          if (input.pluginCreation) throw new AppError(503, 'plugin-creation-unknown', '创造会话的归属尚未确认，请重试同一次提交。')
-          this.log(`会话 ${result.sessionId} 的项目记录写入失败：${message(error)}`)
+    const existing = this.meta.get(result.sessionId)
+    // A driver can return an old task on a retried create after the Host lost its first metadata write.
+    const isolatedStart =
+      pluginTopic
+      && !existing
+      && (await entry.bridge
+        .detail(result.sessionId)
+        .then(detail => {
+          const inputs = detail.messages.filter(message => message.role === 'user')
+          const first = inputs[0]
+          return (
+            inputs.length === 1
+            && first?.requestId === input.requestId
+            && !first.imported
+            && !first.steered
+            && !first.clipped?.includes('text')
+            && first.text === input.prompt
+          )
         })
-    if (forkOf)
-      await this.meta.update(result.sessionId, current => {
-        if (current.forkOf && (current.forkOf.taskId !== forkOf.taskId || current.forkOf.upToMessageId !== forkOf.upToMessageId))
-          throw new AppError(409, 'request-conflict', '同一个请求标识不能分叉自不同位置')
-        return current.forkOf ? current : { ...current, forkOf, ...(initialTitle ? { title: initialTitle.slice(0, 120) } : {}) }
-      })
+        .catch(() => false))
+    const needsAgentWrite = agentOwner !== undefined && existing?.agent?.customAgentId !== agentOwner.customAgentId
+    const needsPrivateWrite = agentPrivate && !existing?.agentPrivate
+    const needsGeneralWrite = Boolean(generalChat) && !existing?.generalChat
+    const needsWorkspaceWrite = Boolean(workspaceId || worktree)
+    const needsMetaWrite =
+      needsAgentWrite
+      || needsPrivateWrite
+      || Boolean(automationId)
+      || Boolean(outsideStart)
+      || Boolean(input.workProposals)
+      || proposals
+      || needsGeneralWrite
+      || Boolean(initialTitle && !automationId && !forkOf)
+      || needsWorkspaceWrite
+      || Boolean(forkOf)
+      || Boolean(historyImport)
+    if (needsMetaWrite) {
+      // Coalesce all create-time session metadata into one atomic write so starting a session does not stack fsyncs.
+      const trimmedTitle = initialTitle ? initialTitle.slice(0, 120) : undefined
+      await this.meta
+        .update(result.sessionId, current => {
+          if (
+            forkOf
+            && current.forkOf
+            && (current.forkOf.taskId !== forkOf.taskId || current.forkOf.upToMessageId !== forkOf.upToMessageId)
+          )
+            throw new AppError(409, 'request-conflict', '同一个请求标识不能分叉自不同位置')
+          return {
+            ...current,
+            ...(needsAgentWrite && agentOwner ? { agent: structuredClone(agentOwner) } : {}),
+            ...(needsPrivateWrite ? { agentPrivate: true as const } : {}),
+            ...(automationId ? { automationId, ...(trimmedTitle ? { title: trimmedTitle } : {}) } : {}),
+            ...(outsideStart ? { outsideStart: true as const } : {}),
+            ...(isolatedStart && !Object.keys(current).length ? { pluginContext: 'external' as const } : {}),
+            ...(input.workProposals ? { workProposals: true as const } : {}),
+            ...(proposals ? { proposals: true as const } : {}),
+            ...(needsGeneralWrite ? { generalChat: true as const } : {}),
+            ...(trimmedTitle && !automationId && !forkOf ? { title: trimmedTitle } : {}),
+            ...(needsWorkspaceWrite
+              ? {
+                  ...(workspaceId ? { workspaceId } : {}),
+                  ...(ordinary && this.member(id) === entry && !this.agentPrivate(result.sessionId)
+                    ? { extensionReportSource: true as const }
+                    : {}),
+                  ...(sessionFolder ? { sessionFolder } : {}),
+                  ...(input.pluginCreation && authoringSource ? { pluginCreation: authoringSource } : {}),
+                  ...(worktree
+                    ? {
+                        worktree: {
+                          path: worktree.path,
+                          branch: worktree.branch,
+                          ...(worktree.unfiltered ? { unfiltered: worktree.unfiltered } : {}),
+                        },
+                      }
+                    : {}),
+                  ...(firstStart ? { firstStart } : {}),
+                }
+              : {}),
+            ...(forkOf && !current.forkOf ? { forkOf, ...(trimmedTitle ? { title: trimmedTitle } : {}) } : {}),
+            ...(historyImport && !current.imported ? { imported: historyImport } : {}),
+          }
+        })
+        .finally(() => {
+          settleReportSource?.()
+        })
+        .catch(error => {
+          if (error instanceof AppError && error.code === 'request-conflict') throw error
+          if (input.pluginCreation) throw new AppError(503, 'plugin-creation-unknown', '创造会话的归属尚未确认，请重试同一次提交。')
+          if (needsAgentWrite || needsGeneralWrite || forkOf || historyImport) throw error
+          this.log(`会话 ${result.sessionId} 的元数据写入失败：${message(error)}`)
+        })
+    } else {
+      settleReportSource?.()
+    }
+    if (historyImport && !reserved) this.rememberImport(result.sessionId, historyImport)
     // What was written above (title, fork, project) changes the session as listed since the driver last reported it.
     this.emit(result.sessionId)
     return result
@@ -952,12 +1247,6 @@ export class HarnessHub implements Bridge {
     if (withdrawReport) this.emit(sessionId)
     if (!this.meta.get(sessionId)?.agentPrivate) await this.meta.update(sessionId, current => ({ ...current, agentPrivate: true as const }))
   }
-  /** As recordPrivate: private in memory before the write, so a failed write never leaves it readable by a smaller scope. */
-  private async recordGeneralChat(sessionId: string): Promise<void> {
-    this.briefSessions.add(sessionId)
-    this.generalChats.add(sessionId)
-    if (!this.meta.get(sessionId)?.generalChat) await this.meta.update(sessionId, current => ({ ...current, generalChat: true as const }))
-  }
   /** The schedule a session is a run of, once its record is written. */
   automationOf(sessionId: string): string | undefined {
     return this.meta.get(sessionId)?.automationId
@@ -973,7 +1262,26 @@ export class HarnessHub implements Bridge {
    * while it is still being created, before its record is written.
    */
   unattended(sessionId: string): boolean {
-    return this.automationOf(sessionId) !== undefined || this.creatingTask.getStore()?.automation === true
+    return (
+      this.automationOf(sessionId) !== undefined
+      || this.creatingTask.getStore()?.automation === true
+      || (this.unattendedTurns.get(sessionId) ?? 0) > 0
+    )
+  }
+  /**
+   * A turn nobody pressed is on its way in a session that is not unattended itself (an Agent's chat given its code
+   * result): until the release, the session counts as unattended for every check that asks. Held from before the send.
+   */
+  holdUnattended(sessionId: string): () => void {
+    this.unattendedTurns.set(sessionId, (this.unattendedTurns.get(sessionId) ?? 0) + 1)
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      const left = (this.unattendedTurns.get(sessionId) ?? 1) - 1
+      if (left > 0) this.unattendedTurns.set(sessionId, left)
+      else this.unattendedTurns.delete(sessionId)
+    }
   }
   /** Whether the session was started with `proposals` in its context. */
   proposalsOf(sessionId: string): boolean {
@@ -994,6 +1302,20 @@ export class HarnessHub implements Bridge {
     // A session brought in from a CLI's own record holds whatever was ever in it.
     return this.outsideStarts.has(sessionId) || meta?.outsideStart === true || meta?.imported !== undefined
   }
+  /** Older topics and topics where another writer has spoken stay readable but stop accepting external turns. */
+  pluginContextOf(sessionId: string): boolean {
+    return this.meta.get(sessionId)?.pluginContext === 'external'
+  }
+
+  private closePluginContext(sessionId: string): Promise<void> | undefined {
+    const existing = this.meta.get(sessionId)
+    // A driver can announce a new session before createTask has committed its ownership.
+    if (existing ? existing.pluginContext !== 'external' : !this.pendingPluginStarts) return
+    return this.meta.update(sessionId, current =>
+      current.pluginContext === 'external' || !Object.keys(current).length ? { ...current, pluginContext: 'closed' } : current,
+    )
+  }
+
   /** Started by a plugin page: it proposes nothing to the board. */
   pageOriginOf(sessionId: string): boolean {
     return this.meta.get(sessionId)?.origin !== undefined
@@ -1001,6 +1323,10 @@ export class HarnessHub implements Bridge {
   /** A conversation with 通用 in 我的 Agent; known before its record is written. */
   generalChatOf(sessionId: string): boolean {
     return this.generalChats.has(sessionId) || this.meta.get(sessionId)?.generalChat === true
+  }
+  /** Whether any session here is such a conversation: evidence that a 通用 an earlier version wrote was used. */
+  hasGeneralChat(): boolean {
+    return this.generalChats.size > 0 || this.meta.hasGeneralChat()
   }
   /** The session's agent, which makes its contents private; available even when the driver cannot list its tasks. */
   agentOf(sessionId: string): TaskSummary['agent'] {
@@ -1043,9 +1369,44 @@ export class HarnessHub implements Bridge {
     return this.entries.get(harnessId)?.driver.teamLeadWait === true
   }
 
-  /** Sessions brought in from a harness's own record, from the session metadata. */
-  importedSessions(): Array<{ sessionId: string; imported: ImportedMeta }> {
-    return this.meta.imported()
+  importedSessions(): ReadonlyMap<string, ImportedMeta> {
+    return this.imports
+  }
+
+  private rememberImport(id: string, record: ImportedMeta): void {
+    this.imports.set(id, record)
+    if (!record.fromTaskId) return
+    // Older Hosts could rebuild a session more than once.
+    const targets = this.rebuilds.get(record.fromTaskId) ?? new Set<string>()
+    targets.add(id)
+    this.rebuilds.set(record.fromTaskId, targets)
+  }
+
+  private dropImport(id: string): void {
+    const source = this.imports.get(id)?.fromTaskId
+    this.imports.delete(id)
+    if (!source) return
+    const targets = this.rebuilds.get(source)
+    targets?.delete(id)
+    if (!targets?.size) this.rebuilds.delete(source)
+  }
+
+  /** The original must not take new input while we copy its context, or while the copy exists. */
+  assertNotRebuilt(sessionId: string): void {
+    if (this.rebuilding.has(sessionId)) throw new AppError(409, 'task-running', '这个会话正在按文字重建，请稍后再试。')
+    if (this.rebuilds.has(sessionId)) throw new AppError(409, 'session-read-only', '已按文字重建为新会话，这个会话只能查看。')
+  }
+
+  async rebuildImported<T>(sessionId: string, rebuild: () => Promise<T>): Promise<T> {
+    const taskId = this.rebuilds.get(sessionId)?.values().next().value
+    if (taskId) throw new AppError(409, 'history-already-imported', '这个会话已经重建过了。', { taskId })
+    this.assertNotRebuilt(sessionId)
+    this.rebuilding.add(sessionId)
+    try {
+      return await rebuild()
+    } finally {
+      this.rebuilding.delete(sessionId)
+    }
   }
 
   /** Marks a session as brought in, which makes it private; written before the session exists when its ID is known. */
@@ -1055,12 +1416,11 @@ export class HarnessHub implements Bridge {
       imported: structuredClone(imported),
       ...(workspaceId ? { workspaceId } : {}),
     }))
-    this.emit(sessionId)
   }
 
   /** Undoes `recordImported` for a session that was not created after all. */
   async forgetImported(sessionId: string): Promise<void> {
-    if (this.routes.has(sessionId)) return
+    if (this.imports.has(sessionId) || !this.meta.get(sessionId)?.imported) return
     await this.meta.update(sessionId, () => undefined)
   }
 
@@ -1106,6 +1466,8 @@ export class HarnessHub implements Bridge {
     })
     if (result.sessionId !== input.sessionId || !this.claim(harnessId, result.sessionId))
       throw new AppError(502, 'session-id-collision', `Harness ${harnessId} 返回的会话标识已属于另一个 Harness`)
+    const imported = this.meta.get(result.sessionId)?.imported
+    if (imported) this.rememberImport(result.sessionId, imported)
     this.emit(result.sessionId)
     return result
   }
@@ -1277,8 +1639,10 @@ export class HarnessHub implements Bridge {
     requestId: string,
     options?: PromptOptions,
     authorizeMention?: () => void,
+    origin?: 'plugin',
   ): Promise<void> {
     const member = await this.route(sessionId)
+    if (options?.outsideContent) this.options.outsideContent?.(sessionId, 'prompt')
     if (options?.outsideContent && !member.bridge.markOutsideContent) {
       if (member.trust.kind !== 'plugin' || !options.authorizeConsultation || options.consultation || !this.agentOf(sessionId))
         throw new AppError(503, 'post-unmarked', '这个 Harness 不能把这次发送标为外部内容，没有发出。')
@@ -1293,13 +1657,19 @@ export class HarnessHub implements Bridge {
     if (this.options.lifecycle?.watchedRun(sessionId)) await this.readRunNow(member.bridge, sessionId)
     // As above: without a note to read, `accept` follows the route directly.
     const text = this.promptNote ? await this.withNote(this.promptNote, sessionId, prompt, requestId) : prompt
+    const closingContext = origin === 'plugin' ? undefined : this.closePluginContext(sessionId)
+    if (closingContext) await closingContext
     try {
       await this.accept(member, bridge => {
         const submit = () =>
           withHarnessPromptSource({ method: 'prompt', sessionId, requestId, text: prompt }, () => {
+            this.assertNotRebuilt(sessionId)
             this.options.assertAgentWorksHere?.(this.agentOf(sessionId)?.customAgentId)
             const authorize = authorizeMention ?? options?.authorizeConsultation
             authorize?.()
+            if (origin === 'plugin' && !this.pluginContextOf(sessionId))
+              throw new AppError(409, 'plugin-topic-context-changed', '这个话题已有其他输入，来信需要进入新的外部话题。')
+            this.options.onSessionActive?.(sessionId)
             return options ? bridge.prompt(sessionId, text, requestId, options) : bridge.prompt(sessionId, text, requestId)
           })
         return this.options.withNextPrompt ? this.options.withNextPrompt(sessionId, requestId, submit) : submit()
@@ -1353,8 +1723,11 @@ export class HarnessHub implements Bridge {
         ? bridge.steerQueued?.bind(bridge, sessionId, prompt, requestId, queued)
         : bridge.steer?.bind(bridge, sessionId, prompt, requestId, options)
     if (!send) return 'prompt-required'
+    const closingContext = this.closePluginContext(sessionId)
+    if (closingContext) await closingContext
     const outcome = await this.accept(member, () =>
       withHarnessPromptSource({ method: 'steer', sessionId, requestId, text: prompt }, () => {
+        this.assertNotRebuilt(sessionId)
         this.options.assertAgentWorksHere?.(this.agentOf(sessionId)?.customAgentId)
         return send()
       }),
@@ -1381,6 +1754,7 @@ export class HarnessHub implements Bridge {
   }
 
   async markOutsideContent(sessionId: string, origin?: MessageOrigin): Promise<void> {
+    this.options.outsideContent?.(sessionId, 'mark')
     const { bridge } = await this.route(sessionId)
     if (!bridge.markOutsideContent) throw new AppError(503, 'mcp-prompt-unmarked', '该 Harness 无法保存外部内容的来源')
     await bridge.markOutsideContent(sessionId, origin)
@@ -1500,6 +1874,7 @@ export class HarnessHub implements Bridge {
     await options.beforeDelete?.()
     await member.bridge.remove(sessionId, options.original ? { original: true } : undefined)
     this.routes.delete(sessionId)
+    this.dropImport(sessionId)
     // The session is already gone; a stale overlay entry is harmless, a reported failure would mislead.
     if (this.meta.has(sessionId)) await this.meta.remove(sessionId).catch(error => this.log(`会话设置清理失败：${message(error)}`))
     this.options.lifecycle?.sessionDeleted(sessionId, projectId)
@@ -1547,7 +1922,7 @@ export class HarnessHub implements Bridge {
       }
     })
     this.emit(sessionId)
-    return this.present(member.driver.id, (await member.bridge.detail(sessionId)).summary)
+    return this.requiredSummary(member, sessionId, 'detail')
   }
 
   /** Applies a Host-level title, pin, archive, tag or priority change and returns the updated summary. */
@@ -1586,7 +1961,7 @@ export class HarnessHub implements Bridge {
     })
     if (archived) this.options.lifecycle?.sessionArchived(sessionId, await this.projectFor('sessionArchived', member, sessionId))
     this.emit(sessionId)
-    return this.present(member.driver.id, (await member.bridge.detail(sessionId)).summary)
+    return this.requiredSummary(member, sessionId, 'detail')
   }
 
   private member(id: string): Member | undefined {
@@ -1598,9 +1973,24 @@ export class HarnessHub implements Bridge {
     return [...this.entries.values()].filter((entry): entry is Member => Boolean(entry.bridge))
   }
 
-  /** Lists every driver; one failing driver is logged and skipped instead of failing the whole listing. */
-  private async discover(members = this.members()): Promise<Array<[Member, DriverTaskSummary[]]>> {
-    const settled = await Promise.allSettled(members.map(member => member.bridge.listTasks()))
+  /** Lists every driver with a bounded per-driver timeout; one failing or wedged driver never hangs the whole listing. */
+  private async discover(members = this.members(), timeoutMs = 8_000): Promise<Array<[Member, DriverTaskSummary[]]>> {
+    const settled = await Promise.allSettled(
+      members.map(async member => {
+        let timer: ReturnType<typeof setTimeout> | undefined
+        try {
+          return await Promise.race([
+            member.bridge.listTasks(),
+            new Promise<never>((_, reject) => {
+              timer = setTimeout(() => reject(new Error('listTasks timed out')), timeoutMs)
+              timer.unref()
+            }),
+          ])
+        } finally {
+          clearTimeout(timer)
+        }
+      }),
+    )
     const listed: Array<[Member, DriverTaskSummary[]]> = []
     settled.forEach((result, index) => {
       const member = members[index]!
@@ -1708,11 +2098,11 @@ export class HarnessHub implements Bridge {
   /** `liveRuns` is optional, and a driver without it says the same in `TaskSummary.live`. */
   private async liveRun(member: Member, sessionId: string): Promise<LiveRun | undefined> {
     if (member.bridge.liveRuns) return this.liveOf(member).find(item => item.sessionId === sessionId)
-    const live = (await member.bridge.listTasks()).find(task => task.id === sessionId)?.live
+    const live = (await listedSummary(member.bridge, sessionId))?.live
     return live && typeof live.lastEventAt === 'string' ? { sessionId, live } : undefined
   }
 
-  private present(harnessId: string, summary: DriverTaskSummary): TaskSummary {
+  private present(harnessId: string, summary: DriverTaskSummary, skipBranchRead = false): TaskSummary {
     if (summary.personal) this.rememberPersonal(summary.id, summary.personal)
     if (summary.agent) this.rememberAgent(summary.id, summary.agent)
     if (summary.agentPrivate) this.briefSessions.add(summary.id)
@@ -1746,7 +2136,7 @@ export class HarnessHub implements Bridge {
     const meta = this.meta.get(summary.id)
     const personal = this.personalOf(summary.id)
     const agent = this.agentOf(summary.id)
-    const presented = this.branches.decorate({
+    const authorized: TaskSummary = {
       ...rest,
       // A run ID a cancel could not carry is left out, so the page sends a plain stop rather than one the Host refuses.
       ...(typeof runId === 'string' && RUN_ID.test(runId) ? { runId } : {}),
@@ -1796,7 +2186,8 @@ export class HarnessHub implements Bridge {
           }
         : {}),
       ...(meta?.firstStart ? { firstStart: true as const } : {}),
-    })
+    }
+    const presented = skipBranchRead ? authorized : this.branches.decorate(authorized)
     const itemId = this.options.itemOf?.(summary.id)
     if (itemId) presented.itemId = itemId
     const teamOf = this.options.teamOf?.(summary.id)
@@ -1963,6 +2354,17 @@ export class HarnessHub implements Bridge {
     return true
   }
 
+  /** Redeems one subscription rate-limit reset pass on a harness; see `Bridge.resetQuota`. */
+  async resetHarnessQuota(
+    id: string,
+    input: { idempotencyKey: string; before: () => Promise<void> },
+  ): Promise<{ outcome: QuotaResetOutcome; quota?: HarnessQuota }> {
+    const member = this.member(id)
+    if (!member) throw new AppError(409, 'harness-unavailable', `Harness ${id} 当前不可用`)
+    if (!member.bridge.resetQuota) throw new AppError(409, 'quota-reset-unsupported', '这个 Harness 不支持重置额度')
+    return member.bridge.resetQuota(input)
+  }
+
   /** Logs a harness out; see `Bridge.logout`. */
   async logoutHarness(id: string): Promise<void> {
     const member = this.member(id)
@@ -1987,8 +2389,8 @@ export class HarnessHub implements Bridge {
   private async projectFor(event: LifecycleEvent, member: Member, sessionId: string): Promise<string> {
     const workspaceId = this.meta.get(sessionId)?.workspaceId
     if (workspaceId !== undefined || !this.options.lifecycle?.listens(event)) return projectIdOf({ workspaceId })
-    const listed = await member.bridge.listTasks().catch(() => [])
-    return projectIdOf({ workspaceId: listed.find(task => task.id === sessionId)?.workspaceId })
+    const task = await listedSummary(member.bridge, sessionId).catch(() => undefined)
+    return projectIdOf({ workspaceId: task?.workspaceId })
   }
 
   /**
@@ -2023,7 +2425,7 @@ export class HarnessHub implements Bridge {
     const runId = lifecycle?.watchedRun(sessionId)
     if (!lifecycle || runId === undefined) return
     try {
-      const summary = (await bridge.listTasks()).find(task => task.id === sessionId)
+      const summary = await listedSummary(bridge, sessionId)
       if (summary) lifecycle.observe(summary, runId)
     } catch (error) {
       this.log(`会话 ${sessionId} 的运行状态读取失败：${message(error)}`)

@@ -83,11 +83,6 @@
   flex: 1 1 24rem;
   max-width: 32rem;
 }
-@container (max-width: 520px) {
-  .terminal-error-label {
-    display: none;
-  }
-}
 .terminal-find [role='status'] {
   font-size: var(--fs-caption);
   color: var(--ink-2);

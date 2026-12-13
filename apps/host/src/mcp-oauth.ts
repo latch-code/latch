@@ -559,9 +559,19 @@ export class McpOAuth {
       const server = listener
       setup.listener = listener
       await new Promise<void>((resolve, reject) => {
-        server.once('error', reject)
-        server.listen(0, '127.0.0.1', resolve)
+        const onError = (error: Error) => {
+          server.off('listening', onListening)
+          reject(error)
+        }
+        const onListening = () => {
+          server.off('error', onError)
+          resolve()
+        }
+        server.once('error', onError)
+        server.once('listening', onListening)
+        server.listen(0, '127.0.0.1')
       })
+      server.on('error', () => {})
       stillWanted()
       const port = (listener.address() as AddressInfo).port
       const redirectUri = `http://127.0.0.1:${port}${path}`

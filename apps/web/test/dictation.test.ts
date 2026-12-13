@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { DICTATION_SETTINGS_COPY, dictationMicrophoneNote, dictationSource } from '../src/core/dictation.ts'
+import { DICTATION_SETTINGS_COPY, desktopDictationNeedsRestart, dictationMicrophoneNote, dictationSource } from '../src/core/dictation.ts'
 import type { DictationEvent } from '../src/core/shell.ts'
 
 class LocalRecognition {
@@ -50,6 +50,27 @@ it('keeps the default microphone note on iPad Safari in desktop mode', () => {
 })
 
 describe('dictation sources', () => {
+  it('recognizes an older preload or main process only in the local Mac desktop app', () => {
+    const mac = { kind: 'electron', platform: 'darwin' }
+    const missingHandler = new Error(
+      "Error invoking remote method 'latch:dictation:available': Error: No handler registered for 'latch:dictation:available'",
+    )
+    browser({ latchShell: mac })
+    expect(desktopDictationNeedsRestart()).toBe(true)
+    expect(dictationSource()).toBeUndefined()
+
+    browser({ latchShell: { ...mac, dictation: { available: vi.fn() } } })
+    expect(desktopDictationNeedsRestart(missingHandler)).toBe(true)
+    expect(desktopDictationNeedsRestart(new Error('IPC connection closed'))).toBe(false)
+    expect(desktopDictationNeedsRestart(new Error("No handler registered for 'another:channel'"))).toBe(false)
+
+    for (const latchShell of [undefined, { ...mac, remote: true }, { ...mac, platform: 'linux' }]) {
+      browser({ latchShell })
+      expect(desktopDictationNeedsRestart()).toBe(false)
+      expect(desktopDictationNeedsRestart(missingHandler)).toBe(false)
+    }
+  })
+
   it('prefers the native desktop bridge and refuses to fall back in a remote Electron window', async () => {
     const native = { available: vi.fn(async () => true), start: vi.fn(async () => true) }
     browser({ latchShell: { kind: 'electron', dictation: native } })

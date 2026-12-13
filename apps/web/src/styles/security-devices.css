@@ -213,8 +213,8 @@
   border-radius: var(--r-12);
   background: #ffffff !important;
   transition:
-    opacity 160ms var(--e-micro),
-    filter 160ms var(--e-micro);
+    opacity var(--m-enter) var(--e-micro),
+    filter var(--m-enter) var(--e-micro);
 }
 .pair-qr img {
   display: block !important;
@@ -233,13 +233,16 @@
   border-radius: var(--r-12);
   background: var(--raised) !important;
   box-shadow: var(--sh-pop) !important;
-  animation: pair-chip-rise 220ms var(--e-enter);
+  animation: pair-chip-rise var(--m-panel) var(--e-enter);
 }
 /* Margin, because a security surface pins its transforms and its opacity at rest. */
 @keyframes pair-chip-rise {
   from {
     margin-block-start: var(--sp-16);
   }
+}
+:where(:root[data-motion='reduce']) .pair-chip {
+  animation: none;
 }
 @media (prefers-reduced-motion: reduce) {
   .pair-chip {
@@ -290,7 +293,7 @@
   justify-items: center;
   gap: var(--sp-2);
   text-align: center;
-  transition: opacity 160ms var(--e-micro);
+  transition: opacity var(--m-enter) var(--e-micro);
 }
 .pair-foot-title {
   display: block !important;
@@ -347,6 +350,9 @@
   from {
     stroke-dashoffset: 44;
   }
+}
+:where(:root[data-motion='reduce']) .pair-check path {
+  animation: none;
 }
 @media (prefers-reduced-motion: reduce) {
   .pair-check path {

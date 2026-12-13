@@ -300,6 +300,8 @@ describe('retention and recovery', () => {
     await restarted.recover()
     expect(await readFile(object, 'utf8')).toBe('only copy')
     await restarted.beginTurn({ session, turnId: 'run-3' })
+    // Removing what no turn refers to runs after the turn's start, without holding it up.
+    await restarted.idle()
     expect(existsSync(object)).toBe(false)
   })
 

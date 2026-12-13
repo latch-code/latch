@@ -1,3 +1,4 @@
+import Compression
 import Foundation
 import Network
 import NIOCore
@@ -77,19 +78,20 @@ public actor NativeHTTPConnection {
         let fastLiveness: Bool
         if case .direct = binding { fastLiveness = workspaceDirectDial && identity != nil }
         else { fastLiveness = false }
-        return try await establish(connection, state: state, fastLiveness: fastLiveness)
+        return try await establish(connection, state: state, fastLiveness: fastLiveness, pathProbe: identity != nil)
     }
-    static func establish(_ connection: NWConnection, state: HandshakeState, fastLiveness: Bool = false) async throws -> NativeHTTPConnection {
+    static func establish(_ connection: NWConnection, state: HandshakeState, fastLiveness: Bool = false, pathProbe: Bool = false) async throws -> NativeHTTPConnection {
         guard !Task.isCancelled else { connection.cancel(); throw CancellationError() }
         let cancellation = NativeConnectionCancellation()
         return try await withTaskCancellationHandler {
-            try await establishOnce(connection, state: state, cancellation: cancellation, fastLiveness: fastLiveness)
+            try await establishOnce(connection, state: state, cancellation: cancellation, fastLiveness: fastLiveness, pathProbe: pathProbe || fastLiveness)
         } onCancel: { cancellation.cancel() }
     }
     private static func establishOnce(_ connection: NWConnection, state: HandshakeState,
-        cancellation: NativeConnectionCancellation, fastLiveness: Bool) async throws -> NativeHTTPConnection {
-        // A bulk companion's stream and connection windows near the BDP of a fast, far link; the Host bounds the rest.
-        let window = fileTransferBuffer ? 2_097_152 : 65_535
+        cancellation: NativeConnectionCancellation, fastLiveness: Bool, pathProbe: Bool) async throws -> NativeHTTPConnection {
+        // Control connections need enough receive window for a windowed task-state (~400 KiB) in one RTT over relay.
+        let streamWindow = fileTransferBuffer ? 2_097_152 : 524_288
+        let connectionWindow = fileTransferBuffer ? 2_097_152 : 1_048_576
         let group = NIOTSEventLoopGroup(loopCount: 1)
         let completion = group.next().makePromise(of: Void.self), gate = HostProofGate(state: state, completion: completion)
         do {
@@ -108,11 +110,11 @@ public actor NativeHTTPConnection {
             if let padding { try await channel.pipeline.addHandler(padding, position: .after(gate)).get() }
             let streams = try await channel.configureHTTP2Pipeline(mode: .client, initialLocalSettings: [
                 HTTP2Setting(parameter: .headerTableSize, value: 0), HTTP2Setting(parameter: .enablePush, value: 0),
-                HTTP2Setting(parameter: .initialWindowSize, value: window),
+                HTTP2Setting(parameter: .initialWindowSize, value: streamWindow),
                 HTTP2Setting(parameter: .maxConcurrentStreams, value: 32), HTTP2Setting(parameter: .maxHeaderListSize, value: 32_768),
-            ], targetWindowSize: window, inboundStreamInitializer: { stream in stream.close() }).map { $0.sendableView }.get()
+            ], targetWindowSize: connectionWindow, inboundStreamInitializer: { stream in stream.close() }).map { $0.sendableView }.get()
             try await channel.pipeline.removeHandler(gate).get()
-            try await channel.pipeline.addHandler(NativeLivenessHandler(fast: fastLiveness, interval: livenessInterval)).get()
+            try await channel.pipeline.addHandler(NativeLivenessHandler(fast: fastLiveness, pathProbe: pathProbe, interval: livenessInterval)).get()
             guard !Task.isCancelled else { throw CancellationError() }
             return NativeHTTPConnection(channel: channel, streams: streams, group: group, padding: padding)
         } catch {
@@ -128,7 +130,7 @@ public actor NativeHTTPConnection {
         guard !closed, channel.isActive else { throw NativeFailure.unavailable }
         guard requests < 16, path.hasPrefix("/link/api/"), path.utf8.count <= 4096, path.utf8.allSatisfy({ $0 >= 33 && $0 < 127 }),
               (body?.count ?? 0) <= 1_048_576, (0...1_048_576).contains(maximum), headers.count <= 8,
-              headers.keys.allSatisfy({ ["content-type", "range", "if-match", "if-none-match", "x-latch-attachment"].contains($0) }),
+              headers.keys.allSatisfy({ ["content-type", "range", "if-match", "if-none-match", "x-latch-attachment", "x-latch-body"].contains($0) }),
               headers.values.allSatisfy({ $0.utf8.count <= 8192 && $0.utf8.allSatisfy({ $0 >= 32 && $0 < 127 }) }) else { throw NativeFailure.invalidRecord }
         requests += 1
         defer { requests -= 1 }
@@ -144,6 +146,7 @@ public actor NativeHTTPConnection {
         do {
             if method == .get || method == .head { try Task.checkCancellation() }
             var fields = HTTPHeaders([("host", "native.latch.invalid"), ("accept", "application/json")])
+            if headers["range"] == nil { fields.add(name: "accept-encoding", value: "br, gzip") }
             if body != nil { fields.add(name: "content-type", value: headers["content-type"] ?? "application/json") }
             for (name, value) in headers where name != "content-type" { fields.add(name: name, value: value) }
             stream.write(HTTPClientRequestPart.head(HTTPRequestHead(version: .http2, method: HTTPMethod(rawValue: method.rawValue), uri: path, headers: fields)), promise: nil)
@@ -271,16 +274,16 @@ public actor NativeHTTPConnection {
             throw NativeFailure.resultUnknown
         }
     }
-    public func events(sessionId: String? = nil, lease: BodyLease? = nil, cursor: NativeEventCursor? = nil, incremental: Bool = false) async throws -> NativeEventStream {
+    public func events(sessionId: String? = nil, lease: BodyLease? = nil, cursor: NativeEventCursor? = nil, incremental: Bool = false, messages: Bool = false) async throws -> NativeEventStream {
         guard !closed, channel.isActive, eventCount < 2 else { throw NativeFailure.unavailable }
-        guard !incremental || sessionId != nil else { throw NativeFailure.invalidRecord }
+        guard (!incremental && !messages) || sessionId != nil else { throw NativeFailure.invalidRecord }
         if let sessionId {
             guard LinkBytes.matches(sessionId, "[A-Za-z0-9_-]{1,160}"), let lease else { throw NativeFailure.invalidRecord }
             try lease.requireValid()
         }
         eventCount += 1
         let origin = NativeEventOrigin()
-        let pair = AsyncThrowingStream<NativeEvent, Error>.makeStream(bufferingPolicy: .bufferingOldest(8))
+        let pair = AsyncThrowingStream<NativeEvent, Error>.makeStream(bufferingPolicy: .bufferingOldest(64))
         var installed = false
         let cancellation = NativeConnectionCancellation()
         let opening = openNativeHTTP2Stream(on: channel.eventLoop, using: streams, response: Void.self) { stream, ready in
@@ -303,7 +306,7 @@ public actor NativeHTTPConnection {
             }
             let path = "/link/api/events" + (query.isEmpty ? "" : "?" + query.joined(separator: "&"))
             var fields = HTTPHeaders([("host", "native.latch.invalid"), ("accept", "text/event-stream")])
-            if incremental { fields.add(name: "x-latch-state", value: "delta-v1") }
+            if incremental { fields.add(name: "x-latch-state", value: messages ? "delta-v2" : "delta-v1") }
             stream.write(HTTPClientRequestPart.head(HTTPRequestHead(version: .http2, method: .GET, uri: path, headers: fields)), promise: nil)
             try await stream.writeAndFlush(HTTPClientRequestPart.end(nil)).get()
             try await opening.response.get()
@@ -379,15 +382,32 @@ private final class HTTPResponseCollector: ChannelInboundHandler, @unchecked Sen
             if head.status.code < 200 { return }
             guard status == 0, head.headers.count <= 64 else { fail(context); return }
             status = Int(head.status.code)
-            for name in ["content-type", "content-length", "content-range", "etag", "x-latch-audit", "retry-after"] {
-                if let value = head.headers[name].first, value.utf8.count <= 4096 { headers[name] = value }
+            for name in ["content-type", "content-length", "content-range", "content-encoding", "etag", "x-latch-audit", "x-latch-instance", "x-latch-revision", "retry-after"] {
+                let values = head.headers[name]
+                if name == "content-encoding", values.count > 1 { fail(context); return }
+                if let value = values.first, value.utf8.count <= 4096 { headers[name] = value }
             }
-        case var .body(buffer):
+        case let .body(buffer):
             guard status != 0, buffer.readableBytes <= maximum - body.count else { fail(context); return }
-            if let bytes = buffer.readBytes(length: buffer.readableBytes) { body.append(contentsOf: bytes) }
+            buffer.withUnsafeReadableBytes { bytes in
+                if let base = bytes.baseAddress, bytes.count > 0 {
+                    body.append(base.assumingMemoryBound(to: UInt8.self), count: bytes.count)
+                }
+            }
         case .end:
             guard status != 0 else { fail(context); return }
-            settled = true; timer?.cancel(); promise.succeed(NativeHTTPResponse(status: status, headers: headers, body: body))
+            let decoded: Data
+            if let encoding = headers["content-encoding"]?.trimmingCharacters(in: .whitespaces).lowercased(), !encoding.isEmpty, encoding != "identity" {
+                do {
+                    decoded = try NativeHTTPCompression.decompress(body, encoding: encoding, maximum: maximum)
+                } catch {
+                    fail(context)
+                    return
+                }
+            } else {
+                decoded = body
+            }
+            settled = true; timer?.cancel(); promise.succeed(NativeHTTPResponse(status: status, headers: headers, body: decoded))
             context.close(promise: nil)
         }
     }
@@ -414,19 +434,21 @@ public final class NativeLivenessHandler: ChannelInboundHandler, @unchecked Send
     public static let interval: TimeAmount = .seconds(10)
     public static let misses = 2
     private let interval: TimeAmount
+    private let probeDeadline: TimeAmount
     private let misses: Int
-    private let fast: Bool
+    private let pathProbeEnabled: Bool
     private var timer: RepeatedTask?
     private var pathProbe: (sequence: UInt64, deadline: Scheduled<Void>)?
     private var outstanding = false
     private var missed = 0
     private var sequence: UInt64 = 0
     public convenience init(interval: TimeAmount = NativeLivenessHandler.interval, misses: Int = NativeLivenessHandler.misses) {
-        self.init(fast: false, interval: interval, misses: misses)
+        self.init(fast: false, pathProbe: false, interval: interval, misses: misses)
     }
-    package init(fast: Bool, interval: TimeAmount = NativeLivenessHandler.interval, misses: Int = NativeLivenessHandler.misses) {
-        self.fast = fast
+    package init(fast: Bool, pathProbe: Bool = false, interval: TimeAmount = NativeLivenessHandler.interval, misses: Int = NativeLivenessHandler.misses) {
+        self.pathProbeEnabled = fast || pathProbe
         self.interval = max(fast ? min(interval, .seconds(2)) : interval, .milliseconds(10))
+        self.probeDeadline = max(min(interval, fast ? .seconds(2) : .milliseconds(2500)), .milliseconds(10))
         self.misses = max(1, misses)
     }
     public func handlerAdded(context: ChannelHandlerContext) { if context.channel.isActive { start(context) } }
@@ -434,10 +456,10 @@ public final class NativeLivenessHandler: ChannelInboundHandler, @unchecked Send
     public func channelInactive(context: ChannelHandlerContext) { stop(); context.fireChannelInactive() }
     public func handlerRemoved(context: ChannelHandlerContext) { stop() }
     public func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
-        if fast, context.channel.isActive, pathProbe == nil,
+        if pathProbeEnabled, context.channel.isActive, pathProbe == nil,
            (event as? NIOTSNetworkEvents.ViabilityUpdate)?.isViable == false || event is NIOTSNetworkEvents.PathChanged {
             ping(context)
-            let deadline = context.eventLoop.scheduleTask(in: interval) { [weak self, weak channel = context.channel] in
+            let deadline = context.eventLoop.scheduleTask(in: probeDeadline) { [weak self, weak channel = context.channel] in
                 guard let self, let channel else { return }
                 self.stop(); channel.close(promise: nil)
             }
@@ -488,4 +510,128 @@ final class NativeRequestGauge: @unchecked Sendable {
     private var count = 0
     func set(_ value: Int) { lock.lock(); count = value; lock.unlock() }
     var idle: Bool { lock.lock(); defer { lock.unlock() }; return count == 0 }
+}
+
+/**
+ * Streaming HTTP response decompression (`br` and `gzip`) with a strict output budget (`maximum`) enforced per chunk so
+ * decompression bombs fail immediately before allocating unbounded memory.
+ */
+public enum NativeHTTPCompression {
+    public static func decompress(_ data: Data, encoding: String, maximum: Int) throws -> Data {
+        guard maximum >= 0 else { throw NativeFailure.invalidRecord }
+        switch encoding {
+        case "br":
+            return try decodeStream(data, algorithm: COMPRESSION_BROTLI, maximum: maximum)
+        case "gzip":
+            return try decodeGzip(data, maximum: maximum)
+        default:
+            throw NativeFailure.invalidRecord
+        }
+    }
+
+    private static func decodeStream(_ input: Data, algorithm: compression_algorithm, maximum: Int) throws -> Data {
+        guard !input.isEmpty else { throw NativeFailure.invalidRecord }
+        let stream = UnsafeMutablePointer<compression_stream>.allocate(capacity: 1)
+        defer { stream.deallocate() }
+        // Zero-initialize before `compression_stream_init`.
+        memset(stream, 0, MemoryLayout<compression_stream>.size)
+        guard compression_stream_init(stream, COMPRESSION_STREAM_DECODE, algorithm) == COMPRESSION_STATUS_OK else {
+            throw NativeFailure.invalidRecord
+        }
+        defer { compression_stream_destroy(stream) }
+
+        let scratchSize = 32_768
+        let scratch = UnsafeMutablePointer<UInt8>.allocate(capacity: scratchSize)
+        defer { scratch.deallocate() }
+
+        var output = Data()
+        output.reserveCapacity(min(maximum, max(input.count * 3, 4096)))
+
+        try input.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { throw NativeFailure.invalidRecord }
+            stream.pointee.src_ptr = base
+            stream.pointee.src_size = raw.count
+            while true {
+                stream.pointee.dst_ptr = scratch
+                stream.pointee.dst_size = scratchSize
+                let status = compression_stream_process(stream, Int32(COMPRESSION_STREAM_FINALIZE.rawValue))
+                let produced = scratchSize - stream.pointee.dst_size
+                if produced > 0 {
+                    guard produced <= maximum - output.count else { throw NativeFailure.invalidRecord }
+                    output.append(scratch, count: produced)
+                }
+                if status == COMPRESSION_STATUS_END {
+                    guard stream.pointee.src_size == 0 else { throw NativeFailure.invalidRecord }
+                    return
+                }
+                guard status == COMPRESSION_STATUS_OK else { throw NativeFailure.invalidRecord }
+                if produced == 0 && stream.pointee.src_size == 0 { throw NativeFailure.invalidRecord }
+            }
+        }
+        return output
+    }
+
+    private static func decodeGzip(_ data: Data, maximum: Int) throws -> Data {
+        // RFC 1952: 10-byte header + deflate payload + 8-byte CRC32/ISIZE trailer.
+        guard data.count >= 18 else { throw NativeFailure.invalidRecord }
+        return try data.withUnsafeBytes { raw in
+            guard let bytes = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { throw NativeFailure.invalidRecord }
+            guard bytes[0] == 0x1f, bytes[1] == 0x8b, bytes[2] == 0x08 else { throw NativeFailure.invalidRecord }
+            let flags = bytes[3]
+            guard flags & 0xe0 == 0 else { throw NativeFailure.invalidRecord }
+            var offset = 10
+            let payloadLimit = data.count - 8
+            if flags & 0x04 != 0 { // FEXTRA
+                guard offset + 2 <= payloadLimit else { throw NativeFailure.invalidRecord }
+                let extra = Int(bytes[offset]) | (Int(bytes[offset + 1]) << 8)
+                offset += 2 + extra
+                guard offset <= payloadLimit else { throw NativeFailure.invalidRecord }
+            }
+            if flags & 0x08 != 0 { // FNAME
+                while offset < payloadLimit, bytes[offset] != 0 { offset += 1 }
+                guard offset < payloadLimit else { throw NativeFailure.invalidRecord }
+                offset += 1
+            }
+            if flags & 0x10 != 0 { // FCOMMENT
+                while offset < payloadLimit, bytes[offset] != 0 { offset += 1 }
+                guard offset < payloadLimit else { throw NativeFailure.invalidRecord }
+                offset += 1
+            }
+            if flags & 0x02 != 0 { // FHCRC
+                offset += 2
+                guard offset <= payloadLimit else { throw NativeFailure.invalidRecord }
+            }
+            guard offset < payloadLimit else { throw NativeFailure.invalidRecord }
+            let deflated = Data(bytesNoCopy: UnsafeMutableRawPointer(mutating: bytes.advanced(by: offset)), count: payloadLimit - offset, deallocator: .none)
+            let inflated = try decodeStream(deflated, algorithm: COMPRESSION_ZLIB, maximum: maximum)
+            let expectedCRC = UInt32(bytes[payloadLimit])
+                | (UInt32(bytes[payloadLimit + 1]) << 8)
+                | (UInt32(bytes[payloadLimit + 2]) << 16)
+                | (UInt32(bytes[payloadLimit + 3]) << 24)
+            let expectedSize = UInt32(bytes[payloadLimit + 4])
+                | (UInt32(bytes[payloadLimit + 5]) << 8)
+                | (UInt32(bytes[payloadLimit + 6]) << 16)
+                | (UInt32(bytes[payloadLimit + 7]) << 24)
+            guard UInt32(truncatingIfNeeded: inflated.count) == expectedSize,
+                  crc32(inflated) == expectedCRC else { throw NativeFailure.invalidRecord }
+            return inflated
+        }
+    }
+
+    private static let crcTable: [UInt32] = (0..<256).map { entry in
+        var c = UInt32(entry)
+        for _ in 0..<8 { c = (c & 1) != 0 ? (0xedb8_8320 ^ (c >> 1)) : (c >> 1) }
+        return c
+    }
+
+    private static func crc32(_ data: Data) -> UInt32 {
+        var crc: UInt32 = 0xffff_ffff
+        data.withUnsafeBytes { raw in
+            guard let bytes = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
+            for i in 0..<raw.count {
+                crc = crcTable[Int((crc ^ UInt32(bytes[i])) & 0xff)] ^ (crc >> 8)
+            }
+        }
+        return crc ^ 0xffff_ffff
+    }
 }

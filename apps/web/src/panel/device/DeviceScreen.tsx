@@ -1,5 +1,11 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type PointerEvent, type WheelEvent } from 'react'
-import { SIMULATOR_STREAM, type SimulatorInputEvent, type SimulatorInputOwner, type SimulatorLiveDescription } from '@latch-code/protocol'
+import {
+  SIMULATOR_STREAM,
+  type SimulatorGestureHint,
+  type SimulatorInputEvent,
+  type SimulatorInputOwner,
+  type SimulatorLiveDescription,
+} from '@latch-code/protocol'
 import {
   LiveReader,
   chooseCodec,
@@ -41,13 +47,17 @@ export interface DeviceScreenProps {
   onOwner: (owner: SimulatorInputOwner | undefined) => void
   /** A touch, in device points; absent while input is off. */
   onInput?: ((event: SimulatorInputEvent, written: () => void) => void) | undefined
+  /** Latest Agent tap or swipe on this device, drawn briefly over the live screen. */
+  agentGesture?: { nonce: number; gesture: SimulatorGestureHint } | undefined
 }
 
 /** How long a wheel gesture's finger stays down after the last wheel event. */
 const WHEEL_LIFT_MS = 150
 const TOUCH_MARK_MS = 300
+const AGENT_TAP_MS = 850
+const AGENT_SWIPE_MS = 950
 /** How long an H.264 stream stays quiet before the decoder is flushed to show its last frame. */
-const QUIET_MS = 150
+const QUIET_MS = 50
 /** Reconnects after a stream ends that was not the device's doing, before falling back to screenshots. */
 const RECONNECTS = 3
 
@@ -56,10 +66,14 @@ const RECONNECTS = 3
  * `createImageBitmap`, drawn upright on a canvas. A pointer on it is a finger: press, hold, drag; the wheel scrolls
  * with a short drag. Nothing here is kept: frames go straight to the canvas.
  */
-export function DeviceScreen({ udid, name, zoom, box, pixelRatio, onState, onOwner, onInput }: DeviceScreenProps) {
+export function DeviceScreen({ udid, name, zoom, box, pixelRatio, onState, onOwner, onInput, agentGesture }: DeviceScreenProps) {
   const canvas = useRef<HTMLCanvasElement>(null)
   const touchMark = useRef<HTMLSpanElement>(null)
   const hideMark = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const [agentVisual, setAgentVisual] = useState<
+    | { kind: 'tap'; nonce: number; x: number; y: number; hold: boolean }
+    | { kind: 'swipe'; nonce: number; x1: number; y1: number; x2: number; y2: number; width: number; height: number }
+  >()
   const currentShape = useRef<SimulatorLiveDescription | undefined>(undefined)
   const down = useRef<number | undefined>(undefined)
   const last = useRef({ x: 0, y: 0 })
@@ -88,7 +102,55 @@ export function DeviceScreen({ udid, name, zoom, box, pixelRatio, onState, onOwn
   }
   useLayoutEffect(() => {
     clearMark()
+    setAgentVisual(undefined)
   }, [box.width, box.height, zoom, onInput !== undefined])
+
+  // Visualise Agent tap / swipe coordinates on the live screen so the person sees exactly where the Agent acted.
+  useEffect(() => {
+    if (!agentGesture) return
+    const shape = currentShape.current ?? description
+    const element = canvas.current
+    const stage = element?.parentElement
+    if (!shape || !element || !stage) return
+    const upright = uprightSize(shape)
+    const boxRect = contentBox(element)
+    const stageRect = stage.getBoundingClientRect()
+    const toStage = (point: { x: number; y: number }) => {
+      const mapped = deviceToPointer(point, boxRect, upright.points, upright.pixels)
+      if (!mapped) return undefined
+      return {
+        x: mapped.x - stageRect.left - stage.clientLeft + stage.scrollLeft,
+        y: mapped.y - stageRect.top - stage.clientTop + stage.scrollTop,
+      }
+    }
+    const { gesture, nonce } = agentGesture
+    let duration = AGENT_TAP_MS
+    if (gesture.kind === 'tap') {
+      const at = toStage({ x: gesture.x, y: gesture.y })
+      if (!at) return
+      duration = Math.max(AGENT_TAP_MS, (gesture.holdMs ?? 0) + 450)
+      setAgentVisual({ kind: 'tap', nonce, x: at.x, y: at.y, hold: (gesture.holdMs ?? 0) > 500 })
+    } else {
+      const from = toStage({ x: gesture.fromX, y: gesture.fromY })
+      const to = toStage({ x: gesture.toX, y: gesture.toY })
+      if (!from || !to) return
+      duration = Math.max(AGENT_SWIPE_MS, (gesture.durationMs ?? 300) + 550)
+      setAgentVisual({
+        kind: 'swipe',
+        nonce,
+        x1: from.x,
+        y1: from.y,
+        x2: to.x,
+        y2: to.y,
+        width: Math.max(stage.scrollWidth, stage.clientWidth),
+        height: Math.max(stage.scrollHeight, stage.clientHeight),
+      })
+    }
+    const timer = setTimeout(() => {
+      setAgentVisual(current => (current?.nonce === nonce ? undefined : current))
+    }, duration)
+    return () => clearTimeout(timer)
+  }, [agentGesture, description])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -307,7 +369,7 @@ export function DeviceScreen({ udid, name, zoom, box, pixelRatio, onState, onOwn
           stateRef.current('unavailable', { reason: COPY.disconnected })
           return
         }
-        await new Promise(resolve => setTimeout(resolve, 500))
+        await new Promise(resolve => setTimeout(resolve, 150))
         if (controller.signal.aborted) return
       }
     })()
@@ -464,6 +526,23 @@ export function DeviceScreen({ udid, name, zoom, box, pixelRatio, onState, onOwn
         onContextMenu={event => event.preventDefault()}
       />
       <span ref={touchMark} className="sim-touch-mark" hidden inert aria-hidden="true" />
+      {agentVisual?.kind === 'tap' && (
+        <span
+          key={agentVisual.nonce}
+          className="sim-agent-tap"
+          data-hold={agentVisual.hold ? '' : undefined}
+          style={{ left: agentVisual.x, top: agentVisual.y }}
+          inert
+          aria-hidden="true"
+        />
+      )}
+      {agentVisual?.kind === 'swipe' && (
+        <svg key={agentVisual.nonce} className="sim-agent-swipe" width={agentVisual.width} height={agentVisual.height} aria-hidden="true">
+          <line x1={agentVisual.x1} y1={agentVisual.y1} x2={agentVisual.x2} y2={agentVisual.y2} className="sim-agent-swipe-line" />
+          <circle cx={agentVisual.x1} cy={agentVisual.y1} r={4} className="sim-agent-swipe-start" />
+          <circle cx={agentVisual.x2} cy={agentVisual.y2} r={5} className="sim-agent-swipe-end" />
+        </svg>
+      )}
     </>
   )
 }

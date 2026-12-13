@@ -286,6 +286,28 @@
   min-height: 0;
 }
 
+:where(:root[data-motion='reduce']) .phone-review {
+  animation: fade-in var(--m-micro) var(--e-micro);
+}
+:where(:root[data-motion='reduce']) .phone-review[data-leaving] {
+  animation: page-fade-out calc(var(--m-micro) * 0.7) var(--e-exit) forwards;
+}
+:where(:root[data-motion='reduce']) .phone-review-level {
+  transition:
+    opacity var(--m-micro) var(--e-micro),
+    visibility 0s linear var(--m-micro);
+}
+@starting-style {
+  :where(:root[data-motion='reduce']) .phone-review-level + .phone-review-level {
+    transform: none;
+    opacity: 0;
+  }
+}
+:where(:root[data-motion='reduce']) .phone-review-level[data-state='under'],
+:where(:root[data-motion='reduce']) .phone-review-level[data-state='leaving'] {
+  transform: none;
+  opacity: 0;
+}
 @media (prefers-reduced-motion: reduce) {
   .phone-review {
     animation: fade-in var(--m-micro) var(--e-micro);

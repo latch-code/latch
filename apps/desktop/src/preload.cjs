@@ -12,10 +12,28 @@ const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/
 const FOLDER_LIMIT = 8
 // A click can reopen the window: its message then arrives before the page has subscribed, and waits for the first subscriber.
 let earlySession
-const holdEarlySession = (_event, sessionId) => {
-  if (typeof sessionId === 'string' && SESSION_ID.test(sessionId)) earlySession = sessionId
+const holdEarlySession = (_event, sessionId, targetId) => {
+  if (typeof sessionId === 'string' && SESSION_ID.test(sessionId)) {
+    earlySession = {
+      sessionId,
+      targetId: typeof targetId === 'string' && SESSION_ID.test(targetId) ? targetId : undefined,
+    }
+  }
 }
 ipcRenderer.on('latch:notifications:open', holdEarlySession)
+// The same for a remote delegation's notification, which opens its 待办 (an item ID, and the event to mark read).
+const WORK_ITEM_ID = /^itm_[A-Za-z0-9_-]{22}$/
+const REMOTE_WORK_EVENT_ID = /^rw[adf]:[A-Za-z0-9._:-]{1,300}$/
+const workItemOpen = (itemId, eventId) =>
+  typeof itemId === 'string' && WORK_ITEM_ID.test(itemId)
+    ? { itemId, eventId: typeof eventId === 'string' && REMOTE_WORK_EVENT_ID.test(eventId) ? eventId : undefined }
+    : undefined
+let earlyWorkItem
+const holdEarlyWorkItem = (_event, itemId, eventId) => {
+  const opened = workItemOpen(itemId, eventId)
+  if (opened) earlyWorkItem = opened
+}
+ipcRenderer.on('latch:notifications:open-item', holdEarlyWorkItem)
 let earlyRemoteSession
 const holdEarlyRemoteSession = (_event, sessionId, messageId) => {
   if (typeof sessionId === 'string' && SESSION_ID.test(sessionId))
@@ -34,23 +52,50 @@ ipcRenderer.on('latch:computers:start-here', holdEarlyStart)
 const INVALID = Object.freeze({ status: 'failed', code: 'invalid' })
 const CANCELED = Object.freeze({ status: 'canceled' })
 const NOTIFICATION_CONSENT = new Set(['unasked', 'accepted', 'declined'])
+const NOTIFICATION_REQUIRED_BOOLS = ['completion', 'approval', 'title', 'supported']
+const NOTIFICATION_OPTIONAL_BOOLS = ['failure', 'sound']
+const NOTIFICATION_ALLOWED_KEYS = new Set([...NOTIFICATION_REQUIRED_BOOLS, ...NOTIFICATION_OPTIONAL_BOOLS, 'consent'])
 function notificationState(value) {
-  const bools = ['completion', 'approval', 'title', 'supported']
   if (
     !value
     || typeof value !== 'object'
-    || !Object.keys(value).every(key => bools.includes(key) || key === 'consent')
-    || !bools.every(key => Object.hasOwn(value, key) && typeof value[key] === 'boolean')
+    || Array.isArray(value)
+    || !Object.keys(value).every(key => NOTIFICATION_ALLOWED_KEYS.has(key))
+    || !NOTIFICATION_REQUIRED_BOOLS.every(key => Object.hasOwn(value, key) && typeof value[key] === 'boolean')
+    || !NOTIFICATION_OPTIONAL_BOOLS.every(key => !Object.hasOwn(value, key) || typeof value[key] === 'boolean')
     || (Object.hasOwn(value, 'consent') && !NOTIFICATION_CONSENT.has(value.consent))
   )
     return undefined
   return {
     completion: value.completion,
+    ...(Object.hasOwn(value, 'failure') ? { failure: value.failure } : {}),
     approval: value.approval,
     title: value.title,
+    ...(Object.hasOwn(value, 'sound') ? { sound: value.sound } : {}),
     supported: value.supported,
     ...(Object.hasOwn(value, 'consent') ? { consent: value.consent } : {}),
   }
+}
+const NOTIFICATION_SET_REQUIRED = ['completion', 'approval', 'title']
+const NOTIFICATION_SET_ALLOWED = new Set([...NOTIFICATION_SET_REQUIRED, ...NOTIFICATION_OPTIONAL_BOOLS])
+function notificationPreferenceInput(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const keys = Object.keys(value)
+  if (!keys.every(key => NOTIFICATION_SET_ALLOWED.has(key) && typeof value[key] === 'boolean')) return undefined
+  if (!NOTIFICATION_SET_REQUIRED.every(key => Object.hasOwn(value, key) && typeof value[key] === 'boolean')) return undefined
+  return {
+    completion: value.completion,
+    ...(Object.hasOwn(value, 'failure') ? { failure: value.failure } : {}),
+    approval: value.approval,
+    title: value.title,
+    ...(Object.hasOwn(value, 'sound') ? { sound: value.sound } : {}),
+  }
+}
+
+function onboardingState(value) {
+  return value !== null && typeof value === 'object' && Object.keys(value).length === 1 && typeof value.done === 'boolean'
+    ? { done: value.done }
+    : undefined
 }
 
 // `updates`: main's updater (updater.cjs). Only this checked view crosses: states, versions, counts, notes and codes,
@@ -249,6 +294,16 @@ const browserPoint = point =>
   && browserNumber(point.y, 0, 100_000)
     ? { x: point.x, y: point.y }
     : undefined
+/** Optional ancestor step for `annotate` (0..16), validated strictly on both preload and main sides. */
+const browserAnnotateOptions = options => {
+  if (options === undefined) return {}
+  if (!options || typeof options !== 'object' || Array.isArray(options)) return undefined
+  const keys = Object.keys(options)
+  if (keys.length === 0) return {}
+  if (keys.length !== 1 || keys[0] !== 'ancestorStep') return undefined
+  const step = options.ancestorStep
+  return Number.isInteger(step) && step >= 0 && step <= 16 ? { ancestorStep: step } : undefined
+}
 const browserCount = value => Number.isSafeInteger(value) && value >= 0 && value <= 100_000
 const browserAddress = url => (typeof url === 'string' && url.length > 0 && url.length <= 2048 ? url : undefined)
 const browserGo = action => tabId => {
@@ -276,9 +331,12 @@ function browserState(value) {
     return undefined
   if (!BROWSER_SCHEMES.has(colorScheme)) return undefined
   if (!logs || typeof logs !== 'object' || ![logs.errors, logs.warnings, logs.failed].every(browserCount)) return undefined
-  const { opener = 'person', control = null, activity = null } = value
+  const { opener = 'person', control = null, activity = null, externalOrigin, agentAllowed } = value
   if (!['agent', 'person'].includes(opener) || ![null, 'agent', 'person'].includes(control)) return undefined
   if (activity !== null && (typeof activity !== 'string' || activity.length > 200)) return undefined
+  if (externalOrigin !== undefined && externalOrigin !== null && (typeof externalOrigin !== 'string' || externalOrigin.length > 512))
+    return undefined
+  if (agentAllowed !== undefined && typeof agentAllowed !== 'boolean') return undefined
   return {
     url,
     title,
@@ -294,12 +352,21 @@ function browserState(value) {
     opener,
     control,
     activity,
+    ...(externalOrigin !== undefined ? { externalOrigin } : {}),
+    ...(agentAllowed !== undefined ? { agentAllowed } : {}),
   }
 }
 
-/** A tab's state, a notice (with the permission or the reason it names) or its end; anything else is dropped. */
+/** A tab's state, a notice (with the permission or the reason it names), panel reveal, or its end; anything else is dropped. */
 function browserEvent(value) {
-  if (!value || typeof value !== 'object' || typeof value.tabId !== 'string' || !BROWSER_TAB.test(value.tabId)) return undefined
+  if (!value || typeof value !== 'object') return undefined
+  if (value.type === 'reveal-panel') {
+    const sessionId = browserSession(value.sessionId)
+    const tabId = value.tabId === undefined ? undefined : browserTab(value.tabId)?.tabId
+    if (!sessionId || (value.tabId !== undefined && !tabId)) return undefined
+    return { type: 'reveal-panel', sessionId, ...(tabId ? { tabId } : {}) }
+  }
+  if (typeof value.tabId !== 'string' || !BROWSER_TAB.test(value.tabId)) return undefined
   const tabId = value.tabId
   if (value.type === 'closed' || value.type === 'hidden' || value.type === 'reveal') return { type: value.type, tabId }
   if (value.type === 'state') {
@@ -359,7 +426,44 @@ const COMPUTER_STATES = new Set([
   'outdated',
 ])
 const HOST_STATE_REASONS = new Set(['restart', 'update', 'sleep', 'shutdown'])
-const ADD_STAGES = new Set(['checking', 'waiting'])
+const ADD_STAGES = new Set(['ssh', 'checking', 'waiting'])
+const SSH_PROMPT_ID = /^ask_[1-9][0-9]{0,5}$/
+const SSH_KEY_FINGERPRINT = /^(?:[A-Z0-9-]+ )?(?:SHA256:[A-Za-z0-9+/=]{20,64}|(?:MD5:)?[0-9a-fA-F]{2}(?::[0-9a-fA-F]{2}){15})$/
+const SSH_AUTH_KINDS = new Set(['password', 'passphrase', 'otp'])
+function sshPromptView(value) {
+  if (!value || typeof value !== 'object' || typeof value.id !== 'string' || !SSH_PROMPT_ID.test(value.id)) return undefined
+  if (value.kind === 'host-key') {
+    if (typeof value.keyFingerprint !== 'string' || !SSH_KEY_FINGERPRINT.test(value.keyFingerprint)) return undefined
+    return { id: value.id, kind: 'host-key', keyFingerprint: value.keyFingerprint }
+  }
+  if (!SSH_AUTH_KINDS.has(value.kind)) return undefined
+  if (value.retry !== undefined && typeof value.retry !== 'boolean') return undefined
+  if (value.canBootstrapKey !== undefined && typeof value.canBootstrapKey !== 'boolean') return undefined
+  return {
+    id: value.id,
+    kind: value.kind,
+    ...(value.retry === true ? { retry: true } : {}),
+    ...(value.canBootstrapKey === true ? { canBootstrapKey: true } : {}),
+  }
+}
+/** An SSH alias as main offers it (ALIAS in ssh-computers.cjs), and the user and host name shown under it. */
+const SSH_ALIAS = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
+const SSH_HOST_NAME = /^[A-Za-z0-9._:-]{1,253}$/
+const SSH_USER = /^[A-Za-z0-9._][A-Za-z0-9._-]{0,63}$/
+const SSH_TARGET = /^(?:[A-Za-z0-9._][A-Za-z0-9._-]{0,63}@)?(?:\[[0-9a-fA-F:]+\]|[A-Za-z0-9][A-Za-z0-9._-]{0,252})(?::[1-9][0-9]{0,4})?$/
+function sshTargetText(value) {
+  if (!shortText(value, 256) || value.startsWith('-') || !SSH_TARGET.test(value)) return false
+  const bracketClose = value.lastIndexOf(']')
+  const colon = value.lastIndexOf(':')
+  if (colon > 0 && (bracketClose < 0 || colon > bracketClose)) {
+    const portText = value.slice(colon + 1)
+    if (!/^\d{1,5}$/.test(portText)) return false
+    const port = Number(portText)
+    if (port < 1 || port > 65535) return false
+  }
+  return true
+}
+const SSH_HOST_LIMIT = 64
 const FINGERPRINT = /^[A-Z2-7]{4}(?: [A-Z2-7]{4}){4}$/
 const ATTENTION_KINDS = new Set(['approval', 'question', 'stuck'])
 const ATTENTION_LIMIT = 50
@@ -417,6 +521,10 @@ function computerItem(value) {
     if (!httpsOriginText(value.origin)) return undefined
     item.origin = value.origin
   }
+  if (value.sshTarget !== undefined) {
+    if (!sshTargetText(value.sshTarget)) return undefined
+    item.sshTarget = value.sshTarget
+  }
   // What waits there comes from that computer's Host: anything malformed drops it for that computer alone, never the list.
   const waiting =
     !value.local && Array.isArray(value.waiting) && value.waiting.length <= ATTENTION_LIMIT
@@ -440,6 +548,7 @@ function computersView(value, full) {
   // Another computer's page never holds what waits elsewhere, whatever arrives.
   if (!full)
     for (const item of computers) {
+      delete item.sshTarget
       delete item.waiting
       delete item.running
       delete item.sessions
@@ -456,13 +565,47 @@ function computersView(value, full) {
       adding
       && typeof adding === 'object'
       && ADD_STAGES.has(adding.stage)
-      && httpsOriginText(adding.origin)
+      && (adding.alias === undefined || (typeof adding.alias === 'string' && SSH_ALIAS.test(adding.alias)))
+      && (adding.sshTarget === undefined || sshTargetText(adding.sshTarget))
+      // Over SSH there is no address while ssh runs; afterwards there is an HTTPS address or an SSH target.
+      && (adding.stage === 'ssh'
+        ? adding.origin === undefined && (adding.alias !== undefined || adding.sshTarget !== undefined)
+        : adding.origin !== undefined
+          ? httpsOriginText(adding.origin)
+          : adding.alias !== undefined || adding.sshTarget !== undefined)
       && (adding.fingerprint === undefined || (typeof adding.fingerprint === 'string' && FINGERPRINT.test(adding.fingerprint)))
-    )
-      view.adding = { stage: adding.stage, origin: adding.origin, ...(adding.fingerprint ? { fingerprint: adding.fingerprint } : {}) }
-    else return undefined
+      && (adding.prompt === undefined || (adding.stage === 'ssh' && sshPromptView(adding.prompt) !== undefined))
+    ) {
+      const prompt = adding.prompt !== undefined ? sshPromptView(adding.prompt) : undefined
+      view.adding = {
+        stage: adding.stage,
+        ...(adding.origin ? { origin: adding.origin } : {}),
+        ...(adding.alias ? { alias: adding.alias } : {}),
+        ...(adding.sshTarget ? { sshTarget: adding.sshTarget } : {}),
+        ...(adding.fingerprint ? { fingerprint: adding.fingerprint } : {}),
+        ...(prompt ? { prompt } : {}),
+      }
+    } else return undefined
   }
   return view
+}
+/** main's SSH aliases, each an alias, maybe a user and a host name, and whether it looks like a code host (hidden); anything else makes the list empty. */
+function sshHostsView(value) {
+  if (!value || typeof value !== 'object' || !Array.isArray(value.hosts) || value.hosts.length > SSH_HOST_LIMIT) return []
+  const hosts = []
+  for (const item of value.hosts) {
+    if (!item || typeof item !== 'object' || typeof item.alias !== 'string' || !SSH_ALIAS.test(item.alias)) return []
+    if (item.hostName !== undefined && (typeof item.hostName !== 'string' || !SSH_HOST_NAME.test(item.hostName))) return []
+    if (item.user !== undefined && (typeof item.user !== 'string' || !SSH_USER.test(item.user))) return []
+    if (item.hidden !== undefined && item.hidden !== true) return []
+    hosts.push({
+      alias: item.alias,
+      ...(item.user ? { user: item.user } : {}),
+      ...(item.hostName ? { hostName: item.hostName } : {}),
+      ...(item.hidden ? { hidden: true } : {}),
+    })
+  }
+  return hosts
 }
 /** A refusal or an outcome from main, as plain fields. */
 function computerResult(value) {
@@ -591,6 +734,34 @@ function computersApi(full) {
     /** `clipboard`: the link another computer's 复制链接 put there; `file`: a code file chosen in the system's panel. */
     api.add = source => ipcRenderer.invoke('latch:computers:add', source === 'file' ? 'file' : 'clipboard').then(computerResult)
     api.cancelAdd = () => ipcRenderer.invoke('latch:computers:cancel-add').then(computerResult)
+    /** The SSH aliases main read from ~/.ssh/config, resolved with ssh -G: names, users and host names only. */
+    api.sshHosts = () => ipcRenderer.invoke('latch:computers:ssh-hosts').then(sshHostsView)
+    /** Adds that SSH computer (alias or user@host[:port]): main runs ssh, gets a key-bound link and connects via HTTPS or SSH tunnel. */
+    api.addOverSsh = target => {
+      const trimmed = typeof target === 'string' ? target.trim() : ''
+      return sshTargetText(trimmed)
+        ? ipcRenderer.invoke('latch:computers:add-ssh', trimmed).then(computerResult)
+        : Promise.resolve(computerResult({ ok: false, error: 'ssh-target-invalid', message: '' }))
+    }
+    api.answerSshPrompt = (promptId, input) => {
+      if (typeof promptId !== 'string' || !SSH_PROMPT_ID.test(promptId) || !input || typeof input !== 'object') {
+        return Promise.resolve(computerResult(undefined))
+      }
+      const payload = {}
+      if (input.accept !== undefined) {
+        if (typeof input.accept !== 'boolean') return Promise.resolve(computerResult(undefined))
+        payload.accept = input.accept
+      }
+      if (input.secret !== undefined) {
+        if (typeof input.secret !== 'string' || input.secret.length > 1024) return Promise.resolve(computerResult(undefined))
+        payload.secret = input.secret
+      }
+      if (input.installKey !== undefined) {
+        if (typeof input.installKey !== 'boolean') return Promise.resolve(computerResult(undefined))
+        payload.installKey = input.installKey
+      }
+      return ipcRenderer.invoke('latch:computers:ssh-prompt', promptId, payload).then(computerResult)
+    }
     /** 信任新证书 of a computer whose certificate changed: main pins it only when that Host proves it serves it. */
     api.trustCertificate = hostId =>
       typeof hostId === 'string' && HOST_ID.test(hostId)
@@ -800,22 +971,31 @@ if (!REMOTE)
         setLoginItem: enabled => ipcRenderer.invoke('latch:lifecycle:login-item', enabled === true),
         setKeepAwake: enabled => ipcRenderer.invoke('latch:lifecycle:keep-awake', enabled === true),
         restartHost: () => ipcRenderer.invoke('latch:lifecycle:restart-host'),
+        showLog: () => ipcRenderer.invoke('latch:lifecycle:show-log'),
         subscribe: callback => {
           const listener = (_event, value) => callback(value)
           ipcRenderer.on('latch:lifecycle:changed', listener)
           return () => ipcRenderer.removeListener('latch:lifecycle:changed', listener)
         },
+        onResume: callback => {
+          if (typeof callback !== 'function') return () => {}
+          const listener = () => callback()
+          ipcRenderer.on('latch:lifecycle:resume', listener)
+          return () => ipcRenderer.removeListener('latch:lifecycle:resume', listener)
+        },
       }),
       notifications: Object.freeze({
         get: () => ipcRenderer.invoke('latch:notifications:get').then(notificationState),
-        set: value =>
-          value
-          && Object.keys(value).length === 3
-          && ['completion', 'approval', 'title'].every(key => Object.hasOwn(value, key) && typeof value[key] === 'boolean')
-            ? ipcRenderer
-                .invoke('latch:notifications:set', { completion: value.completion, approval: value.approval, title: value.title })
-                .then(notificationState)
-            : Promise.resolve(undefined),
+        set: value => {
+          const checked = notificationPreferenceInput(value)
+          return checked ? ipcRenderer.invoke('latch:notifications:set', checked).then(notificationState) : Promise.resolve(undefined)
+        },
+        /** 「发送测试通知」: main shows one with its own fixed words after a real press; true only means it was handed over. */
+        test: () => ipcRenderer.invoke('latch:notifications:test').then(value => value === true),
+        // 「打开系统设置」: macOS's Notifications settings, opened by main after a real press; nothing goes in.
+        ...(process.platform === 'darwin'
+          ? { openSettings: () => ipcRenderer.invoke('latch:notifications:open-settings').then(value => value === true) }
+          : {}),
         subscribeState: callback => {
           if (typeof callback !== 'function') return () => {}
           const listener = (_event, value) => {
@@ -826,16 +1006,42 @@ if (!REMOTE)
           return () => ipcRenderer.removeListener('latch:notifications:state', listener)
         },
         subscribe: callback => {
-          const listener = (_event, sessionId) => {
-            if (typeof sessionId === 'string' && SESSION_ID.test(sessionId)) callback(sessionId)
+          const listener = (_event, sessionId, targetId) => {
+            if (typeof sessionId === 'string' && SESSION_ID.test(sessionId)) {
+              if (typeof targetId === 'string' && SESSION_ID.test(targetId)) callback(sessionId, targetId)
+              else callback(sessionId)
+            }
           }
           ipcRenderer.removeListener('latch:notifications:open', holdEarlySession)
           ipcRenderer.on('latch:notifications:open', listener)
           const early = earlySession
           earlySession = undefined
-          if (early !== undefined) callback(early)
+          if (early !== undefined) {
+            if (early.targetId) callback(early.sessionId, early.targetId)
+            else callback(early.sessionId)
+          }
           return () => ipcRenderer.removeListener('latch:notifications:open', listener)
         },
+        /** A remote delegation's notification was clicked: its 待办's ID, and the event to mark read. */
+        subscribeWorkItem: callback => {
+          if (typeof callback !== 'function') return () => {}
+          const deliver = opened => (opened.eventId ? callback(opened.itemId, opened.eventId) : callback(opened.itemId))
+          const listener = (_event, itemId, eventId) => {
+            const opened = workItemOpen(itemId, eventId)
+            if (opened) deliver(opened)
+          }
+          ipcRenderer.removeListener('latch:notifications:open-item', holdEarlyWorkItem)
+          ipcRenderer.on('latch:notifications:open-item', listener)
+          const early = earlyWorkItem
+          earlyWorkItem = undefined
+          if (early !== undefined) deliver(early)
+          return () => ipcRenderer.removeListener('latch:notifications:open-item', listener)
+        },
+      }),
+      // Whether this Mac's app showed its first-run flow (onboarding.cjs); main keeps the record, the page only asks.
+      onboarding: Object.freeze({
+        get: () => ipcRenderer.invoke('latch:onboarding:get').then(onboardingState),
+        finish: () => ipcRenderer.invoke('latch:onboarding:finish').then(onboardingState),
       }),
       // This app's own updates (Settings › 关于). Main owns the feed, the files and the install; the page gets the view.
       updates: Object.freeze({
@@ -903,7 +1109,7 @@ if (!REMOTE)
       // The 浏览器 tab. Main lays each tab's page over the panel rectangle the page sends and keeps every way a guest page
       // could reach the shell or the Host shut.
       browser: Object.freeze({
-        protocolVersion: 3,
+        protocolVersion: 4,
         /**
          * A new tab of a session, in its project's own partition, empty or at an address as typed in the address field.
          */
@@ -941,11 +1147,12 @@ if (!REMOTE)
         },
         focus: tabId => browserCall('latch:browser:focus', browserTab(tabId)),
         capture: tabId => browserCall('latch:browser:capture', browserTab(tabId)),
-        /** 标注: the element at a point of the tab, in CSS pixels of the page from the tab's top-left corner. */
-        annotate: (tabId, point) => {
+        /** 标注: the element at a point of the tab (optionally stepped up `ancestorStep` parents). */
+        annotate: (tabId, point, options) => {
           const tab = browserTab(tabId)
           const at = browserPoint(point)
-          return browserCall('latch:browser:annotate', tab && at ? { tabId: tab.tabId, point: at } : undefined)
+          const extra = browserAnnotateOptions(options)
+          return browserCall('latch:browser:annotate', tab && at && extra ? { tabId: tab.tabId, point: at, ...extra } : undefined)
         },
         /** 选取元素 over the frozen frame: the tag and box of the element at a point, nothing else. */
         hitTest: (tabId, point) => {

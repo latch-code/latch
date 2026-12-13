@@ -58,7 +58,13 @@ async function fixture() {
         audit: { append: vi.fn(async () => undefined as never) },
         now: () => f.clock,
         timeZone: () => 'UTC',
-        plan: (): AutomationPlan => ({ basis: '1'.repeat(64), persistent: true, harnessId: 'standard', mode: 'agent' }),
+        plan: (config): AutomationPlan => ({
+          owner: config.customAgentId ?? 'agt_00000000-0000-4000-8000-000000000001',
+          basis: '1'.repeat(64),
+          persistent: true,
+          harnessId: 'standard',
+          mode: 'agent',
+        }),
         authorize: () => {},
         start: f.start,
         detail: async id => detailOf(id, { runOutcome: f.outcome }),
@@ -187,7 +193,7 @@ describe('result cards', () => {
   test('a new topic keeps the waiting cards, and a deleted session takes its content or its cards along', async () => {
     const { f, service } = await fixture()
     f.content.mockResolvedValue({ reply: '结果', files: [{ root: 'default', path: 'a.md', change: 'created' }] })
-    const general = (await service.create(definition({ customAgentId: undefined, name: '通用的' }), actor)).value
+    const general = (await service.create(definition({ customAgentId: 'general', name: '通用的' }), actor)).value
     await service.runNow(general.id, { requestId: randomUUID() }, actor)
     await service.tick()
     const [card] = service.results()
@@ -256,7 +262,7 @@ describe('deleted sessions and many cards', () => {
     // Late in the day, so no scheduled time comes while the clock moves on.
     const late = { schedule: { kind: 'daily' as const, time: '23:00' } }
     const mine = (await service.create(definition(late), actor)).value
-    const other = (await service.create(definition({ ...late, customAgentId: undefined, name: '通用的' }), actor)).value
+    const other = (await service.create(definition({ ...late, customAgentId: 'general', name: '通用的' }), actor)).value
     await service.runNow(other.id, { requestId: randomUUID() }, actor)
     await service.tick()
     for (let index = 0; index < 66; index++) {
@@ -275,9 +281,13 @@ describe('deleted sessions and many cards', () => {
     await service.tick()
     f.clock += 60_000
     const moved = (
-      await service.patch(value.id, { requestId: randomUUID(), baseRevision: service.get(value.id).revision, customAgentId: null }, actor)
+      await service.patch(
+        value.id,
+        { requestId: randomUUID(), baseRevision: service.get(value.id).revision, customAgentId: 'general' },
+        actor,
+      )
     ).value
-    expect(moved.customAgentId).toBeUndefined()
+    expect(moved.customAgentId).toBe('general')
     expect(service.runsOf('general')).toEqual([{ automation: expect.objectContaining({ id: value.id }), runs: [] }])
     expect(service.runsOf(AGENT)).toEqual([])
   })

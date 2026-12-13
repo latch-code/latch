@@ -288,7 +288,7 @@
     --ansi-cyan: #0f6e78;
     --ansi-grey: var(--faint);
     /* 我的 Agent's avatars: one muted hue per face, for its lines; the plate mixes 13% of it into the surface.
-     * neutral is 通用's grey. No red, orange, yellow, bright green or bright blue: those already mean something. */
+     * neutral is the grey of a face not known. No red, orange, yellow, bright green or bright blue: those already mean something. */
     --agent-neutral: #6b6b74;
     --agent-ink: #3d4049;
     --agent-slate: #5f7389;
