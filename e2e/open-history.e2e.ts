@@ -4,11 +4,12 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { TaskDetail } from '@latch-code/protocol'
 import { browserLaunchOptions, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
+import { openSession } from './helpers/layout.ts'
 
 interface HistoryFrame {
   turns: number
   opacity: number
-  /** Last prompt's top; the reader sees it at the bottom when the history fills the pane. */
+  /** The watched prompt's top in the viewport. */
   top: number
   /** Space above the first prompt that could be occupied by the preceding page. */
   gap: number
@@ -21,8 +22,10 @@ declare global {
   }
 }
 
+const afterPaint = () => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done())))
+
 /** Sample only frames that actually draw the conversation, including any partial page before the previous turns arrive. */
-function watchHistoryFrames(lastPromptId: string) {
+function watchHistoryFrames(promptId: string) {
   window.historyFrames = []
   window.unreadableHistoryFrames = 0
   const channel = new MessageChannel()
@@ -32,23 +35,18 @@ function watchHistoryFrames(lastPromptId: string) {
     const scroller = document.querySelector('main.workspace:not([inert]) .transcript')
     const turns = scroller?.querySelectorAll('.message-user[data-message-id], [data-message-id] .message-user')
     const first = turns?.[0]
-    const last = turns?.[turns.length - 1]
-    if (
-      scroller
-      && turns
-      && first
-      && last?.closest('[data-message-id]')?.getAttribute('data-message-id') === lastPromptId
-      && last.checkVisibility({ opacityProperty: true, visibilityProperty: true })
-    ) {
+    const row = scroller?.querySelector(`[data-message-id="${CSS.escape(promptId)}"]`)
+    const prompt = row?.matches('.message-user') ? row : row?.querySelector('.message-user')
+    if (scroller && turns && first && prompt?.checkVisibility({ opacityProperty: true, visibilityProperty: true })) {
       const pane = scroller.getBoundingClientRect()
-      const box = last.getBoundingClientRect()
+      const box = prompt.getBoundingClientRect()
       // A sibling loading surface can cover rows already mounted for measurement. Only a legible row counts.
       const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
-      if (hit && last.contains(hit)) {
+      if (hit && prompt.contains(hit)) {
         drawn = true
         window.historyFrames.push({
           turns: turns.length,
-          opacity: Number(getComputedStyle(last.closest('.transcript-content')!).opacity),
+          opacity: Number(getComputedStyle(prompt.closest('.transcript-content')!).opacity),
           top: Math.round(box.top),
           gap: Math.round(Math.max(0, first.getBoundingClientRect().top - pane.top)),
         })
@@ -65,6 +63,7 @@ describe('opening a session on a short newest page', () => {
   let browser: Browser
   let sessionId: string
   let otherSessionId: string
+  let firstPromptId: string
   let lastPromptId: string
   const turns = 22
   beforeAll(async () => {
@@ -81,6 +80,7 @@ describe('opening a session on a short newest page', () => {
       await idle()
     }
     const history = await owner.json<TaskDetail>(`tasks/${sessionId}`)
+    firstPromptId = history.messages.find(message => message.role === 'user')!.id
     lastPromptId = history.messages.findLast(message => message.role === 'user')!.id
     otherSessionId = (await ask('tasks', '另一条记录')).sessionId
   })
@@ -89,9 +89,9 @@ describe('opening a session on a short newest page', () => {
     await host?.close()
   })
 
-  async function setup(height: number) {
+  async function setup(height: number, promptId = lastPromptId) {
     const page = await browser.newPage({ viewport: { width: 1280, height }, locale: 'zh-CN', reducedMotion: 'no-preference' })
-    await page.addInitScript(watchHistoryFrames, lastPromptId)
+    await page.addInitScript(watchHistoryFrames, promptId)
     await enrollBrowser(page, host, { name: '短页', scopes: ['admin'] })
     const row = page.locator(`#session-navigation [data-task-id="${sessionId}"]`)
     return {
@@ -117,7 +117,7 @@ describe('opening a session on a short newest page', () => {
       await page.route(
         '**/history?before=*',
         async route => {
-          await page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))))
+          await page.evaluate(afterPaint)
           await route.fallback()
         },
         { times: 1 },
@@ -148,6 +148,58 @@ describe('opening a session on a short newest page', () => {
       expect((await frames()).every(frame => frame.turns === turns)).toBe(true)
       expect(await page.evaluate(() => window.unreadableHistoryFrames)).toBe(0)
     } finally {
+      await page.close()
+    }
+  })
+
+  it('keeps the reader on the first prompt while the new stream refreshes an earlier reply', async () => {
+    const { page, open, frames, filled } = await setup(900, firstPromptId)
+    const { bridge } = host.host
+    const read = bridge.detail.bind(bridge)
+    const details = vi.spyOn(bridge, 'detail')
+    try {
+      await openSession(page, sessionId)
+      const pane = page.locator('main.workspace:not([inert]) .transcript')
+      await pane.hover()
+      await page.mouse.wheel(0, -10_000)
+      await pane.locator(`[data-message-id="${firstPromptId}"]`).waitFor({ state: 'attached' })
+      // The newly prepended page keeps the previous top row in place. Scroll through that page too.
+      await page.mouse.wheel(0, -10_000)
+      await filled()
+      const top = (await frames()).at(-1)!.top
+      await openSession(page, otherSessionId)
+      await page.evaluate(() => void (window.historyFrames.length = 0))
+      const connected = page.waitForResponse(`**/api/events?*sessionId=${sessionId}*`)
+      await open()
+      await connected
+      await filled()
+      await page.evaluate(() => void (window.unreadableHistoryFrames = 0))
+
+      // An update to an old row (e.g. a subagent's output) is absent from the new subscription's first full tail.
+      const text = '早期回复有了新进展'
+      const reply = (await read(sessionId)).messages.find(message => message.role === 'assistant')!
+      const changed = Object.freeze({ ...reply, text })
+      details.mockImplementation(async id => {
+        const detail = await read(id)
+        if (id !== sessionId) return detail
+        return { ...detail, messages: detail.messages.map(row => (row.id === reply.id ? changed : row)) }
+      })
+      let reads = 0
+      await page.route('**/history?before=*', async route => {
+        const response = await route.fetch()
+        reads++
+        // Even a fast local reply must leave time to paint a partially discarded transcript.
+        await page.evaluate(afterPaint)
+        await route.fulfill({ response })
+      })
+      await bridge.updateMeta(sessionId, {}) // Notify the Host without changing anything else on the page.
+      await pane.getByText(text, { exact: true }).waitFor()
+      await page.evaluate(afterPaint)
+      expect(reads).toBe(1)
+      expect(await page.evaluate(() => window.unreadableHistoryFrames)).toBe(0)
+      expect((await frames()).every(frame => frame.turns === turns && Math.abs(frame.top - top) <= 1)).toBe(true)
+    } finally {
+      details.mockRestore()
       await page.close()
     }
   })

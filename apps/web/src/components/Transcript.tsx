@@ -1231,6 +1231,8 @@ interface TranscriptProps {
   /** The open conversation's newest text, drawn here ahead of `detail` while a reply streams (`useHarness`). */
   live?: LiveDetail | undefined
   projection?: TranscriptProjection
+  /** Earlier turns still on screen while their rows are revalidated are not targets for record actions. */
+  refreshingHistory?: boolean
   /** The row to mount before the reading position restores a returning session. */
   getReadingMessageId?: (sessionId: string) => string | null
   /** The known nearest scrollport for ordinary reply Markdown. */
@@ -1502,7 +1504,12 @@ export const Transcript = memo(function Transcript({
     ...(onReveal ? { onView: revealSource } : {}),
   }
   const hasTurnPlan = useMemo(() => projection.turns.some(item => (item.user?.turn?.plan?.length ?? 0) > 0), [projection.turns])
+  const confirmed = useMemo(
+    () => (props.refreshingHistory ? new Set(detail.messages.map(message => message.id)) : null),
+    [props.refreshingHistory, detail.messages],
+  )
   const renderTurn = (turn: Turn, latest: boolean) => {
+    const verified = !confirmed || confirmed.has(turn.key)
     const committed = latest && committedTail ? committedTail : turn
     const synthetic = latest && committed !== turn
     // A resumed run is announced before its prompt is recorded. Its predecessor keeps its settled reply and footer.
@@ -1596,9 +1603,9 @@ export const Transcript = memo(function Transcript({
         {...(turnPlan ? { plan: turnPlan } : {})}
         retry={resend}
         reportedContext={latest ? detail.usageReport?.contextUsed : undefined}
-        onForkFrom={!trailingLive && onFork ? forkFrom : undefined}
-        onCopyUpTo={!trailingLive ? copyUpTo : undefined}
-        {...(onEditFrom ? { onEdit: editFrom } : {})}
+        onForkFrom={verified && !trailingLive && onFork ? forkFrom : undefined}
+        onCopyUpTo={verified && !trailingLive ? copyUpTo : undefined}
+        {...(verified && onEditFrom ? { onEdit: editFrom } : {})}
         {...(onFork ? { onContinue: continueRun } : {})}
         {...(latest && checkUnknown ? { checkUnknown: true } : {})}
         {...(steps ? { onFailureStep: steps } : {})}
@@ -1608,7 +1615,7 @@ export const Transcript = memo(function Transcript({
         changesEnabled={changes?.enabled === true}
         onChangesError={changesError}
         {...(includesContextTool && contextToolMessageId ? { contextToolMessageId } : {})}
-        {...(onHandoff && !trailingLive ? { onHandoff: handoff } : {})}
+        {...(verified && onHandoff && !trailingLive ? { onHandoff: handoff } : {})}
       />
     )
     return (

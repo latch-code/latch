@@ -39,9 +39,8 @@ interface CachedProjection {
 }
 
 /** Both the transcript and its navigation read the same committed turns. */
-export function useTranscriptProjection(detail: TaskDetail | null): TranscriptProjection {
+export function useTranscriptProjection(detail: TaskDetail | null, messages = detail?.messages): TranscriptProjection {
   const sessionId = detail?.summary.id
-  const messages = detail?.messages
   const locale = useLocale()
   const cache = useRef<Map<string, CachedProjection>>(new Map())
   return useMemo(() => {

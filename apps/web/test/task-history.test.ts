@@ -8,6 +8,7 @@ import {
   type TaskStateEvent,
 } from '@latch-code/protocol'
 import { ProjectionGuard } from '../src/core/projection.ts'
+import { bodyOnlyChange } from '../src/core/liveDetail.ts'
 import { TaskStreamProjection } from '../src/core/taskStream.ts'
 import {
   awaitingHistory,
@@ -161,6 +162,35 @@ describe('paged history in the projection', () => {
     guard.prepend(ticket, page(all, 4, 8, 6))
     // The subscription's baseline told 5; a frame at 7 is applied on it, not read after a gap.
     expect(guard.admit(ticket, tail(all, 8, 7, 5), 'stream', [], true)?.history?.start).toBe(4)
+  })
+
+  it('keeps text-only streaming on the transcript path after prepending history', () => {
+    const all = rows(12)
+    const guard = new ProjectionGuard()
+    guard.bind('host')
+    guard.select(SESSION)
+    const ticket = guard.capture()
+    const first = { ...tail(all, 8, 5), liveText: 'a' }
+    guard.admit(ticket, first, 'stream')
+    guard.prepend(ticket, page(all, 4, 8, 5))
+    const before = joinedOf(guard.prepend(ticket, page(all, 0, 4, 5)))
+    let after = before
+    for (let revision = 6; revision < 106; revision++) {
+      const updated = { ...first, liveText: after.liveText + 'b', sync: { instanceId: 'host', revision } }
+      after = guard.admit(ticket, updated, 'stream', [], true)!
+      expect(after.messages).toBe(before.messages)
+      expect(bodyOnlyChange(before, after)).toBe(true)
+    }
+    const changed = { ...all[1]!, text: 'new output' }
+    const correction = guard.admit(
+      ticket,
+      { ...first, liveText: after.liveText, sync: { instanceId: 'host', revision: 106 } },
+      'stream',
+      [{ index: 1, message: changed }],
+      true,
+    )!
+    expect(correction.messages[1]).toBe(changed)
+    expect(bodyOnlyChange(after, correction)).toBe(false)
   })
 
   it('refuses a page that brings a row it already holds, on the first page read and on later ones', () => {

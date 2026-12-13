@@ -174,13 +174,15 @@ function earlierFacts(messages: readonly Message[], end: number, seen: Rewrites 
   )
 }
 
-function describe(messages: readonly Message[], start: number, seen?: Rewrites, observed?: readonly Message[]): TaskHistory {
+function describe(messages: readonly Message[], start: number, seen?: Rewrites): TaskHistory {
   return {
     total: messages.length,
     start,
     hasOlder: start > 0,
     ...(start > 0 ? { cursor: historyCursor(messages, start), previousId: messages[start - 1].id } : {}),
-    earlier: earlierFacts(messages, start, observed === undefined || messages === observed ? seen : undefined),
+    // As on HTTP, the counts come from source rows. A different projection can change the page boundary but
+    // leaves these facts intact, so it can reuse the same checkpoints.
+    earlier: earlierFacts(seen?.rows ?? messages, start, seen),
     ...(seen ? { earlierSince: earlierSince(seen, start) } : {}),
   }
 }
@@ -226,7 +228,7 @@ export function historyTail(detail: TaskDetail, project: (detail: TaskDetail) =>
   const shown = project(from === 0 ? detail : { ...detail, messages: all.slice(from) })
   const { start, messages } = fitted(shown.messages, from, starts, HISTORY_TAIL_BYTES)
   const { sync: _sync, ...rest } = shown
-  return { ...rest, messages: messages as Message[], history: describe(all, start, seen, watch?.messages) }
+  return { ...rest, messages: messages as Message[], history: describe(all, start, seen) }
 }
 
 /** The whole turns ending right before `cursor`'s message, as `project` shows them. */
@@ -245,5 +247,5 @@ export function historyPage(
   // Only the rows this page carries are projected; the rest of the detail is the newest page's concern.
   const shown = project({ summary: detail.summary, messages: all.slice(from, end), approvals: [], liveText: '', cursor: detail.cursor })
   const { start, messages } = fitted(shown.messages, from, starts, HISTORY_PAGE_BYTES)
-  return { sessionId: detail.summary.id, messages: messages as Message[], history: describe(all, start, seen, watch?.messages), sync }
+  return { sessionId: detail.summary.id, messages: messages as Message[], history: describe(all, start, seen), sync }
 }

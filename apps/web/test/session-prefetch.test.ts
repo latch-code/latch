@@ -9,6 +9,7 @@ import { loadOlderHistory, useHistoryLoad } from '../src/core/sessionHistory.ts'
 import { connectEventStream, type EventStreamHandlers } from '../src/core/eventStream.ts'
 import { useHarness } from '../src/core/useHarness.ts'
 import { ROW_REST_MS, useRowPrefetch } from '../src/hooks/useRowPrefetch.ts'
+import { useOlderHistory } from '../src/shell/OlderHistory.tsx'
 
 vi.mock('../src/core/api.ts', async original => ({ ...(await original<typeof import('../src/core/api.ts')>()), api: vi.fn() }))
 vi.mock('../src/core/eventStream.ts', async original => ({
@@ -264,6 +265,118 @@ it('adopts the selected prefetch and lets a newer selection proceed while the pr
     container.remove()
   }
 })
+
+it.each(['updated', 'failed', 'switched', 'revoked', 'following', 'offscreen'] as const)(
+  'keeps revalidated history separate from the live tail: %s',
+  async outcome => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const root = createRoot(document.createElement('div'))
+    const first = { id: 'first', role: 'user' as const, text: 'earlier' }
+    const latest = detail('open')
+    const initial = { ...latest, messages: [first, ...latest.messages] }
+    const tail: TaskDetail = {
+      ...latest,
+      history: {
+        start: 1,
+        total: 2,
+        cursor: 'before',
+        previousId: first.id,
+        hasOlder: true,
+        earlier: emptyHistoryFacts(),
+        earlierSince: 2,
+      },
+      sync: { instanceId: 'host', revision: 2 },
+    }
+    const listing = snapshot()
+    let finish!: (value: unknown) => void
+    let fail!: (cause: Error) => void
+    const page = new Promise<unknown>((resolve, reject) => {
+      finish = resolve
+      fail = reject
+    })
+    let signal: AbortSignal | undefined
+    let requests = 0
+    vi.mocked(api).mockImplementation(async (path, options) => {
+      if (path === 'snapshot') return { ...listing, device: { ...listing.device } }
+      if (path === 'tasks/open/history?before=before') {
+        signal = options?.signal
+        requests++
+        return page
+      }
+      if (path === 'tasks/open?history=tail') return listing.device.dataScope === 'all' ? initial : tail
+      return detail('next')
+    })
+    vi.mocked(connectEventStream).mockImplementation(() => ({
+      open: true,
+      close() {},
+      reconnect() {},
+      repair: () => false,
+      suspend() {},
+      deferReconnect() {},
+    }))
+    let harness!: ReturnType<typeof useHarness>
+    let rows!: string[]
+    const following = outcome === 'following' || outcome === 'offscreen'
+    const reading = {
+      containerRef: { current: null },
+      getReadingMessageId: () => (following ? null : first.id),
+      holdAnchor: (trimming: boolean) => (trimming && following ? (outcome === 'offscreen' ? latest.messages[0]!.id : first.id) : null),
+    }
+    function App() {
+      harness = useHarness(true)
+      const { detail, snapshot } = harness
+      const { refresh } = useOlderHistory(detail, reading, true, snapshot?.device.dataScope ?? '')
+      rows = (refresh?.messages ?? detail?.messages ?? []).map(row => row.text)
+      return null
+    }
+    try {
+      await act(async () => root.render(createElement(App)))
+      await act(async () => harness.select('open'))
+      await act(async () => {
+        harness.adoptDetail(tail)
+      })
+      const next = { ...tail, messages: [{ ...latest.messages[0]!, text: 'new tail' }], sync: { instanceId: 'host', revision: 3 } }
+      await act(async () => {
+        harness.adoptDetail(next)
+      })
+      if (outcome === 'offscreen') {
+        expect(requests).toBe(0)
+        expect(rows).toEqual(['new tail'])
+        return
+      }
+      expect(requests).toBe(1)
+      expect(rows).toEqual(['earlier', 'new tail'])
+      expect(harness.detail?.messages).toEqual(next.messages)
+      if (outcome === 'switched') await act(async () => harness.select('next'))
+      if (outcome === 'revoked') {
+        listing.device.dataScope = 'work'
+        await act(async () => harness.refresh())
+      }
+      if (outcome === 'switched' || outcome === 'revoked') expect(signal?.aborted).toBe(true)
+      await act(async () => {
+        if (outcome === 'failed') fail(new Error('unavailable'))
+        else
+          finish({
+            sessionId: 'open',
+            messages: [{ ...first, text: 'corrected' }],
+            sync: next.sync,
+            history: { start: 0, total: 2, hasOlder: false, earlier: emptyHistoryFacts() },
+          })
+      })
+      expect(rows).toEqual(
+        {
+          updated: ['corrected', 'new tail'],
+          following: ['corrected', 'new tail'],
+          failed: ['new tail'],
+          switched: ['Question next'],
+          revoked: ['Question open'],
+        }[outcome],
+      )
+    } finally {
+      act(() => root.unmount())
+    }
+  },
+)
 
 it.each(['unchanged', 'updated', 'switched'] as const)('holds a stale history cursor through its %s refresh', async outcome => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)

@@ -66,6 +66,7 @@ import { useTopicResults } from '../agents/TopicResults.tsx'
 import { speakerOf } from '../agents/model.ts'
 import { loginSurface } from '../panel/terminal/loginRuns.ts'
 import { useOpenedMark } from '../core/attend.ts'
+import { snapshotAuthority } from '../core/useHarness.ts'
 import { useEditFrom } from '../conversation/EditFrom.tsx'
 import type { SendingMessage as SendingView } from '../core/sendingMessage.ts'
 import { SendingMessage } from '../components/SendingMessage.tsx'
@@ -227,14 +228,20 @@ export function ConversationView({
   const source = shell.itemReturn?.target
   const canMarkOpened = !source || (!source.messageId && !source.userMessageId) || (source.runId && current?.summary.runId === source.runId)
   useOpenedMark(current?.summary, !!canMarkOpened && visible && (access.legacy || access.scopes.has('view')), connection === 'connected')
-  const projection = useTranscriptProjection(current)
   // Only the newest whole turns are read on opening; older ones as the reader nears the top, and all of them to find or print.
-  const preparingHistory = useOlderHistory(current, reading.containerRef, reading.holdAnchor, showTranscript && !starting)
+  const { preparing: preparingHistory, refresh: historyRefresh } = useOlderHistory(
+    current,
+    reading,
+    showTranscript && !starting,
+    snapshotAuthority(snapshot),
+  )
+  const projection = useTranscriptProjection(current, historyRefresh?.messages)
+  const displayedHistory = historyRefresh ? historyRefresh.history : current?.history
   const loadingTranscript = !starting && (preparingHistory || (current === null && !shell.sendingView))
   const printFailed = (text: string) => shell.setToast({ text, tone: 'error' })
   usePrintWholeHistory(current, printFailed)
   const findComplete = useFindWholeHistory(current, findOpen)
-  const olderHeld = holdsOlder(current)
+  const olderHeld = holdsOlder({ history: displayedHistory })
   const handing = catalog?.features?.handoffs === true && current !== null && !current.summary.personal
   // A topic of 我的 Agent is a conversation with the helper: it answers, under its own face and name.
   const { customAgents, generalAgent } = snapshot
@@ -683,7 +690,7 @@ export function ConversationView({
                 key={`rail:${current.summary.id}`}
                 turns={projection.turns}
                 sessionId={current.summary.id}
-                earlierTurns={current.history?.earlier.turns ?? 0}
+                earlierTurns={displayedHistory?.earlier.turns ?? 0}
                 older={olderHeld}
                 liveId={isLive(current) ? liveMessageId(current) : undefined}
                 getReadingMessageId={reading.getReadingMessageId}
@@ -711,7 +718,7 @@ export function ConversationView({
                         <OutputsOpenContext.Provider value={shell.openOutputs}>
                           <TeamPageContext.Provider value={teamPage}>
                             <RoundPageContext.Provider value={roundPage}>
-                              <OlderHistoryRow detail={current} />
+                              {olderHeld && <OlderHistoryRow detail={current} />}
                               {!olderHeld && current.summary.worktree?.unfiltered !== undefined && (
                                 <div className="session-start-note" role="note">
                                   <Hint label={COPY.unfiltered(current.summary.worktree.unfiltered)}>{COPY.unfilteredHint}</Hint>
@@ -741,6 +748,7 @@ export function ConversationView({
                                 <SentCatalogue.Provider value={sentCatalogue}>
                                   <Transcript
                                     detail={current}
+                                    refreshingHistory={historyRefresh !== undefined}
                                     projectSessionContext={projectContext}
                                     live={shell.liveDetail}
                                     observeStream={showTranscript && frozenAt === undefined}

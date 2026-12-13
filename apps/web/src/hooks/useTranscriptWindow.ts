@@ -86,20 +86,23 @@ export function useTranscriptWindow({
   const [printing, setPrinting] = useState(false)
   const active = enabled && !printing && scroller !== undefined
   const count = keys.length
-  // `first`: the key of the span's first turn, so turns of older history put in front move the span with its turns.
+  const keyIndex = useMemo(() => new Map(keys.map((key, index) => [key, index])), [keys])
+  // A refreshed page can drop turns above the reader as well as add them. Keep the same turns mounted before layout.
   const [state, setState] = useState<{ sessionId: string; span: TurnSpan; first: string | undefined } | undefined>(undefined)
   let span = state?.sessionId === sessionId ? state.span : undefined
+  if (active && span && state?.first !== undefined && keys[span.start] !== state.first) {
+    const start = keyIndex.get(state.first)
+    if (start === undefined) span = undefined
+    else {
+      span = { start, end: Math.min(count, start + span.end - span.start) }
+      setState({ sessionId, span, first: state.first })
+    }
+  }
   if (active && !span) {
     const extent = (typeof window === 'undefined' ? 1000 : window.innerHeight) * (1 + WANT_MARGIN)
     const anchor = getReadingMessageId?.(sessionId)
     span = initialSpan(count, index => turnHeights.height(sessionId, keys[index]!), extent, anchor ? indexOf(anchor) : undefined)
     setState({ sessionId, span, first: keys[span.start] })
-  } else if (span && state?.first !== undefined && keys[span.start] !== state.first) {
-    const moved = keys.indexOf(state.first) - span.start
-    if (moved > 0) {
-      span = { start: span.start + moved, end: Math.min(count, span.end + moved) }
-      setState({ sessionId, span, first: state.first })
-    }
   }
 
   const [focusKey, setFocusKey] = useState<string | undefined>(undefined)
@@ -108,7 +111,6 @@ export function useTranscriptWindow({
   const touchedKeys = touched.sessionId === sessionId ? touched.keys : NO_KEYS
   const [selection, setSelection] = useState<TurnSpan | undefined>(undefined)
   const requested = useSyncExternalStore(subscribeRequestedRows, requestedRows, requestedRows)
-  const keyIndex = useMemo(() => new Map(keys.map((key, index) => [key, index])), [keys])
   const kept = useMemo(() => {
     const spans: TurnSpan[] = []
     const focused = focusKey === undefined ? undefined : keyIndex.get(focusKey)

@@ -61,7 +61,7 @@ export class ReadingPositionController {
   private touchHeld = false
   private following = true
   private request: { sessionId: string; messageId?: string } | null = null
-  /** The next content commit prepends rows above the captured reading anchor. */
+  /** The next content commit adds or removes rows above the captured reading anchor. */
   private expectingPrepend = false
 
   constructor(
@@ -696,9 +696,15 @@ export function useReadingPosition({
   )
 
   const jumpToLatest = useCallback(() => controller.jumpToLatest(viewport), [controller, viewport])
-  const holdAnchor = useCallback(() => {
-    if (containerRef.current && contentRef.current) controller.holdAnchor(viewport)
-  }, [controller, viewport])
+  const holdAnchor = useCallback(
+    (trimming: boolean) => {
+      if (!containerRef.current || !contentRef.current) return null
+      controller.holdAnchor(viewport)
+      // Following has no saved anchor. On a refresh, only re-read old pages if they actually reach the screen.
+      return trimming && controller.isFollowing ? (viewport.anchor()?.messageId ?? null) : null
+    },
+    [controller, viewport],
+  )
   const reveal = useCallback(
     (messageId: string, offset?: number, hold?: boolean) => {
       controller.reveal(messageId, viewport, offset, hold)

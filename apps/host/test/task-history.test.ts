@@ -30,7 +30,7 @@ const edit = (id: string, content: string): Message =>
     role: 'tool',
     toolName: 'write_file',
     text: 'saved',
-    tool: { kind: 'edit', title: 'Edit', input: JSON.stringify({ path: 'a.txt', content }), output: 'saved' },
+    tool: { kind: 'edit', title: 'Edit', input: JSON.stringify({ path: 'a.txt', content }), output: 'saved', outputWithoutFiles: '' },
   })
 /** One turn: the person's message, the agent's answer, a file edit and a closing answer. */
 const turn = (index: number, size = 40): Message[] => [
@@ -364,6 +364,10 @@ describe('paged history over HTTP and the event stream', () => {
         },
       })
       const path = `tasks/${encodeURIComponent(sessionId)}`
+      // Even the all-scope projection strips outputWithoutFiles. Alternating HTTP and SSE must not look like an edit.
+      const initial = await device.json<TaskDetail>(`${path}?history=tail`)
+      const since = initial.history!.earlierSince!
+      expect(since).toBeDefined()
       readers.push(await reader(device, `?sessionId=${encodeURIComponent(sessionId)}&history=tail`, 'delta-v2'))
       readers.push(await reader(work, `?sessionId=${encodeURIComponent(sessionId)}&history=tail`))
       readers.push(await reader(device, `?sessionId=${encodeURIComponent(sessionId)}`, 'delta-v2'))
@@ -373,6 +377,7 @@ describe('paged history over HTTP and the event stream', () => {
       steps[1]!.release()
       steps[2]!.release()
       await expect.poll(async () => (await device.json<TaskDetail>(path)).summary.status, { timeout: 10_000 }).toBe('idle')
+      await expect.poll(() => pagedWork.frames.some(frame => frame.type === 'task-state' && Number(frame.revision) > since)).toBe(true)
 
       // No opt-in: exactly the complete detail, as before.
       const full = await device.json<TaskDetail>(path)
@@ -388,7 +393,7 @@ describe('paged history over HTTP and the event stream', () => {
         const response = await who.request(`${path}?history=tail`)
         expect(response.status).toBe(200)
         const tail = (await response.json()) as TaskDetail
-        expect(tail.history).toMatchObject({ total: whole.messages.length, hasOlder: true })
+        expect(tail.history).toMatchObject({ total: whole.messages.length, hasOlder: true, earlierSince: since })
         expect(tail.messages.length).toBeLessThan(60)
         expect(tail.summary).toEqual(whole.summary)
         // Conditional reads keep working, apart from the complete detail's.
@@ -405,8 +410,10 @@ describe('paged history over HTTP and the event stream', () => {
           history = page.history
         }
         expect(pages.toReversed().flat(), label).toEqual(whole.messages)
-        if (label === 'work') expect(JSON.stringify(pages)).not.toMatch(/private-file-bytes/u)
-        else expect(JSON.stringify(pages)).toMatch(/private-file-bytes/u)
+        const json = JSON.stringify(pages)
+        expect(json).not.toContain('outputWithoutFiles')
+        if (label === 'work') expect(json).not.toMatch(/private-file-bytes/u)
+        else expect(json).toMatch(/private-file-bytes/u)
       }
 
       // Bad and stale cursors.
@@ -417,7 +424,7 @@ describe('paged history over HTTP and the event stream', () => {
       // A paged reader's stream: complete states carry the newest page, changes the session's own indexes.
       const states = paged.frames.filter(frame => frame.type === 'task-state') as unknown as TaskStateEvent[]
       for (const state of states) {
-        expect(state.detail.history).toBeDefined()
+        expect(state.detail.history?.earlierSince).toBe(since)
         expect(state.detail.messages.length).toBeLessThan(60)
       }
       const changes = paged.frames.filter(frame => frame.type === 'task-messages').map(frame => taskMessages(frame)!)
@@ -442,13 +449,18 @@ describe('paged history over HTTP and the event stream', () => {
       }
       expect(wire(held)).toEqual(wire(full.messages.slice(start)))
       for (const state of pagedWork.frames.filter(frame => frame.type === 'task-state') as unknown as TaskStateEvent[]) {
-        expect(state.detail.history).toBeDefined()
+        expect(state.detail.history?.earlierSince).toBe(since)
+        expect(state.detail.history!.earlier).toEqual(historyFacts(earlier, state.detail.history!.start))
         expect(JSON.stringify(state)).not.toMatch(/private-file-bytes/u)
       }
       // A reader that did not ask holds everything.
       const completeStates = complete.frames.filter(frame => frame.type === 'task-state') as unknown as TaskStateEvent[]
       expect(completeStates[0]!.detail).not.toHaveProperty('history')
       expect(completeStates[0]!.detail.messages.length).toBeGreaterThan(2000)
+
+      // A real correction under the same message ID still invalidates previously read pages.
+      earlier[1] = freeze({ ...earlier[1]!, text: '更正前一轮提问' })
+      expect((await device.json<TaskDetail>(`${path}?history=tail`)).history?.earlierSince).toBeGreaterThan(since)
 
       // A write that asks for the newest page inline gets it, under the same checks.
       const prompted = await device.request(`${path}/prompt`, {

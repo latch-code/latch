@@ -1,7 +1,17 @@
-import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { holdsOlder, type TaskDetail } from '@latch-code/protocol'
 import { defineCopy } from '../core/i18n.ts'
-import { loadAllHistory, loadOlderHistory, onOlderRows, useHistoryLoad, useWholeHistory } from '../core/sessionHistory.ts'
+import { joinHistoryRows } from '../core/projection.ts'
+import {
+  holdsMessage,
+  loadAllHistory,
+  loadHistoryUntil,
+  loadOlderHistory,
+  onOlderRows,
+  useHistoryLoad,
+  useWholeHistory,
+} from '../core/sessionHistory.ts'
+import type { useReadingPosition } from '../core/useReadingPosition.ts'
 
 const COPY = defineCopy(
   {
@@ -29,40 +39,75 @@ export const OLDER_NEAR = 1.25
 export const OLDER_CHAIN = 3
 
 type Held = Pick<TaskDetail, 'summary' | 'history'>
+type Rows = Pick<TaskDetail, 'messages' | 'history'>
+type Reading = Pick<ReturnType<typeof useReadingPosition>, 'containerRef' | 'holdAnchor' | 'getReadingMessageId'>
+
+/**
+ * Only the transcript and its rail may keep the previously drawn prefix while its replacement is read.
+ * The live tail, permissions, actions and cached details always use the Host's accepted state.
+ */
+function useDisplayedRows(detail: TaskDetail | null, authority: string, failed: boolean, { holdAnchor, getReadingMessageId }: Reading) {
+  const committed = useRef<{ id: string; authority: string; rows: Rows; start: number } | null>(null)
+  const followingTop = useRef<string | null>(null)
+  const id = detail?.summary.id
+  useLayoutEffect(() => {
+    followingTop.current = null
+    if (!id) return
+    return onOlderRows((sessionId, trimming) => {
+      if (sessionId === id) followingTop.current = holdAnchor(trimming)
+    })
+  }, [id, authority, holdAnchor])
+  const history = detail?.history
+  const messages = detail?.messages
+  const start = history?.start ?? 0
+  const refresh = useMemo(() => {
+    const last = committed.current
+    if (!last || last.id !== id || last.authority !== authority || failed || !history?.hasOlder || !messages) return
+    if (start <= (last.rows.history?.start ?? 0) || history.total < (last.rows.history?.total ?? last.rows.messages.length)) return
+    // Read only as far as the reader. At the bottom one page normally fills the pane, then normal scroll-ahead applies.
+    const anchor = getReadingMessageId(id) ?? followingTop.current
+    if (anchor ? holdsMessage({ messages }, anchor) || !holdsMessage(last.rows, anchor) : start < last.start) return
+    const joined = joinHistoryRows(last.rows, { messages, history })
+    if (joined) return { messages: joined, history: last.rows.history, anchor }
+  }, [id, authority, failed, messages, history, start, getReadingMessageId])
+  useLayoutEffect(() => {
+    committed.current = id && detail ? { id, authority, rows: refresh ?? detail, start } : null
+  }, [id, authority, refresh, detail, start])
+  return refresh
+}
 
 /**
  * Reads older whole turns while the reader is near the top of a session that holds only its newest pages
- * (docs/STREAMING.md#分段读取历史). Returns true while the first viewport still needs earlier rows. Once it is full,
+ * (docs/STREAMING.md#分段读取历史). Prepares the first viewport before showing it. Once it is full,
  * at most three more pages are read before the next gesture. A failed read reveals the rows held and offers a retry.
  */
-export function useOlderHistory(
-  detail: Held | null,
-  scroller: RefObject<HTMLElement | null>,
-  holdAnchor: () => void,
-  visible: boolean,
-): boolean {
+export function useOlderHistory(detail: TaskDetail | null, reading: Reading, visible: boolean, authority: string) {
   const sessionId = detail?.summary.id ?? null
   const older = holdsOlder(detail)
   const start = detail?.history?.start
   const load = useHistoryLoad(sessionId)
+  const scroller = reading.containerRef
+  const refresh = useDisplayedRows(detail, authority, load.failed, reading)
+  const refreshing = refresh !== undefined
+  const anchor = refresh?.anchor
   const chain = useRef(0)
   const [presented, setPresented] = useState<string | null>(null)
-  const preparing = visible && older && presented !== sessionId && !load.failed
+  const preparing = visible && older && !refreshing && presented !== sessionId && !load.failed
 
   useLayoutEffect(() => {
     chain.current = 0
     setPresented(null)
   }, [sessionId])
-  useEffect(() => {
-    if (sessionId === null) return
-    return onOlderRows(id => {
-      if (id === sessionId) holdAnchor()
-    })
-  }, [sessionId, holdAnchor])
+
+  useLayoutEffect(() => {
+    if (!visible || !refreshing || sessionId === null || load.loading) return
+    if (anchor) void loadHistoryUntil(sessionId, anchor)
+    else void loadOlderHistory(sessionId)
+  }, [visible, refreshing, sessionId, anchor, start, load.loading])
 
   useLayoutEffect(() => {
     const element = scroller.current
-    if (!visible || !element || sessionId === null) return
+    if (!visible || !element || sessionId === null || refreshing) return
     if (!older) {
       setPresented(sessionId)
       return
@@ -106,8 +151,8 @@ export function useOlderHistory(
       for (const kind of ['wheel', 'touchmove', 'keydown', 'pointerdown'] as const) element.removeEventListener(kind, moved)
       if (frame !== null) cancelAnimationFrame(frame)
     }
-  }, [scroller, sessionId, older, start, load.loading, load.failed, visible])
-  return preparing
+  }, [scroller, sessionId, older, start, load.loading, load.failed, visible, refreshing])
+  return { preparing, refresh }
 }
 
 /**

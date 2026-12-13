@@ -24,6 +24,27 @@ type DetailSource = 'http' | 'stream'
 type ReadDetail = { detail: TaskDetail; source: DetailSource }
 /** A change the stream named for a row before the newest page's start: applied to an older page held, if it matches. */
 export type OutsideUpdate = { index: number; message: Message }
+
+/** The page boundary and row identities must agree even for a temporary display of previously read rows. */
+export function joinHistoryRows(
+  held: Pick<TaskDetail, 'messages' | 'history'>,
+  incoming: Pick<TaskDetail, 'messages' | 'history'>,
+  outside: readonly OutsideUpdate[] = [],
+): Message[] | undefined {
+  const from = held.history?.start ?? 0
+  const { history, messages } = incoming
+  if (!history) return
+  const count = history.start - from
+  if (count <= 0 || count > held.messages.length || held.messages[count - 1]!.id !== history.previousId) return
+  const prefix = held.messages.slice(0, count)
+  for (const { index, message } of outside) {
+    const at = index - from
+    if (at >= 0 && at < count && prefix[at].id === message.id) prefix[at] = message
+  }
+  const joined = prefix.concat(messages)
+  if (new Set(joined.map(message => message.id)).size === joined.length) return joined
+}
+
 export const RECENT_DETAILS = 24
 export const RECENT_DETAIL_BUDGET = 64 * 1024 * 1024
 export const MAX_SINGLE_DETAIL_COST = 32 * 1024 * 1024
@@ -131,7 +152,7 @@ export class ProjectionGuard {
   private sourcePriority = 0
   private displayed: ReadDetail | null = null
   /** The last join of older rows held with a newer page, so a frame that changes only text keeps the same rows. */
-  private joined: { held: readonly Message[]; incoming: readonly Message[]; count: number; messages: Message[] } | null = null
+  private joined: { incoming: readonly Message[]; count: number; messages: Message[] } | null = null
   /** The next paged detail replaces what is held instead of joining it: the older rows may no longer be the session's. */
   private distrust = false
   /**
@@ -375,21 +396,20 @@ export class ProjectionGuard {
       return detail
     }
     const last = this.joined
-    let messages: Message[]
-    if (last && outside.length === 0 && last.held === held.messages && last.incoming === detail.messages && last.count === count)
-      messages = last.messages
-    else {
-      // The newest page names the row before it; anything else means the history changed under what is held.
-      if (held.messages[count - 1]!.id !== history.previousId) return detail
-      const prefix = held.messages.slice(0, count)
-      for (const { index, message } of outside) {
-        const at = index - from
-        if (at >= 0 && at < count && prefix[at].id === message.id) prefix[at] = message
-      }
-      messages = prefix.concat(detail.messages)
-      if (new Set(messages.map(message => message.id)).size !== messages.length) return detail
-    }
-    this.joined = { held: messages, incoming: detail.messages, count, messages }
+    // Text deltas keep both references so bodyOnlyChange can bypass the shell, even after multiple prepends.
+    if (
+      last
+      && outside.length === 0
+      && last.messages === held.messages
+      && last.incoming === detail.messages
+      && last.count === count
+      && held.history?.total === history.total
+      && held.messages[count - 1]!.id === history.previousId
+    )
+      return { ...detail, messages: held.messages, history: held.history }
+    const messages = joinHistoryRows(held, detail, outside)
+    if (!messages) return detail
+    this.joined = { incoming: detail.messages, count, messages }
     const kept = held.history
     return {
       ...detail,
@@ -431,7 +451,8 @@ export class ProjectionGuard {
     this.heldIds = { messages, ids }
     // The count is the shown state's: the page may have been read while newer rows arrived.
     const detail: TaskDetail = { ...held.detail, messages, history: { ...page.history, total: history.total } }
-    this.joined = null
+    const incoming = this.joined?.messages === held.detail.messages ? this.joined.incoming : held.detail.messages
+    this.joined = { incoming, count: messages.length - incoming.length, messages }
     this.displayed = { ...held, detail }
     return detail
   }

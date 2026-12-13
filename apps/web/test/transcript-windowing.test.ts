@@ -363,7 +363,7 @@ describe('jumping to a far row', () => {
 })
 
 describe('revealing a far row with the reading position', () => {
-  it('mounts the saved reading row on the first layout when revisiting a session whose history grew above it', async () => {
+  it('mounts the saved reading row on the first layout after history grows or shrinks above it', async () => {
     const element = document.createElement('div')
     document.body.append(element)
     layOut(element)
@@ -396,6 +396,14 @@ describe('revealing a far row with the reading position', () => {
       await draw({ ...detail, messages: [...older, ...detail.messages], cursor: detail.cursor + older.length })
       expect(isMountedTurn('u32')).toBe(true)
       expect(element.scrollTop).toBe(35 * TURN + 20)
+      // Revalidation reads back to the anchor, leaving older pages out of the refreshed window.
+      await draw({ ...detail, messages: detail.messages.slice(20 * 2), cursor: detail.cursor + 7 })
+      expect(isMountedTurn('u32')).toBe(true)
+      expect(element.scrollTop).toBe(12 * TURN + 20)
+      // Even the old window's first key is gone. The reader's own row is still present.
+      await draw({ ...detail, messages: detail.messages.slice(31 * 2), cursor: detail.cursor + 8 })
+      expect(isMountedTurn('u32')).toBe(true)
+      expect(element.scrollTop).toBe(TURN + 20)
     } finally {
       await close(root, element)
     }

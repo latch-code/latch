@@ -59,16 +59,17 @@ export function setHistoryLoad(next: HistoryLoad): void {
   for (const listener of listeners) listener()
 }
 
-const olderRows = new Set<(sessionId: string) => void>()
-/** Called right before older rows go in above what is shown, while the page still shows what it did. */
-export function onOlderRows(listener: (sessionId: string) => void): () => void {
+type HistoryListener = (sessionId: string, trimming: boolean) => void
+const olderRows = new Set<HistoryListener>()
+/** Called before the history boundary moves, while the previous reading row is still on screen. */
+export function onOlderRows(listener: HistoryListener): () => void {
   olderRows.add(listener)
   return () => {
     olderRows.delete(listener)
   }
 }
-export function announceOlderRows(sessionId: string): void {
-  for (const listener of olderRows) listener(sessionId)
+export function announceOlderRows(sessionId: string, trimming: boolean): void {
+  for (const listener of olderRows) listener(sessionId, trimming)
 }
 
 export const loadOlderHistory = (sessionId: string): Promise<boolean> => loader?.older(sessionId) ?? Promise.resolve(false)

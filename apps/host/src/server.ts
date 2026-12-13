@@ -574,7 +574,7 @@ import { HostLifecycle, hostStateInputSchema, launchIgnoredSchema } from './life
 import { HostComputer, KEEP_AWAKE_HOLD_MS, desktopReportSchema } from './computer.ts'
 import { TrafficMeter, type FrameKind, type StreamMeter } from './traffic.ts'
 import { type TaskDeltaBatch, TaskDeltaCache, TaskDeltaStream } from './task-delta.ts'
-import { historyPage, historyTail } from './task-history.ts'
+import { historyPage, historyTail, type HistoryWatch } from './task-history.ts'
 import { shapeNativeTaskDetail, taskDetailEntity, transcriptResponseEntity, transcriptRow } from './transcript-page.ts'
 import { NATIVE_JSON, nativeJsonFits, nativeJsonGrowth } from './native-json.ts'
 import {
@@ -4330,14 +4330,15 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     }
     const workEvents = new WeakMap<TaskStateEvent, TaskStateEvent>()
     const filesEvents = new WeakMap<TaskStateEvent, TaskStateEvent>()
+    // Even the all-scope event strips Host-only fields. Compare the same source rows as HTTP without retaining
+    // them on the projected events in the replay log.
+    type TaskBroadcast = { delta: TaskDeltaBatch; history: HistoryWatch }
     /** A reader's already-projected complete state cut to its newest page, made once for every paged reader. */
     const tailEvents = new WeakMap<TaskStateEvent, TaskStateEvent>()
-    const tailEventOf = (event: TaskStateEvent, canonical: TaskStateEvent): TaskStateEvent => {
+    const tailEventOf = (event: TaskStateEvent, batch?: TaskBroadcast): TaskStateEvent => {
       let tailed = tailEvents.get(event)
       if (!tailed) {
-        // The Host's own rows (not a reader's projection of them), at the revision they are of, are what a later reader's
-        // earlier rows are checked by.
-        const tail = historyTail(event.detail, detail => detail, { revision: canonical.revision, messages: canonical.detail.messages })
+        const tail = historyTail(event.detail, detail => detail, batch?.history)
         tailed = { ...event, detail: event.detail.sync ? { ...tail, sync: event.detail.sync } : tail }
         tailEvents.set(event, tailed)
       }
@@ -14157,7 +14158,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       if (body && body.open > 0 && --body.open === 0) body.closedAt = now()
     }
 
-    function send(res: ServerResponse, event: ChangeEvent | TaskStateEvent, batch?: TaskDeltaBatch, nativeCursorOverride?: string): void {
+    function send(res: ServerResponse, event: ChangeEvent | TaskStateEvent, batch?: TaskBroadcast, nativeCursorOverride?: string): void {
       const stream = streams.get(res)
       if (!stream || !streamAllowed(stream)) {
         res.end()
@@ -14232,7 +14233,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       }
       if (stream.delta && event.type === 'task-state' && (!stream.nativeOpening || nativeCursor !== undefined)) {
         // Changes are counted against the complete history, so a paged reader's indexes are the session's own.
-        let projected = stream.delta.encode(event, batch)
+        let projected = stream.delta.encode(event, batch?.delta)
         let source = event
         if (stream.nativeOpening && projected.type === 'task-messages') {
           const payload = projectedJson(source, projected)
@@ -14241,7 +14242,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           }
         }
         if (stream.historyTail && projected.type === 'task-state') {
-          source = tailEventOf(event, canonical as TaskStateEvent)
+          source = tailEventOf(event, batch)
           projected = { ...source, ...(projected.stream ? { stream: projected.stream } : {}) }
         }
         // The stamp belongs only to this reader; neither the shared WeakMap nor native replay may retain it.
@@ -14250,7 +14251,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         stream.lastSentRevision = event.revision
         return
       }
-      if (stream.historyTail && event.type === 'task-state') event = tailEventOf(event, canonical as TaskStateEvent)
+      if (stream.historyTail && event.type === 'task-state') event = tailEventOf(event, batch)
       let frame = frames.get(event)
       if (stream.nativeOpening) {
         // An unretained checkpoint cannot become an acknowledged per-reader baseline.
@@ -14593,7 +14594,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             windowedByScope.set(key, wrapped)
             return wrapped ?? undefined
           }
-          const batch: TaskDeltaBatch = new Map()
+          const batch: TaskBroadcast = { delta: new Map(), history: { revision: globalRevision, messages: source.messages } }
           const tickAt = now()
           for (const [res, stream] of streams) {
             if (stream.sessionId === sessionId) {

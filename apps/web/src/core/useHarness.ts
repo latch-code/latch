@@ -170,6 +170,13 @@ export function useHarness(startAtHome = false) {
   /** An accepted HTTP listing; the selected slice can add rows to the published snapshot. */
   const listedTaskIds = useRef<ReadonlySet<string> | null>(null)
   const latestDetail = useRef(EMPTY_DETAIL)
+  /** The one read of older history under way, for the session it was asked for. */
+  const olderRead = useRef<{ ticket: ProjectionTicket; controller: AbortController; promise: Promise<boolean> } | null>(null)
+  const cancelOlderRead = useCallback((sessionId: string | null) => {
+    olderRead.current?.controller.abort()
+    olderRead.current = null
+    setHistoryLoad({ sessionId, loading: false, failed: false })
+  }, [])
   const restoredDevice = useRef<string | null>(null)
   const skipInitialSelection = useRef(startAtHome)
   const alive = useRef(true)
@@ -236,17 +243,19 @@ export function useHarness(startAtHome = false) {
   }, [])
   const publishDetail = useCallback(
     (next: TaskDetail | null, cached = false) => {
+      if (!next) cancelOlderRead(guard.current.sessionId)
       const previous = latestDetail.current.detail
-      // Older rows go in above what is shown, however they came (a page read, or a frame of the stream that joins on
-      // rows read but not yet shown): the transcript keeps the row read in place.
-      if (next && previous?.summary.id === next.summary.id && (next.history?.start ?? 0) < (previous.history?.start ?? 0))
-        announceOlderRows(next.summary.id)
+      // Rows can be added above the reader or trimmed by a refresh. Capture the visible row before either commit.
+      if (next && previous?.summary.id === next.summary.id) {
+        const change = (next.history?.start ?? 0) - (previous.history?.start ?? 0)
+        if (change !== 0) announceOlderRows(next.summary.id, change > 0)
+      }
       latestDetail.current = next === null ? EMPTY_DETAIL : { detail: next, cached }
       // Quietly: the transcript takes it with the root's render, never before it, so it cannot show a body with a stale history.
       liveDetail.set(next, false)
       drawRoot()
     },
-    [liveDetail, drawRoot],
+    [liveDetail, drawRoot, cancelOlderRead],
   )
   const publishSnapshot = useCallback((next: AppSnapshot | null, resync: boolean) => {
     const shared = next === null ? null : shareSnapshot(latestSnapshot.current, next)
@@ -719,8 +728,6 @@ export function useHarness(startAtHome = false) {
       },
     }
   }, [synchronize, signOut])
-  /** The one read of older history under way, for the session it was asked for. */
-  const olderRead = useRef<{ ticket: ProjectionTicket; controller: AbortController; promise: Promise<boolean> } | null>(null)
   /**
    * Reads the whole turns just before what the open session shows and puts them in front (docs/STREAMING.md#分段读取历史).
    * One read at a time; a failure keeps every row held and the next ask reads again. A cursor the Host no longer knows
@@ -796,12 +803,12 @@ export function useHarness(startAtHome = false) {
       const show = () => {
         if (!read || !alive.current || !guard.current.current(ticket)) return
         const shown = guard.current.shown(ticket)
-        if (!shown || shown.summary.id !== sessionId) return
+        if (!shown || shown.summary.id !== sessionId || shown === latestDetail.current.detail) return
         publishDetail(shown, latestDetail.current.cached)
       }
       try {
         for (;;) {
-          const shown = guard.current.shown(guard.current.capture())
+          const shown = guard.current.shown(ticket)
           if (!shown || shown.summary.id !== sessionId) return false
           if (until !== 'all' && holdsMessage(shown, until)) return true
           if (!shown.history?.hasOlder) return until === 'all'
@@ -877,9 +884,7 @@ export function useHarness(startAtHome = false) {
       if (id !== guard.current.sessionId) {
         adoptedAhead.current?.controller.abort()
         adoptedAhead.current = null
-        olderRead.current?.controller.abort()
-        olderRead.current = null
-        setHistoryLoad({ sessionId: id, loading: false, failed: false })
+        cancelOlderRead(id)
         const listed = id !== null && latestSnapshot.current?.tasks.some(task => task.id === id) === true
         const cached = guard.current.select(id, listed)
         request.current?.abort()
@@ -918,7 +923,7 @@ export function useHarness(startAtHome = false) {
       }
       storeSelection(id)
     },
-    [adoptDetail, synchronize, publishDetail, publishSnapshot, storeSelection],
+    [adoptDetail, synchronize, publishDetail, publishSnapshot, storeSelection, cancelOlderRead],
   )
   const forgetSession = useCallback(
     (id: string) => {
@@ -982,6 +987,7 @@ export function useHarness(startAtHome = false) {
       alive.current = false
       clearSyncRetry()
       guard.current.invalidate()
+      cancelOlderRead(null)
       ahead.current?.controller.abort()
       ahead.current = null
       adoptedAhead.current?.controller.abort()
@@ -994,7 +1000,7 @@ export function useHarness(startAtHome = false) {
       window.removeEventListener('online', recoverInitialConnection)
       document.removeEventListener('visibilitychange', visibleInitial)
     }
-  }, [clearSyncRetry, setConnection, synchronize, renewal])
+  }, [clearSyncRetry, setConnection, synchronize, renewal, cancelOlderRead])
 
   // Browsers renew at `renewAfter` (and on any 401 renewal-required); a hidden tab catches up when shown.
   const renewAfter = snapshot && hostView(snapshot) && !currentShell() ? snapshot.device.renewAfter : null
