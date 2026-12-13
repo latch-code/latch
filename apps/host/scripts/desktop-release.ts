@@ -177,8 +177,8 @@ const UNNOTARIZED_NOTE = `Latch 测试版（未经 Apple 公证）
 1. 把 Latch 拖到「应用程序」，然后打开一次，在提示里点「完成」。
 2. 打开「系统设置 › 隐私与安全性」，在底部找到 Latch，点「仍要打开」。
 
-请只从 https://latch.codes 或 https://github.com/latch-code/latch/releases 下载，并核对发布页上的 SHA-256。
-这个版本不能自动安装更新；新版本需要重新下载并替换。更新后系统可能再次询问钥匙串授权。
+这是只供验收的测试包，不是正式发布的版本，也不能自动更新。正式版本请从 https://latch.codes 或
+https://github.com/latch-code/latch/releases 下载。
 
 Latch preview (not notarized by Apple)
 
@@ -187,8 +187,8 @@ This build has no Apple Developer ID signature and is not notarized, so macOS bl
 1. Drag Latch to Applications, open it once and click Done.
 2. Open System Settings > Privacy & Security, find Latch at the bottom and click Open Anyway.
 
-Download only from https://latch.codes or https://github.com/latch-code/latch/releases and compare the SHA-256 on the
-release page. This build cannot install updates by itself; download the new version and replace the old one.
+This is a test build, not a published release, and it cannot update itself. Get the released version from
+https://latch.codes or https://github.com/latch-code/latch/releases.
 `
 
 async function sha256(path: string): Promise<string> {
