@@ -9944,12 +9944,12 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
               }
             : undefined
       const targetUdid = typeof udid === 'string' && tool !== 'device_list' ? udid : undefined
-      if (tool !== 'device_list') {
-        simulators.agentCall(input.sessionId, 'start', targetUdid, { action, ...(gesture ? { gesture } : {}) })
-      }
+      const finishActivity = targetUdid ? simulators.beginDeviceTool(input.sessionId, targetUdid, action, gesture) : undefined
+      if (finishActivity) signal.addEventListener('abort', finishActivity, { once: true })
       try {
         if (tool === 'device_list') {
           const { xcode, devices: found } = await simulators.list()
+          signal.throwIfAborted()
           if (!allowed()) return { ok: false, error: 'device-scope' }
           if (!xcode) return { ok: false, error: 'simulator-unavailable' }
           const shown = simulators.shown()
@@ -9967,6 +9967,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         if (tool === 'device_boot') {
           // Stay under standard 60s MCP client timeouts on cold first-time boots; a follow-up device_boot finishes waiting.
           const booted = await simulators.boot(udid, { sessionId: input.sessionId, signal, waitMs: 45_000 })
+          signal.throwIfAborted()
           if (!allowed()) return { ok: false, error: 'device-scope' }
           if (booted.state === 'booting') {
             return {
@@ -9983,7 +9984,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           }
         }
         if (tool === 'device_shutdown') {
-          const stopped = await simulators.shutdown(udid, { sessionId: input.sessionId })
+          const stopped = await simulators.shutdown(udid, { sessionId: input.sessionId, signal })
           if (!allowed()) return { ok: false, error: 'device-scope' }
           return {
             ok: true,
@@ -9992,6 +9993,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         }
         if (tool === 'device_screenshot') {
           const image = await simulators.picture(udid, 'png')
+          signal.throwIfAborted()
           if (!allowed()) return { ok: false, error: 'device-scope' }
           return { ok: true, text: `Screenshot of ${String(udid)}.`, image }
         }
@@ -10013,6 +10015,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         }
         if (tool === 'device_open_url') {
           await simulators.openUrl(udid, address!.url, signal)
+          signal.throwIfAborted()
           if (
             simulatorControl.offered
             && input.via === 'mcp'
@@ -10031,6 +10034,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         }
         if (tool === 'device_apps') {
           const apps = await simulators.appList(udid)
+          signal.throwIfAborted()
           if (!allowed()) return { ok: false, error: 'device-scope' }
           const lines = apps.map(app => [app.bundleId, escapeSecurityText(app.name), app.kind].join(' · '))
           return { ok: true, text: lines.length ? lines.join('\n') : 'No apps.' }
@@ -10067,6 +10071,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         }
         if (tool === 'device_launch') {
           await simulators.launch(udid, bundleId, signal)
+          signal.throwIfAborted()
           if (
             simulatorControl.offered
             && input.via === 'mcp'
@@ -10082,10 +10087,14 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         return { ok: true, text: `Appearance of ${String(udid)} is ${String(appearance)}.` }
       } catch (error) {
         if (!allowed()) return { ok: false, error: 'device-scope' }
+        if (signal.aborted) return { ok: false, error: 'cancelled' }
         if (error instanceof AppError) return { ok: false, error: error.code, detail: error.message }
         return { ok: false, error: 'simulator-failed', detail: errorText(error) }
       } finally {
-        if (tool !== 'device_list') simulators.agentCall(input.sessionId, 'end', targetUdid, { action })
+        if (finishActivity) {
+          signal.removeEventListener('abort', finishActivity)
+          finishActivity()
+        }
       }
     }
 

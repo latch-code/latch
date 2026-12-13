@@ -32,7 +32,8 @@ node 环境；Host、protocol、sdk、testkit、relay、link-client、link-wire�
 
 不变量：
 
-- 在仓库根运行 `pnpm test:e2e`，或 `pnpm exec vitest run --config e2e/vitest.config.ts e2e/<name>.e2e.ts`：配置的 `include` 与用例里的 `dist/web`、`apps/desktop/src/main.cjs`、`test-results/` 都按工作目录解析。
+- 在仓库根运行 `pnpm test:e2e` 或 `pnpm exec vitest run --config e2e/vitest.config.ts e2e/<name>.e2e.ts`，路径按工作目录解析。
+- `desktop-device.e2e.ts` 真实用例只操作本次新建的 `latch-` 模拟器。
 - 页面来自 `dist/web`（或 `LATCH_E2E_UI_DIR`），改客户端后先 `pnpm build`。浏览器用 `pnpm --filter @latch-code/e2e exec playwright install chromium` 安装的 Chromium，或 `LATCH_BROWSER_PATH` 指定的 Chrome。
 - Playwright 从自己的安装位置解析 `electron`，只能找到根 `node_modules` 中的那一份，所以根 `package.json` 保留 `electron`。
 - 只用临时目录、端口 0、测试确认后端与本地假模型；Electron 用例另用临时 `--latch-user-data` 与 `--use-mock-keychain`。截图写入 `test-results/`，不含凭据。

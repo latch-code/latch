@@ -73,3 +73,33 @@ export function screenSize(
 export function zoomLabel(zoom: Zoom, fit: number): string {
   return zoom === 'fit' ? COPY.fitPercent(Math.round(fit * 100)) : `${Math.round(zoom * 100)}%`
 }
+
+/** Reserve the casing when fitting, never when computing a physical pixel at a fixed zoom. */
+export function deviceLayout(
+  zoom: Zoom,
+  screen: { width: number; height: number },
+  box: { width: number; height: number },
+  pixelRatio: number,
+  family: 'iPhone' | 'iPad' | undefined,
+  framed: boolean,
+) {
+  const short = Math.min(screen.width, screen.height)
+  const long = Math.max(screen.width, screen.height)
+  const landscape = screen.width > screen.height
+  const aspect = short ? long / short : 0
+  // Older lists have no device type. A custom device name is not evidence of its model.
+  const model = family ?? (aspect >= 1.65 ? 'iPhone' : aspect >= 1.2 ? 'iPad' : undefined)
+  const shell = framed && short > 0 ? model : undefined
+  const classic = shell === 'iPhone' && aspect < 1.9
+  const side = !shell ? 0 : shell === 'iPad' ? 0.051 : classic ? 0.06 : 0.036
+  const end = classic ? 0.17 : side
+  const x = landscape ? end : side
+  const y = landscape ? side : end
+  const fit = fitScale({ width: screen.width + 2 * short * x, height: screen.height + 2 * short * y }, box, pixelRatio)
+  const size = screenSize(zoom === 'fit' ? fit : zoom, screen, box, pixelRatio)
+  const edge = Math.min(size.width, size.height)
+  const insetX = Math.round(edge * x)
+  const insetY = Math.round(edge * y)
+  const radius = !shell || classic ? 0 : Math.round(edge * (shell === 'iPad' ? 0.031 : 0.135))
+  return { fit, size, model, shell, classic, insetX, insetY, radius }
+}

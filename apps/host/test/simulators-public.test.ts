@@ -318,6 +318,29 @@ describe('recording', () => {
     expect((await sim.takeRecording(THEIRS, 'desk')).equals(MOVIE)).toBe(true)
   })
 
+  it('keeps a recording alive during annotation only while the owner is checking it', async () => {
+    let now = 1_000_000
+    const fake = fakes()
+    const sim = simulators(fake, { now: () => now })
+    await sim.picture(THEIRS, 'jpeg', { frame: true })
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    try {
+      await sim.startRecording(THEIRS, 'desk')
+      now += 15_000
+      expect(sim.recordingOf(THEIRS, 'desk').state).toBe('recording')
+      now += 15_000
+      expect(sim.recordingOf(THEIRS, 'other').state).toBe('none')
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(fake.children[0]!.interrupted).toBe(false)
+      now += 10_000
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(fake.children[0]!.interrupted).toBe(true)
+      expect(sim.recordingOf(THEIRS, 'desk').state).toBe('none')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('is thrown away when the panel stops asking for frames, the device shuts down or the Host stops', async () => {
     let now = 1_000_000
     const fake = fakes()

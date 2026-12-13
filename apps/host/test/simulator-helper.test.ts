@@ -7,6 +7,7 @@ import { resolve as resolvePath } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { promisify } from 'node:util'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { SIMULATOR_STREAM } from '@latch-code/protocol'
 import {
   CONTROL_LIMIT,
   FRAME_LIMIT,
@@ -19,6 +20,7 @@ import {
   type SimulatorHelperProcess,
   type SimulatorStreamEvent,
 } from '../src/simulator-helper.ts'
+import { SimulatorLive } from '../src/simulator-live.ts'
 
 const UDID = '6D0189B5-3108-4267-8BB6-2487D653864E'
 const unavailable = { available: false, reason: 'not-built' }
@@ -158,6 +160,25 @@ describe('the frame reader', () => {
     }
   })
 
+  it('owns the bytes as they arrive, even across reused fragments and a final empty control', () => {
+    const bytes = frame(true, 5, Buffer.alloc(128 * 1024, 0x61))
+    const reader = new SimulatorFrameReader()
+    const scratch = Buffer.alloc(197)
+    let offset = 0
+    while (offset + scratch.length < bytes.length) {
+      offset += bytes.copy(scratch, 0, offset)
+      expect(reader.push(scratch)).toEqual([])
+      expect(reader.buffered).toBe(offset)
+    }
+    const tail = Buffer.concat([bytes.subarray(offset), header(FROM_SIMULATOR.result, 0)])
+    const messages = reader.push(tail)
+    tail.fill(0)
+    expect(reader.buffered).toBe(0)
+    expect(messages).toHaveLength(2)
+    expect(messages[0]!.payload.equals(bytes.subarray(5))).toBe(true)
+    expect(messages[1]).toEqual({ type: FROM_SIMULATOR.result, payload: Buffer.alloc(0) })
+  })
+
   it('refuses an unknown type, an oversized control message, an oversized or truncated frame header', () => {
     // Refused from the header alone, before any of the claimed bytes are buffered.
     expect(() => new SimulatorFrameReader().push(header(0x42, 2))).toThrow(RangeError)
@@ -230,6 +251,89 @@ describe('the wrapper', () => {
     ])
     expect(fake.requests.filter(request => request.type === TO_SIMULATOR.keyframe)).toHaveLength(1)
     await stream.return(undefined)
+  })
+
+  it('drops frames of the previous shape and keeps just the newest JPEG even after H.264 fallback', async () => {
+    const { helper, fake } = await attached()
+    const stream = helper.frames({ codec: 'h264', maxFps: 30, maxDimension: 1280 })
+    const first = next(stream)
+    fake.send(control(FROM_SIMULATOR.description, DESCRIPTION))
+    expect(await first).toMatchObject({ type: 'description' })
+    fake.send(frame(true, 1))
+    const jpeg = { ...DESCRIPTION, codec: 'jpeg', codecString: undefined, config: undefined }
+    fake.send(control(FROM_SIMULATOR.description, jpeg))
+    for (let index = 2; index <= 8; index++) fake.send(frame(true, index))
+    expect(helper.backlog).toMatchObject({ descriptions: 1, frames: 1 })
+    expect(await next(stream)).toMatchObject({ type: 'description', description: { codec: 'jpeg' } })
+    expect(await next(stream)).toMatchObject({ type: 'frame', timestamp: 8 })
+    expect(fake.requests.map(request => request.type)).toEqual([TO_SIMULATOR.start])
+    await stream.return(undefined)
+  })
+
+  it('retries one missing keyframe even after an acknowledgement, and stops waiting on a real frame', async () => {
+    const { helper, fake } = await attached()
+    const stream = helper.frames({ codec: 'h264', maxFps: 30, maxDimension: 1280 })
+    const first = next(stream)
+    fake.send(Buffer.concat([control(FROM_SIMULATOR.description, DESCRIPTION), frame(true, 1)]))
+    await first
+    await next(stream)
+    const requests = () => fake.requests.filter(request => request.type === TO_SIMULATOR.keyframe)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      await helper.keyframe()
+      fake.send(frame(false, 2))
+      await vi.advanceTimersByTimeAsync(3000)
+      expect(requests()).toHaveLength(2)
+      fake.send(Buffer.concat([control(FROM_SIMULATOR.description, DESCRIPTION), frame(true, 3)]))
+      await vi.advanceTimersByTimeAsync(12_000)
+      expect(requests()).toHaveLength(2)
+      expect(fake.signals).toEqual([])
+      expect(await next(stream)).toMatchObject({ type: 'description' })
+      expect(await next(stream)).toMatchObject({ type: 'frame', timestamp: 3 })
+      await helper.keyframe()
+      const failed = expect(next(stream)).rejects.toMatchObject({ code: 'SIMULATOR_HELPER_FAILED' })
+      await vi.advanceTimersByTimeAsync(6000)
+      await failed
+      expect(requests()).toHaveLength(4)
+      expect(fake.signals).toEqual(['SIGKILL'])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it.each(['jpeg', 'failed', 'device'])('recovers a missing first picture or reports its actual end: %s', async outcome => {
+    const { helper, fake } = await attached()
+    const live = new SimulatorLive({ attach: async () => helper })
+    if (outcome === 'device') fake.onRequest = () => {}
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const watch = await live.watch(UDID, { codec: 'h264', maxFps: 30, maxDimension: 1280 })
+      if (outcome === 'device') {
+        fake.send(control(FROM_SIMULATOR.gone, { reason: 'shutdown' }))
+      } else {
+        await vi.advanceTimersByTimeAsync(3000)
+        expect(fake.requests.map(request => request.type)).toEqual([TO_SIMULATOR.start, TO_SIMULATOR.keyframe])
+        if (outcome === 'jpeg') {
+          const jpeg = { ...DESCRIPTION, codec: 'jpeg', codecString: undefined, config: undefined }
+          fake.send(Buffer.concat([control(FROM_SIMULATOR.description, jpeg), frame(true, 1)]))
+          expect((await watch.next())?.[0]).toBe(SIMULATOR_STREAM.description)
+          expect((await watch.next())?.[0]).toBe(SIMULATOR_STREAM.jpeg)
+        }
+        await vi.advanceTimersByTimeAsync(30_000)
+      }
+      if (outcome === 'jpeg') {
+        expect(fake.requests).toHaveLength(2)
+        expect(live.watched()).toEqual([UDID])
+      } else {
+        const end = await watch.next()
+        expect(end?.[0]).toBe(SIMULATOR_STREAM.end)
+        expect(JSON.parse(end!.subarray(SIMULATOR_STREAM.headerBytes).toString())).toEqual({ reason: outcome })
+        expect(live.watched()).toEqual([])
+      }
+    } finally {
+      vi.useRealTimers()
+      await live.stop()
+    }
   })
 
   it('a stalled reader keeps one description and a bounded queue, however many the helper sends', async () => {
@@ -433,7 +537,7 @@ describe('the real helper', () => {
   }
   const start = { codec: 'h264', maxFps: 30, maxDimension: 1280 }
 
-  real('describes itself without touching any device', async () => {
+  real('checks settling and refresh on a still screen and describes itself without touching any device', async () => {
     expect(
       statSync('native/macos/LatchSimulator.swift').mtimeMs < statSync(helper).mtimeMs,
       'dist/native/latch-simulator is older than native/macos/LatchSimulator.swift: run pnpm build first',

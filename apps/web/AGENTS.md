@@ -42,4 +42,4 @@
 - [Slash](../../docs/HARNESSES.md#会话命令) 透传，区分未报与空表；技能只补全，pi 限开头。替换 `/btw` 须确认；PR 摘录只追加草稿。
 - 安全界面锁色。设置与安全模式共用同页保留的 Host/设备外观未知写（CUSTOMIZATION）。
 
-DESIGN 恢复页等，HARNESSES 预取，STREAMING 缓存和首轮。
+DESIGN 恢复页、模拟器首帧，HARNESSES 预取，STREAMING 缓存和首轮。

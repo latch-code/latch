@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEve
 import {
   AppWindow,
   Camera,
+  ChevronDown,
   Circle,
   Hand,
   House,
@@ -14,12 +15,16 @@ import {
   PenLine,
   Plus,
   Power,
+  RefreshCw,
   RotateCcw,
   RotateCw,
+  Scan,
   ScrollText,
   Smartphone,
   Square,
   Sun,
+  Tablet,
+  Video,
 } from 'lucide-react'
 import { Button, Icon, IconButton, Menu, Spinner, StatusWord } from '@latch-code/ui'
 import type {
@@ -27,18 +32,20 @@ import type {
   SimulatorControlView,
   SimulatorInputEvent,
   SimulatorInputOwner,
+  SimulatorLiveDescription,
   SimulatorPrivacyAction,
   SimulatorPrivacyService,
 } from '@latch-code/protocol'
 import { AgentsGlyph } from '../../agents/AgentAvatar.tsx'
-import { ApiError, api, errorMessage } from '../../core/api.ts'
+import { ApiError, MessageError, api, errorMessage } from '../../core/api.ts'
 import { currentShell } from '../../core/shell.ts'
 import { VisibleText, escapeHiddenCharacters } from '../../components/VisibleText.tsx'
 import { DeviceAnnotate, type AnnotateImage } from './DeviceAnnotate.tsx'
 import { DeviceApps, SERVICE_LABELS } from './DeviceApps.tsx'
 import { DeviceLogs } from './DeviceLogs.tsx'
+import { DeviceFrame } from './DeviceFrame.tsx'
 import { DeviceScreen, type LiveState } from './DeviceScreen.tsx'
-import { InputSender, deviceInput, inputReason, parseControl, writtenTouch } from './live.ts'
+import { InputSender, deviceInput, inputReason, parseControl, queueInput, writtenTouch } from './live.ts'
 import { NewDeviceDialog } from './NewDeviceDialog.tsx'
 import {
   activeSimulators,
@@ -59,7 +66,7 @@ import {
   type DeviceAgentActivity,
   type SimulatorList,
 } from './model.ts'
-import { fitScale, readZoom, screenSize, writeZoom, zoomIn, zoomLabel, zoomOut, type Zoom } from './zoom.ts'
+import { deviceLayout, readZoom, writeZoom, zoomIn, zoomLabel, zoomOut, type Zoom } from './zoom.ts'
 import { defineCopy, useLocale } from '../../core/i18n.ts'
 
 const COPY = defineCopy(
@@ -80,7 +87,7 @@ const COPY = defineCopy(
     bootFailed: '模拟器无法启动，请稍后重试。',
     booting: '启动中',
     shuttingDown: '关机中',
-    recordingLimits: '最长 1 分钟或 25 MB · 关闭面板即丢弃',
+    recordingLimits: '最长 1 分钟或 25 MB · 关闭面板或切换设备会丢弃录屏',
     recording: '录屏 ',
     agentUseInfo: '当前会话的 Agent 正在操作这台设备',
     agentUse: 'Agent 正在使用',
@@ -95,6 +102,11 @@ const COPY = defineCopy(
     choose: '选择设备',
     osRunning: (value1: string | number) => `${value1} · 运行中`,
     newDevice: '新建设备…',
+    shell: '设备外壳',
+    retryLive: '重新连接实时画面',
+    preview: '截图预览',
+    reconnectInput: '重新连接输入',
+    pan: '按住 ⌥ 滚动可平移画面',
     zoom: '缩放',
     zoomOut: '缩小',
     actual: '切到 1:1（一个设备像素对一个屏幕像素）',
@@ -109,7 +121,6 @@ const COPY = defineCopy(
     address: '设备上打开的地址',
     addressHint: 'https://… 或 myapp://…',
     screenOf: (value1: string | number) => `${value1} 的画面`,
-    screen: '设备画面',
     noSimulator: '没有模拟器',
     tools: '设备工具',
     rotateLeft: '向左旋转',
@@ -123,7 +134,7 @@ const COPY = defineCopy(
     stopRecording: '停止录屏',
     record: '录屏',
     saveRecording: '停止并保存到这台电脑',
-    recordInfo: '录屏 · 最长 1 分钟或 25 MB · 停止后保存到这台电脑',
+    recordInfo: '录屏 · 最长 1 分钟或 25 MB · 停止后保存到这台电脑，关闭面板或切换设备会丢弃录屏',
     home: '主屏幕',
     lock: '锁屏',
     lockKey: '锁屏键',
@@ -161,7 +172,7 @@ const COPY = defineCopy(
     bootFailed: 'The simulator could not start. Try again shortly.',
     booting: 'Starting',
     shuttingDown: 'Shutting down',
-    recordingLimits: 'Up to 1 minute or 25 MB · Closing this panel discards the recording',
+    recordingLimits: 'Up to 1 minute or 25 MB · Closing the panel or switching devices discards the recording',
     recording: 'Recording ',
     agentUseInfo: 'An agent is operating this simulator',
     agentUse: 'Agent in use',
@@ -176,6 +187,11 @@ const COPY = defineCopy(
     choose: 'Choose device',
     osRunning: (value1: string | number) => `${value1} · Running`,
     newDevice: 'New device…',
+    shell: 'Device frame',
+    retryLive: 'Reconnect live view',
+    preview: 'Screenshot preview',
+    reconnectInput: 'Reconnect input',
+    pan: 'Hold ⌥ and scroll to pan',
     zoom: 'Zoom',
     zoomOut: 'Zoom out',
     actual: 'Switch to 1:1 (one device pixel per screen pixel)',
@@ -190,7 +206,6 @@ const COPY = defineCopy(
     address: 'Address to open on the device',
     addressHint: 'https://… or myapp://…',
     screenOf: (value1: string | number) => `Screen for ${value1}`,
-    screen: 'Device screen',
     noSimulator: 'No simulators',
     tools: 'Device tools',
     rotateLeft: 'Rotate left',
@@ -204,7 +219,8 @@ const COPY = defineCopy(
     stopRecording: 'Stop recording',
     record: 'Record screen',
     saveRecording: 'Stop and save to this computer',
-    recordInfo: 'Record screen · Up to 1 minute or 25 MB · Saved to this computer when stopped',
+    recordInfo:
+      'Record screen · Up to 1 minute or 25 MB · Saved locally when stopped. Closing the panel or switching devices discards the recording.',
     home: 'Home screen',
     lock: 'Lock screen',
     lockKey: 'Lock button',
@@ -316,12 +332,20 @@ export function DevicePanel({ shown, onAttach, agentActivity, devicesRevision = 
   const [annotating, setAnnotating] = useState<AnnotateImage>()
   const [pane, setPane] = useState<'apps' | 'logs'>()
   const [apps, setApps] = useState<SimulatorAppView[]>()
+  const [appRevision, setAppRevision] = useState(0)
   const [appBusy, setAppBusy] = useState<string>()
   const [creating, setCreating] = useState(false)
+  const [framed, setFramed] = useState(true)
   const [zoom, setZoom] = useState<Zoom>('fit')
   const [box, setBox] = useState({ width: 0, height: 0 })
   /** The live picture of a device: connecting, on, or unavailable (then screenshots). */
-  const [live, setLive] = useState<{ udid: string; state: LiveState; reason?: string; size?: { width: number; height: number } }>()
+  const [live, setLive] = useState<{
+    udid: string
+    state: LiveState
+    reason?: string
+    orientation?: SimulatorLiveDescription['orientation']
+    size?: { width: number; height: number }
+  }>()
   const [liveOwner, setLiveOwner] = useState<{ udid: string; value: SimulatorInputOwner }>()
   /** What input can do on the device, once the person took control of it. */
   const [control, setControl] = useState<{ udid: string; view: SimulatorControlView }>()
@@ -337,30 +361,43 @@ export function DevicePanel({ shown, onAttach, agentActivity, devicesRevision = 
   const desktop = currentShell() !== null
   const pixelRatio = typeof window === 'undefined' ? 1 : window.devicePixelRatio || 1
 
-  const read = async () => {
-    try {
-      setList(parseSimulators(await api<unknown>('simulators', { timeoutMs: 30_000 })))
-    } catch (error) {
-      setList(previous => previous ?? { xcode: true, devices: [], abilities: { rotate: false, record: false, logs: false } })
-      setFailure({ udid: '', text: errorMessage(error) })
-    }
-  }
-
+  const [revision, setRevision] = useState(0)
+  const refresh = () => setRevision(value => value + 1)
   useEffect(() => {
     if (!shown) return
+    const controller = new AbortController()
+    const { signal } = controller
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const read = async () => {
+      try {
+        const answer = await api<unknown>('simulators', { timeoutMs: 30_000, signal })
+        if (signal.aborted) return
+        setList(parseSimulators(answer))
+        setFailure(previous => (previous?.udid === '' ? undefined : previous))
+      } catch (error) {
+        if (signal.aborted) return
+        setList(previous => previous ?? { xcode: true, devices: [], abilities: { rotate: false, record: false, logs: false } })
+        setFailure({ udid: '', text: errorMessage(error) })
+      }
+      timer = setTimeout(() => void read(), LIST_EVERY_MS)
+    }
     void read()
-    const timer = setInterval(() => void read(), LIST_EVERY_MS)
-    return () => clearInterval(timer)
-  }, [shown, devicesRevision])
+    return () => {
+      controller.abort()
+      clearTimeout(timer)
+    }
+  }, [shown, devicesRevision, revision])
 
   // Follow the simulator the current session's Agent is acting on (keyed by nonce so manual picks stick afterwards).
   const followedNonce = useRef<number | undefined>(undefined)
   useEffect(() => {
     if (!agentActivity?.udid || followedNonce.current === agentActivity.nonce) return
     followedNonce.current = agentActivity.nonce
+    // Following another device discards a recording or an in-progress annotation.
+    if (recording || annotating || pending === 'record' || pending === 'annotate') return
     setChosen(agentActivity.udid)
     setFailure(undefined)
-  }, [agentActivity])
+  }, [agentActivity, recording, annotating, pending])
 
   // The zoom this browser kept for the device.
   useEffect(() => {
@@ -371,7 +408,7 @@ export function DevicePanel({ shown, onAttach, agentActivity, devicesRevision = 
     const element = canvas.current
     if (!element) return
     const observer = new ResizeObserver(([entry]) => {
-      if (entry) setBox({ width: entry.contentRect.width - 32, height: entry.contentRect.height - 32 })
+      if (entry) setBox({ width: Math.max(0, entry.contentRect.width - 32), height: Math.max(0, entry.contentRect.height - 32) })
     })
     observer.observe(element)
     return () => observer.disconnect()
@@ -380,7 +417,7 @@ export function DevicePanel({ shown, onAttach, agentActivity, devicesRevision = 
   const liveOff = live !== undefined && live.udid === udid && live.state === 'unavailable'
   // Screenshots only while shown, the device runs and there is no live picture: the next once the last arrived.
   useEffect(() => {
-    if (!shown || !udid || !running || !liveOff) return
+    if (!shown || !udid || !running || !liveOff || annotating) return
     const controller = new AbortController()
     let timer: ReturnType<typeof setTimeout> | undefined
     let last: string | undefined
@@ -397,9 +434,9 @@ export function DevicePanel({ shown, onAttach, agentActivity, devicesRevision = 
         if (controller.signal.aborted) return
         const blob = new Blob([bytes], { type: 'image/jpeg' })
         const bitmap = await createImageBitmap(blob).catch(() => undefined)
-        const width = bitmap?.width ?? 0
-        const height = bitmap?.height ?? 0
-        bitmap?.close()
+        if (!bitmap) throw new MessageError(COPY.unreadable)
+        const { width, height } = bitmap
+        bitmap.close()
         if (controller.signal.aborted) return
         const url = URL.createObjectURL(blob)
         if (last) URL.revokeObjectURL(last)
@@ -423,9 +460,10 @@ export function DevicePanel({ shown, onAttach, agentActivity, devicesRevision = 
       if (timer) clearTimeout(timer)
       if (last) URL.revokeObjectURL(last)
       setFrame(undefined)
+      setFrameMs(undefined)
       setFrameFailure(undefined)
     }
-  }, [shown, udid, running, liveOff])
+  }, [shown, udid, running, liveOff, annotating])
 
   // A new device, or the same one started again: its live picture is tried first.
   useEffect(() => {
@@ -436,7 +474,6 @@ export function DevicePanel({ shown, onAttach, agentActivity, devicesRevision = 
 
   const takingRef = useRef<{ udid: string; waiting: SimulatorInputEvent[] } | undefined>(undefined)
   const controlRef = useRef(control)
-  controlRef.current = control
   const sender = useRef<{ udid: string; sender: InputSender } | undefined>(undefined)
   const feedback = useRef(new WeakMap<SimulatorInputEvent, () => void>())
 
@@ -490,10 +527,16 @@ export function DevicePanel({ shown, onAttach, agentActivity, devicesRevision = 
       return
     }
     if (takingRef.current?.udid === target) {
-      takingRef.current.waiting.push(event)
+      queueInput(takingRef.current.waiting, event)
       return
     }
-    const taking = { udid: target, waiting: [event] }
+    // A late move or lift must never retake a device the panel already released.
+    if (event.type === 'touch' && event.phase !== 'down') return
+    takeControl(target, [event])
+  }
+
+  const takeControl = (target: string, waiting: SimulatorInputEvent[]) => {
+    const taking = { udid: target, waiting }
     takingRef.current = taking
     setInputFailure(undefined)
     void api<unknown>(`simulators/${target}/control`, { method: 'POST', body: { action: 'take' }, timeoutMs: 45_000 })
@@ -507,7 +550,7 @@ export function DevicePanel({ shown, onAttach, agentActivity, devicesRevision = 
         controlRef.current = { udid: target, view }
         setControl({ udid: target, view })
         takingRef.current = undefined
-        for (const waiting of taking.waiting) sendInput(waiting)
+        for (const event of taking.waiting) sendInput(event)
       })
       .catch(error => {
         if (takingRef.current !== taking) return
@@ -534,7 +577,7 @@ export function DevicePanel({ shown, onAttach, agentActivity, devicesRevision = 
   // Keys to the device while the toggle is on and focus is in the panel, never while a field of Latch's has focus.
   const section = useRef<HTMLElement>(null)
   useEffect(() => {
-    if (!keysOn || !running) return
+    if (!keysOn || !running || !shown || annotating) return
     const onKey = (event: globalThis.KeyboardEvent) => {
       if (isEditable(event.target) || !(event.target instanceof Node) || !section.current?.contains(event.target)) return
       const input = deviceInput(event)
@@ -549,7 +592,7 @@ export function DevicePanel({ shown, onAttach, agentActivity, devicesRevision = 
     }
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
-  }, [keysOn, running, udid, sendInput])
+  }, [keysOn, running, udid, shown, annotating, sendInput])
 
   useEffect(() => {
     setAppearance(undefined)
@@ -605,7 +648,7 @@ export function DevicePanel({ shown, onAttach, agentActivity, devicesRevision = 
       return false
     } finally {
       setPending(undefined)
-      void read()
+      if (kind === 'boot' || kind === 'shutdown' || kind === 'hub') refresh()
     }
   }
 
@@ -628,27 +671,38 @@ export function DevicePanel({ shown, onAttach, agentActivity, devicesRevision = 
     setPending(undefined)
   }
 
+  const annotationRequest = useRef<AbortController | undefined>(undefined)
+  useLayoutEffect(() => () => annotationRequest.current?.abort(), [udid, shown, running])
   const annotate = async () => {
     if (!udid || !device || pending || !onAttach) return
+    setChosen(udid)
+    const request = new AbortController()
+    annotationRequest.current = request
     setPending('annotate')
     setFailure(undefined)
-    const bytes = await takePicture()
-    setPending(undefined)
-    if (!bytes) return
-    const blob = new Blob([bytes], { type: 'image/png' })
-    const bitmap = await createImageBitmap(blob).catch(() => undefined)
-    if (!bitmap) {
-      fail(COPY.unreadable)
-      return
+    try {
+      const bytes = await takePicture()
+      if (!bytes || request.signal.aborted) return
+      const blob = new Blob([bytes], { type: 'image/png' })
+      const bitmap = await createImageBitmap(blob).catch(() => undefined)
+      if (!bitmap) {
+        if (!request.signal.aborted) fail(COPY.unreadable)
+        return
+      }
+      const { width, height } = bitmap
+      bitmap.close()
+      if (!request.signal.aborted) setAnnotating({ url: URL.createObjectURL(blob), width, height, name: shotName(device) })
+    } finally {
+      annotationRequest.current = undefined
+      setPending(undefined)
     }
-    setAnnotating({ url: URL.createObjectURL(blob), width: bitmap.width, height: bitmap.height, name: shotName(device) })
-    bitmap.close()
   }
 
-  const closeAnnotate = () => {
-    if (annotating) URL.revokeObjectURL(annotating.url)
-    setAnnotating(undefined)
-  }
+  useEffect(() => {
+    if (!annotating) return
+    return () => URL.revokeObjectURL(annotating.url)
+  }, [annotating])
+  const closeAnnotate = () => setAnnotating(undefined)
 
   const rotate = async (direction: 'left' | 'right') => {
     if (!rotatable || pending) return
@@ -688,6 +742,7 @@ export function DevicePanel({ shown, onAttach, agentActivity, devicesRevision = 
       return
     }
     if (pending) return
+    setChosen(udid)
     setPending('record')
     setFailure(undefined)
     try {
@@ -704,13 +759,18 @@ export function DevicePanel({ shown, onAttach, agentActivity, devicesRevision = 
 
   // The timer, and whether the Host ended it by itself (then it is taken at once).
   useEffect(() => {
-    if (!recording || !device) return
+    if (!recording || !device || recording.udid !== udid || !shown || !running) return
+    const controller = new AbortController()
+    let polling = false
     const target = recording.udid
     const name = shotName(device, new Date(recording.since), 'mp4')
     const timer = setInterval(() => {
       setNow(Date.now())
-      void api<unknown>(`simulators/${target}/record`, { timeoutMs: 10_000 })
+      if (polling || taking.current) return
+      polling = true
+      void api<unknown>(`simulators/${target}/record`, { timeoutMs: 10_000, signal: controller.signal })
         .then(answer => {
+          if (controller.signal.aborted || taking.current) return
           const view = parseRecording(answer)
           if (view.state === 'ready') void takeRecording(target, name)
           else if (view.state === 'none') {
@@ -719,9 +779,15 @@ export function DevicePanel({ shown, onAttach, agentActivity, devicesRevision = 
           }
         })
         .catch(() => {})
+        .finally(() => {
+          polling = false
+        })
     }, 1_000)
-    return () => clearInterval(timer)
-  }, [recording, device?.udid, takeRecording])
+    return () => {
+      controller.abort()
+      clearInterval(timer)
+    }
+  }, [recording, udid, running, shown, takeRecording])
 
   // Hidden, another device chosen or the device stopped: a recording is thrown away.
   useEffect(() => {
@@ -733,21 +799,22 @@ export function DevicePanel({ shown, onAttach, agentActivity, devicesRevision = 
 
   // ── Apps ──
 
-  const readApps = async () => {
-    if (!udid) return
-    setApps(undefined)
-    try {
-      setApps(parseApps(await api<unknown>(`simulators/${udid}/apps`, { timeoutMs: 30_000 })))
-    } catch (error) {
-      setApps([])
-      setFailure({ udid, text: errorMessage(error) })
-    }
-  }
-
   useEffect(() => {
     setApps(undefined)
-    if ((pane === 'apps' || pane === 'logs') && udid && running && shown) void readApps()
-  }, [pane, udid, running, shown])
+    if (!pane || !udid || !running || !shown) return
+    const controller = new AbortController()
+    const { signal } = controller
+    void api<unknown>(`simulators/${udid}/apps`, { timeoutMs: 30_000, signal })
+      .then(answer => {
+        if (!signal.aborted) setApps(parseApps(answer))
+      })
+      .catch(error => {
+        if (signal.aborted) return
+        setApps([])
+        setFailure({ udid, text: errorMessage(error) })
+      })
+    return () => controller.abort()
+  }, [pane, udid, running, shown, appRevision])
 
   useEffect(() => {
     if (!running) setPane(undefined)
@@ -888,7 +955,7 @@ export function DevicePanel({ shown, onAttach, agentActivity, devicesRevision = 
     </StatusWord>
   ) : pictured ? (
     <StatusWord
-      tone="done"
+      tone="neutral"
       title={
         liveOn
           ? COPY.noTwoFingers(inputReason(controlHere?.twoFingers ?? { available: false, reason: 'single-touch' }))
@@ -906,8 +973,8 @@ export function DevicePanel({ shown, onAttach, agentActivity, devicesRevision = 
       : frame && frame.udid === udid
         ? { width: frame.width, height: frame.height }
         : { width: 0, height: 0 }
-  const fit = fitScale(natural, box, pixelRatio)
-  const size = screenSize(zoom, natural, box, pixelRatio)
+  const layout = deviceLayout(zoom, natural, box, pixelRatio, device?.family, framed)
+  const { fit, size } = layout
   const busy = pending !== undefined
   const tools = running && !annotating
 
@@ -938,11 +1005,12 @@ export function DevicePanel({ shown, onAttach, agentActivity, devicesRevision = 
               {...props}
               size="xs"
               variant="ghost"
-              icon={Smartphone}
+              icon={device?.family === 'iPad' ? Tablet : Smartphone}
               className="sim-picker"
               title={device ? escapeHiddenCharacters(deviceLabel(device)) : undefined}>
               <span className="sim-picker-label">{device ? <VisibleText text={deviceLabel(device)} /> : COPY.choose}</span>
               {running && <span className="sim-on" aria-label={COPY.running} role="img" />}
+              <Icon icon={ChevronDown} size={12} />
             </Button>
           )}
         />
@@ -960,7 +1028,7 @@ export function DevicePanel({ shown, onAttach, agentActivity, devicesRevision = 
             <button
               type="button"
               className="sim-zoom-value"
-              title={zoom === 'fit' ? COPY.actual : COPY.fitPanel}
+              title={zoom === 'fit' ? COPY.actual : `${COPY.fitPanel} · ${COPY.pan}`}
               aria-label={zoom === 'fit' ? COPY.fitToActual : COPY.actualToFit(zoomLabel(zoom, fit))}
               onClick={() => changeZoom(zoom === 'fit' ? 1 : 'fit')}>
               {zoom === 'fit' ? COPY.fit : zoomLabel(zoom, fit)}
@@ -1019,18 +1087,47 @@ export function DevicePanel({ shown, onAttach, agentActivity, devicesRevision = 
           />
         </form>
       )}
-      {pictured && desktop && !annotating && (owner !== 'none' || !inputOff || agentText !== undefined) && (
+      {running && desktop && !annotating && (
         <div className="sim-input-status">
           {agentText ? (
             <span className="sim-agent-bar" data-owner={owner !== 'none' ? owner : 'agent'} role="status">
               <Spinner size={12} />
               <span className="sim-agent-bar-text">{agentText}</span>
             </span>
+          ) : inputOff ? (
+            <Button
+              size="xs"
+              variant="ghost"
+              icon={RefreshCw}
+              onClick={() => {
+                controlRef.current = undefined
+                setControl(undefined)
+                if (udid) takeControl(udid, [])
+              }}>
+              {COPY.reconnectInput}
+            </Button>
           ) : (
-            <span className="sim-input-owner" data-owner={owner} role="status" aria-label={ownerLabel.title}>
-              <Icon icon={ownerLabel.icon} size={12} />
-              {ownerLabel.label}
-            </span>
+            (pictured || owner !== 'none') && (
+              <span className="sim-input-owner" data-owner={owner} role="status" aria-label={ownerLabel.title}>
+                <Icon icon={ownerLabel.icon} size={12} />
+                {ownerLabel.label}
+              </span>
+            )
+          )}
+          <span className="sim-spacer" />
+          {liveOff && (
+            <Button
+              size="xs"
+              variant="ghost"
+              icon={RefreshCw}
+              title={liveHere?.reason ? `${COPY.retryLive} · ${liveHere.reason}` : COPY.retryLive}
+              aria-label={COPY.retryLive}
+              onClick={() => setLive(undefined)}>
+              {COPY.preview}
+            </Button>
+          )}
+          {pictured && layout.model && (
+            <IconButton size="xs" icon={Scan} label={COPY.shell} pressed={framed} onClick={() => setFramed(value => !value)} />
           )}
         </div>
       )}
@@ -1052,36 +1149,37 @@ export function DevicePanel({ shown, onAttach, agentActivity, devicesRevision = 
               closeAnnotate()
             }}
           />
-        ) : running && shown && udid && device && !liveOff ? (
-          <DeviceScreen
-            key={udid}
-            udid={udid}
-            name={device.name}
-            zoom={zoom}
-            box={box}
-            pixelRatio={pixelRatio}
-            onState={(state, detail) =>
-              setLive({ udid, state, ...(detail?.reason ? { reason: detail.reason } : {}), ...(detail?.size ? { size: detail.size } : {}) })
-            }
-            onOwner={value => setLiveOwner(value ? { udid, value } : undefined)}
-            onInput={desktop ? sendInput : undefined}
-            agentGesture={agentOnThisDevice?.gesture ? { nonce: agentOnThisDevice.nonce, gesture: agentOnThisDevice.gesture } : undefined}
-          />
-        ) : running && frame && frame.udid === udid ? (
-          <img
-            className="sim-screen"
-            src={frame.url}
-            alt={device ? COPY.screenOf(device.name) : COPY.screen}
-            draggable={false}
-            style={
-              zoom === 'fit' || natural.width === 0
-                ? undefined
-                : { width: size.width, height: size.height, maxWidth: 'none', maxHeight: 'none' }
-            }
-          />
-        ) : running ? (
-          <Spinner size={14} />
-        ) : (
+        ) : running && shown && udid && device ? (
+          <>
+            <DeviceFrame layout={layout} orientation={liveHere?.orientation}>
+              {!liveOff ? (
+                <DeviceScreen
+                  key={udid}
+                  udid={udid}
+                  name={device.name}
+                  size={size}
+                  onState={(nextState, detail) => {
+                    // A slow control handshake can outlive the display used to locate the first touch.
+                    if (nextState === 'connecting' && takingRef.current?.udid === udid) {
+                      takingRef.current.waiting = takingRef.current.waiting.filter(event => event.type !== 'touch')
+                    }
+                    setLive({ udid, state: nextState, ...detail })
+                  }}
+                  onOwner={value => setLiveOwner(value ? { udid, value } : undefined)}
+                  onInput={desktop ? sendInput : undefined}
+                  agentGesture={
+                    agentOnThisDevice?.gesture ? { nonce: agentOnThisDevice.nonce, gesture: agentOnThisDevice.gesture } : undefined
+                  }
+                />
+              ) : frame?.udid === udid ? (
+                <img className="sim-screen" src={frame.url} alt={COPY.screenOf(device.name)} draggable={false} />
+              ) : null}
+            </DeviceFrame>
+            {!pictured && (
+              <span className="sim-loading">{failed ? <span className="sim-quiet">{failed}</span> : <Spinner size={14} />}</span>
+            )}
+          </>
+        ) : running ? null : (
           <ul className="sim-list" aria-label={COPY.devices}>
             {devices.length === 0 && <li className="sim-quiet">{COPY.noSimulator}</li>}
             {devices.map(item => {
@@ -1089,7 +1187,7 @@ export function DevicePanel({ shown, onAttach, agentActivity, devicesRevision = 
               return (
                 <li key={item.udid} data-selected={selected ? '' : undefined}>
                   <button type="button" className="sim-row" aria-pressed={selected} onClick={() => setChosen(item.udid)}>
-                    <Icon icon={Smartphone} size={14} />
+                    <Icon icon={item.family === 'iPad' ? Tablet : Smartphone} size={14} />
                     <span className="sim-row-name">
                       <VisibleText text={item.name} />
                     </span>
@@ -1109,57 +1207,21 @@ export function DevicePanel({ shown, onAttach, agentActivity, devicesRevision = 
           </ul>
         )}
       </div>
-      {pane === 'apps' && udid && running && (
+      {pane === 'apps' && shown && udid && running && (
         <DeviceApps
           apps={apps}
           busy={appBusy}
           onLaunch={app => void appAction(app, 'launch', { bundleId: app.bundleId })}
           onTerminate={app => void appAction(app, 'terminate', { bundleId: app.bundleId })}
           onPrivacy={(app, action, service) => void privacy(app, action, service)}
-          onReload={() => void readApps()}
+          onReload={() => setAppRevision(value => value + 1)}
           onClose={() => setPane(undefined)}
         />
       )}
-      {pane === 'logs' && udid && running && <DeviceLogs udid={udid} apps={apps ?? []} onClose={() => setPane(undefined)} />}
+      {pane === 'logs' && shown && udid && running && (
+        <DeviceLogs key={udid} udid={udid} apps={apps ?? []} onClose={() => setPane(undefined)} />
+      )}
       <div className="sim-foot" role="toolbar" aria-label={COPY.tools}>
-        {abilities.rotate
-          && (['left', 'right'] as const).map(direction => (
-            <IconButton
-              key={direction}
-              size="xs"
-              icon={direction === 'left' ? RotateCcw : RotateCw}
-              label={direction === 'left' ? COPY.rotateLeft : COPY.rotateRight}
-              tooltip={rotatable ? (direction === 'left' ? COPY.left90 : COPY.right90) : COPY.cannotRotate}
-              shortcut={desktop && rotatable ? (direction === 'left' ? '⌘←' : '⌘→') : undefined}
-              disabled={!tools || !rotatable || busy}
-              busy={pending === 'rotate'}
-              onClick={() => void rotate(direction)}
-            />
-          ))}
-        <IconButton
-          size="xs"
-          icon={Camera}
-          label={COPY.screenshot}
-          tooltip={onAttach ? COPY.screenshotDraft : COPY.screenshotDownload}
-          shortcut={desktop ? '⌘S' : undefined}
-          disabled={!tools || busy}
-          busy={pending === 'shot'}
-          onClick={() => void screenshot()}
-        />
-        {abilities.record && (
-          <IconButton
-            size="xs"
-            icon={recordingHere ? Square : Circle}
-            label={recordingHere ? COPY.stopRecording : COPY.record}
-            tooltip={recordingHere ? COPY.saveRecording : COPY.recordInfo}
-            shortcut={desktop ? '⇧⌘R' : undefined}
-            pressed={recordingHere}
-            className={recordingHere ? 'sim-recording' : undefined}
-            disabled={!tools || (busy && pending !== 'record') || (recording !== undefined && !recordingHere)}
-            busy={pending === 'record'}
-            onClick={() => void record()}
-          />
-        )}
         <IconButton
           size="xs"
           icon={House}
@@ -1194,6 +1256,45 @@ export function DevicePanel({ shown, onAttach, agentActivity, devicesRevision = 
             section.current?.querySelector<HTMLElement>('canvas.sim-live')?.focus()
           }}
         />
+        <span className="sim-foot-gap" />
+        {abilities.rotate
+          && (['left', 'right'] as const).map(direction => (
+            <IconButton
+              key={direction}
+              size="xs"
+              icon={direction === 'left' ? RotateCcw : RotateCw}
+              label={direction === 'left' ? COPY.rotateLeft : COPY.rotateRight}
+              tooltip={rotatable ? (direction === 'left' ? COPY.left90 : COPY.right90) : COPY.cannotRotate}
+              shortcut={desktop && rotatable ? (direction === 'left' ? '⌘←' : '⌘→') : undefined}
+              disabled={!tools || !rotatable || busy}
+              busy={pending === 'rotate'}
+              onClick={() => void rotate(direction)}
+            />
+          ))}
+        <IconButton
+          size="xs"
+          icon={Camera}
+          label={COPY.screenshot}
+          tooltip={onAttach ? COPY.screenshotDraft : COPY.screenshotDownload}
+          shortcut={desktop ? '⌘S' : undefined}
+          disabled={!tools || busy}
+          busy={pending === 'shot'}
+          onClick={() => void screenshot()}
+        />
+        {abilities.record && (
+          <IconButton
+            size="xs"
+            icon={recordingHere ? Square : Video}
+            label={recordingHere ? COPY.stopRecording : COPY.record}
+            tooltip={recordingHere ? COPY.saveRecording : COPY.recordInfo}
+            shortcut={desktop ? '⇧⌘R' : undefined}
+            pressed={recordingHere}
+            className={recordingHere ? 'sim-recording' : undefined}
+            disabled={(!tools && !recordingHere) || busy || (recording !== undefined && !recordingHere)}
+            busy={pending === 'record'}
+            onClick={() => void record()}
+          />
+        )}
         <IconButton
           size="xs"
           icon={PenLine}
@@ -1245,7 +1346,6 @@ export function DevicePanel({ shown, onAttach, agentActivity, devicesRevision = 
             if (await act('appearance', 'appearance', { appearance: next })) setAppearance(next)
           }}
         />
-        <span className="sim-spacer" />
         <IconButton
           size="xs"
           icon={AppWindow}
@@ -1261,7 +1361,7 @@ export function DevicePanel({ shown, onAttach, agentActivity, devicesRevision = 
         onCreated={created => {
           setCreating(false)
           setChosen(created)
-          void read()
+          refresh()
         }}
       />
     </section>
