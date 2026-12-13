@@ -22,8 +22,6 @@ import {
   type NotificationCenterEntry,
   type NotificationLedgerState,
 } from '../core/notificationCenter.ts'
-import { browserNotificationsFor } from '../core/browserNotifications.ts'
-import { playNotificationSound } from '../core/notificationSound.ts'
 import { snapshotAuthority, type useHarness } from '../core/useHarness.ts'
 import { forgetSessionMedia } from '../preview/mediaCache.ts'
 import { forgetTurnChanges } from '../conversation/useTurnChanges.ts'
@@ -358,7 +356,6 @@ export function useSessionController({
   snapshot,
   inputTarget = 'session',
   inFront = true,
-  appFocused = true,
   board,
   atStart,
   onBeforeSelect,
@@ -370,8 +367,6 @@ export function useSessionController({
   inputTarget?: 'session' | 'new'
   /** Whether `selectedId` is actually shown in front (not covered by 新会话, 应用, 我的 Agent, 看板 or 设置). */
   inFront?: boolean
-  /** Whether this window/tab is currently focused by the user. */
-  appFocused?: boolean
   board: boolean
   atStart: () => boolean
   /** Runs as the selection changes, for what the shell keeps per open session. */
@@ -1469,24 +1464,6 @@ export function useSessionController({
   }
 
   const visibleSessionId = inFront ? selectedId : null
-  const soundEnabledRef = useRef(true)
-  useEffect(() => {
-    const api = currentShell()?.notifications ?? browserNotificationsFor(snapshot.device.id)
-    if (!api) return
-    let alive = true
-    const apply = (value: { sound?: boolean } | undefined) => {
-      if (alive && value) soundEnabledRef.current = value.sound ?? true
-    }
-    void api
-      .get()
-      .then(apply)
-      .catch(() => {})
-    const stop = api.subscribeState?.(apply)
-    return () => {
-      alive = false
-      stop?.()
-    }
-  }, [snapshot.device.id])
   // Auto-mark ready/problem notifications read when the user actively views that session in front.
   useEffect(() => {
     if (!visibleSessionId || !pageVisible) return
@@ -1550,10 +1527,6 @@ export function useSessionController({
       const candidates = step.fresh.filter(item => item.sessionId && item.sessionId !== visibleSessionId)
       if (candidates.length > 0) {
         setAttentionQueue(previous => mergeAttentionQueue(previous, candidates, visibleSessionId))
-        if (appFocused && soundEnabledRef.current) {
-          const top = candidates.toSorted((a, b) => CATEGORY_RANK[b.category] - CATEGORY_RANK[a.category])[0]
-          if (top) playNotificationSound(top.category)
-        }
       }
       return
     }
@@ -1573,9 +1546,8 @@ export function useSessionController({
         const filtered = previous.filter(item => item.eventId !== fallbackToast.eventId)
         return [fallbackToast, ...filtered].slice(0, MAX_ATTENTION_QUEUE)
       })
-      if (appFocused && soundEnabledRef.current) playNotificationSound('decision')
     }
-  }, [snapshot.notifications, snapshot.approvals, snapshot.tasks, visibleSessionId, appFocused])
+  }, [snapshot.notifications, snapshot.approvals, snapshot.tasks, visibleSessionId])
   // Opened by any way, or decided anywhere: retract resolved/opened items from the floating queue immediately.
   const activeFeedIds = useMemo(
     () => (snapshot.notifications ? new Set(snapshot.notifications.activeIds) : undefined),

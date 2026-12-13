@@ -9,7 +9,6 @@ import {
 } from '@latch-code/protocol'
 import { defineCopy } from './i18n.ts'
 import { remoteWorkItemOf } from './notificationCenter.ts'
-import { playNotificationSound } from './notificationSound.ts'
 import { currentShell, type NotificationPreferences } from './shell.ts'
 import { readStorage } from './storageKeys.ts'
 
@@ -86,7 +85,6 @@ export interface BrowserNotificationEnv {
   permission: () => NotificationPermission
   requestPermission: () => Promise<NotificationPermission>
   show: (options: { id: string; title: string; body: string; silent?: boolean; onClick: () => void }) => { close: () => void } | undefined
-  playSound?: (category: HostNotificationItem['category']) => void
   read: (key: string) => string | null
   write: (key: string, value: string) => void
   now?: () => number
@@ -220,9 +218,6 @@ function defaultEnv(): BrowserNotificationEnv {
         instance.close()
       }
       return { close: () => instance.close() }
-    },
-    playSound: category => {
-      playNotificationSound(category)
     },
     read: key => readStorage('localStorage', key),
     write: (key, value) => {
@@ -369,7 +364,6 @@ export function createBrowserNotifications(storageKey: string, env: BrowserNotif
         silent: !state.preferences.sound,
         onClick: () => {},
       })
-      if (handle && state.preferences.sound) env.playSound?.('ready')
       return handle !== undefined
     },
     subscribeState(listener: (state: BrowserNotificationView) => void): () => void {
@@ -451,7 +445,6 @@ export function createBrowserNotifications(storageKey: string, env: BrowserNotif
           },
         })
         if (handle) {
-          if (state.preferences.sound) env.playSound?.(item.category)
           activeHandles.get(item.eventId)?.close()
           activeHandles.set(item.eventId, {
             ...(validSession ? { sessionId: validSession } : {}),

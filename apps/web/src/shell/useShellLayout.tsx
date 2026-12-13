@@ -394,7 +394,6 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     snapshot,
     inputTarget: hasStart ? 'new' : 'session',
     inFront: sessionInFront,
-    appFocused,
     atStart: () => {
       const place = routeRef.current
       return place.entry === 'sessions' && place.start === true

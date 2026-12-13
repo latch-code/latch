@@ -27,6 +27,20 @@ func phoneComputersFixture(_ input: [String: Any]) throws -> [String: Any] {
           settledTarget?.approval == false,
           settledTarget?.record(in: pushDetail("ready-session", []))?["id"].string == "ready-session",
           settledTarget?.record(in: pushDetail("other-session", [])) == nil else { throw NativeFailure.invalidRecord }
+    let activeRoute = UUID().uuidString.lowercased()
+    let otherRoute = UUID().uuidString.lowercased()
+    guard PhoneForegroundNoticePresentation.decide(isRemotePush: true, pushRoute: activeRoute, activeForegroundRoute: activeRoute, transportReady: true, privateContentVisible: true) == .suppress,
+          // Face ID locked or private snapshot not yet confirmed: never swallow generic APNs alerts for private sessions.
+          PhoneForegroundNoticePresentation.decide(isRemotePush: true, pushRoute: activeRoute, activeForegroundRoute: activeRoute, transportReady: true, privateContentVisible: false) == .silentBanner,
+          // Reconnecting grace window (`connected` still true while `transportReady` is false): keep silent APNs banner.
+          PhoneForegroundNoticePresentation.decide(isRemotePush: true, pushRoute: activeRoute, activeForegroundRoute: activeRoute, transportReady: false, privateContentVisible: true) == .silentBanner,
+          // Another computer or inactive route: keep silent banner.
+          PhoneForegroundNoticePresentation.decide(isRemotePush: true, pushRoute: otherRoute, activeForegroundRoute: activeRoute, transportReady: true, privateContentVisible: true) == .silentBanner,
+          PhoneForegroundNoticePresentation.decide(isRemotePush: true, pushRoute: activeRoute, activeForegroundRoute: nil, transportReady: true, privateContentVisible: true) == .silentBanner,
+          // Local notices (30 s grace fallback returning to foreground, or other-computer notices): keep silent banner.
+          PhoneForegroundNoticePresentation.decide(isRemotePush: false, pushRoute: nil, activeForegroundRoute: activeRoute, transportReady: true, privateContentVisible: true) == .silentBanner else {
+        throw NativeFailure.invalidRecord
+    }
     try checkForegroundFeed()
     // Offline by cause: no network here first; with a relay nothing narrower is claimed.
     func reason(down: Bool = false, local: Bool = true, nearby: Bool = true, relay: Bool = false) -> String? {

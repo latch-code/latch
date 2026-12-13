@@ -18,6 +18,7 @@ function createHarness(initialPermission: NotificationPermission = 'granted') {
     id: string
     title: string
     body: string
+    silent?: boolean
     closed: boolean
     click: () => void
   }> = []
@@ -32,8 +33,8 @@ function createHarness(initialPermission: NotificationPermission = 'granted') {
       permission = nextPermissionResult
       return permission
     },
-    show: ({ id, title, body, onClick }) => {
-      const record = { id, title, body, closed: false, click: onClick }
+    show: ({ id, title, body, silent, onClick }) => {
+      const record = { id, title, body, ...(silent !== undefined ? { silent } : {}), closed: false, click: onClick }
       shown.push(record)
       return {
         close: () => {
@@ -327,18 +328,13 @@ describe('browser notifications', () => {
     ).toBe('none')
   })
 
-  it('supports browser test notifications and separate failure/sound controls', async () => {
+  it('supports browser test notifications and separate failure/sound controls via OS notification silent flag', async () => {
     const harness = createHarness('granted')
-    const sounds: string[] = []
-    const controller = createBrowserNotifications('latch.test.sound', {
-      ...harness.env,
-      playSound: category => sounds.push(category),
-    })
+    const controller = createBrowserNotifications('latch.test.sound', harness.env)
     await controller.set({ approval: false, completion: false, failure: true, title: true, sound: true })
     expect(await controller.test()).toBe(true)
     expect(harness.shown).toHaveLength(1)
-    expect(harness.shown[0]).toMatchObject({ title: 'Latch', body: '这是一条测试通知。' })
-    expect(sounds).toEqual(['ready'])
+    expect(harness.shown[0]).toMatchObject({ title: 'Latch', body: '这是一条测试通知。', silent: false })
 
     controller.observe({ notifications: { sequence: 1, activeIds: [], items: [] } }, { appFocused: false })
     controller.observe(
@@ -378,8 +374,35 @@ describe('browser notifications', () => {
     expect(harness.shown[1]).toMatchObject({
       title: 'Deploy Worker',
       body: 'Latch — 一个会话的进程意外退出，点击查看。',
+      silent: false,
     })
-    expect(sounds).toEqual(['ready', 'problem'])
+
+    // Turning sound off silences both test and background OS notifications.
+    await controller.set({ approval: false, completion: false, failure: true, title: true, sound: false })
+    expect(await controller.test()).toBe(true)
+    expect(harness.shown[2]).toMatchObject({ title: 'Latch', body: '这是一条测试通知。', silent: true })
+    controller.observe(
+      {
+        notifications: {
+          sequence: 4,
+          activeIds: ['err:s3:r1'],
+          items: [
+            {
+              seq: 4,
+              eventId: 'err:s3:r1',
+              category: 'problem',
+              kind: 'failed',
+              at: '2026-12-01T10:00:05.000Z',
+              active: true,
+              sessionId: 's3',
+              sessionTitle: 'Silent Worker',
+            },
+          ],
+        },
+      },
+      { appFocused: false },
+    )
+    expect(harness.shown[3]).toMatchObject({ title: 'Silent Worker', silent: true })
   })
 
   it('names the project with titles off, nothing of a private session, and words a remote delegation as one', async () => {
