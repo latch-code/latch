@@ -142,8 +142,8 @@ const { handleOnboardingRequests } = require('./onboarding.cjs')
 const { STARTUP_CSP, STARTUP_SIZE, startupAction, startupDiagnostics, startupPage } = require('./startup-page.cjs')
 
 const APP_URL = 'latch://app/link/'
-/** A development run is Electron's own bundle, whose version is Electron's; the desktop package says this app's. */
-const DESKTOP_VERSION = '0.1.0'
+/** A development run is Electron's own bundle, whose version is Electron's; the repository's manifest says this app's, as the packager writes it into Info.plist. */
+const DESKTOP_VERSION = app.isPackaged ? app.getVersion() : /** @type {string} */ (require('../../../package.json').version)
 const log = text => console.error(`[Latch] ${text}`)
 /** Whether the asking page's window is in full screen: nothing goes in, a boolean comes out, for any window's top page. */
 const FULL_SCREEN_CHANNEL = 'latch:window:full-screen'
@@ -1142,6 +1142,8 @@ function startUpdates({ proxy, supervisor, preferences }) {
     : updates.createFeedSource({
         feedUrl: /** @type {string} */ (config.feedUrl),
         publicKey: /** @type {string} */ (config.publicKey),
+        redirectHosts: config.redirectHosts ?? [],
+        assetBase: config.assetBase ?? null,
         platform: process.platform,
         arch: process.arch,
         cacheDir: join(userData, 'updates'),

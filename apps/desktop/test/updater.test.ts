@@ -66,8 +66,12 @@ interface UpdaterModule {
   compareVersions(a: string, b: string): number
   verifyFeed(
     text: string,
-    options: { publicKey: KeyObject; platform: string; arch: string; feedOrigin: string },
+    options: { publicKey: KeyObject; platform: string; arch: string; feedOrigin: string; assetBase?: string },
   ): { ok: true; release: Release & { asset: Release['assets'][number] } } | { ok: false; code: string }
+  httpsGet(
+    url: string,
+    options: { redirectHosts?: readonly string[]; request: unknown },
+  ): Promise<{ status: number; body: AsyncIterable<Buffer> }>
   publicKeyFrom(base64: string): KeyObject
   createFeedSource(options: { feedUrl: string; publicKey: string; platform: string; arch: string; cacheDir: string; get: Get }): {
     latest(): Promise<Release & { asset: Release['assets'][number] }>
@@ -957,5 +961,77 @@ describe('the Electron installer', () => {
     const app = installer('error')
     await expect(app.value.install({ file: '/cache/Latch.zip', plan: 'app', version: '0.2.0' })).rejects.toMatchObject({ stage: 'install' })
     expect(app.host).toEqual([])
+  })
+})
+
+describe('a feed on GitHub Releases', () => {
+  const BASE = 'https://github.com/latch-code/latch/releases/download/'
+  const HOSTS = ['github.com', 'release-assets.githubusercontent.com']
+  const at = (url: string) =>
+    updates.verifyFeed(signed(release({ assets: [{ platform: 'darwin', arch: 'arm64', url, sha512: SHA, size: ASSET.length }] })), {
+      publicKey: updates.publicKeyFrom(PUBLIC_KEY),
+      platform: 'darwin',
+      arch: 'arm64',
+      feedOrigin: 'https://github.com',
+      assetBase: BASE,
+    })
+
+  it('takes an asset only from this project’s release of that version', () => {
+    expect(at(`${BASE}v0.2.0/Latch-arm64.zip`).ok).toBe(true)
+    for (const url of [
+      'https://github.com/someone/else/releases/download/v0.2.0/Latch-arm64.zip',
+      `${BASE}v0.1.0/Latch-arm64.zip`,
+      `${BASE}v0.2.0/nested/Latch-arm64.zip`,
+      `${BASE}v0.2.0/../../../../../someone/else/Latch-arm64.zip`,
+      `${BASE}v0.2.0/Latch-arm64.zip?download=1`,
+      `${BASE}v0.2.0/`,
+    ])
+      expect(at(url)).toEqual({ ok: false, code: 'asset-url' })
+  })
+
+  /** Answers each address from `pages`: a number and a Location for a redirect, bytes for a file. */
+  function web(pages: Record<string, { status: number; location?: string }>) {
+    const asked: string[] = []
+    const request = (target: URL, _options: unknown, respond: (response: unknown) => void) => ({
+      once: () => {},
+      end: () => {
+        asked.push(target.href)
+        const page = pages[target.href] ?? { status: 404 }
+        respond(
+          Object.assign(body(Buffer.from('file')), { statusCode: page.status, headers: { location: page.location }, resume: () => {} }),
+        )
+      },
+    })
+    return { asked, request }
+  }
+  const FIRST = 'https://github.com/latch-code/latch/releases/latest/download/latch-update.json'
+  const SECOND = `${BASE}v0.2.0/latch-update.json`
+  const LAST = 'https://release-assets.githubusercontent.com/file?sig=1'
+
+  it('follows a redirect only to the hosts the build names', async () => {
+    const good = web({ [FIRST]: { status: 302, location: SECOND }, [SECOND]: { status: 302, location: LAST }, [LAST]: { status: 200 } })
+    await expect(updates.httpsGet(FIRST, { redirectHosts: HOSTS, request: good.request })).resolves.toMatchObject({ status: 200 })
+    expect(good.asked).toEqual([FIRST, SECOND, LAST])
+
+    for (const location of [
+      'https://example.com/file',
+      'http://github.com/file',
+      'https://github.com:8443/file',
+      'https://user@github.com/file',
+      'https://github.com.example.com/file',
+    ]) {
+      const bad = web({ [FIRST]: { status: 302, location } })
+      await expect(updates.httpsGet(FIRST, { redirectHosts: HOSTS, request: bad.request })).rejects.toThrow('redirect')
+      expect(bad.asked).toEqual([FIRST])
+    }
+    const loop = web({ [FIRST]: { status: 302, location: FIRST } })
+    await expect(updates.httpsGet(FIRST, { redirectHosts: HOSTS, request: loop.request })).rejects.toThrow('redirect')
+    expect(loop.asked).toHaveLength(4)
+  })
+
+  it('follows nothing when the build names no host', async () => {
+    const pages = web({ [FIRST]: { status: 302, location: SECOND }, [SECOND]: { status: 200 } })
+    await expect(updates.httpsGet(FIRST, { request: pages.request })).resolves.toMatchObject({ status: 302 })
+    expect(pages.asked).toEqual([FIRST])
   })
 })

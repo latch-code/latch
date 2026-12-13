@@ -1,8 +1,9 @@
 import { execFile } from 'node:child_process'
-import { createHash } from 'node:crypto'
-import { copyFile, mkdir, mkdtemp, readdir, readFile, readlink, rm, symlink, writeFile } from 'node:fs/promises'
+import { createHash, generateKeyPairSync, verify } from 'node:crypto'
+import { chmod, copyFile, mkdir, mkdtemp, readdir, readFile, readlink, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
+import { createRequire } from 'node:module'
 import { promisify } from 'node:util'
 import { afterEach, expect, it } from 'vitest'
 import { BUNDLED_NODE, ensureBundledNode } from '../scripts/bundled-node.ts'
@@ -15,6 +16,17 @@ import {
   writeInfoPlist,
 } from '../scripts/desktop-release.ts'
 import { MACOS_MINIMUM, swiftTarget } from '../scripts/native-target.ts'
+import {
+  createReleaseKey,
+  feedRelease,
+  readFeed,
+  readReleaseKey,
+  releaseUpdateSource,
+  renewFeed,
+  signFeed,
+  UPDATE_ASSET_BASE,
+  updateSourceModule,
+} from '../scripts/update-feed.ts'
 
 const run = promisify(execFile)
 const cleanup: string[] = []
@@ -149,7 +161,7 @@ it.skipIf(process.platform !== 'darwin')(
     await copyFile('/usr/bin/true', join(app, 'Contents/MacOS/Latch'))
     await run('/usr/bin/codesign', ['--force', '--sign', '-', app], { env: {} })
     const directory = join(folder, 'artifacts')
-    const files = await writeArtifacts(app, directory, { notarized: false, version: '1.2.3', arch: 'arm64' })
+    const files = await writeArtifacts(app, directory, { version: '1.2.3', arch: 'arm64' })
     expect(files.map(file => basename(file))).toEqual(['Latch-arm64.dmg', 'Latch-arm64.zip', 'SHA256SUMS'])
     const sums = await readFile(join(directory, 'SHA256SUMS'), 'utf8')
     for (const name of ['Latch-arm64.dmg', 'Latch-arm64.zip'])
@@ -177,7 +189,72 @@ it.skipIf(process.platform !== 'darwin')(
     } finally {
       await run('/usr/bin/hdiutil', ['detach', mount])
     }
-    await expect(writeArtifacts(app, directory, { notarized: false, version: '1.2.3' })).rejects.toThrow(/已存在/u)
+    await expect(writeArtifacts(app, directory, { version: '1.2.3' })).rejects.toThrow(/已存在/u)
   },
   120_000,
 )
+
+it('builds no release without the update key and writes the feed address, key and hosts into a release build', async () => {
+  expect(() => releaseUpdateSource(null)).toThrow('UPDATE_PUBLIC_KEY')
+  expect(() =>
+    releaseUpdateSource(generateKeyPairSync('x25519').publicKey.export({ format: 'der', type: 'spki' }).toString('base64')),
+  ).toThrow('Ed25519')
+  const publicKey = generateKeyPairSync('ed25519').publicKey.export({ format: 'der', type: 'spki' }).toString('base64')
+  const directory = await mkdtemp(join(tmpdir(), 'latch-update-source-'))
+  cleanup.push(directory)
+  const file = join(directory, 'update-source.cjs')
+  await writeFile(file, updateSourceModule(releaseUpdateSource(publicKey)))
+  expect(createRequire(import.meta.url)(file)).toEqual({
+    feedUrl: 'https://github.com/latch-code/latch/releases/latest/download/latch-update.json',
+    publicKey,
+    signed: true,
+    redirectHosts: ['github.com', 'release-assets.githubusercontent.com', 'objects.githubusercontent.com'],
+    assetBase: 'https://github.com/latch-code/latch/releases/download/',
+  })
+})
+
+it('keeps the release key in a private file outside the repository and signs a feed only that key answers for', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'latch-release-key-'))
+  cleanup.push(directory)
+  await expect(createReleaseKey(join(import.meta.dirname, 'release.key'))).rejects.toThrow('仓库')
+  const keyFile = join(directory, 'release.key')
+  const publicKey = await createReleaseKey(keyFile)
+  expect((await stat(keyFile)).mode & 0o777).toBe(0o600)
+  await expect(createReleaseKey(keyFile)).rejects.toThrow()
+  const privateKey = await readReleaseKey(keyFile)
+  await chmod(keyFile, 0o644)
+  await expect(readReleaseKey(keyFile)).rejects.toThrow('0600')
+
+  const archive = join(directory, 'Latch-arm64.zip')
+  await writeFile(archive, 'archive')
+  const now = Date.parse('2026-12-01T00:00:00.000Z')
+  const release = await feedRelease({ version: '0.2.0', archive, arch: 'arm64', notes: { 'zh-CN': '修复。', en: 'Fixes.' }, now })
+  // Exactly the fields the desktop updater accepts (apps/desktop/src/updater.cjs parseRelease).
+  expect(Object.keys(release).toSorted()).toEqual(
+    ['assets', 'expiresAt', 'host', 'minHostProtocol', 'notes', 'pluginApi', 'publishedAt', 'version'].toSorted(),
+  )
+  expect(release.assets).toEqual([
+    {
+      platform: 'darwin',
+      arch: 'arm64',
+      url: `${UPDATE_ASSET_BASE}v0.2.0/Latch-arm64.zip`,
+      sha512: createHash('sha512').update('archive').digest('hex'),
+      size: 7,
+    },
+  ])
+  expect(release.expiresAt).toBe('2027-03-01T00:00:00.000Z')
+  await expect(feedRelease({ version: '0.2.0-beta.1', archive, arch: 'arm64', notes: { 'zh-CN': '', en: '' } })).rejects.toThrow('x.y.z')
+
+  const feed = signFeed(release, privateKey, publicKey)
+  const { payload, sig } = JSON.parse(feed) as { payload: string; sig: string }
+  expect(verify(null, Buffer.from(payload, 'base64'), privateKey, Buffer.from(sig, 'base64'))).toBe(true)
+  expect(readFeed(feed, publicKey)).toEqual(release)
+  const other = generateKeyPairSync('ed25519')
+  const otherPublic = other.publicKey.export({ format: 'der', type: 'spki' }).toString('base64')
+  expect(() => signFeed(release, other.privateKey, publicKey)).toThrow('不是一对')
+  expect(() => readFeed(feed, otherPublic)).toThrow('签名')
+
+  const later = renewFeed(readFeed(feed, publicKey), { now: Date.parse('2027-02-01T00:00:00.000Z'), validDays: 30 })
+  expect(later).toEqual({ ...release, expiresAt: '2027-03-03T00:00:00.000Z' })
+  expect(() => renewFeed(release, { validDays: 0 })).toThrow('--valid-days')
+})

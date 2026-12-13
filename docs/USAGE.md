@@ -166,13 +166,26 @@ Mac 桌面端的本机工作区和 iPhone、iPad 使用 Apple 的本机识别和
 
 ### 正式签名与公证
 
-`pnpm package:desktop -- --out /绝对路径/Latch.app --artifacts /绝对路径/新目录` 生成 ad-hoc 签名的应用，并在新目录写出 `Latch-<架构>.dmg`、`Latch-<架构>.zip` 与 `SHA256SUMS`。首次打包会从 nodejs.org 下载固定版本的 Node.js 并核对 SHA-256。推送 `v<package.json 的版本>` 标签后，`release` 工作流构建同样的文件并建立一份 GitHub Release 草稿，由你检查后发布；手动运行只上传构建产物，不建草稿。
+`pnpm package:desktop -- --out /绝对路径/Latch.app --artifacts /绝对路径/新目录` 生成 ad-hoc 签名的应用，并在新目录写出 `Latch-<架构>.dmg`、`Latch-<架构>.zip` 与 `SHA256SUMS`。首次打包会从 nodejs.org 下载固定版本的 Node.js 并核对 SHA-256。这样的包只供本机验收，不能自动更新，也不放到发布页。
 
-`pnpm package:desktop -- --release --presence-team <Team ID> --out /绝对路径/Latch.app` 用你的 Developer ID 签名 Latch.app 与包内每个原生组件（加固运行时、安全时间戳，由内向外），再经 `notarytool` 公证并装订票据。命令只读两个名字，证书与公证密码都留在你的钥匙串里；缺任一个就在复制任何文件之前退出。
+发布的文件只在所有者的 Mac 上生成。加上 `--release --presence-team <Team ID>` 后，命令用你的 Developer ID 签名 Latch.app 与包内每个原生组件（加固运行时、安全时间戳，由内向外），经 `notarytool` 公证并装订票据，再对磁盘映像签名、公证、装订一次，并把更新源地址与更新公钥写进应用。命令只读两个名字，证书与公证密码都留在你的钥匙串里；缺证书名、公证配置名或仓库里的更新公钥时，在复制任何文件之前退出。
 
-1. 在 Apple Developer 网站创建「Developer ID Application」证书，装进登录钥匙串。`security find-identity -v -p codesigning` 列出它的全名。
-2. 保存公证凭据（App 专用密码或 API 密钥）：`xcrun notarytool store-credentials latch-notary --apple-id <Apple ID> --team-id <Team ID>`。
-3. 运行：`LATCH_SIGN_IDENTITY='Developer ID Application: 名称 (Team ID)' LATCH_NOTARY_PROFILE=latch-notary pnpm package:desktop -- --release --presence-team <Team ID> --out /绝对路径/Latch.app`。`--presence-team` 必须与证书的 Team ID 相同。
+只做一次的准备：
+
+1. 在 Xcode 的「Settings › Accounts › Manage Certificates」里添加「Developer ID Application」证书。`security find-identity -v -p codesigning` 列出它的全名。
+2. 保存公证凭据（App 专用密码）：`xcrun notarytool store-credentials latch-notary --apple-id <Apple ID> --team-id <Team ID>`。
+3. 生成更新私钥：`pnpm release:feed -- key --out <仓库外的新文件>`。私钥写成 0600 文件，命令只打印公钥；把公钥写入 `apps/host/scripts/update-feed.ts` 的 `UPDATE_PUBLIC_KEY` 并提交。离线备份私钥：丢失或更换后，已安装的版本收不到更新。
+
+每次发布：
+
+1. 把根 `package.json` 的 `version` 改成新的 `x.y.z` 并合入 `main`。应用内更新只认稳定的 `x.y.z`，不发带后缀的版本。
+2. 在该提交的干净检出里运行 `pnpm build`，再运行 `LATCH_SIGN_IDENTITY='Developer ID Application: 名称 (Team ID)' LATCH_NOTARY_PROFILE=latch-notary pnpm package:desktop -- --release --presence-team <Team ID> --out /绝对路径/Latch.app --artifacts /绝对路径/新目录`。
+3. 写两份更新说明（中文、英文，各不超过 4000 字符），运行 `LATCH_UPDATE_KEY_FILE=<私钥文件> pnpm release:feed -- sign --artifacts /绝对路径/新目录 --notes-zh <文件> --notes-en <文件>`，目录里多出已签名的 `latch-update.json`。
+4. 在另一台 Mac 上用浏览器下载 DMG 并打开一次，确认系统不拦。
+5. 推送标签 `v<x.y.z>`。`release` 工作流只核对这个提交能构建、打包并运行，不发布任何文件。
+6. `gh release create v<x.y.z> --draft --verify-tag --generate-notes` 并附上目录里的四个文件，工作流通过后发布草稿。四个文件要在发布之前都在草稿里：发布后应用就从 `releases/latest/download/latch-update.json` 读到新版本。
+
+`latch-update.json` 签出后 90 天到期，过期的更新源会被应用拒绝。期间没有新版本时，在到期前运行 `pnpm release:feed -- renew --feed <已发布的 latch-update.json> --out <新文件>`，再用 `gh release upload v<x.y.z> <新文件> --clobber` 换掉最新 Release 里的那一份。
 
 Info.plist 带「本地网络」用途说明与 `NSBonjourServices`（`_latch._tcp`）。签名后的应用第一次让手机直连时，macOS 询问是否允许 Latch 访问本地网络。
 
@@ -337,7 +350,7 @@ pnpm stop -- --reason restart           # 告诉手机与浏览器原因：resta
 
 - **Linux**：使用命令行本机确认（`pnpm latch confirm`，旧数据目录可在停止 Host 后运行 `pnpm latch presence enable` 启用），尚未提供 polkit 图形确认弹窗；Mac 桌面端可直接经 SSH 免证书连接 Linux Host 部署和使用「我的 Agent」、安装飞书等插件（涉及本机确认的操作在 Linux 的独立 SSH 终端运行 `latch confirm` 批准）。
 - **Windows**：Host 依赖的每用户运行目录（`host.sock`）尚未实现，Host 无法启动。
-- **安装包与自动更新**：可生成未经 Apple 公证的 ad-hoc 签名安装包（Apple 芯片、macOS 15 或更新版本，自带 Node.js），首次打开要在「系统设置 › 隐私与安全性」点「仍要打开」，新版本需要重新下载并替换；`--release` 用你的 Developer ID 签名并公证，尚未实际运行过。已签名的更新源与应用内更新尚未提供，原因是 macOS 只允许已签名的应用自行安装更新。
+- **安装包与自动更新**：安装包只有 Apple 芯片版本，需要 macOS 15 或更新版本，自带 Node.js。Developer ID 签名、公证与应用内更新的代码和发布步骤已有（见「正式签名与公证」），但所有者尚未实际发布过一个签名版本，从一个签名版本更新到下一个也尚未验证。
 - **中继**：没有官方中继，用[自己的中继](RELAY.md)（Linux 服务器或自己的 Cloudflare 账户）。
 - **插件**：市场默认从官方仓库 `latch-code/plugin-market` 动态获取全部官方插件（当前含 5 个，包括飞书 / Lark），离线或首次不可达时回退到随附的 4 个副本。添加第三方插件支持 npm 包名、HTTPS 或 SSH Git 仓库地址、本机目录或 `.latch-plugin.json` 插件包（见「插件市场」）。
 - **iPhone 与 iPad**：从源码签名安装。为 Host 配置 APNs 后，可在已配对设备上开启待处理、完成与异常提醒及灵动岛实时活动。签名真机的投递、锁屏与灵动岛交互待验收。[配置和验收步骤](IOS-NOTIFICATIONS.md)

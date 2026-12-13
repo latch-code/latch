@@ -12,6 +12,7 @@ import { ensureBundledNode } from './bundled-node.ts'
 import { notarize, releaseSigning, signForRelease, writeArtifacts, writeInfoPlist } from './desktop-release.ts'
 import { hostBundleOptions, REPOSITORY_ROOT } from './host-bundle.ts'
 import { MACOS_MINIMUM, swiftTarget } from './native-target.ts'
+import { releaseUpdateSource, updateSourceModule } from './update-feed.ts'
 
 const run = promisify(execFile)
 const require = createRequire(import.meta.url)
@@ -172,6 +173,8 @@ async function packageDesktop(): Promise<void> {
   if (process.platform !== 'darwin') throw new Error('Latch.app 的打包只支持 macOS')
   // Checked before anything is copied: a release without the owner's identity and notary profile fails closed.
   const release = releaseSigning(process.argv.slice(2), process.env)
+  // A released build that cannot find its updates stays on its version for good: no release without the update key.
+  const updates = release ? releaseUpdateSource() : undefined
   const team = option('--presence-team')
   if (team) presenceIdentity(team)
   const output = resolve(option('--out') ?? join(REPOSITORY_ROOT, 'out', 'Latch.app'))
@@ -261,6 +264,8 @@ async function packageDesktop(): Promise<void> {
     for (const file of await readdir(join(REPOSITORY_ROOT, 'apps/desktop/src'))) {
       if (file.endsWith('.cjs')) await copyFile(join(REPOSITORY_ROOT, 'apps/desktop/src', file), join(desktop, file))
     }
+    // Before signing, so the feed address and key are under the app's seal like the rest of its code.
+    if (updates) await writeFile(join(desktop, 'update-source.cjs'), updateSourceModule(updates))
     await mkdir(join(root, 'apps/web/public'), { recursive: true })
     await copyFile(join(REPOSITORY_ROOT, 'apps/web/public/icon.png'), join(root, 'apps/web/public/icon.png'))
     const iconset = join(temporary, 'Latch.iconset')
@@ -347,7 +352,7 @@ async function packageDesktop(): Promise<void> {
     if (release) await notarize(app, release, temporary)
     await rename(app, output)
     if (artifacts) {
-      const files = await writeArtifacts(output, resolve(artifacts), { notarized: Boolean(release), version: manifest.version })
+      const files = await writeArtifacts(output, resolve(artifacts), { version: manifest.version, ...(release ? { release } : {}) })
       console.log(`已生成安装包：${files.join('、')}`)
     }
     console.log(

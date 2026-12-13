@@ -715,8 +715,7 @@ GitHub Actions 的工作流在 `.github/workflows/`：
 | `ci` / `build` | PR、推送到 `main` | `macos-26` | `pnpm build`；确认组件签名有效；`presence.test.ts`（含组件的 `--self-test`）；构建产物检查 |
 | `e2e-web` | 每天 03:23（Asia/Shanghai）与手动 | `ubuntu-24.04` | `pnpm build` 后用运行器自带的 Google Chrome 运行 `pnpm test:e2e` |
 | `e2e-desktop` | 改动该工作流 `paths` 所列文件的 PR；推送到 `main`、`v*` 标签与手动 | `macos-26` | `pnpm build`、`pnpm exec install-electron`，再以 `LATCH_ELECTRON_E2E=1` 运行 `desktop.e2e.ts` |
-| `release` / `package` | `v<x.y.z>` 标签与手动 | `macos-26` | 标签须等于 `package.json` 的版本；`pnpm build`、`pnpm package:desktop -- --artifacts`（ad-hoc 签名，不公证）、对该包运行 `distribution.test.ts`，上传磁盘映像、压缩包与 `SHA256SUMS` |
-| `release` / `draft` | 同上，仅标签 | `ubuntu-24.04` | 不检出代码；核对 `SHA256SUMS` 后用 `gh` 建立 Release 草稿（唯一有 `contents: write` 的作业） |
+| `release` / `package` | `v<x.y.z>` 标签与手动 | `macos-26` | 标签须等于 `package.json` 的版本；`pnpm build`、`pnpm package:desktop -- --artifacts`（ad-hoc 签名，不公证）、对该包运行 `distribution.test.ts`，把这些只供检查的文件留作工作流产物。不发布任何文件：签名公证的安装包由所有者在自己的 Mac 上生成并附到 Release |
 
 - `e2e-desktop` 的 `paths` 是桌面端壳、桌面启动脚本、Host 发现与凭据、页面 CSP、依赖版本、该用例与它的辅助；`scripts/verify-plan.ts` 按同一组路径列出 Electron 用例，改一处时同步另一处。
 - 每个作业先经 `.github/actions/setup/` 安装 `.node-version` 的 Node.js 与 `.go-version` 的 Go；Corepack 安装 `packageManager` 指定的 pnpm，sha512 不符时拒绝；`pnpm install --frozen-lockfile` 对锁文件中的每个版本重新执行隔离期与信任检查。

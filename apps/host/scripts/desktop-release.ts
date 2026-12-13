@@ -147,6 +147,28 @@ export async function notarize(app: string, signing: ReleaseSigning, temporary: 
   await run('/usr/bin/xcrun', ['stapler', 'validate', app], { env: ownerEnv(), timeout: 120_000, maxBuffer: 1024 * 1024 })
 }
 
+/** The disk image carries its own Developer ID signature and ticket; the app inside was stapled before it was copied in. */
+async function notarizeImage(dmg: string, signing: ReleaseSigning): Promise<void> {
+  await run('/usr/bin/codesign', ['--force', '--timestamp', '--sign', signing.identity, dmg], {
+    env: ownerEnv(),
+    timeout: 300_000,
+    maxBuffer: 1024 * 1024,
+  })
+  await run('/usr/bin/xcrun', ['notarytool', 'submit', dmg, '--keychain-profile', signing.notaryProfile, '--wait'], {
+    env: ownerEnv(),
+    timeout: 3_600_000,
+    maxBuffer: 4 * 1024 * 1024,
+  })
+  await run('/usr/bin/xcrun', ['stapler', 'staple', dmg], { env: ownerEnv(), timeout: 300_000, maxBuffer: 1024 * 1024 })
+  await run('/usr/bin/xcrun', ['stapler', 'validate', dmg], { env: ownerEnv(), timeout: 120_000, maxBuffer: 1024 * 1024 })
+  // What Gatekeeper decides for a downloaded image: accepted only as a notarized Developer ID.
+  await run('/usr/sbin/spctl', ['--assess', '--type', 'open', '--context', 'context:primary-signature', dmg], {
+    env: {},
+    timeout: 120_000,
+    maxBuffer: 1024 * 1024,
+  })
+}
+
 /** What a package that Apple has not notarized tells the person who opens its disk image. */
 const UNNOTARIZED_NOTE = `Latch 测试版（未经 Apple 公证）
 
@@ -179,12 +201,13 @@ async function sha256(path: string): Promise<string> {
  * The files a release publishes, in a new directory: `Latch-<arch>.dmg` for a first install (the app, a link to
  * /Applications and, when Apple has not notarized it, a note saying so and how to open it), `Latch-<arch>.zip` for the
  * updater, and `SHA256SUMS`. Names carry no version so `releases/latest/download/<name>` stays one address. Only
- * system tools; the image is mounted read-only afterwards and the app inside must still verify.
+ * system tools; the image is mounted read-only afterwards and the app inside must still verify. With `release` the
+ * image itself is signed, notarized and stapled as well: it is what a browser downloads and Gatekeeper sees first.
  */
 export async function writeArtifacts(
   app: string,
   directory: string,
-  options: { notarized: boolean; version: string; arch?: string },
+  options: { version: string; arch?: string; release?: ReleaseSigning },
 ): Promise<string[]> {
   const arch = options.arch ?? process.arch
   if (
@@ -204,15 +227,25 @@ export async function writeArtifacts(
   try {
     await run('/usr/bin/ditto', [app, join(staging, 'Latch.app')], tools)
     await symlink('/Applications', join(staging, 'Applications'))
-    if (!options.notarized) await writeFile(join(staging, '首次打开请先读我 Read me first.txt'), UNNOTARIZED_NOTE)
-    await run(
-      '/usr/bin/hdiutil',
-      ['create', '-volname', `Latch ${options.version}`, '-srcfolder', staging, '-fs', 'APFS', '-format', 'ULFO', '-ov', dmg],
-      tools,
-    )
+    if (!options.release) await writeFile(join(staging, '首次打开请先读我 Read me first.txt'), UNNOTARIZED_NOTE)
+    // hdiutil now and then answers "Resource busy" while the system still reads the staged app; the same call then works.
+    for (let attempt = 1; ; attempt++) {
+      try {
+        await run(
+          '/usr/bin/hdiutil',
+          ['create', '-volname', `Latch ${options.version}`, '-srcfolder', staging, '-fs', 'APFS', '-format', 'ULFO', '-ov', dmg],
+          tools,
+        )
+        break
+      } catch (error) {
+        if (attempt === 3) throw error
+        await new Promise(resolve => setTimeout(resolve, 2_000))
+      }
+    }
   } finally {
     await rm(staging, { recursive: true, force: true })
   }
+  if (options.release) await notarizeImage(dmg, options.release)
   const mount = await mkdtemp(join(tmpdir(), 'latch-dmg-'))
   try {
     await run('/usr/bin/hdiutil', ['attach', dmg, '-readonly', '-nobrowse', '-noautoopen', '-mountpoint', mount], tools)
