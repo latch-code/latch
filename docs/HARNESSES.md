@@ -766,7 +766,7 @@ Latch 从不替人登录：不调用 `authenticate`，不读凭据文件或钥�
 - **无状态查询的 Harness（`observed` 与 `verifyByRead`）。** GitHub Copilot、Qwen Code、goose 与自定义 Harness 没有独立的状态命令。使用自己登录的会话或模型读取（对 `session/new` 验证登录的 Copilot 与 Qwen Code，以及任意 Harness 完成一轮后）成功时在内存记下 `observed` 已登录，遇到 `-32000` 时记为未登录；退出登录或打开/结束登录终端时清除。设置里的「登录」卡片在尚未观察到状态时说明「不报告登录状态」；对 `session/new` 验证登录的预设（`verifyByRead`）提供手动「验证登录」按钮（调用 `POST /link/api/agents/:id/catalogue`，`auto: false`，不发提示词），不自动打开会话。
 - **三态接口。** `POST /link/api/harnesses/:id/login-status`（`run`，可带 `fresh`）返回 `{ status, label?, expiresAt? }`。有运行中的进程实时推送过（非 `observed`）、而状态命令说不出更多时直接用推送，不运行程序。两者都有时较新的说了算；标签只取推送的，日期只取命令的，各自只在结果与它的来源都说已登录时给出。结果缓存 30 秒；「测试启动」读到不同的明确状态时缓存作废。`fresh`（「重新检查」）总会再运行程序，只有 2 秒内的上一次 `fresh` 结果能代替它。
 - **审计。** 每次实际运行前写 `agent.login.requested`（写不进就不运行），结束后 `agent.login.checked`，只含 ID 与状态。
-- **不挡发送。** 页面选中 Harness 与窗口回到前台时（尚未确认已登录时）检查；只在 `unauthenticated` 时显示登录说明，登录 10 天内到期时提示，都不挡发送，因为程序才说了算。没有状态命令的 Harness 在读模型列表被以没登录拒绝时（`catalogueRead.last.loginRequired`）显示同一行说明。
+- **不挡发送。** 页面选中 Harness 与窗口回到前台时（尚未确认已登录时）检查；只在 `unauthenticated` 时显示登录说明，登录 10 天内到期时提示，都不挡发送，因为程序才说了算。到期提示可关闭，按 Host、Harness 与本次到期时间记在本机浏览器存储里：10 天内的提示关闭后，到最后 24 小时（或已过到期时间）再次提醒一次；最后一次提醒关闭后本次登录不再提示，重新登录换了新的到期时间恢复提醒，设置里的「登录」卡片仍照常显示到期日。没有状态命令的 Harness 在读模型列表被以没登录拒绝时（`catalogueRead.last.loginRequired`）显示同一行说明。
 - **被拒的一轮。** 在这一轮结尾显示命令与「重试」。登录后消息仍由人按「重试」发出，这一轮在记录里仍是失败；下一轮启动新进程，读到新的登录。
 
 **退出登录。** Agent 宣告 `agentCapabilities.auth.logout` 时才显示。`POST /link/api/harnesses/:id/logout`（`run`）先写审计 `agent.logout`（写不进就不做），再在私有空文件夹里起一个进程调用 ACP `logout` 后停掉。这个 Harness 有会话在运行时拒绝（409 `harness-busy`），没宣告时 409 `logout-unsupported`。之后停掉能恢复会话的空闲进程；不能恢复的进程留着它启动时读到的登录。

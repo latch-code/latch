@@ -1695,13 +1695,14 @@ export function SessionComposer({
 }
 
 export function SetupNotices({ shell }: { shell: ShellState }) {
-  const { catalog, access, owner, submission, block, setupTrigger, openSettings, refresh, chosenHarness, choice } = shell
+  const { catalog, access, owner, submission, block, setupTrigger, openSettings, refresh, chosenHarness, choice, snapshot } = shell
   return (
     <>
       <DraftLoginNotice
         harness={loginHarness(catalog, chosenHarness, choice.config)}
         allowed={access.scopes.has('run')}
         surface={loginSurface(catalog?.features)}
+        hostId={snapshot.host?.hostId}
         onRead={refresh}
       />
       {/* A move to another Harness says itself on the line over the input, with its own way back. */}

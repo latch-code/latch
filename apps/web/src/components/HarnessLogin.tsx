@@ -14,6 +14,7 @@ import { readHarnessCatalogue, readNeedsLogin } from '../composer/harnessCatalog
 import { loginRuns, useLoginRun, type LoginRunState, type LoginSurface } from '../panel/terminal/loginRuns.ts'
 import { VisibleText } from './VisibleText.tsx'
 import { defineCopy, formatNumber } from '../core/i18n.ts'
+import { storageGet, storageSet } from '../preferences.ts'
 
 const COPY = defineCopy(
   {
@@ -30,6 +31,7 @@ const COPY = defineCopy(
     login: '登录',
     notLoggedIn: ' 还没登录',
     expires: (value1: string | number, value2: string | number) => `${value1} 的登录 ${value2}到期`,
+    closeNotice: '关闭提示',
   },
   {
     expiresOn: (date: Date) => new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric' }).format(date),
@@ -45,11 +47,26 @@ const COPY = defineCopy(
     login: 'Login',
     notLoggedIn: 'Not logged in',
     expires: (value1: string | number, value2: string | number) => `${value1} login expires on ${value2}`,
+    closeNotice: 'Dismiss notice',
   },
 )
 
 /** The harness's own CLI warns this long before a stored login ends; the page says so as early. */
 const ENDS_SOON_MS = 10 * 24 * 60 * 60_000
+/** Final reminder window: closing an earlier notice brings it back once the login ends within a day. */
+const ENDS_IMMINENT_MS = 24 * 60 * 60_000
+/** Drop stored dismissals long after their login ended so storage stays bounded. */
+const DISMISSAL_RETENTION_MS = 30 * 24 * 60 * 60_000
+const MAX_DISMISSALS = 64
+
+export type LoginExpiryStage = 'soon' | 'imminent'
+
+export interface LoginExpiryDismissal {
+  expiresAt: string
+  stage: LoginExpiryStage
+}
+
+type LoginExpiryDismissals = Record<string, LoginExpiryDismissal>
 
 /** `11 月 12 日`, the day a login ends. */
 export function loginEndDay(expiresAt: string): string {
@@ -57,10 +74,73 @@ export function loginEndDay(expiresAt: string): string {
   return Number.isFinite(date.getTime()) ? COPY.expiresOn(date) : ''
 }
 
+/** Which warning window a stored login's expiry falls into: early (`soon`, under 10 days) or final (`imminent`, under 24h or past). */
+export function loginExpiryStage(expiresAt: string | undefined, now = Date.now()): LoginExpiryStage | undefined {
+  const at = expiresAt ? Date.parse(expiresAt) : Number.NaN
+  if (!Number.isFinite(at)) return undefined
+  const remaining = at - now
+  if (remaining >= ENDS_SOON_MS) return undefined
+  return remaining < ENDS_IMMINENT_MS ? 'imminent' : 'soon'
+}
+
 /** A stored login that ends within the warning window, or already has. */
 export function loginEndsSoon(expiresAt: string | undefined, now = Date.now()): boolean {
-  const at = expiresAt ? Date.parse(expiresAt) : Number.NaN
-  return Number.isFinite(at) && at - now < ENDS_SOON_MS
+  return loginExpiryStage(expiresAt, now) !== undefined
+}
+
+/** Dismissed expiry warnings for one Host, keyed by harness ID. */
+export const loginExpiryNoticeKey = (hostId: string) =>
+  `latch.login-expiry-notice.${typeof location === 'undefined' ? 'browser' : location.origin}.${hostId}`
+
+function parseLoginExpiryDismissals(raw: string | null): LoginExpiryDismissals {
+  try {
+    const value: unknown = JSON.parse(raw ?? 'null')
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) return {}
+    const entries: Array<[string, LoginExpiryDismissal]> = []
+    for (const [id, item] of Object.entries(value)) {
+      if (typeof item !== 'object' || item === null || Array.isArray(item)) continue
+      const expiresAt = 'expiresAt' in item ? item.expiresAt : undefined
+      const stage = 'stage' in item ? item.stage : undefined
+      if (typeof expiresAt !== 'string' || !Number.isFinite(Date.parse(expiresAt))) continue
+      if (stage !== 'soon' && stage !== 'imminent') continue
+      entries.push([id, { expiresAt, stage }])
+    }
+    return Object.fromEntries(entries)
+  } catch {
+    return {}
+  }
+}
+
+export function readLoginExpiryDismissals(hostId: string): LoginExpiryDismissals {
+  return parseLoginExpiryDismissals(storageGet(loginExpiryNoticeKey(hostId)))
+}
+
+export function writeLoginExpiryDismissal(
+  hostId: string,
+  current: LoginExpiryDismissals,
+  harnessId: string,
+  dismissal: LoginExpiryDismissal,
+  now = Date.now(),
+): LoginExpiryDismissals {
+  const merged = { ...readLoginExpiryDismissals(hostId), ...current }
+  const entries = Object.entries(merged).filter(([id, item]) => {
+    if (id === harnessId) return false
+    const at = Date.parse(item.expiresAt)
+    return Number.isFinite(at) && at + DISMISSAL_RETENTION_MS > now
+  })
+  entries.push([harnessId, dismissal])
+  const next = Object.fromEntries(entries.slice(-MAX_DISMISSALS))
+  storageSet(loginExpiryNoticeKey(hostId), JSON.stringify(next))
+  return next
+}
+
+/**
+ * Whether the expiry notice for `expiresAt` at `stage` was already closed: closing an early (`soon`) warning hides it
+ * until the final 24h (`imminent`) window; closing the final reminder hides it for the rest of this login.
+ */
+export function loginExpiryDismissed(dismissal: LoginExpiryDismissal | undefined, expiresAt: string, stage: LoginExpiryStage): boolean {
+  if (!dismissal || dismissal.expiresAt !== expiresAt) return false
+  return stage === 'soon' || dismissal.stage === 'imminent'
 }
 
 /**
@@ -377,15 +457,46 @@ export function DraftLoginNotice({
   harness,
   allowed,
   surface,
+  hostId = '',
   onRead,
 }: {
   harness: HarnessInfo | undefined
   allowed: boolean
   surface: LoginSurface
+  hostId?: string | undefined
   /** Brings the Host's catalog here after a read. */
   onRead?: (() => void | Promise<void>) | undefined
 }) {
   const { status, expiresAt, check } = useLoginStatus(harness, allowed)
+  const storageKey = loginExpiryNoticeKey(hostId)
+  const [dismissed, setDismissed] = useState<{ key: string; records: LoginExpiryDismissals }>(() => ({
+    key: storageKey,
+    records: readLoginExpiryDismissals(hostId),
+  }))
+  const [tick, setTick] = useState(0)
+  const records = dismissed.key === storageKey ? dismissed.records : readLoginExpiryDismissals(hostId)
+  const stage = status === 'authenticated' ? loginExpiryStage(expiresAt) : undefined
+  const existing = harness && Object.hasOwn(records, harness.id) ? records[harness.id] : undefined
+  const hidden = Boolean(harness && expiresAt && stage && loginExpiryDismissed(existing, expiresAt, stage))
+  useEffect(() => {
+    if (!hidden || stage !== 'soon' || !expiresAt) return undefined
+    const at = Date.parse(expiresAt)
+    if (!Number.isFinite(at)) return undefined
+    // Wake once the final 24h window opens, both for an idle tab and after laptop sleep.
+    const wake = () => {
+      if (Date.now() >= at - ENDS_IMMINENT_MS) setTick(value => value + 1)
+    }
+    const delay = Math.max(1000, at - ENDS_IMMINENT_MS - Date.now() + 1000)
+    const timer = setTimeout(() => setTick(value => value + 1), delay)
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') wake()
+    }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      clearTimeout(timer)
+      document.removeEventListener('visibilitychange', onVisible)
+    }
+  }, [hidden, stage, expiresAt, tick])
   const login = harness?.login
   const refused = readNeedsLogin(harness)
   // A Harness Latch knows no login of still says it has none; the row then only offers to look again.
@@ -421,7 +532,17 @@ export function DraftLoginNotice({
       </section>
     )
   }
-  if (status === 'authenticated' && expiresAt && loginEndsSoon(expiresAt))
-    return <InlineNotice tone="warn" title={COPY.expires(name, loginEndDay(expiresAt))} />
+  if (status === 'authenticated' && expiresAt && stage && !hidden)
+    return (
+      <InlineNotice
+        tone="warn"
+        title={COPY.expires(name, loginEndDay(expiresAt))}
+        closeLabel={COPY.closeNotice}
+        onClose={() => {
+          const next = writeLoginExpiryDismissal(hostId, records, harness.id, { expiresAt, stage })
+          setDismissed({ key: storageKey, records: next })
+        }}
+      />
+    )
   return null
 }
