@@ -551,7 +551,7 @@ testkit 另导出：`FAKE_ACP_AGENT`、`FAKE_CODEX_APP_SERVER`、`FAKE_PI_AGENT`
 
 `harness-quota.e2e.ts` 用假 Codex 检查额度倒计时与重置卡到期时间分开显示、只读权限、确认与取消焦点，以及重置后用量同为零但重置时间不同的窗口。
 
-`my-agents.e2e.ts` 检查侧栏窄宽下的长名、状态与菜单对齐，键盘切换快捷入口后保留草稿，以及平板的英文入口。个人主页的「代码会话」用 `personal-agent-upgrade.e2e.ts` 覆盖工作树目标、派发草稿、交回证据、跨设备追问、原地审批与撤权。该用例也用多轮派发检查侧栏前几项、折叠、待处理提醒、搜索和回跳；`agent-session-list.test.ts` 覆盖分批渲染和会话再次被使用的情形，`agent-workbench.test.ts` 验证多位 Agent 复用快照索引、追问后归属与批量审批范围。「协作」用 `helper-chat.e2e.ts` 核对人工与主动联系、保留草稿、原回复定位和返回焦点，用 `team-auto.e2e.ts` 核对成员等待前置任务、从原对话和总览进入审批、交回和焦点恢复。`batch-approval.test.ts` 检查审阅时新到、变更及提交中撤权的请求。派发归属与追问去重见 `handoffs.test.ts` 和 `agent-workbench.test.ts`，缓存 MCP 清单后的直接输入、排队及 Code 引用见 `agent-consultations.test.ts`。
+`my-agents.e2e.ts` 检查窄侧栏长名、状态与菜单对齐，切换聊天、代码会话和协作时「团队编制」可达、名单位置稳定、草稿保留，以及平板的英文入口。另分别检查鼠标选中和键盘聚焦的快捷入口。个人主页的「代码会话」用 `personal-agent-upgrade.e2e.ts` 覆盖工作树目标、派发草稿、交回证据、跨设备追问、原地审批与撤权。该用例也用多轮派发检查侧栏前几项、折叠、待处理提醒、搜索和回跳；`agent-session-list.test.ts` 覆盖分批渲染和会话再次被使用的情形，`agent-workbench.test.ts` 验证多位 Agent 复用快照索引、追问后归属与批量审批范围。「协作」用 `helper-chat.e2e.ts` 核对人工与主动联系、保留草稿、原回复定位和返回焦点，用 `team-auto.e2e.ts` 核对成员等待前置任务、从原对话和总览进入审批、交回和焦点恢复。`batch-approval.test.ts` 检查审阅时新到、变更及提交中撤权的请求。派发归属与追问去重见 `handoffs.test.ts` 和 `agent-workbench.test.ts`，缓存 MCP 清单后的直接输入、排队及 Code 引用见 `agent-consultations.test.ts`。
 
 - **先构建。** e2e 在同一个 Vitest 进程内用 `startTestHost` 启动 Host，页面来自 `dist/web`（或 `LATCH_E2E_UI_DIR`）；改客户端后先 `pnpm build`，否则测的是旧页面。
 - `e2e/host-state.e2e.ts` 在临时目录替换两版页面，检查旧窗口的设置模块返回 404 后可手动载入新版，并恢复普通文字草稿。`e2e/settings-loading.e2e.ts` 验证同版网络恢复及组件渲染出错后的就地重试。

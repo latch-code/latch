@@ -8,7 +8,7 @@ import type { HarnessPlugin } from '@latch-code/sdk'
 import { FAKE_ACP_AGENT, seedLegacyAgents, type TestDevice } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
-import { noHorizontalOverflow, reachable, settleShell } from './helpers/layout.ts'
+import { closeSettings, noHorizontalOverflow, reachable, settleShell } from './helpers/layout.ts'
 import { stillMotion, VISUAL_TIME } from './helpers/visual.ts'
 import { promptValue } from './helpers/prompt.ts'
 
@@ -692,6 +692,8 @@ it('keeps the Agent, the topic and what was typed through a layout change, and p
     const page = await context.newPage()
     page.setDefaultTimeout(15_000)
     await fullScopeBrowser(page, host, owner, '名册与队列')
+    const presets = page.locator('.sidebar-top').getByRole('button', { name: '团队编制', exact: true })
+    expect(await presets.count()).toBe(0)
     await place(page, '我的 Agent').click()
     // The space's own 总览 is where the place opens; the roster stands beside it.
     await expect.poll(() => page.locator('.agents-page').getAttribute('data-view')).toBe('home')
@@ -715,6 +717,19 @@ it('keeps the Agent, the topic and what was typed through a layout change, and p
     await draft.fill('写到一半的话')
     await page.screenshot({ path: `${OUT}/layout-roster-1440.png` })
 
+    // Chat and home mount different sidebars. Switching must not move the roster under the pointer.
+    const rosterTop = async () => {
+      await settleShell(page)
+      expect(await presets.count()).toBe(1)
+      await reachable(presets)
+      return (await agentRow(page, agent.id).boundingBox())!.y
+    }
+    const chatTop = await rosterTop()
+    await presets.click()
+    const settings = page.locator('.settings-page')
+    await settings.locator('.team-presets-page').waitFor()
+    await closeSettings(settings)
+
     // Only the open destination is current when moving between chat and the Agent's home.
     const shortcuts = agentsNav(page).getByRole('group', { name: '晨报', exact: true })
     for (const name of ['代码会话', '协作']) {
@@ -722,24 +737,32 @@ it('keeps the Agent, the topic and what was typed through a layout change, and p
       await reachable(link)
       await link.press('Enter')
       await expect.poll(() => link.getAttribute('aria-current')).toBe('page')
+      expect(Math.abs((await rosterTop()) - chatTop)).toBeLessThan(1)
       expect(await agentsNav(page).locator('[aria-current="page"]').count()).toBe(1)
       expect(await current.count()).toBe(0)
     }
     await page.mouse.move(0, 0)
+    const active = shortcuts.getByRole('button', { name: '协作', exact: true })
+    expect(await active.evaluate(node => node.matches(':focus-visible') && getComputedStyle(node).outlineStyle !== 'none')).toBe(true)
+    await page.locator('.agents-nav-body').screenshot({ path: `${OUT}/roster-shortcuts-keyboard.png`, animations: 'disabled' })
+    await shortcuts.getByRole('button', { name: '代码会话', exact: true }).click()
+    await active.click()
+    await page.mouse.move(0, 0)
+    await expect.poll(() => active.getAttribute('aria-current')).toBe('page')
+    expect(await active.evaluate(node => node.matches(':focus-visible'))).toBe(false)
     for (const colorScheme of ['light', 'dark'] as const) {
       await page.emulateMedia({ colorScheme })
       await settleShell(page)
-      const box = (await agentsNav(page).locator('.space-group').boundingBox())!
-      await page.screenshot({
-        path: `${OUT}/roster-shortcuts-${colorScheme}.png`,
-        clip: { x: box.x - 8, y: box.y - 8, width: box.width + 16, height: box.height + 16 },
-        animations: 'disabled',
-      })
+      await page.locator('.agents-nav-body').screenshot({ path: `${OUT}/roster-shortcuts-${colorScheme}.png`, animations: 'disabled' })
+      await agentsNav(page)
+        .locator('.space-group')
+        .screenshot({ path: `${OUT}/agent-selection-${colorScheme}.png`, animations: 'disabled' })
     }
     await page.emulateMedia({ colorScheme: 'light' })
     await agentRow(page, agent.id).click()
     await expect.poll(() => current.count()).toBe(1)
     expect(await promptValue(draft)).toBe('写到一半的话')
+    expect(Math.abs((await rosterTop()) - chatTop)).toBeLessThan(1)
 
     // 我的 Agent's own 总览 from the sidebar; the helper's row there, with what it last worked on, leads back to the same
     // topic and the same words.

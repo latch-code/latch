@@ -43,7 +43,7 @@ import { ProfileLayer } from '../agents/AgentProfile.tsx'
 import { AppsPage } from '../plugin-pages/AppsPage.tsx'
 import { AgentsSpaceList } from '../agents/AgentsSpaceList.tsx'
 import { listedAgents } from '../agents/model.ts'
-import { ShellNewAgent, shellOverview, shellSpaces } from './SpaceNav.tsx'
+import { ShellNewAgent, shellSidebarLinks, shellSpaces } from './SpaceNav.tsx'
 import { ConversationView } from './ConversationView.tsx'
 import { Overlays } from './Overlays.tsx'
 import { OnboardingLayer } from '../onboarding/OnboardingLayer.tsx'
@@ -393,10 +393,7 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                   tabIndex={-1}>
                   <Sidebar
                     projectTree
-                    overview={shellOverview(shell)}
-                    onSchedules={catalog?.features?.automations ? shell.openAgentSchedules : undefined}
-                    onMarketplace={shell.canBrowseMarketplace ? shell.openMarketplace : undefined}
-                    marketplaceActive={shell.marketplace}
+                    links={shellSidebarLinks(shell)}
                     computerAtFoot={viewport !== 'tablet' && access.scopes.has('view')}
                     {...(viewport !== 'tablet' && access.scopes.has('view') ? { quota: <UsageEntry /> } : {})}
                     update={<ShellUpdateCheck shell={shell} />}

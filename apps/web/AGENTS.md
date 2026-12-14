@@ -5,7 +5,7 @@
 | 路径 | 职责 |
 | --- | --- |
 | `src/core/` | API、流同步、阅读位置、身份权限、确认、桌面桥 |
-| `src/shell/` | 壳、路由、成员会话、只读子 Agent |
+| `src/shell/` | 路由、共用侧栏、成员会话、只读子 Agent |
 | `src/agents/` | 聊天、派发与协作 |
 | `src/handoffs/` | 交接 |
 | `src/markdown/` | 流式 Markdown |
@@ -29,7 +29,7 @@
 - 用 `@latch-code/ui` 令牌、层、原语；对话与看板分列滚动。
 - 图标放 `src/assets/brands/`，许可放 `public/licenses/brands/`，用 `?no-inline`。草稿按账号 Harness ID 预取，会话随执行账号。
 - 读 `HarnessInfo.capabilities` 与 `level`，不判 Driver；共享编码与 Host、测试向量一致。
-- 会话按项目分组，旧会话回退主目录；活跃行按本轮开始时间排。
+- 会话按项目分组，旧会话用主目录；活跃按本轮开始时间排。
 - 项目菜单仅新会话、编辑；会话冻结目录；可见时每 30 秒按 Host 的 `checkedOut` 分类（GIT-REVIEW）。
 - 桌面文件夹签名需 `folders.protocolVersion === 1`。
 - Mac 缺听写桥时提示重开桌面端。

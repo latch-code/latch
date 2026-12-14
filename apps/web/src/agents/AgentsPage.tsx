@@ -7,7 +7,7 @@ import { Button, ICON_STROKE, IconButton, InlineNotice, ChevronLeftGlyph, Histor
 import { useBackLayer } from '../hooks/backStack.ts'
 import { useRowPrefetch } from '../hooks/useRowPrefetch.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
-import { NavTop, shellOverview, shellSpaces, ShellNewAgent, ShellNavFoot } from '../shell/SpaceNav.tsx'
+import { NavTop, shellSidebarLinks, shellSpaces, ShellNewAgent, ShellNavFoot } from '../shell/SpaceNav.tsx'
 import { WorkbenchComputer } from '../shell/WorkbenchNav.tsx'
 import { AgentsSpaceList } from './AgentsSpaceList.tsx'
 import { askDelegateFocus } from './delegateFocus.ts'
@@ -39,12 +39,9 @@ function AgentsNav({ shell }: { shell: ShellState }) {
       <NavTop
         snapshot={shell.snapshot}
         spaces={shellSpaces(shell)}
-        overview={shellOverview(shell)}
+        links={shellSidebarLinks(shell)}
         primary={<ShellNewAgent shell={shell} />}
         onSearch={shell.openSearch}
-        {...(shell.catalog?.features?.automations ? { onSchedules: shell.openAgentSchedules } : {})}
-        {...(shell.catalog?.features?.teamPresets ? { onTeamPresets: () => shell.openSettings('teams') } : {})}
-        onMarketplace={shell.canBrowseMarketplace ? shell.openMarketplace : undefined}
         drawer={false}
         computerAtFoot
       />

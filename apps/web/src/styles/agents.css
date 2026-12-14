@@ -16,7 +16,6 @@
 /*
  * The people of 我的 Agent wherever they stand (the sidebar beside a topic, 我的 Agent's own pane, a phone's root page): a
  * quiet heading over the rows. The rows themselves, the tree and the queue are further down, under 「我的 Agent as people」.
- * The selection is the list's neutral card.
  */
 .space-list {
   flex: 1;
@@ -2320,11 +2319,14 @@ button.helper-card:focus-visible {
 .agent-roster .agent-row {
   position: relative;
 }
+.agent-roster:not([data-page]) {
+  --surface: var(--sidebar);
+  container-type: inline-size;
+}
 .agent-roster:not([data-page]) .agent-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   align-items: center;
-  border-radius: var(--r-8);
 }
 .agent-roster:not([data-page]) :is(.space-agent, .agent-row-more) {
   grid-area: 1 / 1;
@@ -2342,30 +2344,25 @@ button.helper-card:focus-visible {
   inset-block-start: 50%;
   transform: translateY(-50%);
 }
-.agent-roster .agent-row[data-current] {
-  --surface: var(--selected);
-  background: var(--selected);
-  box-shadow: var(--selected-ring);
-}
 .agent-row[data-current] .space-agent {
   color: var(--ink);
-  font-weight: 500;
+  font-weight: 600;
 }
 .agent-work-links {
-  container-type: inline-size;
   display: flex;
   flex-wrap: wrap;
-  gap: var(--sp-4);
-  margin: 0 var(--sp-4) var(--sp-4);
+  justify-content: space-evenly;
+  gap: var(--sp-6);
+  margin-bottom: var(--sp-4);
 }
 .agent-work-links button {
+  position: relative;
   display: inline-flex;
-  flex: 1 1 0;
   align-items: center;
   justify-content: center;
   gap: var(--sp-6);
   min-height: var(--touch);
-  padding: 0 var(--sp-6);
+  padding: 0 var(--sp-8);
   border: 0;
   border-radius: var(--r-6);
   color: var(--muted);
@@ -2380,8 +2377,21 @@ button.helper-card:focus-visible {
 }
 .agent-work-links button[aria-current='page'] {
   color: var(--ink);
-  background: var(--press);
-  font-weight: 500;
+  font-weight: 600;
+}
+.agent-work-links button[aria-current='page']:not(:focus-visible)::after {
+  content: '';
+  position: absolute;
+  bottom: var(--sp-2);
+  width: var(--sp-16);
+  border-bottom: 2px solid currentColor;
+  border-radius: var(--r-full);
+}
+@container (width > 224px) {
+  .agent-work-links:not(:lang(en)) {
+    justify-content: flex-start;
+    margin-inline-start: var(--sp-28);
+  }
 }
 @container (max-width: 224px) {
   .agent-work-links:lang(en) button {
@@ -2427,7 +2437,6 @@ button.helper-card:focus-visible {
   color: var(--ink-2);
 }
 .agent-live {
-  --row-base: var(--selected);
   min-width: 0;
   margin: 0 var(--sp-4) var(--sp-4);
   border-block-start: 1px solid var(--line);

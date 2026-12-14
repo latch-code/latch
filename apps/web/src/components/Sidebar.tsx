@@ -68,7 +68,7 @@ import {
   useScrollHover,
 } from '@latch-code/ui'
 import { originTitle } from '../plugin-pages/model.ts'
-import { connectionTrouble, NavFoot, NavTop, NewSessionRow, type SpacesProps } from '../shell/SpaceNav.tsx'
+import { connectionTrouble, NavFoot, NavTop, NewSessionRow, type SidebarLinks, type SpacesProps } from '../shell/SpaceNav.tsx'
 import { SESSION_LIST_COPY as COPY } from './sessionList.copy.ts'
 import { useStableCallback } from '../hooks/useStableCallback.ts'
 
@@ -737,10 +737,7 @@ export function Sidebar({
   computerChip,
   spaces,
   agents,
-  overview,
-  onSchedules,
-  onMarketplace,
-  marketplaceActive,
+  links,
   quota,
   update,
   computerAtFoot = false,
@@ -754,10 +751,7 @@ export function Sidebar({
   spaces?: SpacesProps | undefined
   /** 我的 Agent's primary (委托…) and list, drawn in its place. */
   agents?: { primary: import('react').ReactNode; list: import('react').ReactNode } | undefined
-  overview?: { active: boolean; open: () => void }
-  onSchedules?: () => void
-  onMarketplace?: (() => void) | undefined
-  marketplaceActive?: boolean | undefined
+  links?: SidebarLinks
   /** 额度与用量 in the foot's row, where this window shows it there. */
   quota?: import('react').ReactNode
   /** 检查更新 at the right end of the foot's row. */
@@ -813,10 +807,7 @@ export function Sidebar({
         drawer={drawer}
         onClose={onClose}
         computer={computerChip}
-        overview={overview}
-        onSchedules={onSchedules}
-        onMarketplace={onMarketplace}
-        marketplaceActive={marketplaceActive}
+        links={links}
         computerAtFoot={computerAtFoot}
       />
       {inAgents ? (

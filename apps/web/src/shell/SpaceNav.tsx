@@ -213,11 +213,7 @@ export function NavTop({
   onClose,
   computer,
   className,
-  overview,
-  onSchedules,
-  onTeamPresets,
-  onMarketplace,
-  marketplaceActive,
+  links,
   computerAtFoot = false,
 }: {
   snapshot: AppSnapshot
@@ -230,14 +226,11 @@ export function NavTop({
   /** The computer popover with its trigger (`SidebarComputer`), given what the desktop app lists. */
   computer?: ((computers: ComputersView | undefined) => ReactNode) | undefined
   className?: string
-  overview?: { active: boolean; open: () => void } | undefined
-  onSchedules?: () => void
-  onTeamPresets?: (() => void) | undefined
-  onMarketplace?: (() => void) | undefined
-  marketplaceActive?: boolean | undefined
+  links?: SidebarLinks | undefined
   computerAtFoot?: boolean
 }) {
   useShortcutBindings()
+  const { overview, onSchedules, onTeamPresets, onMarketplace, marketplaceActive } = links ?? {}
   const computers = useComputers()
   const several = computers !== undefined && computers.computers.length > 1
   // 「这台电脑」 is only the Latch app on the Host's own socket; a loopback browser is told which computer it is reading.
@@ -391,6 +384,21 @@ export function shellOverview(
     },
   }
 }
+
+/** The Agent page and the session shell swap sidebars when a chat opens. Keep the rows above the roster identical. */
+export function shellSidebarLinks(shell: ShellState) {
+  const overview = shellOverview(shell)
+  const features = shell.catalog?.features
+  return {
+    overview,
+    onSchedules: features?.automations ? shell.openAgentSchedules : undefined,
+    onTeamPresets: overview && features?.teamPresets ? () => shell.openSettings('teams') : undefined,
+    onMarketplace: shell.canBrowseMarketplace ? shell.openMarketplace : undefined,
+    marketplaceActive: shell.marketplace,
+  }
+}
+
+export type SidebarLinks = ReturnType<typeof shellSidebarLinks>
 
 /** The foot as the shell draws it, from any of the sidebar's places. */
 export function ShellNavFoot({ shell }: { shell: ShellState }) {
