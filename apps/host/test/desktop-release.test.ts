@@ -268,5 +268,8 @@ it('treats any notarization answer but Accepted as a refusal and lists what Appl
     JSON.stringify({ issues: [{ path: 'Latch.zip/Latch.app/Contents/Resources/bin/node', message: 'The signature is not valid.' }] }),
   )
   expect(refusal).toContain('Invalid')
+  expect(
+    notaryRefusal('{"id":"a","status":"Rejected"}', '{"statusSummary":"Team is not yet configured for notarization.","issues":null}'),
+  ).toContain('Team is not yet configured for notarization.')
   expect(refusal).toContain('Contents/Resources/bin/node: The signature is not valid.')
 })

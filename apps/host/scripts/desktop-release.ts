@@ -146,7 +146,9 @@ export function notaryRefusal(submission: string, log: string | undefined): stri
   }
   const lines: string[] = []
   try {
-    const issues = (JSON.parse(log ?? '') as { issues?: unknown }).issues
+    const { issues, statusSummary } = JSON.parse(log ?? '') as { issues?: unknown; statusSummary?: unknown }
+    // A refusal of the account itself has no issues, only this sentence.
+    if (typeof statusSummary === 'string') lines.push(`  ${statusSummary}`)
     for (const issue of Array.isArray(issues) ? issues.slice(0, 40) : []) {
       const { path, message } = issue as { path?: unknown; message?: unknown }
       if (typeof path === 'string' && typeof message === 'string') lines.push(`  ${path}: ${message}`)
