@@ -1,6 +1,7 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useId, useRef } from 'react'
+import { Ticket } from 'lucide-react'
 import type { HarnessInfo } from '@latch-code/protocol'
-import { AlertGlyph, Button, CheckGlyph, Collapse, Icon, Swap, WarningGlyph } from '@latch-code/ui'
+import { AlertGlyph, Button, CheckGlyph, Collapse, Icon, WarningGlyph } from '@latch-code/ui'
 import { harnessName } from '../composerChoice.ts'
 import { defineCopy, formatNumber, plural, useLocale } from '../core/i18n.ts'
 import type { HarnessLimits } from './limits.ts'
@@ -19,7 +20,6 @@ const COPY = defineCopy(
     available: (count: number) => plural(count, { other: '可用重置卡 {n} 张' }),
     exhausted: '无可用重置卡',
     usePass: '使用重置卡',
-    unused: '无需重置',
     confirmPrompt: (name: string, remaining: number) =>
       remaining > 0
         ? `使用 1 张重置卡重置 ${name} 当前周期额度？确认后剩余 ${formatNumber(remaining)} 张。`
@@ -42,7 +42,6 @@ const COPY = defineCopy(
     available: (count: number) => plural(count, { one: '{n} reset pass available', other: '{n} reset passes available' }),
     exhausted: 'No reset passes left',
     usePass: 'Use reset pass',
-    unused: 'Nothing to reset',
     confirmPrompt: (name: string, remaining: number) =>
       remaining === 1
         ? `Use 1 reset pass to reset ${name}’s current limits? 1 pass will remain.`
@@ -70,29 +69,7 @@ const COPY = defineCopy(
   },
 )
 
-/** Up to three crisp ticket-stub pips representing remaining passes, morphing cleanly when one is redeemed. */
-function PassPips({ count }: { count: number }) {
-  const shown = Math.min(Math.max(count, 0), 3)
-  const extra = count > 3 ? count - 3 : 0
-  return (
-    <Swap value={count} effect="scale" className="quota-pass-pips-swap">
-      <span className="quota-pass-pips" data-empty={count === 0 ? '' : undefined} aria-hidden="true">
-        {shown === 0 ? (
-          <span className="quota-pass-pip" data-spent="" />
-        ) : (
-          Array.from({ length: shown }, (_, index) => <span key={index} className="quota-pass-pip" />)
-        )}
-        {extra > 0 && <span className="quota-pass-pip-more">{`+${formatNumber(extra)}`}</span>}
-      </span>
-    </Swap>
-  )
-}
-
-/**
- * Perforated reset-pass tray inside a Harness's section in 额度与用量: shows remaining passes and their soonest expiry,
- * unfolds an inline confirmation drawer via grid-row disclosure, preserves unknown receipts by `requestId`, and settles
- * with a single sheen sweep as the limit bars above it drain back to zero.
- */
+/** The pass summary stays separate from the limit bars, with confirmation and receipt checks inline. */
 export function QuotaResetCard({
   harness,
   limits,
@@ -110,6 +87,7 @@ export function QuotaResetCard({
 }) {
   useLocale()
   const state = useQuotaResetState(harness.id)
+  const promptId = useId()
   const triggerRef = useRef<HTMLButtonElement>(null)
   const confirmRef = useRef<HTMLButtonElement>(null)
   const passes = limits.resetPasses
@@ -144,7 +122,7 @@ export function QuotaResetCard({
   const name = harnessName(harness)
   const drawerOpen = state.phase === 'confirm' || state.phase === 'submitting' || state.phase === 'unknown' || state.phase === 'error'
   const resetSucceeded = state.phase === 'done' && (state.outcome === 'reset' || state.outcome === 'already-redeemed')
-  const canRedeem = asks && !offline && availableCount > 0
+  const canRedeem = asks && !offline && availableCount > 0 && limits.hasUsage && state.phase === 'idle'
   const remainingAfter = Math.max(0, availableCount - 1)
 
   const cancelAndRestoreFocus = () => {
@@ -170,50 +148,38 @@ export function QuotaResetCard({
         }
       }}>
       <div className="quota-pass-bar">
-        <div className="quota-pass-stub">
-          <PassPips count={availableCount} />
-          <div className="quota-pass-meta">
-            {resetSucceeded ? (
-              <span className="quota-pass-status" data-tone="done" role="status" aria-live="polite">
-                <Icon icon={CheckGlyph} size={12} />
-                <span>{state.remaining !== undefined ? COPY.doneRemaining(state.remaining) : COPY.donePlain}</span>
-              </span>
-            ) : state.phase === 'done' && state.outcome === 'nothing-to-reset' ? (
-              <span className="quota-pass-status" role="status" aria-live="polite">
-                {COPY.nothingToReset}
-              </span>
-            ) : state.phase === 'done' && state.outcome === 'no-credit' ? (
-              <span className="quota-pass-status" data-tone="warn" role="status" aria-live="polite">
-                {COPY.noCredit}
-              </span>
-            ) : (
-              <>
-                <Swap value={availableCount} effect="fade">
-                  <span className="quota-pass-count" data-empty={availableCount === 0 ? '' : undefined}>
-                    {availableCount > 0 ? COPY.available(availableCount) : COPY.exhausted}
-                  </span>
-                </Swap>
-                {passes?.expires && availableCount > 0 && <span className="quota-pass-expiry">{passes.expires}</span>}
-              </>
-            )}
+        {resetSucceeded ? (
+          <span className="quota-pass-status" data-tone="done" role="status">
+            <Icon icon={CheckGlyph} size={14} />
+            {state.remaining !== undefined ? COPY.doneRemaining(state.remaining) : COPY.donePlain}
+          </span>
+        ) : state.phase === 'done' && state.outcome === 'nothing-to-reset' ? (
+          <span className="quota-pass-status" role="status">
+            {COPY.nothingToReset}
+          </span>
+        ) : state.phase === 'done' && state.outcome === 'no-credit' ? (
+          <span className="quota-pass-status" data-tone="warn" role="status">
+            {COPY.noCredit}
+          </span>
+        ) : (
+          <div className="quota-pass-summary">
+            <Icon icon={Ticket} size={16} />
+            <div className="quota-pass-meta">
+              <span className="quota-pass-count">{availableCount > 0 ? COPY.available(availableCount) : COPY.exhausted}</span>
+              {passes?.expires && availableCount > 0 && <span className="quota-pass-expiry">{passes.expires}</span>}
+            </div>
           </div>
-        </div>
-        {canRedeem && (state.phase === 'idle' || state.phase === 'done') && (
-          <div className="quota-pass-side">
-            {limits.hasUsage ? (
-              <Button
-                ref={triggerRef}
-                size="xs"
-                variant={limits.state === 'limited' ? 'primary' : 'outline'}
-                onClick={() => {
-                  armQuotaReset(harness.id)
-                }}>
-                {COPY.usePass}
-              </Button>
-            ) : (
-              <span className="quota-pass-unused">{COPY.unused}</span>
-            )}
-          </div>
+        )}
+        {canRedeem && (
+          <Button
+            ref={triggerRef}
+            size="sm"
+            variant={limits.state === 'limited' ? 'primary' : 'outline'}
+            onClick={() => {
+              armQuotaReset(harness.id)
+            }}>
+            {COPY.usePass}
+          </Button>
         )}
       </div>
 
@@ -221,13 +187,16 @@ export function QuotaResetCard({
         <div className="quota-pass-drawer">
           {(state.phase === 'confirm' || state.phase === 'submitting') && (
             <div className="quota-pass-confirm">
-              <p className="quota-pass-prompt">{COPY.confirmPrompt(name, remainingAfter)}</p>
+              <p id={promptId} className="quota-pass-prompt">
+                {COPY.confirmPrompt(name, remainingAfter)}
+              </p>
               <div className="quota-pass-actions">
                 <Button size="xs" variant="ghost" disabled={state.phase === 'submitting'} onClick={cancelAndRestoreFocus}>
                   {COPY.cancel}
                 </Button>
                 <Button
                   ref={confirmRef}
+                  aria-describedby={promptId}
                   data-autofocus={state.phase === 'confirm' ? '' : undefined}
                   size="xs"
                   variant="primary"

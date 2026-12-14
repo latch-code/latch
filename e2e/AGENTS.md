@@ -27,6 +27,8 @@ Vitest 驱动浏览器、Electron 与原生。隔离剪贴板，临时 Host。
 
 `helper-home.e2e.ts`：假 ACP，家/默认项/人工任务，三宽深浅、权限失败与平板定时片；跨断点同表单/焦点/未知请求。
 
+区分额度重置和卡到期。
+
 静置、跨页和流式基准见 TESTING「性能测量」。
 node 环境；Host、protocol、sdk、testkit、relay、link-client、link-wire、Playwright、Vite 只写 devDependencies；Vitest 使用根项目的版本，本项目不重复声明。
 

@@ -50,7 +50,7 @@ describe('when a window resets, in words', () => {
 describe('one limit window', () => {
   it('says 「已用 N%」 with the name, a continuous bar and the reset time, in ink below 80%', () => {
     const markup = window({ key: 'w', name: '每周', state: 'ok', percent: 68, reset: '5 天 23 小时后重置' })
-    expect(text(markup)).toBe('每周 已用 68% 5 天 23 小时后重置')
+    expect(text(markup)).toBe('每周 5 天 23 小时后重置 已用 68%')
     expect(markup).toContain('data-state="ok"')
     expect(markup).toContain('role="meter"')
     expect(markup).toContain('aria-valuetext="已用 68%"')
@@ -71,8 +71,7 @@ describe('one limit window', () => {
 
   it('says the state and reset time in one line where the source gave no figure, with no bar to read', () => {
     const markup = window({ key: 'w', name: '5 小时', state: 'near', status: '将用尽', reset: '2 小时后重置' })
-    // One line: the name, then the state and when it resets.
-    expect(text(markup)).toBe('5 小时 将用尽 · 2 小时后重置')
+    expect(text(markup)).toBe('5 小时 2 小时后重置 将用尽')
     expect(markup).toContain('data-words=""')
     expect(markup).not.toContain('role="meter"')
     expect(markup).not.toContain('%')
@@ -89,6 +88,7 @@ describe('one limit window', () => {
       NOW,
     )!
     expect(fresh.windows.map(item => item.reset)).toEqual([undefined, undefined, undefined])
+    expect(text(window(fresh.windows[1]!))).toBe('每周 本周期尚未开始 已用 0%')
     const started = harnessLimits(
       idle([
         { kind: 'five-hour', usedPercent: 0, resetsAt: at(3 * HOUR + 16 * MINUTE) },
@@ -98,6 +98,25 @@ describe('one limit window', () => {
       NOW,
     )!
     expect(started.windows.map(item => item.reset)).toEqual(['3 小时 16 分钟后重置', '7 天后重置', '30 天后重置'])
+  })
+
+  it('keeps the reset separate from pass expiry as a zero-usage report ages', () => {
+    const quota: HarnessQuota = {
+      windows: [
+        { kind: 'weekly', usedPercent: 0, resetsAt: at(168 * HOUR) },
+        { kind: 'five-hour', usedPercent: 0, resetsAt: at(3 * HOUR) },
+        { kind: 'rolling', usedPercent: 0 },
+      ],
+      resetCredits: { availableCount: 1, expiresAt: at(12 * 24 * HOUR) },
+      state: 'ok',
+      observedAt,
+    }
+    const limits = harnessLimits(quota, NOW + 2 * MINUTE)!
+    expect(limits.windows[0]?.reset).toBeUndefined()
+    expect(text(window(limits.windows[0]!))).toBe('每周 本周期尚未开始 已用 0%')
+    expect(limits.windows[1]).toMatchObject({ reset: '2 小时 58 分钟后重置', resetsAt: at(3 * HOUR) })
+    expect(text(window(limits.windows[2]!))).toBe('额度 未提供重置时间 已用 0%')
+    expect(limits.resetPasses?.expires).toBe('11 天后到期')
   })
 
   it('never reads 100 before the limit', () => {
@@ -360,7 +379,7 @@ it('localizes quota text and keeps a window without a reported figure free of me
     expect(window(limits.windows[0]!)).toContain('aria-valuetext="12% used"')
     expect(resetWords(at(HOUR + MINUTE), NOW)).toBe('Resets in 1 hour 1 minute')
     const reported = harnessLimits({ ...ok, windows: [{ kind: 'five-hour', state: 'near' }] }, NOW)!
-    expect(text(window(reported.windows[0]!))).toBe('5 hours Nearly reached')
+    expect(text(window(reported.windows[0]!))).toBe('5 hours Reset time unavailable Nearly reached')
     expect(window(reported.windows[0]!)).not.toContain('role="meter"')
   } finally {
     setLocale('zh-CN')

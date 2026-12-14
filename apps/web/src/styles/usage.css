@@ -4,7 +4,7 @@
  * limit, the figure beside it in the same colour. The surface keeps its size whichever view it shows.
  */
 
-/* One limit window: the name and 「已用 N%」 on a line, the bar under them, the reset time under that. */
+/* The countdown wraps with its own label, leaving the figure and bar in place. */
 .limit-window {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
@@ -13,6 +13,13 @@
   color: var(--ink);
   font-size: var(--fs-ui);
   line-height: var(--lh-ui);
+}
+.limit-window-label {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--sp-2) var(--sp-10);
+  min-width: 0;
 }
 .limit-window-name {
   min-width: 0;
@@ -32,14 +39,25 @@
   color: var(--red);
 }
 .limit-window > .limit-bar,
-.limit-window-reset {
+.limit-window-detail {
   grid-column: 1 / -1;
 }
+.limit-window-detail,
 .limit-window-reset {
   color: var(--muted);
   font-size: var(--fs-caption);
   line-height: var(--lh-caption);
   font-variant-numeric: tabular-nums;
+}
+time.limit-window-reset {
+  cursor: help;
+  border-radius: var(--r-4);
+}
+time.limit-window-reset:hover,
+time.limit-window-reset:focus-visible {
+  color: var(--ink);
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
 }
 .limit-bar {
   display: block;
@@ -498,28 +516,17 @@
   color: var(--ink-2);
 }
 
-/*
- * Perforated rate-limit reset pass tray (.quota-pass): a quiet sunken ticket strip under a Harness's windows that steps
- * up onto a card surface when armed for confirmation, with micro-ticket pips on the left stub, a dashed perforation
- * divider above its disclosure drawer, and one sheen sweep on completion as the bars above drain back to zero.
- */
+/* A quiet pass summary below all windows. Only the expanded confirmation needs its own surface. */
 .quota-pass {
   position: relative;
   display: grid;
   min-width: 0;
-  overflow: hidden;
-  border: 1px solid var(--line);
-  border-radius: var(--r-12);
-  background: var(--work-sunken);
-  transition:
-    background-color var(--m-panel) var(--e-panel),
-    border-color var(--m-panel) var(--e-panel),
-    box-shadow var(--m-panel) var(--e-panel);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+  color: var(--ink-2);
 }
-.quota-pass[data-armed] {
-  border-color: var(--line-strong);
-  background: var(--card);
-  box-shadow: var(--work-card-shadow);
+.quota-pass[data-sheen] {
+  overflow: hidden;
 }
 .quota-pass[data-sheen]::after {
   content: '';
@@ -543,102 +550,43 @@
 }
 .quota-pass-bar {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: var(--sp-8) var(--sp-12);
+  gap: var(--sp-12);
   min-width: 0;
-  padding: var(--sp-8) var(--sp-12);
 }
-.quota-pass-stub {
+.quota-pass-summary,
+.quota-pass-status {
   display: flex;
   align-items: center;
-  gap: var(--sp-8);
+  gap: var(--sp-6);
   min-width: 0;
-}
-.quota-pass-pips-swap {
-  display: inline-flex;
-  flex: none;
-}
-.quota-pass-pips {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--sp-2);
-  flex: none;
-}
-.quota-pass-pip {
-  display: inline-block;
-  width: 7px;
-  height: 12px;
-  border: 1px solid var(--ink-2);
-  border-radius: var(--r-2);
-  background: color-mix(in srgb, var(--ink) 16%, transparent);
-}
-.quota-pass-pip[data-spent] {
-  border-style: dashed;
-  border-color: var(--muted);
-  background: transparent;
-}
-.quota-pass-pip-more {
-  margin-inline-start: var(--sp-2);
-  color: var(--muted);
-  font-size: var(--fs-fact);
-  line-height: var(--lh-fact);
-  letter-spacing: var(--ls-fact);
-  font-variant-numeric: tabular-nums;
 }
 .quota-pass-meta {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
-  gap: var(--sp-4) var(--sp-8);
+  gap: var(--sp-2) var(--sp-8);
   min-width: 0;
+  font-variant-numeric: tabular-nums;
 }
 .quota-pass-count {
-  color: var(--ink);
-  font-size: var(--fs-caption);
-  line-height: var(--lh-caption);
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
-}
-.quota-pass-count[data-empty] {
-  color: var(--muted);
-  font-weight: 400;
-}
-.quota-pass-expiry,
-.quota-pass-unused {
-  color: var(--muted);
-  font-size: var(--fs-caption);
-  line-height: var(--lh-caption);
-  font-variant-numeric: tabular-nums;
-}
-.quota-pass-status {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--sp-4);
-  color: var(--ink-2);
-  font-size: var(--fs-caption);
-  line-height: var(--lh-caption);
   font-weight: 500;
 }
-.quota-pass-status[data-tone='done'] {
+.quota-pass-expiry {
+  color: var(--muted);
+}
+.quota-pass-status[data-tone='done'] > svg {
   color: var(--green);
 }
 .quota-pass-status[data-tone='warn'] {
   color: var(--amber);
 }
-.quota-pass-side {
-  display: flex;
-  align-items: center;
-  flex: none;
-  padding-inline-start: var(--sp-10);
-  border-inline-start: 1px dashed var(--line-strong);
-}
 .quota-pass-drawer {
-  display: grid;
-  gap: var(--sp-10);
-  padding: var(--sp-10) var(--sp-12) var(--sp-12);
-  border-top: 1px dashed var(--line-strong);
+  margin-top: var(--sp-8);
+  padding: var(--sp-12);
+  border-radius: var(--r-12);
+  background: var(--work-sunken);
 }
 .quota-pass-confirm,
 .quota-pass-feedback {
@@ -690,17 +638,11 @@
   .limit-bar[data-live] > .limit-bar-fill {
     transition: none;
   }
-  .quota-pass {
-    transition: none;
-  }
   .quota-pass[data-sheen]::after {
     animation: none;
   }
 }
 :root[data-motion='reduce'] .limit-bar[data-live] > .limit-bar-fill {
-  transition: none;
-}
-:root[data-motion='reduce'] .quota-pass {
   transition: none;
 }
 :root[data-motion='reduce'] .quota-pass[data-sheen]::after {

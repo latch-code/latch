@@ -7,7 +7,7 @@ import type { AppSnapshot, TaskDetail } from '@latch-code/protocol'
 import { FAKE_ACP_AGENT, FAKE_CODEX_APP_SERVER, type TestDevice } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
-import { noHorizontalOverflow, openSession, phoneStartScreen } from './helpers/layout.ts'
+import { noHorizontalOverflow, openSession, phoneStartScreen, reachable, tooltipText } from './helpers/layout.ts'
 
 const OUTPUT = 'test-results/harness-quota'
 const HOUR = 3_600_000
@@ -65,10 +65,6 @@ describe('额度与用量: a Harness’s limits on its composer and in the one s
   // On the input's line; a phone's stands at the end of the line under the input.
   const chip = (page: Page) => page.locator('main.workspace:not([inert]) .composer-stack .usage-chip')
   const surface = (page: Page) => page.getByRole('dialog', { name: '额度与用量', exact: true })
-  const windows = (page: Page) =>
-    surface(page)
-      .locator('.limit-window')
-      .evaluateAll(items => items.map(item => (item.textContent ?? '').replace(/\s+/gu, ' ')))
 
   async function open(width: number, theme: 'light' | 'dark', session: string): Promise<Page> {
     const context = await browser.newContext({
@@ -192,10 +188,21 @@ describe('额度与用量: a Harness’s limits on its composer and in the one s
       await surface(page).waitFor()
       // Scoped to this Harness: its windows, each the one limit-window component, then the plan and the masked account.
       expect(await surface(page).getByRole('region').count()).toBe(1)
-      const rows = await windows(page)
-      expect(rows[0]).toMatch(/^5 小时 ?已用 12% ?2 小时 2\d 分钟后重置$/u)
-      expect(rows[1]).toMatch(/^每周 ?已用 68% ?5 天 23 小时后重置$/u)
-      expect(rows).toHaveLength(2)
+      const rows = surface(page).locator('.limit-window')
+      expect(await rows.count()).toBe(2)
+      expect(await rows.locator('.limit-window-name').allTextContents()).toEqual(['5 小时', '每周'])
+      expect(await rows.locator('.limit-window-value').allTextContents()).toEqual(['已用 12%', '已用 68%'])
+      expect(await rows.locator('time').allTextContents()).toEqual([
+        expect.stringMatching(/^2 小时 2\d 分钟后重置$/u),
+        '5 天 23 小时后重置',
+      ])
+      const weekly = rows.last().locator('time')
+      const resetAt = new Date(seconds(started + 143.5 * HOUR) * 1000).toISOString()
+      expect(await weekly.getAttribute('datetime')).toBe(resetAt)
+      const format = { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false } as const
+      expect(await tooltipText(page, weekly)).toBe(
+        await page.evaluate(({ resetAt, format }) => new Date(resetAt).toLocaleString('zh-CN', format), { resetAt, format }),
+      )
       expect(await surface(page).getByRole('meter').count()).toBe(2)
       await surface(page)
         .locator('.usage-facts')
@@ -466,8 +473,8 @@ describe('额度与用量: a Harness’s limits on its composer and in the one s
       expect(await chip(page).textContent()).not.toContain('%')
       await chip(page).click()
       const claude = surface(page).getByRole('region', { name: 'Claude Agent', exact: true })
-      // One line: the window, then its state and when it resets; no bar.
-      await claude.getByText(/^将用尽 · 2 小时 2\d 分钟后重置$/u).waitFor()
+      await claude.getByText('将用尽', { exact: true }).waitFor()
+      await claude.getByText(/^2 小时 2\d 分钟后重置$/u).waitFor()
       expect(await claude.getByRole('meter').count()).toBe(0)
       await page.screenshot({ path: `${OUTPUT}/warning-panel--1440-light.png`, animations: 'disabled' })
     } finally {
@@ -509,8 +516,8 @@ describe('额度与用量: a Harness’s limits on its composer and in the one s
             .locator('.usage-facts')
             .getByText(/^Plus ?· ?p•••@e•••\.com$/u)
             .waitFor()
-          // One line: the window, then its state and when it resets; no bar.
-          await claude.getByText(/^将用尽 · 2 小时 2\d 分钟后重置$/u).waitFor()
+          await claude.getByText('将用尽', { exact: true }).waitFor()
+          await claude.getByText(/^2 小时 2\d 分钟后重置$/u).waitFor()
           expect(await surface(page).locator('.usage-silent').textContent()).toBe('不报告额度Other')
           expect(await claude.getByRole('meter').count()).toBe(0)
           expect(await surface(page).getByRole('meter').count()).toBe(2)
@@ -586,10 +593,11 @@ describe('额度与用量: a Harness’s limits on its composer and in the one s
   })
 
   it('redeems a subscription rate-limit reset pass from notice or panel and settles without double-charging', async () => {
-    const resetHost = await startTestHost({ demo: false })
+    // The driver's observation time determines whether a zero-usage window has a whole period left.
+    const now = Date.now()
+    const resetHost = await startTestHost({ demo: false, clock: () => now })
     try {
       const resetOwner = await resetHost.enroll({ listener: 'unix' })
-      const now = Date.now()
       const bin = join(resetHost.root, 'bin-passes')
       await mkdir(bin)
       const command = join(bin, 'codex')
@@ -600,7 +608,7 @@ describe('额度与用量: a Harness’s limits on its composer and in the one s
         limitId: 'codex',
         limitName: null,
         primary: { usedPercent: fiveHour, windowDurationMins: 300, resetsAt: seconds(now + 2.5 * HOUR) },
-        secondary: { usedPercent: weekly, windowDurationMins: 10080, resetsAt: seconds(now + 143.5 * HOUR) },
+        secondary: { usedPercent: weekly, windowDurationMins: 10080, resetsAt: seconds(now + 168 * HOUR) },
         planType: 'plus',
         rateLimitReachedType: 'rate_limit_reached',
       })
@@ -612,7 +620,10 @@ describe('额度与用量: a Harness’s limits on its composer and in the one s
           rateLimitsByLimitId: { codex: blockedLimits(100, 68) },
           rateLimitResetCredits: {
             availableCount: 2,
-            credits: [{ id: 'c1', resetType: 'codexRateLimits', status: 'available', expiresAt: seconds(now + 72 * HOUR) }],
+            credits: [
+              { id: 'c1', resetType: 'codexRateLimits', status: 'available', expiresAt: seconds(now + 72 * HOUR) },
+              { id: 'c2', resetType: 'codexRateLimits', status: 'available', expiresAt: seconds(now + 11.5 * 24 * HOUR) },
+            ],
           },
           accountId: 'acct_passes_01',
           rateLimitUpsell: null,
@@ -672,8 +683,8 @@ describe('额度与用量: a Harness’s limits on its composer and in the one s
       }
 
       // A browser with `run` sees the notice and can inspect the armed pass at all widths & themes before redeeming.
-      for (const width of [1440, 768, 390]) {
-        const phone = width === 390
+      for (const width of [1440, 768, 390, 320]) {
+        const phone = width <= 390
         const context = await browser.newContext({
           viewport: { width, height: 900 },
           colorScheme: 'light',
@@ -704,9 +715,14 @@ describe('额度与用量: a Harness’s limits on its composer and in the one s
           await surface(page).waitFor()
           const pass = surface(page).locator('.quota-pass[data-armed]')
           await pass.waitFor()
-          await pass.getByText('使用 1 张重置卡重置 Codex 当前周期额度？确认后剩余 1 张。', { exact: true }).waitFor()
+          const prompt = '使用 1 张重置卡重置 Codex 当前周期额度？确认后剩余 1 张。'
+          await pass.getByText(prompt, { exact: true }).waitFor()
           const confirmBtn = pass.getByRole('button', { name: '确认重置', exact: true })
           await expect.poll(() => confirmBtn.evaluate(element => element === document.activeElement)).toBe(true)
+          expect(
+            await confirmBtn.evaluate(button => document.getElementById(button.getAttribute('aria-describedby') ?? '')?.textContent),
+          ).toBe(prompt)
+          await reachable(confirmBtn)
 
           for (const theme of ['light', 'dark'] as const) {
             await page.emulateMedia({ colorScheme: theme })
@@ -714,6 +730,12 @@ describe('额度与用量: a Harness’s limits on its composer and in the one s
             await noHorizontalOverflow(page)
             await page.screenshot({ path: `${OUTPUT}/reset-armed--${width}-${theme}.png`, animations: 'disabled' })
           }
+          await pass.getByRole('button', { name: '取消' }).click()
+          const trigger = surface(page).getByRole('button', { name: '使用重置卡', exact: true })
+          await reachable(trigger)
+          await noHorizontalOverflow(page, surface(page).locator('.quota-pass'))
+          if (phone) expect(await tooltipText(page, surface(page).locator('time').last(), true)).toMatch(/\d{2}:\d{2}/u)
+          await surface(page).screenshot({ path: `${OUTPUT}/reset-ready--${width}-dark.png`, animations: 'disabled' })
         } finally {
           await context.close()
         }
@@ -752,7 +774,6 @@ describe('额度与用量: a Harness’s limits on its composer and in the one s
         await pass.getByRole('button', { name: '确认重置', exact: true }).click()
 
         await pass.getByText('额度已重置 · 剩余 1 张', { exact: true }).waitFor()
-        await pass.getByText('无需重置', { exact: true }).waitFor()
         await expect.poll(() => surface(page).locator('.limit-window').getByText('已用 0%', { exact: true }).count()).toBe(2)
         expect(await page.locator('.composer-quota-notice').count()).toBe(0)
         await settlePaint(page)
@@ -765,6 +786,30 @@ describe('额度与用量: a Harness’s limits on its composer and in the one s
         await settlePaint(page)
         await noHorizontalOverflow(page)
         await page.screenshot({ path: `${OUTPUT}/reset-done--390-dark.png`, animations: 'disabled' })
+
+        // Both windows now show zero. Only the weekly one has a full period left.
+        await pass.getByText('可用重置卡 1 张', { exact: true }).waitFor()
+        await pass.getByText('11 天后到期', { exact: true }).waitFor()
+        expect(await triggerBtn.count()).toBe(0)
+        const rows = surface(page).locator('.limit-window')
+        await rows
+          .first()
+          .getByText(/^2 小时 2\d 分钟后重置$/u)
+          .waitFor()
+        await rows.last().getByText('本周期尚未开始', { exact: true }).waitFor()
+        for (const width of [320, 390, 768, 1440]) {
+          await page.setViewportSize({ width, height: 900 })
+          for (const theme of ['light', 'dark'] as const) {
+            await page.emulateMedia({ colorScheme: theme })
+            await settlePaint(page)
+            await noHorizontalOverflow(page, surface(page).locator('.usage-harness'))
+            const timing = await rows.last().locator('.limit-window-reset').boundingBox()
+            const meter = await rows.last().getByRole('meter').boundingBox()
+            expect(timing!.y + timing!.height).toBeLessThanOrEqual(meter!.y)
+            expect(meter!.y + meter!.height).toBeLessThanOrEqual((await pass.boundingBox())!.y)
+            await surface(page).screenshot({ path: `${OUTPUT}/reset-idle--${width}-${theme}.png`, animations: 'disabled' })
+          }
+        }
       } finally {
         await context.close()
       }

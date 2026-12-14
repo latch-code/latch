@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react'
 import type { QuotaState } from '@latch-code/protocol'
+import { Tooltip } from '@latch-code/ui'
+import { dateTime } from '../format.ts'
 import { usedWords, type LimitView } from './limits.ts'
 
 /**
@@ -32,27 +34,30 @@ export function LimitBar({ percent, state, label }: { percent: number; state: Qu
   )
 }
 
-/**
- * One limit window, the same wherever it is shown (a Harness's window, a monthly budget): its name and 「已用 N%」 on one
- * line, the bar under them, then when it resets. Amber from 80% and red at the limit, on the bar and the figure
- * together. A window the source gave no figure for is one line: its name, then its state and reset time, without a bar;
- * one that has not started shows no reset time.
- */
+/** Keep the reset with its window. A budget's amount and calendar reset stay together below its bar. */
 export function LimitWindow({ view, detail }: { view: LimitView; detail?: string | undefined }) {
-  // Without a figure there is no bar to draw: the state and when it resets stand together on the name's line.
-  if (view.percent === undefined)
-    return (
-      <div className="limit-window" data-state={view.state} data-quota-window={view.key} data-words="">
-        <span className="limit-window-name">{view.name}</span>
-        <span className="limit-window-value">{[view.status, detail, view.reset].filter(Boolean).join(' · ')}</span>
-      </div>
-    )
   return (
-    <div className="limit-window" data-state={view.state} data-quota-window={view.key}>
-      <span className="limit-window-name">{view.name}</span>
+    <div
+      className="limit-window"
+      data-state={view.state}
+      data-quota-window={view.key}
+      data-words={view.percent === undefined ? '' : undefined}>
+      <span className="limit-window-label">
+        <span className="limit-window-name">{view.name}</span>
+        {!detail
+          && (view.resetsAt ? (
+            <Tooltip content={dateTime(view.resetsAt)}>
+              <time className="limit-window-reset" dateTime={view.resetsAt} tabIndex={0} title="">
+                {view.reset}
+              </time>
+            </Tooltip>
+          ) : (
+            (view.resetHint || view.reset) && <span className="limit-window-reset">{view.resetHint ?? view.reset}</span>
+          ))}
+      </span>
       <span className="limit-window-value">{usedWords(view)}</span>
-      <LimitBar percent={view.percent} state={view.state} label={view.name} />
-      {(view.reset || detail) && <span className="limit-window-reset">{[detail, view.reset].filter(Boolean).join(' · ')}</span>}
+      {view.percent !== undefined && <LimitBar percent={view.percent} state={view.state} label={view.name} />}
+      {detail && <span className="limit-window-detail">{[detail, view.reset].filter(Boolean).join(' · ')}</span>}
     </div>
   )
 }
