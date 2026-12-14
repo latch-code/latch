@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { SIMULATOR_STREAM, type SimulatorInputEvent, type SimulatorLiveDescription } from '@latch-code/protocol'
 import {
   InputSender,
@@ -12,11 +12,13 @@ import {
   parseDescription,
   parseOwner,
   pointerToDevice,
+  queueInput,
   streamQuery,
   uprightSize,
   uprightTransform,
   writtenTouch,
 } from '../src/panel/device/live.ts'
+import { watchLiveScreen } from '../src/panel/device/liveStream.ts'
 
 const PORTRAIT: SimulatorLiveDescription = {
   codec: 'h264',
@@ -58,6 +60,8 @@ describe('the live stream on the page', () => {
       [1, 0, description.length],
       [3, 33_000, 3],
     ])
+    expect(got[1].payload.buffer).toBe(bytes.buffer)
+    expect(Array.from(got[1].payload)).toEqual([1, 2, 3])
     expect(parseDescription(got[0]!.payload)).toEqual(PORTRAIT)
     expect(() => new LiveReader().push(message(0x42, 0, new Uint8Array()))).toThrow()
     expect(parseDescription(new TextEncoder().encode('{"codec":"vp9"}'))).toBeUndefined()
@@ -109,6 +113,122 @@ describe('the live stream on the page', () => {
     expect(apply(uprightTransform(four), 0, 1280)).toEqual({ x: 1280, y: 588 })
     expect(apply(uprightTransform({ ...PORTRAIT, orientation: 2 }), 588, 1280)).toEqual({ x: 0, y: 0 })
     expect(apply(uprightTransform(PORTRAIT), 10, 20)).toEqual({ x: 10, y: 20 })
+  })
+})
+
+describe('live picture recovery', () => {
+  let stop: (() => void) | undefined
+  afterEach(() => {
+    stop?.()
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+  })
+
+  function watch() {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+    const feeds: ReadableStreamDefaultController<Uint8Array>[] = []
+    const requestKey = vi.fn()
+    vi.stubGlobal('fetch', async (url: string) => {
+      if (url.endsWith('/keyframe')) {
+        requestKey()
+        return new Response()
+      }
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            feeds.push(controller)
+          },
+        }),
+      )
+    })
+    const display = { draw: vi.fn(() => true), reset: vi.fn(), owner: vi.fn(), unavailable: vi.fn() }
+    stop = watchLiveScreen('test', display)
+    const send = (type: number, stamp: number, payload = new Uint8Array([1])) => feeds.at(-1)!.enqueue(message(type, stamp, payload))
+    const describeFrame = (codec: 'jpeg' | 'h264') =>
+      send(SIMULATOR_STREAM.description, 0, new TextEncoder().encode(JSON.stringify({ ...PORTRAIT, codec })))
+    return { display, feeds, requestKey, send, describeFrame }
+  }
+
+  it('retires a stalled first decode, closes the late bitmap and leaves a successfully drawn still screen alone', async () => {
+    let release!: () => void
+    const close = vi.fn()
+    const late = new Promise(resolve => {
+      release = () => resolve({ close })
+    })
+    vi.stubGlobal('createImageBitmap', vi.fn().mockReturnValueOnce(late).mockResolvedValue({ close: vi.fn() }))
+    const { feeds, display, send, describeFrame } = watch()
+    describeFrame('jpeg')
+    send(SIMULATOR_STREAM.jpeg, 1)
+    await vi.advanceTimersByTimeAsync(8_150)
+    expect(feeds).toHaveLength(2)
+    expect(display.draw).not.toHaveBeenCalled()
+    describeFrame('jpeg')
+    send(SIMULATOR_STREAM.jpeg, 2)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(display.draw).toHaveBeenCalledOnce()
+    release()
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(close).toHaveBeenCalledOnce()
+    expect(display.draw).toHaveBeenCalledOnce()
+    expect(feeds).toHaveLength(2)
+  })
+
+  it('falls back after four unpainted streams even when descriptions and control keep arriving', async () => {
+    const { display, feeds, send, describeFrame } = watch()
+    for (let round = 0; round < 4; round++) {
+      describeFrame('jpeg')
+      await vi.advanceTimersByTimeAsync(5_000)
+      send(SIMULATOR_STREAM.control, 0)
+      describeFrame('jpeg')
+      await vi.advanceTimersByTimeAsync(3_150)
+    }
+    expect(feeds).toHaveLength(4)
+    expect(display.draw).not.toHaveBeenCalled()
+    expect(display.unavailable).toHaveBeenCalledWith('disconnected')
+  })
+
+  it('keeps the H.264 reference chain when the last frame was shown and defers a throttled keyframe request', async () => {
+    const flush = vi.fn(async () => {})
+    let output!: (stamp: number) => void
+    vi.stubGlobal(
+      'VideoDecoder',
+      class {
+        state = 'configured'
+        decodeQueueSize = 0
+        flush = flush
+        configure = vi.fn()
+        close = vi.fn()
+        decode = vi.fn()
+        constructor(callbacks: { output(frame: { timestamp: number; close(): void }): void }) {
+          output = stamp => callbacks.output({ timestamp: stamp, close: vi.fn() })
+        }
+      },
+    )
+    vi.stubGlobal('EncodedVideoChunk', vi.fn())
+    const { send, describeFrame, requestKey, display } = watch()
+    describeFrame('h264')
+    send(SIMULATOR_STREAM.key, 1)
+    await vi.advanceTimersByTimeAsync(0)
+    output(1)
+    await vi.advanceTimersByTimeAsync(100)
+    expect(flush).not.toHaveBeenCalled()
+    send(SIMULATOR_STREAM.delta, 2)
+    await vi.advanceTimersByTimeAsync(55)
+    expect(flush).toHaveBeenCalledOnce()
+    output(2)
+    send(SIMULATOR_STREAM.delta, 3)
+    await vi.advanceTimersByTimeAsync(5)
+    expect(requestKey).toHaveBeenCalledOnce()
+    send(SIMULATOR_STREAM.key, 4)
+    await vi.advanceTimersByTimeAsync(55)
+    output(4)
+    send(SIMULATOR_STREAM.delta, 5)
+    send(SIMULATOR_STREAM.delta, 6)
+    await vi.advanceTimersByTimeAsync(500)
+    expect(requestKey).toHaveBeenCalledOnce()
+    await vi.advanceTimersByTimeAsync(500)
+    expect(requestKey).toHaveBeenCalledTimes(2)
+    expect(display.draw).toHaveBeenCalledTimes(3)
   })
 })
 
@@ -186,6 +306,21 @@ describe('input to the Host', () => {
       { written: 2, touchIndex: 0.5 },
     ])
       expect(writtenTouch(receipt, events)).toBeUndefined()
+  })
+
+  it('coalesces a long drag while waiting for control, retaining the original last move for feedback', () => {
+    const down = { type: 'touch', phase: 'down', x: 1, y: 1 } as const
+    const move = { type: 'touch', phase: 'move', x: 20, y: 30 } as const
+    const up = { type: 'touch', phase: 'up', x: 20, y: 30 } as const
+    const waiting: SimulatorInputEvent[] = [down]
+    for (let index = 0; index < 1_000; index++) queueInput(waiting, { ...move, y: index })
+    queueInput(waiting, move)
+    queueInput(waiting, up)
+    queueInput(waiting, { type: 'text', text: 'a'.repeat(63) })
+    queueInput(waiting, { type: 'text', text: 'b' })
+    queueInput(waiting, { type: 'text', text: 'c' })
+    expect(waiting).toEqual([down, move, up, { type: 'text', text: 'a'.repeat(63) + 'b' }, { type: 'text', text: 'c' }])
+    expect(waiting[1]).toBe(move)
   })
 
   it('keeps order, batches moves to one per frame, and never drops a down or an up', async () => {

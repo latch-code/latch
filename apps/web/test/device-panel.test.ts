@@ -28,7 +28,7 @@ import {
   type Pen,
   type Shape,
 } from '../src/panel/device/annotate.ts'
-import { fitScale, parseZoom, screenSize, zoomIn, zoomLabel, zoomOut } from '../src/panel/device/zoom.ts'
+import { deviceLayout, fitScale, parseZoom, screenSize, zoomIn, zoomLabel, zoomOut } from '../src/panel/device/zoom.ts'
 import { panelChoices } from '../src/panel/panelTabs.ts'
 
 const A = '11111111-1111-4111-8111-111111111111'
@@ -133,6 +133,31 @@ describe('设备 panel', () => {
     expect(kept).toHaveLength(1000)
     expect(kept[0]).toBe('200')
     expect(appendLines([], ['y'.repeat(2000)])[0]).toHaveLength(1000)
+  })
+
+  it('fits the whole case in both orientations and keeps 1:1 tied to screen pixels alone', () => {
+    const portrait = { width: 1640, height: 2360 }
+    const landscape = { width: 2360, height: 1640 }
+    const box = { width: 370, height: 700 }
+    const list = parseSimulators({ xcode: true, devices: [{ udid: A, name: 'Custom', os: 'iOS', state: 'booted', family: 'iPad' }] })
+    expect(list.devices[0]?.family).toBe('iPad')
+    for (const screen of [portrait, landscape]) {
+      const frame = deviceLayout('fit', screen, box, 2, undefined, true)
+      expect(frame.shell).toBe('iPad')
+      expect(frame.size.width + frame.insetX * 2).toBeLessThanOrEqual(box.width + 1)
+      expect(frame.size.height + frame.insetY * 2).toBeLessThanOrEqual(box.height + 1)
+      expect(deviceLayout(1, screen, box, 2, 'iPad', true).size).toEqual({ width: screen.width / 2, height: screen.height / 2 })
+      expect(deviceLayout('fit', screen, box, 2, 'iPad', false)).toMatchObject({
+        insetX: 0,
+        insetY: 0,
+        radius: 0,
+        fit: fitScale(screen, box, 2),
+      })
+    }
+    const se = deviceLayout('fit', { width: 1334, height: 750 }, box, 2, 'iPhone', true)
+    expect(se.classic).toBe(true)
+    expect(se.insetX).toBeGreaterThan(se.insetY)
+    expect(deviceLayout('fit', { width: 1206, height: 2622 }, box, 2, undefined, true).shell).toBe('iPhone')
   })
 
   it('zooms between fit, 1:1 and steps, never below fit', () => {

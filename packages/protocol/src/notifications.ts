@@ -7,7 +7,7 @@ export interface DesktopNotificationPreferences {
   failure?: boolean
   approval: boolean
   title: boolean
-  /** Whether to play a notification sound; defaults to true when absent. */
+  /** Whether OS system notifications play a sound (in-app reminders stay silent); defaults to true when absent. */
   sound?: boolean
 }
 export type DesktopNotificationConsent = 'unasked' | 'accepted' | 'declined'

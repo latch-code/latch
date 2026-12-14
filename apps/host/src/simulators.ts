@@ -49,7 +49,7 @@ const CATALOG_LIMIT = 1024 * 1024
 /** How long a device the panel no longer shows stays up, when this Host booted it. */
 const IDLE_SHUTDOWN_MS = 10 * 60_000
 const IDLE_EVERY_MS = 60_000
-/** A recording whose panel stopped asking for frames this long ago has no one to hand it to. */
+/** A recording whose panel stopped polling this long ago has no one to hand it to. */
 const RECORDING_ORPHAN_MS = 20_000
 /** How long a finished recording waits to be taken. */
 const RECORDING_KEPT_MS = 60_000
@@ -78,9 +78,15 @@ export type SimulatorPicture = 'png' | 'jpeg'
 
 export type SimulatorEventMessage = { event: 'activity'; data: SimulatorActivityEvent } | { event: 'devices'; data: SimulatorDevicesEvent }
 
+interface ToolActivity {
+  udid: string
+  action: SimulatorAgentAction
+}
+
 export interface SimulatorDevice {
   udid: string
   name: string
+  family?: 'iPhone' | 'iPad'
   /** The runtime as people say it, such as 「iOS 27.2」. */
   os: string
   state: SimulatorState
@@ -297,6 +303,7 @@ export async function removeStaleSimulatorTemp(dir: string, now = Date.now()): P
 interface ListedDevice {
   udid: string
   name: string
+  family?: 'iPhone' | 'iPad'
   runtime: string
   state: SimulatorState
   /**
@@ -327,8 +334,15 @@ function parseDeviceList(result: SimctlResult, strict = true): ListedDevice[] | 
       const name: unknown = Reflect.get(entry, 'name')
       if (!isSimulatorUdid(udid) || typeof name !== 'string' || Reflect.get(entry, 'isAvailable') === false) continue
       const mark: unknown = Reflect.get(entry, 'lastUsedAt')
+      const identifier: unknown = Reflect.get(entry, 'deviceTypeIdentifier')
+      const model =
+        typeof identifier === 'string' && SIMULATOR_TYPE_ID.test(identifier)
+          ? identifier.slice('com.apple.CoreSimulator.SimDeviceType.'.length)
+          : undefined
+      const family = model?.startsWith('iPad-') ? 'iPad' : model?.startsWith('iPhone-') ? 'iPhone' : undefined
       devices.push({
         udid,
+        ...(family ? { family } : {}),
         name: name.slice(0, 120),
         runtime,
         state: stateOf(Reflect.get(entry, 'state')),
@@ -569,8 +583,8 @@ export class Simulators {
   private shownDevice: { udid: string; at: number } | undefined
   /** Ongoing Xcode MCP device sessions by sessionId. */
   private readonly agents = new Map<string, { udid?: string }>()
-  /** In-flight `device_*` tool calls by sessionId (ref-counted so overlapping calls don't clear prematurely). */
-  private readonly toolAgents = new Map<string, { udid?: string; action: SimulatorAgentAction; depth: number }>()
+  /** Every active call holds its device. Only the latest is in the foreground for this session. */
+  private readonly toolAgents = new Map<string, ToolActivity[]>()
   /** Last known booted/booting UDIDs, for noticing simulators booted from a shell. */
   private knownBooted: Set<string> | undefined
   private readonly eventListeners = new Set<(message: SimulatorEventMessage) => void>()
@@ -591,8 +605,8 @@ export class Simulators {
   private readonly onAutoShutdown: SimulatorOptions['onAutoShutdown']
   /** When each device was last looked at or acted on, through the panel or an agent: what idle is measured from. */
   private readonly lastSeen = new Map<string, number>()
-  /** When the panel last asked for a frame of each device: a recording whose panel stopped asking has no one to go to. */
-  private readonly lastFrame = new Map<string, number>()
+  /** Last frame request or recording poll from the panel. Annotation temporarily suspends frames. */
+  private readonly lastViewer = new Map<string, number>()
   private readonly recordings = new Map<string, Recording>()
   /** Recordings being set up: they hold their place in the bounds before the first await. */
   private readonly recordingSlots = new Set<string>()
@@ -716,8 +730,9 @@ export class Simulators {
   async idleCheck(): Promise<string[]> {
     if (this.stopped || this.idleMs <= 0 || this.booted.size === 0) return []
     const now = this.now()
-    const held = new Set(this.agentsUsing().map(agent => agent.udid))
-    const unnamed = this.agentsUsing().some(agent => !agent.udid)
+    const held = new Set([...this.agents.values()].map(agent => agent.udid))
+    for (const calls of this.toolAgents.values()) for (const call of calls) held.add(call.udid)
+    const unnamed = held.has(undefined)
     const idle = [...this.booted].filter(
       udid =>
         // Without a boot time this Host cannot tell its boot from the person's: never shut down by itself.
@@ -763,96 +778,66 @@ export class Simulators {
     }
   }
 
-  /**
-   * An agent's simulator action began (`start`), went on (`call`), or ended (`end`), either through Latch's own
-   * `device_*` tools or Xcode's MCP bridge. Updates 「Agent 正在使用」 and notifies local `/simulators/events` listeners.
-   */
-  agentCall(
+  private activity(
     sessionId: string,
-    phase: 'start' | 'call' | 'end',
+    phase: 'start' | 'end',
+    action: SimulatorAgentAction,
     udid?: string,
-    options?: { action?: SimulatorAgentAction; gesture?: SimulatorGestureHint },
+    gesture?: SimulatorGestureHint,
   ): void {
-    const action = options?.action ?? 'xcode'
-    const resolvedUdid = udid && isSimulatorUdid(udid) ? udid : undefined
-    if (action === 'xcode') {
-      const previous = this.agents.get(sessionId)
-      if (phase === 'end') {
-        this.agents.delete(sessionId)
-        this.emit({
-          event: 'activity',
-          data: {
-            sessionId,
-            ...((resolvedUdid ?? previous?.udid) ? { udid: resolvedUdid ?? previous!.udid } : {}),
-            action,
-            phase: 'end',
-            at: this.now(),
-          },
-        })
-        return
-      }
-      const nextUdid = resolvedUdid ?? previous?.udid
-      if (phase === 'start' || previous) {
-        this.agents.set(sessionId, { ...(nextUdid ? { udid: nextUdid } : {}) })
-        this.emit({
-          event: 'activity',
-          data: { sessionId, ...(nextUdid ? { udid: nextUdid } : {}), action, phase: 'start', at: this.now() },
-        })
-      }
-      return
-    }
-    if (phase === 'end') {
-      const current = this.toolAgents.get(sessionId)
-      const targetUdid = resolvedUdid ?? current?.udid
-      if (current) {
-        if (current.depth <= 1) this.toolAgents.delete(sessionId)
-        else current.depth--
-      }
-      this.emit({
-        event: 'activity',
-        data: { sessionId, ...(targetUdid ? { udid: targetUdid } : {}), action, phase: 'end', at: this.now() },
-      })
-      return
-    }
-    const previous = this.toolAgents.get(sessionId)
-    const targetUdid = resolvedUdid ?? previous?.udid
-    this.toolAgents.set(sessionId, { ...(targetUdid ? { udid: targetUdid } : {}), action, depth: (previous?.depth ?? 0) + 1 })
     this.emit({
       event: 'activity',
-      data: {
-        sessionId,
-        ...(targetUdid ? { udid: targetUdid } : {}),
-        action,
-        phase: 'start',
-        ...(options?.gesture ? { gesture: options.gesture } : {}),
-        at: this.now(),
-      },
+      data: { sessionId, phase, action, ...(udid ? { udid } : {}), ...(gesture ? { gesture } : {}), at: this.now() },
     })
   }
 
-  /** The agent's session ended, its run settled or its bridge closed: it no longer holds a device. */
+  /** Xcode's longer-lived session stays underneath any foreground device tool. */
+  agentCall(sessionId: string, phase: 'start' | 'call' | 'end', udid?: string): void {
+    if (phase === 'end') return this.agentEnded(sessionId)
+    const previous = this.agents.get(sessionId)
+    if (phase !== 'start' && !previous) return
+    const target = isSimulatorUdid(udid) ? udid : previous?.udid
+    this.agents.set(sessionId, target ? { udid: target } : {})
+    if (!this.toolAgents.has(sessionId)) this.activity(sessionId, 'start', 'xcode', target)
+  }
+
   agentEnded(sessionId: string): void {
-    const xcode = this.agents.get(sessionId)
-    const tool = this.toolAgents.get(sessionId)
+    const previous = this.agents.get(sessionId)
     this.agents.delete(sessionId)
-    this.toolAgents.delete(sessionId)
-    if (xcode)
-      this.emit({
-        event: 'activity',
-        data: { sessionId, ...(xcode.udid ? { udid: xcode.udid } : {}), action: 'xcode', phase: 'end', at: this.now() },
-      })
-    if (tool)
-      this.emit({
-        event: 'activity',
-        data: { sessionId, ...(tool.udid ? { udid: tool.udid } : {}), action: tool.action, phase: 'end', at: this.now() },
-      })
+    if (previous && !this.toolAgents.has(sessionId)) this.activity(sessionId, 'end', 'xcode', previous.udid)
+  }
+
+  /** A completion belongs to one invocation, even when calls on the same device finish out of order. */
+  beginDeviceTool(sessionId: string, udid: string, action: SimulatorAgentAction, gesture?: SimulatorGestureHint): () => void {
+    if (!isSimulatorUdid(udid)) throw new AppError(400, 'invalid-input', '设备标识无效')
+    const calls = this.toolAgents.get(sessionId) ?? []
+    const call = { udid, action }
+    calls.push(call)
+    this.toolAgents.set(sessionId, calls)
+    this.activity(sessionId, 'start', action, udid, gesture)
+    return () => {
+      const index = calls.indexOf(call)
+      if (index < 0) return
+      calls.splice(index, 1)
+      if (index < calls.length) return
+      const previous = calls.at(-1)
+      if (previous) {
+        this.activity(sessionId, 'start', previous.action, previous.udid)
+        return
+      }
+      this.toolAgents.delete(sessionId)
+      const xcode = this.agents.get(sessionId)
+      if (xcode) this.activity(sessionId, 'start', 'xcode', xcode.udid)
+      else this.activity(sessionId, 'end', action, udid)
+    }
   }
 
   /** Which sessions' agents hold or act on a device now, and which device/action when named. */
   agentsUsing(): Array<{ sessionId: string; udid?: string; action?: SimulatorAgentAction }> {
     const out: Array<{ sessionId: string; udid?: string; action?: SimulatorAgentAction }> = []
-    for (const [sessionId, held] of this.toolAgents) {
-      out.push({ sessionId, ...(held.udid ? { udid: held.udid } : {}), action: held.action })
+    for (const [sessionId, calls] of this.toolAgents) {
+      const active = calls.at(-1)
+      if (active) out.push({ sessionId, ...active })
     }
     for (const [sessionId, held] of this.agents) {
       if (!this.toolAgents.has(sessionId)) out.push({ sessionId, ...(held.udid ? { udid: held.udid } : {}) })
@@ -903,7 +888,7 @@ export class Simulators {
     return this.exec(this.run, args, timeoutMs, maxBytes, signal)
   }
 
-  /** One run-to-completion child of either runner, in the shared queue of four. */
+  /** Both runners share the same concurrency limit. Cancelled calls leave the queue immediately. */
   private async exec(
     run: SimctlRunner | undefined,
     args: readonly string[],
@@ -913,7 +898,21 @@ export class Simulators {
   ): Promise<SimctlResult> {
     if (!run || this.stopped) throw new AppError(503, 'simulator-unavailable', '这台电脑上没有可用的模拟器')
     signal?.throwIfAborted()
-    if (this.running.size >= MAX_RUNNING) await new Promise<void>(resolve => this.queue.push(resolve))
+    if (this.running.size >= MAX_RUNNING) {
+      await new Promise<void>((resolve, reject) => {
+        const resume = () => {
+          signal?.removeEventListener('abort', cancel)
+          resolve()
+        }
+        const cancel = () => {
+          const index = this.queue.indexOf(resume)
+          if (index >= 0) this.queue.splice(index, 1)
+          reject(signal?.reason)
+        }
+        this.queue.push(resume)
+        signal?.addEventListener('abort', cancel, { once: true })
+      })
+    }
     if (this.stopped) throw new AppError(503, 'simulator-unavailable', '这台电脑上没有可用的模拟器')
     const controller = new AbortController()
     this.running.add(controller)
@@ -950,24 +949,27 @@ export class Simulators {
     options: { recordBootMarkFor?: string } = {},
   ): Promise<{ xcode: boolean; devices: SimulatorDevice[] }> {
     const listed = parseDeviceList(await this.simctl(['list', 'devices', '--json', 'available'], TIMEOUTS.list, LIST_LIMIT))
+    // A concurrent boot of another device can invalidate this list while we still hold this device's boot lock.
+    // Keep its original boot mark, then check it against the fresh list instead of applying stale shutdowns.
+    if (options.recordBootMarkFor && this.booted.has(options.recordBootMarkFor)) {
+      const mark = listed?.find(entry => entry.udid === options.recordBootMarkFor)?.mark
+      if (mark !== undefined) this.bootMarks.set(options.recordBootMarkFor, mark)
+    }
+    if (version !== this.listVersion) return this.list({ maxAgeMs: options.recordBootMarkFor ? 0 : LIST_FRESH_MS })
     if (!listed) {
       this.xcode = false
       this.invalidateList()
       return { xcode: false, devices: [] }
     }
     this.xcode = true
-    if (options.recordBootMarkFor && this.booted.has(options.recordBootMarkFor)) {
-      const mark = listed.find(entry => entry.udid === options.recordBootMarkFor)?.mark
-      if (mark !== undefined) this.bootMarks.set(options.recordBootMarkFor, mark)
-    }
     const devices: SimulatorDevice[] = []
-    for (const { udid, name, runtime, state, mark } of listed) {
+    for (const { udid, name, runtime, state, mark, family } of listed) {
       // Shut down, or booted again since this Host booted it (a new boot time): no longer this Host's.
       const known = this.bootMarks.get(udid)
       if (state === 'shutdown' || (this.booted.has(udid) && mark !== undefined && known !== undefined && mark !== known)) this.disown(udid)
       // Shut down elsewhere: what ran on it ends with it.
       if (state === 'shutdown' || state === 'shutting-down') this.endChildren(udid)
-      devices.push({ udid, name, os: osOf(runtime), state, ours: this.booted.has(udid) })
+      devices.push({ udid, name, ...(family ? { family } : {}), os: osOf(runtime), state, ours: this.booted.has(udid) })
     }
     this.count = devices.length
     const nextBooted = new Set(devices.filter(device => device.state === 'booted' || device.state === 'booting').map(device => device.udid))
@@ -978,7 +980,7 @@ export class Simulators {
   }
 
   /**
-   * One device as simctl lists it; 404 when there is none. A frame or a change may use a list from the last two seconds;
+   * One device as simctl lists it; 404 when there is none. A frame or a change may use a recent list;
    * booting and shutting down always list again.
    */
   async device(udid: unknown, options: { fresh?: boolean } = {}): Promise<SimulatorDevice> {
@@ -1008,7 +1010,7 @@ export class Simulators {
   watching(udid: string): void {
     if (!isSimulatorUdid(udid)) return
     this.shownDevice = { udid, at: this.now() }
-    this.lastFrame.set(udid, this.now())
+    this.lastViewer.set(udid, this.now())
     this.touch(udid)
   }
 
@@ -1039,13 +1041,21 @@ export class Simulators {
   /** Boots a device that is shut down; one already running is left as it is and stays the person's. */
   async boot(udid: unknown, options: { sessionId?: string; signal?: AbortSignal; waitMs?: number } = {}): Promise<SimulatorDevice> {
     const device = await this.device(udid, { fresh: true })
+    options.signal?.throwIfAborted()
     const waitMs = options.waitMs ?? TIMEOUTS.boot
     if (device.state === 'booted' || device.state === 'booting') {
       if (device.state === 'booted' && (options.waitMs === undefined || this.readyBooted.has(device.udid))) return device
       if (options.waitMs !== undefined) {
         const status = await this.simctl(['bootstatus', device.udid], waitMs, OUTPUT_LIMIT, options.signal)
         options.signal?.throwIfAborted()
-        if (status.code === 0) this.readyBooted.add(device.udid)
+        if (status.code === 0) {
+          this.readyBooted.add(device.udid)
+          // A successful follow-up wait supersedes the cached Booting snapshot for the very next tool.
+          if (device.state === 'booting') {
+            this.invalidateList()
+            this.emit({ event: 'devices', data: { reason: 'booted', udid: device.udid, at: this.now() } })
+          }
+        }
         return { ...device, state: status.code === 0 ? 'booted' : 'booting' }
       }
       return device
@@ -1081,13 +1091,14 @@ export class Simulators {
   }
 
   /** Shuts down only a device this Host booted. */
-  async shutdown(udid: unknown, options: { sessionId?: string } = {}): Promise<SimulatorDevice> {
+  async shutdown(udid: unknown, options: { sessionId?: string; signal?: AbortSignal } = {}): Promise<SimulatorDevice> {
     const device = await this.device(udid, { fresh: true })
     if (!this.booted.has(device.udid)) throw new AppError(409, 'simulator-not-ours', '只关闭 Latch 启动的设备')
     return this.exclusive(device.udid, async () => {
-      this.endChildren(device.udid)
-      const result = await this.simctl(['shutdown', device.udid], TIMEOUTS.shutdown)
+      options.signal?.throwIfAborted()
+      const result = await this.simctl(['shutdown', device.udid], TIMEOUTS.shutdown, OUTPUT_LIMIT, options.signal)
       if (result.code !== 0) throw this.failed(result)
+      this.endChildren(device.udid)
       this.disown(device.udid)
       this.knownBooted?.delete(device.udid)
       this.invalidateList()
@@ -1148,7 +1159,7 @@ export class Simulators {
     const device = await this.bootedDevice(udid)
     if (options.frame) {
       this.shownDevice = { udid: device.udid, at: this.now() }
-      this.lastFrame.set(device.udid, this.now())
+      this.lastViewer.set(device.udid, this.now())
     }
     const key = `${device.udid}:${kind}`
     const pending = this.pictures.get(key)
@@ -1387,6 +1398,7 @@ export class Simulators {
   recordingOf(udid: unknown, owner: string): SimulatorRecordingView {
     const recording = isSimulatorUdid(udid) ? this.recordings.get(udid) : undefined
     if (!recording || recording.owner !== owner) return { state: 'none' }
+    this.lastViewer.set(recording.udid, this.now())
     return {
       state: recording.state === 'ready' ? 'ready' : 'recording',
       seconds: Math.round((this.now() - recording.started) / 1000),
@@ -1396,7 +1408,7 @@ export class Simulators {
 
   /**
    * Starts recording a running device, for at most a minute and 25 MB. It ends by itself at either bound,
-   * and is thrown away when the panel stops asking for frames, the device shuts down or the Host stops.
+   * and is thrown away when the panel stops asking for frames and recording status, the device shuts down or the Host stops.
    */
   async startRecording(udid: unknown, owner: string): Promise<SimulatorRecordingView> {
     const spawner = this.spawner
@@ -1454,11 +1466,11 @@ export class Simulators {
     }
     recording.started = this.now()
     recording.timers.push(setTimeout(() => void this.finish(recording, 'time'), this.recordLimits.ms))
-    // The size, and the panel still asking for frames, checked every second.
+    // The size, and the panel still watching, checked every second.
     const watch = setInterval(() => {
       if (recording.state !== 'recording') return
-      const framed = this.lastFrame.get(recording.udid)
-      if (framed === undefined || this.now() - framed > RECORDING_ORPHAN_MS) {
+      const viewed = this.lastViewer.get(recording.udid)
+      if (viewed === undefined || this.now() - viewed > RECORDING_ORPHAN_MS) {
         void this.discard(recording)
         return
       }

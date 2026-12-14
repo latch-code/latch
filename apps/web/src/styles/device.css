@@ -1,8 +1,4 @@
-/*
- * The 设备 tab, laid out as a device pane: a 32 top bar (the device picker with its state word, the zoom, power), the
- * input status and picture on the sunken surface, an optional pane (App or 日志) under it, and a 32 bottom bar with
- * the device's tools (rotate, screenshot, record, annotate | App, 日志, address, appearance | Device Hub).
- */
+/* The device, the input owner above it and a compact control strip below. */
 .sim-panel {
   display: flex;
   flex-direction: column;
@@ -10,7 +6,8 @@
   min-height: 0;
   height: 100%;
   overflow: hidden;
-  background: var(--canvas);
+  container: simulator / inline-size;
+  background: var(--sunken);
   color: var(--ink);
 }
 .sim-toolbar {
@@ -19,8 +16,9 @@
   align-items: center;
   gap: var(--sp-2);
   min-width: 0;
-  height: 32px;
+  height: 38px;
   padding: 0 var(--sp-8);
+  background: var(--canvas);
 }
 .sim-toolbar .ui-icon-button[aria-pressed='true'] {
   background: var(--selected);
@@ -31,6 +29,9 @@
   justify-content: flex-start;
   min-width: 0;
   overflow: hidden;
+}
+.sim-picker .ui-icon:last-child {
+  color: var(--muted);
 }
 .sim-picker-label {
   flex: 0 1 auto;
@@ -55,6 +56,7 @@
   display: flex;
   flex: none;
   padding: 0 var(--sp-8) var(--sp-6);
+  background: var(--canvas);
 }
 .sim-address input {
   width: 100%;
@@ -86,15 +88,56 @@
   background: var(--sunken);
   cursor: default;
 }
+/* The casing is behind the display and outside the input coordinate space. */
+.sim-device {
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex: none;
+  margin: auto;
+}
+.sim-device[data-family] {
+  box-shadow: var(--sh-lift);
+}
+.sim-case {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  overflow: visible;
+  pointer-events: none;
+}
+.sim-case-keys,
+.sim-case-rim {
+  fill: color-mix(in srgb, var(--preview-light-b) 58%, var(--preview-dark-a));
+  stroke: var(--preview-dark-a);
+}
+.sim-case-keys,
+.sim-speaker {
+  fill: color-mix(in srgb, var(--preview-light-b) 32%, var(--preview-dark-a));
+}
+.sim-case-glass {
+  fill: var(--preview-dark-a);
+  filter: brightness(0.35);
+  stroke: color-mix(in srgb, var(--preview-light-b) 75%, var(--preview-dark-a));
+}
+.sim-display {
+  position: relative;
+  overflow: clip;
+}
 .sim-screen {
   display: block;
-  box-sizing: border-box;
-  max-width: calc(100% - 32px);
-  max-height: calc(100% - 32px);
-  border: 1px solid var(--line-strong);
-  border-radius: var(--r-16);
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
   object-fit: contain;
   user-select: none;
+  pointer-events: none;
+}
+.sim-loading {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  inset: var(--sp-16);
   pointer-events: none;
 }
 .sim-live[data-input] {
@@ -103,12 +146,16 @@
   outline: none;
 }
 .sim-live[data-input]:focus-visible {
-  border-color: var(--accent);
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 .sim-input-status {
   display: flex;
   flex: none;
-  padding: var(--sp-4) var(--sp-12) 0;
+  align-items: center;
+  gap: var(--sp-4);
+  height: 30px;
+  padding: var(--sp-4) var(--sp-8) 0 var(--sp-12);
   border-top: 1px solid var(--line);
   background: var(--sunken);
 }
@@ -139,6 +186,7 @@
   align-items: center;
   gap: var(--sp-4);
   padding: 0 var(--sp-8) var(--sp-6);
+  background: var(--canvas);
   overflow-x: auto;
 }
 .sim-running-pill {
@@ -376,31 +424,53 @@
 /* A zoomed picture scrolls inside the canvas instead of shrinking. */
 .sim-canvas:not([data-zoom='fit']) {
   overflow: auto;
-}
-.sim-canvas:not([data-zoom='fit']) .sim-screen {
-  flex: none;
-  margin: auto;
+  align-items: safe center;
+  justify-content: safe center;
+  overscroll-behavior: contain;
+  padding: var(--sp-12);
 }
 .sim-foot {
   display: flex;
   flex: none;
   flex-wrap: wrap;
   align-items: center;
+  justify-content: center;
+  align-self: center;
   gap: var(--sp-2);
-  min-height: 32px;
-  padding: 0 var(--sp-8);
-  border-top: 1px solid var(--line);
-}
-.sim-foot .ui-icon-button[aria-pressed='true'] {
-  background: var(--selected);
-  color: var(--ink);
+  max-width: calc(100% - var(--sp-16));
+  margin: var(--sp-8) 0 var(--sp-12);
+  padding: var(--sp-4);
+  border-radius: var(--r-12);
+  background: var(--raised);
+  box-shadow: var(--sh-panel);
 }
 .sim-foot-gap {
   flex: none;
   width: 1px;
   height: 16px;
   margin: 0 var(--sp-4);
-  background: var(--line);
+  background: var(--line-strong);
+}
+@container simulator (width < 400px) {
+  .sim-foot {
+    gap: 0;
+  }
+  .sim-foot-gap {
+    margin: 0 var(--sp-2);
+  }
+}
+@container simulator (width < 350px) {
+  .sim-foot {
+    max-width: 100%;
+  }
+  .sim-foot-gap {
+    display: none;
+  }
+}
+@container simulator (width >= 440px) {
+  .sim-foot .ui-icon-button {
+    --icon-button-size: 28px;
+  }
 }
 /* App and 日志: a pane under the picture, about two fifths of the panel. */
 .sim-pane {

@@ -12,6 +12,7 @@ import net from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Readable } from 'node:stream'
+import { setTimeout as delay } from 'node:timers/promises'
 import type { SimulatorInputReason } from '@latch-code/protocol'
 import { AppError } from '@latch-code/sdk'
 import { GrpcReader, accessibilityJson, encodeHidEvent, grpcFrame, screenPoints, type HidEvent } from './simulator-idb-wire.ts'
@@ -181,7 +182,7 @@ const ACCESSIBILITY_MS = 20_000
  * socket costs this call, never the Host's memory.
  */
 function settle(request: http2.ClientHttp2Stream, count: number, limit = ANSWER_BYTES): Promise<CallResult> {
-  const reader = new GrpcReader(limit)
+  const reader = new GrpcReader(limit, count)
   const messages: Buffer[] = []
   let bytes = 0
   return new Promise((resolve, reject) => {
@@ -197,7 +198,6 @@ function settle(request: http2.ClientHttp2Stream, count: number, limit = ANSWER_
         bytes += chunk.length
         if (bytes > limit) throw new RangeError('idb_companion answered too much')
         messages.push(...reader.push(chunk))
-        if (messages.length > count) throw new RangeError('idb_companion answered too many messages')
       } catch (error) {
         request.close(http2.constants.NGHTTP2_CANCEL)
         reject(error)
@@ -208,6 +208,7 @@ function settle(request: http2.ClientHttp2Stream, count: number, limit = ANSWER_
     // (checked: rotating the device ends one with「Simulator display changed」) must not take more events silently.
     const done = () => {
       if (status === undefined) reject(new Error('idb_companion closed the call without a status'))
+      else if (reader.buffered) reject(new Error('idb_companion returned an incomplete message'))
       else resolve({ status, messages })
     }
     request.on('end', done)
@@ -478,37 +479,18 @@ export class IdbCompanion {
       const cancel = () => request.close(http2.constants.NGHTTP2_CANCEL)
       const timer = setTimeout(cancel, remaining)
       signal?.addEventListener('abort', cancel, { once: true })
-      let retry = false
       try {
         const { status, messages } = await settle(request, 1, ACCESSIBILITY_BYTES)
         const raw = status === 0 && messages[0] ? accessibilityJson(messages[0]) : undefined
         if (raw !== undefined) return raw
-        if (status === 13 && attempt < backoff.length && this.alive && deadline - Date.now() > 250) {
-          retry = true
-        } else {
-          throw new AppError(502, 'simulator-failed', '没有读到设备的界面元素')
-        }
-      } catch (error) {
-        if (error instanceof AppError) throw error
-        throw new AppError(502, 'simulator-failed', '没有读到设备的界面元素')
+        if (status !== 13 || attempt === backoff.length || !this.alive || deadline - Date.now() <= 250) break
+      } catch {
+        break
       } finally {
         clearTimeout(timer)
         signal?.removeEventListener('abort', cancel)
       }
-      if (retry) {
-        const waitMs = Math.min(backoff[attempt]!, Math.max(0, deadline - Date.now()))
-        await new Promise<void>(resolve => {
-          const pause = setTimeout(resolve, waitMs)
-          signal?.addEventListener(
-            'abort',
-            () => {
-              clearTimeout(pause)
-              resolve()
-            },
-            { once: true },
-          )
-        })
-      }
+      await delay(Math.min(backoff[attempt]!, deadline - Date.now()), undefined, { signal })
     }
     throw new AppError(502, 'simulator-failed', '没有读到设备的界面元素')
   }

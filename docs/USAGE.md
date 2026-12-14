@@ -354,7 +354,7 @@ pnpm stop -- --reason restart           # 告诉手机与浏览器原因：resta
 - **中继**：没有官方中继，用[自己的中继](RELAY.md)（Linux 服务器或自己的 Cloudflare 账户）。
 - **插件**：市场默认从官方仓库 `latch-code/plugin-market` 动态获取全部官方插件（当前含 5 个，包括飞书 / Lark），离线或首次不可达时回退到随附的 4 个副本。添加第三方插件支持 npm 包名、HTTPS 或 SSH Git 仓库地址、本机目录或 `.latch-plugin.json` 插件包（见「插件市场」）。
 - **iPhone 与 iPad**：从源码签名安装。为 Host 配置 APNs 后，可在已配对设备上开启待处理、完成与异常提醒及灵动岛实时活动。签名真机的投递、锁屏与灵动岛交互待验收。[配置和验收步骤](IOS-NOTIFICATIONS.md)
-- **设备预览**：只列出与操作这台 Mac 上的 iOS 模拟器，Agent 调用设备或浏览器工具时右侧面板自动显隐并支持多设备切换；不支持 Android 与真机；点按、键入与读取界面元素树（`device_ui_tree`）要你自己装的 `idb_companion`，启停模拟器（`device_boot` / `device_shutdown`）按高风险审批；中文等非 ASCII 文字的键入与两指捏合不可用；手机与其他电脑上没有入口。
+- **设备预览**只在这台 Mac 的桌面端提供。iPhone 和 iPad 模拟器可切换外壳，放大后按住 ⌥ 滚动可平移。实时画面断开时，点「截图预览」重新连接。Agent 操作时面板会跟随设备，正在录屏或标注时保留当前选择。点按、键入与读取界面元素树（`device_ui_tree`）需要自行安装 `idb_companion`。Agent 输入与启停（`device_boot`、`device_shutdown`）只给人发起的完全访问 Code 会话，只能关闭 Latch 启动的设备。不支持 Android、真机、非 ASCII 键入和双指手势。
 - **终端**：只在这台 Mac 的桌面端；用 `setsid`、`nohup` 或 `disown` 留在后台的程序在关闭终端后继续运行。
 - **经 Latch 使用模型服务**：从 Chat Completions 入口到其他协议的转换尚未实现；各 Harness 能用哪些协议见 [HARNESSES](HARNESSES.md#经-latch-使用模型服务)。
 

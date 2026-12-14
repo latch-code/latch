@@ -1,17 +1,17 @@
 // Runs latch-simulator (native/macos/LatchSimulator.swift) for one booted simulator and turns its frames into typed
 // calls: the live picture only, no input. The helper uses Apple's private CoreSimulator inside its own process; the Host
-// talks to it only through the framing documented at the top of that file. Not used by any route yet.
+// talks to it only through the framing documented at the top of that file.
 import { spawn } from 'node:child_process'
 import { join } from 'node:path'
 import type { Readable, Writable } from 'node:stream'
 import { AppError } from '@latch-code/sdk'
 import { z } from 'zod'
 import { latchCodeRoot } from './paths.ts'
+import { SimulatorMessageReader, encodeSimulatorFrame } from './simulator-frames.ts'
 
 /** Host to helper. 0x10–0x3f are reserved for input, which this build does not send. */
 export const TO_SIMULATOR = { start: 0x01, stop: 0x02, keyframe: 0x03, ping: 0x04 } as const
 export const FROM_SIMULATOR = { capabilities: 0x81, description: 0x82, frame: 0x83, result: 0x84, gone: 0x85 } as const
-const HEADER_BYTES = 5
 const CONTROL_TYPES: ReadonlySet<number> = new Set([
   FROM_SIMULATOR.capabilities,
   FROM_SIMULATOR.description,
@@ -31,48 +31,17 @@ export interface SimulatorMessage {
 }
 
 /** Splits the helper's stdout into messages whatever the chunk boundaries; throws on an unknown type or a length over its bound. */
-export class SimulatorFrameReader {
-  private chunks: Buffer[] = []
-  private length = 0
-
-  push(chunk: Buffer): SimulatorMessage[] {
-    this.chunks.push(chunk)
-    this.length += chunk.length
-    const messages: SimulatorMessage[] = []
-    while (this.length >= HEADER_BYTES) {
-      const head = this.peek(HEADER_BYTES)
-      const type = head.readUInt8(0)
-      const size = head.readUInt32BE(1)
-      if (type === FROM_SIMULATOR.frame) {
-        if (size < FRAME_FIELDS || size > FRAME_LIMIT) throw new RangeError('Invalid simulator frame length')
-      } else if (CONTROL_TYPES.has(type)) {
-        if (size > CONTROL_LIMIT) throw new RangeError('Simulator message too large')
-      } else throw new RangeError('Unknown simulator message type')
-      if (this.length < HEADER_BYTES + size) break
-      const whole = this.take(HEADER_BYTES + size)
-      messages.push({ type, payload: whole.subarray(HEADER_BYTES) })
-    }
-    return messages
+export class SimulatorFrameReader extends SimulatorMessageReader<SimulatorMessage> {
+  protected checkHeader(type: number, size: number): void {
+    if (type === FROM_SIMULATOR.frame) {
+      if (size < FRAME_FIELDS || size > FRAME_LIMIT) throw new RangeError('Invalid simulator frame length')
+    } else if (CONTROL_TYPES.has(type)) {
+      if (size > CONTROL_LIMIT) throw new RangeError('Simulator message too large')
+    } else throw new RangeError('Unknown simulator message type')
   }
 
-  /** Bytes of a message that has not arrived in full. */
-  get buffered(): number {
-    return this.length
-  }
-
-  private peek(count: number): Buffer {
-    if (this.chunks[0].length < count) this.chunks = [Buffer.concat(this.chunks)]
-    return this.chunks[0].subarray(0, count)
-  }
-
-  private take(count: number): Buffer {
-    if (this.chunks[0].length < count) this.chunks = [Buffer.concat(this.chunks)]
-    const first = this.chunks[0]
-    const taken = first.subarray(0, count)
-    if (first.length === count) this.chunks.shift()
-    else this.chunks[0] = first.subarray(count)
-    this.length -= count
-    return taken
+  protected message(type: number, payload: Buffer): SimulatorMessage {
+    return { type, payload }
   }
 }
 
@@ -80,10 +49,7 @@ export function encodeSimulatorRequest(type: number, request: Record<string, unk
   if (!Number.isInteger(type) || type < 0 || type > 0x7f) throw new RangeError('Invalid simulator request type')
   const payload = Buffer.from(JSON.stringify(request))
   if (payload.length > CONTROL_LIMIT) throw new RangeError('Simulator request too large')
-  const head = Buffer.allocUnsafe(HEADER_BYTES)
-  head.writeUInt8(type, 0)
-  head.writeUInt32BE(payload.length, 1)
-  return Buffer.concat([head, payload])
+  return encodeSimulatorFrame(type, payload)
 }
 
 const unavailable = z.strictObject({ available: z.literal(false), reason: z.string().max(64) })
@@ -178,6 +144,7 @@ const DEFAULT_TIMEOUT_MS = 20_000
 const DEFAULT_QUEUE_LIMIT = 8
 const QUEUE_BYTE_LIMIT = 16 * 1_048_576
 const CLOSE_DEADLINE_MS = 3000
+const KEYFRAME_WAIT_MS = 3000
 /** A helper that leaves this many requests unanswered, or this much of stdin unread, is not read any further. */
 const PENDING_LIMIT = 32
 const STDIN_BACKLOG_LIMIT = 1_048_576
@@ -214,6 +181,7 @@ export class SimulatorHelper {
   private queuedFrames = 0
   private queuedBytes = 0
   private keyframeInFlight = false
+  private keyframeDeadline: NodeJS.Timeout | undefined
   private waiter: (() => void) | undefined
   private nextId = 1
   private streaming = false
@@ -301,8 +269,11 @@ export class SimulatorHelper {
     this.consuming = true
     try {
       this.clearQueue()
+      this.description = undefined
       this.skipping = false
       this.streaming = true
+      // A helper can accept start before the simulator supplies its first surface.
+      this.waitForKeyframe(false)
       await this.request(TO_SIMULATOR.start, { codec: settings.codec, maxFps: settings.maxFps, maxDimension: settings.maxDimension })
       while (true) {
         const queued = this.queue.shift()
@@ -312,15 +283,16 @@ export class SimulatorHelper {
           yield queued.event
           continue
         }
-        // The device shutting down or close() end the stream; a helper that fails or crashes is an error.
-        if (this.failure) {
-          if (this.failure.code === 'SIMULATOR_GONE' || this.failure.code === 'SIMULATOR_HELPER_CLOSED') return
-          throw this.failure
-        }
+        if (this.failure) throw this.failure
         if (!this.streaming) return
         await new Promise<void>(resolve => (this.waiter = resolve))
       }
+    } catch (error) {
+      // A shutdown is a normal end even before the start request has been answered.
+      if (error instanceof AppError && (error.code === 'SIMULATOR_GONE' || error.code === 'SIMULATOR_HELPER_CLOSED')) return
+      throw error
     } finally {
+      this.clearKeyframeDeadline()
       this.consuming = false
       if (this.streaming && !this.failure) {
         this.streaming = false
@@ -331,7 +303,23 @@ export class SimulatorHelper {
   }
 
   keyframe(): Promise<void> {
+    if (this.streaming && !this.keyframeDeadline) this.waitForKeyframe(false)
     return this.request(TO_SIMULATOR.keyframe, {})
+  }
+
+  /** Acknowledging a keyframe request does not mean a frame made it through the encoder. */
+  private waitForKeyframe(retried: boolean): void {
+    this.keyframeDeadline = setTimeout(() => {
+      if (retried) return this.broken('模拟器组件没有返回关键帧')
+      this.waitForKeyframe(true)
+      void this.request(TO_SIMULATOR.keyframe, {}).catch(() => {})
+    }, KEYFRAME_WAIT_MS)
+    this.keyframeDeadline.unref()
+  }
+
+  private clearKeyframeDeadline(): void {
+    clearTimeout(this.keyframeDeadline)
+    this.keyframeDeadline = undefined
   }
 
   ping(): Promise<void> {
@@ -390,7 +378,7 @@ export class SimulatorHelper {
       const keyframe = (payload.readUInt8(0) & 1) === 1
       const timestamp = Number(payload.readBigUInt64BE(1))
       if (!Number.isSafeInteger(timestamp)) return false
-      this.enqueueFrame({ type: 'frame', keyframe, timestamp, data: Buffer.from(payload.subarray(FRAME_FIELDS)) })
+      this.enqueueFrame({ type: 'frame', keyframe, timestamp, data: payload.subarray(FRAME_FIELDS) })
       return true
     }
     let value: unknown
@@ -436,9 +424,13 @@ export class SimulatorHelper {
 
   /** Bounded: a reader that falls behind loses frames, never memory; the stream resumes at a keyframe. */
   private enqueueFrame(event: Extract<SimulatorStreamEvent, { type: 'frame' }>): void {
-    if (this.skipping && !event.keyframe) return
+    const jpeg = this.description?.codec === 'jpeg'
+    if (event.keyframe || jpeg) this.clearKeyframeDeadline()
+    else if (this.skipping) return
     this.skipping = false
-    if (this.queuedFrames >= this.queueLimit || this.queuedBytes + event.data.length > QUEUE_BYTE_LIMIT) {
+    if (jpeg) {
+      if (this.queuedFrames) this.dropFrames()
+    } else if (this.queuedFrames >= this.queueLimit || this.queuedBytes + event.data.length > QUEUE_BYTE_LIMIT) {
       // Everything after a dropped frame refers to it until the next keyframe. The description stays: it still applies.
       this.dropFrames()
       if (!event.keyframe) {
@@ -456,10 +448,9 @@ export class SimulatorHelper {
    * before a keyframe, so what follows does not refer to what is dropped; anything else is skipped until a keyframe.
    */
   private enqueueDescription(description: SimulatorStreamDescription, bytes: number): void {
-    if (this.queuedFrames < this.queue.length) {
-      this.clearQueue()
-      this.skipping = true
-    }
+    this.clearQueue()
+    if (!this.keyframeDeadline) this.waitForKeyframe(false)
+    this.skipping = description.codec === 'h264'
     this.push({ event: { type: 'description', description }, bytes })
   }
 
@@ -503,6 +494,7 @@ export class SimulatorHelper {
 
   private fail(error: AppError): void {
     if (this.failure) return
+    this.clearKeyframeDeadline()
     this.failure = error
     this.streaming = false
     this.ready?.reject(error)

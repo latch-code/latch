@@ -64,7 +64,7 @@ struct PhoneRootView: View {
         .background(PhoneNoticeWindow(notices: model.notices))
         // A decision is felt when the Host's receipt arrives, and a failed tap when it fails; nothing streamed is felt.
         .sensoryFeedback(trigger: model.actionFeedback) { _, feedback in feedback?.sensory }
-        .onChange(of: push.revision, initial: true) { _, _ in pushChanged() }
+        .onChange(of: pushWatchKey, initial: true) { _, _ in pushChanged() }
         // Hearing the Mac is when a refused registration retries (after 30 s) and a token not yet acknowledged is sent again;
         // that needs no more than one check every few seconds. Connecting and the Host's own flags check at once.
         .onChange(of: model.lastConfirmed) { _, _ in
@@ -72,11 +72,6 @@ struct PhoneRootView: View {
             guard now.timeIntervalSince(heardAt) >= PhonePush.heartbeat else { return }
             heardAt = now; pushChanged()
         }
-        .onChange(of: model.connected) { _, _ in pushChanged() }
-        .onChange(of: model.selectedHost?.id) { _, _ in pushChanged() }
-        .onChange(of: PhonePush.offered(model.snapshot)) { _, _ in pushChanged() }
-        .onChange(of: model.hasContentWindow) { _, _ in pushChanged() }
-        .onChange(of: pushPhase) { _, _ in pushChanged() }
         .alert("后台提醒", isPresented: Binding(get: { push.message != nil }, set: { if !$0 { push.message = nil } })) {
             Button("好") { push.message = nil }
         } message: { Text(push.message ?? "") }
@@ -117,7 +112,30 @@ struct PhoneRootView: View {
         .onChange(of: model.staged) { _, _ in if ScreensStage.scanning { scan = true } }
         #endif
     }
+    private struct PushWatchKey: Equatable {
+        let revision: Int
+        let connected: Bool
+        let transportReady: Bool
+        let hostId: String?
+        let offered: [Bool]
+        let hasContentWindow: Bool
+        let privateConfirmed: Bool
+        let phase: ScenePhase
+    }
+    private var pushWatchKey: PushWatchKey {
+        PushWatchKey(
+            revision: push.revision,
+            connected: model.connected,
+            transportReady: model.transportReady,
+            hostId: model.selectedHost?.id,
+            offered: PhonePush.offered(model.snapshot),
+            hasContentWindow: model.hasContentWindow,
+            privateConfirmed: model.privateSnapshot.confirmed,
+            phase: pushPhase
+        )
+    }
     private func pushChanged() {
+        push.updateForegroundContext(model: model, active: pushPhase == .active)
         if pushPhase == .active {
             Task { await push.open(model); await push.sync(model) }
         } else {

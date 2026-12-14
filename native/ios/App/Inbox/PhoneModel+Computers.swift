@@ -172,7 +172,7 @@ extension PhoneModel {
         let id = targets.add(computer: computer, session: session)
         let content = UNMutableNotificationContent()
         content.body = PhoneComputers.notificationBody(name)
-        content.sound = .default
+        // Posted only while the App is in front; foreground notices stay silent while background alerts keep sound.
         content.threadIdentifier = "other-computers"
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
     }
@@ -185,10 +185,25 @@ extension Notification.Name {
     static let latchOpenOther = Notification.Name("app.latch.open-other-computer")
 }
 
-/** Shows the notification while the App is in front (the only time one is sent) and turns a tap into a switch and open. */
+/**
+ * Suppresses foreground APNs only when the active computer's live transport is ready and its private content window is
+ * confirmed; shows all other foreground notices silently (sound is reserved for background and Lock Screen alerts), and
+ * turns a tap into a switch and open.
+ */
 final class PhoneNoticeDelegate: NSObject, UNUserNotificationCenterDelegate {
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
-        [.banner, .list, .sound]
+        let request = notification.request
+        let isRemotePush = request.trigger is UNPushNotificationTrigger
+        let pushRoute = request.content.userInfo["route"] as? String
+        let decision = await MainActor.run {
+            PhonePush.shared.foregroundPresentation(isRemotePush: isRemotePush, pushRoute: pushRoute)
+        }
+        switch decision {
+        case .suppress:
+            return []
+        case .silentBanner:
+            return [.banner, .list]
+        }
     }
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
         if response.notification.request.trigger is UNPushNotificationTrigger {

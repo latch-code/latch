@@ -43,9 +43,29 @@ import UserNotifications
     private var lastAppliedBadge: Int?
     /** Memoized delivered-notification retraction key so we never poll `getDeliveredNotifications()` redundantly. */
     private var lastRetractKey: String?
+    /** Weak foreground model and current scene phase, evaluated live in `willPresent` to avoid stale suppression. */
+    private weak var foregroundModel: PhoneModel?
+    private var foregroundSceneActive = false
     private var routes: [String: String] { UserDefaults.standard.dictionary(forKey: Self.preferences) as? [String: String] ?? [:] }
     private func key(_ host: RegisteredHost) -> String { LinkBytes.hex(Data(SHA256.hash(data: Data(host.id.utf8)))) }
     func route(_ host: RegisteredHost?) -> String? { host.flatMap { routes[key($0)] } }
+    func updateForegroundContext(model: PhoneModel, active: Bool) {
+        foregroundModel = model
+        foregroundSceneActive = active
+    }
+    func foregroundPresentation(isRemotePush: Bool, pushRoute: String?) -> PhoneForegroundNoticePresentation {
+        let appActive = foregroundSceneActive && UIApplication.shared.applicationState == .active
+        let currentRoute = appActive ? foregroundModel.flatMap { route($0.selectedHost) } : nil
+        let transportReady = appActive && (foregroundModel?.transportReady == true)
+        let privateVisible = appActive && (foregroundModel?.hasContentWindow == true) && (foregroundModel?.privateSnapshot.confirmed == true)
+        return PhoneForegroundNoticePresentation.decide(
+            isRemotePush: isRemotePush,
+            pushRoute: pushRoute,
+            activeForegroundRoute: currentRoute,
+            transportReady: transportReady,
+            privateContentVisible: privateVisible
+        )
+    }
     func setCompletions(_ next: Bool) {
         guard completions != next else { return }
         completions = next

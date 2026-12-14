@@ -5,6 +5,7 @@ import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFi
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { setImmediate as nextTurn } from 'node:timers/promises'
 import { afterEach, describe, expect, it } from 'vitest'
 import { fakeIdbCompanion } from '@latch-code/testkit'
 import { SimulatorControl } from '../src/simulator-control.ts'
@@ -81,6 +82,24 @@ describe('the hand-written messages', () => {
     expect([...reader.push(whole.subarray(0, 7)), ...reader.push(whole.subarray(7))].map(hex)).toEqual(
       fixture.tap.messages.map(text => text.slice(10)),
     )
+  })
+
+  it('assembles a fragmented gRPC reply once, including split headers and empty payloads, and bounds its message count', () => {
+    const reader = new GrpcReader(1024 * 1024, 2)
+    const tree = Buffer.alloc(800_000, 0x61)
+    const data = Buffer.concat([grpcFrame(Buffer.alloc(0)), grpcFrame(tree)])
+    const messages = reader.push(data.subarray(0, 7))
+    expect(reader.buffered).toBe(2)
+    for (let at = 7; at < data.length; at += 127) {
+      const chunk = Buffer.from(data.subarray(at, at + 127))
+      messages.push(...reader.push(chunk))
+      chunk.fill(0)
+    }
+    expect(reader.buffered).toBe(0)
+    expect(messages).toHaveLength(2)
+    expect(messages[0]).toHaveLength(0)
+    expect(messages[1]!.equals(tree)).toBe(true)
+    expect(() => reader.push(grpcFrame(Buffer.alloc(0)))).toThrow('Too many')
   })
 })
 
@@ -409,13 +428,44 @@ describe('one input path for the person and agents', () => {
     expect(Date.now() - started).toBeLessThan(1000)
   })
 
+  it('removes a cancelled Agent from the queue without waiting for the person to lift or taking the device', async () => {
+    const { service, fake } = await control()
+    await service.take(UDID, 'desk')
+    await service.input(UDID, 'desk', [{ type: 'touch', phase: 'down', x: 50, y: 50 }])
+    const owners: string[] = []
+    cleanups.push(service.watchOwner(UDID, 'desk', owner => owners.push(owner)))
+    const turn = new AbortController()
+    const tap = expect(service.tap(UDID, 100, 100, 0, turn.signal)).rejects.toMatchObject({ code: 'cancelled' })
+    // The companion is already ready. Drain its promise callbacks to reach the gesture queue.
+    await nextTurn()
+    turn.abort()
+    await tap
+    await service.input(UDID, 'desk', [{ type: 'touch', phase: 'up', x: 50, y: 50 }])
+    expect(owners).toEqual(['you'])
+    await service.tap(UDID, 200, 200)
+    expect(fake.events.map(event => 'x' in event && event.x)).toEqual([50, 50, 200, 200])
+  })
+
+  it('discards active and queued Agent input on rotation and accepts fresh coordinates afterwards', async () => {
+    const { service, fake } = await control()
+    const pressing = expect(service.tap(UDID, 10, 20, 5000)).rejects.toMatchObject({ code: 'simulator-input-failed' })
+    await waitUntil(() => fake.events.length === 1)
+    const next = expect(service.tap(UDID, 80, 90)).rejects.toMatchObject({ code: 'simulator-input-failed' })
+    await nextTurn()
+    service.displayChanged(UDID)
+    await Promise.all([pressing, next])
+    await waitUntil(() => fake.openHid() === 0)
+    await service.tap(UDID, 600, 200)
+    expect(fake.events.map(event => 'x' in event && event.x)).toEqual([10, 600, 600])
+  })
+
   it('serialises gestures: an agent’s tap waits for the person’s finger to lift, and nobody is locked out', async () => {
     const { service, fake } = await control()
     await service.take(UDID, 'desk')
     await service.input(UDID, 'desk', [{ type: 'touch', phase: 'down', x: 50, y: 50 }])
     let tapped = false
     const tap = service.tap(UDID, 300, 300).then(() => (tapped = true))
-    await new Promise(resolve => setTimeout(resolve, 100))
+    await nextTurn()
     expect(tapped).toBe(false)
     await service.input(UDID, 'desk', [{ type: 'touch', phase: 'up', x: 60, y: 60 }])
     await tap
@@ -642,7 +692,7 @@ describe('one input path for the person and agents', () => {
       enabled: true,
     }))
     const truncated = formatAccessibilityTree(JSON.stringify(bigTree), { maxChars: 1000 })
-    expect(truncated.length).toBeLessThanOrEqual(1100)
+    expect(truncated.length).toBeLessThanOrEqual(1000)
     expect(truncated).toContain('截断')
 
     // End-to-end through SimulatorControl over the fake companion socket while the person holds HID control.
@@ -656,6 +706,30 @@ describe('one input path for the person and agents', () => {
     // Reading the UI tree never steals the person's control or writes HID events.
     expect(service.holds(UDID, 'desk')).toBe(true)
     expect(fake.events).toEqual([])
+  })
+
+  it('suggests only centers accepted by HID in portrait or landscape, even for a non-fullscreen app', async () => {
+    const button = (AXLabel: string, x: number, y: number) => ({ type: 'Button', AXLabel, frame: { x, y, width: 20, height: 20 } })
+    const { service } = await control({
+      accessibility: [
+        { type: 'Application', frame: { x: 500, y: 0, width: 300, height: 402 } },
+        button('portrait', 10, 600),
+        button('landscape', 600, 10),
+        button('left', -50, 10),
+        button('below', 400, 400),
+        button('right', 880, 10),
+      ],
+    })
+    const tree = await service.accessibilityTree(UDID, { interactive: true })
+    expect(tree.match(/tap=\([^)]+\)/gu)).toEqual(['tap=(20, 610)', 'tap=(610, 20)'])
+    expect(tree).toContain('"below" (center outside screen)')
+  })
+
+  it('reports invalid accessibility data as a failed read, and bounds nesting even in filtered trees', async () => {
+    const { service } = await control({ accessibility: '{"invalid":' })
+    await expect(service.accessibilityTree(UDID)).rejects.toMatchObject({ code: 'simulator-tree-unavailable' })
+    const deep = '['.repeat(10_000) + ']'.repeat(10_000)
+    expect(formatAccessibilityTree(deep, { interactive: true })).toContain('截断')
   })
 
   it('pre-warms idb_companion in the background without grabbing ownership and cleans up on deviceEnded', async () => {

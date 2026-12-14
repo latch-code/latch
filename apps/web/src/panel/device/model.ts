@@ -78,6 +78,7 @@ export function agentActionLabel(action: SimulatorAgentAction): string {
 export interface SimulatorView {
   udid: string
   name: string
+  family?: 'iPhone' | 'iPad'
   os: string
   state: 'booted' | 'shutdown' | 'booting' | 'shutting-down' | 'unknown'
   /** Booted by this Host: only these get 关机. */
@@ -119,12 +120,14 @@ export function parseSimulators(value: unknown): SimulatorList {
     if (typeof udid !== 'string' || !UDID.test(udid) || typeof name !== 'string' || typeof os !== 'string') continue
     if (typeof state !== 'string' || !STATES.has(state)) continue
     const owner: unknown = Reflect.get(item, 'inputOwner')
+    const family: unknown = Reflect.get(item, 'family')
     const inputOwner = SIMULATOR_INPUT_OWNERS.find(value => value === owner)
     const rawAction: unknown = Reflect.get(item, 'agentAction')
     const agentAction = SIMULATOR_AGENT_ACTIONS.find(value => value === rawAction)
     devices.push({
       udid,
       name: name.slice(0, 120),
+      ...(family === 'iPad' || family === 'iPhone' ? { family } : {}),
       os: os.slice(0, 40),
       state: state as SimulatorView['state'],
       ours: Reflect.get(item, 'ours') === true,

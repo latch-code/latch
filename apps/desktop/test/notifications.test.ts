@@ -333,6 +333,13 @@ describe('Host-authorized notifications', () => {
     expect(await test('press', { title: 'forged', body: 'forged' })).toBe(true)
     expect(show).toHaveBeenCalledTimes(1)
     expect(show.mock.calls[0]![0]).toMatchObject({ title: 'Latch', body: '这是一条测试通知。' })
+    expect((show.mock.calls[0]![0] as { silent?: boolean }).silent).toBeUndefined()
+    // The test notification honors the sound preference too.
+    await controller.set({ completion: true, failure: true, approval: true, title: false, sound: false })
+    pressed.add('press')
+    expect(await test('press')).toBe(true)
+    expect(show).toHaveBeenCalledTimes(2)
+    expect(show.mock.calls[1]![0]).toMatchObject({ title: 'Latch', body: '这是一条测试通知。', silent: true })
     // The press is spent once.
     expect(await test('press')).toBe(false)
     supported = false

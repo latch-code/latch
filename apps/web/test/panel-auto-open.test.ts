@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { BrowserEvent, BrowserTabState, ShellBrowser } from '../src/core/shell.ts'
 import { PanelAutoOpenGuard, isAutoPanelKey } from '../src/panel/panelAutoOpen.ts'
-import { parseSimulatorActivity, parseSimulatorDevices } from '../src/panel/device/useSimulatorEvents.ts'
+import { parseSimulatorActivity, parseSimulatorDevices, useSimulatorEvents } from '../src/panel/device/useSimulatorEvents.ts'
 import { useBrowserTabs } from '../src/panel/browser/useBrowserTabs.ts'
 import { SessionPanels } from '../src/components/SessionPanels.tsx'
 
@@ -67,6 +67,78 @@ describe('PanelAutoOpenGuard', () => {
 })
 
 describe('simulator event parsing', () => {
+  it('keeps the newest device action through stale ends, clears it on disconnect and reconnects immediately on resume', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const cancel = vi.fn()
+    let events!: ReadableStreamDefaultController<Uint8Array>
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        events = controller
+      },
+      cancel,
+    })
+    const fetchEvents = vi.fn().mockResolvedValueOnce(new Response(body)).mockRejectedValue(new Error('disconnected'))
+    vi.stubGlobal('fetch', fetchEvents)
+    let resume!: () => void
+    const detach = vi.fn()
+    Reflect.set(window, 'latchShell', {
+      kind: 'electron',
+      lifecycle: {
+        onResume(callback: () => void) {
+          resume = callback
+          return detach
+        },
+      },
+    })
+    const reveal = vi.fn()
+    function Probe() {
+      const { deviceActivities } = useSimulatorEvents(true, reveal)
+      const here = deviceActivities.get('ses_1')
+      return createElement('span', null, here ? `${here.action} ${here.udid} ${here.active}` : '')
+    }
+    const host = document.createElement('div')
+    const root = createRoot(host)
+    const send = (action: string, phase: string, udid?: string) => {
+      const data = JSON.stringify({ sessionId: 'ses_1', action, phase, udid, at: 1 })
+      events.enqueue(new TextEncoder().encode(`event: activity\ndata: ${data}\n\n`))
+    }
+    let mounted = true
+    try {
+      await act(async () => root.render(createElement(Probe)))
+      expect(fetchEvents).toHaveBeenCalledOnce()
+      const other = '22222222-2222-4222-8222-222222222222'
+      await act(async () => {
+        send('list', 'start')
+        send('tap', 'start', A)
+        send('tap', 'start', other)
+        send('tap', 'end', A)
+        send('swipe', 'end', other)
+        await vi.advanceTimersByTimeAsync(2_000)
+      })
+      expect(host.textContent).toBe(`tap ${other} true`)
+      expect(reveal).toHaveBeenCalledTimes(2)
+      await act(async () => {
+        resume()
+        await vi.advanceTimersByTimeAsync(0)
+      })
+      expect(host.textContent).toBe('')
+      expect(cancel).toHaveBeenCalledOnce()
+      expect(fetchEvents).toHaveBeenCalledTimes(2)
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(fetchEvents).toHaveBeenCalledTimes(3)
+      act(() => root.unmount())
+      mounted = false
+      expect(detach).toHaveBeenCalledOnce()
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(fetchEvents).toHaveBeenCalledTimes(3)
+    } finally {
+      if (mounted) act(() => root.unmount())
+      delete window.latchShell
+      vi.unstubAllGlobals()
+      vi.useRealTimers()
+    }
+  })
+
   it('validates activity and devices payloads and drops malformed inputs', () => {
     expect(
       parseSimulatorActivity({

@@ -73,3 +73,34 @@ public struct PhonePushTarget: Equatable, Sendable {
         }
     }
 }
+
+/**
+ * Foreground presentation policy for `UNUserNotificationCenterDelegate.willPresent`.
+ * In-app notices stay silent (system sound is reserved for background and Lock Screen alerts):
+ * - APNs alerts for the currently active computer are suppressed only while its live transport is ready AND its content
+ *   window is open with a confirmed private snapshot (so locked private sessions or reconnecting windows never miss alerts).
+ * - Local notices (other-computer foreground alerts, or 30 s background-grace alerts delivered as the App returns to front)
+ *   and APNs for other/offline/locked computers show visually as a silent banner/list entry.
+ */
+public enum PhoneForegroundNoticePresentation: Equatable, Sendable {
+    case suppress
+    case silentBanner
+
+    public static func decide(
+        isRemotePush: Bool,
+        pushRoute: String?,
+        activeForegroundRoute: String?,
+        transportReady: Bool,
+        privateContentVisible: Bool
+    ) -> Self {
+        if isRemotePush,
+           transportReady,
+           privateContentVisible,
+           let pushRoute,
+           let activeForegroundRoute,
+           pushRoute == activeForegroundRoute {
+            return .suppress
+        }
+        return .silentBanner
+    }
+}
