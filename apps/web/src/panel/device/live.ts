@@ -1,6 +1,7 @@
 // The 设备 panel's live picture and input, without React: reading the Host's binary stream, which decoder to use, how
 // the screen's content is drawn upright, and where a pointer on the picture lands on the device, in points.
 import {
+  SIMULATOR_INPUT_LIMITS,
   SIMULATOR_INPUT_OWNERS,
   SIMULATOR_STREAM,
   type SimulatorControlView,
@@ -77,8 +78,15 @@ export class LiveReader {
         const length = this.view.getUint32(9)
         if (!KNOWN.has(type) || length > MESSAGE_LIMIT || (type === SIMULATOR_STREAM.control && length !== 1))
           throw new RangeError('Unknown live message')
-        this.pending = { type, timestamp: Number(this.view.getBigUint64(1)), payload: new Uint8Array(length) }
+        const timestamp = Number(this.view.getBigUint64(1))
         this.headerBytes = 0
+        // Fetch gives us ownership of its chunks. Most H.264 frames fit in one chunk and need no assembly buffer.
+        if (length <= chunk.length - offset && chunk.buffer instanceof ArrayBuffer) {
+          messages.push({ type, timestamp, payload: new Uint8Array(chunk.buffer, chunk.byteOffset + offset, length) })
+          offset += length
+          continue
+        }
+        this.pending = { type, timestamp, payload: new Uint8Array(length) }
       }
 
       const { payload } = this.pending
@@ -344,6 +352,18 @@ export function parseControl(value: unknown): SimulatorControlView {
   }
 }
 
+/** Coalesce only adjacent input, including while control is still being taken. Touch feedback follows the kept event. */
+export function queueInput(queue: SimulatorInputEvent[], event: SimulatorInputEvent): void {
+  const last = queue.at(-1)
+  if (event.type === 'text' && last?.type === 'text' && last.text.length + event.text.length <= SIMULATOR_INPUT_LIMITS.textChars) {
+    last.text += event.text
+  } else if (event.type === 'touch' && event.phase === 'move' && last?.type === 'touch' && last.phase === 'move') {
+    queue[queue.length - 1] = event
+  } else {
+    queue.push(event)
+  }
+}
+
 /**
  * Ordered input to the Host: one request at a time, a finger's moves batched per animation frame (only the latest move
  * waits), downs, ups, keys and buttons never dropped. A failed request drops what waits and is reported.
@@ -367,16 +387,7 @@ export class InputSender {
   }
 
   send(event: SimulatorInputEvent): void {
-    const last = this.queue.at(-1)
-    // Typed characters waiting together go as one text event.
-    if (event.type === 'text' && last?.type === 'text' && last.text.length + event.text.length <= 64) {
-      last.text += event.text
-      void this.drain()
-      return
-    }
-    if (event.type === 'touch' && event.phase === 'move' && last?.type === 'touch' && last.phase === 'move') {
-      this.queue[this.queue.length - 1] = event
-    } else this.queue.push(event)
+    queueInput(this.queue, event)
     if (event.type === 'touch' && event.phase === 'move') {
       if (!this.scheduled) {
         this.scheduled = true
@@ -400,7 +411,7 @@ export class InputSender {
     this.sending = true
     try {
       while (this.queue.length > 0) {
-        const batch = this.queue.splice(0, 64)
+        const batch = this.queue.splice(0, SIMULATOR_INPUT_LIMITS.events)
         try {
           await this.post(batch)
         } catch (error) {

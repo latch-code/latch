@@ -716,6 +716,14 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop s
           const nativeFetch = globalThis.fetch.bind(globalThis)
           const nativeDecode = globalThis.createImageBitmap.bind(globalThis)
           const attemptCodecs: string[] = []
+          let offline = true
+          document.addEventListener(
+            'test-stream-online',
+            () => {
+              offline = false
+            },
+            { once: true },
+          )
           let heldBlob: Blob | undefined
           let releaseScreenshot!: () => void
           const waitForSwitch = new Promise<void>(ready => (releaseScreenshot = ready))
@@ -727,7 +735,8 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop s
               if (attemptCodecs.length === 2) return Promise.reject(new TypeError('Test connection dropped'))
               return Promise.resolve(new Response(bytes))
             }
-            if (typeof input === 'string' && input.startsWith(replacement)) return Promise.resolve(new Response(null, { status: 409 }))
+            if (offline && typeof input === 'string' && input.startsWith(replacement))
+              return Promise.resolve(new Response(null, { status: 409 }))
             return nativeFetch(input, options)
           }
           globalThis.createImageBitmap = async (image: ImageBitmapSource) => {
@@ -771,6 +780,10 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop s
       await closed.waitFor()
       expect(await closed.getAttribute('data-test-stale-url')).toBeNull()
       expect(await replacement.isVisible()).toBe(true)
+      await page.evaluate(() => document.dispatchEvent(new Event('test-stream-online')))
+      await panel.getByRole('button', { name: '重新连接实时画面' }).click()
+      await panel.locator('canvas.sim-live[data-input]').waitFor()
+      expect(await replacement.count()).toBe(0)
     } finally {
       await application?.close()
       await testHost.close()
@@ -875,11 +888,13 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop s
       )
       const panel = await openDevicePanel(page, testHost)
       const screen = panel.locator('canvas.sim-live')
-      await screen.waitFor()
+      await screen.waitFor({ state: 'attached' })
       await page.locator('html[data-test-h264="aborted"]').waitFor()
       await page.locator('html[data-test-decode-order="1"]').waitFor()
       await page.evaluate(() => document.dispatchEvent(new Event('test-finish-jpeg')))
       await panel.locator('[data-owner="agent"]').waitFor()
+      expect(await screen.getAttribute('data-input')).toBeNull()
+      expect(await screen.isVisible()).toBe(false)
       await page.evaluate(() => document.dispatchEvent(new Event('test-release-jpeg')))
       await page.locator('html[data-test-decode-order="1,3"]').waitFor()
       await expect.poll(() => screen.getAttribute('data-test-frame')).toBe('3')
@@ -955,6 +970,21 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop s
       ])
         await tools.getByRole('button', { name, exact: true }).waitFor()
       await captureDeviceWidths(app, page, 'live')
+      const shell = panel.getByRole('button', { name: '设备外壳', exact: true })
+      const body = panel.locator('.sim-device[data-family="iPhone"]')
+      const initial = (await screen.boundingBox())!
+      const framed = (await body.boundingBox())!
+      expect(framed.width).toBeGreaterThan(initial.width)
+      expect(framed.height).toBeGreaterThan(initial.height)
+      const feeds = live.attached.length
+      await page.mouse.click(framed.x + 2, framed.y + framed.height / 2)
+      await shell.click()
+      await body.waitFor({ state: 'detached' })
+      expect((await screen.boundingBox())!.width).toBeGreaterThan(initial.width)
+      await shell.click()
+      await body.waitFor()
+      expect(live.attached.length).toBe(feeds)
+      expect(idb.starts).toHaveLength(0)
       // A click at (201, 160) points of the 402 × 874 screen: where the picture is drawn in the canvas (contain, by its
       // own 220 × 480 pixels), scaled.
       const box = await screen.evaluate(element => {
@@ -1222,7 +1252,8 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop s
     const root = await mkdtemp(join(tmpdir(), 'ld-'))
     await mkdir(OUT, { recursive: true })
     const fake = toolbarFakes()
-    const idb = fakeIdbCompanion({ installed: false })
+    const installation = { installed: false }
+    const idb = fakeIdbCompanion(installation)
     const testHost = await startTestHost({
       demo: true,
       hostName: '验收电脑',
@@ -1250,6 +1281,12 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop s
       expect(await panel.locator('.sim-touch-mark').getAttribute('style')).toBeNull()
       await captureDeviceWidths(app, page, 'live-input-unavailable')
       expect(idb.starts).toEqual([])
+      installation.installed = true
+      await panel.getByRole('button', { name: '重新连接输入' }).click()
+      await panel.locator('[data-owner="you"]').waitFor()
+      expect(idb.events).toEqual([])
+      await screen.click()
+      await expect.poll(() => idb.events.filter(e => e.kind === 'touch').length).toBe(2)
     } finally {
       await application?.close()
       await testHost.close()
@@ -1293,7 +1330,7 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop s
 })
 
 /** The booted `latch-` device created and identified by the person running the test. */
-async function liveDevice(): Promise<{ udid: string; name: string } | undefined> {
+async function liveDevice(): Promise<{ udid: string; name: string; deviceTypeIdentifier?: string } | undefined> {
   const name = latchEnv(process.env, 'E2E_LIVE_DEVICE')
   const udid = latchEnv(process.env, 'E2E_LIVE_UDID')
   if (process.platform !== 'darwin' || !name?.startsWith('latch-') || !udid) return undefined
@@ -1392,6 +1429,14 @@ describe.skipIf(!electronE2E || !live)('native desktop shell: 设备 live pictur
       const desktop = await testHost.enroll({ listener: 'unix', name: 'Opener' })
       const { orientation } = await desktop.json<{ orientation: string | null }>(`simulators/${target.udid}/orientation`)
       expect(orientation).toBe('portrait')
+      const tablet = target.deviceTypeIdentifier === 'com.apple.CoreSimulator.SimDeviceType.iPad-A16'
+      const family = tablet ? 'iPad' : 'iPhone'
+      const portrait = tablet ? { width: 820, height: 1180 } : { width: 402, height: 874 }
+      await panel.locator(`.sim-device[data-family="${family}"] canvas[data-input]`).waitFor()
+      for (const colorScheme of ['light', 'dark'] as const) {
+        await window.emulateMedia({ colorScheme })
+        await panel.screenshot({ path: `${OUT}/${family}-${colorScheme}.png`, animations: 'disabled' })
+      }
       await desktop.json(`simulators/${target.udid}/open-url`, { body: { url: page.url } })
       await expect.poll(() => page.loads.length, { timeout: 60_000 }).toBeGreaterThan(0)
       const screen = panel.locator('canvas.sim-live')
@@ -1412,10 +1457,10 @@ describe.skipIf(!electronE2E || !live)('native desktop shell: 设备 live pictur
         })
         await window.mouse.click(box.left + (box.width * x) / size.width, box.top + (box.height * y) / size.height)
       }
-      await at(201, 160, { width: 402, height: 874 })
+      await at(portrait.width / 2, 160, portrait)
       await expect.poll(() => page.clicks.length, { timeout: 15_000 }).toBeGreaterThan(0)
       expect(page.clicks[0]).toMatchObject({ id: 'tap' })
-      expect(Math.abs(page.clicks[0]!.x - 201)).toBeLessThanOrEqual(3)
+      expect(Math.abs(page.clicks[0]!.x - portrait.width / 2)).toBeLessThanOrEqual(3)
       const tools0 = panel.getByRole('toolbar', { name: '设备工具', exact: true })
       for (const name of ['录屏', '日志', '主屏幕', '锁屏', '键盘输入到设备'])
         await tools0.getByRole('button', { name, exact: true }).waitFor()
@@ -1425,10 +1470,11 @@ describe.skipIf(!electronE2E || !live)('native desktop shell: 设备 live pictur
       await tools.getByRole('button', { name: '向右旋转', exact: true }).click()
       await expect.poll(() => screen.getAttribute('data-orientation'), { timeout: 30_000 }).toMatch(/^[34]$/u)
       await new Promise(done => setTimeout(done, 2000))
-      await at(437, 200, { width: 874, height: 402 })
+      await at(portrait.height / 2, 200, { width: portrait.height, height: portrait.width })
       await expect.poll(() => page.clicks.length, { timeout: 15_000 }).toBeGreaterThan(1)
       expect(page.clicks[1]).toMatchObject({ id: 'tap' })
       await capture(window, 'real-live-turned')
+      await panel.screenshot({ path: `${OUT}/${family}-landscape.png`, animations: 'disabled' })
       await tools.getByRole('button', { name: '向左旋转', exact: true }).click()
       await expect.poll(() => screen.getAttribute('data-orientation'), { timeout: 30_000 }).toBe('1')
     } finally {

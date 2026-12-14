@@ -1,6 +1,7 @@
 // This Mac's iOS simulators: the simctl module with a stand-in runner, the 设备 panel's routes in a real Host, and the
 // `device_*` tools of the built-in harness. Nothing here runs the real simctl.
 import { randomUUID } from 'node:crypto'
+import { getEventListeners } from 'node:events'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -24,7 +25,7 @@ const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3])
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64')
 
 /** simctl as far as Latch uses it: two devices, the second already running as the person left it. */
-function fakeSimctl(options: { xcode?: boolean; pictureBytes?: number; hold?: Promise<void> } = {}) {
+function fakeSimctl(options: { xcode?: boolean; pictureBytes?: number; hold?: Promise<void>; deviceType?: string } = {}) {
   const states = new Map([
     [OURS, 'Shutdown'],
     [THEIRS, 'Booted'],
@@ -48,6 +49,7 @@ function fakeSimctl(options: { xcode?: boolean; pictureBytes?: number; hold?: Pr
     if (command === 'list') {
       const devices = [...states].map(([id, state], index) => ({
         udid: id,
+        ...(options.deviceType ? { deviceTypeIdentifier: options.deviceType } : {}),
         name: index === 0 ? 'latch-test' : 'iPhone 18 Pro',
         state,
         isAvailable: true,
@@ -75,7 +77,110 @@ function fakeSimctl(options: { xcode?: boolean; pictureBytes?: number; hold?: Pr
   return { run, calls, aborted, states, marks }
 }
 
+function deferred() {
+  let resolve!: () => void
+  const promise = new Promise<void>(done => (resolve = done))
+  return { promise, resolve }
+}
+
 describe('simctl module', () => {
+  it('uses the simulator type for renamed devices and forgets Booting after a successful wait', async () => {
+    const sim = fakeSimctl({ deviceType: 'com.apple.CoreSimulator.SimDeviceType.iPad-Pro-12.9-inch-6th-generation' })
+    sim.states.set(OURS, 'Booting')
+    const simulators = new Simulators({
+      idleMs: 0,
+      run: async (args, options) => {
+        const result = await sim.run(args, options)
+        if (args[0] === 'bootstatus') sim.states.set(OURS, 'Booted')
+        return result
+      },
+    })
+    await expect(simulators.boot(OURS, { waitMs: 5000 })).resolves.toMatchObject({ state: 'booted', family: 'iPad', ours: false })
+    await simulators.openUrl(OURS, 'http://localhost/')
+    expect(sim.calls.map(args => args[0])).toEqual(['list', 'bootstatus', 'list', 'openurl'])
+  })
+
+  it('never lets a stale shutdown snapshot end the newly booted device', async () => {
+    const sim = fakeSimctl()
+    const boot = deferred()
+    const entered = deferred()
+    const stale = deferred()
+    const listed = deferred()
+    const simulators = new Simulators({
+      idleMs: 0,
+      run: async (args, options) => {
+        if (args[0] === 'boot') {
+          entered.resolve()
+          await boot.promise
+        }
+        const result = await sim.run(args, options)
+        if (args[0] === 'list' && sim.calls.length === 2) {
+          listed.resolve()
+          await stale.promise
+        }
+        return result
+      },
+    })
+    const starting = simulators.boot(OURS)
+    await entered.promise
+    const listing = simulators.list()
+    await listed.promise
+    boot.resolve()
+    await starting
+    const ended: string[] = []
+    simulators.onDeviceEnded(udid => ended.push(udid))
+    stale.resolve()
+    expect((await listing).devices.find(item => item.udid === OURS)).toMatchObject({ state: 'booted', ours: true })
+    expect(ended).toEqual([])
+    await simulators.shutdown(OURS)
+  })
+
+  it('keeps the first boot mark even when a second device invalidates the list', async () => {
+    const sim = fakeSimctl()
+    sim.states.set(THEIRS, 'Shutdown')
+    const held = deferred()
+    const snapshot = deferred()
+    const simulators = new Simulators({
+      idleMs: 0,
+      run: async (args, options) => {
+        const result = await sim.run(args, options)
+        if (args[0] === 'list' && sim.calls.length === 4) {
+          snapshot.resolve()
+          await held.promise
+        }
+        return result
+      },
+    })
+    const first = simulators.boot(OURS)
+    await snapshot.promise
+    await simulators.boot(THEIRS)
+    sim.marks.set(OURS, 'a later boot by the person')
+    held.resolve()
+    await first
+    await expect(simulators.shutdown(OURS)).rejects.toMatchObject({ code: 'simulator-not-ours' })
+    await simulators.shutdown(THEIRS)
+    expect(sim.calls.filter(args => args[0] === 'shutdown')).toEqual([['shutdown', THEIRS]])
+  })
+
+  it('cancels queued work before a process slot becomes free', async () => {
+    const gate = deferred()
+    const fake = fakeSimctl({ hold: gate.promise })
+    const simulators = new Simulators({ run: fake.run, idleMs: 0 })
+    const busy = Array.from({ length: 6 }, () => simulators.appearance(THEIRS))
+    try {
+      await expect.poll(() => fake.calls.filter(args => args[0] === 'ui').length).toBe(6)
+      const cancel = new AbortController()
+      const waiting = simulators.openUrl(THEIRS, 'http://localhost/', cancel.signal)
+      await expect.poll(() => getEventListeners(cancel.signal, 'abort').length).toBe(1)
+      cancel.abort()
+      await expect(waiting).rejects.toMatchObject({ name: 'AbortError' })
+    } finally {
+      gate.resolve()
+      await Promise.all(busy)
+    }
+    expect(fake.calls.some(args => args[0] === 'openurl')).toBe(false)
+  })
+
   it('runs fixed argument lists with real UDIDs only, never `booted` or an option', async () => {
     const sim = fakeSimctl()
     const simulators = new Simulators({ run: sim.run })
@@ -478,6 +583,34 @@ describe('what an agent may open on a device', () => {
 })
 
 describe('simulator events stream and passive detection', () => {
+  it('restores the remaining call and Xcode session without replaying touches or clearing newer activity', () => {
+    const simulators = new Simulators()
+    const messages: string[] = []
+    simulators.subscribe(({ event, data }) => {
+      if (event === 'activity') messages.push([data.phase, data.action, data.gesture?.kind].filter(Boolean).join(' '))
+    })
+    simulators.agentCall('s', 'start', OURS)
+    const first = simulators.beginDeviceTool('s', THEIRS, 'tap', { kind: 'tap', x: 12, y: 18 })
+    const second = simulators.beginDeviceTool('s', OURS, 'screenshot')
+    const third = simulators.beginDeviceTool('s', OURS, 'screenshot')
+    second()
+    expect(simulators.agentsUsing()).toEqual([{ sessionId: 's', udid: OURS, action: 'screenshot' }])
+    third()
+    expect(simulators.agentsUsing()).toEqual([{ sessionId: 's', udid: THEIRS, action: 'tap' }])
+    first()
+    expect(simulators.agentsUsing()).toEqual([{ sessionId: 's', udid: OURS }])
+    simulators.agentEnded('s')
+    expect(messages).toEqual([
+      'start xcode',
+      'start tap tap',
+      'start screenshot',
+      'start screenshot',
+      'start tap',
+      'start xcode',
+      'end xcode',
+    ])
+  })
+
   it('tracks tool calls alongside Xcode calls and attributes externally booted simulators only when one session runs', async () => {
     const sim = fakeSimctl()
     const simulators = new Simulators({ run: sim.run })
@@ -489,9 +622,9 @@ describe('simulator events stream and passive detection', () => {
     await simulators.list()
     expect(received).toEqual([])
     // Tool call emits activity start + end with action & gesture, separate from Xcode agentCall.
-    simulators.agentCall('s1', 'start', THEIRS, { action: 'tap', gesture: { kind: 'tap', x: 100, y: 200 } })
+    const finish = simulators.beginDeviceTool('s1', THEIRS, 'tap', { kind: 'tap', x: 100, y: 200 })
     expect(simulators.agentsUsing()).toEqual([{ sessionId: 's1', udid: THEIRS, action: 'tap' }])
-    simulators.agentCall('s1', 'end', THEIRS, { action: 'tap' })
+    finish()
     expect(simulators.agentsUsing()).toEqual([])
     // Simulate external `xcrun simctl boot` of OURS while a single Code session runs.
     sim.states.set(OURS, 'Booted')

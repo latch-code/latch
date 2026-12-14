@@ -140,6 +140,48 @@ describe('the live stream', () => {
     watch.close()
   })
 
+  it('starts late H.264 viewers at a fresh keyframe without repeating the description to existing viewers', async () => {
+    const fake = manualSource()
+    const live = new SimulatorLive({ attach: async () => fake.source })
+    cleanups.push(() => live.stop())
+    const first = await live.watch(UDID, H264)
+    fake.describe()
+    fake.frame(true, 1)
+    expect(typeOf(await first.next())).toBe(SIMULATOR_STREAM.description)
+    expect(typeOf(await first.next())).toBe(SIMULATOR_STREAM.key)
+    const late = await live.watch(UDID, H264)
+    expect(typeOf(await late.next())).toBe(SIMULATOR_STREAM.description)
+    expect(fake.state.keyframes).toBe(1)
+    fake.frame(false, 2)
+    fake.describe()
+    fake.frame(true, 3)
+    const refreshed = await late.next()
+    expect(typeOf(refreshed)).toBe(SIMULATOR_STREAM.key)
+    expect(refreshed!.readBigUInt64BE(1)).toBe(3n)
+    // The first panel fell behind and can drop the delta now that a full replacement has arrived.
+    expect(await first.next()).toEqual(refreshed)
+  })
+
+  it('updates the decoder without invalidating input unless the device coordinate system changes', async () => {
+    const fake = manualSource()
+    const displayChanged = vi.fn()
+    const live = new SimulatorLive({ attach: async () => fake.source, displayChanged })
+    cleanups.push(() => live.stop())
+    const watch = await live.watch(UDID, H264)
+    fake.describe()
+    const jpeg = { ...DESCRIPTION, codec: 'jpeg' as const, width: 366, height: 800, codecString: undefined, config: undefined }
+    expect(typeOf(await watch.next())).toBe(SIMULATOR_STREAM.description)
+    fake.push({ type: 'description', description: jpeg })
+    expect(JSON.parse((await watch.next())!.subarray(13).toString())).toMatchObject({ codec: 'jpeg' })
+    expect(displayChanged).not.toHaveBeenCalled()
+    fake.push({ type: 'description', description: { ...jpeg, orientation: 4 } })
+    expect(typeOf(await watch.next())).toBe(SIMULATOR_STREAM.description)
+    expect(displayChanged).toHaveBeenCalledExactlyOnceWith(UDID)
+    fake.push({ type: 'description', description: { ...jpeg, orientation: 4, scale: 2 } })
+    expect(typeOf(await watch.next())).toBe(SIMULATOR_STREAM.description)
+    expect(displayChanged).toHaveBeenCalledTimes(2)
+  })
+
   it('sends the latest standalone frame to slow and late viewers when the helper falls back to JPEG', async () => {
     const fake = manualSource()
     const live = new SimulatorLive({ attach: async () => fake.source })

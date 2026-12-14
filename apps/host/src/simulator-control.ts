@@ -16,7 +16,7 @@ import {
 import { AppError } from '@latch-code/sdk'
 import { z } from 'zod'
 import { HidStream, IdbCompanion, IdbUnavailable, waitForIdb, type IdbOptions } from './simulator-idb.ts'
-import { IDB_KEYS, asciiKeys, formatAccessibilityTree, type HidEvent } from './simulator-idb-wire.ts'
+import { IDB_KEYS, asciiKeys, formatAccessibilityTree, isScreenPoint, type HidEvent } from './simulator-idb-wire.ts'
 
 /** How long one gesture waits for another's to end. */
 const GESTURE_WAIT_MS = 10_000
@@ -119,6 +119,8 @@ class Device {
   /** Whose gesture holds the device now, and who waits. */
   owner: Owner | undefined
   readonly waiting: Array<{ owner: Owner; grant: () => void }> = []
+  /** In-flight and queued actions belong to this display and this companion only. */
+  display = new AbortController()
   /** Where the person's finger is down and the window whose touch last wrote that position. */
   down: { x: number; y: number; holder: string } | undefined
   downAt = 0
@@ -407,7 +409,6 @@ export class SimulatorControl {
     void this.companionOf(device)
       .then(companion => {
         if (this.stopped || this.devices.get(udid) !== device || !companion.alive) return
-        device.view ??= this.ready()
         device.lastUsed = this.now()
         if (options.accessibility && !device.axWarmed && device.agents === 0) {
           device.axWarmed = true
@@ -430,18 +431,21 @@ export class SimulatorControl {
     if (!this.idb || this.stopped) throw new IdbUnavailable('unsupported', '这台电脑上不能读取模拟器界面元素')
     if (signal?.aborted) throw new AppError(499, 'cancelled', '调用已取消')
     const device = this.device(udid)
+    const display = device.display.signal
+    const read = signal ? AbortSignal.any([display, signal]) : display
     device.warmAbort?.abort()
     device.lastUsed = this.now()
     device.agents++
     try {
-      const companion = await waitForIdb(this.companionOf(device), signal).catch(error => {
-        if (signal?.aborted) throw new AppError(499, 'cancelled', '调用已取消')
-        throw error
-      })
-      device.view ??= this.ready()
+      const companion = await waitForIdb(this.companionOf(device), read)
       device.axWarmed = true
-      const raw = await companion.accessibilityInfo(undefined, signal)
-      return formatAccessibilityTree(raw, options)
+      const raw = await companion.accessibilityInfo(undefined, read)
+      read.throwIfAborted()
+      return formatAccessibilityTree(raw, { ...options, screen: device.size })
+    } catch (error) {
+      if (signal?.aborted) throw new AppError(499, 'cancelled', '调用已取消')
+      if (error instanceof IdbUnavailable) throw error
+      throw new AppError(502, 'simulator-tree-unavailable', '没有读到有效的设备界面元素，请用截图核对')
     } finally {
       device.agents--
       device.lastUsed = this.now()
@@ -457,6 +461,8 @@ export class SimulatorControl {
   displayChanged(udid: string): void {
     const device = this.devices.get(udid)
     if (!device) return
+    device.display.abort()
+    device.display = new AbortController()
     device.person?.cancel()
     device.person = undefined
     if (device.down) {
@@ -472,7 +478,6 @@ export class SimulatorControl {
     this.devices.delete(udid)
     this.ownerChanged(udid)
     device.person?.cancel()
-    for (const waiter of device.waiting.splice(0)) waiter.grant()
     void this.end(device)
   }
 
@@ -486,6 +491,7 @@ export class SimulatorControl {
     await Promise.allSettled([
       ...this.endings.values(),
       ...devices.map(async device => {
+        device.display.abort()
         await this.liftPerson(device).catch(() => undefined)
         device.person?.cancel()
         await this.end(device)
@@ -524,9 +530,12 @@ export class SimulatorControl {
         throw error
       }
       device.companion = companion
+      device.view = this.ready()
       device.axWarmed = false
       companion.onExit(() => {
         if (device.companion !== companion) return
+        device.display.abort()
+        device.display = new AbortController()
         device.companion = undefined
         device.axWarmed = false
         device.warmAbort?.abort()
@@ -547,10 +556,7 @@ export class SimulatorControl {
 
   /** Every point is checked against the screen, upright or turned. */
   private checkPoint(device: Device, x: number, y: number): void {
-    const size = device.size
-    const inside = (width: number, height: number) => x >= 0 && y >= 0 && x <= width && y <= height
-    if (!size || !Number.isFinite(x) || !Number.isFinite(y) || !(inside(size.width, size.height) || inside(size.height, size.width)))
-      throw new AppError(400, 'invalid-input', '坐标不在屏幕内')
+    if (!device.size || !isScreenPoint(device.size, x, y)) throw new AppError(400, 'invalid-input', '坐标不在屏幕内')
   }
 
   private spend(device: Device, count: number): void {
@@ -650,18 +656,16 @@ export class SimulatorControl {
     if (!this.idb || this.stopped) throw new IdbUnavailable('unsupported', '这台电脑上不能向模拟器输入')
     if (signal?.aborted) throw new AppError(499, 'cancelled', '调用已取消')
     const device = this.device(udid)
+    const display = device.display.signal
+    const yielded = new AbortController()
+    const gesture = AbortSignal.any(signal ? [display, yielded.signal, signal] : [display, yielded.signal])
     device.lastUsed = this.now()
     device.agents++
     try {
-      const companion = await waitForIdb(this.companionOf(device), signal).catch(error => {
-        if (signal?.aborted) throw new AppError(499, 'cancelled', '调用已取消')
-        throw error
-      })
-      device.view ??= this.ready()
+      const companion = await waitForIdb(this.companionOf(device), gesture)
+      gesture.throwIfAborted()
       this.spend(device, 1)
-      const yielded = new AbortController()
-      await this.acquire(device, 'agent', yielded)
-      const gesture = signal ? AbortSignal.any([signal, yielded.signal]) : yielded.signal
+      await this.acquire(device, 'agent', yielded, gesture)
       let stream: HidStream | undefined
       try {
         gesture.throwIfAborted()
@@ -674,20 +678,19 @@ export class SimulatorControl {
         stream = companion.hid()
         await act(device, stream, gesture)
         gesture.throwIfAborted()
-        try {
-          await stream.end(undefined, gesture)
-        } catch {
-          throw new AppError(502, 'simulator-input-failed', '输入没有送到设备')
-        }
+        await stream.end(undefined, gesture)
       } catch (error) {
         await stream?.cancelAndWait()
-        if (yielded.signal.aborted) throw new AppError(502, 'simulator-input-failed', '人在操作这台设备，Agent 的手势让给了人')
-        if (signal?.aborted) throw new AppError(499, 'cancelled', '调用已取消')
         throw error
       } finally {
         if (device.agentGesture === yielded) device.agentGesture = undefined
         this.releaseOwner(device, 'agent')
       }
+    } catch (error) {
+      if (signal?.aborted) throw new AppError(499, 'cancelled', '调用已取消')
+      if (yielded.signal.aborted) throw new AppError(502, 'simulator-input-failed', '人在操作这台设备，Agent 的手势让给了人')
+      if (error instanceof AppError) throw error
+      throw new AppError(502, 'simulator-input-failed', '输入结果未知，请先核对设备画面')
     } finally {
       device.agents--
       device.lastUsed = this.now()
@@ -699,7 +702,7 @@ export class SimulatorControl {
    * Waits until no other gesture holds the device; at most ten seconds. The person always wins: their press stops an
    * agent's gesture in progress and goes ahead of every agent waiting.
    */
-  private acquire(device: Device, owner: Owner, yielded?: AbortController): Promise<void> {
+  private acquire(device: Device, owner: Owner, yielded?: AbortController, signal = device.display.signal): Promise<void> {
     const grant = () => {
       device.owner = owner
       device.agentGesture = yielded
@@ -711,19 +714,30 @@ export class SimulatorControl {
     }
     if (owner === 'person' && device.owner === 'agent') device.agentGesture?.abort()
     return new Promise((resolve, reject) => {
+      const cleanup = () => {
+        clearTimeout(timer)
+        signal.removeEventListener('abort', cancel)
+      }
       const entry = {
         owner,
         grant: () => {
-          clearTimeout(timer)
+          cleanup()
           grant()
           resolve()
         },
       }
-      const timer = setTimeout(() => {
+      const cancel = () => {
+        cleanup()
         const index = device.waiting.indexOf(entry)
         if (index >= 0) device.waiting.splice(index, 1)
-        reject(new AppError(409, 'simulator-busy', '设备上正有另一个手势'))
-      }, GESTURE_WAIT_MS)
+        reject(
+          signal.aborted
+            ? new AppError(409, 'simulator-input-failed', '设备状态已变化，已取消排队的手势')
+            : new AppError(409, 'simulator-busy', '设备上正有另一个手势'),
+        )
+      }
+      const timer = setTimeout(cancel, GESTURE_WAIT_MS)
+      signal.addEventListener('abort', cancel, { once: true })
       if (owner === 'person') {
         // Behind other people (several local windows may hold control), ahead of every agent.
         const firstAgent = device.waiting.findIndex(waiting => waiting.owner === 'agent')
@@ -745,6 +759,7 @@ export class SimulatorControl {
   }
 
   private async end(device: Device): Promise<void> {
+    device.display.abort()
     const companion = device.companion
     const starting = device.starting
     device.warmAbort?.abort()

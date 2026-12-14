@@ -32,11 +32,12 @@ const WATCHER_FRAMES = 4
 const WATCHER_BYTES = 8 * 1024 * 1024
 
 export function liveMessage(type: number, timestamp: number, payload: Buffer): Buffer {
-  const head = Buffer.allocUnsafe(SIMULATOR_STREAM.headerBytes)
-  head.writeUInt8(type, 0)
-  head.writeBigUInt64BE(BigInt(Math.max(0, Math.floor(timestamp))), 1)
-  head.writeUInt32BE(payload.length, 9)
-  return Buffer.concat([head, payload])
+  const message = Buffer.allocUnsafe(SIMULATOR_STREAM.headerBytes + payload.length)
+  message.writeUInt8(type, 0)
+  message.writeBigUInt64BE(BigInt(Math.max(0, Math.floor(timestamp))), 1)
+  message.writeUInt32BE(payload.length, 9)
+  payload.copy(message, SIMULATOR_STREAM.headerBytes)
+  return message
 }
 
 /** The helper's description as the page reads it. */
@@ -81,7 +82,7 @@ class Feed {
   starting: Promise<void> | undefined
   iterator: AsyncGenerator<SimulatorStreamEvent, void, undefined> | undefined
   description: Buffer | undefined
-  codec: StreamSettings['codec'] | undefined
+  shape: SimulatorLiveDescription | undefined
   latestJpeg: Buffer | undefined
   ending = false
   keyframeAsked = false
@@ -146,7 +147,7 @@ export class SimulatorLive {
         watcher.frames.push(feed.latestJpeg)
         watcher.bytes = feed.latestJpeg.length
       } else {
-        watcher.skipping = feed.codec === 'h264'
+        watcher.skipping = feed.shape?.codec === 'h264'
         this.askKeyframe(feed)
       }
     }
@@ -230,25 +231,37 @@ export class SimulatorLive {
 
   private dispatch(feed: Feed, event: SimulatorStreamEvent): void {
     if (event.type === 'description') {
-      const message = liveMessage(SIMULATOR_STREAM.description, 0, Buffer.from(JSON.stringify(liveDescription(event.description))))
-      if (event.description.codec === 'jpeg' && feed.description?.equals(message)) return
-      if (feed.description && !feed.description.equals(message)) this.displayChanged?.(feed.udid)
+      const shape = liveDescription(event.description)
+      const message = liveMessage(SIMULATOR_STREAM.description, 0, Buffer.from(JSON.stringify(shape)))
+      // The helper repeats the same description before every H.264 keyframe.
+      if (feed.description?.equals(message)) return
+      const previous = feed.shape
+      if (
+        previous
+        && (previous.orientation !== shape.orientation
+          || previous.source.width !== shape.source.width
+          || previous.source.height !== shape.source.height
+          || previous.points.width !== shape.points.width
+          || previous.points.height !== shape.points.height)
+      )
+        this.displayChanged?.(feed.udid)
       feed.description = message
-      feed.codec = event.description.codec
+      feed.shape = shape
       feed.latestJpeg = undefined
       // A newer form makes everything unread before it stale; the helper sends one only before a keyframe.
       for (const watcher of feed.watchers) {
         watcher.frames.length = 0
         watcher.bytes = 0
         watcher.description = message
-        watcher.skipping = false
+        watcher.skipping = shape.codec === 'h264'
         watcher.wake()
       }
       return
     }
     // The helper can fall back to JPEG even when all watchers requested H.264.
-    if (!feed.codec) return
-    if (feed.codec === 'jpeg') {
+    if (!feed.shape) return
+    if (feed.shape.codec === 'jpeg') {
+      feed.keyframeAsked = false
       const message = liveMessage(SIMULATOR_STREAM.jpeg, event.timestamp, event.data)
       feed.latestJpeg = message
       for (const watcher of feed.watchers) {
@@ -261,12 +274,16 @@ export class SimulatorLive {
     }
     if (event.keyframe) feed.keyframeAsked = false
     const type = event.keyframe ? SIMULATOR_STREAM.key : SIMULATOR_STREAM.delta
-    const message = liveMessage(type, event.timestamp, event.data)
+    let message: Buffer | undefined
     for (const watcher of feed.watchers) {
       if (watcher.skipping && !event.keyframe) continue
       watcher.skipping = false
-      if (watcher.frames.length >= WATCHER_FRAMES || watcher.bytes + message.length > WATCHER_BYTES) {
-        // Behind: drop the queued frames and wait for the next keyframe.
+      if (
+        event.keyframe
+        || watcher.frames.length >= WATCHER_FRAMES
+        || watcher.bytes + SIMULATOR_STREAM.headerBytes + event.data.length > WATCHER_BYTES
+      ) {
+        // A keyframe replaces the whole unread chain. On overflow skip until one arrives.
         watcher.frames.length = 0
         watcher.bytes = 0
         if (!event.keyframe) {
@@ -275,6 +292,7 @@ export class SimulatorLive {
           continue
         }
       }
+      message ??= liveMessage(type, event.timestamp, event.data)
       watcher.frames.push(message)
       watcher.bytes += message.length
       watcher.wake()
@@ -282,7 +300,7 @@ export class SimulatorLive {
   }
 
   private askKeyframe(feed: Feed): void {
-    if (feed.keyframeAsked || !feed.source || feed.codec !== 'h264') return
+    if (feed.keyframeAsked || !feed.source || feed.shape?.codec !== 'h264') return
     feed.keyframeAsked = true
     void feed.source.keyframe().catch(() => {
       feed.keyframeAsked = false

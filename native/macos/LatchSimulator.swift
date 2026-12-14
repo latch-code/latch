@@ -14,7 +14,7 @@
 // its own logs. A developer directory chosen through the environment (DEVELOPER_DIR) is refused.
 //
 // Usage: `latch-simulator --udid <UDID>` (an upper-case UUID, nothing else), `--version`, and three self-tests that
-// touch no device: `--self-test` (resolves the frameworks, classes and codecs and prints the capability table as
+// touch no device: `--self-test` (checks pacing, resolves the frameworks, classes and codecs and prints the capability table as
 // JSON), `--self-test changed-interface` (the same with one expected method shape altered, as a newer Xcode would
 // change it), `--self-test protocol` (reads framed requests from stdin and answers each as the request checks decide,
 // a valid one with ok, no device behind it). The helper exits when stdin closes, when the device shuts down or
@@ -664,6 +664,26 @@ private final class ProtocolProbe: RequestHandler, @unchecked Sendable {
 
 // MARK: - Stream
 
+/** Only a changed surface needs a settling frame. A requested refresh on a still surface is already final. */
+private struct FramePacing {
+  var dirty = true
+  var forceKeyframe = true
+  private var lastSeed: UInt32?
+  private var settleAt: UInt64?
+
+  mutating func due(_ now: UInt64, seed: UInt32) -> Bool {
+    if seed != lastSeed { dirty = true }
+    return dirty || forceKeyframe || (settleAt.map { now >= $0 } ?? false)
+  }
+
+  mutating func sent(_ now: UInt64, seed: UInt32) {
+    settleAt = dirty ? now + settleNanoseconds : nil
+    lastSeed = seed
+    dirty = false
+    forceKeyframe = false
+  }
+}
+
 /** Everything below runs on `queue`: requests, screen callbacks, ticks and encoding. */
 private final class Stream: RequestHandler, @unchecked Sendable {
   let queue = DispatchQueue(label: "latch-simulator.stream", qos: .userInteractive)
@@ -680,11 +700,8 @@ private final class Stream: RequestHandler, @unchecked Sendable {
   private var encoder: Encoder?
   private var codec: Codec = .h264
   private var startedAt: UInt64 = 0
-  private var dirty = false
-  private var lastSeed: UInt32?
-  private var lastChange: UInt64 = 0
-  private var settlePending = false
-  private var forceKeyframe = true
+  private var pacing = FramePacing()
+  private var encodingFailures = 0
   private var described: [String: Any]?
   private var watcher: DispatchSourceTimer?
 
@@ -736,8 +753,7 @@ private final class Stream: RequestHandler, @unchecked Sendable {
       return nil
     case .keyframe:
       guard settings != nil else { return "not-streaming" }
-      forceKeyframe = true
-      dirty = true
+      pacing.forceKeyframe = true
       return nil
     case .ping:
       return nil
@@ -749,12 +765,10 @@ private final class Stream: RequestHandler, @unchecked Sendable {
     settings = next
     codec = next.codec == .h264 && !codecs.h264 ? .jpeg : next.codec
     startedAt = DispatchTime.now().uptimeNanoseconds
-    forceKeyframe = true
-    dirty = true
     screen = device.state(nil)
     try device.register(
       registration, queue: queue,
-      frame: { [weak self] in self?.dirty = true },
+      frame: { [weak self] in self?.pacing.dirty = true },
       surfaces: { [weak self] framebuffer, _ in self?.use(framebuffer) },
       properties: { [weak self] properties in self?.changed(properties) })
     registered = true
@@ -777,8 +791,8 @@ private final class Stream: RequestHandler, @unchecked Sendable {
     surface = nil
     source = nil
     described = nil
-    lastSeed = nil
-    settlePending = false
+    pacing = FramePacing()
+    encodingFailures = 0
   }
 
   private func use(_ framebuffer: AnyObject?) {
@@ -791,27 +805,22 @@ private final class Stream: RequestHandler, @unchecked Sendable {
     }
     surface = framebuffer
     source = buffer.takeRetainedValue()
-    lastSeed = nil
     encoder = nil
-    forceKeyframe = true
-    dirty = true
+    pacing = FramePacing()
   }
 
   private func changed(_ properties: AnyObject?) {
     guard settings != nil else { return }
     screen = device.state(properties) ?? screen
     encoder = nil
-    forceKeyframe = true
-    dirty = true
+    pacing = FramePacing()
   }
 
   private func tick() {
     guard let settings, let surface, let source else { return }
     let now = DispatchTime.now().uptimeNanoseconds
     let seed = IOSurfaceGetSeed(unsafeBitCast(surface, to: IOSurfaceRef.self))
-    if seed != lastSeed { dirty = true }
-    let settle = !dirty && settlePending && now - lastChange >= settleNanoseconds
-    guard dirty || settle else { return }
+    guard pacing.due(now, seed: seed) else { return }
     // Skipped before encoding while the last frame is still being written: nothing is lost from the reference chain.
     guard !output.busy else { return }
     let width = CVPixelBufferGetWidth(source), height = CVPixelBufferGetHeight(source)
@@ -824,30 +833,39 @@ private final class Stream: RequestHandler, @unchecked Sendable {
         codec = .jpeg
         encoder = Encoder(codec: codec, width: outputWidth, height: outputHeight, fps: settings.maxFps)
       }
-      guard encoder != nil else { diagnose("no encoder"); return }
-      forceKeyframe = true
+      pacing.forceKeyframe = true
     }
-    let wasDirty = dirty
-    dirty = false
-    lastSeed = seed
     let microseconds = (now - startedAt) / 1000
-    guard let encoded = encoder!.encode(source, at: microseconds, forceKeyframe: forceKeyframe) else {
-      diagnose("frame not encoded")
-      forceKeyframe = true
+    guard let encoded = encoder?.encode(source, at: microseconds, forceKeyframe: pacing.forceKeyframe),
+      codec == .jpeg || !pacing.forceKeyframe || encoded.keyframe else {
+      // Retry a dropped final frame even when the surface never changes again.
+      pacing.forceKeyframe = true
+      encodingFailures += 1
+      guard encodingFailures >= 3 else { return }
+      guard codec == .h264 && codecs.jpeg else {
+        diagnose("frame not encoded")
+        output.finish(4)
+      }
+      diagnose("H.264 encoding failed, using JPEG")
+      codec = .jpeg
+      encoder = nil
+      encodingFailures = 0
       return
     }
-    if encoded.keyframe || codec == .jpeg { describe(encoded.config, width: outputWidth, height: outputHeight, always: codec == .h264) }
+    encodingFailures = 0
+    if codec == .h264 ? encoded.keyframe : pacing.forceKeyframe {
+      describe(encoded.config, width: outputWidth, height: outputHeight, always: codec == .h264)
+    }
     var message = header(Outbound.frame.rawValue, 9 + encoded.data.count)
     message.append(encoded.keyframe ? 1 : 0)
     for shift in stride(from: 56, through: 0, by: -8) { message.append(UInt8(microseconds >> UInt64(shift) & 0xff)) }
     message.append(encoded.data)
     if output.offer(frame: message) {
-      if encoded.keyframe { forceKeyframe = false }
+      pacing.sent(now, seed: seed)
     } else {
       // Dropped after encoding: later P-frames would refer to it, so the next frame starts a new chain.
-      forceKeyframe = true
+      pacing.forceKeyframe = true
     }
-    if wasDirty { lastChange = now; settlePending = true } else { settlePending = false }
   }
 
   private func describe(_ config: Data?, width: Int, height: Int, always: Bool) {
@@ -1001,7 +1019,21 @@ private func isUDID(_ value: String) -> Bool {
     withExtendedLifetime(terminate) { dispatchMain() }
   }
 
+  private static func checkPacing() -> Bool {
+    var pacing = FramePacing()
+    let gap = settleNanoseconds
+    guard pacing.due(0, seed: 1) else { return false }
+    pacing.sent(0, seed: 1)
+    guard !pacing.due(gap - 1, seed: 1), pacing.due(gap, seed: 1) else { return false }
+    pacing.sent(gap, seed: 1)
+    pacing.forceKeyframe = true
+    guard pacing.due(gap + 1, seed: 1) else { return false }
+    pacing.sent(gap + 1, seed: 1)
+    return !pacing.due(3 * gap, seed: 1) && pacing.due(3 * gap, seed: 2)
+  }
+
   private static func selfTest(_ list: [Interface]) {
+    guard checkPacing() else { diagnose("invalid frame pacing"); exit(1) }
     let frames: Result<Void, Unsupported>
     do {
       try loadCoreSimulator(try developerDirectory())

@@ -3,6 +3,7 @@
 // `CompanionService`), checked against the bytes the idb client itself sends (the Host's input tests). Nothing here
 // decodes a picture. Text is typed key by key, printable ASCII only, as a US keyboard's keys; the Host first checks that
 // the device's own keyboard is the English (US) QWERTY one, where those keys mean those characters.
+import { SimulatorMessageReader, encodeSimulatorFrame } from './simulator-frames.ts'
 
 /** idb's `HIDEvent.HIDButtonType`: only the buttons Latch offers (APPLE_PAY fails on this transport; the rest are media). */
 export const IDB_BUTTONS = { home: 1, lock: 2, side: 3, siri: 4 } as const
@@ -75,33 +76,27 @@ export function encodeHidEvent(event: HidEvent): Buffer {
 
 /** The gRPC length prefix: not compressed, then the length, big-endian. */
 export function grpcFrame(payload: Buffer): Buffer {
-  const head = Buffer.allocUnsafe(5)
-  head.writeUInt8(0, 0)
-  head.writeUInt32BE(payload.length, 1)
-  return Buffer.concat([head, payload])
+  return encodeSimulatorFrame(0, payload)
 }
 
 /** Splits gRPC length-prefixed messages; throws on a compressed one or one past `limit`. */
-export class GrpcReader {
-  private buffer: Buffer = Buffer.alloc(0)
+export class GrpcReader extends SimulatorMessageReader<Buffer> {
   private readonly limit: number
-  constructor(limit: number) {
+  private remaining: number
+  constructor(limit: number, count = Infinity) {
+    super()
     this.limit = limit
+    this.remaining = count
   }
 
-  push(chunk: Buffer): Buffer[] {
-    this.buffer = this.buffer.length ? Buffer.concat([this.buffer, chunk]) : chunk
-    const out: Buffer[] = []
-    while (this.buffer.length >= 5) {
-      if (this.buffer[0] !== 0) throw new RangeError('Compressed gRPC message')
-      const size = this.buffer.readUInt32BE(1)
-      if (size > this.limit) throw new RangeError('gRPC message too large')
-      if (this.buffer.length < 5 + size) break
-      out.push(this.buffer.subarray(5, 5 + size))
-      this.buffer = this.buffer.subarray(5 + size)
-    }
-    if (this.buffer.length > 5 + this.limit) throw new RangeError('gRPC message too large')
-    return out
+  protected checkHeader(compressed: number, size: number): void {
+    if (compressed !== 0) throw new RangeError('Compressed gRPC message')
+    if (size > this.limit) throw new RangeError('gRPC message too large')
+    if (this.remaining-- <= 0) throw new RangeError('Too many gRPC messages')
+  }
+
+  protected message(_compressed: number, payload: Buffer): Buffer {
+    return payload
   }
 }
 
@@ -180,18 +175,24 @@ function axFrame(raw: unknown): { x: number; y: number; width: number; height: n
   return { x, y, width, height }
 }
 
+/** idb describes the portrait screen even when the app is rotated. Its window may cover only part of the display. */
+export function isScreenPoint(screen: { width: number; height: number }, x: number, y: number): boolean {
+  if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0) return false
+  return (x <= screen.width && y <= screen.height) || (x <= screen.height && y <= screen.width)
+}
+
 /**
  * Turns idb_companion's accessibility JSON (either a flat LEGACY array or a NESTED tree) into a compact, bounded
- * outline with exact center `tap=(x, y)` coordinates in device points. Secure text field values are never emitted.
+ * outline. Only suggest center points HID would accept. Secure text field values are never emitted.
  */
-export function formatAccessibilityTree(rawJson: string, options: { interactive?: boolean; maxChars?: number } = {}): string {
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(rawJson)
-  } catch {
-    return '无法解析设备的界面树。'
-  }
+export function formatAccessibilityTree(
+  rawJson: string,
+  options: { interactive?: boolean; maxChars?: number; screen?: { width: number; height: number } } = {},
+): string {
+  const parsed: unknown = JSON.parse(rawJson)
+  if (!parsed || typeof parsed !== 'object') throw new TypeError('Invalid accessibility tree')
   const interactiveOnly = options.interactive === true
+  const screen = options.screen ?? { width: 10_000, height: 10_000 }
   const maxChars = Math.min(40_000, Math.max(1_000, options.maxChars ?? 12_000))
   const lines: string[] = []
   let size = 0
@@ -206,12 +207,18 @@ export function formatAccessibilityTree(rawJson: string, options: { interactive?
     return true
   }
 
-  const visit = (node: unknown, depth: number) => {
-    if (cut || depth > 24 || !node || typeof node !== 'object') return
+  // Bound recursion independently of visible indentation, even for filtered nodes and nested arrays.
+  let deep = false
+  const visit = (node: unknown, depth: number, indent: number) => {
+    if (cut || !node || typeof node !== 'object') return
+    if (depth > 64) {
+      deep = true
+      return
+    }
     if (Array.isArray(node)) {
       for (const item of node) {
         if (cut) return
-        visit(item, depth)
+        visit(item, depth + 1, indent)
       }
       return
     }
@@ -236,21 +243,26 @@ export function formatAccessibilityTree(rawJson: string, options: { interactive?
       if (frame) {
         const cx = Math.round((frame.x + frame.width / 2) * 10) / 10
         const cy = Math.round((frame.y + frame.height / 2) * 10) / 10
-        parts.push(`tap=(${cx}, ${cy}) [${Math.round(frame.width)}×${Math.round(frame.height)}]`)
+        if (isScreenPoint(screen, cx, cy)) parts.push(`tap=(${cx}, ${cy}) [${Math.round(frame.width)}×${Math.round(frame.height)}]`)
+        else parts.push('(center outside screen)')
       }
-      if (!push(`${'  '.repeat(Math.min(depth, 10))}- ${parts.join(' ')}`)) return
+      if (!push(`${'  '.repeat(Math.min(indent, 10))}- ${parts.join(' ')}`)) return
     }
     if (Array.isArray(children)) {
       for (const child of children) {
         if (cut) return
-        visit(child, meaningful && !interactiveOnly ? depth + 1 : depth)
+        visit(child, depth + 1, meaningful && !interactiveOnly ? indent + 1 : indent)
       }
     }
   }
 
-  visit(parsed, 0)
+  visit(parsed, 0, 0)
+  if (cut || deep) {
+    const hint = cut && !interactiveOnly ? '…（已截断，可用 interactive: true 只看可交互元素）' : '…（已截断）'
+    while (lines.length && size + hint.length > maxChars) size -= lines.pop()!.length + 1
+    lines.push(hint)
+  }
   if (lines.length === 0) return '没有可读的界面元素。'
-  if (cut) lines.push('…（已截断，可用 interactive: true 只看可交互元素）')
   return lines.join('\n')
 }
 

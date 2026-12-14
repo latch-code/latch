@@ -118,7 +118,6 @@ import { browserNotificationsFor } from '../core/browserNotifications.ts'
 import { useDrawer } from '../hooks/useDrawer.ts'
 import { useEndedSessionTabs } from '../panel/browser/useBrowserTabs.ts'
 import { isAutoPanelKey, PanelAutoOpenGuard, type AutoPanelKey } from '../panel/panelAutoOpen.ts'
-import type { DeviceAgentActivity } from '../panel/device/model.ts'
 import { useSimulatorEvents } from '../panel/device/useSimulatorEvents.ts'
 import { useRevealedLogin } from '../panel/terminal/loginRuns.ts'
 import { terminalPath } from '../panel/terminal/model.ts'
@@ -2069,85 +2068,10 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     }
   }, [browserShell, autoRevealPanel])
   const browserAgentActive = !!summary && browserAgentSessions.has(summary.id)
-  const [deviceActivities, setDeviceActivities] = useState<ReadonlyMap<string, DeviceAgentActivity>>(() => new Map())
-  const [simulatorDevicesRevision, setSimulatorDevicesRevision] = useState(0)
-  const deviceActivityNonce = useRef(0)
-  const deviceActivityTimers = useRef(new Map<string, ReturnType<typeof setTimeout>>())
-  useEffect(() => {
-    const timers = deviceActivityTimers.current
-    return () => {
-      for (const timer of timers.values()) clearTimeout(timer)
-      timers.clear()
-    }
-  }, [])
-  const onSimulatorActivity = useStableCallback((event: Parameters<Parameters<typeof useSimulatorEvents>[1]['onActivity']>[0]) => {
-    const existing = deviceActivityTimers.current.get(event.sessionId)
-    if (existing !== undefined) {
-      clearTimeout(existing)
-      deviceActivityTimers.current.delete(event.sessionId)
-    }
-    if (event.phase === 'start') {
-      const nonce = ++deviceActivityNonce.current
-      const entry: DeviceAgentActivity = {
-        ...(event.udid ? { udid: event.udid } : {}),
-        action: event.action,
-        ...(event.gesture ? { gesture: event.gesture } : {}),
-        active: true,
-        nonce,
-      }
-      setDeviceActivities(previous => {
-        const next = new Map(previous)
-        next.set(event.sessionId, entry)
-        return next
-      })
-      if (event.action === 'shell-boot') {
-        const timer = setTimeout(() => {
-          deviceActivityTimers.current.delete(event.sessionId)
-          setDeviceActivities(previous => {
-            if (previous.get(event.sessionId)?.nonce !== nonce) return previous
-            const next = new Map(previous)
-            next.delete(event.sessionId)
-            return next
-          })
-        }, 3_000)
-        deviceActivityTimers.current.set(event.sessionId, timer)
-      }
-      if (event.action !== 'list') autoRevealPanel('device', event.sessionId)
-      return
-    }
-    setDeviceActivities(previous => {
-      const current = previous.get(event.sessionId)
-      const next = new Map(previous)
-      const udid = event.udid ?? current?.udid
-      const gesture = event.gesture ?? current?.gesture
-      next.set(event.sessionId, {
-        ...(udid ? { udid } : {}),
-        action: event.action,
-        ...(gesture ? { gesture } : {}),
-        active: false,
-        nonce: current?.nonce ?? ++deviceActivityNonce.current,
-      })
-      return next
-    })
-    const timer = setTimeout(() => {
-      deviceActivityTimers.current.delete(event.sessionId)
-      setDeviceActivities(previous => {
-        const current = previous.get(event.sessionId)
-        if (!current || current.active) return previous
-        const next = new Map(previous)
-        next.delete(event.sessionId)
-        return next
-      })
-    }, 1_200)
-    deviceActivityTimers.current.set(event.sessionId, timer)
-  })
-  const onSimulatorDevices = useStableCallback(() => {
-    setSimulatorDevicesRevision(revision => revision + 1)
-  })
-  useSimulatorEvents(catalog?.features?.simulators === true && !phone && access.local, {
-    onActivity: onSimulatorActivity,
-    onDevices: onSimulatorDevices,
-  })
+  const { deviceActivities, simulatorDevicesRevision } = useSimulatorEvents(
+    catalog?.features?.simulators === true && !phone && access.local,
+    sessionId => autoRevealPanel('device', sessionId),
+  )
   const deviceAgentActivity = summary ? deviceActivities.get(summary.id) : undefined
   const deviceAgentActive = deviceAgentActivity !== undefined
   const openChangesTab = (target?: Omit<ChangesPanelTarget, 'nonce'>) => {
