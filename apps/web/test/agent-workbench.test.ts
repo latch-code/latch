@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import { testHarness } from '@latch-code/testkit'
-import type { AppSnapshot, AutomationSummary, HandoffSummary, TaskSummary } from '@latch-code/protocol'
+import type { AppSnapshot, AutomationSummary, HandoffSummary, TaskSummary, TeamSummary } from '@latch-code/protocol'
 import { openAgent, newTopicShowing } from '../src/agents/chat.ts'
 import { helperRequest } from '../src/agents/HelperCreate.tsx'
 import { openingActions } from '../src/agents/opening.ts'
 import { agentTemplates, findAgentTemplate, templateBadges } from '../src/agents/templates.ts'
-import { agentNeedsYouCount, agentWorkbenchData } from '../src/agents/workbench.ts'
+import { agentNeedsYouCount, agentWork, agentWorkbenchData } from '../src/agents/workbench.ts'
+import { delegatedAttention } from '../src/agents/DelegatedAttention.tsx'
 import { agentDeliveryWords } from '../src/agents/model.ts'
 
 const task = (id: string, extra: Partial<TaskSummary> = {}): TaskSummary =>
@@ -23,7 +24,7 @@ const handoff = (id: string, extra: Partial<HandoffSummary> = {}): HandoffSummar
   sourceSessionId: 'chat_1',
   status: 'started',
   returnScope: 'summary-and-evidence',
-  autoReturn: true,
+  ...(extra.returnScope === 'none' ? {} : { autoReturn: true }),
   updatedAt: '2026-12-07T10:05:00.000Z',
   ...extra,
 })
@@ -41,6 +42,105 @@ const schedule = (id: string, extra: Partial<AutomationSummary> = {}): Automatio
 })
 
 describe('Per-Agent Home workbench projection', () => {
+  it('lists each readable Code session once, including no-return dispatches and both kinds of team lead', () => {
+    const owned = task('chat_1', { agent: { customAgentId: 'agt_1' } })
+    const others = task('chat_2', { agent: { customAgentId: 'agt_2' } })
+    const dispatch = (id: string, targetSessionId: string, fields: Partial<HandoffSummary> = {}) =>
+      handoff(id, { targetSessionId, agentDispatched: true, ...fields })
+    const team = (leadSessionId: string, state: TeamSummary['state']): TeamSummary => ({
+      id: 'team_' + leadSessionId,
+      leadSessionId,
+      state,
+      members: [],
+      createdAt: owned.updatedAt,
+      updatedAt: owned.updatedAt,
+    })
+    const snapshot = {
+      device: { dataScope: 'all', scopes: ['view'] } as AppSnapshot['device'],
+      tasks: [owned, others, task('code'), task('manual'), task('unrelated'), task('silent', { archived: true })],
+      handoffs: [
+        dispatch('original', 'code', { status: 'returned', updatedAt: owned.updatedAt }),
+        dispatch('retry', 'code'),
+        dispatch('none', 'silent', { returnScope: 'none' }),
+        handoff('human', { targetSessionId: 'manual' }),
+        dispatch('other', 'unrelated', { sourceSessionId: others.id }),
+        dispatch('missing', 'not-visible'),
+        dispatch('removed', 'unrelated', { status: 'closed' }),
+      ],
+      teams: [team(owned.id, 'returned'), team('code', 'running'), team('manual', 'running'), team(others.id, 'running')],
+    }
+    const result = agentWork(snapshot, 'agt_1')
+    expect(result.code.map(row => [row.task.id, row.handoff.id, row.dispatches])).toEqual([
+      ['code', 'retry', 2],
+      ['silent', 'none', 1],
+    ])
+    const projection = agentWorkbenchData({ ...snapshot, automations: [] }, 'agt_1')
+    expect(projection.waitingReturn.some(item => item.handoff.id === 'none')).toBe(false)
+    expect(projection.returnedDelegated.some(item => item.handoff.id === 'none')).toBe(true)
+    expect(result.teams.map(row => row.leadSessionId)).toEqual(['code', 'chat_1'])
+    expect(agentWork({ ...snapshot, device: { ...snapshot.device, dataScope: 'work' } }, 'agt_1')).toMatchObject({ code: [], teams: [] })
+    expect(agentWork({ ...snapshot, device: { ...snapshot.device, scopes: ['run'] } }, 'agt_1')).toMatchObject({ code: [], teams: [] })
+  })
+
+  it('brings each open member decision back only to the visible dispatching chat or direct lead', () => {
+    const lead = task('chat_1', { agent: { customAgentId: 'agt_1' } })
+    const team = {
+      id: 'team',
+      leadSessionId: 'code',
+      state: 'running',
+      createdAt: lead.updatedAt,
+      updatedAt: lead.updatedAt,
+      members: [{ itemId: 'editor', name: '编辑', harnessId: 'standard', title: '检查', sessionId: 'member', state: 'waiting' }],
+    } satisfies TeamSummary
+    const member = task('member', {
+      teamOf: { teamId: team.id, leadSessionId: 'code' },
+      status: 'waiting-approval',
+      board: { group: 'attention', reason: 'approval' },
+    })
+    const snapshot = {
+      device: { dataScope: 'all', scopes: ['view'] } as AppSnapshot['device'],
+      tasks: [lead, task('code'), member],
+      automations: [],
+      handoffs: [handoff('dispatch', { agentDispatched: true, targetSessionId: 'code' })],
+      teams: [team],
+    }
+    const none = new Set<string>()
+    const decisions = delegatedAttention(snapshot, none, lead.id)
+    expect([...decisions.values()]).toEqual([{ owner: 'agt_1', member: '编辑', target: member }])
+    expect(agentNeedsYouCount(snapshot, 'agt_1')).toBe(1)
+    expect(agentNeedsYouCount(snapshot, 'agt_2')).toBe(0)
+    expect(delegatedAttention(snapshot, none, 'other').size).toBe(0)
+    expect(delegatedAttention(snapshot, new Set([member.id])).size).toBe(0)
+    expect(delegatedAttention({ ...snapshot, handoffs: [] }, none).size).toBe(0)
+    expect(delegatedAttention({ ...snapshot, teams: [{ ...team, state: 'returned' }] }, none).size).toBe(0)
+    const settled = { ...team, members: [{ ...team.members[0]!, state: 'done' as const }] }
+    expect(delegatedAttention({ ...snapshot, teams: [settled] }, none).size).toBe(0)
+    expect(delegatedAttention({ ...snapshot, tasks: [lead, member] }, none).size).toBe(0)
+    expect(delegatedAttention({ ...snapshot, device: { ...snapshot.device, dataScope: 'work' } }, none).size).toBe(0)
+    const direct = { ...snapshot, handoffs: [], teams: [{ ...team, leadSessionId: lead.id }] }
+    expect(delegatedAttention(direct, none).size).toBe(0)
+    expect(
+      delegatedAttention({ ...direct, tasks: [lead, { ...member, teamOf: { teamId: team.id, leadSessionId: lead.id } }] }, none).has(
+        member.id,
+      ),
+    ).toBe(true)
+  })
+
+  it('ranks waiting sessions above active and recently completed work', () => {
+    const source = task('chat_1', { agent: { customAgentId: 'agt_1' } })
+    const work = [
+      task('finished', { updatedAt: '2026-12-07T10:30:00.000Z' }),
+      task('running', { status: 'running' }),
+      task('waiting', { status: 'waiting-approval', board: { group: 'attention', reason: 'approval' } }),
+    ]
+    const snapshot = {
+      device: { dataScope: 'all', scopes: ['view'] } as AppSnapshot['device'],
+      tasks: [source, ...work],
+      handoffs: work.map(item => handoff(item.id, { targetSessionId: item.id, agentDispatched: true })),
+    }
+    expect(agentWork(snapshot, 'agt_1').code.map(row => row.task.id)).toEqual(['waiting', 'running', 'finished'])
+  })
+
   it('partitions every active topic and delegated handoff into disjoint buckets with exact needsYouCount', () => {
     const snapshot: Pick<AppSnapshot, 'tasks' | 'handoffs' | 'automations' | 'agentChats' | 'agentProposals' | 'catalog'> = {
       catalog: {

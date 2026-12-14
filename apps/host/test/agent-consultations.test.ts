@@ -1,10 +1,65 @@
 import { randomUUID } from 'node:crypto'
 import { expect, test } from 'vitest'
+import { codeContextQuote, PROJECT_SESSIONS_TOOL_NAME } from '@latch-code/protocol'
 import type { AgentMention, CustomAgent, CustomAgentPatch, TaskDetail } from '@latch-code/protocol'
 import { FAKE_ACP_AGENT } from '@latch-code/testkit'
 import type { ModelProvider } from '@latch-code/sdk'
-import { CONSULT_AGENT, LIST_AGENTS } from '../src/agent-consultations.ts'
+import { CONSULT_AGENT, LIST_AGENTS, LIST_CODE_PROJECTS } from '../src/agent-consultations.ts'
 import { startTestHost } from './helpers/host.ts'
+
+test('an ACP chat distinguishes disabled delegation from a non-direct prompt and keeps its read-only project lookup', async () => {
+  const host = await startTestHost()
+  try {
+    const user = await host.enroll({ listener: 'unix' })
+    await user.confirmedJson('agents', {
+      body: { id: 'lead-acp', name: 'ACP', command: process.execPath, args: [FAKE_ACP_AGENT], env: { FAKE_ACP_MCP: 'dsh' } },
+    })
+    const agent = await user.json<CustomAgent>('custom-agents', {
+      method: 'POST',
+      body: { name: 'Lead', requestId: randomUUID(), harnessId: 'lead-acp', mode: 'agent', skills: [] },
+    })
+    const { sessionId } = await user.confirmedJson<{ sessionId: string }>('tasks', {
+      body: { requestId: randomUUID(), customAgentId: agent.id, prompt: 'mcp-list latch-browser' },
+    })
+    const detail = () => user.json<TaskDetail>(`tasks/${sessionId}`)
+    const reply = async () => {
+      await expect.poll(async () => (await detail()).summary.status, { timeout: 15_000 }).toBe('idle')
+      return (await detail()).messages.findLast(message => message.role === 'assistant')!.text
+    }
+    // Some Harnesses cache the initial list for the whole session. A later grant must work without reopening it.
+    const tools = await reply()
+    for (const name of [LIST_CODE_PROJECTS, LIST_AGENTS, PROJECT_SESSIONS_TOOL_NAME]) expect(tools).toContain(name)
+    const calls =
+      'browser ' + JSON.stringify([LIST_CODE_PROJECTS, LIST_AGENTS, PROJECT_SESSIONS_TOOL_NAME].map(tool => ({ tool, args: {} })))
+    const ask = async (prompt: string, queue = false) => {
+      await user.json(`tasks/${sessionId}/prompt`, { method: 'POST', body: { requestId: randomUUID(), prompt, queue } })
+      return reply()
+    }
+    const off = await ask(calls)
+    expect(off).toContain(`${LIST_CODE_PROJECTS}: error: 仅查看项目`)
+    expect(off).toContain('允许派出代码会话')
+    expect(off).toContain('允许主动联系其他 Agent')
+    expect(off).toContain(`${PROJECT_SESSIONS_TOOL_NAME}: ok:`)
+    expect(off).toContain('"status":"choose-project"')
+
+    await user.json(`custom-agents/${agent.id}`, {
+      method: 'PATCH',
+      body: { requestId: randomUUID(), baseRevision: agent.revision, canDispatchCode: true, canConsultAgents: true },
+    })
+    for (const blocked of [await ask(calls, true), await ask(`${calls}\n\n${codeContextQuote('quoted evidence', 'zh')}`)]) {
+      expect(blocked).toContain(`${LIST_CODE_PROJECTS}: error: `)
+      expect(blocked).toContain(`${LIST_AGENTS}: error: `)
+      expect(blocked).toContain('直接发')
+      expect(blocked).not.toContain('开启')
+      expect(blocked).not.toContain(': ok:')
+    }
+    const on = await ask(calls)
+    expect(on).toContain(`${LIST_CODE_PROJECTS}: ok:`)
+    expect(on).toContain(`${LIST_AGENTS}: ok:`)
+  } finally {
+    await host.close()
+  }
+}, 30_000)
 
 test('a personal Agent chooses a peer on a human turn only while its own switch is enabled', async () => {
   const privateMarker = 'lmg1.' + 'T'.repeat(43)

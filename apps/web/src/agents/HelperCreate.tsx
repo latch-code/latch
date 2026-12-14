@@ -47,7 +47,16 @@ import { PersonalSkills, personalSkillProblem } from './PersonalSkills.tsx'
 import { AgentCapabilities, WriteNotice } from './AgentForm.tsx'
 import { DraftAvatarPicker } from './AvatarPicker.tsx'
 import { GitHubSetting } from './GitHubSetting.tsx'
-import { ABILITY_WORDS, firstFace, helperCandidates, helperCardLine, helperMode, isolationBrief, type HelperCandidate } from './helpers.ts'
+import {
+  ABILITY_WORDS,
+  firstFace,
+  helperCandidates,
+  helperCardLine,
+  helperMode,
+  isolationBrief,
+  supportsDelegation,
+  type HelperCandidate,
+} from './helpers.ts'
 import { agentDefaultChoice, usesHostModels, withAgentDefaultChoice, type AgentDraft } from './model.ts'
 import { DraftModelControl } from '../composer/ModelPanel.tsx'
 import { BeforeActing } from './parts.tsx'
@@ -341,7 +350,7 @@ export function helperRequest(
   workComputer?: CustomAgentSummary['workComputer'],
 ) {
   const mode = helperMode(harness)
-  const canDelegateTools = !workComputer && mode === 'agent' && (harness.id === 'standard' || harness.skills === 'server')
+  const canDelegateTools = !workComputer && supportsDelegation(mode, harness.id, harness.skills)
   const repos = !workComputer && draft.canUseGitHub ? (draft.githubRepos ?? []) : []
   return {
     ...(workComputer ? { workComputer } : {}),
@@ -872,7 +881,7 @@ export function HelperCreate({
       }
     : undefined
 
-  const canDelegateTools = Boolean(harness && helperMode(harness) === 'agent' && (harness.id === 'standard' || harness.skills === 'server'))
+  const canDelegateTools = Boolean(harness && supportsDelegation(helperMode(harness), harness.id, harness.skills))
   const enabledCaps = [
     ...(canDelegateTools && effectiveDraft.canDispatchCode ? [COPY.capCode] : []),
     ...(canDelegateTools && effectiveDraft.canConsultLocal ? [COPY.capConsult] : []),

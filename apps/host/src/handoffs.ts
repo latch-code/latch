@@ -329,6 +329,9 @@ function mergedNews(older: PrNews, newer: PrNews): PrNews {
     bodies: [...older.bodies, ...newer.bodies].slice(-8),
   }
 }
+function isAgentDispatch(item: HandoffRecord): boolean {
+  return item.agentId !== undefined && !item.contentRemoved && (item.status === 'started' || item.status === 'returned')
+}
 /** An Agent handoff that expects a result: the Host returns it itself. */
 function returnsItself(item: Pick<HandoffRecord, 'agentId' | 'returnScope'>): boolean {
   return item.agentId !== undefined && item.returnScope !== 'none'
@@ -606,6 +609,7 @@ export class Handoffs {
         ...(item.targetSessionId ? { targetSessionId: item.targetSessionId } : {}),
         status: item.status,
         returnScope: item.returnScope,
+        ...(isAgentDispatch(item) && visible.has(item.sourceSessionId) ? { agentDispatched: true as const } : {}),
         ...(returnsItself(item) ? { autoReturn: true as const } : {}),
         ...(item.deliveryDraft
         && !item.contentRemoved
@@ -935,13 +939,7 @@ export class Handoffs {
     if (this.journal.hasPending()) return false
     return this.journal
       .read()
-      .handoffs.some(
-        item =>
-          item.agentId === agentId
-          && item.targetSessionId === targetSessionId
-          && !item.contentRemoved
-          && (item.status === 'started' || item.status === 'returned'),
-      )
+      .handoffs.some(item => item.agentId === agentId && item.targetSessionId === targetSessionId && isAgentDispatch(item))
   }
 
   /** Agent handoffs whose target started and has no result yet: the Host returns each once its target settles. */
@@ -1105,15 +1103,7 @@ export class Handoffs {
    */
   agentTarget(session: string): { id: string; agentId: string } | undefined {
     if (this.journal.hasPending()) return undefined
-    const item = this.journal
-      .read()
-      .handoffs.findLast(
-        entry =>
-          entry.targetSessionId === session
-          && entry.agentId !== undefined
-          && !entry.contentRemoved
-          && (entry.status === 'started' || entry.status === 'returned'),
-      )
+    const item = this.journal.read().handoffs.findLast(entry => entry.targetSessionId === session && isAgentDispatch(entry))
     return item && { id: item.id, agentId: item.agentId! }
   }
 
@@ -1146,13 +1136,7 @@ export class Handoffs {
       `delivery-draft:${input.session}:${draft.hash}`,
       digest(['delivery-draft', input.session, input.agentId, draft.hash, at]),
       async state => {
-        const item = state.handoffs.findLast(
-          entry =>
-            entry.targetSessionId === input.session
-            && entry.agentId !== undefined
-            && !entry.contentRemoved
-            && (entry.status === 'started' || entry.status === 'returned'),
-        )
+        const item = state.handoffs.findLast(entry => entry.targetSessionId === input.session && isAgentDispatch(entry))
         if (!item || item.agentId !== input.agentId || !item.targetSessionId) throw input.refused()
         await input.audit({ id: item.id, sourceSessionId: item.sourceSessionId, targetSessionId: item.targetSessionId })
         item.deliveryDraft = draft

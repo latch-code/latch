@@ -345,7 +345,7 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
     return { proposals, deliveries, failedStarts, held, runningDelegated }
   }, [locked, liveAgents, workbenches])
   const batchApprovalTasks = useMemo(
-    () => (locked ? [] : [...attention, ...[...delegated.values()].map(item => item.target)]),
+    () => (locked ? [] : attention.filter(task => !delegated.get(task.id)?.member)),
     [locked, attention, delegated],
   )
   if (locked)

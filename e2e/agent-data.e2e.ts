@@ -148,6 +148,7 @@ it('an Agent is exported to a file after a look at what it holds, and imported f
         // 导出: nothing downloads before the preview says what the file holds and leaves out.
         const panel = await openProfile(page, agent, viewport.width)
         await panel.getByRole('button', { name: '设置', exact: true }).click()
+        await panel.getByRole('button', { name: '电脑、通知与导出', exact: true }).click()
         const section = panel.getByRole('region', { name: '导出', exact: true })
         await section.getByRole('button', { name: '导出', exact: true }).click()
         const preview = section.getByRole('group', { name: '导出前确认', exact: true })

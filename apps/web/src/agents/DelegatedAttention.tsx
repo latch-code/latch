@@ -4,10 +4,12 @@ import { VisibleText } from '../components/VisibleText.tsx'
 import { defineCopy } from '../core/i18n.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import { ownerName, topicOwner } from './chat.ts'
-import { readsAgents } from './model.ts'
+import { listedAgents, readsAgents } from './model.ts'
+import { teamDecisions } from './workbench.ts'
 
 const COPY = defineCopy(
   {
+    member: (owner: string, name: string) => `${owner} 的团队 · ${name}`,
     from: (name: string) => `${name}派出的代码会话`,
     code: '代码会话',
     approval: '查看原请求',
@@ -17,6 +19,7 @@ const COPY = defineCopy(
     open: '查看任务',
   },
   {
+    member: (owner: string, name: string) => `${owner}’s team · ${name}`,
     from: (name: string) => `Code task delegated by ${name}`,
     code: 'Code task',
     approval: 'View original request',
@@ -27,16 +30,18 @@ const COPY = defineCopy(
   },
 )
 
-type DelegatedTask = { owner: string; target: TaskSummary }
+type DelegatedTask = { owner: string; target: TaskSummary; member?: string }
 
 /** Only a current, visible handoff may bring a Code session's decision back to its source. */
 export function delegatedAttention(
-  snapshot: Pick<AppSnapshot, 'device' | 'tasks' | 'handoffs'>,
+  snapshot: Pick<AppSnapshot, 'device' | 'tasks' | 'handoffs' | 'teams'>,
   stopping: ReadonlySet<string>,
   sourceId?: string,
 ): Map<string, DelegatedTask> {
   const result = new Map<string, DelegatedTask>()
-  if (!snapshot.handoffs?.length || !readsAgents(snapshot)) return result
+  if ((!snapshot.handoffs?.length && !snapshot.teams?.length) || !readsAgents(snapshot)) return result
+  for (const item of teamDecisions(snapshot, stopping, sourceId)) result.set(item.target.id, item)
+  if (!snapshot.handoffs?.length) return result
   const tasks = new Map(snapshot.tasks.map(task => [task.id, task]))
   for (const handoff of snapshot.handoffs.toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.id.localeCompare(a.id))) {
     if (handoff.status !== 'started' || !handoff.targetSessionId || (sourceId && handoff.sourceSessionId !== sourceId)) continue
@@ -50,7 +55,8 @@ export function delegatedAttention(
 }
 
 export function DelegatedAttention({ shell, task }: { shell: ShellState; task: DelegatedTask }) {
-  const { owner, target } = task
+  const { owner, target, member } = task
+  const name = ownerName(listedAgents(shell.snapshot), owner)
   const approval = shell.snapshot.approvals.find(item => item.sessionId === target.id)
   const reason = target.board?.reason
   const action = approval
@@ -67,13 +73,14 @@ export function DelegatedAttention({ shell, task }: { shell: ShellState; task: D
       variant="ghost"
       className="agents-home-schedule-row"
       data-delegated-session={target.id}
-      onClick={() => (approval ? shell.openApproval(target.id, approval.id) : shell.choose(target.id))}>
+      data-agent-session={target.id}
+      onClick={event => shell.openAgentSession(target.id, event.currentTarget)}>
       <span className="agents-home-schedule-text">
         <span className="work-overview-row-title">
           <VisibleText text={target.title || COPY.code} />
         </span>
         <span className="work-overview-row-context">
-          <VisibleText text={COPY.from(ownerName(shell.snapshot.customAgents, owner))} />
+          <VisibleText text={member ? COPY.member(name, member) : COPY.from(name)} />
         </span>
       </span>
       <span className="agents-home-link">

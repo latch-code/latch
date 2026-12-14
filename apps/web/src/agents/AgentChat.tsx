@@ -105,6 +105,7 @@ function Opening({
       : []
   const caps = [
     ...(agent?.canDispatchCode ? [COPY.capCode] : []),
+    ...(agent?.canConsultAgents ? [AGENT_SPACE_COPY.consult] : []),
     ...(agent?.canUseGitHub ? [COPY.capGitHub] : []),
     ...(agent?.canSearchWeb ? [COPY.capWeb] : []),
   ]

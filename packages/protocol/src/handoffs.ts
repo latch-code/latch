@@ -165,6 +165,8 @@ export interface HandoffSummary {
   targetSessionId?: string
   status: HandoffStatus
   returnScope: HandoffReturnScope
+  /** The visible source's Agent dispatched this session, even when no result was requested. */
+  readonly agentDispatched?: true
   /** As `Handoff.autoReturn`: nobody needs to return this one by hand. */
   autoReturn?: true
   /** Present only when the reader may see the target session and the dispatching Agent drafted a delivery for it. */

@@ -549,6 +549,8 @@ testkit 另导出：`FAKE_ACP_AGENT`、`FAKE_CODEX_APP_SERVER`、`FAKE_PI_AGENT`
 
 ## 浏览器 e2e
 
+个人主页的「代码会话」用 `personal-agent-upgrade.e2e.ts` 覆盖工作树目标、派发草稿、交回证据、跨设备追问、原地审批与撤权。「协作」用 `helper-chat.e2e.ts` 核对人工与主动联系、保留草稿、原回复定位和返回焦点，用 `team-auto.e2e.ts` 核对成员等待前置任务、从原对话和总览进入审批、交回和焦点恢复。`batch-approval.test.ts` 检查审阅时新到、变更及提交中撤权的请求。派发归属与追问去重见 `handoffs.test.ts` 和 `agent-workbench.test.ts`，缓存 MCP 清单后的直接输入、排队及 Code 引用见 `agent-consultations.test.ts`。
+
 - **先构建。** e2e 在同一个 Vitest 进程内用 `startTestHost` 启动 Host，页面来自 `dist/web`（或 `LATCH_E2E_UI_DIR`）；改客户端后先 `pnpm build`，否则测的是旧页面。
 - `e2e/host-state.e2e.ts` 在临时目录替换两版页面，检查旧窗口的设置模块返回 404 后可手动载入新版，并恢复普通文字草稿。`e2e/settings-loading.e2e.ts` 验证同版网络恢复及组件渲染出错后的就地重试。
 - `e2e/page-recovery.e2e.ts` 用生产构建复现入口资源丢失、React 根异常与 PDF 模块请求失败，检查手动重载、配对及草稿恢复，并验证 PDF 可在原预览内重试。

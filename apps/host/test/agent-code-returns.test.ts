@@ -308,6 +308,6 @@ test('the result turn cannot dispatch code: start_code_session is refused in it'
     .toMatchObject({ state: 'sent' })
   await expect
     .poll(async () => (await user.json<TaskDetail>(`tasks/${chat.sessionId}`)).messages.at(-1)?.text ?? '', { timeout: 20_000 })
-    .toContain(`${START_CODE_SESSION}: error: 当前聊天、设备或 Agent 设置不允许派出代码会话。`)
+    .toContain(`${START_CODE_SESSION}: error: 无人值守回合不能派出代码会话`)
   expect((await user.json<HandoffList>(`handoffs?sessionId=${encodeURIComponent(chat.sessionId)}`)).handoffs).toHaveLength(1)
 }, 60_000)

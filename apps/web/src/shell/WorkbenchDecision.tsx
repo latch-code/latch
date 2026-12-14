@@ -159,6 +159,7 @@ export function WorkbenchDecision({
   emphasis = false,
   expanded = true,
   onExpand,
+  onOpenSession,
   featured = false,
   navigation,
   person,
@@ -173,6 +174,7 @@ export function WorkbenchDecision({
   emphasis?: boolean
   expanded?: boolean
   onExpand?: () => void
+  onOpenSession?: (sessionId: string, control: HTMLElement) => void
   featured?: boolean
   navigation?: ReactNode
 }) {
@@ -334,6 +336,10 @@ export function WorkbenchDecision({
       </article>
     )
   }
+  const openSession = () => {
+    if (onOpenSession && read.element.current) onOpenSession(task.id, read.element.current)
+    else shell.choose(task.id)
+  }
   const source = person ? (
     <span className="work-decision-person">
       <AgentAvatar avatar={person.avatar} size={16} />
@@ -355,7 +361,7 @@ export function WorkbenchDecision({
           size="xs"
           className="work-decision-session"
           title={escapeHiddenCharacters(sessionTitle)}
-          onClick={() => shell.choose(task.id)}>
+          onClick={openSession}>
           <span className="work-decision-session-title">
             <VisibleText text={sessionTitle} />
           </span>
@@ -389,7 +395,7 @@ export function WorkbenchDecision({
           asker={asker}
           canAnswer={canAnswer}
           disabledReason={!enabled ? COPY.answerOffline : COPY.readOnly}
-          onOther={() => shell.choose(task.id)}
+          onOther={openSession}
         />
       ) : !expanded ? (
         <div className="work-decision-compact-row">
@@ -461,7 +467,7 @@ export function WorkbenchDecision({
           asker={asker}
           canAnswer={canAnswer}
           disabledReason={!enabled ? COPY.answerOffline : COPY.readOnly}
-          onOther={() => shell.choose(task.id)}
+          onOther={openSession}
         />
       ) : (
         <div className="work-decision-result">
@@ -470,7 +476,7 @@ export function WorkbenchDecision({
             {resultVerb ? (
               <>
                 <span className="work-decision-verb">{resultVerb}</span>
-                <Button variant="ghost" size="xs" className="work-decision-object" onClick={() => shell.choose(task.id)}>
+                <Button variant="ghost" size="xs" className="work-decision-object" onClick={openSession}>
                   <VisibleText text={sessionTitle} />
                 </Button>
               </>
@@ -517,7 +523,7 @@ export function WorkbenchDecision({
             </p>
           )}
           <div className="work-decision-result-actions">
-            <Button size="sm" variant="outline" onClick={() => shell.choose(task.id)}>
+            <Button size="sm" variant="outline" onClick={openSession}>
               {task.runEnd?.unknownResultCount ? COPY.checkOutcome : person ? COPY.viewTopic : COPY.viewSession}
             </Button>
             {retryable && (

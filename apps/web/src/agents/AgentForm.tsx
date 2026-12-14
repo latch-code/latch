@@ -22,7 +22,7 @@ import { AgentDeleteDialog } from './AgentDeleteDialog.tsx'
 import { defineCopy } from '../core/i18n.ts'
 import type { DeviceAccess } from '../core/permissions.ts'
 import { type ConsultationScope, draftOf, normalizedDraft, patchOf, rebaseDraft, saveWaits, type AgentDraft } from './model.ts'
-import { isolationBrief } from './helpers.ts'
+import { isolationBrief, supportsDelegation } from './helpers.ts'
 import { writeFor, type AgentWrites, type WriteState } from './useAgentWrites.ts'
 import { PersonalSkills, personalSkillProblem, type SkillChatSource } from './PersonalSkills.tsx'
 import { AgentDefaults } from './AgentDefaults.tsx'
@@ -197,6 +197,7 @@ function ConsultationSetting({
     <>
       {(supported || canDispatchCode) && (
         <SwitchRow
+          className="agent-grant-dispatch"
           title={COPY.dispatchCode}
           description={supported ? <Hint label={COPY.dispatchCodeBrief}>{COPY.dispatchCodeDetail}</Hint> : COPY.dispatchCodeUnavailable}
           checked={canDispatchCode}
@@ -207,6 +208,7 @@ function ConsultationSetting({
       {(supported || scope !== 'off') && (
         <div>
           <SwitchRow
+            className="agent-grant-consult"
             title={COPY.consult}
             description={
               supported ? (
@@ -499,7 +501,7 @@ export function AgentForm({
     })
   }, [revision])
   const harness = catalog.harnesses.find(item => item.id === draft.harnessId)
-  const canInitiateConsultation = draft.mode === 'agent' && (draft.harnessId === 'standard' || harness?.skills === 'server')
+  const canInitiateConsultation = supportsDelegation(draft.mode, draft.harnessId, harness?.skills)
   // The Harness is fixed, so one that cannot run now does not hold back a new name or instructions.
   const problem = draft.name.trim() ? personalSkillProblem(draft.ownSkills ?? []) : COPY.nameRequired
   const normalized = normalizedDraft(catalog, draft)

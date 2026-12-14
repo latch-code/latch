@@ -220,7 +220,7 @@ export function AgentProfile({
     }, [reloadComputer, refreshShell]),
   )
   const viewOf = (wanted: ProfileSection | undefined): View =>
-    wanted === 'settings' ? 'settings' : wanted === 'schedules' ? 'schedules' : 'main'
+    wanted === 'settings' || wanted === 'dispatch' || wanted === 'consult' ? 'settings' : wanted === 'schedules' ? 'schedules' : 'main'
   const [view, setView] = useState<View>(() => viewOf(section))
   const [tab, setTab] = useState<ProfileTab>('memory')
   const [logOpen, setLogOpen] = useState(false)
@@ -237,6 +237,16 @@ export function AgentProfile({
   }, [owner, writes.clear])
   const locked = detail.read.state === 'locked'
   const value = detail.value
+  const canLocateGrant = !!value && view === 'settings'
+  useEffect(() => {
+    if (!canLocateGrant || (section !== 'dispatch' && section !== 'consult')) return
+    const frame = requestAnimationFrame(() => {
+      const row = body.current?.querySelector<HTMLElement>(`.agent-grant-${section}`)
+      row?.scrollIntoView({ block: 'center' })
+      row?.querySelector<HTMLElement>('[role="switch"]')?.focus({ preventScroll: true })
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [canLocateGrant, section, nonce])
   const summary = value ? value.detail.agent : findAgent(snapshot, owner)
   const name = summary?.name ?? ''
   const duty = dutyLine(summary ?? {})

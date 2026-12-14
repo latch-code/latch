@@ -9,8 +9,8 @@ import type { HarnessPlugin } from '@latch-code/sdk'
 import { FAKE_ACP_AGENT, installFakeGh, type TestDevice } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
-import { noHorizontalOverflow, tooltipText } from './helpers/layout.ts'
-import { stillMotion } from './helpers/visual.ts'
+import { noHorizontalOverflow, reachable, tooltipText } from './helpers/layout.ts'
+import { stillMotion, VISUAL_TIME } from './helpers/visual.ts'
 import { promptValue } from './helpers/prompt.ts'
 
 const OUT = 'test-results/helper-chat'
@@ -321,6 +321,101 @@ it('shows a desktop Agent-initiated consultation in place and returns to the sam
     await choosePeer(target.id)
     await page.locator(`[data-message-id="${mention!.reply!.messageId}"]`).waitFor()
     expect(await back.count()).toBe(0)
+  } finally {
+    await browser.close()
+    await host.close()
+  }
+})
+
+it('keeps personal and Agent requests separate in the collaboration view and returns to the original reply', async () => {
+  const host = await startTestHost({ hostName: '工作 Mac', now: () => VISUAL_TIME, clock: () => VISUAL_TIME, plugins: [fixture] })
+  const browser = await chromium.launch(browserLaunchOptions())
+  try {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'zh-CN', reducedMotion: 'reduce' })
+    await context.clock.setFixedTime(VISUAL_TIME)
+    await stillMotion(context)
+    const page = await context.newPage()
+    page.setDefaultTimeout(15_000)
+    const owner = await host.enroll({ listener: 'unix' })
+    const source = await createPeer(owner, '编辑', '整理想法与写作素材')
+    const target = await createPeer(owner, '架构师', '评审架构与技术方案')
+    await owner.json(`custom-agents/${source.id}`, {
+      method: 'PATCH',
+      body: { requestId: randomUUID(), baseRevision: source.revision, canConsultAgents: true, canConsultLocalAgents: true },
+    })
+    const records = async () => (await owner.json<{ mentions: AgentMention[] }>(`custom-agents/${source.id}/mentions`)).mentions
+    await fullScopeBrowser(page, host, owner, '工作台协作')
+    await place(page, '我的 Agent').click()
+    await page.locator(`button[data-agent-id="${source.id}"]`).filter({ visible: true }).first().click()
+    const first = page.getByRole('textbox', { name: '给编辑发消息', exact: true })
+    await first.fill(consultRequest)
+    await first.press('Meta+Enter')
+    await page.getByText('评审意见已收到。我会把重连、幂等和冲突处理加入验收清单。', { exact: true }).waitFor()
+    const [original] = await records()
+    expect(original).toMatchObject({ initiator: 'agent', targetAgentId: target.id, reply: { text: reviewAnswer } })
+
+    const workbench = page.locator('[data-agent-workbench]')
+    const collaboration = workbench.getByRole('radio', { name: /^协作/u })
+    const showExchanges = async () => {
+      const views = page.getByRole('radiogroup', { name: '视图切换', exact: true }).filter({ visible: true })
+      await views.getByRole('radio', { name: /^主页/u }).click()
+      await collaboration.click()
+      await workbench.locator('[data-workbench-exchanges]').waitFor()
+    }
+    const contact = workbench.locator(`[data-workbench-contact="${target.id}"]`)
+    const draft = '请补充两个异常场景。'
+    const input = page.getByRole('textbox', { name: '继续对话', exact: true }).filter({ visible: true })
+    await input.fill(draft)
+    await showExchanges()
+    await contact.click()
+    const send = page.getByRole('button', { name: '发给架构师', exact: true })
+    await send.waitFor()
+    expect(await promptValue(input)).toBe(draft)
+    expect(await records()).toHaveLength(1)
+    await send.click()
+    await expect.poll(async () => (await records())[1]?.status).toBe('completed')
+    await showExchanges()
+    const summary = workbench.locator(`[data-workbench-exchange="${original!.id}"]`)
+    await summary.getByText('编辑联系了架构师', { exact: true }).waitFor()
+    await workbench.getByText('你联系了架构师', { exact: true }).waitFor()
+    await workbench.getByText(draft, { exact: true }).waitFor()
+    await summary.click()
+    const exchange = workbench.locator(`[data-agent-mention-id="${original!.id}"]`)
+    await exchange.getByText(reviewQuestion, { exact: true }).waitFor()
+    await exchange.getByText('两台设备同时编辑，保留双方的内容并提示冲突。', { exact: true }).waitFor()
+    const open = exchange.locator('[data-open-agent-mention]')
+    const notice = page.locator('.ui-toast-close').filter({ visible: true }).first()
+    if (await notice.isVisible()) await notice.click()
+    await mkdir(OUT, { recursive: true })
+    for (const [width, height] of [
+      [320, 740],
+      [390, 844],
+      [834, 1112],
+      [1440, 900],
+    ] as const) {
+      await page.setViewportSize({ width, height })
+      for (const colorScheme of ['light', 'dark'] as const) {
+        await page.emulateMedia({ colorScheme })
+        await reachable(contact)
+        await reachable(open)
+        await noHorizontalOverflow(page, workbench.locator('.agent-wb-scroll'))
+        await page.mouse.move(0, 0)
+        await shoot(page, `agent-collaboration-${width}-${colorScheme}`)
+      }
+    }
+    await open.press('Enter')
+    await page.locator(`[data-message-id="${original!.reply!.messageId}"]`).filter({ visible: true }).waitFor()
+    await page.getByRole('button', { name: /^返回编辑/u }).click()
+    await expect.poll(() => open.evaluate(node => node === document.activeElement)).toBe(true)
+    expect(await collaboration.getAttribute('aria-checked')).toBe('true')
+    expect(await summary.getAttribute('aria-expanded')).toBe('true')
+    expect(await records()).toHaveLength(2)
+    await workbench.getByRole('radio', { name: /^代码会话/u }).click()
+    await workbench.getByRole('button', { name: '前往设置' }).click()
+    const grant = page.getByRole('switch', { name: '允许派出代码会话', exact: true }).filter({ visible: true })
+    await expect.poll(() => grant.evaluate(node => node === document.activeElement)).toBe(true)
+    expect(await grant.getAttribute('aria-checked')).toBe('false')
+    await reachable(grant)
   } finally {
     await browser.close()
     await host.close()

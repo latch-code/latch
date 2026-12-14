@@ -292,7 +292,7 @@ function StuckMark({ member }: { member: TeamMember }): ReactNode {
  * What a queued member's row says: why it is held (the Host's reason, or the one it waits for that did not do its part),
  * else whom it waits for. `hold`: said in amber, for the person to decide.
  */
-function waitWords(member: TeamMember, members: readonly TeamMember[]): { text: string; hold: boolean } | undefined {
+export function waitWords(member: TeamMember, members: readonly TeamMember[]): { text: string; hold: boolean } | undefined {
   if (member.state !== 'queued') return undefined
   if (member.refusal) return { text: member.refusal, hold: true }
   const before = (member.after ?? []).flatMap(itemId => members.filter(one => one.itemId === itemId))

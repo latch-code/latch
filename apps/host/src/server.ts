@@ -3291,28 +3291,18 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                   }
                 }
               }
-              if (input.tool === LIST_AGENTS || input.tool === CONSULT_AGENT) {
+              const consulting = input.tool === LIST_AGENTS || input.tool === CONSULT_AGENT
+              if (consulting || isCodeDispatchTool(input.tool)) {
+                const denied = consulting ? consultDenied : codeDispatchDenied
                 try {
-                  if (input.context.turn !== 'running' || !input.context.runId) throw consultDenied()
-                  const text = await callPersonalAgent(input.sessionId, input.context.runId, input.tool, input.args, input.signal)
+                  if (input.context.turn !== 'running' || !input.context.runId) throw denied('expired')
+                  if (hub!.unattended(input.sessionId)) throw denied('unattended')
+                  const call = consulting ? callPersonalAgent : callCodeDispatch
+                  const text = await call(input.sessionId, input.context.runId, input.tool, input.args, input.signal)
                   return { content: [{ type: 'text', text }] }
                 } catch (error) {
-                  return {
-                    isError: true,
-                    content: [{ type: 'text', text: error instanceof AppError ? error.message : '无法联系这位 Agent。' }],
-                  }
-                }
-              }
-              if (isCodeDispatchTool(input.tool)) {
-                try {
-                  if (input.context.turn !== 'running' || !input.context.runId) throw codeDispatchDenied()
-                  const text = await callCodeDispatch(input.sessionId, input.context.runId, input.tool, input.args, input.signal)
-                  return { content: [{ type: 'text', text }] }
-                } catch (error) {
-                  return {
-                    isError: true,
-                    content: [{ type: 'text', text: error instanceof AppError ? error.message : '无法派出代码会话。' }],
-                  }
+                  const fallback = consulting ? '无法联系这位 Agent。' : '无法派出代码会话。'
+                  return { isError: true, content: [{ type: 'text', text: error instanceof AppError ? error.message : fallback }] }
                 }
               }
               if (input.tool !== REFERENCE_TOOL.name) return isDeviceTool(input.tool) ? gatewayDeviceCall(input) : gatewayBrowserCall(input)
@@ -10535,39 +10525,57 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       )
     }
 
-    async function callPersonalAgent(sessionId: string, runId: string, tool: string, args: unknown, signal: AbortSignal): Promise<string> {
-      const { caller, owner, requestId } = consultationTurns.forRun(sessionId, runId)
-      const authorize = () => {
-        signal.throwIfAborted()
-        const active = consultationTurns.forRun(sessionId, runId)
-        agentAccess(caller, true)
-        agentAccess(caller)
-        const chat = customAgents.chats()[owner]
-        if (
-          !chat
-          || ((chat.state !== 'ready' || chat.sessionId !== sessionId)
-            && !(chat.state === 'starting' && customAgents.knowsChatStart(owner, caller.device.id, requestId)))
-        )
-          throw consultDenied()
-        const grant = consultationGrant(owner)
-        if (!grant || hub!.automationOf(sessionId) || hub!.pageOriginOf(sessionId) || hub!.unattended(sessionId)) throw consultDenied()
-        if (agentMentions.wasDispatched(owner, requestId)) throw consultDenied()
-        if (grant === 'local' || active.scope === 'builtin') return active
-        return { ...active, scope: grant }
-      }
-      authorize()
+    function authorizeDelegationSource(
+      sessionId: string,
+      { caller, owner, requestId }: { caller: DeviceCaller; owner: string; requestId: string },
+      denied: typeof consultDenied | typeof codeDispatchDenied,
+    ) {
+      agentAccess(caller, true)
+      agentAccess(caller)
+      const chat = customAgents.chats()[owner]
+      if (
+        !chat
+        || ((chat.state !== 'ready' || chat.sessionId !== sessionId)
+          && !(chat.state === 'starting' && customAgents.knowsChatStart(owner, caller.device.id, requestId)))
+        || hub!.pageOriginOf(sessionId)
+        || agentMentions.wasDispatched(owner, requestId)
+      )
+        throw denied('direct')
+      if (hub!.automationOf(sessionId) || hub!.unattended(sessionId)) throw denied('unattended')
+    }
+
+    async function checkDelegationTurn(
+      sessionId: string,
+      runId: string,
+      requestId: string,
+      denied: typeof consultDenied | typeof codeDispatchDenied,
+    ) {
       const detail = await harnessHub.detail(sessionId)
       const prompt = detail.messages.findLast(message => message.role === 'user' && !message.steered && message.turnId === runId)
       if (
-        detail.summary.mode !== 'agent'
-        || detail.summary.archived
+        detail.summary.archived
         || detail.summary.runId !== runId
         || detail.summary.status !== 'running'
         || prompt?.requestId !== requestId
         || detail.permission?.drift
-        || detail.permission?.modeTiers?.[detail.permission.expectedMode ?? '']?.tier === 'plan'
       )
-        throw consultDenied()
+        throw denied('expired')
+      if (detail.summary.mode !== 'agent' || detail.permission?.modeTiers?.[detail.permission.expectedMode ?? '']?.tier === 'plan')
+        throw denied('mode')
+    }
+
+    async function callPersonalAgent(sessionId: string, runId: string, tool: string, args: unknown, signal: AbortSignal): Promise<string> {
+      const authorize = () => {
+        signal.throwIfAborted()
+        const active = consultationTurns.forRun(sessionId, runId)
+        authorizeDelegationSource(sessionId, active, consultDenied)
+        const grant = consultationGrant(active.owner)
+        if (!grant) throw consultDenied('expired')
+        if (grant === 'local' || active.scope === 'builtin') return active
+        return { ...active, scope: grant }
+      }
+      const { caller, owner, requestId } = authorize()
+      await checkDelegationTurn(sessionId, runId, requestId, consultDenied)
       const localTargets = (only?: string) => {
         const grant = authorize()
         const general = customAgents.general()
@@ -10612,9 +10620,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       }
       const { agentId, question } = consultInput.parse(args)
       const mode = localTargets(agentId)[0]?.mode
-      if (!mode) throw consultDenied()
+      if (!mode) throw consultDenied('target')
       const check = () => {
-        if (localTargets(agentId)[0]?.mode !== mode) throw consultDenied()
+        if (localTargets(agentId)[0]?.mode !== mode) throw consultDenied('target')
       }
       // The receipt bounds agent-initiated dispatch to one target and one question per human turn, including parallel calls.
       const body = {
@@ -10654,38 +10662,16 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     }
 
     async function callCodeDispatch(sessionId: string, runId: string, tool: string, args: unknown, signal: AbortSignal): Promise<string> {
-      const { caller, owner, requestId } = consultationTurns.forCodeRun(sessionId, runId)
-      if (autoTeamTurns.get(sessionId)?.runId === runId) throw autoTeamDenied()
       const authorize = () => {
         signal.throwIfAborted()
-        const active = consultationTurns.forCodeRun(sessionId, runId)
-        agentAccess(caller, true)
-        agentAccess(caller)
-        const chat = customAgents.chats()[owner]
-        if (
-          !chat
-          || ((chat.state !== 'ready' || chat.sessionId !== sessionId)
-            && !(chat.state === 'starting' && customAgents.knowsChatStart(owner, caller.device.id, requestId)))
-        )
-          throw codeDispatchDenied()
-        if (!codeDispatchGrant(owner) || hub!.automationOf(sessionId) || hub!.pageOriginOf(sessionId) || hub!.unattended(sessionId))
-          throw codeDispatchDenied()
-        if (agentMentions.wasDispatched(owner, requestId)) throw codeDispatchDenied()
+        const active = consultationTurns.forCodeRun(sessionId, runId, tool)
+        if (autoTeamTurns.get(sessionId)?.runId === runId) throw autoTeamDenied()
+        authorizeDelegationSource(sessionId, active, codeDispatchDenied)
+        if (!codeDispatchGrant(active.owner)) throw codeDispatchDenied('expired')
         return active
       }
-      authorize()
-      const detail = await harnessHub.detail(sessionId)
-      const prompt = detail.messages.findLast(message => message.role === 'user' && !message.steered && message.turnId === runId)
-      if (
-        detail.summary.mode !== 'agent'
-        || detail.summary.archived
-        || detail.summary.runId !== runId
-        || detail.summary.status !== 'running'
-        || prompt?.requestId !== requestId
-        || detail.permission?.drift
-        || detail.permission?.modeTiers?.[detail.permission.expectedMode ?? '']?.tier === 'plan'
-      )
-        throw codeDispatchDenied()
+      const { caller, owner, requestId } = authorize()
+      await checkDelegationTurn(sessionId, runId, requestId, codeDispatchDenied)
       authorize()
       // A new Code session's default, as the composer starts one; the chat's own Harness may be one that cannot run commands.
       const preferredHarness = defaultHarnessId()

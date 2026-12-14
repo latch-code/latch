@@ -10,7 +10,7 @@ import type { HarnessPlugin } from '@latch-code/sdk'
 import { FAKE_ACP_AGENT, installFakeGh, type TestDevice } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
-import { backToPhoneSessions, noHorizontalOverflow } from './helpers/layout.ts'
+import { noHorizontalOverflow, openSession, settleShell } from './helpers/layout.ts'
 import { promptValue } from './helpers/prompt.ts'
 
 const OUT = process.env.LATCH_HANDOFF_SHOTS ?? 'test-results/handoffs'
@@ -71,6 +71,8 @@ const choice = (page: Page, name: RegExp) => page.getByRole('menuitemradio', { n
 
 /** Opens a session from the list, on any width. */
 async function open(page: Page, sessionId: string, title?: string) {
+  // The viewport can change before the phone list has replaced the desktop sidebar.
+  await settleShell(page)
   if (
     title
     && (
@@ -82,9 +84,7 @@ async function open(page: Page, sessionId: string, title?: string) {
     )?.startsWith(title.slice(0, 6))
   )
     return
-  const row = page.locator(`[data-task-id="${sessionId}"]:visible`).first()
-  if ((page.viewportSize()?.width ?? 1440) < 768 && (await page.locator('main[data-pushed]').count())) await backToPhoneSessions(page)
-  await row.click()
+  await openSession(page, sessionId)
   await page.locator(`.transcript [data-message-id]`).first().waitFor()
 }
 
@@ -547,8 +547,8 @@ it('lets the person deliver what an Agent drafted for the Code session it dispat
     expect(await number.getAttribute('href')).toBe('https://github.example.test/octo-org/example/pull/1')
     expect(await number.getAttribute('target')).toBe('_blank')
     // What the person had in the card at the press, each through its own route.
-    expect(git(bare, 'log', '-1', '--format=%B', branch)).toBe(DRAFT.commitMessage)
-    expect(git(bare, 'show', `${branch}:retry.ts`)).toContain('startOnce')
+    expect(git(scratch, '--git-dir', bare, 'log', '-1', '--format=%B', branch)).toBe(DRAFT.commitMessage)
+    expect(git(scratch, '--git-dir', bare, 'show', `${branch}:retry.ts`)).toContain('startOnce')
     expect(await gh.bodies()).toEqual([DRAFT.prBody])
     expect((await gh.calls()).filter(args => args[0] === 'pr' && args[1] === 'create')).toHaveLength(1)
     expect((await gh.state()).prs.map(pr => pr.title)).toEqual(['Fix the retry timer for good'])

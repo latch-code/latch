@@ -8,7 +8,6 @@ import { api, errorMessage, MessageError } from '../core/api.ts'
 import { notificationActionLabel, notificationDescription } from '../core/notificationCenter.ts'
 import { ShellPalette } from '../palette/ShellPalette.tsx'
 import { PromptDialog } from '../components/overlays.tsx'
-import { toolRowId } from '../conversation.ts'
 import { DeleteSessionDialog } from '../components/DeleteSessionDialog.tsx'
 import { ProjectWork } from '../agents/ProjectWork.tsx'
 import { PROJECT_WORK_COPY } from '../agents/projectWork.ts'
@@ -78,7 +77,8 @@ function ToastClearance({ route }: { route: ShellState['route'] }) {
     })
     let watched: readonly HTMLElement[] = []
     const measure = () => {
-      const composers = [...document.querySelectorAll<HTMLElement>('.composer-stack')]
+      // A decision above the composer must also remain clickable when a different session raises a toast.
+      const composers = [...document.querySelectorAll<HTMLElement>('.handoff-delegated, .composer-stack')]
       if (composers.length !== watched.length || composers.some((element, index) => element !== watched[index])) {
         resized.disconnect()
         for (const element of composers) resized.observe(element)
@@ -132,6 +132,28 @@ function ToastClearance({ route }: { route: ShellState['route'] }) {
   return null
 }
 
+// Keep the reminder for work below the fold. Suppress it only while the same request is on screen.
+function useVisibleDecision(id: string | undefined) {
+  const [row, setRow] = useState<Element | null>(null)
+  const [visible, setVisible] = useState<Element | null>(null)
+  useLayoutEffect(() => {
+    const session = id && CSS.escape(id)
+    const next = session
+      ? document.querySelector(
+          `.handoff-delegated [data-delegated-session="${session}"], .agent-wb-sessions [data-work-session="${session}"]`,
+        )
+      : null
+    if (next !== row) setRow(next)
+  })
+  useLayoutEffect(() => {
+    if (!row) return
+    const observer = new IntersectionObserver(([entry]) => setVisible(entry?.isIntersecting ? row : null))
+    observer.observe(row)
+    return () => observer.disconnect()
+  }, [row])
+  return row !== null && row === visible
+}
+
 /** What opens over the shell: the palette, the shortcuts, dialogs and toasts. */
 /**
  * The window's toast as it is on screen: taken when the controller raises it and kept until its own time has run, so a
@@ -173,7 +195,6 @@ export function Overlays({ shell }: { shell: ShellState }) {
     setToast,
     toast: raisedToast,
     setStopped,
-    reading,
     choose,
     approvalToast,
     attentionQueueCount,
@@ -208,11 +229,14 @@ export function Overlays({ shell }: { shell: ShellState }) {
       || agentsOverview(snapshot.tasks, shell.stopping, homeDelegated)
         .attention.slice(0, OVERVIEW_ROWS)
         .some(task => task.id === approvalToast.sessionId))
+  const inlineDecision = useVisibleDecision(approvalToast?.category === 'decision' ? approvalToast.sessionId : undefined)
   // Plugin frames turn inert whenever `.ui-toast` shows; only interrupt a plugin frame for a decision waiting on the person.
   const onAppsNonDecision = route.entry === 'apps' && approvalToast?.category !== 'decision'
   const maskedByActionToast = toast !== null && approvalToast?.category !== 'decision'
   const shownApprovalToast =
-    approvalToast && !notificationsOpen && !onAgentsHome && !onAppsNonDecision && !maskedByActionToast ? approvalToast : null
+    approvalToast && !notificationsOpen && !onAgentsHome && !inlineDecision && !onAppsNonDecision && !maskedByActionToast
+      ? approvalToast
+      : null
   // Each keeps its words while it fades out, an ordinary one also while a decision takes its place.
   const approval = useLeavingToast(shownApprovalToast)
   const ordinary = useLeavingToast(!shownApprovalToast && toast ? toast : null)
@@ -433,11 +457,9 @@ export function Overlays({ shell }: { shell: ShellState }) {
                 onClick={() => {
                   if (!approval.toast) return
                   markNotificationRead(approval.toast.eventId)
-                  choose(approval.toast.sessionId)
-                  const target = approval.toast.approvalId
-                    ? snapshot.approvals.find(item => item.id === approval.toast?.approvalId)
-                    : undefined
-                  if (target) reading.show(target.sessionId, toolRowId(target))
+                  const { sessionId, approvalId } = approval.toast
+                  if (approvalId) shell.openApproval(sessionId, approvalId)
+                  else choose(sessionId)
                   dismissApprovalToast(approval.toast.eventId)
                 }}>
                 {notificationActionLabel(approval.toast.category)}

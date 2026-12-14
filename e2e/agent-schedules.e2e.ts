@@ -66,7 +66,7 @@ async function openConversation(page: Page) {
     .click()
 }
 
-/** 定时 is in the profile: its face opens it, and 编辑 (or 新建定时) opens the schedules' own editing. */
+/** The profile has a direct schedule action even before the first schedule exists. */
 async function openSchedules(page: Page) {
   await openConversation(page)
   // A profile left open since stays open on the same Agent: it starts again from its top.
@@ -75,7 +75,7 @@ async function openSchedules(page: Page) {
   await open.waitFor({ state: 'detached' })
   await page.getByRole('button', { name: '资料助手 的资料', exact: true }).first().click()
   const profile = page.getByRole('region', { name: '资料助手 的资料', exact: true }).last()
-  await profile.getByRole('group', { name: '即将进行' }).getByRole('button').first().click()
+  await profile.getByRole('button', { name: /^(?:新建定时|定时 \(\d+\))$/u }).click()
   return profile
 }
 

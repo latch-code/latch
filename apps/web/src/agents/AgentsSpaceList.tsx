@@ -3,6 +3,8 @@ import { useState, type ReactNode } from 'react'
 import type { AutomationSummary, CustomAgentSummary, TaskSummary } from '@latch-code/protocol'
 import {
   Button,
+  CodeGlyph,
+  MessageGlyph,
   Count,
   ICON_STROKE,
   Icon,
@@ -214,7 +216,8 @@ function Roster({
           ({ handoff, target }) =>
             handoff.status === 'starting'
             || (handoff.status === 'started' && (target?.status === 'running' || target?.status === 'waiting-approval')),
-        ).length
+        )
+        const activeCount = new Set(activeCode.map(({ handoff }) => handoff.targetSessionId ?? handoff.id)).size
         const chat = personalChat(shell.snapshot, row.id)
         const prefetchTaskId =
           continuing?.id ?? (row.gone || row.confirming ? row.topics[0]?.id : chat?.state === 'ready' ? chat.sessionId : undefined)
@@ -257,7 +260,7 @@ function Roster({
               )}
               {continuing && <span className="agents-home-link">{AGENT_SPACE_COPY.continueChat}</span>}
               {row.workComputer && <span className="agent-work-computer-label">{AGENT_SPACE_COPY.workComputer}</span>}
-              {activeCode > 0 && <Count value={activeCode} label={COPY.delegatedActive(activeCode)} />}
+              {activeCount > 0 && <Count value={activeCount} label={COPY.delegatedActive(activeCount)} />}
               {page && row.updatedAt && (
                 <time className="space-agent-time" dateTime={row.updatedAt}>
                   {relativeTime(row.updatedAt, new Date(shell.now))}
@@ -267,6 +270,20 @@ function Roster({
             </button>
             {page && <RowAction shell={shell} row={row} frozen={frozen} />}
             {menu(row)}
+            {current === row.id && !row.gone && !row.confirming && !row.workComputer && !shell.phone && (
+              <div className="agent-work-links">
+                {(['code', 'collaboration'] as const).map(work => (
+                  <button
+                    type="button"
+                    key={work}
+                    aria-current={shell.route.entry === 'agents' && shell.route.myAgent?.work === work ? 'page' : undefined}
+                    onClick={() => shell.openMyAgent({ id: row.id, tab: 'home', work })}>
+                    <Icon icon={work === 'code' ? CodeGlyph : MessageGlyph} size={14} />
+                    {work === 'code' ? AGENT_SPACE_COPY.codeSessions : AGENT_SPACE_COPY.collaboration}
+                  </button>
+                ))}
+              </div>
+            )}
           </li>
         )
       })}

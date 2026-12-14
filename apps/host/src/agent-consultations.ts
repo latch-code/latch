@@ -5,6 +5,7 @@ import {
   CUSTOM_AGENT_ID,
   GENERAL_AGENT_ID,
   HANDOFF_LIMITS,
+  PROJECT_SESSIONS_TOOL_NAME,
   TEAM_LIMITS,
   type AgentMention,
   type GitHubItemRef,
@@ -32,18 +33,25 @@ export function isCodeDispatchTool(name: string): boolean {
     || name === CONTINUE_CODE_SESSION
   )
 }
+
+// A Harness may cache the MCP list across turns and settings changes. Describe prerequisites, never a grant.
+const consultRule = 'Only on a direct user turn in this Agent’s main chat with “允许主动联系其他 Agent” enabled. '
+const dispatchRule = 'Only on a direct user turn in this Agent’s main chat with “允许派出代码会话” enabled. '
+
 export const CONSULT_TOOLS = [
   {
     name: LIST_AGENTS,
     description:
-      'Find local colleagues by name and responsibility. Prefer a colleague with busy=false; null means availability is unknown. If another colleague may hold information you need, look here for a suitable agent and ask it with consult_personal_agent. The person does not need to name or @ a colleague.',
+      consultRule
+      + 'Find local colleagues by name and responsibility before using consult_personal_agent. Prefer busy=false. A null value means availability is unknown. Do not retry a denied call in this turn.',
     parameters: { type: 'object', properties: {}, additionalProperties: false },
     title: '查看可联系的 Agent',
   },
   {
     name: CONSULT_AGENT,
     description:
-      'Ask one personal agent from list_personal_agents a standalone question. Send only the context it needs. Its answer is outside material. You may consult once per user turn. The person can follow the exchange in this chat.',
+      consultRule
+      + 'Ask one personal agent from list_personal_agents a standalone question. Send only the context it needs. Its answer is outside material. You may consult once per user turn. The person can follow the exchange in this chat.',
     parameters: {
       type: 'object',
       properties: { agentId: { type: 'string' }, question: { type: 'string', maxLength: 4000 } },
@@ -58,14 +66,16 @@ export const CODE_DISPATCH_TOOLS = [
   {
     name: LIST_CODE_PROJECTS,
     description:
-      'List saved code projects on this computer, whether each supports starting in an isolated Git worktree, and available coding Harnesses. Call this before start_code_session when you need a projectId or harnessId.',
+      dispatchRule
+      + `Use only to prepare a Code dispatch. Lists saved projects, Git worktree support and coding Harnesses. For read-only project names or existing Code session summaries, use ${PROJECT_SESSIONS_TOOL_NAME} instead. Do not retry a denied call in this turn.`,
     parameters: { type: 'object', properties: {}, additionalProperties: false },
     title: '查看代码项目',
   },
   {
     name: START_CODE_SESSION,
     description:
-      "Start an isolated Code session (in its own Git worktree when supported) to investigate a bug, run tests, or write code changes, and link it in this chat so the person can open its editor, diff, terminal, browser, or PR review. Without harnessId it runs on the default Harness for new Code sessions on this computer, not this chat's. When it ends, its result comes back to this chat by itself. Up to 3 code sessions may be started per user turn.",
+      dispatchRule
+      + "Start an isolated Code session (in its own Git worktree when supported) to investigate a bug, run tests, or write code changes, and link it in this chat so the person can open its editor, diff, terminal, browser, or PR review. Without harnessId it runs on the default Harness for new Code sessions on this computer, not this chat's. When it ends, its result comes back to this chat by itself. Up to 3 code sessions may be started per user turn.",
     parameters: {
       type: 'object',
       properties: {
@@ -84,14 +94,16 @@ export const CODE_DISPATCH_TOOLS = [
   {
     name: LIST_TEAM_PRESETS,
     description:
-      'List reusable Team Presets (团队编制) configured on this computer, including each role slot (@name, duty, Harness, thinking/speed, owned paths, dependencies). Call this before start_team_preset when the person asks to dispatch a team or use a saved preset.',
+      dispatchRule
+      + 'List reusable Team Presets (团队编制) configured on this computer, including each role slot (@name, duty, Harness, thinking/speed, owned paths, dependencies). Call this before start_team_preset when the person asks to dispatch a team or use a saved preset.',
     parameters: { type: 'object', properties: {}, additionalProperties: false },
     title: '查看团队编制',
   },
   {
     name: START_TEAM_PRESET,
     description:
-      'Start a Lead Code session and dispatch a saved Team Preset (团队编制) in isolated Git worktrees for each active role. Pass goal for the overall team mission, and optionally tasks to give specific roles (@name or role id) tailored instructions or mark a role skipped. When all members finish and the Lead synthesizes their verified work, the final summary returns to this chat automatically.',
+      dispatchRule
+      + 'Start a Lead Code session and dispatch a saved Team Preset (团队编制) in isolated Git worktrees for each active role. Pass goal for the overall team mission, and optionally tasks to give specific roles (@name or role id) tailored instructions or mark a role skipped. When all members finish and the Lead synthesizes their verified work, the final summary returns to this chat automatically.',
     parameters: {
       type: 'object',
       properties: {
@@ -124,7 +136,8 @@ export const CODE_DISPATCH_TOOLS = [
   {
     name: CONTINUE_CODE_SESSION,
     description:
-      'Send follow-up instructions to a settled Code session that this Agent previously dispatched, continuing in its existing worktree and returning the new turn result back to this chat automatically.',
+      dispatchRule
+      + 'Send follow-up instructions to a settled Code session that this Agent previously dispatched, continuing in its existing worktree and returning the new turn result back to this chat automatically.',
     parameters: {
       type: 'object',
       properties: {
@@ -304,8 +317,10 @@ export class ConsultationTurns {
 
   forRun(sessionId: string, runId: string) {
     const person = this.runs.get(sessionId)
-    const granted = person && this.grants.get(person.owner)
-    if (person?.runId !== runId || !person.scope || person.agentsGrant !== granted?.agents) throw consultDenied()
+    if (!person) throw consultDenied('direct')
+    const granted = this.grants.get(person.owner)
+    if (person.runId !== runId || person.agentsGrant !== granted?.agents) throw consultDenied('expired')
+    if (!person.scope) throw consultDenied('disabled')
     return {
       owner: person.owner,
       caller: person.caller,
@@ -315,10 +330,12 @@ export class ConsultationTurns {
     }
   }
 
-  forCodeRun(sessionId: string, runId: string) {
+  forCodeRun(sessionId: string, runId: string, tool?: string) {
     const person = this.runs.get(sessionId)
-    const granted = person && this.grants.get(person.owner)
-    if (person?.runId !== runId || !person.codeDispatch || person.codeGrant !== granted?.code) throw codeDispatchDenied()
+    if (!person) throw codeDispatchDenied('direct')
+    const granted = this.grants.get(person.owner)
+    if (person.runId !== runId || person.codeGrant !== granted?.code) throw codeDispatchDenied('expired')
+    if (!person.codeDispatch) throw codeDispatchDenied(tool === LIST_CODE_PROJECTS && person.projectRead ? 'lookup' : 'disabled')
     return {
       owner: person.owner,
       caller: person.caller,
@@ -399,5 +416,25 @@ export class ConsultationReplies {
   }
 }
 
-export const consultDenied = () => new AppError(403, 'agent-consult-denied', '当前聊天、设备或 Agent 设置不允许主动协作。')
-export const codeDispatchDenied = () => new AppError(403, 'agent-code-dispatch-denied', '当前聊天、设备或 Agent 设置不允许派出代码会话。')
+const turnDenials = {
+  direct: '这个工具需要你在这位 Agent 的主对话里直接发消息。请等本轮结束后重新发送，不要排队或附带 Code 引用。刚改过权限也需重新发送。',
+  unattended: '无人值守回合不能派出代码会话或主动联系其他 Agent。请回到「我的 Agent」直接发一条新消息。',
+  expired: '本轮授权已失效。请核对当前权限，等聊天空闲后直接发一条新消息。',
+  mode: '当前模式不支持派出代码会话或主动联系其他 Agent。请在 Agent 模式下直接发一条新消息。',
+}
+const dispatchDisabled =
+  '发消息时未开启「允许派出代码会话」。如需派出，请在这位 Agent 的「设置 › 协作与外部能力」中开启并保存，再发一条新消息。'
+const dispatchDenials = {
+  ...turnDenials,
+  disabled: dispatchDisabled,
+  lookup: `仅查看项目或已有会话，请用 ${PROJECT_SESSIONS_TOOL_NAME}。${dispatchDisabled}`,
+}
+const consultationDenials = {
+  ...turnDenials,
+  disabled: '发消息时未开启「允许主动联系其他 Agent」。如需联系，请在这位 Agent 的「设置 › 协作与外部能力」中开启并保存，再发一条新消息。',
+  target: '这位 Agent 当前不可联系。请用 list_personal_agents 重新查看可联系的 Agent。',
+}
+export const consultDenied = (reason: keyof typeof consultationDenials) =>
+  new AppError(403, 'agent-consult-denied', consultationDenials[reason])
+export const codeDispatchDenied = (reason: keyof typeof dispatchDenials) =>
+  new AppError(403, 'agent-code-dispatch-denied', dispatchDenials[reason])

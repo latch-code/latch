@@ -57,6 +57,8 @@ export interface MyAgentTarget {
   /** An Agent's ID (`general` for a kept 通用), or `new` for the form that creates one. */
   id: string
   tab?: MyAgentTab
+  /** The selected list on this Agent's home, otherwise its overview. */
+  work?: 'code' | 'collaboration'
   /** Optional starting template ID when `id === 'new'`. */
   template?: string
   /** A new topic: the next message starts a new session of the Agent instead of continuing the current one. */
