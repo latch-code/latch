@@ -20,7 +20,7 @@ const UPDATE_REDIRECT_HOSTS: readonly string[] = ['github.com', 'release-assets.
  * The owner's Ed25519 release key, public half, as base64 SPKI DER (`pnpm release:feed -- key` prints it). The private
  * half never enters the repository. Null until the owner has made the key: no release is built without it.
  */
-export const UPDATE_PUBLIC_KEY: string | null = null
+export const UPDATE_PUBLIC_KEY: string | null = 'MCowBQYDK2VwAyEApIdqXRc/mYZz9886H/RJB1rvp4G1XsYUeq+dGLNDdrA='
 
 /** A feed is refused after this long, so an old signed one cannot hold updates back forever; the owner signs it again before. */
 export const FEED_VALID_DAYS = 90
