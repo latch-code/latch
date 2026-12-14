@@ -1,6 +1,7 @@
 import type { ModelRef, PluginInfo, TaskMode, TaskSummary } from './types.ts'
 import type { AttachmentRef } from './attachments.ts'
 import type { AutomationRunState, AutomationSchedule, ScheduleResultOutcome } from './automations.ts'
+import type { DispatchPreferences } from './agent-dispatch.ts'
 
 /** The Host's one interactive conversation for an Agent. Absent from the projection until it can verify old history. */
 export type PersonalAgentChat = { state: 'empty' | 'starting' } | { state: 'ready'; sessionId: string }
@@ -163,6 +164,8 @@ export interface CustomAgentConfig {
   tools?: string[]
   /** Project a new session starts in unless the client names another. */
   defaultProjectId?: string
+  /** Foreground Code dispatch defaults. These never grant permission to dispatch. */
+  dispatchPreferences?: DispatchPreferences
 }
 /** Which of this Agent's notifications the desktop app sends: its topics and its scheduled runs. Absent: all of them. */
 export interface AgentNotifications {
@@ -244,7 +247,9 @@ export type CustomAgentCreate = CustomAgentConfig
     githubRepos?: string[]
   }
 /** `harnessId` may only repeat the Agent's own: another one is refused with 409 `agent-harness-fixed`. */
-export type CustomAgentPatch = Partial<Omit<CustomAgentConfig, 'model' | 'tools' | 'defaultProjectId' | 'workComputer' | 'engineOptions'>>
+export type CustomAgentPatch = Partial<
+  Omit<CustomAgentConfig, 'model' | 'tools' | 'defaultProjectId' | 'workComputer' | 'engineOptions' | 'dispatchPreferences'>
+>
   & AgentConsultationSettings & {
     requestId: string
     baseRevision: number
@@ -257,6 +262,8 @@ export type CustomAgentPatch = Partial<Omit<CustomAgentConfig, 'model' | 'tools'
     generalFacts?: boolean
     model?: ModelRef | null
     engineOptions?: Record<string, string> | null
+    /** Null restores smart confirmation and the Code defaults. */
+    dispatchPreferences?: DispatchPreferences | null
     tools?: string[] | null
     defaultProjectId?: string | null
     workComputer?: AgentWorkComputer | null
@@ -282,6 +289,7 @@ export interface GeneralAgentPatch extends AgentConsultationSettings {
   harnessId?: string | null
   model?: ModelRef | null
   engineOptions?: Record<string, string> | null
+  dispatchPreferences?: DispatchPreferences | null
   instructions?: string
   skills?: string[] | null
 }

@@ -1,5 +1,8 @@
+import type { DispatchReview, DispatchSelection } from './agent-dispatch.ts'
+
 /** Questions are private session detail, never part of a session-list snapshot. */
 export interface AgentQuestion {
+  dispatch?: DispatchReview
   id: string
   toolCallId: string
   prompt: string
@@ -19,6 +22,7 @@ export interface QuestionAnswer {
 }
 
 export interface QuestionSubmission {
+  dispatch?: DispatchSelection
   requestId: string
   answers: QuestionAnswer[]
 }

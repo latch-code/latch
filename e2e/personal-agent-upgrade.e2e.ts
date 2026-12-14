@@ -6,19 +6,31 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { chromium, type Page } from '@playwright/test'
 import { expect, it } from 'vitest'
-import type { AppSnapshot, CustomAgent, CustomAgentPatch, TaskDetail, TeamPreset, WorkspaceInfo } from '@latch-code/protocol'
+import type {
+  AppSnapshot,
+  CustomAgent,
+  CustomAgentList,
+  CustomAgentPatch,
+  QuestionSubmission,
+  TaskDetail,
+  TeamPreset,
+  WorkspaceInfo,
+} from '@latch-code/protocol'
 import { FAKE_ACP_AGENT } from '@latch-code/testkit'
 import type { HarnessPlugin } from '@latch-code/sdk'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost } from './helpers/host.ts'
 import { noHorizontalOverflow, reachable, settleShell } from './helpers/layout.ts'
-import { promptValue } from './helpers/prompt.ts'
+import { promptValue, setPromptSelection } from './helpers/prompt.ts'
 import { visualContext, VISUAL_TIME } from './helpers/visual.ts'
 
 const exec = promisify(execFile)
 const OUT = 'test-results/personal-agent-upgrade-ui'
 const firstReport = '已修复重试定时器，补充了超时重试的回归用例。'
 const followUpReport = '已核对预览环境的重试参数。'
+const reviewPrompt = '帮我派发一个检查支付重试逻辑的任务。'
+const reviewGoal = '核对支付重试逻辑，列出缺失的回归用例。'
+const teamPrompt = '请让支付验证团队一起检查重试逻辑。'
 const batches = [
   { prompt: '请检查支付服务的发布准备。', tasks: ['核对支付回调签名', '验证订单超时重试', '整理发版记录'] },
   { prompt: '再检查退款和对账流程。', tasks: ['验证退款幂等性', '核查对账数据', '汇总异常日志'] },
@@ -54,6 +66,34 @@ const plugin: HarnessPlugin = {
       async *stream({ messages }) {
         const last = messages.at(-1)
         const lastUser = messages.findLast(item => item.role === 'user')?.content ?? ''
+        if (lastUser === reviewPrompt || lastUser === teamPrompt) {
+          if (last?.role === 'user') {
+            yield {
+              type: 'tool-call',
+              call:
+                lastUser === reviewPrompt
+                  ? { id: randomUUID(), name: 'start_code_session', arguments: { projectId: 'default', requirements: reviewGoal } }
+                  : {
+                      id: randomUUID(),
+                      name: 'start_team_preset',
+                      arguments: {
+                        presetId: '支付验证',
+                        projectId: 'default',
+                        goal: reviewGoal,
+                        tasks: [
+                          { role: '开发', prompt: '核对支付重试逻辑' },
+                          { role: '测试', prompt: '补充重试用例' },
+                        ],
+                      },
+                    },
+            }
+            yield { type: 'finish', reason: 'tool-calls' }
+          } else {
+            yield { type: 'text', text: '已按你的选择处理这次派发。' }
+            yield { type: 'finish', reason: 'stop' }
+          }
+          return
+        }
         const batch = batches.find(item => lastUser === item.prompt)
         if (batch && last?.role === 'user') {
           for (const [index, title] of batch.tasks.entries()) {
@@ -169,7 +209,12 @@ it('renders delegated worktree Code tasks, Code-space jump, L3 interval schedule
     })
     coordinator = await owner.json<CustomAgent>(`custom-agents/${coordinator.id}`, {
       method: 'PATCH',
-      body: { requestId: randomUUID(), baseRevision: coordinator.revision, canDispatchCode: true } satisfies CustomAgentPatch,
+      body: {
+        requestId: randomUUID(),
+        baseRevision: coordinator.revision,
+        canDispatchCode: true,
+        dispatchPreferences: { mode: 'defaults' },
+      } satisfies CustomAgentPatch,
     })
 
     const coordChat = await owner.json<{ sessionId: string }>('tasks', {
@@ -285,6 +330,18 @@ it('renders delegated worktree Code tasks, Code-space jump, L3 interval schedule
         await roster.locator(`[data-agent-id="${coordinator.id}"]`).click()
         const sourceMessage = page.locator(`.transcript [data-message-id="${original.messages.at(-1)!.id}"]`)
         await sourceMessage.waitFor()
+        const draft = page.getByRole('textbox', { name: '继续对话', exact: true }).filter({ visible: true })
+        const before = '先核对现有的失败记录。'
+        const after = '完成后告诉我还剩哪些风险。'
+        const goal = '修复支付超时后无法重试的问题'
+        const acceptance = '覆盖网络异常，记录实际测试结果'
+        const editedGoal = '修复支付超时后重复扣款的问题'
+        const editedAcceptance = '验证断网重试，附上回归结果'
+        const card = page.locator('.dispatch-draft-card').filter({ visible: true })
+        if (scheme === 'light') {
+          await draft.fill(before)
+          await expect.poll(() => promptValue(draft)).toBe(before)
+        }
         if (name === 'phone') await page.locator('.topbar').getByRole('button', { name: '主页', exact: true }).click()
         else {
           await page.getByRole('radiogroup', { name: '视图切换', exact: true }).getByRole('radio', { name: '主页', exact: true }).click()
@@ -332,13 +389,12 @@ it('renders delegated worktree Code tasks, Code-space jump, L3 interval schedule
         expect(await review.isDisabled()).toBe(true)
         await plan.getByLabel('项目', { exact: true }).selectOption(projectId)
         await plan.getByLabel('执行方式').selectOption(preset.id)
-        await plan.getByLabel('任务目标').fill('修复支付超时后无法重试的问题')
-        await plan.getByLabel('验收要求').fill('覆盖网络异常，记录实际测试结果')
+        await plan.getByLabel('任务目标').fill(goal)
+        await plan.getByLabel('验收要求').fill(acceptance)
         expect(await plan.innerText()).toContain('等待「开发」完成')
         expect(await plan.innerText()).toContain('等待「测试」完成')
         await reachable(review)
         await capture(page, `${name}-${width}-dispatch-${scheme}`)
-        const draft = page.getByRole('textbox', { name: '继续对话', exact: true }).filter({ visible: true })
         if (scheme === 'light') {
           await review.click()
           await expect.poll(() => promptValue(draft)).toContain(preset.id)
@@ -347,6 +403,66 @@ it('renders delegated worktree Code tasks, Code-space jump, L3 interval schedule
           expect(text).toContain('覆盖网络异常')
           expect(text).not.toContain('验证异常路径')
           expect(text).not.toContain(repoDir)
+          expect(text.startsWith(before)).toBe(true)
+          const visible = await card.innerText()
+          for (const field of [preset.name, 'payments-service', goal, acceptance]) expect(visible).toContain(field)
+          expect(visible).not.toContain('tpr_')
+          expect(
+            await card.locator('.dispatch-destination bdi').evaluateAll(nodes => nodes.every(node => node.scrollWidth <= node.clientWidth)),
+          ).toBe(true)
+          const edit = card.getByRole('button', { name: '编辑派发任务', exact: true })
+          const remove = card.getByRole('button', { name: '移除派发任务', exact: true })
+          await reachable(edit)
+          await reachable(remove)
+          for (const colorScheme of ['light', 'dark'] as const) {
+            await page.emulateMedia({ colorScheme, reducedMotion: 'reduce' })
+            await noHorizontalOverflow(page, card)
+            await capture(page, `${name}-${width}-dispatch-draft-${colorScheme}`)
+            await card.screenshot({ path: join(OUT, `${name}-${width}-task-card-${colorScheme}.png`), animations: 'disabled' })
+          }
+          await page.emulateMedia({ colorScheme: scheme, reducedMotion: 'reduce' })
+
+          // The card owns only its block of the document, even when the user has typed on both sides.
+          await setPromptSelection(draft, text.length)
+          await page.keyboard.insertText(`\n\n${after}`)
+          await expect.poll(() => promptValue(draft)).toContain(after)
+          const unchanged = await promptValue(draft)
+          const editor = page.getByRole('dialog', { name: '编辑派发任务', exact: true })
+          const task = editor.getByLabel('任务目标', { exact: true })
+          const criteria = editor.getByLabel('验收要求（可选）', { exact: true })
+          await edit.click()
+          expect(await task.inputValue()).toBe(goal)
+          expect(await criteria.inputValue()).toBe(acceptance)
+          await capture(page, `${name}-${width}-dispatch-edit-light`)
+          await editor.getByText('查看完整指令', { exact: true }).click()
+          expect(await editor.innerText()).toContain(preset.id)
+          await editor.getByText('查看完整指令', { exact: true }).click()
+          await task.fill('')
+          expect(await editor.getByRole('button', { name: '保存修改', exact: true }).isDisabled()).toBe(true)
+          await task.fill('不保存的修改')
+          await editor.getByRole('button', { name: '取消', exact: true }).click()
+          await editor.waitFor({ state: 'hidden' })
+          expect(await promptValue(draft)).toBe(unchanged)
+          await edit.click()
+          await task.fill(editedGoal)
+          await criteria.fill(editedAcceptance)
+          await editor.getByRole('button', { name: '保存修改', exact: true }).click()
+          await editor.waitFor({ state: 'hidden' })
+          await expect.poll(() => draft.evaluate(node => node === document.activeElement)).toBe(true)
+          await expect.poll(() => card.innerText()).toContain(editedGoal)
+          expect(await card.innerText()).toContain(editedAcceptance)
+          const changed = await promptValue(draft)
+          expect(changed.startsWith(before)).toBe(true)
+          expect(changed.endsWith(after)).toBe(true)
+          for (const field of [preset.id, projectId, editedGoal, editedAcceptance]) expect(changed).toContain(field)
+          expect(changed).not.toContain(goal)
+          expect(changed).not.toContain(acceptance)
+          await remove.click()
+          await card.waitFor({ state: 'hidden' })
+          expect((await promptValue(draft)).trim().split(/\s+/u)).toEqual([before, after])
+          await page.keyboard.press('ControlOrMeta+z')
+          await expect.poll(() => promptValue(draft)).toBe(changed)
+          await card.waitFor()
           if (name === 'phone') await page.locator('.topbar').getByRole('button', { name: '主页', exact: true }).click()
           else
             await page.getByRole('radiogroup', { name: '视图切换', exact: true }).getByRole('radio', { name: '主页', exact: true }).click()
@@ -369,8 +485,15 @@ it('renders delegated worktree Code tasks, Code-space jump, L3 interval schedule
         await followUp.click()
         await sourceMessage.waitFor()
         await expect.poll(() => promptValue(draft)).toContain(codeId)
-        if (scheme === 'light') expect(await promptValue(draft)).toContain(preset.id)
-        else expect(await promptValue(draft)).not.toContain(preset.id)
+        if (scheme === 'light') {
+          expect(await promptValue(draft)).toContain(preset.id)
+          expect(await card.innerText()).toContain(editedGoal)
+          expect(await card.innerText()).toContain(editedAcceptance)
+          for (const field of [before, after]) expect(await promptValue(draft)).toContain(field)
+        } else {
+          expect(await promptValue(draft)).not.toContain(preset.id)
+          expect(await card.count()).toBe(0)
+        }
         expect((await chat()).messages.map(message => message.id)).toEqual(original.messages.map(message => message.id))
         expect((await owner.json<TaskDetail>(`tasks/${codeId}`)).messages).toHaveLength(code.messages.length)
 
@@ -423,7 +546,15 @@ it('renders delegated worktree Code tasks, Code-space jump, L3 interval schedule
           const dispatchSwitch = profile.getByRole('switch', { name: '允许派出代码会话' })
           await dispatchSwitch.scrollIntoViewIfNeeded()
           expect(await dispatchSwitch.getAttribute('aria-checked')).toBe('true')
+          const options = profile.locator('.agent-dispatch-settings')
+          await expect.poll(() => options.getByLabel('派发确认', { exact: true }).inputValue()).toBe('defaults')
+          const execution = options.getByLabel('执行配置', { exact: true })
+          await execution.selectOption('custom')
+          await reachable(options.getByLabel('Harness', { exact: true }))
+          await reachable(options.getByLabel('模型', { exact: true }))
+          await reachable(options.getByLabel('权限档位', { exact: true }))
           await capture(page, `desktop-1440-agent-form-${scheme}`)
+          await execution.selectOption('code')
           await profile.getByRole('button', { name: '关闭资料', exact: true }).click()
 
           await roster.locator(`[data-agent-id="${onCall.id}"]`).click()
@@ -446,6 +577,225 @@ it('renders delegated worktree Code tasks, Code-space jump, L3 interval schedule
   }
 })
 
+it('keeps a first-message dispatch card in the Agent draft until sent and renders the accepted message', async () => {
+  await mkdir(OUT, { recursive: true })
+  const host = await startTestHost({
+    hostName: '工作 Mac',
+    now: () => VISUAL_TIME,
+    clock: () => VISUAL_TIME,
+    demo: false,
+    providerId: 'ui-check-model',
+    plugins: [plugin],
+  })
+  const browser = await chromium.launch(browserLaunchOptions())
+  try {
+    const owner = await host.enroll({ listener: 'unix' })
+    const agent = await owner.json<CustomAgent>('custom-agents', {
+      method: 'POST',
+      body: { name: '支付巡检', requestId: randomUUID(), harnessId: 'standard', mode: 'agent', skills: [], canDispatchCode: true },
+    })
+    const context = await visualContext(browser, { name: 'desktop', width: 1440, height: 900, touch: false })
+    const page = await context.newPage()
+    const name = '派发首条消息'
+    await enrollBrowser(page, host, { name })
+    const deviceId = host.host.security.devices.list().find(device => device.name === name)!.id
+    await owner.confirmedJson(`devices/${deviceId}`, { method: 'PATCH', body: { dataScope: 'all' } })
+    await page.reload()
+    await connected(page)
+    await page.getByRole('radio', { name: '我的 Agent', exact: true }).first().click()
+    await page.getByRole('list', { name: '我的 Agent', exact: true }).locator(`[data-agent-id="${agent.id}"]`).click()
+    const draft = page.getByRole('textbox', { name: '给支付巡检发消息', exact: true })
+    await draft.waitFor()
+    await page.getByRole('radiogroup', { name: '视图切换' }).getByRole('radio', { name: '主页', exact: true }).click()
+    const workbench = page.locator('[data-agent-workbench]')
+    await workbench.getByRole('radio', { name: /^代码会话/u }).click()
+    await workbench.getByRole('button', { name: '派发任务', exact: true }).click()
+    const plan = page.getByRole('dialog', { name: '派发任务', exact: true })
+    await plan.getByLabel('项目', { exact: true }).selectOption('default')
+    await plan.getByLabel('任务目标').fill(reviewGoal)
+    await plan.getByRole('button', { name: '去对话确认' }).click()
+    await page.locator('.agent-chat-composer .dispatch-draft-card').filter({ hasText: reviewGoal }).waitFor()
+    const serialized = (await promptValue(draft)).trim()
+    expect(serialized).toContain(reviewGoal)
+    const sessions = async () => (await owner.json<AppSnapshot>('snapshot')).tasks.filter(task => task.agent?.customAgentId === agent.id)
+    expect(await sessions()).toHaveLength(0)
+    await page.locator('.agent-chat-composer').getByRole('button', { name: '发送', exact: true }).click()
+    await expect.poll(sessions, { timeout: 15_000 }).toHaveLength(1)
+    const session = (await sessions())[0]!
+    const detail = () => owner.json<TaskDetail>(`tasks/${session.id}`)
+    await expect.poll(async () => (await detail()).summary.status).toBe('idle')
+    const sent = (await detail()).messages.filter(message => message.role === 'user')
+    expect(sent.map(message => message.text)).toEqual([serialized])
+    const card = page.locator(`.transcript [data-message-id="${sent[0]!.id}"] .dispatch-message-card`)
+    await card.filter({ hasText: reviewGoal }).waitFor()
+    expect(await card.getByRole('button', { name: '移除派发任务' }).count()).toBe(0)
+    expect(await promptValue(page.getByRole('textbox', { name: '继续对话', exact: true }))).toBe('')
+    await capture(page, 'desktop-1440-dispatch-message-light')
+    await context.close()
+  } finally {
+    await browser.close()
+    await host.close()
+  }
+})
+
+it('reviews Code dispatch on three widths, cancels a stale choice and retries the exact confirmation before remembering it', async () => {
+  await mkdir(OUT, { recursive: true })
+  const host = await startTestHost({
+    hostName: '工作 Mac',
+    now: () => VISUAL_TIME,
+    clock: () => VISUAL_TIME,
+    demo: false,
+    providerId: 'ui-check-model',
+    plugins: [plugin],
+  })
+  const browser = await chromium.launch(browserLaunchOptions())
+  try {
+    const owner = await host.enroll({ listener: 'unix' })
+    const agent = await owner.json<CustomAgent>('custom-agents', {
+      method: 'POST',
+      body: {
+        name: '研发统筹',
+        requestId: randomUUID(),
+        harnessId: 'standard',
+        mode: 'agent',
+        skills: [],
+        canDispatchCode: true,
+        dispatchPreferences: { mode: 'always' },
+      },
+    })
+    const { sessionId } = await owner.json<{ sessionId: string }>('tasks', {
+      method: 'POST',
+      body: { requestId: randomUUID(), customAgentId: agent.id, mode: 'agent', prompt: reviewPrompt },
+    })
+    const chat = () => owner.json<TaskDetail>(`tasks/${sessionId}`)
+    const dispatches = async () => (await owner.json<AppSnapshot>('snapshot')).handoffs ?? []
+    const preferences = async () =>
+      (await owner.json<CustomAgentList>('custom-agents')).agents.find(item => item.id === agent.id)?.dispatchPreferences
+    await expect.poll(async () => (await chat()).questions?.[0]?.dispatch, { timeout: 15_000 }).toMatchObject({ canRemember: true })
+
+    for (const viewport of [
+      { name: 'desktop', width: 1440, height: 900, touch: false },
+      { name: 'tablet', width: 820, height: 1180, touch: true },
+      { name: 'phone', width: 390, height: 844, touch: true },
+    ] as const) {
+      const context = await visualContext(browser, viewport)
+      const page = await context.newPage()
+      const name = `dispatch-review-${viewport.name}`
+      await enrollBrowser(page, host, { name })
+      const deviceId = host.host.security.devices.list().find(device => device.name === name)!.id
+      await owner.confirmedJson(`devices/${deviceId}`, { method: 'PATCH', body: { dataScope: 'all' } })
+      await page.reload()
+      await connected(page)
+      if (viewport.name === 'desktop') await page.getByRole('radio', { name: '我的 Agent', exact: true }).first().click()
+      else
+        await page
+          .getByRole('navigation', { name: viewport.name === 'phone' ? '主导航' : '工作台导航', exact: true })
+          .getByRole('button', { name: '我的 Agent', exact: true })
+          .click()
+      await page.getByRole('list', { name: '我的 Agent', exact: true }).locator(`[data-agent-id="${agent.id}"]`).click()
+      const card = page.locator('.workspace .question-card:not([data-arming])').filter({ visible: true })
+      const confirm = card.getByRole('button', { name: '确认派发', exact: true })
+      const cancel = card.getByRole('button', { name: '取消派发', exact: true })
+      const remember = card.getByRole('checkbox', { name: '记住这套执行配置' })
+      await card.getByText(reviewGoal, { exact: true }).waitFor()
+      const composer = page.getByRole('textbox', { name: '继续对话', exact: true }).filter({ visible: true })
+      expect(await composer.getAttribute('aria-placeholder')).toContain('请在上方卡片确认或取消派发')
+      const model = card.getByRole('combobox', { name: '模型', exact: true })
+      expect(await model.getAttribute('title')).toBe('默认 · fixture')
+      expect(await card.getByRole('combobox', { name: '思考强度' }).count()).toBe(0)
+      expect(await card.getByRole('checkbox', { name: /工作树/u }).count()).toBe(0)
+      await card.getByText('不支持独立工作树', { exact: true }).waitFor()
+      await reachable(model)
+      await reachable(confirm)
+      await reachable(cancel)
+      expect(await remember.isChecked()).toBe(false)
+      await card.locator('.question-title').click()
+      await page.keyboard.press('1')
+      await page.keyboard.press('Enter')
+      for (const colorScheme of ['light', 'dark'] as const) {
+        await page.emulateMedia({ colorScheme, reducedMotion: 'reduce' })
+        await capture(page, `${name}-${colorScheme}`)
+      }
+      expect(await dispatches()).toHaveLength(0)
+      expect((await chat()).questions?.[0]?.state).toBe('pending')
+
+      if (viewport.name === 'phone') {
+        const sent: QuestionSubmission[] = []
+        const permission = card.getByRole('combobox', { name: '权限档位', exact: true })
+        await permission.selectOption({ label: '允许常规编辑' })
+        await card.getByText(/项目内的常规改动可直接执行/u).waitFor()
+        await reachable(confirm)
+        await capture(page, 'dispatch-review-permission-phone-dark')
+        await permission.selectOption({ label: '先问你' })
+        expect(await card.locator('.dispatch-permission-warning').count()).toBe(0)
+        await page.route('**/link/api/tasks/*/questions/*/answer', async route => {
+          sent.push(route.request().postDataJSON() as QuestionSubmission)
+          if (sent.length === 1) await route.fulfill({ status: 409, json: { error: 'dispatch-stale' } })
+          else if (sent.length === 3) await route.fulfill({ status: 503, json: { error: 'question-unknown' } })
+          else await route.continue()
+        })
+        await confirm.click()
+        await card.getByText(/请取消派发/u).waitFor()
+        await cancel.click()
+        await expect.poll(async () => (await chat()).summary.status).toBe('idle')
+        expect(sent[1]?.answers).toEqual([{ questionId: 'dispatch', optionIds: ['cancel'] }])
+        expect(sent[1]?.dispatch).toBeUndefined()
+        expect(await dispatches()).toHaveLength(0)
+        expect(await preferences()).toEqual({ mode: 'always' })
+        await card.waitFor({ state: 'hidden' })
+
+        await owner.json(`tasks/${sessionId}/prompt`, { method: 'POST', body: { requestId: randomUUID(), prompt: reviewPrompt } })
+        await remember.check()
+        await card.getByRole('checkbox', { name: '自动交回摘要和证据' }).uncheck()
+        await confirm.click()
+        const retry = card.getByRole('button', { name: '重试确认派发' })
+        await expect.poll(() => retry.getAttribute('aria-busy')).toBe(null)
+        expect(await remember.isDisabled()).toBe(true)
+        await retry.click()
+        await expect.poll(dispatches, { timeout: 15_000 }).toHaveLength(1)
+        expect(sent).toHaveLength(4)
+        expect(sent[3]).toEqual(sent[2])
+        expect(sent[2]?.dispatch).toMatchObject({ remember: true, tasks: [{ returnScope: 'none' }] })
+        await expect.poll(preferences).toMatchObject({ returnScope: 'none' })
+        await card.waitFor({ state: 'hidden' })
+        await expect.poll(async () => (await chat()).summary.status).toBe('idle')
+
+        await owner.json('team-presets', {
+          method: 'POST',
+          body: {
+            requestId: randomUUID(),
+            name: '支付验证',
+            splitWay: 'manual',
+            notesShared: false,
+            roles: [
+              { id: 'rol_fe0000000001', name: '开发', duty: '开发', harnessId: 'standard' },
+              { id: 'rol_qa0000000002', name: '测试', duty: '测试', harnessId: 'standard', after: ['rol_fe0000000001'] },
+            ],
+          },
+        })
+        await owner.json(`tasks/${sessionId}/prompt`, { method: 'POST', body: { requestId: randomUUID(), prompt: teamPrompt } })
+        await card.getByText('等待「开发」完成', { exact: true }).waitFor()
+        expect(await card.locator('.dispatch-role').count()).toBe(3)
+        expect(await remember.count()).toBe(0)
+        const assignment = card.getByRole('textbox', { name: '测试的任务' })
+        await reachable(assignment)
+        await assignment.fill('')
+        expect(await confirm.isDisabled()).toBe(true)
+        await assignment.fill('验证支付超时后的重试次数')
+        await reachable(confirm)
+        await capture(page, 'dispatch-review-team-phone-dark')
+        await cancel.click()
+        await expect.poll(async () => (await chat()).summary.status).toBe('idle')
+        expect(await dispatches()).toHaveLength(1)
+      }
+      await context.close()
+    }
+  } finally {
+    await browser.close()
+    await host.close()
+  }
+})
+
 it('opens a live Code request from the selected Agent and returns to its chat or overview with focus intact', async () => {
   await mkdir(OUT, { recursive: true })
   const host = await startTestHost({
@@ -461,7 +811,15 @@ it('opens a live Code request from the selected Agent and returns to its chat or
     const owner = await host.enroll({ listener: 'unix' })
     const agent = await owner.json<CustomAgent>('custom-agents', {
       method: 'POST',
-      body: { name: '发布统筹', requestId: randomUUID(), harnessId: 'standard', mode: 'agent', skills: [], canDispatchCode: true },
+      body: {
+        name: '发布统筹',
+        requestId: randomUUID(),
+        harnessId: 'standard',
+        mode: 'agent',
+        skills: [],
+        canDispatchCode: true,
+        dispatchPreferences: { mode: 'defaults' },
+      },
     })
     const { sessionId } = await owner.json<{ sessionId: string }>('tasks', {
       method: 'POST',

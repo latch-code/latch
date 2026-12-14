@@ -318,7 +318,7 @@ export function createTeamQueue(env: TeamQueueEnv) {
         },
         {
           withoutPrivateContext: automatic || !leadPrivate,
-          ...(automatic ? { withoutDeviceGrant: true as const } : {}),
+          ...(automatic || team.agentDispatched ? { withoutDeviceGrant: true as const } : {}),
           ...(leadPrivate ? { privateFrom: `team:${lead}` } : {}),
           // The conclusions and notes are other agents' words: its context holds outside content from its first turn.
           outsideStart: automatic || hub.outsideStartOf(lead) || handed.some(source => source.result !== undefined) || notes !== undefined,

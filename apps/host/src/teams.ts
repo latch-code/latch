@@ -197,6 +197,8 @@ const teamSchema = z.strictObject({
   id: z.string().regex(TEAM_ID),
   leadSessionId: sessionIdText,
   messageId: z.string().min(1).max(256).optional(),
+  /** A Personal Agent started this team. Neither members nor the lead's return inherit the device input grant. */
+  agentDispatched: z.literal(true).optional(),
   automatic: z.literal(true).optional(),
   automaticEdits: z.literal(true).optional(),
   automaticEditsActor: actorSchema.optional(),

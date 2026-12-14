@@ -126,6 +126,7 @@ async function setup(options: { agentHarness?: 'acp'; maxLevel?: 'L1' } = {}) {
   // The ACP Agent's first turn must start with its scripted steps: GitHub's guidance would come first, so it is on later.
   const agent = await patch(user, created.id, {
     canDispatchCode: true,
+    dispatchPreferences: { mode: 'defaults' as const, worktree: false },
     ...(options.agentHarness === 'acp' ? {} : { canUseGitHub: true, githubRepos: ['octo-org/example'] }),
   })
   await user.json('github/status')

@@ -105,7 +105,12 @@ async function agentWithDispatch(user: User, harnessId: string): Promise<CustomA
   })
   return user.json<CustomAgent>(`custom-agents/${agent.id}`, {
     method: 'PATCH',
-    body: { requestId: randomUUID(), baseRevision: agent.revision, canDispatchCode: true } satisfies CustomAgentPatch,
+    body: {
+      requestId: randomUUID(),
+      baseRevision: agent.revision,
+      canDispatchCode: true,
+      dispatchPreferences: { mode: 'defaults' as const },
+    } satisfies CustomAgentPatch,
   })
 }
 

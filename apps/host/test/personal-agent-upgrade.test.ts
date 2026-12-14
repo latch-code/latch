@@ -135,7 +135,12 @@ test('personal Agents on both Standard and ACP Harnesses discover projects and s
     // Enable canDispatchCode on the Personal Agent.
     await user.json<CustomAgent>(`custom-agents/${agent.id}`, {
       method: 'PATCH',
-      body: { requestId: randomUUID(), baseRevision: agent.revision, canDispatchCode: true } satisfies CustomAgentPatch,
+      body: {
+        requestId: randomUUID(),
+        baseRevision: agent.revision,
+        canDispatchCode: true,
+        dispatchPreferences: { mode: 'defaults' as const },
+      } satisfies CustomAgentPatch,
     })
 
     await user.json(`tasks/${started.sessionId}/prompt`, {
@@ -196,7 +201,12 @@ test('personal Agents on both Standard and ACP Harnesses discover projects and s
     })
     acpAgent = await user.json<CustomAgent>(`custom-agents/${acpAgent.id}`, {
       method: 'PATCH',
-      body: { requestId: randomUUID(), baseRevision: acpAgent.revision, canDispatchCode: true } satisfies CustomAgentPatch,
+      body: {
+        requestId: randomUUID(),
+        baseRevision: acpAgent.revision,
+        canDispatchCode: true,
+        dispatchPreferences: { mode: 'defaults' as const },
+      } satisfies CustomAgentPatch,
     })
     const steps = [
       { tool: LIST_CODE_PROJECTS, args: {} },

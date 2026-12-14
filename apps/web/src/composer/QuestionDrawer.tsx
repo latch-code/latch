@@ -1,10 +1,25 @@
 import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
-import type { AgentQuestion, QuestionAnswer, QuestionReceipt, QuestionResult, QuestionSubmission } from '@latch-code/protocol'
+import {
+  looksSecret,
+  type AgentQuestion,
+  type DispatchSelection,
+  type QuestionAnswer,
+  type QuestionReceipt,
+  type QuestionResult,
+  type QuestionSubmission,
+} from '@latch-code/protocol'
 import { Badge, Button, ChevronRightGlyph, Drawer, EditGlyph, Icon, InlineNotice, Kbd, MessageGlyph } from '@latch-code/ui'
 import { api, ApiError, inlineError, MessageError } from '../core/api.ts'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { cardTakesKeys, useArmed } from './useArmed.ts'
 import { defineCopy, listText } from '../core/i18n.ts'
+import {
+  canConfirmDispatch,
+  dispatchAnswer,
+  DispatchReviewFields,
+  initialDispatchSelection,
+  matchesDispatch,
+} from './DispatchReviewFields.tsx'
 
 const COPY = defineCopy(
   {
@@ -23,6 +38,16 @@ const COPY = defineCopy(
     answeredElsewhere: '已在别处回答',
     previous: '上一题',
     retry: '重试这次回答',
+    dispatch: '确认派发',
+    continuation: '继续原代码会话',
+    confirmContinuation: '确认继续',
+    cancelContinuation: '取消追问',
+    cancelDispatch: '取消派发',
+    retryDispatch: '重试确认派发',
+    retryCancel: '重试取消派发',
+    invalidDispatch: '这套配置不可用。请调整后再确认，或取消派发。',
+    staleDispatch: '项目或团队编制已变化。请取消派发，再让 Agent 重新准备。',
+    dispatchScope: '这台设备的权限不足。请调低权限档位，或换有权限的设备处理。',
     submit: '提交',
     next: '下一题',
     answeredPrefix: '已回答 ',
@@ -44,6 +69,16 @@ const COPY = defineCopy(
     answeredElsewhere: 'Answered elsewhere',
     previous: 'Previous question',
     retry: 'Retry this answer',
+    dispatch: 'Confirm dispatch',
+    continuation: 'Continue the original code session',
+    confirmContinuation: 'Continue session',
+    cancelContinuation: 'Cancel follow-up',
+    cancelDispatch: 'Cancel dispatch',
+    retryDispatch: 'Retry confirmation',
+    retryCancel: 'Retry cancellation',
+    invalidDispatch: 'These settings are unavailable. Adjust them and confirm again, or cancel dispatch.',
+    staleDispatch: 'The project or team preset changed. Cancel dispatch and ask your Agent to prepare it again.',
+    dispatchScope: 'This device lacks permission. Choose a lower permission level or use another device.',
     submit: 'Submit',
     next: 'Next question',
     answeredPrefix: 'Answered ',
@@ -90,14 +125,47 @@ export interface QuestionActions {
 }
 /** The Host's word that the question no longer waits for this answer. */
 const SETTLED_ELSEWHERE = new Set(['question-answered', 'question-closed', 'question-not-found'])
+
+/** Only a definite refusal lets the user replace an in-flight decision. */
+export function dispatchRefusal(error: unknown, retry = false): (() => string) | undefined {
+  if (!(error instanceof ApiError) || ![400, 403, 409].includes(error.status)) return undefined
+  switch (error.code) {
+    case 'dispatch-stale':
+      return () => COPY.staleDispatch
+    case 'dispatch-selection-invalid':
+    case 'dispatch-profile-unavailable':
+    case 'dispatch-unavailable':
+    case 'question-invalid':
+      return () => COPY.invalidDispatch
+    case 'scope-required':
+      // Access may have changed before the Host could look up the original receipt.
+      return retry ? undefined : () => COPY.dispatchScope
+    default:
+      return undefined
+  }
+}
+
 interface Draft {
   step: number
   answers: QuestionAnswer[]
   other: string[]
   pending?: QuestionSubmission
+  dispatch?: DispatchSelection
 }
+
+/** A sensitive edit stays in memory. A confirmed selection already passed validation and must replay byte for byte. */
+export function storedQuestionDraft(value: Draft): string {
+  if (!value.dispatch || value.pending?.dispatch) return JSON.stringify(value)
+  return JSON.stringify(value, (key, item: unknown) => (key === 'goal' && typeof item === 'string' && looksSecret(item) ? '' : item))
+}
+
 function emptyDraft(question: AgentQuestion): Draft {
-  return { step: 0, answers: question.questions.map(item => ({ questionId: item.id, optionIds: [] })), other: [] }
+  return {
+    step: 0,
+    answers: question.questions.map(item => ({ questionId: item.id, optionIds: [] })),
+    other: [],
+    ...(question.dispatch ? { dispatch: initialDispatchSelection(question.dispatch) } : {}),
+  }
 }
 function readDraft(key: string, question: AgentQuestion): Draft {
   try {
@@ -120,6 +188,7 @@ function readDraft(key: string, question: AgentQuestion): Draft {
         && Array.isArray(value.other)
         && value.other.every(id => typeof id === 'string')
         && (value.pending === undefined || (typeof value.pending.requestId === 'string' && Array.isArray(value.pending.answers)))
+        && (!question.dispatch || matchesDispatch(question.dispatch, value.dispatch))
       )
         return value
     }
@@ -191,6 +260,8 @@ export interface QuestionDrawerState {
   choose: (optionId: string) => void
   /** The composer's text as the answer to the current question. */
   answerOther: (text: string) => void
+  changeDispatch: (next: DispatchSelection) => void
+  decideDispatch: (decision: 'confirm' | 'cancel') => void
   back: () => void
   next: () => void
   send: () => void
@@ -222,31 +293,37 @@ export function useQuestionDrawer(
     if (latest.busy || latest.draft.pending || latest.draft !== draft) return
     update({ draft: value })
     try {
-      localStorage.setItem(storageKey, JSON.stringify(value))
+      localStorage.setItem(storageKey, storedQuestionDraft(value))
       update({ error: null })
     } catch {
       update({ error: () => COPY.cannotSaveDraft })
     }
   }
-  const send = async (value: Draft) => {
+  const send = async (value: Draft, decision?: 'confirm' | 'cancel') => {
     const latest = store.get()
     if (latest.busy || !actions.canAnswer || latest.draft !== draft) return
+    const choice = question.dispatch && value.dispatch && decision ? dispatchAnswer(value.dispatch, decision) : undefined
+    if (question.dispatch && !latest.draft.pending && !choice) return
     const submission = latest.draft.pending ?? {
       requestId: crypto.randomUUID(),
-      answers: value.answers.map(answer => ({
-        questionId: answer.questionId,
-        optionIds: answer.optionIds,
-        ...(value.other.includes(answer.questionId) ? { other: answer.other?.trim() ?? '' } : {}),
-      })),
+      answers:
+        choice?.answers
+        ?? value.answers.map(answer => ({
+          questionId: answer.questionId,
+          optionIds: answer.optionIds,
+          ...(value.other.includes(answer.questionId) ? { other: answer.other?.trim() ?? '' } : {}),
+        })),
+      ...(choice?.dispatch ? { dispatch: choice.dispatch } : {}),
     }
     const pending = { ...value, pending: submission }
     try {
-      localStorage.setItem(storageKey, JSON.stringify(pending))
+      localStorage.setItem(storageKey, storedQuestionDraft(pending))
     } catch {
       update({ error: () => COPY.cannotSaveAnswer })
       return
     }
     update({ draft: pending, busy: true, error: null })
+    let accepted = false
     try {
       const receipt = await api<QuestionReceipt>(
         `tasks/${encodeURIComponent(sessionId)}/questions/${encodeURIComponent(question.id)}/answer`,
@@ -254,6 +331,7 @@ export function useQuestionDrawer(
       )
       if (!receipt.answered || receipt.requestId !== submission.requestId || receipt.questionId !== question.id)
         throw new MessageError(COPY.badReceipt)
+      accepted = true
       localStorage.removeItem(storageKey)
       await actions.onChanged()
     } catch (cause) {
@@ -263,6 +341,18 @@ export function useQuestionDrawer(
         update({ draft: emptyDraft(question), error: null })
         actions.onSettledElsewhere?.(cause.code === 'question-answered' ? COPY.answeredOtherDevice : COPY.ended)
         await actions.onChanged().catch(() => {})
+        return
+      }
+      const refusal = !accepted && question.dispatch && dispatchRefusal(cause, !!latest.draft.pending)
+      if (refusal) {
+        const editable = { ...value }
+        delete editable.pending
+        update({ draft: editable, error: refusal })
+        try {
+          localStorage.setItem(storageKey, storedQuestionDraft(editable))
+        } catch {
+          update({ error: () => COPY.cannotSaveDraft })
+        }
         return
       }
       update({ error: () => COPY.retrySameAnswer(inlineError(cause)) })
@@ -291,7 +381,7 @@ export function useQuestionDrawer(
     locked,
     complete: answers(draft, draft.step),
     choose: optionId => {
-      if (locked) return
+      if (locked || question.dispatch) return
       if (current.multiple) {
         const checked = answer.optionIds.includes(optionId)
         save(
@@ -303,8 +393,16 @@ export function useQuestionDrawer(
       } else advance(withAnswer({ optionIds: [optionId], other: undefined }, false))
     },
     answerOther: text => {
-      if (locked) return
+      if (locked || question.dispatch) return
       advance(withAnswer({ other: text.slice(0, 2000), optionIds: current.multiple ? answer.optionIds : [] }, true))
+    },
+    changeDispatch: dispatch => {
+      if (!locked && question.dispatch) save({ ...draft, dispatch })
+    },
+    decideDispatch: decision => {
+      if (locked || !question.dispatch || !draft.dispatch) return
+      if (decision === 'confirm' && !canConfirmDispatch(question.dispatch, draft.dispatch)) return
+      void send(draft, decision)
     },
     back: () => {
       if (draft.step > 0) save({ ...draft, step: draft.step - 1 })
@@ -354,6 +452,7 @@ export function QuestionDrawer({
   const pageKeys = presentation !== 'workbench' || firstKeys
   const [numeric, setNumeric] = useState(false)
   useEffect(() => {
+    if (question.dispatch) return undefined
     const read = () => setNumeric(numberKeysAt(card.current, document.activeElement, pageKeys))
     read()
     const events = ['focusin', 'focusout', 'input', 'toggle'] as const
@@ -361,9 +460,9 @@ export function QuestionDrawer({
     return () => {
       for (const name of events) document.removeEventListener(name, read, true)
     }
-  }, [armed, pageKeys])
+  }, [question.dispatch, armed, pageKeys])
   useEffect(() => {
-    if (locked || !armed) return undefined
+    if (question.dispatch || locked || !armed) return undefined
     const keydown = (event: KeyboardEvent) => {
       if (!canAnswer || !numberKeysAt(card.current, event.target, pageKeys)) return
       if (event.metaKey || event.ctrlKey || event.altKey || event.defaultPrevented || event.repeat) return
@@ -376,9 +475,11 @@ export function QuestionDrawer({
     return () => {
       document.removeEventListener('keydown', keydown)
     }
-  }, [locked, armed, canAnswer, options, state, pageKeys])
+  }, [question.dispatch, locked, armed, canAnswer, options, state, pageKeys])
   const last = draft.step === question.questions.length - 1
-  const prompt = meaningfulQuestionPrompt(question, current.label)
+  const continuing = question.dispatch?.tasks.every(task => task.continuation)
+  const dispatchTitle = continuing ? COPY.continuation : COPY.dispatch
+  const prompt = question.dispatch ? undefined : meaningfulQuestionPrompt(question, current.label)
   const otherSelected = draft.other.includes(current.id)
   const savedOther = otherSelected ? answer.other?.trim() : undefined
   return (
@@ -391,7 +492,7 @@ export function QuestionDrawer({
       data-presentation={presentation}
       data-compact={compact ? '' : undefined}
       data-arming={armed ? undefined : ''}
-      label={COPY.question}>
+      label={question.dispatch ? dispatchTitle : COPY.question}>
       <div className="question-heading">
         <span className="question-kind" aria-hidden="true">
           <Icon icon={MessageGlyph} size={16} />
@@ -404,7 +505,7 @@ export function QuestionDrawer({
             </span>
           )}
           <p id={titleId} className="question-title">
-            <VisibleText text={current.label} />
+            <VisibleText text={question.dispatch ? dispatchTitle : current.label} />
           </p>
         </div>
         {(current.multiple || question.questions.length > 1) && (
@@ -428,7 +529,10 @@ export function QuestionDrawer({
           )}
         </div>
       )}
-      {canAnswer && (
+      {question.dispatch && draft.dispatch && (
+        <DispatchReviewFields review={question.dispatch} selection={draft.dispatch} disabled={locked} onChange={state.changeDispatch} />
+      )}
+      {canAnswer && !question.dispatch && (
         <div
           className="question-options"
           role="group"
@@ -505,7 +609,7 @@ export function QuestionDrawer({
       {!canAnswer && <InlineNotice>{disabledReason ?? COPY.notAllowed}</InlineNotice>}
       {question.state === 'answering' && !draft.pending && <InlineNotice>{COPY.answeredElsewhere}</InlineNotice>}
       {state.error && <InlineNotice tone="error">{state.error}</InlineNotice>}
-      {canAnswer && (current.multiple || draft.step > 0 || draft.pending) && (
+      {canAnswer && (question.dispatch || current.multiple || draft.step > 0 || draft.pending) && (
         <div className="question-actions">
           {draft.step > 0 && !draft.pending && (
             <Button size="sm" variant="outline" disabled={state.busy} onClick={state.back}>
@@ -513,9 +617,22 @@ export function QuestionDrawer({
             </Button>
           )}
           {draft.pending ? (
-            <Button size="sm" variant="primary" loading={state.busy} onClick={state.send}>
-              {COPY.retry}
+            <Button size="sm" variant="primary" loading={state.busy} disabled={!!question.dispatch && !armed} onClick={state.send}>
+              {question.dispatch ? (draft.pending.dispatch ? COPY.retryDispatch : COPY.retryCancel) : COPY.retry}
             </Button>
+          ) : question.dispatch ? (
+            <>
+              <Button size="sm" variant="outline" disabled={!armed || locked} onClick={() => state.decideDispatch('cancel')}>
+                {continuing ? COPY.cancelContinuation : COPY.cancelDispatch}
+              </Button>
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={!armed || locked || !draft.dispatch || !canConfirmDispatch(question.dispatch, draft.dispatch)}
+                onClick={() => state.decideDispatch('confirm')}>
+                {continuing ? COPY.confirmContinuation : COPY.dispatch}
+              </Button>
+            </>
           ) : current.multiple ? (
             <Button size="sm" variant="primary" loading={state.busy} disabled={!state.complete || locked} onClick={state.next}>
               {last ? COPY.submit : COPY.next}

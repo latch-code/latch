@@ -1,8 +1,10 @@
 import { useState } from 'react'
-import { TEAM_LIMITS, type TeamPreset, type WorkspaceInfo } from '@latch-code/protocol'
-import { Button, Dialog, InlineNotice, TextAreaField } from '@latch-code/ui'
+import type { TeamPreset, WorkspaceInfo } from '@latch-code/protocol'
+import { Button, Dialog, InlineNotice } from '@latch-code/ui'
 import { escapeHiddenCharacters, VisibleText } from '../components/VisibleText.tsx'
-import { defineCopy } from '../core/i18n.ts'
+import { DispatchTaskFields } from '../composer/DispatchDraftCard.tsx'
+import { dispatchDraft } from '../composer/dispatchDraft.ts'
+import { currentLocale, defineCopy } from '../core/i18n.ts'
 import { projectName } from '../projects.tsx'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 
@@ -16,10 +18,6 @@ const COPY = defineCopy(
     after: (names: string) => `等待「${names}」完成`,
     share: '成员间会互通与各自任务相关的说明。',
     private: '成员说明只交给带队会话。',
-    goal: '任务目标',
-    goalHint: '例如，修复登录超时后无法重试的问题',
-    acceptance: '验收要求（可选）',
-    acceptanceHint: '例如，补回归测试，列出执行结果和未验证项',
     unavailable: '所选项目已不可用，请重新选择。',
     changed: '编制已更新，请重新选择并核对分工。',
     retry: '还没打开对话。已保留填写的内容，请处理待确认的操作后重试。',
@@ -27,10 +25,6 @@ const COPY = defineCopy(
     note: '任务将追加到个人 Agent 的对话草稿。发送后由 Agent 派发，结果交回原对话。',
     cancel: '取消',
     review: '去对话确认',
-    task: (project: string) => `请在项目 ${project} 派出一个代码会话。`,
-    team: (project: string, preset: string) => `请在项目 ${project} 按团队编制 ${preset} 派发任务，保留全部角色和前置依赖。`,
-    verify: '请先核对所选项目和执行方式，如有不符请先问我。完成后汇总结果和证据，等我确认交付。',
-    criteria: '验收要求',
   },
   {
     title: 'New task',
@@ -41,10 +35,6 @@ const COPY = defineCopy(
     after: (names: string) => `Waiting for ${names}`,
     share: 'Members share notes relevant to each other’s tasks.',
     private: 'Only the lead receives member notes.',
-    goal: 'Goal',
-    goalHint: 'For example, fix retry after a login timeout',
-    acceptance: 'Acceptance criteria (optional)',
-    acceptanceHint: 'For example, add a regression test and report what remains unverified',
     unavailable: 'The project is unavailable. Choose another.',
     changed: 'This preset changed. Select it again to review the roles.',
     retry: 'Chat did not open. Your entries are still here. Resolve pending actions and try again.',
@@ -52,26 +42,8 @@ const COPY = defineCopy(
     note: 'This appends to your personal Agent’s draft. Once you send it, the Agent dispatches work and gets results in this chat.',
     cancel: 'Cancel',
     review: 'Review in chat',
-    task: (project: string) => `Dispatch one code session in project ${project}.`,
-    team: (project: string, preset: string) => `Dispatch team preset ${preset} in project ${project}, keeping all roles and dependencies.`,
-    verify:
-      'Check the selection first and ask me about any mismatch. Summarize the results and evidence, then wait for my approval to deliver.',
-    criteria: 'Acceptance criteria',
   },
 )
-
-// Keep identifiers explicit even when the Host has several projects or presets with the same name.
-// Role duties, paths and other saved instructions stay in the Host's preset, never in the user's message.
-function dispatchDraft(project: WorkspaceInfo, preset: TeamPreset | undefined, goal: string, acceptance: string) {
-  const reference = (name: string, id: string) => `${JSON.stringify(escapeHiddenCharacters(name))} (${id})`
-  const selected = reference(projectName(project), project.id)
-  return [
-    preset ? COPY.team(selected, reference(preset.name, preset.id)) : COPY.task(selected),
-    `${COPY.goal}\n${goal.trim()}`,
-    ...(acceptance.trim() ? [`${COPY.criteria}\n${acceptance.trim()}`] : []),
-    COPY.verify,
-  ].join('\n\n')
-}
 
 export function AgentDispatch({
   shell,
@@ -125,7 +97,16 @@ export function AgentDispatch({
               if (!valid || !project) return
               // Selecting the chat dismisses this page. A blocked navigation must keep the form intact.
               setAttempted(true)
-              shell.fillAgentDraft(owner, dispatchDraft(project, preset, goal, acceptance))
+              shell.fillAgentDraft(
+                owner,
+                dispatchDraft({
+                  locale: currentLocale(),
+                  project: { id: project.id, name: projectName(project) },
+                  ...(preset ? { preset: { id: preset.id, name: preset.name } } : {}),
+                  goal,
+                  acceptance,
+                }),
+              )
             }}>
             {COPY.review}
           </Button>
@@ -173,23 +154,7 @@ export function AgentDispatch({
             </select>
           </label>
         )}
-        <TextAreaField
-          data-autofocus=""
-          label={COPY.goal}
-          rows={3}
-          value={goal}
-          maxLength={TEAM_LIMITS.promptChars}
-          placeholder={COPY.goalHint}
-          onChange={event => setGoal(event.target.value)}
-        />
-        <TextAreaField
-          label={COPY.acceptance}
-          rows={2}
-          value={acceptance}
-          maxLength={TEAM_LIMITS.acceptanceChars}
-          placeholder={COPY.acceptanceHint}
-          onChange={event => setAcceptance(event.target.value)}
-        />
+        <DispatchTaskFields {...{ goal, setGoal, acceptance, setAcceptance }} />
         {preset && (
           <div className="agent-dispatch-plan">
             <ol>

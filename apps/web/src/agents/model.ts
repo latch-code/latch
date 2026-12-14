@@ -7,6 +7,7 @@ import {
   type CustomAgentDetail,
   type CustomAgentPatch,
   type CustomAgentSummary,
+  type DispatchPreferences,
   type HandoffSummary,
   type HarnessInfo,
   type HostCatalog,
@@ -218,6 +219,7 @@ export interface AgentDraft {
   consultation?: ConsultationScope
   useOwnPermissionsForConsultations?: boolean
   canDispatchCode?: boolean
+  dispatchPreferences?: DispatchPreferences | undefined
   canSearchWeb?: boolean
   canUseGitHub?: boolean
   /** As stored: `owner/name`, or `host/owner/name` off github.com. */
@@ -241,6 +243,7 @@ export function draftOf(agent: CustomAgentDetail['agent']): AgentDraft {
     consultation: consultationScope(agent),
     useOwnPermissionsForConsultations: !!agent.useOwnPermissionsForConsultations,
     canDispatchCode: !!agent.canDispatchCode,
+    ...(agent.dispatchPreferences ? { dispatchPreferences: agent.dispatchPreferences } : {}),
     canSearchWeb: !!agent.canSearchWeb,
     canUseGitHub: !!agent.canUseGitHub,
     githubRepos: agent.githubRepos ?? [],
@@ -303,6 +306,24 @@ export function withAgentDefaultChoice(catalog: HostCatalog, draft: AgentDraft, 
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null)
 
+// A person can edit the fields in any order. The Host returns them in schema order after saving.
+function dispatchValues({ dispatchPreferences: prefs }: AgentDraft) {
+  const profile = prefs?.profile
+  return [
+    prefs?.mode ?? 'smart',
+    prefs?.worktree,
+    prefs?.returnScope ?? 'summary-and-evidence',
+    profile?.harnessId,
+    profile?.modelId,
+    profile?.effort,
+    profile?.permission,
+  ]
+}
+
+function sameField(field: keyof AgentDraft, a: AgentDraft, b: AgentDraft) {
+  return field === 'dispatchPreferences' ? same(dispatchValues(a), dispatchValues(b)) : same(a[field], b[field])
+}
+
 /** Only what changed, with `null` for what was cleared, against the revision the form was opened on. */
 export function patchOf(base: AgentDraft, next: AgentDraft): Omit<CustomAgentPatch, 'requestId' | 'baseRevision'> {
   const patch: Omit<CustomAgentPatch, 'requestId' | 'baseRevision'> = {}
@@ -314,6 +335,7 @@ export function patchOf(base: AgentDraft, next: AgentDraft): Omit<CustomAgentPat
   if (!!base.useOwnPermissionsForConsultations !== !!next.useOwnPermissionsForConsultations)
     patch.useOwnPermissionsForConsultations = !!next.useOwnPermissionsForConsultations
   if (!!base.canDispatchCode !== !!next.canDispatchCode) patch.canDispatchCode = !!next.canDispatchCode
+  if (!sameField('dispatchPreferences', base, next)) patch.dispatchPreferences = next.dispatchPreferences ?? null
   if (!!base.canSearchWeb !== !!next.canSearchWeb) patch.canSearchWeb = !!next.canSearchWeb
   if (!!base.canUseGitHub !== !!next.canUseGitHub) patch.canUseGitHub = !!next.canUseGitHub
   if (!same(base.githubRepos ?? [], next.githubRepos ?? [])) patch.githubRepos = next.githubRepos ?? []
@@ -339,6 +361,7 @@ const DRAFT_FIELDS = [
   'consultation',
   'useOwnPermissionsForConsultations',
   'canDispatchCode',
+  'dispatchPreferences',
   'canSearchWeb',
   'canUseGitHub',
   'githubRepos',
@@ -359,8 +382,8 @@ export function rebaseDraft(
   const result: Record<string, unknown> = { ...next }
   const conflicts: Array<keyof AgentDraft> = []
   for (const field of DRAFT_FIELDS) {
-    if (same(draft[field], previous[field])) continue
-    if (!same(previous[field], next[field]) && !same(draft[field], next[field])) conflicts.push(field)
+    if (sameField(field, draft, previous)) continue
+    if (!sameField(field, previous, next) && !sameField(field, draft, next)) conflicts.push(field)
     result[field] = draft[field]
   }
   for (const field of DRAFT_FIELDS) if (result[field] === undefined) delete result[field]

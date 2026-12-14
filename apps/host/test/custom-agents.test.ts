@@ -7,7 +7,14 @@ import { canonicalJson, sha256Hex } from '@latch-code/core/node-kit'
 import { AGENT_BRACKETS, AGENT_HUES, GENERAL_AGENT_ID, type CustomAgentCreate } from '@latch-code/protocol'
 import { writeLegacyAgents, type LegacyAgentsFile } from '@latch-code/testkit'
 import type { AuditLog } from '../src/audit.ts'
-import { avatarFor, CustomAgents, firstTurnBrief, privateInstructions, type AgentActor } from '../src/custom-agents.ts'
+import {
+  avatarFor,
+  CustomAgents,
+  dispatchPreferencesSchema,
+  firstTurnBrief,
+  privateInstructions,
+  type AgentActor,
+} from '../src/custom-agents.ts'
 
 type AuditEvent = Parameters<AuditLog['append']>[0]
 const roots: string[] = []
@@ -822,6 +829,45 @@ test('supports explicit capability grants at creation time with consultation con
   const beforeCount = store.list().length
   await expect(store.create({ ...definition(), canDispatchCode: true }, actor)).rejects.toThrow('audit disk full')
   expect(store.list()).toHaveLength(beforeCount)
+})
+
+test('dispatch defaults survive restarts and unrelated edits without granting dispatch or affecting schedules or exports', async () => {
+  const { store, open: reopen, audit } = await fixture()
+  const profile = {
+    harnessId: 'standard',
+    modelId: JSON.stringify(['service', 'private-model']),
+    effort: 'high',
+    permission: 'ask',
+  } as const
+  const dispatchPreferences = { mode: 'always', profile, worktree: false, returnScope: 'none' } as const
+  const created = (await store.create({ ...definition(), dispatchPreferences }, actor)).value
+  expect(created.canDispatchCode).toBeUndefined()
+  expect(created.dispatchPreferences).toEqual(dispatchPreferences)
+  const before = store.definitionHash(created.id)
+  const changed = { ...dispatchPreferences, mode: 'defaults' as const }
+  const input = { requestId: randomUUID(), baseRevision: created.revision, dispatchPreferences: changed }
+  const saved = await store.patch(created.id, input, actor)
+  expect(await store.patch(created.id, input, actor)).toEqual(saved)
+  expect(store.definitionHash(created.id)).toBe(before)
+  expect(store.exportFile(created.id, []).file.agent).not.toHaveProperty('dispatchPreferences')
+  expect(JSON.stringify(audit.append.mock.calls)).not.toContain('private-model')
+  await store.close()
+  const again = await reopen()
+  stores.push(again)
+  const renamed = await again.patch(created.id, { requestId: randomUUID(), baseRevision: saved.value.revision, name: '审阅' }, actor)
+  expect(renamed.value.dispatchPreferences).toEqual(changed)
+  const clear = { requestId: randomUUID(), baseRevision: renamed.value.revision, dispatchPreferences: null }
+  expect((await again.patch(created.id, clear, actor)).value.dispatchPreferences).toBeUndefined()
+})
+
+test('dispatch profiles accept opaque model IDs but reject invalid modes, wider permissions and arbitrary start config', () => {
+  const profile = { harnessId: 'standard', modelId: JSON.stringify(['p', 'm'.repeat(600)]), effort: 'high' }
+  const valid = { mode: 'smart', profile }
+  expect(dispatchPreferencesSchema.parse(valid)).toEqual(valid)
+  expect(dispatchPreferencesSchema.safeParse({ ...valid, mode: 'unknown' }).success).toBe(false)
+  for (const extra of [{ permission: 'never' }, { config: [] }, { modelId: 'm'.repeat(1025) }, { effort: 'e'.repeat(257) }]) {
+    expect(dispatchPreferencesSchema.safeParse({ ...valid, profile: { ...profile, ...extra } }).success).toBe(false)
+  }
 })
 
 test('personal skill edits persist per owner, participate in the run definition, and keep their text out of audit', async () => {

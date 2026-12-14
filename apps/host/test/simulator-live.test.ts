@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   SIMULATOR_INPUT_OWNERS,
   SIMULATOR_STREAM,
+  type AppSnapshot,
   type Automation,
   type AutomationDetail,
   type CustomAgent,
@@ -20,6 +21,7 @@ import {
 } from '@latch-code/protocol'
 import type { HarnessPlugin, ModelMessage, ToolDefinition } from '@latch-code/sdk'
 import { FAKE_ACP_AGENT, fakeIdbCompanion, fakeSimulatorLive, type TestDevice } from '@latch-code/testkit'
+import { initialSelection } from '../src/agent-dispatch.ts'
 import type { SimulatorStreamEvent, StreamSettings } from '../src/simulator-helper.ts'
 import { SimulatorLive, liveMessage, type LiveSource } from '../src/simulator-live.ts'
 import type { SimctlResult, SimctlRunner } from '../src/simulators.ts'
@@ -881,6 +883,69 @@ describe('agent input tools', () => {
 
   const tapped = /device_tap: ok: Tapped\./u
   const refusedTap = /device_tap: error: .*(全部数据|device-scope|sees all data)/u
+
+  it('withholds simulator input from immediate and queued members dispatched by a Personal Agent', async () => {
+    const { t, desktop, idb } = await agentHost()
+    const harnessId = 'device-agent'
+    const agent = await desktop.json<CustomAgent>('custom-agents', {
+      method: 'POST',
+      body: { requestId: randomUUID(), name: '验收统筹', harnessId, mode: 'agent', skills: [], canDispatchCode: true },
+    })
+    await desktop.json('team-presets', {
+      method: 'POST',
+      body: {
+        requestId: randomUUID(),
+        name: '设备验收',
+        splitWay: 'manual',
+        notesShared: false,
+        lead: { harnessId },
+        roles: [
+          { id: 'rol_ui0000000001', name: '开发', duty: '检查页面', harnessId },
+          { id: 'rol_qa0000000002', name: '测试', duty: '复核页面', harnessId, after: ['rol_ui0000000001'] },
+        ],
+      },
+    })
+    const args = {
+      presetId: '设备验收',
+      projectId: 'default',
+      goal: '检查页面',
+      returnScope: 'none',
+      tasks: ['开发', '测试'].map(role => ({ role, prompt: tapWithApproval })),
+    }
+    const { sessionId } = await desktop.confirmedJson<{ sessionId: string }>('tasks', {
+      body: {
+        requestId: randomUUID(),
+        customAgentId: agent.id,
+        prompt: `browser ${JSON.stringify([{ tool: 'start_team_preset', args }])}`,
+      },
+    })
+    const question = async () => (await desktop.json<TaskDetail>(`tasks/${sessionId}`)).questions?.[0]
+    await expect.poll(async () => (await question())?.dispatch, { timeout: 15_000 }).toBeDefined()
+    const review = (await question())!
+    await desktop.json(`tasks/${sessionId}/questions/${review.id}/answer`, {
+      method: 'POST',
+      body: {
+        requestId: randomUUID(),
+        answers: [{ questionId: 'dispatch', optionIds: ['confirm'] }],
+        dispatch: initialSelection(review.dispatch!.tasks),
+      },
+    })
+
+    // Hold the first member at its own approval so the second must start via the dependency queue.
+    const members = async () => (await desktop.json<AppSnapshot>('snapshot')).teams?.[0]?.members
+    for (const index of [0, 1]) {
+      await expect.poll(async () => (await members())?.[index]?.sessionId, { timeout: 15_000 }).toBeTypeOf('string')
+      const team = (await members())!
+      if (index === 0) expect(team[1]).toMatchObject({ state: 'queued', after: [team[0]!.itemId] })
+      const id = team[index]!.sessionId!
+      const approval = await waitingApproval(desktop, id)
+      await desktop.json(`approvals/${approval}`, { body: { decision: 'allow' } })
+      const done = await settled(desktop, id)
+      expect(done.messages.findLast(message => message.role === 'assistant')?.text).toMatch(refusedTap)
+    }
+    expect(idb.events).toEqual([])
+    expect((await audit(t)).filter(record => record.action === 'simulator.call')).toEqual([])
+  }, 60_000)
 
   it.each(['narrow choice', 'narrow words', 'full words'])('decides the turn’s grant by who answers its question: %s', async change => {
     const { t, desktop, idb } = await agentHost()

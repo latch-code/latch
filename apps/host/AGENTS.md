@@ -24,7 +24,7 @@
 - 变更分域串行；项目用读写锁，撤权并行。会话冻结目录，摘要复核成员与权限。
 - 确认只经 `PresenceService`，无设备签名批准；组件先核验[固定身份](../../docs/ARCHITECTURE.md#应用包与命令行)。
 - 终端、工作电脑限 `host.sock`、`run`、`all`；终端复核目录身份，环境用 `terminalEnvironment`。
-- 我的 Agent：@ 投固定聊天，搜索核设备与本人已结算轮。派发、互询、查项目核本人本轮 view/run/all，查询仅普通 Code 摘要。家验身份可重建，`latch-home` 删。Standard 默认 startConfig，写档/输入核 scope；定时核等级，仅等权迁移。组队绑人、轮、项目。
+- 我的 Agent：@ 投固定聊天，搜索核设备与本人已结算轮。派发、互询、查项目核本人本轮 view/run/all；派发复核，查普通 Code 摘要。家验身份可重建，`latch-home` 删。Standard 默认 startConfig，写档/输入核 scope；定时核等级，仅等权迁移。组队绑人、轮、项目。
 - 改绑核设备、请求 ID 和体哈希；互询忙闲仅供参考。
 - 旁问核选区/原设备/all，无工具。固定聊引用标外部。
 - 本机 MCP [提示](../../docs/MCP.md#提示)先审计并存来源再转发；远程拒绝。

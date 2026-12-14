@@ -136,6 +136,8 @@ import {
 } from './conversation-references.ts'
 import { PromptQueues, queueUploads, type QueueActor } from './prompt-queues.ts'
 import { Questions } from './questions.ts'
+import { buildDispatchProfiles } from './dispatch-profiles.ts'
+import { checkSelection, DispatchConfirmations, initialSelection, staleDispatch } from './agent-dispatch.ts'
 import { createPlanPlugin } from './plugins/tools/plan/index.ts'
 import { createQuestionsPlugin } from './plugins/tools/questions/index.ts'
 import { forkSeed, relaySeed } from './forks.ts'
@@ -202,6 +204,10 @@ import {
   type HostStateEvent,
   type HostView,
   type ModelCapabilities,
+  type DispatchPreferences,
+  type DispatchProfile,
+  type DispatchTask,
+  type DispatchSelection,
   type ModelRef,
   type PermissionLevel,
   type PluginInfo,
@@ -553,7 +559,7 @@ import {
   type WorkProposalRecord,
 } from './work-items.ts'
 import { WorkThreadStore } from './work-threads.ts'
-import { TeamStore, derivedUuid, type TeamRecord } from './teams.ts'
+import { TeamStore, derivedUuid, modePickOf, type TeamRecord } from './teams.ts'
 import { TeamPresetStore } from './team-presets.ts'
 import {
   prepareTeamSpecialists,
@@ -3021,6 +3027,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       setAside: reason => log(`电脑记录无法读取（${reason}），已移到一边，睡眠记录从空开始。`),
     })
     startupCleanup.push(() => computer.close())
+    const dispatchConfirmations = new DispatchConfirmations()
     const questions = await Questions.open({ dataDir, changed: id => refresh(id), detail: id => hub!.detail(id), log })
     startupCleanup.push(() => questions.close())
     registry.register(createQuestionsPlugin(questions), { managed: 'core', revision: executionBuildRevision('user-questions') })
@@ -4995,8 +5002,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         // The members' replies are other agents' words: the lead's context holds outside content from this turn on.
         async send(caller, sessionId, input, automatic) {
           const prompt = queuedPromptSchema.parse(input)
-          if (!automatic) {
-            await sendPrompt(caller, sessionId, prompt, false, true)
+          if (!automatic || automatic === 'agent') {
+            await sendPrompt(caller, sessionId, prompt, false, true, automatic === 'agent' ? { narrower: true } : {})
             return
           }
           const owner = sessionOwner(sessionId)
@@ -7243,8 +7250,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           ? chosen.folders.map(({ id, path }) => ({ id, path }))
           : [{ id: 'default', path: chosen.folders[0].path }]
       },
-      start: (caller, { requestId, prompt, fileRefs, target, privateFrom, title, withoutDeviceGrant }, res) =>
-        startSession(
+      start: (caller, { requestId, prompt, fileRefs, target, privateFrom, title, withoutDeviceGrant, execution }, res) => {
+        if (execution?.edits) recheck(caller, 'approve:standard')
+        return startSession(
           caller,
           {
             requestId,
@@ -7254,6 +7262,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             ...(target.projectId ? { workspaceId: target.projectId } : {}),
             ...(target.mode ? { mode: target.mode } : {}),
             ...(target.model ? { model: target.model } : {}),
+            ...(execution?.config ? { config: execution.config } : {}),
+            ...(execution?.ownModel ? { ownModel: true as const } : {}),
             ...(target.worktree ? { worktree: true as const } : {}),
             ...(privateFrom ? { privateFrom } : {}),
             ...(title ? { title } : {}),
@@ -7262,7 +7272,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             outsideStart: true as const,
           },
           res,
-        ),
+        )
+      },
       async send(caller, id, { requestId, prompt, fileRefs, withoutDeviceGrant }) {
         // The handed-over material is not the person's words: in any session that can propose (an Agent's, 通用's, or a
         // Code session with the board's tools), what that context proposes from now on is external, as a thread's delivery.
@@ -10661,7 +10672,44 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       })
     }
 
-    async function callCodeDispatch(sessionId: string, runId: string, tool: string, args: unknown, signal: AbortSignal): Promise<string> {
+    function dispatchProfiles(caller: DeviceCaller, projectId?: string, selected?: readonly DispatchProfile[]) {
+      const agents = new Map(config.settings().agents.map(agent => [agent.id, agent]))
+      return buildDispatchProfiles({
+        harnesses: hub!
+          .drivers()
+          .filter(
+            h =>
+              (!selected || selected.some(profile => profile.harnessId === h.id))
+              && hub!.trustOf(h.id)?.kind !== 'plugin'
+              && (!agents.has(h.id) || agents.get(h.id)?.confirmedCommand !== undefined),
+          ),
+        providers: usableProviders().map(providerSummary),
+        defaultHarnessId: defaultHarnessId(),
+        scopes: caller.device.scopes,
+        ...(selected ? { selected } : {}),
+        defaultModel(h) {
+          if (agents.get(h.id)?.accountDirectory !== undefined || CURSOR_ACCOUNT_ID.test(h.id)) return undefined
+          return projectDefaultModel(projectId, h.id) ?? (h.capabilities.models.owner === 'latch' ? defaultModelRef() : undefined)
+        },
+      })
+    }
+
+    async function dispatchProject(id: string) {
+      if (id === 'default') return { id, name: START_DIRECTORY, worktreeSupported: false }
+      const record = savedProject(id)
+      if (!record || (await projectState(record)).failure)
+        throw new AppError(400, 'workspace-unavailable', '找不到所选项目，或它暂不可用。')
+      return { id, name: redactKnownSecrets(record.name), worktreeSupported: await projectWorktreeSupported(id) }
+    }
+
+    async function callCodeDispatch(
+      sessionId: string,
+      runId: string,
+      tool: string,
+      args: unknown,
+      signal: AbortSignal,
+      waitForUser?: (() => () => void) | undefined,
+    ): Promise<string> {
       const authorize = () => {
         signal.throwIfAborted()
         const active = consultationTurns.forCodeRun(sessionId, runId, tool)
@@ -10688,14 +10736,13 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             worktreeSupported,
           })
         }
-        const harnesses = hub!
-          .drivers()
-          .filter(driver => driver.status === 'ready')
-          .map(driver => ({
-            id: driver.id,
-            label: driver.capabilities.display.label,
-            default: driver.id === preferredHarness,
-          }))
+        const forHarness = isRecord(args) && typeof args.modelsFor === 'string' ? args.modelsFor : undefined
+        const harnesses = dispatchProfiles(caller).catalog.harnesses.map(driver => ({
+          id: driver.id,
+          label: driver.label,
+          default: driver.id === (customAgents.record(owner).dispatchPreferences?.profile?.harnessId ?? preferredHarness),
+          ...(driver.id === forHarness ? { models: driver.models.slice(0, 50).map(({ id, label }) => ({ id, label })) } : {}),
+        }))
         authorize()
         return JSON.stringify({ projects, harnesses })
       }
@@ -10729,17 +10776,184 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         authorize()
         return JSON.stringify({ presets })
       }
+      const agent = customAgents.record(owner)
+      const preferences: DispatchPreferences = agent.dispatchPreferences ?? { mode: 'smart' }
+      const review = async (tasks: DispatchTask[], projects: string[], extraCheck?: (person: DeviceCaller) => void) => {
+        // Continuing a session has no editable launch profile. Do not build or send the model catalogue.
+        const continuation = tasks[0]!.continuation
+        const projectIds = continuation ? [] : [...new Set(projects)]
+        const offers = new Map(projectIds.map(id => [id, dispatchProfiles(caller, id)]))
+        const offered = offers.get(projects[0]!)?.catalog ?? { harnesses: [], defaultHarnessId: preferredHarness }
+        const catalog =
+          projectIds.length <= 1
+            ? offered
+            : {
+                ...offered,
+                // A default and its thinking levels can differ across projects. Explicit models carry their own levels.
+                harnesses: offered.harnesses.map(({ defaultModelLabel: _label, efforts: _levels, ...option }) => option),
+              }
+        const plan = { tasks, catalog, canRemember: tasks.length === 1 && !tasks[0]!.team && !tasks[0]!.continuation }
+        if (!plan.catalog.harnesses.length && !tasks[0]?.continuation)
+          throw new AppError(409, 'dispatch-unavailable', '没有可派发的 Harness，请检查运行状态和模型服务。')
+        const snapshotKey = () =>
+          sha256Hex(
+            canonicalJson([
+              projects.map(id => (id === 'default' ? workspaceRoot : (savedProject(id) ?? null))),
+              caller.device.scopes,
+              devices.prFollowEpoch(caller.device.id) ?? null,
+              agent.id,
+              defaultModelRef() ?? null,
+              config.settings().agents.map(item => [item.id, item.confirmedCommand ?? null]),
+            ]),
+          )
+        const identity = snapshotKey()
+        let revision = agent.revision
+        const current = (person = caller) => {
+          authorize()
+          extraCheck?.(person)
+          if (customAgents.record(owner).revision !== revision || identity !== snapshotKey()) throw staleDispatch()
+        }
+        const validate = (selection: DispatchSelection, person: DeviceCaller, revalidate = true) => {
+          current(person)
+          agentAccess(person)
+          agentAccess(person, true)
+          checkSelection(plan, selection)
+          const selected = selection.tasks.flatMap(task => task.roles.map(role => role.profile))
+          const live = revalidate ? new Map(projectIds.map(id => [id, dispatchProfiles(caller, id, selected)])) : offers
+          for (const [index, task] of selection.tasks.entries()) {
+            if (tasks[index]!.continuation) continue
+            const id = projects[index]!
+            const issued = offers.get(id)!
+            const fresh = live.get(id)!
+            for (const { profile } of task.roles) {
+              if (profile.permission === 'rule') {
+                recheck(caller, 'approve:standard')
+                recheck(person, 'approve:standard')
+              }
+              if (projectIds.length > 1 && profile.effort && !profile.modelId)
+                throw new AppError(400, 'dispatch-selection-invalid', '跨项目派发时请先选择模型，再选择思考强度。')
+              const submitted = issued.resolve(profile)
+              if (revalidate && canonicalJson(submitted) !== canonicalJson(fresh.resolve(profile))) throw staleDispatch()
+            }
+          }
+        }
+        const initial = initialSelection(tasks)
+        let valid = true
+        try {
+          validate(initial, caller, false)
+        } catch (error) {
+          if (
+            continuation
+            || !(error instanceof AppError)
+            || !['dispatch-profile-unavailable', 'dispatch-selection-invalid', 'scope-required'].includes(error.code)
+          )
+            throw error
+          valid = false
+        }
+        const decision = dispatchConfirmations.review(
+          JSON.stringify([caller.device.id, owner]),
+          preferences,
+          tasks,
+          identity,
+          valid,
+          preferredHarness,
+        )
+        if (!decision.ask) return { selection: initial, offers, check: current }
+        const resume = waitForUser?.()
+        const answer = await questions.reviewDispatch(sessionId, signal, { plan, validate }).finally(() => resume?.())
+        const selection = answer.selection
+        if (!selection) return undefined
+        await checkDelegationTurn(sessionId, runId, requestId, codeDispatchDenied)
+        validate(selection, answer.caller)
+        const first = selection.tasks[0]!
+        if (selection.remember) {
+          const saved = await customAgents.patch(
+            owner,
+            {
+              requestId: answer.requestId,
+              baseRevision: revision,
+              dispatchPreferences: {
+                mode: preferences.mode,
+                profile: first.roles[0]!.profile,
+                worktree: first.worktree,
+                returnScope: first.returnScope,
+              },
+            },
+            agentAccess(answer.caller, true),
+          )
+          revision = saved.value.revision
+          refresh()
+        }
+        const check = () => {
+          current(answer.caller)
+          agentAccess(answer.caller)
+          agentAccess(answer.caller, true)
+          if (selection.tasks.some(t => t.roles.some(r => r.profile.permission === 'rule'))) {
+            recheck(caller, 'approve:standard')
+            recheck(answer.caller, 'approve:standard')
+          }
+        }
+        check()
+        decision.remember(first)
+        return { selection, offers, check }
+      }
+      const cancelled = JSON.stringify({ status: 'cancelled', note: 'The person cancelled the dispatch. Do not retry it.' })
       if (tool === CONTINUE_CODE_SESSION) {
         const parsed = continueCodeSessionInput.parse(args)
         if (!handoffs.wasDispatchedByAgent(owner, parsed.sessionId))
           throw new AppError(403, 'agent-code-dispatch-denied', '只能追问这位 Agent 之前派出的代码会话。')
-        const targetSummary = await hub!.summary(parsed.sessionId).catch(() => undefined)
-        if (!targetSummary || targetSummary.archived || hub!.sessionRecord(parsed.sessionId)?.archived)
+        const target = await hub!.detail(parsed.sessionId).then(
+          ({ summary, permission }) => ({ summary, permission }),
+          () => undefined,
+        )
+        if (!target || target.summary.archived || hub!.sessionRecord(parsed.sessionId)?.archived)
           throw new AppError(404, 'task-not-found', '找不到该代码会话，或它已归档。')
+        const { summary: targetSummary, permission } = target
+        if (permission?.drift || targetSummary.permissionDrift) throw new AppError(409, 'permission-drift', '会话权限已变化')
         if (ACTIVE_STATUSES.has(targetSummary.status) || teams.openOf(parsed.sessionId).length > 0)
           throw new AppError(409, 'task-running', '该代码会话仍在运行或等待团队交回，请等它结束后再追问。')
-        const active = authorize()
-        const slot = active.takeSlot()
+        // A person may have relaxed the target's permissions after dispatch. A follow-up uses its current mode.
+        const mode = permission?.expectedMode
+        const info = mode ? permission?.modeTiers?.[mode] : undefined
+        const tier = info?.tier ?? (mode && permission?.modeTiers ? 'never' : undefined)
+        const scopes = tier ? modeScopes(tier) : []
+        const slot = authorize().takeSlot()
+        const projectId = targetSummary.workspaceId ?? 'default'
+        const approved = await review(
+          [
+            {
+              id: 'follow',
+              continuation: true,
+              ...(scopes.length
+                ? { continuationWarning: redactKnownSecrets(info?.line || '原会话权限未归类，执行操作时可能不会询问。') }
+                : {}),
+              project: redactKnownSecrets(targetSummary.title || '原代码会话'),
+              goal: redactKnownSecrets([parsed.requirements, ...(parsed.decisions ?? [])].join('\n')),
+              worktree: false,
+              worktreeSupported: false,
+              returnScope: parsed.returnScope ?? preferences.returnScope ?? 'summary-and-evidence',
+              roles: [{ id: 'worker', name: '执行', profile: { harnessId: targetSummary.harnessId } }],
+            },
+          ],
+          [projectId],
+          person => {
+            for (const scope of scopes) {
+              recheck(caller, scope)
+              recheck(person, scope)
+            }
+          },
+        )
+        if (!approved) return cancelled
+        const current = await hub!.summary(parsed.sessionId)
+        if (
+          current.archived
+          || current.permissionDrift
+          || current.updatedAt !== targetSummary.updatedAt
+          || ACTIVE_STATUSES.has(current.status)
+          || teams.openOf(parsed.sessionId).length
+        )
+          throw staleDispatch()
+        approved.check()
         const handoffRequestId = sha256Hex(JSON.stringify(['agent-code-continue', sessionId, runId, slot]))
         const { value: handoff } = await consultationTurns.prompt(undefined, () =>
           handoffs.create(
@@ -10751,10 +10965,10 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
               materials: [],
               requirements: parsed.requirements,
               decisions: parsed.decisions ?? [],
-              returnScope: parsed.returnScope ?? 'summary-and-evidence',
+              returnScope: approved.selection.tasks[0]!.returnScope,
             },
             undefined,
-            { withoutDeviceGrant: true, agentId: owner },
+            { withoutDeviceGrant: true, agentId: owner, authorize: approved.check },
           ),
         )
         return JSON.stringify({
@@ -10775,11 +10989,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         if (byName.length > 1) throw new AppError(409, 'team-preset-ambiguous', '有多个同名团队编制，请传入具体的 presetId。')
         const preset = byName[0]
         if (!preset) throw new AppError(404, 'team-preset-not-found', '找不到这套团队编制。')
-        if (parsed.projectId !== 'default') {
-          const record = savedProject(parsed.projectId)
-          if (!record || (await projectState(record)).failure)
-            throw new AppError(400, 'workspace-unavailable', '找不到所选项目，或它暂不可用。')
-        }
+        const acceptance = parsed.acceptance ?? preset.acceptance
         const taskOverrides = new Map<string, { prompt?: string; skipped?: boolean }>()
         for (const item of parsed.tasks ?? []) {
           const key = item.role.replace(/^@+/u, '').trim()
@@ -10790,72 +11000,79 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         }
         const activeRoles = preset.roles.filter(role => !taskOverrides.get(role.id)?.skipped)
         if (!activeRoles.length) throw new AppError(400, 'invalid-input', '至少需要保留一个未轮空的角色。')
-        const usableRoleHarness = (id: string | undefined): id is string => {
-          if (!id || !hub!.has(id) || hub!.trustOf(id)?.kind === 'plugin') return false
-          if (config.settings().agents.some(agent => agent.id === id && agent.confirmedCommand === undefined)) return false
-          const info = hub!.info(id)
-          return Boolean(info && info.status === 'ready' && info.modes.includes('agent'))
-        }
-        const chosenLeadHarnessId =
-          [parsed.leadHarnessId, preset.lead?.harnessId, preferredHarness].find(usableRoleHarness)
-          ?? hub!.drivers().find(driver => usableRoleHarness(driver.id))?.id
-        if (!chosenLeadHarnessId) throw new AppError(409, 'harness-unavailable', '当前没有可用于带队的 Harness。')
+        const profiles = dispatchProfiles(caller, parsed.projectId)
+        const lead = parsed.leadHarnessId ?? preset.lead?.harnessId ?? preferredHarness
+        const project = await dispatchProject(parsed.projectId)
+        const linkedAgents = customAgents.list().filter(item => !item.workComputer)
+        const linked = activeRoles.map(role => linkedAgents.find(a => a.id === role.customAgentId))
+        const slot = authorize().takeSlot()
+        const approved = await review(
+          [
+            {
+              id: 'team',
+              project: project.name,
+              goal: redactKnownSecrets([parsed.goal, acceptance].filter(Boolean).join('\n')),
+              team: redactKnownSecrets(preset.name),
+              worktreeSupported: project.worktreeSupported,
+              worktree: project.worktreeSupported,
+              returnScope: parsed.returnScope ?? preferences.returnScope ?? 'summary-and-evidence',
+              roles: [
+                { id: 'lead', name: '带队', profile: preset.lead ? profiles.fromPreset(preset.lead, lead) : { harnessId: lead } },
+                ...activeRoles.map((role, index) => ({
+                  id: role.id,
+                  name: redactKnownSecrets(role.name),
+                  goal: redactKnownSecrets(taskOverrides.get(role.id)?.prompt ?? parsed.goal),
+                  profile: profiles.fromPreset(role, role.harnessId || linked[index]?.harnessId || lead),
+                  after: (role.after ?? []).flatMap(id =>
+                    activeRoles.filter(other => other.id === id).map(other => redactKnownSecrets(other.name)),
+                  ),
+                })),
+              ],
+            },
+          ],
+          [parsed.projectId],
+          () => {
+            if (
+              teamPresets.list().find(item => item.id === preset.id)?.revision !== preset.revision
+              || linked.some(item => item && customAgents.find(item.id)?.revision !== item.revision)
+            )
+              throw staleDispatch()
+          },
+        )
+        if (!approved) return cancelled
+        const chosen = approved.selection.tasks[0]!
+        const leadProfile = chosen.roles[0]!.profile
+        const chosenLeadHarnessId = leadProfile.harnessId
+        const approvedProfiles = approved.offers.get(parsed.projectId)!
+        const { model: leadModel, ...execution } = approvedProfiles.resolve(leadProfile, preset.lead)
         const activeIndexById = new Map(activeRoles.map((role, index) => [role.id, index]))
-        const memberTasks = activeRoles.map(role => {
-          const linked = role.customAgentId
-            ? customAgents.list().find(agent => agent.id === role.customAgentId && !agent.workComputer)
-            : undefined
-          const roleHarnessId = [role.harnessId, linked?.harnessId, chosenLeadHarnessId, preferredHarness].find(usableRoleHarness)
-          if (!roleHarnessId) throw new AppError(409, 'harness-unavailable', `角色「${role.name}」没有可用的 Harness。`)
-          const harnessInfo = hub!.info(roleHarnessId)!
-          const configChoices: Array<{ configId: string; value: string }> = []
-          const options = harnessInfo.catalogue?.options ?? []
-          if (role.thinking) {
-            const opt = options.find(item => item.category === 'thought_level' || item.id === 'thinking' || item.id === 'reasoning_effort')
-            const val = opt?.options.find(choice => choice.value.toLowerCase() === role.thinking)?.value
-            if (opt && val) configChoices.push({ configId: opt.id, value: val })
-          }
-          if (role.speed) {
-            const opt = options.find(item => item.id === 'fast' || item.id === 'speed')
-            const wanted = role.speed === 'fast' ? ['true', 'fast', 'on', '1'] : ['false', 'standard', 'normal', 'off', '0']
-            const val = opt?.options.find(choice => wanted.includes(choice.value.toLowerCase()))?.value
-            if (opt && val) configChoices.push({ configId: opt.id, value: val })
-          }
-          if (role.permissionTier === 'plan') {
-            if (roleHarnessId === STANDARD) configChoices.push({ configId: MODE_CONFIG_ID, value: 'plan' })
-            else {
-              const modeOpt = options.find(item => item.category === 'mode')
-              const planVal = modeOpt?.options.find(choice => choice.value === 'plan')?.value
-              if (modeOpt && planVal) configChoices.push({ configId: modeOpt.id, value: planVal })
-            }
-          } else if (role.permissionTier === 'rule' && roleHarnessId === STANDARD && caller.device.scopes.includes('approve:standard')) {
-            configChoices.push({ configId: MODE_CONFIG_ID, value: 'auto-edit' })
-          }
-          const overridePrompt = taskOverrides.get(role.id)?.prompt
-          const basePrompt = overridePrompt ?? parsed.goal
+        const memberTasks = activeRoles.map((role, index) => {
+          const selected = chosen.roles[index + 1]!
+          const resolved = approvedProfiles.resolve(selected.profile, role)
+          const helper = linked[index]
+          const basePrompt = selected.goal ?? taskOverrides.get(role.id)?.prompt ?? parsed.goal
           const linkedInstructions =
-            linked?.instructions && !looksSecret(linked.instructions) && redactKnownSecrets(linked.instructions) === linked.instructions
-              ? `角色绑定的工作指令（${linked.name}）：\n${linked.instructions}\n\n`
+            helper?.instructions && !looksSecret(helper.instructions) && redactKnownSecrets(helper.instructions) === helper.instructions
+              ? `角色绑定的工作指令（${helper.name}）：\n${helper.instructions}\n\n`
               : ''
           const promptText = `${linkedInstructions}${basePrompt}`.slice(0, TEAM_LIMITS.promptChars)
-          const firstLine = (overridePrompt ?? role.duty ?? parsed.goal).split(/\r?\n/u)[0]?.trim() || role.name
+          const firstLine = basePrompt.split(/\r?\n/u)[0]?.trim() || role.name
           const title = `${role.name}：${firstLine}`.slice(0, TEAM_LIMITS.titleChars)
           const after = (role.after ?? []).map(depId => activeIndexById.get(depId)).filter((idx): idx is number => idx !== undefined)
           return {
             name: role.name,
             roleId: role.id,
-            ...(role.duty || linked?.description ? { roleDuty: (role.duty ?? linked?.description)!.slice(0, 2000) } : {}),
+            ...(role.duty || helper?.description ? { roleDuty: (role.duty ?? helper?.description)!.slice(0, 2000) } : {}),
             title,
             prompt: promptText,
-            harnessId: roleHarnessId,
-            ...(configChoices.length ? { config: configChoices } : {}),
+            harnessId: selected.profile.harnessId,
+            ...resolved,
             ...(role.owns?.length ? { owns: role.owns } : {}),
             ...(after.length ? { after } : {}),
           }
         })
-        const useWorktree = parsed.projectId !== 'default' && (await projectWorktreeSupported(parsed.projectId))
-        const active = authorize()
-        const slot = active.takeSlot()
+        const useWorktree = chosen.worktree
+        approved.check()
         const handoffRequestId = sha256Hex(JSON.stringify(['agent-team-preset', sessionId, runId, slot]))
         startingPresetRequests.add(handoffRequestId)
         try {
@@ -10870,28 +11087,35 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                   kind: 'new-session',
                   projectId: parsed.projectId,
                   harnessId: chosenLeadHarnessId,
+                  ...(leadModel ? { model: leadModel } : {}),
                   mode: 'agent',
                   ...(useWorktree ? { worktree: true as const } : {}),
                 },
                 materials: [],
                 requirements: leadRequirements,
-                decisions: parsed.acceptance ? [`验收要求：${parsed.acceptance}`] : [],
-                returnScope: parsed.returnScope ?? 'summary-and-evidence',
+                decisions: acceptance ? (`验收要求：${acceptance}`.match(/[\s\S]{1,500}/gu) ?? []) : [],
+                returnScope: chosen.returnScope,
               },
               undefined,
-              { withoutDeviceGrant: true, agentId: owner },
+              {
+                withoutDeviceGrant: true,
+                agentId: owner,
+                authorize: approved.check,
+                execution: { ...execution, ...(leadProfile.permission === 'rule' ? { edits: true as const } : {}) },
+              },
             ),
           )
           if (!handoff.targetSessionId) {
             throw new AppError(409, 'team-lead-unstarted', '带队代码会话未能启动，团队没有建立。')
           }
+          approved.check()
           const teamRequestId = derivedUuid(['agent-team-preset-start', sessionId, runId, slot])
           const startedTeam = await consultationTurns.prompt(undefined, () =>
             teamRoutes.startForLead(caller, handoff.targetSessionId!, {
               requestId: teamRequestId,
               presetId: preset.id,
               goal: parsed.goal,
-              ...(parsed.acceptance ? { acceptance: parsed.acceptance } : {}),
+              ...(acceptance ? { acceptance } : {}),
               ...(preset.notesShared !== undefined ? { notesShared: preset.notesShared } : {}),
               ...(preset.maxRunning ? { maxRunning: preset.maxRunning } : {}),
               tasks: memberTasks,
@@ -10915,51 +11139,106 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           agentCodeReturns.poke()
         }
       }
-      const parsed = startCodeSessionInput.parse(args)
-      if (parsed.projectId !== 'default') {
-        const record = savedProject(parsed.projectId)
-        if (!record || (await projectState(record)).failure)
-          throw new AppError(400, 'workspace-unavailable', '找不到所选项目，或它暂不可用。')
-      }
-      const useWorktree = parsed.worktree ?? (parsed.projectId !== 'default' && (await projectWorktreeSupported(parsed.projectId)))
-      const chosenHarnessId = parsed.harnessId ?? preferredHarness
-      const active = authorize()
-      const slot = active.takeSlot()
-      const handoffRequestId = sha256Hex(JSON.stringify(['agent-code-dispatch', sessionId, runId, slot]))
-      const { value: handoff } = await consultationTurns.prompt(undefined, () =>
-        handoffs.create(
-          caller,
-          {
-            requestId: handoffRequestId,
-            sourceSessionId: sessionId,
-            target: {
-              kind: 'new-session',
-              projectId: parsed.projectId,
-              harnessId: chosenHarnessId,
-              mode: 'agent',
-              ...(useWorktree ? { worktree: true as const } : {}),
-            },
-            materials: [],
-            requirements: parsed.requirements,
-            decisions: parsed.decisions ?? [],
-            returnScope: parsed.returnScope ?? 'summary-and-evidence',
-          },
-          undefined,
-          { withoutDeviceGrant: true, agentId: owner },
-        ),
-      )
-      return JSON.stringify({
-        handoffId: handoff.id,
-        status: handoff.status,
-        targetSessionId: handoff.targetSessionId ?? null,
-        projectId: parsed.projectId,
-        harnessId: chosenHarnessId,
-        worktree: useWorktree,
-        note:
-          handoff.returnScope === 'none'
-            ? 'This delegated Code session is linked in the chat so the person can inspect its worktree, diff and terminal. With returnScope none, no result comes back here.'
-            : 'This delegated Code session is linked in the chat so the person can inspect its worktree, diff and terminal. When it ends, its result comes back to this chat by itself; do not ask the person to hand it back.',
+      const { additionalTasks = [], ...first } = startCodeSessionInput.parse(args)
+      const inputs = [first, ...additionalTasks]
+      const projects = await Promise.all(inputs.map(input => dispatchProject(input.projectId)))
+      const tasks: DispatchTask[] = inputs.map((input, index) => {
+        const project = projects[index]!
+        if (input.worktree && !project.worktreeSupported)
+          throw new AppError(400, 'worktree-project', '该项目不支持所请求的独立工作树，未派发。')
+        const saved = preferences.profile
+        if (input.modelId && (looksSecret(input.modelId) || redactKnownSecrets(input.modelId) !== input.modelId))
+          throw new AppError(400, 'dispatch-selection-invalid', '推荐的模型标识不合法。')
+        const preferred =
+          input.harnessId && input.harnessId !== saved?.harnessId
+            ? { harnessId: input.harnessId }
+            : (saved ?? { harnessId: preferredHarness })
+        const profile: DispatchProfile =
+          input.modelId && input.modelId !== preferred.modelId
+            ? {
+                harnessId: preferred.harnessId,
+                modelId: input.modelId,
+                ...(preferred.permission ? { permission: preferred.permission } : {}),
+              }
+            : preferred
+        return {
+          id: `code-${index}`,
+          project: project.name,
+          goal: redactKnownSecrets([input.requirements, ...(input.decisions ?? [])].join('\n')),
+          worktreeSupported: project.worktreeSupported,
+          worktree: project.worktreeSupported && (input.worktree ?? preferences.worktree ?? true),
+          returnScope: input.returnScope ?? preferences.returnScope ?? 'summary-and-evidence',
+          roles: [{ id: 'worker', name: '执行', profile }],
+        }
       })
+      const slot = authorize().takeSlot(tasks.length)
+      const approved = await review(
+        tasks,
+        projects.map(p => p.id),
+      )
+      if (!approved) return cancelled
+      const launches = approved.selection.tasks.map((task, index) => {
+        const profile = task.roles[0]!.profile
+        const { model, ...execution } = approved.offers.get(inputs[index]!.projectId)!.resolve(profile)
+        return { profile, task, model, execution }
+      })
+      const results = []
+      for (const [i, input] of inputs.entries()) {
+        try {
+          const { task, profile, model, execution } = launches[i]!
+          approved.check()
+          const handoffRequestId = sha256Hex(JSON.stringify(['agent-code-dispatch', sessionId, runId, slot + i]))
+          const { value: handoff } = await consultationTurns.prompt(undefined, () =>
+            handoffs.create(
+              caller,
+              {
+                requestId: handoffRequestId,
+                sourceSessionId: sessionId,
+                target: {
+                  kind: 'new-session',
+                  projectId: input.projectId,
+                  harnessId: profile.harnessId,
+                  mode: 'agent',
+                  ...(model ? { model } : {}),
+                  ...(task.worktree ? { worktree: true as const } : {}),
+                },
+                materials: [],
+                requirements: input.requirements,
+                decisions: input.decisions ?? [],
+                returnScope: task.returnScope,
+              },
+              undefined,
+              {
+                withoutDeviceGrant: true,
+                agentId: owner,
+                authorize: approved.check,
+                execution: { ...execution, ...(profile.permission === 'rule' ? { edits: true as const } : {}) },
+              },
+            ),
+          )
+          results.push({
+            handoffId: handoff.id,
+            status: handoff.status,
+            targetSessionId: handoff.targetSessionId ?? null,
+            projectId: input.projectId,
+            harnessId: profile.harnessId,
+            worktree: task.worktree,
+            note:
+              handoff.returnScope === 'none'
+                ? 'This delegated Code session is linked in the chat so the person can inspect its worktree, diff and terminal. With returnScope none, no result comes back here.'
+                : 'This delegated Code session is linked in the chat so the person can inspect its worktree, diff and terminal. When it ends, its result comes back to this chat by itself; do not ask the person to hand it back.',
+          })
+        } catch (error) {
+          if (!results.length || signal.aborted) throw error
+          // A later start may have reached its driver. Never replay the successful prefix as one batch.
+          return JSON.stringify({
+            tasks: results,
+            incompleteFrom: i + 1,
+            note: 'Check the remaining handoff receipts in this chat. Do not retry the batch.',
+          })
+        }
+      }
+      return JSON.stringify(results.length === 1 ? results[0] : { tasks: results })
     }
 
     async function builtinMcpTools({
@@ -11123,7 +11402,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             ...tool,
             kind: tool.name === LIST_CODE_PROJECTS || tool.name === LIST_TEAM_PRESETS ? 'read' : 'other',
             requiresApproval: false,
-            execute: async (args, context) => ({ text: await callCodeDispatch(sessionId, runId, tool.name, args, context.signal) }),
+            execute: async (args, context) => ({
+              text: await callCodeDispatch(sessionId, runId, tool.name, args, context.signal, context.waitForUser),
+            }),
           })
         }
       }
@@ -16390,6 +16671,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         }
         const checkStart = () => {
           authorizeMention?.()
+          // A queued team member can reach its first prompt after the initiating device lost its editing grant.
+          if (teamMember || outsideStart) {
+            const modePick = modePickOf(input.config, harness)
+            if (modePick && harness.permission?.modeTiers?.[modePick]?.tier === 'rule') recheck(caller, 'approve:standard')
+          }
           recheck(caller, 'run')
           if (codeContext !== undefined) authorizeCodeContext(caller, input.customAgentId)
           if (input.worktree && input.worktree !== true && input.worktree.from === 'pr') {
@@ -17404,6 +17690,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           () => {
             if (!simulatorDeviceAllowed(caller.device.id)) removeSimulatorRun(sessionId)
           },
+          caller,
         ),
       )
       return true
@@ -19387,6 +19674,13 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         )
         recheck(caller, 'admin')
         json(res, { harnesses: reports.map(read => read()) } satisfies ExtensionsResponse)
+        return true
+      }
+      if (path === '/link/api/agent-dispatch/options' && method === 'GET') {
+        requireScope(caller, 'view')
+        agentAccess(caller)
+        agentAccess(caller, true)
+        json(res, dispatchProfiles(caller).catalog)
         return true
       }
       // What a Harness offers, read before a session: the same gate as starting one, since it starts the same program.

@@ -182,6 +182,7 @@ const COPY = defineCopy(
     pending: '等待确认上一条提交…',
     noInput: '这个会话不再接收输入',
     answer: '输入你自己的回答',
+    dispatchHint: '请在上方卡片确认或取消派发',
     steerOrQueue: '补充或排队一条消息',
     writeNow: '可以先写，本轮结束后发送…',
     messageTopic: (name: string) => `给${name}发消息…`,
@@ -230,6 +231,7 @@ const COPY = defineCopy(
     pending: 'Waiting for the previous submission…',
     noInput: 'This session no longer accepts input',
     answer: 'Type your own answer',
+    dispatchHint: 'Confirm or cancel dispatch on the card above',
     steerOrQueue: 'Add or queue a message',
     writeNow: 'Draft now and send when this turn ends…',
     messageTopic: (name: string) => `Message ${name}…`,
@@ -2424,7 +2426,9 @@ export function useSessionController({
       : gate.kind === 'stopped'
         ? COPY.noInput
         : askedQuestion && gate.kind === 'open'
-          ? COPY.answer
+          ? askedQuestion.dispatch
+            ? COPY.dispatchHint
+            : COPY.answer
           : selectedId === null
             ? startWords
             : active

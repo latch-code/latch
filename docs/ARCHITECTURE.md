@@ -234,7 +234,7 @@ Latch 的安全边界是「谁能让 Host 做什么」，不是对执行代码�
 - **查自己的聊天。** 人在「我的 Agent」或「通用」的固定聊天里直接发起回合时，内置 Agent 模式和带工具网关的外部 Harness 可用 `search_own_chat` 搜索本聊天。Host 按字面关键词或起止时间（含起、不含止）筛选最近 512 行中已结算回合的用户和助手正文，返回最近 8 条的摘录、会话 ID 与消息 ID；不填条件可查看近期消息。Standard 和 ACP 随首条与后续消息保存 Host 核过的发起来源，搜索只读人直接发起的轮次。超窗、超长正文、命中过多，或旧轮次缺少来源、按时间查找时缺少时间，结果标为不全。工具、推理、委托、导入、带会话引用的轮次与账号切换时携带的旧会话前缀不进入结果。执行与返回前复核原设备的 `view`、`run`、全部数据范围、固定聊天和当前回合。记录搜索审计，历史按引用资料处理。
 - **查看项目会话。** 本机个人 Agent 或「通用」的固定聊天在本人直接发起的 Agent 模式回合可调用 `list_project_sessions`。指定已保存项目的 ID 或确切名称，未指定、找不到或有重名时返回候选项目供人选择。工具查询普通 Code 会话的标题、状态、看板分组和更新时间，返回可定位的会话 ID。私有或从私有来源派生的会话、导入、个人聊天、插件和定时会话不进入结果。查询支持等人处理、运行中、最近更新、全部，以及明确的起始时间和标题关键词。每次最多返回 12 项，并区分当前可见数量、更多匹配和列表覆盖不全。更新时刻只表示会话有过变化。
 - 查询只用 Harness 的摘要，不启动命令、不取目标会话正文或 Git 分支。Host 在交给模型前再次核对人、设备权限、来源聊天和执行回合。设备须有查看、运行及完整数据范围。定时、其他 Agent 代问和子任务不能借用这次授权。查询会标记本轮读过外部资料；审计不写入搜索词、标题或正文。网页及手机的会话入口按当前快照再次核对项目、会话和权限。
-- **派出代码会话、团队编制与追问。** 人为 Agent 或「通用」打开 `canDispatchCode` 后，与人唯一聊天的一轮（非无人值守、非外部提及）在内置 Harness 与 ACP 工具网关均提供 `list_code_projects`、`start_code_session`、`list_team_presets`、`start_team_preset` 与 `continue_code_session`，经 `Handoffs` 在选定项目上启动 `Code` 会话、按已保存的 `TeamPreset` 派生带队会话与多角色独立工作树团队，或向同一 Agent 此前派出的已空闲代码会话发送后续追问指令；每轮合计至多 3 次派出/追问，继承 `privateFrom` 且不带模拟器输入授权，关闭开关立即停发。不指定 `harnessId` 时用这台电脑新建 Code 会话的默认 Harness（`defaultHarnessId`；团队编制角色优先用该角色或关联助手绑定的已确认 Harness），不随聊天的 Harness。`continue_code_session` 仅允许操作该 Agent 自己此前派出、未移除且当前没有运行中回合或未结束团队的目标会话（否则 403 / 409）。
+- **派出代码会话、团队编制与追问。** 人为 Agent 或「通用」打开 `canDispatchCode` 后，与人唯一聊天的一轮（非无人值守、非外部提及）在内置 Harness 与 ACP 工具网关均提供 `list_code_projects`、`start_code_session`、`list_team_presets`、`start_team_preset` 与 `continue_code_session`，经 `Handoffs` 在选定项目上启动 `Code` 会话、按已保存的 `TeamPreset` 派生带队会话与多角色独立工作树团队，或向同一 Agent 此前派出的已空闲代码会话发送后续追问指令；每轮合计至多 3 次派出/追问，继承 `privateFrom` 且不带模拟器输入授权，关闭开关立即停发。团队记录的 `agentDispatched` 标明由个人 Agent 派出的团队，立即或排队启动成员及交回带队会话时均不传递模拟器输入授权。单个任务未指定 Harness 时，优先用 Agent 的派发偏好，否则用这台电脑新建 Code 会话的默认 Harness（`defaultHarnessId`；团队编制角色优先用该角色或关联助手绑定的已确认 Harness），不随聊天的 Harness。`continue_code_session` 仅允许操作该 Agent 自己此前派出、未移除且当前没有运行中回合或未结束团队的目标会话（否则 403 / 409）。
 - **代码会话与编制团队的结果自己回来。** `start_code_session`、`start_team_preset` 与 `continue_code_session` 开出的交接在 Host 记 `agentId` 与当次 `startRequestId`，客户端只见 `autoReturn` 与交回后的 `agentDelivery`（`waiting`、`carry`、`sent`、`carried` 或 `dropped`，`carry` 与 `dropped` 带记下的 `reason`：`stale`、`hourly-limit`、`unattended`、`refused`、`gone`，以及 `since`）。按团队编制派出的带队会话在其团队尚未结束交回（`teams.openOf` 非空）期间暂不触发交回，等全部成员交回并由带队会话完成核对汇总后再按当次 `startRequestId` 之后的回复生成交回。目标会话结束（完成、失败、取消、中断）时 `AgentCodeReturns` 写交回：结局、最后一条回复（经 `redactKnownSecrets`，至多 12000 字），`summary-and-evidence` 再加 Host 自己知道的分支、改动文件与行数和绑定的 PR，不取会话自己的说法。先写交回的审计（`by: 'host'`），每条交接只写一次，经 `handoffs.json` 的日志，重启不丢不重；人先按了「交回结果」时 Host 不再写，人交回的结果同样送给 Agent。送达（`delivery`：`pending` → `sending` → `sent`，或 `carry` → `carried`，或 `dropped`）是派出它的聊天里一轮没人按下的无人值守轮：开头固定一句说明这是它派出的代码会话交回的结果、不是人的指令，结果用围栏包住，会话标外部内容（`markOutsideContent` 与 `outsideContent`）；这一轮在任何人的轮次之外发出，不能派代码、派编制、追问会话、问别的 Agent 或做只有人亲手发的一轮才能做的事；审批按 `approvalTtlHours` 到期取消（`UnattendedRuns`）。先写送达的审计（`via: 'turn'`），只在聊天空闲、无排队时发，请求 ID 由交接决定，结果未知时先读聊天记录再决定是否重发。无人值守上限（与定时同一检查）、设备或权限模式不允许，这个聊天一小时内已有 12 轮，或 24 小时仍没空时不发：结果留在卡片上，人在这个聊天发下一条时随那一轮带上一次（`via: 'person'`，每轮至多 4 条，每条至多 4000 字）。Agent 或聊天已删、聊天换了、Agent 在别的电脑上时什么也不送，也不报错。
 - **代码会话的 PR 消息也回到派出它的 Agent。** 人对 `start_code_session` 开出的 Code 会话（普通 Code 会话，不是 Agent 自己的会话）开启 PR 跟进后，`followBatch` 每记下一次新反馈（新评论或新失败的检查），只要那个 Agent 在这台电脑上且 GitHub 开着，Host 就把它交给派出它的聊天，与交回的结果同一条路（`AgentCodeReturns`、同一个每小时 12 轮、空闲检查与 `carry`）。这一轮开头固定一句说明这是 GitHub 上关于它派出的代码会话 PR 的消息、不是人的指令；接着是 Host 读到的事实（会话标题、PR 编号与地址、状态、新评论与新失败检查的数目，开着自动续办时另有一行是否已自动继续）；失败检查的名字（至多 15 个，各 200 字）与最新的至多 8 条评论（作者、类别，各 850 字，去控制字符、经 `redactKnownSecrets`）放在一个围栏里。没发出去时随人的下一轮带上的只有事实与检查名，从不带评论（每轮与交回的结果合计至多 4 条）。每条交接至多一条未发的消息，新的反馈并入（数目相加）；正在发送时来的反馈等它有了结论再发或并入。消息存在 `handoffs.json` 该交接的 `prNews`，请求 ID 由交接与反馈时刻决定，重启不丢不重；先写这次送达的审计（`via: 'turn'` 或 `'person'`，只有 ID、数目与 PR 地址的哈希）。Agent 关了 GitHub、被删、聊天换了、去了别的电脑，跟进关闭、授权失效或换了 PR 时，未送出的消息静默丢弃，发送前再查一次；PR 合并或关闭的那一次读取也随跟进结束而不再送。跟进记录先写、消息后写，两次写之间崩溃只会丢这一次消息，不会重复。
 - **联网搜索与网页读取。** 「设置 › 模型服务」可配置联网搜索服务（预设 Tavily、Brave Search、Exa 或自建 SearXNG，密钥存 0600 `web-search.json` 并绑定源与路径，自建地址经 `provider.confirm-origin` 本机确认）。人为 Agent 或「通用」打开 `canSearchWeb` 后，提供 `web_search`（R0）与只读 `web_fetch`。人在个人聊天中直接发起的一轮按该授权读取公开网页（R0）；其他来源的 Standard 读取仍为 R2，外部 Harness 的工具网关拒绝代读。搜索词、网页地址与每跳重定向在出站前检查可识别的凭据；公网连接检查拒绝本机、内网与元数据地址，人机验证交由用户处理，返回内容标外部不可信并在当轮标记 `outsideContent`（使后续记忆提议归为资料）。关闭联网或变更 Agent 的工作电脑后，尚未交给 Agent 的旧联网结果作废。升级来的「通用」和别的 Agent 一样不改 Harness（409 `agent-harness-fixed`）；旧页面发来的改 Harness 请求因此被拒，旧聊天照旧是它的聊天。
@@ -1182,6 +1182,7 @@ Host 约每 40ms 合并一次变化，把选中会话的状态推送给订阅它
 | `POST /approvals/:id` | 拒绝 `view`；允许 R1 `approve:standard`；允许 R2 `approve:elevated`；允许 L3 询问 `run` | 见「审批与取消」 |
 | `POST /tasks/:id/config`、`GET /tasks/:id/config-requests/:requestId`、`POST …/check` | 修改与核对 `run`（Latch 内置放宽档位另要该档代答的批准权限）；查询为原设备的 `view` | 见「会话配置修改回执」 |
 | `PUT /tasks/:id/queue`、`GET`/`PATCH`/`DELETE …/queue/:itemId`、`POST …/send`、`POST …/steer` | `run`，读编辑内容还需 `view` | 见「排队输入」 |
+| `GET /agent-dispatch/options` | `view`、`run`、`all` | 当前可用的派发配置 |
 | `POST /tasks/:id/questions/:questionId/answer` | `run` | 见「Agent 提问」 |
 | `POST /search` | `view` | 见「会话搜索与批处理」 |
 | `GET /prompts`；`PUT`/`DELETE /prompts/:id` | 读 `view`；写 `admin` | 见「提示模板」 |
@@ -1390,6 +1391,16 @@ Host 用所选 Standard Agent 的模型、名称和工作指令单独回答。�
 - 原生连接排队的项在正文窗口失效后保留为暂停项，不自动绑定新窗口。
 
 ## Agent 提问
+
+### 派发确认
+
+只有 Host 在处理已授权的 `start_code_session`、`start_team_preset` 和 `continue_code_session` 时能附加 `AgentQuestion.dispatch`。普通 `ask_user` 不接受这个字段。Agent 可在 `list_code_projects` 指定 `modelsFor` 获取某个 Harness 最多 50 项模型标识，用 `modelId` 推荐给人；该推荐不能提升权限。多项任务须在一次工具调用中以 `additionalTasks` 一起提出，合计最多三项；已经分开发出的调用各自核对。团队同时展示带队与成员，按角色 ID 对齐。追问不重建会话，也不发送可选模型目录。Host 核对原会话当前的权限档位，能直接执行改动时每次询问，并复查发起和答复设备的审批范围。权限漂移时拒绝追问。
+
+`GET /agent-dispatch/options` 服务于个人设置，要求 `view`、`run`、完整数据范围。派发时按实际项目和已确认的 Harness 提供选项。模型、思考强度与权限由 Host 映射成启动值，不接受任意配置键。单个任务可保存 Agent 偏好；保存偏好不授予派发能力，导出不携带偏好。每次确认模式也询问追问；智能确认仅在同一 Host 运行期、同一发起设备和 Agent、项目与配置一致时复用上次确认。多项任务、团队、允许常规编辑、选择失效时都要确认。
+
+回答沿用提问路由，`confirm` 同时提交 `dispatch`，`cancel` 不带配置。Host 在回答、写入与启动阶段复核授权，按所选项目重新解析，常规编辑同时要求原设备与答题设备的 `approve:standard`。回答回执只确认 Host 接受了决定，启动结果以交接记录为准。批量启动按顺序执行，已启动的任务不会因后续失败回滚。会话交接的待执行记录只保留 Host 解析的启动参数，公共交接接口不接收这些参数。未回答的计划仅在内存，重启后不自动重做。
+
+### 普通提问
 
 内置 `user-questions:ask_user` 是 Host 明确列出的 R0 工具；第三方同名工具仍为 R2。
 

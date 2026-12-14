@@ -163,6 +163,7 @@ test('runs autoTeam and first-return verification round on an ACP Personal Agent
 test('closes the Personal Agent loop with list_team_presets, start_team_preset, and continue_code_session while enforcing ownership', async () => {
   const { user, projectId } = await setup()
   await registerFakeAcp(user, 'acp-worker')
+  await registerFakeAcp(user, 'acp-implementer')
   const agent = await createDispatchAgent(user, 'acp-worker')
 
   const { preset } = await user.json<{ preset: TeamPreset }>('team-presets', {
@@ -206,6 +207,35 @@ test('closes the Personal Agent loop with list_team_presets, start_team_preset, 
     },
   })
 
+  // The team is still only a proposal. Change one member's Harness without changing the lead or the other member.
+  const pending = async () => (await user.json<TaskDetail>(`tasks/${chat.sessionId}`)).questions?.[0]
+  await expect.poll(async () => (await pending())?.dispatch, { timeout: 20_000 }).toBeDefined()
+  const question = (await pending())!
+  const review = question.dispatch!
+  expect(question.state).toBe('pending')
+  expect(review.tasks).toHaveLength(1)
+  expect(review.tasks[0]!.roles.map(role => role.profile.harnessId)).toEqual(['acp-worker', 'acp-worker', 'acp-worker'])
+  expect((await user.json<HandoffList>(`handoffs?sessionId=${encodeURIComponent(chat.sessionId)}`)).handoffs).toHaveLength(0)
+  const tasks = review.tasks.map(({ id, worktree, returnScope, roles }) => ({
+    id,
+    worktree,
+    returnScope,
+    roles: roles.map(({ id, profile, goal }, index) => ({
+      id,
+      profile: index === 2 ? { harnessId: 'acp-implementer' } : profile,
+      ...(goal ? { goal } : {}),
+    })),
+  }))
+  const answer = {
+    requestId: randomUUID(),
+    answers: [{ questionId: 'dispatch', optionIds: ['confirm'] }],
+    dispatch: { tasks },
+  }
+  expect(await user.json(`tasks/${chat.sessionId}/questions/${question.id}/answer`, { method: 'POST', body: answer })).toMatchObject({
+    answered: true,
+    requestId: answer.requestId,
+  })
+
   // Wait for the Personal Agent's dispatch turn to settle first so we can verify its tool output cleanly.
   await expect.poll(async () => (await user.json<TaskDetail>(`tasks/${chat.sessionId}`)).summary.status, { timeout: 20_000 }).toBe('idle')
   const afterDispatch = await user.json<TaskDetail>(`tasks/${chat.sessionId}`)
@@ -236,6 +266,10 @@ test('closes the Personal Agent loop with list_team_presets, start_team_preset, 
     notesShared: true,
   })
   expect(launchedTeam?.members).toHaveLength(2)
+  expect(launchedTeam?.members.map(member => member.harnessId)).toEqual(['acp-worker', 'acp-implementer'])
+  for (const member of launchedTeam!.members) {
+    expect(snapAfterTeam.tasks.find(task => task.id === member.sessionId)?.harnessId).toBe(member.harnessId)
+  }
 
   // Now send a follow-up instruction to the settled dispatched Code session via continue_code_session.
   await expect.poll(async () => (await user.json<TaskDetail>(`tasks/${chat.sessionId}`)).summary.status, { timeout: 20_000 }).toBe('idle')

@@ -2238,3 +2238,105 @@ button.vitals-item {
   align-items: center;
   gap: var(--sp-4);
 }
+
+/* A task stays a single selection and undo step alongside the person's own prose. */
+.dispatch-draft-widget {
+  display: inline-block;
+  width: calc(100% - 2px);
+  vertical-align: top;
+  padding-block: var(--sp-2);
+  cursor: default;
+}
+.dispatch-draft-card,
+.dispatch-message-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--sp-4);
+  white-space: normal;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.dispatch-draft-card {
+  padding: var(--sp-8) var(--sp-12) var(--sp-12);
+  border-radius: var(--r-12);
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--sunken) 60%, var(--raised));
+}
+.dispatch-message-card {
+  padding-block: var(--sp-4);
+}
+.dispatch-draft-header,
+.dispatch-destination,
+.dispatch-destination > span,
+.dispatch-draft-actions {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: var(--sp-6);
+}
+.dispatch-draft-header {
+  justify-content: space-between;
+}
+.dispatch-destination {
+  flex-wrap: wrap;
+  gap: var(--sp-2) var(--sp-16);
+  overflow-wrap: anywhere;
+  color: var(--ink-2);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption-para);
+}
+.dispatch-destination > span {
+  gap: var(--sp-4);
+  font-weight: 500;
+}
+.dispatch-destination bdi {
+  min-width: 0;
+  white-space: pre-wrap;
+}
+.dispatch-destination svg,
+.dispatch-draft-actions {
+  flex-shrink: 0;
+}
+.dispatch-draft-actions {
+  gap: var(--sp-2);
+  margin-inline-end: calc(-1 * var(--sp-6));
+  color: var(--muted);
+}
+.cm-content[aria-disabled='true'] .dispatch-draft-actions {
+  display: none;
+}
+.dispatch-draft-goal {
+  font-size: var(--fs-heading);
+  line-height: var(--lh-heading);
+  font-weight: 500;
+  white-space: pre-wrap;
+}
+.dispatch-draft-criteria {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr);
+  align-items: baseline;
+  gap: var(--sp-6);
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption-para);
+}
+.dispatch-draft-criteria > svg {
+  align-self: start;
+  margin-top: var(--sp-2);
+}
+.dispatch-draft-criteria > span:last-child {
+  font-size: var(--fs-ui);
+  line-height: var(--lh-ui);
+  white-space: pre-wrap;
+  color: var(--ink-2);
+}
+.dispatch-source {
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption-para);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.dispatch-source summary {
+  cursor: pointer;
+}

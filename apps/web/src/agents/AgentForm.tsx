@@ -26,6 +26,7 @@ import { isolationBrief, supportsDelegation } from './helpers.ts'
 import { writeFor, type AgentWrites, type WriteState } from './useAgentWrites.ts'
 import { PersonalSkills, personalSkillProblem, type SkillChatSource } from './PersonalSkills.tsx'
 import { AgentDefaults } from './AgentDefaults.tsx'
+import { DispatchPreferencesSetting, dispatchPreferenceProblem, useDispatchOptions } from './DispatchPreferencesSetting.tsx'
 import { GitHubSetting } from './GitHubSetting.tsx'
 import { BudgetControl, useModelSpend } from '../settings/ModelSpend.tsx'
 
@@ -44,8 +45,7 @@ const COPY = defineCopy(
     receiveExternal: '这个 Harness 无法保证只回复文字。开启后，它可以接收委托，以你的电脑账户运行并使用聊天中允许的工具。',
     dispatchCode: '允许派出代码会话',
     dispatchCodeBrief: '每轮最多 3 个',
-    dispatchCodeDetail:
-      '你直接发消息时，它可以在已保存的项目中开启独立工作树代码会话、按团队编制派发多角色协作或追问已派出会话，并在聊天和主页附上入口。每轮最多派出 3 个。',
+    dispatchCodeDetail: '你直接发消息时，它可以新建代码会话、按团队编制分工或追问已派出的会话。每轮最多派出 3 个。',
     dispatchCodeUnavailable: '当前运行方式不支持派出代码会话。',
     webSearch: '允许使用 Latch 联网搜索与读取网页',
     webSearchBrief: '搜索词发往搜索服务',
@@ -114,7 +114,7 @@ const COPY = defineCopy(
     dispatchCode: 'Allow dispatching code sessions',
     dispatchCodeBrief: 'Up to 3 per turn',
     dispatchCodeDetail:
-      'When you message this Agent directly, it can start isolated worktree Code sessions, dispatch saved Team Presets, or send follow-ups to sessions it started (up to 3 per turn).',
+      'When you message this Agent directly, it can start Code sessions, dispatch saved Team Presets, or send follow-ups to sessions it started (up to 3 per turn).',
     dispatchCodeUnavailable: 'The current mode or Harness does not support dispatching code tasks.',
     webSearch: 'Allow Latch web search and page reading',
     webSearchBrief: 'Terms go to the search service',
@@ -174,6 +174,7 @@ function ConsultationSetting({
   supported = true,
   external = false,
   canDispatchCode,
+  dispatchSettings,
   canSearchWeb,
   disabled,
   onChange,
@@ -185,6 +186,7 @@ function ConsultationSetting({
   supported?: boolean
   external?: boolean
   canDispatchCode: boolean
+  dispatchSettings: ReactNode
   canSearchWeb: boolean
   disabled: boolean
   onChange(scope: ConsultationScope): void
@@ -205,6 +207,7 @@ function ConsultationSetting({
           onCheckedChange={onCodeDispatchChange}
         />
       )}
+      {dispatchSettings}
       {(supported || scope !== 'off') && (
         <div>
           <SwitchRow
@@ -502,10 +505,23 @@ export function AgentForm({
   }, [revision])
   const harness = catalog.harnesses.find(item => item.id === draft.harnessId)
   const canInitiateConsultation = supportsDelegation(draft.mode, draft.harnessId, harness?.skills)
-  // The Harness is fixed, so one that cannot run now does not hold back a new name or instructions.
-  const problem = draft.name.trim() ? personalSkillProblem(draft.ownSkills ?? []) : COPY.nameRequired
+  const showDispatch = !!(
+    catalog.features?.agentMentions
+    && !agent.workComputer
+    && canInitiateConsultation
+    && draft.canDispatchCode
+    && access.scopes.has('run')
+    && access.scopes.has('view')
+  )
+  const dispatchOptions = useDispatchOptions(showDispatch, access)
   const normalized = normalizedDraft(catalog, draft)
-  const changes = patchOf(draftOf(agent), normalized)
+  const changes = patchOf(base, normalized)
+  // An unavailable dispatch profile must not prevent an unrelated edit or switching dispatch off.
+  const dispatchProblem =
+    showDispatch && (changes.canDispatchCode || changes.dispatchPreferences)
+      ? dispatchPreferenceProblem(dispatchOptions.catalog, draft.dispatchPreferences)
+      : undefined
+  const problem = draft.name.trim() ? (personalSkillProblem(draft.ownSkills ?? []) ?? dispatchProblem) : COPY.nameRequired
   const changed = Object.keys(changes).length > 0
   const key = `agent:${agent.id}`
   const state = writeFor(writes.state, key)
@@ -611,8 +627,20 @@ export function AgentForm({
                 scope={draft.consultation ?? 'off'}
                 external={externalHarness}
                 canDispatchCode={!!draft.canDispatchCode}
+                dispatchSettings={
+                  showDispatch && (
+                    <DispatchPreferencesSetting
+                      value={draft.dispatchPreferences}
+                      options={dispatchOptions}
+                      disabled={locked}
+                      onChange={dispatchPreferences => update({ dispatchPreferences })}
+                    />
+                  )
+                }
                 canSearchWeb={!!draft.canSearchWeb}
-                onCodeDispatchChange={value => update({ canDispatchCode: value })}
+                onCodeDispatchChange={value =>
+                  update({ canDispatchCode: value, ...(!value ? { dispatchPreferences: base.dispatchPreferences } : {}) })
+                }
                 onSearchWebChange={value => update({ canSearchWeb: value })}
                 {...(onManageProviders ? { onManageSearch: onManageProviders } : {})}
                 disabled={locked}

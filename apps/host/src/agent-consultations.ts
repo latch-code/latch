@@ -62,29 +62,54 @@ export const CONSULT_TOOLS = [
   },
 ] as const
 
+const codeFields = {
+  projectId: { type: 'string', maxLength: 64 },
+  requirements: { type: 'string', maxLength: 8000 },
+  decisions: { type: 'array', items: { type: 'string', maxLength: 1000 }, maxItems: 8 },
+  harnessId: { type: 'string', maxLength: 64 },
+  modelId: {
+    type: 'string',
+    maxLength: 1024,
+    description:
+      'Optional recommendation. Only an exact ID from list_code_projects(modelsFor). A different model requires human confirmation.',
+  },
+  worktree: { type: 'boolean' },
+  returnScope: { type: 'string', enum: ['none', 'summary', 'summary-and-evidence'] },
+} as const
+
 export const CODE_DISPATCH_TOOLS = [
   {
     name: LIST_CODE_PROJECTS,
     description:
       dispatchRule
       + `Use only to prepare a Code dispatch. Lists saved projects, Git worktree support and coding Harnesses. For read-only project names or existing Code session summaries, use ${PROJECT_SESSIONS_TOOL_NAME} instead. Do not retry a denied call in this turn.`,
-    parameters: { type: 'object', properties: {}, additionalProperties: false },
+    parameters: {
+      type: 'object',
+      properties: {
+        modelsFor: {
+          type: 'string',
+          maxLength: 64,
+          description: 'Only when needed, include up to 50 available model IDs for this Harness.',
+        },
+      },
+      additionalProperties: false,
+    },
     title: '查看代码项目',
   },
   {
     name: START_CODE_SESSION,
     description:
       dispatchRule
-      + "Start an isolated Code session (in its own Git worktree when supported) to investigate a bug, run tests, or write code changes, and link it in this chat so the person can open its editor, diff, terminal, browser, or PR review. Without harnessId it runs on the default Harness for new Code sessions on this computer, not this chat's. When it ends, its result comes back to this chat by itself. Up to 3 code sessions may be started per user turn.",
+      + "Propose a Code session. For several independent tasks group them in one call using additionalTasks (up to 3 sessions total per user turn). Latch asks the person to review execution settings as needed. Never simulate confirmation, pick a permission level, or retry a cancelled dispatch. Omit harnessId to use the person's dispatch preference or the default Code harness. Results return here unless returnScope is none.",
     parameters: {
       type: 'object',
       properties: {
-        projectId: { type: 'string', maxLength: 64 },
-        requirements: { type: 'string', maxLength: 8000 },
-        decisions: { type: 'array', items: { type: 'string', maxLength: 1000 }, maxItems: 8 },
-        harnessId: { type: 'string', maxLength: 64 },
-        worktree: { type: 'boolean' },
-        returnScope: { type: 'string', enum: ['none', 'summary', 'summary-and-evidence'] },
+        ...codeFields,
+        additionalTasks: {
+          type: 'array',
+          maxItems: MAX_CODE_DISPATCHES_PER_TURN - 1,
+          items: { type: 'object', properties: codeFields, required: ['projectId', 'requirements'], additionalProperties: false },
+        },
       },
       required: ['projectId', 'requirements'],
       additionalProperties: false,
@@ -160,7 +185,7 @@ export const consultInput = z.strictObject({
 
 const plainLine = (value: string) => !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(value)
 
-export const startCodeSessionInput = z.strictObject({
+const codeTask = z.strictObject({
   projectId: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/u),
   requirements: z
     .string()
@@ -174,8 +199,16 @@ export const startCodeSessionInput = z.strictObject({
     .string()
     .regex(/^[a-zA-Z0-9_-]{1,64}$/u)
     .optional(),
+  modelId: z.string().trim().min(1).max(1024).refine(plainLine).optional(),
   worktree: z.boolean().optional(),
   returnScope: z.enum(['none', 'summary', 'summary-and-evidence']).optional(),
+})
+
+export const startCodeSessionInput = codeTask.extend({
+  additionalTasks: z
+    .array(codeTask)
+    .max(MAX_CODE_DISPATCHES_PER_TURN - 1)
+    .optional(),
 })
 
 export const startTeamPresetInput = z.strictObject({
@@ -340,10 +373,11 @@ export class ConsultationTurns {
       owner: person.owner,
       caller: person.caller,
       requestId: person.requestId,
-      takeSlot: () => {
-        if (person.codeDispatches >= MAX_CODE_DISPATCHES_PER_TURN)
+      takeSlot: (count = 1) => {
+        if (person.codeDispatches + count > MAX_CODE_DISPATCHES_PER_TURN)
           throw new AppError(429, 'agent-code-dispatch-limit', `每轮最多派出 ${MAX_CODE_DISPATCHES_PER_TURN} 个代码会话。`)
-        return ++person.codeDispatches
+        person.codeDispatches += count
+        return person.codeDispatches - count + 1
       },
     }
   }

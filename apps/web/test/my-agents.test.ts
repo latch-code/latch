@@ -137,6 +137,32 @@ describe('我的 Agent model', () => {
     expect(rebased.draft).toMatchObject({ description: 'remote edit', canSearchWeb: true, engineOptions: { mode: 'rule' } })
   })
 
+  it('keeps dispatch settings separate from the chat defaults and detects concurrent changes', () => {
+    const initial = draftOf(detail({ canDispatchCode: true, engineOptions: { mode: 'plan' } }))
+    const dispatchPreferences = {
+      mode: 'always',
+      profile: { harnessId: 'codex', modelId: JSON.stringify(['native']), effort: 'high', permission: 'ask' },
+      worktree: false,
+      returnScope: 'none',
+    } as const
+    const edited = { ...initial, dispatchPreferences }
+    expect(patchOf(initial, normalizedDraft(catalog(), edited))).toEqual({ dispatchPreferences })
+    const saved = draftOf(detail({ canDispatchCode: true, engineOptions: { mode: 'plan' }, dispatchPreferences }))
+    expect(patchOf(saved, edited)).toEqual({})
+    const { profile, ...other } = dispatchPreferences
+    const fieldsInEditOrder = { ...initial, dispatchPreferences: { ...other, profile } }
+    expect(rebaseDraft(initial, saved, fieldsInEditOrder).conflicts).toEqual([])
+    expect(patchOf(saved, fieldsInEditOrder)).toEqual({})
+    expect(patchOf(saved, initial)).toEqual({ dispatchPreferences: null })
+    expect(patchOf(saved, { ...saved, canDispatchCode: false })).toEqual({ canDispatchCode: false })
+    expect(rebaseDraft(initial, { ...initial, description: 'updated' }, edited).draft.dispatchPreferences).toEqual(dispatchPreferences)
+    const unchanged = { ...initial, dispatchPreferences: { mode: 'smart' as const } }
+    expect(patchOf(initial, unchanged)).toEqual({})
+    expect(rebaseDraft(initial, unchanged, edited)).toEqual({ draft: edited, conflicts: [] })
+    const remote = { ...initial, dispatchPreferences: { mode: 'defaults' as const } }
+    expect(rebaseDraft(initial, remote, edited).conflicts).toEqual(['dispatchPreferences'])
+  })
+
   it('sends the GitHub switch and its repositories only when they change', () => {
     const baseAgent = {
       ...summary(),

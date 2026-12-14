@@ -105,6 +105,26 @@ const model = z.strictObject({
   effort: z.string().regex(MODEL_EFFORT).optional(),
 })
 const engineOptions = z.record(z.string().min(1).max(128), z.string().max(1024)).refine(value => Object.keys(value).length <= 8)
+const dispatchOption = (max: number) =>
+  z
+    .string()
+    .trim()
+    .min(1)
+    .max(max)
+    .refine(printable)
+    .refine(value => !looksSecret(value))
+export const dispatchProfileSchema = z.strictObject({
+  harnessId,
+  modelId: dispatchOption(1024).optional(),
+  effort: dispatchOption(256).optional(),
+  permission: z.enum(['ask', 'plan', 'rule']).optional(),
+})
+export const dispatchPreferencesSchema = z.strictObject({
+  mode: z.enum(['smart', 'always', 'defaults']),
+  profile: dispatchProfileSchema.optional(),
+  worktree: z.boolean().optional(),
+  returnScope: z.enum(['none', 'summary', 'summary-and-evidence']).optional(),
+})
 const instructions = z.string().max(32_000)
 const skills = z.array(skillId).max(64).refine(unique)
 const ownSkill = z
@@ -162,6 +182,7 @@ const config = z.strictObject({
   ownSkills: ownSkills.optional(),
   tools: tools.optional(),
   defaultProjectId: projectId.optional(),
+  dispatchPreferences: dispatchPreferencesSchema.optional(),
 })
 const face = { bracket: z.enum(AGENT_BRACKETS), eyes: z.enum(AGENT_EYES), hue: z.enum(AGENT_HUES) }
 /** What a client may choose: a face. A picture is named only by the Host, once it has decoded and stored it. */
@@ -207,6 +228,7 @@ const patchSchema = z.strictObject({
   ownSkills: ownSkills.optional(),
   tools: tools.nullable().optional(),
   defaultProjectId: projectId.nullable().optional(),
+  dispatchPreferences: dispatchPreferencesSchema.nullable().optional(),
   avatar: faceAvatar.optional(),
   notifications: notifications.nullable().optional(),
   ...consultationSettings,
@@ -218,6 +240,7 @@ const patchSchema = z.strictObject({
 })
 const generalPatchSchema = z.strictObject({
   ...consultationSettings,
+  dispatchPreferences: dispatchPreferencesSchema.nullable().optional(),
   harnessId: harnessId.nullable().optional(),
   model: model.nullable().optional(),
   engineOptions: engineOptions.nullable().optional(),
@@ -1153,7 +1176,12 @@ export class CustomAgents {
         updatedAt: at,
       })
       state.chats[id] = { state: 'empty' }
-      return { target: id, customAgentId: id, permission: standardAgentMode(parsed.harnessId, parsed.engineOptions) }
+      return {
+        target: id,
+        customAgentId: id,
+        permission: standardAgentMode(parsed.harnessId, parsed.engineOptions),
+        dispatchPermission: parsed.dispatchPreferences?.profile?.permission,
+      }
     }).then(result => ({ ...result, value: this.get(result.value) }))
   }
 
@@ -1186,6 +1214,7 @@ export class CustomAgents {
         canConsultLocalAgents: local,
         useOwnPermissionsForConsultations: ownPermissions,
         canDispatchCode: dispatchCode,
+        dispatchPreferences: preferences,
         canSearchWeb: searchWeb,
         canUseGitHub: useGitHub,
         githubRepos: nextRepos,
@@ -1218,6 +1247,7 @@ export class CustomAgents {
       assign(found, 'generalFactsOff', knows === undefined ? undefined : knows ? null : true)
       assign(found, 'model', nextModel)
       assign(found, 'engineOptions', nextOptions)
+      assign(found, 'dispatchPreferences', preferences)
       assign(found, 'tools', nextTools)
       assign(found, 'defaultProjectId', project)
       const moves =
@@ -1229,6 +1259,7 @@ export class CustomAgents {
         target: id,
         customAgentId: id,
         permission: standardAgentMode(found.harnessId, nextOptions),
+        dispatchPermission: preferences || dispatchCode ? found.dispatchPreferences?.profile?.permission : undefined,
         consultationChange: moves
           ? { outgoing: 'all', receiverChanged: true, codeDispatchOff: true, webSearchOff: true, githubOff: true }
           : consultation,
@@ -1975,6 +2006,7 @@ export class CustomAgents {
       customAgentId?: string
       via?: 'proposal' | 'undo' | 'own'
       permission?: BuiltinMode | undefined
+      dispatchPermission?: BuiltinMode | undefined
       consultationChange?: ConsultationChange
       /** A scope reduction that must be durable before this agent change becomes visible. */
       beforeCommit?: () => Promise<void>
@@ -1986,7 +2018,11 @@ export class CustomAgents {
     lowering = false,
   ): Promise<AgentMutation<string>> {
     let permission: BuiltinMode | undefined
-    const authorize = () => actor.authorize(permission)
+    let dispatchPermission: BuiltinMode | undefined
+    const authorize = () => {
+      actor.authorize(permission)
+      if (dispatchPermission && dispatchPermission !== permission) actor.authorize(dispatchPermission)
+    }
     authorize()
     const key = digest([actor.actor.deviceId, input.requestId]),
       payload = digest([operation, kind, subject, input])
@@ -2004,6 +2040,7 @@ export class CustomAgents {
           result = apply(state),
           after = digest([state.general ?? null, state.agents, state.memories, state.proposals])
         permission = result.permission
+        dispatchPermission = result.dispatchPermission
         authorize()
         let audited = true
         try {

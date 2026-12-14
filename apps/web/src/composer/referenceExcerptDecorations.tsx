@@ -1,4 +1,5 @@
 import { StateField, type Text, type Range } from '@codemirror/state'
+import { isolateHistory } from '@codemirror/commands'
 import { Decoration, EditorView, WidgetType } from '@codemirror/view'
 import { createRoot, type Root } from 'react-dom/client'
 import {
@@ -19,6 +20,8 @@ import { escapeSecurityText } from '@latch-code/protocol'
 import { currentLocale } from '../core/i18n.ts'
 import { referenceIcon } from '../fileReference.ts'
 import { readReferenceExcerpts, type Heading } from './referenceExcerpts.ts'
+import { dispatchDraft, type DispatchDraft } from './dispatchDraft.ts'
+import { DispatchDraftCard } from './DispatchDraftCard.tsx'
 
 const icons = {
   console: SquareTerminal,
@@ -62,11 +65,63 @@ class ReferenceHeading extends WidgetType {
   }
 }
 
+const cardRoots = new WeakMap<HTMLElement, Root>()
+
+class DispatchWidget extends WidgetType {
+  constructor(readonly draft: DispatchDraft) {
+    super()
+  }
+  override eq(other: DispatchWidget) {
+    return dispatchDraft(this.draft) === dispatchDraft(other.draft)
+  }
+  toDOM(view: EditorView) {
+    const host = document.createElement('span')
+    host.className = 'dispatch-draft-widget'
+    const root = createRoot(host)
+    cardRoots.set(host, root)
+    const replace = (insert: string) => {
+      if (view.state.readOnly || !view.contentDOM.contains(host)) return
+      // A neighbouring edit can move a retained widget. Resolve its current location before replacing it.
+      const start = view.posAtDOM(host)
+      const block = view.state.field(referenceExcerptField).dispatches.find(item => item.from === start)
+      if (!block || dispatchDraft(block.draft) !== dispatchDraft(this.draft)) return
+      let { from, to } = block
+      if (!insert) {
+        if (to < view.state.doc.length) to++
+        else if (from > 0) from--
+      }
+      view.dispatch({
+        changes: { from, to, insert },
+        selection: { anchor: from + insert.length },
+        annotations: isolateHistory.of('full'),
+        userEvent: 'input.complete',
+        scrollIntoView: true,
+      })
+      // The edit dialog can still own focus until the widget unmounts.
+      if (!insert) view.focus()
+      else
+        requestAnimationFrame(() => {
+          if (view.dom.isConnected && (document.activeElement === document.body || host.contains(document.activeElement))) view.focus()
+        })
+    }
+    root.render(<DispatchDraftCard draft={this.draft} replace={replace} />)
+    return host
+  }
+  override destroy(host: HTMLElement) {
+    const root = cardRoots.get(host)
+    cardRoots.delete(host)
+    if (root) queueMicrotask(() => root.unmount())
+  }
+}
+
 const conceal = Decoration.replace({})
 function excerptDecorations(doc: Text) {
   const ranges: Range<Decoration>[] = [],
     atoms: Range<Decoration>[] = []
-  const { excerpts, literal } = readReferenceExcerpts(doc)
+  const { excerpts, literal, dispatches } = readReferenceExcerpts(doc)
+  for (const { from, to, draft } of dispatches) {
+    atoms.push(Decoration.replace({ widget: new DispatchWidget(draft) }).range(from, to))
+  }
   for (const { firstLine: index, lastLine: end, format, title } of excerpts) {
     const line = doc.line(index)
     if (format === 'quoted') {
@@ -92,7 +147,14 @@ function excerptDecorations(doc: Text) {
     atoms.push(Decoration.replace({ widget: new ReferenceHeading(title) }).range(line.from, line.to))
     ranges.push(Decoration.line({ class: 'reference-excerpt-title', attributes: { 'data-source': title.kind } }).range(line.from))
   }
-  return { excerpts, literal, ranges: Decoration.set(ranges, true), atoms: Decoration.set(atoms, true), locale: currentLocale() }
+  return {
+    excerpts,
+    literal,
+    dispatches,
+    ranges: Decoration.set(ranges, true),
+    atoms: Decoration.set(atoms, true),
+    locale: currentLocale(),
+  }
 }
 
 export const referenceExcerptField = StateField.define({

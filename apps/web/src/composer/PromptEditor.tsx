@@ -210,7 +210,8 @@ function chipDecorations(state: EditorState): DecorationSet {
   const text = state.doc.toString()
   const { from, to } = state.selection.main
   const typing = state.field(typingToken)
-  const excerpts = [...state.field(terminalExcerptField).excerpts, ...state.field(referenceExcerptField).excerpts]
+  const { excerpts: references, dispatches } = state.field(referenceExcerptField)
+  const excerpts = [...state.field(terminalExcerptField).excerpts, ...references, ...dispatches]
   return Decoration.set(
     promptChips(text, catalogue, refs, state.field(referenceExcerptField).literal)
       .filter(chip => chip.end !== typing?.end || chip.start !== typing.start || chip.kind === 'quote' || chip.kind === 'conversation')
@@ -243,6 +244,7 @@ const keepChipBoundaries = EditorState.transactionFilter.of(transaction => {
   )
     return transaction
   const chips = transaction.startState.field(chipField)
+  const { dispatches } = transaction.startState.field(referenceExcerptField)
   const separators: ChangeSpec[] = []
   transaction.changes.iterChangedRanges((from, to, newFrom, newTo) => {
     let before = '',
@@ -264,6 +266,10 @@ const keepChipBoundaries = EditorState.transactionFilter.of(transaction => {
         else if (!quote && !/^[/／]/u.test(widget.token) && /\S/u.test(previous)) after = ' '
       }
     })
+    for (const block of dispatches) {
+      if (block.to === from && newFrom < transaction.newDoc.length && transaction.newDoc.lineAt(newFrom).to !== newFrom) before = '\n'
+      if (block.from === to && newTo > 0 && transaction.newDoc.lineAt(newTo).from !== newTo) after = '\n'
+    }
     if (before && after && newFrom === newTo) {
       separators.push({ from: newFrom, insert: before === ' ' ? after : before })
     } else {

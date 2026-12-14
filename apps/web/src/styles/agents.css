@@ -527,6 +527,13 @@ button.agent-memory-topic:hover {
 .agent-switch-card > * + * {
   border-top: 1px solid var(--line);
 }
+.agent-dispatch-settings {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--sp-10);
+  padding-block: var(--sp-12);
+}
 .agent-switch-card > .agent-github {
   padding-bottom: var(--sp-8);
 }

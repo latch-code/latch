@@ -99,7 +99,7 @@ export interface TeamRouteDeps {
     caller: DeviceCaller,
     sessionId: string,
     input: { requestId: string; prompt: string },
-    automatic?: { teamId: string; verify: boolean },
+    origin?: 'agent' | { teamId: string; verify: boolean },
   ) => Promise<void>
   /** Messages waiting in the session's queue, and questions waiting for the person. */
   queued: (sessionId: string) => number
@@ -827,7 +827,8 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
     }
     const verify = team.automatic === true && automaticVerification.get(team.id) === 0
     try {
-      await deps.send(caller, lead, { requestId: team.returnRequestId, prompt }, team.automatic ? { teamId: team.id, verify } : undefined)
+      const origin = team.automatic ? { teamId: team.id, verify } : team.agentDispatched ? 'agent' : undefined
+      await deps.send(caller, lead, { requestId: team.returnRequestId, prompt }, origin)
     } catch (error) {
       const code = error instanceof AppError ? error.code : undefined
       // The device lost what a message of its own needs: it is not sent as anyone else.
@@ -1071,7 +1072,7 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
     starting.add(leadId)
     let teamId: string
     try {
-      teamId = await startMembers(undefined, undefined, caller, lead, body, hash)
+      teamId = await startMembers(undefined, undefined, caller, lead, body, hash, 'agent')
     } finally {
       starting.delete(leadId)
     }
@@ -1147,13 +1148,16 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
     lead: TaskSummary,
     body: z.infer<typeof startSchema>,
     hash: string,
-    automatic?: {
-      messageId: string
-      edits?: true
-      specialists?: readonly (TeamSpecialistRef | undefined)[] | undefined
-      authorize: () => void
-    },
+    origin?:
+      | 'agent'
+      | {
+          messageId: string
+          edits?: true
+          specialists?: readonly (TeamSpecialistRef | undefined)[] | undefined
+          authorize: () => void
+        },
   ): Promise<string> {
+    const automatic = origin === 'agent' ? undefined : origin
     const leadId = lead.id,
       deviceId = caller.device.id,
       projectId = lead.workspaceId ?? 'default'
@@ -1359,6 +1363,7 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
         ...(messageId ? { messageId } : {}),
         ...(row ? { proposalId: row.id } : {}),
         ...(preset ? { presetId: preset.id, presetName: preset.name } : presetId ? { presetId } : {}),
+        ...(origin === 'agent' ? { agentDispatched: true as const } : {}),
         ...(automatic ? { automatic: true as const, automaticProjectId: projectId, automaticMembers: itemIds } : {}),
         ...(automatic?.edits ? { automaticEdits: automatic.edits, automaticEditsActor: actor } : {}),
         ...(goal ? { goal } : {}),
@@ -1439,7 +1444,7 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
             {
               // A lead that is not private gets its members' replies: they start without private context.
               withoutPrivateContext: automatic !== undefined || !leadPrivate(),
-              ...(automatic ? { withoutDeviceGrant: true as const } : {}),
+              ...(automatic || team.agentDispatched ? { withoutDeviceGrant: true as const } : {}),
               ...(leadPrivate() ? { privateFrom: `team:${leadId}` } : {}),
               outsideStart,
               // Its first turn only, beside its own prompt: the team it is part of and what each member owns.

@@ -379,6 +379,28 @@ test('rechecks a late work-computer change at dispatch and recognizes an already
   }
 })
 
+test('custom Agents and a kept 通用 expose dispatch preferences only to authorized devices and check the saved permission', async () => {
+  const { host, owner } = await fixture(withGeneral())
+  const limited = await host.enroll({ listener: 'unix', scopes: ['view', 'run'], dataScope: 'all' })
+  const work = await host.enroll({ listener: 'unix', scopes: ['view', 'run'], dataScope: 'work' })
+  const agent = await owner.json<CustomAgent>('custom-agents', { method: 'POST', body: definition({ mode: 'agent' }) })
+  const general = (await owner.json<CustomAgentList>('custom-agents')).general!
+  const preferences = { mode: 'always', profile: { harnessId: 'standard', permission: 'rule' }, returnScope: 'summary' }
+  for (const { id, revision } of [agent, general]) {
+    const path = 'custom-agents/' + id
+    const body = { requestId: randomUUID(), baseRevision: revision, canDispatchCode: true, dispatchPreferences: preferences }
+    const denied = await limited.request(path, { method: 'PATCH', body })
+    expect(denied.status).toBe(403)
+    expect(await denied.json()).toMatchObject({ error: 'scope-required', required: 'approve:standard' })
+    await owner.json(path, { method: 'PATCH', body })
+    expect((await owner.json<CustomAgentDetail>(path)).agent.dispatchPreferences).toEqual(preferences)
+    expect((await work.request(path)).status).toBe(403)
+  }
+  const snapshot = await owner.json<AppSnapshot>('snapshot')
+  expect(snapshot.customAgents?.find(item => item.id === agent.id)?.dispatchPreferences).toEqual(preferences)
+  expect(snapshot.generalAgent?.dispatchPreferences).toEqual(preferences)
+})
+
 test('saving a Standard foreground default requires the approvals it answers and leaves the open chat on its chosen mode', async () => {
   const { host, owner } = await fixture(withGeneral())
   const limited = await host.enroll({ listener: 'unix', scopes: ['run', 'view', 'approve:standard'], dataScope: 'all' })

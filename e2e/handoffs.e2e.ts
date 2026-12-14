@@ -488,6 +488,7 @@ it('lets the person deliver what an Agent drafted for the Code session it dispat
         requestId: randomUUID(),
         baseRevision: created.revision,
         canDispatchCode: true,
+        dispatchPreferences: { mode: 'defaults' },
         canUseGitHub: true,
       } satisfies CustomAgentPatch,
     })

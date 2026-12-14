@@ -181,6 +181,16 @@ const returnSchema = z.strictObject({
 })
 const withdrawSchema = z.strictObject({ requestId: rid })
 
+// Resolved only by the Host. Public handoff requests cannot supply arbitrary Harness options.
+const executionSchema = z.strictObject({
+  config: z
+    .array(z.strictObject({ configId: z.string().min(1).max(128), value: z.string().max(1024) }))
+    .max(16)
+    .optional(),
+  ownModel: z.literal(true).optional(),
+  edits: z.literal(true).optional(),
+})
+type DispatchExecution = z.infer<typeof executionSchema>
 const record = z.strictObject({
   id: handoffId,
   requestId: rid,
@@ -259,6 +269,7 @@ const record = z.strictObject({
        * carries no simulator-input grant.
        */
       withoutDeviceGrant: z.literal(true).optional(),
+      execution: executionSchema.optional(),
     })
     .optional(),
   createdAt: at,
@@ -535,6 +546,7 @@ export interface HandoffOptions {
       privateFrom?: string
       title?: string
       withoutDeviceGrant?: true
+      execution?: DispatchExecution
     },
     res: ServerResponse | undefined,
   ): Promise<{ sessionId: string }>
@@ -660,13 +672,17 @@ export class Handoffs {
     caller: DeviceCaller,
     body: unknown,
     res?: ServerResponse,
-    options?: { withoutDeviceGrant?: boolean; agentId?: string },
+    options?: { withoutDeviceGrant?: boolean; agentId?: string; execution?: DispatchExecution; authorize?: () => void },
   ): Promise<{ value: Handoff; created: boolean }> {
     const input = createSchema.parse(body)
-    const authorize = () => this.options.recheck(caller, 'run')
+    const execution = options?.execution && executionSchema.parse(options.execution)
+    const authorize = () => {
+      this.options.recheck(caller, 'run')
+      options?.authorize?.()
+    }
     const deviceId = caller.device.id,
       receiptKey = digest(['handoff', deviceId, input.requestId]),
-      payload = digest(['create', input])
+      payload = digest(execution ? ['create', input, execution] : ['create', input])
     await this.journal.recover()
     await this.sweepDeletions()
     const prior = this.journal.read().receipts[receiptKey]
@@ -762,6 +778,7 @@ export class Handoffs {
           locale: language,
           status: 'starting',
           pending: {
+            ...(execution ? { execution } : {}),
             prompt,
             fileRefs,
             ...(options?.withoutDeviceGrant || composed.some(item => item.kind === 'message' && item.role === 'user')
@@ -1434,6 +1451,7 @@ export class Handoffs {
             prompt,
             fileRefs,
             target: item.target,
+            ...(item.pending.execution ? { execution: item.pending.execution } : {}),
             ...(privateFrom ? { privateFrom } : {}),
             ...(title ? { title } : {}),
             ...(withoutDeviceGrant ? { withoutDeviceGrant } : {}),

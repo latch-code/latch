@@ -545,7 +545,8 @@ export function Composer({
           : round
             ? canSend && round.ready
             : canSend && !empty && (!run || queueDraft))
-  const chooseDelivery = queueDraft && queueable && steerable && !!onQueue
+  const dualDelivery = queueable && steerable && !!onQueue
+  const chooseDelivery = queueDraft && dualDelivery
   const defaultQueue = !steerable || (chooseDelivery && followUpDefault === 'queue')
   useShortcutBindings()
   const desktop = clientKind() === 'desktop'
@@ -801,7 +802,9 @@ export function Composer({
     if (event.key !== 'Enter' || event.altKey || event.shiftKey || (event.metaKey && event.ctrlKey)) return
     const explicit = event.metaKey || event.ctrlKey
     const primaryUsesMod = coarse || sendKey !== 'enter'
-    if (chooseDelivery || answer ? explicit !== primaryUsesMod : !explicit && primaryUsesMod) return
+    // A reserved alternate delivery key must never answer a question. Normal answers have no delivery menu.
+    const alternateReserved = dualDelivery && (queueDraft || answer !== undefined)
+    if (alternateReserved ? explicit !== primaryUsesMod : !explicit && primaryUsesMod) return
     event.preventDefault()
     if (sendable && !event.repeat) submit()
   }

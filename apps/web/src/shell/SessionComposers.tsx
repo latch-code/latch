@@ -578,14 +578,17 @@ export function SessionComposer({
             })),
         }
       : undefined
+  const question = current?.questions?.[0]
+  const dispatchOffline = !!question?.dispatch && shell.connection !== 'connected'
   const questionActions = {
     deviceId: shell.snapshot.device.id,
-    canAnswer: gate.kind === 'open' && sessionBlock === undefined,
+    canAnswer: gate.kind === 'open' && sessionBlock === undefined && !dispatchOffline,
     onChanged: refresh,
     onSettledElsewhere: (text: string) => setToast({ text, tone: 'ok' }),
   }
-  const asked = useQuestionDrawer(current?.questions?.[0], selectedId ?? '', questionActions)
-  const answersQuestion = asked !== undefined && !asked.locked && gate.kind === 'open' && !earlierDraft.held
+  const asked = useQuestionDrawer(question, selectedId ?? '', questionActions)
+  // A dispatch needs its own explicit decision. The composer still holds the person's next message.
+  const answersQuestion = asked !== undefined && !asked.question.dispatch && !asked.locked && gate.kind === 'open' && !earlierDraft.held
   const draftReading = useReading(chosenHarness)
   const startingChoice = selectedId === null ? undefined : shell.startingChoice
   const displayedChoice = startingChoice?.choice ?? choice
@@ -818,6 +821,7 @@ export function SessionComposer({
         state={asked}
         asker={speaker?.name ?? (activeRunning ? harnessName(activeRunning) : 'Harness')}
         canAnswer={questionActions.canAnswer}
+        disabledReason={dispatchOffline ? (shell.connection === 'offline' ? CONNECTION_COPY.offline : SHELL_COPY.reconnecting) : undefined}
         onOther={() => {
           earlierDraft.release()
           composerRef.current?.focus()
