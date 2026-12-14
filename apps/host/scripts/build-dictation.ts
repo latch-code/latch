@@ -46,7 +46,18 @@ export async function buildDictationHelper(codeRoot: string): Promise<void> {
     )
     await run(
       '/usr/bin/codesign',
-      ['--force', '--sign', '-', '--options', 'runtime', '--identifier', 'dev.latch.dictation', '--entitlements', entitlements, temporary],
+      [
+        '--force',
+        '--sign',
+        '-',
+        '--options',
+        'runtime',
+        '--identifier',
+        'codes.latch.dictation',
+        '--entitlements',
+        entitlements,
+        temporary,
+      ],
       {
         timeout: 30_000,
         maxBuffer: 1024 * 1024,

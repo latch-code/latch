@@ -48,7 +48,7 @@ export async function buildHomeHelper(codeRoot = latchCodeRoot()): Promise<strin
       ],
       { timeout: 120_000, maxBuffer: 1024 * 1024, env: { PATH: '/usr/bin:/bin:/usr/sbin:/sbin', TMPDIR: tmpdir() } },
     )
-    await run('/usr/bin/codesign', ['--force', '--sign', '-', '--options', 'runtime', '--identifier', 'dev.latch.home', temporary], {
+    await run('/usr/bin/codesign', ['--force', '--sign', '-', '--options', 'runtime', '--identifier', 'codes.latch.home', temporary], {
       timeout: VERIFICATION_TIMEOUT,
       maxBuffer: 1024 * 1024,
       env: {},

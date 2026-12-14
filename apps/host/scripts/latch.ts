@@ -1224,7 +1224,7 @@ export async function runLatch(argv: string[], io: CliIO): Promise<number> {
             if (!(await verifyPresenceIdentity(latchCodeRoot(), identity)))
               throw new CliError('确认组件不符合应用内固定的发布签名身份，未修改记录。')
             out(
-              `确认组件：${current.presence.mode ?? 'cdhash'} → identity；Apple Team ID：${identity.teamId}；标识符：dev.latch.presence。`,
+              `确认组件：${current.presence.mode ?? 'cdhash'} → identity；Apple Team ID：${identity.teamId}；标识符：codes.latch.presence。`,
             )
             if (!flags.has('--yes') && !(io.stdin.isTTY && (await io.confirm?.('固定此发布签名身份？[y/N] '))))
               throw new CliError('未迁移确认组件身份；非交互环境须显式使用 --yes。')

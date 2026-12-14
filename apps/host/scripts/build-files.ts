@@ -63,7 +63,7 @@ export async function buildFilesHelper(codeRoot = latchCodeRoot()): Promise<stri
       ],
       { timeout: 120_000, maxBuffer: 1024 * 1024, env: { PATH: '/usr/bin:/bin:/usr/sbin:/sbin', TMPDIR: tmpdir() } },
     )
-    await run('/usr/bin/codesign', ['--force', '--sign', '-', '--options', 'runtime', '--identifier', 'dev.latch.files', temporary], {
+    await run('/usr/bin/codesign', ['--force', '--sign', '-', '--options', 'runtime', '--identifier', 'codes.latch.files', temporary], {
       timeout: VERIFICATION_TIMEOUT,
       maxBuffer: 1024 * 1024,
       env: {},

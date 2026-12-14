@@ -38,7 +38,7 @@ export async function buildSimulatorHelper(codeRoot = latchCodeRoot()): Promise<
       ],
       { timeout: 180_000, maxBuffer: 1024 * 1024, env: { PATH: '/usr/bin:/bin:/usr/sbin:/sbin', TMPDIR: tmpdir() } },
     )
-    await run('/usr/bin/codesign', ['--force', '--sign', '-', '--options', 'runtime', '--identifier', 'dev.latch.simulator', temporary], {
+    await run('/usr/bin/codesign', ['--force', '--sign', '-', '--options', 'runtime', '--identifier', 'codes.latch.simulator', temporary], {
       timeout: TIMEOUT,
       maxBuffer: 1024 * 1024,
       env: {},

@@ -156,7 +156,7 @@ it.skipIf(process.platform !== 'darwin')(
     await mkdir(join(app, 'Contents/MacOS'), { recursive: true })
     await writeFile(
       join(app, 'Contents/Info.plist'),
-      '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>CFBundleExecutable</key><string>Latch</string><key>CFBundleIdentifier</key><string>dev.latch.test</string></dict></plist>\n',
+      '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>CFBundleExecutable</key><string>Latch</string><key>CFBundleIdentifier</key><string>codes.latch.test</string></dict></plist>\n',
     )
     await copyFile('/usr/bin/true', join(app, 'Contents/MacOS/Latch'))
     await run('/usr/bin/codesign', ['--force', '--sign', '-', app], { env: {} })

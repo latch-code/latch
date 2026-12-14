@@ -124,7 +124,7 @@ Provider 负责模型协议转换；Tool 执行一种操作；HarnessDriver 提�
 - **只剥离类型加载的模块。** Vite 把 `vite.config.ts` 引到的 workspace 包与 `@latch-code/host/paths`、`host-state`、`env` 留给 Node 只剥离类型后加载，所以这些代码开启 `erasableSyntaxOnly`：不用 enum、namespace 与构造函数参数属性。
 - **程序目录。** `latchCodeRoot()` 从模块所在目录向上找根包的 `package.json`（名称见「兼容标识」），越过各项目自己的 `package.json`。
 - **目录组件。** `latch-files` 构建到临时文件，签名并自检通过后才原子替换旧产物；自检失败保留旧版本。
-- **家组件。** `latch-home` 只为 Agent 的家做三件事：计数、写成 zip（不压缩）与按预期计数永久删除；同样构建到临时文件、临时签名（`dev.latch.home`）、自检通过才替换。自检在临时目录里打包、在删除途中把一个子目录换成指向外部的链接，确认外部文件仍在。它不在本机确认组件的固定身份里，构建它不影响 `latch-presence`。删除的规则见「我的 Agent 与定时」。
+- **家组件。** `latch-home` 只为 Agent 的家做三件事：计数、写成 zip（不压缩）与按预期计数永久删除；同样构建到临时文件、临时签名（`codes.latch.home`）、自检通过才替换。自检在临时目录里打包、在删除途中把一个子目录换成指向外部的链接，确认外部文件仍在。它不在本机确认组件的固定身份里，构建它不影响 `latch-presence`。删除的规则见「我的 Agent 与定时」。
 
 ### 插件与能力组合
 
@@ -475,9 +475,9 @@ Agent 以完整的 `latch-reply` Markdown 围栏作为本轮最终回答时，Ho
 
 设置中的命令行链接只接受本机主窗口的真实手势。只在当前用户拥有、他人不可写、非符号链接的 `~/.local/bin` 中独占创建 `latch` 链接；已有相同目标读作已链接，其他文件或链接读作占用，均不改写。更新同一路径的应用后链接自然指向新版本。移动应用后旧链接需所有者自行移除再重新链接。不会修改 profile 或 shell 配置。
 
-**确认组件身份。** 源码与本机 ad-hoc 签名应用继续固定 CDHash。发布身份构建将 Apple Developer ID Application 证书类别、公开 Team ID 与 `dev.latch.presence` 标识符编译为固定 requirement，运行时环境和 `policy.json` 均不能提供身份。策略严格校验 `mode`（旧文件缺省为 `cdhash`）与 `identityHash`，不保存可更改的 requirement。策略与审计均无旧固定记录时，首次使用先审计再固定。审计链读回与新增记录都会索引专用 CDHash 固定事件，以及旧版手工固定时写入 `policy.changed` 的 `presence.helperCdhash` 字段。任一侧的身份记录缺失，或存在旧 CDHash 记录时，须停止 Host，显式运行 `presence repin` 并确认。审计失败不迁移，换团队拒绝自动迁移，开发构建不能降低已有身份模式。
+**确认组件身份。** 源码与本机 ad-hoc 签名应用继续固定 CDHash。发布身份构建将 Apple Developer ID Application 证书类别、公开 Team ID 与 `codes.latch.presence` 标识符编译为固定 requirement，运行时环境和 `policy.json` 均不能提供身份。策略严格校验 `mode`（旧文件缺省为 `cdhash`）与 `identityHash`，不保存可更改的 requirement。策略与审计均无旧固定记录时，首次使用先审计再固定。审计链读回与新增记录都会索引专用 CDHash 固定事件，以及旧版手工固定时写入 `policy.changed` 的 `presence.helperCdhash` 字段。任一侧的身份记录缺失，或存在旧 CDHash 记录时，须停止 Host，显式运行 `presence repin` 并确认。审计失败不迁移，换团队拒绝自动迁移，开发构建不能降低已有身份模式。
 
-每次确认前核对 helper 与同团队的 `dev.latch.presence-launch` 签名和权限。原生启动器以 `POSIX_SPAWN_START_SUSPENDED` 创建确认进程，随后用 Security.framework 对实际子进程进行动态 requirement 校验，成功后才恢复执行；未核验的进程不能读取预览或写出批准。子进程未被回收期间 PID 不会复用。预览、摘要、nonce 与返回协议不变。
+每次确认前核对 helper 与同团队的 `codes.latch.presence-launch` 签名和权限。原生启动器以 `POSIX_SPAWN_START_SUSPENDED` 创建确认进程，随后用 Security.framework 对实际子进程进行动态 requirement 校验，成功后才恢复执行；未核验的进程不能读取预览或写出批准。子进程未被回收期间 PID 不会复用。预览、摘要、nonce 与返回协议不变。
 
 信任起点仍是安装的应用与 Host 代码。Host 对启动器本身先做磁盘校验、再按路径执行，二者之间的竞态尚未消除；这不是对启动器实际进程的动态校验。启动器的动态校验覆盖其 helper 在文件检查后、创建进程前被替换，以及恢复执行前的身份不确定，不能用于宣称所有执行替换竞态都已消除。可以改写应用或 Host 的同用户恶意进程不在此边界之内，这仍不是操作系统隔离。
 

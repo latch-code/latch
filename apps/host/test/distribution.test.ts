@@ -159,7 +159,7 @@ describe.runIf(process.platform === 'darwin')('native release presence launcher'
     const child = join(directory, 'child')
     await writeFile(childSource, 'print("fixture child ran")\n')
     await run('/usr/bin/xcrun', ['swiftc', '-o', child, childSource], { env: swiftEnvironment, timeout: 120_000 })
-    const identifier = 'dev.latch.presence.child-fixture'
+    const identifier = 'codes.latch.presence.child-fixture'
     await run('/usr/bin/codesign', ['--force', '--sign', '-', '--identifier', identifier, child], { env: {}, timeout: 10_000 })
 
     const runner = join(directory, 'runner')

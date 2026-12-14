@@ -296,7 +296,7 @@ async function packageDesktop(): Promise<void> {
     const cli = join(resources, 'bin/latch')
     await compile(join(REPOSITORY_ROOT, 'native/macos/LatchCLI.swift'), cli)
     await chmod(cli, 0o755)
-    await signAdHoc(cli, ['--options', 'runtime', '--identifier', 'dev.latch.cli'])
+    await signAdHoc(cli, ['--options', 'runtime', '--identifier', 'codes.latch.cli'])
     // The Host's own Node, found first by the launcher above. Node.js's release signature carries entitlements a
     // process holding secrets must not have (get-task-allow, DYLD variables, no library validation), so it is signed
     // again with JIT alone, which is all V8 needs; the release signing keeps this identifier and entitlement.
@@ -316,7 +316,7 @@ async function packageDesktop(): Promise<void> {
 </plist>
 `,
     )
-    await signAdHoc(node, ['--options', 'runtime', '--identifier', 'dev.latch.node', '--entitlements', jit])
+    await signAdHoc(node, ['--options', 'runtime', '--identifier', 'codes.latch.node', '--entitlements', jit])
     const nodeLicense = join(root, 'licenses/bundled', `node@${runtime.version}`)
     await mkdir(nodeLicense, { recursive: true })
     await copyFile(runtime.license, join(nodeLicense, 'LICENSE'))
@@ -329,12 +329,20 @@ async function packageDesktop(): Promise<void> {
         '-framework',
         'Security',
       ])
+      // The Host checks the launcher by this identifier. The linker's own signature names the file instead, and the
+      // release signing keeps whatever identifier it finds.
+      await signAdHoc(join(root, 'dist/native/latch-presence-launch'), [
+        '--options',
+        'runtime',
+        '--identifier',
+        'codes.latch.presence-launch',
+      ])
     }
     await rename(join(contents, 'MacOS/Electron'), join(contents, 'MacOS/Latch'))
     await writeInfoPlist(join(contents, 'Info.plist'), {
       CFBundleName: 'Latch',
       CFBundleDisplayName: 'Latch',
-      CFBundleIdentifier: 'dev.latch.desktop',
+      CFBundleIdentifier: 'codes.latch.desktop',
       CFBundleExecutable: 'Latch',
       CFBundleIconFile: 'Latch.icns',
       CFBundleVersion: manifest.version,

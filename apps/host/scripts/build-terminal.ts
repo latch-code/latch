@@ -32,7 +32,7 @@ export async function buildTerminalHelper(codeRoot = latchCodeRoot()): Promise<s
       ],
       { timeout: 120_000, maxBuffer: 1024 * 1024, env: { PATH: '/usr/bin:/bin:/usr/sbin:/sbin', TMPDIR: tmpdir() } },
     )
-    await run('/usr/bin/codesign', ['--force', '--sign', '-', '--options', 'runtime', '--identifier', 'dev.latch.pty', temporary], {
+    await run('/usr/bin/codesign', ['--force', '--sign', '-', '--options', 'runtime', '--identifier', 'codes.latch.pty', temporary], {
       timeout: 30_000,
       maxBuffer: 1024 * 1024,
       env: {},

@@ -105,7 +105,7 @@ export async function signingOrder(app: string): Promise<{ files: string[]; bund
 
 /**
  * Signs Latch.app for distribution with the owner's Developer ID: hardened runtime and a secure timestamp on every
- * piece, inside out. Loose binaries keep their identifiers and entitlements (`dev.latch.network`, `dev.latch.cli`, …);
+ * piece, inside out. Loose binaries keep their identifiers and entitlements (`codes.latch.network`, `codes.latch.cli`, …);
  * the app and Electron's helpers get JIT only. Library validation stays on: every framework now carries the same Team ID.
  */
 export async function signForRelease(app: string, signing: ReleaseSigning, temporary: string): Promise<void> {

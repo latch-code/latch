@@ -88,7 +88,7 @@ pnpm desktop
 
 - `pnpm build` 构建它并做 ad-hoc 签名，也可单独运行 `pnpm build:presence`；`pnpm start` 发现它缺失时会尝试构建。缺少 Xcode 命令行工具时没有本机确认。
 - Host 记录组件的签名。重新构建使签名变化后本机确认不可用：停止 Host，运行 `pnpm latch presence repin`，再启动。
-- 本机 ad-hoc 签名应用沿用上述 CDHash 固定。发布身份构建通过 `--presence-team <公开 Apple Team ID>` 将 Developer ID、团队与 `dev.latch.presence` 要求编入 Host 与启动器；它不会调用钥匙串或代签名，所有者签名完成前确认功能拒绝运行。已有 CDHash 数据目录须在 Host 停止后显式运行 `latch presence repin` 迁移，先写审计；同身份的后续更新不需要重新固定。身份模式不会回退到开发组件。
+- 本机 ad-hoc 签名应用沿用上述 CDHash 固定。发布身份构建通过 `--presence-team <公开 Apple Team ID>` 将 Developer ID、团队与 `codes.latch.presence` 要求编入 Host 与启动器；它不会调用钥匙串或代签名，所有者签名完成前确认功能拒绝运行。已有 CDHash 数据目录须在 Host 停止后显式运行 `latch presence repin` 迁移，先写审计；同身份的后续更新不需要重新固定。身份模式不会回退到开发组件。
 - `pnpm latch presence status` 查看状态；`pnpm latch presence test` 显示一次示例确认，确认或拒绝都不改变设置。
 
 **本机确认不可用时**（macOS 未构建确认组件，或策略中显式停用了本机确认）用离线连接码连接桌面端：停止 Host，运行 `pnpm latch device enroll --offline`，再运行 `pnpm desktop`，在桌面端的连接页填写这个码。码 15 分钟内有效、只能用一次，只有桌面端接受；它依赖此刻本机没有恶意的同用户进程。Linux 默认启用命令行本机确认：当页面或新设备等待确认时，在独立的系统或 SSH 交互终端运行 `pnpm latch confirm`（旧数据目录可在 Host 停止后运行 `pnpm latch presence enable` 开启）。

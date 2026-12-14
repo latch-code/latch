@@ -29,7 +29,7 @@ private struct PresenceLaunch {
         }
         let helper = Bundle.main.executableURL!.resolvingSymlinksInPath()
             .deletingLastPathComponent().appendingPathComponent("latch-presence")
-        let text = "anchor apple generic and identifier \"dev.latch.presence\" and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"\(ReleaseTeam.id)\""
+        let text = "anchor apple generic and identifier \"codes.latch.presence\" and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"\(ReleaseTeam.id)\""
         var requirement: SecRequirement?
         guard SecRequirementCreateWithString(text as CFString, [], &requirement) == errSecSuccess,
               let requirement else { refuse() }

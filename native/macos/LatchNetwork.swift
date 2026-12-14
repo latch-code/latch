@@ -341,7 +341,7 @@ private final class Advertisement: @unchecked Sendable {
 }
 
 private final class Engine: @unchecked Sendable {
-  let queue = DispatchQueue(label: "dev.latch.network")
+  let queue = DispatchQueue(label: "codes.latch.network")
   var store: SCDynamicStore?
   var advertisements: [Advertisement] = []
   var epoch = UUID().uuidString

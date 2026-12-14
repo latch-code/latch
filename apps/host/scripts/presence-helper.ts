@@ -70,7 +70,7 @@ export async function buildPresenceHelper(
         maxBuffer: 16 * 1024 * 1024,
       },
     )
-    await run('/usr/bin/codesign', ['--force', '--sign', '-', '--options', 'runtime', '--identifier', 'dev.latch.presence', output])
+    await run('/usr/bin/codesign', ['--force', '--sign', '-', '--options', 'runtime', '--identifier', 'codes.latch.presence', output])
     await run('/usr/bin/codesign', ['--verify', '--strict', output])
     const cdhash = await cdhashOf(output)
     log(`latch-presence cdhash ${cdhash}`)

@@ -31,11 +31,15 @@ export async function buildNetworkHelper(codeRoot = latchCodeRoot()): Promise<st
       ],
       { timeout: 120000, maxBuffer: 1048576, env: { PATH: '/usr/bin:/bin:/usr/sbin:/sbin', TMPDIR: tmpdir() } },
     )
-    await execute('/usr/bin/codesign', ['--force', '--sign', '-', '--options', 'runtime', '--identifier', 'dev.latch.network', temporary], {
-      timeout: 30000,
-      maxBuffer: 1048576,
-      env: {},
-    })
+    await execute(
+      '/usr/bin/codesign',
+      ['--force', '--sign', '-', '--options', 'runtime', '--identifier', 'codes.latch.network', temporary],
+      {
+        timeout: 30000,
+        maxBuffer: 1048576,
+        env: {},
+      },
+    )
     await execute('/usr/bin/codesign', ['--verify', '--strict', temporary], { timeout: 30000, maxBuffer: 1048576, env: {} })
     await rename(temporary, output)
     return output
