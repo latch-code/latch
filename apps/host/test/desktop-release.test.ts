@@ -10,6 +10,7 @@ import { BUNDLED_NODE, ensureBundledNode } from '../scripts/bundled-node.ts'
 import {
   BONJOUR_SERVICES,
   LOCAL_NETWORK_USAGE,
+  notaryRefusal,
   releaseSigning,
   signingOrder,
   writeArtifacts,
@@ -257,4 +258,15 @@ it('keeps the release key in a private file outside the repository and signs a f
   const later = renewFeed(readFeed(feed, publicKey), { now: Date.parse('2027-02-01T00:00:00.000Z'), validDays: 30 })
   expect(later).toEqual({ ...release, expiresAt: '2027-03-03T00:00:00.000Z' })
   expect(() => renewFeed(release, { validDays: 0 })).toThrow('--valid-days')
+})
+
+it('treats any notarization answer but Accepted as a refusal and lists what Apple found', () => {
+  expect(notaryRefusal('{"id":"a","status":"Accepted"}', undefined)).toBeUndefined()
+  expect(notaryRefusal('not json', undefined)).toContain('没有答复')
+  const refusal = notaryRefusal(
+    '{"id":"a","status":"Invalid"}',
+    JSON.stringify({ issues: [{ path: 'Latch.zip/Latch.app/Contents/Resources/bin/node', message: 'The signature is not valid.' }] }),
+  )
+  expect(refusal).toContain('Invalid')
+  expect(refusal).toContain('Contents/Resources/bin/node: The signature is not valid.')
 })

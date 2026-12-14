@@ -134,15 +134,66 @@ export async function signForRelease(app: string, signing: ReleaseSigning, tempo
   await run('/usr/bin/codesign', ['--verify', '--deep', '--strict', app], { env: {}, timeout: 120_000, maxBuffer: 1024 * 1024 })
 }
 
-/** notarytool takes an archive, not an app: zip it with ditto, wait for Apple's answer, then staple the ticket to the app. */
-export async function notarize(app: string, signing: ReleaseSigning, temporary: string): Promise<void> {
-  const archive = join(temporary, 'Latch-notarize.zip')
-  await run('/usr/bin/ditto', ['-c', '-k', '--keepParent', app, archive], { env: {}, timeout: 600_000, maxBuffer: 1024 * 1024 })
-  await run('/usr/bin/xcrun', ['notarytool', 'submit', archive, '--keychain-profile', signing.notaryProfile, '--wait'], {
+/** What `notarytool submit --output-format json` and `notarytool log` answer; only these fields are read. */
+export function notaryRefusal(submission: string, log: string | undefined): string | undefined {
+  let status = '没有答复'
+  try {
+    const answer = JSON.parse(submission) as { status?: unknown }
+    if (answer.status === 'Accepted') return undefined
+    if (typeof answer.status === 'string') status = answer.status
+  } catch {
+    // An answer that is not JSON is a refusal too.
+  }
+  const lines: string[] = []
+  try {
+    const issues = (JSON.parse(log ?? '') as { issues?: unknown }).issues
+    for (const issue of Array.isArray(issues) ? issues.slice(0, 40) : []) {
+      const { path, message } = issue as { path?: unknown; message?: unknown }
+      if (typeof path === 'string' && typeof message === 'string') lines.push(`  ${path}: ${message}`)
+    }
+  } catch {
+    // The log is only there to explain; the refusal stands without it.
+  }
+  return [`Apple 没有通过公证（${status}）。`, ...lines].join('\n')
+}
+
+/**
+ * notarytool exits 0 for a submission Apple refused, so the status is read from its answer; a refusal is reported with
+ * Apple's own list of what is wrong, which is otherwise only reachable by the submission id.
+ */
+async function submitForNotarization(path: string, signing: ReleaseSigning): Promise<void> {
+  const profile = ['--keychain-profile', signing.notaryProfile]
+  const { stdout } = await run('/usr/bin/xcrun', ['notarytool', 'submit', path, ...profile, '--wait', '--output-format', 'json'], {
     env: ownerEnv(),
     timeout: 3_600_000,
     maxBuffer: 4 * 1024 * 1024,
   })
+  if (!notaryRefusal(stdout, undefined)) return
+  let id: unknown
+  try {
+    id = (JSON.parse(stdout) as { id?: unknown }).id
+  } catch {
+    id = undefined
+  }
+  const log =
+    typeof id === 'string' && /^[0-9a-f-]{36}$/u.test(id)
+      ? await run('/usr/bin/xcrun', ['notarytool', 'log', id, ...profile], {
+          env: ownerEnv(),
+          timeout: 300_000,
+          maxBuffer: 16 * 1024 * 1024,
+        }).then(
+          result => result.stdout,
+          () => undefined,
+        )
+      : undefined
+  throw new Error(notaryRefusal(stdout, log))
+}
+
+/** notarytool takes an archive, not an app: zip it with ditto, wait for Apple's answer, then staple the ticket to the app. */
+export async function notarize(app: string, signing: ReleaseSigning, temporary: string): Promise<void> {
+  const archive = join(temporary, 'Latch-notarize.zip')
+  await run('/usr/bin/ditto', ['-c', '-k', '--keepParent', app, archive], { env: {}, timeout: 600_000, maxBuffer: 1024 * 1024 })
+  await submitForNotarization(archive, signing)
   await run('/usr/bin/xcrun', ['stapler', 'staple', app], { env: ownerEnv(), timeout: 300_000, maxBuffer: 1024 * 1024 })
   await run('/usr/bin/xcrun', ['stapler', 'validate', app], { env: ownerEnv(), timeout: 120_000, maxBuffer: 1024 * 1024 })
 }
@@ -154,11 +205,7 @@ async function notarizeImage(dmg: string, signing: ReleaseSigning): Promise<void
     timeout: 300_000,
     maxBuffer: 1024 * 1024,
   })
-  await run('/usr/bin/xcrun', ['notarytool', 'submit', dmg, '--keychain-profile', signing.notaryProfile, '--wait'], {
-    env: ownerEnv(),
-    timeout: 3_600_000,
-    maxBuffer: 4 * 1024 * 1024,
-  })
+  await submitForNotarization(dmg, signing)
   await run('/usr/bin/xcrun', ['stapler', 'staple', dmg], { env: ownerEnv(), timeout: 300_000, maxBuffer: 1024 * 1024 })
   await run('/usr/bin/xcrun', ['stapler', 'validate', dmg], { env: ownerEnv(), timeout: 120_000, maxBuffer: 1024 * 1024 })
   // What Gatekeeper decides for a downloaded image: accepted only as a notarized Developer ID.
