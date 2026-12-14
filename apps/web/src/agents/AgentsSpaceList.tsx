@@ -1,10 +1,10 @@
-import { useState, type ReactNode } from 'react'
+import { useId, useState, type ReactNode } from 'react'
+import { Users } from 'lucide-react'
 
 import type { AutomationSummary, CustomAgentSummary, TaskSummary } from '@latch-code/protocol'
 import {
   Button,
   CodeGlyph,
-  MessageGlyph,
   Count,
   ICON_STROKE,
   Icon,
@@ -31,7 +31,9 @@ import { WriteNotice } from './AgentForm.tsx'
 import { AgentAvatar } from './AgentAvatar.tsx'
 import type { AvatarState } from './avatarFace.ts'
 import { ownerName, personalChat, topicOwner } from './chat.ts'
-import { agentDelegatedHandoffs, listedAgents, readsAgents } from './model.ts'
+import { AgentActiveTasks } from './AgentActiveTasks.tsx'
+import { agentActiveCode } from './workbench.ts'
+import { listedAgents, readsAgents } from './model.ts'
 import { LockedAgents } from './parts.tsx'
 import { rosterRows, waitingTopic, type RosterRow, type RosterState } from './roster.ts'
 import { whenWords } from './scheduleModel.ts'
@@ -205,24 +207,26 @@ function Roster({
   page?: boolean
 }) {
   const current = page ? undefined : currentAgent(shell)
+  const currentName = useId()
+  const { device, host } = shell.snapshot
+  const storageKey = `latch.agent-tasks.${host?.hostId ?? ''}.${device.id}`
   const last = resume ? rows.find(row => row.id === topicOwner(resume)) : undefined
   const ordered = last ? [last, ...rows.filter(row => row !== last)] : rows
   return (
     <ul className="agent-roster" aria-label={AGENT_SPACE_COPY.myAgents} data-page={page ? '' : undefined}>
       {ordered.map(row => {
+        const selected = current === row.id
+        const shortcuts = selected && !row.gone && !row.confirming && !row.workComputer && !shell.phone
+        const activeWork = shortcuts && shell.route.entry === 'agents' ? shell.route.myAgent?.work : undefined
         const continuing = row === last ? resume : undefined
         const next = page ? nextRun(shell.snapshot.automations, row.id) : undefined
-        const activeCode = agentDelegatedHandoffs(shell.snapshot, row.id).filter(
-          ({ handoff, target }) =>
-            handoff.status === 'starting'
-            || (handoff.status === 'started' && (target?.status === 'running' || target?.status === 'waiting-approval')),
-        )
-        const activeCount = new Set(activeCode.map(({ handoff }) => handoff.targetSessionId ?? handoff.id)).size
+        const active = agentActiveCode(shell.snapshot, row.id)
+        const showTasks = shortcuts && active.length > 0
         const chat = personalChat(shell.snapshot, row.id)
         const prefetchTaskId =
           continuing?.id ?? (row.gone || row.confirming ? row.topics[0]?.id : chat?.state === 'ready' ? chat.sessionId : undefined)
         return (
-          <li key={row.id} className="agent-row">
+          <li key={row.id} className="agent-row" data-current={selected ? '' : undefined}>
             <button
               type="button"
               className="space-agent"
@@ -231,7 +235,7 @@ function Roster({
               data-gone={row.gone || row.confirming ? '' : undefined}
               data-unavailable={row.unavailable && row.state === 'idle' ? '' : undefined}
               data-state={page && !frozen ? row.state : undefined}
-              aria-current={row.id === current ? 'page' : undefined}
+              aria-current={selected && !activeWork ? 'page' : undefined}
               onClick={() => {
                 if (continuing && shell.delegation.pendingFor(row.id) === null) shell.choose(continuing.id)
                 else openRow(shell, row)
@@ -254,13 +258,19 @@ function Roster({
                   </span>
                 </span>
               ) : (
-                <span className="space-agent-name">
+                <span className="space-agent-name" id={shortcuts ? currentName : undefined}>
                   <VisibleText text={row.name} />
                 </span>
               )}
               {continuing && <span className="agents-home-link">{AGENT_SPACE_COPY.continueChat}</span>}
               {row.workComputer && <span className="agent-work-computer-label">{AGENT_SPACE_COPY.workComputer}</span>}
-              {activeCount > 0 && <Count value={activeCount} label={COPY.delegatedActive(activeCount)} />}
+              {!showTasks && active.length > 0 && (
+                <Count
+                  value={active.length}
+                  tone={!frozen && active[0]?.group === 'attention' ? 'warn' : 'neutral'}
+                  label={COPY.delegatedActive(active.length)}
+                />
+              )}
               {page && row.updatedAt && (
                 <time className="space-agent-time" dateTime={row.updatedAt}>
                   {relativeTime(row.updatedAt, new Date(shell.now))}
@@ -270,19 +280,22 @@ function Roster({
             </button>
             {page && <RowAction shell={shell} row={row} frozen={frozen} />}
             {menu(row)}
-            {current === row.id && !row.gone && !row.confirming && !row.workComputer && !shell.phone && (
-              <div className="agent-work-links">
+            {shortcuts && (
+              <div className="agent-work-links" role="group" aria-labelledby={currentName}>
                 {(['code', 'collaboration'] as const).map(work => (
                   <button
                     type="button"
                     key={work}
-                    aria-current={shell.route.entry === 'agents' && shell.route.myAgent?.work === work ? 'page' : undefined}
+                    aria-current={activeWork === work ? 'page' : undefined}
                     onClick={() => shell.openMyAgent({ id: row.id, tab: 'home', work })}>
-                    <Icon icon={work === 'code' ? CodeGlyph : MessageGlyph} size={14} />
+                    <Icon icon={work === 'code' ? CodeGlyph : Users} size={14} />
                     {work === 'code' ? AGENT_SPACE_COPY.codeSessions : AGENT_SPACE_COPY.collaboration}
                   </button>
                 ))}
               </div>
+            )}
+            {showTasks && (
+              <AgentActiveTasks key={storageKey} shell={shell} owner={row.id} items={active} frozen={frozen} storageKey={storageKey} />
             )}
           </li>
         )

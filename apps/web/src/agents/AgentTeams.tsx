@@ -126,7 +126,7 @@ function TeamCard({
           size="xs"
           variant="ghost"
           data-agent-session={lead.id}
-          onClick={event => shell.openAgentSession(lead.id, event.currentTarget)}>
+          onClick={event => shell.openAgentSession(lead.id, event.currentTarget, live ? 'request' : 'session')}>
           {COPY.lead}
         </Button>
       </header>
@@ -162,7 +162,7 @@ function TeamCard({
                     type="button"
                     className="agent-wb-row-main"
                     data-agent-session={current.id}
-                    onClick={event => shell.openAgentSession(current.id, event.currentTarget)}>
+                    onClick={event => shell.openAgentSession(current.id, event.currentTarget, live && waiting ? 'request' : 'session')}>
                     {content}
                   </button>
                 ) : (

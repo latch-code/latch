@@ -392,13 +392,20 @@ describe('what the rows draw', () => {
   it('selects one Agent row, and leaves its history out of the roster', () => {
     const html = list()
     expect(html).toContain('data-people="roster"')
-    expect(html).toMatch(/data-agent-id="man" aria-current="page"/u)
+    expect(html).toMatch(/data-agent-id="man"[^>]*aria-current="page"/u)
     expect(html).not.toContain('agent-tree')
     expect(html).not.toContain('上周没看的 PR')
     // The row says its state by icon alone: the word is the header's, written once.
     expect(html).not.toMatch(/>等你点头</u)
     expect(html).not.toMatch(ENGINE_WORDS)
     expect(list({ route: { entry: 'agents' } } as never)).not.toContain('aria-current="page"')
+  })
+
+  it.each(['code', 'collaboration'] as const)('marks only the active %s shortcut as the current page', work => {
+    const html = list({ route: { entry: 'agents', myAgent: { id: 'man', tab: 'home', work } } })
+    expect(html.match(/aria-current="page"/gu)).toHaveLength(1)
+    expect(html).not.toMatch(/data-agent-id="man"[^>]*aria-current/u)
+    expect(html.match(/<button[^>]*aria-current="page"[^>]*>.*?<\/button>/u)?.[0]).toContain(work === 'code' ? '代码会话' : '协作')
   })
 
   it('offers row settings and deletion for every visible Agent, a kept 通用 too, and none on view-only menus', () => {

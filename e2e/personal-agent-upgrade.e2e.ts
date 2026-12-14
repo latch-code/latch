@@ -19,6 +19,11 @@ const exec = promisify(execFile)
 const OUT = 'test-results/personal-agent-upgrade-ui'
 const firstReport = '已修复重试定时器，补充了超时重试的回归用例。'
 const followUpReport = '已核对预览环境的重试参数。'
+const batches = [
+  { prompt: '请检查支付服务的发布准备。', tasks: ['核对支付回调签名', '验证订单超时重试', '整理发版记录'] },
+  { prompt: '再检查退款和对账流程。', tasks: ['验证退款幂等性', '核查对账数据', '汇总异常日志'] },
+] as const
+
 async function capture(page: Page, name: string) {
   await page.mouse.move(0, 0)
   await page.evaluate(async () => {
@@ -49,6 +54,21 @@ const plugin: HarnessPlugin = {
       async *stream({ messages }) {
         const last = messages.at(-1)
         const lastUser = messages.findLast(item => item.role === 'user')?.content ?? ''
+        const batch = batches.find(item => lastUser === item.prompt)
+        if (batch && last?.role === 'user') {
+          for (const [index, title] of batch.tasks.entries()) {
+            yield {
+              type: 'tool-call',
+              call: {
+                id: randomUUID(),
+                name: 'start_code_session',
+                arguments: { projectId: 'default', requirements: index < 2 ? `${title}\nneed-approval` : title, returnScope: 'none' },
+              },
+            }
+          }
+          yield { type: 'finish', reason: 'tool-calls' }
+          return
+        }
         const dispatchMatch = last?.role === 'user' ? /dispatch:([A-Za-z0-9_-]+)/u.exec(lastUser) : null
         if (dispatchMatch) {
           const projectId = dispatchMatch[1]!
@@ -92,7 +112,7 @@ const plugin: HarnessPlugin = {
           yield { type: 'finish', reason: 'tool-calls' }
           return
         }
-        yield { type: 'text', text: review ? followUpReport : firstReport }
+        yield { type: 'text', text: batch ? '已派出三条代码会话。' : review ? followUpReport : firstReport }
         yield { type: 'finish', reason: 'stop' }
       },
     })
@@ -423,5 +443,169 @@ it('renders delegated worktree Code tasks, Code-space jump, L3 interval schedule
     await browser.close()
     await host.close()
     await rm(root, { recursive: true, force: true })
+  }
+})
+
+it('opens a live Code request from the selected Agent and returns to its chat or overview with focus intact', async () => {
+  await mkdir(OUT, { recursive: true })
+  const host = await startTestHost({
+    hostName: '工作 Mac',
+    now: () => VISUAL_TIME,
+    clock: () => VISUAL_TIME,
+    demo: false,
+    providerId: 'ui-check-model',
+    plugins: [plugin],
+  })
+  const browser = await chromium.launch(browserLaunchOptions())
+  try {
+    const owner = await host.enroll({ listener: 'unix' })
+    const agent = await owner.json<CustomAgent>('custom-agents', {
+      method: 'POST',
+      body: { name: '发布统筹', requestId: randomUUID(), harnessId: 'standard', mode: 'agent', skills: [], canDispatchCode: true },
+    })
+    const { sessionId } = await owner.json<{ sessionId: string }>('tasks', {
+      method: 'POST',
+      body: { requestId: randomUUID(), customAgentId: agent.id, mode: 'agent', prompt: batches[0].prompt },
+    })
+    await expect.poll(async () => (await owner.json<TaskDetail>(`tasks/${sessionId}`)).summary.status, { timeout: 15_000 }).toBe('idle')
+    await owner.json(`tasks/${sessionId}/prompt`, {
+      method: 'POST',
+      body: { requestId: randomUUID(), prompt: batches[1].prompt },
+    })
+    const snapshot = () => owner.json<AppSnapshot>('snapshot')
+    await expect
+      .poll(
+        async () => {
+          const state = await snapshot()
+          return [state.handoffs?.length, state.approvals.length, state.tasks.filter(task => task.status === 'running').length]
+        },
+        { timeout: 15_000 },
+      )
+      .toEqual([6, 4, 0])
+    const { approvals } = await snapshot()
+
+    for (const viewport of [
+      { name: 'desktop', width: 1440, height: 900, touch: false, scheme: 'light' },
+      { name: 'tablet', width: 820, height: 1180, touch: true, scheme: 'dark' },
+    ] as const) {
+      const context = await visualContext(browser, viewport)
+      const page = await context.newPage()
+      const name = `agent-live-${viewport.name}-${viewport.scheme}`
+      await page.emulateMedia({ colorScheme: viewport.scheme, reducedMotion: 'reduce' })
+      await enrollBrowser(page, host, { name })
+      const devId = host.host.security.devices.list().find(device => device.name === name)!.id
+      await owner.confirmedJson(`devices/${devId}`, { method: 'PATCH', body: { dataScope: 'all' } })
+      await page.reload()
+      await connected(page)
+
+      const desktop = viewport.name === 'desktop'
+      if (desktop) await page.getByRole('radio', { name: '我的 Agent', exact: true }).first().click()
+      else await page.getByRole('navigation', { name: '工作台导航' }).getByRole('button', { name: '我的 Agent', exact: true }).click()
+      const roster = page.getByRole('list', { name: '我的 Agent', exact: true })
+      const person = roster.locator(`[data-agent-id="${agent.id}"]`)
+      await person.click()
+      const draft = page.getByRole('textbox', { name: '继续对话', exact: true }).filter({ visible: true })
+      const reminder = '先等对账结果，再整理发布清单。'
+      const workbench = page.locator('[data-agent-workbench]')
+      if (desktop) {
+        await draft.click()
+        await page.keyboard.insertText(reminder)
+        await expect.poll(() => promptValue(draft)).toBe(reminder)
+      } else {
+        await page.getByRole('button', { name: '打开会话列表', exact: true }).click()
+        const drawer = page.getByRole('dialog', { name: '会话导航', exact: true })
+        const section = drawer.locator('.agent-live-toggle')
+        await drawer.locator('[data-agent-active-session]').first().press('Escape')
+        await expect.poll(() => section.getAttribute('aria-expanded')).toBe('false')
+        expect(await section.evaluate(node => node === document.activeElement)).toBe(true)
+        await section.press('Escape')
+        await drawer.waitFor({ state: 'hidden' })
+        await page
+          .getByRole('radiogroup', { name: '视图切换' })
+          .getByRole('radio', { name: /^主页/u })
+          .click()
+        await workbench.waitFor()
+        await roster.locator('.agent-live-toggle[aria-expanded="false"]').click()
+      }
+      const live = roster.locator('.agent-row[data-current] .agent-live')
+      const toggle = live.locator('.agent-live-toggle')
+      const items = live.locator('[data-agent-active-session]')
+      expect(await toggle.getAttribute('aria-expanded')).toBe('true')
+      expect(await toggle.innerText()).toContain('活跃任务 4')
+      expect(await items.count()).toBe(3)
+      await reachable(items.first())
+      await capture(page, name)
+
+      if (desktop) {
+        const notice = page.locator('.handoff-delegated')
+        const summary = notice.locator('.agent-request-summary')
+        await expect.poll(() => summary.getAttribute('aria-expanded')).toBe('false')
+        await summary.click()
+        const requests = notice.locator('[data-delegated-session]')
+        await expect.poll(() => requests.count()).toBe(4)
+        const id = await requests.first().getAttribute('data-delegated-session')
+        const original = notice.locator(`[data-delegated-session="${id}"]`)
+        await original.click()
+        await page.locator('[data-project-return]').click()
+        await expect.poll(() => original.evaluate(node => node === document.activeElement)).toBe(true)
+        await requests.last().press('Escape')
+        await expect.poll(() => summary.evaluate(node => node === document.activeElement)).toBe(true)
+        await items.first().press('Escape')
+        await expect.poll(() => toggle.evaluate(node => node === document.activeElement)).toBe(true)
+        expect(await toggle.getAttribute('aria-expanded')).toBe('false')
+        await items.first().waitFor({ state: 'hidden' })
+        await roster.getByRole('button', { name: '协作', exact: true }).click()
+        await workbench.waitFor()
+        expect(await toggle.getAttribute('aria-expanded')).toBe('false')
+        await person.click()
+        await expect.poll(() => promptValue(draft)).toBe(reminder)
+        expect(await toggle.getAttribute('aria-expanded')).toBe('false')
+        await toggle.click()
+      }
+
+      const codeId = await items.nth(1).getAttribute('data-agent-active-session')
+      const approval = approvals.find(item => item.sessionId === codeId)!
+      const trigger = live.locator(`[data-agent-active-session="${codeId}"]`)
+      await trigger.click()
+      await page.locator(`main.workspace [data-approval-id="${approval.id}"]`).filter({ visible: true }).waitFor()
+      await page.locator('[data-project-return]').click()
+      await expect.poll(() => trigger.evaluate(node => node === document.activeElement)).toBe(true)
+      if (desktop) await expect.poll(() => promptValue(draft)).toBe(reminder)
+      else expect(await workbench.getByRole('radio', { name: /^总览/u }).getAttribute('aria-checked')).toBe('true')
+
+      await live.locator('.agent-live-all').click()
+      const list = workbench.locator('.agent-wb-sessions')
+      const rows = list.locator('.agent-wb-row-main[data-agent-session]')
+      await expect.poll(() => rows.count()).toBe(6)
+      await list.getByLabel('搜索代码会话', { exact: true }).fill('整理发版记录')
+      await expect.poll(() => rows.count()).toBe(1)
+      expect(await rows.innerText()).toContain('整理发版记录')
+      if (desktop) {
+        await rows.click()
+        await page.locator('[data-project-return]').click()
+        await expect.poll(() => rows.evaluate(node => node === document.activeElement)).toBe(true)
+        expect(await list.getByLabel('搜索代码会话', { exact: true }).inputValue()).toBe('整理发版记录')
+        await list.getByLabel('搜索代码会话', { exact: true }).fill('')
+        await list.getByRole('button', { name: /^会话状态/u }).click()
+        await page.getByRole('menuitemradio', { name: '已结束', exact: true }).click()
+        await expect.poll(() => rows.count()).toBe(2)
+        await capture(page, 'agent-code-filtered')
+      } else {
+        // Completing the task removes the trigger. Return to the group without clearing the user's filter.
+        await trigger.click()
+        const decision = page.locator(`main.workspace [data-approval-id="${approval.id}"]`).filter({ visible: true })
+        await decision.getByRole('button', { name: '允许', exact: true }).click()
+        await expect.poll(async () => (await snapshot()).tasks.find(task => task.id === codeId)?.status).toBe('idle')
+        await page.locator('[data-project-return]').click()
+        await expect.poll(() => toggle.evaluate(node => node === document.activeElement)).toBe(true)
+        expect(await trigger.count()).toBe(0)
+        expect(await rows.innerText()).toContain('整理发版记录')
+        expect(await toggle.innerText()).toContain('活跃任务 3')
+      }
+      await context.close()
+    }
+  } finally {
+    await browser.close()
+    await host.close()
   }
 })

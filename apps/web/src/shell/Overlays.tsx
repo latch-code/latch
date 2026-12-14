@@ -140,7 +140,7 @@ function useVisibleDecision(id: string | undefined) {
     const session = id && CSS.escape(id)
     const next = session
       ? document.querySelector(
-          `.handoff-delegated [data-delegated-session="${session}"], .agent-wb-sessions [data-work-session="${session}"]`,
+          `.handoff-delegated [data-delegated-session="${session}"], .handoff-delegated [data-delegated-tasks~="${session}"], .agent-wb-sessions [data-work-session="${session}"]`,
         )
       : null
     if (next !== row) setRow(next)

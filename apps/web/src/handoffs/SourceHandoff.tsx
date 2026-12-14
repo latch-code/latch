@@ -27,7 +27,7 @@ import { ModelPicker, ProjectPicker } from '../components/Pickers.tsx'
 import { Menu } from '../components/overlays.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { projectFor, readChoice, resolveChoice, worktreeProject, type ComposerChoice } from '../composerChoice.ts'
-import { DelegatedAttention, delegatedAttention } from '../agents/DelegatedAttention.tsx'
+import { DelegatedRequests, delegatedAttention } from '../agents/DelegatedAttention.tsx'
 import { delegationMode, usesHostModels } from '../agents/model.ts'
 import { basename } from '../format.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
@@ -415,13 +415,7 @@ export function SourceHandoffDock({
 
   return (
     <>
-      {delegated.size > 0 && (
-        <div className="handoff-status handoff-delegated">
-          {[...delegated.values()].map(task => (
-            <DelegatedAttention key={task.target.id} shell={shell} task={task} />
-          ))}
-        </div>
-      )}
+      {delegated.size > 0 && <DelegatedRequests shell={shell} items={delegated} />}
       {unsettled.map(item => (
         <HandoffStatus
           key={item.id}

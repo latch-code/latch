@@ -1,4 +1,4 @@
-import { chromium, type Page } from '@playwright/test'
+import { chromium, type Locator, type Page } from '@playwright/test'
 import { randomUUID } from 'node:crypto'
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -63,6 +63,15 @@ const place = (page: Page, name: 'Code' | '我的 Agent') => page.getByRole('rad
 /** 我的 Agent's list in the sidebar. */
 const agentsNav = (page: Page) => page.getByRole('navigation', { name: '我的 Agent', exact: true })
 const agentRow = (page: Page, id: string) => agentsNav(page).locator(`[data-agent-id="${id}"]`)
+
+async function checkAgentMenu(page: Page, name: string, neighbor: Locator) {
+  const menu = agentsNav(page).getByRole('button', { name: `更多操作：${name}`, exact: true })
+  await reachable(menu)
+  const item = (await neighbor.boundingBox())!
+  const button = (await menu.boundingBox())!
+  expect(item.x + item.width).toBeLessThanOrEqual(button.x)
+  expect(Math.abs(item.y + item.height / 2 - (button.y + button.height / 2))).toBeLessThan(1)
+}
 
 const choice = (page: Page, name: RegExp) => page.getByRole('menuitemradio', { name }).or(page.getByRole('radio', { name })).first()
 
@@ -131,6 +140,15 @@ it('opens an Agent profile from the header with mouse, keyboard, and touch, incl
       await page.locator('.transcript-shell').getByText('记录今天的验收结果', { exact: true }).first().waitFor()
     }
     await send(name)
+    // A long name must give way to the menu without moving it down into the shortcut row.
+    const handle = page.getByRole('separator', { name: '调整侧栏宽度', exact: true })
+    await handle.press('Home')
+    await expect.poll(() => handle.getAttribute('aria-valuenow')).toBe('220')
+    await settleShell(page)
+    const label = agentRow(page, agent.id).locator('.space-agent-name')
+    await checkAgentMenu(page, name, label)
+    expect(await label.evaluate(item => item.clientWidth > 0 && item.scrollWidth > item.clientWidth)).toBe(true)
+    await handle.dblclick()
     await agentRow(page, 'general').click()
     await send('通用')
 
@@ -697,6 +715,32 @@ it('keeps the Agent, the topic and what was typed through a layout change, and p
     await draft.fill('写到一半的话')
     await page.screenshot({ path: `${OUT}/layout-roster-1440.png` })
 
+    // Only the open destination is current when moving between chat and the Agent's home.
+    const shortcuts = agentsNav(page).getByRole('group', { name: '晨报', exact: true })
+    for (const name of ['代码会话', '协作']) {
+      const link = shortcuts.getByRole('button', { name, exact: true })
+      await reachable(link)
+      await link.press('Enter')
+      await expect.poll(() => link.getAttribute('aria-current')).toBe('page')
+      expect(await agentsNav(page).locator('[aria-current="page"]').count()).toBe(1)
+      expect(await current.count()).toBe(0)
+    }
+    await page.mouse.move(0, 0)
+    for (const colorScheme of ['light', 'dark'] as const) {
+      await page.emulateMedia({ colorScheme })
+      await settleShell(page)
+      const box = (await agentsNav(page).locator('.space-group').boundingBox())!
+      await page.screenshot({
+        path: `${OUT}/roster-shortcuts-${colorScheme}.png`,
+        clip: { x: box.x - 8, y: box.y - 8, width: box.width + 16, height: box.height + 16 },
+        animations: 'disabled',
+      })
+    }
+    await page.emulateMedia({ colorScheme: 'light' })
+    await agentRow(page, agent.id).click()
+    await expect.poll(() => current.count()).toBe(1)
+    expect(await promptValue(draft)).toBe('写到一半的话')
+
     // 我的 Agent's own 总览 from the sidebar; the helper's row there, with what it last worked on, leads back to the same
     // topic and the same words.
     await page.getByRole('button', { name: '总览', exact: true }).filter({ visible: true }).first().click()
@@ -705,6 +749,20 @@ it('keeps the Agent, the topic and what was typed through a layout change, and p
     await expect.poll(() => page.locator('.app-shell').getAttribute('data-entry')).toBe('sessions')
     await expect.poll(() => current.count()).toBe(1)
     expect(await promptValue(draft)).toBe('写到一半的话')
+    // The tablet's Agent pane is narrower than the desktop minimum. Keep the longer English targets on one line.
+    await shortcuts.getByRole('button', { name: '协作', exact: true }).click()
+    await page.setViewportSize({ width: 820, height: 1024 })
+    await page.evaluate(() => {
+      Object.defineProperty(navigator, 'languages', { configurable: true, get: () => ['en-US'] })
+      window.dispatchEvent(new Event('languagechange'))
+    })
+    const links = page.locator('.agent-work-links').filter({ visible: true })
+    const chats = links.getByRole('button', { name: 'Code chats', exact: true })
+    const collaboration = links.getByRole('button', { name: 'Collaboration', exact: true })
+    await reachable(chats)
+    await reachable(collaboration)
+    expect((await chats.boundingBox())!.y).toBe((await collaboration.boundingBox())!.y)
+    expect(await links.evaluate(item => item.scrollWidth <= item.clientWidth)).toBe(true)
     await context.close()
 
     // A phone: the roster is the root page; a topic is pushed over it and the way back returns to the roster.
@@ -715,6 +773,7 @@ it('keeps the Agent, the topic and what was typed through a layout change, and p
     await narrow.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '我的 Agent', exact: true }).click()
     const row = narrow.getByRole('list', { name: '我的 Agent', exact: true }).getByRole('button', { name: /^晨报/u })
     await row.waitFor()
+    expect(await narrow.locator('.agents-root .agent-work-links').count()).toBe(0)
     expect((await row.boundingBox())!.height).toBeGreaterThanOrEqual(44)
     await noHorizontalOverflow(narrow)
     await narrow.screenshot({ path: `${OUT}/roster-390.png` })
@@ -842,6 +901,7 @@ it('decides a topic’s approval from the space’s 总览, raises the toast onl
     await expect.poll(() => page.locator('.app-shell').getAttribute('data-entry')).toBe('sessions')
     await page.locator(`main.workspace [data-approval-id="${approval}"]`).waitFor()
     expect(await page.locator(`main.workspace [data-approval-id="${codeApproval}"]`).count()).toBe(0)
+    await checkAgentMenu(page, '小满', agentRow(page, agent.id).locator('.agent-mark[data-tone="waiting"]'))
 
     // (a) Deciding on the 总览 is the same request: the Host settles that approval and the card leaves.
     await overview()

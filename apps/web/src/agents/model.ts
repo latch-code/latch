@@ -22,6 +22,7 @@ import { projectName } from '../projects.tsx'
 import { rowStatus, waitsOnYou } from '../sessions.ts'
 import type { AvatarState } from './avatarFace.ts'
 import { agentTopics, topicOwner } from './chat.ts'
+import { agentIndex } from './agentIndex.ts'
 import { personActivity, WAITS_ON_YOU } from './personWords.ts'
 import { AGENT_SPACE_COPY } from './spaceCopy.ts'
 
@@ -453,15 +454,11 @@ export function agentDelegatedHandoffs(
   snapshot: Pick<AppSnapshot, 'tasks' | 'handoffs'>,
   owner: string,
 ): Array<{ handoff: HandoffSummary; target: TaskSummary | undefined }> {
-  const handoffs = snapshot.handoffs
-  if (!handoffs?.length) return []
-  const ownIds = new Set(snapshot.tasks.filter(task => topicOwner(task) === owner).map(task => task.id))
-  if (!ownIds.size) return []
-  const byId = new Map(snapshot.tasks.map(task => [task.id, task]))
-  return handoffs
-    .filter(item => ownIds.has(item.sourceSessionId) && item.status !== 'withdrawn' && item.status !== 'closed')
-    .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.id.localeCompare(a.id))
-    .map(handoff => ({ handoff, target: handoff.targetSessionId ? byId.get(handoff.targetSessionId) : undefined }))
+  return (
+    agentIndex(snapshot)
+      .receipts.get(owner)
+      ?.toSorted((a, b) => b.handoff.updatedAt.localeCompare(a.handoff.updatedAt) || b.handoff.id.localeCompare(a.handoff.id)) ?? []
+  )
 }
 
 const DELIVERY_COPY = defineCopy(

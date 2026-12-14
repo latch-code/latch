@@ -1,19 +1,20 @@
-import { useRef, useState } from 'react'
-import { waitKindOf, type TaskSummary, type TeamSummary } from '@latch-code/protocol'
-import { BranchGlyph, Button, CodeGlyph, Count, Icon, PlusGlyph, StatusWord } from '@latch-code/ui'
+import { useMemo, useRef, useState } from 'react'
+import { BranchGlyph, Button, CodeGlyph, Count, Icon, PlusGlyph, SearchField, StatusWord, ValuePicker } from '@latch-code/ui'
 import { harnessName, runningHarness } from '../composerChoice.ts'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
 import { composerGate } from '../core/permissions.ts'
 import { snapshotAuthority } from '../core/useHarness.ts'
 import { projectName } from '../projects.tsx'
-import { rowStatus } from '../sessions.ts'
+import { rowStatus, sessionBranch } from '../sessions.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import { WorkbenchDecision } from '../shell/WorkbenchDecision.tsx'
 import { endWords } from '../teams/copy.ts'
-import { endMark, teamOpen } from '../teams/model.ts'
+import { endMark } from '../teams/model.ts'
+import { agentIndex, codeTime } from './agentIndex.ts'
 import { supportsDelegation } from './helpers.ts'
 import { AgentSessionResult } from './AgentSessionResult.tsx'
+import { agentSessionPage, INITIAL_SESSION_VIEW, sessionActions, type AgentSessionView } from './agentSessionList.ts'
 import { agentDeliveryWords, findAgent } from './model.ts'
 import { whenWords } from './scheduleModel.ts'
 import { AGENT_SPACE_COPY } from './spaceCopy.ts'
@@ -22,6 +23,16 @@ import { workbenchDraftState, type AgentCodeSession, type agentWork } from './wo
 const COPY = defineCopy(
   {
     code: '派出的代码会话',
+    search: '搜索代码会话',
+    searchHint: '标题、项目或分支',
+    filter: '会话状态',
+    all: '全部',
+    attention: '需要你',
+    running: '进行中',
+    settled: '已结束',
+    noMatches: '没有符合条件的代码会话',
+    more: '查看更多',
+    returned: '已交回',
     dispatch: '派发任务',
     continue: '追问',
     result: '查看结果',
@@ -43,6 +54,16 @@ const COPY = defineCopy(
   },
   {
     code: 'Dispatched code sessions',
+    search: 'Search code sessions',
+    searchHint: 'Title, project or branch',
+    filter: 'Session status',
+    all: 'All',
+    attention: 'Needs you',
+    running: 'In progress',
+    settled: 'Finished',
+    noMatches: 'No matching code sessions',
+    more: 'Show more',
+    returned: 'Returned',
     dispatch: 'New task',
     continue: 'Follow up',
     result: 'View result',
@@ -67,11 +88,17 @@ const COPY = defineCopy(
 
 type Props = { onDispatch: () => void; shell: ShellState; owner: string; work: ReturnType<typeof agentWork>; frozen: boolean }
 
-function codeState(shell: ShellState, { task, handoff }: AgentCodeSession, frozen: boolean, team?: TeamSummary) {
-  const row = rowStatus(task, { stopping: shell.stopping.has(task.id), frozen })
+function codeState(shell: ShellState, { task, handoff, team }: AgentCodeSession, frozen: boolean, decision: boolean) {
   if (task.archived) return <StatusWord>{COPY.archived}</StatusWord>
-  if (row.kind === 'frozen' || (frozen && team)) return <StatusWord>{COPY.unavailable}</StatusWord>
-  if (row.kind === 'waiting') return <StatusWord tone="waiting">{AGENT_SPACE_COPY.needsYou}</StatusWord>
+  if (handoff.status === 'returned') {
+    const delivery = agentDeliveryWords(handoff)
+    if (frozen && delivery?.tone === 'running') return <StatusWord>{COPY.unavailable}</StatusWord>
+    if (handoff.hasDeliveryDraft && (!delivery || delivery.tone === 'done')) return <StatusWord tone="warn">{COPY.ready}</StatusWord>
+    return <StatusWord tone={delivery?.tone ?? 'done'}>{delivery?.word ?? COPY.returned}</StatusWord>
+  }
+  const row = rowStatus(task, { stopping: shell.stopping.has(task.id), frozen })
+  if (row.kind === 'frozen' || (frozen && (team || decision))) return <StatusWord>{COPY.unavailable}</StatusWord>
+  if (row.kind === 'waiting' || decision) return <StatusWord tone="waiting">{AGENT_SPACE_COPY.needsYou}</StatusWord>
   if (row.kind === 'stopping') return <StatusWord>{COPY.stopping}</StatusWord>
   if (team) {
     const { mark, tone } = endMark(team)
@@ -81,36 +108,49 @@ function codeState(shell: ShellState, { task, handoff }: AgentCodeSession, froze
   if (row.kind === 'failed') return <StatusWord tone="failed">{COPY.failed}</StatusWord>
   if (row.kind === 'ended') return <StatusWord>{row.word}</StatusWord>
   if (handoff.hasDeliveryDraft) return <StatusWord tone="warn">{COPY.ready}</StatusWord>
-  const delivery = agentDeliveryWords(handoff)
-  if (delivery) return <StatusWord tone={delivery.tone}>{delivery.word}</StatusWord>
   return <StatusWord>{COPY.idle}</StatusWord>
 }
 
-function SessionMeta({ shell, task, dispatches }: { shell: ShellState; task: TaskSummary; dispatches: number }) {
+function SessionMeta({ shell, item, project }: { shell: ShellState; item: AgentCodeSession; project: string | undefined }) {
+  const { task, dispatches } = item
   const harness = runningHarness(shell.catalog ?? undefined, task)
-  const project = shell.catalog?.workspaces.find(item => item.id === (task.workspaceId ?? 'default'))
+  const branch = sessionBranch(task)
+  const updatedAt = codeTime(item)
   return (
     <span className="agent-wb-row-meta">
       {project && (
         <span>
-          <VisibleText text={projectName(project)} />
+          <VisibleText text={project} />
         </span>
       )}
       {harness && <span>{harnessName(harness)}</span>}
-      {task.worktree?.branch && (
+      {branch && (
         <span className="is-mono">
-          <VisibleText text={task.worktree.branch} />
+          <VisibleText text={branch} />
         </span>
       )}
       {dispatches > 1 && <span>{COPY.count(dispatches)}</span>}
-      <time dateTime={task.updatedAt}>{whenWords(task.updatedAt, shell.now)}</time>
+      <time dateTime={updatedAt}>{whenWords(updatedAt, shell.now)}</time>
     </span>
   )
 }
 
 export function AgentSessions({ shell, owner, work, frozen, onDispatch }: Props) {
   const { snapshot, access } = shell
-  const [expanded, setExpanded] = useState<string>()
+  const view = shell.agentSessionView(owner) ?? INITIAL_SESSION_VIEW
+  const [activeId, setActiveId] = useState(shell.restoringAgentSession)
+  const workspaces = shell.catalog?.workspaces
+  const projects = useMemo(() => new Map(workspaces?.map(project => [project.id, projectName(project)] as const)), [workspaces])
+  const approvals = agentIndex(snapshot).asking
+  const { rows, count, showFilters } = useMemo(
+    () => agentSessionPage(work.code, projects, view, activeId),
+    [work.code, projects, view, activeId],
+  )
+  const changeFilter = (query: string, filter: AgentSessionView['filter']) => {
+    setActiveId(undefined)
+    shell.setAgentSessionView(owner, { ...INITIAL_SESSION_VIEW, query, filter })
+  }
+  const list = useRef<HTMLUListElement>(null)
   const anchor = useRef<HTMLButtonElement>(null)
   const authority = snapshotAuthority(snapshot)
   const connected = shell.connection === 'connected'
@@ -128,7 +168,7 @@ export function AgentSessions({ shell, owner, work, frozen, onDispatch }: Props)
       <header className="work-overview-group-heading">
         <Icon icon={CodeGlyph} size={16} />
         <h3>{COPY.code}</h3>
-        {work.code.length > 0 && <Count value={work.code.length} />}
+        {count > 0 && <Count value={count} />}
         {enabled && (
           <Button size="xs" variant="outline" icon={PlusGlyph} disabled={blocked} tooltip={hint} onClick={onDispatch}>
             {COPY.dispatch}
@@ -145,23 +185,39 @@ export function AgentSessions({ shell, owner, work, frozen, onDispatch }: Props)
       ) : (
         work.code.length === 0 && <p className="agent-profile-quiet">{COPY.empty}</p>
       )}
-      <ul className="work-overview-list">
-        {work.code.map(item => {
-          const { task, handoff } = item
-          const activeTeam = work.teams.find(team => team.leadSessionId === task.id && teamOpen(team))
-          const waiting = waitKindOf(task, { approval: snapshot.approvals.some(approval => approval.sessionId === task.id) })
-          const decision = !task.archived && !shell.stopping.has(task.id) && (waiting === 'approval' || waiting === 'question')
-          const result = handoff.status === 'returned' && !decision
-          const show = result && connected && expanded === handoff.id
-          const follow =
-            enabled
-            && !task.archived
-            && !activeTeam
-            && !decision
-            && !shell.stopping.has(task.id)
-            && task.status !== 'running'
-            && task.status !== 'waiting-approval'
-            && composerGate({ summary: task, access }).kind === 'open'
+      {showFilters && (
+        <div className="agent-session-filters">
+          <SearchField
+            label={COPY.search}
+            placeholder={COPY.searchHint}
+            value={view.query}
+            onValueChange={query => changeFilter(query, view.filter)}
+          />
+          <ValuePicker<AgentSessionView['filter']>
+            label={COPY.filter}
+            value={view.filter}
+            options={[
+              { value: 'all', label: COPY.all },
+              { value: 'attention', label: COPY.attention },
+              { value: 'running', label: COPY.running },
+              { value: 'settled', label: COPY.settled },
+            ]}
+            align="end"
+            onValueChange={filter => changeFilter(view.query, filter)}
+          />
+        </div>
+      )}
+      {work.code.length > 0 && count === 0 && (
+        <p className="agent-profile-quiet" role="status">
+          {COPY.noMatches}
+        </p>
+      )}
+      <ul ref={list} className="work-overview-list">
+        {rows.map(item => {
+          const { task, handoff, team } = item
+          const { decision, follow } = sessionActions(item, approvals.has(task.id), shell.stopping.has(task.id))
+          const result = handoff.status === 'returned'
+          const show = result && connected && activeId === task.id && view.expanded === handoff.id
           return (
             <li key={task.id}>
               <div className="agent-wb-row">
@@ -170,17 +226,17 @@ export function AgentSessions({ shell, owner, work, frozen, onDispatch }: Props)
                   className="agent-wb-row-main"
                   ref={show ? anchor : undefined}
                   data-agent-session={task.id}
-                  onClick={event => shell.openAgentSession(task.id, event.currentTarget)}>
+                  onClick={event => shell.openAgentSession(task.id, event.currentTarget, decision ? 'request' : 'session')}>
                   <span className="agent-wb-row-icon">
-                    <Icon icon={activeTeam ? BranchGlyph : CodeGlyph} size={16} />
+                    <Icon icon={team && !result ? BranchGlyph : CodeGlyph} size={16} />
                   </span>
                   <span className="agent-wb-row-text">
                     <span className="agent-wb-row-title">
                       <VisibleText text={task.title || AGENT_SPACE_COPY.untitled} />
                     </span>
-                    <SessionMeta shell={shell} task={task} dispatches={item.dispatches} />
+                    <SessionMeta shell={shell} item={item} project={projects.get(task.workspaceId ?? 'default')} />
                   </span>
-                  {codeState(shell, item, frozen, activeTeam)}
+                  {codeState(shell, item, frozen, decision)}
                 </button>
                 {result && (
                   <Button
@@ -188,11 +244,14 @@ export function AgentSessions({ shell, owner, work, frozen, onDispatch }: Props)
                     variant="ghost"
                     aria-expanded={show}
                     disabled={!connected}
-                    onClick={() => setExpanded(show ? undefined : handoff.id)}>
+                    onClick={() => {
+                      setActiveId(task.id)
+                      shell.setAgentSessionView(owner, { ...view, expanded: show ? undefined : handoff.id })
+                    }}>
                     {show ? AGENT_SPACE_COPY.collapse : COPY.result}
                   </Button>
                 )}
-                {follow && (
+                {enabled && follow && composerGate({ summary: task, access }).kind === 'open' && (
                   <Button
                     size="xs"
                     variant="ghost"
@@ -212,7 +271,7 @@ export function AgentSessions({ shell, owner, work, frozen, onDispatch }: Props)
                   summary={handoff}
                   onRefresh={() => void shell.refresh()}
                   onOpenMessage={id => {
-                    if (anchor.current) shell.openAgentSession(task.id, anchor.current, id)
+                    if (anchor.current) shell.openAgentSession(task.id, anchor.current, { messageId: id })
                   }}
                 />
               )}
@@ -220,6 +279,24 @@ export function AgentSessions({ shell, owner, work, frozen, onDispatch }: Props)
           )
         })}
       </ul>
+      {count > rows.length && (
+        <Button
+          className="agent-session-more"
+          block
+          size="sm"
+          variant="ghost"
+          onClick={event => {
+            shell.setAgentSessionView(owner, { ...view, limit: view.limit + INITIAL_SESSION_VIEW.limit })
+            if (event.detail === 0) {
+              requestAnimationFrame(() => list.current?.children[view.limit]?.querySelector<HTMLElement>('[data-agent-session]')?.focus())
+            }
+          }}>
+          {COPY.more}
+          <span>
+            {formatNumber(rows.length)} / {formatNumber(count)}
+          </span>
+        </Button>
+      )}
     </section>
   )
 }

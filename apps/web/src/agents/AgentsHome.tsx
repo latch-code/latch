@@ -24,7 +24,7 @@ import { HarnessTile } from '../components/BrandTile.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { useLastConfirmed } from '../components/SessionStatus.tsx'
 import { harnessName } from '../composerChoice.ts'
-import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
+import { defineCopy, formatNumber, plural, useLocale } from '../core/i18n.ts'
 import { ConnectionBanners } from '../shell/ConnectionBanners.tsx'
 import { WorkbenchDecision } from '../shell/WorkbenchDecision.tsx'
 import type { ShellState } from '../shell/useShellLayout.tsx'
@@ -34,6 +34,7 @@ import { AgentAvatar } from './AgentAvatar.tsx'
 import { ExternalMessages, externalTopics } from './ExternalMessages.tsx'
 import { agentOpening } from './AgentChat.tsx'
 import { AgentsSpaceList, shellRoster } from './AgentsSpaceList.tsx'
+import { agentIndex } from './agentIndex.ts'
 import { AGENT_DELIVERY_COPY, findAgent, readsAgents, RUN_WORDS } from './model.ts'
 import { isPersonalChat, personalChat, topicOwner } from './chat.ts'
 import { askDelegateFocus } from './delegateFocus.ts'
@@ -307,7 +308,8 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
   const incoming = useMemo(() => externalTopics(snapshot.tasks, snapshot.pluginTopics), [snapshot.pluginTopics, snapshot.tasks])
   const frozen = useLastConfirmed(shell.connection, snapshot)
   const locked = !readsAgents(snapshot)
-  const rows = locked ? [] : shellRoster(shell)
+  const locale = useLocale()
+  const rows = useMemo(() => (locked ? [] : shellRoster({ snapshot })), [locked, snapshot, locale])
   const [opened, setOpened] = useState<string>()
   const [expanded, setExpanded] = useState(false)
   const [allRunning, setAllRunning] = useState(false)
@@ -610,7 +612,8 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
             </header>
             <ul className="work-overview-list">
               {results.slice(0, OVERVIEW_ROWS).map(({ automation, run }) => {
-                const session = snapshot.tasks.find(task => task.id === run.sessionId && task.automationId === automation.id)
+                const target = run.sessionId ? agentIndex(snapshot).tasks.get(run.sessionId) : undefined
+                const session = target?.automationId === automation.id ? target : undefined
                 const tone =
                   run.state === 'failed' ? 'failed' : run.state === 'unknown' ? 'warn' : run.state === 'completed' ? 'done' : 'neutral'
                 return (

@@ -62,7 +62,7 @@ import { scheduleBlock, whenWords } from './scheduleModel.ts'
 import { AGENT_SPACE_COPY } from './spaceCopy.ts'
 import { useProposals } from './useAgentData.ts'
 import { useAgentWrites, writeFor } from './useAgentWrites.ts'
-import { agentWork, agentWorkbenchData, workbenchDraftState, type DelegatedWorkItem } from './workbench.ts'
+import { agentWork, agentWorkbenchData, workbenchApprovalTasks, workbenchDraftState, type DelegatedWorkItem } from './workbench.ts'
 import { unreachableWords } from './connection.ts'
 
 const COPY = defineCopy(
@@ -191,7 +191,7 @@ const COPY = defineCopy(
 const RETURNED_LIMIT = 5
 
 function delegatedBadge(item: DelegatedWorkItem): { word: string; tone: 'warn' | 'failed' | 'running' | 'done' | 'neutral' } {
-  const { handoff, target } = item
+  const { handoff } = item
   if (handoff.status === 'start-failed') return { word: COPY.startFailed, tone: 'failed' }
   if (handoff.status === 'start-unknown') return { word: COPY.startUnknown, tone: 'warn' }
   if (handoff.status === 'starting') return { word: COPY.startingCode, tone: 'running' }
@@ -204,7 +204,7 @@ function delegatedBadge(item: DelegatedWorkItem): { word: string; tone: 'warn' |
       : (delivery ?? { word: COPY.delegatedReturned, tone: 'done' })
   }
   if (item.bucket === 'attention') return { word: COPY.delegatedWaiting, tone: 'warn' }
-  if (item.bucket === 'running' || target?.status === 'running') return { word: COPY.delegatedRunning, tone: 'running' }
+  if (item.bucket === 'running') return { word: COPY.delegatedRunning, tone: 'running' }
   if (handoff.returnScope === 'none') return { word: COPY.noReturn, tone: 'neutral' }
   return { word: COPY.delegatedOpen, tone: 'neutral' }
 }
@@ -233,7 +233,7 @@ function DelegatedRow({
       return
     }
     if (target) {
-      shell.openAgentSession(target.id, control)
+      shell.openAgentSession(target.id, control, handoff.status === 'started' && item.bucket === 'attention' ? 'request' : 'session')
       return
     }
     shell.choose(handoff.sourceSessionId)
@@ -372,13 +372,7 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
     [proposalRead],
   )
   const memoryProposals = useMemo(() => pendingProposals.filter(item => item.kind !== 'schedule'), [pendingProposals])
-  const batchApprovalTasks = useMemo(
-    () => [
-      ...data.attentionSessions,
-      ...data.attentionDelegated.map(item => item.target).filter((item): item is TaskSummary => Boolean(item)),
-    ],
-    [data.attentionSessions, data.attentionDelegated],
-  )
+  const batchApprovalTasks = useMemo(() => workbenchApprovalTasks(data), [data])
   const canRun = access.scopes.has('run') && !offline && !locked
   const acceptAllMemories = async () => {
     if (acceptingMemories || !canRun || memoryProposals.length < 2) return

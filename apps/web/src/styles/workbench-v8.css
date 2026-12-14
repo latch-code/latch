@@ -326,7 +326,7 @@
   --row-base: var(--selected);
   --row-tint: transparent;
 }
-.sidebar .session-row-glyph {
+:is(.sidebar, .agent-live) .session-row-glyph {
   position: relative;
   display: inline-flex;
   order: -1;
@@ -334,7 +334,7 @@
   height: 16px;
   color: var(--muted);
 }
-.sidebar .session-row-state {
+:is(.sidebar, .agent-live) .session-row-state {
   position: absolute;
   top: -4px;
   right: -4px;
@@ -348,16 +348,16 @@
   background-image: linear-gradient(var(--row-tint, transparent), var(--row-tint, transparent));
   box-shadow: 0 0 0 1px var(--sidebar);
 }
-.sidebar .session-row-state > :is(.ui-status-glyph, svg) {
+:is(.sidebar, .agent-live) .session-row-state > :is(.ui-status-glyph, svg) {
   zoom: calc(10 / 12);
 }
-.sidebar .session-row-glyph[data-tone='running'] .session-row-state {
+:is(.sidebar, .agent-live) .session-row-glyph[data-tone='running'] .session-row-state {
   color: var(--work-running);
 }
-.sidebar .session-row-glyph[data-tone='waiting'] .session-row-state {
+:is(.sidebar, .agent-live) .session-row-glyph[data-tone='waiting'] .session-row-state {
   color: var(--amber-icon);
 }
-.sidebar .session-row-glyph[data-tone='failed'] .session-row-state {
+:is(.sidebar, .agent-live) .session-row-glyph[data-tone='failed'] .session-row-state {
   color: var(--red);
 }
 .sidebar .session-item {

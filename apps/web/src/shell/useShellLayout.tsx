@@ -15,7 +15,9 @@ import {
   type TerminalTarget,
   type WorkspaceInfo,
 } from '@latch-code/protocol'
-import type { useHarness } from '../core/useHarness.ts'
+import { snapshotAuthority, type useHarness } from '../core/useHarness.ts'
+import type { AgentSessionView } from '../agents/agentSessionList.ts'
+import { agentActiveCode } from '../agents/workbench.ts'
 import type { PromptInput } from '../composer/PromptEditor.tsx'
 import { mentionMarker } from '../fileMentions.ts'
 import type { ChangeTotals, FileMention } from '@latch-code/protocol'
@@ -240,8 +242,17 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     target: ProjectSessionSource
     origin:
       | { kind: 'overview'; scrollTop: number }
+      | {
+          kind: 'roster'
+          owner: string
+          source: string | MyAgentTarget
+          scrollTop: number
+          paneTop: number
+          drawer: boolean
+          scope: string
+        }
       | { kind: 'chat'; owner: string; sessionId: string; anchor?: string; offset?: number }
-      | { kind: 'workbench'; owner: string; work: MyAgentTarget['work']; scrollTop: number; teamId?: string }
+      | { kind: 'workbench'; owner: string; work: MyAgentTarget['work']; scrollTop: number; teamId?: string; handoffId?: string }
     phase: 'target' | 'returning'
   }>()
   const [mentionVisit, setMentionVisit] = useState<{
@@ -594,6 +605,13 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
         ? topicOwner(summary)
         : undefined
   const projectWorkAllowed = readsAgents(snapshot) && access.scopes.has('view')
+  // Search terms can contain private project names. Keep only the last list, in this authorized window.
+  const sessionListScope = snapshotAuthority(snapshot)
+  const [sessionList, setSessionList] = useState<{ scope: string; owner: string; view: AgentSessionView }>()
+  const listValid = projectWorkAllowed && sessionList?.scope === sessionListScope && !!findAgent(snapshot, sessionList.owner)
+  if (sessionList && !listValid) setSessionList(undefined)
+  const agentSessionView = (owner: string) => (listValid && sessionList?.owner === owner ? sessionList.view : undefined)
+  const setAgentSessionView = (owner: string, view: AgentSessionView) => setSessionList({ owner, scope: sessionListScope, view })
   // Unsent first messages belong to this device and private window. Keep them in memory across visits.
   const firstChatDraftScope = JSON.stringify([
     snapshot.instanceId,
@@ -619,17 +637,23 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   const projectWorkDecisions = useMemo(() => projectDecisions(projectView ? snapshot.approvals : []), [projectView, snapshot.approvals])
   const projectChat = projectVisit?.origin.kind === 'chat' ? projectVisit.origin : undefined
   const projectChatSlot = projectChat ? personalChat(snapshot, projectChat.owner) : undefined
+  const rosterVisit = projectVisit?.origin.kind === 'roster' ? projectVisit.origin : undefined
+  const rosterSource = rosterVisit?.source
   const projectVisitAuthorized =
     projectWorkAllowed
     && (!projectChat || (projectChatSlot?.state === 'ready' && projectChatSlot.sessionId === projectChat.sessionId))
     && (projectVisit?.origin.kind !== 'workbench' || !!findAgent(snapshot, projectVisit.origin.owner))
+    && (!rosterVisit
+      || (rosterVisit.scope === sessionListScope
+        && !!findAgent(snapshot, rosterVisit.owner)
+        && (typeof rosterSource !== 'string' || topicOwner(snapshot.tasks.find(item => item.id === rosterSource)) === rosterVisit.owner)))
   const projectReturn =
     projectVisit?.phase === 'target' && projectVisitAuthorized && conversationVisible && selectedId === projectVisit.target.sessionId
       ? projectVisit
       : undefined
   const restoringProject = projectVisit?.phase === 'returning' && projectVisitAuthorized ? projectVisit : undefined
   const projectReturnLabel =
-    projectReturn?.origin.kind === 'workbench'
+    projectReturn?.origin.kind === 'workbench' || projectReturn?.origin.kind === 'roster'
       ? COPY.backToAgent(escapeSecurityText(ownerName(listedAgents(snapshot), projectReturn.origin.owner)))
       : projectReturn?.origin.kind === 'chat'
         ? PROJECT_WORK_COPY.backToChat
@@ -1480,44 +1504,69 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     if (approval && !session.stopping.has(task.id)) session.openApproval(task.id, approval.id, retain)
     else choose(task.id, retain)
   })
-  const openAgentSession = useStableCallback((sessionId: string, control: HTMLElement, messageId?: string) => {
-    if (!projectWorkAllowed || !control.isConnected) return
-    const task = snapshot.tasks.find(item => item.id === sessionId)
-    if (!task) return
-    const pane = control.closest('.agent-wb-scroll')
-    const owner = route.myAgent?.id
-    const teamId = control.closest<HTMLElement>('[data-agent-team]')?.dataset.agentTeam
-    const origin: NonNullable<typeof projectVisit>['origin'] | undefined =
-      pane && owner && route.entry === 'agents'
-        ? { kind: 'workbench', owner, work: route.myAgent?.work, scrollTop: pane.scrollTop, ...(teamId ? { teamId } : {}) }
-        : conversationVisible && mentionSource && selectedId && control.closest('.handoff-delegated')
-          ? { kind: 'chat', owner: mentionSource, sessionId: selectedId }
-          : undefined
-    const retain = () => {
-      if (origin) setProjectVisit({ origin, target: { sessionId, projectId: task.workspaceId ?? 'default' }, phase: 'target' })
-      if (messageId) {
-        setSearchTarget({ sessionId, messageId })
-        reading.show(sessionId, messageId)
+  const openAgentSession = useStableCallback(
+    (sessionId: string, control: HTMLElement, destination: 'request' | 'session' | { messageId: string } = 'request') => {
+      if (!projectWorkAllowed || !control.isConnected) return
+      const task = snapshot.tasks.find(item => item.id === sessionId)
+      if (!task) return
+      const pane = control.closest('.agent-wb-scroll')
+      const owner = route.myAgent?.id
+      const teamId = control.closest<HTMLElement>('[data-agent-team]')?.dataset.agentTeam
+      let origin: NonNullable<typeof projectVisit>['origin'] | undefined
+      const roster = control.closest('.agent-roster')
+      if (roster) {
+        // A page may still have an unrelated Code session selected underneath it.
+        const source = route.entry === 'agents' ? route.myAgent : conversationVisible ? selectedId : undefined
+        const agent = typeof source === 'string' ? topicOwner(snapshot.tasks.find(item => item.id === source)) : source?.id
+        if (!source || !agent || !agentActiveCode(snapshot, agent).some(item => item.task.id === sessionId)) return
+        origin = {
+          kind: 'roster',
+          owner: agent,
+          source,
+          scope: sessionListScope,
+          drawer: drawer.open,
+          scrollTop: roster.closest('.space-list')?.scrollTop ?? 0,
+          paneTop: appShell.current?.querySelector('.agent-wb-scroll')?.scrollTop ?? 0,
+        }
+      } else if (pane && owner && route.entry === 'agents') {
+        const handoffId = control.closest<HTMLElement>('[data-delegated-handoff]')?.dataset.delegatedHandoff
+        origin = {
+          kind: 'workbench',
+          owner,
+          work: route.myAgent?.work,
+          scrollTop: pane.scrollTop,
+          ...(teamId ? { teamId } : {}),
+          ...(handoffId ? { handoffId } : {}),
+        }
+      } else if (conversationVisible && mentionSource && selectedId && control.closest('.handoff-delegated')) {
+        origin = { kind: 'chat', owner: mentionSource, sessionId: selectedId }
       }
-    }
-    const approval = snapshot.approvals.find(item => item.sessionId === sessionId)
-    if (!messageId && approval && !session.stopping.has(sessionId)) session.openApproval(sessionId, approval.id, retain)
-    else choose(sessionId, retain)
-  })
+      const retain = () => {
+        if (origin) setProjectVisit({ origin, target: { sessionId, projectId: task.workspaceId ?? 'default' }, phase: 'target' })
+        if (typeof destination === 'object') {
+          setSearchTarget({ sessionId, messageId: destination.messageId })
+          reading.show(sessionId, destination.messageId)
+        }
+      }
+      const approval = destination === 'request' && snapshot.approvals.find(item => item.sessionId === sessionId)
+      if (approval && !session.stopping.has(sessionId)) session.openApproval(sessionId, approval.id, retain)
+      else choose(sessionId, retain)
+    },
+  )
   const returnToProjectWork = useStableCallback((): void => {
     if (!projectReturn) return
     const restore = () => setProjectVisit({ ...projectReturn, phase: 'returning' })
-    if (projectReturn.origin.kind === 'chat') {
-      if (selectedId && requestLeave(selectedId, returnToProjectWork)) return
-      choose(projectReturn.origin.sessionId, restore)
-    } else {
-      if (selectedId && requestLeave(selectedId, returnToProjectWork)) return
-      if (projectReturn.origin.kind === 'workbench') {
-        const { owner, work } = projectReturn.origin
-        openMyAgent({ id: owner, tab: 'home', ...(work ? { work } : {}) })
-      } else setProjectBrowserOpen(true)
-      restore()
-    }
+    if (selectedId && requestLeave(selectedId, returnToProjectWork)) return
+    const { origin } = projectReturn
+    if (origin.kind === 'chat') return choose(origin.sessionId, restore)
+    if (origin.kind === 'roster') {
+      if (typeof origin.source === 'string') return choose(origin.source, restore)
+      openMyAgent(origin.source)
+    } else if (origin.kind === 'workbench') {
+      const { owner, work } = origin
+      openMyAgent({ id: owner, tab: 'home', ...(work ? { work } : {}) })
+    } else setProjectBrowserOpen(true)
+    restore()
   })
   useLayoutEffect(() => {
     if (!restoringProject) return undefined
@@ -1531,10 +1580,30 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     }
     const frame = requestAnimationFrame(() => {
       const selector = `[data-project-session-link="${CSS.escape(target.sessionId)}"]`
-      if (origin.kind === 'workbench') {
+      if (origin.kind === 'roster') {
+        const source = typeof origin.source === 'string' ? navigation.current : appShell.current?.querySelector('.agents-page')
+        const name = source?.querySelector<HTMLElement>(`[data-agent-id="${CSS.escape(origin.owner)}"]`)
+        const row = name?.closest('.agent-row')
+        const sidebar = row?.closest('.space-list')
+        const pane = source?.querySelector('.agent-wb-scroll')
+        if (pane) pane.scrollTop = origin.paneTop
+        if (sidebar) sidebar.scrollTop = origin.scrollTop
+        // The original task may have settled or moved out of the first three.
+        const focus =
+          row?.querySelector<HTMLElement>(`[data-agent-active-session="${CSS.escape(target.sessionId)}"]`)
+          ?? row?.querySelector<HTMLElement>('.agent-live-toggle')
+          ?? name
+        if (origin.drawer && drawerMode && !phone) drawer.show(focus)
+        else focus?.focus({ preventScroll: true })
+        focus?.scrollIntoView({ block: 'nearest' })
+      } else if (origin.kind === 'workbench') {
         const pane = appShell.current?.querySelector<HTMLElement>('.agent-wb-scroll')
         if (pane) pane.scrollTop = origin.scrollTop
-        const section = origin.teamId ? pane?.querySelector<HTMLElement>(`[data-agent-team="${CSS.escape(origin.teamId)}"]`) : pane
+        const section = origin.teamId
+          ? pane?.querySelector<HTMLElement>(`[data-agent-team="${CSS.escape(origin.teamId)}"]`)
+          : origin.handoffId
+            ? pane?.querySelector<HTMLElement>(`[data-delegated-handoff="${CSS.escape(origin.handoffId)}"]`)
+            : pane
         const row = section?.querySelector<HTMLElement>(`[data-agent-session="${CSS.escape(target.sessionId)}"]`)
         const focus = row ?? pane?.querySelector<HTMLElement>('[aria-checked="true"]')
         focus?.focus({ preventScroll: true })
@@ -1558,12 +1627,26 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
         const trigger = appShell.current?.querySelector<HTMLElement>(
           `.handoff-delegated [data-delegated-session="${CSS.escape(target.sessionId)}"]`,
         )
-        ;(trigger ?? composerRef.current)?.focus({ preventScroll: true })
+        const focus = trigger ?? appShell.current?.querySelector<HTMLElement>('.agent-request-summary') ?? composerRef.current
+        focus?.focus({ preventScroll: true })
+        trigger?.scrollIntoView({ block: 'nearest' })
       }
       setProjectVisit(undefined)
     })
     return () => cancelAnimationFrame(frame)
-  }, [restoringProject, conversationVisible, selectedId, current, reading.contentRef, composerRef, reveal])
+  }, [
+    restoringProject,
+    conversationVisible,
+    selectedId,
+    current,
+    reading.contentRef,
+    composerRef,
+    reveal,
+    navigation,
+    drawer.show,
+    drawerMode,
+    phone,
+  ])
   const consumeAgentDraftSeed = useStableCallback((owner: string) => {
     if (agentDraftSeed?.owner === owner) setAgentDraftSeed(undefined)
   })
@@ -3347,6 +3430,14 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     continueCodeQuestion,
     openProjectSession,
     openAgentSession,
+    agentSessionView,
+    setAgentSessionView,
+    restoringDelegatedSession:
+      restoringProject?.origin.kind === 'chat' && !restoringProject.origin.anchor ? restoringProject.target.sessionId : undefined,
+    restoringAgentSession:
+      restoringProject?.origin.kind === 'workbench' && restoringProject.origin.work === 'code'
+        ? restoringProject.target.sessionId
+        : undefined,
     restoringTeam: restoringProject?.origin.kind === 'workbench' ? restoringProject.origin.teamId : undefined,
     projectReturnLabel,
     returnToProjectWork,
