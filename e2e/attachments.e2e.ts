@@ -25,6 +25,15 @@ async function newDraft(page: Page) {
   if (!(await home.isVisible())) await page.getByRole('button', { name: '新建会话', exact: true }).filter({ visible: true }).first().click()
   await home.getByRole('textbox', { name: '新会话消息', exact: true }).waitFor()
 }
+async function chooseDraftFiles(page: Page) {
+  const button = page.locator('.workbench-home .composer').getByRole('button', { name: '更多', exact: true })
+  await button.click()
+  // The menu includes the disabled reason in the file action's name until the capabilities arrive.
+  const pick = page.getByRole('menuitem', { name: '添加文件…', exact: true })
+  await pick.waitFor()
+  const [chooser] = await Promise.all([page.waitForEvent('filechooser'), pick.click()])
+  return chooser
+}
 const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aV1cAAAAASUVORK5CYII=', 'base64')
 const tomlFile = 'paged-00.toml'
 const mentionIcons = [
@@ -237,9 +246,9 @@ describe('private attachments through the composer', () => {
       try {
         await enrollBrowser(page, host, { name: `附件 ${width}`, scopes: ['admin'] })
         await newDraft(page)
-        await expect.poll(() => page.getByRole('button', { name: '添加文件', exact: true }).isEnabled()).toBe(true)
         const composer = width === 390 ? page.locator('.workbench-home') : page
-        await composer.getByLabel('选择附件', { exact: true }).setInputFiles({ name: 'sample.png', mimeType: 'image/png', buffer: image })
+        const chooser = await chooseDraftFiles(page)
+        await chooser.setFiles({ name: 'sample.png', mimeType: 'image/png', buffer: image })
         const drafts = composer.getByLabel('消息附件', { exact: true })
         await drafts.getByRole('button', { name: 'sample.png', exact: true }).waitFor({ state: 'visible' })
         await expect.poll(() => drafts.getByRole('button', { name: 'sample.png', exact: true }).isEnabled(), { timeout: 10000 }).toBe(true)
@@ -1079,12 +1088,11 @@ describe('the attach button and @ on every Harness', () => {
             .first()
             .waitFor()
         } else await page.getByRole('menuitemradio', { name: lateName }).first().click()
-        const add = page.getByRole('button', { name: '添加文件', exact: true })
+        const chooser = await chooseDraftFiles(page)
         const composer = phone ? page.locator('.workbench-home') : page
         const drafts = composer.getByLabel('消息附件', { exact: true })
         // Not started yet: it takes files all the same, and nothing is said about it.
-        await expect.poll(() => add.getAttribute('data-unavailable'), { timeout: 15_000 }).toBeNull()
-        await composer.getByLabel('选择附件', { exact: true }).setInputFiles({
+        await chooser.setFiles({
           name: 'tool.bin',
           mimeType: 'application/octet-stream',
           buffer: Buffer.from([0, 1, 2, 3, 0, 255]),

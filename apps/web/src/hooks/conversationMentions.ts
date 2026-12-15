@@ -10,11 +10,14 @@ export function activeConversationMention(draft: string, caret: number) {
   return { start: caret - match[1].length - query.length, end: caret, query, only: match[1].length === 2 }
 }
 
-const privateSource = (task: TaskSummary) => !!(privateSession(task) || task.personal)
+/** A draft has no session identity and never receives private conversation content. */
+export type ConversationTarget = TaskSummary | { id: null; workspaceId: string | undefined; harnessId: string; selected: Set<string> }
+
+export const privateReference = (task: ConversationTarget) => task.id !== null && !!(privateSession(task) || task.personal)
 
 /** Only the Host grants access. Hide sources that would disclose private work in a non-private destination. */
-export function canReferenceSource(source: TaskSummary, target: TaskSummary): boolean {
-  return source.id !== target.id && (!privateSource(source) || privateSource(target))
+export function canReferenceSource(source: TaskSummary, target: ConversationTarget): boolean {
+  return source.id !== target.id && (!privateReference(source) || privateReference(target))
 }
 
 const normalize = (text: string) => text.toLocaleLowerCase().replace(/\s+/gu, '')
@@ -30,12 +33,12 @@ interface Source {
 /** Build only while the picker is in use. Searching never fetches history or creates a grant. */
 export function conversationSources(
   tasks: readonly TaskSummary[],
-  target: TaskSummary,
+  target: ConversationTarget,
   workspaces: readonly WorkspaceInfo[],
   untitled: string,
 ): Source[] {
   const sources: Source[] = []
-  const current = projectOf(target, workspaces)?.id
+  const current = target.id === null ? target.workspaceId : projectOf(target, workspaces)?.id
   for (const task of tasks) {
     if (!canReferenceSource(task, target)) continue
     const workspace = projectOf(task, workspaces)

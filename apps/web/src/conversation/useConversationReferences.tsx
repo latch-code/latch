@@ -5,11 +5,11 @@ import type { PromptInput } from '../composer/PromptEditor.tsx'
 import { reserveReference } from '../composer/referenceCompletion.ts'
 import { errorMessage, newRequestId } from '../core/api.ts'
 import { defineCopy } from '../core/i18n.ts'
-import { canReferenceSource } from '../hooks/conversationMentions.ts'
+import { canReferenceSource, type ConversationTarget } from '../hooks/conversationMentions.ts'
 import { useStableCallback } from '../hooks/useStableCallback.ts'
 import { promptChips } from '../composer/prompt-tokens.ts'
 import { ConversationReferencePicker, REFERENCE_COPY } from './ConversationReferencePicker.tsx'
-import { authorizeConversation, conversationToken, referenceMarker } from './conversationDraft.ts'
+import { authorizeConversation, conversationId, conversationToken, referenceMarker } from './conversationDraft.ts'
 import { ReferenceDrag } from './referenceDrag.ts'
 
 const COPY = defineCopy(
@@ -25,13 +25,13 @@ const COPY = defineCopy(
 interface Pending {
   source: string
   requestId: string
-  finish(reference?: string): void
+  finish(reference?: string, beforeInsert?: (id: string) => void): void
   error?: string
 }
 
 export function useConversationReferences(
   identity: string,
-  target: TaskSummary | undefined,
+  target: ConversationTarget | undefined,
   tasks: readonly TaskSummary[],
   field: RefObject<PromptInput | null>,
   toast: (message: { text: string; tone: 'ok' | 'error' }) => void,
@@ -41,13 +41,14 @@ export function useConversationReferences(
   const channel = useContext(ReferenceDrag)
   const [, refresh] = useReducer((n: number) => n + 1, 0)
   const destination = target?.id
+  const draft = target?.id === null ? target : undefined
   const state = useMemo(
     () => ({
       pending: new Map<string, Pending>(),
       grants: new Map<string, string>(),
       active: false,
     }),
-    [identity, destination],
+    [identity, destination, draft],
   )
   useLayoutEffect(() => {
     state.active = true
@@ -67,12 +68,14 @@ export function useConversationReferences(
   })
   const complete = (entry: Pending, reference?: string) => {
     state.pending.delete(entry.source)
-    if (reference) state.grants.set(reference, entry.source)
-    entry.finish(reference)
+    entry.finish(reference, id => {
+      state.grants.set(id, entry.source)
+      draft?.selected.add(id)
+    })
     refresh()
   }
   const request = async (entry: Pending) => {
-    if (!destination) return
+    if (destination === undefined) return
     delete entry.error
     refresh()
     try {
@@ -108,7 +111,7 @@ export function useConversationReferences(
     void request(entry)
   })
   useLayoutEffect(() => {
-    if (!channel || !destination) return
+    if (!channel || destination === undefined) return
     const receiver = { accepts: allowed, add }
     channel.receiver.current = receiver
     return () => {
@@ -121,7 +124,7 @@ export function useConversationReferences(
   const [picker, setPicker] = useState<{ owner: typeof state; token?: string }>()
   const open = useStableCallback((token?: string) => setPicker({ owner: state, ...(token ? { token } : {}) }))
   const token = picker?.owner === state ? picker.token : undefined
-  const reference = token && /^\[conversation-ref:([\da-f-]{36})\]/u.exec(token)?.[1]
+  const reference = token && conversationId(token)
   const close = () => setPicker(undefined)
   const replace = (value: string) => {
     const input = field.current
@@ -137,6 +140,7 @@ export function useConversationReferences(
   }
   const revoked = (id: string) => {
     state.grants.delete(id)
+    draft?.selected.delete(id)
     const input = field.current
     if (!input || input.disabled) return
     const text = input.value
@@ -148,19 +152,19 @@ export function useConversationReferences(
     if (next !== text) input.edit(next)
   }
   const select = (id: string, title: string, source: string) => {
+    const input = field.current
+    if (!state.active || !input || input.disabled || !visibleSource(source) || (token && !input.value.includes(token))) return close()
+    draft?.selected.add(id)
     state.grants.set(id, source)
     const marker = conversationToken(id, title)
     if (token) return replace(marker)
-    const input = field.current
-    if (input && !input.disabled) {
-      // The Host accepts explicit reference markers only outside a Code quotation.
-      const previous = input.value
-      const quote = codeContextStart(previous)
-      const text = quote === undefined ? previous : previous.slice(0, quote)
-      const typed = [text.trimEnd(), marker].filter(Boolean).join('\n') + '\n'
-      input.edit(quote === undefined ? typed : typed + '\n' + previous.slice(quote), { start: typed.length, end: typed.length })
-      requestAnimationFrame(() => input.focus({ preventScroll: true }))
-    }
+    // The Host accepts explicit reference markers only outside a Code quotation.
+    const previous = input.value
+    const quote = codeContextStart(previous)
+    const text = quote === undefined ? previous : previous.slice(0, quote)
+    const typed = [text.trimEnd(), marker].filter(Boolean).join('\n') + '\n'
+    input.edit(quote === undefined ? typed : typed + '\n' + previous.slice(quote), { start: typed.length, end: typed.length })
+    requestAnimationFrame(() => input.focus({ preventScroll: true }))
     close()
   }
   const failed = [...state.pending.values()].find(entry => entry.error)

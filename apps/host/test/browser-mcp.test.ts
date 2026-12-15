@@ -84,6 +84,48 @@ async function audit(t: TestHost): Promise<Array<{ action: string; detail: Recor
 }
 
 describe('the browser tools of an external harness, through latch-browser and the tool gateway', () => {
+  it('leases only the reference tool to the first ACP prompt without a desktop provider', async () => {
+    const host = await startTestHost()
+    cleanups.push(() => host.close())
+    const device = await host.enroll({ listener: 'unix' })
+    const harnessId = 'draft-agent'
+    await device.confirmedJson('agents', {
+      body: {
+        id: harnessId,
+        name: 'Draft Agent',
+        command: process.execPath,
+        args: [FAKE_ACP_AGENT],
+        env: { FAKE_ACP_MCP: 'dsh' },
+      },
+    })
+    const { sessionId: source } = await device.json<{ sessionId: string }>('tasks', {
+      body: { requestId: randomUUID(), harnessId: 'standard', mode: 'agent', prompt: 'Previous revision is blue.' },
+    })
+    await settled(device, source)
+    const { reference } = await device.json<{ reference: string }>('conversation-references', {
+      body: { source, history: 'all-settled', requestId: randomUUID() },
+    })
+    const steps = [{ tool: 'read_conversation_reference', args: { reference: '[conversation-ref:' + reference + ']' } }]
+    const { sessionId } = await device.json<{ sessionId: string }>('tasks', {
+      body: {
+        requestId: randomUUID(),
+        harnessId,
+        mode: 'agent',
+        prompt: 'browser ' + JSON.stringify(steps),
+        conversationRefIds: [reference],
+      },
+    })
+    const first = await settled(device, sessionId)
+    expect(first.messages.findLast(message => message.role === 'assistant')?.text).toContain('Previous revision is blue.')
+    expect(first.canReferenceConversation).toBe(true)
+    await device.json('tasks/' + sessionId + '/prompt', {
+      body: { requestId: randomUUID(), prompt: 'mcp-list latch-browser' },
+    })
+    const tools = (await settled(device, sessionId)).messages.findLast(message => message.role === 'assistant')?.text
+    expect(tools).toContain('read_conversation_reference')
+    expect(tools).not.toMatch(/browser_tabs|browser_read|search_own_chat/u)
+  })
+
   it.each([false, true])('runs full-access reads/actions through the broker and refuses sensitive typing, helper %s', async helper => {
     const logs: string[] = []
     const t = await startTestHost({ demo: false, log: text => void logs.push(text) })

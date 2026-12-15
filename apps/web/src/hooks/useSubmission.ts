@@ -147,6 +147,7 @@ export interface StartDisplay {
 export interface SubmitOriginTarget {
   selectedId: string | null
   prompt: string
+  conversationRefIds?: string[]
 }
 
 export function useSubmission({
@@ -639,6 +640,11 @@ export function useSubmission({
     if (sendingTargetsRef.current.has(target) || (!retry && resend === undefined && !targetPrompt.trim() && !attachmentIds?.length))
       return false
     if (resend !== undefined && (targetSessionId === null || !resend.prompt.trim())) return false
+    if (
+      originTarget?.conversationRefIds?.length
+      && (targetSessionId !== null || fork || itemRef.current || pluginCreation || choice.mode !== 'agent')
+    )
+      return false
     if (pluginCreation && (targetSessionId !== null || fork || itemRef.current || fileRefs?.length || choice.mode !== 'agent')) return false
     const creatorRequest = pluginCreation || retry?.pluginCreation === true
     const creatorRequestAllowed = () =>
@@ -664,6 +670,7 @@ export function useSubmission({
             requestId: newRequestId(),
             prompt: targetPrompt.trim(),
             mode: choice.mode,
+            ...(originTarget?.conversationRefIds?.length ? { conversationRefIds: originTarget.conversationRefIds } : {}),
             ...(pluginCreation ? { pluginCreation: true as const } : {}),
             ...(fork
               ? fork.upToMessageId

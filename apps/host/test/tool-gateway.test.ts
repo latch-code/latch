@@ -124,6 +124,8 @@ describe('the tool gateway', () => {
     const { server, socketPath, calls } = await gateway(() => ['browser_tabs'])
     const lease = server.open({ sessionId: 'limited' })!
     expect(server.hasToolLease('limited')).toBe(false)
+    expect(server.hasToolLease('limited', 'browser_tabs')).toBe(true)
+    expect(server.hasToolLease('limited', 'browser_wait')).toBe(false)
     const client = connect(socketPath)
     client.send({ id: 1, token: lease.token, method: 'tools/list' })
     expect((await client.reply(1)).result.tools).toEqual([TOOLS[0]])

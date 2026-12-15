@@ -57,6 +57,17 @@ describe('conversation suggestions', () => {
     expect(canReferenceSource(privateChat, agent)).toBe(true)
     expect(canReferenceSource(agent, agent)).toBe(false)
   })
+
+  it('ranks the new project first, including the parked session but excluding private sources', () => {
+    const draft = { id: null, harnessId: 'standard', workspaceId: 'other', selected: new Set<string>() }
+    const sources = conversationSources(
+      [target, task('old', 'Older', 1, { workspaceId: 'other' }), task('private', 'Hidden', 10, { agentPrivate: true })],
+      draft,
+      [{ id: 'other', name: 'Other', path: '/other' }],
+      'Untitled',
+    )
+    expect(matchingConversations(sources, '', 3).map(row => row.task.id)).toEqual(['old', 'dest'])
+  })
 })
 
 function picker() {

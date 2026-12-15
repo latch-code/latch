@@ -1,13 +1,16 @@
 import { mkdir } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
+import { join } from 'node:path'
 import { chromium, type Locator } from '@playwright/test'
 import { expect, it } from 'vitest'
-import { codeContextQuote, codeContextStart, type TaskDetail } from '@latch-code/protocol'
-import { browserLaunchOptions, enrollBrowser } from './helpers/browser.ts'
+import { codeContextQuote, codeContextStart, type AppSnapshot, type TaskDetail } from '@latch-code/protocol'
+import type { TestDevice } from '@latch-code/testkit'
+import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost } from './helpers/host.ts'
-import { openSession } from './helpers/layout.ts'
+import { noHorizontalOverflow, openSession, phoneStartScreen, reachable } from './helpers/layout.ts'
 import { promptValue, setPromptSelection } from './helpers/prompt.ts'
-import { VISUAL_TIME } from './helpers/visual.ts'
+import { VISUAL_TIME, VISUAL_VIEWPORTS, visualContext } from './helpers/visual.ts'
+import { homeInput, switchView } from './helpers/workbench.ts'
 
 const passage = 'Keep the original\nrevision.'
 const sourceTitle = '审阅配对页的粘贴入口'
@@ -467,23 +470,24 @@ it.each([
   }
 })
 
+async function startSession(owner: TestDevice, title: string, prompt = title) {
+  const { sessionId } = await owner.json<{ sessionId: string }>('tasks', {
+    method: 'POST',
+    body: { prompt, requestId: randomUUID(), mode: 'agent', workspaceId: 'default' },
+  })
+  await expect.poll(async () => (await owner.json<TaskDetail>('tasks/' + sessionId)).summary.status).toBe('idle')
+  await owner.json('tasks/' + sessionId, { method: 'PATCH', body: { title } })
+  return sessionId
+}
+
 it('adds explicit references from @ and sidebar drops without sending unfinished grants or changing sessions', async () => {
   const host = await startTestHost({ hostName: '工作电脑' })
   const browser = await chromium.launch({ ...browserLaunchOptions(), channel: 'chromium' })
   try {
     const owner = await host.enroll({ listener: 'unix' })
-    const start = async (prompt: string) => {
-      const { sessionId } = await owner.json<{ sessionId: string }>('tasks', {
-        method: 'POST',
-        body: { prompt, requestId: randomUUID(), mode: 'agent', workspaceId: 'default' },
-      })
-      await expect.poll(async () => (await owner.json<TaskDetail>('tasks/' + sessionId)).summary.status).toBe('idle')
-      await owner.json('tasks/' + sessionId, { method: 'PATCH', body: { title: prompt } })
-      return sessionId
-    }
-    const disk = await start('分析磁盘空间')
-    const search = await start('搜索结果缓存')
-    const target = await start('整理本周工作')
+    const disk = await startSession(owner, '分析磁盘空间')
+    const search = await startSession(owner, '搜索结果缓存')
+    const target = await startSession(owner, '整理本周工作')
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce', colorScheme: 'light' })
     page.setDefaultTimeout(8000)
     await enrollBrowser(page, host, { name: '会话引用' })
@@ -605,6 +609,173 @@ it('adds explicit references from @ and sidebar drops without sending unfinished
             ?.text.match(/\[conversation-ref:/gu)?.length,
       )
       .toBe(2)
+  } finally {
+    await browser.close()
+    await host.close()
+  }
+})
+
+it.each(VISUAL_VIEWPORTS)('starts one session with the chosen references on $name', async viewport => {
+  const host = await startTestHost({ hostName: '工作电脑', sessionFolders: true })
+  const browser = await chromium.launch({ ...browserLaunchOptions(), channel: 'chromium' })
+  try {
+    const owner = await host.enroll({ listener: 'unix' })
+    const project = join(host.root, 'studio')
+    await mkdir(project)
+    expect((await owner.addFolders({ paths: [project] })).ok).toBe(true)
+    const disk = await startSession(owner, '磁盘空间', '磁盘正文不进入草稿')
+    const cache = await startSession(owner, '缓存策略', '缓存正文不进入草稿')
+    const extra = viewport.name === 'desktop' ? await startSession(owner, '旧的排查记录') : undefined
+    const page = await (await visualContext(browser, viewport)).newPage()
+    await enrollBrowser(page, host, { name: '新建会话引用' })
+    await phoneStartScreen(page)
+    const home = page.locator('.workbench-home')
+    const input = homeInput(page)
+    const chips = input.locator('.prompt-chip[data-kind="conversation"]:not([aria-busy])')
+    const menu = page.locator('.ui-suggest:popover-open')
+    const picker = page.getByRole('dialog', { name: '引用会话' })
+    const openPicker = async () => {
+      await page.locator('.attachment-button:visible').click()
+      await page.getByRole('menuitem', { name: '引用会话', exact: true }).click()
+    }
+    const openGrants = async () => {
+      await openPicker()
+      await picker.getByRole('button', { name: '已授权引用' }).click()
+      return page.getByRole('dialog', { name: '已授权引用' })
+    }
+    const attempts: { source: string; requestId: string }[] = []
+    const starts: { prompt: string; conversationRefIds?: string[] }[] = []
+    page.on('request', request => {
+      if (request.method() !== 'POST') return
+      const path = new URL(request.url()).pathname
+      if (path === '/link/api/conversation-references') attempts.push(request.postDataJSON())
+      if (path === '/link/api/tasks') starts.push(request.postDataJSON())
+    })
+    await expect.poll(() => input.getAttribute('aria-placeholder')).toContain('@ 引用会话')
+    await input.fill('请结合 @')
+    const first = menu.getByRole('option').filter({ hasText: '磁盘空间' })
+    await first.waitFor()
+    expect(attempts).toEqual([])
+    if (extra) {
+      // Lose the first reply after the Host recorded the grant. Retrying must reuse its request ID.
+      await page.route(
+        '**/link/api/conversation-references',
+        async route => {
+          const response = await route.fetch()
+          if (route.request().method() !== 'POST' || !response.ok()) return route.fulfill({ response })
+          await route.fulfill({ status: 503, json: { error: 'temporary', message: '未收到回执' } })
+        },
+        { times: 1 },
+      )
+    }
+    if (viewport.name === 'phone') {
+      await input.fill('请结合')
+      await openPicker()
+      await picker.getByText('磁盘空间', { exact: true }).click()
+      await picker.getByRole('checkbox', { name: '包含工具输出' }).check()
+      await picker.getByRole('button', { name: '引用', exact: true }).click()
+    } else await first.click()
+    if (extra) {
+      const retry = home.getByRole('button', { name: '重试', exact: true })
+      await retry.waitFor()
+      expect(await promptValue(input)).toContain('请结合')
+      expect(await home.getByRole('button', { name: '发送', exact: true }).isDisabled()).toBe(true)
+      await retry.click()
+    }
+    await chips.filter({ hasText: '磁盘空间' }).waitFor()
+    expect(attempts[0]).toMatchObject({ source: disk, history: 'all-settled' })
+    if (extra) expect(attempts[1]).toEqual(attempts[0])
+    await setPromptSelection(input, (await promptValue(input)).length)
+    await page.keyboard.insertText('和@@缓存')
+    await reachable(menu.getByRole('option').filter({ hasText: '缓存策略' }))
+    if (viewport.name === 'phone') {
+      const title = home.locator('.workbench-phone-heading h1')
+      expect(
+        await title.evaluate(
+          node => node.scrollWidth <= node.clientWidth && node.clientHeight <= parseFloat(getComputedStyle(node).lineHeight),
+        ),
+      ).toBe(true)
+    }
+    await noHorizontalOverflow(page)
+    for (const colorScheme of ['light', 'dark'] as const) {
+      await page.emulateMedia({ colorScheme })
+      await expect.poll(() => page.evaluate(() => getComputedStyle(document.documentElement).colorScheme)).toBe(colorScheme)
+      await page.screenshot({
+        path: 'test-results/conversation-references/first-' + viewport.name + '-' + colorScheme + '.png',
+        animations: 'disabled',
+      })
+    }
+    await input.press('Enter')
+    await expect.poll(() => chips.count()).toBe(2)
+    expect(attempts.at(-1)).toMatchObject({ source: cache, history: 'all-settled' })
+    if (extra) {
+      await page
+        .locator('button.session-item-main[data-task-id="' + extra + '"]:visible')
+        .first()
+        .dragTo(home)
+      await expect.poll(() => chips.count()).toBe(3)
+      const grants = await openGrants()
+      await grants.locator('.reference-grant').filter({ hasText: '旧的排查记录' }).getByRole('button', { name: '撤销' }).click()
+      await expect.poll(() => chips.count()).toBe(2)
+      await grants.getByRole('button', { name: '关闭', exact: true }).click()
+      await home.getByRole('button', { name: '不选项目直接开始' }).click()
+      await home
+        .locator('.ui-notice-text')
+        .filter({ hasText: /当前选择不支持引用会话/u })
+        .waitFor()
+      expect(await home.getByRole('button', { name: '发送', exact: true }).isDisabled()).toBe(true)
+      await home.getByRole('button', { name: /^项目：/u }).click()
+      await page.getByRole('menuitemradio', { name: /studio/u }).click()
+      await expect.poll(() => input.getAttribute('aria-placeholder')).toContain('@ 引用会话')
+      const before = await promptValue(input)
+      await page.reload()
+      await connected(page)
+      await expect.poll(() => promptValue(input)).toBe(before)
+    }
+    const prompt = (await promptValue(input)).trim()
+    const ids = [...prompt.matchAll(/\[conversation-ref:([\da-f-]+)\]/gu)].map(match => match[1])
+    expect(ids).toHaveLength(2)
+    expect(prompt).not.toContain('正文不进入草稿')
+    expect(starts).toEqual([])
+    const prepared = attempts.length
+    if (viewport.name === 'tablet') await page.route('**/link/api/tasks', route => route.abort('failed'), { times: 1 })
+    const created = page.waitForResponse(response => response.request().method() === 'POST' && response.url().endsWith('/link/api/tasks'))
+    await home.getByRole('button', { name: '发送', exact: true }).click()
+    if (viewport.name === 'tablet') await page.getByRole('button', { name: '重试这次提交', exact: true }).click()
+    const { sessionId } = await (await created).json()
+    await page.getByRole('textbox', { name: '继续对话', exact: true }).waitFor()
+    expect(attempts).toHaveLength(prepared)
+    expect(starts[0]).toMatchObject({ prompt, conversationRefIds: ids })
+    expect(starts).toEqual(viewport.name === 'tablet' ? [starts[0], starts[0]] : [starts[0]])
+    const detail = await owner.json<TaskDetail>('tasks/' + sessionId)
+    expect(detail.messages.filter(message => message.role === 'user')).toMatchObject([{ text: prompt }])
+    expect((await owner.json<AppSnapshot>('snapshot')).tasks).toHaveLength(extra ? 4 : 3)
+    const grants = await openGrants()
+    await expect
+      .poll(() => grants.locator('.reference-row-title').allTextContents())
+      .toEqual(expect.arrayContaining(['磁盘空间', '缓存策略']))
+    expect(await grants.getByRole('button', { name: '撤销' }).count()).toBe(2)
+    if (viewport.name === 'phone') await grants.getByText('消息正文和工具输出', { exact: true }).waitFor()
+    if (extra) {
+      await grants.getByRole('button', { name: '关闭', exact: true }).click()
+      await switchView(page, 'board')
+      await page.locator('.work-board').getByRole('button', { name: '新建', exact: true }).click()
+      const dialog = page.getByRole('dialog', { name: '新建' })
+      const draft = dialog.locator('.composer .cm-content')
+      await draft.fill('再查 @@旧的排查记录')
+      await menu.getByRole('option').filter({ hasText: '旧的排查记录' }).click()
+      await draft.locator('.prompt-chip[data-kind="conversation"]:not([aria-busy])').waitFor()
+      const later = dialog.getByRole('switch', { name: '先不开始' })
+      await later.click()
+      const send = dialog.getByRole('button', { name: '发送', exact: true })
+      await dialog.locator('.ui-notice-text').filter({ hasText: '待办不支持会话引用' }).waitFor()
+      expect(await send.isDisabled()).toBe(true)
+      await later.click()
+      await send.click()
+      await dialog.waitFor({ state: 'hidden' })
+      expect(starts).toHaveLength(2)
+      expect(starts[1].conversationRefIds).toHaveLength(1)
+    }
   } finally {
     await browser.close()
     await host.close()

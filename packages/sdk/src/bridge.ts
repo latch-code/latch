@@ -268,6 +268,12 @@ export interface CreateTaskInput {
    */
   beforeSeededStart?: (sessionId: string) => Promise<void>
   /**
+   * Host only, for a first prompt with conversation references. Include the grant hash in request identity. After
+   * validation, await prepare with the new session ID before committing the session or starting its turn. Rejection
+   * prevents creation. Never persist the callback or run it when replaying a receipt.
+   */
+  firstStartGuard?: { hash: string; prepare: (sessionId: string) => Promise<void> }
+  /**
    * Set by the Host only: the session's agent may propose for the board (`HarnessHostOptions.proposeWork`). The driver keeps
    * it for the session's life and offers only those tools for it; it gives no other permission.
    */

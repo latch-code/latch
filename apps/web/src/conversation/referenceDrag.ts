@@ -13,6 +13,7 @@ interface Receiver {
   add(source: TaskSummary): void
 }
 interface Channel {
+  draft: boolean
   receiver: RefObject<Receiver | null>
   start(event: DragEvent, source: TaskSummary): void
   end(): void
@@ -20,12 +21,13 @@ interface Channel {
 export const ReferenceDrag = createContext<Channel | undefined>(undefined)
 
 /** Only the live drag in this window identifies a source. No titles, IDs or grants on the system clipboard. */
-export function useReferenceDrag(enabled: boolean) {
+export function useReferenceDrag(enabled: boolean, draft: boolean) {
   const receiver = useRef<Receiver | null>(null)
   const drag = useRef<{ source: TaskSummary; destination: Receiver; nonce: string } | null>(null)
   const [over, setOver] = useState(false)
   const channel = useMemo<Channel>(
     () => ({
+      draft,
       receiver,
       start(event, source) {
         const destination = receiver.current
@@ -43,7 +45,7 @@ export function useReferenceDrag(enabled: boolean) {
         setOver(false)
       },
     }),
-    [],
+    [draft],
   )
   const active = (event: DragEvent) => {
     const item = drag.current

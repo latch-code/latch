@@ -87,7 +87,7 @@ export function reserveReference(input: PromptInput, title: string, start?: numb
   const key = new PendingReference(title)
   editor.dispatch({ effects: reserve.of({ key, from, to }) })
   input.focus({ preventScroll: true })
-  return (reference?: string) => {
+  return (reference?: string, beforeInsert?: (id: string) => void) => {
     if (!input.element.isConnected) return
     const state = editor.state
     const slot = state.field(pendingReferences).find(item => item.key === key)
@@ -106,6 +106,7 @@ export function reserveReference(input: PromptInput, title: string, start?: numb
     const token = conversationToken(reference, title)
     const insert = left === 0 && inExcerpt(editor, 0) ? token + '\n\n' : insertReference(input.value, left, right, token)
     const atEnd = state.selection.main.empty && state.selection.main.head === right
+    beforeInsert?.(reference)
     editor.dispatch({
       changes: { from: left, to: right, insert },
       effects,

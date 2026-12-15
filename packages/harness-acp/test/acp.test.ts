@@ -4891,6 +4891,52 @@ describe('ACP session configuration', () => {
 })
 
 describe('ACP request identity and removal', () => {
+  it('waits for first-turn grants before publishing and deduplicates by the grant hash', async () => {
+    const gateway = await recordingToolGateway()
+    const fixture = await setup({}, {}, {}, { toolGateway: gateway.toolGateway })
+    const bridge = await fixture.open()
+    const release = deferred()
+    const prepare = vi.fn(async (id: string) => {
+      expect(await bridge.taskSummary!(id)).toBeUndefined()
+      await release.promise
+    })
+    const input = { prompt: 'echo reference', requestId: rid(), firstStartGuard: { hash: 'grant', prepare } }
+    prepare.mockRejectedValueOnce(new Error('grant revoked'))
+    await expect(bridge.createTask(input)).rejects.toThrow('grant revoked')
+    expect(await bridge.listTasks()).toEqual([])
+    expect(received(await fixture.log(), 'session/prompt')).toEqual([])
+
+    prepare.mockClear()
+    const creating = bridge.createTask(input)
+    const changed = { ...input, firstStartGuard: { hash: 'another', prepare } }
+    try {
+      await vi.waitFor(() => expect(prepare).toHaveBeenCalledOnce())
+      expect(await bridge.listTasks()).toEqual([])
+      await expect(bridge.createTask(changed)).rejects.toMatchObject({ code: 'request-conflict' })
+    } finally {
+      release.resolve()
+    }
+    const first = await creating
+    expect((await settled(bridge, first.sessionId)).summary.status).toBe('idle')
+    expect(await bridge.createTask(input)).toEqual(first)
+    await expect(bridge.createTask(changed)).rejects.toMatchObject({ code: 'request-conflict' })
+    expect(prepare).toHaveBeenCalledExactlyOnceWith(first.sessionId)
+    expect(received(await fixture.log(), 'session/prompt')).toHaveLength(1)
+  })
+
+  it('sends no guarded first prompt when the gateway declines its tool lease', async () => {
+    const fixture = await setup({}, {}, {}, { toolGateway: { open: () => undefined } })
+    const bridge = await fixture.open()
+    const input = { prompt: 'echo reference', requestId: rid(), firstStartGuard: { hash: 'grant', prepare: vi.fn(async () => {}) } }
+    const first = await bridge.createTask(input)
+    const detail = await settled(bridge, first.sessionId)
+    expect(detail.summary.status).toBe('failed')
+    expect(systemText(detail)).toContain('会话引用工具不可用')
+    expect(await bridge.createTask(input)).toEqual(first)
+    expect(input.firstStartGuard.prepare).toHaveBeenCalledExactlyOnceWith(first.sessionId)
+    expect(received(await fixture.log(), 'session/prompt')).toEqual([])
+  })
+
   it('deduplicates create and prompt retries by requestId', async () => {
     const fixture = await setup()
     const bridge = await fixture.open()

@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { HostCatalog, TaskSummary } from '@latch-code/protocol'
 import {
   Button,
@@ -22,9 +22,8 @@ import { harnessName } from '../core/harnessName.ts'
 import { hostNow } from '../core/hostClock.ts'
 import { defineCopy } from '../core/i18n.ts'
 import { conversationDate, dateTime } from '../format.ts'
-import { privateSession } from '../handoffs/model.ts'
 import { authorizeConversation, grantPath } from './conversationDraft.ts'
-import { canReferenceSource } from '../hooks/conversationMentions.ts'
+import { canReferenceSource, privateReference, type ConversationTarget } from '../hooks/conversationMentions.ts'
 import { projectOf } from '../sessions.ts'
 
 export const REFERENCE_COPY = defineCopy(
@@ -98,7 +97,7 @@ export function ConversationReferencePicker({
   onRevoke,
   select,
 }: {
-  target: TaskSummary
+  target: ConversationTarget
   tasks: readonly TaskSummary[]
   catalog?: HostCatalog
   phone: boolean
@@ -122,9 +121,9 @@ export function ConversationReferencePicker({
   const firstRow = useRef<HTMLInputElement>(null)
   const radioGroup = useId()
   const scopeId = useId()
-  const privateTarget = !!(privateSession(target) || target.personal)
+  const privateTarget = privateReference(target)
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     active.current = true
     return () => {
       active.current = false

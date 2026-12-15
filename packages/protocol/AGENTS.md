@@ -11,7 +11,7 @@ isomorphic：用 ECMAScript 标准库，禁用 `node:*`、DOM 与 Node 全局变
 - `autoTeam` 只表示用户授权 Host 为当前轮次启动符合条件的分工。临时专家代号仅指向人本轮选出的 Agent 指令。
 - `@latch-code/sdk` 的类型只用 `@latch-code/protocol/types`，见兼容用例（`tests/plugin-sdk.test.ts#type-check in an outside TypeScript project that does not allow .ts import extensions`）。外部项目只接受仅含类型的 .ts 路径导入与导出，所以 `src/types.ts` 只写 `export type`，值由 `src/index.ts` 导出；新模块两处都要加。
 - 技能无正文和私有路径，Harness 插件报告限短名与截断标记。React 面板只含模块摘要，源码经认证另取；数据面板禁 HTML、脚本、样式。
-- 上线前页面与 Host 同版本，新字段不必为旧 Host 写成可选。
+- 页面与 Host 同版。`canReferenceConversation` 按目标声明。
 - `agent-presets.ts` 只放浏览器可用的展示与启动数据；权限行为写在 `packages/harness-acp/src/profiles/`。
 - 账号目录与环境变量值不出 Host，客户端凭 Harness ID 选账号。
 - 改 `src/text.ts` 前读根 `AGENTS.md`「共享安全编码」。

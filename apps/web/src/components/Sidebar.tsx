@@ -349,7 +349,7 @@ const SessionItem = memo(function SessionItem({
               ref={main}
               type="button"
               className="session-item-main"
-              draggable={!!referenceDrag && !selected && !leaving}
+              draggable={!!referenceDrag && (!selected || referenceDrag.draft) && !leaving}
               onDragStart={event => referenceDrag?.start(event, task)}
               onDragEnd={referenceDrag?.end}
               data-task-id={leaving ? undefined : task.id}

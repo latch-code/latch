@@ -845,7 +845,7 @@ test('draws image attachment tiles immediately during sending without a count pl
       const sampleImage = await page.screenshot({ animations: 'disabled' })
 
       const home = page.locator('.workbench-home')
-      await expect.poll(() => home.getByRole('button', { name: '添加文件', exact: true }).isEnabled()).toBe(true)
+      await expect.poll(() => home.locator('.composer').getByRole('button', { name: '更多', exact: true }).isEnabled()).toBe(true)
       await home.getByLabel('选择附件', { exact: true }).setInputFiles({
         name: 'preview-shot.png',
         mimeType: 'image/png',

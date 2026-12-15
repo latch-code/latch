@@ -18,8 +18,8 @@
 - 出站经注入的 `fetch`，限预置、已确认或固定地址（插件 SSH 除外）。密钥绑源及路径，更新前与锁内复核；公网搜索、读页与重定向拒含凭据。撤权、换机均丢弃在途结果。
 - Standard 经 `classifyStandardCall` 分级；`requiresApproval` 不降级，未列工具默认 R2，插件工具仅经 `pluginToolTrust` 放宽并标外部（`test/risk.test.ts`）。
 - 插件目录只用 `@latch-code/sdk`、`@latch-code/protocol`、本目录与种类目录下的共用文件，不导入 Host 或其他插件目录；只有 `standard` 用 `@latch-code/core`（`.oxlintrc.json`）。
-- 引用绑 ID/内容，输出勾选，旧端 128。逐批核权，合并目录同步。
-- 数据面板调用与返回前复核读权。
+- 引用绑 ID/内容，首轮前绑定。输出勾选，旧端 128。逐批核权，目录合并同步。
+- 数据面板前后核读权。
 - `latchCodeRoot()` 固定；启动目录自动避开它，显式可选，写入仍 R2。
 - 变更分域串行；项目用读写锁，撤权并行。会话冻结目录，摘要复核成员与权限。
 - 确认只经 `PresenceService`，无设备签名批准；组件先核验[固定身份](../../docs/ARCHITECTURE.md#应用包与命令行)。
@@ -29,7 +29,7 @@
 - 旁问核选区/原设备/all，无工具。固定聊引用标外部。
 - 本机 MCP [提示](../../docs/MCP.md#提示)先审计并存来源再转发；远程拒绝。
 - 禁打包测试代码，组件自检。私有框架只取帧，转屏停 idb socket 输入。
-- `work` 不见文件差异；扩展报告限 `admin`、普通来源；投影不改执行参数、回执、终态。
+- `work` 不见文件差异；扩展报告限 `admin`、普通来源；投影不改参数、回执、终态。
 - `src/paths.ts`、`host-state.ts`、`env.ts` 只用可擦除语法（`tsconfig.strip.json`，Vite、Vitest 直读）。
 - [附件](../../docs/ARCHITECTURE.md#附件)字节仅入私有存储，上传逐块核权，下载绑定设备，排队附件保留各上传者，派发复核授权。
 - 文件树/搜索限 `files`、`all`；macOS 仅用 `latch-files` 描述符。快照跳过构建缓存。索引无权限，逐页复核，预览绑 Harness/根身份/版本，晚回复核设备与正文窗口。

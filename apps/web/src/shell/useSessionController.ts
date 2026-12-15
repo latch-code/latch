@@ -123,6 +123,7 @@ import { currentShell, shellFolders } from '../core/shell.ts'
 import { useEarlierDraft } from '../composer/useEarlierDraft.ts'
 import { useRejectionNote } from '../composer/useRejectionNote.ts'
 import { useDraftSelect } from '../hooks/draftStore.ts'
+import { firstMessageReferences } from '../conversation/conversationDraft.ts'
 import { useStableCallback } from '../hooks/useStableCallback.ts'
 import { useRunStart } from '../hooks/useRunStart.ts'
 import { useSubmission, type StartDisplay } from '../hooks/useSubmission.ts'
@@ -146,6 +147,7 @@ const COPY = defineCopy(
     creatorPending: '请先回到输入框，处理结果待确认的消息。',
     creatorFork: '请先发送或退出当前的分叉草稿。',
     creatorFiles: '请先发送新会话草稿，或移除其中的附件和文件引用。',
+    referenceMode: '请先发送新会话草稿，或移除其中的会话引用。',
     released: '已在 设置 › 设备 里释放，请移除后重新添加',
     attachmentsAfterTurn: '请在本轮结束后发送这些附件。',
     fileRefsAfterTurn: '请在本轮结束后发送项目文件引用。',
@@ -196,6 +198,7 @@ const COPY = defineCopy(
     creatorPending: 'Return to the composer to resolve the pending message.',
     creatorFork: 'Send or exit the current fork draft first.',
     creatorFiles: 'Send your new chat draft or remove its attachments and file references first.',
+    referenceMode: 'Send the new draft or remove its conversation references first.',
     attachmentsAfterTurn: 'Send these attachments after the turn ends.',
     fileRefsAfterTurn: 'Send project file references after the turn ends.',
     delivered: 'Delivered',
@@ -576,6 +579,7 @@ export function useSessionController({
     if (sent.pluginCreation) return
     if (sent.sessionId === undefined) {
       clearAttachmentTray('new')
+      sessionDrafts.current.newConversationRefs.clear()
       setNewMentions([])
       return
     }
@@ -856,6 +860,7 @@ export function useSessionController({
     return newMentions.some(ref => hasFileMention(newDraftText, ref))
   })
   const creatorInputsHeld = !creator && (newAttachments.items.length > 0 || newMentionsHeld)
+  const referenceModeBlock = inputKey === NEW_SESSION_DRAFT && draftRefersToConversation ? COPY.referenceMode : undefined
   const creatorBlockedReason =
     homeSending || homePreparing
       ? COPY.creatorSending
@@ -865,9 +870,28 @@ export function useSessionController({
           ? COPY.creatorFork
           : creatorInputsHeld
             ? COPY.creatorFiles
-            : undefined
+            : referenceModeBlock
   const creatorBlocked = !creatorAvailable || !draftHarness?.modes.includes('agent') || draftHarness.pluginCreation !== true
   const [teamMode, setTeamMode] = useState(false)
+  const draftReferenceHarness =
+    inputTarget === 'new'
+    && !creator
+    && !teamMode
+    && !submission.fork
+    && access.scopes.has('view')
+    && access.scopes.has('run')
+    && choice.mode === 'agent'
+    && draftHarness?.canReferenceConversation
+      ? draftHarness.id
+      : undefined
+  const selectedReferences = sessionDrafts.current.newConversationRefs
+  const draftReferenceTarget = useMemo(
+    () =>
+      draftReferenceHarness
+        ? { id: null, workspaceId: choice.workspaceId, harnessId: draftReferenceHarness, selected: selectedReferences }
+        : undefined,
+    [draftReferenceHarness, choice.workspaceId, selectedReferences],
+  )
   const chooseCreator = (next: boolean, seed?: string): boolean => {
     if (homeSending || homePreparing || homePending || (next && (!creatorAvailable || creatorBlockedReason))) return false
     const draft = draftStore.get()
@@ -885,7 +909,7 @@ export function useSessionController({
     return true
   }
   const chooseTeamMode = (next: boolean): boolean => {
-    if (homeSending || homePreparing || homePending) return false
+    if (homeSending || homePreparing || homePending || (next && referenceModeBlock)) return false
     if (next && creator) setCreator(false)
     setTeamMode(next)
     return true
@@ -987,6 +1011,12 @@ export function useSessionController({
       submission.setError(COPY.creatorUnavailable, sendTarget)
       return
     }
+    const references =
+      sendInputId === null && !sendCreating ? firstMessageReferences(sendDraftText, draftReferenceTarget?.selected) : undefined
+    if (references?.blocked) {
+      submission.setError(references.blocked, sendTarget)
+      return
+    }
     if (sendInputId !== null && sendActive && ((!attachmentFollowUp && sendAttachmentDraft.items.length > 0) || heldFileRefs)) {
       submission.setError(heldFileRefs ? COPY.fileRefsAfterTurn : COPY.attachmentsAfterTurn, sendTarget)
       return
@@ -1027,6 +1057,7 @@ export function useSessionController({
     await submission.submit(undefined, undefined, followUp, ids, sendRefs, sendCreating, undefined, {
       selectedId: sendInputId,
       prompt: sendDraftText,
+      ...(references?.conversationRefIds ? { conversationRefIds: references.conversationRefIds } : {}),
     })
   }
   const sendSplitDraft = async (
@@ -1190,7 +1221,7 @@ export function useSessionController({
       const dropped = submission.abandon(targetPending)
       if (!dropped) return
       const attached = (targetPending.attachmentIds?.length ?? 0) > 0
-      if (fromInput(targetPending) && (attached || targetPending.fileRefs?.length)) {
+      if (fromInput(targetPending) && (attached || targetPending.fileRefs?.length || targetPending.conversationRefIds?.length)) {
         // They were reserved for the request just given up; the Host refuses them for a new one (`attachment-claimed`).
         clearSubmissionInputs(targetPending)
       }
@@ -2484,6 +2515,8 @@ export function useSessionController({
     creatorAvailable,
     creatorBlocked,
     creatorBlockedReason,
+    referenceModeBlock,
+    draftReferenceTarget,
     chooseCreator,
     teamMode,
     chooseTeamMode,

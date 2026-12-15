@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
+import { codeContextQuote } from '@latch-code/protocol'
+import { conversationToken, firstMessageReferences } from '../src/conversation/conversationDraft.ts'
 import {
   browserDraftStorage,
   DRAFT_EXPIRY_MS,
@@ -113,6 +115,34 @@ describe('session text drafts kept in browser storage', () => {
       },
     }
   }
+  it('restores selected first-message references only, ignoring repeats, removed chips, pasted markers and Code excerpts', () => {
+    const storage = memory()
+    const page = new SessionDrafts(storage)
+    const first = '33333333-0000-4000-8000-000000000001'
+    const second = '33333333-0000-4000-8000-000000000002'
+    const pasted = '33333333-0000-4000-8000-000000000003'
+    const one = conversationToken(first, 'One')
+    const two = conversationToken(second, 'Two')
+    page.newConversationRefs.add(first)
+    page.newConversationRefs.add(second)
+    page.keep('', [one, two].join(' '), false)
+    const text = [one, one, conversationToken(pasted, 'Pasted'), codeContextQuote(two, 'en')].join('\n')
+    page.keep('', text, false)
+    page.flush()
+    const restored = new SessionDrafts(storage)
+    expect([...restored.newConversationRefs]).toEqual([first])
+    expect(firstMessageReferences(restored.read('', true), restored.newConversationRefs).blocked).toBeTruthy()
+    expect(firstMessageReferences(one, undefined).blocked).toBeTruthy()
+    expect(firstMessageReferences(conversationToken(pasted, 'From clipboard'), restored.newConversationRefs).blocked).toBeTruthy()
+    expect(firstMessageReferences(codeContextQuote(two, 'zh'), restored.newConversationRefs)).toEqual({})
+    expect(firstMessageReferences([one, one, '> ' + two, '~~~', two, '~~~'].join('\n'), restored.newConversationRefs)).toEqual({
+      conversationRefIds: [first],
+    })
+    restored.save('', 'No remaining chips', false)
+    expect(new SessionDrafts(storage).newConversationRefs.size).toBe(0)
+    restored.bind(memory())
+    expect(restored.newConversationRefs.size).toBe(0)
+  })
   it('survives a reload per session and per new-session draft, with the open composer written a moment later', () => {
     vi.useFakeTimers()
     try {

@@ -1,4 +1,5 @@
 import { useConversationReferences } from '../conversation/useConversationReferences.tsx'
+import { firstMessageReferences } from '../conversation/conversationDraft.ts'
 import { SHELL_COPY } from './copy.ts'
 import { removeAgentAnswers } from '../core/sessionDrafts.ts'
 import { SIDE_QUESTION_COPY, useCodeSideQuestionEditor, useCodeSideQuestions } from '../conversation/CodeSideQuestions.tsx'
@@ -140,6 +141,7 @@ const COMPOSER_COPY = defineCopy(
     startingSettings: '显示发送时的选择，正在等待 Harness 确认设置。',
     pendingSettings: '下一条消息发出前会先设置这些选择。',
     accountIdle: '会话空闲后才能换账号',
+    workItemReference: '待办不支持会话引用，请移除引用或直接新建会话。',
     sessions: '输入消息 · @ 引用会话',
     sessionsAndCommands: '输入消息 · @ 引用会话 · / 选择命令',
     sources: '输入消息 · @ 引用会话或文件',
@@ -173,6 +175,7 @@ const COMPOSER_COPY = defineCopy(
     startingSettings: 'Showing the submitted choices while the Harness confirms the settings.',
     pendingSettings: 'These choices are set before the next message is sent.',
     accountIdle: 'Change accounts once the session is idle',
+    workItemReference: 'Remove conversation references to use a task, or start a new session directly.',
     sessions: 'Message · @ conversations',
     sessionsAndCommands: 'Message · @ conversations · / commands',
     sources: 'Message · @ conversations or files',
@@ -398,6 +401,7 @@ function useDraftHarnessCommands(shell: ShellState, enabled: boolean) {
 export function SessionComposer({
   shell: base,
   home = false,
+  workItem = false,
   pendingInTranscript = false,
   visible = true,
   historyHint,
@@ -405,6 +409,7 @@ export function SessionComposer({
 }: {
   shell: ShellState
   home?: boolean
+  workItem?: boolean
   pendingInTranscript?: boolean
   visible?: boolean
   historyHint?: string | undefined
@@ -1070,7 +1075,16 @@ export function SessionComposer({
             }}
             options={[
               { value: 'regular', label: COMPOSER_COPY.regular },
-              ...(teamAvailable || base.teamMode ? [{ value: 'team', label: TEAM_COPY.modeLabel, description: TEAM_COPY.modeHelp }] : []),
+              ...(teamAvailable || base.teamMode
+                ? [
+                    {
+                      value: 'team',
+                      label: TEAM_COPY.modeLabel,
+                      description: TEAM_COPY.modeHelp,
+                      ...(base.referenceModeBlock ? { disabledReason: base.referenceModeBlock } : {}),
+                    },
+                  ]
+                : []),
               ...(base.creatorAvailable || base.creator
                 ? [
                     {
@@ -1163,23 +1177,27 @@ export function SessionComposer({
     showHints
     && (selectedId === null ? choice.mode !== 'chat' : summary?.mode !== 'chat')
     && (actions.some(action => !action.unavailable) || !!commands?.length || !!skills?.length || templates.length > 0)
-  const referenceTarget =
-    !home
-    && !parked
-    && visible
-    && current?.canReferenceConversation
-    && current.summary.id === selectedId
-    && !answer
-    && !editing
-    && !noting
-    && !sideQuestionEditor
-    && !shell.agentMentions.targetId
-    && !shell.agentMentions.attempt
-    && !submission.pending
-    && !submission.sending
-    && canSend
+  const referenceDestination = home
+    ? !workItem && !pendingInTranscript && !base.marketplaceOverHome
+      ? base.draftReferenceTarget
+      : undefined
+    : current?.canReferenceConversation
+        && current.summary.id === selectedId
+        && !shell.agentMentions.targetId
+        && !shell.agentMentions.attempt
+        && !sideQuestionEditor
       ? current.summary
       : undefined
+  const referenceTarget =
+    !parked && visible && !answer && !editing && !noting && !submission.pending && !submission.sending && !shell.preparingSend && canSend
+      ? referenceDestination
+      : undefined
+  const checkFirstMessage = home && !base.creator && !submission.pending && !submission.sending && !pendingInTranscript
+  const referenceBlock = useMemo(() => {
+    if (!checkFirstMessage) return
+    const result = firstMessageReferences(draftText, workItem ? undefined : base.draftReferenceTarget?.selected)
+    return workItem && result.blocked ? COMPOSER_COPY.workItemReference : result.blocked
+  }, [checkFirstMessage, draftText, base.draftReferenceTarget, workItem])
   const references = useConversationReferences(
     JSON.stringify([shell.snapshot.instanceId, shell.snapshot.device.id, shell.snapshot.device.dataScope]),
     referenceTarget,
@@ -1281,8 +1299,8 @@ export function SessionComposer({
           referenceTarget ? { target: referenceTarget, tasks: shell.snapshot.tasks, catalog, onChoose: references.add } : undefined
         }
         openReference={references.openReference}
-        referenceWait={references.waiting}
-        referenceNotice={references.notice}
+        referenceWait={references.waiting ?? referenceBlock}
+        referenceNotice={references.notice ?? (referenceBlock && <InlineNotice>{referenceBlock}</InlineNotice>)}
         agentMentions={
           !home && visible && speaker && !asked && !sideQuestion && gate.kind === 'open' && selectedId === current?.summary.id
             ? shell.agentMentions

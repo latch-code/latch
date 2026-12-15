@@ -372,6 +372,7 @@ const SAMPLES: Record<AuditAction, Record<string, unknown>> = {
   'agent.memory.proposed': { origin: 'agent', external: true, customAgentId: 'agt_1', kind: 'schedule' },
   'automation.changed': { operation: 'create', before: hex, after: hex },
   'automation.ran': { trigger: 'schedule', attempt: hex },
+  'task.conversation-reference.prepared': { source: sessionId, history: 'all-settled' },
   'task.conversation-reference.created': { source: sessionId, target: 'target' },
   'agent.chat.history-searched': { sessionId },
   'agent.chat.project-sessions-read': { sessionId, projectId: 'default' },

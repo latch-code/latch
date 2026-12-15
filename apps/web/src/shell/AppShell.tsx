@@ -1,7 +1,7 @@
 import { DROP_COPY, ReferenceDrag, useReferenceDrag } from '../conversation/referenceDrag.ts'
 import { SHELL_COPY } from './copy.ts'
 import { DETACHED, DetachedPlace } from '../panel/terminal/fills.ts'
-import { useCallback, useEffect, useLayoutEffect, useMemo } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, type DragEvent } from 'react'
 import { dropAttachments } from '../composer/AttachmentDrafts.tsx'
 import { overlayDismissed } from '../escapeGrace.ts'
 import { FileOpenContext, FolderOpenContext } from '../preview/fileContext.ts'
@@ -296,12 +296,54 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
   const homeBackdrop = backdropEnabled && start
   const referenceDrag = useReferenceDrag(
     !phone
-      && !start
       && !board
       && route.entry === 'sessions'
-      && shell.current?.canReferenceConversation === true
-      && shell.current.summary.id === selectedId,
+      && (start
+        ? !!shell.draftReferenceTarget
+        : !pendingStart && shell.current?.canReferenceConversation === true && shell.current.summary.id === selectedId),
+    start,
   )
+  // Both surfaces cover the whole column. Only the active input receives a drop.
+  const acceptsFiles =
+    catalog?.features?.attachments === true
+    && (start ? !shell.creator && homeShell.gate.kind === 'open' : gate.kind === 'open' && !rejectionNote?.open)
+  const dropEvents = {
+    onDragEnter(event: DragEvent) {
+      if (referenceDrag.enter(event)) return
+      if (acceptsFiles && event.dataTransfer.types.includes('Files')) {
+        event.preventDefault()
+        attachmentDraft.setDragging(true)
+      }
+    },
+    onDragOver(event: DragEvent) {
+      if (referenceDrag.enter(event)) return
+      if (event.dataTransfer.types.includes('Files')) event.preventDefault()
+    },
+    onDragLeave(event: DragEvent) {
+      if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) {
+        referenceDrag.leave()
+        attachmentDraft.setDragging(false)
+      }
+    },
+    onDropCapture(event: DragEvent) {
+      if (referenceDrag.drop(event)) return
+      attachmentDraft.setDragging(false)
+      if (acceptsFiles) dropAttachments(event, attachmentDraft)
+      else if (event.dataTransfer.types.includes('Files')) event.preventDefault()
+    },
+  }
+  const dropMask = referenceDrag.over ? (
+    <div className="attachment-drop-mask reference-drop-mask" role="status">
+      <div>
+        <strong>{DROP_COPY.title}</strong>
+        <span>{DROP_COPY.scope}</span>
+      </div>
+    </div>
+  ) : attachmentDraft.dragging ? (
+    <div className="attachment-drop-mask" role="status">
+      {SHELL_COPY.dropAttachments}
+    </div>
+  ) : null
   const workbench = (
     <FileOpenContext.Provider value={catalog?.features?.filePreview ? openFile : undefined}>
       <DetachedPlace.Provider value={catalog?.features?.terminal === true && !phone ? DETACHED : undefined}>
@@ -480,53 +522,14 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                   <main
                     ref={main}
                     inert={route.entry !== 'sessions' || start || board || undefined}
-                    onDragEnter={event => {
-                      if (referenceDrag.enter(event)) return
-                      if (
-                        catalog?.features?.attachments === true
-                        && gate.kind === 'open'
-                        && [...event.dataTransfer.types].includes('Files')
-                      ) {
-                        event.preventDefault()
-                        attachmentDraft.setDragging(true)
-                      }
-                    }}
-                    onDragOver={event => {
-                      if (referenceDrag.enter(event)) return
-                      if ([...event.dataTransfer.types].includes('Files')) event.preventDefault()
-                    }}
-                    onDragLeave={event => {
-                      if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) {
-                        referenceDrag.leave()
-                        attachmentDraft.setDragging(false)
-                      }
-                    }}
-                    onDropCapture={event => {
-                      if (referenceDrag.drop(event)) return
-                      attachmentDraft.setDragging(false)
-                      if (catalog?.features?.attachments === true && gate.kind === 'open' && !rejectionNote?.open)
-                        dropAttachments(event, attachmentDraft)
-                      else if ([...event.dataTransfer.types].includes('Files')) event.preventDefault()
-                    }}
+                    {...dropEvents}
                     className={`workspace ${selectedId === null && !pendingStart ? 'is-new' : 'has-task'}`}
                     data-backdrop-hidden={visibleConversation || (pendingStart && !settings) ? undefined : ''}
                     data-pending-start={pendingStartId}
                     data-info-page={pageMode && infoPage ? '' : undefined}
                     data-pushed={phone && pushed ? '' : undefined}
                     data-leaving={phone && popping ? '' : undefined}>
-                    {referenceDrag.over && (
-                      <div className="attachment-drop-mask reference-drop-mask" role="status">
-                        <div>
-                          <strong>{DROP_COPY.title}</strong>
-                          <span>{DROP_COPY.scope}</span>
-                        </div>
-                      </div>
-                    )}
-                    {attachmentDraft.dragging && !start && (
-                      <div className="attachment-drop-mask" role="status">
-                        {SHELL_COPY.dropAttachments}
-                      </div>
-                    )}
+                    {!start && dropMask}
                     {/* Under the panel's page the conversation cannot be reached until the page is closed. */}
                     <div className="workspace-view" inert={(pageMode && infoPage) || undefined}>
                       <ConversationHeader shell={shell} starting={pendingStart || null} onStartBack={toPhoneList} />
@@ -672,30 +675,7 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                   hidden={coveredHome}
                   inert={coveredHome}
                   aria-label={SHELL_COPY.newSession}
-                  onDragEnter={event => {
-                    if (
-                      !shell.creator
-                      && catalog?.features?.attachments === true
-                      && homeShell.gate.kind === 'open'
-                      && [...event.dataTransfer.types].includes('Files')
-                    ) {
-                      event.preventDefault()
-                      attachmentDraft.setDragging(true)
-                    }
-                  }}
-                  onDragOver={event => {
-                    if ([...event.dataTransfer.types].includes('Files')) event.preventDefault()
-                  }}
-                  onDragLeave={event => {
-                    if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget))
-                      attachmentDraft.setDragging(false)
-                  }}
-                  onDropCapture={event => {
-                    attachmentDraft.setDragging(false)
-                    if (!shell.creator && catalog?.features?.attachments === true && homeShell.gate.kind === 'open')
-                      dropAttachments(event, attachmentDraft)
-                    else if ([...event.dataTransfer.types].includes('Files')) event.preventDefault()
-                  }}>
+                  {...dropEvents}>
                   {homeBackdrop && (
                     <Backdrop
                       className="workbench-backdrop"
@@ -705,12 +685,7 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                       running={connection === 'connected' ? counts.running : 0}
                     />
                   )}
-                  {/* Files dropped anywhere on the start screen go to its input, as they go to the open session's elsewhere. */}
-                  {attachmentDraft.dragging && (
-                    <div className="attachment-drop-mask" role="status">
-                      {SHELL_COPY.dropAttachments}
-                    </div>
-                  )}
+                  {start && dropMask}
                   {phone && (
                     <header className="workbench-phone-heading">
                       <IconButton size="lg" label={SHELL_COPY.backToSessions} icon={ChevronLeftGlyph} onClick={toPhoneList} />

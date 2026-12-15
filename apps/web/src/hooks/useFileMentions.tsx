@@ -7,7 +7,7 @@ import { SuggestionFilters, suggestionFilterKey } from '../composer/SuggestionFi
 import { conversationDate } from '../format.ts'
 import { hostNow } from '../core/hostClock.ts'
 import { harnessName } from '../core/harnessName.ts'
-import { activeConversationMention, conversationSources, matchingConversations } from './conversationMentions.ts'
+import { activeConversationMention, conversationSources, matchingConversations, type ConversationTarget } from './conversationMentions.ts'
 import { MAX_LISTED_FILES, useMentionFileSearch } from './useMentionFileSearch.ts'
 import { FileTypeIcon } from '../components/FileTypeIcon.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
@@ -77,7 +77,7 @@ const COPY = defineCopy(
 
 export interface ConversationMentions {
   tasks: readonly TaskSummary[]
-  target: TaskSummary
+  target: ConversationTarget
   catalog?: HostCatalog | undefined
   onChoose(task: TaskSummary, start: number, end: number): void
 }

@@ -1155,6 +1155,39 @@ describe('independent harness runtime', () => {
     await waitStatus(bridge, untitled.sessionId, 'idle')
     expect((await bridge.detail(untitled.sessionId)).summary.title).toBe('Plain start')
   })
+  it('prepares a referenced first turn only after validation and only once per accepted creation', async () => {
+    const dataDir = await directory()
+    const seen: Array<string | undefined> = []
+    const backend = registry(modelsProvider('fixture', ['model'], seen))
+    const bridge = own(createRuntime({ dataDir, workspaceRoot: dataDir, registry: backend, providerId: 'fixture' }))
+    const prepare = vi.fn(async (id: string) => {
+      expect(await bridge.taskSummary!(id)).toBeUndefined()
+      expect(seen).toEqual([])
+    })
+    const input = { prompt: 'Use the reference', requestId: 'first', firstStartGuard: { hash: 'grant', prepare } }
+    await expect(bridge.createTask({ ...input, model: { providerId: 'fixture', model: 'missing' } })).rejects.toMatchObject({
+      code: 'model-unavailable',
+    })
+    expect(prepare).not.toHaveBeenCalled()
+
+    prepare.mockRejectedValueOnce(new Error('grant revoked'))
+    await expect(bridge.createTask(input)).rejects.toThrow('grant revoked')
+    expect(await bridge.listTasks()).toEqual([])
+    expect(backend.release).toHaveBeenCalledTimes(2)
+    expect(seen).toEqual([])
+
+    prepare.mockClear()
+    const [first, second] = await Promise.all([bridge.createTask(input), bridge.createTask(input)])
+    expect(second).toEqual(first)
+    await waitStatus(bridge, first.sessionId, 'idle')
+    expect(await bridge.createTask(input)).toEqual(first)
+    await expect(bridge.createTask({ ...input, firstStartGuard: { hash: 'another', prepare } })).rejects.toMatchObject({
+      code: 'request-conflict',
+    })
+    expect(prepare).toHaveBeenCalledExactlyOnceWith(first.sessionId)
+    expect(seen).toEqual(['model'])
+  })
+
   it('atomically persists creation receipts, rejects conflicting retries, and does not rerun after restart', async () => {
     const dataDir = await directory()
     const provider = textProvider()

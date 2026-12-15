@@ -150,7 +150,7 @@ export interface ToolGatewayCallContext {
 
 /**
  * One agent process's way to the Host's tool gateway: a private Unix socket and a token only this process holds, for the
- * Host's browser tools served over MCP. The token is a credential: it never goes into arguments, the environment, a URL,
+ * Host's session tools served over MCP. The token is a credential: it never goes into arguments, the environment, a URL,
  * a log, a message or a recording. The MCP server gets `tokenFile`, a 0600 file it reads once and deletes; the driver
  * keeps `token` only to replace it in what the agent says.
  */
@@ -203,9 +203,9 @@ export type McpStartFailure =
 export interface ToolGateway {
   /**
    * A token bound to the session and one agent process. `describe` names the driver's call that matches a gateway call,
-   * so the Host's records can link the two. Undefined when the session gets no tools now (no browser provider, the
-   * desktop app on this Mac, is registered): the driver then attaches no server and asks again at the next open.
-   * Throws when the gateway cannot be used.
+   * so the Host's records can link the two. A lease may allow just the session's conversation reference tool.
+   * Undefined when the session gets no tools. The driver skips the server and asks again at the next open, but
+   * never sends a guarded first prompt without an active lease. Throws when the gateway cannot be used.
    */
   open(input: {
     sessionId: string
