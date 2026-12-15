@@ -2628,3 +2628,22 @@ body:not(:has(dialog:modal:not(.reference-dialog))) .reference-dialog[data-stack
 .source-chat-technical {
   margin-top: var(--sp-16);
 }
+
+.reference-drop-mask {
+  background: color-mix(in srgb, var(--accent-soft) 82%, var(--canvas) 18%);
+  border-color: var(--accent-ink);
+}
+.reference-drop-mask > div {
+  display: grid;
+  gap: var(--sp-4);
+  text-align: center;
+  padding: var(--sp-12) var(--sp-16);
+  margin: var(--sp-12);
+  border-radius: var(--r-12);
+  background: var(--pop);
+  box-shadow: var(--sh-pop);
+}
+.reference-drop-mask span {
+  font-size: var(--fs-caption);
+  color: var(--muted);
+}

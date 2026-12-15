@@ -581,7 +581,7 @@ describe('private attachments through the composer', () => {
       await closeSettings(settings)
       await openSession(page, sessionId)
       const input = page.getByRole('textbox', { name: '继续对话', exact: true })
-      const chooser = page.getByRole('listbox', { name: '引用项目文件', exact: true })
+      const chooser = page.getByRole('listbox', { name: /^引用(?:项目文件|会话或文件)$/u })
       const row = chooser.getByRole('option', { name: /reference\.txt/u })
       const openBareMention = async () => {
         const search = page.waitForResponse(
@@ -702,6 +702,7 @@ describe('private attachments through the composer', () => {
         await openSession(page, sessionId)
         const input = page.getByRole('textbox', { name: '继续对话', exact: true })
         const composer = page.locator('form.composer').filter({ has: input })
+        const files = page.getByRole('group', { name: '引用类型', exact: true }).getByRole('button', { name: '文件', exact: true })
         const list = page.getByRole('listbox', { name: '引用项目文件', exact: true })
         const options = list.getByRole('option', { name: /(?:case|paged)-\d+/u })
         const labels = options.locator('.ui-suggest-label')
@@ -719,6 +720,9 @@ describe('private attachments through the composer', () => {
         const first = (await response.json()) as { files: { name: string }[]; nextCursor?: string; error?: string }
         expect(response.status(), first.error).toBe(200)
         expect(first.nextCursor).toBeTruthy()
+        // The mixed list can start with conversations. Scope arrow navigation to the files it already fetched.
+        await files.click()
+        expect(await files.getAttribute('aria-pressed')).toBe('true')
         await expect.poll(() => labels.allTextContents()).toEqual(first.files.map(file => file.name))
         const initial = await labels.allTextContents()
         expect(initial.length).toBeLessThan(names.length)
@@ -775,6 +779,7 @@ describe('private attachments through the composer', () => {
           await expectFileMarkAlignment(draft, name)
         }
         await page.keyboard.insertText('@')
+        await files.click()
         const reactOption = list.getByRole('option', { name: mentionIcons[0][0], exact: true })
         const typescriptOption = list.getByRole('option', { name: mentionIcons[1][0], exact: true })
         const tomlOption = list.getByRole('option', { name: tomlFile, exact: true })

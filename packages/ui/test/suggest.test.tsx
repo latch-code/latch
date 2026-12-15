@@ -8,14 +8,23 @@ function Fixture({ choose = () => {}, top = false }: { choose?: (id: string) => 
   const anchor = useRef<HTMLDivElement>(null)
   const [open, setOpen] = useState(true)
   const [active, setActive] = useState<string>()
+  const [query, setQuery] = useState('')
   return (
     <>
       <div style={{ height: top ? 8 : 420 }} />
       <div ref={anchor} style={{ width: 480 }}>
-        <textarea aria-label="消息" onFocus={() => setOpen(true)} aria-controls="suggest" aria-activedescendant={active} />
+        <textarea
+          onChange={event => setQuery(event.target.value)}
+          aria-label="消息"
+          onFocus={() => setOpen(true)}
+          aria-controls="suggest"
+          aria-activedescendant={active}
+        />
       </div>
       <Suggest
         id="suggest"
+        listKey={query}
+        header={<div>分类</div>}
         label="命令"
         anchorRef={anchor}
         open={open}
@@ -72,6 +81,21 @@ describe('input suggestions', () => {
     } finally {
       await page.viewport(1280, 800)
     }
+  })
+
+  it('keeps the header outside the scroll area and starts new results at the top', async () => {
+    await render(<Fixture />)
+    const input = page.getByRole('textbox', { name: '消息' })
+    await input.click()
+    const list = document.querySelector<HTMLElement>('.ui-suggest-list')!
+    const header = page.getByText('分类', { exact: true }).element()
+    expect(list.contains(header)).toBe(false)
+    expect(list.parentElement!.contains(header)).toBe(true)
+    list.scrollTop = 1000
+    expect(list.scrollTop).toBeGreaterThan(0)
+    await userEvent.keyboard('/re')
+    await expect.poll(() => list.scrollTop).toBe(0)
+    expect(document.activeElement).toBe(input.element())
   })
 
   it('uses the available space below a top-of-page input and keeps options reachable', async () => {

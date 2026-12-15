@@ -6,6 +6,7 @@ import { emptyCommandList, harnessCommandSource, needsInput, slashMatches, slash
 import { latchActionOf } from '../src/composer/latchActions.ts'
 import { matchSlash, pinyinInitials, slashToken } from '../src/composer/slash-match.ts'
 import { forgetStoredDrafts } from '../src/core/sessionDrafts.ts'
+import { suggestionFilterKey } from '../src/composer/SuggestionFilters.tsx'
 import { SlashHistory } from '../src/core/slashHistory.ts'
 import { scopedTemplates } from '../src/hooks/usePromptTemplates.ts'
 describe('advertised slash commands', () => {
@@ -32,6 +33,55 @@ describe('advertised slash commands', () => {
     expect(slashOptions('/公开', [{ name: 'skill:notes', description: '读取公开说明' }], [], [], { skills })).toMatchObject([
       { kind: 'skill', label: '/skill:notes', description: '读取公开说明' },
     ])
+  })
+  it('narrows a catalogue before ranking, keeping skills and reserved actions out of native commands', () => {
+    const commands = [
+      { name: 'review', description: 'Review' },
+      { name: 'model' },
+      { name: 'skill:notes', description: 'Read notes' },
+      { name: 'idle', idleOnly: true as const },
+    ]
+    const skills = [{ name: 'notes', invocation: '/skill:notes' }]
+    const templates = [{ id: 'review', name: '代码审查', content: '审查改动。', scope: { kind: 'all' as const } }]
+    const actions = [{ name: 'model', description: '选择模型' }]
+    const context = { skills, session: true, running: true }
+    expect(slashOptions('/', commands, templates, actions, context, 'command')).toMatchObject([
+      { label: '/review' },
+      { label: '/idle', unavailable: true },
+    ])
+    expect(slashOptions('/read', commands, templates, actions, context, 'skill')).toMatchObject([
+      { label: '/skill:notes', description: 'Read notes' },
+    ])
+    expect(slashOptions('/review', commands, templates, actions, context, 'template')).toMatchObject([{ text: '审查改动。' }])
+    expect(slashOptions('/compact', commands, templates, actions, context, 'template')).toEqual([])
+    expect(slashOptions('/mo', commands, templates, actions, context, 'action')).toMatchObject([{ id: 'action:model' }])
+    expect(slashOptions('请 /', commands, templates, actions, context, 'skill')).toEqual([])
+    expect(slashOptions('请 /', commands, templates, actions, context, 'action')).toEqual([])
+  })
+  it('switches filters by digit position without swallowing editor, input method or unrelated shortcuts', () => {
+    const options = [
+      { value: 'all', label: 'All' },
+      { value: 'skill', label: 'Skills' },
+    ]
+    const change = vi.fn()
+    const preventDefault = vi.fn()
+    const press = (properties: Partial<KeyboardEvent>) =>
+      suggestionFilterKey(
+        { code: 'Digit2', ctrlKey: true, shiftKey: true, preventDefault, stopPropagation: vi.fn(), ...properties } as KeyboardEvent,
+        options,
+        change,
+      )
+    expect(press({ isComposing: true })).toBe(false)
+    expect(press({ keyCode: 229 })).toBe(false)
+    expect(press({ code: 'Digit3' })).toBe(false)
+    expect(press({ code: 'Tab' })).toBe(false)
+    expect(press({ ctrlKey: false, shiftKey: false, altKey: true, key: '™' })).toBe(false)
+    expect(press({ shiftKey: false })).toBe(false)
+    expect(press({ altKey: true })).toBe(false)
+    expect(preventDefault).not.toHaveBeenCalled()
+    expect(press({ key: '@' })).toBe(true)
+    expect(change.mock.calls).toEqual([['skill']])
+    expect(preventDefault).toHaveBeenCalledOnce()
   })
   it('keeps every advertised skill reachable and never supplies an execution handler', () => {
     const skills = Array.from({ length: 200 }, (_, index) => ({ name: `proof-${index}`, invocation: `$proof-${index}` }))

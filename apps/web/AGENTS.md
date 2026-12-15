@@ -25,7 +25,7 @@
 - 本机只按 `isLocalListener`，[回环浏览器算远程](../../docs/ARCHITECTURE.md#安全模型概览)。缺邀请或已用完须重邀。
 - 回复只链 http(s)、mailto，路径标记无 href。
 - 本机确认走 `withConfirmation`，在[发起处](../../docs/DESIGN.md#设备与权限)反馈。未知留原请求，确认后解锁设置；[换权限](../../docs/STREAMING.md#会话设置的写入)成功再发。
-- [草稿](../../docs/STREAMING.md#未发送的草稿)只存文字，像凭据的只存内存，含摘录的要 `all`；删会话、撤权或退出即清。项目失效留草稿供显式继续（`composer/WorkspaceRecovery.tsx`）。
+- [草稿](../../docs/STREAMING.md#未发送的草稿)只存文字，疑似凭据留内存，摘录要 `all`；删会话、撤权或退出即清。项目失效留稿供显式继续（`composer/WorkspaceRecovery.tsx`）。
 - 用 `@latch-code/ui` 令牌、层、原语；对话与看板分列滚动。
 - 图标放 `src/assets/brands/`，许可放 `public/licenses/brands/`，用 `?no-inline`。草稿按账号 Harness ID 预取，会话随执行账号。
 - 读 `HarnessInfo.capabilities` 与 `level`，不判 Driver；共享编码与 Host、测试向量一致。
@@ -35,11 +35,11 @@
 - Mac 缺听写桥时提示重开桌面端。
 - 电脑按来源识别，经 `computers.switchTo` 切换。
 - 头像 URL 末次释放即收。
-- 计量同 Host。引用整删不补，输出须勾选。首屏补齐，重读留锚，仅新消息淡入。派发按快照索引、目标去重定位，批审限原项。
+- 计量同 Host。拖入引用整删不补，输出勾选。首屏补齐，重读留锚，仅新消息淡入。派发按快照索引、目标去重定位，批审限原项。
 - 留原文，派发卡确认，偏好不授权。
 - 删会话勾选才清临时产物，过期重选。
 - 设置留草稿、授权读回/准备原号；终端按需挂载保活，可删摘录。壳层原样重试未知写，接入离页不跳转，自行组队限本条。ProfileLayer 跨断点只移容器，保留实例，失去 `view`/`all` 即卸载。
-- [排队](../../docs/DESIGN.md#后续输入托盘)绑原上传；引导按能力追加，未知写用原号。裸 @ 无预选。私聊回执定位原轮；旁问原处写，助手聊天只添草稿。粘贴替换选区。
+- [排队](../../docs/DESIGN.md#后续输入托盘)绑原上传；按能力引导，未知写用原号。裸@、/ 不预选，@@ 会话。私聊回执定位原轮；旁问原处写，助手聊天只添草稿。粘贴替换选区。
 - [Slash](../../docs/HARNESSES.md#会话命令) 透传，区分未报与空表；技能只补全，pi 限开头。替换 `/btw` 须确认；PR 摘录只追加草稿。
 - 安全界面锁色。设置与安全模式同页共享 Host/设备外观未知写（CUSTOMIZATION）。
 

@@ -21,6 +21,7 @@
 @import './outputs.css' layer(app);
 @import './delivery.css' layer(app);
 @import './composer.css' layer(app);
+@import './suggestion-filters.css' layer(app);
 @import './reference-excerpts.css' layer(app);
 @import './codex-team.css' layer(app);
 @import './teams.css' layer(app);

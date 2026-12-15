@@ -1,7 +1,13 @@
 import { mentionMarker } from '../fileMentions.ts'
-import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from 'react'
-import type { FileMention } from '@latch-code/protocol'
-import { Hint, Kbd, Spinner, Suggest, Tooltip } from '@latch-code/ui'
+import { useCallback, useEffect, useId, useMemo, useState, type ReactNode, type RefObject } from 'react'
+import type { FileMention, HostCatalog, TaskSummary } from '@latch-code/protocol'
+import { Hint, Kbd, MessageGlyph, Spinner, Suggest, Tooltip } from '@latch-code/ui'
+import { runningHarness } from '../composerChoice.ts'
+import { SuggestionFilters, suggestionFilterKey } from '../composer/SuggestionFilters.tsx'
+import { conversationDate } from '../format.ts'
+import { hostNow } from '../core/hostClock.ts'
+import { harnessName } from '../core/harnessName.ts'
+import { activeConversationMention, conversationSources, matchingConversations } from './conversationMentions.ts'
 import { MAX_LISTED_FILES, useMentionFileSearch } from './useMentionFileSearch.ts'
 import { FileTypeIcon } from '../components/FileTypeIcon.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
@@ -19,6 +25,16 @@ const COPY = defineCopy(
     noMatches: '没有匹配的文件',
     mention: '引用项目文件',
     files: '文件',
+    all: '全部',
+    filters: '引用类型',
+    sessions: '会话',
+    untitled: '未命名会话',
+    noSessions: '没有匹配的会话',
+    noReferences: '没有匹配项',
+    scope: '选中会话后，本轮可按需读取已结束的问答，不含工具输出。',
+    sessionMenu: '引用会话',
+    mixed: '引用会话或文件',
+    moreSessions: '继续输入可缩小范围',
     mentionMembers: '提到成员或文件',
     ignored: '已忽略',
     more: '已达搜索上限，继续输入可缩小范围',
@@ -38,6 +54,16 @@ const COPY = defineCopy(
     noMatches: 'No matching files',
     mention: 'Mention project files',
     files: 'Files',
+    all: 'All',
+    filters: 'Reference type',
+    sessions: 'Conversations',
+    untitled: 'Untitled conversation',
+    noSessions: 'No matching conversations',
+    noReferences: 'No matches',
+    scope: 'Selecting a conversation allows this turn to read settled messages on demand, excluding tool outputs.',
+    sessionMenu: 'Reference a conversation',
+    mixed: 'Reference a conversation or file',
+    moreSessions: 'Keep typing to narrow the results',
     mentionMembers: 'Mention members or files',
     ignored: 'Ignored',
     more: 'Search limit reached. Type to narrow down.',
@@ -48,6 +74,20 @@ const COPY = defineCopy(
     choose: ' to choose',
   },
 )
+
+export interface ConversationMentions {
+  tasks: readonly TaskSummary[]
+  target: TaskSummary
+  catalog?: HostCatalog | undefined
+  onChoose(task: TaskSummary, start: number, end: number): void
+}
+
+type MentionFilter = 'all' | 'sessions' | 'files' | 'members'
+interface MentionFilterOption {
+  value: MentionFilter
+  label: string
+  hint?: string
+}
 
 export interface FileMentionChoice {
   enabled: boolean
@@ -115,10 +155,11 @@ export function mentionActive(input: {
   loading: boolean
   query: string
   selected?: { query: string; index: number }
+  initial?: number
 }): number {
   const { count, loading, query, selected } = input
   if (loading || !count) return -1
-  return selected?.query === query && selected.index < count ? selected.index : query ? 0 : -1
+  return selected?.query === query && selected.index < count ? selected.index : query ? (input.initial ?? 0) : -1
 }
 
 /**
@@ -162,37 +203,71 @@ export function useFileMentions(
   choice: FileMentionChoice | undefined,
   anchorRef: RefObject<HTMLElement | null>,
   members?: MentionMembers,
+  conversations?: ConversationMentions,
 ) {
   const id = useId()
-  const moreRow = useRef<HTMLSpanElement>(null)
   const [selectionError, setSelectionError] = useState(''),
-    [selected, setSelected] = useState<{ query: string; index: number }>(),
+    [selected, setSelected] = useState<{ query: string; key: string }>(),
+    [category, setCategory] = useState<MentionFilter>('all'),
     [dismissed, setDismissed] = useState<string>()
-  // The toolbar opens only people. Typing @ still searches both people and project files.
+  // The toolbar opens only people. Typing @ combines people, conversations and project files.
   const [picker, setPicker] = useState<{
     owner: string
     at: number
     inserted?: { before: string; after: string; original: string; selection: { start: number; end: number } }
   }>()
-  const fileToken = caret === null ? undefined : activeFileMention(draft, caret)
+  const sessionToken = conversations && caret !== null ? activeConversationMention(draft, caret) : undefined
+  const fileToken = caret === null || sessionToken?.only ? undefined : activeFileMention(draft, caret)
   const memberToken =
     (members?.onChoose || members?.items.some(item => item.onChoose)) && caret !== null ? activeAgentMention(draft, caret) : fileToken
-  const token = memberToken ?? fileToken
+  const token = sessionToken ?? memberToken ?? fileToken
   const scope = choice?.sessionId ?? choice?.workspaceId
   const query = token?.query ?? ''
   const inPicker = !!memberToken && !!picker && picker.owner === members?.owner && picker.at === memberToken.start
+  const available = !!token && dismissed !== draft
+  const hasFiles = available && !inPicker && !!fileToken && !!choice?.enabled
+  const hasSessions = available && !inPicker && !!sessionToken
+  const hasMembers = available && !!memberToken && !!members?.items.length
+  const filters: MentionFilterOption[] = []
+  if (hasSessions) filters.push({ value: 'sessions', label: COPY.sessions, hint: '@@' })
+  if (hasFiles) filters.push({ value: 'files', label: COPY.files })
+  if (hasMembers && members) filters.push({ value: 'members', label: members.label })
+  if (filters.length > 1) filters.unshift({ value: 'all', label: COPY.all })
+  const filter = filters.some(item => item.value === category) ? category : 'all'
+  const filesOpen = hasFiles && (filter === 'all' || filter === 'files')
+  const sessionsOpen = hasSessions && (filter === 'all' || filter === 'sessions')
+  const membersOpen = available && !!members && !!memberToken && (filter === 'all' || filter === 'members')
   const people =
-    members && memberToken && dismissed !== draft
+    members && membersOpen
       ? matchingMembers(fileToken || members.onChoose ? members.items : members.items.filter(item => item.onChoose), query)
       : []
   const choosable = people.filter(item => !item.disabled)
-  const hiddenOpen = Boolean(!inPicker && choice?.hidden && fileToken && dismissed !== draft && !people.length)
-  const filesOpen = Boolean(!inPicker && choice?.enabled && fileToken && dismissed !== draft)
-  const memberSearch = Boolean(members?.empty && memberToken && dismissed !== draft)
-  const open = filesOpen || people.length > 0 || memberSearch
+  const memberSearch = !!(membersOpen && (members?.empty || filter === 'members'))
+  const tasks = sessionsOpen ? conversations?.tasks : undefined
+  const target = sessionsOpen ? conversations?.target : undefined
+  const catalog = sessionsOpen ? conversations?.catalog : undefined
+  const untitled = COPY.untitled
+  const sources = useMemo(
+    () => (tasks && target ? conversationSources(tasks, target, catalog?.workspaces ?? [], untitled) : []),
+    [tasks, target, catalog?.workspaces, untitled],
+  )
+  const focusedSessions = filter === 'sessions' || !!sessionToken?.only || (!filesOpen && !hasMembers)
+  const limit = focusedSessions ? 24 : 3
+  const matches = useMemo(() => matchingConversations(sources, query, limit + 1), [sources, query, limit])
+  const rows = matches.slice(0, limit)
+  const hiddenOpen = !!(available && !inPicker && choice?.hidden && fileToken && !people.length && !rows.length && filter === 'all')
+  const open = filesOpen || people.length > 0 || memberSearch || (sessionsOpen && !hiddenOpen)
+  const selectFilter = (next: MentionFilter) => {
+    setCategory(next)
+    setSelected(undefined)
+    textarea.current?.focus({ preventScroll: true })
+  }
   useEffect(() => {
     setDismissed(previous => (previous === draft ? previous : undefined))
   }, [draft])
+  useEffect(() => {
+    setCategory('all')
+  }, [token?.start, sessionToken?.only, scope, conversations?.target.id, inPicker])
   const { files, loading, error, truncated, nextCursor, emptyPages, readMore } = useMentionFileSearch(
     filesOpen && choice && scope
       ? choice.sessionId
@@ -204,28 +279,49 @@ export function useFileMentions(
   useEffect(() => {
     setSelected(undefined)
     setSelectionError('')
-  }, [filesOpen, scope, choice?.sessionId, choice?.harnessId, query])
-  useEffect(() => {
-    const row = moreRow.current
-    if (!row || !nextCursor || loading || error || selectionError || emptyPages >= 2) return
-    const observer = new IntersectionObserver(
-      entries => {
-        if (entries.some(entry => entry.isIntersecting)) readMore(nextCursor)
-      },
-      { root: row.closest('[role="listbox"]'), rootMargin: '0px 0px 64px' },
-    )
-    observer.observe(row)
-    return () => observer.disconnect()
-  }, [nextCursor, loading, error, selectionError, emptyPages, readMore])
+  }, [filesOpen, scope, choice?.sessionId, choice?.harnessId, query, filter, conversations?.target.id, token?.start])
+  // A different group ahead of the files can remount the sentinel without changing the page cursor.
+  const moreRow = useCallback(
+    (row: HTMLSpanElement | null) => {
+      if (!row || !nextCursor || loading || error || selectionError || emptyPages >= 2) return
+      const observer = new IntersectionObserver(
+        entries => {
+          if (entries.some(entry => entry.isIntersecting)) readMore(nextCursor)
+        },
+        { root: row.closest('[role="listbox"]'), rootMargin: '0px 0px 64px' },
+      )
+      observer.observe(row)
+      return () => observer.disconnect()
+    },
+    [nextCursor, loading, error, selectionError, emptyPages, readMore],
+  )
   const listedFiles = filesOpen && scope && !selectionError ? files : []
   const fileAction = !!(filesOpen && scope && !selectionError && (nextCursor || error))
-  const candidateCount = choosable.length + listedFiles.length
-  const count = candidateCount + Number(fileAction)
-  // Previously loaded files and members stay selectable while the next page is on its way.
+  const firstFile = choosable.length + rows.length
+  const candidateCount = firstFile + listedFiles.length
+  const keys = [
+    ...choosable.map(item => 'member:' + item.id),
+    ...rows.map(({ task }) => 'session:' + task.id),
+    ...listedFiles.map(file => 'file:' + file.root + ':' + file.path),
+  ]
+  if (fileAction) keys.push('more')
+  const count = keys.length
+  const selectRow = (index: number) => {
+    const key = keys[index]
+    if (key && (selected?.query !== query || selected.key !== key)) setSelected({ query, key })
+  }
+  // A file lookup in progress must never turn Enter into a grant. Explicit navigation stays attached to the same row.
   const waiting = loading && !candidateCount
+  const initial = choosable.length ? 0 : listedFiles.length ? firstFile : loading || fileAction || selectionError || people.length ? -1 : 0
   const active =
     open && (candidateCount || selected?.query === query)
-      ? mentionActive({ count, loading: waiting, query, ...(selected ? { selected } : {}) })
+      ? mentionActive({
+          count,
+          loading: waiting,
+          query,
+          initial,
+          ...(selected ? { selected: { query: selected.query, index: keys.indexOf(selected.key) } } : {}),
+        })
       : -1
   const openPeople = () => {
     const field = textarea.current
@@ -286,9 +382,12 @@ export function useFileMentions(
   }
   const chooseEntry = (index: number) => {
     if (index < choosable.length) chooseMember(choosable[index]!)
-    else if (fileAction && index === candidateCount) readMore(nextCursor)
+    else if (index < firstFile && token && conversations) {
+      setDismissed(draft)
+      conversations.onChoose(rows[index - choosable.length]!.task, token.start, token.end)
+    } else if (fileAction && index === candidateCount) readMore(nextCursor)
     else {
-      const file = listedFiles[index - choosable.length]
+      const file = listedFiles[index - firstFile]
       if (file) choose(file)
     }
   }
@@ -307,6 +406,7 @@ export function useFileMentions(
     requestAnimationFrame(() => textarea.current?.focus())
   }
   const keydown = (event: KeyboardEvent) => {
+    if (open && suggestionFilterKey(event, filters, selectFilter)) return true
     if ((!open && !hiddenOpen) || event.isComposing || event.keyCode === 229 || event.metaKey || event.ctrlKey || event.altKey) return false
     // A device that cannot list files only has the note to close.
     const action = open
@@ -323,7 +423,9 @@ export function useFileMentions(
         ? ({ do: 'close' } as const)
         : ({ do: 'pass' } as const)
     if (action.do === 'pass') {
-      if (inPicker && event.key === 'Enter' && !event.shiftKey) {
+      const pending = sessionsOpen && query && loading && event.key === 'Tab'
+      const unfinished = (inPicker || (sessionsOpen && (query || sessionToken?.only))) && event.key === 'Enter'
+      if ((pending || unfinished) && !event.shiftKey) {
         event.preventDefault()
         return true
       }
@@ -333,7 +435,7 @@ export function useFileMentions(
     event.preventDefault()
     event.stopPropagation()
     if (action.do === 'close') dismiss()
-    else if (action.do === 'move') setSelected({ query, index: action.index })
+    else if (action.do === 'move') selectRow(action.index)
     else if (action.do === 'choose') chooseEntry(action.index)
     return true
   }
@@ -357,15 +459,34 @@ export function useFileMentions(
   ) : (
     COPY.noMatches
   )
+  const memberOnly = memberSearch && !filesOpen && !sessionsOpen
+  const sessionOnly = sessionsOpen && !filesOpen && !membersOpen && !hiddenOpen
+  const label = memberOnly
+    ? members!.label
+    : people.length
+      ? COPY.mentionMembers
+      : sessionOnly
+        ? COPY.sessionMenu
+        : rows.length
+          ? COPY.mixed
+          : COPY.mention
+  const now = rows.length ? new Date(hostNow()) : undefined
   const suggestions = (
     <Suggest
       frosted={!hiddenOpen}
       id={id}
-      label={memberSearch && !filesOpen ? members!.label : people.length ? COPY.mentionMembers : COPY.mention}
+      label={label}
+      header={
+        <>
+          <SuggestionFilters label={COPY.filters} options={filters} value={filter} onChange={selectFilter} />
+          {!!rows.length && <div className="mention-session-scope">{COPY.scope}</div>}
+        </>
+      }
+      listKey={filter + ':' + query}
       open={shown}
       anchorRef={anchorRef}
       activeId={active >= 0 ? optionId(active) : undefined}
-      onActiveChange={option => setSelected({ query, index: Number(option.slice(id.length + 1)) })}
+      onActiveChange={option => selectRow(Number(option.slice(id.length + 1)))}
       onChoose={option => {
         const index = Number(option.slice(id.length + 1))
         if (Number.isInteger(index)) chooseEntry(index)
@@ -397,13 +518,39 @@ export function useFileMentions(
               },
             ]
           : []),
+        ...(rows.length
+          ? [
+              {
+                id: 'sessions',
+                label: COPY.sessions,
+                items: rows.map(({ task, project }, index) => {
+                  const harness = runningHarness(catalog, task)
+                  const detail = [project, harness ? harnessName(harness) : task.harnessId].filter(Boolean).join(' · ')
+                  return {
+                    id: optionId(choosable.length + index),
+                    media: <MessageGlyph size={16} aria-hidden="true" />,
+                    label: (
+                      <span className="mention-session">
+                        <VisibleText text={task.title || COPY.untitled} />
+                      </span>
+                    ),
+                    description: <VisibleText text={detail} />,
+                    source: <time dateTime={task.updatedAt}>{conversationDate(task.updatedAt, now!)}</time>,
+                  }
+                }),
+              },
+            ]
+          : []),
+        ...(focusedSessions && matches.length > limit ? [{ id: 'session-limit', items: [], empty: COPY.moreSessions }] : []),
         {
           id: 'files',
-          ...(people.length ? { label: COPY.files } : {}),
+          ...(people.length || rows.length ? { label: COPY.files } : {}),
           // Beside the members, a search under way or one that failed is said under 文件; no match shows no files.
-          ...(people.length && filesOpen && scope && !fileAction && (selectionError || loading) ? { empty: fileStatus } : {}),
+          ...((people.length || rows.length) && filesOpen && scope && !fileAction && (selectionError || loading)
+            ? { empty: fileStatus }
+            : {}),
           items: listedFiles.map((file, fileIndex) => {
-            const index = choosable.length + fileIndex
+            const index = firstFile + fileIndex
             const folder = file.path.slice(0, Math.max(0, file.path.length - file.name.length - 1))
             const source = [file.ignored ? COPY.ignored : '', severalRoots ? file.root : ''].filter(Boolean).join(' · ')
             return {
@@ -432,7 +579,15 @@ export function useFileMentions(
             ? [{ id: 'more', items: [], empty: <span role="status">{limitMessage}</span> }]
             : []),
       ]}
-      empty={memberSearch && !filesOpen ? members?.empty : fileStatus}
+      empty={
+        hiddenOpen || (filesOpen && (loading || error || selectionError || !sessionsOpen || !scope))
+          ? fileStatus
+          : memberOnly
+            ? (members?.empty ?? COPY.noReferences)
+            : sessionOnly
+              ? COPY.noSessions
+              : COPY.noReferences
+      }
       footer={
         hiddenOpen ? undefined : (
           <>

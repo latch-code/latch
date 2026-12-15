@@ -1,3 +1,4 @@
+import { DROP_COPY, ReferenceDrag, useReferenceDrag } from '../conversation/referenceDrag.ts'
 import { SHELL_COPY } from './copy.ts'
 import { DETACHED, DetachedPlace } from '../panel/terminal/fills.ts'
 import { useCallback, useEffect, useLayoutEffect, useMemo } from 'react'
@@ -293,6 +294,14 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
   const level = backdropLevel(shell.preferences, phone)
   const backdropEnabled = level !== 'off' && shell.space === 'code' && !settings && !shell.marketplace
   const homeBackdrop = backdropEnabled && start
+  const referenceDrag = useReferenceDrag(
+    !phone
+      && !start
+      && !board
+      && route.entry === 'sessions'
+      && shell.current?.canReferenceConversation === true
+      && shell.current.summary.id === selectedId,
+  )
   const workbench = (
     <FileOpenContext.Provider value={catalog?.features?.filePreview ? openFile : undefined}>
       <DetachedPlace.Provider value={catalog?.features?.terminal === true && !phone ? DETACHED : undefined}>
@@ -472,6 +481,7 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                     ref={main}
                     inert={route.entry !== 'sessions' || start || board || undefined}
                     onDragEnter={event => {
+                      if (referenceDrag.enter(event)) return
                       if (
                         catalog?.features?.attachments === true
                         && gate.kind === 'open'
@@ -482,13 +492,17 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                       }
                     }}
                     onDragOver={event => {
+                      if (referenceDrag.enter(event)) return
                       if ([...event.dataTransfer.types].includes('Files')) event.preventDefault()
                     }}
                     onDragLeave={event => {
-                      if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget))
+                      if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) {
+                        referenceDrag.leave()
                         attachmentDraft.setDragging(false)
+                      }
                     }}
                     onDropCapture={event => {
+                      if (referenceDrag.drop(event)) return
                       attachmentDraft.setDragging(false)
                       if (catalog?.features?.attachments === true && gate.kind === 'open' && !rejectionNote?.open)
                         dropAttachments(event, attachmentDraft)
@@ -500,6 +514,14 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                     data-info-page={pageMode && infoPage ? '' : undefined}
                     data-pushed={phone && pushed ? '' : undefined}
                     data-leaving={phone && popping ? '' : undefined}>
+                    {referenceDrag.over && (
+                      <div className="attachment-drop-mask reference-drop-mask" role="status">
+                        <div>
+                          <strong>{DROP_COPY.title}</strong>
+                          <span>{DROP_COPY.scope}</span>
+                        </div>
+                      </div>
+                    )}
                     {attachmentDraft.dragging && !start && (
                       <div className="attachment-drop-mask" role="status">
                         {SHELL_COPY.dropAttachments}
@@ -899,7 +921,7 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
               }
             : undefined
         }>
-        {workbench}
+        <ReferenceDrag.Provider value={referenceDrag.channel}>{workbench}</ReferenceDrag.Provider>
       </CodeSideQuestions>
     </FolderOpenContext.Provider>
   )

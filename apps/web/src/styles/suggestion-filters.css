@@ -1,0 +1,33 @@
+.suggestion-filters {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-12);
+  flex: none;
+  padding: var(--sp-4) var(--sp-2) var(--sp-6);
+  border-bottom: 1px solid var(--line);
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+}
+.suggestion-filters .ui-filters {
+  gap: var(--sp-2);
+  flex: none;
+}
+.suggestion-filters .ui-tab {
+  height: 28px;
+  padding-inline: var(--sp-10);
+}
+.ui-suggest[data-sheet] .suggestion-filters .ui-tab {
+  height: 32px;
+  min-width: 44px;
+  padding-inline: var(--sp-8);
+}
+
+.suggestion-filters .ui-kbd {
+  margin-inline: auto var(--sp-8);
+  white-space: nowrap;
+}
+@media (max-width: 767.98px), (pointer: coarse) {
+  .suggestion-filters .ui-kbd {
+    display: none;
+  }
+}

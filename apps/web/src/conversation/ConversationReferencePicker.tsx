@@ -23,12 +23,18 @@ import { hostNow } from '../core/hostClock.ts'
 import { defineCopy } from '../core/i18n.ts'
 import { conversationDate, dateTime } from '../format.ts'
 import { privateSession } from '../handoffs/model.ts'
+import { authorizeConversation, grantPath } from './conversationDraft.ts'
+import { canReferenceSource } from '../hooks/conversationMentions.ts'
 import { projectOf } from '../sessions.ts'
 
 export const REFERENCE_COPY = defineCopy(
   {
     title: '引用会话',
     previous: '已授权引用',
+    remove: '从草稿移除',
+    update: '重新引用',
+    manageScope: '重新引用会按现在已结束的问答创建新授权，旧授权可在已授权引用里撤销。',
+    unavailable: '当前设备无法查看这条授权，请移除后重新选择。',
     back: '返回',
     revoke: '撤销',
     outputs: '包含工具输出',
@@ -51,6 +57,10 @@ export const REFERENCE_COPY = defineCopy(
   {
     title: 'Reference a conversation',
     previous: 'Authorized references',
+    remove: 'Remove from draft',
+    update: 'Reference again',
+    manageScope: 'This creates a new grant for the messages settled now. Revoke the old one under Authorized references.',
+    unavailable: 'This device cannot view the grant. Remove the reference and choose again.',
     back: 'Back',
     revoke: 'Revoke',
     outputs: 'Include tool outputs',
@@ -84,6 +94,8 @@ export function ConversationReferencePicker({
   catalog,
   phone,
   close,
+  editing,
+  onRevoke,
   select,
 }: {
   target: TaskSummary
@@ -91,11 +103,14 @@ export function ConversationReferencePicker({
   catalog?: HostCatalog
   phone: boolean
   close(): void
-  select(reference: string, title: string): void
+  editing?: { reference: string; remove(): void } | undefined
+  onRevoke(reference: string): void
+  select(reference: string, title: string, source: string): void
 }) {
   const [search, setSearch] = useState('')
   const [selectedId, setSelectedId] = useState<string>()
   const [includeToolOutputs, setIncludeToolOutputs] = useState(false)
+  const [loaded, setLoaded] = useState(false)
   const [managing, setManaging] = useState(false)
   const [pending, setPending] = useState<string>()
   const busy = pending !== undefined
@@ -118,13 +133,19 @@ export function ConversationReferencePicker({
   const [previous, setPrevious] = useState<ReferenceGrant[]>([])
   const [grantError, setGrantError] = useState('')
   const [attempt, setAttempt] = useState(0)
-  const path = `tasks/${encodeURIComponent(target.id)}/conversation-references`
+  const path = grantPath(target.id)
   useEffect(() => {
     let current = true
     void api<{ references: ReferenceGrant[] }>(path).then(
       ({ references }) => {
         if (current) {
           setPrevious(references)
+          setLoaded(true)
+          if (editing) {
+            const currentGrant = references.find(item => item.reference === editing.reference)
+            setSelectedId(currentGrant?.source)
+            setIncludeToolOutputs(!!currentGrant?.includeToolOutputs)
+          }
           setGrantError('')
         }
       },
@@ -135,7 +156,7 @@ export function ConversationReferencePicker({
     return () => {
       current = false
     }
-  }, [path, attempt])
+  }, [path, attempt, editing?.reference])
   const write = async (key: string, operation: () => Promise<void>) => {
     if (flight.current) return
     flight.current = true
@@ -153,19 +174,19 @@ export function ConversationReferencePicker({
   const revoke = (reference: string) =>
     write(reference, async () => {
       await api(path, { method: 'DELETE', body: { reference } })
-      if (active.current) setPrevious(list => list.filter(item => item.reference !== reference))
+      if (active.current) {
+        setPrevious(list => list.filter(item => item.reference !== reference))
+        onRevoke(reference)
+      }
     })
 
   const eligible = useMemo(
-    () =>
-      tasks
-        .filter(task => task.id !== target.id && (!(privateSession(task) || task.personal) || privateTarget))
-        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
-    [tasks, target.id, privateTarget],
+    () => (editing ? [] : tasks.filter(task => canReferenceSource(task, target)).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))),
+    [tasks, target, editing],
   )
   const query = search.trim().toLocaleLowerCase()
   const sources = query ? eligible.filter(task => (task.title || REFERENCE_COPY.untitled).toLocaleLowerCase().includes(query)) : eligible
-  const selected = sources.find(item => item.id === selectedId)
+  const selected = (editing ? tasks : sources).find(item => item.id === selectedId && canReferenceSource(item, target))
   const changeSearch = (value: string) => {
     setSearch(value)
     const next = value.trim().toLocaleLowerCase()
@@ -178,11 +199,8 @@ export function ConversationReferencePicker({
       const key = JSON.stringify([target.id, selected.id, includeToolOutputs])
       const requestId = requests.current.get(key) ?? newRequestId()
       requests.current.set(key, requestId)
-      const { reference } = await api<{ reference: string }>(path, {
-        method: 'POST',
-        body: { requestId, source: selected.id, history: 'all-settled', ...(includeToolOutputs ? { includeToolOutputs: true } : {}) },
-      })
-      if (active.current) select(reference, selected.title || REFERENCE_COPY.untitled)
+      const { reference } = await authorizeConversation(target.id, selected.id, requestId, includeToolOutputs)
+      if (active.current) select(reference, selected.title || REFERENCE_COPY.untitled, selected.id)
     })
   }
 
@@ -198,7 +216,8 @@ export function ConversationReferencePicker({
         }
         onClose={busy ? undefined : close}
         actions={
-          (managing || previous.length > 0 || grantError) && (
+          !editing
+          && (managing || previous.length > 0 || grantError) && (
             <IconButton
               icon={managing ? ChevronLeftGlyph : HistoryGlyph}
               label={managing ? REFERENCE_COPY.back : REFERENCE_COPY.previous}
@@ -247,107 +266,139 @@ export function ConversationReferencePicker({
         </div>
       ) : (
         <>
-          <div className="reference-search">
-            <SearchField
-              ref={searchInput}
-              label={REFERENCE_COPY.find}
-              value={search}
-              disabled={busy}
-              onValueChange={changeSearch}
-              onKeyDown={event => {
-                if (
-                  !event.nativeEvent.isComposing
-                  && event.nativeEvent.keyCode !== 229
-                  && (event.key === 'ArrowDown' || event.key === 'Enter')
-                  && sources[0]
-                ) {
-                  event.preventDefault()
-                  setSelectedId(sources[0].id)
-                  firstRow.current?.focus()
-                }
-              }}
-            />
-          </div>
-          <div
-            className="reference-results"
-            data-many={eligible.length >= 7 || undefined}
-            role="radiogroup"
-            aria-label={query ? REFERENCE_COPY.results : REFERENCE_COPY.recent}>
-            {sources.length > 0 ? (
-              <>
-                <p className="reference-list-label" aria-hidden="true">
-                  {query ? REFERENCE_COPY.results : REFERENCE_COPY.recent}
-                </p>
-                {sources.map((source, index) => {
-                  const title = source.title || REFERENCE_COPY.untitled
-                  const harness = runningHarness(catalog, source)
-                  const project = catalog && projectOf(source, catalog.workspaces)
-                  return (
-                    <label className="reference-row" key={source.id}>
-                      <input
-                        ref={index === 0 ? firstRow : undefined}
-                        type="radio"
-                        name={radioGroup}
-                        aria-label={escapeHiddenCharacters(title)}
-                        aria-describedby={`${radioGroup}-meta-${index} ${radioGroup}-date-${index}`}
-                        checked={selected?.id === source.id}
-                        disabled={busy}
-                        onChange={() => setSelectedId(source.id)}
-                        onKeyDown={event => {
-                          if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
-                            event.preventDefault()
-                            setSelectedId(source.id)
-                          }
-                        }}
-                      />
-                      <span
-                        className="reference-row-mark"
-                        aria-hidden="true"
-                        title={harness ? escapeHiddenCharacters(harnessName(harness)) : undefined}>
-                        {harness ? (
-                          <MarkTile mark={harness.capabilities.display.mark} size={20} bare />
-                        ) : (
-                          <Icon icon={MessageGlyph} size={20} />
-                        )}
-                      </span>
-                      <span className="reference-row-text">
-                        <span className="reference-row-title" title={escapeHiddenCharacters(title)}>
-                          <VisibleText text={title} />
-                        </span>
-                        <small id={`${radioGroup}-meta-${index}`} hidden={!project?.name}>
-                          {project?.name && <VisibleText text={project.name} />}
-                        </small>
-                      </span>
-                      <time
-                        className="reference-row-date"
-                        id={`${radioGroup}-date-${index}`}
-                        dateTime={source.updatedAt}
-                        title={dateTime(source.updatedAt)}>
-                        {conversationDate(source.updatedAt, now)}
-                      </time>
-                      <span className="reference-row-check" aria-hidden="true">
-                        {selected?.id === source.id && <Icon icon={CheckGlyph} size={16} />}
-                      </span>
-                    </label>
-                  )
-                })}
-              </>
-            ) : (
-              <div className="reference-empty">
-                <p role="status">{query ? REFERENCE_COPY.noMatches : REFERENCE_COPY.empty}</p>
-                {query && (
-                  <Button
-                    variant="ghost"
-                    onClick={() => {
-                      changeSearch('')
-                      searchInput.current?.focus()
-                    }}>
-                    {REFERENCE_COPY.clear}
-                  </Button>
+          {editing ? (
+            <div className="reference-grants">
+              {grantError ? (
+                <InlineNotice
+                  tone="error"
+                  action={
+                    <Button size="xs" onClick={() => setAttempt(value => value + 1)}>
+                      {REFERENCE_COPY.retry}
+                    </Button>
+                  }>
+                  {grantError}
+                </InlineNotice>
+              ) : selected ? (
+                <div className="reference-grant">
+                  <div className="reference-row-text">
+                    <span className="reference-row-title">
+                      <VisibleText text={selected.title || REFERENCE_COPY.untitled} />
+                    </span>
+                    <small>{REFERENCE_COPY.manageScope}</small>
+                  </div>
+                </div>
+              ) : loaded ? (
+                <p className="reference-empty">{REFERENCE_COPY.unavailable}</p>
+              ) : null}
+              <Button size="sm" variant="secondary" onClick={editing.remove} disabled={busy}>
+                {REFERENCE_COPY.remove}
+              </Button>
+            </div>
+          ) : (
+            <>
+              <div className="reference-search">
+                <SearchField
+                  ref={searchInput}
+                  label={REFERENCE_COPY.find}
+                  value={search}
+                  disabled={busy}
+                  onValueChange={changeSearch}
+                  onKeyDown={event => {
+                    if (
+                      !event.nativeEvent.isComposing
+                      && event.nativeEvent.keyCode !== 229
+                      && (event.key === 'ArrowDown' || event.key === 'Enter')
+                      && sources[0]
+                    ) {
+                      event.preventDefault()
+                      setSelectedId(sources[0].id)
+                      firstRow.current?.focus()
+                    }
+                  }}
+                />
+              </div>
+              <div
+                className="reference-results"
+                data-many={eligible.length >= 7 || undefined}
+                role="radiogroup"
+                aria-label={query ? REFERENCE_COPY.results : REFERENCE_COPY.recent}>
+                {sources.length > 0 ? (
+                  <>
+                    <p className="reference-list-label" aria-hidden="true">
+                      {query ? REFERENCE_COPY.results : REFERENCE_COPY.recent}
+                    </p>
+                    {sources.map((source, index) => {
+                      const title = source.title || REFERENCE_COPY.untitled
+                      const harness = runningHarness(catalog, source)
+                      const project = catalog && projectOf(source, catalog.workspaces)
+                      return (
+                        <label className="reference-row" key={source.id}>
+                          <input
+                            ref={index === 0 ? firstRow : undefined}
+                            type="radio"
+                            name={radioGroup}
+                            aria-label={escapeHiddenCharacters(title)}
+                            aria-describedby={`${radioGroup}-meta-${index} ${radioGroup}-date-${index}`}
+                            checked={selected?.id === source.id}
+                            disabled={busy}
+                            onChange={() => setSelectedId(source.id)}
+                            onKeyDown={event => {
+                              if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                                event.preventDefault()
+                                setSelectedId(source.id)
+                              }
+                            }}
+                          />
+                          <span
+                            className="reference-row-mark"
+                            aria-hidden="true"
+                            title={harness ? escapeHiddenCharacters(harnessName(harness)) : undefined}>
+                            {harness ? (
+                              <MarkTile mark={harness.capabilities.display.mark} size={20} bare />
+                            ) : (
+                              <Icon icon={MessageGlyph} size={20} />
+                            )}
+                          </span>
+                          <span className="reference-row-text">
+                            <span className="reference-row-title" title={escapeHiddenCharacters(title)}>
+                              <VisibleText text={title} />
+                            </span>
+                            <small id={`${radioGroup}-meta-${index}`} hidden={!project?.name}>
+                              {project?.name && <VisibleText text={project.name} />}
+                            </small>
+                          </span>
+                          <time
+                            className="reference-row-date"
+                            id={`${radioGroup}-date-${index}`}
+                            dateTime={source.updatedAt}
+                            title={dateTime(source.updatedAt)}>
+                            {conversationDate(source.updatedAt, now)}
+                          </time>
+                          <span className="reference-row-check" aria-hidden="true">
+                            {selected?.id === source.id && <Icon icon={CheckGlyph} size={16} />}
+                          </span>
+                        </label>
+                      )
+                    })}
+                  </>
+                ) : (
+                  <div className="reference-empty">
+                    <p role="status">{query ? REFERENCE_COPY.noMatches : REFERENCE_COPY.empty}</p>
+                    {query && (
+                      <Button
+                        variant="ghost"
+                        onClick={() => {
+                          changeSearch('')
+                          searchInput.current?.focus()
+                        }}>
+                        {REFERENCE_COPY.clear}
+                      </Button>
+                    )}
+                  </div>
                 )}
               </div>
-            )}
-          </div>
+            </>
+          )}
           <footer className="reference-footer">
             {error && <InlineNotice tone="error">{error}</InlineNotice>}
             <div className="reference-decision">
@@ -355,7 +406,7 @@ export function ConversationReferencePicker({
                 <label className="reference-output-choice">
                   <Checkbox
                     checked={includeToolOutputs}
-                    disabled={busy}
+                    disabled={busy || (!!editing && !selected)}
                     onChange={event => setIncludeToolOutputs(event.target.checked)}
                     aria-describedby={scopeId}
                   />
@@ -373,7 +424,7 @@ export function ConversationReferencePicker({
                 disabled={!selected || busy}
                 loading={busy}
                 onClick={() => void choose()}>
-                {REFERENCE_COPY.confirm}
+                {editing ? REFERENCE_COPY.update : REFERENCE_COPY.confirm}
               </Button>
             </div>
           </footer>

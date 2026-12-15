@@ -1,3 +1,4 @@
+import { ReferenceDrag } from '../conversation/referenceDrag.ts'
 import { sessionsAwaitingReturn } from '../handoffs/model.ts'
 import { isPersonalChat } from '../agents/chat.ts'
 import {
@@ -8,7 +9,7 @@ import {
   type FoldSummary,
   type ProjectNavigationActions,
 } from './ProjectNavigation.tsx'
-import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Fragment, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Coffee, FolderGit2, ListFilter } from 'lucide-react'
 import { escapeSecurityText, type AppSnapshot, type HarnessInfo, type TaskSummary } from '@latch-code/protocol'
 import { HARNESS_MARKS, harnessArt, presetOf } from '../brands.ts'
@@ -230,6 +231,7 @@ const SessionItem = memo(function SessionItem({
   clearing?: boolean | undefined
 }) {
   useLocale()
+  const referenceDrag = useContext(ReferenceDrag)
   const [editing, setEditing] = useState(false)
   // The title just saved, shown until the Host answers; then the Host's title stands, whatever it says.
   const [saving, setSaving] = useState<string | null>(null)
@@ -347,6 +349,9 @@ const SessionItem = memo(function SessionItem({
               ref={main}
               type="button"
               className="session-item-main"
+              draggable={!!referenceDrag && !selected && !leaving}
+              onDragStart={event => referenceDrag?.start(event, task)}
+              onDragEnd={referenceDrag?.end}
               data-task-id={leaving ? undefined : task.id}
               aria-current={selected ? 'page' : undefined}
               onClick={() => {

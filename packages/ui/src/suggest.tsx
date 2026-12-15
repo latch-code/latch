@@ -29,6 +29,10 @@ export interface SuggestProps {
   onActiveChange(id: string): void
   onChoose(id: string): void
   onDismiss(): void
+  /** Kept above the scrolling listbox so filter controls stay reachable. */
+  header?: ReactNode
+  /** Changes when the input starts a new result set, not when further pages arrive. */
+  listKey?: string
   empty?: ReactNode
   footer?: ReactNode
   /** Frost the floating list when it shows ordinary suggestions. */
@@ -51,6 +55,8 @@ export function Suggest({
   onActiveChange,
   onChoose,
   onDismiss,
+  header,
+  listKey,
   empty,
   footer,
   frosted,
@@ -106,6 +112,10 @@ export function Suggest({
     }
   }, [open, anchorRef, phone])
 
+  useLayoutEffect(() => {
+    if (open && listKey !== undefined && list.current) list.current.scrollTop = 0
+  }, [open, listKey])
+
   useEffect(() => {
     const current = list.current?.querySelector<HTMLElement>('[aria-selected="true"]')
     const container = list.current
@@ -113,9 +123,11 @@ export function Suggest({
     const row = current.getBoundingClientRect()
     const bounds = container.getBoundingClientRect()
     // Only move this list: scrollIntoView can also move the conversation behind the top-layer popup.
-    if (row.top < bounds.top) container.scrollTop -= bounds.top - row.top
+    const heading = current.parentElement?.querySelector<HTMLElement>('.ui-suggest-heading')
+    const top = bounds.top + (heading?.offsetHeight ?? 0)
+    if (row.top < top) container.scrollTop -= top - row.top
     else if (row.bottom > bounds.bottom) container.scrollTop += row.bottom - bounds.bottom
-  }, [activeId, open])
+  }, [activeId, open, listKey])
 
   return (
     <SuggestPanel
@@ -125,6 +137,7 @@ export function Suggest({
       activeId={activeId}
       onActiveChange={onActiveChange}
       onChoose={onChoose}
+      header={header}
       empty={empty}
       footer={footer}
       layerRef={layer}
@@ -138,7 +151,7 @@ export function Suggest({
 
 export interface SuggestPanelProps extends Pick<
   SuggestProps,
-  'id' | 'label' | 'groups' | 'activeId' | 'onActiveChange' | 'onChoose' | 'empty' | 'footer' | 'frosted'
+  'id' | 'label' | 'groups' | 'activeId' | 'onActiveChange' | 'onChoose' | 'header' | 'empty' | 'footer' | 'frosted'
 > {
   layerRef?: RefObject<HTMLDivElement | null>
   listRef?: RefObject<HTMLDivElement | null>
@@ -155,6 +168,7 @@ export function SuggestPanel({
   activeId,
   onActiveChange,
   onChoose,
+  header,
   empty,
   footer,
   layerRef,
@@ -171,6 +185,7 @@ export function SuggestPanel({
       className="ui-suggest"
       data-sheet={sheet ? '' : undefined}
       data-frosted={popover && frosted && !sheet ? '' : undefined}>
+      {header}
       <div ref={listRef} id={id} role="listbox" aria-label={label} className="ui-suggest-list">
         {visible.map(group => (
           <div key={group.id} role="group" aria-label={group.label}>

@@ -2294,6 +2294,18 @@ export function Gallery() {
           <TopSuggestions />
           <SuggestPanel
             id="gallery-suggest"
+            header={
+              <FilterPills
+                label="建议分类"
+                value="all"
+                options={[
+                  { value: 'all', label: '全部' },
+                  { value: 'commands', label: '命令' },
+                  { value: 'actions', label: '操作' },
+                ]}
+                onValueChange={() => {}}
+              />
+            }
             label="命令建议"
             activeId="gallery-compact"
             onActiveChange={() => {}}

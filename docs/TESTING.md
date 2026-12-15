@@ -187,7 +187,7 @@ exit "$check_rc"
 | 排队编辑、顺序与本轮追加 | `prompt-queues.test.ts`、`prompt-queue-api.test.ts` 检查并发、重启与未知结果。`e2e/prompt-queue.e2e.ts` 和原生的 `native-swift.test.ts` 核对消息顺序。Web 用例还检查编辑附件、恢复草稿、假 Agent 收到的图片，以及点「引导」后内置模型在同一轮收到的实际输入。内置循环的审批、步数上限和重启回执见 `tests/runtime.test.ts` |
 | 风险分级与审批 | `risk.test.ts`、`tests/runtime.test.ts`、`hub.test.ts`；Latch 内置的权限档位是 `tests/permission-modes.test.ts`、`builtin-modes.test.ts`、`apps/web/test/builtin-permission.test.ts` 与 `e2e/builtin-modes.e2e.ts` |
 | 审批与取消的回执 | `server.test.ts` 的 `receipts and cancels`、`session-meta.test.ts` |
-| Agent 引用会话 | `conversation-references.test.ts` 检查旧授权、早中晚证据、长消息续页、变更和撤权，`e2e/conversation-references.e2e.ts` 覆盖搜索、选中、取消、授权范围、确认与发送；iOS 的 `conversation-reference` 场景显示同一选择器。 |
+| Agent 引用会话 | `conversation-references.test.ts` 检查旧授权、索引同步失败重试、早中晚证据、长消息续页、变更和撤权，`e2e/conversation-references.e2e.ts` 覆盖 @ 选取、侧栏拖入、输入中授权、去重、重试、撤销和发送；iOS 的 `conversation-reference` 场景显示同一选择器。 |
 | 事件流与阅读位置 | `streaming.test.ts`、`apps/web/test/reading-position.test.ts`、`e2e/streaming-ui.e2e.ts`、`e2e/takeover.e2e.ts`、`e2e/open-history.e2e.ts`（逐帧检查首次打开、回访后旧消息被改写、短页补齐和读取失败时的正文位置）、`e2e/streaming-render.e2e.ts`（长历史定位，切回第一帧仍在原段落）。连接中断与恢复另跑 `apps/web/test/session-connection-read.test.ts`、`e2e/host-state.e2e.ts`，分别覆盖事件流中断和快照读取失败。 |
 | 助手身份、工作电脑与原回执 | `agent-routes.test.ts` 检查绑定、拒绝来源、发送前改绑、重启后重试；`automations.test.ts` 检查定时授权；`e2e/multi-host-list.e2e.ts` 用两台临时 Host 验证目标运行与失效路径；`e2e/helper-chat.e2e.ts` 核对身份草稿和技能、工具选择。原生对应 `native-swift.test.ts` 与 `e2e/ios-screens.e2e.ts`。 |
 | ACP 进程：环境白名单、启动指纹、权限模式、子 Agent | `packages/harness-acp/test/` 的 `acp.test.ts`、`subagents.test.ts`、`replay.test.ts`；Cursor 的 SDK 路线是 `cursor-sdk.test.ts`（假 SDK 模块 `fixtures/fake-cursor-sdk.mjs`，从不连 Cursor） |
@@ -566,6 +566,8 @@ testkit 另导出：`FAKE_ACP_AGENT`、`FAKE_CODEX_APP_SERVER`、`FAKE_PI_AGENT`
 - 平台相关：`--code-file` 的 ACL 用例只在 macOS 运行，目录属主用例以 root 运行时跳过。
 
 ## 浏览器 e2e
+
+`conversation-mentions.test.ts` 与 `slash-commands.test.ts` 验证候选分类、稳定选择与键盘处理。浏览器用例 `slash.e2e.ts`、`slash-skills.e2e.ts`、`attachments.e2e.ts` 和 `teams.e2e.ts` 核对分类、命令执行、文件翻页与成员选择。
 
 `screenshot-group.e2e.ts` 用临时桌面提供方依次交回九张截图，检查首屏按需加载、原地翻图、关闭后焦点和阅读位置、折叠与单步记录。`attachment-tiles.e2e.ts`、`reply-media.e2e.ts`、`file-preview.e2e.ts`、`file-outputs.e2e.ts` 与 `generated-outputs.e2e.ts` 覆盖附件、回复及产物的原地预览、播放进度和文件窗格入口。
 

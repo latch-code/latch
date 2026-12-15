@@ -466,3 +466,147 @@ it.each([
     await host.close()
   }
 })
+
+it('adds explicit references from @ and sidebar drops without sending unfinished grants or changing sessions', async () => {
+  const host = await startTestHost({ hostName: '工作电脑' })
+  const browser = await chromium.launch({ ...browserLaunchOptions(), channel: 'chromium' })
+  try {
+    const owner = await host.enroll({ listener: 'unix' })
+    const start = async (prompt: string) => {
+      const { sessionId } = await owner.json<{ sessionId: string }>('tasks', {
+        method: 'POST',
+        body: { prompt, requestId: randomUUID(), mode: 'agent', workspaceId: 'default' },
+      })
+      await expect.poll(async () => (await owner.json<TaskDetail>('tasks/' + sessionId)).summary.status).toBe('idle')
+      await owner.json('tasks/' + sessionId, { method: 'PATCH', body: { title: prompt } })
+      return sessionId
+    }
+    const disk = await start('分析磁盘空间')
+    const search = await start('搜索结果缓存')
+    const target = await start('整理本周工作')
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce', colorScheme: 'light' })
+    page.setDefaultTimeout(8000)
+    await enrollBrowser(page, host, { name: '会话引用' })
+    await openSession(page, target)
+    const input = page.locator('.composer .cm-content:visible')
+    const chip = input.locator('.prompt-chip[data-kind="conversation"]:not([aria-busy])')
+    const menu = page.locator('.ui-suggest:popover-open')
+    const endpoint = '**/link/api/tasks/' + target + '/conversation-references'
+    const requests: { source: string; requestId: string; includeToolOutputs?: true }[] = []
+    const shots = 'test-results/conversation-references'
+    await mkdir(shots, { recursive: true })
+    let release!: () => void
+    const released = new Promise<void>(resolve => {
+      release = resolve
+    })
+    let releaseDrag!: () => void
+    const heldDrag = new Promise<void>(resolve => {
+      releaseDrag = resolve
+    })
+    let reject = false
+    await page.route(endpoint, async route => {
+      if (route.request().method() !== 'POST') return route.continue()
+      const body = route.request().postDataJSON()
+      const index = requests.push(body)
+      if (reject)
+        return route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: 'temporary failure' }) })
+      const response = await route.fetch()
+      if (index === 1) await released
+      if (index === 4) await heldDrag
+      await route.fulfill({ response })
+    })
+    for (const [width, height] of [
+      [1440, 900],
+      [820, 1080],
+      [390, 844],
+    ] as const) {
+      await page.setViewportSize({ width, height })
+      await input.fill('@')
+      await menu.getByRole('option').filter({ hasText: '分析磁盘空间' }).waitFor()
+      expect(await menu.getByRole('option').filter({ hasText: '整理本周工作' }).count()).toBe(0)
+      expect(await input.getAttribute('aria-activedescendant')).toBeNull()
+      for (const colorScheme of ['light', 'dark'] as const) {
+        await page.emulateMedia({ colorScheme })
+        await page.screenshot({ path: shots + '/mentions-' + width + '-' + colorScheme + '.png', animations: 'disabled' })
+        const bounds = (await menu.boundingBox())!
+        expect(bounds.y).toBeGreaterThanOrEqual(0)
+        expect(bounds.x + bounds.width).toBeLessThanOrEqual(width + 1)
+      }
+      await input.press('Escape')
+      await input.fill('')
+    }
+    expect(requests).toEqual([])
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.emulateMedia({ colorScheme: 'light' })
+    await input.fill('请结合@@磁盘 的结果')
+    await setPromptSelection(input, '请结合@@磁盘'.length)
+    await menu.getByRole('option').filter({ hasText: '分析磁盘空间' }).waitFor()
+    try {
+      await input.press('Enter')
+      await input.locator('.prompt-chip[aria-busy=true]').waitFor()
+      await expect.poll(() => requests.length).toBe(1)
+      expect(requests[0]).toMatchObject({ source: disk, history: 'all-settled' })
+      expect(requests[0]).not.toHaveProperty('includeToolOutputs')
+      await input.press('Meta+Enter')
+      expect((await owner.json<TaskDetail>('tasks/' + target)).messages.filter(m => m.role === 'user')).toHaveLength(1)
+      await setPromptSelection(input, (await promptValue(input)).length)
+      await page.keyboard.insertText('，继续')
+    } finally {
+      release()
+    }
+    await chip.waitFor()
+    await chip.click()
+    const detail = page.getByRole('dialog', { name: '引用会话', exact: true })
+    await detail.getByText('分析磁盘空间', { exact: true }).waitFor()
+    expect(await detail.getByRole('checkbox', { name: '包含工具输出' }).isChecked()).toBe(false)
+    await page.screenshot({ path: shots + '/mentions-scope.png', animations: 'disabled' })
+    await detail.getByRole('button', { name: '关闭', exact: true }).click()
+    await detail.waitFor({ state: 'hidden' })
+    const text = await promptValue(input)
+    expect(text).toMatch(/^请结合 \[conversation-ref:.*\] 分析磁盘空间 · read_conversation_reference 的结果，继续$/u)
+    const source = (id: string) => page.locator('button.session-item-main[data-task-id="' + id + '"]:visible').first()
+    const drop = async (id: string) => source(id).dragTo(page.locator('main.workspace'), { targetPosition: { x: 170, y: 210 } })
+    await drop(disk)
+    expect(await promptValue(input)).toBe(text)
+    expect(requests).toHaveLength(1)
+    reject = true
+    await drop(search)
+    const retry = page.locator('.composer').getByRole('button', { name: '重试', exact: true })
+    await retry.waitFor()
+    reject = false
+    await retry.click()
+    await expect.poll(() => chip.count()).toBe(2)
+    expect(requests[1]!.requestId).toBe(requests[2]!.requestId)
+    expect(await chip.locator('.prompt-chip-label').allTextContents()).toEqual(['分析磁盘空间', '搜索结果缓存'])
+    await page.screenshot({ path: shots + '/mentions-draft.png', animations: 'disabled' })
+    await input.press('ControlOrMeta+z')
+    await expect.poll(() => promptValue(input)).toBe(text)
+    await input.fill('')
+    // The second drop settles first. Neither marker may get ahead of the other in the final draft.
+    try {
+      await drop(search)
+      await expect.poll(() => requests.length).toBe(4)
+      await drop(disk)
+      await chip.filter({ hasText: '分析磁盘空间' }).waitFor()
+      expect(await input.locator('.prompt-chip[aria-busy=true]').count()).toBe(1)
+    } finally {
+      releaseDrag()
+    }
+    await expect.poll(() => chip.count()).toBe(2)
+    expect(await chip.locator('.prompt-chip-label').allTextContents()).toEqual(['搜索结果缓存', '分析磁盘空间'])
+    expect(await source(target).getAttribute('aria-current')).toBe('page')
+    await input.press('Meta+Enter')
+    await expect
+      .poll(
+        async () =>
+          (await owner.json<TaskDetail>('tasks/' + target)).messages
+            .filter(m => m.role === 'user')
+            .at(-1)
+            ?.text.match(/\[conversation-ref:/gu)?.length,
+      )
+      .toBe(2)
+  } finally {
+    await browser.close()
+    await host.close()
+  }
+})

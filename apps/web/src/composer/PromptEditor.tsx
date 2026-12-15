@@ -20,6 +20,7 @@ import { fencedParts } from '../conversation/fencedParts.ts'
 import { webLinks } from '../webLinks.ts'
 import { chipIcon, chipLabel, chipSpokenText, chipTip } from './PromptChip.tsx'
 import { promptChips, type PromptCatalogue, type PromptChip } from './prompt-tokens.ts'
+import { pendingReferences } from './referenceCompletion.ts'
 import { terminalExcerptField } from './terminalExcerptDecorations.tsx'
 import { referenceExcerptField } from './referenceExcerptDecorations.tsx'
 
@@ -57,6 +58,7 @@ interface ChipSource {
   refs: readonly FileMention[]
   /** What a command takes, shown after it while nothing follows. */
   hint?: string | undefined
+  openReference?: ((token: string) => void) | undefined
 }
 
 const setSource = StateEffect.define<ChipSource>()
@@ -76,12 +78,14 @@ class ChipWidget extends WidgetType {
     readonly chip: PromptChip,
     readonly token: string,
     readonly selected: boolean,
+    readonly openReference?: ((token: string) => void) | undefined,
   ) {
     super()
   }
   override eq(other: ChipWidget): boolean {
     return (
-      other.token === this.token
+      other.openReference === this.openReference
+      && other.token === this.token
       && other.selected === this.selected
       && other.chip.kind === this.chip.kind
       && chipLabel(other.chip) === chipLabel(this.chip)
@@ -89,7 +93,11 @@ class ChipWidget extends WidgetType {
     )
   }
   toDOM(): HTMLElement {
-    const chip = document.createElement('span')
+    const chip = document.createElement(this.openReference ? 'button' : 'span')
+    if (chip instanceof HTMLButtonElement) {
+      chip.type = 'button'
+      chip.onclick = () => this.openReference?.(this.token)
+    }
     chip.className = 'prompt-chip'
     chip.dataset.kind = this.chip.kind
     if (this.selected) chip.dataset.selected = ''
@@ -118,7 +126,7 @@ class ChipWidget extends WidgetType {
   }
   /** A press on a chip puts the caret beside it, as on text. */
   override ignoreEvent(): boolean {
-    return false
+    return !!this.openReference
   }
 }
 
@@ -206,7 +214,7 @@ const typingToken = StateField.define<{ start: number; end: number } | null>({
 
 /** The draft's chips: one replaced range per token, which the same set makes atomic for the caret and deletion. */
 function chipDecorations(state: EditorState): DecorationSet {
-  const { catalogue, refs } = state.field(sourceField)
+  const { catalogue, refs, openReference } = state.field(sourceField)
   const text = state.doc.toString()
   const { from, to } = state.selection.main
   const typing = state.field(typingToken)
@@ -218,7 +226,12 @@ function chipDecorations(state: EditorState): DecorationSet {
       .filter(chip => !excerpts.some(block => chip.start < block.to && chip.end > block.from))
       .map(chip =>
         Decoration.replace({
-          widget: new ChipWidget(chip, text.slice(chip.start, chip.end), from < to && from <= chip.start && to >= chip.end),
+          widget: new ChipWidget(
+            chip,
+            text.slice(chip.start, chip.end),
+            from < to && from <= chip.start && to >= chip.end,
+            chip.kind === 'conversation' ? openReference : undefined,
+          ),
         }).range(chip.start, chip.end),
       ),
   )
@@ -283,7 +296,7 @@ const keepChipBoundaries = EditorState.transactionFilter.of(transaction => {
 /** Completion reads editable text at a single caret, outside already-rendered chips and source excerpts. */
 function completionCaret(state: EditorState): number | null {
   const { head, empty } = state.selection.main
-  if (!empty) return null
+  if (!empty || state.field(pendingReferences).some(item => item.from < head && head <= item.to)) return null
   const quoted = (excerpt: { from: number; to: number }) => excerpt.from < head && head <= excerpt.to
   if (state.field(terminalExcerptField).excerpts.some(quoted) || state.field(referenceExcerptField).literal.some(quoted)) return null
   let caret: number | null = head
@@ -404,6 +417,7 @@ export interface PromptEditorProps {
   disabled: boolean
   /** Runs before the editor's own keys (menus, send, Esc); true when it took the key. */
   onKeyDown?(event: KeyboardEvent): boolean
+  openReference?: ((token: string) => void) | undefined
   /** Runs before the editor's own paste; true when it took the clipboard (files go to attachments). */
   onPaste?(event: ClipboardEvent): boolean
 }
@@ -449,11 +463,17 @@ export function PromptEditor(props: PromptEditorProps) {
         doc: initial.value,
         selection: { anchor: initial.value.length },
         extensions: [
-          sourceField.init(() => ({ catalogue: initial.catalogue, refs: initial.refs ?? [], hint: initial.hint })),
+          sourceField.init(() => ({
+            catalogue: initial.catalogue,
+            refs: initial.refs ?? [],
+            hint: initial.hint,
+            openReference: initial.openReference,
+          })),
           terminalExcerptField,
           referenceExcerptField,
           typingToken,
           chipField,
+          pendingReferences,
           keepChipBoundaries,
           urlHighlights,
           hintField,
@@ -617,11 +637,14 @@ export function PromptEditor(props: PromptEditorProps) {
     if (props.disabled !== done.disabled) effects.push(editable.reconfigure(editability(props.disabled)))
     if (props.placeholder !== done.placeholder) effects.push(placeholder.reconfigure(placeholderText(props.placeholder)))
     const source = sourceKey(props)
-    if (source !== done.source) effects.push(setSource.of({ catalogue: props.catalogue, refs: props.refs ?? [], hint: props.hint }))
+    if (source !== done.source || editor.state.field(sourceField).openReference !== props.openReference)
+      effects.push(
+        setSource.of({ catalogue: props.catalogue, refs: props.refs ?? [], hint: props.hint, openReference: props.openReference }),
+      )
     if (!effects.length) return
     applied.current = { attributes: attributeKey, disabled: props.disabled, placeholder: props.placeholder, source }
     editor.dispatch({ effects })
-  }, [props.attributes, props.disabled, props.placeholder, props.catalogue, props.refs, props.hint])
+  }, [props.attributes, props.disabled, props.placeholder, props.catalogue, props.refs, props.hint, props.openReference])
 
   useLayoutEffect(() => {
     const editor = view.current

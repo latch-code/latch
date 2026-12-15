@@ -227,18 +227,23 @@ export function pinLayer(
     const up = chosen === 'top'
     // A context menu has no trigger to leave visible. Slide it within the window before making its items scroll.
     const atPointer = !(anchor instanceof Element)
-    const room = Math.min(maxHeight, atPointer ? Math.max(0, view.height - 2 * WINDOW_MARGIN) : Math.max(120, up ? above : below))
+    // At phone zoom the composer can be outside the visible viewport. Keep the sheet and its filters in reach.
+    const sheet = sizing === 'window'
+    const viewportRoom = Math.max(0, view.height - 2 * WINDOW_MARGIN)
+    const room = Math.min(maxHeight, sheet ? viewportRoom : Infinity, atPointer ? viewportRoom : Math.max(120, up ? above : below))
     const drawnHeight = Math.min(height, room)
     const adjacentTop = up ? target.top - gap - drawnHeight : target.bottom + gap
-    const top = atPointer
-      ? Math.max(view.top + WINDOW_MARGIN, Math.min(adjacentTop, view.top + view.height - WINDOW_MARGIN - drawnHeight))
-      : adjacentTop
+    const top =
+      atPointer || sheet
+        ? Math.max(view.top + WINDOW_MARGIN, Math.min(adjacentTop, view.top + view.height - WINDOW_MARGIN - drawnHeight))
+        : adjacentTop
     const preferred = align === 'end' ? target.right - width : align === 'center' ? target.left + (target.width - width) / 2 : target.left
     const left = Math.min(Math.max(view.left + margin, preferred), Math.max(view.left + margin, view.left + view.width - width - margin))
     if (up && growAway && !atPointer) {
       // A fixed layer's `bottom` counts from the layout viewport's bottom edge, the frame `target` is measured in.
       layer.style.top = 'auto'
-      layer.style.bottom = `${Math.round(document.documentElement.clientHeight - (target.top - gap))}px`
+      const bottom = sheet ? top + drawnHeight : target.top - gap
+      layer.style.bottom = `${Math.round(document.documentElement.clientHeight - bottom)}px`
     } else {
       layer.style.bottom = ''
       layer.style.top = `${Math.round(top)}px`
