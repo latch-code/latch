@@ -27,7 +27,7 @@ import {
   Tooltip,
   type IconComponent,
 } from '@latch-code/ui'
-import { VisibleText } from '../../components/VisibleText.tsx'
+import { VisiblePath, VisibleText } from '../../components/VisibleText.tsx'
 import { useFileMediaPreview } from '../../components/FileReferences.tsx'
 import { api, errorMessage, newRequestId } from '../../core/api.ts'
 import { outputsListCache } from '../../core/sessionCache.ts'
@@ -786,7 +786,7 @@ export function GeneratedFilesPanel({
                 <ul className="outputs-confirm-paths">
                   {dialog.preview.removes.slice(0, 12).map(item => (
                     <li key={fileKey(item)}>
-                      <VisibleText text={item.path} />
+                      <VisiblePath path={item.path} />
                     </li>
                   ))}
                   {dialog.preview.remove > 12 && <li className="outputs-confirm-more">{COPY.confirmMore(dialog.preview.remove - 12)}</li>}

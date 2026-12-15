@@ -90,19 +90,20 @@
   line-height: var(--lh-heading);
   font-weight: 600;
 }
+/* Desktop dialogs have a 56px header and footer. Phone sheets use a tighter inset. */
 .ui-modal-body {
   flex: 1;
   min-height: 0;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  padding: var(--sp-16) var(--sp-20);
-}
-/* Desktop dialogs have a 56px header and footer. Phone sheets use a tighter inset. */
-.ui-modal-body {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--sp-12);
   align-content: start;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: var(--sp-4) var(--sp-24) var(--sp-24);
+}
+.ui-modal-body > * {
+  min-width: 0;
 }
 .ui-modal-footer {
   display: flex;
@@ -128,15 +129,21 @@
 }
 .ui-confirm-message {
   /* A message of several facts breaks between them (a deletion's \n-separated lines). */
+  min-width: 0;
   white-space: pre-line;
+  overflow-wrap: anywhere;
   color: var(--ink-2);
   font-size: var(--fs-ui);
   line-height: var(--lh-ui-para);
 }
 .ui-sheet-dialog-body {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--sp-12);
   padding-top: var(--sp-4);
+}
+.ui-sheet-dialog-body > * {
+  min-width: 0;
 }
 
 /* The dim layer behind a slide-over that is no dialog: in and out with the sheet's times. */

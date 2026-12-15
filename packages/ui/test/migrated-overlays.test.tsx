@@ -51,6 +51,41 @@ describe('shared content modal and async dialogs', () => {
     expect(confirm).toHaveBeenCalledTimes(2)
   })
 
+  it('keeps ConfirmDialog message and wide extra content inside the modal width without horizontal clipping', async () => {
+    const confirm = vi.fn(async () => {})
+    const close = vi.fn()
+    const longPath = 'native/android/.gradle/9.1.0/executionHistory/executionHistoryVeryLongUnbrokenFilename.lock'
+    const screen = await render(
+      <ConfirmDialog
+        title="删除 568 个生成文件？"
+        message={`将永久删除 568 个由会话新建且未被再次修改的文件（共 57.9 MB），空出的子目录会一并移除。${longPath}`}
+        confirmLabel="永久删除"
+        danger
+        extra={
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+            <ul style={{ margin: 0, padding: '8px 12px', listStyle: 'none', overflow: 'auto', display: 'flex', flexDirection: 'column' }}>
+              <li>{longPath}</li>
+            </ul>
+          </div>
+        }
+        onConfirm={confirm}
+        onClose={close}
+      />,
+    )
+    const dialog = screen.getByRole('dialog', { name: '删除 568 个生成文件？', exact: true }).element()
+    const surface = dialog.querySelector<HTMLElement>('.ui-modal-surface')!
+    const body = dialog.querySelector<HTMLElement>('.ui-modal-body')!
+    const message = dialog.querySelector<HTMLElement>('.ui-confirm-message')!
+    const list = dialog.querySelector<HTMLElement>('ul')!
+    await expect.element(dialog).toBeVisible()
+    const surfaceBox = surface.getBoundingClientRect()
+    const bodyBox = body.getBoundingClientRect()
+    expect(body.scrollWidth).toBeLessThanOrEqual(body.clientWidth + 1)
+    expect(message.getBoundingClientRect().right).toBeLessThanOrEqual(surfaceBox.right - 20)
+    expect(list.getBoundingClientRect().right).toBeLessThanOrEqual(surfaceBox.right - 20)
+    expect(list.getBoundingClientRect().right).toBeLessThanOrEqual(bodyBox.right + 1)
+  })
+
   it('submits trimmed text through the shared prompt form', async () => {
     const submit = vi.fn(async () => {})
     const close = vi.fn()
