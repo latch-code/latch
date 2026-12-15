@@ -978,17 +978,23 @@
   -webkit-user-select: none;
   user-select: none;
 }
+:is(.picture-viewer-image, .picture-viewer-preview)[data-entering] {
+  animation: ui-sheet-in var(--m-sheet) var(--e-sheet);
+}
 .picture-viewer-preview {
-  position: absolute;
-  inset: 0;
+  display: block;
+  flex: none;
   margin: auto;
   max-width: 100%;
   max-height: 100%;
   border-radius: var(--r-12);
+  box-shadow: var(--sh-dialog);
   pointer-events: none;
 }
 .picture-viewer-image[data-pending-preview] {
+  position: absolute;
   opacity: 0;
+  pointer-events: none;
 }
 .picture-viewer-stage[data-zoom='fit'] .picture-viewer-image {
   cursor: zoom-in;
@@ -1012,7 +1018,6 @@
   box-shadow: var(--sh-dialog);
   -webkit-user-drag: none;
   -webkit-touch-callout: none;
-  animation: ui-sheet-in var(--m-sheet) var(--e-sheet);
 }
 .picture-viewer-stage:not([data-zoom='actual']) .picture-viewer-image:not([style]) {
   max-width: 100%;
@@ -1076,7 +1081,8 @@
   .picture-viewer-actions {
     right: max(var(--sp-12), env(safe-area-inset-right));
   }
-  .picture-viewer-image {
+  .picture-viewer-image,
+  .picture-viewer-preview {
     border-radius: 0;
   }
 }

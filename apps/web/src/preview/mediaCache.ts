@@ -34,6 +34,7 @@ const FAILED_ATTACHMENT_TTL_MS = 15_000
 const DRAWING_TTL_MS = 10 * 60_000
 // Stay strictly below Host's per-device FileReadQuota concurrency limit (8) to leave headroom for video/audio/previews.
 const MAX_CONCURRENT_MEDIA_LOADS = 6
+const MAX_INFLIGHT_PRELOADS = 2
 const LOAD_SLOT_SAFETY_MS = 12_000
 
 type FileMediaEntry = {
@@ -70,6 +71,7 @@ const localAttachmentEntries = new Map<string, LocalAttachmentEntry>()
 const drawingCache = new Map<string, DrawingEntry>()
 let drawingCacheBytes = 0
 const loadedImageUrls = new Set<string>()
+const preloadingImages = new Map<string, HTMLImageElement>()
 const resetHooks = new Set<() => void>()
 
 function touchLru<K, V>(map: Map<K, V>, key: K, value: V, limit: number): void {
@@ -216,6 +218,7 @@ function purgeAllCaches(): void {
   drawingCache.clear()
   drawingCacheBytes = 0
   loadedImageUrls.clear()
+  cancelAllPreloads()
   for (const bucket of pendingFileBatches.values()) {
     if (bucket.timer !== undefined) clearTimeout(bucket.timer)
     for (const item of bucket.items.values()) item.reject(abortError())
@@ -299,16 +302,60 @@ export function isImageLoaded(url: string | undefined): boolean {
   return !!url && loadedImageUrls.has(url)
 }
 
-export function unmarkImageLoaded(url: string): void {
-  loadedImageUrls.delete(url)
+function cancelPreload(url: string): void {
+  const img = preloadingImages.get(url)
+  if (!img) return
+  preloadingImages.delete(url)
+  img.onload = null
+  img.onerror = null
+  img.removeAttribute('src')
 }
 
-/** Quietly warms an image URL in the browser (e.g. adjacent pictures in PictureViewer). */
+function cancelAllPreloads(): void {
+  for (const img of preloadingImages.values()) {
+    img.onload = null
+    img.onerror = null
+    img.removeAttribute('src')
+  }
+  preloadingImages.clear()
+}
+
+export function unmarkImageLoaded(url: string): void {
+  loadedImageUrls.delete(url)
+  cancelPreload(url)
+}
+
+/**
+ * Quietly warms and off-thread decodes an image URL in the browser (e.g. adjacent pictures in PictureViewer or a
+ * hovered attachment tile), staying within the FileReadQuota headroom.
+ */
 export function preloadImage(url: string | undefined): void {
-  if (!url || typeof Image === 'undefined' || loadedImageUrls.has(url)) return
+  if (!url || typeof Image === 'undefined' || loadedImageUrls.has(url) || preloadingImages.has(url)) return
+  if (activeMediaLoads >= MAX_CONCURRENT_MEDIA_LOADS) return
+  while (preloadingImages.size >= MAX_INFLIGHT_PRELOADS) {
+    const oldest = preloadingImages.keys().next().value
+    if (oldest === undefined) break
+    cancelPreload(oldest)
+  }
+  const epoch = authorityEpoch
   const img = new Image()
   img.decoding = 'async'
-  img.onload = () => markImageLoaded(url)
+  preloadingImages.set(url, img)
+  const finish = (ok: boolean) => {
+    if (preloadingImages.get(url) === img) preloadingImages.delete(url)
+    img.onload = null
+    img.onerror = null
+    if (ok && authorityEpoch === epoch) markImageLoaded(url)
+  }
+  img.onload = () => {
+    if (typeof img.decode === 'function') {
+      img.decode().then(
+        () => finish(true),
+        () => finish(true),
+      )
+    } else finish(true)
+  }
+  img.onerror = () => finish(false)
   img.src = url
 }
 
@@ -316,6 +363,7 @@ export function preloadImage(url: string | undefined): void {
 
 function revokeLocalUrl(url: string): void {
   loadedImageUrls.delete(url)
+  cancelPreload(url)
   if (typeof URL === 'undefined' || typeof URL.revokeObjectURL !== 'function') return
   try {
     URL.revokeObjectURL(url)
@@ -489,20 +537,20 @@ export function peekFileMediaThumb(
 export function invalidateFileMedia(scope: string | FileContext, reference: string, rootId?: string): void {
   const key = fileCacheKey(scope, reference, rootId)
   const entry = fileMediaCache.get(key)
-  if (entry && entry.value !== 'plain') loadedImageUrls.delete(entry.value.url)
+  if (entry && entry.value !== 'plain') unmarkImageLoaded(entry.value.url)
   fileMediaCache.delete(key)
 }
 
 /** Evicts any cached file or attachment entry matching a drawn URL (used when an `<img>`/`<video>` handle lapses). */
 export function invalidateMediaUrl(url: string): void {
-  loadedImageUrls.delete(url)
+  unmarkImageLoaded(url)
   for (const [key, entry] of fileMediaCache) {
     if (entry.value !== 'plain' && entry.value.url === url) fileMediaCache.delete(key)
   }
   for (const [key, entry] of attachmentCache) {
     if (entry.value !== 'failed' && (entry.value.url === url || entry.value.thumbUrl === url)) {
-      loadedImageUrls.delete(entry.value.url)
-      if (entry.value.thumbUrl) loadedImageUrls.delete(entry.value.thumbUrl)
+      unmarkImageLoaded(entry.value.url)
+      if (entry.value.thumbUrl) unmarkImageLoaded(entry.value.thumbUrl)
       attachmentCache.delete(key)
     }
   }
@@ -746,8 +794,8 @@ export function invalidateAttachmentMedia(sessionId: string, attachmentId: strin
   const key = attachmentCacheKey(sessionId, attachmentId, sha256)
   const entry = attachmentCache.get(key)
   if (entry && entry.value !== 'failed') {
-    loadedImageUrls.delete(entry.value.url)
-    if (entry.value.thumbUrl) loadedImageUrls.delete(entry.value.thumbUrl)
+    unmarkImageLoaded(entry.value.url)
+    if (entry.value.thumbUrl) unmarkImageLoaded(entry.value.thumbUrl)
   }
   attachmentCache.delete(key)
 }

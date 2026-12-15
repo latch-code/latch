@@ -391,6 +391,59 @@ describe('Modal exit', () => {
     await expect.poll(ghost, { timeout: 800 }).toBeNull()
   })
 
+  it('freezes descendant entrance animations, decodes images synchronously, and keeps canvas pixels in the exit ghost', async () => {
+    function MediaModal() {
+      const [open, setOpen] = useState(true)
+      return open ? (
+        <Modal
+          label="图片预览"
+          onClose={() => {
+            setOpen(false)
+          }}>
+          <ModalHeader
+            title="图片预览"
+            onClose={() => {
+              setOpen(false)
+            }}
+          />
+          <div className="ui-modal-body" data-testid="animated-child" style={{ animation: 'ui-sheet-in var(--m-sheet) var(--e-sheet)' }}>
+            <img
+              alt="预览"
+              loading="lazy"
+              decoding="async"
+              src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
+            />
+            <canvas
+              width={4}
+              height={4}
+              ref={node => {
+                const ctx = node?.getContext('2d')
+                if (ctx) {
+                  ctx.fillStyle = '#ff0000'
+                  ctx.fillRect(0, 0, 4, 4)
+                }
+              }}
+            />
+          </div>
+        </Modal>
+      ) : null
+    }
+    const screen = await render(<MediaModal />)
+    await page.getByRole('button', { name: '关闭' }).click()
+    await expect.poll(ghost).not.toBeNull()
+    const picture = ghost()!
+    const child = picture.querySelector<HTMLElement>('[data-testid="animated-child"]')!
+    expect(child.getAnimations()).toHaveLength(0)
+    expect(getComputedStyle(child).opacity).toBe('1')
+    const img = picture.querySelector<HTMLImageElement>('img')!
+    expect(img.decoding).toBe('sync')
+    expect(img.loading).toBe('eager')
+    const canvas = picture.querySelector<HTMLCanvasElement>('canvas')!
+    expect(Array.from(canvas.getContext('2d')!.getImageData(1, 1, 1, 1).data)).toEqual([255, 0, 0, 255])
+    await expect.poll(ghost, { timeout: 800 }).toBeNull()
+    await screen.unmount()
+  })
+
   it('leaves no picture of a security surface or of a secret in a field', async () => {
     for (const props of [{ secure: true }, { secret: true }]) {
       const screen = await render(<Sample {...props} />)

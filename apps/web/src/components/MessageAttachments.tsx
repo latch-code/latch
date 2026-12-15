@@ -14,6 +14,7 @@ import {
   isImageLoaded,
   peekAttachmentMedia,
   peekLocalAttachmentPreview,
+  preloadImage,
   resolveAttachmentMedia,
   type ResolvedAttachmentMedia,
 } from '../preview/mediaCache.ts'
@@ -191,8 +192,14 @@ export function MessageAttachment({
   const tilePlaceholder = resolved && type === 'image' && localSrc && localSrc !== tileSrc ? localSrc : undefined
   const playable = type === 'video' || type === 'audio'
   const canOpen = !tileLoading && Boolean(tileSrc || (sessionId && open))
+  const warmLarge = picture && tileSrc !== picture ? () => preloadImage(picture) : undefined
   return (
-    <div className={corner ? 'attachment-draft' : 'message-attachment'} data-state={corner ? 'ready' : undefined} data-type={type}>
+    <div
+      className={corner ? 'attachment-draft' : 'message-attachment'}
+      data-state={corner ? 'ready' : undefined}
+      data-type={type}
+      onPointerEnter={warmLarge}
+      onFocus={warmLarge}>
       <AttachmentTile
         ref={anchor as RefObject<HTMLButtonElement>}
         name={attachment.name}

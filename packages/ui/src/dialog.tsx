@@ -164,6 +164,7 @@ function modalPicture(dialog: HTMLDialogElement): HTMLElement | null {
   if (typeof picture.showPopover !== 'function') return null
   const box = dialog.getBoundingClientRect()
   picture.className = cx(dialog.className, 'ui-modal-ghost')
+  picture.dataset.leaving = ''
   picture.popover = 'manual'
   picture.inert = true
   picture.setAttribute('aria-hidden', 'true')
@@ -188,6 +189,16 @@ function modalPicture(dialog: HTMLDialogElement): HTMLElement | null {
     if (source && (source.scrollTop || source.scrollLeft)) {
       // Applied once it is in the document.
       element.setAttribute('data-scroll', `${source.scrollLeft} ${source.scrollTop}`)
+    }
+    if (element instanceof HTMLImageElement) {
+      element.loading = 'eager'
+      element.decoding = 'sync'
+    } else if (source instanceof HTMLCanvasElement && element instanceof HTMLCanvasElement && source.width > 0 && source.height > 0) {
+      try {
+        element.getContext('2d')?.drawImage(source, 0, 0)
+      } catch {
+        // An untainted 2D canvas carries its drawn frame; anything else stays quiet.
+      }
     }
     // The picture must not answer for the real page: no duplicate ids, and no radio joining a group on the page.
     element.removeAttribute('id')

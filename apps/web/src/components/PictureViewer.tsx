@@ -24,6 +24,7 @@ import {
   IconButton,
   Menu,
   Modal,
+  MOTION,
   Toast,
   type MenuItem,
 } from '@latch-code/ui'
@@ -364,6 +365,10 @@ function Viewer({
   const fingers = useRef(new Map<number, { x: number; y: number }>())
   const pinch = useRef<{ distance: number; scale: number; fx: number; fy: number } | null>(null)
   const controller = useRef<AbortController | null>(null)
+  const settleTimer = useRef<number | undefined>(undefined)
+  const renewTimer = useRef<number | undefined>(undefined)
+  const initialId = useRef(picture.id)
+  const paintedPreview = useRef<string | undefined>(undefined)
 
   const size =
     natural?.drawing === drawing ? natural : picture.width && picture.height ? { width: picture.width, height: picture.height } : undefined
@@ -380,13 +385,23 @@ function Viewer({
   useLayoutEffect(() => {
     const element = stage.current
     if (!element) return undefined
-    const measure = () => setRoom(roomOf(element))
+    const measure = () => {
+      const next = roomOf(element)
+      setRoom(prev => (prev && prev.width === next.width && prev.height === next.height ? prev : next))
+    }
     measure()
     const observer = new ResizeObserver(measure)
     observer.observe(element)
     return () => observer.disconnect()
   }, [])
-  useEffect(() => () => controller.current?.abort(), [])
+  useEffect(
+    () => () => {
+      controller.current?.abort()
+      if (settleTimer.current !== undefined) window.clearTimeout(settleTimer.current)
+      if (renewTimer.current !== undefined) window.clearTimeout(renewTimer.current)
+    },
+    [],
+  )
   // A preloaded URL may have been evicted. Only this element can confirm the full picture is ready to replace the thumbnail.
   useLayoutEffect(() => {
     const element = image.current
@@ -470,17 +485,29 @@ function Viewer({
     element.addEventListener('wheel', wheel, { passive: false })
     return () => element.removeEventListener('wheel', wheel)
   }, [])
+  const clearSettling = () => {
+    if (settleTimer.current !== undefined) {
+      window.clearTimeout(settleTimer.current)
+      settleTimer.current = undefined
+    }
+    if (image.current) delete image.current.dataset.settling
+  }
   const settle = () => {
     const element = image.current
     if (!element) return
+    clearSettling()
     element.dataset.settling = ''
     element.style.removeProperty('transform')
     element.style.removeProperty('opacity')
-    window.setTimeout(() => delete element.dataset.settling, 200)
+    settleTimer.current = window.setTimeout(() => {
+      settleTimer.current = undefined
+      delete element.dataset.settling
+    }, MOTION.micro)
   }
 
   const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return
+    clearSettling()
     const touch = event.pointerType !== 'mouse'
     lastTouch.current = touch
     dragged.current = false
@@ -565,7 +592,8 @@ function Viewer({
       const across = Math.abs(dx) > Math.abs(dy)
       const down = Math.max(0, dy)
       image.current.style.transform = across ? `translateX(${dx}px)` : `translateY(${down}px)`
-      if (!across) image.current.style.opacity = String(Math.max(0.4, 1 - down / 400))
+      if (across) image.current.style.removeProperty('opacity')
+      else image.current.style.opacity = String(Math.max(0.4, 1 - down / 400))
     }
   }
   const onPointerUp = (event: PointerEvent<HTMLDivElement>) => {
@@ -671,6 +699,10 @@ function Viewer({
   const saving = download?.url === picture.url ? download.state : undefined
   const shown = size && drawn !== undefined ? { width: size.width * drawn, height: size.height * drawn } : undefined
   const showPreview = natural?.drawing !== drawing && failed !== drawing && !!picture.previewUrl && picture.previewUrl !== picture.url
+  useEffect(() => {
+    if (showPreview) paintedPreview.current = drawing
+  }, [showPreview, drawing])
+  const initialPicture = picture.id === initialId.current
 
   return (
     <Modal label={picture.name} variant="dialog" onClose={() => onClose()} className="picture-viewer">
@@ -691,6 +723,7 @@ function Viewer({
           {showPreview && (
             <img
               className="picture-viewer-preview"
+              data-entering={initialPicture ? '' : undefined}
               src={picture.previewUrl}
               alt=""
               aria-hidden="true"
@@ -708,11 +741,13 @@ function Viewer({
             hidden={failed === drawing}
             ref={image}
             className="picture-viewer-image"
+            data-entering={initialPicture && !showPreview && paintedPreview.current !== drawing ? '' : undefined}
             data-pending-preview={showPreview ? '' : undefined}
             src={picture.url}
             alt={picture.name}
             draggable={false}
-            decoding="async"
+            fetchPriority="high"
+            decoding={showPreview ? 'async' : 'sync'}
             style={shown ? { width: shown.width, height: shown.height } : undefined}
             onError={() => {
               unmarkImageLoaded(picture.url)
@@ -723,7 +758,11 @@ function Viewer({
               }
               picture.renew()
               setRenewed({ id: picture.id, url: picture.url, again: false })
-              window.setTimeout(() => setRenewed(current => (current?.id === picture.id ? { ...current, again: true } : current)), 1500)
+              if (renewTimer.current !== undefined) window.clearTimeout(renewTimer.current)
+              renewTimer.current = window.setTimeout(() => {
+                renewTimer.current = undefined
+                setRenewed(current => (current?.id === picture.id ? { ...current, again: true } : current))
+              }, 1500)
             }}
             onLoad={event => {
               const { naturalWidth, naturalHeight } = event.currentTarget

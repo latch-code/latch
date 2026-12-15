@@ -12,6 +12,7 @@ import {
   markImageLoaded,
   peekAttachmentMedia,
   peekFileMedia,
+  preloadImage,
   resetMediaCaches,
   resolveAttachmentMedia,
   resolveFileMediaCached,
@@ -301,5 +302,73 @@ describe('session media pre-warming and streaming block settlement', () => {
       { source: '![a](out/a.png)\n\n', settled: true },
       { source: 'Next paragraph', settled: false },
     ])
+  })
+
+  it('deduplicates image preloads, awaits off-thread decode, bounds concurrency, and drops stale authority preloads', async () => {
+    interface FakeImg {
+      src: string
+      decoding: string
+      onload: (() => void) | null
+      onerror: (() => void) | null
+      decode: () => Promise<void>
+      resolveDecode: () => void
+      removeAttribute: (name: string) => void
+    }
+    const created: FakeImg[] = []
+    class MockImage implements FakeImg {
+      src = ''
+      decoding = 'auto'
+      onload: (() => void) | null = null
+      onerror: (() => void) | null = null
+      resolveDecode!: () => void
+      private decoded = new Promise<void>(resolve => {
+        this.resolveDecode = resolve
+      })
+      constructor() {
+        created.push(this)
+      }
+      decode(): Promise<void> {
+        return this.decoded
+      }
+      removeAttribute(name: string): void {
+        if (name === 'src') this.src = ''
+      }
+    }
+    vi.stubGlobal('Image', MockImage)
+    try {
+      resetMediaCaches()
+      bindMediaAuthority('auth-a')
+      const u1 = `/link/api/files/${HANDLE_A}?v=${'1'.repeat(32)}`
+      const u2 = `/link/api/files/${HANDLE_A}?v=${'2'.repeat(32)}`
+      const u3 = `/link/api/files/${HANDLE_A}?v=${'3'.repeat(32)}`
+
+      // Duplicate preload requests for the same URL reuse one in-flight Image.
+      preloadImage(u1)
+      preloadImage(u1)
+      expect(created).toHaveLength(1)
+
+      // Exceeding the 2-slot preload cap cancels the oldest in-flight preload.
+      preloadImage(u2)
+      preloadImage(u3)
+      expect(created).toHaveLength(3)
+      expect(created[0]!.src).toBe('')
+
+      // Marks loaded only after decode() settles.
+      created[1]!.onload?.()
+      expect(isImageLoaded(u2)).toBe(false)
+      created[1]!.resolveDecode()
+      await Promise.resolve()
+      expect(isImageLoaded(u2)).toBe(true)
+
+      // Authority switch cancels in-flight u3 and ignores its decode completion.
+      bindMediaAuthority('auth-b')
+      expect(created[2]!.src).toBe('')
+      created[2]!.resolveDecode()
+      await Promise.resolve()
+      expect(isImageLoaded(u3)).toBe(false)
+    } finally {
+      vi.unstubAllGlobals()
+      resetMediaCaches()
+    }
   })
 })

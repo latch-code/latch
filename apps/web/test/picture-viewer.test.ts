@@ -252,4 +252,35 @@ describe('pictures in a message', () => {
     expect(openInFiles).toHaveBeenCalledTimes(1)
     expect(viewer()).toBeNull()
   })
+
+  it('restores full opacity when a vertical touch drag turns horizontal and clears settling on the next press', () => {
+    const [first] = mount(() => {})
+    act(() => first!.click())
+    const stage = viewer()!.querySelector<HTMLDivElement>('.picture-viewer-stage')!
+    const image = viewer()!.querySelector<HTMLImageElement>('.picture-viewer-image')!
+    const touch = (type: string, x: number, y: number, timeStamp: number) => {
+      const event = new PointerEvent(type, { bubbles: true, button: 0, pointerId: 1, pointerType: 'touch', clientX: x, clientY: y })
+      Object.defineProperty(event, 'timeStamp', { value: timeStamp })
+      stage.dispatchEvent(event)
+    }
+    act(() => {
+      touch('pointerdown', 100, 100, 10)
+      touch('pointermove', 102, 130, 30)
+    })
+    expect(image.style.opacity).not.toBe('')
+    act(() => {
+      touch('pointermove', 180, 115, 50)
+    })
+    expect(image.style.opacity).toBe('')
+    // Short drag snaps back into settling, and an immediate follow-up press clears data-settling at once.
+    act(() => {
+      touch('pointermove', 120, 115, 650)
+      touch('pointerup', 120, 115, 700)
+    })
+    expect(image.dataset.settling).toBe('')
+    act(() => {
+      touch('pointerdown', 100, 100, 710)
+    })
+    expect(image.dataset.settling).toBeUndefined()
+  })
 })
