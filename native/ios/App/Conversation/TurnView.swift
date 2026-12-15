@@ -873,12 +873,12 @@ private struct ThinkingRowView: View {
                             }
                             if !section.body.isEmpty {
                                 MarkdownView(text: section.body, streaming: sectionLive, size: 13.5, inert: true,
-                                    ink: UIColor(PhoneTheme.muted), cacheParsedText: !sectionLive)
+                                    ink: UIColor(PhoneTheme.muted), cacheParsedText: true)
                             }
                         }
                     } else {
                         MarkdownView(text: rawReasoning, streaming: live, size: 13.5, inert: true,
-                            ink: UIColor(PhoneTheme.muted), cacheParsedText: !live)
+                            ink: UIColor(PhoneTheme.muted), cacheParsedText: true)
                     }
                 }
                 .padding(.leading, 10)
@@ -888,12 +888,8 @@ private struct ThinkingRowView: View {
                     RoundedRectangle(cornerRadius: 1).fill(PhoneTheme.lineStrong).frame(width: 2)
                 }
 
-                Group {
-                    if live {
-                        BoundedScroll(limit: 220) { bodyContent }
-                    } else {
-                        BoundedScroll(limit: 360) { bodyContent }
-                    }
+                ThinkingScrollBox(limit: live ? 220 : 360, followTail: live && !frozen) {
+                    bodyContent
                 }
                 .padding(.leading, WorkRow.indent)
                 .padding(.bottom, 8)
@@ -908,6 +904,126 @@ private struct ThinkingRowView: View {
             return person ? "想了 \(spent)" : "思考了 \(spent)"
         }
         return person ? "想法" : "思考过程"
+    }
+}
+
+/**
+ * Single-pass height-capped scroll container for reasoning blocks:
+ * - Mounts and measures `content` ONCE (avoiding `BoundedScroll`/`ViewThatFits` double-instantiation on every token).
+ * - Disables inner scrolling while content fits below `limit` so vertical drags pass straight to the transcript.
+ * - Auto-follows the growing bottom tail while `followTail` is true unless the reader scrolls upward inside the box.
+ */
+private struct ThinkingScrollBox<Content: View>: View {
+    let limit: CGFloat
+    let followTail: Bool
+    @ViewBuilder var content: Content
+    @State private var measuredHeight: CGFloat?
+
+    var body: some View {
+        let cap = limit
+        let clamped = min(cap, max(24, measuredHeight ?? cap))
+        ScrollView {
+            content
+                .onGeometryChange(for: CGFloat.self) { [cap] geo in
+                    min(cap + 1, ceil(geo.size.height))
+                } action: { next in
+                    if measuredHeight != next { measuredHeight = next }
+                }
+                .background(ThinkingTailFollower(followTail: followTail))
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .scrollDisabled((measuredHeight ?? 0) <= cap)
+        .frame(height: min(cap, clamped))
+    }
+}
+
+private struct ThinkingTailFollower: UIViewRepresentable {
+    let followTail: Bool
+
+    func makeUIView(context: Context) -> FollowerView {
+        let view = FollowerView()
+        view.backgroundColor = .clear
+        view.isUserInteractionEnabled = false
+        view.followTail = followTail
+        return view
+    }
+
+    func updateUIView(_ uiView: FollowerView, context: Context) {
+        uiView.followTail = followTail
+        uiView.attachIfNeeded()
+    }
+
+    static func dismantleUIView(_ uiView: FollowerView, coordinator: ()) {
+        uiView.detach()
+    }
+
+    final class FollowerView: UIView {
+        var followTail = false {
+            didSet {
+                if !followTail { userDetached = false }
+            }
+        }
+        private weak var scrollView: UIScrollView?
+        private var sizeObs: NSKeyValueObservation?
+        private var offsetObs: NSKeyValueObservation?
+        private var adjusting = false
+        private var userDetached = false
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if window != nil { attachIfNeeded() } else { detach() }
+        }
+
+        func attachIfNeeded() {
+            guard window != nil else { return }
+            var current = superview
+            while let parent = current {
+                if let sv = parent as? UIScrollView, !(sv is UITextView) {
+                    guard scrollView !== sv else { return }
+                    detach()
+                    scrollView = sv
+                    sizeObs = sv.observe(\.contentSize, options: [.old, .new]) { [weak self] sv, change in
+                        MainActor.assumeIsolated {
+                            guard let self, self.followTail, !self.userDetached, !self.adjusting else { return }
+                            guard !sv.isTracking, !sv.isDragging else {
+                                self.userDetached = true
+                                return
+                            }
+                            let oldH = change.oldValue?.height ?? 0
+                            let newH = change.newValue?.height ?? sv.contentSize.height
+                            guard newH > sv.bounds.height + 1, abs(newH - oldH) > 0.5 else { return }
+                            let maxY = max(0, newH - sv.bounds.height + sv.adjustedContentInset.bottom)
+                            if abs(sv.contentOffset.y - maxY) > 0.5 {
+                                self.adjusting = true
+                                sv.contentOffset = CGPoint(x: sv.contentOffset.x, y: maxY)
+                                self.adjusting = false
+                            }
+                        }
+                    }
+                    offsetObs = sv.observe(\.contentOffset, options: [.old, .new]) { [weak self] sv, change in
+                        MainActor.assumeIsolated {
+                            guard let self, self.followTail, !self.adjusting, sv.bounds.height > 0 else { return }
+                            let maxY = max(0, sv.contentSize.height - sv.bounds.height + sv.adjustedContentInset.bottom)
+                            let gap = maxY - sv.contentOffset.y
+                            if (sv.isTracking || sv.isDragging || sv.isDecelerating),
+                               let oldY = change.oldValue?.y, sv.contentOffset.y < oldY - 1, gap > 8 {
+                                self.userDetached = true
+                            } else if self.userDetached && gap <= 12 {
+                                self.userDetached = false
+                            }
+                        }
+                    }
+                    return
+                }
+                current = parent.superview
+            }
+        }
+
+        func detach() {
+            sizeObs?.invalidate(); sizeObs = nil
+            offsetObs?.invalidate(); offsetObs = nil
+            scrollView = nil
+        }
     }
 }
 

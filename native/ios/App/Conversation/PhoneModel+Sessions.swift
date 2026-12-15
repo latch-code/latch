@@ -166,6 +166,7 @@ extension PhoneModel {
     }
     /** Back to the list; the window stays open for the next conversation. */
     func closeSession() {
+        flushDeferredSummaryProjectionIfNeeded()
         if sessionId != nil { sessionId = nil }
         if detail != .null { detail = .null }
         if startingSessionPreview != nil { startingSessionPreview = nil }

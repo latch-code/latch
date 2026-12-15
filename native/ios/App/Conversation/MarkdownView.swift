@@ -335,8 +335,9 @@ private struct MarkdownPieceView: View, Equatable {
     /** `settled`: a streamed parse's leading blocks that lie before its cut (`PhoneRichStream.settled`). */
     struct Parse { let text: String; let blocks: [PhoneRichBlock]?; var streamed = false; var settled = 0 }
     struct Key: Equatable { let text: NSString; let streaming: Bool }
-    /** Text this short is parsed where it is drawn; longer text only by `parse`, off the main thread. */
+    /** Settled text up to 12 KB is parsed inline on Frame 0; streaming tails past 3 KB parse off MainActor to keep 120 Hz scrolling fluid. */
     private static let inline = 12_000
+    private static let streamingInline = 3_000
     /** A parse to draw now: cached, or made here for short text or a streamed tail; nil sends a long one to `parse`. */
     static func lookup(_ text: String, streaming: Bool = false) -> Parse? {
         let key = text as NSString
@@ -347,7 +348,7 @@ private struct MarkdownPieceView: View, Equatable {
                 return Parse(text: same.text, blocks: same.blocks, streamed: true, settled: same.settled)
             }
             let prior = prior(of: text)
-            guard bytes - (prior?.cut ?? 0) <= inline else { return nil }
+            guard bytes - (prior?.cut ?? 0) <= streamingInline else { return nil }
             #if LATCH_SCREENS
             let begin = DispatchTime.now().uptimeNanoseconds
             #endif
@@ -402,7 +403,7 @@ private struct MarkdownPieceView: View, Equatable {
         // The prefix this one grew from is spent.
         streams.removeAll { $0.text.utf8.count <= stream.text.utf8.count && stream.text.utf8.starts(with: $0.text.utf8) }
         streams.insert(stream, at: 0)
-        if streams.count > 4 { streams.removeLast(streams.count - 4) }
+        if streams.count > 8 { streams.removeLast(streams.count - 8) }
     }
 }
 
@@ -699,20 +700,26 @@ enum MarkdownStyle {
         }
         let result = NSMutableAttributedString()
         var links: [PhoneRichText.LinkTarget] = []
+        let bodyFont = UIFont.systemFont(ofSize: size)
+        let h1Font = UIFont.systemFont(ofSize: size + 4, weight: .semibold)
+        let h2Font = UIFont.systemFont(ofSize: size + 2, weight: .semibold)
+        let h3Font = UIFont.systemFont(ofSize: size, weight: .semibold)
+        let headingInk = UIColor(PhoneTheme.ink)
+        let step = indent(size)
         for (index, line) in lines.enumerated() {
             if index > 0 { result.append(NSAttributedString(string: "\n")) }
             let next = index + 1 < lines.count ? lines[index + 1] : nil
             let font: UIFont
             switch line.kind {
-            case let .heading(level): font = .systemFont(ofSize: level == 1 ? size + 4 : level == 2 ? size + 2 : size, weight: .semibold)
-            default: font = .systemFont(ofSize: size)
+            case let .heading(level): font = level == 1 ? h1Font : level == 2 ? h2Font : h3Font
+            default: font = bodyFont
             }
             let style = NSMutableParagraphStyle()
             style.lineHeightMultiple = 1.18
             let inList = line.depth > 0, nextInList = (next?.depth ?? 0) > 0
             style.paragraphSpacing = next == nil ? 0 : { if case .heading = next?.kind { return 18 } else { return inList && nextInList ? 5 : 11 } }()
             if case .heading = line.kind { style.paragraphSpacing = next == nil ? 0 : 8 }
-            let step = indent(size), body = CGFloat(line.depth) * step
+            let body = CGFloat(line.depth) * step
             style.headIndent = body; style.firstLineHeadIndent = body
             let piece = NSMutableAttributedString()
             if case let .item(marker) = line.kind {
@@ -721,7 +728,7 @@ enum MarkdownStyle {
                 piece.append(markerText(marker, depth: line.depth, font: font))
                 piece.append(NSAttributedString(string: "\t", attributes: [.font: font]))
             }
-            let color: UIColor = if case .heading = line.kind { UIColor(PhoneTheme.ink) } else { ink }
+            let color: UIColor = if case .heading = line.kind { headingInk } else { ink }
             let (words, found) = inline(line.content, font: font, color: color, linkBase: links.count, style: linksStyle)
             links += found
             piece.append(words)
@@ -846,6 +853,10 @@ enum MarkdownStyle {
     private static let longIdentifier = try! NSRegularExpression(pattern: #"\S{20,}"#)
     /** TextKit otherwise sends an entire identifier to the next line and can strand just its leading pad. */
     private static func appendCode(_ words: String, attributes: [NSAttributedString.Key: Any], to result: NSMutableAttributedString) {
+        guard words.utf16.count >= 20 else {
+            result.append(NSAttributedString(string: words, attributes: attributes))
+            return
+        }
         var cursor = words.startIndex
         for match in longIdentifier.matches(in: words, range: NSRange(words.startIndex..., in: words)) {
             guard let range = Range(match.range, in: words) else { continue }
@@ -986,7 +997,10 @@ struct MarkdownCode: View {
             return code
         }()
         let visible = PhoneConversation.visible(shown)
-        let hidden = (shown.utf8.count == code.utf8.count ? visible : PhoneConversation.visible(code)) != (shown.utf8.count == code.utf8.count ? shown : code)
+        // `PhoneConversation.visible` returns clean strings untouched in O(1) and expands any hidden scalar to `\u{...}` (strictly more UTF-8 bytes).
+        let hidden = shown.utf8.count == code.utf8.count
+            ? (visible.utf8.count != shown.utf8.count)
+            : (visible.utf8.count != shown.utf8.count || PhoneConversation.visible(code).utf8.count != code.utf8.count)
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
                 Text(label).font(.system(.caption, design: .monospaced)).foregroundStyle(PhoneTheme.muted).lineLimit(1)

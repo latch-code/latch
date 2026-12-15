@@ -315,6 +315,11 @@ import UIKit
             // 6. Rapid back-and-forth scroll across rich turns (tables, code, prose).
             results["scroll_down_and_up_rich"] = await measureScrollDownAndUpRich(sv)
 
+            // 7. Tap 「回到最新」 from deep in history while live streaming actively grows the tail.
+            startStreaming()
+            results["jump_to_latest_while_streaming"] = await measureJumpToLatestWhileStreaming(sv)
+            stopStreaming()
+
             return results
         }
 
@@ -488,20 +493,32 @@ import UIKit
             ])
         }
 
-        private func measurePrependWhileScrolling(_ sv: UIScrollView) async -> [String: Any] {
-            let prependsBefore = model.earlierPrepends
-            // Start at ~620 pt from top (above nearStart threshold), then scroll up across 480 pt to trigger loadEarlier().
-            let startY = -sv.adjustedContentInset.top + 620
-            sv.setContentOffset(CGPoint(x: 0, y: startY), animated: false)
-            await waitFrames(20)
+        private func isUniqueAnchorKey(_ key: String) -> Bool {
+            key.contains("轮问题") || key.contains("回合 #")
+        }
 
-            // Capture a near-top visible anchor BEFORE scrolling up ~360 pt so it stays inside the viewport across the prepend!
+        private func measurePrependWhileScrolling(_ sv: UIScrollView) async -> [String: Any] {
+            // Materialize the top turn above `nearStart` first so starting at 760 pt does not trigger a pre-test resize clamp.
+            sv.setContentOffset(CGPoint(x: 0, y: -sv.adjustedContentInset.top + 700), animated: false)
+            await waitFrames(15)
+            sv.setContentOffset(CGPoint(x: 0, y: -sv.adjustedContentInset.top + 760), animated: false)
+            await waitFrames(10)
+            let prependsBefore = model.earlierPrepends
+
+            // Capture a uniquely-identified near-top visible anchor BEFORE scrolling up 400 pt so it stays inside the viewport across the prepend!
             let startVisible = visibleTextViews(in: sv)
-            let pickedStart = startVisible.first(where: { $0.screenY >= 80 && $0.screenY <= 260 }) ?? startVisible.first
+            let pickedStart = startVisible.first(where: { $0.screenY >= 24 && $0.screenY <= 340 && $0.key.contains("轮问题") })
+                ?? startVisible.first(where: { $0.screenY >= 40 && $0.screenY <= 300 && isUniqueAnchorKey($0.key) })
+                ?? startVisible.first(where: { $0.screenY >= 16 && $0.screenY <= 340 && isUniqueAnchorKey($0.key) })
+                ?? startVisible.first(where: { $0.screenY >= 80 && $0.screenY <= 260 })
+                ?? startVisible.first
             let anchorKey: String? = pickedStart?.key
+            let anchorView: UIView? = pickedStart?.view
             var expectedAnchorY: CGFloat? = pickedStart?.screenY
+            var prePrependMaxJump: CGFloat = 0
             var maxJumpDuringPrepend: CGFloat = 0
             var maxDriftAfterPrepend: CGFloat = 0
+            var finalDrift: CGFloat = 0
             var jumpsOver4 = 0
             var frameTimes: [Double] = []
             var prevTS: CFTimeInterval?
@@ -514,7 +531,7 @@ import UIKit
                 // Drive gently upward for first 25 frames to cross nearStart -> loadEarlier().
                 var intendedDelta: CGFloat = 0
                 if step < 25 {
-                    let nextY = max(-sv.adjustedContentInset.top + 120, sv.contentOffset.y - 16)
+                    let nextY = max(-sv.adjustedContentInset.top, sv.contentOffset.y - 16)
                     intendedDelta = nextY - sv.contentOffset.y
                     sv.contentOffset = CGPoint(x: sv.contentOffset.x, y: nextY)
                 }
@@ -523,16 +540,21 @@ import UIKit
                 if let key = anchorKey, let exp = expectedAnchorY {
                     let nextExp = exp - intendedDelta
                     expectedAnchorY = nextExp
-                    if let cur = visible.first(where: { $0.key == key })?.screenY {
+                    let matched = visible.first(where: { $0.view === anchorView }) ?? visible.first(where: { $0.key == key })
+                    if let cur = matched?.screenY {
                         let err = abs(cur - nextExp)
                         maxJumpDuringPrepend = max(maxJumpDuringPrepend, err)
+                        finalDrift = err
                         if err > 4 { jumpsOver4 += 1 }
                         if self.model.earlierPrepends > prependsBefore {
                             maxDriftAfterPrepend = max(maxDriftAfterPrepend, err)
+                        } else {
+                            prePrependMaxJump = max(prePrependMaxJump, err)
                         }
                     } else if self.model.earlierPrepends > prependsBefore {
                         maxJumpDuringPrepend = max(maxJumpDuringPrepend, sv.bounds.height)
                         maxDriftAfterPrepend = max(maxDriftAfterPrepend, sv.bounds.height)
+                        finalDrift = sv.bounds.height
                         jumpsOver4 += 1
                     }
                 }
@@ -542,7 +564,10 @@ import UIKit
             return summarizeFrames(frameTimes, extra: [
                 "prependsDelta": model.earlierPrepends - prependsBefore,
                 "anchorTracked": anchorKey != nil,
+                "anchorKey": anchorKey ?? "",
                 "endOffsetY": round1(sv.contentOffset.y),
+                "prePrependMaxJumpPt": round1(prePrependMaxJump),
+                "finalDriftPt": round1(finalDrift),
                 "maxAnchorJumpPt": round1(maxJumpDuringPrepend),
                 "maxDriftAfterPrependPt": round1(maxDriftAfterPrepend),
                 "jumpsOver4pt": jumpsOver4,
@@ -551,12 +576,14 @@ import UIKit
 
         private func measurePrependWhileIdle(_ sv: UIScrollView) async -> [String: Any] {
             let prependsBefore = model.earlierPrepends
-            let startY = -sv.adjustedContentInset.top + 600
+            let startY = -sv.adjustedContentInset.top + 720
             sv.setContentOffset(CGPoint(x: 0, y: startY), animated: false)
             await waitFrames(25)
 
             let startVisible = visibleTextViews(in: sv)
-            let anchor = startVisible[safe: startVisible.count / 2] ?? startVisible.first
+            let anchor = startVisible.first(where: { $0.screenY >= 80 && $0.screenY <= 520 && isUniqueAnchorKey($0.key) })
+                ?? startVisible[safe: startVisible.count / 2]
+                ?? startVisible.first
             let anchorKey = anchor?.key
             let anchorStartY = anchor?.screenY
 
@@ -643,6 +670,45 @@ import UIKit
             return summarizeFrames(frameTimes, extra: [
                 "maxAnchorJumpPt": round1(maxJump),
                 "jumpsOver4pt": jumpsOver4,
+            ])
+        }
+
+        private func findStabilizer(in sv: UIScrollView) -> ConversationScrollStabilizer? {
+            func walk(_ view: UIView) -> ConversationScrollStabilizer? {
+                if let host = view as? ScrollViewStabilizerHost.HostView, let stab = host.stabilizer {
+                    return stab
+                }
+                for child in view.subviews {
+                    if let found = walk(child) { return found }
+                }
+                return nil
+            }
+            return walk(sv)
+        }
+
+        private func measureJumpToLatestWhileStreaming(_ sv: UIScrollView) async -> [String: Any] {
+            // Scroll 6 screens up into history so reading mode and the floating 「回到最新」 state engage.
+            let historyY = max(-sv.adjustedContentInset.top + 1200, sv.contentSize.height - sv.bounds.height * 6.5)
+            let stabilizer = findStabilizer(in: sv)
+            stabilizer?.setAway(true)
+            sv.setContentOffset(CGPoint(x: 0, y: historyY), animated: false)
+            await waitFrames(15)
+
+            let wasAway = stabilizer?.isAway == true
+            stabilizer?.jumpToBottom(animated: true)
+
+            var frameTimes: [Double] = []
+            var prevTS: CFTimeInterval?
+            await waitFrames(30) { ts in
+                if let p = prevTS { frameTimes.append((ts - p) * 1000) }
+                prevTS = ts
+            }
+            let maxY = max(-sv.adjustedContentInset.top, sv.contentSize.height - sv.bounds.height + sv.adjustedContentInset.bottom)
+            let finalGap = max(0, maxY - sv.contentOffset.y)
+            return summarizeFrames(frameTimes, extra: [
+                "wasAway": wasAway,
+                "returnedToFollow": stabilizer?.isAway == false,
+                "finalGapPt": round1(finalGap),
             ])
         }
 

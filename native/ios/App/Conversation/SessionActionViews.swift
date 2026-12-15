@@ -19,6 +19,8 @@ import UniformTypeIdentifiers
 /** Several consecutive subagents gathered into one block, open while any runs or waits. */
 struct SubagentGroupView: View {
     @Environment(\.phoneSubagents) private var state
+    @Environment(\.scrollStabilizer) private var scrollStabilizer
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let messages: [NativeJSON]
     let frozen: Bool
     @State private var choice: Bool?
@@ -35,7 +37,11 @@ struct SubagentGroupView: View {
         let open = choice ?? busy
         let counts = PhoneSubagents.groupCounts(messages, approvals: approvals)
         VStack(alignment: .leading, spacing: 0) {
-            Button { withAnimation(.easeOut(duration: 0.15)) { choice = !open } } label: {
+            Button {
+                let next = !open
+                scrollStabilizer?.noteDisclosure(expanding: next)
+                withAnimation(PhoneMotion.moving(.panel, reduce: reduceMotion)) { choice = next }
+            } label: {
                 HStack(spacing: 8) {
                     Image(systemName: "person.2").font(.system(size: 12)).foregroundStyle(PhoneTheme.muted).frame(width: 18)
                     Text("\(messages.count) 个子 Agent").foregroundStyle(PhoneTheme.ink).scaledFont(14, weight: .medium)

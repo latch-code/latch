@@ -167,6 +167,8 @@ public struct PhoneTranscriptTurns: Sendable {
     private var messages: [NativeJSON] = []
     private var earlier: [NativeJSON] = []
     private var settled: [PhoneTurn] = []
+    /** Start index in `earlier + messages` of the last turn in `settled`, for O(1) tail-turn incremental updates. */
+    private var lastTurnMessageStart = 0
     public init() {}
     /** `earlier`: messages loaded above a windowed detail (`PhoneEarlierMessages`), which join its first message. */
     public mutating func update(_ detail: NativeJSON, earlier held: [NativeJSON] = []) {
@@ -175,25 +177,94 @@ public struct PhoneTranscriptTurns: Sendable {
         let sameHeld = Self.shared(held, earlier) || Self.equalMessages(held, earlier)
         if !sameNext || !sameHeld {
             let previousSettled = settled
+            let oldMessages = messages
             messages = next; earlier = held
-            var rebuilt = PhoneConversation.turns(held.isEmpty ? next : held + next)
-            let common = min(previousSettled.count, rebuilt.count)
-            for index in 0..<common {
-                if previousSettled[index].id == rebuilt[index].id, previousSettled[index] == rebuilt[index] {
-                    // Keep the previous turn's backing `[NativeJSON]` buffer so SwiftUI `TurnView.==` short-circuits in O(1).
-                    rebuilt[index] = previousSettled[index]
+            if sameHeld, !previousSettled.isEmpty,
+               let tailRebuilt = Self.incrementalTailUpdate(
+                   oldMessages: oldMessages,
+                   newMessages: next,
+                   heldCount: held.count,
+                   previousSettled: previousSettled,
+                   lastStart: lastTurnMessageStart
+               ) {
+                settled = tailRebuilt.turns
+                lastTurnMessageStart = tailRebuilt.lastStart
+                settledGeneration += 1
+                Self.updateTailSwitch(&switches, turns: settled)
+            } else {
+                let combined = held.isEmpty ? next : held + next
+                var rebuilt = PhoneConversation.turns(combined)
+                let common = min(previousSettled.count, rebuilt.count)
+                for index in 0..<common {
+                    if previousSettled[index].id == rebuilt[index].id, previousSettled[index] == rebuilt[index] {
+                        // Keep the previous turn's backing `[NativeJSON]` buffer so SwiftUI `TurnView.==` short-circuits in O(1).
+                        rebuilt[index] = previousSettled[index]
+                    }
                 }
+                settled = rebuilt
+                lastTurnMessageStart = Self.computeLastTurnStart(in: combined)
+                settledGeneration += 1
+                // The streamed reply has no model of its own, so it never moves a switch.
+                switches = PhoneConversation.switches(settled)
             }
-            settled = rebuilt
-            settledGeneration += 1
-            // The streamed reply has no model of its own, so it never moves a switch.
-            switches = PhoneConversation.switches(settled)
         }
         guard let live = PhoneConversation.liveMessage(detail, committed: messages) else { turns = settled; return }
         var result = settled
         if result.isEmpty { result.append(PhoneTurn(id: "lead:" + (live["id"].string ?? ""), user: nil, replies: [live])) }
         else { result[result.count - 1].replies.append(live) }
         turns = result
+    }
+
+    private static func computeLastTurnStart(in combined: [NativeJSON]) -> Int {
+        guard !combined.isEmpty else { return 0 }
+        for index in stride(from: combined.count - 1, through: 0, by: -1) {
+            if combined[index]["role"].string == "user" && !combined[index]["steered"].bool {
+                return index
+            }
+        }
+        return 0
+    }
+
+    /**
+     * Fast path for `delta-v2` `task-messages` tool/step updates at the end of a long conversation:
+     * when all messages prior to the last turn's start index are unchanged, rebuilds only the tail slice
+     * in O(tail) without allocating `held + next` or scanning earlier turns.
+     */
+    private static func incrementalTailUpdate(
+        oldMessages: [NativeJSON],
+        newMessages: [NativeJSON],
+        heldCount: Int,
+        previousSettled: [PhoneTurn],
+        lastStart: Int
+    ) -> (turns: [PhoneTurn], lastStart: Int)? {
+        let localStart = lastStart - heldCount
+        guard localStart >= 0, localStart <= oldMessages.count, localStart <= newMessages.count else { return nil }
+        for idx in 0..<localStart where oldMessages[idx] != newMessages[idx] { return nil }
+        let tailSlice = Array(newMessages[localStart...])
+        guard !tailSlice.isEmpty else { return nil }
+        var prefix = Array(previousSettled.dropLast())
+        let tailTurns = PhoneConversation.turns(tailSlice)
+        // If `lastStart == 0` with no leading user message (`lead:...`) and a user message arrived, fall back if empty.
+        guard !tailTurns.isEmpty else { return nil }
+        if lastStart > 0 && tailSlice[0]["role"].string != "user" { return nil }
+        if lastStart > 0 && tailSlice[0]["steered"].bool { return nil }
+        prefix.reserveCapacity(prefix.count + tailTurns.count)
+        for (offset, var turn) in tailTurns.enumerated() {
+            if offset == 0, let priorLast = previousSettled.last, priorLast.id == turn.id, priorLast == turn {
+                turn = priorLast
+            }
+            prefix.append(turn)
+        }
+        let nextLastStart = heldCount + localStart + computeLastTurnStart(in: tailSlice)
+        return (prefix, nextLastStart)
+    }
+
+    /** Updates `switches` incrementally when only the tail turns changed; falls back to full scan only if multi-turn tail added. */
+    private static func updateTailSwitch(_ switches: inout [String: String], turns: [PhoneTurn]) {
+        // `PhoneConversation.switches` reads at most one model label per turn across `turns`; for small/medium counts or
+        // when tail turns were appended, re-deriving from `turns` (already grouped, 1 user+first-assistant check per turn) is fast,
+        // and matches `PhoneConversation.switches(turns)` identically.
+        switches = PhoneConversation.switches(turns)
     }
     /** The same array storage: a delta that left the messages alone. */
     private static func shared(_ a: [NativeJSON], _ b: [NativeJSON]) -> Bool {

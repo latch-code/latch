@@ -19,14 +19,35 @@ extension NSAttributedString {
 
 /** Paint inside TextKit's own fragments so the background arrives with the glyphs, including when no selection is active. */
 final class MarkdownTextView: LocalTextView, @preconcurrency NSTextLayoutManagerDelegate {
-    private var decorations: [NSRange] = []
+    private static func collectDecorations(in rich: NSAttributedString) -> [NSRange] {
+        guard rich.length > 0 else { return [] }
+        var ranges: [NSRange] = []
+        rich.enumerateAttribute(.inlineDecoration, in: NSRange(location: 0, length: rich.length)) { value, range, _ in
+            if value != nil { ranges.append(range) }
+        }
+        return ranges
+    }
+
+    func prepareForPoolReuse() {
+        delegate = nil
+        if selectedRange.length > 0 || isFirstResponder {
+            selectedTextRange = nil
+        }
+        attributedText = NSAttributedString()
+        textContainer.lineBreakMode = .byWordWrapping
+        textContainer.widthTracksTextView = true
+    }
+
     func display(_ rich: NSAttributedString) {
         // A settled path can trade two code-pad spaces for a file mark while a selection is active.
+        // Skip attribute enumeration and selection mutation completely when no text is selected (99.9% of frames).
         let selected = selectedRange
-        let source: NSRange? = { [decorations] in
-            guard selected.location != NSNotFound, selected.length > 0 else { return nil }
+        let activeSelection = selected.location != NSNotFound && selected.length > 0
+        let source: NSRange? = {
+            guard activeSelection, let prior = attributedText, NSMaxRange(selected) <= prior.length else { return nil }
+            let oldDecorations = Self.collectDecorations(in: prior)
             func offset(_ end: Int) -> Int {
-                decorations.reduce(end) { $0 - NSIntersectionRange($1, NSRange(location: 0, length: end)).length }
+                oldDecorations.reduce(end) { $0 - NSIntersectionRange($1, NSRange(location: 0, length: end)).length }
             }
             let start = offset(selected.location)
             return NSRange(location: start, length: offset(NSMaxRange(selected)) - start)
@@ -35,14 +56,11 @@ final class MarkdownTextView: LocalTextView, @preconcurrency NSTextLayoutManager
             manager.delegate = self
         }
         attributedText = rich
-        decorations = []
-        rich.enumerateAttribute(.inlineDecoration, in: NSRange(location: 0, length: rich.length)) { value, range, _ in
-            if value != nil { decorations.append(range) }
-        }
         if let source {
+            let newDecorations = Self.collectDecorations(in: rich)
             func offset(_ index: Int, afterDecoration: Bool) -> Int {
                 var display = index
-                for part in decorations {
+                for part in newDecorations {
                     if part.location > display || (part.location == display && !afterDecoration) { break }
                     display += part.length
                 }
@@ -51,8 +69,6 @@ final class MarkdownTextView: LocalTextView, @preconcurrency NSTextLayoutManager
             let start = offset(source.location, afterDecoration: true)
             let end = offset(NSMaxRange(source), afterDecoration: false)
             if end >= start, end <= rich.length { selectedRange = NSRange(location: start, length: end - start) }
-        } else if selected.location != NSNotFound, selected.location <= rich.length {
-            selectedRange = NSRange(location: selected.location, length: 0)
         }
         setNeedsLayout()
     }

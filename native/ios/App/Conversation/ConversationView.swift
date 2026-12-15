@@ -166,7 +166,12 @@ struct ConversationView: View {
     }
     private var canFind: Bool { hasContent && model.hasContentWindow && work == nil }
     private var canOpenFiles: Bool { hasContent && (model.detailDerived().hasFiles || model.filesContext(id).browse) }
-    private var warmKey: String { "\(id)|\(hasContent)|\(model.transcriptTurns.settledGeneration)|\(model.hasContentWindow)|\(colorScheme == .dark)" }
+    private var warmKey: String {
+        let turns = model.transcriptTurns.turns
+        let active = ["running", "waiting-approval"].contains((summary["status"].string ?? model.detail["summary"]["status"].string) ?? "")
+        let turnStamp = active ? "\(turns.count):\(turns.first?.id ?? "")" : "\(model.transcriptTurns.settledGeneration)"
+        return "\(id)|\(hasContent)|\(turnStamp)|\(model.hasContentWindow)|\(colorScheme == .dark)"
+    }
     private var topic: NativeJSON { hasContent ? model.detail["summary"] : summary }
     private var showsTopicActions: Bool { frame != nil && !PhoneSessionMenu.sections(topic, canRun: model.canRun).isEmpty }
     private var filesInTopicMenu: Bool { width == .compact && showsTopicActions && canOpenFiles }
@@ -280,7 +285,9 @@ struct ConversationView: View {
         return ConversationReader(session: id, contentEpoch: model.privateSnapshot.epoch,
             offersTurnIndex: canFind && turns.lazy.compactMap(\.user).dropFirst().first != nil, finding: $finding,
             submittedPrompt: submission?.newTurn == true ? submission?.requestId : nil, prepends: model.earlierPrepends,
-            turnIds: { if #available(iOS 18, *) { [] } else { turns.map(\.id) } }(), live: running,
+            turnIds: { if #available(iOS 18, *) { [] } else { turns.map(\.id) } }(),
+            turnIndexOf: { [weak model] targetId in model?.transcriptTurns.turns.firstIndex(where: { $0.id == targetId }) },
+            live: running,
             prefetchEarlier: { model.prefetchEarlier() },
             nearStart: { if model.earlierState == .idle { Task { await model.loadEarlier() } } }) {
             LazyVStack(alignment: .leading, spacing: 20) {
@@ -321,7 +328,7 @@ struct ConversationView: View {
                 ForEach(Array(turns.enumerated()), id: \.element.id) { index, turn in
                     let live = turn.id == liveTurn?.id
                     let latest = index == turns.count - 1 && !sendingTurn && (!running || live)
-                    let reseedNote = PhoneSessionAccounts.reseedNote(turn, latest: latest, detail: model.detail, harnesses: harnesses)
+                    let reseedNote = latest ? PhoneSessionAccounts.reseedNote(turn, latest: true, detail: model.detail, harnesses: harnesses) : nil
                     TurnView(session: id, turn: turn, latest: latest, status: latest ? status : nil, running: live, frozen: !model.connected,
                         delivery: live ? PhoneConversation.delivery(model.detail, turn: turn) : nil, switched: switches[turn.id],
                         mark: model.engineMark(model.runningEngine(summary)), engine: engine, helper: frame?.entry, fileScope: PhoneFileScope(model.detail["summary"]),

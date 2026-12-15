@@ -7109,6 +7109,65 @@ S4 -->|是\n继续| End["保留\\n"]`
     expect(matches).toEqual(Array(9).fill(true))
     expect(rebuilt).toEqual([true, false, false, true, true, true, false, false, false])
   })
+  it('incrementally updates tail tool and turn mutations while preserving earlier turn buffers and model switches', async () => {
+    const user = (id: string, text: string, extra: Record<string, unknown> = {}) => ({ id, role: 'user', text, ...extra })
+    const reply = (id: string, text: string, extra: Record<string, unknown> = {}) => ({ id, role: 'assistant', text, ...extra })
+    const tool = (id: string, state: string, output: string) => ({
+      id,
+      role: 'tool',
+      text: '',
+      toolName: 'shell',
+      state,
+      tool: { kind: 'execute', command: 'pnpm test', output },
+    })
+    const earlier = [user('u0', '最早的问题'), reply('a0', '最早的回答', { model: 'm1' })]
+    const base = [user('u1', '第一轮'), reply('a1', '第一轮回答', { model: 'm1' }), user('u2', '第二轮')]
+    const { matches, rebuilt, keptFirst } = await invoke({
+      operation: 'phoneTranscriptTurns',
+      details: [
+        { earlier, detail: { summary: { id: 's' }, messages: [...base, tool('t1', 'running', '')] } },
+        { detail: { summary: { id: 's' }, messages: [...base, tool('t1', 'completed', 'ok')] } },
+        {
+          detail: {
+            summary: { id: 's' },
+            messages: [
+              ...base,
+              tool('t1', 'completed', 'ok'),
+              user('u2s', '补充要求', { steered: true }),
+              reply('a2', '已按补充处理', { model: 'm2' }),
+            ],
+          },
+        },
+        {
+          detail: {
+            summary: { id: 's' },
+            messages: [
+              ...base,
+              tool('t1', 'completed', 'ok'),
+              user('u2s', '补充要求', { steered: true }),
+              reply('a2', '已按补充处理', { model: 'm2' }),
+              user('u3', '第三轮'),
+              tool('t2', 'running', ''),
+            ],
+          },
+        },
+        {
+          detail: {
+            summary: { id: 's' },
+            messages: [
+              user('u1', '第一轮（修正）'),
+              reply('a1', '第一轮回答', { model: 'm1' }),
+              user('u2', '第二轮'),
+              reply('a2', '完成', { model: 'm3' }),
+            ],
+          },
+        },
+      ],
+    })
+    expect(matches).toEqual([true, true, true, true, true])
+    expect(rebuilt).toEqual([true, true, true, true, true])
+    expect(keptFirst).toEqual([false, true, true, true, true])
+  })
   it('joins consecutive finished steps into one counted row by the web’s rule, and cuts an opened run after 8 steps', async () => {
     // The same cases as the web's 'runs of work' tests (apps/web/test/conversation.test.ts).
     const tool = (id: string, extra: Record<string, unknown> = {}) => ({

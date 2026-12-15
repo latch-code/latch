@@ -57,6 +57,7 @@ extension EnvironmentValues {
     static func clear() {
         cache.removeAllObjects()
         plainCache.removeAllObjects()
+        MarkdownTextViewPool.clear()
     }
 
     private static func key(rich: NSAttributedString, width: CGFloat, wraps: Bool) -> NSString {
@@ -118,6 +119,53 @@ extension EnvironmentValues {
     }
 }
 
+/**
+ * Bounded pool of pre-configured TextKit 2 `MarkdownTextView` instances so `LazyVStack` scroll materialization
+ * reuses existing `UITextView` + `NSTextLayoutManager` + `UITextInteraction` objects instead of allocating 6–10 new
+ * text views per turn on the main thread. Text is wiped immediately on dismantle and purged on window close or memory pressure.
+ */
+@MainActor enum MarkdownTextViewPool {
+    private static let limit = 28
+    private static var views: [MarkdownTextView] = []
+    private static var observerInstalled = false
+
+    private static func installObserverIfNeeded() {
+        guard !observerInstalled else { return }
+        observerInstalled = true
+        NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { views.removeAll() }
+        }
+    }
+
+    static func clear() {
+        views.removeAll()
+    }
+
+    static func acquire() -> MarkdownTextView {
+        installObserverIfNeeded()
+        if let reused = views.popLast() {
+            return reused
+        }
+        let view = MarkdownTextView(usingTextLayoutManager: true)
+        view.isEditable = false; view.isSelectable = true; view.isScrollEnabled = false
+        view.textDragInteraction?.isEnabled = false
+        view.backgroundColor = .clear; view.textColor = .label
+        view.textContainerInset = .zero; view.textContainer.lineFragmentPadding = 0
+        view.dataDetectorTypes = []; view.autocorrectionType = .no; view.spellCheckingType = .no
+        view.smartDashesType = .no; view.smartQuotesType = .no
+        view.adjustsFontForContentSizeCategory = true
+        view.linkTextAttributes = [:]
+        if #available(iOS 18, *) { view.writingToolsBehavior = .none }
+        return view
+    }
+
+    static func recycle(_ view: MarkdownTextView) {
+        view.prepareForPoolReuse()
+        guard views.count < limit else { return }
+        views.append(view)
+    }
+}
+
 struct ConversationText: UIViewRepresentable {
     @Environment(\.replyCitation) private var replyCitation
     @Environment(\.codeSideTextSelection) private var sideSelection
@@ -141,23 +189,33 @@ struct ConversationText: UIViewRepresentable {
     var cachesSize = true
     func makeCoordinator() -> Coordinator { Coordinator() }
     func makeUIView(context: Context) -> MarkdownTextView {
-        let view = MarkdownTextView(usingTextLayoutManager: true)
-        view.isEditable = false; view.isSelectable = true; view.isScrollEnabled = false
-        view.textDragInteraction?.isEnabled = false
-        view.backgroundColor = .clear; view.textColor = .label
-        view.textContainerInset = .zero; view.textContainer.lineFragmentPadding = 0
-        view.dataDetectorTypes = []; view.autocorrectionType = .no; view.spellCheckingType = .no
-        view.smartDashesType = .no; view.smartQuotesType = .no
-        view.adjustsFontForContentSizeCategory = true
-        view.linkTextAttributes = [:]
+        let view = MarkdownTextViewPool.acquire()
         view.delegate = context.coordinator
-        if #available(iOS 18, *) { view.writingToolsBehavior = .none }
         return view
+    }
+    static func dismantleUIView(_ uiView: MarkdownTextView, coordinator: Coordinator) {
+        coordinator.measured = nil
+        coordinator.shown = nil
+        coordinator.shownRich = nil
+        coordinator.links = []
+        coordinator.onLink = nil
+        coordinator.citation = nil
+        coordinator.sideSelection = nil
+        MarkdownTextViewPool.recycle(uiView)
     }
     func updateUIView(_ view: MarkdownTextView, context: Context) {
         let coordinator = context.coordinator, trait = context.environment.sizeCategory
         coordinator.links = links; coordinator.onLink = onLink; coordinator.citation = replyCitation; coordinator.sideSelection = sideSelection
-        if !wraps { view.textContainer.lineBreakMode = .byClipping; view.textContainer.widthTracksTextView = false; view.textContainer.size.width = .greatestFiniteMagnitude }
+        if !wraps {
+            if view.textContainer.widthTracksTextView || view.textContainer.lineBreakMode != .byClipping {
+                view.textContainer.lineBreakMode = .byClipping
+                view.textContainer.widthTracksTextView = false
+                view.textContainer.size.width = .greatestFiniteMagnitude
+            }
+        } else if !view.textContainer.widthTracksTextView || view.textContainer.lineBreakMode != .byWordWrapping {
+            view.textContainer.lineBreakMode = .byWordWrapping
+            view.textContainer.widthTracksTextView = true
+        }
         if let rich {
             let sameRich = coordinator.shownRich.map { $0 === rich || $0.isEqual(to: rich) } ?? false
             guard !sameRich || coordinator.category != trait else { return }

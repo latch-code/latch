@@ -27,13 +27,15 @@ import UIKit
     var windowRead: ContinuousClock.Instant?
     /** Timestamp of the last published body frame so leading updates render in 0ms while bursts coalesce smoothly. */
     var lastPublishedAt: ContinuousClock.Instant?
+    /** Unapplied body offers waiting inside `queueBody` so cellular bursts flush well before `NativeBodyState.pendingLimit` (8). */
+    var unappliedOffers = 0
     init(id: UUID, workspace: NativeWorkspace, reading: NativeBodyReading, host: UUID, selection: UUID, content: UUID, session: String, lease: BodyLease) {
         self.id = id; self.workspace = workspace; self.reading = reading; self.host = host
         self.selection = selection; self.content = content; self.session = session; self.lease = lease
     }
     func cancelPending() {
         pendingGeneration = UUID()
-        publication?.cancel(); publication = nil; update = nil
+        publication?.cancel(); publication = nil; update = nil; unappliedOffers = 0
         metadata?.cancel(); metadata = nil; notice = nil
         repairRead?.cancel(); repairRead = nil
     }
@@ -290,6 +292,7 @@ private struct HeldNavigationRoute {
     @Published var snapshot = NativeJSON.null {
         didSet {
             snapshotVersion &+= 1
+            pendingSnapshotProjection = nil
             shelfCache = nil
             inboxDerivedCache = nil
             boardSnapshotCache = nil
@@ -1651,6 +1654,38 @@ private struct HeldNavigationRoute {
         try await context.workspace.applied(receipt)
         return bodyIsCurrent(context)
     }
+    private var lastVolatileSummaryProjectionAt: ContinuousClock.Instant?
+    private var pendingSnapshotProjection: NativeJSON?
+
+    /** Flushes any deferred timestamp-only summary projection when leaving the open session. */
+    func flushDeferredSummaryProjectionIfNeeded() {
+        if let deferred = pendingSnapshotProjection {
+            pendingSnapshotProjection = nil
+            lastVolatileSummaryProjectionAt = nil
+            snapshot = deferred
+        }
+    }
+
+    /** True when two summaries for the same task differ only in running heartbeat timestamps (`updatedAt`, `live.lastEventAt`, `live.lastOutputAt`). */
+    private static func isVolatileTimestampOnlySummaryChange(from before: NativeJSON, to after: NativeJSON) -> Bool {
+        guard case let .object(a) = before, case let .object(b) = after,
+              a["status"]?.string == "running", b["status"]?.string == "running" else { return false }
+        for (key, lhs) in a where key != "updatedAt" && key != "live" {
+            if b[key] != lhs { return false }
+        }
+        for key in b.keys where key != "updatedAt" && key != "live" && a[key] == nil { return false }
+        guard case let .object(la) = a["live"], case let .object(lb) = b["live"] else { return false }
+        // If an unrecognized request is present, `lastEventAt` clears `stuckOnRequest`: project immediately.
+        if (la["unrecognized"] != nil && la["unrecognized"] != .null)
+            || (lb["unrecognized"] != nil && lb["unrecognized"] != .null) { return false }
+        let volatileLive: Set<String> = ["lastEventAt", "lastOutputAt"]
+        for (key, lhs) in la where !volatileLive.contains(key) {
+            if lb[key] != lhs { return false }
+        }
+        for key in lb.keys where !volatileLive.contains(key) && la[key] == nil { return false }
+        return true
+    }
+
     /** What an accepted body publication changes: the detail, the list row it projects, attention and the Host's clock. */
     private func showPublishedDetail(_ detail: NativeJSON, session: String) {
         // Pure streaming text/reasoning delta: update only the leaf `@Observable` overlay so the full
@@ -1673,8 +1708,23 @@ private struct HeldNavigationRoute {
         self.detail = detail
         cacheSessionBody(detail, for: session)
         // A publication that leaves the row as it was keeps the list's shelves and does not redraw it.
+        // During rapid 40ms tool/step updates, throttle volatile-timestamp-only list projections so global `snapshot`
+        // caches and parent navigation views do not invalidate 25 times/second.
         if let projected = PhoneSessions.projectedCurrentSummary(snapshot: snapshot, detail: detail, sessionId: session, cached: false) {
-            snapshot = projected
+            let existing = snapshot["tasks"].array.first { $0["id"].string == session } ?? .null
+            let nextSummary = detail["summary"]
+            let now = ContinuousClock.now
+            if Self.isVolatileTimestampOnlySummaryChange(from: existing, to: nextSummary),
+               let last = lastVolatileSummaryProjectionAt,
+               last.duration(to: now) < .seconds(10) {
+                pendingSnapshotProjection = projected
+            } else {
+                pendingSnapshotProjection = nil
+                lastVolatileSummaryProjectionAt = now
+                snapshot = projected
+            }
+        } else {
+            pendingSnapshotProjection = nil
         }
         updateQuestionAttention()
         if let time = PhoneTime.parse(detail["sync"]["hostTime"]) { hostClockOffset = time.timeIntervalSinceNow }
@@ -1844,13 +1894,16 @@ private struct HeldNavigationRoute {
     private func queueBody(_ update: NativeBodyUpdate, context: PhoneBodyRead) {
         guard bodyIsCurrent(context) else { return }
         context.update = update
+        context.unappliedOffers += 1
         guard context.publication == nil else { return }
         let pending = context.pendingGeneration
         context.publication = Task {
             defer { if context.pendingGeneration == pending { context.publication = nil } }
             do {
                 while context.update != nil {
-                    if let last = context.lastPublishedAt {
+                    // Flush immediately if 4+ offers arrived in a single network burst so `NativeBodyState.offers`
+                    // (`pendingLimit == 8`) never overflows during cellular packet coalescing.
+                    if context.unappliedOffers < 4, let last = context.lastPublishedAt {
                         let wait = Duration.milliseconds(24) - last.duration(to: .now)
                         if wait > .zero {
                             try await Task.sleep(for: wait)
@@ -1858,6 +1911,7 @@ private struct HeldNavigationRoute {
                     }
                     guard !Task.isCancelled, bodyIsCurrent(context), let update = context.update else { return }
                     context.update = nil
+                    context.unappliedOffers = 0
                     context.lastPublishedAt = .now
                     _ = try await publishBody(update, context: context)
                 }
@@ -2752,6 +2806,8 @@ private struct HeldNavigationRoute {
         cancelPreview()
         submittingPromptId = nil
         startingSessionPreview = nil
+        pendingSnapshotProjection = nil
+        lastVolatileSummaryProjectionAt = nil
         detail = .null; detailFailed = nil; pending = []; pendingLoadedLease = nil; usageWarmupLease = nil; contentGeneration = UUID(); PreviewFiles.clear(); clearAttachments(); clearSessionBodyCaches(); windowCache.clear(); MarkdownCache.clear(); MarkdownStyle.clearCache()
         // Reading positions are offsets by session, not content: they stay for this computer, so a session reopens where it was read.
         contentSearch = PhoneContentSearch(); forkDraft = nil; draftInserts = [:]; editPaths = [:]
