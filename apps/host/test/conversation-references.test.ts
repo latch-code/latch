@@ -3,12 +3,14 @@ import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
-import { setKnownSecrets } from '@latch-code/core/node-kit'
+import * as files from '@latch-code/core/node-kit'
 import { codeContextQuote, type CustomAgent, type Message, type TaskDetail } from '@latch-code/protocol'
 import { selectConversationText, type ModelProvider } from '@latch-code/sdk'
 import { ConversationReferences, privateReferenceSource, REFERENCE_TOOL, referenceMarker } from '../src/conversation-references.ts'
 import { classifyStandardCall } from '../src/risk.ts'
 import { startTestHost } from './helpers/host.ts'
+
+const { setKnownSecrets } = files
 
 describe('explicit on-demand conversation references', () => {
   it('keeps source privacy from the personal or agent identity, even without a separate private flag', () => {
@@ -225,6 +227,50 @@ describe('explicit on-demand conversation references', () => {
       expect(await indexed()).toEqual([])
     } finally {
       setKnownSecrets(redaction, [])
+      await store.close()
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('syncs all index batches once before publication, retries a failed sync and verifies shared blocks', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'latch-ref-sync-'))
+    const folder = join(dir, 'handoffs')
+    const store = await ConversationReferences.open(dir)
+    const actor = { deviceId: 'reader', dataScope: 'all', listener: 'unix' } as const
+    const messages: Message[] = Array.from({ length: 1025 }, (_, i) => ({ role: 'user', id: 'm-' + i, text: 'notes ' + i }))
+    const grant = (requestId: string) => store.add(actor, 'dest', 'source', requestId, messages, () => {}, false, 'all-settled')
+    const writes = vi.spyOn(files, 'writeFileAtomic')
+    const sync = vi.spyOn(files, 'syncDirectory').mockRejectedValueOnce(new Error('Directory sync failed'))
+    try {
+      const requestId = randomUUID()
+      await expect(grant(requestId)).rejects.toThrow('Directory sync failed')
+      expect(store.has('dest')).toBe(false)
+      expect(await readdir(folder)).toEqual(['conversation-references.json'])
+      expect(writes).toHaveBeenCalledTimes(9)
+      expect(writes.mock.calls.every(([, , options]) => options?.syncParent === false)).toBe(true)
+
+      sync.mockClear()
+      const reference = await grant(requestId)
+      expect(sync).toHaveBeenCalledExactlyOnceWith(folder)
+      expect(await grant(requestId)).toBe(reference)
+      writes.mockClear()
+      await grant(randomUUID())
+      expect(writes).toHaveBeenCalledTimes(1)
+      expect(writes.mock.calls[0]![0]).toBe(join(folder, 'conversation-references.json'))
+      expect(sync).toHaveBeenCalledTimes(1)
+
+      const path = join(
+        folder,
+        (await readdir(folder)).find(name => name.startsWith('conversation-ref-'))!,
+      )
+      const original = await readFile(path)
+      await writeFile(path, Buffer.alloc(original.length))
+      await grant(randomUUID())
+      expect(await readFile(path)).toEqual(original)
+      expect(sync).toHaveBeenCalledTimes(2)
+    } finally {
+      sync.mockRestore()
+      writes.mockRestore()
       await store.close()
       await rm(dir, { recursive: true, force: true })
     }

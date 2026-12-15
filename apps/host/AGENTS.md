@@ -11,14 +11,14 @@
 
 不变量：
 - [账号目录](../../docs/HARNESSES.md#同一个-harness-的多个账号)仅 Host 可见，本机确认，解绑仍私有。
-- 请求来源只信 `ListenerContext`。
+- 来源只信 `ListenerContext`。
 - 接入按存储和 ID 串行，重建后原会话只读。
 - 授权与执行先审计，失败即拒绝；撤销、拒绝、取消、删除与收紧照常（永久删 Agent 家除外），响应带 `x-latch-audit: failed`。审计 detail 只含 ID、哈希、枚举、布尔、计数。
 - 拒绝附言在审计前后复核 `run` 与私有权限。
 - 出站经注入的 `fetch`，限预置、已确认或固定地址（插件 SSH 除外）。密钥绑源及路径，更新前与锁内复核；公网搜索、读页与重定向拒含凭据。撤权、换机均丢弃在途结果。
 - Standard 经 `classifyStandardCall` 分级；`requiresApproval` 不降级，未列工具默认 R2，插件工具仅经 `pluginToolTrust` 放宽并标外部（`test/risk.test.ts`）。
 - 插件目录只用 `@latch-code/sdk`、`@latch-code/protocol`、本目录与种类目录下的共用文件，不导入 Host 或其他插件目录；只有 `standard` 用 `@latch-code/core`（`.oxlintrc.json`）。
-- 引用绑 ID 与内容，工具输出须勾选；旧端限 128，逐批核权。
+- 引用绑 ID/内容，输出勾选，旧端 128。逐批核权，合并目录同步。
 - 数据面板调用与返回前复核读权。
 - `latchCodeRoot()` 固定；启动目录自动避开它，显式可选，写入仍 R2。
 - 变更分域串行；项目用读写锁，撤权并行。会话冻结目录，摘要复核成员与权限。

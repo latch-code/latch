@@ -272,6 +272,8 @@ export class ConversationReferences {
     }
     if (block.length) batch.push(block)
     if (batch.length) await flush()
+    // Make all block renames durable before the journal can publish this manifest.
+    await this.index.sync()
     return { manifest: { count, blocks } }
   }
 
