@@ -551,7 +551,8 @@ function MarkdownFile({
           else setRetry({ key, ...(at ? { at } : {}) })
         }}
         {...(retry?.key === key && retry.at ? { startAt: retry.at } : {})}
-        {...(files.onOpenFile && shown.kind === 'image' ? { openInFiles: () => files.onOpenFile?.(path) } : {})}
+        {...(resolve ? { refresh: signal => resolve(path, signal, { force: true }) } : {})}
+        {...(files.onOpenFile ? { openInFiles: () => files.onOpenFile?.(path) } : {})}
       />
     )
     if (image || shown.kind === 'image') return media

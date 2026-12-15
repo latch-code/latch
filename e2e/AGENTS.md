@@ -23,7 +23,7 @@ Vitest 驱动浏览器、Electron 与原生。隔离剪贴板，临时 Host。
 
 `native-swift-relay.e2e.ts` 用真实双Go与Swift检查单流、旧能力兼容、首块前后取消与App换代，及移除手机后控制连接仍在；每块复核权限
 
-`stream-delta` 验增量修复，`streaming-render` 验折叠定位，`open-history` 验重读。
+`stream-delta` 验增量修复，`streaming-render` 验折叠定位，`open-history` 验重读，`screenshot-group` 验图组。
 
 `helper-home.e2e.ts`：假 ACP，家/默认项/人工任务，三宽深浅、权限失败与平板定时片；跨断点同表单/焦点/未知请求。
 
@@ -34,7 +34,7 @@ node 环境；Host、protocol、sdk、testkit、relay、link-client、link-wire�
 
 不变量：
 
-- 在仓库根运行 `pnpm test:e2e` 或 `pnpm exec vitest run --config e2e/vitest.config.ts e2e/<name>.e2e.ts`，路径按工作目录解析。
+- 根目录跑 `pnpm test:e2e` 或 `pnpm exec vitest run --config e2e/vitest.config.ts e2e/<name>.e2e.ts`。
 - `desktop-device.e2e.ts` 真实用例只操作本次新建的 `latch-` 模拟器。
 - 页面来自 `dist/web`（或 `LATCH_E2E_UI_DIR`），改客户端后先 `pnpm build`。浏览器用 `pnpm --filter @latch-code/e2e exec playwright install chromium` 安装的 Chromium，或 `LATCH_BROWSER_PATH` 指定的 Chrome。
 - Playwright 从自己的安装位置解析 `electron`，只能找到根 `node_modules` 中的那一份，所以根 `package.json` 保留 `electron`。

@@ -17,7 +17,7 @@
 
 - `src/core/` 仅导入本目录、`react`、`@latch-code/protocol`，禁布局组件。
 - 按段收起，留插话，异常单列保留展开。失败命令单行。执行才动。滚动限 `useReadingPosition`，锚 `data-message-id`。刻度独滚，与待办用 `reveal`。换 Harness 分段读历史，撤权即清。
-- 预览只凭授权句柄，项目预览不伪造会话；文件树懒加载。不透明框与可信插件分开：`src/preview/AGENTS.md`。
+- 预览限授权句柄，媒体原地看，项目不借会话。树懒加载。不透明框与可信插件分开。`src/preview/AGENTS.md`。
 - 插件面板随会话清理，可信代码无隔离，`compose` 只追加草稿。创造草稿独立于目录，重试保留模式。
 - 市场随插件启停，iOS 不挂载；查源暂存只给本机完整管理设备；安装审阅绑已装与待装两版，成功留原窗，未知写绑 Host、设备。
 - `securityCopy.ts` 安全错误按码写，拒收才报未发。

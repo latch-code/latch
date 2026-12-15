@@ -553,6 +553,10 @@ testkit 另导出：`FAKE_ACP_AGENT`、`FAKE_CODEX_APP_SERVER`、`FAKE_PI_AGENT`
 
 ## 浏览器 e2e
 
+`screenshot-group.e2e.ts` 用临时桌面提供方依次交回九张截图，检查首屏按需加载、原地翻图、关闭后焦点和阅读位置、折叠与单步记录。`attachment-tiles.e2e.ts`、`reply-media.e2e.ts`、`file-preview.e2e.ts`、`file-outputs.e2e.ts` 与 `generated-outputs.e2e.ts` 覆盖附件、回复及产物的原地预览、播放进度和文件窗格入口。
+
+`desktop-attachments.e2e.ts` 在隔离的 Electron 窗口中分别播放本地草稿与已发送的音频，检查放大图片和主动打开文件。
+
 `harness-quota.e2e.ts` 用假 Codex 检查额度倒计时与重置卡到期时间分开显示、只读权限、确认与取消焦点，以及重置后用量同为零但重置时间不同的窗口。
 
 `my-agents.e2e.ts` 检查窄侧栏长名、状态与菜单对齐，切换聊天、代码会话和协作时「团队编制」可达、名单位置稳定、草稿保留，以及平板的英文入口。另分别检查鼠标选中和键盘聚焦的快捷入口。个人主页的「代码会话」用 `personal-agent-upgrade.e2e.ts` 覆盖工作树目标、派发草稿、交回证据、跨设备追问、原地审批与撤权。该用例也用多轮派发检查侧栏前几项、折叠、待处理提醒、搜索和回跳；`agent-session-list.test.ts` 覆盖分批渲染和会话再次被使用的情形，`agent-workbench.test.ts` 验证多位 Agent 复用快照索引、追问后归属与批量审批范围。「协作」用 `helper-chat.e2e.ts` 核对人工与主动联系、保留草稿、原回复定位和返回焦点，用 `team-auto.e2e.ts` 核对成员等待前置任务、从原对话和总览进入审批、交回和焦点恢复。`batch-approval.test.ts` 检查审阅时新到、变更及提交中撤权的请求。派发归属与追问去重见 `handoffs.test.ts` 和 `agent-workbench.test.ts`，缓存 MCP 清单后的直接输入、排队及 Code 引用见 `agent-consultations.test.ts`。

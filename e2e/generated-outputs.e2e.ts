@@ -184,6 +184,18 @@ it('separates gitignored outputs from code changes, opens the Generated panel fr
       await panel.locator('.outputs-card-media img').first().waitFor()
       await settleShell(page)
       await page.screenshot({ path: `${OUT}/panel-grid-1440-light.png`, animations: 'disabled' })
+      const thumbnail = panel
+        .locator('.outputs-card-open')
+        .filter({ has: page.locator('img') })
+        .first()
+      await thumbnail.click()
+      const large = page.locator('dialog.picture-viewer')
+      await expect
+        .poll(() => large.locator('.picture-viewer-image').evaluate((node: HTMLImageElement) => node.naturalWidth))
+        .toBeGreaterThan(0)
+      await page.keyboard.press('Escape')
+      await large.waitFor({ state: 'detached' })
+      await expect.poll(() => thumbnail.evaluate(element => document.activeElement === element)).toBe(true)
       await panel.getByRole('button', { name: '列表视图', exact: true }).click()
 
       // Click one-click cleanup for temporary/ignored files.

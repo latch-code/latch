@@ -94,7 +94,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
     expect(await promptValue(input)).toBe('before item after')
   })
 
-  it('streams a private image above the JSON limit and opens it in the picture viewer', async context => {
+  it('plays a draft and sent recording in place and opens a private image above the JSON limit', async context => {
     let sentBytes = 0
     const plugin: HarnessPlugin = {
       id: 'electron-attachment',
@@ -118,7 +118,21 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
     }
     const { page, composer } = await openDesktop(context, plugin)
     const image = Buffer.concat([await page.screenshot({ animations: 'disabled' }), Buffer.alloc(2 * 1024 * 1024)])
-    await composer.getByLabel('选择附件').setInputFiles({ name: 'large.png', mimeType: 'image/png', buffer: image })
+    // A second of silence in an 8 kHz mono WAV. Exercise both a local blob and the desktop's private content protocol.
+    const header = Buffer.from('52494646a43e000057415645666d74201000000001000100401f0000803e00000200100064617461803e0000', 'hex')
+    await composer.getByLabel('选择附件').setInputFiles([
+      { name: 'large.png', mimeType: 'image/png', buffer: image },
+      { name: 'silent.wav', mimeType: 'audio/wav', buffer: Buffer.concat([header, Buffer.alloc(16000)]) },
+    ])
+    const checkAudio = async () => {
+      const dialog = page.getByRole('dialog', { name: 'silent.wav', exact: true })
+      await expect.poll(() => dialog.locator('audio').evaluate((el: HTMLAudioElement) => el.duration)).toBe(1)
+      expect(await page.getByRole('region', { name: '文件预览', exact: true }).count()).toBe(0)
+      await page.keyboard.press('Escape')
+      await dialog.waitFor({ state: 'detached' })
+    }
+    await composer.getByRole('button', { name: 'silent.wav', exact: true }).click()
+    await checkAudio()
     await expect.poll(() => composer.getByRole('button', { name: 'large.png', exact: true }).isEnabled(), { timeout: 15000 }).toBe(true)
     await expect
       .poll(() => composer.locator('.attachment-draft img').evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0))
@@ -126,6 +140,11 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
     await composer.getByRole('button', { name: '发送', exact: true }).click()
     await page.getByText('桌面附件已收到', { exact: true }).waitFor()
     expect(sentBytes).toBe(image.length)
+    await page
+      .locator('.message-user')
+      .getByRole('button', { name: /^silent\.wav /u })
+      .click()
+    await checkAudio()
     const sent = page.locator('.message-user').getByRole('button', { name: /^large\.png/u })
     await expect.poll(() => sent.locator('img').evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0)).toBe(true)
     await sent.click()

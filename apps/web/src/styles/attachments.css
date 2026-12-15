@@ -482,3 +482,73 @@ button.attachment-tile-face:disabled {
   gap: var(--sp-4);
   margin-inline-start: var(--sp-4);
 }
+
+/* Pictures from one operation keep a single line even as the agent adds more. */
+.attachment-strip {
+  position: relative;
+  min-width: 0;
+  max-width: 100%;
+}
+.message-attachments[data-strip] {
+  flex-wrap: nowrap;
+  justify-content: flex-start;
+  overflow-x: auto;
+  scrollbar-width: none;
+  overscroll-behavior-x: contain;
+  scroll-padding-inline: var(--sp-16);
+  mask-image: linear-gradient(to right, transparent, #000 var(--fade-left, 0px), #000 calc(100% - var(--fade-right, 0px)), transparent);
+}
+.attachment-strip[data-before] {
+  --fade-left: var(--sp-24);
+}
+.attachment-strip[data-after] {
+  --fade-right: var(--sp-24);
+}
+.message-attachments[data-strip] .message-attachment {
+  flex: none;
+}
+.message-attachments[data-strip] .attachment-tile-face:focus-visible {
+  outline-offset: -3px;
+}
+.message-attachments[data-strip][data-output] .message-attachment[data-type='image'] {
+  width: clamp(140px, 19vw, 192px);
+}
+.message-attachments[data-strip][data-output] .message-attachment[data-type='image'] .attachment-tile-face {
+  aspect-ratio: 8 / 5;
+}
+.message-attachments[data-strip][data-output] img {
+  object-fit: contain;
+}
+.attachment-strip > .ui-icon-button {
+  position: absolute;
+  top: 50%;
+  translate: 0 -50%;
+  border-radius: var(--r-full);
+  color: var(--ink);
+  background: var(--pop);
+  box-shadow: var(--sh-thumb);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--m-micro) var(--e-micro);
+}
+.attachment-strip-back {
+  left: var(--sp-8);
+}
+.attachment-strip-forward {
+  right: var(--sp-8);
+}
+.attachment-strip > .ui-icon-button:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+@media (hover: hover) {
+  .attachment-strip:hover > .ui-icon-button {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-motion='reduce']) .message-attachments[data-strip] {
+    scroll-behavior: smooth;
+  }
+}

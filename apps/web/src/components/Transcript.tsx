@@ -25,6 +25,7 @@ import {
   appendLiveReasoning,
   capRows,
   deliveryWords,
+  gatheredWork,
   planStepActivity,
   reasoningSections,
   isBlocked,
@@ -85,7 +86,7 @@ import {
   type Speaker,
 } from './MessageRow.tsx'
 import { MESSAGE_COPY } from './messageRow.copy.ts'
-import { ToolCard } from './ToolCard.tsx'
+import { ScreenshotGroup, ToolCard } from './ToolCard.tsx'
 import { GeneratedImage } from './GeneratedImage.tsx'
 import { KindGlyph } from '../conversation/KindGlyph.tsx'
 import { SubagentApprovals, SubagentGroup, SubagentInspect, SubagentRow, SubagentStop } from './SubagentRow.tsx'
@@ -368,19 +369,6 @@ const StepsRow = memo(function StepsRow({ items, context, view, onDisclosure, cl
   )
 }, sameStepsProps)
 
-/** Work items in order, with subagents a turn started one after another gathered into one block. */
-function gathered(items: WorkItem[]): Array<WorkItem | { kind: 'team'; messages: Message[] }> {
-  const rows: Array<WorkItem | { kind: 'team'; messages: Message[] }> = []
-  for (const item of items) {
-    const last = rows.at(-1)
-    if (item.kind !== 'tool' || !item.message.subagent) rows.push(item)
-    else if (last?.kind === 'team') last.messages.push(item.message)
-    else rows.push({ kind: 'team', messages: [item.message] })
-  }
-  // One alone is a row like any other: a block of one says nothing more than its row.
-  return rows.map(row => (row.kind === 'team' && row.messages.length === 1 ? { kind: 'tool' as const, message: row.messages[0]! } : row))
-}
-
 function WorkRow({
   item,
   context,
@@ -496,9 +484,11 @@ const WorkBlockView = memo(function WorkBlockView({ block, context, clock, clock
         onBlur={event => {
           if (!event.currentTarget.contains(event.relatedTarget)) setFocusedId(undefined)
         }}>
-        {gathered(block.items).map(item => {
+        {gatheredWork(block.items, context.approvals).map(item => {
           if (item.kind === 'team')
             return <SubagentGroup key={`team:${item.messages[0]!.id}`} messages={item.messages} frozen={context.frozen} />
+          if (item.kind === 'screenshots')
+            return <ScreenshotGroup key={`screenshots:${item.messages[0]!.id}`} messages={item.messages} frozen={context.frozen} />
           if (item.kind === 'steps') {
             const view = sections.views.get(sectionHead(item))!
             const ownsClock = item.items[0] === clockStep

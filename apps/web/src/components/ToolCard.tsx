@@ -1,8 +1,9 @@
-import { Fragment, memo, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { Camera, CircleDashed, FolderOpen, RotateCcw, TimerOff } from 'lucide-react'
+import { Fragment, memo, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Camera, CircleDashed, FolderOpen, Images, RotateCcw, TimerOff } from 'lucide-react'
 import {
   sideQuestionToolOutput,
   type Approval,
+  type AttachmentRef,
   type FileDiff,
   type Message,
   type ToolDecision,
@@ -108,6 +109,10 @@ const COPY = defineCopy(
     interrupted: '已中断',
     screenshotTitle: '截图会发给模型服务',
     screenshotInfo: 'Agent 的截图作为工具结果交给模型服务；页面上的个人信息不会自动打码。',
+    browserShots: (count: number) => `浏览器截图 · ${formatNumber(count)} 张`,
+    deviceShots: (count: number) => `模拟器截图 · ${formatNumber(count)} 张`,
+    showSteps: '查看步骤',
+    hideSteps: '收起步骤',
     retry: '重试',
     fullDiff: '查看完整改动',
   },
@@ -140,6 +145,10 @@ const COPY = defineCopy(
     screenshotTitle: 'Screenshots go to the model service',
     screenshotInfo:
       'Agent screenshots go to the model service as tool results. Personal information on the screen isn’t redacted automatically.',
+    browserShots: (count: number) => plural(count, { one: '{n} browser screenshot', other: '{n} browser screenshots' }),
+    deviceShots: (count: number) => plural(count, { one: '{n} simulator screenshot', other: '{n} simulator screenshots' }),
+    showSteps: 'Show steps',
+    hideSteps: 'Hide steps',
     retry: 'Retry',
     fullDiff: 'View full diff',
   },
@@ -600,6 +609,7 @@ export const ToolCard = memo(
     onRetry,
     frozen = false,
     inline = false,
+    imagesGrouped = false,
   }: {
     message: Message | null
     approval?: Approval
@@ -609,6 +619,8 @@ export const ToolCard = memo(
     frozen?: boolean
     /** A step of a subagent: a command stays a row there, under its name, and is not a block of its own. */
     inline?: boolean
+    /** The pictures and their disclosure are already shown once above these calls. */
+    imagesGrouped?: boolean
   }) {
     useLocale()
     const bodyId = useId()
@@ -863,15 +875,7 @@ export const ToolCard = memo(
               </pre>
             )}
             {tail && question && <CodeSideTextQuestion kind="tool" {...question} source={tailRef} answers={false} />}
-            {/* A tool's pictures (the browser's screenshots): opened as attachments are, on any device that may read the session. */}
-            {message?.attachments?.length ? (
-              <div className="tool-images">
-                <MessageAttachments attachments={message.attachments} output />
-                <Hint className="tool-images-note" lead={<Icon icon={Camera} size={12} />} label={COPY.screenshotTitle}>
-                  {COPY.screenshotInfo}
-                </Hint>
-              </div>
-            ) : null}
+            {!imagesGrouped && message?.attachments?.length ? <ToolImages attachments={message.attachments} /> : null}
             {block && (
               <p className="tool-block-line">
                 <VisibleText text={blockedLine(block)} />
@@ -943,6 +947,7 @@ export const ToolCard = memo(
     && a.onRetry === b.onRetry
     && a.frozen === b.frozen
     && a.inline === b.inline
+    && a.imagesGrouped === b.imagesGrouped
     && (a.message === b.message
       || (a.message !== null
         && b.message !== null
@@ -957,3 +962,64 @@ export const ToolCard = memo(
         && a.message.attachments === b.message.attachments
         && sameTool(a.message.tool, b.message.tool))),
 )
+
+function ToolImages({ attachments, children }: { attachments: AttachmentRef[]; children?: ReactNode }) {
+  return (
+    <div className="tool-images">
+      <MessageAttachments attachments={attachments} output />
+      <Hint className="tool-images-note" lead={<Icon icon={Camera} size={12} />} label={COPY.screenshotTitle}>
+        {COPY.screenshotInfo}
+      </Hint>
+      {children}
+    </div>
+  )
+}
+
+/** Show the pictures first. Find and message jumps still reach the original tool rows through both disclosures. */
+export function ScreenshotGroup({ messages, frozen }: { messages: Message[]; frozen: boolean }) {
+  useLocale()
+  const galleryId = useId()
+  const detailsId = useId()
+  const [open, setOpen] = useState(true)
+  const [details, setDetails] = useState(false)
+  const pictures = messages.flatMap(message => message.attachments ?? [])
+  const title = messages[0]!.toolName === 'device_screenshot' ? COPY.deviceShots(pictures.length) : COPY.browserShots(pictures.length)
+  return (
+    <div className="reads-row screenshot-group">
+      <button
+        type="button"
+        className="process-row screenshot-toggle"
+        aria-expanded={open}
+        aria-controls={galleryId}
+        onClick={() => setOpen(!open)}>
+        <span className="kind-glyph" aria-hidden="true">
+          <Icon icon={Images} size={14} />
+        </span>
+        <span className="process-label">
+          <span className="process-object">{title}</span>
+        </span>
+        <ChevronRightGlyph className="process-chevron" size={12} nonScalingStroke strokeWidth={ICON_STROKE[12]} aria-hidden="true" />
+      </button>
+      <Collapse id={galleryId} open={open} onReveal={() => setOpen(true)}>
+        <ToolImages attachments={pictures}>
+          <Button
+            className="screenshot-details-toggle"
+            variant="ghost"
+            size="xs"
+            aria-expanded={details}
+            aria-controls={detailsId}
+            onClick={() => setDetails(!details)}>
+            {details ? COPY.hideSteps : COPY.showSteps}
+          </Button>
+        </ToolImages>
+        <Collapse id={detailsId} open={details} onReveal={() => setDetails(true)}>
+          <div className="reads-rows">
+            {messages.map(message => (
+              <ToolCard key={message.id} message={message} frozen={frozen} imagesGrouped />
+            ))}
+          </div>
+        </Collapse>
+      </Collapse>
+    </div>
+  )
+}

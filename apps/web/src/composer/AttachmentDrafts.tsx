@@ -20,6 +20,7 @@ import {
 import { deliveryHint, draftSize, type AttachmentDraftController, type DraftAttachment } from '../hooks/useAttachments.ts'
 import { AttachmentTile, draftDocumentKind, extOf, isMarkdownFile, tileType } from '../components/AttachmentTile.tsx'
 import { FileSession } from '../components/FileChip.tsx'
+import { MediaPreview } from '../components/MediaPreview.tsx'
 import { MessageAttachment } from '../components/MessageAttachments.tsx'
 import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
 import { PictureGroup, usePictureViewer } from '../components/PictureViewer.tsx'
@@ -270,7 +271,6 @@ function DraftPreview({
       : undefined
   const markdown = !pasted && !media && !docKind && isMarkdownFile({ name: item.file.name, mime })
 
-  const [url, setUrl] = useState('')
   const [text, setText] = useState<string | undefined>(item.pastedText)
   const [readFailed, setReadFailed] = useState(false)
   const [sourceMode, setSourceMode] = useState(false)
@@ -280,16 +280,6 @@ function DraftPreview({
   useEffect(() => {
     setSourceMode(false)
   }, [item.key])
-
-  useEffect(() => {
-    if (!media) {
-      setUrl('')
-      return
-    }
-    const value = URL.createObjectURL(item.file)
-    setUrl(value)
-    return () => URL.revokeObjectURL(value)
-  }, [item.file, media])
 
   useEffect(() => {
     if (item.pastedText !== undefined) {
@@ -366,6 +356,11 @@ function DraftPreview({
   const sourceToggle =
     viewer.source ?? (markdown && !sensitive ? { showing: sourceMode, onToggle: () => setSourceMode(value => !value) } : null)
 
+  if (media) {
+    const url = acquireDraftFilePreview(item.file)
+    return url ? <MediaPreview media={{ kind: type, url }} name={label} onClose={onClose} /> : null
+  }
+
   return (
     <Modal label={label} variant="dialog" onClose={onClose} className="picture-viewer attachment-preview">
       <div
@@ -374,90 +369,69 @@ function DraftPreview({
         onKeyDown={event => {
           if (event.key === 'Escape') event.stopPropagation()
         }}>
-        {media ? (
+        <div
+          className="picture-viewer-stage attachment-preview-stage"
+          data-sheet=""
+          onPointerDown={onStagePointerDown}
+          onClick={onStageClick}>
           <div
-            className="picture-viewer-stage attachment-preview-stage"
-            data-media={type}
-            tabIndex={-1}
-            data-autofocus=""
-            onPointerDown={onStagePointerDown}
-            onClick={onStageClick}>
-            {url && type === 'video' ? (
-              <video className="attachment-preview-video-player" src={url} controls playsInline autoPlay />
-            ) : url ? (
-              <audio className="attachment-preview-audio-player" src={url} controls autoPlay />
-            ) : null}
-          </div>
-        ) : (
-          <div
-            className="picture-viewer-stage attachment-preview-stage"
-            data-sheet=""
-            onPointerDown={onStagePointerDown}
-            onClick={onStageClick}>
-            <div
-              className="attachment-preview-sheet"
-              data-document={docFile ? '' : undefined}
-              data-pasted={pasted ? '' : undefined}
-              {...(pasted ? {} : { tabIndex: -1, 'data-autofocus': '' })}>
-              {pasted ? (
-                <>
-                  <div className="attachment-preview-body">
-                    <TextAreaField
-                      label={COPY.pastedText}
-                      value={text ?? ''}
-                      maxLength={PREVIEW_TEXT_BYTES}
-                      onChange={event => setText(event.target.value)}
-                    />
-                  </div>
-                  <footer className="ui-modal-footer attachment-preview-footer">
-                    <Button disabled={locked} onClick={() => onRestore(text ?? '')}>
-                      {COPY.restoreText}
-                    </Button>
-                    <Button disabled={locked} variant="primary" onClick={() => onReplace(text ?? '')}>
-                      {COPY.save}
-                    </Button>
-                  </footer>
-                </>
-              ) : docFile ? (
-                <ViewerActionsProvider value={viewer.value}>
-                  <DocumentPreview
-                    file={docFile}
-                    versionKey={item.key}
-                    read={readLocal}
-                    renderFrame={input => <FileSandbox {...input} />}
-                  />
-                </ViewerActionsProvider>
-              ) : (
+            className="attachment-preview-sheet"
+            data-document={docFile ? '' : undefined}
+            data-pasted={pasted ? '' : undefined}
+            {...(pasted ? {} : { tabIndex: -1, 'data-autofocus': '' })}>
+            {pasted ? (
+              <>
                 <div className="attachment-preview-body">
-                  {truncated && (
-                    <p className="attachment-preview-note" role="status">
-                      {COPY.truncatedText}
-                    </p>
-                  )}
-                  {readFailed ? (
-                    <InlineNotice tone="error">{COPY.readFailed}</InlineNotice>
-                  ) : text === undefined ? (
-                    <Loading label={COPY.reading} />
-                  ) : markdown && !sensitive && !sourceMode ? (
-                    <div className="attachment-preview-markdown">
-                      <FileSession.Provider value={undefined}>
-                        <FileOpenContext.Provider value={undefined}>
-                          <MarkdownPreview text={text} path={item.file.name} renderFrame={input => <FileSandbox {...input} />} />
-                        </FileOpenContext.Provider>
-                      </FileSession.Provider>
-                    </div>
-                  ) : (
-                    <pre className="attachment-preview-code">
-                      <code>
-                        <HighlightedCode code={text} language={languageForPath(item.file.name)} enabled={!sensitive} />
-                      </code>
-                    </pre>
-                  )}
+                  <TextAreaField
+                    label={COPY.pastedText}
+                    value={text ?? ''}
+                    maxLength={PREVIEW_TEXT_BYTES}
+                    onChange={event => setText(event.target.value)}
+                  />
                 </div>
-              )}
-            </div>
+                <footer className="ui-modal-footer attachment-preview-footer">
+                  <Button disabled={locked} onClick={() => onRestore(text ?? '')}>
+                    {COPY.restoreText}
+                  </Button>
+                  <Button disabled={locked} variant="primary" onClick={() => onReplace(text ?? '')}>
+                    {COPY.save}
+                  </Button>
+                </footer>
+              </>
+            ) : docFile ? (
+              <ViewerActionsProvider value={viewer.value}>
+                <DocumentPreview file={docFile} versionKey={item.key} read={readLocal} renderFrame={input => <FileSandbox {...input} />} />
+              </ViewerActionsProvider>
+            ) : (
+              <div className="attachment-preview-body">
+                {truncated && (
+                  <p className="attachment-preview-note" role="status">
+                    {COPY.truncatedText}
+                  </p>
+                )}
+                {readFailed ? (
+                  <InlineNotice tone="error">{COPY.readFailed}</InlineNotice>
+                ) : text === undefined ? (
+                  <Loading label={COPY.reading} />
+                ) : markdown && !sensitive && !sourceMode ? (
+                  <div className="attachment-preview-markdown">
+                    <FileSession.Provider value={undefined}>
+                      <FileOpenContext.Provider value={undefined}>
+                        <MarkdownPreview text={text} path={item.file.name} renderFrame={input => <FileSandbox {...input} />} />
+                      </FileOpenContext.Provider>
+                    </FileSession.Provider>
+                  </div>
+                ) : (
+                  <pre className="attachment-preview-code">
+                    <code>
+                      <HighlightedCode code={text} language={languageForPath(item.file.name)} enabled={!sensitive} />
+                    </code>
+                  </pre>
+                )}
+              </div>
+            )}
           </div>
-        )}
+        </div>
         <div className="picture-viewer-actions">
           {sourceToggle && (
             <IconButton label={COPY.source} icon={CodeGlyph} size="md" pressed={sourceToggle.showing} onClick={sourceToggle.onToggle} />

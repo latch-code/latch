@@ -1,4 +1,4 @@
-import { useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useContext, useEffect, useLayoutEffect, useRef, useState, type MouseEventHandler, type ReactNode } from 'react'
 import { FileAudio, FileImage, FileVideo, Presentation, Sheet } from 'lucide-react'
 import type { FileChange, FileObservationReason } from '@latch-code/protocol'
 import {
@@ -27,6 +27,7 @@ import {
 import { useSeen } from '../preview/viewportGate.ts'
 import { OutputsOpenContext } from '../conversation/changesLink.ts'
 import { FileSession } from './FileChip.tsx'
+import { FileMediaContext } from './FileReferences.tsx'
 import { VisibleText } from './VisibleText.tsx'
 import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
 
@@ -103,7 +104,7 @@ const KIND_ICONS: Record<string, IconComponent> = {
   audio: FileAudio,
   video: FileVideo,
 }
-function OutputThumbnail({ file, active }: { file: FileChange; active: boolean }) {
+function OutputThumbnail({ file, active, onOpen }: { file: FileChange; active: boolean; onOpen: MouseEventHandler<HTMLButtonElement> }) {
   const session = useContext(FileSession),
     open = useContext(FileOpenContext)
   const anchor = useRef<HTMLSpanElement>(null)
@@ -156,7 +157,8 @@ function OutputThumbnail({ file, active }: { file: FileChange; active: boolean }
           variant="ghost"
           className="file-output-thumbnail"
           aria-label={COPY.previewImage(file.path)}
-          onClick={() => open({ sessionId: session.id, reference: file.path, rootId: file.root })}>
+          aria-haspopup="dialog"
+          onClick={onOpen}>
           {!loaded && <span className="file-output-thumbnail-skeleton ui-skeleton" aria-hidden="true" />}
           <img
             ref={imgRef}
@@ -238,6 +240,7 @@ export function ProducedFiles({
   const session = useContext(FileSession)
   const open = useContext(FileOpenContext)
   const openOutputs = useContext(OutputsOpenContext)
+  const preview = useContext(FileMediaContext)
   const [expanded, setExpanded] = useState(false)
   if (!files.length) return null
   const ignoredCount = files.filter(file => file.gitIgnored === true).length
@@ -278,10 +281,14 @@ export function ProducedFiles({
           {inlineFiles.map(file => {
             const Glyph = KIND_ICONS[file.kind ?? ''] ?? PageGlyph
             const name = file.path.slice(file.path.lastIndexOf('/') + 1)
+            const onOpen: MouseEventHandler<HTMLButtonElement> = event => {
+              if (session && open)
+                preview(event.currentTarget, file, () => open({ sessionId: session.id, reference: file.path, rootId: file.root }))
+            }
             return (
               <li key={`${file.root}\n${file.path}`}>
                 {file.kind === 'image' ? (
-                  <OutputThumbnail file={file} active={expanded} />
+                  <OutputThumbnail file={file} active={expanded} onOpen={onOpen} />
                 ) : (
                   <Icon icon={Glyph} size={16} className="file-output-icon" />
                 )}
@@ -296,14 +303,7 @@ export function ProducedFiles({
                   </Tooltip>
                 )}
                 {session && open && (
-                  <Button
-                    size="xs"
-                    variant="secondary"
-                    className="file-output-open"
-                    aria-label={COPY.openFile(name)}
-                    onClick={() => {
-                      open({ sessionId: session.id, reference: file.path, rootId: file.root })
-                    }}>
+                  <Button size="xs" variant="secondary" className="file-output-open" aria-label={COPY.openFile(name)} onClick={onOpen}>
                     {COPY.open}
                   </Button>
                 )}

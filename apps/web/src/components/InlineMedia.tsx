@@ -1,12 +1,27 @@
 import { useLayoutEffect, useRef, useState } from 'react'
+import { IconButton } from '@latch-code/ui'
+import { Maximize2 } from 'lucide-react'
+import { MediaPreview } from './MediaPreview.tsx'
 import type { ResolvedMedia } from '../preview/fileImages.ts'
 import { invalidateMediaUrl, isImageLoaded, markImageLoaded, unmarkImageLoaded, useMediaLoadSlot } from '../preview/mediaCache.ts'
 import { defineCopy } from '../core/i18n.ts'
 import { usePictureViewer } from './PictureViewer.tsx'
 
 const COPY = defineCopy(
-  { open: (name: string) => `预览图片：${name}`, image: '图片', video: '视频', audio: '音频' },
-  { open: (name: string) => `Preview image: ${name}`, image: 'Image', video: 'Video', audio: 'Audio' },
+  {
+    expand: (name: string) => `放大播放：${name}`,
+    open: (name: string) => `预览图片：${name}`,
+    image: '图片',
+    video: '视频',
+    audio: '音频',
+  },
+  {
+    expand: (name: string) => `Expand player: ${name}`,
+    open: (name: string) => `Preview image: ${name}`,
+    image: 'Image',
+    video: 'Video',
+    audio: 'Audio',
+  },
 )
 
 /** The tallest an inline picture is drawn; a portrait one is narrowed to keep its shape, never cropped. */
@@ -29,6 +44,7 @@ export function InlineMedia({
   label,
   openInFiles,
   onFail,
+  refresh,
   startAt,
 }: {
   media: ResolvedMedia
@@ -37,11 +53,13 @@ export function InlineMedia({
   openInFiles?: () => void
   /** The bytes could not be read; for video and sound, where playback stood. */
   onFail?: (position?: number) => void
+  refresh?: (signal: AbortSignal) => Promise<ResolvedMedia>
   /** Where a video or sound resumes after its handle was renewed. */
   startAt?: number
 }) {
   const name = label || COPY[media.kind]
   const button = useRef<HTMLButtonElement>(null)
+  const [player, setPlayer] = useState<HTMLMediaElement>()
   const imageRef = useRef<HTMLImageElement>(null)
   const isImage = media.kind === 'image'
   const cachedReady = isImage && (typeof window === 'undefined' || isImageLoaded(media.url))
@@ -91,18 +109,43 @@ export function InlineMedia({
         if (startAt && Number.isFinite(node.duration)) node.currentTime = Math.min(startAt, node.duration)
       },
     }
-    return media.kind === 'video' ? (
-      <video
-        className={`inline-media inline-media-video${videoReadyUrl === media.url ? '' : ' ui-skeleton'}`}
-        src={media.url}
-        controls
-        preload="metadata"
-        playsInline
-        aria-label={name}
-        {...events}
-      />
-    ) : (
-      <audio className="inline-media inline-media-audio" src={media.url} controls preload="metadata" aria-label={name} {...events} />
+    return (
+      <span className="inline-media inline-player" data-kind={media.kind}>
+        {media.kind === 'video' ? (
+          <video
+            className={`inline-media inline-media-video${videoReadyUrl === media.url ? '' : ' ui-skeleton'}`}
+            src={media.url}
+            controls
+            preload="metadata"
+            playsInline
+            aria-label={name}
+            {...events}
+          />
+        ) : (
+          <audio className="inline-media inline-media-audio" src={media.url} controls preload="metadata" aria-label={name} {...events} />
+        )}
+        <IconButton
+          className="inline-player-expand"
+          icon={Maximize2}
+          label={COPY.expand(name)}
+          size="md"
+          aria-haspopup="dialog"
+          onClick={event => {
+            const element = event.currentTarget.parentElement?.querySelector<HTMLMediaElement>('audio, video')
+            if (element) setPlayer(element)
+          }}
+        />
+        {player && (
+          <MediaPreview
+            media={media}
+            name={name}
+            source={player}
+            onClose={() => setPlayer(undefined)}
+            {...(openInFiles ? { openInFiles } : {})}
+            {...(refresh ? { refresh } : {})}
+          />
+        )}
+      </span>
     )
   }
   const picture = (

@@ -71,7 +71,6 @@
   margin: 0;
   padding-left: 0;
 }
-/* Who stopped a call the harness refused itself, and why in its own words: a record, not a failure. */
 .tool-images {
   display: flex;
   flex-wrap: wrap;
@@ -82,6 +81,25 @@
 .tool-images .message-attachments {
   margin: 0;
 }
+.screenshot-group {
+  min-width: 0;
+  /* Include the standard work row's hit area on both sides of its text. */
+  margin-inline: calc(-1 * var(--sp-8));
+  padding-inline: var(--sp-8);
+}
+.screenshot-group .tool-images > :first-child {
+  flex: 0 0 100%;
+  min-width: 0;
+}
+.screenshot-details-toggle {
+  margin-inline-start: auto;
+}
+@media (max-width: 767.98px) {
+  .screenshot-group .tool-images {
+    padding-left: 0;
+  }
+}
+/* Who stopped a call the harness refused itself, and why in its own words: a record, not a failure. */
 .tool-block-line {
   margin: 0;
   padding-left: var(--sp-24);

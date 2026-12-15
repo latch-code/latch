@@ -1555,3 +1555,46 @@
 .file-editor[data-phone] .file-editor-choices > .ui-button {
   flex: 1;
 }
+
+.inline-player {
+  position: relative;
+  background: transparent;
+  width: min(100%, 640px);
+}
+.inline-player > .inline-media {
+  margin: 0;
+}
+.inline-player[data-kind='audio'] {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-8);
+  width: min(100%, 464px);
+}
+.inline-player > .inline-media-audio {
+  min-width: 0;
+  flex: 1;
+}
+.inline-player[data-kind='video'] > .inline-player-expand {
+  position: absolute;
+  top: var(--sp-8);
+  right: var(--sp-8);
+  border-radius: var(--r-full);
+  background: var(--tip-bg);
+  color: var(--tip-ink);
+}
+@media (hover: hover) {
+  .inline-player[data-kind='video']:not(:hover, :focus-within) > .inline-player-expand {
+    opacity: 0;
+  }
+}
+.media-preview-error {
+  margin: auto;
+  padding: var(--sp-12) var(--sp-16);
+  border-radius: var(--r-12);
+  background: var(--tip-bg);
+  color: var(--tip-ink);
+  text-align: center;
+}
+.picture-viewer-image[hidden] {
+  display: none;
+}

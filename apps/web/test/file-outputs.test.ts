@@ -1,17 +1,98 @@
 // @vitest-environment happy-dom
 import { act, createElement } from 'react'
+import { createPortal } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import type { FileChange } from '@latch-code/protocol'
 import { OutputNotes, ProducedFiles } from '../src/components/FileOutputs.tsx'
-import { FileSession } from '../src/components/FileChip.tsx'
+import { FileChip, FileSession } from '../src/components/FileChip.tsx'
+import { bindKnownFilesAuthority, FileReferences } from '../src/components/FileReferences.tsx'
+import * as mediaViews from '../src/components/MediaPreview.tsx'
 import { FileOpenContext } from '../src/preview/fileContext.ts'
 import * as mediaCache from '../src/preview/mediaCache.ts'
 import { OutputsOpenContext } from '../src/conversation/changesLink.ts'
 import { producedFiles, turnSummary } from '../src/conversation/turnChanges.ts'
 
 describe('produced files', () => {
+  it('opens only the last requested session media and drops it when access changes', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const host = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(host)
+    const openFile = vi.fn()
+    const track = { kind: 'audio', url: '/link/api/files/abcdefghijklmnopqrstuv' } as const
+    let release!: () => void
+    const resolve = vi
+      .spyOn(mediaCache, 'resolveFileMediaCached')
+      .mockResolvedValue(track)
+      .mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            release = () => resolve(track)
+          }),
+      )
+    const stage = document.createElement('div')
+    const viewer = vi.spyOn(mediaViews, 'MediaPreview').mockImplementation(({ name }) => createPortal(name, stage))
+    const render = (id: string) =>
+      root.render(
+        createElement(FileSession.Provider, {
+          value: { id },
+          children: createElement(FileOpenContext.Provider, {
+            value: openFile,
+            children: createElement(FileReferences, {
+              sessionId: id,
+              active: false,
+              children: [
+                createElement(FileChip, { key: 'chip', rootId: 'a', path: 'first.wav', prompt: true }),
+                createElement(ProducedFiles, {
+                  key: 'files',
+                  files: [
+                    { root: 'b', path: 'second.wav', kind: 'audio', change: 'created' },
+                    { root: 'b', path: 'notes.txt', kind: 'text', change: 'created' },
+                  ],
+                }),
+              ],
+            }),
+          }),
+        }),
+      )
+    try {
+      act(() => render('one'))
+      act(() => host.querySelector<HTMLButtonElement>('button[aria-expanded].changed-files-toggle')!.click())
+      const [second, notes] = host.querySelectorAll<HTMLButtonElement>('button.file-output-open')
+      expect(resolve).not.toHaveBeenCalled()
+      act(() => host.querySelector<HTMLButtonElement>('button.file-chip')!.click())
+      await act(async () => second!.click())
+      expect(resolve.mock.calls.map(args => args.slice(0, 3))).toEqual([
+        ['one', 'first.wav', 'a'],
+        ['one', 'second.wav', 'b'],
+      ])
+      await act(async () => release())
+      expect(stage.textContent).toBe('second.wav')
+      expect(openFile).not.toHaveBeenCalled()
+      act(() => bindKnownFilesAuthority('changed'))
+      expect(stage.textContent).toBe('')
+      act(() => notes!.click())
+      expect(resolve).toHaveBeenCalledTimes(2)
+      expect(openFile).toHaveBeenCalledWith({ sessionId: 'one', rootId: 'b', reference: 'notes.txt' })
+      resolve.mockResolvedValueOnce({ ...track, url: 'https://example.org/track.wav' })
+      await act(async () => second!.click())
+      expect(stage.textContent).toBe('')
+      expect(openFile).toHaveBeenLastCalledWith({ sessionId: 'one', rootId: 'b', reference: 'second.wav' })
+      await act(async () => second!.click())
+      expect(stage.textContent).toBe('second.wav')
+      act(() => render('two'))
+      expect(stage.textContent).toBe('')
+    } finally {
+      act(() => root.unmount())
+      bindKnownFilesAuthority(null)
+      host.remove()
+      resolve.mockRestore()
+      viewer.mockRestore()
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('only assigns a resolved thumbnail URL while its file list is expanded and the image has a load slot', () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
     let enter!: (target: Element) => void

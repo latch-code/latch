@@ -59,6 +59,7 @@ const COPY = defineCopy(
     close: '关闭',
     previous: '上一张',
     next: '下一张',
+    unavailable: '图片暂时无法显示，请关闭后重试。',
   },
   {
     picture: 'Picture',
@@ -72,6 +73,7 @@ const COPY = defineCopy(
     close: 'Close',
     previous: 'Previous',
     next: 'Next',
+    unavailable: 'Could not display this picture. Close and try again.',
   },
 )
 
@@ -212,7 +214,16 @@ function useViewerGroup(): { registry: PictureRegistry; viewer: ReactNode } {
     if (state || !focusBack.current) return
     const target = focusBack.current
     focusBack.current = null
-    if (target.isConnected) target.focus({ preventScroll: true })
+    if (target.isConnected) {
+      target.focus({ preventScroll: true })
+      // Reveal the last picture in its strip without moving the transcript (or the page).
+      const strip = target.closest<HTMLElement>('.message-attachments[data-strip]')
+      if (strip) {
+        const frame = strip.getBoundingClientRect()
+        const tile = target.getBoundingClientRect()
+        if (tile.left < frame.left || tile.right > frame.right) strip.scrollLeft += tile.left - frame.left + (tile.width - frame.width) / 2
+      }
+    }
   }, [state])
   // The pictures as they are now: a handle renewed while the viewer is open replaces the one it opened with.
   const live = useCallback((picture: ViewerPicture) => entries.current.get(picture.id)?.() ?? picture, [])
@@ -236,6 +247,24 @@ export function PictureGroup({ children }: { children: ReactNode }) {
 /** Whether a picture here already has a group to join. */
 export function useInPictureGroup(): boolean {
   return useContext(Registry) !== null
+}
+
+/** A file requested on demand, outside the pictures already drawn in the conversation. */
+export function PicturePreview({ picture, onClose }: { picture: Omit<ViewerPicture, 'id'>; onClose: () => void }) {
+  const id = useId()
+  const [state, setState] = useState<ViewerState>(() => ({ pictures: [{ ...picture, id }], index: 0 }))
+  return (
+    <Viewer
+      state={state}
+      live={() => ({ ...picture, id })}
+      revision={0}
+      onChange={setState}
+      onClose={then => {
+        onClose()
+        then?.()
+      }}
+    />
+  )
 }
 
 /**
@@ -314,8 +343,9 @@ function Viewer({
 }) {
   const picture = live(state.pictures[state.index]!)
   // A lapsed handle: the picture in the message is asked to renew it once, then the viewer loads again.
-  const [renewed, setRenewed] = useState<{ id: string; again: boolean }>()
-  const again = renewed?.id === picture.id && renewed.again
+  const [renewed, setRenewed] = useState<{ id: string; url: string; again: boolean }>()
+  const [failed, setFailed] = useState<string>()
+  const again = renewed?.id === picture.id && renewed.url === picture.url && renewed.again
   const drawing = `${picture.url}\n${revision}\n${again}`
   const count = state.pictures.length
   const stage = useRef<HTMLDivElement>(null)
@@ -365,13 +395,14 @@ function Viewer({
       setNatural({ drawing, width: element.naturalWidth, height: element.naturalHeight })
     } else setNatural(undefined)
   }, [drawing, picture.url])
-  // Warm adjacent pictures in the group so stepping with arrows or swiping paints immediately.
+  // Prioritize the selected picture. Rapidly skipped pictures never start speculative reads.
   useEffect(() => {
+    if (natural?.drawing !== drawing) return
     const next = state.pictures[state.index + 1]
     const prev = state.pictures[state.index - 1]
     if (next) preloadImage(live(next).url)
     if (prev) preloadImage(live(prev).url)
-  }, [state.pictures, state.index, live])
+  }, [state.pictures, state.index, live, natural?.drawing, drawing])
 
   // A new scale keeps the point it was asked about under the pointer or between the fingers; without one, the middle.
   useLayoutEffect(() => {
@@ -639,7 +670,7 @@ function Viewer({
   }
   const saving = download?.url === picture.url ? download.state : undefined
   const shown = size && drawn !== undefined ? { width: size.width * drawn, height: size.height * drawn } : undefined
-  const showPreview = natural?.drawing !== drawing && !!picture.previewUrl && picture.previewUrl !== picture.url
+  const showPreview = natural?.drawing !== drawing && failed !== drawing && !!picture.previewUrl && picture.previewUrl !== picture.url
 
   return (
     <Modal label={picture.name} variant="dialog" onClose={() => onClose()} className="picture-viewer">
@@ -667,8 +698,14 @@ function Viewer({
               style={shown ? { width: shown.width, height: shown.height } : undefined}
             />
           )}
+          {failed === drawing && (
+            <span className="media-preview-error" role="alert">
+              {COPY.unavailable}
+            </span>
+          )}
           <img
             key={drawing}
+            hidden={failed === drawing}
             ref={image}
             className="picture-viewer-image"
             data-pending-preview={showPreview ? '' : undefined}
@@ -680,9 +717,12 @@ function Viewer({
             onError={() => {
               unmarkImageLoaded(picture.url)
               invalidateMediaUrl(picture.url)
-              if (renewed?.id === picture.id || !picture.renew) return
+              if (renewed?.id === picture.id || !picture.renew) {
+                setFailed(drawing)
+                return
+              }
               picture.renew()
-              setRenewed({ id: picture.id, again: false })
+              setRenewed({ id: picture.id, url: picture.url, again: false })
               window.setTimeout(() => setRenewed(current => (current?.id === picture.id ? { ...current, again: true } : current)), 1500)
             }}
             onLoad={event => {
@@ -713,7 +753,7 @@ function Viewer({
         {count > 1 && (
           <div className="picture-viewer-steps">
             <IconButton label={COPY.previous} icon={ChevronLeftGlyph} size="sm" disabled={state.index === 0} onClick={() => step(-1)} />
-            <span className="picture-viewer-count">
+            <span className="picture-viewer-count" aria-live="polite" aria-atomic="true">
               {state.index + 1} / {count}
             </span>
             <IconButton label={COPY.next} icon={ChevronRightGlyph} size="sm" disabled={state.index === count - 1} onClick={() => step(1)} />
