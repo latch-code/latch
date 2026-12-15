@@ -21,6 +21,11 @@ enum PhoneTheme {
     static let bubble = dynamic(0xF1F1F3, 0x1E1E21)
     static let line = dynamic(0xEBEBED, 0x2A2A2D)
     static let selectedRow = dynamic(0xF7F7F8, 0x2A2A2D)
+    /** Solid surface matching `rowSelectedFill` over `canvas`, for status-dot cutout rings on split sidebars. */
+    static let rowSelectedSurface = dynamic(0xF3F3F5, 0x222225)
+    static let rowPressedFill = uiDynamic(0x18181B, 0xFFFFFF, alpha: (0.065, 0.095))
+    static let rowSelectedFill = uiDynamic(0x18181B, 0xFFFFFF, alpha: (0.045, 0.075))
+    static let rowSelectedBorder = uiDynamic(0x18181B, 0xFFFFFF, alpha: (0.075, 0.11))
     static let lineStrong = dynamic(0xDCDCE0, 0x38383B)
     static let accent = dynamic(0x2461E0, 0x2F6FEB)
     static let amber = dynamic(0xB45309, 0xFBBF24)

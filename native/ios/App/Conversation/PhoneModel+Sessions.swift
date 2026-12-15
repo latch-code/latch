@@ -165,7 +165,14 @@ extension PhoneModel {
         _ = heldDrafts.take(for: id)
     }
     /** Back to the list; the window stays open for the next conversation. */
-    func closeSession() { sessionId = nil; detail = .null; startingSessionPreview = nil; contentGeneration = UUID(); PreviewFiles.clear(); startEvents() }
+    func closeSession() {
+        if sessionId != nil { sessionId = nil }
+        if detail != .null { detail = .null }
+        if startingSessionPreview != nil { startingSessionPreview = nil }
+        contentGeneration = UUID()
+        PreviewFiles.clear()
+        startEvents()
+    }
     func findMentionFiles(_ query: String, in scope: PhoneMentionScope) async throws -> PhoneFileMatches {
         let host = generation, selection = contentGeneration, window = privateSnapshot.epoch
         func current() -> Bool {

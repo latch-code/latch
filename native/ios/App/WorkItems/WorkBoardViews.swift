@@ -758,7 +758,7 @@ private struct WorkBoardSurface: View {
                         priorityDot(item.priorityLevel)
                         Image(systemName: "checklist").font(.caption).foregroundStyle(PhoneTheme.muted)
                         Text(PhoneConversation.visible(item.title))
-                            .font(.body.weight(selected ? .semibold : .medium)).foregroundStyle(PhoneTheme.ink)
+                            .font(.body.weight(.medium)).foregroundStyle(PhoneTheme.ink)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .multilineTextAlignment(.leading)
                         Text(time).font(.caption).foregroundStyle(PhoneTheme.muted).fixedSize()
@@ -879,12 +879,13 @@ private struct WorkBoardSurface: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(selected ? PhoneTheme.selectedRow : PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 14))
+        .background(selected ? PhoneTheme.rowSelectedSurface : PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 14))
         .overlay(
             RoundedRectangle(cornerRadius: 14)
-                .strokeBorder(selected ? PhoneTheme.ink.opacity(0.35) : PhoneTheme.line)
+                .strokeBorder(selected ? PhoneTheme.ink.opacity(0.22) : PhoneTheme.line)
                 .allowsHitTesting(false)
         )
+        .animation(PhoneMotion.fading(.micro, reduce: reduceMotion), value: selected)
         .contextMenu { itemContextMenu(item) }
     }
 
@@ -950,7 +951,7 @@ private struct WorkBoardSurface: View {
                         priorityDot(session.priority)
                         EngineTile(mark: model.engineMark(session.harnessId), size: 16)
                         Text(PhoneConversation.visible(session.title))
-                            .font(.body.weight(selected ? .semibold : .medium)).foregroundStyle(PhoneTheme.ink)
+                            .font(.body.weight(.medium)).foregroundStyle(PhoneTheme.ink)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .multilineTextAlignment(.leading)
                         HStack(alignment: .center, spacing: 5) {
@@ -1034,12 +1035,13 @@ private struct WorkBoardSurface: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(selected ? PhoneTheme.selectedRow : PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 14))
+        .background(selected ? PhoneTheme.rowSelectedSurface : PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 14))
         .overlay(
             RoundedRectangle(cornerRadius: 14)
-                .strokeBorder(selected ? PhoneTheme.ink.opacity(0.35) : PhoneTheme.line)
+                .strokeBorder(selected ? PhoneTheme.ink.opacity(0.22) : PhoneTheme.line)
                 .allowsHitTesting(false)
         )
+        .animation(PhoneMotion.fading(.micro, reduce: reduceMotion), value: selected)
         .contextMenu { sessionContextMenu(session) }
     }
 

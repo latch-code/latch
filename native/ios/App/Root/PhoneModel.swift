@@ -305,21 +305,42 @@ private struct HeldNavigationRoute {
         let awaitingReturn: Set<String>
         let archivedCount: Int
         let harnessesById: [String: NativeJSON]
+        let projectByTaskId: [String: String]
+        let engineByTaskId: [String: (mark: String?, name: String)]
     }
     private var inboxDerivedCache: InboxDerived?
     func inboxDerived() -> InboxDerived {
         if let hit = inboxDerivedCache { return hit }
         let tasks = PhoneSpaces.tasks(snapshot, in: .code)
+        let catalogHarnesses = snapshot["catalog"]["harnesses"].array
+        let workspaces = snapshot["catalog"]["workspaces"].array
         var harnesses: [String: NativeJSON] = [:]
-        for item in snapshot["catalog"]["harnesses"].array {
+        for item in catalogHarnesses {
             if let id = item["id"].string, harnesses[id] == nil { harnesses[id] = item }
+        }
+        var projects: [String: String] = [:]
+        var engines: [String: (mark: String?, name: String)] = [:]
+        projects.reserveCapacity(tasks.count)
+        engines.reserveCapacity(tasks.count)
+        for task in tasks {
+            guard let id = task["id"].string else { continue }
+            if let name = PhoneSessions.project(of: task, workspaces: workspaces)?["name"].string {
+                projects[id] = name
+            }
+            let hid = PhoneSessionAccounts.running(task, harnesses: catalogHarnesses)
+            let info = hid.flatMap { harnesses[$0] } ?? .null
+            let mark = info != .null ? PhoneStart.mark(info) : hid.map(PhoneStart.removedMark)
+            let name = info != .null ? PhoneStart.engineName(info) : (hid ?? "Harness")
+            engines[id] = (mark: mark, name: name)
         }
         let computed = InboxDerived(
             codeTasks: tasks,
             listedApprovals: PhoneSessions.listedApprovals(snapshot),
             awaitingReturn: PhoneHandoffs.awaiting(snapshot),
             archivedCount: PhoneSessions.archived(tasks).count,
-            harnessesById: harnesses
+            harnessesById: harnesses,
+            projectByTaskId: projects,
+            engineByTaskId: engines
         )
         inboxDerivedCache = computed
         return computed
@@ -834,7 +855,7 @@ private struct HeldNavigationRoute {
     /** A notification tapped before the store was open again: opened once it is. */
     var pendingOther: (computer: String, session: String)?
     private var shelfCache: (query: String, archived: Bool, window: Bool, shelves: [PhoneShelf])?
-    private var hostClockOffset: TimeInterval = 0
+    private(set) var hostClockOffset: TimeInterval = 0
     /** Where to come back to after the App returns from the background: within this process only. */
     private var resumeSession: String?
     /** Opaque navigation identifiers preserved only across a valid <=30 s background hold. */
@@ -1164,14 +1185,16 @@ private struct HeldNavigationRoute {
         guard tab == .code, !workItemsShown, storageAvailable, !hold.holding,
               PhoneSessions.mayReadBody(snapshot: snapshot, sessionId: id) else { return }
         cancelInboxPrefetch()
-        newSessionDraft = nil
-        startingSessionPreview = nil
+        if newSessionDraft != nil { newSessionDraft = nil }
+        if startingSessionPreview != nil { startingSessionPreview = nil }
         // Capture the tap on this screen before an asynchronous connection, tab switch or second tap can replace it.
-        sessionId = id; detailFailed = nil; contentGeneration = UUID(); PreviewFiles.clear()
+        if sessionId != id { sessionId = id }
+        if detailFailed != nil { detailFailed = nil }
+        contentGeneration = UUID(); PreviewFiles.clear()
         // Hydrate synchronously on Frame 0 only when the current transport has displayed a live list and a valid window is open.
         if transportReady, projectListConfirmed, hasContentWindow, let hit = cachedSessionBody(id) {
             applyCachedDetail(hit)
-        } else {
+        } else if detail != .null {
             detail = .null
         }
         resumeAfterListing = visibleSessionIntent(requiresRetainedLease: false)

@@ -4,9 +4,18 @@ import SwiftUI
 /** 我的 Agent: the list is the root; choosing an Agent opens the conversation with it, pushed on a phone and beside the list on an iPad. */
 struct AgentsTabView: View {
     @EnvironmentObject private var model: PhoneModel
+    @Environment(\.horizontalSizeClass) private var width
     @State private var column = NavigationSplitViewColumn.sidebar
+    @State private var selectionCoordinator = PhoneCompactListSelectionCoordinator()
     private var selection: Binding<String?> {
-        Binding(get: { model.agentPath.first }, set: { model.agentPath = $0.map { [$0] } ?? [] })
+        Binding(
+            get: { model.agentPath.first },
+            set: { next in
+                if next != nil { selectionCoordinator.noteSelectionActivated() }
+                else { selectionCoordinator.reset() }
+                model.agentPath = next.map { [$0] } ?? []
+            }
+        )
     }
     private struct ActiveComputerKey: Equatable {
         let host: UUID
@@ -19,8 +28,13 @@ struct AgentsTabView: View {
     }
     var body: some View {
         NavigationSplitView(preferredCompactColumn: $column) {
-            AgentList(selection: selection)
+            AgentList(selection: selection, selectionCoordinator: selectionCoordinator)
                 .syncTabBar(hidden: false)
+                .background(
+                    PhoneCompactSidebarAppearanceBridge(coordinator: selectionCoordinator)
+                        .frame(width: 0, height: 0)
+                        .allowsHitTesting(false)
+                )
         } detail: {
             if let id = model.agentPath.first {
                 NavigationStack { AgentChat(id: id) }.id([model.generation.uuidString, id])
@@ -32,7 +46,12 @@ struct AgentsTabView: View {
                 PhoneTheme.canvas.ignoresSafeArea()
             }
         }
-        .onChange(of: model.agentPath.first, initial: true) { _, id in column = id == nil ? .sidebar : .detail }
+        .onChange(of: width) { _, _ in selectionCoordinator.reset() }
+        .onChange(of: model.agentPath.first, initial: true) { _, id in
+            if id == nil { selectionCoordinator.reset() }
+            else { selectionCoordinator.noteSelectionActivated() }
+            column = id == nil ? .sidebar : .detail
+        }
         .onChange(of: activeComputer, initial: true) { _, current in
             guard let current else { return }
             Task {
@@ -88,6 +107,7 @@ struct Unavailable: View {
 private struct AgentList: View {
     @EnvironmentObject private var model: PhoneModel
     @Binding var selection: String?
+    let selectionCoordinator: PhoneCompactListSelectionCoordinator
     @State private var creating = false
     @State private var reply: PhoneSourceReply.Target?
     @State private var larkInbox: (host: UUID, window: UUID, response: NativeJSON)?
@@ -142,17 +162,29 @@ private struct AgentList: View {
                     LarkConversationList(topics: PhoneSourceReply.conversations(shownLarkInbox, snapshot: model.snapshot))
                 }
                 if entries.isEmpty && !bare { NoAgents(creating: $creating, fill: false).plainAgentRow() }
-                ForEach(entries) { entry in
-                    AgentRow(entry: entry, selected: entry.id == selection).tag(entry.id)
+                ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
+                    let isSelected = entry.id == selection
+                    let nextSelected = index + 1 < entries.count && entries[index + 1].id == selection
+                    let hideSeparator = (isSelected || nextSelected) && selectionCoordinator.isClearingCompactSelection == false
+                    AgentRow(entry: entry).tag(entry.id)
                         .tint(PhoneTheme.ink)
                         .listRowInsets(EdgeInsets(top: 14, leading: 20, bottom: 14, trailing: 20))
-                        .listRowBackground(entry.id == selection ? PhoneTheme.selectedRow : Color.clear)
+                        .listRowBackground(
+                            PhoneListRowBackground(
+                                rowIdentity: entry.id,
+                                isSelected: isSelected,
+                                coordinator: selectionCoordinator,
+                                insets: UIEdgeInsets(top: 3, left: 8, bottom: 3, right: 8),
+                                cornerRadius: 14
+                            )
+                        )
+                        .listRowSeparator(hideSeparator ? .hidden : .visible)
                         .listRowSeparatorTint(PhoneTheme.line)
                 }
             }
         }
         .listStyle(.plain)
-        .tint(PhoneTheme.selectedRow)
+        .tint(PhoneTheme.canvas)
         .scrollContentBackground(.hidden)
         .background(PhoneTheme.canvas)
         .overlay {
@@ -287,13 +319,12 @@ private struct AgentRow: View {
     @EnvironmentObject private var model: PhoneModel
     @Environment(\.dynamicTypeSize) private var typeSize
     let entry: PhoneAgentEntry
-    let selected: Bool
     var body: some View {
         HStack(alignment: .center, spacing: 14) {
             AgentFace(avatar: entry.avatar, size: 46, face: entry.face)
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 7) {
-                    Text(PhoneConversation.visible(entry.name)).font(.headline.weight(selected ? .bold : .semibold))
+                    Text(PhoneConversation.visible(entry.name)).font(.headline)
                         .foregroundStyle(PhoneTheme.ink).lineLimit(2)
                 }
                 if !entry.duty.isEmpty {
