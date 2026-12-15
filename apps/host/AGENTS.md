@@ -32,7 +32,7 @@
 - `work` 不见文件差异；扩展报告限 `admin`、普通来源；投影不改参数、回执、终态。
 - `src/paths.ts`、`host-state.ts`、`env.ts` 只用可擦除语法（`tsconfig.strip.json`，Vite、Vitest 直读）。
 - [附件](../../docs/ARCHITECTURE.md#附件)字节仅入私有存储，上传逐块核权，下载绑定设备，排队附件保留各上传者，派发复核授权。
-- 文件树/搜索限 `files`、`all`；macOS 仅用 `latch-files` 描述符。快照跳过构建缓存。索引无权限，逐页复核，预览绑 Harness/根身份/版本，晚回复核设备与正文窗口。
+- 树/搜索限 files/all，Mac 限 `latch-files` 描述符。快照跳过构建缓存。索引无权，逐页核权。外部引用满查原文。预览绑 Harness/根身份/版本，晚回复核设备/正文窗口。
 - 创作绑 Host 目录。查源、暂存限本机 `admin`、`all`，Git 暂存绑提交。市场随插件启停。
 - [外观](../../docs/CUSTOMIZATION.md#host)写入需基版与回执，替换前复核权限。
 - 插件连接仅随原生入口启用。

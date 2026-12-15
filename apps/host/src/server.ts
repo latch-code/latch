@@ -3799,7 +3799,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       },
       sessionAccess: (caller, id) => checkPrivateSession(caller as Caller, id),
       sessionDetail: id => harnessHub.detail(id),
-      referencePaths: async (id, roots) => fileReferences.references(id, await harnessHub.detail(id), roots, home),
+      referencePaths: async (id, roots, requested) => fileReferences.references(id, await harnessHub.detail(id), roots, home, requested),
       actorOf: caller => actorOf(caller as Caller),
       edits: {
         assertInput: (caller, id) => routeContext.assertSessionInput(caller as DeviceCaller, id),

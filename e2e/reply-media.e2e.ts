@@ -540,6 +540,45 @@ describe('media in replies', () => {
     }
   })
 
+  it('opens a screenshot linked only in a reply table outside the session folders', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'latch-worktrees-'))
+    const folder = join(root, 'session-mentions', 'test-results', 'conversation-references')
+    const picture = join(folder, 'first-desktop-light.png')
+    const context = await browser.newContext({ viewport: { width: 1440, height: 960 }, locale: 'zh-CN' })
+    const page = await context.newPage()
+    try {
+      await mkdir(folder, { recursive: true })
+      const screenshot = await page.screenshot()
+      await enrollBrowser(page, host, { name: '截图', scopes: ['admin'] })
+      reply = ['| 桌面端 | 手机端 |', '| --- | --- |', `| [查看浅色截图](<${picture}>) | 暂无 |`].join('\n')
+      const home = page.locator('.workbench-home')
+      await home.getByRole('textbox', { name: '新会话消息', exact: true }).fill('查看验收截图')
+      await home.getByRole('button', { name: '发送', exact: true }).click()
+      // Open the chip before the file exists, then retry the original path once the screenshot is on disk.
+      await page.locator('.message-assistant td .file-chip', { hasText: '查看浅色截图' }).click()
+      const pane = page.getByRole('region', { name: '文件预览', exact: true })
+      const retry = pane.getByRole('button', { name: '重试', exact: true })
+      await retry.waitFor()
+      await writeFile(picture, screenshot)
+      await retry.click()
+      await expect
+        .poll(
+          () =>
+            pane
+              .locator('img')
+              .first()
+              .evaluate((image: HTMLImageElement) => image.naturalWidth),
+          SLOW,
+        )
+        .toBe(1440)
+      expect(await pane.locator('.file-crumb-folder').getAttribute('title')).toBe(folder)
+    } finally {
+      reply = REPLY
+      await context.close()
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
   it('draws a picture the reply names outside the session folders and opens it in the file pane', async () => {
     // A stand-in for Codex's own folder: a temporary one, never the person's real ~/.codex.
     const outsideRoot = await mkdtemp(join(tmpdir(), 'latch-outside-e2e-'))
