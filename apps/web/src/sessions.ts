@@ -476,13 +476,13 @@ export function recentProjectSessions(
 }
 
 /**
- * 等你处理 while the Host puts something there (`board`), 置顶 above the projects when `pinnedShelf` is asked for, saved projects by their
- * latest session, then conversations outside a project. Pinned sessions also remain at the head of their own project shelf. Only
+ * 等你处理 while the Host puts something there (`board`), 置顶 above the projects when `pinnedShelf` is asked for, saved projects,
+ * then conversations outside a project. Pinned sessions also remain at the head of their own project shelf. Only
  * `waitingFrom` moves a session to 等你处理: a search or the archive keeps it in place.
  *
  * `layout` puts everything outside 等你处理 on one shelf instead: this computer's (`computer`, named by `computer`) or the
  * one list (`merged`). The pinned sessions head that shelf, so 置顶 is not drawn beside it. `sort` orders every shelf but
- * 等你处理, and with it the projects (by their first session in that order).
+ * 等你处理. Projects follow their first session until the sidebar applies its own order.
  */
 export function groupSessions(
   tasks: TaskSummary[],
@@ -567,6 +567,29 @@ export function groupSessions(
   return shelves.map(arranged)
 }
 
+/** Order only the project shelves. Moving a shelf never re-sorts its rows or changes how overlapping folders match. */
+export function orderProjectShelves(
+  groups: SessionGroup[],
+  workspaces: readonly WorkspaceInfo[] | undefined,
+  order: readonly string[],
+): SessionGroup[] {
+  if (!workspaces) return groups
+  const projects = new Map<string, SessionGroup>()
+  for (const group of groups) if (group.project) projects.set(group.project.id, group)
+  if (projects.size < 2) return groups
+  const sorted: SessionGroup[] = []
+  const take = (id: string) => {
+    const group = projects.get(id)
+    if (!group) return
+    sorted.push(group)
+    projects.delete(id)
+  }
+  for (const id of order) take(id)
+  for (const project of workspaces) take(project.id)
+  let next = 0
+  return groups.map(group => (group.project ? sorted[next++] : group))
+}
+
 /** How many sessions a shelf lists before 展开显示. */
 export const SHELF_LIMIT = 5
 
@@ -625,6 +648,7 @@ export function listedSessions(
     space,
     expanded = false,
     projectTree = false,
+    projectOrder,
     teams,
     layout,
     sort,
@@ -639,6 +663,7 @@ export function listedSessions(
     /** 我的 Agent: 最近委托 shows every delegation (全部). */
     expanded?: boolean
     projectTree?: boolean
+    projectOrder?: readonly string[] | undefined
     /** The sidebar's arrangement and order (`projectTree` only). */
     layout?: SessionLayout | undefined
     sort?: SessionSort | undefined
@@ -648,12 +673,15 @@ export function listedSessions(
 ): TaskSummary[] {
   if (space === 'agents') return delegationRows(tasks, { filter, expanded }).rows
   const browsing = filter !== 'archived' && !search
-  const rows = groupSessions(filterSessions(tasks, filter, search, space, workspaces), workspaces, {
+  const groups = groupSessions(filterSessions(tasks, filter, search, space, workspaces), workspaces, {
     ...(browsing && !projectTree ? { waitingFrom: inSpace(tasks, space) } : {}),
     ...(browsing && projectTree ? { pinnedShelf: true } : {}),
     ...(projectTree ? { layout, sort } : {}),
     teams,
   })
+  const shelves =
+    browsing && projectTree && (!layout || layout === 'project') ? orderProjectShelves(groups, workspaces, projectOrder ?? []) : groups
+  const rows = shelves
     .filter(group => !folded.has(group.id))
     .flatMap(group => {
       const shown = foldMembers(group.tasks, group.members, folded).tasks
@@ -715,15 +743,20 @@ export function steppedSession(ordered: readonly TaskSummary[], selectedId: stri
 }
 
 export const shelvesKey = (deviceId: string) => `latch.shelves.${location.origin}.${deviceId}`
+export const projectOrderKey = (deviceId: string) => `latch.projectOrder.${location.origin}.${deviceId}`
+
+export function readShelfIds(key: string): string[] {
+  try {
+    const value: unknown = JSON.parse(storageGet(key) ?? '[]')
+    return Array.isArray(value) ? value.filter((id): id is string => typeof id === 'string') : []
+  } catch {
+    return []
+  }
+}
 
 /** The shelves this device has folded. */
 export function readFolded(key: string): ReadonlySet<string> {
-  try {
-    const value: unknown = JSON.parse(storageGet(key) ?? '[]')
-    return new Set(Array.isArray(value) ? value.filter((id): id is string => typeof id === 'string') : [])
-  } catch {
-    return new Set()
-  }
+  return new Set(readShelfIds(key))
 }
 
 export function writeFolded(key: string, folded: ReadonlySet<string>): void {

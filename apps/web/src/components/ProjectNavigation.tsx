@@ -21,6 +21,7 @@ import { rowOf } from './overlays.tsx'
 import { defineCopy, plural } from '../core/i18n.ts'
 import { rowMark, type RowStatus } from '../sessions.ts'
 import { useCutText } from './MiddleEllipsis.tsx'
+import type { ProjectReorder } from './useProjectReorder.ts'
 
 const COPY = defineCopy(
   {
@@ -28,6 +29,7 @@ const COPY = defineCopy(
     newSession: '新会话',
     actions: (name: string) => `${name} 的项目操作`,
     editProject: '编辑项目…',
+    reorder: '拖动调整项目顺序，或按 Alt + ↑ / ↓',
     waiting: (count: number) => plural(count, { other: '{n} 个等你处理' }),
     failed: (count: number) => plural(count, { other: '{n} 个失败' }),
     running: (count: number) => plural(count, { other: '{n} 个运行中' }),
@@ -39,6 +41,7 @@ const COPY = defineCopy(
     newSession: 'New session',
     actions: (name: string) => `Project actions for ${name}`,
     editProject: 'Edit project…',
+    reorder: 'Drag to reorder projects or press Alt + ↑ / ↓',
     waiting: (count: number) => plural(count, { one: '{n} needs you', other: '{n} need you' }),
     failed: (count: number) => plural(count, { other: '{n} failed' }),
     running: (count: number) => plural(count, { other: '{n} running' }),
@@ -104,6 +107,7 @@ export function ShelfHead({
   hidden,
   actions,
   className,
+  reorder,
 }: {
   /** The project mark before its name. */
   lead?: ReactNode
@@ -117,6 +121,7 @@ export function ShelfHead({
   hidden?: FoldSummary | undefined
   actions?: ReactNode
   className?: string
+  reorder?: ProjectReorder
 }) {
   const [labelRef, cut] = useCutText<HTMLSpanElement>(name)
   const shown = folded ? hidden : undefined
@@ -124,7 +129,7 @@ export function ShelfHead({
   return (
     <div className={className ? `shelf-head ${className}` : 'shelf-head'} data-folded={folded ? '' : undefined}>
       <Tooltip content={hint || undefined}>
-        <button type="button" className="shelf-toggle" aria-expanded={!folded} onClick={onFold}>
+        <button type="button" className="shelf-toggle" aria-expanded={!folded} onClick={onFold} {...reorder}>
           {lead}
           <span ref={labelRef} className="shelf-label">
             {label}
@@ -149,6 +154,7 @@ export function ProjectGroupHeading({
   hidden,
   onNew,
   onEditProject,
+  reorder,
 }: {
   project: WorkspaceInfo
   folded?: boolean
@@ -157,8 +163,10 @@ export function ProjectGroupHeading({
   count?: number
   hidden?: FoldSummary | undefined
   onNew?: () => void
+  reorder?: ProjectReorder
 } & ProjectNavigationActions) {
   const name = projectName(project)
+  const icon = <ProjectIcon project={project} size={14} className="shelf-lead" />
   const start = project.unavailable ? undefined : onNew
   const actions = (
     <>
@@ -187,7 +195,16 @@ export function ProjectGroupHeading({
       {onFold ? (
         <ShelfHead
           className="project-group-heading"
-          lead={<ProjectIcon project={project} size={14} className="shelf-lead" />}
+          reorder={reorder}
+          lead={
+            reorder ? (
+              <span className="project-grip" title={COPY.reorder}>
+                {icon}
+              </span>
+            ) : (
+              icon
+            )
+          }
           folded={folded}
           onFold={onFold}
           count={folded ? count : undefined}
@@ -198,7 +215,7 @@ export function ProjectGroupHeading({
         />
       ) : (
         <div className="project-group-heading phone-shelf-heading">
-          <ProjectIcon project={project} size={14} className="shelf-lead" />
+          {icon}
           <span className="project-group-name">
             <VisibleText text={name} />
           </span>

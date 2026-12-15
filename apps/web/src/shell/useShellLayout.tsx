@@ -49,7 +49,7 @@ import { setSessionOpener } from '../core/blocking.ts'
 import { ArchiveUndo } from '../components/ArchiveUndo.tsx'
 import { ProjectSummary } from '../components/ProjectSummary.tsx'
 import { basename } from '../format.ts'
-import { readPreferences, setPreference, switchWorkView, toggleWorkView, usePreferences } from '../preferences.ts'
+import { readPreferences, setPreference, storageSet, switchWorkView, toggleWorkView, usePreferences } from '../preferences.ts'
 import { openItemPage, type WorkItemSessionTarget } from '../board/itemPage.ts'
 import { useProposalWrites } from '../board/proposals.ts'
 import {
@@ -108,7 +108,17 @@ import { api, errorMessage, newRequestId, setErrorComputer } from '../core/api.t
 import type { Handoff } from '@latch-code/protocol'
 
 import type { PaletteLevel } from '../palette/model.ts'
-import { projectOf, listedSessions, readFolded, shelvesKey, spaceOf, steppedSession, type SessionFilter } from '../sessions.ts'
+import {
+  projectOf,
+  listedSessions,
+  projectOrderKey,
+  readFolded,
+  readShelfIds,
+  shelvesKey,
+  spaceOf,
+  steppedSession,
+  type SessionFilter,
+} from '../sessions.ts'
 import { connectionWords, hostNoticeCopy } from '../core/hostState.ts'
 import { hostNow } from '../core/hostClock.ts'
 import { computerLabel } from '../core/securityCopy.ts'
@@ -1303,6 +1313,16 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   const showSpace = useStableCallback(keyToSpace)
   const spacesHere = entries.includes('agents')
   useEffect(() => (spacesHere ? currentShell()?.spaces?.onShow(showSpace) : undefined), [showSpace, spacesHere])
+  // The list and its shortcuts share the same order even when local storage is blocked.
+  const orderKey = projectOrderKey(snapshot.device.id)
+  const [projectOrder, setProjectOrder] = useState(() => readShelfIds(orderKey))
+  const reorderProjects = useCallback(
+    (ids: string[]) => {
+      setProjectOrder(ids)
+      storageSet(orderKey, JSON.stringify(ids))
+    },
+    [orderKey],
+  )
   /** The sessions the keys step through: the place's own, as its list draws them; all of them where there is one place. */
   const listSpace = entries.includes('agents')
     ? space === 'agents'
@@ -1320,6 +1340,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
       search: phone ? search : '',
       folded: readFolded(shelvesKey(snapshot.device.id)),
       projectTree: !phone,
+      projectOrder,
       teams: snapshot.teams,
       layout: readPreferences().sessionLayout,
       sort: readPreferences().sessionSort,
@@ -3257,6 +3278,8 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     phone,
     drawerMode,
     windowWidth,
+    projectOrder,
+    reorderProjects,
     sidebarDrag,
     setSidebarDrag,
     infoPage,

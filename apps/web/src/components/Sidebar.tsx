@@ -28,6 +28,7 @@ import {
   groupSessions,
   inSpace,
   projectOf,
+  orderProjectShelves,
   shelvesKey,
   rowGateway,
   rowModel,
@@ -72,6 +73,7 @@ import { originTitle } from '../plugin-pages/model.ts'
 import { connectionTrouble, NavFoot, NavTop, NewSessionRow, type SidebarLinks, type SpacesProps } from '../shell/SpaceNav.tsx'
 import { SESSION_LIST_COPY as COPY } from './sessionList.copy.ts'
 import { useStableCallback } from '../hooks/useStableCallback.ts'
+import { useProjectReorder, type ProjectReorder } from './useProjectReorder.ts'
 
 export const connectionLabels = defineCopy<Record<ConnectionStatus, string>>(
   { connected: '已连接', connecting: '同步中', reconnecting: '重新连接中', offline: '离线' },
@@ -494,6 +496,7 @@ const SessionGroupView = memo(function SessionGroupView({
   onNewIn,
   onNewWithoutProject,
   onEditProject,
+  reorder,
   menu,
   onPin,
   onArchive,
@@ -512,6 +515,7 @@ const SessionGroupView = memo(function SessionGroupView({
   whole?: boolean
   onMore?: (() => void) | undefined
   group: SessionGroup
+  reorder?: ProjectReorder
   snapshot: AppSnapshot
   awaiting: ReadonlySet<string>
   /** The filter the list shows; rows leave at once when it changes. */
@@ -653,6 +657,7 @@ const SessionGroupView = memo(function SessionGroupView({
       {group.project ? (
         <ProjectGroupHeading
           project={group.project}
+          reorder={reorder}
           folded={folded}
           onFold={onFold}
           count={count}
@@ -747,6 +752,8 @@ export function Sidebar({
   update,
   computerAtFoot = false,
   projectTree = false,
+  projectOrder,
+  onReorderProjects,
 }: ProjectNavigationActions & {
   /** The computer popover in the sidebar's head (`NavTop`'s `computer`). */
   computerChip?: ((computers: ComputersView | undefined) => ReactNode) | undefined
@@ -764,6 +771,8 @@ export function Sidebar({
   /** The status bar names the computer, so the head does not. */
   computerAtFoot?: boolean
   projectTree?: boolean
+  projectOrder?: readonly string[]
+  onReorderProjects?: (ids: string[]) => void
   snapshot: AppSnapshot
   archiveBatch?: import('react').ReactNode
   /** The line that offers to take back an archive, while it can. */
@@ -822,6 +831,8 @@ export function Sidebar({
           {archiveBatch}
           <CodeList
             projectTree={projectTree}
+            projectOrder={projectOrder}
+            onReorderProjects={onReorderProjects}
             snapshot={snapshot}
             selectedId={selectedId}
             isUnread={isUnread}
@@ -1044,6 +1055,8 @@ const CodeList = memo(function CodeList({
   now,
   space,
   projectTree,
+  projectOrder,
+  onReorderProjects,
 }: ProjectNavigationActions & {
   /** Adds a project: the + at the right of 「项目」, where this device can. */
   onBrowseProjects?: () => void
@@ -1066,6 +1079,8 @@ const CodeList = memo(function CodeList({
   now: number
   space: Space | undefined
   projectTree: boolean
+  projectOrder: readonly string[] | undefined
+  onReorderProjects: ((ids: string[]) => void) | undefined
 }) {
   const list = useRef<HTMLElement>(null)
   const listPaddingTop = useRef<number | null>(null)
@@ -1113,6 +1128,7 @@ const CodeList = memo(function CodeList({
   const frozen = useLastConfirmed(connection, snapshot)
   const locale = useLocale()
   const archived = filter === 'archived'
+  const byProject = projectTree && !archived && layout === 'project'
   const own = useMemo(() => inSpace(snapshot.tasks, space), [snapshot.tasks, space])
   const visible = useMemo(() => filterSessions(snapshot.tasks, filter, '', space), [snapshot.tasks, filter, space])
   const awaiting = useMemo(() => sessionsAwaitingReturn(snapshot), [snapshot.handoffs, snapshot.tasks])
@@ -1125,7 +1141,7 @@ const CodeList = memo(function CodeList({
     archived || space === 'agents'
       ? []
       : otherComputerLists(computers, hostView(snapshot)?.hostId).filter(list => list.count > 0 || !list.live)
-  const grouped = useMemo(
+  const shelves = useMemo(
     () =>
       groupSessions(visible, snapshot.catalog?.workspaces, {
         includeEmpty: projectSections,
@@ -1150,8 +1166,17 @@ const CodeList = memo(function CodeList({
       snapshot.hostName,
     ],
   )
+  const grouped = useMemo(
+    () => (byProject ? orderProjectShelves(shelves, snapshot.catalog?.workspaces, projectOrder ?? []) : shelves),
+    [byProject, shelves, snapshot.catalog?.workspaces, projectOrder],
+  )
   const groups: SessionGroup[] =
     others.length > 0 && grouped[0]?.id !== 'waiting' ? [{ id: 'waiting', label: COPY.waiting, tasks: [] }, ...grouped] : grouped
+  const projectIds = useMemo(
+    () => (byProject ? grouped.flatMap(group => (group.project ? [group.project.id] : [])) : []),
+    [byProject, grouped],
+  )
+  const reorder = useProjectReorder(projectIds, onReorderProjects)
   const archivedCount = useMemo(() => own.filter(task => task.archived).length, [own])
   const context = filter
   const signature =
@@ -1253,6 +1278,7 @@ const CodeList = memo(function CodeList({
             {index === headAt && projectsHead}
             <SessionGroupView
               group={group}
+              reorder={reorder}
               snapshot={snapshot}
               awaiting={awaiting}
               context={context}

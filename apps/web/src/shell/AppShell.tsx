@@ -444,6 +444,8 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                   tabIndex={-1}>
                   <Sidebar
                     projectTree
+                    projectOrder={shell.projectOrder}
+                    onReorderProjects={shell.reorderProjects}
                     links={shellSidebarLinks(shell)}
                     computerAtFoot={viewport !== 'tablet' && access.scopes.has('view')}
                     {...(viewport !== 'tablet' && access.scopes.has('view') ? { quota: <UsageEntry /> } : {})}

@@ -573,6 +573,8 @@ testkit 另导出：`FAKE_ACP_AGENT`、`FAKE_CODEX_APP_SERVER`、`FAKE_PI_AGENT`
 
 ## 浏览器 e2e
 
+`sidebar.e2e.ts` 检查新会话不移动项目、拖动和取消、刷新后的项目顺序、键盘导航与平板触摸滚动。
+
 `conversation-mentions.test.ts` 与 `slash-commands.test.ts` 验证候选分类、稳定选择与键盘处理。浏览器用例 `slash.e2e.ts`、`slash-skills.e2e.ts`、`attachments.e2e.ts` 和 `teams.e2e.ts` 核对分类、命令执行、文件翻页与成员选择。
 
 `screenshot-group.e2e.ts` 用临时桌面提供方依次交回九张截图，检查首屏按需加载、原地翻图、关闭后焦点和阅读位置、折叠与单步记录。`attachment-tiles.e2e.ts`、`reply-media.e2e.ts`、`file-preview.e2e.ts`、`file-outputs.e2e.ts` 与 `generated-outputs.e2e.ts` 覆盖附件、回复及产物的原地预览、播放进度和文件窗格入口。

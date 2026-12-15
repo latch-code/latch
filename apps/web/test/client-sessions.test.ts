@@ -6,6 +6,7 @@ import {
   cutShelf,
   cutsShelf,
   groupSessions,
+  orderProjectShelves,
   projectOf,
   readFolded,
   shelfMoreKey,
@@ -527,22 +528,48 @@ describe('arranging and ordering the sidebar', () => {
     task('legacy', at(12)),
   ]
   const shelves = (options: Parameters<typeof groupSessions>[2]) =>
-    groupSessions(tasks, workspaces, { pinnedShelf: true, ...options }).map(group => [group.id, ...group.tasks.map(item => item.id)])
+    orderProjectShelves(groupSessions(tasks, workspaces, { pinnedShelf: true, ...options }), workspaces, []).map(group => [
+      group.id,
+      ...group.tasks.map(item => item.id),
+    ])
 
-  it('orders every shelf by the latest change, or by when each session started, with the pinned ones first either way', () => {
+  it('keeps the sidebar projects in catalog order with either session sort and the pinned ones first', () => {
     expect(shelves({})).toEqual([
       ['pinned', 'pinned'],
       ['project:site', 'site-new', 'site-old'],
       ['project:docs', 'docs'],
       ['other', 'pinned', 'chat', 'legacy'],
     ])
-    // The projects follow the same order: the one whose session started last comes first.
     expect(shelves({ sort: 'created' })).toEqual([
       ['pinned', 'pinned'],
-      ['project:docs', 'docs'],
       ['project:site', 'site-old', 'site-new'],
+      ['project:docs', 'docs'],
       ['other', 'pinned', 'chat', 'legacy'],
     ])
+  })
+
+  it('ignores stale and duplicate IDs, appends new projects, and steps through visible sessions in the same order', () => {
+    const catalog = [
+      { id: 'default', name: 'default', path: '/code' },
+      ...workspaces,
+      { id: 'empty', name: 'empty', path: '/empty' },
+      { id: 'new', name: 'new', path: '/new' },
+    ]
+    const projectOrder = ['removed', 'docs', 'default', 'docs', 'site']
+    const rows = [task('fresh', at(26), { workspaceId: 'new' }), ...tasks]
+    const groups = groupSessions(rows, catalog, { includeEmpty: true, pinnedShelf: true })
+    expect(orderProjectShelves(groups, catalog, projectOrder).map(group => group.id)).toEqual([
+      'pinned',
+      'project:docs',
+      'project:site',
+      'project:empty',
+      'project:new',
+      'other',
+    ])
+    const navigation = { filter: 'all' as const, search: '', folded: new Set(['project:site']), projectTree: true, projectOrder }
+    expect(listedSessions(rows, catalog, navigation).map(row => row.id)).toEqual(['pinned', 'docs', 'fresh', 'chat', 'legacy'])
+    // The phone still groups by the latest session.
+    expect(groupSessions(rows, catalog)[0]?.id).toBe('project:new')
   })
 
   const live = (day: number): RunLive => ({
@@ -554,11 +581,12 @@ describe('arranging and ordering the sidebar', () => {
   })
   const shelfIds = (groups: ReturnType<typeof groupSessions>) => groups.map(group => [group.id, ...group.tasks.map(item => item.id)])
 
-  it('keeps a run and its project in place as live activity updates, then orders its settled result by update time', () => {
+  it('keeps project order through activity and settlement while the settled session moves within its shelf', () => {
     const run = task('run', at(12), { cwd: '/code/site', status: 'running', live: live(12) })
     const site = task('site', at(17), { cwd: '/code/site' })
     const docs = task('docs', at(20), { cwd: '/code/docs' })
-    const before = shelfIds(groupSessions([docs, site, run], workspaces))
+    const ordered = (rows: TaskSummary[]) => orderProjectShelves(groupSessions(rows, workspaces), workspaces, ['docs', 'site'])
+    const before = shelfIds(ordered([docs, site, run]))
     expect(before).toEqual([
       ['project:docs', 'docs'],
       ['project:site', 'site', 'run'],
@@ -569,7 +597,7 @@ describe('arranging and ordering the sidebar', () => {
       updatedAt: started(23),
       live: { ...live(12), activity: 'command' as const, since: started(23), lastEventAt: started(23) },
     }
-    const updated = groupSessions([command, docs, site], workspaces)
+    const updated = ordered([command, docs, site])
     expect(shelfIds(updated)).toEqual(before)
     expect(updated[1]?.tasks[1]).toBe(command)
     expect(rowStatus(command)).toEqual({ kind: 'running' })
@@ -590,9 +618,9 @@ describe('arranging and ordering the sidebar', () => {
 
     // A settled summary is ordered by its update, even if it still carries stale live information.
     const settled = { ...command, status: 'idle' as const, updatedAt: started(24) }
-    expect(shelfIds(groupSessions([settled, docs, site], workspaces))).toEqual([
-      ['project:site', 'run', 'site'],
+    expect(shelfIds(ordered([settled, docs, site]))).toEqual([
       ['project:docs', 'docs'],
+      ['project:site', 'run', 'site'],
     ])
   })
 

@@ -333,6 +333,68 @@
   margin-top: var(--sp-16);
 }
 
+/* Keep the folder and label in place. The wider touch target over the folder leaves the label free to scroll. */
+.project-grip {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  height: 30px;
+  padding-inline: var(--sp-8) var(--sp-2);
+  margin-inline: calc(-1 * var(--sp-8)) calc(-1 * var(--sp-2));
+  touch-action: none;
+}
+.shelf-toggle:has(.project-grip) {
+  cursor: grab;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.session-list[data-project-drag] .shelf-toggle {
+  cursor: grabbing;
+}
+.session-group[data-project-source] {
+  opacity: 0.45;
+}
+.sidebar .session-group[data-project-source] > .shelf-head:has(.shelf-toggle:focus-visible) {
+  outline: none;
+}
+.session-group[data-project-source] .shelf-actions {
+  visibility: hidden;
+}
+.session-group[data-project-drop] {
+  position: relative;
+}
+.session-group[data-project-drop]::after {
+  content: '';
+  position: absolute;
+  inset-inline: var(--sp-8);
+  border-top: 2px solid var(--accent);
+  pointer-events: none;
+}
+.session-group[data-project-drop='before']::after {
+  bottom: calc(100% + var(--sp-4));
+}
+.session-group[data-project-drop='after']::after {
+  top: calc(100% + var(--sp-4));
+}
+.project-drag-preview {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 2;
+  max-width: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: var(--sp-6) var(--sp-10);
+  border-radius: var(--r-8);
+  color: var(--ink);
+  background: var(--raised);
+  box-shadow: var(--sh-lift);
+  font-size: var(--fs-ui);
+  font-weight: 500;
+  pointer-events: none;
+}
+
 /*
  * A shelf's header (20, no rule): the name in muted, a 12 chevron that shows on hover or while folded, and at the right
  * a neutral count, or + and ⋯ on hover. Touch screens have no hover, so their actions stay.
