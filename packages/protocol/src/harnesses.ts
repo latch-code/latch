@@ -249,6 +249,8 @@ export interface CatalogueRead {
 }
 
 export interface HarnessInfo {
+  /** The Host can bind references before this harness runs a new Code session's first Agent prompt. */
+  canReferenceConversation?: true
   /** The saved definition's family, assigned by the Host. */
   presetId?: string
   /** An explicitly bound account for this preset. Its location stays on the Host. */

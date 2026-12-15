@@ -3,7 +3,7 @@ import { MENTION_COPY, type AgentMentions } from '../agents/AgentMentions.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { useStableCallback } from '../hooks/useStableCallback.ts'
 import { defineCopy, plural } from '../core/i18n.ts'
-import { useFileMentions, type FileMentionChoice, type MentionMembers } from '../hooks/useFileMentions.tsx'
+import { useFileMentions, type ConversationMentions, type FileMentionChoice, type MentionMembers } from '../hooks/useFileMentions.tsx'
 import type { AttachmentDraftController } from '../hooks/useAttachments.ts'
 import type { MenuSection } from '../components/overlays.tsx'
 import { AttachmentButton, AttachmentDrafts, pasteAttachments, dropAttachments } from './AttachmentDrafts.tsx'
@@ -249,6 +249,10 @@ export function Composer({
   attachments,
   attachmentMenu,
   fileMentions,
+  conversationMentions,
+  referenceWait,
+  referenceNotice,
+  openReference,
   agentMentions,
   sideQuestionMentions,
   sideQuestionEditor,
@@ -270,6 +274,10 @@ export function Composer({
   sideQuestionMentions?: MentionMembers | undefined
   sideQuestionEditor?: ReactNode
   fileMentions?: FileMentionChoice
+  conversationMentions?: ConversationMentions | undefined
+  referenceWait?: string | undefined
+  referenceNotice?: ReactNode
+  openReference?: ((token: string) => void) | undefined
   /**
    * The open session leads a team: its members after `@`, their chips drawn as marks, and, while the draft names any,
    * what sending does instead (a round to them, never this session): whether it can go, and why not.
@@ -450,6 +458,7 @@ export function Composer({
       ?? (sideQuestionMentions && members
         ? { ...members.mention, items: [...sideQuestionMentions.items, ...members.mention.items] }
         : (sideQuestionMentions ?? members?.mention)),
+    conversationMentions,
   )
   const peerHeld = peers?.attempt?.state === 'unknown' || peers?.attempt?.state === 'sending'
   const peerBlock = !addressed
@@ -457,7 +466,7 @@ export function Composer({
     : !recipient
       ? MENTION_COPY.unavailable
       : (recipient.disabled
-        ?? (attachments?.items.length || fileMentions?.refs.length
+        ?? (attachments?.items.length || fileMentions?.refs.length || draft.includes('[conversation-ref:')
           ? MENTION_COPY.textOnly
           : !draft.trim()
             ? MENTION_COPY.write
@@ -531,7 +540,8 @@ export function Composer({
   const localAction = typedAction && actions?.find(action => action.name === typedAction.name)
   const actionBlock = typedAction ? (localAction?.unavailable ?? (!localAction?.run ? COPY.actionUnavailable : undefined)) : undefined
   const sendable =
-    !locked
+    !referenceWait
+    && !locked
     && !dictation.wait
     && !lengthError
     && !mentions.pickingPerson
@@ -811,6 +821,7 @@ export function Composer({
   const shortcut = primarySendKeys(sendKey, coarse)
   const sendTip =
     dictation.wait
+    ?? referenceWait
     ?? actionBlock
     ?? lengthError
     ?? (mentions.pickingPerson ? COPY.choosePeer : undefined)
@@ -848,6 +859,7 @@ export function Composer({
   const editor = (
     <PromptEditor
       inputRef={textareaRef}
+      openReference={openReference}
       value={shownDraft}
       onChange={(value, caret) => {
         setCompletion({ draft: value, at: caret })
@@ -1025,6 +1037,7 @@ export function Composer({
       {actionBlock && <InlineNotice>{actionBlock}</InlineNotice>}
       {lengthError && <InlineNotice>{lengthError}</InlineNotice>}
       {queueTray}
+      {referenceNotice}
       {!locked && readOnly === undefined && mentions.menu}
       {attachments && !sendingFromInput && (
         <AttachmentDrafts

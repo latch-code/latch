@@ -54,6 +54,8 @@ export interface SlashOption {
   source?: string
 }
 
+export type SlashFilter = 'all' | SlashOption['kind']
+
 export interface SlashContext {
   running?: boolean
   firstTurn?: boolean
@@ -72,17 +74,29 @@ export function slashOptions(
   templates: readonly PromptTemplate[],
   actions: readonly SlashAction[] = [],
   context: SlashContext = {},
+  filter: SlashFilter = 'all',
 ): SlashOption[] {
   const token = slashToken(draft)
   if (!token) return []
   const query = token.query
   const skills = context.skills ?? []
-  const score = (name: string, description: string) => matchSlash(name, query, description)?.score ?? Infinity
+  const withCommands = token.initial && (filter === 'all' || filter === 'command')
+  const withSkills = filter === 'all' || filter === 'skill'
+  const withActions = token.initial && (filter === 'all' || filter === 'action')
+  // Keep the same deduplication and description fallback even when only one source is visible.
+  const skillNames = new Set(withCommands ? skills.map(skill => skill.invocation) : [])
+  const byInvocation = new Map<string, SessionCommand>()
+  if (withSkills && skills.length)
+    for (const command of commands) {
+      const invocation = '/' + command.name
+      if (!byInvocation.has(invocation)) byInvocation.set(invocation, command)
+    }
+  const score = (name: string, description: string) => (query ? (matchSlash(name, query, description)?.score ?? Infinity) : 0)
   const options: SlashOption[] = [
-    ...(token.initial
+    ...(withCommands
       ? commands
           .filter(command => !isLatchAction(command.name.toLowerCase()) && !actions.some(action => action.name === command.name))
-          .filter(command => !skills.some(skill => skill.invocation === '/' + command.name))
+          .filter(command => !skillNames.has('/' + command.name))
           .map(command => {
             const unavailable = context.firstTurn ? COPY.afterFirst : context.running && command.idleOnly ? COPY.afterTurn : undefined
             return {
@@ -97,10 +111,10 @@ export function slashOptions(
             }
           })
       : []),
-    ...skills
+    ...(withSkills ? skills : [])
       .filter(skill => token.initial || skill.invocation.startsWith('$'))
       .map(skill => {
-        const description = skill.description ?? commands.find(command => '/' + command.name === skill.invocation)?.description ?? ''
+        const description = skill.description ?? byInvocation.get(skill.invocation)?.description ?? ''
         return {
           id: 'skill:' + skill.invocation,
           kind: 'skill' as const,
@@ -111,7 +125,7 @@ export function slashOptions(
           ...(skill.scope ? { source: SKILL_SCOPE[skill.scope] } : {}),
         }
       }),
-    ...templates.map(template => {
+    ...(filter === 'all' || filter === 'template' ? templates : []).map(template => {
       const slug = !RANDOM_ID.test(template.id)
       const description = template.content.split('\n').find(line => line.trim()) ?? ''
       return {
@@ -123,7 +137,7 @@ export function slashOptions(
         score: slug ? Math.min(score(template.id, description), score(template.name, description)) : score(template.name, description),
       }
     }),
-    ...(token.initial
+    ...(withActions
       ? actions.map(action => ({
           id: 'action:' + action.name,
           kind: 'action' as const,
@@ -138,7 +152,7 @@ export function slashOptions(
       : []),
   ]
   // The unfiltered list belongs to the Harness. Explain a missing /compact only when the user asks for it.
-  if (token.initial && context.session && query === 'compact' && !commands.some(command => command.name === 'compact'))
+  if (withCommands && context.session && query === 'compact' && !commands.some(command => command.name === 'compact'))
     options.push({
       id: 'command:compact',
       kind: 'command',

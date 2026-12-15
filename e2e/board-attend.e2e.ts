@@ -189,15 +189,19 @@ it('marks a failed run opened only when it is really shown, and checks unknown r
       board: { group: 'attention', reason: 'unknown', settle, card: true },
     })
     let answered: TaskSummary | undefined
-    await page.route(new RegExp(`/link/api/tasks/${done}$`, 'u'), async route => {
-      if (route.request().method() !== 'GET') return route.continue()
-      const headers = { ...route.request().headers() }
-      delete headers['if-none-match']
-      const response = await route.fetch({ headers })
-      const detail = (await response.json()) as TaskDetail
-      const summary = answered ?? held(detail.summary)
-      return route.fulfill({ response, json: { ...detail, summary } })
-    })
+    const tail = `/link/api/tasks/${done}?history=tail`
+    await page.route(
+      url => url.pathname + url.search === tail,
+      async route => {
+        if (route.request().method() !== 'GET') return route.continue()
+        const headers = { ...route.request().headers() }
+        delete headers['if-none-match']
+        const response = await route.fetch({ headers })
+        const detail = (await response.json()) as TaskDetail
+        const summary = answered ?? held(detail.summary)
+        return route.fulfill({ response, json: { ...detail, summary } })
+      },
+    )
     const checks: unknown[] = []
     await page.route(new RegExp(`/link/api/tasks/${done}/attend$`, 'u'), async route => {
       checks.push(route.request().postDataJSON())
@@ -212,9 +216,7 @@ it('marks a failed run opened only when it is really shown, and checks unknown r
       // Switching back to an already open conversation can use its warm detail. Reload to observe the scripted read.
       await page.reload()
       await connected(page)
-      const readDetail = page.waitForResponse(
-        response => response.url().endsWith(`/link/api/tasks/${done}`) && response.request().method() === 'GET',
-      )
+      const readDetail = page.waitForResponse(response => response.url().endsWith(tail) && response.request().method() === 'GET')
       await row(done).click()
       expect((await readDetail).ok()).toBe(true)
     }

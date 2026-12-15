@@ -14,6 +14,8 @@ import type { TeamMembership } from './teams.ts'
 
 /** The Host measures a trimmed session prompt in UTF-16 code units, including inline reference source text. */
 export const SESSION_PROMPT_CHARS = 16_000
+/** Upper bound on grants in the Host's reference journal, including unbound drafts. */
+export const MAX_CONVERSATION_REFS = 1024
 
 export interface SessionCommand {
   name: string

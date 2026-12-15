@@ -479,6 +479,8 @@ interface Segment {
 }
 
 interface Run {
+  /** This first prompt depends on the Host's conversation reference tool. */
+  needsToolGateway?: true
   /** Host reauthorization for this one delegated turn. Never saved or inherited by the next prompt. */
   authorizeConsultation?: () => void
   recordConsultationGuard?: CreateTaskInput['recordConsultationGuard']
@@ -3462,6 +3464,7 @@ export class AgentRuntime implements Bridge {
     const key = digest(['create', input.requestId])
     const payloadHash = digest({
       prompt: input.prompt,
+      ...(input.firstStartGuard ? { firstStartGuard: input.firstStartGuard.hash } : {}),
       ...(attachments.length ? { attachments } : {}),
       ...(fileRefs.length ? { fileRefs } : {}),
       mode: input.mode ?? 'agent',
@@ -3539,6 +3542,7 @@ export class AgentRuntime implements Bridge {
     // Folders join the hash only when there are several, so receipts written before they existed still match.
     const payloadHash = digest({
       prompt: input.prompt,
+      ...(input.firstStartGuard ? { firstStartGuard: input.firstStartGuard.hash } : {}),
       ...(attachments.length ? { attachments } : {}),
       ...(fileRefs.length ? { fileRefs } : {}),
       mode,
@@ -3562,6 +3566,11 @@ export class AgentRuntime implements Bridge {
       await this.flush(receipt.taskId)
       return { sessionId: receipt.taskId }
     }
+    if (
+      input.firstStartGuard
+      && (input.seed !== undefined || input.teamLeadWait || input.consultation || !this.options.toolGateway || !this.takesMcpServers())
+    )
+      throw new AppError(409, 'conversation-reference-unavailable', '当前会话不能在首条消息中引用会话。')
     if (
       input.consultation
       && (!this.canReceiveConsultation()
@@ -3623,6 +3632,7 @@ export class AgentRuntime implements Bridge {
       ...(route ? { route } : {}),
       ...(fork ? { fork } : {}),
       ...(input.seed ? { seed: input.seed, beforeSeededStart: input.beforeSeededStart } : {}),
+      ...(input.firstStartGuard ? { firstStartGuard: input.firstStartGuard } : {}),
       ...(input.turnGuide ? { turnGuide: input.turnGuide } : {}),
       ...(input.outsideContent ? { outsideContent: true as const } : {}),
       ...(input.teamLeadWait ? { teamLeadWait: true as const } : {}),
@@ -3674,6 +3684,7 @@ export class AgentRuntime implements Bridge {
     fork?: NonNullable<AcpRecord['fork']>
     seed?: string
     beforeSeededStart?: CreateTaskInput['beforeSeededStart']
+    firstStartGuard?: CreateTaskInput['firstStartGuard']
     turnGuide?: string
     outsideContent?: true
     teamLeadWait?: true
@@ -3692,8 +3703,20 @@ export class AgentRuntime implements Bridge {
     } catch {
       throw new AppError(400, 'file-reference-invalid', '文件引用无效。')
     }
-    if (agentContext?.skillBodies?.length || this.proposing(agentContext) || create.workProposals)
-      await writeSessionSkills(skillsDirectory(this.options.dataDir, sessionId), agentContext?.skillBodies ?? [])
+    const skills =
+      agentContext?.skillBodies?.length || this.proposing(agentContext) || create.workProposals
+        ? skillsDirectory(this.options.dataDir, sessionId)
+        : undefined
+    if (skills) await writeSessionSkills(skills, agentContext?.skillBodies ?? [])
+    if (create.firstStartGuard) {
+      try {
+        await create.firstStartGuard.prepare(sessionId)
+        this.assertOpen()
+      } catch (error) {
+        if (skills) await removeSessionSkills(skills).catch(() => {})
+        throw error
+      }
+    }
     if (create.teamLeadWait) {
       const at = this.now()
       this.state.tasks[sessionId] = {
@@ -3768,6 +3791,7 @@ export class AgentRuntime implements Bridge {
     }
     create.authorizeConsultation?.()
     const run = this.reserve(sessionId, 1, context, create.userText)
+    if (create.firstStartGuard) run.needsToolGateway = true
     if (create.turnGuide) run.turnGuide = create.turnGuide
     if (create.authorizeConsultation) {
       run.authorizeConsultation = create.authorizeConsultation
@@ -7777,6 +7801,8 @@ export class AgentRuntime implements Bridge {
         this.verifyConsultation(run.taskId, binding)
       }
       run.authorizeConsultation?.()
+      if (run.needsToolGateway && !binding.live.tools?.active())
+        throw new AppError(409, 'conversation-reference-unavailable', '会话引用工具不可用，未发送首条消息。')
       this.prepareTurnUsage(task, run)
       run.sent = true
       if (binding.live.gateway) {

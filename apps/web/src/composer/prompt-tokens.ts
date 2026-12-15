@@ -4,6 +4,7 @@ import type { ReactNode } from 'react'
 import type { FileMention, SessionCommand, SessionSkill } from '@latch-code/protocol'
 import { replyQuotes } from '../conversation/replyQuote.ts'
 import { mentionRanges } from '../fileMentions.ts'
+import { conversationTokens } from '../core/conversationReferences.ts'
 
 /** A token of the draft that the current Harness's catalogue names; the draft itself stays plain text. */
 export interface PromptMark {
@@ -111,8 +112,8 @@ export function promptChips(
   )
   const references: PromptMark[] = []
   if (text.includes('[conversation-ref:')) {
-    for (const match of text.matchAll(/\[conversation-ref:[a-f0-9-]{36}\] ([^\n]{1,500}?) · read_conversation_reference/gu))
-      references.push({ start: match.index, end: match.index + match[0].length, kind: 'conversation', name: match[1]!, description: '' })
+    for (const match of conversationTokens(text))
+      references.push({ start: match.index, end: match.index + match[0].length, kind: 'conversation', name: match[2]!, description: '' })
   }
   for (const { from, to, quote } of replyQuotes(text)) {
     // The composer appends a blank separator so typing beside the chip stays outside the quoted passage.

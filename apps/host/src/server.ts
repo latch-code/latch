@@ -112,6 +112,7 @@ import {
   parseModelChoice,
   PLUGIN_MARKETPLACE_PAGE,
   refusedBeforeAccepting,
+  MAX_CONVERSATION_REFS,
   runsPresetFallback,
   type AgentExecutionContext,
   type PrFollowOutcome,
@@ -795,6 +796,12 @@ const removeWorktreeSchema = z.strictObject({
 })
 
 const createTaskSchema = promptSchema.extend({
+  conversationRefIds: z
+    .array(z.string().uuid())
+    .min(1)
+    .max(MAX_CONVERSATION_REFS)
+    .refine(ids => new Set(ids).size === ids.length)
+    .optional(),
   autoTeam: z.literal(true).optional(),
   autoTeamEdits: z.literal(true).optional(),
   autoTeamAgents: autoTeamAgentsSchema,
@@ -3168,7 +3175,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       Buffer.byteLength(toolGatewayPath) <= MAX_SOCKET_PATH
         ? new ToolGatewayServer({
             socketPath: toolGatewayPath,
-            // Without the desktop browser provider, a personal chat can still lease its own tools.
+            // Without the desktop provider, lease only the tools this session needs.
             admits: sessionId => {
               if (browserBroker.available()) return true
               return sessionOwner(sessionId) || hub?.startingAgentId()
@@ -3187,7 +3194,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                     GITHUB_READ_TOOL,
                     DRAFT_DELIVERY_TOOL,
                   ]
-                : false
+                : conversationRefs.has(sessionId)
+                  ? [REFERENCE_TOOL.name]
+                  : false
             },
             // The simulator tools join while the last list found Xcode on this Mac.
             tools: sessionId => {
@@ -10344,21 +10353,80 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
      * record before it is sent, and its answer masked.
      */
     const referenceIsPrivate = (summary: TaskSummary) => privateReferenceSource(summary, id => harnessHub.agentPrivate(id))
+    function supportsFirstReference(harness: HarnessInfo): boolean {
+      if (harness.status !== 'ready' || !harness.modes.includes('agent')) return false
+      return harness.id === STANDARD
+        ? toolOwner(REFERENCE_TOOL.name) === undefined
+        : harnessHub.trustOf(harness.id)?.kind === 'acp' && harness.skills === 'server' && toolGateway?.listening === true
+    }
     function supportsConversationReference(summary: TaskSummary): boolean {
       if (summary.mode !== 'agent' || summary.archived || summary.personal || summary.origin || summary.automationId) return false
-      return summary.harnessId === STANDARD ? toolOwner(REFERENCE_TOOL.name) === undefined : toolGateway?.hasToolLease(summary.id) === true
+      return summary.harnessId === STANDARD
+        ? toolOwner(REFERENCE_TOOL.name) === undefined
+        : toolGateway?.hasToolLease(summary.id, REFERENCE_TOOL.name) === true
     }
-    function authorizeConversationReference(caller: DeviceCaller, source: string, target: string): void {
+    function authorizeConversationReference(caller: DeviceCaller, source: string, target: string | null): void {
       recheck(caller, 'view')
       recheck(caller, 'run')
       checkPrivateSession(caller, source)
-      checkPrivateSession(caller, target, true)
-      if (hub!.agentPrivate(source) && !hub!.agentPrivate(target)) throw unavailableReference()
+      if (target !== null) checkPrivateSession(caller, target, true)
+      if (hub!.agentPrivate(source) && (target === null || !hub!.agentPrivate(target))) throw unavailableReference()
     }
     /** A tool result may be repeated in the answer. Its text must be visible to readers of the destination as well. */
-    function referenceOutputText(source: Awaited<ReturnType<HarnessHub['conversationText']>>, caller: DeviceCaller, target: TaskSummary) {
-      const scope = referenceIsPrivate(target) ? (devices.get(caller.device.id)?.dataScope ?? 'work') : 'work'
+    function referenceOutputText(
+      source: Awaited<ReturnType<HarnessHub['conversationText']>>,
+      caller: DeviceCaller,
+      target: TaskSummary | undefined,
+    ) {
+      const scope = target && referenceIsPrivate(target) ? (devices.get(caller.device.id)?.dataScope ?? 'work') : 'work'
       return referenceOutputRows(source.messages, scope, insideSession(source.summary))
+    }
+    function firstReferenceGuard(
+      caller: DeviceCaller,
+      harness: HarnessInfo,
+      ids: string[],
+      requested: z.infer<typeof createTaskSchema>,
+    ): NonNullable<HubCreateInput['firstStartGuard']> {
+      const hash = sha256Hex(canonicalJson([caller.device.id, ids.toSorted()]))
+      const startHash = sha256Hex(canonicalJson([harness.id, caller.device.id, requested]))
+      return {
+        hash,
+        prepare: async target => {
+          const actor = queueActor(caller)
+          const check = (source: string) => {
+            if (devices.get(actor.deviceId)?.dataScope !== actor.dataScope) throw unavailableReference()
+            authorizeConversationReference(queuedCaller(actor), source, null)
+            if (!harnessHub.ownerOf(source) || !supportsFirstReference(harness)) throw unavailableReference()
+          }
+          await conversationRefs.bindDrafts(
+            actor,
+            ids,
+            target,
+            startHash,
+            id => harnessHub.ownerOf(id) !== undefined,
+            check,
+            async grants => {
+              const sources = new Set(grants.map(grant => grant.source))
+              const summaries = await Promise.all(Array.from(sources, source => harnessHub.summary(source)))
+              for (const summary of summaries) {
+                check(summary.id)
+                if (referenceIsPrivate(summary)) throw unavailableReference()
+              }
+              // Enqueue together so the audit log can share its durability barrier across this selection.
+              const writes = await Promise.allSettled(
+                grants.map(grant =>
+                  audited({
+                    action: 'task.conversation-reference.created',
+                    actor: actorOf(caller),
+                    detail: { ...grant, target },
+                  }),
+                ),
+              )
+              for (const write of writes) if (write.status === 'rejected') throw write.reason
+            },
+          )
+        },
+      }
     }
     async function readConversationReference(target: string, runId: string, args: unknown, signal: AbortSignal): Promise<string> {
       const destination = async () => {
@@ -13744,6 +13812,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
               : AGENT_PRESETS.find(preset => preset.id === harness.capabilities.display.mark)?.helperCard
           const {
             helperCard: _ignored,
+            canReferenceConversation: _driverReference,
             presetId: _driverPreset,
             account: _driverAccount,
             sessionStore: _driverStore,
@@ -13761,6 +13830,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
               : undefined
           return {
             ...info,
+            ...(supportsFirstReference(harness) ? { canReferenceConversation: true as const } : {}),
             ...(agent?.presetId ? { presetId: agent.presetId } : harness.offer ? { presetId: harness.offer.presetId } : {}),
             ...(agent && hasSeparateAccount(agent) ? { account: true as const } : {}),
             ...(agent?.sharedSessions ? { sharedSessions: true as const } : {}),
@@ -15681,6 +15751,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         return
       }
       const input = createTaskSchema.parse(body)
+      if (input.conversationRefIds && input.customAgentId) throw unavailableReference()
       if (input.pluginCreation) {
         requireScope(caller, 'admin')
         requireDesktop(caller)
@@ -16214,6 +16285,23 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       } = start
       let input = requested
       const codeContext = codeContextStart(input.prompt)
+      const referenceIds = input.conversationRefIds
+      if (referenceIds) {
+        if (
+          !handStart
+          || input.mode === 'chat'
+          || input.customAgentId
+          || input.editOf
+          || input.forkOf
+          || input.autoTeam
+          || input.appDraft
+          || input.pluginCreation
+          || codeContext !== undefined
+        )
+          throw unavailableReference()
+        const markers = new Set(Array.from(input.prompt.matchAll(/\[conversation-ref:([\da-f-]{36})\]/gu), match => match[1]))
+        if (!referenceIds.every(id => markers.has(id))) throw unavailableReference()
+      }
       // A request's folder or worktree is its device's: another device naming the same request ID gets one of its own.
       const folderRequest = `${caller.device.id}:${input.requestId}`
       let made: Worktree | undefined
@@ -16427,6 +16515,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         // While the start directory is the Host's default, an Agent session outside a saved project gets a new folder of
         // its own there; 只对话 sessions read and write no files and never get one.
         const mode = input.mode ?? (harness.modes.includes('agent') ? 'agent' : harness.modes[0])
+        if (referenceIds && (mode !== 'agent' || (harnessId !== STANDARD && harnessHub.trustOf(harnessId)?.kind !== 'acp')))
+          throw unavailableReference()
         if (input.autoTeam && startLevel === 'plan') throw autoTeamDenied()
         const auto = input.autoTeam
           ? await automaticTeamInput(caller, input, {
@@ -16577,6 +16667,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           consultationTurns.allowProjectRead(input.customAgentId, input.requestId)
         const task: HubCreateInput = {
           prompt,
+          ...(referenceIds ? { firstStartGuard: firstReferenceGuard(caller, harness, referenceIds, requested) } : {}),
           ...(authorizeMention ? { authorizeMention } : {}),
           ...(agentConsultation ? { authorizeConsultation: authorizeMention } : {}),
           ...(agentConsultation === 'text-only' ? { consultation: true, recordConsultationGuard } : {}),
@@ -17696,6 +17787,89 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       return true
     }
 
+    async function handleConversationReferences(
+      req: IncomingMessage,
+      res: ServerResponse,
+      caller: Caller,
+      id: string | null,
+      method: string,
+    ): Promise<boolean> {
+      if (method === 'GET' || method === 'DELETE') {
+        requireScope(caller, 'run')
+        const check = () => {
+          recheck(caller, 'run')
+          recheck(caller, 'view')
+          if (id !== null) checkPrivateSession(caller, id)
+        }
+        check()
+        if (method === 'GET') {
+          const references = conversationRefs
+            .owned(id, caller.device.id)
+            .map(ref =>
+              (ref.sourcePrivate || hub!.agentPrivate(ref.source)) && !fullData(caller)
+                ? { reference: ref.reference }
+                : { reference: ref.reference, source: ref.source, ...(ref.includeToolOutputs ? { includeToolOutputs: true } : {}) },
+            )
+          json(res, { references })
+        } else {
+          const { reference } = z
+            .strictObject({ reference: z.string().uuid(), requestId: z.string().uuid().optional() })
+            .parse(await jsonBody(req, TASK_BODY_LIMIT))
+          await conversationRefs.revoke(id, caller.device.id, reference, check)
+          json(res, { revoked: true })
+        }
+        return true
+      }
+      if (method === 'POST') {
+        requireScope(caller, 'run')
+        const input = z
+          .strictObject({
+            source: z.string().min(1).max(256),
+            requestId: z.string().uuid(),
+            history: z.literal('all-settled').optional(),
+            includeToolOutputs: z.boolean().optional(),
+          })
+          .refine(value => !value.includeToolOutputs || value.history === 'all-settled')
+          .parse(await jsonBody(req, TASK_BODY_LIMIT))
+        authorizeConversationReference(caller, input.source, id)
+        if (id !== null) await routeContext.assertSessionInput(caller, id)
+        const destination = id === null ? undefined : await harnessHub.summary(id)
+        privateAccess(caller, destination)
+        if (destination && !supportsConversationReference(destination)) throw unavailableReference()
+        const source = await harnessHub.conversationText(input.source, input.history ? 'all' : 'recent', input.includeToolOutputs)
+        const check = () => {
+          authorizeConversationReference(caller, input.source, id)
+          privateAccess(caller, source.summary)
+          privateAccess(caller, destination)
+        }
+        check()
+        const privateOrigin = referenceIsPrivate(source.summary)
+        if (privateOrigin && (!destination || !referenceIsPrivate(destination))) throw unavailableReference()
+        const detail = {
+          source: input.source,
+          ...(input.history ? { history: input.history } : {}),
+          ...(input.includeToolOutputs ? { includeToolOutputs: true as const } : {}),
+        }
+        if (id === null) await audited({ action: 'task.conversation-reference.prepared', actor: actorOf(caller), detail })
+        else await audited({ action: 'task.conversation-reference.created', actor: actorOf(caller), detail: { ...detail, target: id } })
+        const reference = await conversationRefs.add(
+          queueActor(caller),
+          id,
+          input.source,
+          input.requestId,
+          input.includeToolOutputs ? referenceOutputText(source, caller, destination) : source.messages,
+          check,
+          privateOrigin,
+          input.history,
+          input.includeToolOutputs,
+        )
+        check()
+        json(res, { reference })
+        return true
+      }
+      return false
+    }
+
     async function handleTask(
       req: IncomingMessage,
       res: ServerResponse,
@@ -17720,82 +17894,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         }
         return true
       }
-      if (action === 'conversation-references' && (method === 'GET' || method === 'DELETE')) {
-        requireScope(caller, 'run')
-        const check = () => {
-          recheck(caller, 'run')
-          recheck(caller, 'view')
-          checkPrivateSession(caller, id)
-        }
-        check()
-        if (method === 'GET') {
-          const references = conversationRefs
-            .owned(id, caller.device.id)
-            .map(ref =>
-              (ref.sourcePrivate || hub!.agentPrivate(ref.source)) && !fullData(caller)
-                ? { reference: ref.reference }
-                : { reference: ref.reference, source: ref.source, ...(ref.includeToolOutputs ? { includeToolOutputs: true } : {}) },
-            )
-          json(res, { references })
-        } else {
-          const { reference } = z
-            .strictObject({ reference: z.string().uuid(), requestId: z.string().uuid().optional() })
-            .parse(await jsonBody(req, TASK_BODY_LIMIT))
-          await conversationRefs.revoke(id, caller.device.id, reference, check)
-          json(res, { revoked: true })
-        }
-        return true
-      }
-      if (method === 'POST' && action === 'conversation-references') {
-        requireScope(caller, 'run')
-        const input = z
-          .strictObject({
-            source: z.string().min(1).max(256),
-            requestId: z.string().uuid(),
-            history: z.literal('all-settled').optional(),
-            includeToolOutputs: z.boolean().optional(),
-          })
-          .refine(value => !value.includeToolOutputs || value.history === 'all-settled')
-          .parse(await jsonBody(req, TASK_BODY_LIMIT))
-        authorizeConversationReference(caller, input.source, id)
-        await routeContext.assertSessionInput(caller, id)
-        const destination = await harnessHub.summary(id)
-        privateAccess(caller, destination)
-        if (!supportsConversationReference(destination)) throw unavailableReference()
-        const source = await harnessHub.conversationText(input.source, input.history ? 'all' : 'recent', input.includeToolOutputs)
-        const check = () => {
-          authorizeConversationReference(caller, input.source, id)
-          privateAccess(caller, source.summary)
-          privateAccess(caller, destination)
-        }
-        check()
-        const privateOrigin = referenceIsPrivate(source.summary)
-        if (privateOrigin && !referenceIsPrivate(destination)) throw unavailableReference()
-        await audited({
-          action: 'task.conversation-reference.created',
-          actor: actorOf(caller),
-          detail: {
-            source: input.source,
-            target: id,
-            ...(input.history ? { history: input.history } : {}),
-            ...(input.includeToolOutputs ? { includeToolOutputs: true } : {}),
-          },
-        })
-        const reference = await conversationRefs.add(
-          queueActor(caller),
-          id,
-          input.source,
-          input.requestId,
-          input.includeToolOutputs ? referenceOutputText(source, caller, destination) : source.messages,
-          check,
-          privateOrigin,
-          input.history,
-          input.includeToolOutputs,
-        )
-        check()
-        json(res, { reference })
-        return true
-      }
+      if (action === 'conversation-references') return handleConversationReferences(req, res, caller, id, method)
       if (method === 'GET' && !action) {
         requireScope(caller, 'view')
         const detailRevision = revision
@@ -20802,6 +20901,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         json(res, bundle)
         return
       }
+      if (path === '/link/api/conversation-references' && (await handleConversationReferences(req, res, caller, null, method))) return
       if (path === '/link/api/tasks' && method === 'POST') {
         requireScope(caller, 'run')
         await createTask(req, res, caller)

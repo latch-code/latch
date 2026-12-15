@@ -1,3 +1,5 @@
+import { useConversationReferences } from '../conversation/useConversationReferences.tsx'
+import { firstMessageReferences } from '../conversation/conversationDraft.ts'
 import { SHELL_COPY } from './copy.ts'
 import { removeAgentAnswers } from '../core/sessionDrafts.ts'
 import { SIDE_QUESTION_COPY, useCodeSideQuestionEditor, useCodeSideQuestions } from '../conversation/CodeSideQuestions.tsx'
@@ -6,7 +8,6 @@ import { FAILURE_ACTION_LABEL, failureAction, type FailureStep } from '../conver
 import { Eraser, GitFork } from 'lucide-react'
 import {
   NOT_ACCEPTED_5XX,
-  codeContextStart,
   type ModelRef,
   type QueuedPromptContent,
   type SessionConfigOption,
@@ -62,7 +63,6 @@ import { scopedTemplates } from '../hooks/usePromptTemplates.ts'
 import { useDraftSelect } from '../hooks/draftStore.ts'
 import { useHarnessCommandsState } from '../hooks/useHarnessCommands.ts'
 import { ApprovalDrawer } from '../composer/ApprovalDrawer.tsx'
-import { ConversationReferencePicker, REFERENCE_COPY } from '../conversation/ConversationReferencePicker.tsx'
 import { Composer } from '../composer/Composer.tsx'
 import { AutoTeamEntry } from '../teams/AutoTeamEntry.tsx'
 import { TeamEntry } from '../teams/TeamEntry.tsx'
@@ -141,6 +141,11 @@ const COMPOSER_COPY = defineCopy(
     startingSettings: '显示发送时的选择，正在等待 Harness 确认设置。',
     pendingSettings: '下一条消息发出前会先设置这些选择。',
     accountIdle: '会话空闲后才能换账号',
+    workItemReference: '待办不支持会话引用，请移除引用或直接新建会话。',
+    sessions: '输入消息 · @ 引用会话',
+    sessionsAndCommands: '输入消息 · @ 引用会话 · / 选择命令',
+    sources: '输入消息 · @ 引用会话或文件',
+    sourcesAndCommands: '输入消息 · @ 引用会话或文件 · / 选择命令',
     files: '输入消息 · @ 引用文件',
     commands: '输入消息 · / 选择命令',
     filesAndCommands: '输入消息 · @ 引用文件 · / 选择命令',
@@ -170,6 +175,11 @@ const COMPOSER_COPY = defineCopy(
     startingSettings: 'Showing the submitted choices while the Harness confirms the settings.',
     pendingSettings: 'These choices are set before the next message is sent.',
     accountIdle: 'Change accounts once the session is idle',
+    workItemReference: 'Remove conversation references to use a task, or start a new session directly.',
+    sessions: 'Message · @ conversations',
+    sessionsAndCommands: 'Message · @ conversations · / commands',
+    sources: 'Message · @ conversations or files',
+    sourcesAndCommands: 'Message · @ conversations or files · / commands',
     files: 'Message · @ mention files',
     commands: 'Message · / commands',
     filesAndCommands: 'Message · @ files · / commands',
@@ -348,6 +358,30 @@ function useDraftHarnessCommands(shell: ShellState, enabled: boolean) {
     : []
   const project = queryEnabled ? catalog?.workspaces.find(item => item.id === (choice.workspaceId ?? 'default')) : undefined
   const provider = queryEnabled && model ? catalog?.providers.find(item => item.id === model.providerId) : undefined
+  // A local keystroke must not rebuild and sort the project's session versions.
+  const scope = useMemo(
+    () =>
+      queryEnabled
+        ? JSON.stringify([
+            shell.snapshot.instanceId,
+            shell.snapshot.host.hostId,
+            shell.snapshot.device.id,
+            shell.snapshot.device.dataScope,
+            shell.snapshot.device.scopes,
+            chosenHarness.commandCatalogue?.generation,
+            chosenHarness.commandCatalogue?.checked,
+            chosenHarness.commandCatalogue?.reportedAt,
+            Boolean(submission.worktree),
+            project && [project.id, project.path, project.unavailable, project.folders],
+            provider && [provider.id, provider.kind, model && provider.modelCapabilities?.[model.model]],
+            shell.snapshot.tasks
+              .filter(task => task.harnessId === chosenHarness.id && (task.workspaceId ?? 'default') === (choice.workspaceId ?? 'default'))
+              .map(task => [task.id, task.commandsVersion ?? ''])
+              .sort(([left], [right]) => left!.localeCompare(right!)),
+          ])
+        : '',
+    [queryEnabled, shell.snapshot, chosenHarness, submission.worktree, project, provider, model?.model, choice.workspaceId],
+  )
   return useHarnessCommandsState(
     queryEnabled
       ? {
@@ -359,25 +393,7 @@ function useDraftHarnessCommands(shell: ShellState, enabled: boolean) {
           ...(submission.worktree ? { worktree: true } : {}),
         }
       : undefined,
-    queryEnabled
-      ? JSON.stringify([
-          shell.snapshot.instanceId,
-          shell.snapshot.host.hostId,
-          shell.snapshot.device.id,
-          shell.snapshot.device.dataScope,
-          shell.snapshot.device.scopes,
-          chosenHarness.commandCatalogue?.generation,
-          chosenHarness.commandCatalogue?.checked,
-          chosenHarness.commandCatalogue?.reportedAt,
-          Boolean(submission.worktree),
-          project && [project.id, project.path, project.unavailable, project.folders],
-          provider && [provider.id, provider.kind, model && provider.modelCapabilities?.[model.model]],
-          shell.snapshot.tasks
-            .filter(task => task.harnessId === chosenHarness.id && (task.workspaceId ?? 'default') === (choice.workspaceId ?? 'default'))
-            .map(task => [task.id, task.commandsVersion ?? ''])
-            .sort(([left], [right]) => left!.localeCompare(right!)),
-        ])
-      : '',
+    scope,
   )
 }
 
@@ -385,6 +401,7 @@ function useDraftHarnessCommands(shell: ShellState, enabled: boolean) {
 export function SessionComposer({
   shell: base,
   home = false,
+  workItem = false,
   pendingInTranscript = false,
   visible = true,
   historyHint,
@@ -392,6 +409,7 @@ export function SessionComposer({
 }: {
   shell: ShellState
   home?: boolean
+  workItem?: boolean
   pendingInTranscript?: boolean
   visible?: boolean
   historyHint?: string | undefined
@@ -508,7 +526,8 @@ export function SessionComposer({
       ? leadTeamOf(shell.snapshot.teams, selectedId)
       : undefined
   const choices = leadTeam ? memberChoices(leadTeam, shell.snapshot.tasks) : undefined
-  const textOnly = (attachmentDraft?.items.length ?? 0) > 0 || (mentionChoice?.refs.length ?? 0) > 0
+  const textOnly =
+    (attachmentDraft?.items.length ?? 0) > 0 || (mentionChoice?.refs.length ?? 0) > 0 || draftText.includes('[conversation-ref:')
   const named = choices ? draftRound(draftText, choices, mentionChoice.refs) : undefined
   const roundDraft = named && textOnly ? { ...named, ready: false, reason: TEAM_COPY.textOnly } : named
   const teamRound = useTeamRound(leadTeam?.id, refresh)
@@ -1056,7 +1075,16 @@ export function SessionComposer({
             }}
             options={[
               { value: 'regular', label: COMPOSER_COPY.regular },
-              ...(teamAvailable || base.teamMode ? [{ value: 'team', label: TEAM_COPY.modeLabel, description: TEAM_COPY.modeHelp }] : []),
+              ...(teamAvailable || base.teamMode
+                ? [
+                    {
+                      value: 'team',
+                      label: TEAM_COPY.modeLabel,
+                      description: TEAM_COPY.modeHelp,
+                      ...(base.referenceModeBlock ? { disabledReason: base.referenceModeBlock } : {}),
+                    },
+                  ]
+                : []),
               ...(base.creatorAvailable || base.creator
                 ? [
                     {
@@ -1149,23 +1177,49 @@ export function SessionComposer({
     showHints
     && (selectedId === null ? choice.mode !== 'chat' : summary?.mode !== 'chat')
     && (actions.some(action => !action.unavailable) || !!commands?.length || !!skills?.length || templates.length > 0)
-  const inputHint = mentionFiles
-    ? chooseCommand
-      ? COMPOSER_COPY.filesAndCommands
-      : COMPOSER_COPY.files
-    : chooseCommand
-      ? COMPOSER_COPY.commands
-      : words
-  const [referencing, setReferencing] = useState<string>()
+  const referenceDestination = home
+    ? !workItem && !pendingInTranscript && !base.marketplaceOverHome
+      ? base.draftReferenceTarget
+      : undefined
+    : current?.canReferenceConversation
+        && current.summary.id === selectedId
+        && !shell.agentMentions.targetId
+        && !shell.agentMentions.attempt
+        && !sideQuestionEditor
+      ? current.summary
+      : undefined
+  const referenceTarget =
+    !parked && visible && !answer && !editing && !noting && !submission.pending && !submission.sending && !shell.preparingSend && canSend
+      ? referenceDestination
+      : undefined
+  const checkFirstMessage = home && !base.creator && !submission.pending && !submission.sending && !pendingInTranscript
+  const referenceBlock = useMemo(() => {
+    if (!checkFirstMessage) return
+    const result = firstMessageReferences(draftText, workItem ? undefined : base.draftReferenceTarget?.selected)
+    return workItem && result.blocked ? COMPOSER_COPY.workItemReference : result.blocked
+  }, [checkFirstMessage, draftText, base.draftReferenceTarget, workItem])
+  const references = useConversationReferences(
+    JSON.stringify([shell.snapshot.instanceId, shell.snapshot.device.id, shell.snapshot.device.dataScope]),
+    referenceTarget,
+    shell.snapshot.tasks,
+    composerRef,
+    setToast,
+    catalog,
+    phone,
+  )
+  const inputHint = () => {
+    if (showHints && referenceTarget) {
+      if (mentionFiles) return chooseCommand ? COMPOSER_COPY.sourcesAndCommands : COMPOSER_COPY.sources
+      return chooseCommand ? COMPOSER_COPY.sessionsAndCommands : COMPOSER_COPY.sessions
+    }
+    if (mentionFiles) return chooseCommand ? COMPOSER_COPY.filesAndCommands : COMPOSER_COPY.files
+    return chooseCommand ? COMPOSER_COPY.commands : words
+  }
   const sentMessages = current?.messages
   const prompts = useMemo(() => (sentMessages ? sentPrompts(sentMessages) : undefined), [sentMessages])
   // ↑ past the oldest prompt held reads one page before it, only then.
   const olderSessionId = current?.history?.hasOlder ? current.summary.id : undefined
   const olderPrompts = useMemo(() => (olderSessionId ? () => loadOlderHistory(olderSessionId) : undefined), [olderSessionId])
-  const referenceTarget =
-    current?.canReferenceConversation && current.summary.id === selectedId && !answer && gate.kind === 'open' && canSend
-      ? current.summary
-      : undefined
   const personalAutoTeam =
     !home
     && !seedService
@@ -1186,28 +1240,7 @@ export function SessionComposer({
     && !shell.agentMentions.attempt
   const composer = (
     <>
-      {referenceTarget && referencing === referenceTarget.id && (
-        <ConversationReferencePicker
-          key={referenceTarget.id + shell.snapshot.device.id}
-          target={referenceTarget}
-          catalog={catalog}
-          tasks={shell.snapshot.tasks}
-          phone={phone}
-          close={() => setReferencing(undefined)}
-          select={(id, title) => {
-            const marker = `[conversation-ref:${id}] ${title.replace(/[\r\n]/gu, ' ')} · read_conversation_reference`
-            submission.setDraft(previous => {
-              // The Host only accepts explicit reference markers outside the Code quotation.
-              const quote = codeContextStart(previous)
-              const text = quote === undefined ? previous : previous.slice(0, quote)
-              const typed = [text.trimEnd(), marker].filter(Boolean).join('\n') + '\n'
-              return quote === undefined ? typed : `${typed}\n${previous.slice(quote)}`
-            })
-            setReferencing(undefined)
-            requestAnimationFrame(() => composerRef.current?.focus())
-          }}
-        />
-      )}
+      {references.picker}
       <Composer
         dictationScope={
           visible
@@ -1250,16 +1283,7 @@ export function SessionComposer({
             )
           )
         }
-        attachmentMenu={
-          referenceTarget
-            ? [
-                {
-                  id: 'context',
-                  items: [{ id: 'reference', label: REFERENCE_COPY.title, onSelect: () => setReferencing(referenceTarget.id) }],
-                },
-              ]
-            : undefined
-        }
+        attachmentMenu={references.attachmentMenu}
         showSlashButton={speaker === undefined}
         textareaRef={composerRef}
         prompts={prompts}
@@ -1271,6 +1295,12 @@ export function SessionComposer({
             : undefined
         }
         fileMentions={mentionChoice}
+        conversationMentions={
+          referenceTarget ? { target: referenceTarget, tasks: shell.snapshot.tasks, catalog, onChoose: references.add } : undefined
+        }
+        openReference={references.openReference}
+        referenceWait={references.waiting ?? referenceBlock}
+        referenceNotice={references.notice ?? (referenceBlock && <InlineNotice>{referenceBlock}</InlineNotice>)}
         agentMentions={
           !home && visible && speaker && !asked && !sideQuestion && gate.kind === 'open' && selectedId === current?.summary.id
             ? shell.agentMentions
@@ -1342,7 +1372,7 @@ export function SessionComposer({
         templates={templates}
         variant={selectedId === null ? 'new' : 'session'}
         label={selectedId === null ? SHELL_COPY.message : SHELL_COPY.continueChat}
-        placeholder={home && base.creator ? COMPOSER_COPY.creatorPrompt : inputHint}
+        placeholder={home && base.creator ? COMPOSER_COPY.creatorPrompt : inputHint()}
         draft={draftText}
         onDraft={setSubmissionDraft}
         pending={submission.pending}

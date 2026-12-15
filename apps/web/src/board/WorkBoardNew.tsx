@@ -275,7 +275,7 @@ export function WorkBoardNew({
       {open && ready && (
         // The start screen's own wrapper: the composer lays its row out by this width, as it does there.
         <div className="workbench-home-composer">
-          <SessionComposer shell={composerShell} home />
+          <SessionComposer shell={composerShell} home workItem={keeping || !!starting} />
         </div>
       )}
       {open && ready && !starting && (

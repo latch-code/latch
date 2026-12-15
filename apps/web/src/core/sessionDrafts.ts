@@ -3,9 +3,11 @@ import { forgetSlashHistory } from './slashHistory.ts'
 import { forgetAgentCreations } from './agentCreation.ts'
 import { storageDeviceCurrent } from './deviceStorageScope.ts'
 import { forgetProjectReadingMarks } from './projectReadingMarks.ts'
+import { conversationIdsIn, isConversationRefIds } from './conversationReferences.ts'
 
 interface Draft {
   text: string
+  conversationRefIds?: string[]
   private: boolean
   /** When it was last written, so the oldest goes first when there are too many. */
   at: number
@@ -149,7 +151,14 @@ function parse(value: string | null): Map<DraftId, Draft> {
         || draft.at < Date.now() - DRAFT_EXPIRY_MS
       )
         continue
-      drafts.set(entry[0], { text: draft.text, private: entry[0] === PLUGIN_CREATION_DRAFT || draft.private, at: draft.at })
+      const selected = entry[0] === '' && isConversationRefIds(draft.conversationRefIds) ? new Set(draft.conversationRefIds) : undefined
+      const refs = selected && conversationIdsIn(draft.text).filter(id => selected.has(id))
+      drafts.set(entry[0], {
+        text: draft.text,
+        private: entry[0] === PLUGIN_CREATION_DRAFT || draft.private,
+        at: draft.at,
+        ...(refs?.length ? { conversationRefIds: refs } : {}),
+      })
     }
   } catch {
     /* Unreadable: nothing was kept. */
@@ -167,12 +176,14 @@ function bounded(drafts: Map<DraftId, Draft>): Array<[DraftId, Draft]> {
 
 /**
  * Unsent text, isolated by globally unique session ID (`''` is the new-session draft). Kept in memory and, when storage
- * is given and works, in this device's browser storage, so it survives a reload or restart. Text only: attachments and
- * file references stay in memory with the composer. Several windows share the storage; each writes only the drafts it
+ * is given and works, in this device's browser storage, so it survives a reload or restart. New drafts also keep the IDs
+ * of selected conversation chips. Attachments and file references stay in memory. Each window writes only the drafts it
  * changed, so one window does not undo another's.
  */
 export class SessionDrafts {
   private readonly drafts = new Map<DraftId, Draft>()
+  /** Kept for Undo until the start settles. Only IDs still in the ordinary new draft go to disk. */
+  readonly newConversationRefs = new Set<string>()
   private characters = 0
   /** The open composer's text, kept for the next page load but not offered by `read`: the composer holds it. */
   private live: { id: DraftId; draft: Draft | null } | null = null
@@ -193,6 +204,7 @@ export class SessionDrafts {
   /** Reads `storage` afresh, replacing what is in memory. Storage that throws is left alone: drafts stay in memory. */
   bind(storage: DraftStorage | undefined): void {
     this.cancelWrite()
+    this.newConversationRefs.clear()
     this.drafts.clear()
     this.changed.clear()
     this.characters = 0
@@ -209,9 +221,16 @@ export class SessionDrafts {
       return
     }
     for (const [id, draft] of bounded(stored)) {
+      for (const ref of draft.conversationRefIds ?? []) this.newConversationRefs.add(ref)
       this.drafts.set(id, draft)
       this.characters += draft.text.length
     }
+  }
+
+  private selectedReferences(id: DraftId, text: string) {
+    if (id !== '' || !this.newConversationRefs.size) return {}
+    const refs = conversationIdsIn(text).filter(ref => this.newConversationRefs.has(ref))
+    return refs.length ? { conversationRefIds: refs } : {}
   }
 
   save(id: DraftId, text: string, isPrivate: boolean): boolean {
@@ -288,6 +307,7 @@ export class SessionDrafts {
 
   /** Forgets every draft of this device, here and in storage, at once. */
   clear(): void {
+    this.newConversationRefs.clear()
     this.drafts.clear()
     this.characters = 0
     this.live = null
@@ -317,7 +337,7 @@ export class SessionDrafts {
     this.write(current => {
       const next = parse(current)
       for (const [id, draft] of changes) {
-        if (draft) next.set(id, draft)
+        if (draft) next.set(id, { ...draft, ...this.selectedReferences(id, draft.text) })
         else next.delete(id)
       }
       const kept = bounded(next)

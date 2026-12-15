@@ -15,6 +15,7 @@ import {
   type TaskSummary,
 } from '@latch-code/protocol'
 import { readPending, submissionRequest, writePending, type PendingSubmission } from '../src/core/api.ts'
+import { conversationToken } from '../src/conversation/conversationDraft.ts'
 import { workspaceSections } from '../src/components/Pickers.tsx'
 import { workspaceOptions } from '../src/components/pickerOptions.tsx'
 import {
@@ -680,6 +681,25 @@ describe('composer choice', () => {
 })
 
 describe('pending submissions', () => {
+  it('replays only the references selected with the original start, never inferring them from text', () => {
+    const store = new Map<string, string>()
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => store.set(key, value),
+    })
+    const id = '33333333-0000-4000-8000-000000000001'
+    const base = { requestId: 'r', mode: 'agent' as const, prompt: conversationToken(id, 'Source') }
+    const pending = { ...base, conversationRefIds: [id] }
+    writePending('k', pending)
+    expect(submissionRequest(readPending('k')!)).toEqual({ path: 'tasks', body: pending })
+    writePending('k', base)
+    expect(submissionRequest(readPending('k')!)).toEqual({ path: 'tasks', body: base })
+    for (const invalid of [{ prompt: 'edited' }, { conversationRefIds: [id, id] }, { sessionId: 'other' }, { mode: 'chat' as const }]) {
+      writePending('k', { ...pending, ...invalid })
+      expect(readPending('k')).toBeNull()
+    }
+  })
+
   it('replays the full create body, including harness, model and project', () => {
     const submission: PendingSubmission = {
       requestId: 'r1',

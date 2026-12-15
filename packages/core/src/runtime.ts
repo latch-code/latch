@@ -939,8 +939,8 @@ class HarnessRuntime implements Bridge {
     if (this.storageFailure) throw new AppError(503, 'storage-unavailable', '持久化失败，Latch 服务已停止接收新操作。请检查数据存储。')
   }
 
-  private commit<T>(operation: (draft: RuntimeState) => T, sessionId?: string, authorize?: () => Promise<void>): Promise<T> {
-    return this.persist(
+  private commit<T>(operation: (draft: RuntimeState) => T | Promise<T>, sessionId?: string, authorize?: () => Promise<void>): Promise<T> {
+    return this.persist<T>(
       () => {
         // Structural sharing keeps untouched tasks' object identity intact, so `store.ts` writes only the changed ones.
         const tasks: Record<string, StoredTask> = { ...this.state.tasks }
@@ -967,7 +967,7 @@ class HarnessRuntime implements Bridge {
    * Every write takes each session that differs from the last one written, so it carries those changes too.
    */
   private persist<T>(
-    update: () => { draft?: RuntimeState; value: T },
+    update: () => { draft?: RuntimeState; value: T | Promise<T> },
     sessionId?: string,
     authorize?: () => Promise<void>,
     when: 'now' | 'soon' = 'now',
@@ -976,6 +976,8 @@ class HarnessRuntime implements Bridge {
       if (this.storageFailure) throw this.storageFailure
       if (authorize) await authorize()
       const { draft, value } = update()
+      // A new session can need Host authorization after its receipt and model have been checked, before publication.
+      if (value instanceof Promise) await value
       if (!draft) return value
       if (when === 'soon') {
         this.state = draft
@@ -1318,6 +1320,7 @@ class HarnessRuntime implements Bridge {
     // they existed still match.
     const payloadHash = digest({
       prompt: input.prompt,
+      ...(input.firstStartGuard ? { firstStartGuard: input.firstStartGuard.hash } : {}),
       ...(input.pluginCreation ? { pluginCreation: true } : {}),
       ...(input.turnGuide ? { turnGuide: digest(input.turnGuide) } : {}),
       ...(input.outsideContent ? { outsideContent: true } : {}),
@@ -1360,6 +1363,7 @@ class HarnessRuntime implements Bridge {
           const legacyAgentReceipt =
             present
             && mode === 'agent'
+            && !input.firstStartGuard
             && !attachments.length
             && !input.consultation
             && !input.outsideContent
@@ -1386,6 +1390,8 @@ class HarnessRuntime implements Bridge {
           throw new AppError(400, 'file-reference-invalid', '文件引用无效。')
         }
         if (fileRefs.length && mode === 'chat') throw new AppError(415, 'file-references-unavailable', '只对话模式不能引用项目文件。')
+        if (input.firstStartGuard && (mode !== 'agent' || input.teamLeadWait || input.consultation || input.teamPlanning || input.seed))
+          throw new AppError(409, 'conversation-reference-unavailable', '当前会话不能在首条消息中引用会话。')
         if (input.teamLeadWait) {
           if (mode !== 'agent') throw new AppError(400, 'invalid-mode', '带队会话必须使用 Agent 模式')
           const lease = this.options.registry.acquire(selection.providerId, {
@@ -1516,6 +1522,7 @@ class HarnessRuntime implements Bridge {
           revision: 1,
         }
         draft.receipts[key] = { taskId: sessionId, payloadHash, ...(teamPlanningRequest ? { teamPlanningRequest } : {}) }
+        if (input.firstStartGuard) return input.firstStartGuard.prepare(sessionId).then(() => ({ sessionId }))
         return { sessionId }
       })
       if (run) this.launch(run)

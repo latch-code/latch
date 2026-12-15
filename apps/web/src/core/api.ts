@@ -4,6 +4,7 @@ import type { ApiFailure, ModelRef, TaskMode, WorktreeStart } from '@latch-code/
 import { defineCopy } from './i18n.ts'
 import { describeFailure } from './securityCopy.ts'
 import { readStorage } from './storageKeys.ts'
+import { conversationIdsIn, isConversationRefIds } from './conversationReferences.ts'
 
 const COPY = defineCopy(
   {
@@ -511,6 +512,8 @@ export interface PendingSubmission {
   /** This turn starts a new context in the session. */
   freshContext?: true
   fileRefs?: FileMention[]
+  /** Selected draft grants, fixed together with the first message and its request ID. */
+  conversationRefIds?: string[]
   attachmentIds?: string[]
   /** A new session's picks from the Harness's own options. */
   config?: Array<{ configId: string; value: string }>
@@ -684,6 +687,23 @@ function parsePendingSubmission(value: unknown): PendingSubmission | null {
     return null
   if (item.fileRefs !== undefined && (!Array.isArray(item.fileRefs) || item.fileRefs.length > 32 || !item.fileRefs.every(isFileMention)))
     return null
+  if (item.conversationRefIds !== undefined) {
+    const refs = item.conversationRefIds
+    if (
+      !isConversationRefIds(refs)
+      || item.mode !== 'agent'
+      || item.sessionId !== undefined
+      || item.pluginCreation
+      || item.itemId !== undefined
+      || item.customAgentId !== undefined
+      || fork
+      || edit
+      || item.autoTeam
+    )
+      return null
+    const markers = new Set(conversationIdsIn(item.prompt))
+    if (refs.some(id => !markers.has(id))) return null
+  }
   if (
     item.config !== undefined
     && (!Array.isArray(item.config)
@@ -735,6 +755,7 @@ function parsePendingSubmission(value: unknown): PendingSubmission | null {
       : {}),
     ...(edit ? { editOf: { taskId: edit.taskId as string } } : {}),
     ...(Array.isArray(item.fileRefs) ? { fileRefs: item.fileRefs as FileMention[] } : {}),
+    ...(item.conversationRefIds !== undefined ? { conversationRefIds: item.conversationRefIds as string[] } : {}),
     ...(Array.isArray(item.attachmentIds) ? { attachmentIds: item.attachmentIds as string[] } : {}),
     ...(Array.isArray(item.config)
       ? { config: (item.config as Array<{ configId: string; value: string }>).map(({ configId, value }) => ({ configId, value })) }
@@ -881,6 +902,7 @@ export function submissionRequest(submission: PendingSubmission): { path: string
     body: {
       prompt,
       requestId,
+      ...(submission.conversationRefIds?.length ? { conversationRefIds: submission.conversationRefIds } : {}),
       ...(submission.pluginCreation ? { pluginCreation: true } : {}),
       ...autoTeam,
       ...(submission.autoTeam && submission.acceptance ? { acceptance: submission.acceptance } : {}),

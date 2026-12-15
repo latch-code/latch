@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { setImmediate } from 'node:timers/promises'
 import { z } from 'zod'
-import { DATA_SCOPES, LISTENER_CLASSES, type Message, type TaskSummary } from '@latch-code/protocol'
+import { DATA_SCOPES, LISTENER_CLASSES, MAX_CONVERSATION_REFS, type Message, type TaskSummary } from '@latch-code/protocol'
 import { redactKnownSecrets, sha256Hex } from '@latch-code/core/node-kit'
 import {
   AppError,
@@ -16,13 +16,14 @@ import type { QueueActor } from './prompt-queues.ts'
 import { BLOCK_SIZE, ReferenceIndex, manifest, type IndexedMessage } from './reference-index.ts'
 import { REFERENCE_READ_TOOL } from './risk.ts'
 
-const maxReferences = 1024
 const identity = z.string().min(1).max(256)
 const hash = z.string().regex(/^[a-f0-9]{64}$/u)
 const grant = z.strictObject({
   id: z.string().uuid(),
   requestId: z.string().uuid(),
-  target: identity,
+  // A draft can be listed and revoked by its owner, but no session can read it.
+  target: identity.nullable(),
+  startHash: hash.optional(),
   source: identity,
   sourcePrivate: z.literal(true).optional(),
   actor: z.strictObject({
@@ -44,7 +45,7 @@ const record = z.union([
 ])
 const file = z.strictObject({
   version: z.literal(1),
-  refs: z.array(record).max(maxReferences),
+  refs: z.array(record).max(MAX_CONVERSATION_REFS),
   revokedRequests: z.array(hash).max(4096).optional(),
 })
 type Record = z.infer<typeof record>
@@ -139,7 +140,10 @@ export class ConversationReferences {
     return this.journal.read(state => state.refs.some(ref => ref.target === target))
   }
 
-  owned(target: string, deviceId: string): Array<{ reference: string; source: string; sourcePrivate?: true; includeToolOutputs?: true }> {
+  owned(
+    target: string | null,
+    deviceId: string,
+  ): Array<{ reference: string; source: string; sourcePrivate?: true; includeToolOutputs?: true }> {
     return this.journal.read(state =>
       state.refs
         .filter(item => item.target === target && item.actor.deviceId === deviceId)
@@ -152,12 +156,15 @@ export class ConversationReferences {
     )
   }
 
-  async revoke(target: string, deviceId: string, id: string, authorize: () => void): Promise<void> {
+  async revoke(target: string | null, deviceId: string, id: string, authorize: () => void): Promise<void> {
     const needsPrune = await this.journal.change(
       'revoke:' + id,
-      deviceId,
+      JSON.stringify([deviceId, target]),
       draft => {
-        const removed = draft.refs.find(item => item.id === id && item.target === target && item.actor.deviceId === deviceId)
+        const owned = draft.refs.find(item => item.id === id && item.actor.deviceId === deviceId)
+        if (target === null && owned?.startHash && owned.target !== null)
+          throw new AppError(409, 'reference-bound', '引用已绑定到新会话，请在该会话的“已授权引用”中撤销。')
+        const removed = owned?.target === target ? owned : undefined
         const changed = removed !== undefined
         if (removed) {
           draft.refs = draft.refs.filter(item => item !== removed)
@@ -172,7 +179,7 @@ export class ConversationReferences {
 
   async add(
     actor: QueueActor,
-    target: string,
+    target: string | null,
     source: string,
     requestId: string,
     messages: readonly Message[],
@@ -203,7 +210,7 @@ export class ConversationReferences {
               throw new AppError(409, 'request-conflict', '同一次引用不能更改来源、目标或授权范围。')
             return { value: prior.id, changed: false }
           }
-          if (draft.refs.length >= maxReferences)
+          if (draft.refs.length >= MAX_CONVERSATION_REFS)
             throw new AppError(409, 'reference-limit', '引用数量已达上限，请在“这台设备已授权的引用”中撤销不再使用的引用。')
           wroteIndex = history !== undefined
           const scope = history
@@ -239,6 +246,59 @@ export class ConversationReferences {
       })
   }
 
+  /** Move the whole selection together. A driver retries preparation only if it has no creation receipt. */
+  async bindDrafts(
+    actor: QueueActor,
+    ids: readonly string[],
+    target: string,
+    startHash: string,
+    knownSession: (id: string) => boolean,
+    authorize: (source: string) => void,
+    beforeBind: (grants: readonly { source: string; history?: 'all-settled'; includeToolOutputs?: true }[]) => Promise<void>,
+  ): Promise<void> {
+    const sources = new Set<string>()
+    const check = () => {
+      for (const source of sources) authorize(source)
+    }
+    await this.journal.change(
+      'bind:' + target,
+      startHash,
+      async draft => {
+        const byId = new Map(draft.refs.map(ref => [ref.id, ref]))
+        const grants = ids.map(id => {
+          const ref = byId.get(id)
+          if (
+            !ref
+            || ref.sourcePrivate
+            || ref.source === target
+            || ref.actor.deviceId !== actor.deviceId
+            || ref.actor.listener !== actor.listener
+            || ref.actor.dataScope !== actor.dataScope
+            || ref.actor.nativeWindowHash !== actor.nativeWindowHash
+            || (ref.target !== null && (ref.startHash !== startHash || knownSession(ref.target)))
+          )
+            throw unavailableReference()
+          sources.add(ref.source)
+          return ref
+        })
+        check()
+        await beforeBind(
+          grants.map(ref => ({
+            source: ref.source,
+            ...('manifest' in ref ? { history: 'all-settled' as const } : {}),
+            ...('manifest' in ref && ref.includeToolOutputs ? { includeToolOutputs: true as const } : {}),
+          })),
+        )
+        for (const ref of grants) {
+          ref.target = target
+          ref.startHash = startHash
+        }
+        return { value: undefined }
+      },
+      check,
+    )
+  }
+
   private async capture(messages: readonly (Message & { index?: number })[], includeToolOutputs: boolean, authorize: () => void) {
     const blocks: string[] = []
     const batch: IndexedMessage[][] = []
@@ -272,6 +332,8 @@ export class ConversationReferences {
     }
     if (block.length) batch.push(block)
     if (batch.length) await flush()
+    // Make all block renames durable before the journal can publish this manifest.
+    await this.index.sync()
     return { manifest: { count, blocks } }
   }
 

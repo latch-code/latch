@@ -1374,7 +1374,7 @@ describe("the lead's agent sending its team another round", () => {
         await poll(() => promptValue(input)).toBe(before.slice(0, -1))
         // Give a reactivated file lookup time to pass its 160ms debounce while the caret touches the chip.
         await page.waitForTimeout(300)
-        const suggestions = page.getByRole('listbox', { name: /提到成员或文件|引用项目文件/u })
+        const suggestions = page.getByRole('listbox', { name: /^(?:提到成员或文件|引用项目文件|引用会话或文件|引用会话)$/u })
         expect({ menus: await suggestions.count(), queries }).toEqual({ menus: 0, queries: [] })
         await input.pressSequentially('11')
         await poll(() => promptValue(input)).toBe(before + '11')
@@ -1385,8 +1385,14 @@ describe("the lead's agent sending its team another round", () => {
         page.off('request', record)
       }
     }
+    // A member's own conversation can have the same title as its addressee in the mixed picker.
+    const memberOption = page
+      .getByRole('listbox', { name: '提到成员或文件', exact: true })
+      .getByRole('group', { name: '成员', exact: true })
+      .getByRole('option')
+      .filter({ hasText: '输出 4' })
     await input.fill('@输出')
-    await page.getByRole('option').filter({ hasText: '输出 4' }).click()
+    await memberOption.click()
     const memberToken = (await promptValue(input)).trimEnd()
     await typeBesidePickedChip('member')
     await setPromptSelection(input, memberToken.length)
@@ -1394,7 +1400,7 @@ describe("the lead's agent sending its team another round", () => {
     await poll(() => promptValue(input)).toBe(' 11')
     expect(await input.locator('[data-kind="member"]').count()).toBe(0)
     await page.keyboard.type('@')
-    await page.getByRole('option').filter({ hasText: '输出 4' }).click()
+    await memberOption.click()
     await input.press('End')
     await page.keyboard.type('1 @eden')
     await page.getByRole('option').filter({ hasText: 'eden.proxy.ts' }).click()

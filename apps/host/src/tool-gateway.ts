@@ -262,9 +262,13 @@ export class ToolGatewayServer implements ToolGateway {
 
   constructor(private readonly options: ToolGatewayOptions) {}
 
-  hasToolLease(sessionId: string): boolean {
+  hasToolLease(sessionId: string, tool?: string): boolean {
     return [...this.bindings.values()].some(
-      binding => binding.sessionId === sessionId && !binding.mcp && !binding.onlyTools && !binding.closed,
+      binding =>
+        binding.sessionId === sessionId
+        && !binding.mcp
+        && !binding.closed
+        && (!binding.onlyTools || (tool !== undefined && binding.onlyTools.includes(tool))),
     )
   }
 

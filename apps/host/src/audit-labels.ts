@@ -83,6 +83,7 @@ export const AUDIT_LABELS: Readonly<Record<AuditAction, readonly [AuditKind, str
   'task.approval-auto-rejected': ['sessions', '自动拒绝审批'],
   'task.subagent.stopped': ['sessions', '停止子 Agent'],
   'task.tool.judged': ['sessions', '判定工具风险'],
+  'task.conversation-reference.prepared': ['sessions', '准备新会话引用'],
   'task.conversation-reference.created': ['sessions', '引用会话'],
   'agent.chat.history-searched': ['sessions', '搜索自己的聊天记录'],
   'agent.chat.project-sessions-read': ['sessions', '查看项目会话'],

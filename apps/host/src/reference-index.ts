@@ -3,7 +3,7 @@ import { constants } from 'node:fs'
 import { lstat, open, readdir, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
-import { sha256Hex, writeFileAtomic } from '@latch-code/core/node-kit'
+import { sha256Hex, syncDirectory, writeFileAtomic } from '@latch-code/core/node-kit'
 import { AppError } from '@latch-code/sdk'
 
 export const BLOCK_SIZE = 128
@@ -29,6 +29,7 @@ const invalid = () => new AppError(503, 'reference-index-unavailable', '引用�
 const filename = (digest: string) => 'conversation-ref-' + digest + '.json'
 
 export class ReferenceIndex {
+  private needsSync = false
   constructor(private readonly directory: string) {}
 
   async store(block: IndexedMessage[]): Promise<string> {
@@ -39,18 +40,31 @@ export class ReferenceIndex {
     try {
       const stat = await lstat(path)
       if (stat.isFile() && stat.size === Buffer.byteLength(data)) {
-        // Validate a shared block before making a new grant depend on it.
-        await this.load(digest)
+        // A digest match means these are the same bytes we just validated and serialized.
+        await this.verifiedBytes(digest)
         return digest
       }
     } catch (cause) {
       if (!(cause instanceof AppError) && !(cause instanceof Error && 'code' in cause && cause.code === 'ENOENT')) throw cause
     }
-    await writeFileAtomic(path, data)
+    this.needsSync = true
+    await writeFileAtomic(path, data, { syncParent: false })
     return digest
   }
 
+  // The journal serializes grants. A retry can reuse blocks from a failed attempt, so only clear the flag after success.
+  async sync(): Promise<void> {
+    if (!this.needsSync) return
+    await syncDirectory(this.directory)
+    this.needsSync = false
+  }
+
   async load(digest: string): Promise<IndexedMessage[]> {
+    const data = await this.verifiedBytes(digest)
+    return entries.parse(JSON.parse(data.toString('utf8')))
+  }
+
+  private async verifiedBytes(digest: string): Promise<Buffer> {
     const handle = await open(join(this.directory, filename(digest)), constants.O_RDONLY | constants.O_NOFOLLOW).catch(() => {
       throw invalid()
     })
@@ -67,7 +81,7 @@ export class ReferenceIndex {
         read += part.bytesRead
       }
       if (sha256Hex(data) !== digest) throw invalid()
-      return entries.parse(JSON.parse(data.toString('utf8')))
+      return data
     } finally {
       await handle.close()
     }

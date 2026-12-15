@@ -1553,6 +1553,15 @@ button.overview-agent-line:hover {
   }
   .code-home > .workbench-phone-heading {
     margin-inline: var(--sp-16);
+    gap: var(--sp-2);
+  }
+  .code-home > .workbench-phone-heading h1 {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--fs-title);
+    line-height: var(--lh-title);
   }
   .code-home-input {
     order: 1;

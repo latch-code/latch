@@ -3,12 +3,14 @@ import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
-import { setKnownSecrets } from '@latch-code/core/node-kit'
+import * as files from '@latch-code/core/node-kit'
 import { codeContextQuote, type CustomAgent, type Message, type TaskDetail } from '@latch-code/protocol'
 import { selectConversationText, type ModelProvider } from '@latch-code/sdk'
 import { ConversationReferences, privateReferenceSource, REFERENCE_TOOL, referenceMarker } from '../src/conversation-references.ts'
 import { classifyStandardCall } from '../src/risk.ts'
 import { startTestHost } from './helpers/host.ts'
+
+const { setKnownSecrets } = files
 
 describe('explicit on-demand conversation references', () => {
   it('keeps source privacy from the personal or agent identity, even without a separate private flag', () => {
@@ -126,6 +128,49 @@ describe('explicit on-demand conversation references', () => {
     },
   )
 
+  it('keeps draft grants unreadable across restart and binds an entire selection just once', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'latch-draft-refs-'))
+    const actor = { deviceId: 'reader', dataScope: 'all', listener: 'unix' } as const
+    const messages: Message[] = [{ role: 'user', id: 'question', text: 'Original conversation' }]
+    const start = 'a'.repeat(64)
+    try {
+      const store = await ConversationReferences.open(dir)
+      const a = await store.add(actor, null, 'one', randomUUID(), messages, () => {}, false, 'all-settled')
+      const b = await store.add(actor, null, 'two', randomUUID(), messages, () => {})
+      await store.close()
+      const refs = await ConversationReferences.open(dir)
+      const bind = (target: string, known = false, authorize = () => {}) =>
+        refs.bindDrafts(
+          actor,
+          [a, b],
+          target,
+          start,
+          () => known,
+          authorize,
+          async () => {},
+        )
+      expect(refs.owned(null, 'reader').map(ref => ref.reference)).toEqual([a, b])
+      expect(() => refs.forRead('dest', { reference: a }, referenceMarker(a))).toThrow()
+      await expect(
+        bind('dest', false, () => {
+          throw new Error('access revoked')
+        }),
+      ).rejects.toThrow('access revoked')
+      expect(refs.has('dest')).toBe(false)
+      await bind('interrupted')
+      await bind('dest')
+      expect(refs.has('interrupted')).toBe(false)
+      expect(refs.owned(null, 'reader')).toEqual([])
+      expect(refs.owned('dest', 'reader').map(ref => ref.reference)).toEqual([a, b])
+      await expect(bind('another', true)).rejects.toMatchObject({ code: 'conversation-reference-unavailable' })
+      await expect(refs.revoke(null, 'reader', a, () => {})).rejects.toMatchObject({ code: 'reference-bound' })
+      expect(refs.forRead('dest', { reference: a }, referenceMarker(a)).ref.source).toBe('one')
+      await refs.close()
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
   it('searches frozen history including early evidence, reads exact passages, and keeps old grants narrow', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'latch-session-ref-'))
     const actor = { deviceId: 'reader', dataScope: 'all', listener: 'unix' } as const
@@ -225,6 +270,50 @@ describe('explicit on-demand conversation references', () => {
       expect(await indexed()).toEqual([])
     } finally {
       setKnownSecrets(redaction, [])
+      await store.close()
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('syncs all index batches once before publication, retries a failed sync and verifies shared blocks', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'latch-ref-sync-'))
+    const folder = join(dir, 'handoffs')
+    const store = await ConversationReferences.open(dir)
+    const actor = { deviceId: 'reader', dataScope: 'all', listener: 'unix' } as const
+    const messages: Message[] = Array.from({ length: 1025 }, (_, i) => ({ role: 'user', id: 'm-' + i, text: 'notes ' + i }))
+    const grant = (requestId: string) => store.add(actor, 'dest', 'source', requestId, messages, () => {}, false, 'all-settled')
+    const writes = vi.spyOn(files, 'writeFileAtomic')
+    const sync = vi.spyOn(files, 'syncDirectory').mockRejectedValueOnce(new Error('Directory sync failed'))
+    try {
+      const requestId = randomUUID()
+      await expect(grant(requestId)).rejects.toThrow('Directory sync failed')
+      expect(store.has('dest')).toBe(false)
+      expect(await readdir(folder)).toEqual(['conversation-references.json'])
+      expect(writes).toHaveBeenCalledTimes(9)
+      expect(writes.mock.calls.every(([, , options]) => options?.syncParent === false)).toBe(true)
+
+      sync.mockClear()
+      const reference = await grant(requestId)
+      expect(sync).toHaveBeenCalledExactlyOnceWith(folder)
+      expect(await grant(requestId)).toBe(reference)
+      writes.mockClear()
+      await grant(randomUUID())
+      expect(writes).toHaveBeenCalledTimes(1)
+      expect(writes.mock.calls[0]![0]).toBe(join(folder, 'conversation-references.json'))
+      expect(sync).toHaveBeenCalledTimes(1)
+
+      const path = join(
+        folder,
+        (await readdir(folder)).find(name => name.startsWith('conversation-ref-'))!,
+      )
+      const original = await readFile(path)
+      await writeFile(path, Buffer.alloc(original.length))
+      await grant(randomUUID())
+      expect(await readFile(path)).toEqual(original)
+      expect(sync).toHaveBeenCalledTimes(2)
+    } finally {
+      sync.mockRestore()
+      writes.mockRestore()
       await store.close()
       await rm(dir, { recursive: true, force: true })
     }
@@ -416,6 +505,77 @@ describe('explicit on-demand conversation references', () => {
           .toBe('idle')
         return owner.json<TaskDetail>(`tasks/${destination}`)
       }
+      // The first model call can already use a draft grant, even before the HTTP client learns the target ID.
+      const prepare = async () =>
+        (
+          await reader.json<{ reference: string }>('conversation-references', {
+            body: { ...add, requestId: randomUUID() },
+          })
+        ).reference
+      const draft = await prepare()
+      const revoked = await prepare()
+      const first = {
+        requestId: randomUUID(),
+        mode: 'agent',
+        prompt: 'Compare ' + referenceMarker(draft),
+        conversationRefIds: [draft],
+      }
+      expect((await noRun.request('conversation-references')).status).toBe(403)
+      expect(await owner.json('conversation-references')).toEqual({ references: [] })
+      expect((await owner.request('tasks', { body: { ...first, requestId: randomUUID() } })).status).toBe(403)
+      await reader.json('conversation-references', { method: 'DELETE', body: { reference: revoked } })
+      for (const change of [
+        { mode: 'chat' },
+        { prompt: 'The marker is gone' },
+        { prompt: first.prompt + referenceMarker(revoked), conversationRefIds: [draft, revoked] },
+        { prompt: referenceMarker(result.reference), conversationRefIds: [result.reference] },
+      ])
+        expect((await reader.request('tasks', { body: { ...first, ...change, requestId: randomUUID() } })).status).toBe(403)
+      expect(await reader.json('conversation-references')).toEqual({ references: [{ reference: draft, source }] })
+      expect(inputs).not.toContain(first.prompt)
+      const narrowing = await host.enroll({ scopes: ['view', 'run'], dataScope: 'all' })
+      const held = await narrowing.json<{ reference: string }>('conversation-references', { body: { ...add, requestId: randomUUID() } })
+      const summary = host.host.bridge.summary.bind(host.host.bridge)
+      let narrowed = false
+      const changeScope = vi.spyOn(host.host.bridge, 'summary').mockImplementation(async id => {
+        if (id === source && !narrowed) {
+          narrowed = true
+          await owner.json('devices/' + narrowing.id, { method: 'PATCH', body: { dataScope: 'work' } })
+        }
+        return summary(id)
+      })
+      try {
+        const changed = await narrowing.request('tasks', {
+          body: {
+            ...first,
+            prompt: referenceMarker(held.reference),
+            requestId: randomUUID(),
+            conversationRefIds: [held.reference],
+          },
+        })
+        expect(narrowed).toBe(true)
+        expect(changed.status).toBe(403)
+        expect(inputs).not.toContain(referenceMarker(held.reference))
+      } finally {
+        changeScope.mockRestore()
+      }
+      const create = () => reader.json<{ sessionId: string }>('tasks', { body: first })
+      const [created, repeated] = await Promise.all([create(), create()])
+      expect(repeated).toEqual(created)
+      const opened = 'tasks/' + created.sessionId
+      await expect.poll(async () => (await reader.json<TaskDetail>(opened)).summary.status).toBe('idle')
+      const initial = await reader.json<TaskDetail>(opened)
+      expect(initial.messages.filter(row => row.role === 'user')).toMatchObject([{ text: first.prompt, origin: 'conversation-reference' }])
+      expect(inputs.filter(text => text === first.prompt)).toHaveLength(1)
+      expect(outputs.at(-1)).toContain(sourceText)
+      expect(await reader.json('conversation-references')).toEqual({ references: [] })
+      expect(await reader.json(opened + '/conversation-references')).toEqual({ references: [{ reference: draft, source }] })
+      expect((await reader.request('tasks', { body: { ...first, requestId: randomUUID() } })).status).toBe(403)
+      expect((await owner.request('tasks', { body: first })).status).toBe(409)
+      await reader.json(opened + '/conversation-references', { method: 'DELETE', body: { reference: draft } })
+      expect(await create()).toEqual(created)
+      expect(await reader.json(opened + '/conversation-references')).toEqual({ references: [] })
+
       const read = await ask()
       expect(inputs.at(-1)).toBe(referenceMarker(result.reference))
       expect(outputs.at(-1)).toContain(sourceText)
@@ -441,6 +601,9 @@ describe('explicit on-demand conversation references', () => {
         body: { requestId: randomUUID(), name: 'Fixed reader', harnessId: 'standard', mode: 'agent' },
       })
       const fixedChat = await start('Start the fixed chat', assistant.id)
+      expect(
+        (await owner.request('conversation-references', { body: { ...add, requestId: randomUUID(), source: fixedChat } })).status,
+      ).toBe(403)
       const approved = await owner.json<{ reference: string }>(`tasks/${fixedChat}/conversation-references`, {
         body: { ...add, requestId: randomUUID() },
       })
