@@ -103,7 +103,7 @@ exit "$check_rc"
 | `latch` | `tests/` | `@latch-code/core`、`@latch-code/sdk`、根包的再导出与仓库脚本 |
 | `@latch-code/host` | `apps/host/test/` | Host、内置插件与 Host 脚本 |
 | `@latch-code/host-swift` | `apps/host/test/native-swift.test.ts` | Swift 原生核心与 Host 的互操作；全局 setup 先编译 Swift 夹具，其他 Host 运行不触发 |
-| `@latch-code/host-android` | `apps/host/test/native-android.test.ts` | Kotlin 原生核心与 Host 的互操作；全局 setup 先跑 `:core:test` 并编译 `:testkit` 夹具，其他 Host 运行不触发 |
+| `@latch-code/host-android` | `apps/host/test/native-android.test.ts` | Kotlin 原生核心与 Host 的互操作。将 `JAVA_HOME` 指向 JDK 21。全局 setup 用 `:testkit:installDist` 编译夹具，其他 Host 测试不触发编译 |
 | `@latch-code/web` | `apps/web/test/` | 组件渲染为字符串，不启动浏览器；要 DOM 的（输入框编辑器）在文件头写 `// @vitest-environment happy-dom` |
 | `@latch-code/desktop` | `apps/desktop/test/` | CommonJS 模块经 `createRequire` 加载，不启动 Electron |
 | `@latch-code/harness-acp` | `packages/harness-acp/test/` | ACP Driver |
@@ -745,6 +745,7 @@ GitHub Actions 的工作流在 `.github/workflows/`：
 - `e2e-desktop` 的 `paths` 是桌面端壳、桌面启动脚本、Host 发现与凭据、页面 CSP、依赖版本、该用例与它的辅助；`scripts/verify-plan.ts` 按同一组路径列出 Electron 用例，改一处时同步另一处。
 - 每个作业先经 `.github/actions/setup/` 安装 `.node-version` 的 Node.js 与 `.go-version` 的 Go；Corepack 安装 `packageManager` 指定的 pnpm，sha512 不符时拒绝；`pnpm install --frozen-lockfile` 对锁文件中的每个版本重新执行隔离期与信任检查。
 - e2e 失败时上传 `test-results/`（保留 7 天）。
+- Android 代码审阅期间，`unit` 暂时排除 `@latch-code/host-android` 及其 Gradle 构建，`e2e-web` 暂时排除 `android-app.e2e.ts` 和 `native-android-throughput.e2e.ts`。本地测试命令不变。
 - `unit` 在 Linux 上运行，macOS 专用的用例在那里跳过，由本机的 `pnpm test`（pre-push 钩子）覆盖。
 
 工作流的规则，`pnpm check:workflows` 检查其中大部分：

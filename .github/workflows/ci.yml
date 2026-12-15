@@ -73,7 +73,8 @@ jobs:
           # The design system's tests run in a browser: Google Chrome from the runner image, instead of downloading
           # Playwright's Chromium.
           LATCH_BROWSER_PATH: /usr/bin/google-chrome
-        run: pnpm test
+        # Skip the Android fixture and its Gradle setup until the Android review is complete.
+        run: pnpm test --project '!@latch-code/host-android'
 
   build:
     name: build

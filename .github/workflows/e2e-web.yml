@@ -35,7 +35,8 @@ jobs:
         env:
           # Google Chrome from the runner image, instead of downloading Playwright's Chromium.
           LATCH_BROWSER_PATH: /usr/bin/google-chrome
-        run: pnpm test:e2e
+        # Keep the Android APK and Kotlin throughput tests out of CI during the Android review.
+        run: pnpm test:e2e --exclude e2e/android-app.e2e.ts --exclude e2e/native-android-throughput.e2e.ts
       - name: Upload screenshots
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
