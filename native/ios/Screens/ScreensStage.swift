@@ -281,6 +281,8 @@ import UIKit
             stageFirstRows(model, base: value)
         case "inbox-attention", "inbox-attention-large", "inbox-attention-dot":
             stageInboxAttention(model, base: value)
+        case "inbox-notifications", "inbox-notifications-urgent":
+            stageInboxNotifications(model, base: value, urgent: name == "inbox-notifications-urgent")
         case "question-reminder":
             stageQuestionReminder(model)
         case "session-team":
@@ -1772,6 +1774,39 @@ extension ScreensStage {
             }
         }
         if scene == "inbox-attention-dot" { model.tab = .settings }
+    }
+
+    private static func stageInboxNotifications(_ model: PhoneModel, base: NativeJSON, urgent: Bool) {
+        let hosts = [
+            host("studiohostaaaa", "aaaaaaaaaaaaaaaaaaaaaa", "Studio-MacBook-Pro"),
+            host("buildminibbbb", "bbbbbbbbbbbbbbbbbbbbbb", "build-mini"),
+        ].compactMap { $0 }
+        model.hosts = hosts
+        model.selectedHost = hosts.first
+        if let hostId = hosts.first?.id {
+            UserDefaults.standard.removeObject(forKey: "LatchNotifRead.\(hostId)")
+            UserDefaults.standard.removeObject(forKey: "LatchNotifDismiss.\(hostId)")
+        }
+        model.tab = .code
+        let items: NativeJSON = urgent
+            ? json("""
+            [
+              {"eventId":"evt_dec_1","category":"decision","kind":"approval","sessionId":"ses_wait","sessionTitle":"升级 swift-nio 到 2.104","projectName":"latch","at":"{{-120}}","active":true},
+              {"eventId":"evt_err_1","category":"problem","kind":"failed","sessionId":"ses_old","sessionTitle":"检查 relay 的超时","projectName":"latch","at":"{{-240}}","active":true},
+              {"eventId":"evt_ok_1","category":"ready","kind":"completed","sessionId":"ses_review","sessionTitle":"复核 PhoneAgents 的改动","projectName":"latch","at":"{{-300}}","active":false}
+            ]
+            """)
+            : json("""
+            [
+              {"eventId":"evt_ok_1","category":"ready","kind":"completed","sessionId":"ses_review","sessionTitle":"复核 PhoneAgents 的改动","projectName":"latch","at":"{{-120}}","active":false},
+              {"eventId":"evt_ok_2","category":"ready","kind":"completed","sessionId":"ses_site","sessionTitle":"官网首页换新截图","projectName":"官网","at":"{{-240}}","active":false},
+              {"eventId":"evt_ok_3","category":"ready","kind":"completed","sessionId":"ses_actions","sessionTitle":"让 relay 的超时可配置","projectName":"latch","at":"{{-360}}","active":false}
+            ]
+            """)
+        let activeIds: NativeJSON = urgent ? .array([.string("evt_dec_1"), .string("evt_err_1")]) : .array([])
+        model.snapshot = patched(base) { fields in
+            fields["notifications"] = .object(["sequence": .number(urgent ? 2 : 1), "activeIds": activeIds, "items": items])
+        }
     }
 
     static func openInboxAttention(_ id: String, model: PhoneModel) {

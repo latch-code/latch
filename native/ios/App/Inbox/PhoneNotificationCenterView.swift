@@ -129,7 +129,7 @@ struct PhoneNotificationBellButton: View {
                     if count > 0 {
                         Text(count > 99 ? "99+" : "\(count)")
                             .font(.system(size: 10, weight: .semibold).monospacedDigit())
-                            .foregroundStyle(.white)
+                            .foregroundStyle(PhoneTheme.canvas)
                             .padding(.horizontal, 4)
                             .frame(minWidth: 15, minHeight: 15)
                             .background(urgent ? PhoneTheme.amber : PhoneTheme.ink, in: Capsule())

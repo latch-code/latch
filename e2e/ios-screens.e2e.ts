@@ -165,6 +165,8 @@ const SCENES = [
   'inbox-attention',
   'inbox-attention-large',
   'inbox-attention-dot',
+  'inbox-notifications',
+  'inbox-notifications-urgent',
   'inbox-pinned',
   'workspace',
   'workspace-offline',

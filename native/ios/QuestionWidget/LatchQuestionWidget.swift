@@ -469,7 +469,7 @@ struct LatchQuestionWidget: Widget {
             if let count {
                 Text("\(min(count, 99))")
                     .font(.system(size: 9, weight: .bold).monospacedDigit())
-                    .foregroundStyle(.white)
+                    .foregroundStyle(status == .running ? Color.white : PhoneTheme.canvas)
                     .padding(.horizontal, 3)
                     .background(status == .running ? PhoneTheme.accent : PhoneTheme.amber, in: Capsule())
                     .offset(x: 2, y: 2)
