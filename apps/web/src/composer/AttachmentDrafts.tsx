@@ -58,6 +58,7 @@ const COPY = defineCopy(
     review: '确认内容…',
     retry: '重试上传',
     remove: (name: string) => `移除附件 ${name}`,
+    dismissError: '关闭附件提示',
     attachments: '消息附件',
     possibleSecret: '这个附件可能包含密钥',
     confirmDetail: '确认后，附件内容会随消息发送给当前模型服务或 Harness。请先检查内容。',
@@ -90,6 +91,7 @@ const COPY = defineCopy(
     review: 'Review content…',
     retry: 'Retry upload',
     remove: (name: string) => `Remove attachment ${name}`,
+    dismissError: 'Dismiss attachment notice',
     attachments: 'Message attachments',
     possibleSecret: 'This attachment may contain secrets',
     confirmDetail:
@@ -587,7 +589,11 @@ export function AttachmentDrafts({
   const item = controller.items.find(item => item.key === preview)
   return (
     <>
-      {controller.error && <InlineNotice tone="error">{controller.error}</InlineNotice>}
+      {controller.error && (
+        <InlineNotice tone="error" onClose={controller.dismissError} closeLabel={COPY.dismissError}>
+          {controller.error}
+        </InlineNotice>
+      )}
       {controller.note && !controller.error && (
         <InlineNotice>
           {/* The notice draws its own glyph: the Hint adds only its label and ⓘ. */}

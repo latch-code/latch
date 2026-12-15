@@ -751,6 +751,7 @@ export function useAttachments({
     },
     heldBack: heldBack && (items.length > 0 || heldRefs) ? heldBack : undefined,
     error: attachmentDraftError(error, readFailure, connectionReported),
+    dismissError: error ? () => setError('', tray) : undefined,
     preparing,
     add,
     reuse,

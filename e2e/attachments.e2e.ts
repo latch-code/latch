@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import { chromium, type Browser, type Locator, type Page, type Route } from '@playwright/test'
-import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, truncate, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import type { TaskDetail, WorkspaceInfo } from '@latch-code/protocol'
+import { ATTACHMENT_FILE_BYTES, type AttachmentCapabilities, type TaskDetail, type WorkspaceInfo } from '@latch-code/protocol'
 import type { HarnessPlugin } from '@latch-code/sdk'
 import { FAKE_ACP_AGENT, type TestDevice } from '@latch-code/testkit'
 import { browserLaunchOptions, enrollBrowser } from './helpers/browser.ts'
@@ -16,6 +16,7 @@ import {
   openSession,
   openSettings,
   permissionControl,
+  reachable,
 } from './helpers/layout.ts'
 import { promptSelection, promptValue, setPromptSelection } from './helpers/prompt.ts'
 import { stillMotion } from './helpers/visual.ts'
@@ -936,6 +937,55 @@ describe('private attachments through the composer', () => {
         .click()
       await page.getByRole('button', { name: '发送', exact: true }).click()
       await page.getByText('已收到 1 个附件。', { exact: true }).waitFor()
+    } finally {
+      await context.close()
+    }
+  })
+  it('dismisses an oversized file notice without losing the draft or hiding the next refusal', async () => {
+    const context = await browser.newContext({
+      viewport: { width: 320, height: 720 },
+      hasTouch: true,
+      locale: 'zh-CN',
+      reducedMotion: 'reduce',
+    })
+    const page = await context.newPage()
+    page.setDefaultTimeout(10_000)
+    try {
+      // A connection that only accepts files up to the advertised per-file limit.
+      await page.route('**/link/api/attachments/capabilities', async route => {
+        const response = await route.fetch()
+        if (!response.ok()) return route.fulfill({ response })
+        const { capabilities } = (await response.json()) as { capabilities: AttachmentCapabilities }
+        await route.fulfill({ response, json: { capabilities: { ...capabilities, largeFiles: undefined } } })
+      })
+      await enrollBrowser(page, host, { name: '关闭附件提示', scopes: ['admin'] })
+      await newDraft(page)
+      const input = page.getByRole('textbox', { name: '新会话消息', exact: true })
+      await input.fill('请看这张截图')
+      const movie = join(host.root, 'ScreenRecording_long_filename_for_wrapping.MOV')
+      await writeFile(movie, '')
+      await truncate(movie, ATTACHMENT_FILE_BYTES + 1)
+      const composer = page.locator('.workbench-home form.composer')
+      const picker = composer.getByLabel('选择附件', { exact: true })
+      const notice = composer.getByRole('alert').filter({ hasText: /超过 .+，没有添加/u })
+      const close = notice.getByRole('button', { name: '关闭附件提示' })
+      const chooser = await chooseDraftFiles(page)
+      await chooser.setFiles(movie)
+      await reachable(close)
+      await noHorizontalOverflow(page)
+      await composer.screenshot({ path: 'test-results/attachments/oversized-320-light.png', animations: 'disabled' })
+      await close.tap()
+      await notice.waitFor({ state: 'hidden' })
+      expect(await promptValue(input)).toBe('请看这张截图')
+
+      await picker.setInputFiles({ name: 'shot.png', mimeType: 'image/png', buffer: image })
+      const ready = composer.locator('.attachment-draft[data-state="ready"]')
+      await ready.waitFor()
+      await picker.setInputFiles(movie)
+      await close.press('Enter')
+      await notice.waitFor({ state: 'hidden' })
+      expect(await promptValue(input)).toBe('请看这张截图')
+      expect(await ready.count()).toBe(1)
     } finally {
       await context.close()
     }

@@ -25,7 +25,7 @@
 - 本机只按 `isLocalListener`，[回环浏览器算远程](../../docs/ARCHITECTURE.md#安全模型概览)。缺邀请或已用完须重邀。
 - 回复只链 http(s)、mailto，路径标记无 href。
 - 本机确认走 `withConfirmation`，在[发起处](../../docs/DESIGN.md#设备与权限)反馈。未知留原请求，确认后解锁设置；[换权限](../../docs/STREAMING.md#会话设置的写入)成功再发。
-- [草稿](../../docs/STREAMING.md#未发送的草稿)存文字和新会话所选引用 ID，疑似凭据留内存，摘录要 `all`。删会话、撤权或退出即清。项目失效留稿（`WorkspaceRecovery.tsx`）。
+- [草稿](../../docs/STREAMING.md#未发送的草稿)存文字和新会话所选引用 ID，疑似凭据留内存，摘录要 `all`。删会话、撤权或退出即清。项目失效留稿。附件报错可单独关闭。
 - 用 `@latch-code/ui` 令牌、层、原语；对话与看板分列滚动。
 - 图标放 `src/assets/brands/`，许可放 `public/licenses/brands/`，用 `?no-inline`。草稿按账号 Harness ID 预取，会话随执行账号。
 - 读 `HarnessInfo.capabilities` 与 `level`，不判 Driver；共享编码与 Host、测试向量一致。
