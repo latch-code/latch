@@ -1453,6 +1453,48 @@ describe('desktop shell proxy', () => {
     expect(context.host.seen).toHaveLength(before)
   })
 
+  it('streams at most 8 MiB to an exact attachment part PUT and keeps other writes at the JSON limit', async () => {
+    const context = await shell()
+    await enroll(context)
+    const root = '/link/api/attachments/uploads/0123456789abcdefghij_-'
+    const part = `${root}/parts/0`
+    const headers = { 'content-type': 'application/octet-stream' }
+    const put = (path: string, body: string) => context.request(path, { method: 'PUT', headers, body })
+    const limit = 8 * 1024 * 1024
+    const response = await put(part, 'a'.repeat(limit))
+    expect(response.status).toBe(200)
+    await response.body?.cancel()
+    const sent = context.host.seen.at(-1)!
+    expect(sent.method).toBe('PUT')
+    expect(sent.url).toBe(part)
+    expect(sent.body.length).toBe(limit)
+    expect(sent.headers['transfer-encoding']).toBe('chunked')
+    expect((await put(part, 'a'.repeat(limit + 1))).status).toBe(413)
+
+    const before = context.host.seen.length
+    const body = 'b'.repeat(proxy.REQUEST_BODY_LIMIT + 1)
+    for (const path of [`${root}/parts/-1`, `${root}/parts/12345678901`, `${root}/parts/0/`, `${root}x/parts/0`, `${root}/complete`])
+      expect((await put(path, body)).status, path).toBe(413)
+    expect((await context.request(part, { method: 'POST', headers, body })).status).toBe(413)
+    expect((await context.request(part, { method: 'PUT', body })).status).toBe(415)
+    expect((await context.request(part, { method: 'PUT', headers: { ...headers, 'content-encoding': 'gzip' }, body })).status).toBe(415)
+    expect((await put(`${part}?extra=1`, body)).status).toBe(415)
+    expect(context.host.seen).toHaveLength(before)
+  })
+
+  it('renews once and asks the page to replay a streamed part instead of resending a consumed body', async () => {
+    const context = await shell()
+    await enroll(context)
+    context.host.state.renewalRequired.add(context.store.current()!.deviceId)
+    const path = '/link/api/attachments/uploads/0123456789abcdefghij_-/parts/1234567890'
+    const send = () => context.request(path, { method: 'PUT', headers: { 'content-type': 'application/octet-stream' }, body: 'last' })
+    const first = await send()
+    expect(first.status).toBe(409)
+    expect(await first.json()).toMatchObject({ error: 'upload-retry' })
+    expect(context.host.seen.filter(item => item.url === path)).toHaveLength(1)
+    expect(await (await send()).json()).toMatchObject({ method: 'PUT', body: 'last' })
+  })
+
   it('forwards larger plugin drafts with a finite limit without widening execution routes', async () => {
     const context = await shell()
     await enroll(context)

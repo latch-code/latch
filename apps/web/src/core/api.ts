@@ -1,5 +1,12 @@
 import { MODEL_EFFORT, NOT_ACCEPTED_5XX, TEAM_LIMITS, isFileMention, type FileMention } from '@latch-code/protocol'
-import { ATTACHMENT_FILE_BYTES, isAttachmentRef, type AttachmentRef, type AttachmentUpload } from '@latch-code/protocol'
+import {
+  ATTACHMENT_FILE_BYTES,
+  ATTACHMENT_LARGE_PART_BYTES,
+  isAttachmentRef,
+  type AttachmentRef,
+  type AttachmentUpload,
+  type AttachmentUploadView,
+} from '@latch-code/protocol'
 import type { ApiFailure, ModelRef, TaskMode, WorktreeStart } from '@latch-code/protocol'
 import { defineCopy } from './i18n.ts'
 import { describeFailure } from './securityCopy.ts'
@@ -138,6 +145,7 @@ export interface ApiOptions {
   method?: string
   body?: object
   signal?: AbortSignal
+  /** Zero for a cancellable operation that may take as long as a complete file verification. */
   timeoutMs?: number
   /** A consumed local confirmation (`x-latch-confirmation`) for a request the Host asked to confirm. */
   confirmation?: string
@@ -226,7 +234,7 @@ async function requestApi<T>(
   const forwardAbort = () => controller.abort(options.signal?.reason)
   if (options.signal?.aborted) forwardAbort()
   else options.signal?.addEventListener('abort', forwardAbort, { once: true })
-  const timer = setTimeout(() => controller.abort(new ApiTimeoutError()), options.timeoutMs ?? 15_000)
+  const timer = options.timeoutMs === 0 ? undefined : setTimeout(() => controller.abort(new ApiTimeoutError()), options.timeoutMs ?? 15_000)
   let failure: ApiError | undefined
   // A throw from the caller's own onHeaders is the page's, not the connection's.
   let inCaller = false
@@ -337,29 +345,122 @@ export async function uploadAgentAvatar<T>(
   throw failure
 }
 
+interface UploadOptions {
+  signal?: AbortSignal
+  onProgress?: (loaded: number, total: number) => void
+  onUploadId?: (id: string) => void
+}
+const manifests = new WeakMap<Blob, string>()
+
+/** WebCrypto needs its input in memory. Hash one part at a time, then 32 bytes per part, once per immutable Blob. */
+async function partsDigest(file: Blob, options: UploadOptions): Promise<string> {
+  const known = manifests.get(file)
+  if (known) return known
+  const bytes = ATTACHMENT_LARGE_PART_BYTES
+  const digests = new Uint8Array(Math.ceil(file.size / bytes) * 32)
+  for (let offset = 0; offset < file.size; offset += bytes) {
+    options.signal?.throwIfAborted()
+    const part = await file.slice(offset, offset + bytes).arrayBuffer()
+    digests.set(new Uint8Array(await crypto.subtle.digest('SHA-256', part)), (offset / bytes) * 32)
+    options.onProgress?.((offset + part.byteLength) * 0.1, file.size)
+  }
+  const digest = await crypto.subtle.digest('SHA-256', digests)
+  const hex = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
+  manifests.set(file, hex)
+  return hex
+}
+
+function invalidUpload() {
+  return new ClientError(() => COPY.attachmentResponse, 'attachment-response', { definitive: false })
+}
+
+async function uploadLargeFile(file: Blob, metadata: AttachmentUpload, options: UploadOptions): Promise<AttachmentRef> {
+  const { secretAcknowledged, ...start } = metadata
+  const { signal } = options
+  const partsSha256 = await partsDigest(file, options)
+  signal?.throwIfAborted()
+  const result = await api<{ upload?: AttachmentUploadView; attachment?: AttachmentRef }>('attachments/uploads', {
+    method: 'POST',
+    body: { ...start, kind: 'file', partsSha256 },
+    signal,
+  })
+  const checked = (ref: unknown) => {
+    if (!isAttachmentRef(ref) || ref.size !== file.size) throw invalidUpload()
+    return ref
+  }
+  if (result.attachment) return checked(result.attachment)
+  const state = result.upload
+  const bytes = ATTACHMENT_LARGE_PART_BYTES,
+    count = Math.ceil(file.size / bytes)
+  if (
+    !state
+    || typeof state.id !== 'string'
+    || !/^[A-Za-z0-9_-]{22}$/u.test(state.id)
+    || state.requestId !== metadata.requestId
+    || state.size !== file.size
+    || state.parts !== count
+    || state.partBytes !== bytes
+    || (state.next !== null && (!Number.isSafeInteger(state.next) || state.next < 0 || state.next >= count))
+  )
+    throw invalidUpload()
+  if (state.attachment) return checked(state.attachment)
+  options.onUploadId?.(state.id)
+  const base = `attachments/uploads/${state.id}`
+  const progress = (sent: number) => options.onProgress?.(file.size * 0.1 + sent * 0.89, file.size)
+  progress(Math.min(file.size, (state.next ?? count) * bytes))
+  for (let index = state.next ?? count; index < count; index++) {
+    signal?.throwIfAborted()
+    const offset = index * bytes
+    const part = file.slice(offset, offset + bytes)
+    const answer = await uploadBody(part, `${base}/parts/${index}`, undefined, {
+      signal,
+      onProgress: loaded => progress(offset + loaded),
+    })
+    const { upload } = (await answer.json()) as { upload?: AttachmentUploadView }
+    if (upload?.id !== state.id || upload.next !== (index + 1 < count ? index + 1 : null)) throw invalidUpload()
+  }
+  const done = await api<{ attachment: unknown }>(`${base}/complete`, {
+    method: 'POST',
+    body: { secretAcknowledged },
+    signal,
+    timeoutMs: 0,
+  })
+  return checked(done.attachment)
+}
+
 /** Raw upload keeps file bytes out of JSON; every retry carries the same immutable Blob and requestId. */
-export async function uploadAttachment(
-  file: Blob,
-  metadata: AttachmentUpload,
-  options: { signal?: AbortSignal; onProgress?: (loaded: number, total: number) => void; retried?: boolean } = {},
-): Promise<AttachmentRef> {
-  if (metadata.size !== file.size || file.size <= 0 || file.size > ATTACHMENT_FILE_BYTES)
+export async function uploadAttachment(file: Blob, metadata: AttachmentUpload, options: UploadOptions = {}): Promise<AttachmentRef> {
+  if (metadata.size !== file.size || file.size <= 0 || !Number.isSafeInteger(file.size))
     throw new ClientError(() => COPY.attachmentSize, 'attachment-too-large')
+  if (file.size > ATTACHMENT_FILE_BYTES) return uploadLargeFile(file, metadata, options)
   const bytes = new TextEncoder().encode(JSON.stringify(metadata)),
     header = btoa(Array.from(bytes, byte => String.fromCharCode(byte)).join(''))
       .replaceAll('+', '-')
       .replaceAll('/', '_')
       .replace(/=+$/u, '')
   if (header.length > 4096) throw new ClientError(() => COPY.attachmentMetadata, 'attachment-invalid')
+  const response = await uploadBody(file, 'attachments', header, options)
+  const value = (await response.json()) as { attachment?: unknown }
+  if (!isAttachmentRef(value.attachment)) throw invalidUpload()
+  return value.attachment
+}
+
+async function uploadBody(
+  file: Blob,
+  path: string,
+  header: string | undefined,
+  options: UploadOptions,
+  retried = false,
+): Promise<Response> {
   const response = await new Promise<Response>((resolve, reject) => {
     const xhr = new XMLHttpRequest(),
       abort = () => xhr.abort()
     const cleanup = () => options.signal?.removeEventListener('abort', abort)
-    xhr.open('POST', '/link/api/attachments')
+    xhr.open(header ? 'POST' : 'PUT', `/link/api/${path}`)
     xhr.withCredentials = true
     xhr.timeout = 60_000
     xhr.setRequestHeader('content-type', 'application/octet-stream')
-    xhr.setRequestHeader('x-latch-attachment', header)
+    if (header) xhr.setRequestHeader('x-latch-attachment', header)
     xhr.upload.onprogress = event => {
       if (event.lengthComputable) options.onProgress?.(Math.min(event.loaded, file.size), file.size)
     }
@@ -391,20 +492,15 @@ export async function uploadAttachment(
     }
     xhr.send(file)
   })
-  if (response.ok) {
-    const value = (await response.json()) as { attachment?: unknown }
-    if (!isAttachmentRef(value.attachment))
-      throw new ClientError(() => COPY.attachmentResponse, 'attachment-response', { definitive: false })
-    return value.attachment
-  }
+  if (response.ok) return response
   const failure = await failureOf(response)
   if (
-    !options.retried
+    !retried
     && !options.signal?.aborted
     && ((failure.status === 409 && failure.code === 'upload-retry')
       || (failure.status === 401 && failure.code === 'renewal-required' && (await authHooks.renew?.().catch(() => false))))
   )
-    return uploadAttachment(file, metadata, { ...options, retried: true })
+    return uploadBody(file, path, header, options, true)
   if (failure.status === 401 && failure.code !== 'renewal-required') authHooks.unauthorized?.(failure)
   throw failure
 }
@@ -426,7 +522,7 @@ export function fileBytes(
   return api<ArrayBuffer>(source === 'attachment' ? `attachments/${handle}/content` : `files/${handle}`, {
     response: 'bytes',
     ...(etag && /^"[a-f0-9]{32}"$/u.test(etag) ? { ifMatch: etag } : {}),
-    timeoutMs: 60_000,
+    timeoutMs: source === 'attachment' ? 90_000 : 60_000,
     ...(start !== undefined || end !== undefined ? { range: { start: start ?? 0, ...(end === undefined ? {} : { end }) } } : {}),
     ...(signal ? { signal } : {}),
   })

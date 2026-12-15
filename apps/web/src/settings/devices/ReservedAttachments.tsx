@@ -10,7 +10,7 @@ import { SettingsGroup, SettingsRow } from '../common.tsx'
 const COPY = defineCopy(
   {
     title: '保留的附件',
-    detail: '放弃的提交还留着这些文件，它们占用这台设备的附件额度（32 个、256 MB）。只能释放没有消息用到的。',
+    detail: '放弃提交后保留的文件仍占用这台设备的附件额度。只能释放没有消息用到的文件。',
     retained: (count: number) => ` 有 ${formatNumber(count)} 个还可能被用到，先保留。`,
     possibleUse: '都还可能被用到',
     releaseAction: '释放…',
@@ -23,7 +23,7 @@ const COPY = defineCopy(
   {
     title: 'Reserved attachments',
     detail:
-      'Abandoned submissions left these files in this device’s attachment quota of 32 files and 256 MB. You can release files that no message uses.',
+      'Files kept after you abandon a submission still count toward this device’s attachment quota. You can release files that no message uses.',
     retained: (count: number) =>
       plural(count, { one: ' Keeping {n} file that may still be needed.', other: ' Keeping {n} files that may still be needed.' }),
     possibleUse: 'All files may still be needed',
@@ -42,7 +42,7 @@ export const reservedLabel = (reserved: { count: number; bytes: number }) =>
   reserved.count === 0 ? COPY.summary(0) : `${COPY.summary(reserved.count)} · ${sizeText(reserved.bytes)}`
 
 /**
- * This device's uploads still held for submissions it gave up (放弃这次提交): they count against its 32-file, 256 MB draft
+ * This device's uploads still held for submissions it gave up (放弃这次提交): they count against its draft
  * quota until released. The Host releases only those it proves no saved message or request needs; an unconfirmed
  * submission of this device that carries attachments keeps the button off, since retrying it needs them.
  */

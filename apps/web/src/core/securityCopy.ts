@@ -2449,6 +2449,7 @@ const FAILURE_COPY = defineCopy(
   {
     codexSessionInUse: '消息未发送。这条 Codex 会话已被占用。请先在其他应用或终端中关闭它，再重试。',
     attachmentClaimed: '附件已保留给另一条提交。请重试原提交，或移除附件后重新添加。',
+    attachmentDiskFull: '运行 Latch 的电脑空间不足，请清理磁盘后重试。',
     attachmentSecret: '附件可能包含密钥。请检查内容，并明确确认后再添加。',
     fileReferenceRefused: '引用文件已不存在、不在当前会话文件夹内，或可能包含密钥。请重新选择。',
     attachmentPublishUnknown: '会话已开始，附件记录尚未确认。请重试同一次提交。',
@@ -2480,6 +2481,7 @@ const FAILURE_COPY = defineCopy(
   {
     codexSessionInUse: 'Message not sent. This Codex conversation is open in another app or terminal. Close it there and try again.',
     attachmentClaimed: 'The attachment is held for another submission. Retry that submission, or remove the attachment and add it again.',
+    attachmentDiskFull: 'Free some disk space on the computer running Latch and try again.',
     attachmentSecret: 'The attachment may contain keys. Check its content and confirm explicitly before adding it.',
     fileReferenceRefused: 'The referenced file no longer exists, is outside this session’s folders, or may contain keys. Choose it again.',
     attachmentPublishUnknown: 'The session started, but the attachment record is not confirmed yet. Retry the same submission.',
@@ -2553,6 +2555,7 @@ export function isCatalogCode(code: string): boolean {
     || code === 'egress-denied'
     || code === 'rate-limited'
     || code === 'attachment-claimed'
+    || code === 'attachment-disk-full'
     || code === 'attachment-secret'
     || code === 'file-reference-refused'
     || code === 'attachment-publish-unknown'
@@ -2593,6 +2596,8 @@ export function describeFailure(status: number, code: string, words: FailureWord
   switch (code) {
     case 'attachment-claimed':
       return FAILURE_COPY.attachmentClaimed
+    case 'attachment-disk-full':
+      return FAILURE_COPY.attachmentDiskFull
     case 'attachment-secret':
       return FAILURE_COPY.attachmentSecret
     case 'file-reference-refused':

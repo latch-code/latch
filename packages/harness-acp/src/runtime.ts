@@ -494,6 +494,7 @@ interface Run {
   /** Host execution-side guide for this turn only. */
   turnGuide?: string
   attachments?: AttachmentRef[]
+  attachmentController?: AbortController
   sensitiveOutput?: boolean
   imageCount?: number
   imageChain?: Promise<void>
@@ -4340,15 +4341,20 @@ export class AgentRuntime implements Bridge {
     )
   }
 
-  private inputBlocks(taskId: string, live: Live, prompt: string, attachments: AttachmentRef[]): Promise<unknown[]> {
-    const task = this.state.tasks[taskId]
+  private inputBlocks(run: Run, live: Live, prompt: string, attachments: AttachmentRef[]): Promise<unknown[]> {
+    const task = this.state.tasks[run.taskId]
     const routed = task && this.routedCapabilities(task, live)
     return promptBlocks(
       prompt,
       attachments,
       { ...live.capabilities, images: live.capabilities.images && routed?.vision !== false },
       this.options.readAttachment,
-      this.options.attachmentPath && (ref => this.options.attachmentPath!(ref, taskId)),
+      this.options.attachmentPath
+        && (ref => {
+          if (run.cancelRequested) throw cancelledBeforeSend()
+          const controller = (run.attachmentController ??= new AbortController())
+          return this.options.attachmentPath!(ref, run.taskId, controller.signal)
+        }),
     )
   }
 
@@ -4367,9 +4373,13 @@ export class AgentRuntime implements Bridge {
     this.changeReceipt(key, { taskId: run.taskId, payloadHash, kind: 'steer', steer: 'sending' })
     this.markWrite()
     await this.flush(run.taskId)
-    let blocks: unknown[]
+    let blocks: unknown[] | undefined
     try {
-      blocks = await this.inputBlocks(run.taskId, live, prompt, attachments)
+      blocks = await this.inputBlocks(run, live, prompt, attachments).catch((error: unknown) => {
+        // A cancelled copy missed the turn, just like one that finished after the turn ended.
+        if (run.cancelRequested && error instanceof AppError && error.code === 'cancelled-before-send') return undefined
+        throw error
+      })
       await options?.authorize?.()
       this.assertNotChecking(run.taskId)
     } catch (error) {
@@ -4379,7 +4389,7 @@ export class AgentRuntime implements Bridge {
       throw error
     }
     // Writing the receipt and rechecking the devices may outlast the turn the person saw.
-    if (this.runs.get(run.taskId) !== run || !this.steerable(run)) {
+    if (!blocks || this.runs.get(run.taskId) !== run || !this.steerable(run)) {
       this.changeReceipt(key, { taskId: run.taskId, payloadHash, kind: 'steer', steer: 'prompt-required' })
       this.markWrite()
       await this.flush(run.taskId)
@@ -7773,7 +7783,7 @@ export class AgentRuntime implements Bridge {
       const fork = this.state.tasks[run.taskId]?.acp.fork
       // The agent forked its own record of the source: the Host's text record of it is not sent as well.
       if (fork?.native && run.seq === 1) run.prompt = (fork.instead ?? '') + run.prompt.slice(fork.prefixLength)
-      const content = await this.inputBlocks(run.taskId, binding.live, run.prompt, run.attachments ?? [])
+      const content = await this.inputBlocks(run, binding.live, run.prompt, run.attachments ?? [])
       // Native commands with no separate context input keep their prefix. Keep the brief pending for the next ordinary prompt.
       const named = /^\/(\S+)/u.exec(run.prompt)?.[1]
       const nativeCommand = named !== undefined && (binding.live.wire.commandsWithoutContext ?? binding.live.wire.idleCommands)?.has(named)
@@ -8637,6 +8647,7 @@ export class AgentRuntime implements Bridge {
   private requestCancel(run: Run, withGrace: boolean): void {
     if (!run.cancelRequested) {
       run.cancelRequested = true
+      run.attachmentController?.abort(cancelledBeforeSend())
       run.queue = undefined
       this.phase(run, 'cancelling', run.activity.toolName)
       if (run.sent && run.live && run.acpSessionId) run.live.wire.notify('session/cancel', { sessionId: run.acpSessionId })

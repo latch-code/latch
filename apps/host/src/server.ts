@@ -3839,6 +3839,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       if (!harness || harness.status !== 'ready') throw new AppError(409, 'harness-unavailable', '当前 Harness 不可用。')
       const declared = harness.attachments
       const limits = { fileBytes: ATTACHMENT_FILE_LIMIT, imageBytes: ATTACHMENT_IMAGE_LIMIT }
+      const fileLimits = isNativeListener(caller.connection.listener) ? limits : { ...limits, largeFiles: true as const }
       if (harness.capabilities.models.owner === 'latch') {
         const choice = selected.model ?? defaultModelRef()
         if (choice) assertModel(choice)
@@ -3853,7 +3854,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           text: taken.text,
           textBytes: Math.min(declared?.textBytes ?? 256 * 1024, 256 * 1024),
           files: true,
-          ...limits,
+          ...fileLimits,
         }
       }
       const agent = config.settings().agents.find(item => item.id === selected.harnessId)
@@ -3872,7 +3873,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           textBytes: ATTACHMENT_FILE_LIMIT,
           files: true,
           ...(reported ? {} : { pending: true as const }),
-          ...limits,
+          ...fileLimits,
         }
       }
       // A plugin Harness that reports what it took when it started (`Bridge.promptCapabilities`) is held to that.
@@ -11829,7 +11830,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             },
             attachmentPath: async (ref, sessionId, signal) => {
               signal?.throwIfAborted()
-              const path = await attachmentStore.materialize(ref, sessionId)
+              const path = await attachmentStore.materialize(ref, sessionId, signal)
               signal?.throwIfAborted()
               return path
             },

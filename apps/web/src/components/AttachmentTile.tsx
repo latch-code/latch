@@ -1,7 +1,7 @@
 import { forwardRef, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { AudioLines, FileArchive, FileCode, FileSpreadsheet, FileText, Film, Image as ImageGlyph, Play } from 'lucide-react'
 import { Icon, FileGlyph, type IconComponent } from '@latch-code/ui'
-import type { AttachmentRef } from '@latch-code/protocol'
+import { ATTACHMENT_FILE_BYTES, type AttachmentRef } from '@latch-code/protocol'
 import { invalidateMediaUrl, isImageLoaded, markImageLoaded, unmarkImageLoaded, useMediaLoadSlot } from '../preview/mediaCache.ts'
 import { VisibleText } from './VisibleText.tsx'
 
@@ -63,7 +63,9 @@ export function draftDocumentKind(input: { name: string; mime?: string; size: nu
   return undefined
 }
 
-export function tileType(input: { name: string; mime?: string; kind?: AttachmentRef['kind'] }): TileType {
+/** Large files stay out of media prefetch, local preview caches and automatic decoding. */
+export function tileType(input: { name: string; mime?: string; kind?: AttachmentRef['kind']; size?: number }): TileType {
+  if (input.size !== undefined && input.size > ATTACHMENT_FILE_BYTES) return 'file'
   const ext = extOf(input.name),
     mime = baseMime(input.mime)
   if (input.kind === 'image' || DRAWN.has(mime)) return 'image'
@@ -80,6 +82,7 @@ export function tileType(input: { name: string; mime?: string; kind?: Attachment
   if (input.kind === 'text' || ['txt', 'md', 'markdown', 'mdx', 'log', 'rtf'].includes(ext)) return 'text'
   return DRAWN.has(mime) || ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'avif'].includes(ext) ? 'image' : 'file'
 }
+
 const GLYPH: Record<TileType, IconComponent> = {
   image: ImageGlyph,
   video: Film,
@@ -244,7 +247,7 @@ function Media({
   const ext = extOf(name)
   return (
     <span className="attachment-tile-type">
-      <Icon icon={GLYPH[type]} size={20} />
+      <Icon icon={GLYPH[type === 'file' && caption ? tileType({ name }) : type]} size={20} />
       {caption ? (
         <span className="attachment-tile-ext" data-caption="">
           {caption}
@@ -276,6 +279,8 @@ function useAudioDuration(src: string | undefined, enabled: boolean, onDuration:
 export interface AttachmentTileProps {
   name: string
   type: TileType
+  /** Shown instead of the extension for a large file. */
+  caption?: string
   /** The bytes as a URL the page may draw: an object URL of the draft, or the attachment's preview content. */
   src?: string
   /** Full-resolution fallback URL when `src` is a Host thumbnail. */
@@ -304,7 +309,24 @@ export interface AttachmentTileProps {
 
 /** A compact square of the attachment itself (a picture, a video's first frame, a typed tile) with its name under it. */
 export const AttachmentTile = forwardRef<HTMLButtonElement, AttachmentTileProps>(function AttachmentTile(
-  { name, type, src, fallbackSrc, placeholderSrc, loading, progress, busy, failed, title, onOpen, onBroken, disabled, label, corner },
+  {
+    name,
+    type,
+    caption,
+    src,
+    fallbackSrc,
+    placeholderSrc,
+    loading,
+    progress,
+    busy,
+    failed,
+    title,
+    onOpen,
+    onBroken,
+    disabled,
+    label,
+    corner,
+  },
   ref,
 ) {
   const [duration, setDuration] = useState<number>()
@@ -319,7 +341,7 @@ export const AttachmentTile = forwardRef<HTMLButtonElement, AttachmentTileProps>
         {...(placeholderSrc ? { placeholderSrc } : {})}
         {...(loading ? { loading } : {})}
         name={name}
-        {...(type === 'audio' && duration !== undefined ? { caption: durationText(duration) } : {})}
+        caption={type === 'audio' && duration !== undefined ? durationText(duration) : caption}
         onDuration={setDuration}
         {...(onBroken ? { onBroken } : {})}
       />

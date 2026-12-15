@@ -117,6 +117,28 @@ describe.skipIf(!hasJdk)('Kotlin Android native wire, streaming projection, and 
     }
   })
 
+  it('shows attachment metadata for large files and skips malformed references without dropping adjacent files', async () => {
+    const clip = {
+      id: 'a'.repeat(22),
+      sha256: 'b'.repeat(64),
+      name: 'clip\u202e.MOV',
+      kind: 'file',
+      mime: 'video/quicktime',
+      size: 3 * 1024 ** 3 + 1,
+    }
+    const pdf = { ...clip, id: 'c'.repeat(22), name: 'spec.pdf', mime: 'application/pdf', size: 2 * 1024 ** 2 }
+    const result = await invokeAndroid({
+      operation: 'attachmentLabels',
+      messages: [
+        { role: 'assistant', text: '', attachments: [clip] },
+        { role: 'user', text: 'Compare', attachments: [pdf, { ...clip, size: -1 }, clip] },
+        { role: 'user', text: 'Follow-up' },
+      ],
+    })
+    const video = { name: 'clip\\u{202E}.MOV', format: 'MOV', size: '3.0 GB' }
+    expect(result.labels).toEqual([[video], [{ name: 'spec.pdf', format: 'PDF', size: '2 MB' }, video], []])
+  })
+
   it('replays all task-delta-v1 UTF-8 scalar, delta-v1/delta-v2 stream, and publication gate vectors identically', async () => {
     const vectors = JSON.parse(await readFile(join(root, 'packages/testkit/vectors/task-delta-v1.json'), 'utf8')) as {
       strings: Array<{ bytes: number | null }>

@@ -19,7 +19,7 @@ isomorphic：用 ECMAScript 标准库，禁用 `node:*`、DOM 与 Node 全局变
 - Host 与页面只用 `isLocalListener` 判定「这台电脑」，仅 `unix` 为真。新增入口写进 `LISTENER_CLASSES` 和 `apps/host/test/auth.test.ts` 的本机入口用例。
 - Agent 导入导出共用 `AGENT_FILE_BYTES`。中继导入共用 `relay-file.ts`，保留显式 null 回执哈希。
 - `src/files.ts` 的 `imageDimensions` 只读有界文件头，Host 元数据与浏览器头像解码前共用。
-- `src/file-refs.ts` 定义显式相对引用；`src/attachments.ts` 仅定义有限元数据、上传上下文与能力；`AttachmentRef` 不含内容或私有路径，新增字段须同步两个 Harness 的持久化 schema。
+- `file-refs.ts` 只收相对引用。`largeFiles` 允许超 `fileBytes` 分片上传。`AttachmentRef` 仅元数据，无私有路径；新增字段须同步两个 Harness 的持久化 schema。
 - 文件上下文区分 session 和带 Harness 的 workspace；目录 DTO 不含绝对路径，旧会话 `FileOpenTarget` 仍兼容。
 - `pluginCreation` 由 Host 投影；`source.kind` 区分创作包与页面。
 - 插件资产摘要含不可用原因，无私有路径。审阅绑修订与基版。`HostCatalog.workspacePages` 只报启用的内置页标识与版本。

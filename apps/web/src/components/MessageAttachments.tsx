@@ -1,5 +1,5 @@
 import { useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
-import type { AttachmentRef } from '@latch-code/protocol'
+import { ATTACHMENT_FILE_BYTES, type AttachmentRef } from '@latch-code/protocol'
 import { IconButton, ChevronLeftGlyph, ChevronRightGlyph } from '@latch-code/ui'
 import { MediaPreview } from './MediaPreview.tsx'
 import { FileSession } from './FileChip.tsx'
@@ -20,6 +20,7 @@ import {
 } from '../preview/mediaCache.ts'
 import { useSeen } from '../preview/viewportGate.ts'
 import { defineCopy } from '../core/i18n.ts'
+import { formatSize } from '../format.ts'
 
 const COPY = defineCopy(
   {
@@ -61,6 +62,8 @@ export function MessageAttachment({
   const sessionId = sourceSessionId ?? fileSession?.id
   const anchor = useRef<HTMLElement>(null)
   const type = tileType(attachment)
+  const largeFile = attachment.size > ATTACHMENT_FILE_BYTES
+  const size = largeFile ? formatSize(attachment.size) : sizeText(attachment.size)
   const drawn = type === 'image' || type === 'video' || type === 'audio'
   const key = `${sessionId ?? ''}\n${attachment.id}\n${attachment.sha256}`
   const [media, setMedia] = useState<{ key: string; resolved: ResolvedAttachmentMedia }>()
@@ -204,12 +207,13 @@ export function MessageAttachment({
         ref={anchor as RefObject<HTMLButtonElement>}
         name={attachment.name}
         type={type}
+        caption={largeFile ? size : undefined}
         {...(tileSrc && (!playable || visible) ? { src: tileSrc } : {})}
         {...(tileFallback ? { fallbackSrc: tileFallback } : {})}
         {...(tilePlaceholder ? { placeholderSrc: tilePlaceholder } : {})}
         loading={tileLoading}
-        label={`${attachment.name} ${sizeText(attachment.size)}`}
-        title={`${attachment.name} · ${sizeText(attachment.size)}`}
+        label={`${attachment.name} ${size}`}
+        title={`${attachment.name} · ${size}`}
         disabled={!canOpen}
         corner={corner}
         onBroken={() => renewHandle()}

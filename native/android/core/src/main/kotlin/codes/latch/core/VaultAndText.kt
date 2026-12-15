@@ -1,5 +1,6 @@
 package codes.latch.core
 
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import java.io.File
 import java.nio.file.Files
@@ -129,6 +130,36 @@ class EncryptedVault(
   fun purgeAll() {
     directory.listFiles()?.forEach { it.deleteRecursively() }
     directory.delete()
+  }
+}
+
+/** Display metadata only. A conversation row never needs an attachment handle or the file's bytes. */
+data class AttachmentLabel(val name: String, val format: String?, val size: String) {
+  companion object {
+    private val ID = Regex("[A-Za-z0-9_-]{22}")
+    private val HASH = Regex("[a-f0-9]{64}")
+    private val EXTENSION = Regex("[A-Za-z0-9]{1,8}")
+
+    fun fromMessage(message: JsonObject): List<AttachmentLabel> {
+      val refs = message["attachments"] as? JsonArray ?: return emptyList()
+      return refs.take(8).mapNotNull { element ->
+        val ref = element as? JsonObject ?: return@mapNotNull null
+        if (ref["id"]?.strOrNull()?.matches(ID) != true || ref["sha256"]?.strOrNull()?.matches(HASH) != true) return@mapNotNull null
+        val name = ref["name"]?.strOrNull()?.takeIf { it.length in 1..200 } ?: return@mapNotNull null
+        val bytes = ref["size"]?.safeNonNegLong()?.takeIf { it > 0 } ?: return@mapNotNull null
+        val format = when (ref["mime"]?.strOrNull()) {
+          "video/quicktime" -> "MOV"
+          "application/pdf" -> "PDF"
+          else -> name.substringAfterLast('.', "").takeIf(EXTENSION::matches)?.uppercase()
+        }
+        val size = when {
+          bytes >= 1_073_741_824 -> String.format(Locale.ROOT, "%.1f GB", bytes / 1_073_741_824.0)
+          bytes >= 1_048_576 -> "${(bytes + 524_288) / 1_048_576} MB"
+          else -> "${maxOf(1L, (bytes + 512) / 1024)} KB"
+        }
+        AttachmentLabel(SecurityText.escapeSecurityText(name), format, size)
+      }
+    }
   }
 }
 

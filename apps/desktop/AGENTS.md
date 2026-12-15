@@ -23,6 +23,6 @@ electron-main：CommonJS，禁 TS；只依赖 `@latch-code/protocol`。
 - 主进程不显示、不批准本机确认（`PresenceService`），页面只读与取消票据。
 - [预览标签](../../docs/ARCHITECTURE.md#设备与浏览器)（`browser.cjs`）不可信，禁达 Host 与模型网关，重载隐藏。主进程签登记（页面 403）；`browser-agent.cjs` 用固定白名单，限可见的本机或本会话已授权外部源，输入非手势。
 - [更新](../../docs/ARCHITECTURE.md#桌面端更新与通知)只经 `updater.cjs`：源与公钥只来自 `update-source.cjs`，页面只得视图，`update-window` 仅主进程。
-- 仅 `POST /link/api/attachments` 有界流式上传，主进程不缓存字节；JSON 限 1 MiB，插件草稿 8 MiB + 64 KiB。
+- 仅附件流式上传，不缓存。POST 50 MiB，分段 PUT 8 MiB，均限 60 秒。JSON 1 MiB，插件草稿 8 MiB + 64 KiB。
 
 先读 [STREAMING](../../docs/STREAMING.md)。

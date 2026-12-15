@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { chromium, type Browser, type Locator, type Page, type Route } from '@playwright/test'
-import { mkdir, readdir, readFile, truncate, writeFile } from 'node:fs/promises'
+import { mkdir, open, readdir, readFile, stat, truncate, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { ATTACHMENT_FILE_BYTES, type AttachmentCapabilities, type TaskDetail, type WorkspaceInfo } from '@latch-code/protocol'
@@ -36,6 +36,26 @@ async function chooseDraftFiles(page: Page) {
   return chooser
 }
 const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aV1cAAAAASUVORK5CYII=', 'base64')
+/** A one-frame 2×2 raw RGB QuickTime movie. Pad its trailing free atom with a sparse hole. */
+async function writeMovie(path: string, size: number) {
+  const frame = Buffer.from(
+    'AAAAFGZ0eXBxdCAgAAACAHF0ICAAAAAId2lkZQAAABRtZGF0/f39/f39/f39/f39AAACoW1vb3YAAABsbXZoZAAAAAAAAAAAAAAAAAAAA+gA'
+      + 'AAPoAAEAAAEAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'
+      + 'AAIAAAItdHJhawAAAFx0a2hkAAAAAwAAAAAAAAAAAAAAAQAAAAAAAAPoAAAAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAQAAAAAA'
+      + 'AAAAAAAAAAAAQAAAAAACAAAAAgAAAAAAJGVkdHMAAAAcZWxzdAAAAAAAAAABAAAD6AAAAAAAAQAAAAABpW1kaWEAAAAgbWRoZAAAAAAAAAAA'
+      + 'AAAAAAAAQAAAAEAAf/8AAAAAAC1oZGxyAAAAAG1obHJ2aWRlAAAAAAAAAAAAAAAADFZpZGVvSGFuZGxlcgAAAVBtaW5mAAAAFHZtaGQAAAAB'
+      + 'AAAAAAAAAAAAAAAsaGRscgAAAABkaGxydXJsIAAAAAAAAAAAAAAAAAtEYXRhSGFuZGxlcgAAACRkaW5mAAAAHGRyZWYAAAAAAAAAAQAAAAx1'
+      + 'cmwgAAAAAQAAAORzdGJsAAAAgHN0c2QAAAAAAAAAAQAAAHByYXcgAAAAAAAAAAEAAAAARkZNUAAAAAAAAAQAAAIAAgBIAAAASAAAAAAAAAAB'
+      + 'DUxhdmMgcmF3dmlkZW8AAAAAAAAAAAAAAAAAAAAAAAAAGP//AAAACmZpZWwBAAAAABBwYXNwAAAAAQAAAAEAAAAYc3R0cwAAAAAAAAABAAAA'
+      + 'AQAAQAAAAAAcc3RzYwAAAAAAAAABAAAAAQAAAAEAAAABAAAAFHN0c3oAAAAAAAAADAAAAAEAAAAUc3RjbwAAAAAAAAABAAAAJA==',
+    'base64',
+  )
+  const free = Buffer.alloc(8)
+  free.writeUInt32BE(size - frame.length)
+  free.write('free', 4)
+  await writeFile(path, Buffer.concat([frame, free]))
+  await truncate(path, size)
+}
 const tomlFile = 'paged-00.toml'
 const mentionIcons = [
   ['paged-00.TSX', 'react_ts'],
@@ -147,6 +167,7 @@ async function fileMentionClip(list: Locator, composer: Locator) {
 describe('private attachments through the composer', () => {
   let host: TestHost,
     browser: Browser,
+    lastPrompt = '',
     calls = 0
   beforeAll(async () => {
     const plugin: HarnessPlugin = {
@@ -163,8 +184,9 @@ describe('private attachments through the composer', () => {
           async *stream(input) {
             calls++
             const attachments = input.messages.flatMap(message => message.attachments ?? [])
+            lastPrompt = input.messages.findLast(message => message.role === 'user')?.content ?? ''
             const text =
-              input.messages.findLast(message => message.role === 'user')?.content === '分页文件引用'
+              lastPrompt === '分页文件引用'
                 ? mentionIcons.map(([name]) => `[${name}](${name})`).join(' · ')
                 : `已收到 ${attachments.length} 个附件。`
             yield { type: 'text', text }
@@ -898,11 +920,11 @@ describe('private attachments through the composer', () => {
       await context.close()
     }
   })
-  it('shrinks a photo over the image limit before uploading it, and refuses a large animation with its reason', async () => {
+  it('shrinks a photo over the image limit and delivers an oversized animation intact by path', async () => {
     const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, locale: 'zh-CN' }),
       page = await context.newPage()
     page.setDefaultTimeout(30_000)
-    // Two frames padded past the limit: re-encoding would keep one, so it is refused before any decoding.
+    // Re-encoding a two-frame animation would lose one frame.
     const block = [255, ...Array.from({ length: 255 }, (_, index) => index)]
     const frame = [0x2c, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, ...Array.from({ length: 12_000 }, () => block).flat(), 0]
     const gif = Buffer.from([0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 1, 0, 1, 0, 0, 0, 0, ...frame, ...frame, 0x3b])
@@ -929,14 +951,143 @@ describe('private attachments through the composer', () => {
       const shrunk = page.locator('.attachment-draft').filter({ has: page.getByRole('button', { name: 'noise.jpg', exact: true }) })
       await shrunk.getByText(/^已缩小 · /u).waitFor()
       expect(await shrunk.locator('.attachment-state').getAttribute('title')).toMatch(/^原图 /u)
-      await page.getByText('动图超过 5 MB，缩小会丢掉动画', { exact: true }).waitFor()
-      await page.screenshot({ path: 'test-results/attachments/1440-light-shrunk.png', animations: 'disabled' })
       await page
-        .locator('.attachment-draft[data-state="refused"]')
+        .locator('.attachment-draft[data-state="ready"][data-delivery="path"]')
         .getByRole('button', { name: '移除附件 moving.gif', exact: true })
-        .click()
+        .waitFor()
+      await page.screenshot({ path: 'test-results/attachments/1440-light-shrunk.png', animations: 'disabled' })
       await page.getByRole('button', { name: '发送', exact: true }).click()
       await page.getByText('已收到 1 个附件。', { exact: true }).waitFor()
+      const path = lastPrompt.match(/：(\/[^\n]+\/moving\.gif)$/mu)?.[1]
+      expect(path).toBeDefined()
+      expect((await readFile(path!)).equals(gif)).toBe(true)
+    } finally {
+      await context.close()
+    }
+  })
+  it('resumes a large movie after a lost part acknowledgement and delivers it by path without prefetching it', async () => {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'zh-CN', reducedMotion: 'reduce' })
+    await stillMotion(context)
+    const page = await context.newPage()
+    page.setDefaultTimeout(15_000)
+    const cdp = await context.newCDPSession(page)
+    try {
+      await enrollBrowser(page, host, { name: '大文件续传', scopes: ['admin'] })
+      await newDraft(page)
+      const name = 'ScreenRecording_12-15-2026_17-38-40.MOV'
+      const movie = join(host.root, name)
+      const size = 51 * 1024 ** 2
+      await writeMovie(movie, size)
+      const parts: number[] = []
+      const uploads = new Set<string>()
+      let reads = 0
+      page.on('request', request => {
+        const path = new URL(request.url()).pathname
+        const part = /\/attachments\/uploads\/([^/]+)\/parts\/(\d+)$/u.exec(path)
+        if (part && request.method() === 'PUT') {
+          uploads.add(part[1]!)
+          parts.push(Number(part[2]))
+        }
+        if (/\/attachments\/(?:[^/]+\/)?(?:resolve|content)$/u.test(path)) reads++
+      })
+      // Pause the browser's response after the real Host has accepted part 1. Retrying must start at part 2.
+      let paused = '',
+        status = 0
+      cdp.once('Fetch.requestPaused', event => {
+        paused = event.requestId
+        status = event.responseStatusCode ?? 0
+      })
+      await cdp.send('Fetch.enable', {
+        patterns: [{ urlPattern: '*/link/api/attachments/uploads/*/parts/1', requestStage: 'Response' }],
+      })
+      const composer = page.locator('.workbench-home form.composer')
+      const draft = composer.locator('.attachment-draft')
+      await composer.getByRole('textbox', { name: '新会话消息', exact: true }).fill('请看这段录屏')
+      await (await chooseDraftFiles(page)).setFiles(movie)
+      await expect.poll(() => status, { timeout: 15_000 }).toBe(200)
+      await draft.locator('.attachment-tile-progress > span').waitFor()
+      expect(await draft.getByRole('status').textContent()).toMatch(/^[1-9]\d?% · 51 MB$/u)
+      await composer.screenshot({ path: 'test-results/attachments/movie-progress.png', animations: 'disabled' })
+      await cdp.send('Fetch.failRequest', { requestId: paused, errorReason: 'ConnectionReset' })
+      await cdp.send('Fetch.disable')
+      const retry = draft.getByRole('button', { name: '重试上传', exact: true })
+      await reachable(retry)
+      expect(parts).toEqual([0, 1])
+      await retry.click()
+      await composer.locator('.attachment-draft[data-state="ready"][data-delivery="path"]').waitFor()
+      expect(uploads.size).toBe(1)
+      expect(parts).toEqual([0, 1, 2, 3, 4, 5, 6])
+      expect(await draft.locator('video').count()).toBe(0)
+      for (const [width, theme] of [
+        [390, 'light'],
+        [768, 'dark'],
+        [1440, 'light'],
+      ] as const) {
+        await page.setViewportSize({ width, height: 900 })
+        await page.emulateMedia({ colorScheme: theme })
+        await draft.locator('.attachment-tile-ext').filter({ hasText: '51 MB' }).waitFor()
+        await noHorizontalOverflow(page, composer)
+        await reachable(draft.getByRole('button', { name: `移除附件 ${name}`, exact: true }))
+        await composer.screenshot({ path: `test-results/attachments/movie-${width}-${theme}.png`, animations: 'disabled' })
+      }
+      await composer.getByRole('button', { name: '发送', exact: true }).click()
+      const message = page.locator('.message-user .message-attachments')
+      await message.getByRole('button', { name: `${name} 51 MB`, exact: true }).waitFor()
+      await page.getByText('已收到 0 个附件。', { exact: true }).waitFor()
+      const [task] = await host.host.bridge.listTasks()
+      const detail = await host.host.bridge.detail(task!.id)
+      const ref = detail.messages.find(message => message.role === 'user')?.attachments?.[0]
+      expect(ref).toMatchObject({ name, size, kind: 'file', mime: 'video/quicktime' })
+      const path = join(host.dataDir, 'attachments', task!.id, 'files', ref!.id, name)
+      expect(lastPrompt).toContain(path)
+      expect((await stat(path)).size).toBe(size)
+      expect(JSON.stringify(detail)).not.toContain(path)
+      expect(await message.locator('video').count()).toBe(0)
+      expect(reads).toBe(0)
+    } finally {
+      await cdp.detach()
+      await context.close()
+    }
+  })
+  it('opens large text one range at a time and labels actions that use just the visible part', async () => {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'zh-CN' })
+    const page = await context.newPage()
+    page.setDefaultTimeout(20_000)
+    try {
+      await enrollBrowser(page, host, { name: '分段预览', scopes: ['admin'] })
+      await newDraft(page)
+      const path = join(host.root, 'pages.log')
+      const file = await open(path, 'w')
+      try {
+        const block = Buffer.from(('x'.repeat(63) + '\n').repeat(16384))
+        for (let index = 0; index < 51; index++) {
+          block.write(`Part ${String(index + 1).padStart(2, '0')}\n`)
+          await file.writeFile(block)
+        }
+      } finally {
+        await file.close()
+      }
+      const ranges: (string | undefined)[] = []
+      page.on('request', request => {
+        if (/\/attachments\/[^/]+\/content$/u.test(request.url())) ranges.push(request.headers().range)
+      })
+      await (await chooseDraftFiles(page)).setFiles(path)
+      const composer = page.locator('.workbench-home form.composer')
+      await composer.locator('.attachment-draft[data-state="ready"][data-delivery="path"]').waitFor()
+      await composer.getByRole('button', { name: '发送', exact: true }).click()
+      const tile = page.locator('.message-user').getByRole('button', { name: 'pages.log 51 MB', exact: true })
+      await tile.waitFor()
+      expect(ranges).toEqual([])
+      await tile.click()
+      const preview = page.getByRole('region', { name: '文件预览', exact: true })
+      await preview.getByText('Part 01', { exact: true }).first().waitFor()
+      await preview.getByRole('button', { name: '下一段', exact: true }).click()
+      await preview.getByText('Part 02', { exact: true }).first().waitFor()
+      expect(ranges).toEqual(['bytes=0-1048575', 'bytes=1048572-2097151'])
+      await preview.getByRole('button', { name: '文件操作', exact: true }).click()
+      await page.getByText('复制本段内容', { exact: true }).waitFor()
+      await page.getByText('在本段查找', { exact: true }).waitFor()
+      await preview.screenshot({ path: 'test-results/attachments/text-part.png', animations: 'disabled' })
     } finally {
       await context.close()
     }
@@ -963,8 +1114,7 @@ describe('private attachments through the composer', () => {
       const input = page.getByRole('textbox', { name: '新会话消息', exact: true })
       await input.fill('请看这张截图')
       const movie = join(host.root, 'ScreenRecording_long_filename_for_wrapping.MOV')
-      await writeFile(movie, '')
-      await truncate(movie, ATTACHMENT_FILE_BYTES + 1)
+      await writeMovie(movie, ATTACHMENT_FILE_BYTES + 1)
       const composer = page.locator('.workbench-home form.composer')
       const picker = composer.getByLabel('选择附件', { exact: true })
       const notice = composer.getByRole('alert').filter({ hasText: /超过 .+，没有添加/u })

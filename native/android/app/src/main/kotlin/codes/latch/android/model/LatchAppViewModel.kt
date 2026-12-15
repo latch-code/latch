@@ -16,6 +16,7 @@ import codes.latch.android.theme.MotionChoice
 import codes.latch.android.theme.SurfacePaletteChoice
 import codes.latch.android.theme.ThemeModeChoice
 import codes.latch.core.AddressBookCodec
+import codes.latch.core.AttachmentLabel
 import codes.latch.core.BoardWait
 import codes.latch.core.LatchWorkspaceClient
 import codes.latch.core.LinkBinding
@@ -96,6 +97,7 @@ data class SettledTurnItem(
   val toolSteps: List<ToolStepItem> = emptyList(),
   val subagentSessionId: String? = null,
   val subagentTitle: String? = null,
+  val attachments: List<AttachmentLabel> = emptyList(),
 )
 
 @Immutable
@@ -1478,7 +1480,8 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
         else -> emptyList()
       }
       val text = if (rawRole == "tool" || (tools.isNotEmpty() && (rawText.trim() == "{}" || rawText.trim().startsWith("{\n  \"prompt\"")))) "" else rawText
-      if (role == "assistant" && text.isBlank() && reasoning.isNullOrBlank() && tools.isEmpty()) continue
+      val attachments = AttachmentLabel.fromMessage(m)
+      if (role == "assistant" && text.isBlank() && reasoning.isNullOrBlank() && tools.isEmpty() && attachments.isEmpty()) continue
       val subId = m["subagentSessionId"]?.str()
       val subTitle = m["subagentTitle"]?.str()
 
@@ -1488,7 +1491,8 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
         prev.role == role &&
         prev.text == text &&
         prev.reasoning == reasoning &&
-        prev.toolSteps == tools
+        prev.toolSteps == tools &&
+        prev.attachments == attachments
       ) {
         nextTurns.add(prev)
       } else {
@@ -1502,6 +1506,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
             toolSteps = tools,
             subagentSessionId = subId,
             subagentTitle = subTitle,
+            attachments = attachments,
           ),
         )
       }

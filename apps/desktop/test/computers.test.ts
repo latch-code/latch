@@ -36,6 +36,7 @@ type Init = {
   body?: Buffer
   bodyStream?: ReadableStream<Uint8Array>
   bodyLimit?: number
+  signal?: AbortSignal
   timeoutMs?: number
 }
 type Send = ((origin: string, init: Init) => Promise<Exchange>) & { close?: () => void }
@@ -45,7 +46,7 @@ interface SshTunnel {
 }
 interface RemoteProxy {
   acceptCertificate(options?: { compared?: boolean }): Promise<{ ok: boolean; reason?: string; certificate?: string }>
-  handle(request: Request): Promise<Response>
+  handle(request: Request, signal?: AbortSignal): Promise<Response>
   previewFrame(request: Request): Promise<Response>
   probe(): Promise<{ state: string; name?: string; version?: string }>
   renew(): Promise<boolean>
@@ -603,6 +604,68 @@ describe('another computer’s Host over HTTPS', () => {
     const probed = await proxyB.probe()
     expect(probed.state).toBe('online')
     expect(probed.name).toBeTruthy()
+  })
+
+  it('streams parts to the selected computer and lets the page bound attachment verification', async () => {
+    const { request } = recorder()
+    const added = await addComputer(b, request)
+    const sent: Init[] = []
+    const proxy = remote.createRemoteProxy({
+      hostId: b.host.hostId,
+      origin: added.origin,
+      store: added.store,
+      request: (origin, init) => {
+        if (!init.path.startsWith('/link/api/attachments/')) return request(origin, init)
+        sent.push(init)
+        const response = Object.assign(Readable.from([Buffer.from('{}')]), {
+          statusCode: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+        return Promise.resolve({ request: { destroy() {} }, response })
+      },
+    })
+    cleanups.push(async () => proxy.close())
+    const root = `latch://h-${b.host.hostId}/link/api/attachments`
+    const id = '0123456789abcdefghij_-'
+    const part = new Request(`${root}/uploads/${id}/parts/7`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/octet-stream' },
+      body: new Uint8Array(1024 * 1024 + 1),
+    })
+    const controller = new AbortController()
+    expect(await (await proxy.handle(part, controller.signal)).json()).toEqual({})
+    const upload = sent[0]!
+    expect(upload.method).toBe('PUT')
+    expect(upload.bodyStream).toBe(part.body)
+    expect(upload.body).toBeUndefined()
+    expect(upload.bodyLimit).toBe(8 * 1024 * 1024)
+    expect(upload.timeoutMs).toBe(60_000)
+    controller.abort()
+    expect(upload.signal?.aborted).toBe(true)
+    for (const path of ['uploads', `uploads/${id}/complete`, `${id}/reuse`]) {
+      const post = new Request(`${root}/${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })
+      expect(await (await proxy.handle(post)).json()).toEqual({})
+      const forwarded = sent.at(-1)!
+      expect(forwarded.body?.toString()).toBe('{}')
+      expect(forwarded.bodyStream).toBeUndefined()
+      expect(forwarded.signal).toBe(post.signal)
+      expect(forwarded.timeoutMs).toBe(path === 'uploads' ? 30_000 : undefined)
+    }
+    for (const [method, path, timeout] of [
+      ['GET', `${id}/content`, undefined],
+      ['HEAD', `${id}/content`, undefined],
+      ['GET', `${id}/content?variant=thumb&max=360`, 30_000],
+      ['GET', `${id}x/content`, 30_000],
+      ['POST', `${id}/content`, 30_000],
+    ] as const) {
+      const read = new Request(`${root}/${path}`, { method })
+      const response = await proxy.handle(read)
+      expect(response.status).toBe(200)
+      await response.arrayBuffer()
+      const forwarded = sent.at(-1)!
+      expect(forwarded.signal).toBe(read.signal)
+      expect(forwarded.timeoutMs, `${method} ${path}`).toBe(timeout)
+    }
   })
 
   it('sends no credential to a different Host at the address and calls it wrong-host', async () => {

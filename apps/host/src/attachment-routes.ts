@@ -2,7 +2,9 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { randomBytes } from 'node:crypto'
 import { z } from 'zod'
 import {
+  ATTACHMENT_FILE_BYTES,
   isLocalListener,
+  isNativeListener,
   type AttachmentCapabilities,
   type AttachmentSelection,
   type AttachmentRef,
@@ -18,6 +20,7 @@ import type { AuditActor, AuditLog } from './audit.ts'
 import { json, jsonBody } from './http-util.ts'
 import { byteRange } from './files/read.ts'
 import { FileReadQuota } from './files/quota.ts'
+import { contentLimit } from './files/metadata.ts'
 import { parseThumbnailRequest, sendThumbnail, thumbnailOf } from './files/thumbnail.ts'
 import { AttachmentStore } from './attachments.ts'
 import { ATTACHMENT_PARTS_PER_BULK, attachmentContext as context, type AttachmentUploads } from './attachment-uploads.ts'
@@ -30,13 +33,16 @@ const metadata = context.extend({
   secretAcknowledged: z.boolean().optional(),
 })
 const reuseInput = context.extend({ requestId: z.string().uuid(), secretAcknowledged: z.boolean().optional() }).strict()
-const uploadStart = context.extend({
+const start = context.extend({
   requestId: z.string().uuid(),
   name: z.string().min(1).max(200),
-  kind: z.enum(['image', 'text', 'file']),
   size: z.number().int().positive(),
-  sha256: z.string().regex(/^[a-f0-9]{64}$/u),
 })
+const digest = z.string().regex(/^[a-f0-9]{64}$/u)
+const uploadStart = z.union([
+  start.extend({ kind: z.enum(['image', 'text', 'file']), sha256: digest }),
+  start.extend({ kind: z.literal('file'), partsSha256: digest }),
+])
 interface AttachmentCaller {
   device?: Device
   connection: { listener: ListenerClass }
@@ -121,19 +127,34 @@ export function createAttachmentRoutes<Caller extends AttachmentCaller>(options:
     options.recheck(caller, 'view')
     return entry
   }
-  const issueMetadata = (deviceId: string, id: string, entry: NonNullable<ReturnType<AttachmentStore['get']>>): FileMetadata => {
+  const issueMetadata = (
+    deviceId: string,
+    id: string,
+    entry: NonNullable<ReturnType<AttachmentStore['get']>>,
+    listener: ListenerClass,
+  ): FileMetadata => {
     const now = options.now()
     for (const [key, value] of handles) if (value.until <= now) handles.delete(key)
     if (handles.size >= 4096) handles.delete(handles.keys().next().value!)
     const handle = randomBytes(16).toString('base64url')
     handles.set(handle, { device: deviceId, id, until: now + 10 * 60_000 })
+    const kind = previewKind(entry.ref)
+    const download = !isNativeListener(listener) || entry.ref.size <= ATTACHMENT_FILE_BYTES
+    const preview =
+      entry.ref.size <= ATTACHMENT_FILE_BYTES
+      || (download
+        && (kind === 'text'
+          || (!entry.secret
+            && (kind === 'video'
+              || kind === 'audio'
+              || (kind === 'pdf' && entry.ref.size <= contentLimit('pdf', isLocalListener(listener)))))))
     return {
       handle,
       name: entry.ref.name,
       root: 'attachment',
       path: entry.ref.name,
       ext: entry.ref.name.split('.').at(-1)?.toLowerCase() ?? '',
-      kind: previewKind(entry.ref),
+      kind,
       mime: servedMime(entry.ref),
       size: entry.ref.size,
       mtime: 0,
@@ -143,7 +164,7 @@ export function createAttachmentRoutes<Caller extends AttachmentCaller>(options:
       source: 'attachment',
       attachmentId: id,
       ...(entry.ref.width ? { width: entry.ref.width, height: entry.ref.height } : {}),
-      actions: { preview: true, download: true, reveal: false, quicklook: false, open: false },
+      actions: { preview, download, reveal: false, quicklook: false, open: false },
     }
   }
   return {
@@ -160,7 +181,7 @@ export function createAttachmentRoutes<Caller extends AttachmentCaller>(options:
           if (resolved.has(id)) continue
           try {
             const entry = await get(caller, id, sessions)
-            resolved.set(id, { id, status: 'ok', file: issueMetadata(device.id, id, entry) })
+            resolved.set(id, { id, status: 'ok', file: issueMetadata(device.id, id, entry, caller.connection.listener) })
           } catch (cause) {
             if (cause instanceof AppError && (cause.status === 403 || cause.status === 404)) resolved.set(id, { id, status: 'missing' })
             else throw cause
@@ -241,7 +262,7 @@ export function createAttachmentRoutes<Caller extends AttachmentCaller>(options:
         json(res, { released })
         return true
       }
-      const upload = /^\/link\/api\/attachments\/uploads(?:\/([A-Za-z0-9_-]{22})(?:\/(complete|parts\/(\d{1,3})))?)?$/u.exec(path)
+      const upload = /^\/link\/api\/attachments\/uploads(?:\/([A-Za-z0-9_-]{22})(?:\/(complete|parts\/(0|[1-9]\d{0,9})))?)?$/u.exec(path)
       if (upload) {
         options.authorize(caller, 'run')
         const [, uploadId, step, part] = upload
@@ -249,6 +270,8 @@ export function createAttachmentRoutes<Caller extends AttachmentCaller>(options:
         if (!uploadId && method === 'POST') {
           const input = uploadStart.parse(await jsonBody(req))
           const caps = await options.capabilities(caller, input.selection, input.sessionId)
+          if ('partsSha256' in input && (!caps.largeFiles || !caps.files || input.size <= ATTACHMENT_FILE_BYTES))
+            throw new AppError(413, 'attachment-too-large', '当前连接或 Agent 不支持大文件。')
           if (!caps.images && !caps.text && !caps.files)
             throw new AppError(415, 'attachments-unsupported', caps.reason ?? '当前 Harness 不接受附件。')
           // A declared `file` is checked by what its content turns out to be, at completion; a picture or text already now.
@@ -260,7 +283,7 @@ export function createAttachmentRoutes<Caller extends AttachmentCaller>(options:
             name: input.name,
             kind: input.kind,
             size: input.size,
-            sha256: input.sha256,
+            ...('partsSha256' in input ? { sha256: input.partsSha256, ordered: true as const } : { sha256: input.sha256 }),
             remote,
             context: { selection: input.selection, ...(input.sessionId ? { sessionId: input.sessionId } : {}) },
           })
@@ -309,7 +332,10 @@ export function createAttachmentRoutes<Caller extends AttachmentCaller>(options:
             id: uploadId,
             remote,
             ...(input.secretAcknowledged ? { secretAcknowledged: true } : {}),
-            recheck: () => options.recheck(caller, 'run'),
+            recheck: () => {
+              options.recheck(caller, 'run')
+              if (res.destroyed) throw new AppError(400, 'attachment-incomplete', '附件上传已中断。')
+            },
             accept: async (ref, chosen) => {
               const current = await options.capabilities(caller, chosen.selection, chosen.sessionId)
               assertAttachmentCapability(ref, current)
@@ -406,6 +432,8 @@ export function createAttachmentRoutes<Caller extends AttachmentCaller>(options:
         if (!caps.images && !caps.text && !caps.files)
           throw new AppError(415, 'attachments-unsupported', caps.reason ?? '当前 Harness 不接受附件。')
         assertAttachmentCapability(entry.ref, caps)
+        if (entry.ref.size > ATTACHMENT_FILE_BYTES && !caps.largeFiles)
+          throw new AppError(413, 'attachment-too-large', '当前连接或 Agent 不支持大文件。')
         const ref = await options.store.copy({
           owner: device.id,
           requestId: input.requestId,
@@ -413,6 +441,7 @@ export function createAttachmentRoutes<Caller extends AttachmentCaller>(options:
           ...(input.secretAcknowledged ? { secretAcknowledged: true } : {}),
           recheck: async () => {
             options.recheck(caller, 'run')
+            if (res.destroyed) throw new AppError(400, 'attachment-incomplete', '附件复用已中断。')
             await get(caller, id)
           },
           accept: async ref => {
@@ -434,7 +463,7 @@ export function createAttachmentRoutes<Caller extends AttachmentCaller>(options:
       if (method === 'POST' && action === 'resolve') {
         options.authorize(caller, 'view')
         const entry = await get(caller, id)
-        json(res, { file: issueMetadata(device.id, id, entry) })
+        json(res, { file: issueMetadata(device.id, id, entry, caller.connection.listener) })
         return true
       }
       if ((method === 'GET' || method === 'HEAD') && action === 'content') {
@@ -445,7 +474,11 @@ export function createAttachmentRoutes<Caller extends AttachmentCaller>(options:
         const entry = await get(caller, handle.id),
           local = isLocalListener(caller.connection.listener),
           budget = quota.begin(device.id, local)
+        const reading = new AbortController()
+        const cancel = () => reading.abort()
+        res.once('close', cancel)
         try {
+          if (res.destroyed) return true
           const tag = `"${entry.ref.sha256.slice(0, 32)}"`
           const thumbSize = method === 'GET' && !req.headers.range ? parseThumbnailRequest(req.url) : undefined
           if (thumbSize !== undefined && previewKind(entry.ref) === 'image') {
@@ -470,7 +503,7 @@ export function createAttachmentRoutes<Caller extends AttachmentCaller>(options:
               maxPixels: thumbSize,
               readSource: async () => {
                 if (entry.ref.size > 8 * 1024 * 1024) return undefined
-                const reader = await options.store.reader(entry.ref)
+                const reader = await options.store.reader(entry.ref, reading.signal)
                 try {
                   return await reader.read(0, entry.ref.size)
                 } finally {
@@ -493,7 +526,8 @@ export function createAttachmentRoutes<Caller extends AttachmentCaller>(options:
             start = range?.start ?? 0,
             end = range?.end ?? entry.ref.size - 1
           // A read in ranges spends the bytes it asks for, as a project file's does, not the whole file each time.
-          budget.consume(method === 'HEAD' ? 0 : end - start + 1)
+          const large = entry.ref.size > ATTACHMENT_FILE_BYTES && !isNativeListener(caller.connection.listener)
+          if (!large) budget.consume(method === 'HEAD' ? 0 : end - start + 1)
           // One view per device and attachment in 15 minutes, as `file.view`: a phone reads a picture in 1 MiB ranges.
           const key = `${device.id}\n${entry.ref.id}`,
             now = options.now()
@@ -525,19 +559,39 @@ export function createAttachmentRoutes<Caller extends AttachmentCaller>(options:
             res.end()
             return true
           }
-          // Only the asked range is read, 64 KiB at a time; the whole file was checked against its hash once.
-          const reader = method === 'HEAD' ? undefined : await options.store.reader(entry.ref)
+          const reader = method === 'HEAD' ? undefined : await options.store.reader(entry.ref, reading.signal)
           try {
+            if (res.destroyed) return true
             res.setHeader('content-length', end - start + 1)
             if (range) res.setHeader('content-range', `bytes ${start}-${end}/${entry.ref.size}`)
             res.writeHead(range ? 206 : 200)
+            if (large && reader) res.flushHeaders()
             if (!reader) {
               res.end()
               return true
             }
-            for (let offset = start; offset <= end && !res.destroyed; offset += 65536) {
-              const bytes = await reader.read(offset, Math.min(end + 1, offset + 65536) - offset)
+            const step = large ? 1024 * 1024 : 65536
+            for (let offset = start; offset <= end && !res.destroyed; offset += step) {
+              const length = Math.min(end + 1 - offset, step)
+              if (large) {
+                // Charge only bytes about to be sent. A long download waits for the next window instead of failing.
+                for (let wait = budget.consumeOrWait(length); wait > 0; wait = budget.consumeOrWait(length)) {
+                  await new Promise<void>(resolve => {
+                    const ready = () => {
+                      clearTimeout(timer)
+                      res.off('close', ready)
+                      resolve()
+                    }
+                    const timer = setTimeout(ready, wait)
+                    res.once('close', ready)
+                  })
+                  if (res.destroyed) return true
+                  await get(caller, handle.id)
+                }
+              }
+              const bytes = await reader.read(offset, length)
               await get(caller, handle.id)
+              if (res.destroyed) return true
               if (!res.write(bytes)) {
                 const drained = await new Promise<boolean>(done => {
                   const close = () => {
@@ -559,12 +613,14 @@ export function createAttachmentRoutes<Caller extends AttachmentCaller>(options:
             await reader?.close()
           }
         } catch (error) {
+          if (reading.signal.aborted) return true
           if (res.headersSent) {
             res.destroy()
             return true
           }
           throw error
         } finally {
+          res.off('close', cancel)
           budget.release()
         }
         return true

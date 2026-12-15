@@ -1,6 +1,7 @@
 package codes.latch.testkit
 
 import codes.latch.core.AddressBookCodec
+import codes.latch.core.AttachmentLabel
 import codes.latch.core.EncryptedVault
 import codes.latch.core.LatchWorkspaceClient
 import codes.latch.core.LinkBinding
@@ -120,6 +121,24 @@ fun main() {
         "taskStream" -> {
           stage = "taskStream"
           handleTaskStream(input)
+        }
+        "attachmentLabels" -> {
+          stage = operation
+          buildJsonObject {
+            put("labels", buildJsonArray {
+              for (message in input["messages"]!!.jsonArray) {
+                add(buildJsonArray {
+                  for (label in AttachmentLabel.fromMessage(message.jsonObject)) {
+                    add(buildJsonObject {
+                      put("name", label.name)
+                      put("format", label.format)
+                      put("size", label.size)
+                    })
+                  }
+                })
+              }
+            })
+          }
         }
         "nativePairAndWorkspace" -> {
           stage = "nativePairAndWorkspace"

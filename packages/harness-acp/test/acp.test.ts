@@ -198,6 +198,7 @@ async function setup(
   attachmentOptions: Pick<
     HarnessHostOptions,
     | 'readAttachment'
+    | 'attachmentPath'
     | 'saveAttachment'
     | 'trackFiles'
     | 'clock'
@@ -3683,6 +3684,55 @@ describe('ACP cancellation', () => {
 })
 
 describe('ACP cancellation before the prompt is sent', () => {
+  it.each(['prompt', 'steer'])('cancels the file copy for a %s without sending the attachment', async mode => {
+    const movie = {
+      id: 'm'.repeat(22),
+      name: 'screen.mov',
+      kind: 'file',
+      mime: 'video/quicktime',
+      size: 3 * 1024 ** 3,
+      sha256: 'a'.repeat(64),
+    } as const
+    const cleanup = deferred()
+    let copying: AbortSignal | undefined
+    const fixture = await setup(
+      { FAKE_ACP_CAPS: 'steer,steerAttachments' },
+      {},
+      {},
+      {
+        attachmentPath: async (ref, _sessionId, signal) => {
+          copying = signal
+          await cleanup.promise
+          signal?.throwIfAborted()
+          return ref.name
+        },
+      },
+    )
+    const bridge = await fixture.open()
+    const { sessionId } = await bridge.createTask({
+      prompt: 'steerable',
+      requestId: rid(),
+      ...(mode === 'prompt' ? { attachments: [movie] } : {}),
+    })
+    try {
+      if (mode === 'steer') await until(bridge, sessionId, state => state.steerAttachments === true)
+      const steer = mode === 'steer' ? bridge.steerWithAttachments!(sessionId, '', rid(), [movie]) : undefined
+      await vi.waitFor(() => expect(copying?.aborted).toBe(false), { timeout: 5_000, interval: 10 })
+      expect(await bridge.cancel(sessionId, { runId: 'another-run' })).toBe(false)
+      expect(copying?.aborted).toBe(false)
+      const stopping = bridge.cancel(sessionId)
+      await vi.waitFor(() => expect(copying?.aborted).toBe(true))
+      if (!steer) expect((await bridge.detail(sessionId)).activity?.phase).toBe('cancelling')
+      cleanup.resolve()
+      if (steer) expect(await steer).toBe('prompt-required')
+      expect(await stopping).toBe(true)
+      expect((await bridge.detail(sessionId)).summary.status).toBe('cancelled')
+      expect(received(await fixture.log(), steer ? '_session/steering' : 'session/prompt')).toHaveLength(0)
+    } finally {
+      cleanup.resolve()
+    }
+  })
+
   it('withdraws a slow session/new without killing its process or touching other sessions', async () => {
     const fixture = await setup({ FAKE_ACP_SLOW_SETUP: '1000' })
     const bridge = await fixture.open()

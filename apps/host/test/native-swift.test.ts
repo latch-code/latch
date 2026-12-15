@@ -8670,7 +8670,14 @@ S4 -->|是\n继续| End["保留\\n"]`
     })
     // A GIF is listed but not previewed: Quick Look stays with text and PNG/JPEG; a PDF is listed by its type and name;
     // a malformed reference is left out.
-    expect(result.chips).toEqual(['shot.png|true|200 KB|true|image', 'anim.gif|true|1 KB|true|image', 'spec.pdf|false|2 MB|true|pdf'])
+    // Files sent by a computer remain visible even above the phone's upload limit, without a preview or thumbnail fetch.
+    expect(result.chips).toEqual([
+      'shot.png|true|200 KB|true|image',
+      'anim.gif|true|1 KB|true|image',
+      'spec.pdf|false|2 MB|true|pdf',
+      'clip\\u{202E}.MOV|false|3.0 GB|false|video',
+      'huge.png|false|50 MB|false|image',
+    ])
     expect(result.image).toEqual({
       sourceMetadata: ['gps', 'make', 'comment'],
       metadata: [],

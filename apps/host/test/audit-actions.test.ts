@@ -265,7 +265,7 @@ const SAMPLES: Record<AuditAction, Record<string, unknown>> = {
   'task.prompt.edited': { sessionId, itemId: 'item-1' },
   'task.prompt.reordered': { sessionId, count: 2 },
   'task.prompt.removed': { sessionId, itemId: 'item-1' },
-  'attachment.add': { attachmentId: 'F'.repeat(22), contentHash: hex, bytes: 512, type: 'image' },
+  'attachment.add': { attachmentId: 'F'.repeat(22), contentHash: hex, bytes: 3 * 1024 ** 3, type: 'file' },
   'attachment.view': { attachmentId: 'F'.repeat(22), contentHash: hex, bytes: 512, type: 'text' },
   'attachment.released': { requestId: '6f1c2b1e-0a51-4f7e-9d0c-2b9b8f8f6b11', count: 2, bytes: 1024 },
   'approval.decided': {

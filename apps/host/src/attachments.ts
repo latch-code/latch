@@ -1,5 +1,5 @@
 import { constants } from 'node:fs'
-import { chmod, copyFile, lstat, mkdir, open, readFile, readdir, rename, rm, type FileHandle } from 'node:fs/promises'
+import { chmod, copyFile, link, lstat, mkdir, open, readFile, readdir, rename, rm, statfs, type FileHandle } from 'node:fs/promises'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { z } from 'zod'
@@ -7,13 +7,14 @@ import {
   ATTACHMENT_FILE_BYTES,
   ATTACHMENT_FILE_MIMES,
   ATTACHMENT_IMAGE_MIMES,
+  ATTACHMENT_LARGE_PART_BYTES,
   imageDimensions,
   isAttachmentRef,
   type AttachmentFileMime,
   type AttachmentRef,
 } from '@latch-code/protocol'
 import { AppError } from '@latch-code/sdk'
-import { canonicalJson, redactSecrets, syncDirectory, writeFileAtomic } from '@latch-code/core/node-kit'
+import { canonicalJson, containsSecret, redactSecrets, syncDirectory, writeFileAtomic } from '@latch-code/core/node-kit'
 import { fileFormat } from './files/metadata.ts'
 import { hasSecretContent, isSecretPath } from './files/secrets.ts'
 export const ATTACHMENT_TTL = 60 * 60_000
@@ -21,15 +22,43 @@ export const ATTACHMENT_TTL = 60 * 60_000
 export const ATTACHMENT_CLAIM_TTL = 7 * 24 * 60 * 60_000
 export const ATTACHMENT_FILE_LIMIT = ATTACHMENT_FILE_BYTES
 export const ATTACHMENT_IMAGE_LIMIT = 5 * 1024 * 1024
-/** Per device: drafts, uploads under way and unfinished chunked uploads together. */
+/** Counts include every upload. Ordinary drafts and uploads also have per-device and aggregate byte budgets. */
 const ATTACHMENT_DEVICE_FILES = 32
 export const ATTACHMENT_DEVICE_BYTES = 512 * 1024 * 1024
-/** For the Host: drafts and every upload's bytes, received or held. */
 const ATTACHMENT_HOST_BYTES = 2 * 1024 * 1024 * 1024
-/** Stored bytes are hashed and copied a mebibyte at a time, never held whole: a file may be 50 MiB. */
+/** Leave room for the Host's own state, including the index and audit, even during a long upload. */
+const DISK_RESERVE = 512 * 1024 * 1024
+const ordinaryBytes = (size: number) => (size > ATTACHMENT_FILE_LIMIT ? 0 : size)
 const READ_CHUNK = 1024 * 1024
 /** Files whose whole content was checked against their ref, remembered by the file they were read from. */
 const VERIFIED_FILES = 256
+/** Decode incrementally, including split UTF-8/UTF-16 sequences and credential prefixes across reads. */
+async function inspectText(path: string, head: Buffer, recheck: () => void | Promise<void>) {
+  const encoding = head[0] === 0xff && head[1] === 0xfe ? 'utf-16le' : head[0] === 0xfe && head[1] === 0xff ? 'utf-16be' : 'utf-8'
+  const decoder = new TextDecoder(encoding, { fatal: true })
+  const file = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
+  let tail = '',
+    secret = false
+  try {
+    const buffer = Buffer.alloc(Math.min(READ_CHUNK, Math.max(1, (await file.stat()).size)))
+    for (;;) {
+      const { bytesRead } = await file.read(buffer)
+      let text: string
+      try {
+        text = tail + decoder.decode(buffer.subarray(0, bytesRead), { stream: bytesRead > 0 })
+      } catch {
+        return { valid: false, secret }
+      }
+      if (text.includes('\0')) return { valid: false, secret }
+      secret ||= containsSecret(text)
+      if (!bytesRead) return { valid: true, secret }
+      tail = text.slice(-4096)
+      await recheck()
+    }
+  } finally {
+    await file.close()
+  }
+}
 /** A stored attachment opened for reading ranges, after its whole content was checked once against its ref. */
 export interface AttachmentReader {
   /** `length` bytes from `offset`, inside the file. */
@@ -135,6 +164,7 @@ export interface AttachmentStoreOptions {
   deferPrune?: boolean
   now?: () => number
   persist?: (path: string, text: string) => Promise<void>
+  freeBytes?: () => Promise<number>
 }
 /** Private immutable blobs. Public access is adjudicated separately by the authenticated attachment routes. */
 export class AttachmentStore {
@@ -146,9 +176,14 @@ export class AttachmentStore {
   private reservedBytes = 0
   /** By attachment ID: the identity of the file last checked whole against its ref (`reader`). */
   private readonly verified = new Map<string, string>()
+  /** A movie player can start several ranges before the first integrity check finishes. */
+  private readonly verifying = new Map<string, Promise<void>>()
   /** Unfinished chunked uploads (`hold`), by owner: they count against the same quota as drafts. */
-  private held = new Map<string, { count: number; bytes: number }>()
+  private held = new Map<string, { count: number; bytes: number; large: number }>()
   private heldBytes = 0
+  /** Only bytes yet to be written. statfs already accounts for the accepted parts. */
+  private largePending = 0
+  private readonly freeBytes: () => Promise<number>
   private leases = new Map<string, number>()
   private failure = false
   private readonly now: () => number
@@ -159,6 +194,12 @@ export class AttachmentStore {
   ) {
     this.now = options.now ?? Date.now
     this.persist = options.persist ?? writeFileAtomic
+    this.freeBytes =
+      options.freeBytes
+      ?? (async () => {
+        const info = await statfs(directory)
+        return info.bavail * info.bsize
+      })
   }
   static async open(dataDir: string, options: AttachmentStoreOptions = {}): Promise<AttachmentStore> {
     const directory = join(dataDir, 'attachments'),
@@ -229,19 +270,33 @@ export class AttachmentStore {
       })
     })
   }
-  /** The name, request and size an upload names: one size limit for every entrance. */
-  checkInput(input: { name: string; requestId: string; size: number }): string {
+  /** Large uploads enter only through the ordered protocol or a checked copy. */
+  checkInput(input: { name: string; requestId: string; size: number }, large = false): string {
     if (this.failure) throw new AppError(503, 'attachments-unavailable', '附件存储暂时不可用，请重启后重试。')
     const name = input.name.trim()
     if (!name || name.length > 200 || /[\u0000-\u001f\u007f/\\]/u.test(name) || !z.string().uuid().safeParse(input.requestId).success)
       throw new AppError(400, 'attachment-invalid', '附件名称或请求标识无效。')
-    if (!Number.isSafeInteger(input.size) || input.size <= 0 || input.size > ATTACHMENT_FILE_LIMIT)
-      throw new AppError(413, 'attachment-too-large', '每个文件最多 50 MB。')
+    if (!Number.isSafeInteger(input.size) || input.size <= 0) throw new AppError(400, 'attachment-invalid', '附件大小无效。')
+    if (!large && input.size > ATTACHMENT_FILE_LIMIT)
+      throw new AppError(413, 'attachment-too-large', '单次上传最多 50 MB，请使用分片上传。')
     return name
+  }
+  /** Budget both the private draft and its independent agent copy. Recheck remaining headroom before each write. */
+  async checkDisk(size: number, writing = false): Promise<void> {
+    const free = await this.freeBytes()
+    const future = writing
+      ? size
+      : 2 * size
+        + this.largePending
+        + Object.values(this.state.entries).reduce(
+          (sum, e) => (!e.taskId && e.ref.size > ATTACHMENT_FILE_LIMIT ? sum + e.ref.size : sum),
+          0,
+        )
+    if (free < DISK_RESERVE + future) throw new AppError(507, 'attachment-disk-full', '电脑上的可用空间不足，请清理磁盘后重试。')
   }
   /**
    * Room for `size` more bytes from `owner`: its drafts, uploads being received and unfinished chunked uploads count
-   * against 32 files and 512 MiB per device and 2 GiB for the Host. `streaming`: a single-body upload, which also takes
+   * against 32 files. Ordinary files also count against 512 MiB per device and 2 GiB for the Host. `streaming` also takes
    * one of the streams received at once (two per device, eight for the Host); a chunked upload's start holds bytes only.
    */
   private assertRoom(owner: string, size: number, streaming: boolean): void {
@@ -251,9 +306,11 @@ export class AttachmentStore {
       held = this.held.get(owner) ?? { count: 0, bytes: 0 }
     if (
       (streaming && ([...this.uploads.values()].reduce((sum, item) => sum + item.count, 0) >= 8 || active.count >= 2))
-      || this.reservedBytes + this.heldBytes + size + draft.reduce((sum, e) => sum + e.ref.size, 0) > ATTACHMENT_HOST_BYTES
+      || this.reservedBytes + this.heldBytes + ordinaryBytes(size) + draft.reduce((sum, e) => sum + ordinaryBytes(e.ref.size), 0)
+        > ATTACHMENT_HOST_BYTES
       || own.length + active.count + held.count >= ATTACHMENT_DEVICE_FILES
-      || own.reduce((sum, e) => sum + e.ref.size, 0) + active.bytes + held.bytes + size > ATTACHMENT_DEVICE_BYTES
+      || own.reduce((sum, e) => sum + ordinaryBytes(e.ref.size), 0) + active.bytes + held.bytes + ordinaryBytes(size)
+        > ATTACHMENT_DEVICE_BYTES
     )
       throw new AppError(429, 'attachment-quota', '草稿附件过多，请移除一些附件或稍后重试。')
   }
@@ -262,22 +319,37 @@ export class AttachmentStore {
    * from its start, so parts on disk can never pass the device's or the Host's quota. `restore`: at startup, without the
    * check, as the bytes are already on disk.
    */
-  hold(owner: string, size: number, restore = false): void {
+  hold(owner: string, size: number, restore = false, written = 0): void {
     if (!restore) this.assertRoom(owner, size, false)
-    const held = this.held.get(owner) ?? { count: 0, bytes: 0 }
-    this.held.set(owner, { count: held.count + 1, bytes: held.bytes + size })
-    this.heldBytes += size
+    const held = this.held.get(owner) ?? { count: 0, bytes: 0, large: 0 }
+    held.count++
+    held.bytes += ordinaryBytes(size)
+    this.heldBytes += ordinaryBytes(size)
+    if (size > ATTACHMENT_FILE_LIMIT) {
+      held.large += size
+      this.largePending += 2 * size - written
+    }
+    this.held.set(owner, held)
+  }
+  /** Only called once the cursor advance is durable, never for a replay. */
+  wroteLargePart(bytes: number): void {
+    this.largePending -= bytes
   }
   /** What unfinished chunked uploads of this owner hold. */
   holding(owner: string): { count: number; bytes: number } {
-    return { ...(this.held.get(owner) ?? { count: 0, bytes: 0 }) }
+    const held = this.held.get(owner)
+    return held ? { count: held.count, bytes: held.bytes + held.large } : { count: 0, bytes: 0 }
   }
-  unhold(owner: string, size: number): void {
+  unhold(owner: string, size: number, written = 0): void {
     const held = this.held.get(owner)
     if (!held) return
-    if (held.count <= 1) this.held.delete(owner)
-    else this.held.set(owner, { count: held.count - 1, bytes: held.bytes - size })
-    this.heldBytes -= size
+    if (--held.count === 0) this.held.delete(owner)
+    held.bytes -= ordinaryBytes(size)
+    this.heldBytes -= ordinaryBytes(size)
+    if (size > ATTACHMENT_FILE_LIMIT) {
+      held.large -= size
+      this.largePending -= 2 * size - written
+    }
   }
   /** The attachment this device's request already made, with the hash of what it named; for a replay of the request. */
   made(owner: string, requestId: string): { ref: AttachmentRef; inputHash: string } | undefined {
@@ -354,22 +426,36 @@ export class AttachmentStore {
     accept: (ref: AttachmentRef) => void | Promise<void>
     audit?: (ref: AttachmentRef) => Promise<void>
   }): Promise<AttachmentRef> {
-    const name = this.checkInput(input)
+    const large = input.size > ATTACHMENT_FILE_LIMIT
+    const name = this.checkInput(input, large)
     await input.recheck()
     const fd = await open(input.file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
     const hash = createHash('sha256'),
+      manifest = large ? createHash('sha256') : undefined,
       head = Buffer.alloc(Math.min(65536, input.size)),
       buffer = Buffer.alloc(1024 * 1024)
+    let part = large ? createHash('sha256') : undefined
     let size = 0
     try {
       const info = await fd.stat()
       if (!info.isFile() || info.size !== input.size) throw new AppError(400, 'attachment-incomplete', '附件还有分段没有上传。')
       for (;;) {
-        const { bytesRead } = await fd.read(buffer, 0, buffer.length, size)
+        const { bytesRead } = await fd.read(
+          buffer,
+          0,
+          Math.min(buffer.length, ATTACHMENT_LARGE_PART_BYTES - (size % ATTACHMENT_LARGE_PART_BYTES)),
+          size,
+        )
         if (!bytesRead) break
         if (size < head.length) buffer.copy(head, size, 0, Math.min(bytesRead, head.length - size))
         hash.update(buffer.subarray(0, bytesRead))
+        part?.update(buffer.subarray(0, bytesRead))
         size += bytesRead
+        if (part && manifest && (size % ATTACHMENT_LARGE_PART_BYTES === 0 || size === input.size)) {
+          manifest.update(part.digest())
+          part = createHash('sha256')
+          await input.recheck()
+        }
         if (size > input.size) break
       }
     } finally {
@@ -377,8 +463,9 @@ export class AttachmentStore {
     }
     if (size !== input.size) throw new AppError(400, 'attachment-incomplete', '附件还有分段没有上传。')
     const sha256 = hash.digest('hex')
-    if (sha256 !== input.sha256) throw new AppError(400, 'attachment-invalid', '附件内容与开始上传时的摘要不一致。')
-    return this.publish({ ...input, name, size, sha256, head, temporary: input.file })
+    if ((manifest?.digest('hex') ?? sha256) !== input.sha256)
+      throw new AppError(400, 'attachment-invalid', '附件内容与开始上传时的摘要不一致。')
+    return this.publish({ ...input, name, size, sha256, inputDigest: input.sha256, head, temporary: input.file })
   }
   /**
    * A sent attachment taken again as this owner's draft (从这里编辑 puts a message's attachments back in the composer): its
@@ -395,7 +482,8 @@ export class AttachmentStore {
     audit?: (ref: AttachmentRef) => Promise<void>
   }): Promise<AttachmentRef> {
     const { source } = input
-    const name = this.checkInput({ name: source.name, requestId: input.requestId, size: source.size })
+    const large = source.size > ATTACHMENT_FILE_LIMIT
+    const name = this.checkInput({ name: source.name, requestId: input.requestId, size: source.size }, large)
     const replay = this.made(input.owner, input.requestId)
     if (replay) {
       if (replay.inputHash !== attachmentInputHash(name, source.size, source.sha256))
@@ -406,10 +494,12 @@ export class AttachmentStore {
     await input.recheck()
     // A copy is an upload: it takes one of the device's and the Host's upload slots and its bytes from the quota, at
     // once and with nothing awaited in between, as `add` does.
+    if (large) await this.checkDisk(source.size)
     this.assertRoom(input.owner, source.size, true)
     const active = this.uploads.get(input.owner) ?? { count: 0, bytes: 0 }
-    this.uploads.set(input.owner, { count: active.count + 1, bytes: active.bytes + source.size })
-    this.reservedBytes += source.size
+    this.uploads.set(input.owner, { count: active.count + 1, bytes: active.bytes + ordinaryBytes(source.size) })
+    this.reservedBytes += ordinaryBytes(source.size)
+    if (large) this.largePending += 2 * source.size
     const temporary = join(this.directory, '_drafts', `.upload-${randomUUID()}`)
     try {
       const stored = this.state.entries[source.id]
@@ -432,6 +522,8 @@ export class AttachmentStore {
           if (size + bytesRead > source.size) throw new AppError(409, 'attachment-changed', '附件内容已变化，请重新添加。')
           if (size < head.length) buffer.copy(head, size, 0, Math.min(bytesRead, head.length - size))
           hash.update(buffer.subarray(0, bytesRead))
+          if (large && size % ATTACHMENT_LARGE_PART_BYTES === 0)
+            await this.checkDisk(Math.min(source.size - size, ATTACHMENT_LARGE_PART_BYTES), true)
           await to.writeFile(buffer.subarray(0, bytesRead))
           size += bytesRead
           await input.recheck()
@@ -448,8 +540,9 @@ export class AttachmentStore {
       await rm(temporary, { force: true }).catch(() => {})
       const current = this.uploads.get(input.owner)!
       if (current.count <= 1) this.uploads.delete(input.owner)
-      else this.uploads.set(input.owner, { count: current.count - 1, bytes: current.bytes - source.size })
-      this.reservedBytes -= source.size
+      else this.uploads.set(input.owner, { count: current.count - 1, bytes: current.bytes - ordinaryBytes(source.size) })
+      this.reservedBytes -= ordinaryBytes(source.size)
+      if (large) this.largePending -= 2 * source.size
     }
   }
   /** Sniffs, checks and keeps a received file as this owner's draft; `temporary` is moved into the drafts on success. */
@@ -459,6 +552,7 @@ export class AttachmentStore {
     name: string
     size: number
     sha256: string
+    inputDigest?: string
     head: Buffer
     temporary: string
     secretAcknowledged?: boolean
@@ -473,14 +567,14 @@ export class AttachmentStore {
     const dims = kind.kind === 'image' ? imageDimensions(first, kind.mime) : undefined
     // A picture whose size cannot be read, or that is too large to show, still goes: as a file, by its path.
     const picture = kind.kind === 'image' && dims && dims.width * dims.height <= 40_000_000
-    const text = kind.kind === 'text' ? this.textOf(await readFile(temporary)) : undefined
+    const text = kind.kind === 'text' ? await inspectText(temporary, first, input.recheck) : undefined
     const sniffed: { kind: AttachmentRef['kind']; mime: AttachmentRef['mime'] } =
       kind.kind === 'image' && !picture
         ? { kind: 'file', mime: kind.mime }
-        : kind.kind === 'text' && text === undefined
+        : kind.kind === 'text' && !text?.valid
           ? { kind: 'file', mime: 'application/octet-stream' }
           : kind
-    const secret = isSecretPath(name, first) || hasSecretContent(text === undefined ? first : new TextEncoder().encode(text))
+    const secret = isSecretPath(name, first) || Boolean(text?.secret) || hasSecretContent(first)
     if (secret && !input.secretAcknowledged) throw new AppError(409, 'attachment-secret', '附件可能包含密钥，请确认后再添加。')
     const ref: AttachmentRef = {
       id: randomBytes(16).toString('base64url'),
@@ -493,7 +587,7 @@ export class AttachmentStore {
     }
     await input.accept(ref)
     await input.recheck()
-    const inputHash = attachmentInputHash(name, size, ref.sha256)
+    const inputHash = attachmentInputHash(name, size, input.inputDigest ?? ref.sha256)
     return await this.mutate(async () => {
       const replay = Object.values(this.state.entries).find(entry => entry.owner === input.owner && entry.requestId === input.requestId)
       if (replay) {
@@ -561,6 +655,10 @@ export class AttachmentStore {
   hasDrafts(): boolean {
     return Object.values(this.state.entries).some(entry => !entry.taskId)
   }
+  /** Skip the directory walk and index copy when a new upload has nothing to reclaim. */
+  async pruneExpiredDrafts(): Promise<void> {
+    if (Object.values(this.state.entries).some(entry => this.expired(entry))) await this.prune()
+  }
   async claim(owner: string, ids: readonly string[], requestId: string, sessionId?: string, steer = false): Promise<void> {
     await this.mutate(async () => {
       this.refs(owner, ids, sessionId, requestId)
@@ -625,7 +723,11 @@ export class AttachmentStore {
         entry.taskId = sessionId
         delete entry.claim
         if (creationRequestId) entry.creationRequestId = creationRequestId
-        await copyFile(original, this.path(entry), constants.COPYFILE_EXCL).catch(async error => {
+        // Both names are private and immutable. Keep the draft name until the index commit is durable.
+        const target = this.path(entry)
+        const migrate =
+          entry.ref.size > ATTACHMENT_FILE_LIMIT ? link(original, target) : copyFile(original, target, constants.COPYFILE_EXCL)
+        await migrate.catch(async error => {
           if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
           if (!(await this.holds(this.path(entry), entry.ref))) throw new AppError(409, 'attachment-changed', '附件内容已变化。')
         })
@@ -655,12 +757,18 @@ export class AttachmentStore {
    * Reads the whole file through `file` a mebibyte at a time, checking its size and hash against `ref`; `each` sees every
    * chunk (a reused buffer: write or copy it before returning). Returns the identity of the file it checked.
    */
-  private async check(file: FileHandle, ref: AttachmentRef, each?: (chunk: Buffer) => Promise<void>): Promise<string> {
+  private async check(
+    file: FileHandle,
+    ref: AttachmentRef,
+    each?: (chunk: Buffer) => Promise<void>,
+    signal?: AbortSignal,
+  ): Promise<string> {
     const before = await file.stat()
     if (!before.isFile() || before.size !== ref.size) throw new Error('attachment-changed')
     const hash = createHash('sha256'),
       buffer = Buffer.alloc(Math.max(1, Math.min(ref.size, READ_CHUNK)))
     for (let at = 0; at < ref.size;) {
+      signal?.throwIfAborted()
       const { bytesRead } = await file.read(buffer, 0, Math.min(buffer.length, ref.size - at), at)
       if (!bytesRead) throw new Error('attachment-changed')
       const chunk = buffer.subarray(0, bytesRead)
@@ -672,14 +780,46 @@ export class AttachmentStore {
     if (fileIdentity(after) !== fileIdentity(before) || hash.digest('hex') !== ref.sha256) throw new Error('attachment-changed')
     return fileIdentity(after)
   }
+  /** Only a previously verified descriptor identity can skip hashing on subsequent turns and range reads. */
+  private async verify(file: FileHandle, ref: AttachmentRef, key: string, signal?: AbortSignal) {
+    for (;;) {
+      const identity = fileIdentity(await file.stat())
+      signal?.throwIfAborted()
+      if (this.verified.get(key) === identity) return
+      const pending = this.verifying.get(key)
+      if (pending) {
+        // The other reader may have disconnected or opened a different inode. Recheck our own descriptor.
+        await pending
+        continue
+      }
+      const checking = this.check(file, ref, undefined, signal)
+      this.verifying.set(
+        key,
+        checking.then(
+          () => {},
+          () => {},
+        ),
+      )
+      try {
+        const checked = await checking
+        this.verified.delete(key)
+        this.verified.set(key, checked)
+        if (this.verified.size > VERIFIED_FILES) this.verified.delete(this.verified.keys().next().value!)
+        return
+      } finally {
+        this.verifying.delete(key)
+      }
+    }
+  }
   /** Whether the plain file at `path` (no link followed) holds exactly `ref`'s bytes. */
-  private async holds(path: string, ref: AttachmentRef): Promise<boolean> {
+  private async holds(path: string, ref: AttachmentRef, signal?: AbortSignal): Promise<boolean> {
     const file = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0)).catch(() => undefined)
     if (!file) return false
     try {
-      await this.check(file, ref)
+      await this.verify(file, ref, `copy:${ref.id}`, signal)
       return true
     } catch {
+      signal?.throwIfAborted()
       return false
     } finally {
       await file.close()
@@ -690,26 +830,23 @@ export class AttachmentStore {
    * ref the first time, and again whenever the file is no longer the one checked (another inode, size or time).
    * Concurrent readers run in parallel while staying mutually exclusive with mutations (`bind`, `remove`, etc.).
    */
-  reader(ref: AttachmentRef): Promise<AttachmentReader> {
-    return this.readShared(() => this.openReader(ref))
+  reader(ref: AttachmentRef, signal?: AbortSignal): Promise<AttachmentReader> {
+    return this.readShared(() => this.openReader(ref, signal))
   }
-  private async openReader(ref: AttachmentRef): Promise<AttachmentReader> {
+  private async openReader(ref: AttachmentRef, signal?: AbortSignal): Promise<AttachmentReader> {
+    signal?.throwIfAborted()
     const entry = this.entryOf(ref)
     const changed = () => new AppError(409, 'attachment-changed', '附件内容已变化，请重新添加。')
     const file = await open(this.path(entry), constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0)).catch(() => {
       throw changed()
     })
     try {
-      const identity = fileIdentity(await file.stat())
-      if (this.verified.get(ref.id) !== identity) {
-        const checked = await this.check(file, ref)
-        this.verified.delete(ref.id)
-        this.verified.set(ref.id, checked)
-        if (this.verified.size > VERIFIED_FILES) this.verified.delete(this.verified.keys().next().value!)
-      }
+      await this.verify(file, ref, ref.id, signal)
+      signal?.throwIfAborted()
     } catch {
-      this.verified.delete(ref.id)
       await file.close()
+      signal?.throwIfAborted()
+      this.verified.delete(ref.id)
       throw changed()
     }
     return {
@@ -732,6 +869,7 @@ export class AttachmentStore {
     return this.mutate(() => this.readContent(ref))
   }
   private async readContent(ref: AttachmentRef): Promise<AttachmentData> {
+    if (ref.size > ATTACHMENT_FILE_LIMIT) throw new AppError(413, 'attachment-too-large', '请按文件路径读取大附件。')
     const entry = this.state.entries[ref.id]
     if (!entry || !isAttachmentRef(ref) || canonicalJson(entry.ref) !== canonicalJson(ref))
       throw new AppError(404, 'attachment-missing', '附件不可用。')
@@ -764,10 +902,11 @@ export class AttachmentStore {
    * kept only while it is a plain file with the same bytes. Removed with the session, or by `prune` when no attachment
    * is bound to that session.
    */
-  materialize(ref: AttachmentRef, sessionId: string): Promise<string> {
-    return this.mutate(() => this.materializeFile(ref, sessionId))
+  materialize(ref: AttachmentRef, sessionId: string, signal?: AbortSignal): Promise<string> {
+    return this.mutate(() => this.materializeFile(ref, sessionId, signal))
   }
-  private async materializeFile(ref: AttachmentRef, sessionId: string): Promise<string> {
+  private async materializeFile(ref: AttachmentRef, sessionId: string, signal?: AbortSignal): Promise<string> {
+    signal?.throwIfAborted()
     const entry = this.state.entries[ref.id]
     // The run may start before its draft is bound to the session (`bind`); a draft bound elsewhere is not this one's.
     if (!entry || (entry.taskId ?? sessionId) !== sessionId || !taskId.safeParse(sessionId).success)
@@ -779,7 +918,7 @@ export class AttachmentStore {
     for (const path of [session, files, folder]) await privateFolder(path)
     const target = join(folder, attachmentFileName(ref.name))
     const existing = await lstat(target).catch(() => undefined)
-    if (existing?.isFile() && existing.size === ref.size && (await this.holds(target, ref))) return target
+    if (existing?.isFile() && existing.size === ref.size && (await this.holds(target, ref, signal))) return target
     // Copied a mebibyte at a time while its hash is checked: a stored file that changed leaves no copy behind.
     const source = await open(this.path(entry), constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0)).catch(() => {
       throw new AppError(409, 'attachment-changed', '附件内容已变化，请重新添加。')
@@ -788,7 +927,22 @@ export class AttachmentStore {
     try {
       const fd = await open(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0), 0o600)
       try {
-        await this.check(source, ref, chunk => writeAll(fd, chunk)).catch(() => {
+        let copied = 0
+        await this.check(
+          source,
+          ref,
+          async chunk => {
+            if (ref.size > ATTACHMENT_FILE_LIMIT && copied % ATTACHMENT_LARGE_PART_BYTES === 0)
+              await this.checkDisk(Math.min(ref.size - copied, ATTACHMENT_LARGE_PART_BYTES), true)
+            await writeAll(fd, chunk)
+            copied += chunk.byteLength
+          },
+          signal,
+        ).catch(error => {
+          signal?.throwIfAborted()
+          if (error instanceof AppError) throw error
+          if ((error as NodeJS.ErrnoException).code === 'ENOSPC')
+            throw new AppError(507, 'attachment-disk-full', '电脑上的可用空间不足，请清理磁盘后重试。')
           throw new AppError(409, 'attachment-changed', '附件内容已变化，请重新添加。')
         })
         await fd.sync()
@@ -808,14 +962,6 @@ export class AttachmentStore {
       throw error
     }
     return target
-  }
-  /** The file's whole text, or undefined when it does not decode as text. */
-  private textOf(data: Uint8Array): string | undefined {
-    try {
-      return this.decodeText(data)
-    } catch {
-      return undefined
-    }
   }
   private decodeText(data: Uint8Array): string {
     try {

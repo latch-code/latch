@@ -156,6 +156,8 @@ exit "$check_rc"
 
 ## 按改动选择回归
 
+附件上传与交付用 `apps/host/test/attachment-uploads.test.ts` 检查分片、重启续传、磁盘余量和校验，用 `e2e/attachments.e2e.ts` 检查大录屏丢回执后只补传缺片、原样交付动图和消息不预取，用 `e2e/desktop-attachments.e2e.ts` 比对原件、Agent 副本与下载文件的摘要。手机端在 `native-swift.test.ts`、`native-android.test.ts` 核对大附件占位。
+
 验证分两档，规则都在 `scripts/verify-plan.ts`：
 
 - **每项改动**：`pnpm check -- --plan` 只列受影响的部分：`check:quick`、运行这段代码的项目单测（包的改动加上依赖它的项目）、界面与错误文案的扫描、覆盖它的 e2e 文件，以及共享编码、确认组件、Electron 与布局的定向检查。覆盖的 e2e 是改动的用例、与改动文件或其目录同名的用例（`settings/` → `settings*.e2e.ts`，单复数都算），以及连接、登记、审批、取消、流式与中继文件所属流程的用例（`FLOW_E2E`）。设计系统、页面外壳与全局样式加上 `design.e2e.ts`、`visual.e2e.ts`。新功能不跑全量单测与 e2e。

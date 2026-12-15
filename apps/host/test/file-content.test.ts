@@ -699,11 +699,13 @@ describe('bounded byte ranges, formats and quotas', () => {
     const leases = Array.from({ length: 8 }, () => quota.begin('device', false))
     expect(() => quota.begin('device', false)).toThrow(AppError)
     leases[0]!.consume(200 * 1024 * 1024)
+    expect(leases[1]!.consumeOrWait(1)).toBe(60_000)
     expect(() => leases[1]!.consume(1)).toThrow(AppError)
     leases[0]!.release()
     leases[0]!.release()
     quota.begin('device', false).release()
     now = 60_000
+    expect(leases[1]!.consumeOrWait(1)).toBe(0)
     leases[1]!.consume(1)
     for (const lease of leases) lease.release()
     quota.begin('device', false).release()

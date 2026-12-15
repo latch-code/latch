@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { FAKE_ACP_AGENT, type TestDevice } from '@latch-code/testkit'
-import type { AttachmentRef, AttachmentUploadView } from '@latch-code/protocol'
+import { ATTACHMENT_LARGE_PART_BYTES, type AttachmentRef, type AttachmentUploadView } from '@latch-code/protocol'
 import { AppError, type HarnessPlugin } from '@latch-code/sdk'
 import { createRuntime } from '@latch-code/core'
 import { writeFileAtomic } from '@latch-code/core/node-kit'
@@ -177,7 +177,7 @@ describe('chunked attachment uploads', () => {
     const image = await send(phone, png, { name: 'look.png', kind: 'image' })
     expect(await (await complete(phone, image.id)).json()).toMatchObject({ attachment: { kind: 'image', width: 1, height: 1 } })
   }, 60_000)
-  it('takes whatever a declared file sniffs as, by that kind, and holds every entrance to 50 MiB', async () => {
+  it('takes the sniffed kind and holds the native upload protocol to 50 MiB', async () => {
     const { phone } = await setup()
     // Declared `file`: text, a picture and bytes each come out as what their content is.
     for (const [bytes, name, kind, mime] of [
@@ -191,7 +191,7 @@ describe('chunked attachment uploads', () => {
     // A declared picture or text is still held to that.
     const declaredText = await send(phone, Buffer.from([0, 1, 2]), { name: 'x.txt', kind: 'text' })
     expect(await (await complete(phone, declaredText.id)).json()).toMatchObject({ error: 'attachment-invalid' })
-    // The phone's limit and the desktop's are one: 50 MiB starts, a byte more does not.
+    // The original protocol still accepts exactly 50 MiB.
     const room = await begin(phone, text(10), { size: 50 * MiB })
     expect(room.status).toBe(201)
     const { upload: large } = (await room.json()) as { upload: AttachmentUploadView }
@@ -199,6 +199,167 @@ describe('chunked attachment uploads', () => {
     expect(await (await begin(phone, text(10), { size: 50 * MiB + 1 })).json()).toMatchObject({ error: 'attachment-too-large' })
     expect((await phone.request(`attachments/uploads/${large.id}`, { method: 'DELETE' })).status).toBe(200)
   }, 60_000)
+  it('resumes large desktop files from a compact cursor and verifies the manifest against disk before publication', async () => {
+    const { path, store, uploads, put, clock } = await local()
+    const block = Buffer.alloc(ATTACHMENT_LARGE_PART_BYTES)
+    const tail = Buffer.alloc(2 * MiB + 1, 1)
+    const manifest = createHash('sha256'),
+      digest = createHash('sha256')
+    for (let index = 0; index < 7; index++) {
+      const bytes = index === 6 ? tail : block
+      digest.update(bytes)
+      manifest.update(createHash('sha256').update(bytes).digest())
+    }
+    const input = {
+      owner: 'device-a',
+      requestId: randomUUID(),
+      name: 'disk.bin',
+      kind: 'file',
+      ordered: true,
+      size: 50 * MiB + 1,
+      sha256: manifest.digest('hex'),
+      remote: false,
+      context: { selection },
+    } as const
+    const begun = await uploads.begin(input)
+    if (!('upload' in begun)) throw new Error('missing upload')
+    const { id } = begun.upload
+    expect(begun.upload).toMatchObject({ next: 0, bitmap: '', parts: 7, partBytes: ATTACHMENT_LARGE_PART_BYTES })
+    await expect(put(id, 1, block)).rejects.toMatchObject({ code: 'upload-part-order' })
+    await put(id, 0, block)
+    expect((await put(id, 0, block)).next).toBe(1)
+    block[0] = 1
+    await expect(put(id, 0, block)).rejects.toMatchObject({ code: 'upload-part-conflict' })
+    block[0] = 0
+    const restarted = await AttachmentStore.open(path, { now: clock })
+    const resumed = await AttachmentUploads.open(path, restarted, { now: clock })
+    expect(await resumed.begin(input)).toMatchObject({ upload: { id, next: 1, received: 1 } })
+    expect(restarted.holding(input.owner)).toEqual({ count: 1, bytes: input.size })
+    for (let index = 1; index < 7; index++) {
+      await resumed.part({
+        owner: input.owner,
+        id,
+        index,
+        stream: (async function* () {
+          yield index === 6 ? tail : block
+        })(),
+        recheck: () => {},
+      })
+    }
+    const ref = await finishUpload(resumed, id, () => {})
+    expect(restarted.holding(input.owner)).toEqual({ count: 0, bytes: 0 })
+    expect(ref).toMatchObject({ size: input.size, kind: 'file', sha256: digest.digest('hex') })
+    await restarted.bind(input.owner, [ref.id], 'big')
+    await resumed.abort(input.owner, id)
+    expect(await resumed.begin(input)).toEqual({ attachment: ref })
+    const reopened = await AttachmentStore.open(path)
+    const copy = await reopened.materialize(ref, 'big')
+    expect((await stat(copy)).size).toBe(ref.size)
+    const reused = await reopened.copy({
+      owner: input.owner,
+      requestId: randomUUID(),
+      source: ref,
+      recheck: () => {},
+      accept: () => {},
+    })
+    expect(reused).toMatchObject({ size: ref.size, sha256: ref.sha256 })
+    expect(reused.id).not.toBe(ref.id)
+    await expect(reopened.read(ref)).rejects.toMatchObject({ code: 'attachment-too-large' })
+    const reader = await reopened.reader(ref)
+    try {
+      expect(await reader.read(ref.size - 1, 1)).toEqual(Buffer.of(1))
+    } finally {
+      await reader.close()
+    }
+    // An identical upload with a different manifest cannot silently turn into a draft.
+    await expect(store.adopt({ ...input, sha256: '0'.repeat(64), file: copy, recheck: () => {}, accept: () => {} })).rejects.toMatchObject({
+      code: 'attachment-invalid',
+    })
+  })
+  it('discards a completed desktop upload after a lost response but preserves claimed drafts and expires stale ones before retry', async () => {
+    const { path, store, uploads, clock, put } = await local()
+    const size = 50 * MiB + 1
+    const bytes = Buffer.alloc(ATTACHMENT_LARGE_PART_BYTES)
+    const manifest = createHash('sha256')
+    for (let offset = 0; offset < size; offset += bytes.length)
+      manifest.update(
+        createHash('sha256')
+          .update(bytes.subarray(0, size - offset))
+          .digest(),
+      )
+    const input = {
+      owner: 'device-a',
+      name: 'test.mov',
+      size,
+      kind: 'file',
+      ordered: true,
+      remote: false,
+      context: { selection },
+      sha256: manifest.digest('hex'),
+    } as const
+    const completeOne = async () => {
+      const requestId = randomUUID()
+      const begun = await uploads.begin({ ...input, requestId })
+      if (!('upload' in begun)) throw new Error('missing upload')
+      const { id } = begun.upload
+      for (let index = 0; index < begun.upload.parts; index++) await put(id, index, bytes.subarray(0, size - index * bytes.length))
+      const ref = await finishUpload(uploads, id, () => {})
+      return { id, ref, requestId }
+    }
+    const removed = await completeOne()
+    await uploads.abort('other', removed.id)
+    expect(store.get(removed.ref.id)).toBeDefined()
+    await uploads.abort(input.owner, removed.id)
+    expect(store.get(removed.ref.id)).toBeUndefined()
+    const claimed = await completeOne()
+    await store.claim(input.owner, [claimed.ref.id], randomUUID(), 'session')
+    await expect(uploads.abort(input.owner, claimed.id)).rejects.toMatchObject({ code: 'attachment-in-use' })
+    const stale = await completeOne()
+    const now = () => clock() + ATTACHMENT_UPLOAD_TTL + 1
+    const restored = await AttachmentStore.open(path, { now, deferPrune: true, freeBytes: async () => 512 * MiB + 3 * size })
+    const reopened = await AttachmentUploads.open(path, restored, { now })
+    expect(await reopened.begin({ ...input, requestId: stale.requestId })).toMatchObject({ upload: { next: 0 } })
+    await expect(stat(join(path, 'attachments', '_drafts', stale.ref.id))).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(restored.get(claimed.ref.id)).toBeDefined()
+  })
+  it('admits multi-GiB uploads according to disk space and releases the reservation on abort', async () => {
+    const { path } = await local()
+    let free = 9 * 1024 * MiB
+    const store = await AttachmentStore.open(path, { freeBytes: async () => free })
+    const uploads = await AttachmentUploads.open(path, store)
+    const start = () =>
+      uploads.begin({
+        owner: 'device-a',
+        requestId: randomUUID(),
+        name: 'large.mov',
+        kind: 'file',
+        ordered: true,
+        size: 4 * 1024 * MiB + 1,
+        sha256: sha(text(1)),
+        remote: false,
+        context: { selection },
+      })
+    const first = await start()
+    if (!('upload' in first)) throw new Error('missing upload')
+    expect(first.upload.parts).toBe(513)
+    await expect(start()).rejects.toMatchObject({ code: 'attachment-disk-full' })
+    free = MiB
+    await expect(
+      uploads.part({
+        owner: 'device-a',
+        id: first.upload.id,
+        index: 0,
+        stream: (async function* () {
+          yield Buffer.alloc(ATTACHMENT_LARGE_PART_BYTES)
+        })(),
+        recheck: () => {},
+      }),
+    ).rejects.toMatchObject({ code: 'attachment-disk-full' })
+    expect(uploads.status('device-a', first.upload.id).next).toBe(0)
+    await uploads.abort('device-a', first.upload.id)
+    free = 9 * 1024 * MiB
+    expect(await start()).toMatchObject({ upload: { next: 0 } })
+  })
   it('checks a declared file against a Harness without files by its sniffed kind, at completion', async () => {
     const plugin: HarnessPlugin = {
       id: 'text-only',
@@ -218,6 +379,10 @@ describe('chunked attachment uploads', () => {
     hosts.push(host)
     const phone = await host.enroll({ scopes: ['view', 'run'] })
     const only = { selection: { harnessId: 'text-only' }, kind: 'file' }
+    const large = await phone.request('attachments/uploads', {
+      body: { ...only, requestId: randomUUID(), name: 'clip.mov', size: 51 * MiB, partsSha256: sha(png) },
+    })
+    expect(large.status).toBe(413)
     const small = await send(phone, Buffer.from('short note\n'), { ...only, name: 'a.txt' })
     expect(await (await complete(phone, small.id)).json()).toMatchObject({ attachment: { kind: 'text' } })
     // Text past what it takes, and bytes it cannot take, are refused by what they are; the parts stay for a retry.

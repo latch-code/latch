@@ -249,7 +249,7 @@ public enum PhoneAttachments {
     public static let partsInFlight = 4
     /** After a bulk upload companion could not open, how long its parts go on the control connection before it is tried again. */
     public static let laneRetry: Duration = .seconds(3)
-    /** The most this phone sends of one file, whatever a Host says: the Host's own largest file (`ATTACHMENT_FILE_BYTES`). */
+    /** This phone's upload limit. Messages from another device may reference larger files. */
     public static let largestFile = 50 * 1_048_576
     public static let tooMany = "每条消息最多添加 8 个附件。"
     public static let releasedWords = "已在 设置 › 设备 里释放，请移除后重新添加"
@@ -289,7 +289,8 @@ public enum PhoneAttachments {
         }
     }
     public static func sizeText(_ bytes: Int) -> String {
-        bytes >= 1_048_576 ? "\(Int((Double(bytes) / 1_048_576).rounded())) MB" : "\(max(1, Int((Double(bytes) / 1024).rounded()))) KB"
+        if bytes >= 1_073_741_824 { return String(format: "%.1f GB", Double(bytes) / 1_073_741_824) }
+        return bytes >= 1_048_576 ? "\(Int((Double(bytes) / 1_048_576).rounded())) MB" : "\(max(1, Int((Double(bytes) / 1024).rounded()))) KB"
     }
     /** What may be attached, in the web's words, said with a refusal; empty when nothing can be. */
     public static func limitsLine(_ caps: PhoneAttachCaps?) -> String {
@@ -419,6 +420,7 @@ public enum PhoneAttachments {
             // Quick Look handles redrawn raster images; PDFKit and sandboxed HTML handle PDF/HTML in memory.
             let mime = (ref["mime"].string ?? "").lowercased()
             let opens: Bool = {
+                guard size <= largestFile else { return false }
                 if image { return ["image/png", "image/jpeg", "image/webp", "image/gif"].contains(mime) }
                 if ref["kind"].string == "text" || mime == "text/html" { return size <= 524_288 }
                 if mime == "application/pdf" { return size <= 8_388_608 }
@@ -427,7 +429,7 @@ public enum PhoneAttachments {
             // Pixel sizes the Host measured, to hold a picture's place before it loads; nonsense is left out.
             let width = ref["width"].integer.flatMap { (1...100_000).contains($0) ? Int($0) : nil }
             let height = ref["height"].integer.flatMap { (1...100_000).contains($0) ? Int($0) : nil }
-            return PhoneAttachChip(id: id, name: name, image: image, size: sizeText(Int(size)), opens: opens,
+            return PhoneAttachChip(id: id, name: PhoneConversation.visible(name, preservingLayout: false), image: image, size: sizeText(Int(size)), opens: opens,
                 icon: icon(kind: ref["kind"].string ?? "file", mime: ref["mime"].string, name: name),
                 pixels: width.flatMap { width in height.map { (width, $0) } }.map { PhoneAttachChip.Pixels(width: $0.0, height: $0.1) },
                 sha256: ref["sha256"].string)

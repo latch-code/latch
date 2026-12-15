@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { AttachmentCapabilities } from '@latch-code/protocol'
 import { draftDocumentKind, durationText, isMarkdownFile, nameParts, tileType } from '../src/components/AttachmentTile.tsx'
 import { canPreviewDraft, decodePreviewBytes } from '../src/composer/AttachmentDrafts.tsx'
-import { addRefusal, attachmentLimits, deliveryHint } from '../src/hooks/useAttachments.ts'
+import { addRefusal, attachmentLimits, deliveryHint, shrinkLimit } from '../src/hooks/useAttachments.ts'
 
 const MB = 1024 * 1024
 /** Codex and pi, once started: pictures natively, everything else by its path. */
@@ -16,6 +16,19 @@ const codex: AttachmentCapabilities = {
 }
 
 describe('every file goes, and the composer says how only when it is not native', () => {
+  it('accepts large files only when the Host advertises them, without raising inline limits or decoding large pictures', () => {
+    const caps: AttachmentCapabilities = { ...codex, fileBytes: 50 * MB, largeFiles: true }
+    const recording = { name: 'screen.MOV', size: 5 * 1024 * MB, type: 'video/quicktime' }
+    expect(addRefusal(recording, caps)).toBeUndefined()
+    expect(attachmentLimits(caps)).toBe('每条 8 个')
+    expect(addRefusal(recording, { ...caps, largeFiles: undefined })).toContain('超过 50 MB')
+    expect(addRefusal(recording, { ...caps, files: false })).toContain('超过 5 MB')
+    expect(addRefusal({ ...recording, size: 0 }, caps)).toBe('空文件不能添加。')
+    const photo = { name: 'photo.png', type: 'image/png', size: 50 * MB }
+    expect(shrinkLimit(photo, caps)).toBe(5 * MB)
+    expect(shrinkLimit({ ...photo, size: photo.size + 1 }, caps)).toBeUndefined()
+    expect(deliveryHint({ kind: 'file', size: recording.size }, caps)).toBe('以文件交给 Agent')
+  })
   it('adds any type and refuses only what is too large for this connection', () => {
     for (const name of ['a.pdf', 'a.mp4', 'a.mov', 'a.mp3', 'a.zip', 'a.docx', 'a.HEIC', 'a.bin'])
       expect(addRefusal({ name, size: 2048 }, codex)).toBeUndefined()
@@ -45,6 +58,19 @@ describe('every file goes, and the composer says how only when it is not native'
 })
 
 describe('what a tile shows', () => {
+  it('keeps large media off the tile and previews only kinds with a bounded draft reader', () => {
+    const movie = { name: 'big.mov', kind: 'file' as const, mime: 'video/quicktime', size: 50 * MB + 1, status: 'ready' as const }
+    expect(tileType({ ...movie, size: 50 * MB })).toBe('video')
+    expect(tileType(movie)).toBe('file')
+    expect(canPreviewDraft(movie)).toBe(true)
+    expect(canPreviewDraft({ ...movie, status: 'uploading' })).toBe(false)
+    expect(canPreviewDraft({ ...movie, status: 'confirm' })).toBe(false)
+    const picture = { ...movie, name: 'photo.png', mime: 'image/png' }
+    expect(tileType(picture)).toBe('file')
+    expect(canPreviewDraft(picture)).toBe(false)
+    expect(canPreviewDraft({ ...movie, name: 'report.pdf', mime: 'application/pdf' })).toBe(false)
+    expect(canPreviewDraft({ ...movie, name: 'large.csv', kind: 'text', mime: 'text/plain' })).toBe(true)
+  })
   it('draws media a browser decodes and types the rest, by the Host’s kind before the name', () => {
     expect(tileType({ name: 'a.png', kind: 'image', mime: 'image/png' })).toBe('image')
     expect(tileType({ name: 'a.heic', kind: 'file', mime: 'image/heic' })).toBe('file')

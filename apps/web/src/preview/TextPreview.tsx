@@ -11,6 +11,8 @@ const COPY = defineCopy(
     find: '查找',
     wrap: '自动换行',
     copyFile: '复制文件内容',
+    copyPart: '复制本段内容',
+    findInPart: '在本段查找',
     findInFile: '查找文件内容',
     next: '下一个',
     goToLine: '跳到行',
@@ -25,6 +27,8 @@ const COPY = defineCopy(
     find: 'Find',
     wrap: 'Wrap lines',
     copyFile: 'Copy file content',
+    copyPart: 'Copy this part',
+    findInPart: 'Find in this part',
     findInFile: 'Find in file',
     next: 'Next',
     goToLine: 'Go to line',
@@ -43,6 +47,7 @@ export function TextPreview({
   line = 1,
   lineRequest,
   sensitive = false,
+  paged = false,
 }: {
   text: string
   path?: string
@@ -50,6 +55,7 @@ export function TextPreview({
   /** A new value asks for `line` again, so choosing the same line twice comes back to it. */
   lineRequest?: unknown
   sensitive?: boolean
+  paged?: boolean
 }) {
   const lines = useMemo(() => text.split(/\r?\n/u), [text])
   const tokens = useHighlightedTokens(text, languageForPath(path ?? ''), !sensitive)
@@ -76,7 +82,7 @@ export function TextPreview({
     })
   }
   useViewerMenu([
-    { id: 'find', label: COPY.find, onSelect: openFind },
+    { id: 'find', label: paged ? COPY.findInPart : COPY.find, onSelect: openFind },
     {
       id: 'wrap',
       label: COPY.wrap,
@@ -87,7 +93,7 @@ export function TextPreview({
     },
     {
       id: 'copy-content',
-      label: COPY.copyFile,
+      label: paged ? COPY.copyPart : COPY.copyFile,
       onSelect: () => {
         void copied.copy(text)
       },
@@ -156,8 +162,8 @@ export function TextPreview({
         <div className="file-preview-controls file-find">
           <SearchField
             ref={search}
-            label={COPY.findInFile}
-            placeholder={COPY.find}
+            label={paged ? COPY.findInPart : COPY.findInFile}
+            placeholder={paged ? COPY.findInPart : COPY.find}
             value={query}
             onValueChange={value => setQuery(value.slice(0, 512))}
             onKeyDown={event => {

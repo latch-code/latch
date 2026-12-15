@@ -84,6 +84,7 @@ import codes.latch.android.model.SettledTurnItem
 import codes.latch.android.model.ToolStepItem
 import codes.latch.android.theme.LocalLatchColors
 import codes.latch.android.theme.LocalReducedMotion
+import codes.latch.core.AttachmentLabel
 import codes.latch.core.MarkdownBlock
 import codes.latch.core.MarkdownParser
 import codes.latch.core.PacedTextReveal
@@ -615,7 +616,8 @@ private fun SettledTurnRow(
 
   if (turn.role == "user") {
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-      Box(
+      Column(
+        verticalArrangement = Arrangement.spacedBy(8.dp),
         modifier = Modifier
           .fillMaxWidth(0.86f)
           .clip(RoundedCornerShape(14.dp))
@@ -623,7 +625,8 @@ private fun SettledTurnRow(
           .border(1.dp, colors.line, RoundedCornerShape(14.dp))
           .padding(horizontal = 14.dp, vertical = 10.dp),
       ) {
-        Text(turn.text, style = MaterialTheme.typography.bodyLarge, color = colors.ink)
+        if (turn.text.isNotEmpty()) Text(turn.text, style = MaterialTheme.typography.bodyLarge, color = colors.ink)
+        AttachmentLabels(turn.attachments, isZh)
       }
     }
     return
@@ -673,6 +676,34 @@ private fun SettledTurnRow(
 
     val blocks = remember(turn.id, turn.text) { MarkdownParser.parseFull(turn.text) }
     MarkdownBlocksView(blocks = blocks, isZh = isZh)
+    if (blocks.isNotEmpty() && turn.attachments.isNotEmpty()) Spacer(Modifier.height(8.dp))
+    AttachmentLabels(turn.attachments, isZh)
+  }
+}
+
+@Composable
+private fun AttachmentLabels(attachments: List<AttachmentLabel>, isZh: Boolean) {
+  if (attachments.isEmpty()) return
+  val colors = LocalLatchColors.current
+  Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    attachments.forEach { attachment ->
+      Row(
+        modifier = Modifier
+          .semantics(mergeDescendants = true) {}
+          .background(colors.card, RoundedCornerShape(8.dp))
+          .border(1.dp, colors.line, RoundedCornerShape(8.dp))
+          .padding(horizontal = 10.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        Text(attachment.format ?: (if (isZh) "文件" else "File"), style = MaterialTheme.typography.labelSmall, color = colors.muted)
+        Text(
+          attachment.name, style = MaterialTheme.typography.bodySmall, color = colors.ink,
+          maxLines = 1, overflow = TextOverflow.MiddleEllipsis, modifier = Modifier.weight(1f, fill = false),
+        )
+        Text(attachment.size, style = MaterialTheme.typography.labelSmall, color = colors.muted)
+      }
+    }
   }
 }
 

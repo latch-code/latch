@@ -6,7 +6,7 @@ const risk = z.enum(['R0', 'R1', 'R2'])
 const attachmentEvent = z.strictObject({
   attachmentId,
   contentHash: hex64,
-  bytes: count,
+  bytes: z.number().int().nonnegative(),
   type: z.enum(['image', 'text', 'file']),
 })
 
@@ -213,7 +213,7 @@ export const SESSION_ACTIONS = {
   'attachment.add': attachmentEvent,
   'attachment.view': attachmentEvent,
   /** A device let go of its own uploads reserved for submissions it gave up; only those no saved message needs. */
-  'attachment.released': z.strictObject({ requestId: opaqueId, count, bytes: count }),
+  'attachment.released': z.strictObject({ requestId: opaqueId, count, bytes: z.number().int().nonnegative() }),
   'approval.decided': z.strictObject({
     approvalId: opaqueId,
     sessionId: opaqueId,

@@ -1,16 +1,18 @@
 import { _electron, type ElectronApplication } from '@playwright/test'
-import { mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { createReadStream } from 'node:fs'
+import { mkdir, mkdtemp, open, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { describe, expect, it, type TestContext } from 'vitest'
 import { writeHostState } from '@latch-code/host/host-state'
 import { desktopShellEnvironment } from '@latch-code/host/desktop-host'
-import type { HarnessPlugin } from '@latch-code/sdk'
+import type { HarnessPlugin, ModelMessage } from '@latch-code/sdk'
 import { latchEnv } from '@latch-code/host/env'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 import { promptSelection, promptValue, setPromptSelection } from './helpers/prompt.ts'
 
-async function openDesktop({ onTestFinished }: TestContext, plugin?: HarnessPlugin) {
+async function openDesktop({ onTestFinished }: TestContext, plugin?: HarnessPlugin, now = Date.now) {
   const root = await mkdtemp(join(tmpdir(), 'latch-electron-attachment-'))
   let application: ElectronApplication | undefined
   let fixture: TestHost | undefined
@@ -21,6 +23,7 @@ async function openDesktop({ onTestFinished }: TestContext, plugin?: HarnessPlug
   })
   fixture = await startTestHost({
     ...(plugin ? { demo: false, plugins: [plugin] } : {}),
+    now,
     presenceMode: 'manual',
     uiDir: resolve(process.env.LATCH_E2E_UI_DIR ?? 'dist/web'),
   })
@@ -57,7 +60,35 @@ async function openDesktop({ onTestFinished }: TestContext, plugin?: HarnessPlug
   await page.locator('.app-shell[data-connection="connected"]').waitFor()
   expect(fixture.presence.requests).toHaveLength(0)
   const composer = page.getByRole('region', { name: '新会话', exact: true }).locator('form')
-  return { page, application, composer }
+  return { page, application, composer, root }
+}
+
+function attachmentReceiver(receive: (messages: ModelMessage[]) => void): HarnessPlugin {
+  return {
+    id: 'electron-attachment',
+    name: 'test',
+    version: '1',
+    description: '',
+    activate(ctx) {
+      ctx.registerProvider({
+        id: 'visual',
+        name: 'Fixture',
+        model: 'fixture',
+        modelCapabilities: { fixture: { vision: true } },
+        async *stream({ messages }) {
+          receive(messages)
+          yield { type: 'text', text: '桌面附件已收到' }
+          yield { type: 'finish', reason: 'stop' }
+        },
+      })
+    },
+  }
+}
+
+async function digest(path: string) {
+  const hash = createHash('sha256')
+  for await (const chunk of createReadStream(path)) hash.update(chunk)
+  return hash.digest('hex')
 }
 
 describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platform !== 'darwin')('desktop composer attachments', () => {
@@ -96,26 +127,10 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
 
   it('plays a draft and sent recording in place and opens a private image above the JSON limit', async context => {
     let sentBytes = 0
-    const plugin: HarnessPlugin = {
-      id: 'electron-attachment',
-      name: 'test',
-      version: '1',
-      description: '',
-      activate(ctx) {
-        ctx.registerProvider({
-          id: 'visual',
-          name: 'Fixture',
-          model: 'fixture',
-          modelCapabilities: { fixture: { vision: true } },
-          async *stream({ messages }) {
-            const image = messages.flatMap(message => message.attachments ?? []).find(item => item.type === 'image')
-            if (image?.type === 'image') sentBytes = Buffer.from(image.data, 'base64').length
-            yield { type: 'text', text: '桌面附件已收到' }
-            yield { type: 'finish', reason: 'stop' }
-          },
-        })
-      },
-    }
+    const plugin = attachmentReceiver(messages => {
+      const image = messages.flatMap(message => message.attachments ?? []).find(item => item.type === 'image')
+      if (image?.type === 'image') sentBytes = Buffer.from(image.data, 'base64').length
+    })
     const { page, composer } = await openDesktop(context, plugin)
     const image = Buffer.concat([await page.screenshot({ animations: 'disabled' }), Buffer.alloc(2 * 1024 * 1024)])
     // A second of silence in an 8 kHz mono WAV. Exercise both a local blob and the desktop's private content protocol.
@@ -163,5 +178,62 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
     expect(page.url()).toBe('latch://app/link/')
     await mkdir('test-results/attachments', { recursive: true })
     await page.screenshot({ path: 'test-results/attachments/electron-private-image.png', animations: 'disabled' })
+  })
+
+  it('delivers a 51 MiB MOV by path and downloads the same bytes after its preview handle expires', async context => {
+    let received: ModelMessage | undefined
+    const plugin = attachmentReceiver(messages => {
+      received = messages.find(message => message.role === 'user')
+    })
+    let hostClockOffset = 0
+    const { page, composer, application, root } = await openDesktop(context, plugin, () => Date.now() + hostClockOffset)
+    const movie = join(root, 'ScreenRecording.MOV')
+    const size = 51 * 1024 * 1024
+    const file = await open(movie, 'wx')
+    try {
+      // A distinct byte in each part makes a missing or repeated part detectable even in a sparse file.
+      await file.truncate(size)
+      await file.write(Buffer.from('0000001466747970717420200000000071742020', 'hex'))
+      for (let mib = 1; mib < 51; mib += 8) await file.write(Buffer.from([mib]), 0, 1, mib * 1024 * 1024)
+    } finally {
+      await file.close()
+    }
+    const expected = await digest(movie)
+    const parts: number[] = []
+    page.on('response', response => {
+      const part = /\/attachments\/uploads\/[^/]+\/parts\/(\d+)$/u.exec(response.url())
+      if (part && response.ok() && response.request().method() === 'PUT') parts.push(Number(part[1]))
+    })
+    await composer.getByLabel('选择附件').setInputFiles(movie)
+    await composer
+      .locator('.attachment-draft[data-state="ready"]')
+      .getByLabel('ScreenRecording.MOV', { exact: true })
+      .waitFor({ timeout: 40_000 })
+    expect(parts).toEqual([0, 1, 2, 3, 4, 5, 6])
+    await composer.getByRole('button', { name: '发送', exact: true }).click()
+    await page.getByText('桌面附件已收到', { exact: true }).waitFor()
+    expect(received?.content).toContain('video/quicktime')
+    const delivered = received?.content.match(/：(\/[^\n]+\/ScreenRecording\.MOV)$/mu)?.[1]
+    expect(delivered).toBeDefined()
+    expect(delivered).not.toBe(movie)
+    expect(await digest(delivered!)).toBe(expected)
+
+    // Keep the download in this test's temporary directory, without presenting the system save panel.
+    const saved = join(root, 'downloaded.MOV')
+    await application.evaluate(({ BrowserWindow }, destination) => {
+      const window = BrowserWindow.getAllWindows().find(item => item.webContents.getURL() === 'latch://app/link/')!
+      window.webContents.session.on('will-download', (_event, item) => item.setSavePath(destination))
+    }, saved)
+    await page.locator('.message-user').getByRole('button', { name: 'ScreenRecording.MOV 51 MB', exact: true }).click()
+    const preview = page.getByRole('region', { name: '文件预览', exact: true })
+    await preview.getByRole('button', { name: '文件操作', exact: true }).click()
+    // Let the ten-minute handle lapse while the pane stays open. Only the Host's clock advances.
+    hostClockOffset = 11 * 60_000
+    await Promise.all([
+      page.waitForResponse(response => /\/attachments\/[^/]+\/resolve$/u.test(response.url()) && response.ok()),
+      page.getByRole('menuitem', { name: '下载文件', exact: true }).click(),
+    ])
+    await expect.poll(async () => (await stat(saved).catch(() => undefined))?.size, { timeout: 30_000 }).toBe(size)
+    expect(await digest(saved)).toBe(expected)
   })
 })

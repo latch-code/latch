@@ -342,8 +342,10 @@ func phoneAttachmentsFixture(_ input: [String: Any]) async throws -> [String: An
         .object(["id": .string("img000000000000000000a"), "name": .string("shot.png"), "mime": .string("image/png"), "kind": .string("image"), "size": .number(204_800), "sha256": .string(String(repeating: "b", count: 64))]),
         .object(["id": .string("img000000000000000000b"), "name": .string("anim.gif"), "mime": .string("image/gif"), "kind": .string("image"), "size": .number(100), "sha256": .string(String(repeating: "c", count: 64))]),
         .object(["id": .string("pdf000000000000000000c"), "name": .string("spec.pdf"), "mime": .string("application/pdf"), "kind": .string("file"), "size": .number(2_097_152), "sha256": .string(String(repeating: "d", count: 64))]),
+        .object(["id": .string("mov000000000000000000d"), "name": .string("clip\u{202E}.MOV"), "mime": .string("video/quicktime"), "kind": .string("file"), "size": .number(3_221_225_473), "sha256": .string(String(repeating: "e", count: 64))]),
+        .object(["id": .string("img000000000000000000e"), "name": .string("huge.png"), "mime": .string("image/png"), "kind": .string("image"), "size": .number(52_428_801), "sha256": .string(String(repeating: "f", count: 64))]),
         .object(["id": .string("bad"), "name": .string("x"), "kind": .string("text"), "size": .number(1), "sha256": .string("short")]),
-    ])])).map { "\($0.name)|\($0.image)|\($0.size)|\($0.opens)|\($0.icon.rawValue)" }
+    ])])).map { "\($0.name)|\($0.drawn)|\($0.size)|\($0.opens)|\($0.icon.rawValue)" }
 
     // The file and camera paths: pixels only for pictures, any other file moved into the stage and read once by its
     // content; the picker's copy is gone either way, and a file past the limit is never read.

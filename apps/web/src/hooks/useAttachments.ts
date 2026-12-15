@@ -9,6 +9,7 @@ import {
 } from '@latch-code/protocol'
 import { api, ApiError, ApiTimeoutError, errorMessage, MessageError, newRequestId, NoAnswerError, uploadAttachment } from '../core/api.ts'
 import { tileType } from '../components/AttachmentTile.tsx'
+import { formatSize } from '../format.ts'
 import { attachmentCapsCache } from '../core/sessionCache.ts'
 import { clearLocalAttachments, forgetDraftFilePreview, releasePublishedDraftFile, rememberLocalAttachment } from '../preview/mediaCache.ts'
 import { looksLikeImage, SHRINK_INPUT_BYTES, ShrinkRefusal, shrinkImage } from './imageShrink.ts'
@@ -57,6 +58,8 @@ export interface DraftAttachment {
   key: string
   file: File
   requestId: string
+  /** Unfinished parts belong to this draft, including while it waits for retry or secret confirmation. */
+  uploadId?: string
   secretAcknowledged?: true
   pastedText?: string
   ref?: AttachmentRef
@@ -69,15 +72,14 @@ export interface DraftAttachment {
   /** The original's size once `file` is its shrunk copy. */
   shrunkFrom?: number
   /**
-   * 从这里编辑: an attachment of a sent message, which the Host copies into a draft of this device; `file` holds its bytes
-   * once the copy is read back, for the preview.
+   * 从这里编辑: the Host copies a sent attachment into this device's draft. Large files keep only a named placeholder here.
    */
   source?: AttachmentRef
 }
 /** The size of what goes: the copy's, before its bytes are read back. */
 export const draftSize = (item: DraftAttachment): number => item.ref?.size ?? item.source?.size ?? item.file.size
 
-/** A sent attachment copied as this device's draft, and its bytes read back for the preview. */
+/** Only read a copy back for preview if the tile can use its bytes. */
 async function reuseAttachment(
   source: AttachmentRef,
   body: { requestId: string; selection: AttachmentSelection; sessionId?: string; secretAcknowledged?: true },
@@ -87,7 +89,9 @@ async function reuseAttachment(
     method: 'POST',
     body,
     signal,
+    ...(source.size > ATTACHMENT_FILE_BYTES ? { timeoutMs: 0 } : {}),
   })
+  if (ref.size > ATTACHMENT_FILE_BYTES) return { ref, file: new File([], ref.name, { type: ref.mime }) }
   const { file } = await api<{ file: { handle?: unknown } }>(`attachments/${encodeURIComponent(ref.id)}/resolve`, {
     method: 'POST',
     signal,
@@ -124,7 +128,11 @@ const REFUSED = new Set([
 export const refusedUpload = (cause: unknown): boolean => cause instanceof ApiError && REFUSED.has(cause.code)
 
 export const sizeText = (bytes: number): string =>
-  bytes >= 1024 * 1024 ? `${Math.round(bytes / 1024 / 1024)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`
+  bytes >= 1024 ** 3
+    ? formatSize(bytes)
+    : bytes >= 1024 * 1024
+      ? `${Math.round(bytes / 1024 / 1024)} MB`
+      : `${Math.max(1, Math.round(bytes / 1024))} KB`
 
 /**
  * The quiet word on a tile that goes to the agent as a saved file rather than as a picture or text it is shown; none
@@ -144,7 +152,7 @@ export function deliveryHint(
 /** The limits the Host states for what this composer may attach, in a short line; empty when nothing can be attached. */
 export function attachmentLimits(caps: AttachmentCapabilities | undefined): string {
   if (!caps || (!caps.images && !caps.text && !caps.files)) return ''
-  if (caps.files) return [COPY.fileLimit(sizeText(caps.fileBytes ?? FILE_BYTES)), COPY.eight].join(' · ')
+  if (caps.files) return caps.largeFiles ? COPY.eight : [COPY.fileLimit(sizeText(caps.fileBytes ?? FILE_BYTES)), COPY.eight].join(' · ')
   const file = caps.fileBytes ?? FILE_BYTES
   return [
     caps.images ? COPY.imageLimit(sizeText(Math.min(caps.imageBytes ?? IMAGE_BYTES, file))) : '',
@@ -159,7 +167,7 @@ export function attachmentLimits(caps: AttachmentCapabilities | undefined): stri
 function largestAccepted(caps: AttachmentCapabilities | undefined): number | undefined {
   if (!caps) return undefined
   const file = caps.fileBytes ?? FILE_BYTES
-  if (caps.files) return file
+  if (caps.files) return caps.largeFiles ? Number.MAX_SAFE_INTEGER : file
   return Math.min(file, Math.max(caps.images ? (caps.imageBytes ?? IMAGE_BYTES) : 0, caps.text ? caps.textBytes : 0))
 }
 
@@ -169,6 +177,7 @@ export function shrinkLimit(
   caps: AttachmentCapabilities | undefined,
 ): number | undefined {
   if (!caps?.images || !looksLikeImage(file) || file.size > SHRINK_INPUT_BYTES) return undefined
+  if (caps.files && caps.largeFiles && file.size > FILE_BYTES) return undefined
   const limit = Math.min(caps.imageBytes ?? IMAGE_BYTES, caps.fileBytes ?? FILE_BYTES)
   return file.size > limit ? limit : undefined
 }
@@ -184,8 +193,8 @@ export function addRefusal(
   if (!file.size) return COPY.empty
   if (caps && !caps.images && !caps.text && !caps.files) return caps.reason ?? COPY.unsupported
   if (shrinkLimit(file, caps) !== undefined) return undefined
-  const largest = largestAccepted(caps) ?? FILE_BYTES
-  if (file.size > largest) {
+  const largest = largestAccepted(caps)
+  if (largest !== undefined && file.size > largest) {
     const limits = attachmentLimits(caps)
     return COPY.tooLarge(file.name, sizeText(largest), limits ? COPY.accepted(limits) : '')
   }
@@ -234,6 +243,7 @@ function getSharedTray(key: string): SharedAttachmentTray {
         return candidate !== key && entry && entry.listeners.size === 0 && entry.jobs.size === 0
       })
       if (!oldestKey) break
+      for (const item of sharedTrays.get(oldestKey)!.items) releaseParts(item.uploadId)
       sharedTrays.delete(oldestKey)
     }
   }
@@ -253,11 +263,16 @@ function rememberUploadedRef(ref: AttachmentRef, file: File, secret: boolean): v
   })
 }
 
-function resetTray(tray: SharedAttachmentTray, published = false): void {
+function releaseParts(uploadId: string | undefined): void {
+  if (uploadId) void api(`attachments/uploads/${encodeURIComponent(uploadId)}`, { method: 'DELETE' }).catch(() => {})
+}
+
+function resetTray(tray: SharedAttachmentTray, published = false, deleteParts = true): void {
   tray.generation++
   for (const job of tray.jobs.values()) job.controller.abort()
   tray.jobs.clear()
   for (const item of tray.items) {
+    if (deleteParts) releaseParts(item.uploadId)
     if (published) {
       releasePublishedDraftFile(item.file)
     } else {
@@ -305,7 +320,7 @@ export function pruneSessionAttachmentTrays(liveSessionIds: ReadonlySet<string>)
 
 /** Clears every remembered draft attachment tray (on device switch, revocation, logout, or test teardown). */
 export function clearAllAttachmentTrays(deleteRemote = false): void {
-  for (const tray of sharedTrays.values()) resetTray(tray, !deleteRemote)
+  for (const tray of sharedTrays.values()) resetTray(tray, !deleteRemote, deleteRemote)
   sharedTrays.clear()
   clearLocalAttachments()
 }
@@ -421,9 +436,11 @@ export function useAttachments({
         for (const job of ephemeralTray.current.jobs.values()) job.controller.abort()
         ephemeralTray.current.jobs.clear()
         for (const item of ephemeralTray.current.items) {
+          releaseParts(item.uploadId)
           if (item.ref) releasePublishedDraftFile(item.file)
           else forgetDraftFilePreview(item.file)
         }
+        ephemeralTray.current.items = []
       }
     },
     [ephemeral],
@@ -504,10 +521,11 @@ export function useAttachments({
         ),
       )
         .then(({ ref, file }) => {
-          if (current !== target.generation || !target.items.some(entry => entry.key === key)) {
+          if (!target.items.some(entry => entry.key === key)) {
             void api(`attachments/${ref.id}`, { method: 'DELETE' }).catch(() => {})
             return
           }
+          if (current !== target.generation) return
           rememberUploadedRef(ref, file, acknowledgedSecret)
           update(target, items => items.map(entry => (entry.key === key ? { ...entry, ref, file, status: 'ready', progress: 1 } : entry)))
         })
@@ -553,6 +571,12 @@ export function useAttachments({
         cause => {
           if (target.jobs.get(key)?.controller === controller) target.jobs.delete(key)
           if (current !== target.generation) return
+          // Resizing an animated or unsupported image can lose data. Send the original as a file when possible.
+          if (cause instanceof ShrinkRefusal && caps?.files && caps.largeFiles && !controller.signal.aborted) {
+            update(target, items => items.map(entry => (entry.key === key ? { ...entry, shrink: undefined } : entry)))
+            start(key, acknowledged, target)
+            return target.jobs.get(key)?.promise
+          }
           update(target, items =>
             items.map(entry =>
               entry.key === key
@@ -593,6 +617,17 @@ export function useAttachments({
         },
         {
           signal: controller.signal,
+          onUploadId: uploadId => {
+            const entry = target.items.find(entry => entry.key === key)
+            if (!entry) {
+              // The user removed it while the Host was starting the upload.
+              releaseParts(uploadId)
+              return
+            }
+            // Cancel keeps the file for retry. An older job must never replace the retry's upload.
+            if (entry.ref || (current !== target.generation && entry.uploadId)) return
+            update(target, items => items.map(entry => (entry.key === key ? { ...entry, uploadId } : entry)))
+          },
           onProgress: (loaded, total) => {
             if (current === target.generation)
               update(target, items => items.map(entry => (entry.key === key ? { ...entry, progress: total ? loaded / total : 0 } : entry)))
@@ -602,12 +637,15 @@ export function useAttachments({
     )
       .then(ref => {
         const entryItem = target.items.find(entry => entry.key === key)
-        if (current !== target.generation || !entryItem) {
+        if (!entryItem) {
           void api(`attachments/${ref.id}`, { method: 'DELETE' }).catch(() => {})
           return
         }
+        if (current !== target.generation) return
         rememberUploadedRef(ref, entryItem.file, acknowledgedSecret)
-        update(target, items => items.map(entry => (entry.key === key ? { ...entry, ref, status: 'ready', progress: 1 } : entry)))
+        update(target, items =>
+          items.map(entry => (entry.key === key ? { ...entry, uploadId: undefined, ref, status: 'ready', progress: 1 } : entry)),
+        )
       })
       .catch(cause => {
         if (current !== target.generation) return
@@ -685,6 +723,7 @@ export function useAttachments({
     const item = target.items.find(item => item.key === key)
     target.jobs.get(key)?.controller.abort()
     target.jobs.delete(key)
+    releaseParts(item?.uploadId)
     if (item) forgetDraftFilePreview(item.file, item.ref?.id)
     if (item?.ref) void api(`attachments/${item.ref.id}`, { method: 'DELETE' }).catch(() => {})
     setError('', target)

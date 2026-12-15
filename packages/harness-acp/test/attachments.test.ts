@@ -13,6 +13,7 @@ const ref: AttachmentRef = {
   mime: 'text/plain',
   sha256: 'a'.repeat(64),
 }
+const movie: AttachmentRef = { ...ref, id: 'm'.repeat(22), name: 'screen.mov', size: 3 * 1024 ** 3, kind: 'file', mime: 'video/quicktime' }
 describe('ACP prompt attachments', () => {
   it('keeps attachment metadata and explicit file choices through a store restart', async () => {
     const root = await mkdtemp(join(tmpdir(), 'latch-acp-attachments-'))
@@ -23,14 +24,14 @@ describe('ACP prompt attachments', () => {
         fileRefs = [{ root: 'default', path: 'notes.txt' }]
       state.tasks['task-attachment'] = {
         summary: { id: 'task-attachment', title: 'test', status: 'idle', updatedAt: new Date().toISOString() },
-        messages: [{ id: 'message', role: 'user', text: '', attachments: [ref], fileRefs }],
+        messages: [{ id: 'message', role: 'user', text: '', attachments: [ref, movie], fileRefs }],
         revision: 1,
         acp: { cwd: root, turnSeq: 1 },
       }
       await store.write(state, { sessions: 'all', header: true })
       await store.close()
       store = createAcpStore(root)
-      expect((await store.load()).tasks['task-attachment']!.messages[0]).toMatchObject({ attachments: [ref], fileRefs })
+      expect((await store.load()).tasks['task-attachment']!.messages[0]).toMatchObject({ attachments: [ref, movie], fileRefs })
     } finally {
       await store.close()
       await rm(root, { recursive: true, force: true })
@@ -75,5 +76,9 @@ describe('ACP prompt attachments', () => {
       code: 'attachments-unsupported',
     })
     expect(() => checkedAttachments([ref, ref])).toThrow('附件引用无效')
+    expect(await promptBlocks('', checkedAttachments([movie]), { images: true, embeddedContext: true }, undefined, pathOf)).toEqual([
+      { type: 'text', text: expect.stringContaining(`/files/${movie.id}/screen.mov`) },
+    ])
+    expect(() => checkedAttachments([{ ...image, size: movie.size }])).toThrow('附件引用无效')
   })
 })

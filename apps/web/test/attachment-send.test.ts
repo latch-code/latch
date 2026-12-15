@@ -3,6 +3,8 @@ import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AppSnapshot, AttachmentCapabilities, AttachmentRef } from '@latch-code/protocol'
+import * as client from '../src/core/api.ts'
+import { AttachmentDrafts } from '../src/composer/AttachmentDrafts.tsx'
 import {
   clearAllAttachmentTrays,
   clearAttachmentTray,
@@ -84,13 +86,13 @@ function makeSnapshot(): AppSnapshot {
   }
 }
 
-function stubAttachmentNetwork(onPrompt?: () => Promise<Response>) {
+function stubAttachmentNetwork(onPrompt?: () => Promise<Response>, capabilities: AttachmentCapabilities = CAPS) {
   let uploadSeq = 0
   const deleted: string[] = []
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
     const method = (init?.method ?? 'GET').toUpperCase()
-    if (url.endsWith('/attachments/capabilities')) return Response.json({ capabilities: CAPS })
+    if (url.endsWith('/attachments/capabilities')) return Response.json({ capabilities })
     if (method === 'DELETE' && url.includes('/attachments/')) {
       deleted.push(url)
       return Response.json({ ok: true })
@@ -146,6 +148,98 @@ afterEach(() => {
   resetMediaCaches()
   localStorage.clear()
   vi.unstubAllGlobals()
+})
+
+describe('large attachment drafts', () => {
+  const caps: AttachmentCapabilities = { ...CAPS, fileBytes: 50 * 1024 ** 2, largeFiles: true }
+  const video: AttachmentRef = {
+    id: 'v'.repeat(22),
+    name: 'screen.MOV',
+    size: 2 * 1024 ** 3,
+    mime: 'video/quicktime',
+    kind: 'file',
+    sha256: 'a'.repeat(64),
+  }
+  const mount = async () => {
+    const container = document.createElement('div')
+    const root = createRoot(container)
+    let controller!: AttachmentDraftController
+    function Draft() {
+      controller = useAttachments({ enabled: true, selection: { harnessId: 'standard' }, locked: false, trayKey: 'large' })
+      return createElement(AttachmentDrafts, { controller, locked: false, onRestore: () => false })
+    }
+    await act(async () => root.render(createElement(Draft)))
+    return { container, root, draft: () => controller }
+  }
+
+  it('reuses the Host copy without fetching its bytes or opening a media player', async () => {
+    const { fetchMock } = stubAttachmentNetwork(undefined, caps)
+    const { root, draft, container } = await mount()
+    try {
+      fetchMock.mockClear().mockResolvedValueOnce(Response.json({ attachment: video }))
+      await act(async () => draft().reuse([{ ...video, id: 's'.repeat(22) }]))
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+      expect(draft().readyIds()).toEqual([video.id])
+      expect(draft().items[0]!.file.size).toBe(0)
+      expect(container.querySelector('.attachment-tile-ext')?.textContent).toBe('2 GB')
+      expect(container.querySelector('video, img, button.attachment-tile-face')).toBeNull()
+      expect(peekLocalAttachmentPreview(video.id, video.sha256)).toBeUndefined()
+    } finally {
+      act(() => root.unmount())
+    }
+  })
+
+  it('keeps parts for confirmation and retry, then releases only removed or discarded uploads, including late starts', async () => {
+    const { deleted } = stubAttachmentNetwork(undefined, caps)
+    const { root, draft, container } = await mount()
+    const file = new File([], video.name, { type: video.mime })
+    Object.defineProperty(file, 'size', { value: video.size })
+    const ids = ['u'.repeat(22), 'w'.repeat(22), 'z'.repeat(22)]
+    const upload = vi.spyOn(client, 'uploadAttachment')
+    try {
+      let deliver!: (id: string) => void
+      upload
+        .mockImplementationOnce(async (_, __, options) => {
+          options!.onUploadId!(ids[0]!)
+          throw new client.ApiError(409, 'attachment-secret', 'review')
+        })
+        .mockImplementationOnce(async (_, __, options) => {
+          options!.onUploadId!(ids[0]!)
+          throw new TypeError('network')
+        })
+        .mockImplementationOnce(async (_, __, options) => {
+          options!.onUploadId!(ids[1]!)
+          throw new TypeError('network')
+        })
+        .mockImplementationOnce(
+          (_, __, options) =>
+            new Promise((_, reject) => {
+              deliver = id => {
+                options!.onUploadId!(id)
+                reject(new Error('cancelled'))
+              }
+            }),
+        )
+      await act(async () => draft().add([file]))
+      expect(draft().items[0]!.status).toBe('confirm')
+      const key = draft().items[0]!.key
+      await act(async () => draft().retry(key, true))
+      expect(draft().items[0]!.status).toBe('failed')
+      expect(upload.mock.calls[1]![1].requestId).toBe(upload.mock.calls[0]![1].requestId)
+      expect(deleted).toEqual([])
+      await act(async () => draft().remove(key))
+      expect(deleted).toEqual([`/link/api/attachments/uploads/${ids[0]}`])
+      await act(async () => draft().add([file, file]))
+      expect(container.querySelector('video')).toBeNull()
+      await act(async () => draft().discard())
+      await act(async () => deliver(ids[2]!))
+      expect(deleted).toEqual(ids.map(id => `/link/api/attachments/uploads/${id}`))
+      expect(draft().items).toHaveLength(0)
+    } finally {
+      upload.mockRestore()
+      act(() => root.unmount())
+    }
+  })
 })
 
 describe('clearing attachments synchronously when a submission is accepted', () => {

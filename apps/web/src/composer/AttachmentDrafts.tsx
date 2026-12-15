@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type MouseEvent, type PointerEvent } from 'react'
-import type { AttachmentRef, FileMetadata } from '@latch-code/protocol'
+import { ATTACHMENT_FILE_BYTES, type AttachmentRef, type FileMetadata } from '@latch-code/protocol'
 import {
   Button,
   ConfirmDialog,
@@ -23,6 +23,7 @@ import { FileSession } from '../components/FileChip.tsx'
 import { MediaPreview } from '../components/MediaPreview.tsx'
 import { MessageAttachment } from '../components/MessageAttachments.tsx'
 import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
+import { formatSize } from '../format.ts'
 import { PictureGroup, usePictureViewer } from '../components/PictureViewer.tsx'
 import { Menu, type MenuSection } from '../components/overlays.tsx'
 import type { DocumentPreview as DocumentPreviewBody } from '../preview/DocumentPreview.tsx'
@@ -138,6 +139,11 @@ export function canPreviewDraft(input: {
   status: DraftAttachment['status']
 }): boolean {
   if (input.status !== 'ready' && input.status !== 'confirm') return false
+  // Local media plays only on demand. Text uses the bounded slice in DraftPreview.
+  if (input.size > ATTACHMENT_FILE_BYTES) {
+    if (input.kind === 'text' && input.pastedText === undefined) return true
+    return input.status === 'ready' && input.kind === 'file' && /^(?:audio|video)\//u.test(input.mime ?? '')
+  }
   if (input.pastedText !== undefined) return true
   const type = tileType(input)
   if (['image', 'video', 'audio', 'text', 'code'].includes(type)) return true
@@ -262,13 +268,16 @@ function DraftPreview({
   locked: boolean
 }) {
   const mime = item.ref?.mime || item.file.type
-  const type = tileType({ name: item.file.name, mime, ...(item.ref ? { kind: item.ref.kind } : {}) })
+  const type =
+    item.ref?.kind === 'text' && item.ref.size > ATTACHMENT_FILE_BYTES
+      ? 'text'
+      : tileType({ name: item.file.name, mime, ...(item.ref ? { kind: item.ref.kind } : {}) })
   const media = type === 'video' || type === 'audio'
   const pasted = item.pastedText !== undefined
   // A file flagged for secrets stays plain text and never enters a sandboxed frame or worker.
   const sensitive = item.status === 'confirm' || item.secretAcknowledged === true
   const docKind =
-    !pasted && !media && !sensitive && item.status === 'ready'
+    !pasted && !media && !sensitive && item.status === 'ready' && item.file.size <= ATTACHMENT_FILE_BYTES
       ? draftDocumentKind({ name: item.file.name, mime, size: item.file.size })
       : undefined
   const markdown = !pasted && !media && !docKind && isMarkdownFile({ name: item.file.name, mime })
@@ -488,18 +497,22 @@ function DraftAttachmentCard({
 }) {
   const name = item.pastedText === undefined ? item.file.name : COPY.pastedCount(item.pastedText.length)
   const mime = item.ref?.mime || item.file.type
-  const type = tileType({ name: item.file.name, mime, ...(item.ref ? { kind: item.ref.kind } : {}) })
+  const bytes = draftSize(item)
+  const large = bytes > ATTACHMENT_FILE_BYTES
+  const type = tileType({ name: item.file.name, mime, size: bytes, ...(item.ref ? { kind: item.ref.kind } : {}) })
   const drawn = type === 'image' || type === 'video' || type === 'audio'
   const previewUrl = drawn && item.file.size > 0 ? acquireDraftFilePreview(item.file) : undefined
   const failed = item.status === 'failed' || item.status === 'refused'
-  const opens = canPreviewDraft({
-    name: item.file.name,
-    mime,
-    ...(item.ref ? { kind: item.ref.kind } : {}),
-    size: draftSize(item),
-    ...(item.pastedText === undefined ? {} : { pastedText: item.pastedText }),
-    status: item.status,
-  })
+  const opens =
+    (!large || (!item.source && (!item.secretAcknowledged || item.ref?.kind === 'text')))
+    && canPreviewDraft({
+      name: item.file.name,
+      mime,
+      ...(item.ref ? { kind: item.ref.kind } : {}),
+      size: bytes,
+      ...(item.pastedText === undefined ? {} : { pastedText: item.pastedText }),
+      status: item.status,
+    })
   // A picture is looked at large the same way as one in a message (its own file, so nothing to download); the rest open
   // on the same dimmed stage in the composer's own preview.
   const face = useRef<HTMLButtonElement>(null)
@@ -508,7 +521,7 @@ function DraftAttachmentCard({
       ? { url: previewUrl, name: item.file.name, download: false, element: () => face.current }
       : undefined,
   )
-  const size = uploadBytes(draftSize(item))
+  const size = large ? formatSize(bytes) : uploadBytes(bytes)
   const hint = deliveryHint(item.ref, controller.caps)
   const title = [
     name,
@@ -524,7 +537,9 @@ function DraftAttachmentCard({
           ? COPY.shrinking
           : item.source
             ? COPY.retrieving
-            : `${uploadBytes(item.file.size * item.progress)} / ${uploadBytes(item.file.size)}`}
+            : large
+              ? `${Math.floor(item.progress * 100)}% · ${size}`
+              : `${uploadBytes(item.file.size * item.progress)} / ${uploadBytes(item.file.size)}`}
       </span>
     ) : failed ? (
       <span className="attachment-state" role="status">
@@ -548,6 +563,7 @@ function DraftAttachmentCard({
         ref={face}
         name={name}
         type={type}
+        caption={large ? size : undefined}
         {...(previewUrl ? { src: previewUrl } : {})}
         {...(item.status === 'uploading' ? (item.shrink || item.source ? { busy: true } : { progress: item.progress }) : {})}
         failed={failed}
