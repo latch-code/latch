@@ -1,0 +1,313 @@
+import { spawn } from 'node:child_process'
+import { createHash, randomBytes } from 'node:crypto'
+import { existsSync } from 'node:fs'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { beforeAll, describe, expect, it, vi } from 'vitest'
+import { createTransportCertificate } from '@latch-code/link-client'
+import { nodeCrypto } from '@latch-code/link-client/crypto'
+import { ascii, concat, field, hex, routeId, uint } from '@latch-code/link-wire'
+import { androidFixturePath, androidToolchainEnv, buildAndroidFixture, resolveAndroidJavaHome } from '@latch-code/testkit'
+import { loadOrCreateHostIdentity } from '../src/identity.ts'
+import { NativeNetwork } from '../src/native-network.ts'
+import { startTestHost } from './helpers/host.ts'
+
+const root = fileURLToPath(new URL('../../../', import.meta.url))
+const hasJdk = Boolean(resolveAndroidJavaHome())
+
+async function invokeAndroid(input: Record<string, unknown>, timeoutMs = 45_000): Promise<Record<string, unknown>> {
+  const binary = androidFixturePath()
+  return new Promise((done, reject) => {
+    const child = spawn(binary, [], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: androidToolchainEnv(),
+    })
+    let stdout = ''
+    let stderr = ''
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL')
+      reject(new Error(`Android fixture timed out after ${timeoutMs}ms: ${stderr}`))
+    }, timeoutMs)
+    child.stdout.on('data', (chunk: Buffer) => {
+      stdout += chunk.toString('utf8')
+      if (stdout.length > 4 * 1024 * 1024) child.kill('SIGKILL')
+    })
+    child.stderr.on('data', (chunk: Buffer) => {
+      stderr = (stderr + chunk.toString('utf8')).slice(0, 8192)
+    })
+    child.once('error', error => {
+      clearTimeout(timer)
+      reject(error)
+    })
+    child.once('close', code => {
+      clearTimeout(timer)
+      if (code !== 0) reject(new Error(stderr.trim() || `Android fixture exited with code ${code}`))
+      else {
+        try {
+          done(JSON.parse(stdout) as Record<string, unknown>)
+        } catch {
+          reject(new Error(`Android fixture returned invalid JSON: ${stdout.slice(0, 400)}`))
+        }
+      }
+    })
+    child.stdin.end(JSON.stringify(input))
+  })
+}
+
+describe.skipIf(!hasJdk)('Kotlin Android native wire, streaming projection, and Host interoperability', () => {
+  beforeAll(async () => {
+    if (!existsSync(androidFixturePath())) {
+      await buildAndroidFixture()
+    }
+  }, 600_000)
+
+  it('matches shared link-v1 knock, serverBinding, outer-pad-v2, HKDF pairing, P-256 verification and hostProof vectors', async () => {
+    const vectors = JSON.parse(await readFile(join(root, 'packages/testkit/vectors/link-v1.json'), 'utf8')) as {
+      knock: string
+      serverBinding: string
+      pairing: { knockSecret: string }
+      nativeVerification: { text: string; recoverySecret: string }
+      outerRelayV2: { knock: string; serverBinding: string }
+      relayId: string
+      routePub: string
+    }
+
+    expect(await invokeAndroid({ ...vectors, operation: 'vectors' })).toEqual({
+      knock: vectors.knock,
+      serverBinding: vectors.serverBinding,
+      knockSecret: vectors.pairing.knockSecret,
+      verificationText: vectors.nativeVerification.text,
+      recoverySecret: vectors.nativeVerification.recoverySecret,
+      verified: true,
+    })
+
+    const outerV2 = await invokeAndroid({ ...vectors, operation: 'vectors', binding: 'relay-pad-v2' })
+    expect(outerV2.knock).toBe(vectors.outerRelayV2.knock)
+    expect(outerV2.serverBinding).toBe(vectors.outerRelayV2.serverBinding)
+
+    // Verify Host Root Proof gate accepts authentic P-256 signature and rejects tampered transport SPKI or root SPKI
+    const dir = await mkdtemp(join(tmpdir(), 'latch-android-proof-'))
+    try {
+      const identity = await loadOrCreateHostIdentity(dir)
+      const transportTls = createTransportCertificate(Date.now(), 60_000, 'transport.latch.invalid')
+      const nonce = randomBytes(16)
+      const nowMs = Date.now()
+      const before = nowMs - 30_000
+      const after = nowMs + 120_000
+      const rootSpki = Buffer.from(identity.publicKeySpki)
+      const transportSpki = Buffer.from(transportTls.spki)
+      const statement = concat(ascii('latch-host-proof-v1\0'), field(transportSpki), nonce, uint(before, 8), uint(after, 8))
+      const sig = Buffer.from(identity.sign(statement))
+      const record = hex(concat(field(rootSpki), uint(before, 8), uint(after, 8), sig))
+      const base = {
+        operation: 'hostProof',
+        proof: record,
+        rootSpki: rootSpki.toString('hex'),
+        transportSpki: transportSpki.toString('hex'),
+        nonce: nonce.toString('hex'),
+        timeMs: nowMs,
+      }
+      expect(await invokeAndroid(base)).toEqual({ verified: true })
+      await expect(invokeAndroid({ ...base, transportSpki: rootSpki.toString('hex') })).rejects.toThrow('rejected')
+      await expect(invokeAndroid({ ...base, timeMs: after + 5000 })).rejects.toThrow('rejected')
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('replays all task-delta-v1 UTF-8 scalar, delta-v1/delta-v2 stream, and publication gate vectors identically', async () => {
+    const vectors = JSON.parse(await readFile(join(root, 'packages/testkit/vectors/task-delta-v1.json'), 'utf8')) as {
+      strings: Array<{ bytes: number | null }>
+      streams: Array<{
+        name: string
+        actions: Array<{ expect?: Record<string, unknown>; nativeExpect?: Record<string, unknown> }>
+      }>
+    }
+    const result = (await invokeAndroid({ ...vectors, operation: 'taskStream' })) as {
+      strings: Array<number | null>
+      streams: Array<{ name: string; steps: Array<Record<string, unknown>> }>
+      priorValuesUnchanged: boolean
+    }
+    expect(result.priorValuesUnchanged).toBe(true)
+    expect(result.strings).toEqual(vectors.strings.map(item => item.bytes))
+    expect(result.streams).toHaveLength(vectors.streams.length)
+    for (const [groupIdx, group] of vectors.streams.entries()) {
+      const actualGroup = result.streams[groupIdx]!
+      expect(actualGroup.name).toBe(group.name)
+      for (const [stepIdx, action] of group.actions.entries()) {
+        const expected = action.nativeExpect ?? action.expect
+        if (!expected) continue
+        const step = actualGroup.steps[stepIdx]!
+        if ('kind' in expected) expect(step.kind, `${group.name} #${stepIdx}`).toBe(expected.kind)
+        if ('published' in expected) expect(step.published, `${group.name} #${stepIdx}`).toBe(expected.published)
+        if ('displayedText' in expected) expect(step.displayedText, `${group.name} #${stepIdx}`).toBe(expected.displayedText)
+      }
+    }
+  })
+
+  it('pairs over LAN direct TLS 1.3 mTLS, enforces 10-min verification window, streams delta-v2, hits 304 ETag, and manages board & agents', async () => {
+    const host = await startTestHost({ native: { host: '127.0.0.1', port: 0 } })
+    try {
+      await writeFile(join(host.workspaceRoot, 'README-android.md'), 'Pure Kotlin Android file preview verified')
+      const desktop = await host.enroll({ listener: 'unix' })
+      const { invitation } = await desktop.json<{ invitation: { payload: string } }>('native/pairings', {
+        method: 'POST',
+        body: {},
+      })
+
+      const result = await invokeAndroid({
+        operation: 'nativePairAndWorkspace',
+        payload: invitation.payload,
+        deviceName: 'Kotlin Pixel 9 Pro',
+        harnessId: 'standard',
+        prompt: 'Verify Kotlin Android live workspace',
+        fileToRead: 'README-android.md',
+      })
+
+      expect(result).toMatchObject({
+        hostId: host.host.hostId,
+        comparisonCode: null,
+        persistCalls: 2,
+        revoked: false,
+        deviceStatus: 'active',
+        requiresWindowBeforeVerify: true,
+        firstNotModified: false,
+        secondNotModified304: true,
+        readFileText: 'Pure Kotlin Android file preview verified',
+        workItemPatchedRevision: 2,
+        resumedWithoutBiometricPrompt: true,
+        pathKind: 'direct',
+      })
+      expect(Number(result.messageCount)).toBeGreaterThanOrEqual(2)
+      expect(String(result.agentId)).toMatch(/^agt_/u)
+      expect(host.host.security.devices.get(String(result.deviceId))).toMatchObject({
+        status: 'active',
+        name: 'Kotlin Pixel 9 Pro',
+      })
+    } finally {
+      await host.close()
+    }
+  }, 30_000)
+
+  it('computes the identical 6-digit comparison code on cross-subnet pairing and awaits Mac approval', async () => {
+    const gate = vi
+      .spyOn(NativeNetwork.prototype, 'pairingNearby')
+      .mockImplementation(async (opening, gateway, compareCode) =>
+        opening.pairing && opening.listener.listener === 'native-direct' && gateway === undefined && compareCode
+          ? { compareCode: true }
+          : false,
+      )
+    const host = await startTestHost({
+      native: { host: '127.0.0.1', port: 0 },
+      nativeNearby: undefined,
+      nativeNetwork: async () => {
+        throw new Error('No physical network in this fixture')
+      },
+    })
+    try {
+      const desktop = await host.enroll({ listener: 'unix' })
+      const { invitation } = await desktop.json<{ invitation: { payload: string } }>('native/pairings', {
+        method: 'POST',
+        body: {},
+      })
+      host.presence.mode = 'manual'
+      const marker = join(host.root, 'android-compare-code.txt')
+
+      const approveComparisonOnMac = async () => {
+        await vi.waitFor(() => expect(existsSync(marker)).toBe(true), { timeout: 8000 })
+        const androidCode = (await readFile(marker, 'utf8')).trim()
+        expect(androidCode).toMatch(/^[0-9]{6}$/u)
+        const preview = host.presence.requests.at(-1)!.preview
+        expect(preview.subject.form).toBe('device.enroll-native-compare')
+        const macCode = /^核对手机上的 ([0-9]{6})，相同才允许连接这台 Mac$/u.exec(preview.reason)?.[1]
+        expect(macCode).toBe(androidCode)
+        expect(createHash('sha256').update(androidCode).digest('hex')).toHaveLength(64)
+        host.presence.approveNext()
+        return macCode
+      }
+
+      const [result, verifiedCode] = await Promise.all([
+        invokeAndroid(
+          {
+            operation: 'nativePairAndWorkspace',
+            payload: invitation.payload,
+            deviceName: 'Cross-Subnet Android',
+            comparisonMarker: marker,
+            harnessId: 'standard',
+          },
+          45_000,
+        ),
+        approveComparisonOnMac(),
+      ])
+
+      expect(result.comparisonCode).toBe(verifiedCode)
+      expect(result.secondNotModified304).toBe(true)
+      expect(result.resumedWithoutBiometricPrompt).toBe(true)
+      expect(gate).toHaveBeenCalled()
+      expect(await routeId(nodeCrypto, randomBytes(32))).toHaveLength(16)
+    } finally {
+      gate.mockRestore()
+      await host.close()
+    }
+  }, 45_000)
+
+  it('verifies Mac-signed device revocation tombstone under pinned Root SPKI and acknowledges removal', async () => {
+    const host = await startTestHost({ native: { host: '127.0.0.1', port: 0 } })
+    try {
+      const desktop = await host.enroll({ listener: 'unix' })
+      const { invitation } = await desktop.json<{ invitation: { payload: string } }>('native/pairings', {
+        method: 'POST',
+        body: {},
+      })
+      const pairedMarker = join(host.root, 'paired-device-id')
+      const revokedMarker = join(host.root, 'device-revoked-done')
+
+      const revokeOnMac = async () => {
+        await vi.waitFor(() => expect(existsSync(pairedMarker)).toBe(true), { timeout: 8000 })
+        const deviceId = (await readFile(pairedMarker, 'utf8')).trim()
+        const del = await desktop.confirmed(`devices/${deviceId}`, { method: 'DELETE' })
+        expect(del.status).toBe(200)
+        await writeFile(revokedMarker, 'ok')
+      }
+
+      const [result] = await Promise.all([
+        invokeAndroid({
+          operation: 'nativeRevocation',
+          payload: invitation.payload,
+          pairedMarker,
+          revokedMarker,
+        }),
+        revokeOnMac(),
+      ])
+      expect(result.revoked).toBe(true)
+    } finally {
+      await host.close()
+    }
+  }, 25_000)
+
+  it('measures 100ms coalesced delta-v2 streaming publication cadence against a live Host', async () => {
+    const host = await startTestHost({ native: { host: '127.0.0.1', port: 0 } })
+    try {
+      const desktop = await host.enroll({ listener: 'unix' })
+      const { invitation } = await desktop.json<{ invitation: { payload: string } }>('native/pairings', {
+        method: 'POST',
+        body: {},
+      })
+      const cadence = await invokeAndroid({
+        operation: 'nativeCadence',
+        payload: invitation.payload,
+        harnessId: 'standard',
+        prompt: 'Measure Android delta-v2 streaming cadence',
+      })
+      expect(Number(cadence.rawCandidates)).toBeGreaterThanOrEqual(1)
+      expect(Number(cadence.coalescedApplies)).toBeGreaterThanOrEqual(1)
+      expect(Number(cadence.coalescedApplies)).toBeLessThanOrEqual(Number(cadence.rawCandidates))
+      expect(Number(cadence.finalBytes)).toBeGreaterThan(200)
+      console.info('Android native streaming cadence', cadence)
+    } finally {
+      await host.close()
+    }
+  }, 25_000)
+})

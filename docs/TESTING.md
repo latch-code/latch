@@ -103,6 +103,7 @@ exit "$check_rc"
 | `latch` | `tests/` | `@latch-code/core`、`@latch-code/sdk`、根包的再导出与仓库脚本 |
 | `@latch-code/host` | `apps/host/test/` | Host、内置插件与 Host 脚本 |
 | `@latch-code/host-swift` | `apps/host/test/native-swift.test.ts` | Swift 原生核心与 Host 的互操作；全局 setup 先编译 Swift 夹具，其他 Host 运行不触发 |
+| `@latch-code/host-android` | `apps/host/test/native-android.test.ts` | Kotlin 原生核心与 Host 的互操作；全局 setup 先跑 `:core:test` 并编译 `:testkit` 夹具，其他 Host 运行不触发 |
 | `@latch-code/web` | `apps/web/test/` | 组件渲染为字符串，不启动浏览器；要 DOM 的（输入框编辑器）在文件头写 `// @vitest-environment happy-dom` |
 | `@latch-code/desktop` | `apps/desktop/test/` | CommonJS 模块经 `createRequire` 加载，不启动 Electron |
 | `@latch-code/harness-acp` | `packages/harness-acp/test/` | ACP Driver |
@@ -112,7 +113,7 @@ exit "$check_rc"
 | `@latch-code/site` | `apps/site/test/` | 官网：真实 Astro 构建到临时目录，检查 SEO 与链接；`apps/site/` 的改动只运行它 |
 | `@latch-code/link-wire`、`@latch-code/link-client`、`@latch-code/relay` | `packages/link-wire/test/`、`packages/link-client/test/`、`apps/relay/test/` | 原生连接；共用 `packages/testkit/vectors/link-v1.json`，只连本地端口 0 |
 
-`@latch-code/host`、`@latch-code/host-swift`、`@latch-code/link-client` 与 `@latch-code/relay` 的全局 setup 从本地源码构建原生 TLS 组件。
+`@latch-code/host`、`@latch-code/host-swift`、`@latch-code/host-android`、`@latch-code/link-client` 与 `@latch-code/relay` 的全局 setup 从本地源码构建原生 TLS 组件。
 
 全部 e2e 在 `e2e/`（`@latch-code/e2e`），由 `e2e/vitest.config.ts` 运行，同样以仓库根为工作目录。
 
@@ -287,7 +288,7 @@ pnpm exec vitest run --config e2e/vitest.config.ts e2e/harness-acceptance.e2e.ts
 
 ### 原生中继吞吐
 
-`e2e/native-swift-throughput.e2e.ts` 在 Swift 夹具与本地自建中继之间放一个注入 RTT 与带宽的 TCP 代理（只整形手机一腿，中继不设配额），测显式下载（经大块连接的连续 1 MiB 读取）与控制连接读取的吞吐、单元数与哑单元比例，经中继的附件分段上传的吞吐，以及控制连接上小请求的往返时间（连接静默后与连续发），结果写入 `test-results/native-throughput/rows.json`。默认一组短用例；`LATCH_TRANSFER_MATRIX=1` 跑 RTT 50/150/300 ms × 20/50/100 Mbit/s 的 8 MiB 矩阵，`LATCH_TRANSFER_CASE=<rtt>,<mbps>,<bytes>` 只跑一组，`LATCH_TRANSFER_DIRECTION=download|upload|control` 只跑一类，`LATCH_TRANSFER_LEGACY=1` 去掉 `nativeBulkUpload`，按没有大块上传连接时测上传。代理的延迟不经过端点的 TCP 拥塞控制，测的是窗口、填充节奏与请求往返决定的上限。
+`e2e/native-swift-throughput.e2e.ts` 与 `e2e/native-android-throughput.e2e.ts` 分别在 Swift 夹具、Kotlin `:testkit` 夹具与本地自建中继之间放一个注入 RTT 与带宽的 TCP 代理（只整形手机一腿，中继不设配额），测显式下载（经大块连接的连续 1 MiB 读取）与控制连接读取的吞吐、单元数与哑单元比例，经中继的附件分段上传的吞吐，以及控制连接上小请求的往返时间（连接静默后与连续发），结果写入 `test-results/native-throughput/rows.json`（Android 写入 `android-rows.json`）。默认一组短用例；`LATCH_TRANSFER_MATRIX=1` 跑 RTT 50/150/300 ms × 20/50/100 Mbit/s 的 8 MiB 矩阵，`LATCH_TRANSFER_CASE=<rtt>,<mbps>,<bytes>` 只跑一组，`LATCH_TRANSFER_DIRECTION=download|upload|control` 只跑一类，`LATCH_TRANSFER_LEGACY=1` 去掉 `nativeBulkUpload`，按没有大块上传连接时测上传。代理的延迟不经过端点的 TCP 拥塞控制，测的是窗口、填充节奏与请求往返决定的上限。
 
 ### 跨子网配对的真机验收
 
@@ -376,6 +377,18 @@ Agent 自行组队用 `e2e/team-auto.e2e.ts` 在临时 Host、本地模型与假
 
 Live 模式只在 `LatchScreens`（仅模拟器）中编译，用进程内存里的软件密钥代替 Secure Enclave；TLS、敲门 HMAC、根证明、正文窗口与 requestId 与产品相同。`pnpm check:boundaries` 核对这些代码不进 `Latch` 目标。
 
+### Android 构建与模拟器用例
+
+Android 工程（`native/android/`）共享同一套协议向量、Host 互操作与变体隔离检查：
+
+| 命令 / 用例 | 作用 |
+| --- | --- |
+| `./gradlew :core:test` | JUnit 4 共享向量（`security-v1`、`link-v1`、`task-delta-v1`、`slash-match-v1`、`shell-unwrap-v1`、`board-v1`）、`EncryptedVault`、`PacedTextReveal` 与 Markdown 解析 |
+| `pnpm test --project @latch-code/host-android` | `apps/host/test/native-android.test.ts`：直连 TLS 1.3 mTLS、跨子网六位核对码、`outer-pad-v2` 中继、304 ETag、`delta-v2` SSE、文件与看板、个人 Agent、10 分钟窗口续期与设备撤销墓碑 |
+| `e2e/android-app.e2e.ts` | 构建 `assembleProductDebug`，核对 APK 内置开源与品牌许可声明，并扫描全部 `classes*.dex` 确认不含 `ScreensStage`、`LiveSoftwareKeys`、`RenderProbe` 或软件密钥符号 |
+
+模拟器验收只使用 `screens` 变体（`codes.latch.android.screens`）和本次新建、结束后删除的 AVD，配合 `startTestHost`（临时目录与端口 0）实走会话、看板、审批、提问、个人 Agent、浅深色与手机/平板双栏布局；配对凭据不进命令行、日志或截图。
+
 ### 性能测量
 
 默认跳过。读数只用于同一台机器、安静窗口里的前后对比，不作跨机器阈值；没有开启断言的基线通过不代表预算达标。
@@ -390,8 +403,9 @@ Live 模式只在 `LatchScreens`（仅模拟器）中编译，用进程内存里
 | `LATCH_SPACE_BENCH=1` | `e2e/space-performance.e2e.ts` | 在 60 行 Code 侧栏旁输入，并在两个已打开的聊天间切换。记录点击到选中和正文出现的帧、快照和详情请求数、关闭状态的菜单项数，以及按键到下一帧的耗时。`LATCH_E2E_UI_DIR` 指定构建，`LATCH_SPACE_LABEL` 区分 `test-results/space-performance/` 下的读数。`LATCH_SPACE_SOAK=1` 连续切换 112 次，每隔 32 次在同一空间强制 GC，记录 JS 堆、节点和监听器数。另一例在 25 个真实会话间交替直接点开与悬停 400ms 后点开从未打开过的会话，比较点击到正文出现（`<结果名>-open.json`）；`LATCH_SPACE_THROTTLE=4` 降低 CPU。 |
 | `LATCH_STREAM_BENCH=1` | `e2e/stream-performance.e2e.ts` | `LATCH_STREAM_LABEL`（结果名）、`LATCH_STREAM_TRANSPORT=full`（去掉增量协商作对照）、`LATCH_STREAM_PROFILE=1`、`LATCH_STREAM_QUIET=1`、`LATCH_STREAM_MOTION=1`、`LATCH_STREAM_ENFORCE_BUDGET=1`（每帧脚本不超过 8ms 且没有 50ms 长任务）、`LATCH_STREAM_VIEWPORT=desktop`（1440×900，侧栏、标题行与面板一起画；默认手机宽度）、`LATCH_STREAM_DRAWING=svg|xml|mermaid`（每节加一个图围栏；`xml` 内容同 `svg` 但不绘制，只比切分）、`LATCH_STREAM_TYPING=1`（流到 2000 字后在输入框打 40 个键，记按键到下一帧的耗时）、`LATCH_STREAM_RENDERS=1`（经 React DevTools 钩子记每秒提交数、每次提交渲染的组件数，以及按组件首个元素的首个类名记它每秒参与的提交；遍历提交树有开销，这一轮的脚本耗时不与其他轮比较）；`LATCH_E2E_UI_DIR` 可对照旧构建 |
 | `LATCH_BACKDROP_BENCH=1` | `e2e/backdrop-performance.e2e.ts` | 起始页背景在 1440×900 与 2560×1440（2 倍像素）下的帧间隔、绘制节拍、每帧脚本、长任务、渲染与 GPU 主线程每秒耗时、每帧画布调用，以及打字时按键到下一帧；`LATCH_BACKDROP_LABEL`、`LATCH_BACKDROP_SECONDS`、`LATCH_BACKDROP_THROTTLE=4`（CPU 降速）、`LATCH_BACKDROP_ONLY`；`LATCH_E2E_UI_DIR` 可对照旧构建。`LATCH_BACKDROP_SHOTS=<仓库外目录>` 改为截两种样式在三宽、深浅下的起始页，桌面另截会话与外观设置 |
-| `LATCH_NATIVE_CADENCE=1` | `apps/host/test/native-swift.test.ts -t "large-history publication cadence"` | 不含 SwiftUI 渲染 |
+| `LATCH_NATIVE_CADENCE=1` | `apps/host/test/native-{swift,android}.test.ts -t "large-history publication cadence"` | 不含 UI 渲染，测长历史流式发布的节流比例与延迟 |
 | `LATCH_IOS_SCREENS=1 LATCH_IOS_SCENES=stream-bench` | `e2e/ios-screens.e2e.ts` | SwiftUI 渲染：48 轮已结束的对话下，最后一轮以每秒 10 次增量流式回复（`native/ios/Screens/StreamBench.swift`），8 秒内逐视图计数 `body` 求值、记录 Markdown 解析的字节与耗时，再计数回复结束时的重绘；`-side` 开旁问，`-long` 从 1.5 KB 长回复开始。`reveal` 记录文字露出的均匀程度（每秒更新次数、每次字数的均值、标准差与最大值、更新间隔），`LATCH_IOS_REVEAL_OFF=1` 用同一构建关掉匀速露出作对照。读数写在截图旁的 `*-renders.json`。这些场景只在 `LATCH_IOS_SCENES` 点名时运行 |
+| Android `--es latch_bench stream-bench` | `codes.latch.android.screens`（`ScreensEdition.kt`） | Jetpack Compose 渲染探针：48 轮已结算历史下流式追加第 49 轮（`-long` 从 1.5 KB 起），计数流式期间已结算轮次的重组次数（目标为 0）、Markdown 解析 p50/p95 耗时与 `PacedTextReveal` 帧间隔，结果写入应用缓存 `cache/render-<nonce>.json`，配合 `dumpsys gfxinfo` 与 `meminfo` 采样 |
 
 流式性能报告在浏览器自然 GC 下采样堆内存。判断泄漏还需核对对象保留路径。
 

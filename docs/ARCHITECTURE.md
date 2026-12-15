@@ -20,6 +20,8 @@ sources:
   - native/ios/Latch.xcodeproj
   - native/ios/App/PrivacyInfo.xcprivacy
   - native/ios/App/Latch.entitlements
+  - native/android/app
+  - native/android/core
   - scripts/boundaries.ts
   - pnpm-workspace.yaml
   - tsconfig.json
@@ -30,7 +32,7 @@ sources:
 
 Latch 由一个 Host 与任意数量的客户端组成。Host 持有会话状态、执行权限、密钥与设备登记；Electron 窗口、浏览器和手机经 HTTP 与 SSE 连接 Host。工具始终在 Host 所在的电脑上执行。
 
-iOS 工作台优先尝试当前网络的直连入口，也可经配置好的中继连接。中继先连上时，后续发现直连且连接空闲，会在后台尝试切回。[原生选路](RELAY.md#同一网络怎样判断)
+iOS 与 Android 工作台优先尝试当前网络的直连入口，也可经配置好的中继连接。中继先连上时，后续发现直连且连接空闲，会在后台尝试切回。[原生选路](RELAY.md#同一网络怎样判断)
 
 信任在连接设备时建立一次：之后每台设备只受自己的设备权限（scope）限制，都不弹确认。需要在执行端电脑上经本机确认（Touch ID 或登录密码）的操作见「安全模型概览」。模型服务密钥只在桌面端填写。
 
@@ -106,6 +108,7 @@ Provider 负责模型协议转换；Tool 执行一种操作；HarnessDriver 提�
 - `@latch-code/` 下的名称只能是 workspace 项目；仓库根不能被依赖。
 - 标为只供测试的项目（`@latch-code/testkit`、`@latch-code/e2e`）只能写在 devDependencies。
 - iOS 的 `LatchScreens` 专用代码只出现在 `native/ios/Screens/` 或 `native/ios/App/` 的 `#if LATCH_SCREENS` 中，不进共享核心。
+- Android（`native/android/`）全项目纯 Kotlin（不含任何 `.java` 源码）；`screens` 变体专用代码与夹具标记只出现在 `native/android/app/src/screens/` 中，不进 `product` 变体或 `:core` 共享核心。
 
 `.oxlintrc.json` 的 `no-restricted-imports` 与 `import/no-cycle` 守住导入边界，违反时 `pnpm lint` 失败：
 
@@ -492,6 +495,8 @@ Agent 以完整的 `latch-reply` Markdown 围栏作为本轮最终回答时，Ho
 **iOS App 包。** `native/ios/Latch.xcodeproj` 的 `Latch` 目标（包标识 `codes.latch.ios`；仅模拟器的 `LatchScreens` 为 `codes.latch.ios.screens`）与共享方案 `Latch`（归档用 Release）。主 App 内嵌 WidgetKit 扩展 `codes.latch.ios.questions`（待回答问题的实时活动与额度小组件）；真机导出时主 App 和扩展分别使用本团队的描述文件。版本号来自构建设置 `MARKETING_VERSION` 与 `CURRENT_PROJECT_VERSION`，再次上传只需在命令行提高后者。`App/PrivacyInfo.xcprivacy` 声明不跟踪、不收集数据，并给出用到的 required-reason API 的理由：UserDefaults 为 `CA92.1`，App 容器内 `stat` 系列为 `C617.1`；随包链接的 NIOPosix 自带清单。新增这类 API 时同步更新。权限文件只有 App Group `group.codes.latch.ios`（构建设置 `LATCH_APP_GROUP`，`LatchScreens` 另用 `.screens`），额度小组件只从中读 App 写的额度副本，真机签名须在开发者账户登记它；推送与 App Attest 尚未接入，不申请这两项能力。出口合规键 `ITSAppUsesNonExemptEncryption` 由所有者声明，仓库不写。团队、签名与上传不在仓库中。
 
 MermaidKit 由 Xcode 的 Package.resolved 精确锁定，只链接到 App 和模拟器截图目标。图表在设备内存中生成，复制和存储都由读者发起。
+
+**Android App 包。** `native/android/` 为独立 Gradle 工程（纯 Kotlin 与 Jetpack Compose），由共享核心 `:core`、无界面互操作夹具 `:testkit` 与应用 `:app` 组成。`:app` 按 `edition` 维度划分为产品变体 `product`（包标识 `codes.latch.android`，开启 `FLAG_SECURE`，设备身份密钥由 `AndroidKeyStore` 硬件安全模块生成且私钥不可导出，生物识别经 `BiometricPrompt`，本地 Vault 以 Keystore AES-256-GCM 主密钥加密）与仅供模拟器验收和渲染探针的 `screens`（包标识 `codes.latch.android.screens`）。图表由 Compose Canvas 在设备内存中离线绘制，随包 `assets/licenses/` 附带开源与品牌许可声明；发布签名密钥库不在仓库中。
 
 ## 会话级别与审批风险
 

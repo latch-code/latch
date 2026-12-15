@@ -35,7 +35,7 @@ export default defineConfig({
         test: {
           name: '@latch-code/host',
           include: ['apps/host/test/**/*.test.ts'],
-          exclude: ['apps/host/test/native-swift.test.ts'],
+          exclude: ['apps/host/test/native-swift.test.ts', 'apps/host/test/native-android.test.ts'],
           globalSetup: ['scripts/native-test-setup.ts'],
         },
       },
@@ -47,6 +47,14 @@ export default defineConfig({
           name: '@latch-code/host-swift',
           include: ['apps/host/test/native-swift.test.ts'],
           globalSetup: ['scripts/native-test-setup.ts', 'apps/host/test/helpers/swift-fixture-setup.ts'],
+        },
+      },
+      {
+        extends: true,
+        test: {
+          name: '@latch-code/host-android',
+          include: ['apps/host/test/native-android.test.ts'],
+          globalSetup: ['scripts/native-test-setup.ts', 'apps/host/test/helpers/android-fixture-setup.ts'],
         },
       },
       { extends: true, test: { name: '@latch-code/web', include: ['apps/web/test/**/*.test.ts'] } },

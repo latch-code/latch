@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+  <base-config cleartextTrafficPermitted="false" />
+  <!-- Non-routable RFC 2606 synthetic authority used solely by OkHttp H2_PRIOR_KNOWLEDGE over an already-authenticated Inner TLS 1.3 mTLS PreconnectedH2Socket -->
+  <domain-config cleartextTrafficPermitted="true">
+    <domain includeSubdomains="false">native.latch.invalid</domain>
+  </domain-config>
+</network-security-config>

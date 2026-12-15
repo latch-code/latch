@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
+  checkAndroidScreensOnly,
   checkBoundaries,
   checkScreensOnly,
   parsePbxproj,
@@ -463,5 +464,51 @@ describe('iOS LatchScreens code', () => {
     expect(checkScreensOnly([], project({ screensPath: 'Scenes' }))).toEqual(['project.pbxproj：找不到唯一的 Screens 组'])
     expect(checkScreensOnly([], project({ screensName: 'Screenshots' }))).toContain('project.pbxproj：找不到 LatchScreens 目标')
     expect(checkScreensOnly([], '{ objects = { A = {isa = PBXProject; ')).toHaveLength(1)
+  })
+})
+
+describe('Android screens flavor isolation and pure Kotlin boundary', () => {
+  const appGradle = `
+    productFlavors {
+      create("product") {
+        dimension = "edition"
+        applicationId = "codes.latch.android"
+      }
+      create("screens") {
+        dimension = "edition"
+        applicationId = "codes.latch.android.screens"
+      }
+    }
+  `
+
+  it('allows ScreensStage, LiveSoftwareKeys and RenderProbe only in app/src/screens/ and hardware Keystore keys in product', () => {
+    const files = [
+      {
+        path: 'native/android/app/src/screens/kotlin/codes/latch/android/ScreensEdition.kt',
+        text: 'object ScreensStage {}\nclass LiveSoftwareKeys {}\nclass RenderProbe {}\nval g = KeyPairGenerator.getInstance("EC")',
+      },
+      {
+        path: 'native/android/app/src/product/kotlin/codes/latch/android/ProductEdition.kt',
+        text: 'val g = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore")',
+      },
+      {
+        path: 'native/android/testkit/src/main/kotlin/codes/latch/testkit/LatchAndroidFixture.kt',
+        text: 'val g = KeyPairGenerator.getInstance("EC")',
+      },
+    ]
+    expect(checkAndroidScreensOnly(files, appGradle)).toEqual([])
+  })
+
+  it('rejects screens symbols, software EC keys in product/core, and .java source files', () => {
+    const files = [
+      { path: 'native/android/app/src/main/kotlin/codes/latch/android/MainActivity.kt', text: 'val s = ScreensStage' },
+      { path: 'native/android/core/src/main/kotlin/codes/latch/core/Keys.kt', text: 'val g = KeyPairGenerator.getInstance("EC")' },
+      { path: 'native/android/app/src/main/java/codes/latch/android/Legacy.java', text: 'class Legacy {}' },
+    ]
+    const problems = checkAndroidScreensOnly(files, appGradle)
+    expect(problems).toHaveLength(3)
+    expect(problems[0]).toContain('native/android/app/src/main/kotlin/codes/latch/android/MainActivity.kt:1')
+    expect(problems[1]).toContain('native/android/core/src/main/kotlin/codes/latch/core/Keys.kt:1')
+    expect(problems[2]).toContain('Legacy.java')
   })
 })

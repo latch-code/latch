@@ -1,0 +1,1847 @@
+package codes.latch.core
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import okhttp3.ConnectionPool
+import okhttp3.Dns
+import okhttp3.Headers
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.brotli.dec.BrotliInputStream
+import java.io.ByteArrayOutputStream
+import java.io.EOFException
+import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.net.SocketAddress
+import java.security.Principal
+import java.security.PrivateKey
+import java.security.cert.X509Certificate
+import java.time.Instant
+import java.time.OffsetDateTime
+import java.util.UUID
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.zip.GZIPInputStream
+import javax.net.SocketFactory
+import javax.net.ssl.KeyManager
+import javax.net.ssl.SNIHostName
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLEngine
+import javax.net.ssl.SSLParameters
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.TrustManager
+import javax.net.ssl.X509ExtendedKeyManager
+import javax.net.ssl.X509ExtendedTrustManager
+
+@Serializable
+data class PreparedNativeDevice(
+  val hostId: String,
+  val hostName: String,
+  val deviceId: String,
+  val rootSpkiBase64Url: String,
+  val knockKeyBase64Url: String,
+  val signedAddressBook: String,
+  val keyAliasPrefix: String,
+  val prepared: Boolean = false,
+  val fallbackDirectHost: String? = null,
+  val fallbackDirectPort: Int? = null,
+) {
+  val rootSpki: ByteArray get() = LinkBytes.decode64(rootSpkiBase64Url, 128)
+  val knockKey: ByteArray get() = LinkBytes.decode64(knockKeyBase64Url, 64)
+}
+
+data class HttpResult(
+  val status: Int,
+  val headers: Map<String, String>,
+  val rawBytes: ByteArray,
+  val json: JsonElement? = null,
+)
+
+/**
+ * Wraps an already-authenticated inner stream (`SSLSocket` or `PaddedSocket`) so OkHttp's `H2_PRIOR_KNOWLEDGE`
+ * runs HTTP/2 directly on top of it without touching DNS or opening a second TCP socket.
+ */
+private class PreconnectedH2Socket(private val delegate: Socket) : Socket() {
+  private val closed = AtomicBoolean(false)
+  private var timeoutMs = 0
+
+  override fun connect(endpoint: SocketAddress?) = Unit
+  override fun connect(endpoint: SocketAddress?, timeout: Int) = Unit
+  override fun bind(bindpoint: SocketAddress?) = Unit
+
+  override fun getInputStream(): InputStream = delegate.inputStream
+  override fun getOutputStream(): OutputStream = delegate.outputStream
+
+  override fun isConnected(): Boolean = !closed.get()
+  override fun isBound(): Boolean = true
+  override fun isClosed(): Boolean = closed.get() || delegate.isClosed
+  override fun isInputShutdown(): Boolean = closed.get()
+  override fun isOutputShutdown(): Boolean = closed.get()
+
+  override fun setSoTimeout(timeout: Int) {
+    timeoutMs = timeout
+    try {
+      delegate.soTimeout = timeout
+    } catch (_: Exception) {
+    }
+  }
+
+  override fun getSoTimeout(): Int = timeoutMs
+  override fun setTcpNoDelay(on: Boolean) = Unit
+  override fun getTcpNoDelay(): Boolean = true
+  override fun setKeepAlive(on: Boolean) = Unit
+  override fun getInetAddress(): InetAddress = InetAddress.getLoopbackAddress()
+  override fun getLocalAddress(): InetAddress = InetAddress.getLoopbackAddress()
+  override fun getPort(): Int = 443
+  override fun getLocalPort(): Int = 50_000
+  override fun getRemoteSocketAddress(): SocketAddress = InetSocketAddress(inetAddress, port)
+
+  override fun close() {
+    if (closed.compareAndSet(false, true)) {
+      try {
+        delegate.close()
+      } catch (_: Exception) {
+      }
+    }
+  }
+}
+
+private class SingleConnectionSocketFactory(private val target: Socket) : SocketFactory() {
+  private val handedOut = AtomicBoolean(false)
+
+  private fun acquire(): Socket {
+    if (!handedOut.compareAndSet(false, true)) {
+      throw IOException("Native HTTP/2 session is single-connection; open a fresh NativeTransport on reconnect")
+    }
+    return PreconnectedH2Socket(target)
+  }
+
+  override fun createSocket(): Socket = acquire()
+  override fun createSocket(host: String?, port: Int): Socket = acquire()
+  override fun createSocket(host: String?, port: Int, localHost: InetAddress?, localPort: Int): Socket = acquire()
+  override fun createSocket(host: InetAddress?, port: Int): Socket = acquire()
+  override fun createSocket(address: InetAddress?, port: Int, localAddress: InetAddress?, localPort: Int): Socket = acquire()
+}
+
+/**
+ * Establishes an authenticated Latch native HTTP/2 connection over Direct TCP or Relay WebSocket:
+ * 1. Sends 32-byte `knock` preflight and verifies Host `serverBinding` HMAC before starting TLS.
+ * 2. Performs Inner TLS 1.3 handshake (`SNI: transport.latch.invalid`, `ALPN: h2` or `latch-pad/1`, pinned server DER,
+ *    and client mTLS certificate signed by `NativeIdentityProvider` when `!pairing`).
+ * 3. Reads and verifies Host Root Proof (`latch-host-proof-v1\0`) under pinned `rootSpki`.
+ * 4. Wraps relay connections in `PaddedSocket` (`NativePaddingPacer` 40ms/250ms cells).
+ * 5. Runs HTTP/2 (`OkHttpClient` `H2_PRIOR_KNOWLEDGE`) with 2s direct / 10s relay `PING` liveness.
+ */
+class NativeTransport private constructor(
+  val binding: LinkBinding,
+  val isPairing: Boolean,
+  private val rawTunnel: Socket,
+  private val paddedSocket: PaddedSocket?,
+  private val httpClient: OkHttpClient,
+) : AutoCloseable {
+  private val closed = AtomicBoolean(false)
+  val relayCoverMs: Double
+    get() = (rawTunnel as? RelayTunnelSocket)?.coverMs ?: 0.0
+
+  val isClosed: Boolean get() = closed.get() || rawTunnel.isClosed
+
+  fun protectPadding() {
+    paddedSocket?.protect()
+  }
+
+  fun enableBulkPadding() {
+    paddedSocket?.enableBulk()
+  }
+
+  suspend fun requestJson(
+    method: String,
+    path: String,
+    body: JsonElement? = null,
+    extraHeaders: Map<String, String> = emptyMap(),
+    timeoutMs: Long = 15_000L,
+  ): HttpResult = withContext(Dispatchers.IO) {
+    val payloadBytes = body?.let { NativeJson.encode(it) }
+    val res = executeRaw(
+      method = method,
+      path = path,
+      bodyBytes = payloadBytes,
+      contentType = if (payloadBytes != null) "application/json" else null,
+      extraHeaders = mapOf("accept" to "application/json", "accept-encoding" to "br, gzip") + extraHeaders,
+      timeoutMs = timeoutMs,
+      maxResponseBytes = NativeJson.MAXIMUM_BYTES,
+    )
+    val parsed = if (res.rawBytes.isEmpty() || res.status == 304) null else NativeJson.decode(res.rawBytes)
+    res.copy(json = parsed)
+  }
+
+  suspend fun requestBytes(
+    method: String,
+    path: String,
+    bodyBytes: ByteArray? = null,
+    contentType: String? = "application/octet-stream",
+    extraHeaders: Map<String, String> = emptyMap(),
+    timeoutMs: Long = 30_000L,
+    maxResponseBytes: Int = NativeJson.MAXIMUM_BYTES + 4096,
+  ): HttpResult = withContext(Dispatchers.IO) {
+    val isRange = extraHeaders.keys.any { it.equals("range", ignoreCase = true) }
+    val defaultHeaders = if (isRange) emptyMap() else mapOf("accept-encoding" to "br, gzip")
+    executeRaw(
+      method = method,
+      path = path,
+      bodyBytes = bodyBytes,
+      contentType = if (bodyBytes != null) contentType else null,
+      extraHeaders = defaultHeaders + extraHeaders,
+      timeoutMs = timeoutMs,
+      maxResponseBytes = maxResponseBytes,
+    )
+  }
+
+  private fun executeRaw(
+    method: String,
+    path: String,
+    bodyBytes: ByteArray?,
+    contentType: String?,
+    extraHeaders: Map<String, String>,
+    timeoutMs: Long,
+    maxResponseBytes: Int,
+  ): HttpResult {
+    if (!path.startsWith("/link/api/") || path.length > 4096) {
+      throw NativeException(NativeFailureCode.INVALID_RECORD, message = "Invalid native request path")
+    }
+    if (bodyBytes != null && bodyBytes.size > NativeJson.MAXIMUM_BYTES + 16_384) {
+      throw NativeException(NativeFailureCode.TOO_LARGE, message = "Request body too large")
+    }
+    if (
+      !isPairing &&
+      method == "POST" &&
+      (Regex("/(?:cancel|approve|deny|reject|decision)$").containsMatchIn(path) || path.contains("/approvals/"))
+    ) {
+      paddedSocket?.protect()
+    }
+
+    val headersBuilder = Headers.Builder()
+    for ((k, v) in extraHeaders) headersBuilder.set(k, v)
+
+    val reqBody = when {
+      bodyBytes != null -> bodyBytes.toRequestBody(contentType?.toMediaType())
+      method == "POST" || method == "PUT" || method == "PATCH" -> ByteArray(0).toRequestBody(null)
+      else -> null
+    }
+    val req = Request.Builder()
+      .url("http://native.latch.invalid$path")
+      .method(method, reqBody)
+      .headers(headersBuilder.build())
+      .build()
+
+    val callClient = httpClient.newBuilder()
+      .callTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+      .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+      .writeTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+      .build()
+
+    return try {
+      callClient.newCall(req).execute().use { response ->
+        val retained = LinkedHashMap<String, String>()
+        for (name in listOf(
+          "content-type", "content-length", "content-range", "content-encoding",
+          "etag", "x-latch-audit", "x-latch-instance", "x-latch-revision", "retry-after",
+        )) {
+          response.header(name)?.let { retained[name] = it }
+        }
+        val encoding = response.header("content-encoding")?.lowercase()
+        val bodyStream = response.body?.byteStream()
+        val rawBytes = if (bodyStream == null || response.code == 304) {
+          ByteArray(0)
+        } else {
+          readBoundedDecompressed(bodyStream, encoding, maxResponseBytes)
+        }
+        HttpResult(status = response.code, headers = retained, rawBytes = rawBytes)
+      }
+    } catch (e: NativeException) {
+      throw e
+    } catch (e: java.net.UnknownServiceException) {
+      throw NativeException(NativeFailureCode.UNAVAILABLE, message = NativeFailureCode.UNAVAILABLE.messageZh, cause = e)
+    } catch (e: IOException) {
+      val code = if (method == "GET" || method == "HEAD") NativeFailureCode.UNAVAILABLE else NativeFailureCode.RESULT_UNKNOWN
+      throw NativeException(
+        code = code,
+        message = code.messageZh,
+        cause = e,
+      )
+    }
+  }
+
+  /** Opens an SSE event stream (`GET /link/api/events`), calling `onFrame` for each received event until closed. */
+  fun streamEvents(
+    path: String,
+    negotiateDeltaV2: Boolean,
+    onOpen: (Int) -> Unit = {},
+    onFrame: (SseFrame) -> Boolean,
+  ) {
+    if (!path.startsWith("/link/api/events") || path.length > 4096) {
+      throw NativeException(NativeFailureCode.INVALID_RECORD, message = "Invalid SSE path")
+    }
+    val reqBuilder = Request.Builder()
+      .url("http://native.latch.invalid$path")
+      .get()
+      .header("accept", "text/event-stream")
+    if (negotiateDeltaV2) {
+      reqBuilder.header("x-latch-state", "delta-v2")
+    }
+    val sseClient = httpClient.newBuilder()
+      .callTimeout(0, TimeUnit.MILLISECONDS)
+      .readTimeout(45_000L, TimeUnit.MILLISECONDS)
+      .build()
+    sseClient.newCall(reqBuilder.build()).execute().use { response ->
+      onOpen(response.code)
+      if (response.code !in 200..299) {
+        val errBytes = response.body?.byteStream()?.let {
+          readBoundedDecompressed(it, response.header("content-encoding")?.lowercase(), 65_536)
+        } ?: ByteArray(0)
+        val errJson = try { NativeJson.decode(errBytes) as? JsonObject } catch (_: Exception) { null }
+        val errCode = NativeEnrollmentClient.extractErrorCode(errJson)
+        if (response.code == 403 && (errCode == "native-verification-required" || errCode == "native-verification-invalid" || errCode == "native-verification-superseded")) {
+          throw NativeException(NativeFailureCode.EXPIRED, httpStatus = 403, hostErrorCode = errCode)
+        }
+        throw NativeException(NativeFailureCode.UNAVAILABLE, httpStatus = response.code, hostErrorCode = errCode)
+      }
+      val stream = response.body?.byteStream() ?: return
+      SseEventReader.readEvents(stream, onFrame)
+    }
+  }
+
+  override fun close() {
+    if (!closed.compareAndSet(false, true)) return
+    httpClient.connectionPool.evictAll()
+    try {
+      paddedSocket?.close()
+    } catch (_: Exception) {
+    }
+    try {
+      rawTunnel.close()
+    } catch (_: Exception) {
+    }
+  }
+
+  companion object {
+    private val STATIC_DNS = object : Dns {
+      override fun lookup(hostname: String): List<InetAddress> =
+        listOf(InetAddress.getByAddress("native.latch.invalid", byteArrayOf(127, 0, 0, 1)))
+    }
+
+    fun connectDirect(
+      host: String,
+      port: Int,
+      rootSpki: ByteArray,
+      knockKey: ByteArray,
+      identity: NativeIdentityProvider?,
+      pairing: Boolean = false,
+      connectTimeoutMs: Int = 5000,
+    ): NativeTransport {
+      val tcp = Socket()
+      tcp.tcpNoDelay = true
+      tcp.keepAlive = true
+      tcp.connect(InetSocketAddress(host, port), connectTimeoutMs)
+      return upgradeAuthenticated(
+        underlying = tcp,
+        binding = LinkBinding.Direct,
+        rootSpki = rootSpki,
+        knockKey = knockKey,
+        identity = identity,
+        pairing = pairing,
+      )
+    }
+
+    fun connectRelay(
+      relay: NativeRelayAddress,
+      bookExpiresAtMs: Long,
+      rootSpki: ByteArray,
+      knockKey: ByteArray,
+      identity: NativeIdentityProvider,
+      trustAnchorCert: X509Certificate? = null,
+      overridePort: Int? = null,
+    ): NativeTransport {
+      val (tunnel, binding) = RelayDialer.dial(
+        relay = relay,
+        bookExpiresAtMs = bookExpiresAtMs,
+        trustAnchorCert = trustAnchorCert,
+        overridePort = overridePort,
+      )
+      return upgradeAuthenticated(
+        underlying = tunnel,
+        binding = binding,
+        rootSpki = rootSpki,
+        knockKey = knockKey,
+        identity = identity,
+        pairing = false,
+      )
+    }
+
+    private fun readRecord(input: InputStream): ByteArray {
+      val header = RelayWebSocketWire.readExact(input, 2)
+      val size = ((header[0].toInt() and 0xFF) shl 8) or (header[1].toInt() and 0xFF)
+      if (size !in 1..8192) {
+        throw NativeException(NativeFailureCode.INVALID_RECORD, message = "Invalid native preflight/proof record size: $size")
+      }
+      return RelayWebSocketWire.readExact(input, size)
+    }
+
+    private fun upgradeAuthenticated(
+      underlying: Socket,
+      binding: LinkBinding,
+      rootSpki: ByteArray,
+      knockKey: ByteArray,
+      identity: NativeIdentityProvider?,
+      pairing: Boolean,
+    ): NativeTransport {
+      var succeeded = false
+      var sslSocket: SSLSocket? = null
+      var padded: PaddedSocket? = null
+      try {
+        if (!pairing && identity == null) {
+          throw NativeException(NativeFailureCode.IDENTITY_MISMATCH, message = "Device identity required")
+        }
+        P256Crypto.validateSpki(rootSpki)
+        underlying.soTimeout = 8000
+
+        // 1. Knock preflight (NEVER emit client cert before verifying Host serverBinding HMAC!)
+        val nowMs = System.currentTimeMillis()
+        val nonce = LinkBytes.random(16)
+        val opening = NativeWireCrypto.knock(knockKey, binding, nowMs, nonce)
+        underlying.outputStream.write(opening)
+        underlying.outputStream.flush()
+
+        val preflightReader = LinkReader(readRecord(underlying.inputStream), maximum = 8192)
+        val peerCertDer = preflightReader.field(4096)
+        val serverMac = preflightReader.take(32)
+        preflightReader.done()
+
+        val expectedMac = NativeWireCrypto.serverBinding(knockKey, binding, nonce, peerCertDer)
+        if (!LinkBytes.equal(serverMac, expectedMac)) {
+          throw NativeException(NativeFailureCode.IDENTITY_MISMATCH, message = "Native server binding HMAC mismatch")
+        }
+        val pinnedServerCert = P256Certificate.parseX509(peerCertDer)
+        val pinnedServerSpki = pinnedServerCert.publicKey.encoded
+        P256Crypto.validateSpki(pinnedServerSpki)
+
+        // 2. Inner TLS 1.3 mTLS handshake
+        val expectedAlpn = if (binding is LinkBinding.Direct) "h2" else Padding.PROTOCOL
+        val sslContext = buildInnerSslContext(pinnedCertDer = peerCertDer, identity = if (pairing) null else identity)
+        val inner = sslContext.socketFactory.createSocket(underlying, "transport.latch.invalid", 443, true) as SSLSocket
+        sslSocket = inner
+        inner.soTimeout = 8000
+        inner.enabledProtocols = arrayOf("TLSv1.3")
+        val sslParams: SSLParameters = inner.sslParameters
+        sslParams.serverNames = listOf(SNIHostName("transport.latch.invalid"))
+        sslParams.applicationProtocols = arrayOf(expectedAlpn)
+        inner.sslParameters = sslParams
+        inner.startHandshake()
+
+        if (inner.session.protocol != "TLSv1.3" || inner.applicationProtocol != expectedAlpn) {
+          throw NativeException(
+            NativeFailureCode.IDENTITY_MISMATCH,
+            message = "Inner TLS negotiation mismatch (${inner.session.protocol} / ${inner.applicationProtocol})",
+          )
+        }
+
+        // 3. Host Root Proof Gate (verified before sending HTTP/2 client preface!)
+        val proofRecord = readRecord(inner.inputStream)
+        NativeWireCrypto.verifyHostProof(
+          record = proofRecord,
+          expectedRootSpki = rootSpki,
+          transportSpki = pinnedServerSpki,
+          nonce = nonce,
+          nowMs = System.currentTimeMillis(),
+        )
+
+        inner.soTimeout = 0
+        underlying.soTimeout = 0
+
+        // 4. Optional inner cell padding on relay
+        val h2Underlying: Socket = if (binding is LinkBinding.Direct) {
+          inner
+        } else {
+          PaddedSocket(inner, role = "client", phonePacer = true).also { padded = it }
+        }
+
+        // 5. HTTP/2 over authenticated stream
+        val pingSec = if (binding is LinkBinding.Direct && !pairing) 2L else 10L
+        val client = OkHttpClient.Builder()
+          .protocols(listOf(Protocol.H2_PRIOR_KNOWLEDGE))
+          .dns(STATIC_DNS)
+          .socketFactory(SingleConnectionSocketFactory(h2Underlying))
+          .connectionPool(ConnectionPool(1, 5, TimeUnit.MINUTES))
+          .pingInterval(pingSec, TimeUnit.SECONDS)
+          .retryOnConnectionFailure(false)
+          .followRedirects(false)
+          .followSslRedirects(false)
+          .build()
+
+        succeeded = true
+        return NativeTransport(
+          binding = binding,
+          isPairing = pairing,
+          rawTunnel = underlying,
+          paddedSocket = padded,
+          httpClient = client,
+        )
+      } finally {
+        if (!succeeded) {
+          try { padded?.close() } catch (_: Exception) {}
+          try { sslSocket?.close() } catch (_: Exception) {}
+          try { underlying.close() } catch (_: Exception) {}
+        }
+      }
+    }
+
+    private fun buildInnerSslContext(
+      pinnedCertDer: ByteArray,
+      identity: NativeIdentityProvider?,
+    ): SSLContext {
+      val tm = object : X509ExtendedTrustManager() {
+        override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) = checkPinned(chain)
+        override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?, socket: Socket?) = checkPinned(chain)
+        override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?, engine: SSLEngine?) = checkPinned(chain)
+        override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) = throw SecurityException()
+        override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?, socket: Socket?) = throw SecurityException()
+        override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?, engine: SSLEngine?) = throw SecurityException()
+        override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+
+        private fun checkPinned(chain: Array<out X509Certificate>?) {
+          if (chain.isNullOrEmpty() || !LinkBytes.equal(chain[0].encoded, pinnedCertDer)) {
+            throw java.security.cert.CertificateException("Inner TLS server certificate does not match preflight binding")
+          }
+        }
+      }
+
+      val keyManagers: Array<KeyManager>? = if (identity != null) {
+        val freshCert = P256Certificate.create(identity)
+        val km = object : X509ExtendedKeyManager() {
+          override fun chooseClientAlias(keyType: Array<out String>?, issuers: Array<out Principal>?, socket: Socket?): String = "device"
+          override fun chooseEngineClientAlias(keyType: Array<out String>?, issuers: Array<out Principal>?, engine: SSLEngine?): String = "device"
+          override fun getCertificateChain(alias: String?): Array<X509Certificate> = arrayOf(freshCert.x509)
+          override fun getPrivateKey(alias: String?): PrivateKey = identity.tlsConnectionPrivateKey
+          override fun getClientAliases(keyType: String?, issuers: Array<out Principal>?): Array<String> = arrayOf("device")
+          override fun getServerAliases(keyType: String?, issuers: Array<out Principal>?): Array<String> = emptyArray()
+          override fun chooseServerAlias(keyType: String?, issuers: Array<out Principal>?, socket: Socket?): String? = null
+        }
+        arrayOf(km)
+      } else null
+
+      val ctx = SSLContext.getInstance("TLSv1.3")
+      ctx.init(keyManagers, arrayOf<TrustManager>(tm), null)
+      ctx.clientSessionContext?.sessionCacheSize = 0
+      return ctx
+    }
+
+    private fun readBoundedDecompressed(
+      rawStream: InputStream,
+      contentEncoding: String?,
+      maxBytes: Int,
+    ): ByteArray {
+      val stream: InputStream = when (contentEncoding) {
+        "br" -> BrotliInputStream(rawStream)
+        "gzip" -> GZIPInputStream(rawStream)
+        null, "", "identity" -> rawStream
+        else -> throw NativeException(NativeFailureCode.INVALID_RECORD, message = "Unsupported content-encoding: $contentEncoding")
+      }
+      val out = ByteArrayOutputStream(minOf(maxBytes, 16_384))
+      val buf = ByteArray(8192)
+      var total = 0
+      while (true) {
+        val n = stream.read(buf)
+        if (n < 0) break
+        total += n
+        if (total > maxBytes) {
+          throw NativeException(NativeFailureCode.TOO_LARGE, message = "Response exceeds $maxBytes bytes")
+        }
+        out.write(buf, 0, n)
+      }
+      return out.toByteArray()
+    }
+  }
+}
+
+/**
+ * Drives the native QR pairing lifecycle over the LAN direct listener (`Pairing.swift` & `apps/host/src/routes/native.ts`).
+ */
+object NativeEnrollmentClient {
+  suspend fun pairWithQrPayload(
+    payloadText: String,
+    deviceName: String,
+    keyAliasPrefix: String,
+    identity: NativeIdentityProvider,
+    gatewayHashHex: String? = null,
+    allowLoopback: Boolean = false,
+    pollIntervalMs: Long = 500L,
+    maxPolls: Int = 300,
+    onConfirming: (comparisonCode: String?) -> Unit = {},
+    onPersistPrepared: suspend (PreparedNativeDevice) -> Unit = {},
+  ): PreparedNativeDevice {
+    if (!SecurityText.isAcceptableDeviceName(deviceName) || deviceName.contains('「') || deviceName.contains('」')) {
+      throw NativeException(NativeFailureCode.INVALID_RECORD, message = "设备名称包含不允许的字符")
+    }
+    val qr = PairingCodec.parsePairingPayload(
+      text = payloadText.trim(),
+      nowSec = Math.floorDiv(System.currentTimeMillis(), 1000L),
+      allowLoopback = allowLoopback,
+    )
+    val invitation = qr.invitationCode
+    val pairingKnockKey = LinkBytes.sha256(invitation.encodeToByteArray())
+    val hostId = qr.hostId
+
+    var lastError: Throwable? = null
+    for (endpoint in qr.lan) {
+      try {
+        return pairAtEndpoint(
+          endpoint = endpoint,
+          qr = qr,
+          hostId = hostId,
+          invitation = invitation,
+          pairingKnockKey = pairingKnockKey,
+          deviceName = deviceName,
+          keyAliasPrefix = keyAliasPrefix,
+          identity = identity,
+          gatewayHashHex = gatewayHashHex,
+          pollIntervalMs = pollIntervalMs,
+          maxPolls = maxPolls,
+          onConfirming = onConfirming,
+          onPersistPrepared = onPersistPrepared,
+        )
+      } catch (e: Throwable) {
+        lastError = e
+      }
+    }
+    throw (lastError as? NativeException)
+      ?: NativeException(NativeFailureCode.UNAVAILABLE, message = "无法连接电脑配对入口", cause = lastError)
+  }
+
+  private suspend fun pairAtEndpoint(
+    endpoint: PairingEndpoint,
+    qr: PairingQr,
+    hostId: String,
+    invitation: String,
+    pairingKnockKey: ByteArray,
+    deviceName: String,
+    keyAliasPrefix: String,
+    identity: NativeIdentityProvider,
+    gatewayHashHex: String?,
+    pollIntervalMs: Long,
+    maxPolls: Int,
+    onConfirming: (String?) -> Unit,
+    onPersistPrepared: suspend (PreparedNativeDevice) -> Unit,
+  ): PreparedNativeDevice {
+    NativeTransport.connectDirect(
+      host = endpoint.address,
+      port = endpoint.port,
+      rootSpki = qr.rootSpki,
+      knockKey = pairingKnockKey,
+      identity = null,
+      pairing = true,
+    ).use { transport ->
+      val certPem = P256Certificate.create(identity).pem
+      val pubB64 = LinkBytes.base64url(identity.connectionSpki)
+      val verB64 = LinkBytes.base64url(identity.verificationSpki)
+
+      fun enrollBody(useCompareCode: Boolean): JsonObject = buildJsonObject {
+        put("name", deviceName)
+        put("publicKey", pubB64)
+        put("invitation", invitation)
+        put(
+          "native",
+          buildJsonObject {
+            put("certificate", certPem)
+            put("verificationKey", verB64)
+          },
+        )
+        if (!useCompareCode && gatewayHashHex != null) put("gatewayHash", gatewayHashHex)
+        if (useCompareCode) put("compareCode", true)
+      }
+
+      var enrollRes = transport.requestJson("POST", "/link/api/enrollments", enrollBody(useCompareCode = gatewayHashHex == null))
+      if (enrollRes.status == 403) {
+        val errCode = extractErrorCode(enrollRes.json)
+        if (errCode == "pairing-not-nearby" && gatewayHashHex != null) {
+          enrollRes = transport.requestJson("POST", "/link/api/enrollments", enrollBody(useCompareCode = true))
+        }
+      }
+      if (enrollRes.status !in 200..299) {
+        val errCode = extractErrorCode(enrollRes.json)
+        throw mapPairingError(enrollRes.status, errCode)
+      }
+
+      var enrollment = (enrollRes.json as? JsonObject)?.get("enrollment") as? JsonObject
+        ?: throw NativeException(NativeFailureCode.INVALID_RECORD, message = "Missing enrollment view")
+      val enrollmentId = enrollment["id"]?.strOrNull()
+        ?: throw NativeException(NativeFailureCode.INVALID_RECORD, message = "Missing enrollment id")
+      var nonce = enrollment["nonce"]?.strOrNull()
+        ?: throw NativeException(NativeFailureCode.INVALID_RECORD, message = "Missing enrollment nonce")
+      val needsCompare = enrollment["compareCode"]?.jsonPrimitive?.booleanOrNull == true
+      val codeToShow = if (needsCompare) {
+        NativeWireCrypto.nativeComparisonCode(
+          hostId = hostId,
+          enrollmentId = enrollmentId,
+          nonce = nonce,
+          connectionSpki = identity.connectionSpki,
+          verificationSpki = identity.verificationSpki,
+        )
+      } else null
+      onConfirming(codeToShow)
+
+      var polls = 0
+      while (enrollment["status"]?.strOrNull() == "pending") {
+        if (polls++ >= maxPolls) {
+          throw NativeException(NativeFailureCode.EXPIRED, message = "配对确认已超时")
+        }
+        delay(pollIntervalMs)
+        val pollRes = transport.requestJson("GET", "/link/api/native/pairing")
+        if (pollRes.status !in 200..299) throw mapPairingError(pollRes.status, extractErrorCode(pollRes.json))
+        enrollment = (pollRes.json as? JsonObject)?.get("enrollment") as? JsonObject
+          ?: throw NativeException(NativeFailureCode.EXPIRED, message = "配对已失效")
+        enrollment["nonce"]?.strOrNull()?.let { nonce = it }
+      }
+
+      when (enrollment["status"]?.strOrNull()) {
+        "approved" -> Unit
+        "denied", "cancelled" -> throw NativeException(NativeFailureCode.DECLINED)
+        "expired" -> throw NativeException(NativeFailureCode.EXPIRED, message = "配对请求已过期")
+        else -> throw NativeException(NativeFailureCode.UNAVAILABLE, message = "配对未能完成")
+      }
+
+      val statement = NativeWireCrypto.enrollmentStatement(hostId, enrollmentId, nonce)
+      val sig64 = identity.signConnection(statement.encodeToByteArray())
+      val sigBody = buildJsonObject { put("signature", LinkBytes.base64url(sig64)) }
+
+      val prepRes = transport.requestJson("POST", "/link/api/enrollments/$enrollmentId/prepare", sigBody)
+      if (prepRes.status !in 200..299) throw mapPairingError(prepRes.status, extractErrorCode(prepRes.json))
+      val prepObj = prepRes.json as? JsonObject
+        ?: throw NativeException(NativeFailureCode.INVALID_RECORD, message = "Malformed prepare response")
+      if (prepObj.keys != setOf("deviceId", "addressBook", "hostName")) {
+        throw NativeException(NativeFailureCode.INVALID_RECORD, message = "Unexpected prepare keys")
+      }
+      val deviceId = prepObj["deviceId"]?.strOrNull() ?: throw NativeException(NativeFailureCode.INVALID_RECORD)
+      val signedBook = prepObj["addressBook"]?.strOrNull() ?: throw NativeException(NativeFailureCode.INVALID_RECORD)
+      val hostName = prepObj["hostName"]?.strOrNull() ?: "Mac"
+
+      // Verify signed address book before persisting device identity!
+      AddressBookCodec.verifySignedAddressBook(
+        token = signedBook,
+        rootSpki = qr.rootSpki,
+        expectedHostId = hostId,
+        expectedDeviceId = deviceId,
+      )
+      val permanentKnockKey = NativeWireCrypto.permanentKnockKey(
+        invitationCode = invitation,
+        connectionSpki = identity.connectionSpki,
+        verificationSpki = identity.verificationSpki,
+      )
+      val preparedDevice = PreparedNativeDevice(
+        hostId = hostId,
+        hostName = hostName,
+        deviceId = deviceId,
+        rootSpkiBase64Url = LinkBytes.base64url(qr.rootSpki),
+        knockKeyBase64Url = LinkBytes.base64url(permanentKnockKey),
+        signedAddressBook = signedBook,
+        keyAliasPrefix = keyAliasPrefix,
+        prepared = true,
+        fallbackDirectHost = endpoint.address,
+        fallbackDirectPort = endpoint.port,
+      )
+      onPersistPrepared(preparedDevice)
+
+      val compRes = transport.requestJson("POST", "/link/api/enrollments/$enrollmentId/complete", sigBody)
+      if (compRes.status !in 200..299) throw mapPairingError(compRes.status, extractErrorCode(compRes.json))
+      val completedDeviceId = (compRes.json as? JsonObject)?.get("device")?.let { it as? JsonObject }?.get("id")?.strOrNull()
+      if (completedDeviceId != deviceId) {
+        throw NativeException(NativeFailureCode.IDENTITY_MISMATCH, message = "Enrollment deviceId mismatch")
+      }
+      val finalized = preparedDevice.copy(prepared = false)
+      onPersistPrepared(finalized)
+      return finalized
+    }
+  }
+
+  internal fun extractErrorCode(json: JsonElement?): String? {
+    val obj = json as? JsonObject ?: return null
+    return obj["code"]?.strOrNull()
+      ?: obj["error"]?.strOrNull()
+      ?: (obj["error"] as? JsonObject)?.get("code")?.strOrNull()
+  }
+
+  private fun mapPairingError(status: Int, code: String?): NativeException = when (code) {
+    "invitation-invalid", "invitation-expired" ->
+      NativeException(NativeFailureCode.EXPIRED, status, code, "配对二维码已过期，请在 Mac 上重新打开二维码。")
+    "pairing-contended" ->
+      NativeException(NativeFailureCode.FORBIDDEN, status, code, "这个配对二维码已被使用，请重新生成二维码。")
+    "pairing-not-nearby" ->
+      NativeException(NativeFailureCode.FORBIDDEN, status, code, "未能确认手机与这台 Mac 在同一网络。")
+    "presence-blocked" ->
+      NativeException(NativeFailureCode.FORBIDDEN, status, code, "Mac 当前有活跃的完全访问会话，请从桌面端重新显示二维码。")
+    else ->
+      NativeException(NativeFailureCode.UNAVAILABLE, status, code, "配对失败（${code ?: status}）")
+  }
+}
+
+/**
+ * High-level authenticated workspace session over `NativeTransport`, enforcing revocation checks,
+ * 10-minute content verification windows, `reader-v1` + `304` ETag caching, `delta-v2` SSE projection,
+ * and idempotent `requestId` writes.
+ */
+class LatchWorkspaceClient(
+  var profile: PreparedNativeDevice,
+  private val identity: NativeIdentityProvider,
+  val transport: NativeTransport,
+  private val companionDialer: (() -> NativeTransport)? = null,
+) : AutoCloseable {
+  var currentLease: VerificationLease? = null
+    private set
+  private var recoveryReceipt: Pair<String, String>? = null // appOpenId to lnp1...
+  private val detailEtags = LinkedHashMap<String, Pair<String, JsonObject>>()
+  private var activeBulkDownload: Triple<String, String, NativeTransport>? = null // handle, etag, companion
+  private var pendingCoverDeadlineNs: Long = 0L
+
+  val addressBook: NativeAddressBook
+    get() = AddressBookCodec.verifySignedAddressBook(
+      token = profile.signedAddressBook,
+      rootSpki = profile.rootSpki,
+      expectedHostId = profile.hostId,
+      expectedDeviceId = profile.deviceId,
+    )
+
+  /** Checks `/link/api/native/revocation`; if Mac signed a revocation tombstone, verifies signature, ACKs, and throws `REVOKED`. */
+  suspend fun checkRevocation(): Boolean {
+    val res = transport.requestJson("GET", "/link/api/native/revocation")
+    if (res.status == 401 || res.status == 403) {
+      throw NativeException(NativeFailureCode.REVOKED, res.status, NativeEnrollmentClient.extractErrorCode(res.json))
+    }
+    val rev = (res.json as? JsonObject)?.get("revocation")
+    if (rev == null || rev == JsonNull) return false
+    val revObj = rev as? JsonObject ?: throw NativeException(NativeFailureCode.INVALID_RECORD)
+    val hId = revObj["hostId"]?.strOrNull() ?: throw NativeException(NativeFailureCode.INVALID_RECORD)
+    val dId = revObj["deviceId"]?.strOrNull() ?: throw NativeException(NativeFailureCode.INVALID_RECORD)
+    val revokedAt = revObj["revokedAt"]?.safeNonNegLong()?.toString()
+      ?: revObj["revokedAt"]?.strOrNull()
+      ?: throw NativeException(NativeFailureCode.INVALID_RECORD)
+    val sigB64 = revObj["signature"]?.strOrNull() ?: throw NativeException(NativeFailureCode.INVALID_RECORD)
+    if (hId != profile.hostId || dId != profile.deviceId) {
+      throw NativeException(NativeFailureCode.IDENTITY_MISMATCH, message = "Revocation target mismatch")
+    }
+    val statement = NativeWireCrypto.nativeRevocationInput(hId, dId, revokedAt)
+    val sig = LinkBytes.decode64(sigB64, 64)
+    if (!P256Crypto.verifyP1363(profile.rootSpki, statement, sig)) {
+      throw NativeException(NativeFailureCode.IDENTITY_MISMATCH, message = "Revocation signature invalid")
+    }
+    val tombstoneHash = LinkBytes.sha256Hex(statement)
+    try {
+      transport.requestJson(
+        "POST",
+        "/link/api/native/revocation/ack",
+        buildJsonObject {
+          put("requestId", UUID.randomUUID().toString())
+          put("tombstoneHash", tombstoneHash)
+        },
+      )
+    } catch (_: Exception) {
+    }
+    currentLease = null
+    throw NativeException(NativeFailureCode.REVOKED)
+  }
+
+  /** Opens a 10-minute content verification window on this connection (`challenge` -> `signVerification` -> `verification`). */
+  suspend fun openVerificationWindow(
+    appOpenId: String = UUID.randomUUID().toString().replace("-", "") + UUID.randomUUID().toString().take(8),
+  ): VerificationLease {
+    val chRes = transport.requestJson(
+      "POST",
+      "/link/api/native/verification/challenge",
+      buildJsonObject { put("appOpenId", appOpenId) },
+    )
+    requireOk(chRes)
+    val chObj = chRes.json!!.jsonObject
+    val nonce = chObj["nonce"]?.strOrNull() ?: throw NativeException(NativeFailureCode.INVALID_RECORD)
+    val expiresAt = chObj["expiresAt"]?.safeNonNegLong() ?: throw NativeException(NativeFailureCode.INVALID_RECORD)
+    val statement = NativeWireCrypto.nativeVerificationText(
+      hostId = profile.hostId,
+      deviceId = profile.deviceId,
+      nonce = nonce,
+      expiresAt = expiresAt,
+      appOpenId = appOpenId,
+    )
+    val sig64 = identity.signVerification(statement.encodeToByteArray())
+    val proofReceipt = NativeWireCrypto.nativeRecoveryToken(statement, sig64)
+    recoveryReceipt = appOpenId to proofReceipt
+
+    val verRes = transport.requestJson(
+      "POST",
+      "/link/api/native/verification",
+      buildJsonObject { put("signature", LinkBytes.base64url(sig64)) },
+    )
+    requireOk(verRes)
+    val verObj = verRes.json!!.jsonObject
+    val windowToken = verObj["windowToken"]?.strOrNull() ?: throw NativeException(NativeFailureCode.INVALID_RECORD)
+    val verifiedUntilIso = verObj["verifiedUntil"]?.strOrNull() ?: throw NativeException(NativeFailureCode.INVALID_RECORD)
+    val verifiedUntilMs = parseIsoToMs(verifiedUntilIso)
+    val lease = VerificationLease(
+      hostId = profile.hostId,
+      deviceId = profile.deviceId,
+      appOpenId = appOpenId,
+      windowToken = windowToken,
+      expiresAtMs = verifiedUntilMs,
+    )
+    currentLease = lease
+    return lease
+  }
+
+  /** Resumes an existing content window on a reconnected or companion connection without prompting biometrics again. */
+  suspend fun resumeVerificationWindow(lease: VerificationLease): VerificationLease {
+    val res = transport.requestJson(
+      "POST",
+      "/link/api/native/verification/resume",
+      buildJsonObject {
+        put("appOpenId", lease.appOpenId)
+        put("windowToken", lease.windowToken)
+      },
+    )
+    requireOk(res)
+    val untilIso = res.json!!.jsonObject["verifiedUntil"]?.strOrNull() ?: throw NativeException(NativeFailureCode.INVALID_RECORD)
+    val updated = lease.copy(expiresAtMs = parseIsoToMs(untilIso))
+    currentLease = updated
+    return updated
+  }
+
+  /** Recovers a content window if `/verification` timed out after signing. */
+  suspend fun recoverVerificationWindow(): VerificationLease {
+    val (appOpenId, receipt) = recoveryReceipt
+      ?: throw NativeException(NativeFailureCode.EXPIRED, message = "No recovery receipt available")
+    val res = transport.requestJson(
+      "POST",
+      "/link/api/native/verification/recover",
+      buildJsonObject {
+        put("appOpenId", appOpenId)
+        put("proofReceipt", receipt)
+      },
+    )
+    requireOk(res)
+    val obj = res.json!!.jsonObject
+    val windowToken = obj["windowToken"]?.strOrNull() ?: throw NativeException(NativeFailureCode.INVALID_RECORD)
+    val untilIso = obj["verifiedUntil"]?.strOrNull() ?: throw NativeException(NativeFailureCode.INVALID_RECORD)
+    val lease = VerificationLease(profile.hostId, profile.deviceId, appOpenId, windowToken, parseIsoToMs(untilIso))
+    currentLease = lease
+    return lease
+  }
+
+  suspend fun refreshAddressBook(): NativeAddressBook {
+    val res = transport.requestJson("POST", "/link/api/native/address-book", buildJsonObject {})
+    requireOk(res)
+    val signed = res.json!!.jsonObject["addressBook"]?.strOrNull()
+      ?: throw NativeException(NativeFailureCode.INVALID_RECORD)
+    val priorGen = addressBook.generation
+    val verified = AddressBookCodec.verifySignedAddressBook(
+      token = signed,
+      rootSpki = profile.rootSpki,
+      expectedHostId = profile.hostId,
+      expectedDeviceId = profile.deviceId,
+      priorGeneration = priorGen,
+    )
+    profile = profile.copy(signedAddressBook = signed)
+    return verified
+  }
+
+  suspend fun getSnapshot(): JsonObject {
+    val res = transport.requestJson("GET", "/link/api/snapshot")
+    requireOk(res)
+    return res.json!!.jsonObject
+  }
+
+  fun clearDetailCache() {
+    detailEtags.clear()
+  }
+
+  suspend fun getTaskDetail(sessionId: String, useConditionalEtag: Boolean = true): Pair<JsonObject, Boolean> {
+    val cached = if (useConditionalEtag) detailEtags[sessionId] else null
+    val headers = buildMap {
+      put("x-latch-body", "reader-v1")
+      if (cached != null) put("if-none-match", cached.first)
+    }
+    val res = transport.requestJson("GET", "/link/api/tasks/$sessionId?format=reader-v1", extraHeaders = headers)
+    if (res.status == 304 && cached != null) {
+      val rev = res.headers["x-latch-revision"]?.toLongOrNull()
+      val inst = res.headers["x-latch-instance"]
+      if (rev != null && inst != null) {
+        val prevDetail = cached.second
+        val prevSync = (prevDetail["sync"] as? JsonObject) ?: JsonObject(emptyMap())
+        val nextSync = JsonObject(prevSync + ("instanceId" to JsonPrimitive(inst)) + ("revision" to JsonPrimitive(rev)))
+        val updated = JsonObject(prevDetail + ("sync" to nextSync))
+        detailEtags[sessionId] = (res.headers["etag"] ?: cached.first) to updated
+        return updated to true
+      }
+      return cached.second to true
+    }
+    requireOk(res)
+    val detail = res.json!!.jsonObject
+    res.headers["etag"]?.let { etag ->
+      if (detailEtags.size >= 12 && !detailEtags.containsKey(sessionId)) {
+        detailEtags.remove(detailEtags.keys.first())
+      }
+      detailEtags[sessionId] = etag to detail
+    }
+    return detail to false
+  }
+
+  suspend fun getEarlierMessages(sessionId: String, beforeIndex: Int): JsonObject {
+    val res = transport.requestJson("GET", "/link/api/tasks/$sessionId?format=reader-v1&before=$beforeIndex")
+    requireOk(res)
+    return res.json!!.jsonObject
+  }
+
+  suspend fun getFullTextPage(
+    sessionId: String,
+    rowIndexOrId: String,
+    fieldsCsv: String,
+    part: Int = 0,
+    pageUnits: Int = 16_384,
+  ): JsonObject {
+    val res = transport.requestJson(
+      "GET",
+      "/link/api/tasks/$sessionId?format=reader-v1&row=$rowIndexOrId&fields=$fieldsCsv&part=$part&pageUnits=$pageUnits",
+    )
+    requireOk(res)
+    return res.json!!.jsonObject
+  }
+
+  suspend fun createSession(
+    prompt: String,
+    harnessId: String,
+    mode: String = "agent",
+    workspaceId: String? = null,
+    worktree: Boolean? = null,
+    permissionLevel: String? = null,
+    harnessPermission: String? = null,
+    modelProviderId: String? = null,
+    modelName: String? = null,
+    effort: String? = null,
+    workItemId: String? = null,
+    customAgentId: String? = null,
+    attachmentIds: List<String>? = null,
+    requestId: String = UUID.randomUUID().toString(),
+  ): JsonObject {
+    val body = buildJsonObject {
+      put("requestId", requestId)
+      put("prompt", prompt)
+      put("harnessId", harnessId)
+      put("mode", mode)
+      workspaceId?.let { put("workspaceId", it) }
+      worktree?.let { put("worktree", it) }
+      permissionLevel?.let { put("permissionLevel", it) }
+      harnessPermission?.let { put("harnessPermission", it) }
+      if (modelProviderId != null && modelName != null) {
+        put(
+          "model",
+          buildJsonObject {
+            put("providerId", modelProviderId)
+            put("model", modelName)
+            effort?.let { put("effort", it) }
+          },
+        )
+      }
+      workItemId?.let { put("workItemId", it) }
+      customAgentId?.let { put("customAgentId", it) }
+      if (!attachmentIds.isNullOrEmpty()) {
+        put("attachmentIds", buildJsonArray { attachmentIds.forEach { add(JsonPrimitive(it)) } })
+      }
+    }
+    val res = transport.requestJson("POST", "/link/api/tasks", body)
+    requireOk(res)
+    return res.json!!.jsonObject
+  }
+
+  suspend fun sendPrompt(
+    sessionId: String,
+    prompt: String,
+    queue: Boolean = false,
+    steer: Boolean = false,
+    freshContext: Boolean = false,
+    attachmentIds: List<String>? = null,
+    fileRefs: JsonArray? = null,
+    requestId: String = UUID.randomUUID().toString(),
+  ): JsonObject {
+    val body = buildJsonObject {
+      put("requestId", requestId)
+      put("prompt", prompt)
+      if (queue) put("queue", true)
+      if (steer) put("steer", true)
+      if (freshContext) put("freshContext", true)
+      fileRefs?.let { put("fileRefs", it) }
+      if (!attachmentIds.isNullOrEmpty()) {
+        put("attachmentIds", buildJsonArray { attachmentIds.forEach { add(JsonPrimitive(it)) } })
+      }
+    }
+    val res = transport.requestJson("POST", "/link/api/tasks/$sessionId/prompt", body)
+    requireOk(res)
+    return res.json!!.jsonObject
+  }
+
+  suspend fun cancelRun(
+    sessionId: String,
+    runId: String? = null,
+    requestId: String = UUID.randomUUID().toString(),
+  ): JsonObject {
+    val body = buildJsonObject {
+      put("requestId", requestId)
+      runId?.let { put("runId", it) }
+    }
+    val res = transport.requestJson("POST", "/link/api/tasks/$sessionId/cancel", body, timeoutMs = 45_000L)
+    requireOk(res)
+    return res.json!!.jsonObject
+  }
+
+  suspend fun resolveApproval(
+    approvalId: String,
+    decision: String, // "allow" | "reject" (accepts "approve" alias)
+    optionId: String? = null,
+    note: String? = null,
+    requestId: String = UUID.randomUUID().toString(),
+  ): JsonObject {
+    val wireDecision = if (decision == "approve") "allow" else decision
+    val body = buildJsonObject {
+      put("requestId", requestId)
+      put("decision", wireDecision)
+      optionId?.let { put("optionId", it) }
+      note?.let { put("note", it) }
+    }
+    val res = transport.requestJson("POST", "/link/api/approvals/$approvalId", body)
+    requireOk(res)
+    return res.json!!.jsonObject
+  }
+
+  @Serializable
+  data class QuestionAnswerItem(
+    val questionId: String,
+    val optionIds: List<String> = emptyList(),
+    val other: String? = null,
+  )
+
+  suspend fun answerQuestion(
+    sessionId: String,
+    questionId: String,
+    answers: List<QuestionAnswerItem>,
+    requestId: String = UUID.randomUUID().toString(),
+  ): JsonObject {
+    val body = buildJsonObject {
+      put("requestId", requestId)
+      put(
+        "answers",
+        buildJsonArray {
+          for (ans in answers) {
+            add(
+              buildJsonObject {
+                put("questionId", ans.questionId)
+                put("optionIds", buildJsonArray { ans.optionIds.forEach { add(JsonPrimitive(it)) } })
+                ans.other?.takeIf { it.isNotBlank() }?.let { put("other", it) }
+              },
+            )
+          }
+        },
+      )
+    }
+    val res = transport.requestJson("POST", "/link/api/tasks/$sessionId/questions/$questionId/answer", body)
+    requireOk(res)
+    return res.json!!.jsonObject
+  }
+
+  suspend fun askSideQuestion(
+    sessionId: String,
+    question: String,
+    targetAgentId: String = "general",
+    messageId: String? = null,
+    requestId: String = UUID.randomUUID().toString(),
+  ): JsonObject {
+    val res = transport.requestJson(
+      "POST",
+      "/link/api/tasks/$sessionId/side-questions",
+      buildJsonObject {
+        put("requestId", requestId)
+        put("targetAgentId", targetAgentId)
+        put("question", question)
+        put(
+          "anchor",
+          buildJsonObject {
+            put("kind", "session")
+            messageId?.let { put("messageId", it) }
+          },
+        )
+      },
+    )
+    requireOk(res)
+    return res.json!!.jsonObject
+  }
+
+  suspend fun patchSessionMeta(
+    sessionId: String,
+    title: String? = null,
+    pinned: Boolean? = null,
+    archived: Boolean? = null,
+  ): JsonObject {
+    val body = buildJsonObject {
+      title?.let { put("title", it) }
+      pinned?.let { put("pinned", it) }
+      archived?.let { put("archived", it) }
+    }
+    val res = transport.requestJson("PATCH", "/link/api/tasks/$sessionId", body)
+    requireOk(res)
+    return res.json!!.jsonObject
+  }
+
+  suspend fun deleteSession(sessionId: String) {
+    val res = transport.requestJson("DELETE", "/link/api/tasks/$sessionId")
+    requireOk(res)
+    detailEtags.remove(sessionId)
+  }
+
+  suspend fun reorderQueue(
+    sessionId: String,
+    baseOrder: List<String>,
+    order: List<String>,
+    baseRevision: Int,
+  ): JsonObject {
+    val res = transport.requestJson(
+      "PUT",
+      "/link/api/tasks/$sessionId/queue",
+      buildJsonObject {
+        put("baseOrder", buildJsonArray { baseOrder.forEach { add(JsonPrimitive(it)) } })
+        put("order", buildJsonArray { order.forEach { add(JsonPrimitive(it)) } })
+        put("baseRevision", baseRevision)
+      },
+    )
+    requireOk(res)
+    return res.json!!.jsonObject
+  }
+
+  suspend fun steerQueueItem(
+    sessionId: String,
+    itemId: String,
+    runId: String,
+    contentRevision: Int = 0,
+  ): JsonObject {
+    val res = transport.requestJson(
+      "POST",
+      "/link/api/tasks/$sessionId/queue/$itemId/steer",
+      buildJsonObject {
+        put("runId", runId)
+        put("contentRevision", contentRevision)
+      },
+    )
+    requireOk(res)
+    return res.json!!.jsonObject
+  }
+
+  suspend fun sendQueueItem(sessionId: String, itemId: String): JsonObject {
+    val res = transport.requestJson("POST", "/link/api/tasks/$sessionId/queue/$itemId/send", buildJsonObject {})
+    requireOk(res)
+    return res.json!!.jsonObject
+  }
+
+  suspend fun deleteQueueItem(sessionId: String, itemId: String) {
+    val res = transport.requestJson("DELETE", "/link/api/tasks/$sessionId/queue/$itemId")
+    requireOk(res)
+  }
+
+  // Work Board
+  suspend fun createWorkItem(
+    title: String,
+    prompt: String? = null,
+    projectId: String? = null,
+    harnessId: String? = null,
+    priority: String? = null,
+    tags: List<String>? = null,
+    requestId: String = UUID.randomUUID().toString(),
+  ): JsonObject {
+    val res = transport.requestJson(
+      "POST",
+      "/link/api/work/items",
+      buildJsonObject {
+        put("requestId", requestId)
+        put("title", title)
+        prompt?.let { put("prompt", it) }
+        projectId?.let { put("projectId", it) }
+        harnessId?.let { put("harnessId", it) }
+        priority?.let { put("priority", it) }
+        if (!tags.isNullOrEmpty()) put("tags", buildJsonArray { tags.forEach { add(JsonPrimitive(it)) } })
+      },
+    )
+    requireOk(res)
+    return res.json!!.jsonObject
+  }
+
+  suspend fun patchWorkItem(
+    itemId: String,
+    baseRevision: Int,
+    title: String? = null,
+    prompt: String? = null,
+    note: String? = null,
+    closed: Boolean? = null,
+  ): JsonObject {
+    val res = transport.requestJson(
+      "PATCH",
+      "/link/api/work/items/$itemId",
+      buildJsonObject {
+        put("baseRevision", baseRevision)
+        title?.let { put("title", it) }
+        prompt?.let { put("prompt", it) }
+        note?.let { put("note", it) }
+        closed?.let { put("closed", it) }
+      },
+    )
+    requireOk(res)
+    return res.json!!.jsonObject
+  }
+
+  suspend fun resolveWorkProposal(
+    proposalId: String,
+    action: String, // "accept" | "dismiss"
+    baseRevision: Int = 1,
+    requestId: String = UUID.randomUUID().toString(),
+  ): JsonObject {
+    require(action == "accept" || action == "dismiss")
+    val res = transport.requestJson(
+      "POST",
+      "/link/api/work/proposals/$proposalId/$action",
+      buildJsonObject {
+        put("requestId", requestId)
+        put("baseRevision", baseRevision)
+      },
+    )
+    requireOk(res)
+    return res.json!!.jsonObject
+  }
+
+  // Personal Agents
+  suspend fun listPersonalAgents(): JsonObject {
+    val res = transport.requestJson("GET", "/link/api/custom-agents")
+    requireOk(res)
+    return res.json!!.jsonObject
+  }
+
+  suspend fun createPersonalAgent(
+    name: String,
+    instructions: String,
+    harnessId: String,
+    description: String? = null,
+    mode: String = "agent",
+    requestId: String = UUID.randomUUID().toString(),
+  ): JsonObject {
+    val res = transport.requestJson(
+      "POST",
+      "/link/api/custom-agents",
+      buildJsonObject {
+        put("requestId", requestId)
+        put("name", name)
+        put("instructions", instructions)
+        put("harnessId", harnessId)
+        put("mode", mode)
+        description?.let { put("description", it) }
+      },
+    )
+    requireOk(res)
+    return res.json!!.jsonObject
+  }
+
+  suspend fun startOrSendAgentChat(
+    agentId: String,
+    harnessId: String,
+    prompt: String,
+    existingSessionId: String? = null,
+    requestId: String = UUID.randomUUID().toString(),
+  ): JsonObject = if (existingSessionId != null) {
+    sendPrompt(sessionId = existingSessionId, prompt = prompt, requestId = requestId)
+  } else {
+    createSession(
+      prompt = prompt,
+      harnessId = harnessId,
+      customAgentId = agentId,
+      requestId = requestId,
+    )
+  }
+
+  // Project Files & Git Review / Delivery
+  suspend fun listTaskFiles(sessionId: String, rootId: String? = null, directory: String? = null): JsonObject {
+    fun buildQuery(rId: String?, dir: String?): String {
+      val q = ArrayList<String>()
+      rId?.let { q.add("rootId=${java.net.URLEncoder.encode(it, Charsets.UTF_8)}") }
+      if (!dir.isNullOrEmpty() && rId != null) {
+        q.add("dir=${java.net.URLEncoder.encode(dir, Charsets.UTF_8)}")
+      }
+      return if (q.isEmpty()) "" else "?${q.joinToString("&")}"
+    }
+    val res = transport.requestJson("GET", "/link/api/tasks/$sessionId/files/list${buildQuery(rootId, directory)}")
+    requireOk(res)
+    val firstObj = res.json!!.jsonObject
+    if (rootId == null) {
+      val entries = firstObj["entries"] as? JsonArray
+      val firstRootId = (firstObj["roots"] as? JsonArray)?.firstOrNull()?.let { (it as? JsonObject)?.get("id")?.strOrNull() }
+      if ((entries == null || entries.isEmpty()) && firstRootId != null) {
+        val second = transport.requestJson("GET", "/link/api/tasks/$sessionId/files/list${buildQuery(firstRootId, directory)}")
+        requireOk(second)
+        return second.json!!.jsonObject
+      }
+    }
+    return firstObj
+  }
+
+  suspend fun searchTaskFiles(sessionId: String, query: String, limit: Int = 30): JsonObject {
+    val res = transport.requestJson(
+      "POST",
+      "/link/api/tasks/$sessionId/files/search",
+      buildJsonObject {
+        put("q", query)
+        put("limit", limit)
+      },
+    )
+    requireOk(res)
+    return res.json!!.jsonObject
+  }
+
+  suspend fun resolveTaskFile(sessionId: String, reference: String, rootId: String? = null): JsonObject {
+    val res = transport.requestJson(
+      "POST",
+      "/link/api/tasks/$sessionId/files/resolve",
+      buildJsonObject {
+        put("paths", buildJsonArray { add(JsonPrimitive(reference)) })
+        rootId?.let { put("rootId", it) }
+      },
+    )
+    requireOk(res)
+    return res.json!!.jsonObject
+  }
+
+  private suspend fun openRelayBulkDownloadCompanion(handle: String, etag: String): NativeTransport? {
+    val existing = activeBulkDownload
+    if (existing != null) {
+      if (existing.first == handle && existing.second == etag && !existing.third.isClosed) {
+        return existing.third
+      }
+      closeBulkCompanion()
+    }
+    val dialer = companionDialer ?: return null
+    if (transport.binding is LinkBinding.Direct) return null
+    val lease = currentLease ?: return null
+    val companion = dialer()
+    var ok = false
+    try {
+      val resResume = companion.requestJson(
+        "POST",
+        "/link/api/native/verification/resume",
+        buildJsonObject {
+          put("appOpenId", lease.appOpenId)
+          put("windowToken", lease.windowToken)
+        },
+      )
+      requireOk(resResume)
+      val resBulk = companion.requestJson(
+        "POST",
+        "/link/api/native/bulk",
+        buildJsonObject {
+          put("handle", handle)
+          put("etag", etag)
+          put("requestId", UUID.randomUUID().toString())
+        },
+      )
+      requireOk(resBulk)
+      companion.enableBulkPadding()
+      activeBulkDownload = Triple(handle, etag, companion)
+      pendingCoverDeadlineNs = maxOf(pendingCoverDeadlineNs, System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(500L))
+      ok = true
+      return companion
+    } finally {
+      if (!ok) companion.close()
+    }
+  }
+
+  fun closeBulkCompanion() {
+    val existing = activeBulkDownload
+    activeBulkDownload = null
+    if (existing != null) {
+      pendingCoverDeadlineNs = maxOf(pendingCoverDeadlineNs, System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(500L))
+      existing.third.close()
+    }
+  }
+
+  suspend fun waitForCompanion() {
+    closeBulkCompanion()
+    val remainNs = pendingCoverDeadlineNs - System.nanoTime()
+    if (remainNs > 0L) {
+      delay(TimeUnit.NANOSECONDS.toMillis(remainNs) + 10L)
+    }
+    pendingCoverDeadlineNs = 0L
+  }
+
+  suspend fun readFileRange(
+    handle: String,
+    etag: String,
+    offset: Long,
+    length: Int,
+    explicitOpen: Boolean = false,
+    viaTransport: NativeTransport? = null,
+  ): ByteArray {
+    val count = minOf(length, NativeJson.MAXIMUM_BYTES)
+    val end = offset + count - 1L
+    val chosen = viaTransport
+      ?: (if (explicitOpen) openRelayBulkDownloadCompanion(handle, etag) else null)
+      ?: transport
+    val res = chosen.requestBytes(
+      method = "GET",
+      path = "/link/api/files/$handle",
+      extraHeaders = mapOf("if-match" to etag, "range" to "bytes=$offset-$end"),
+      timeoutMs = 120_000L,
+      maxResponseBytes = count + 4096,
+    )
+    if (res.status != 206 && res.status != 200) {
+      if (chosen !== transport) closeBulkCompanion()
+      throw mapHttpError(res)
+    }
+    return res.rawBytes
+  }
+
+  /**
+   * Uploads an attachment in 1 MiB resumable parts (`POST /link/api/attachments/uploads` -> `PUT .../parts/:i` -> `POST .../complete`).
+   * On relay connections where Host advertises `nativeBulkUpload`, parts travel over up to 4 concurrent streams on a
+   * dedicated `bulk-upload` companion (`PaddedSocket.enableBulk()`).
+   */
+  suspend fun uploadAttachment(
+    name: String,
+    kind: String, // "file" | "image" | "text"
+    bytes: ByteArray,
+    harnessId: String,
+    workspaceId: String? = null,
+    sessionId: String? = null,
+    allowBulkCompanion: Boolean = true,
+    requestId: String = UUID.randomUUID().toString(),
+    onProgress: (doneBytes: Int, totalBytes: Int) -> Unit = { _, _ -> },
+  ): JsonObject = withContext(Dispatchers.IO) {
+    val shaHex = LinkBytes.sha256Hex(bytes)
+    val selection = buildJsonObject {
+      put("harnessId", harnessId)
+      if (workspaceId != null) put("workspaceId", workspaceId)
+    }
+    val beginRes = transport.requestJson(
+      "POST",
+      "/link/api/attachments/uploads",
+      buildJsonObject {
+        put("requestId", requestId)
+        put("name", name)
+        put("kind", kind)
+        put("size", bytes.size)
+        put("sha256", shaHex)
+        put("selection", selection)
+        sessionId?.let { put("sessionId", it) }
+      },
+    )
+    requireOk(beginRes)
+    val beginObj = beginRes.json!!.jsonObject
+    existingAttachmentOrNull(beginObj)?.let {
+      onProgress(bytes.size, bytes.size)
+      return@withContext it
+    }
+    val uploadObj = (beginObj["upload"] as? JsonObject) ?: beginObj
+    val uploadId = uploadObj["id"]?.strOrNull()
+      ?: throw NativeException(NativeFailureCode.INVALID_RECORD, message = "Missing upload id")
+    val partSize = 1_048_576
+    val partCount = maxOf(1, (bytes.size + partSize - 1) / partSize)
+
+    var uploadCompanion: NativeTransport? = null
+    if (allowBulkCompanion && companionDialer != null && transport.binding !is LinkBinding.Direct && currentLease != null) {
+      val lease = currentLease!!
+      val candidate = try { companionDialer.invoke() } catch (_: Throwable) { null }
+      if (candidate != null) {
+        var activated = false
+        try {
+          val r1 = candidate.requestJson(
+            "POST",
+            "/link/api/native/verification/resume",
+            buildJsonObject {
+              put("appOpenId", lease.appOpenId)
+              put("windowToken", lease.windowToken)
+            },
+          )
+          if (r1.status in 200..299) {
+            val r2 = candidate.requestJson(
+              "POST",
+              "/link/api/native/bulk-upload",
+              buildJsonObject {
+                put("uploadId", uploadId)
+                put("requestId", requestId)
+              },
+            )
+            if (r2.status in 200..299) {
+              candidate.enableBulkPadding()
+              uploadCompanion = candidate
+              activated = true
+            }
+          }
+        } catch (_: Throwable) {
+        } finally {
+          if (!activated) candidate.close()
+        }
+      }
+    }
+
+    val uploader = uploadCompanion ?: transport
+    val doneBytes = java.util.concurrent.atomic.AtomicInteger(0)
+    try {
+      val concurrency = if (uploadCompanion != null) 4 else 1
+      val nextPart = java.util.concurrent.atomic.AtomicInteger(0)
+      coroutineScope {
+        val workers = (0 until minOf(concurrency, partCount)).map {
+          launch {
+            while (true) {
+              val idx = nextPart.getAndIncrement()
+              if (idx >= partCount) break
+              val start = idx * partSize
+              val end = minOf(bytes.size, start + partSize)
+              val slice = bytes.copyOfRange(start, end)
+              val pRes = uploader.requestBytes(
+                method = "PUT",
+                path = "/link/api/attachments/uploads/$uploadId/parts/$idx",
+                bodyBytes = slice,
+                contentType = "application/octet-stream",
+                timeoutMs = 120_000L,
+              )
+              if (pRes.status !in 200..299) {
+                val parsed = try { NativeJson.decode(pRes.rawBytes) } catch (_: Exception) { null }
+                throw mapHttpError(pRes.copy(json = parsed))
+              }
+              val progressed = doneBytes.addAndGet(slice.size)
+              onProgress(progressed, bytes.size)
+            }
+          }
+        }
+        workers.forEach { it.join() }
+      }
+    } finally {
+      if (uploadCompanion != null) {
+        pendingCoverDeadlineNs = maxOf(pendingCoverDeadlineNs, System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(500L))
+        uploadCompanion.close()
+      }
+    }
+
+    val completeRes = transport.requestJson(
+      "POST",
+      "/link/api/attachments/uploads/$uploadId/complete",
+      buildJsonObject {},
+    )
+    requireOk(completeRes)
+    val attachment = (completeRes.json!!.jsonObject["attachment"] as? JsonObject) ?: completeRes.json.jsonObject
+    return@withContext attachment
+  }
+
+  private fun existingAttachmentOrNull(obj: JsonObject): JsonObject? =
+    obj["attachment"] as? JsonObject
+
+  suspend fun getTaskChanges(sessionId: String): JsonObject {
+    val uncommitted = transport.requestJson("GET", "/link/api/tasks/$sessionId/changes?scope=uncommitted")
+    if (uncommitted.status in 200..299) {
+      val obj = uncommitted.json!!.jsonObject
+      val files = obj["files"] as? JsonArray
+      if (!files.isNullOrEmpty()) return obj
+      val sessionRes = transport.requestJson("GET", "/link/api/tasks/$sessionId/changes?scope=session")
+      if (sessionRes.status in 200..299) {
+        val sObj = sessionRes.json!!.jsonObject
+        if (!(sObj["files"] as? JsonArray).isNullOrEmpty()) return sObj
+      }
+      return obj
+    }
+    val fallback = transport.requestJson("GET", "/link/api/tasks/$sessionId/changes")
+    requireOk(fallback)
+    return fallback.json!!.jsonObject
+  }
+
+  suspend fun getFileDiff(sessionId: String, filePath: String, scope: String = "uncommitted"): JsonObject {
+    val encoded = java.net.URLEncoder.encode(filePath, Charsets.UTF_8)
+    val res = transport.requestJson("GET", "/link/api/tasks/$sessionId/changes/file?scope=$scope&path=$encoded")
+    requireOk(res)
+    return res.json!!.jsonObject
+  }
+
+  suspend fun getUsageRollup(range: String = "7d"): JsonObject {
+    val res = transport.requestJson("GET", "/link/api/usage?range=${java.net.URLEncoder.encode(range, Charsets.UTF_8)}")
+    if (res.status == 404 || res.status == 405) {
+      val fallback = transport.requestJson("POST", "/link/api/usage", buildJsonObject { put("range", range) })
+      requireOk(fallback)
+      return fallback.json!!.jsonObject
+    }
+    requireOk(res)
+    return res.json!!.jsonObject
+  }
+
+  suspend fun refreshQuotas(harnessId: String? = null): JsonObject {
+    val res = transport.requestJson(
+      "POST",
+      "/link/api/quota/refresh",
+      buildJsonObject { harnessId?.let { put("harnessId", it) } },
+    )
+    requireOk(res)
+    return res.json!!.jsonObject
+  }
+
+  /**
+   * Streams SSE events for `sessionId` (or list-only when `sessionId == null`) with `delta-v2` projection,
+   * automatic single-repair fallback to full `task-state` frames, and cursor tracking.
+   */
+  suspend fun observeEvents(
+    instanceId: String,
+    sessionId: String?,
+    resumeEpoch: String? = null,
+    resumeAfter: Long? = null,
+    onCursor: (epoch: String, seq: Long) -> Unit = { _, _ -> },
+    onTaskCandidate: suspend (NativeTaskCandidate) -> Unit = {},
+    onRefreshOrInvalidate: suspend (eventType: String, payload: JsonObject?) -> Unit = { _, _ -> },
+    onHostState: suspend (JsonObject) -> Unit = {},
+  ) = withContext(Dispatchers.IO) {
+    val projection = if (sessionId != null) NativeTaskStreamProjection(instanceId, sessionId) else null
+    var repaired = false
+    var currentEpoch = resumeEpoch
+    var currentAfter = resumeAfter
+
+    while (isActive && !transport.isClosed) {
+      val queryParts = ArrayList<String>()
+      if (sessionId != null) queryParts.add("sessionId=${java.net.URLEncoder.encode(sessionId, Charsets.UTF_8)}")
+                if (currentEpoch != null && currentAfter != null) {
+                  queryParts.add("resumeEpoch=${java.net.URLEncoder.encode(currentEpoch, Charsets.UTF_8)}")
+                  queryParts.add("resumeAfter=$currentAfter")
+                }
+      val path = if (queryParts.isEmpty()) "/link/api/events" else "/link/api/events?${queryParts.joinToString("&")}"
+      var needsRepairReopen = false
+
+      transport.streamEvents(
+        path = path,
+        negotiateDeltaV2 = sessionId != null && !repaired,
+      ) { frame ->
+        val parsedCursor = frame.id?.split(":", limit = 2)?.takeIf { it.size == 2 }?.let { parts ->
+          val seq = parts[1].toLongOrNull()
+          if (parts[0].isNotEmpty() && seq != null) parts[0] to seq else null
+        }
+        if (frame.data.isEmpty()) {
+          if (parsedCursor != null) {
+            currentEpoch = parsedCursor.first
+            currentAfter = parsedCursor.second
+            onCursor(parsedCursor.first, parsedCursor.second)
+          }
+          return@streamEvents isActive
+        }
+
+        val eventName = if (frame.event == "message") {
+          val obj = try { NativeJson.decodeString(frame.data) as? JsonObject } catch (_: Exception) { null }
+          obj?.get("type")?.strOrNull() ?: frame.event
+        } else frame.event
+
+        when (eventName) {
+          "task-state", "task-delta", "task-messages" -> {
+            if (projection != null) {
+              when (val res = projection.receive(eventName, frame.data.encodeToByteArray())) {
+                is NativeTaskStreamResult.Candidate -> {
+                  kotlinx.coroutines.runBlocking { onTaskCandidate(res.candidate) }
+                  if (parsedCursor != null) {
+                    currentEpoch = parsedCursor.first
+                    currentAfter = parsedCursor.second
+                    onCursor(parsedCursor.first, parsedCursor.second)
+                  }
+                }
+                NativeTaskStreamResult.Ignore -> {
+                  if (parsedCursor != null) onCursor(parsedCursor.first, parsedCursor.second)
+                }
+                NativeTaskStreamResult.Repair -> {
+                  if (repaired) {
+                    throw NativeException(NativeFailureCode.EVENT_OVERFLOW, message = "Stream repair limit exceeded")
+                  }
+                  repaired = true
+                  projection.reset()
+                  needsRepairReopen = true
+                  return@streamEvents false
+                }
+              }
+            }
+          }
+          "refresh", "tasks-invalidated" -> {
+            val payload = try { NativeJson.decodeString(frame.data) as? JsonObject } catch (_: Exception) { null }
+            kotlinx.coroutines.runBlocking { onRefreshOrInvalidate(eventName, payload) }
+            if (parsedCursor != null) {
+              currentEpoch = parsedCursor.first
+              currentAfter = parsedCursor.second
+              onCursor(parsedCursor.first, parsedCursor.second)
+            }
+          }
+          "host-state" -> {
+            val payload = try { NativeJson.decodeString(frame.data) as? JsonObject } catch (_: Exception) { null }
+            if (payload != null) kotlinx.coroutines.runBlocking { onHostState(payload) }
+          }
+        }
+        isActive
+      }
+
+      if (!needsRepairReopen) break
+    }
+  }
+
+  private fun parseIsoToMs(iso: String): Long = try {
+    if (iso.endsWith("Z")) Instant.parse(iso).toEpochMilli()
+    else OffsetDateTime.parse(iso).toInstant().toEpochMilli()
+  } catch (e: Exception) {
+    throw NativeException(NativeFailureCode.INVALID_RECORD, message = "Invalid ISO timestamp: $iso", cause = e)
+  }
+
+  private fun requireOk(res: HttpResult) {
+    if (res.status !in 200..299) throw mapHttpError(res)
+  }
+
+  private fun mapHttpError(res: HttpResult): NativeException {
+    val errCode = NativeEnrollmentClient.extractErrorCode(res.json)
+    val failure = when {
+      res.status == 401 || errCode == "device-revoked" -> NativeFailureCode.REVOKED
+      errCode == "native-verification-required" || errCode == "native-verification-invalid" || errCode == "native-verification-superseded" -> NativeFailureCode.EXPIRED
+      res.status == 403 -> NativeFailureCode.FORBIDDEN
+      res.status == 408 -> NativeFailureCode.RESULT_UNKNOWN
+      res.status == 409 && errCode == "terminal-open" -> NativeFailureCode.TERMINAL_OPEN
+      res.status == 409 && errCode == "harness-session-lost" -> NativeFailureCode.SESSION_LOST
+      res.status == 409 -> NativeFailureCode.CHANGED_ELSEWHERE
+      res.status == 413 -> NativeFailureCode.TOO_LARGE
+      res.status == 429 -> NativeFailureCode.BUSY
+      res.status >= 500 && !NativeHostRefusal.refusedBeforeAccepting(res.status, errCode) -> NativeFailureCode.RESULT_UNKNOWN
+      else -> NativeFailureCode.UNAVAILABLE
+    }
+    return NativeException(
+      code = failure,
+      httpStatus = res.status,
+      hostErrorCode = errCode,
+      message = failure.messageZh,
+    )
+  }
+
+  override fun close() {
+    closeBulkCompanion()
+    currentLease = null
+    transport.close()
+  }
+}

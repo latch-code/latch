@@ -265,6 +265,7 @@ function needsOf(path: string, projects: readonly TestProject[], e2e: readonly s
   if (path.startsWith('packages/ui/test/gallery/'))
     return ['knip', 'project:@latch-code/ui', 'project:@latch-code/ui-touch', ...LAYOUT_E2E.map(file => `e2e:${file}` as const), 'layout']
   if (path === 'apps/host/test/native-swift.test.ts') return ['knip', 'project:@latch-code/host-swift']
+  if (path === 'apps/host/test/native-android.test.ts') return ['knip', 'project:@latch-code/host-android']
   // Every project whose tests live there: the instances of a browser project can share a directory.
   const matching = [...new Set(projects.filter(item => path.startsWith(`${item.dir}/`)).map(item => item.name))]
   if (matching.length > 0) return ['knip', ...matching.map(name => `project:${name}` as const)]
@@ -272,6 +273,7 @@ function needsOf(path: string, projects: readonly TestProject[], e2e: readonly s
   // The terminal and simulator components' own suites run in the Host's project.
   if (path === 'native/macos/LatchTerminal.swift' || path === 'native/macos/LatchSimulator.swift')
     return ['build', 'project:@latch-code/host']
+  if (path.startsWith('native/android/')) return ['project:@latch-code/host-android', 'e2e:android-app.e2e.ts']
   if (path.startsWith('native/')) return ['build', 'presence']
   // The website stands alone: no other project imports it, and its test builds it and checks the output.
   if (path.startsWith('apps/site/'))
