@@ -51,21 +51,44 @@ struct DictationInputSurface<Menu: View, Editor: View, Microphone: View, Action:
 
 private struct DictationInputLayout: Layout {
     private enum Slot: Int, CaseIterable { case menu, editor, microphone, action, status, cancel }
+    struct Cache {
+        var key: Key?
+        var frames: [CGRect] = []
+    }
+    struct Key: Equatable {
+        let width: CGFloat
+        let active: Bool
+        let inSheet: Bool
+    }
     let active: Bool
     let inSheet: Bool
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    func makeCache(subviews: Subviews) -> Cache { Cache() }
+
+    func updateCache(_ cache: inout Cache, subviews: Subviews) { cache.key = nil }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
         let width = proposal.width ?? 320
-        let positions = positions(width: width, subviews: subviews)
+        let positions = resolvedPositions(width: width, subviews: subviews, cache: &cache)
         let height = positions.map(\.maxY).max() ?? 0
         return CGSize(width: width, height: height + (active ? 7 : inSheet ? 8 : 4))
     }
 
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        for (subview, frame) in zip(subviews, positions(width: bounds.width, subviews: subviews)) {
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
+        let frames = resolvedPositions(width: bounds.width, subviews: subviews, cache: &cache)
+        for (subview, frame) in zip(subviews, frames) {
             subview.place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
                 anchor: .topLeading, proposal: ProposedViewSize(frame.size))
         }
+    }
+
+    private func resolvedPositions(width: CGFloat, subviews: Subviews, cache: inout Cache) -> [CGRect] {
+        let key = Key(width: width, active: active, inSheet: inSheet)
+        if cache.key == key { return cache.frames }
+        let computed = positions(width: width, subviews: subviews)
+        cache.key = key
+        cache.frames = computed
+        return computed
     }
 
     private func positions(width: CGFloat, subviews: Subviews) -> [CGRect] {

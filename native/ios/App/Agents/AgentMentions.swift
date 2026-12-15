@@ -269,10 +269,17 @@ struct AgentMentionField<Content: View>: View {
                         .task(id: target.id) { await Task.yield(); addressedFocus = true }
                 } action: {
                     Button { send(to: target) } label: {
-                        Image(systemName: "arrow.up").font(.system(size: 15, weight: .semibold)).foregroundStyle(canSend ? .white : PhoneTheme.faint)
-                            .frame(width: 36, height: 36).background(canSend ? PhoneTheme.accent : PhoneTheme.bubble, in: Circle())
-                            .frame(width: 44, height: 44).contentShape(Rectangle())
-                    }.disabled(!canSend).accessibilityLabel("发送给" + PhoneConversation.visible(target.name))
+                        Group {
+                            if sending { ProgressView().controlSize(.small).tint(PhoneTheme.ink2) }
+                            else { Image(systemName: "arrow.up").font(.system(size: 15, weight: .semibold)).foregroundStyle(canSend ? .white : PhoneTheme.faint) }
+                        }
+                        .frame(width: 36, height: 36)
+                        .background(sending ? PhoneTheme.bubble : canSend ? PhoneTheme.accent : PhoneTheme.bubble, in: Circle())
+                        .padding(4)
+                        .contentShape(.interaction, Rectangle())
+                        .contentShape(.hoverEffect, Circle().inset(by: 4))
+                        .hoverEffect(.highlight)
+                    }.buttonStyle(PhonePressStyle()).disabled(!canSend).accessibilityLabel("发送给" + PhoneConversation.visible(target.name))
                 }
             } else {
                 MentionSuggestions(input: suggestions, maximumHeight: maximumHeight).padding(.horizontal, 12)

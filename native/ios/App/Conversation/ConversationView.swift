@@ -556,7 +556,7 @@ struct ConversationView: View {
                     Spacer(minLength: 4)
                     if PhoneHistory.offersRebuild(hasContent ? model.detail["summary"] : summary, lost: true, snapshot: model.snapshot) {
                         Button("按文字重建", systemImage: "clock.arrow.circlepath") { rebuilding = true }
-                            .buttonStyle(PhoneActionStyle(.secondary)).disabled(!model.connected)
+                            .buttonStyle(PhoneActionStyle(.secondary, capsule: true)).disabled(!model.connected)
                     }
                 }
                 .padding(.leading, 16).padding(.trailing, 8).frame(minHeight: 52)

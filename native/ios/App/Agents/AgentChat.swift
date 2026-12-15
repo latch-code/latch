@@ -488,9 +488,13 @@ private struct NewTopicView: View {
                     else { Image(systemName: "arrow.up").font(.system(size: 15, weight: .semibold)) }
                 }
                 .foregroundStyle(canSend || sending ? Color.white : PhoneTheme.faint)
-                .frame(width: 36, height: 36).background(canSend || sending ? PhoneTheme.accent : PhoneTheme.bubble, in: Circle())
-                .frame(width: 44, height: 44).contentShape(Rectangle())
-            }.buttonStyle(.plain).disabled(!canSend).accessibilityLabel("发送")
+                .frame(width: 36, height: 36)
+                .background(canSend || sending ? PhoneTheme.accent : PhoneTheme.bubble, in: Circle())
+                .padding(4)
+                .contentShape(.interaction, Rectangle())
+                .contentShape(.hoverEffect, Circle().inset(by: 4))
+                .hoverEffect(.highlight)
+            }.buttonStyle(PhonePressStyle()).disabled(!canSend).accessibilityLabel("发送")
         }
         .background(GeometryReader { proxy in
             Color.clear.onChange(of: proxy.frame(in: .global).minY, initial: true) { _, value in

@@ -801,10 +801,12 @@ struct NewSessionConversationView: View {
             }
             .frame(width: round, height: round)
             .background(starting ? PhoneTheme.bubble : fill, in: Circle())
-            .frame(width: round + 8, height: round + 8)
-            .contentShape(Rectangle())
+            .padding(4)
+            .contentShape(.interaction, Rectangle())
+            .contentShape(.hoverEffect, Circle().inset(by: 4))
+            .hoverEffect(.highlight)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PhonePressStyle())
         .disabled(!canStart)
         .accessibilityLabel(isAction ? "打开" : "开始会话")
         .accessibilityIdentifier("new-session.send")

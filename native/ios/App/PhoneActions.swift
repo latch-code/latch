@@ -51,28 +51,55 @@ struct PhoneActionStyle: ButtonStyle {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
     let emphasis: Emphasis
+    let capsule: Bool
 
-    init(_ emphasis: Emphasis) { self.emphasis = emphasis }
+    init(_ emphasis: Emphasis, capsule: Bool = false) {
+        self.emphasis = emphasis
+        self.capsule = capsule
+    }
 
     func makeBody(configuration: Configuration) -> some View {
         let primary = emphasis == .primary
         let quiet = emphasis == .quiet
         let ink = configuration.role == .destructive ? PhoneTheme.red : PhoneTheme.ink
-        let shape = RoundedRectangle(cornerRadius: 10)
+        let shape = RoundedRectangle(cornerRadius: capsule ? 999 : 10, style: .continuous)
+        let visualHeight: CGFloat = capsule ? 36 : 44
         configuration.label
             .font(.subheadline.weight(.semibold))
+            .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
             .foregroundStyle(primary ? PhoneTheme.canvas : ink)
-            .padding(.horizontal, quiet ? 4 : 12)
-            // Text taller than the 44 pt minimum still keeps room above and below inside the button's shape.
+            .transaction { $0.animation = nil }
+            .padding(.horizontal, quiet ? 6 : 12)
+            // Text taller than the minimum height still keeps room above and below inside the button's shape.
             .padding(.vertical, typeSize.isAccessibilitySize ? 8 : 0)
-            .frame(minWidth: 44, minHeight: 44)
+            .frame(minWidth: visualHeight, minHeight: visualHeight)
             .background(primary ? ink : configuration.isPressed ? PhoneTheme.selectedRow : .clear, in: shape)
             .overlay { if emphasis == .secondary { shape.strokeBorder(PhoneTheme.lineStrong).allowsHitTesting(false) } }
-            .contentShape(.interaction, Rectangle())
-            // A pointer on iPad lights the control's own shape, as the Agent profile button does.
             .contentShape(.hoverEffect, shape)
             .hoverEffect(.highlight)
-            .opacity(enabled ? (configuration.isPressed && primary ? 0.76 : 1) : 0.46)
+            .padding(.vertical, capsule ? 4 : 0)
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(.interaction, Rectangle())
+            .opacity(enabled ? (configuration.isPressed && primary ? 0.78 : 1) : 0.45)
+            .scaleEffect(configuration.isPressed && enabled && !reduceMotion ? 0.98 : 1)
+            .animation(PhoneMotion.fading(.micro, reduce: reduceMotion), value: configuration.isPressed)
+    }
+}
+
+/**
+ * Tactile press feedback for concentric composer circle and capsule buttons without altering their token fills
+ * or leaking press animations into label text and frame geometry.
+ */
+struct PhonePressStyle: ButtonStyle {
+    var scale: CGFloat = 0.96
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .transaction { $0.animation = nil }
+            .opacity(enabled && configuration.isPressed ? 0.82 : 1)
+            .scaleEffect(configuration.isPressed && enabled && !reduceMotion ? scale : 1)
             .animation(PhoneMotion.fading(.micro, reduce: reduceMotion), value: configuration.isPressed)
     }
 }
