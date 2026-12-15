@@ -53,22 +53,27 @@ private struct AgentFrameTitle: View {
                     .font(.caption.weight(.semibold)).foregroundStyle(PhoneTheme.muted).fixedSize().accessibilityHidden(true)
             }
         }
-        .buttonStyle(AgentProfileButtonStyle(horizontalPadding: compact ? 2 : 10))
-        .frame(maxWidth: compact ? 154 : nil)
+        .buttonStyle(AgentProfileButtonStyle(horizontalPadding: compact ? 4 : 10))
+        .cappedWidth(compact ? 168 : 360)
         .accessibilityLabel("\(PhoneConversation.visible(entry.name))的资料与设置")
     }
 }
 
 private struct AgentProfileButtonStyle: ButtonStyle {
     let horizontalPadding: CGFloat
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     func makeBody(configuration: Configuration) -> some View {
         let shape = Capsule()
         configuration.label
+            .transaction { $0.animation = nil }
             .padding(.horizontal, horizontalPadding).frame(minHeight: 44)
             .background(configuration.isPressed ? PhoneTheme.selectedRow : Color.clear, in: shape)
             .contentShape(.interaction, Rectangle())
             .contentShape(.hoverEffect, shape)
             .hoverEffect(.highlight)
+            .scaleEffect(configuration.isPressed && enabled && !reduceMotion ? 0.985 : 1)
+            .animation(PhoneMotion.fading(.micro, reduce: reduceMotion), value: configuration.isPressed)
     }
 }
 

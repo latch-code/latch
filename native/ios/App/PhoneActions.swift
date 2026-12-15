@@ -19,6 +19,7 @@ struct PhoneActionLabel: View {
                 else { Label(title, systemImage: systemImage) }
             } else { Text(title) }
         }
+        .lineLimit(iconOnly || typeSize.isAccessibilitySize ? nil : 1)
         // At accessibility sizes a symbol outgrows the 44 pt target, and neighbouring icons would touch.
         .padding(.horizontal, iconOnly && typeSize.isAccessibilitySize ? 6 : 0)
         .frame(minWidth: 44, minHeight: 44)
@@ -37,6 +38,7 @@ struct PhoneNavigationLabel<Content: View>: View {
             content.frame(maxWidth: .infinity, alignment: .leading)
             Image(systemName: systemImage)
                 .font(.footnote.weight(.semibold)).foregroundStyle(PhoneTheme.muted)
+                .fixedSize()
                 .accessibilityHidden(true)
         }
         .frame(minHeight: 44)
@@ -67,6 +69,7 @@ struct PhoneActionStyle: ButtonStyle {
         configuration.label
             .font(.subheadline.weight(.semibold))
             .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+            .minimumScaleFactor(typeSize.isAccessibilitySize ? 1 : 0.92)
             .foregroundStyle(primary ? PhoneTheme.canvas : ink)
             .transaction { $0.animation = nil }
             .padding(.horizontal, quiet ? 6 : 12)
@@ -83,6 +86,7 @@ struct PhoneActionStyle: ButtonStyle {
             .opacity(enabled ? (configuration.isPressed && primary ? 0.78 : 1) : 0.45)
             .scaleEffect(configuration.isPressed && enabled && !reduceMotion ? 0.98 : 1)
             .animation(PhoneMotion.fading(.micro, reduce: reduceMotion), value: configuration.isPressed)
+            .layoutPriority(1)
     }
 }
 
@@ -101,5 +105,35 @@ struct PhonePressStyle: ButtonStyle {
             .opacity(enabled && configuration.isPressed ? 0.82 : 1)
             .scaleEffect(configuration.isPressed && enabled && !reduceMotion ? scale : 1)
             .animation(PhoneMotion.fading(.micro, reduce: reduceMotion), value: configuration.isPressed)
+    }
+}
+
+/**
+ * Caps a control's width to `maxWidth` (and the parent's proposal) without greedily expanding short titles to `maxWidth`,
+ * preventing toolbar titles and menus from stretching across navigation bars and squeezing neighbouring items.
+ */
+struct PhoneCappedWidth: Layout {
+    let maxWidth: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let subview = subviews.first else { return .zero }
+        let limit = max(0, min(maxWidth, proposal.width ?? maxWidth))
+        let natural = subview.sizeThatFits(ProposedViewSize(width: nil, height: proposal.height))
+        if natural.width <= limit {
+            return natural
+        }
+        let constrained = subview.sizeThatFits(ProposedViewSize(width: limit, height: proposal.height))
+        return CGSize(width: min(limit, constrained.width), height: constrained.height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let subview = subviews.first else { return }
+        subview.place(at: bounds.origin, anchor: .topLeading, proposal: ProposedViewSize(bounds.size))
+    }
+}
+
+extension View {
+    func cappedWidth(_ maxWidth: CGFloat) -> some View {
+        PhoneCappedWidth(maxWidth: maxWidth) { self }
     }
 }

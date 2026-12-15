@@ -108,10 +108,10 @@ struct TurnView: View, Equatable {
                 } label: {
                     HStack(spacing: 4) {
                         Text(PhoneConversation.foldWords(turn))
-                        Image(systemName: unfolded ? "chevron.down" : "chevron.right").scaledFont(10, weight: .semibold)
+                        Image(systemName: unfolded ? "chevron.down" : "chevron.right").scaledFont(10, weight: .semibold).frame(width: 12)
                     }.font(.subheadline).foregroundStyle(PhoneTheme.ink2)
                         .frame(minHeight: 44).contentShape(Rectangle())
-                }.buttonStyle(.plain)
+                }.buttonStyle(PhonePressStyle())
             }
             // By what each block shows, so a settling turn's rows keep their own state (`WorkRow.expanded`).
             ForEach(PhoneConversation.keyed(blocks, key: \.key)) { entry in
@@ -291,10 +291,10 @@ struct UserBubble: View {
                             HStack(spacing: 5) {
                                 Image(systemName: "clock.arrow.circlepath").font(.caption)
                                 Text(PhoneConversation.visible(fold.summary))
-                                Image(systemName: unfolded ? "chevron.down" : "chevron.right").scaledFont(10, weight: .semibold)
+                                Image(systemName: unfolded ? "chevron.down" : "chevron.right").scaledFont(10, weight: .semibold).frame(width: 12)
                             }.font(.subheadline).foregroundStyle(PhoneTheme.ink2)
                                 .frame(minHeight: 44).contentShape(Rectangle())
-                        }.buttonStyle(.plain).accessibilityValue(unfolded ? "已展开" : "已折叠")
+                        }.buttonStyle(PhonePressStyle()).accessibilityValue(unfolded ? "已展开" : "已折叠")
                         if unfolded { ConversationText(text: PhoneConversation.visible(fold.context), monospaced: true, size: 14) }
                     }
                     if !text.isEmpty || fold != nil {
@@ -851,6 +851,7 @@ private struct ThinkingRowView: View {
                     Image(systemName: expanded ? "chevron.down" : "chevron.right")
                         .scaledFont(10, weight: .semibold)
                         .foregroundStyle(PhoneTheme.muted)
+                        .frame(width: 12)
                         .accessibilityHidden(true)
                     Spacer(minLength: 0)
                 }
@@ -994,6 +995,7 @@ private struct CommandRowView: View {
                     Image(systemName: expanded ? "chevron.down" : "chevron.right")
                         .scaledFont(10, weight: .semibold)
                         .foregroundStyle(PhoneTheme.muted)
+                        .frame(width: 12)
                         .accessibilityHidden(true)
                 }
                 .frame(minHeight: WorkRow.pitch)
@@ -1034,28 +1036,21 @@ private struct CommandRowView: View {
                             Text("命令").font(.caption2).foregroundStyle(PhoneTheme.muted)
                         }
                         Spacer(minLength: 4)
-                        Button {
+                        commandCopyButton(copied: copiedCommand, idleTitle: "复制命令", idleSymbol: "doc.on.doc") {
                             LocalClipboard.copy(command)
                             copiedCommand = true
                             Task { try? await Task.sleep(for: .seconds(2)); copiedCommand = false }
-                        } label: {
-                            Label(copiedCommand ? "已复制" : "复制命令", systemImage: copiedCommand ? "checkmark" : "doc.on.doc")
-                                .font(.caption2).foregroundStyle(copiedCommand ? PhoneTheme.accent : PhoneTheme.muted)
-                                .padding(.horizontal, 6).frame(minHeight: 32).contentShape(Rectangle())
-                        }.buttonStyle(.plain)
+                        }
                         if hasOutput {
-                            Button {
+                            commandCopyButton(copied: copiedOutput, idleTitle: "输出", idleSymbol: "doc.text") {
                                 LocalClipboard.copy(cleanOutput)
                                 copiedOutput = true
                                 Task { try? await Task.sleep(for: .seconds(2)); copiedOutput = false }
-                            } label: {
-                                Label(copiedOutput ? "已复制" : "输出", systemImage: copiedOutput ? "checkmark" : "doc.text")
-                                    .font(.caption2).foregroundStyle(copiedOutput ? PhoneTheme.accent : PhoneTheme.muted)
-                                    .padding(.horizontal, 6).frame(minHeight: 32).contentShape(Rectangle())
-                            }.buttonStyle(.plain)
+                            }
                         }
                     }
-                    .padding(.horizontal, 10).padding(.vertical, 4)
+                    .padding(.leading, 10).padding(.trailing, 4)
+                    .frame(minHeight: 40)
                     .background(PhoneTheme.bubble.opacity(0.6))
 
                     Rectangle().fill(PhoneTheme.line).frame(height: 0.5)
@@ -1112,6 +1107,25 @@ private struct CommandRowView: View {
             do { try await Task.sleep(for: .milliseconds(850)) } catch { return }
             if !Task.isCancelled { runningLongEnough = true }
         }
+    }
+
+    private func commandCopyButton(copied: Bool, idleTitle: String, idleSymbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            ZStack {
+                Label(idleTitle, systemImage: idleSymbol).opacity(0).accessibilityHidden(true)
+                Label("已复制", systemImage: "checkmark").opacity(0).accessibilityHidden(true)
+                Label(copied ? "已复制" : idleTitle, systemImage: copied ? "checkmark" : idleSymbol)
+            }
+            .font(.caption2)
+            .foregroundStyle(copied ? PhoneTheme.accent : PhoneTheme.muted)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .padding(.horizontal, 6)
+            .frame(minWidth: 44, minHeight: 40)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PhonePressStyle())
+        .sensoryFeedback(.success, trigger: copied) { _, now in now }
     }
 }
 private struct StepList: View {
@@ -1362,10 +1376,10 @@ private struct ChangedFilesCard: View {
                 HStack(spacing: 8) {
                     Text("改动了 \(summary.files.count) 个文件").scaledFont(14, weight: .medium).foregroundStyle(PhoneTheme.ink)
                     DiffStatText(add: summary.add, del: summary.del)
-                    Image(systemName: expanded ? "chevron.up" : "chevron.down").scaledFont(10, weight: .semibold).foregroundStyle(PhoneTheme.muted)
+                    Image(systemName: expanded ? "chevron.up" : "chevron.down").scaledFont(10, weight: .semibold).foregroundStyle(PhoneTheme.muted).frame(width: 12)
                     Spacer(minLength: 4)
                 }.padding(.horizontal, 12).frame(minHeight: 44).contentShape(Rectangle())
-            }.buttonStyle(.plain)
+            }.buttonStyle(PhonePressStyle())
             if partial { Text("可能还有没列出的文件").font(.caption).foregroundStyle(PhoneTheme.amber).padding(.horizontal, 12).padding(.bottom, 8) }
             if expanded {
                 Divider().overlay(PhoneTheme.line)

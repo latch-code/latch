@@ -286,8 +286,10 @@ private struct HeldNavigationRoute {
     @Published var hosts: [RegisteredHost] = []
     var forgettingComputers: Set<String> = []
     @Published var selectedHost: RegisteredHost?
+    private(set) var snapshotVersion: UInt64 = 0
     @Published var snapshot = NativeJSON.null {
         didSet {
+            snapshotVersion &+= 1
             shelfCache = nil
             inboxDerivedCache = nil
             boardSnapshotCache = nil

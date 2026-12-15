@@ -975,6 +975,7 @@ struct MarkdownCode: View {
     @State private var copied = false
     @Environment(\.sizeCategory) private var sizeCategory
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scrollStabilizer) private var scrollStabilizer
     private static let fold = 18
     var body: some View {
         let lines = code.isEmpty ? 0 : Self.lineCount(code)
@@ -998,7 +999,7 @@ struct MarkdownCode: View {
                 } label: {
                     Image(systemName: copied ? "checkmark" : "doc.on.doc").font(.footnote).foregroundStyle(copied ? PhoneTheme.accent : PhoneTheme.muted)
                         .frame(width: 44, height: 44).contentShape(Rectangle())
-                }.buttonStyle(.plain).disabled(code.isEmpty).accessibilityLabel(copied ? "已复制" : "复制代码")
+                }.buttonStyle(PhonePressStyle()).disabled(code.isEmpty).accessibilityLabel(copied ? "已复制" : "复制代码")
                     .sensoryFeedback(.success, trigger: copied) { _, now in now }
             }.padding(.leading, 12).padding(.trailing, 2).frame(minHeight: 44)
             ScrollView(.horizontal, showsIndicators: false) {
@@ -1012,12 +1013,15 @@ struct MarkdownCode: View {
                     .frame(maxWidth: .infinity, minHeight: 44)
                     .overlay(alignment: .top) { Rectangle().fill(PhoneTheme.line).frame(height: 1) }
             } else if long {
-                Button { withAnimation(PhoneMotion.moving(.panel, reduce: reduceMotion)) { expanded.toggle() } } label: {
+                Button {
+                    scrollStabilizer?.noteDisclosure(expanding: !expanded)
+                    withAnimation(PhoneMotion.moving(.panel, reduce: reduceMotion)) { expanded.toggle() }
+                } label: {
                     HStack(spacing: 6) {
                         Text(expanded ? "收起代码" : "展开全部 \(lines) 行")
                         Image(systemName: expanded ? "chevron.up" : "chevron.down").scaledFont(10, weight: .semibold, relativeTo: .caption)
                     }.font(.subheadline).foregroundStyle(PhoneTheme.ink2).frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
-                }.buttonStyle(.plain).overlay(alignment: .top) { Rectangle().fill(PhoneTheme.line).frame(height: 1) }
+                }.buttonStyle(PhonePressStyle()).overlay(alignment: .top) { Rectangle().fill(PhoneTheme.line).frame(height: 1) }
                     .accessibilityValue(expanded ? "已展开" : "已收起")
             }
         }

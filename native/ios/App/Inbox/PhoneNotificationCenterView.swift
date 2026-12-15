@@ -123,20 +123,21 @@ struct PhoneNotificationBellButton: View {
         Button {
             ledger.sheetPresented = true
         } label: {
-            ZStack(alignment: .topTrailing) {
-                Image(systemName: count > 0 ? "bell.badge" : "bell")
-                    .symbolRenderingMode(.hierarchical)
-                    .foregroundStyle(urgent ? PhoneTheme.amberIcon : PhoneTheme.ink)
-                if count > 0 {
-                    Text(count > 99 ? "99+" : "\(count)")
-                        .font(.system(size: 10, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 4)
-                        .frame(minWidth: 16, minHeight: 16)
-                        .background(urgent ? PhoneTheme.amber : PhoneTheme.ink, in: Capsule())
-                        .offset(x: 8, y: -6)
+            Image(systemName: "bell")
+                .foregroundStyle(urgent ? PhoneTheme.amberIcon : PhoneTheme.ink)
+                .overlay(alignment: .topTrailing) {
+                    if count > 0 {
+                        Text(count > 99 ? "99+" : "\(count)")
+                            .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 4)
+                            .frame(minWidth: 15, minHeight: 15)
+                            .background(urgent ? PhoneTheme.amber : PhoneTheme.ink, in: Capsule())
+                            .fixedSize()
+                            .offset(x: 7, y: -5)
+                            .allowsHitTesting(false)
+                    }
                 }
-            }
         }
         .accessibilityLabel(count > 0 ? "通知，\(count) 条未读" : "通知")
         .sheet(isPresented: $ledger.sheetPresented) {

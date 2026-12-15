@@ -264,13 +264,23 @@ struct SourceReplySheet: View {
                                     .padding(8).background(PhoneTheme.selectedRow, in: RoundedRectangle(cornerRadius: 10))
                                 if editRevision != reply.revision {
                                     Text("草稿已在其他设备修改，请核对新版本。").foregroundStyle(PhoneTheme.amber)
-                                    Button("载入最新草稿") { edit = reply.text; editRevision = reply.revision }.buttonStyle(PhoneActionStyle(.secondary))
+                                    HStack(spacing: 10) {
+                                        Button("载入最新草稿") { edit = reply.text; editRevision = reply.revision }
+                                            .buttonStyle(PhoneActionStyle(.secondary))
+                                        Button("取消编辑") { edit = nil; editRevision = nil }
+                                            .buttonStyle(PhoneActionStyle(.quiet)).disabled(working)
+                                        Spacer(minLength: 0)
+                                    }
                                 } else {
-                                    Button("保存草稿") { submit(try? reply.write(.save(editing))) }
-                                        .buttonStyle(PhoneActionStyle(.primary))
-                                        .disabled(blocked || !model.canRun || editing.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || editing.utf16.count > 4000)
+                                    HStack(spacing: 10) {
+                                        Button("保存草稿") { submit(try? reply.write(.save(editing))) }
+                                            .buttonStyle(PhoneActionStyle(.primary))
+                                            .disabled(blocked || !model.canRun || editing.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || editing.utf16.count > 4000)
+                                        Button("取消编辑") { edit = nil; editRevision = nil }
+                                            .buttonStyle(PhoneActionStyle(.quiet)).disabled(working)
+                                        Spacer(minLength: 0)
+                                    }
                                 }
-                                Button("取消编辑") { edit = nil; editRevision = nil }.buttonStyle(PhoneActionStyle(.quiet)).disabled(working)
                             } else {
                                 if reply.deliveredMarkdown {
                                     VStack(alignment: .leading, spacing: 4) {
@@ -279,19 +289,55 @@ struct SourceReplySheet: View {
                                     }
                                 } else if !reply.text.isEmpty { field("完整回复正文", reply.text) }
                                 if reply.status.editable {
-                                    if model.canRun {
-                                        Button(reply.status == .available ? "起草回复" : "编辑草稿") { edit = reply.text; editRevision = reply.revision }
-                                            .buttonStyle(PhoneActionStyle(.secondary)).disabled(blocked)
-                                        if reply.status == .available, let words = selectedAnswer {
-                                            Button("用这轮助手答复起草") { edit = words; editRevision = reply.revision }
-                                                .buttonStyle(PhoneActionStyle(.quiet)).disabled(blocked)
-                                        }
-                                    }
                                     if reply.status == .draft {
-                                        Button("批准并发送") { submit(try? reply.write(.approve)) }
-                                            .buttonStyle(PhoneActionStyle(.primary)).disabled(blocked || !model.canApproveElevated)
-                                        if !model.canApproveElevated { Text("这台设备没有高风险审批权限").font(.footnote).foregroundStyle(PhoneTheme.muted) }
-                                        Button("拒绝") { submit(try? reply.write(.reject)) }.buttonStyle(PhoneActionStyle(.secondary)).disabled(blocked)
+                                        ViewThatFits(in: .horizontal) {
+                                            HStack(spacing: 10) {
+                                                Button("批准并发送") { submit(try? reply.write(.approve)) }
+                                                    .buttonStyle(PhoneActionStyle(.primary)).disabled(blocked || !model.canApproveElevated)
+                                                if model.canRun {
+                                                    Button("编辑草稿") { edit = reply.text; editRevision = reply.revision }
+                                                        .buttonStyle(PhoneActionStyle(.secondary)).disabled(blocked)
+                                                }
+                                                Button("拒绝") { submit(try? reply.write(.reject)) }
+                                                    .buttonStyle(PhoneActionStyle(.secondary)).disabled(blocked)
+                                                Spacer(minLength: 0)
+                                            }
+                                            VStack(alignment: .leading, spacing: 8) {
+                                                Button("批准并发送") { submit(try? reply.write(.approve)) }
+                                                    .buttonStyle(PhoneActionStyle(.primary)).disabled(blocked || !model.canApproveElevated)
+                                                HStack(spacing: 10) {
+                                                    if model.canRun {
+                                                        Button("编辑草稿") { edit = reply.text; editRevision = reply.revision }
+                                                            .buttonStyle(PhoneActionStyle(.secondary)).disabled(blocked)
+                                                    }
+                                                    Button("拒绝") { submit(try? reply.write(.reject)) }
+                                                        .buttonStyle(PhoneActionStyle(.secondary)).disabled(blocked)
+                                                }
+                                            }
+                                        }
+                                        if !model.canApproveElevated {
+                                            Text("这台设备没有高风险审批权限").font(.footnote).foregroundStyle(PhoneTheme.muted)
+                                        }
+                                    } else if model.canRun {
+                                        ViewThatFits(in: .horizontal) {
+                                            HStack(spacing: 10) {
+                                                Button("起草回复") { edit = reply.text; editRevision = reply.revision }
+                                                    .buttonStyle(PhoneActionStyle(.secondary)).disabled(blocked)
+                                                if reply.status == .available, let words = selectedAnswer {
+                                                    Button("用这轮助手答复起草") { edit = words; editRevision = reply.revision }
+                                                        .buttonStyle(PhoneActionStyle(.quiet)).disabled(blocked)
+                                                }
+                                                Spacer(minLength: 0)
+                                            }
+                                            VStack(alignment: .leading, spacing: 8) {
+                                                Button("起草回复") { edit = reply.text; editRevision = reply.revision }
+                                                    .buttonStyle(PhoneActionStyle(.secondary)).disabled(blocked)
+                                                if reply.status == .available, let words = selectedAnswer {
+                                                    Button("用这轮助手答复起草") { edit = words; editRevision = reply.revision }
+                                                        .buttonStyle(PhoneActionStyle(.quiet)).disabled(blocked)
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }

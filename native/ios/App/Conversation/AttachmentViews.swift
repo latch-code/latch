@@ -20,7 +20,7 @@ struct SentAttachmentChip: View {
             .background(PhoneTheme.raised, in: Capsule()).overlay(Capsule().stroke(PhoneTheme.line))
             .frame(minHeight: 44).contentShape(Rectangle())
         }
-        .buttonStyle(.plain).disabled(!chip.opens)
+        .buttonStyle(PhonePressStyle()).disabled(!chip.opens)
         .accessibilityLabel(chip.name + "，" + chip.size).accessibilityHint(chip.opens ? "预览" : "这种格式不能在手机预览")
     }
 }
@@ -144,7 +144,7 @@ struct ComposerMenu<Options: View>: View {
             if let key { Section { attachments(key) } }
             options()
         } label: { plus }
-        .buttonStyle(.plain).accessibilityLabel("更多输入选项")
+        .buttonStyle(PhonePressStyle()).accessibilityLabel("更多输入选项")
     }
 
     @ViewBuilder private func attachments(_ key: String) -> some View {
@@ -202,7 +202,7 @@ struct AttachmentRows: View {
                     Text(note).font(.caption).foregroundStyle(PhoneTheme.amber).fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     Button { model.attachTrays[key]?.note = nil } label: { icon("xmark") }
-                        .buttonStyle(.plain).accessibilityLabel("关闭附件提示")
+                        .buttonStyle(PhonePressStyle()).accessibilityLabel("关闭附件提示")
                 }.padding(.horizontal, inset + 4)
             }
         }
@@ -279,7 +279,7 @@ struct AttachmentRows: View {
                 Button { model.removeAttachment(key, id: item.id) } label: { icon("xmark") }
                     .accessibilityLabel("移除附件").accessibilityHint(PhoneConversation.visible(item.name, preservingLayout: false))
             }
-        }.buttonStyle(.plain)
+        }.buttonStyle(PhonePressStyle())
     }
     private func isUploading(_ item: PhoneAttachDraft) -> Bool { if case .uploading = item.status { true } else { false } }
     private func icon(_ name: String) -> some View {

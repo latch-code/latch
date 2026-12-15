@@ -251,19 +251,21 @@ struct InboxView: View {
                 ToolbarItem(placement: .topBarTrailing) { UsageToolbarButton() }
             }
             ToolbarItem(placement: .topBarTrailing) { PhoneNotificationBellButton() }
-            ToolbarItem(placement: .topBarTrailing) {
-                if !model.workItemsShown {
-                    // Offline it still answers a tap, with why, rather than going grey without a word.
-                    let offlineWords = "\(model.currentComputerName) 不在线，连上后才能新建会话"
-                    Button("新会话", systemImage: "square.and.pencil") {
-                        if model.connected { model.openNewSession() } else { model.inform(offlineWords) }
-                    }.labelStyle(.iconOnly).opacity(model.connected ? 1 : 0.4)
-                        .accessibilityHint(model.connected ? "" : offlineWords)
-                        .keyboardShortcut("n", modifiers: .command)
-                } else if model.offersWorkCreation {
-                    Button("新建待办", systemImage: "plus") {
-                        Task { creatingWorkItem = await model.prepareWorkCreation() }
-                    }.labelStyle(.iconOnly).disabled(model.busy || model.verifying || !model.pending.isEmpty)
+            if !model.workItemsShown || model.offersWorkCreation {
+                ToolbarItem(placement: .topBarTrailing) {
+                    if !model.workItemsShown {
+                        // Offline it still answers a tap, with why, rather than going grey without a word.
+                        let offlineWords = "\(model.currentComputerName) 不在线，连上后才能新建会话"
+                        Button("新会话", systemImage: "square.and.pencil") {
+                            if model.connected { model.openNewSession() } else { model.inform(offlineWords) }
+                        }.labelStyle(.iconOnly).opacity(model.connected ? 1 : 0.4)
+                            .accessibilityHint(model.connected ? "" : offlineWords)
+                            .keyboardShortcut("n", modifiers: .command)
+                    } else if model.offersWorkCreation {
+                        Button("新建待办", systemImage: "plus") {
+                            Task { creatingWorkItem = await model.prepareWorkCreation() }
+                        }.labelStyle(.iconOnly).disabled(model.busy || model.verifying || !model.pending.isEmpty)
+                    }
                 }
             }
         }
@@ -476,7 +478,9 @@ struct InboxView: View {
                     } label: {
                         HStack(spacing: 4) {
                             Text(row.memberCount, format: .number).monospacedDigit()
-                            Image(systemName: collapsed ? "chevron.forward" : "chevron.down").imageScale(.small)
+                            Image(systemName: collapsed ? "chevron.forward" : "chevron.down")
+                                .imageScale(.small)
+                                .frame(width: 12)
                         }.font(.caption.weight(.medium)).foregroundStyle(PhoneTheme.ink2)
                             .padding(.horizontal, 8)
                             .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
@@ -939,10 +943,13 @@ private struct RowTrailing: View {
         case .running, .stopping, .silent:
             // The ring sits on the clock's line, so the row keeps the height of a row at rest.
             TimelineView(.periodic(from: .now, by: 1)) { _ in
+                let clock = PhoneSessions.runningClock(task["live"], hostNow: model.hostNow())
                 HStack(alignment: .firstTextBaseline, spacing: 5) {
                     ProgressView().controlSize(.mini).tint(PhoneTheme.accent)
                         .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }
-                    Text(PhoneSessions.runningClock(task["live"], hostNow: model.hostNow()) ?? "").font(PhoneTheme.caption.monospacedDigit()).foregroundStyle(PhoneTheme.ink2)
+                    if let clock, !clock.isEmpty {
+                        Text(clock).font(PhoneTheme.caption.monospacedDigit()).foregroundStyle(PhoneTheme.ink2).fixedSize()
+                    }
                 }
             }
         case .frozen:
@@ -1040,64 +1047,100 @@ struct PendingWritesBar: View {
                 .task { try? await Task.sleep(for: .seconds(6)); self.checked = nil }
         }
         ForEach(model.writesAwaitingConfirmation, id: \.requestId) { pending in
-            let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 6))
-            layout {
-                Label(PhoneWorkChange(pending)?.pendingWords ?? PhoneReview.pendingWords(pending) ?? PhoneDelivery.pendingWords(pending) ?? PhoneFileEdit.pendingWords(pending) ?? PhoneHandoffs.pendingWords(pending) ?? PhoneAgentWrites.words(pending, proposals: model.proposals.all.flatMap { $0 }), systemImage: "clock").font(.caption).foregroundStyle(PhoneTheme.amber)
-                if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
-                if PhoneWorkChange(pending) != nil {
-                    Button("放弃重试") { abandoningWork = pending }.buttonStyle(PhoneActionStyle(.quiet)).disabled(model.busy)
-                } else if PhoneHistory.isImport(pending) {
-                    Button("核对并放下") { Task { checked = await model.checkImportFromList(pending) ?? "没能核对，稍后再试" } }
-                        .buttonStyle(PhoneActionStyle(.quiet)).disabled(model.busy || !model.connected)
-                } else if PhoneAgentWrites.handles(pending) && !PhoneHelperCreate.isCreation(pending) {
-                    Button("核对并放下") { Task { checked = await model.checkAgentWrite(pending) ?? "没能核对，稍后再试" } }
-                        .buttonStyle(PhoneActionStyle(.quiet)).disabled(model.busy || !model.connected)
-                } else if PhoneDelivery.isStage(pending) || PhoneFileEdit.pendingSave(pending) != nil {
-                    Button("核对并放下") { Task { checked = await model.checkAndDrop(pending) ?? "没能核对，稍后再试" } }
-                        .buttonStyle(PhoneActionStyle(.quiet)).disabled(model.busy || !model.connected)
-                }
-                let retryLabel: String = switch PhoneWorkChange(pending) {
-                case .creation: "核对保存结果"
-                case .post(_, _, .some): "核对投递"
-                default: "重试这次提交"
-                }
-                if pending.teamRound == nil {
-                    Button(retryLabel) {
-                        Task {
-                            // A new topic's start opens its topic in 我的 Agent, where the conversation with that Agent is.
-                            if let owner = PhonePending.topicOwner(pending) {
-                                if await model.finishTopic(pending) { model.tab = .agents; model.agentPath = [owner] }
-                            } else { await model.retryPending(pending) }
+            Group {
+                if typeSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: 4) {
+                        pendingLabel(pending)
+                        pendingActions(pending)
+                    }
+                } else {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 6) {
+                            pendingLabel(pending)
+                            Spacer(minLength: 6)
+                            pendingActions(pending)
                         }
-                    }.buttonStyle(PhoneActionStyle(.quiet)).disabled(model.busy || !model.connected)
-                }
-                if pending.teamRound != nil || PhoneQueueControl(pending) != nil || PhoneTeamControl(pending) != nil { AbandonSessionWrite(pending: pending) }
-                if PhonePending.prompt(pending) != nil, case let .session(id) = PhonePending.kind(pending) {
-                    Button("放弃这次提交") {
-                        Task {
-                            switch await model.abandonPrompt(pending) {
-                            case .delivered: checked = "已送达"
-                            case let .text(back, twin):
-                                model.addToDraft(back, session: id)
-                                if twin { checked = PhoneAbandoned.queuedTwinWords }
-                            case nil: break
+                        VStack(alignment: .leading, spacing: 4) {
+                            pendingLabel(pending)
+                            HStack(spacing: 6) {
+                                pendingActions(pending)
+                                Spacer(minLength: 0)
                             }
                         }
-                    }.buttonStyle(PhoneActionStyle(.quiet)).disabled(model.busy)
-                    InfoHint(text: PromptComposer.abandonHint)
+                    }
                 }
-            }.padding(.horizontal, 16).padding(.vertical, 6)
+            }
+            .padding(.horizontal, 16).padding(.vertical, 6)
         }
         .confirmationDialog("放弃重试这次待办操作？", isPresented: Binding(get: { abandoningWork != nil }, set: { if !$0 { abandoningWork = nil } }), presenting: abandoningWork) { request in
             Button("放弃重试", role: .destructive) { Task { await model.abandonWorkChange(request) } }
             Button("取消", role: .cancel) {}
         } message: { _ in Text("电脑可能已经处理。放弃重试不会撤回已经完成的操作。") }
     }
+
+    private func pendingLabel(_ pending: NativePendingWrite) -> some View {
+        Label(
+            PhoneWorkChange(pending)?.pendingWords
+                ?? PhoneReview.pendingWords(pending)
+                ?? PhoneDelivery.pendingWords(pending)
+                ?? PhoneFileEdit.pendingWords(pending)
+                ?? PhoneHandoffs.pendingWords(pending)
+                ?? PhoneAgentWrites.words(pending, proposals: model.proposals.all.flatMap { $0 }),
+            systemImage: "clock"
+        )
+        .font(.caption).foregroundStyle(PhoneTheme.amber)
+    }
+
+    @ViewBuilder private func pendingActions(_ pending: NativePendingWrite) -> some View {
+        if PhoneWorkChange(pending) != nil {
+            Button("放弃重试") { abandoningWork = pending }.buttonStyle(PhoneActionStyle(.quiet)).disabled(model.busy)
+        } else if PhoneHistory.isImport(pending) {
+            Button("核对并放下") { Task { checked = await model.checkImportFromList(pending) ?? "没能核对，稍后再试" } }
+                .buttonStyle(PhoneActionStyle(.quiet)).disabled(model.busy || !model.connected)
+        } else if PhoneAgentWrites.handles(pending) && !PhoneHelperCreate.isCreation(pending) {
+            Button("核对并放下") { Task { checked = await model.checkAgentWrite(pending) ?? "没能核对，稍后再试" } }
+                .buttonStyle(PhoneActionStyle(.quiet)).disabled(model.busy || !model.connected)
+        } else if PhoneDelivery.isStage(pending) || PhoneFileEdit.pendingSave(pending) != nil {
+            Button("核对并放下") { Task { checked = await model.checkAndDrop(pending) ?? "没能核对，稍后再试" } }
+                .buttonStyle(PhoneActionStyle(.quiet)).disabled(model.busy || !model.connected)
+        }
+        let retryLabel: String = switch PhoneWorkChange(pending) {
+        case .creation: "核对保存结果"
+        case .post(_, _, .some): "核对投递"
+        default: "重试这次提交"
+        }
+        if pending.teamRound == nil {
+            Button(retryLabel) {
+                Task {
+                    // A new topic's start opens its topic in 我的 Agent, where the conversation with that Agent is.
+                    if let owner = PhonePending.topicOwner(pending) {
+                        if await model.finishTopic(pending) { model.tab = .agents; model.agentPath = [owner] }
+                    } else { await model.retryPending(pending) }
+                }
+            }.buttonStyle(PhoneActionStyle(.quiet)).disabled(model.busy || !model.connected)
+        }
+        if pending.teamRound != nil || PhoneQueueControl(pending) != nil || PhoneTeamControl(pending) != nil { AbandonSessionWrite(pending: pending) }
+        if PhonePending.prompt(pending) != nil, case let .session(id) = PhonePending.kind(pending) {
+            Button("放弃这次提交") {
+                Task {
+                    switch await model.abandonPrompt(pending) {
+                    case .delivered: checked = "已送达"
+                    case let .text(back, twin):
+                        model.addToDraft(back, session: id)
+                        if twin { checked = PhoneAbandoned.queuedTwinWords }
+                    case nil: break
+                    }
+                }
+            }.buttonStyle(PhoneActionStyle(.quiet)).disabled(model.busy)
+            InfoHint(text: PromptComposer.abandonHint)
+        }
+    }
 }
 
 /** The computer menu: each computer's name, state and what waits there; choosing one switches to it. */
 private struct ComputerMenu: View {
     @EnvironmentObject private var model: PhoneModel
+    @Environment(\.horizontalSizeClass) private var width
     var body: some View {
         let rows = model.computerRows
         Menu {
@@ -1110,9 +1153,9 @@ private struct ComputerMenu: View {
             }
         } label: {
             HStack(spacing: 4) {
-                // Capped so the dot and chevron stay and the trailing actions keep their room.
+                // Capped without greedily expanding short names, leaving room for all three trailing Liquid Glass bar actions.
                 Text(model.selectedHost.map(model.computerName) ?? "选择 Mac").lineLimit(1).truncationMode(.middle)
-                    .frame(maxWidth: 190, alignment: .leading)
+                    .cappedWidth(width == .compact ? 124 : 220)
                 // Something waits on another computer that answers now: an amber dot, no number, as the tab bar's.
                 if rows.contains(where: { !$0.selected && $0.state == .online && $0.waiting > 0 }) {
                     Circle().fill(PhoneTheme.amberIcon).frame(width: 6, height: 6).accessibilityLabel("其他电脑有等你处理")

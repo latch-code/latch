@@ -54,6 +54,8 @@ struct NewSessionConversationView: View {
     @State private var askedDraftCatalogue: Set<String> = []
     @State private var declinedDraftCatalogue: Set<String> = []
     @State private var askedThinkingModels: Set<String> = []
+    @State private var draftCommandsMemo = DraftCommandsKeyMemo()
+    @State private var slashSpaceBox = NewSessionSlashSpaceBox()
 
     private let draftKey = PhoneModel.newSessionTray
     private let attachKey = PhoneModel.newSessionTray
@@ -123,20 +125,28 @@ struct NewSessionConversationView: View {
     }
     private var slashRead: SlashReadKey { SlashReadKey(model: model, enabled: focused && slashContext.bodyOpen, retry: slash.retry) }
     private var draftCommandsKey: String {
-        guard bodyOpen, choice.harnessId != nil,
-              harness["status"].string == "ready", harness["commandCatalogue"] != .null else { return "" }
-        let fields = PhoneStart.commandCatalogueFields(catalog, choice: choice)
-        let project = choice.workspaceId ?? "default"
-        let snapshot = model.snapshot
-        let reports = snapshot["tasks"].array.compactMap { task -> String? in
-            guard task["harnessId"].string == choice.harnessId, (task["workspaceId"].string ?? "default") == project,
-                  let id = task["id"].string else { return nil }
-            return "\(id)|\(task["commandsVersion"].string ?? "")"
-        }.sorted()
-        let inputs: NativeJSON = .array([.object(fields), harness["commandCatalogue"], snapshot["device"]["dataScope"],
-            snapshot["device"]["scopes"], .array(reports.map(NativeJSON.string))])
-        let encoded = (try? inputs.encoded()).flatMap { String(data: $0, encoding: .utf8) } ?? ""
-        return "\(draftCatalogueScope)\(encoded)"
+        draftCommandsMemo.resolve(
+            snapshotVersion: model.snapshotVersion,
+            generation: model.generation,
+            epoch: model.privateSnapshot.epoch,
+            bodyOpen: bodyOpen,
+            choice: choice
+        ) {
+            guard bodyOpen, choice.harnessId != nil,
+                  harness["status"].string == "ready", harness["commandCatalogue"] != .null else { return "" }
+            let fields = PhoneStart.commandCatalogueFields(catalog, choice: choice)
+            let project = choice.workspaceId ?? "default"
+            let snapshot = model.snapshot
+            let reports = snapshot["tasks"].array.compactMap { task -> String? in
+                guard task["harnessId"].string == choice.harnessId, (task["workspaceId"].string ?? "default") == project,
+                      let id = task["id"].string else { return nil }
+                return "\(id)|\(task["commandsVersion"].string ?? "")"
+            }.sorted()
+            let inputs: NativeJSON = .array([.object(fields), harness["commandCatalogue"], snapshot["device"]["dataScope"],
+                snapshot["device"]["scopes"], .array(reports.map(NativeJSON.string))])
+            let encoded = (try? inputs.encoded()).flatMap { String(data: $0, encoding: .utf8) } ?? ""
+            return "\(draftCatalogueScope)\(encoded)"
+        }
     }
     private var draftCatalogueScope: String {
         "\(model.generation)|\(model.privateSnapshot.epoch)|\(choice.harnessId ?? "")|"
@@ -256,14 +266,23 @@ struct NewSessionConversationView: View {
                 choice.model = PhoneStart.newSessionModel(catalog, harnessId: choice.harnessId, workspaceId: new)
             }
         }
-        .onChange(of: prompt) { _, value in slash.changed(value); holdTyped(value) }
+        .onChange(of: focused) { _, now in
+            if now, abs(slashSpaceBox.latest - slashSpace) >= 2 { slashSpace = slashSpaceBox.latest }
+        }
+        .onChange(of: prompt) { _, value in
+            if (value.hasPrefix("/") || value.contains("@")), abs(slashSpaceBox.latest - slashSpace) >= 2 {
+                slashSpace = slashSpaceBox.latest
+            }
+            slash.changed(value)
+            holdTyped(value)
+        }
         // A start that did not go gives its text back to the field; it is held again from there.
         .onChange(of: starting) { _, now in if !now { holdTyped(prompt) } }
         .onChange(of: model.contentGeneration) { _, _ in dictation.cancel() }
         .onChange(of: model.privateSnapshot.epoch) { _, _ in
             dictation.cancel()
             pasteID = nil
-            slash.clear(); draftCommandResult = nil; readingDraftCatalogue = nil
+            draftCommandsMemo.clear(); slash.clear(); draftCommandResult = nil; readingDraftCatalogue = nil
             askedDraftCatalogue = []; declinedDraftCatalogue = []; askedThinkingModels = []
             if !model.hasContentWindow || model.generation != openedHost {
                 modelPicker = false
@@ -559,7 +578,7 @@ struct NewSessionConversationView: View {
                 }
                 .font(.caption).foregroundStyle(PhoneTheme.muted).lineLimit(1)
             }
-            .frame(maxWidth: width == .compact ? 220 : 420, alignment: width == .compact ? .center : .leading)
+            .cappedWidth(width == .compact ? 210 : 420)
         }
         .disabled(starting)
         .accessibilityLabel("新会话，\(projectName)")
@@ -612,6 +631,7 @@ struct NewSessionConversationView: View {
                             .frame(minHeight: 44)
                             .contentShape(Rectangle())
                         }
+                        .buttonStyle(PhonePressStyle())
                         .accessibilityLabel("项目 · " + projectName)
                         .accessibilityHint("选择这个会话使用的项目")
 
@@ -676,35 +696,49 @@ struct NewSessionConversationView: View {
 
     @ViewBuilder private var pendingWritesSection: some View {
         ForEach(model.writesAwaitingConfirmation, id: \.requestId) { pending in
-            HStack(spacing: 8) {
-                Label(PhonePending.words(pending), systemImage: "clock")
-                    .font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber)
-                Spacer(minLength: 4)
-                if pending.teamRound == nil {
-                    Button("重试这次提交") {
-                        Task {
-                            if PhoneHistory.isImport(pending) { await model.retryPending(pending) }
-                            else { _ = await model.submit(pending) }
-                        }
-                    }
-                    .buttonStyle(PhoneActionStyle(.quiet))
-                    .disabled(model.busy || !model.connected)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    Label(PhonePending.words(pending), systemImage: "clock")
+                        .font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber)
+                    Spacer(minLength: 8)
+                    pendingWriteActions(pending)
                 }
-                if PhonePending.prompt(pending) != nil, PhonePending.kind(pending) == .start {
-                    Button("放弃这次提交") {
-                        Task {
-                            if case let .text(back, _) = await model.abandonPrompt(pending) {
-                                delivered = false
-                                prompt = PhonePending.joined(prompt, back)
-                            }
-                        }
+                VStack(alignment: .leading, spacing: 6) {
+                    Label(PhonePending.words(pending), systemImage: "clock")
+                        .font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber)
+                    HStack(spacing: 8) {
+                        pendingWriteActions(pending)
+                        Spacer(minLength: 0)
                     }
-                    .buttonStyle(PhoneActionStyle(.quiet)).disabled(model.busy)
-                    InfoHint(text: PromptComposer.abandonStartHint)
                 }
             }
             .padding(12)
             .background(PhoneTheme.bubble, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+    }
+
+    @ViewBuilder private func pendingWriteActions(_ pending: NativePendingWrite) -> some View {
+        if pending.teamRound == nil {
+            Button("重试这次提交") {
+                Task {
+                    if PhoneHistory.isImport(pending) { await model.retryPending(pending) }
+                    else { _ = await model.submit(pending) }
+                }
+            }
+            .buttonStyle(PhoneActionStyle(.quiet))
+            .disabled(model.busy || !model.connected)
+        }
+        if PhonePending.prompt(pending) != nil, PhonePending.kind(pending) == .start {
+            Button("放弃这次提交") {
+                Task {
+                    if case let .text(back, _) = await model.abandonPrompt(pending) {
+                        delivered = false
+                        prompt = PhonePending.joined(prompt, back)
+                    }
+                }
+            }
+            .buttonStyle(PhoneActionStyle(.quiet)).disabled(model.busy)
+            InfoHint(text: PromptComposer.abandonStartHint)
         }
     }
 
@@ -774,7 +808,10 @@ struct NewSessionConversationView: View {
             .background(GeometryReader { proxy in
                 Color.clear.onChange(of: proxy.frame(in: .global).minY, initial: true) { _, value in
                     let next = max(0, (value - proxy.safeAreaInsets.top - 12).rounded())
-                    if abs(next - slashSpace) >= 2 { slashSpace = next }
+                    slashSpaceBox.latest = next
+                    let popupRelevant = (next < 44) != (slashSpace < 44)
+                        || (focused && (prompt.hasPrefix("/") || prompt.contains("@")))
+                    if popupRelevant, abs(next - slashSpace) >= 2 { slashSpace = next }
                 }
             })
 
@@ -855,6 +892,7 @@ struct NewSessionConversationView: View {
                 }
             }
         }
+        .buttonStyle(PhonePressStyle())
         .accessibilityLabel("Harness · " + engineName)
         .accessibilityIdentifier("new-session.chip.harness")
     }
@@ -874,7 +912,7 @@ struct NewSessionConversationView: View {
                     }
                 }
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PhonePressStyle())
             .accessibilityLabel("模型 · " + modelDisplayName)
             .accessibilityIdentifier("new-session.chip.model")
         } else {
@@ -909,6 +947,7 @@ struct NewSessionConversationView: View {
                     }
                 }
             }
+            .buttonStyle(PhonePressStyle())
             .accessibilityLabel("思考 · " + name)
             .accessibilityIdentifier("new-session.chip.thinking")
         } else if !ownThinkingOptions.isEmpty {
@@ -936,6 +975,7 @@ struct NewSessionConversationView: View {
                     }
                 }
             }
+            .buttonStyle(PhonePressStyle())
             .accessibilityLabel("思考 · " + chipLabel)
             .accessibilityIdentifier("new-session.chip.thinking")
         } else if let id = choice.harnessId, let value = unreadThinkingValue {
@@ -960,7 +1000,7 @@ struct NewSessionConversationView: View {
                     }
                 }
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PhonePressStyle())
             .disabled(harness["catalogueRead"]["running"].bool)
             .accessibilityIdentifier("new-session.chip.thinking")
         }
@@ -981,6 +1021,7 @@ struct NewSessionConversationView: View {
             } label: {
                 chip(amber: view.amber) { face }
             }
+            .buttonStyle(PhonePressStyle())
             .accessibilityLabel("权限 · " + view.label)
             .accessibilityIdentifier("new-session.chip.permission")
         } else {
@@ -1001,6 +1042,7 @@ struct NewSessionConversationView: View {
                 }
             }
         }
+        .buttonStyle(PhonePressStyle())
         .accessibilityLabel("项目 · " + projectName)
         .accessibilityIdentifier("new-session.chip.project")
     }
@@ -1028,7 +1070,7 @@ struct NewSessionConversationView: View {
         let fg: Color = amber ? PhoneTheme.amber : muted ? PhoneTheme.muted : active ? PhoneTheme.ink : PhoneTheme.ink2
         let border: Color = amber ? PhoneTheme.amber.opacity(0.4) : active ? PhoneTheme.lineStrong : PhoneTheme.line
         return content()
-            .font(.subheadline.weight(active ? .medium : .regular))
+            .font(.subheadline.weight(.medium))
             .foregroundStyle(fg)
             .lineLimit(1)
             .padding(.horizontal, 10)
@@ -1242,4 +1284,43 @@ struct NewSessionConversationView: View {
         guard slash.complete(menu, option: option, text: $prompt, enabled: slashContext.bodyOpen && slashContext.canRun && !slashContext.pending) else { return }
         if key == "\r", option.kind == .action { start() }
     }
+}
+
+/** Caches `draftCommandsKey` on snapshot version and selected start options so keystrokes in `prompt` never scan tasks or serialize JSON. */
+final class DraftCommandsKeyMemo {
+    private struct Key: Equatable {
+        let snapshotVersion: UInt64
+        let generation: UUID
+        let epoch: UUID?
+        let bodyOpen: Bool
+        let choice: PhoneStartChoice
+    }
+    private var key: Key?
+    private var value = ""
+
+    func resolve(
+        snapshotVersion: UInt64,
+        generation: UUID,
+        epoch: UUID?,
+        bodyOpen: Bool,
+        choice: PhoneStartChoice,
+        compute: () -> String
+    ) -> String {
+        let nextKey = Key(snapshotVersion: snapshotVersion, generation: generation, epoch: epoch, bodyOpen: bodyOpen, choice: choice)
+        if key == nextKey { return value }
+        let resolved = compute()
+        key = nextKey
+        value = resolved
+        return resolved
+    }
+
+    func clear() {
+        key = nil
+        value = ""
+    }
+}
+
+/** Tracks keyboard-adjusted popup clearance without mutating `@State` while no `/` or `@` menu is open. */
+final class NewSessionSlashSpaceBox {
+    var latest: CGFloat = 198
 }

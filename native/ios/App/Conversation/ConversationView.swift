@@ -468,86 +468,94 @@ struct ConversationView: View {
     }
 
     @ViewBuilder private var dock: some View {
+        let rebuiltInto = PhoneHistory.rebuiltFrom(model.snapshot["tasks"].array, taskId: id)
+        let running = ["running", "waiting-approval"].contains(summary["status"].string ?? "")
         VStack(spacing: 8) {
-            ControlPendingBar()
-            if let progress = model.previewProgress {
-                HStack(spacing: 12) {
-                    if progress.total > 0 { ProgressView(value: Double(progress.completed), total: Double(progress.total)).frame(width: 72).tint(PhoneTheme.muted) }
-                    else { ProgressView().controlSize(.small) }
-                    Text(progress.total > 0 ? "读取文件 · " + ByteCountFormatter.string(fromByteCount: Int64(progress.completed), countStyle: .file) + " / " + ByteCountFormatter.string(fromByteCount: Int64(progress.total), countStyle: .file) : "正在打开文件…").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
-                    Spacer()
-                    Button("取消预览") { cancelFile() }.buttonStyle(PhoneActionStyle(.quiet))
-                }.padding(.horizontal, 16)
-            }
-            if hasContent {
-                if let side, side.session == id {
-                    let anchored = side.rows.filter {
-                        $0["anchor"]["kind"].string != "session" || $0["anchor"]["messageId"].string != nil
-                    }
-                    if !anchored.isEmpty {
-                        BoundedScroll(limit: 184) {
-                            DisclosureGroup("提问记录") { CodeSideQuestionTurns(rows: anchored, session: id) }.font(PhoneTheme.caption)
-                        }.padding(.horizontal, 16)
-                    }
+            VStack(spacing: 8) {
+                ControlPendingBar()
+                if let progress = model.previewProgress {
+                    HStack(spacing: 12) {
+                        if progress.total > 0 { ProgressView(value: Double(progress.completed), total: Double(progress.total)).frame(width: 72).tint(PhoneTheme.muted) }
+                        else { ProgressView().controlSize(.small) }
+                        Text(progress.total > 0 ? "读取文件 · " + ByteCountFormatter.string(fromByteCount: Int64(progress.completed), countStyle: .file) + " / " + ByteCountFormatter.string(fromByteCount: Int64(progress.total), countStyle: .file) : "正在打开文件…")
+                            .font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).lineLimit(1)
+                        Spacer(minLength: 8)
+                        Button("取消预览") { cancelFile() }.buttonStyle(PhoneActionStyle(.quiet))
+                    }.padding(.horizontal, 16)
                 }
-                if let focus = model.decisionFocus, focus.target.session == id {
-                    if model.revalidatingDetail {
-                        PhoneInlineLoadingRow(title: "正在同步提醒")
-                    } else if !model.connected || model.detailCached || !model.hasContentWindow {
-                        Text("连接并验证电脑后才能处理这条提醒。").font(PhoneTheme.caption)
-                    } else if let record = focus.target.record(in: model.detail) {
-                        if focus.target.approval {
-                            // The answer chosen on the notification is marked, never sent: the request is read here first.
-                            ApprovalDrawer(approval: record, total: 1, noteHarness: noteHarness, emphasis: ApprovalEmphasis(focus.intent))
-                                .id(focus.target.id).transition(.identity)
-                        } else {
-                            QuestionDrawer(question: record, sessionId: id, total: 1, asker: engine).id(focus.target.id)
+                if hasContent {
+                    if let side, side.session == id {
+                        let anchored = side.rows.filter {
+                            $0["anchor"]["kind"].string != "session" || $0["anchor"]["messageId"].string != nil
                         }
-                    } else {
-                        Text("这条审批或提问已经处理。").font(PhoneTheme.caption)
+                        if !anchored.isEmpty {
+                            BoundedScroll(limit: 184) {
+                                DisclosureGroup("提问记录") { CodeSideQuestionTurns(rows: anchored, session: id) }.font(PhoneTheme.caption)
+                            }.padding(.horizontal, 16)
+                        }
                     }
-                    Button("查看会话中的其他事项") { model.decisionFocus = nil }.buttonStyle(PhoneActionStyle(.quiet))
-                } else if PhoneSessions.presentsApprovalFirst(summary, detail: model.detail), let approval = model.detail["approvals"].array.first {
-                    // A security surface appears and leaves where it stands: no slide, no fade (DESIGN.md).
-                    ApprovalDrawer(approval: approval, total: model.detail["approvals"].array.count, noteHarness: noteHarness).transition(.identity)
-                } else if let question = model.detail["questions"].array.first {
-                    QuestionDrawer(question: question, sessionId: id, total: model.detail["questions"].array.count, asker: engine)
-                        .transition(PhoneMotion.rise(reduce: reduceMotion))
-                }
-                if model.hasContentWindow, !model.detail["queue"].array.isEmpty {
-                    QueueChips(items: model.detail["queue"].array, sessionId: id, canSend: inputReason == nil && !model.lostSessions.contains(id)
-                        && PhoneHistory.rebuiltFrom(model.snapshot["tasks"].array, taskId: id) == nil)
-                        .transition(PhoneMotion.rise(reduce: reduceMotion))
-                }
-                if frame != nil {
-                    let delegated = model.delegatedAttention(sourceId: id)
-                    if delegated.count == 1, let task = delegated.first {
-                        DelegatedTaskRow(task: task, sourceId: id).padding(.horizontal, 16)
-                    } else if !delegated.isEmpty {
-                        BoundedScroll(limit: 144) {
-                            VStack(spacing: 4) {
-                                ForEach(delegated) { DelegatedTaskRow(task: $0, sourceId: id) }
+                    if let focus = model.decisionFocus, focus.target.session == id {
+                        if model.revalidatingDetail {
+                            PhoneInlineLoadingRow(title: "正在同步提醒")
+                        } else if !model.connected || model.detailCached || !model.hasContentWindow {
+                            Text("连接并验证电脑后才能处理这条提醒。").font(PhoneTheme.caption)
+                        } else if let record = focus.target.record(in: model.detail) {
+                            if focus.target.approval {
+                                // The answer chosen on the notification is marked, never sent: the request is read here first.
+                                ApprovalDrawer(approval: record, total: 1, noteHarness: noteHarness, emphasis: ApprovalEmphasis(focus.intent))
+                                    .id(focus.target.id).transition(.identity)
+                            } else {
+                                QuestionDrawer(question: record, sessionId: id, total: 1, asker: engine).id(focus.target.id)
                             }
-                        }.padding(.horizontal, 16)
+                        } else {
+                            Text("这条审批或提问已经处理。").font(PhoneTheme.caption)
+                        }
+                        Button("查看会话中的其他事项") { model.decisionFocus = nil }.buttonStyle(PhoneActionStyle(.quiet))
+                    } else if PhoneSessions.presentsApprovalFirst(summary, detail: model.detail), let approval = model.detail["approvals"].array.first {
+                        // A security surface appears and leaves where it stands: no slide, no fade (DESIGN.md).
+                        ApprovalDrawer(approval: approval, total: model.detail["approvals"].array.count, noteHarness: noteHarness).transition(.identity)
+                    } else if let question = model.detail["questions"].array.first {
+                        QuestionDrawer(question: question, sessionId: id, total: model.detail["questions"].array.count, asker: engine)
+                            .transition(PhoneMotion.rise(reduce: reduceMotion))
                     }
+                    if model.hasContentWindow, !model.detail["queue"].array.isEmpty {
+                        QueueChips(items: model.detail["queue"].array, sessionId: id, canSend: inputReason == nil && !model.lostSessions.contains(id)
+                            && rebuiltInto == nil)
+                            .transition(PhoneMotion.rise(reduce: reduceMotion))
+                    }
+                    if frame != nil {
+                        let delegated = model.delegatedAttention(sourceId: id)
+                        if delegated.count == 1, let task = delegated.first {
+                            DelegatedTaskRow(task: task, sourceId: id).padding(.horizontal, 16)
+                        } else if !delegated.isEmpty {
+                            BoundedScroll(limit: 144) {
+                                VStack(spacing: 4) {
+                                    ForEach(delegated) { DelegatedTaskRow(task: $0, sourceId: id) }
+                                }
+                            }.padding(.horizontal, 16)
+                        }
+                    }
+                    ClearingDrawer(sessionId: id, engine: engine)
+                    if let handoff = PhoneHandoffs.returnable(model.openHandoffs, sessionId: id, status: summary["status"].string) { HandBackDrawer(handoff: handoff) }
                 }
-                ClearingDrawer(sessionId: id, engine: engine)
-                if let handoff = PhoneHandoffs.returnable(model.openHandoffs, sessionId: id, status: summary["status"].string) { HandBackDrawer(handoff: handoff) }
+                if let rebuiltInto, let target = rebuiltInto["id"].string {
+                    HStack(spacing: 8) {
+                        Image(systemName: "clock.arrow.circlepath").font(.footnote).foregroundStyle(PhoneTheme.muted)
+                        Text("已按文字重建为新会话")
+                            .font(PhoneTheme.caption).foregroundStyle(PhoneTheme.ink2)
+                            .lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                        Spacer(minLength: 4)
+                        Button("打开「\(rebuiltInto["title"].string ?? "未命名会话")」") { Task { await model.openSession(target) } }
+                            .lineLimit(1).truncationMode(.middle).buttonStyle(PhoneActionStyle(.secondary))
+                    }.padding(.horizontal, 16).transition(PhoneMotion.rise(reduce: reduceMotion))
+                } else if hasContent, PhoneHistory.seedWaiting(model.detail["summary"], messages: model.detail["messages"].array) {
+                    Label(PhoneHistory.seedWords(service: model.seedService(model.detail["summary"])), systemImage: "clock.arrow.circlepath")
+                        .font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16)
+                }
             }
-            let rebuiltInto = PhoneHistory.rebuiltFrom(model.snapshot["tasks"].array, taskId: id)
-            let running = ["running", "waiting-approval"].contains(summary["status"].string ?? "")
-            if let rebuiltInto, let target = rebuiltInto["id"].string {
-                HStack(spacing: 8) {
-                    Image(systemName: "clock.arrow.circlepath").font(.footnote).foregroundStyle(PhoneTheme.muted)
-                    Text("已按文字重建为新会话").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.ink2)
-                    Spacer(minLength: 4)
-                    Button("打开「\(rebuiltInto["title"].string ?? "未命名会话")」") { Task { await model.openSession(target) } }
-                        .lineLimit(1).buttonStyle(PhoneActionStyle(.secondary))
-                }.padding(.horizontal, 16).transition(PhoneMotion.rise(reduce: reduceMotion))
-            } else if hasContent, PhoneHistory.seedWaiting(model.detail["summary"], messages: model.detail["messages"].array) {
-                Label(PhoneHistory.seedWords(service: model.seedService(model.detail["summary"])), systemImage: "clock.arrow.circlepath")
-                    .font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16)
-            }
+            // Only what the Host put above the composer moves, and only while no approval card is up: the composer itself stays anchored without sliding.
+            .animation(dockMotion.approval ? nil : PhoneMotion.fading(.sheet, reduce: reduceMotion), value: dockMotion)
+
             if rebuiltInto == nil, model.lostSessions.contains(id), !running {
                 // The Harness lost its own session: input stops here, as the web's stop row says.
                 HStack(spacing: 8) {
@@ -578,8 +586,6 @@ struct ConversationView: View {
                     openChanges: openChanges, focusRequest: composerFocusRequest)
             }
         }
-        // Only what the Host put there moves, and only while no approval card is up: that card never shifts.
-        .animation(dockMotion.approval ? nil : PhoneMotion.fading(.sheet, reduce: reduceMotion), value: dockMotion)
         .frame(maxWidth: 760).frame(maxWidth: .infinity)
     }
     /** What the bottom area shows, by Host identity: a question, the queue, the row naming a rebuilt session. */
@@ -622,8 +628,11 @@ struct ConversationView: View {
     }
     private var sessionFiles: [PhoneChangedFile] {
         guard hasContent else { return [] }
+        let turns = model.detail["summary"]["id"].string == id && !model.transcriptTurns.turns.isEmpty
+            ? model.transcriptTurns.turns
+            : PhoneConversation.turns(model.detail["messages"].array)
         var seen = Set<String>(), result: [PhoneChangedFile] = []
-        for turn in PhoneConversation.turns(model.detail["messages"].array).reversed() {
+        for turn in turns.reversed() {
             let outputs = turn.replies.flatMap { $0["outputs"].array }
             for file in PhoneConversation.summary(turn, outputs: outputs, scope: PhoneFileScope(model.detail["summary"])).files
                 where !file.deleted && seen.insert(file.id).inserted { result.append(file) }
@@ -694,7 +703,40 @@ struct KeyboardDismissExclusion: UIViewRepresentable {
     func updateUIView(_ view: KeyboardDismissExcludedView, context: Context) {}
 }
 
-final class KeyboardDismissExcludedView: UIView {}
+@MainActor final class KeyboardDismissExcludedView: UIView {
+    fileprivate static let mounted = NSHashTable<KeyboardDismissExcludedView>.weakObjects()
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil {
+            Self.mounted.add(self)
+        } else {
+            Self.mounted.remove(self)
+        }
+    }
+}
+
+@MainActor private enum ActiveTextInputProbe {
+    private static weak var responder: UIResponder?
+
+    static func currentFirstResponder() -> UIResponder? {
+        responder = nil
+        UIApplication.shared.sendAction(#selector(UIResponder.latchReportFirstResponder), to: nil, from: nil, for: nil)
+        let found = responder
+        responder = nil
+        return found
+    }
+
+    fileprivate static func record(_ value: UIResponder) {
+        responder = value
+    }
+}
+
+private extension UIResponder {
+    @objc func latchReportFirstResponder() {
+        ActiveTextInputProbe.record(self)
+    }
+}
 
 /** Resigns the focused editor when tapping anywhere in the transcript area without delaying buttons, links or scrolling. */
 private struct KeyboardDismissOnTap: UIViewRepresentable {
@@ -773,9 +815,9 @@ private struct KeyboardDismissOnTap: UIViewRepresentable {
             true
         }
 
-        private static func hasActiveTextInput(in view: UIView) -> Bool {
-            if view.isFirstResponder, (view as? UITextView)?.isEditable == true || view is UITextField { return true }
-            return view.subviews.contains { hasActiveTextInput(in: $0) }
+        private static func hasActiveTextInput(in window: UIWindow) -> Bool {
+            guard let view = ActiveTextInputProbe.currentFirstResponder() as? UIView, view.window === window else { return false }
+            return (view as? UITextView)?.isEditable == true || view is UITextField
         }
 
         private static func isCoveredByPresentedModal(_ view: UIView) -> Bool {
@@ -793,12 +835,22 @@ private struct KeyboardDismissOnTap: UIViewRepresentable {
             return false
         }
 
-        private static func hitsExcludedRegion(at windowPoint: CGPoint, in root: UIView) -> Bool {
-            if let marker = root as? KeyboardDismissExcludedView, !marker.isHidden, marker.alpha > 0.01 {
+        private static func hitsExcludedRegion(at windowPoint: CGPoint, in window: UIWindow) -> Bool {
+            for marker in KeyboardDismissExcludedView.mounted.allObjects where marker.window === window {
+                guard isEffectivelyVisible(marker, in: window) else { continue }
                 let local = marker.convert(windowPoint, from: nil)
                 if marker.bounds.contains(local) { return true }
             }
-            return root.subviews.contains { hitsExcludedRegion(at: windowPoint, in: $0) }
+            return false
+        }
+
+        private static func isEffectivelyVisible(_ view: UIView, in window: UIWindow) -> Bool {
+            var current: UIView? = view
+            while let node = current, node !== window {
+                if node.isHidden || node.alpha <= 0.01 { return false }
+                current = node.superview
+            }
+            return true
         }
     }
 }
@@ -836,7 +888,7 @@ private struct HeaderTitle: View {
             Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(PhoneTheme.ink).lineLimit(1)
             line.font(.caption).foregroundStyle(PhoneTheme.muted).lineLimit(1)
                 .accessibilityHint(detail ?? "")
-        }.frame(maxWidth: width == .compact ? 188 : 420, alignment: .leading)
+        }.cappedWidth(width == .compact ? 184 : 420)
     }
 }
 
@@ -863,7 +915,7 @@ private struct EarlierMessagesRow: View {
             .background(PhoneTheme.bubble, in: Capsule())
             .contentShape(Capsule())
         }
-        .buttonStyle(.plain).frame(maxWidth: .infinity)
+        .buttonStyle(PhonePressStyle()).frame(maxWidth: .infinity)
         .disabled(state == .loading)
         .accessibilityValue("\(count) 条")
         .task(id: state) {
@@ -892,8 +944,7 @@ private struct ConversationHeaderIcon: View {
     init(_ title: LocalizedStringKey, systemImage: String) { self.title = title; self.systemImage = systemImage }
 
     var body: some View {
-        Label(title, systemImage: systemImage).labelStyle(.iconOnly).font(.body.weight(.medium))
-            .frame(width: 44, height: 44).contentShape(Rectangle())
+        Label(title, systemImage: systemImage).labelStyle(.iconOnly)
     }
 }
 

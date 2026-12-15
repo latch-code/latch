@@ -30,7 +30,15 @@ struct PhoneNotice: Identifiable, Equatable {
     var measure: (() -> CGFloat)?
     private var following: Task<Void, Never>?
     func show(_ notice: PhoneNotice) {
-        below = measure?() ?? 0
+        let hadNotice = undo != nil || failure != nil
+        let measured = measure?() ?? 0
+        if !hadNotice {
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) { below = measured }
+        } else if abs(measured - below) >= 2 {
+            below = measured
+        }
         if notice.kind == .undo { undo.map { areas[$0.id] = nil }; undo = notice } else { failure.map { areas[$0.id] = nil }; failure = notice }
         follow()
     }
@@ -40,7 +48,7 @@ struct PhoneNotice: Identifiable, Equatable {
         following = Task { @MainActor [weak self] in
             while let self, self.undo != nil || self.failure != nil {
                 let next = self.measure?() ?? 0
-                if abs(next - self.below) > 0.5 { self.below = next }
+                if abs(next - self.below) >= 2 { self.below = next }
                 do { try await Task.sleep(for: .milliseconds(250)) } catch { break }
             }
             self?.following = nil
@@ -98,6 +106,7 @@ struct PhoneNoticeWindow: UIViewRepresentable {
                     if Self.drawn(bar), frame.height > 0, frame.minY < top, frame.intersects(window.bounds) { bottom = max(bottom, frame.maxY) }
                     return
                 }
+                if view is UIScrollView { return }
                 view.subviews.forEach(visit)
             }
             visit(window)
@@ -159,14 +168,16 @@ private struct PhoneNoticeCard: View {
                     notices.dismiss(notice.id)
                     Task { await action.run() }
                 } label: {
-                    Text(action.title).font(.subheadline.weight(.semibold)).padding(.horizontal, 6)
+                    Text(action.title).font(.subheadline.weight(.semibold))
+                        .lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                        .padding(.horizontal, 6)
                         .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
-                }.buttonStyle(.plain).foregroundStyle(PhoneTheme.accent)
+                }.buttonStyle(PhonePressStyle()).foregroundStyle(PhoneTheme.accent)
             }
             Button { notices.dismiss(notice.id) } label: {
                 PhoneActionLabel("关闭", systemImage: "xmark", iconOnly: true)
                     .font(.caption.weight(.semibold)).foregroundStyle(PhoneTheme.muted)
-            }.buttonStyle(.plain)
+            }.buttonStyle(PhonePressStyle())
         }
         .padding(.leading, 14)
         .background {

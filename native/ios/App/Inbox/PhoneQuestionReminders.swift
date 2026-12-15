@@ -34,7 +34,13 @@ struct PhoneQuestionReminders: ViewModifier {
     }
 
     private func dismissBanner(_ eventId: String) {
-        bannerQueue.removeAll { $0.eventId == eventId }
+        if bannerQueue.contains(where: { $0.eventId == eventId }) {
+            bannerQueue.removeAll { $0.eventId == eventId }
+        }
+    }
+
+    private func clearBanners() {
+        if !bannerQueue.isEmpty { bannerQueue = [] }
     }
 
     private func reconcile() {
@@ -48,13 +54,13 @@ struct PhoneQuestionReminders: ViewModifier {
             }
         }
         guard model.connected else {
-            bannerQueue = []
+            clearBanners()
             feed.reset()
             return
         }
         // During the app's existing 30s background connection window, post a local fallback alert if APNs is not active.
         if phase != .active {
-            bannerQueue = []
+            clearBanners()
             if enabled, !PhonePush.shared.confirmed(model.selectedHost) {
                 let backgroundFresh = feed.observeBackground(computer: computerId, snapshot: model.snapshot)
                 for item in backgroundFresh {
@@ -64,22 +70,27 @@ struct PhoneQuestionReminders: ViewModifier {
             return
         }
         guard enabled else {
-            bannerQueue = []
+            clearBanners()
             return
         }
-        bannerQueue = feed.observeQueue(
+        let nextQueue = feed.observeQueue(
             computer: computerId,
             snapshot: model.snapshot,
             visibleSession: activeVisibleSession,
             currentQueue: bannerQueue
         )
+        if nextQueue != bannerQueue {
+            bannerQueue = nextQueue
+        }
     }
 
     func body(content: Content) -> some View {
         content
             .onPreferenceChange(VisibleQuestionSession.self) { next in
-                drawerSession = next
-                if let next { bannerQueue.removeAll { $0.session == next } }
+                if drawerSession != next { drawerSession = next }
+                if let next, bannerQueue.contains(where: { $0.session == next }) {
+                    bannerQueue.removeAll { $0.session == next }
+                }
             }
             .onChange(of: model.lastConfirmed, initial: true) { _, _ in reconcile() }
             .onChange(of: model.questionAttention) { _, _ in reconcile() }
@@ -92,7 +103,7 @@ struct PhoneQuestionReminders: ViewModifier {
             }
             .onChange(of: phase) { _, _ in reconcile() }
             .onChange(of: enabled) { _, on in
-                if !on { bannerQueue = [] }
+                if !on { clearBanners() }
                 else { reconcile() }
             }
             .overlay(alignment: .top) {
@@ -217,7 +228,7 @@ struct PhoneQuestionReminders: ViewModifier {
                     .font(.caption.weight(.semibold)).foregroundStyle(PhoneTheme.muted)
             }
         }
-        .buttonStyle(.plain).foregroundStyle(PhoneTheme.ink)
+        .buttonStyle(PhonePressStyle()).foregroundStyle(PhoneTheme.ink)
         .background {
             RoundedRectangle(cornerRadius: 16).fill(PhoneTheme.raised).shadow(color: .black.opacity(0.14), radius: 8, y: 2)
         }

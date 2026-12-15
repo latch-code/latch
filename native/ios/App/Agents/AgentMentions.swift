@@ -249,7 +249,7 @@ struct AgentMentionField<Content: View>: View {
                     Button {
                         text = message; self.target = nil; failure = nil; focused = true
                     } label: { PhoneActionLabel("移除接收者", systemImage: "xmark.circle", iconOnly: true) }
-                        .buttonStyle(.plain).foregroundStyle(PhoneTheme.muted).disabled(sending || held != nil)
+                        .buttonStyle(PhonePressStyle()).foregroundStyle(PhoneTheme.muted).disabled(sending || held != nil)
                 }.padding(.horizontal, 16)
                 if let failure { Text(failure).font(.caption).foregroundStyle(PhoneTheme.red).padding(.horizontal, 16) }
                 let body = message.trimmingCharacters(in: .whitespacesAndNewlines)

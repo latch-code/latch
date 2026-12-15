@@ -50,9 +50,12 @@ struct SubagentGroupView: View {
                         }
                     }
                     Spacer(minLength: 4)
-                    Image(systemName: open ? "chevron.down" : "chevron.right").scaledFont(9, weight: .semibold, relativeTo: .caption2).foregroundStyle(PhoneTheme.faint)
+                    Image(systemName: open ? "chevron.down" : "chevron.right")
+                        .scaledFont(9, weight: .semibold, relativeTo: .caption2)
+                        .foregroundStyle(PhoneTheme.faint)
+                        .frame(width: 12)
                 }.frame(minHeight: 36).contentShape(Rectangle())
-            }.buttonStyle(.plain).accessibilityValue(open ? "已展开" : "已收起")
+            }.buttonStyle(PhonePressStyle()).accessibilityValue(open ? "已展开" : "已收起")
             if open {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(Array(messages.enumerated()), id: \.offset) { _, message in
@@ -180,9 +183,10 @@ struct TurnActionBar: View {
                 } label: {
                     PhoneActionLabel("更多回复操作", systemImage: "ellipsis", iconOnly: true)
                         .font(.subheadline.weight(.medium)).foregroundStyle(PhoneTheme.ink2)
-                }.buttonStyle(.plain)
+                }.buttonStyle(PhonePressStyle())
             }
         }
+        .sensoryFeedback(.success, trigger: copied) { _, now in now }
         .confirmationDialog("重试", isPresented: $confirming, titleVisibility: .hidden) {
             if let retry = actions.retry { Button("重试") { resend(retry) } }
             Button("取消", role: .cancel) {}
@@ -193,7 +197,7 @@ struct TurnActionBar: View {
         Button(action: action) {
             PhoneActionLabel(label, systemImage: symbol, iconOnly: true)
                 .font(.subheadline.weight(.medium)).foregroundStyle(PhoneTheme.ink2)
-        }.buttonStyle(.plain)
+        }.buttonStyle(PhonePressStyle())
     }
 }
 

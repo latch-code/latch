@@ -131,7 +131,7 @@ struct ApprovalDrawer: View {
                         Label(details ? "收起详情" : "查看详情", systemImage: details ? "chevron.up" : "chevron.down")
                             .labelStyle(.iconOnly).font(.subheadline.weight(.medium)).foregroundStyle(PhoneTheme.ink2)
                             .frame(width: 44, height: 44).contentShape(Rectangle())
-                    }.buttonStyle(.plain)
+                    }.buttonStyle(PhonePressStyle())
                 }
             }
             if let planText {
@@ -267,7 +267,7 @@ struct ApprovalDrawer: View {
                                 .dynamicTypeSize(...DynamicTypeSize.accessibility2)
                                 .frame(width: 44, height: 44).background(PhoneTheme.bubble, in: Circle())
                                 .contentShape(Rectangle())
-                        }.buttonStyle(.plain).disabled(rejecting || stopping)
+                        }.buttonStyle(PhonePressStyle()).disabled(rejecting || stopping)
                     }
                     // A stop on its way answers this request too, so a rejection could only be told it came second.
                     let rejectLabel = rejecting ? "正在拒绝…" : planText != nil ? "继续规划" : carried != nil ? "拒绝并发送" : "拒绝"
