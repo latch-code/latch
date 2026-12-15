@@ -74,7 +74,12 @@ public struct PhoneEarlierMessages: Sendable, Equatable {
               let new = PhoneConversation.messageWindow(next), new.total >= old.total, new.start > start else { return nil }
         let oldMessages = previous["messages"].array, newMessages = next["messages"].array
         func same(_ a: NativeJSON, _ b: NativeJSON) -> Bool { a["id"].string.map { $0.utf8.elementsEqual((b["id"].string ?? "").utf8) } ?? false }
-        if new.start <= old.start {
+        if new.start == old.start {
+            // A live refresh usually keeps the same join. Reuse the entire history buffer in that case.
+            guard let before = oldMessages.first, let after = newMessages.first, same(before, after) else { return nil }
+            return self
+        }
+        if new.start < old.start {
             // The window grew backwards over held messages: they must be the same ones.
             let overlap = old.start - new.start
             guard overlap <= messages.count, overlap <= newMessages.count,

@@ -46,20 +46,36 @@ struct ConversationReader<Content: View>: View {
     @ViewBuilder var content: Content
     @Namespace private var viewport
     @State private var away = false
+    @State private var needsHistory = false
     @State private var movement = ReadingMovement()
     @State private var pendingTurn: String?
     @State private var selectedTurn: String?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
+        let fillPage = needsHistory && model.sessionId == session ? model.earlierPage : nil
         Group {
             if #available(iOS 18, *) {
                 ModernConversationReader(session: session, offersTurnIndex: offersTurnIndex, submittedPrompt: submittedPrompt,
                     prepends: prepends, turnIndexOf: turnIndexOf, live: live, prefetchEarlier: prefetchEarlier, nearStart: nearStart,
-                    selectedTurn: $selectedTurn, openIndex: openIndex, content: { content })
+                    needsHistory: $needsHistory, selectedTurn: $selectedTurn, openIndex: openIndex, content: { content })
             } else {
                 legacyBody
             }
+        }
+        // Cached -> verified and a whole page of folded tools can both leave geometry unchanged.
+        // Let lazy layout settle between reads and bound automatic work even if every page folds into one row.
+        .task(id: fillPage) {
+            guard let fillPage else { return }
+            do { try await Task.sleep(for: .milliseconds(32)) } catch { return }
+            guard model.earlierPage == fillPage, model.history.state == .idle else { return }
+            if movement.fillReader != fillPage.reader {
+                movement.fillReader = fillPage.reader
+                movement.fillCount = 0
+            }
+            guard movement.fillCount < 4 else { return }
+            movement.fillCount += 1
+            model.loadEarlierIfIdle(for: session, filling: true)
         }
         .sheet(item: $finding, onDismiss: {
             if model.hasContentWindow, model.privateSnapshot.accepts(contentEpoch), model.sessionId == session {
@@ -89,6 +105,8 @@ struct ConversationReader<Content: View>: View {
                         content
                         Color.clear.frame(height: 1).id(ConversationAnchor.latest).accessibilityHidden(true)
                     }
+                    // On iOS 17 the bottom scroll anchor also aligns short content. Keep it at the top.
+                    .frame(minHeight: bounds.size.height, alignment: .top)
                     .environment(\.revealTurn, RevealTurn(session: session) { selectedTurn = $0 })
                     .background {
                         GeometryReader { transcript in
@@ -118,6 +136,7 @@ struct ConversationReader<Content: View>: View {
                 }
                 .onPreferenceChange(TranscriptGeometry.self) { frame in
                     guard let frame else { return }
+                    if needsHistory != frame.needsHistory { needsHistory = frame.needsHistory }
                     apply(frame, reader: reader)
                 }
                 .clipped()
@@ -176,7 +195,7 @@ private struct ModernConversationReader<Content: View>: View {
     let live: Bool
     let prefetchEarlier: (() -> Void)?
     let nearStart: (() -> Void)?
-    @EnvironmentObject private var model: PhoneModel
+    @Binding var needsHistory: Bool
     @Binding var selectedTurn: String?
     let openIndex: () -> Void
     @ViewBuilder let content: () -> Content
@@ -193,7 +212,7 @@ private struct ModernConversationReader<Content: View>: View {
 
     @MainActor init(session: String, offersTurnIndex: Bool, submittedPrompt: String?, prepends: Int,
                     turnIndexOf: ((String) -> Int?)?, live: Bool,
-                    prefetchEarlier: (() -> Void)?, nearStart: (() -> Void)?, selectedTurn: Binding<String?>,
+                    prefetchEarlier: (() -> Void)?, nearStart: (() -> Void)?, needsHistory: Binding<Bool>, selectedTurn: Binding<String?>,
                     openIndex: @escaping () -> Void, @ViewBuilder content: @escaping () -> Content) {
         self.session = session
         self.offersTurnIndex = offersTurnIndex
@@ -203,6 +222,7 @@ private struct ModernConversationReader<Content: View>: View {
         self.live = live
         self.prefetchEarlier = prefetchEarlier
         self.nearStart = nearStart
+        self._needsHistory = needsHistory
         self._selectedTurn = selectedTurn
         self.openIndex = openIndex
         self.content = content
@@ -240,7 +260,6 @@ private struct ModernConversationReader<Content: View>: View {
                 stabilizer.configure(initialAway: initialAway, restorePosition: initialSavedPosition)
             }
             .onDisappear {
-                model.readerCoasting = false
                 scrollActivity.scrolling = false
                 let savedAway = stabilizer.isAway
                 let savedTop = stabilizer.currentTop ?? movement.lastTop
@@ -264,7 +283,6 @@ private struct ModernConversationReader<Content: View>: View {
             .onScrollPhaseChange { _, phase in
                 let active = phase == .interacting || phase == .decelerating
                 let isTouching = phase == .interacting
-                model.readerCoasting = phase == .decelerating || phase == .animating
                 movement.scrolling = active
                 if scrollActivity.scrolling != active { scrollActivity.scrolling = active }
                 stabilizer.setInteracting(isTouching)
@@ -281,9 +299,9 @@ private struct ModernConversationReader<Content: View>: View {
             .onScrollGeometryChange(for: ReaderPaginationTrigger.self) { geometry in
                 let top = geometry.contentOffset.y + geometry.contentInsets.top
                 let height = geometry.contentSize.height
-                let viewport = geometry.containerSize.height
+                let viewport = geometry.containerSize.height - geometry.contentInsets.top - geometry.contentInsets.bottom
                 let ready = viewport > 0 && height > 0
-                let needsAutoFill = ready && height <= viewport + 96
+                let frame = PhoneTranscriptFrame(contentHeight: height, viewportHeight: viewport, offset: top)
                 let prefetchLimit = max(viewport * 2.5, 1600)
                 let loadLimit = max(viewport * 0.85, 480)
                 let zone: Int
@@ -295,23 +313,13 @@ private struct ModernConversationReader<Content: View>: View {
                     // 96 pt steps inside the top load band so continuing upward after a small splice still fires.
                     zone = 2 + min(16, max(0, Int(((loadLimit - top) / 96).rounded(.down))))
                 }
-                return ReaderPaginationTrigger(ready: ready, needsAutoFill: needsAutoFill, topZone: zone, prepends: prepends)
+                return ReaderPaginationTrigger(ready: ready, needsAutoFill: frame.needsHistory, topZone: zone)
             } action: { old, new in
-                if new.prepends != keptPrepends {
-                    keptPrepends = new.prepends
-                    stabilizer.markPrependPending()
-                    stabilizer.reconcileBeforeRender()
-                    return
-                }
-                // Predictive prefetch ~2.5 screens ahead and splice seamlessly well before hitting the top wall.
-                // Also auto-fill when the initial latest slice does not yet fill the viewport (DESIGN.md:811).
-                guard !stabilizer.hasPendingPrepend else { return }
-                if new.needsAutoFill {
-                    nearStart?()
-                } else if old.ready, new.ready, stabilizer.isAway, new.topZone > old.topZone {
-                    if new.topZone >= 1 { prefetchEarlier?() }
-                    if new.topZone >= 2 { nearStart?() }
-                }
+                if needsHistory != new.needsAutoFill { needsHistory = new.needsAutoFill }
+                guard !stabilizer.hasPendingPrepend, old.ready, new.ready, stabilizer.isAway,
+                      new.topZone > old.topZone else { return }
+                if new.topZone >= 2 { nearStart?() }
+                else { prefetchEarlier?() }
             }
             .onChange(of: submittedPrompt) { _, request in
                 guard request != nil else { return }
@@ -367,7 +375,7 @@ private struct ModernConversationReader<Content: View>: View {
  * - **Immediate escape**: the instant the reader touches the screen (`isTracking`/`isDragging`) or scrolls
  *   upward by even 2 pt (`gap > 2`), auto-follow releases synchronously before the next layout pass so live
  *   streaming never yanks the reader back to the bottom.
- * - **Reading / anchored mode (`isAway || isInteracting || pendingPrepends > 0`)**: tracks the topmost visible
+ * - **Reading / anchored mode (`isAway || isInteracting || prependPassesRemaining > 0`)**: tracks the topmost visible
  *   turn's `TurnAnchorMarker` in `UIScrollView` content coordinates. Whenever layout shifts that anchor's `minY`
  *   (earlier-message prepend, LazyVStack height refinement above viewport, async image/Mermaid/Markdown resize),
  *   shifts `scrollView.contentOffset.y` synchronously BEFORE CoreAnimation commits the frame (`CFRunLoopObserver`
@@ -411,7 +419,7 @@ private struct ModernConversationReader<Content: View>: View {
     private var openingFromFollowUntil: CFTimeInterval = 0
     private var followCeilingOffsetY: CGFloat?
     private var isProgrammaticJump = false
-    private var pendingPrepends = 0
+    private var prependPassesRemaining = 0
     private var prependBaselineHeight: CGFloat?
     private var pendingRestoreTop: CGFloat?
     private var pendingRestoreAnchor: (id: String, screenY: CGFloat)?
@@ -429,7 +437,7 @@ private struct ModernConversationReader<Content: View>: View {
     private var reportedAway = false
     private var reportedPill = false
 
-    var hasPendingPrepend: Bool { pendingPrepends > 0 }
+    var hasPendingPrepend: Bool { prependPassesRemaining > 0 }
     var turnIndexOf: ((String) -> Int?)?
     var currentTop: CGFloat? {
         guard let sv = scrollView else { return nil }
@@ -447,7 +455,7 @@ private struct ModernConversationReader<Content: View>: View {
     }
 
     private var shouldStabilize: Bool {
-        !isProgrammaticJump && (isAway || isInteracting || isHoldingTouch || pendingPrepends > 0)
+        !isProgrammaticJump && (isAway || isInteracting || isHoldingTouch || prependPassesRemaining > 0)
     }
 
     private func clearDisclosureFollowState() {
@@ -587,7 +595,7 @@ private struct ModernConversationReader<Content: View>: View {
         clearDisclosureFollowState()
         if away {
             if anchor == nil, let sv = scrollView { captureBestAnchor(in: sv) }
-        } else if !isInteracting && !isHoldingTouch && pendingPrepends == 0 {
+        } else if !isInteracting && !isHoldingTouch && prependPassesRemaining == 0 {
             anchor = nil
         }
         reportStateIfNeeded(in: scrollView)
@@ -615,7 +623,7 @@ private struct ModernConversationReader<Content: View>: View {
                     isAway = true
                     if anchor == nil { captureBestAnchor(in: sv) }
                     reportStateIfNeeded(in: sv)
-                } else if isAway && !heldFromFollow && gap <= Self.followReenterGap && pendingPrepends == 0 && !sv.isDecelerating {
+                } else if isAway && !heldFromFollow && gap <= Self.followReenterGap && prependPassesRemaining == 0 && !sv.isDecelerating {
                     isAway = false
                     clearDisclosureFollowState()
                     anchor = nil
@@ -624,7 +632,7 @@ private struct ModernConversationReader<Content: View>: View {
                     reportStateIfNeeded(in: sv)
                 }
             }
-            if !isAway && !isHoldingTouch && pendingPrepends == 0 {
+            if !isAway && !isHoldingTouch && prependPassesRemaining == 0 {
                 anchor = nil
             }
         }
@@ -637,7 +645,7 @@ private struct ModernConversationReader<Content: View>: View {
         let maxY = max(minY, sv.contentSize.height - sv.bounds.height + sv.adjustedContentInset.bottom)
         let overflow = maxY - minY
         let gap = max(0, maxY - sv.contentOffset.y)
-        if isAway && !heldFromFollow && pendingPrepends == 0 && (overflow <= 1 || gap <= Self.followReenterGap) {
+        if isAway && !heldFromFollow && prependPassesRemaining == 0 && (overflow <= 1 || gap <= Self.followReenterGap) {
             isAway = false
             clearDisclosureFollowState()
             anchor = nil
@@ -646,7 +654,7 @@ private struct ModernConversationReader<Content: View>: View {
                 lastOffsetY = sv.contentOffset.y
             }
             reportStateIfNeeded(in: sv)
-        } else if !isAway && !isTouchingScrollView && !isTouchActive && pendingPrepends == 0 {
+        } else if !isAway && !isTouchingScrollView && !isTouchActive && prependPassesRemaining == 0 {
             // Re-verify bottom lock once deceleration or animation settles.
             if overflow > 1 && gap > 0.5 {
                 pinToBottom(sv)
@@ -752,7 +760,7 @@ private struct ModernConversationReader<Content: View>: View {
                 if self.isInteracting, let sv = self.scrollView, !sv.isDragging {
                     self.setInteracting(false)
                 }
-                if !self.isAway && !self.isInteracting && self.pendingPrepends == 0 {
+                if !self.isAway && !self.isInteracting && self.prependPassesRemaining == 0 {
                     self.anchor = nil
                     self.scheduleReconcile(immediate: true)
                 }
@@ -763,8 +771,13 @@ private struct ModernConversationReader<Content: View>: View {
     }
 
     func markPrependPending() {
-        pendingPrepends += 1
-        isAway = true
+        // Filling a short tail must stay in follow mode. Only an existing reading position needs compensation.
+        guard isAway || isInteracting else {
+            scheduleReconcile(immediate: true)
+            return
+        }
+        // A page may only change a folded count. Do not block future loads waiting for it to grow.
+        prependPassesRemaining = 3
         clearDisclosureFollowState()
         if let sv = scrollView {
             if prependBaselineHeight == nil {
@@ -778,7 +791,7 @@ private struct ModernConversationReader<Content: View>: View {
 
     func suspendForProgrammaticJump() {
         isProgrammaticJump = true
-        pendingPrepends = 0
+        prependPassesRemaining = 0
         prependBaselineHeight = nil
         pendingRefine = nil
         clearDisclosureFollowState()
@@ -812,7 +825,7 @@ private struct ModernConversationReader<Content: View>: View {
     func jumpToBottom(animated: Bool, completion: (() -> Void)? = nil) {
         stopJumpGlide(notify: false)
         isAway = false
-        pendingPrepends = 0
+        prependPassesRemaining = 0
         prependBaselineHeight = nil
         pendingRefine = nil
         interactionMaxOffsetY = nil
@@ -1092,7 +1105,7 @@ private struct ModernConversationReader<Content: View>: View {
             clearDisclosureFollowState()
             if anchor == nil { captureBestAnchor(in: sv) }
             reportStateIfNeeded(in: sv)
-        } else if isAway, !touching, !isInteracting, !heldFromFollow, pendingPrepends == 0,
+        } else if isAway, !touching, !isInteracting, !heldFromFollow, prependPassesRemaining == 0,
                   gap <= Self.followReenterGap, (newY > lastOffsetY + 0.25 || (!sv.isDecelerating && gap <= 4.0)) {
             // Reader scrolled or coasted back down to the bottom (even while streaming grows contentSize): re-enter follow mode.
             isAway = false
@@ -1145,7 +1158,14 @@ private struct ModernConversationReader<Content: View>: View {
     func reconcileBeforeRender(isPreCommit: Bool = false) {
         guard !isAdjustingOffset, !isReconciling, let sv = scrollView, sv.bounds.height > 0 else { return }
         isReconciling = true
-        defer { isReconciling = false }
+        defer {
+            isReconciling = false
+            if isPreCommit && prependPassesRemaining > 0 {
+                prependPassesRemaining -= 1
+                if prependPassesRemaining == 0 { prependBaselineHeight = nil }
+                else { needsReconcile = true }
+            }
+        }
         let curHeight = sv.contentSize.height
         guard curHeight > 0 else { return }
 
@@ -1194,7 +1214,7 @@ private struct ModernConversationReader<Content: View>: View {
             }
         }
 
-        if !isAway, !isInteracting, !isHoldingTouch, pendingPrepends == 0, let ceiling = followCeilingOffsetY {
+        if !isAway, !isInteracting, !isHoldingTouch, prependPassesRemaining == 0, let ceiling = followCeilingOffsetY {
             if maxY > ceiling + 2 {
                 followCeilingOffsetY = nil
                 isAdjustingOffset = true
@@ -1231,7 +1251,7 @@ private struct ModernConversationReader<Content: View>: View {
             return
         }
 
-        if anchor == nil && pendingPrepends == 0 {
+        if anchor == nil && prependPassesRemaining == 0 {
             captureBestAnchor(in: sv)
         }
 
@@ -1284,8 +1304,8 @@ private struct ModernConversationReader<Content: View>: View {
             if abs(deltaY) > 0.5 && abs(deltaY) < 60_000 {
                 applyOffsetCompensation(deltaY, to: sv)
                 anchor = Anchor(turnId: current.turnId, contentY: newContentY)
-                if pendingPrepends > 0 && deltaY > max(120, deltaH * 0.4) {
-                    pendingPrepends = 0
+                if prependPassesRemaining > 0 && (deltaY > max(120, deltaH * 0.4) || abs(deltaY - deltaH) < 1) {
+                    prependPassesRemaining = 0
                     prependBaselineHeight = nil
                 }
                 lastContentHeight = curHeight
@@ -1300,7 +1320,7 @@ private struct ModernConversationReader<Content: View>: View {
                 needsReconcile = true
                 return
             }
-            if isPreCommit && pendingPrepends > 0 && deltaH > 16 && deltaH < 60_000 {
+            if isPreCommit && prependPassesRemaining > 0 && deltaH > 16 && deltaH < 60_000 {
                 staleMountedDuringPrepend = true
             } else if frameInScroll.maxY < sv.bounds.minY + 12 || frameInScroll.minY > sv.bounds.maxY - 12 {
                 captureBestAnchor(in: sv)
@@ -1316,11 +1336,11 @@ private struct ModernConversationReader<Content: View>: View {
             }
             // Apply `deltaH` fallback ONLY for an actual pending top prepend — never when an anchor simply scrolled
             // off the bottom while live streaming grew `contentSize.height` below the viewport.
-            if pendingPrepends > 0, deltaH > 16, deltaH < 60_000 {
+            if prependPassesRemaining > 0, deltaH > 16, deltaH < 60_000 {
                 let savedAnchor = anchor
                 let expectedScreenY = savedAnchor.map { $0.contentY - sv.contentOffset.y }
                 applyOffsetCompensation(deltaH, to: sv)
-                pendingPrepends = 0
+                prependPassesRemaining = 0
                 prependBaselineHeight = nil
                 lastContentHeight = sv.contentSize.height
                 lastOffsetY = sv.contentOffset.y
@@ -1351,7 +1371,7 @@ private struct ModernConversationReader<Content: View>: View {
             }
             captureBestAnchor(in: sv)
         }
-        if isPreCommit && !isTouchingScrollView && !isTouchActive && !sv.isDecelerating && pendingPrepends == 0 {
+        if isPreCommit && !isTouchingScrollView && !isTouchActive && !sv.isDecelerating && prependPassesRemaining == 0 {
             let curMinY = -sv.adjustedContentInset.top
             let curMaxY = max(curMinY, sv.contentSize.height - sv.bounds.height + sv.adjustedContentInset.bottom)
             if sv.contentOffset.y > curMaxY + 0.5 {
@@ -1718,6 +1738,8 @@ private extension PhoneTranscriptFrame {
 }
 
 private final class ReadingMovement {
+    var fillReader: UUID?
+    var fillCount = 0
     var last: PhoneTranscriptFrame?
     var lastTop: CGFloat?
     var scrolling: Bool? = if #available(iOS 18, *) { false } else { nil }
@@ -1744,7 +1766,6 @@ private struct ReaderPaginationTrigger: Equatable {
     let ready: Bool
     let needsAutoFill: Bool
     let topZone: Int
-    let prepends: Int
 }
 
 private enum TranscriptGeometry: PreferenceKey {

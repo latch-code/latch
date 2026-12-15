@@ -65,14 +65,14 @@ struct TurnView: View, Equatable {
         let _ = RenderProbe.note(running ? "turn.live" : "turn.settled")
         let _ = WindowProbe.turn(open: window.open)
         #endif
-        let blocks = PhoneConversation.blocks(turn, settled: !running)
+        let folds = !running && PhoneConversation.workFolds(turn, outcome: outcome)
+        let blocks = PhoneConversation.blocks(turn, settled: !running, includeWork: !folds || unfolded)
         let external = turn.user?["requestId"].string.flatMap { larkReplyTurns[$0] }
         let delivered = external?.deliveredToLark == true ? external?.target : nil
         let deliveredAnchor = delivered == nil ? nil : blocks.compactMap { block -> String? in
             if case let .prose(message) = block { return message["id"].string }
             return nil
         }.last
-        let folds = !running && PhoneConversation.workFolds(turn, outcome: outcome)
         VStack(alignment: .leading, spacing: 12) {
             if let words = PhoneConversation.divider(turn) { TimelineDivider(words: words, symbol: "eraser") }
             if let switched { TimelineDivider(words: switched, symbol: nil) }
@@ -1054,7 +1054,7 @@ private struct CommandRowView: View {
         let info = PhoneConversation.commandInfo(message, scope: scope)
         let command = info?.command ?? PhoneConversation.toolLabel(message).object
         let firstLine = info?.firstLine ?? command
-        let cleanOutput = PhoneAnsi.strip(output)
+        let cleanOutput = expanded || (running && runningLongEnough) ? PhoneAnsi.strip(output) : ""
         let hasOutput = !cleanOutput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let exitCode = info?.exitCode
         let duration = info?.durationMs.flatMap { $0 >= 100 ? PhoneTime.duration(seconds: Double($0) / 1000) : nil }

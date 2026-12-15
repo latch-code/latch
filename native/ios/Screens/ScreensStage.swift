@@ -176,6 +176,62 @@ import UIKit
 
     private static let windowStart = 150, windowTotal = 160
 
+    /** The first page extends a folded command group without changing its height. Only the second reaches the prompt. */
+    private static func stageConversationFill(_ model: PhoneModel, failing: Bool) {
+        let session = "ses_review"
+        let history = (0..<16).map(numbered) + [json(#"{"id":"prompt","role":"user","text":"再检查一次缓存读取"}"#)]
+        let commands = (0..<12).map { index in
+            json(#"{"id":"call-\#(index)","role":"tool","text":"","toolName":"shell","state":"completed","tool":{"kind":"execute","command":"pnpm test"}}"#)
+        }
+        let messages = history + commands + [json(#"{"id":"reply","role":"assistant","text":"最新结果已确认。"}"#)]
+        let tail = messages.count - 2
+        func window(_ start: Int) -> NativeJSON {
+            .object(["start": .number(Double(start)), "total": .number(Double(messages.count))])
+        }
+        let detail = patched(conversation()) {
+            $0["messages"] = .array(Array(messages[tail...]))
+            $0["messageWindow"] = window(tail)
+        }
+        let gate = UserDefaults.standard.string(forKey: "LatchFillProbe").flatMap(UUID.init(uuidString:)).map {
+            FileManager.default.temporaryDirectory.appendingPathComponent("fill-" + $0.uuidString.lowercased())
+        }
+        func waitForFrame(_ phase: String) async throws {
+            guard let gate else { return }
+            let path = gate.appendingPathExtension(phase).path
+            for _ in 0..<300 {
+                if FileManager.default.fileExists(atPath: path) { return }
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            throw NativeFailure.unavailable
+        }
+        model.tab = .code; model.sessionId = session
+        var failOnce = failing
+        model.stagedEarlierRead = { before, following in
+            guard before == tail || before == history.count else { throw NativeFailure.invalidRecord }
+            let start = before == tail ? history.count : 0
+            if start == 0 {
+                try await waitForFrame("loading")
+                if failOnce { failOnce = false; throw NativeFailure.unavailable }
+            }
+            let value: NativeJSON = .object([
+                "bodyFormat": .string("messages-v1"), "sessionId": .string(session),
+                "messages": .array(Array(messages[start..<before])), "messageWindow": window(start),
+                "following": messages[before]["id"], "sync": detail["sync"],
+            ])
+            let range = try NativeMessageRange(value, session: session, instance: "screens", before: before, following: following)
+            return { publish in publish(range) }
+        }
+        if failing { model.detail = detail; return }
+        model.openingSessionId = session
+        model.applyCachedDetail(detail)
+        Task {
+            do { try await waitForFrame("cached") } catch { return }
+            guard model.sessionId == session else { return }
+            model.detailCached = false
+            model.openingSessionId = nil
+        }
+    }
+
     /** Message `index` of the long session, numbered so a jump in the list shows: prose, steps or a long code block. */
     private static func numbered(_ index: Int) -> NativeJSON {
         let label = "消息 \(index + 1)"
@@ -731,6 +787,8 @@ import UIKit
             model.tab = .code; model.sessionId = "ses_review"; model.detail = .null; model.verifiedUntil = nil
             model.snapshot = limitedCodex(value, weekly: true)
             if name == "conversation-locked-offline" { stageDisconnected(model) }
+        case "conversation-fill", "conversation-fill-retry":
+            stageConversationFill(model, failing: name == "conversation-fill-retry")
         case "conversation-window", "conversation-window-earlier", "conversation-window-retry":
             // A long session: its newest messages as the conversation; scrolling up loads the ones before, 30 at a time.
             model.tab = .code; model.sessionId = "ses_review"
@@ -764,6 +822,7 @@ import UIKit
             }
         case "conversation-loading":
             model.tab = .code; model.sessionId = "ses_review"; model.detail = .null
+            model.openingSessionId = model.sessionId
         case "agents-closed":
             model.tab = .agents; model.verifiedUntil = nil
         case "agents-empty":

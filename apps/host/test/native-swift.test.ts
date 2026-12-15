@@ -954,6 +954,7 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
     const latest = [false, false]
     const follow = [false, true]
     expect(await invoke({ operation: 'phoneProjection', transcriptFrames })).toEqual({
+      fill: [300, 620, 1100],
       positions: [
         latest,
         latest,
@@ -5543,12 +5544,53 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
       next: [0, grown.messageWindow!.start],
       moved: [0, moved.messageWindow!.start],
       rewound: [],
+      replaced: [],
       whole: [],
       contiguous: true,
       turns: 350,
+      matches: true,
+      reused: ranges.length - 1,
       more: -1,
     })
   }, 60_000)
+
+  it('merges a split lead across earlier pages without rebuilding settled replies or duplicating live text', async () => {
+    const session = 'ses_split',
+      instance = 'host-instance'
+    const messages = [
+      { role: 'user' },
+      { role: 'assistant', model: 'small', thinking: 'low' },
+      { role: 'user' },
+      { role: 'assistant', model: 'small', thinking: 'high' },
+      { role: 'tool' },
+      { role: 'user', steered: true },
+      { role: 'assistant', model: 'large' },
+      { role: 'user' },
+      { role: 'assistant', model: 'large', thinking: 'high' },
+      { role: 'user' },
+    ].map((message, index) => ({ ...message, id: `m${index}`, text: String(index) }))
+    const page = (start: number, before: number) => ({
+      value: {
+        bodyFormat: 'messages-v1',
+        sessionId: session,
+        sync: { instanceId: instance },
+        messages: messages.slice(start, before),
+        messageWindow: { start, total: messages.length },
+        following: `m${before}`,
+      },
+    })
+    const tail = {
+      summary: { id: session },
+      messages: messages.slice(5),
+      messageWindow: { start: 5, total: messages.length },
+      liveMessageId: 'live',
+      liveText: 'working',
+    }
+    const ranges = [page(3, 5), page(2, 3), page(0, 2)]
+    const replaced = { ...tail, messages: [{ ...messages[5], id: 'changed' }, ...messages.slice(6)] }
+    const result = await invoke({ operation: 'phoneProjection', earlierScript: { session, instance, tail, ranges, next: tail, replaced } })
+    expect(result).toMatchObject({ matches: true, reused: 3, turns: 4, contiguous: true, more: -1, next: [0, 5], replaced: [] })
+  })
 
   it('publishes native body offers synchronously before committing progress and withdraws old selections and leases', async () => {
     const host = await startTestHost({ native: { host: '127.0.0.1', port: 0 } })
@@ -7221,6 +7263,14 @@ S4 -->|是\n继续| End["保留\\n"]`
     const steps = [...['r1', 'r2', 'r3', 'r4', 'r5'].map(read), ...many('c', 6), search('s1'), search('s2'), list('l1')]
     const result = await invoke({
       operation: 'phoneWorkRuns',
+      visibility: [
+        [],
+        [{ role: 'assistant', text: '' }],
+        [thought('t1')],
+        [run('c1')],
+        [{ id: 'image', role: 'assistant', text: '', attachments: [{ id: 'png' }] }],
+        [run('c1'), { id: 'q', role: 'tool', toolName: 'ask_user' }, { id: 'a', role: 'assistant', reasoning: '思考', text: '答复' }],
+      ],
       cases: cases.map(([replies, live]) => ({ replies, live: live === true })),
       words: [steps, [read('r1'), read('r2'), read('r3')], [unasked('u1'), unasked('u2'), approved('o1')]],
       glyphs: [
@@ -7309,6 +7359,14 @@ S4 -->|是\n继续| End["保留\\n"]`
         },
       ],
     })
+    expect(result.visibility).toEqual([
+      { waiting: true, folded: [] },
+      { waiting: true, folded: [] },
+      { waiting: false, folded: [] },
+      { waiting: false, folded: [] },
+      { waiting: false, folded: ['prose:image'] },
+      { waiting: false, folded: ['note:q', 'prose:a'] },
+    ])
     expect(result.cases).toEqual([
       [['run[c1,r1,c2]']],
       [['run[c1,~t1,c2,c3]']],

@@ -282,6 +282,10 @@ struct ConversationView: View {
         let canCite = model.canRun && !model.currentSummary["archived"].bool && model.currentSummary["personal"] == .null && !model.detailCached
         let reseedBlocked = model.busy || !model.pending.isEmpty || !model.connected
         let harnesses = model.snapshot["catalog"]["harnesses"].array
+        let nextPage = PhoneEarlierMessages.next(detail: model.detail, held: model.earlier)
+        let mark = model.engineMark(model.runningEngine(summary))
+        let engineName = engine
+        let fileScope = PhoneFileScope(model.detail["summary"])
         return ConversationReader(session: id, contentEpoch: model.privateSnapshot.epoch,
             offersTurnIndex: canFind && turns.lazy.compactMap(\.user).dropFirst().first != nil, finding: $finding,
             submittedPrompt: submission?.newTurn == true ? submission?.requestId : nil, prepends: model.earlierPrepends,
@@ -289,10 +293,10 @@ struct ConversationView: View {
             turnIndexOf: { [weak model] targetId in model?.transcriptTurns.turns.firstIndex(where: { $0.id == targetId }) },
             live: running,
             prefetchEarlier: { model.prefetchEarlier() },
-            nearStart: { if model.earlierState == .idle { Task { await model.loadEarlier() } } }) {
+            nearStart: { model.loadEarlierIfIdle(for: id) }) {
             LazyVStack(alignment: .leading, spacing: 20) {
-                if let next = PhoneEarlierMessages.next(detail: model.detail, held: model.earlier) {
-                    EarlierMessagesRow(count: next.before, state: model.earlierState) { Task { await model.loadEarlier() } }
+                if let next = nextPage {
+                    EarlierMessagesRow(count: next.before, session: id)
                 }
                 if !model.workItemsShown, model.tab == .code, let itemId = summary["itemId"].string, let item = model.workItem(itemId) {
                     Button {
@@ -326,30 +330,33 @@ struct ConversationView: View {
                     PlanCardView(plan: sessionPlan, active: running)
                 }
                 ForEach(Array(turns.enumerated()), id: \.element.id) { index, turn in
-                    let live = turn.id == liveTurn?.id
-                    let latest = index == turns.count - 1 && !sendingTurn && (!running || live)
-                    let reseedNote = latest ? PhoneSessionAccounts.reseedNote(turn, latest: true, detail: model.detail, harnesses: harnesses) : nil
-                    TurnView(session: id, turn: turn, latest: latest, status: latest ? status : nil, running: live, frozen: !model.connected,
-                        delivery: live ? PhoneConversation.delivery(model.detail, turn: turn) : nil, switched: switches[turn.id],
-                        mark: model.engineMark(model.runningEngine(summary)), engine: engine, helper: frame?.entry, fileScope: PhoneFileScope(model.detail["summary"]),
-                        teamCard: turn.user.flatMap { PhoneTeamReturn.card($0, teams: teams) },
-                        plan: latest ? sessionPlan : [],
-                        endSaid: latest && runEnd != nil,
-                        actions: (model.detailCached && !model.revalidatingDetail) ? .none : PhoneTurnActions.of(turn, latest: latest, running: latest && running, canSend: canSend, canFork: canFork,
-                            reseeds: canSend && reseedNote != nil),
-                        actionsDisabled: model.detailCached,
-                        index: index, canCite: canCite, reseedNote: live || !model.canRun ? nil : reseedNote, reseedBlocked: reseedBlocked,
-                        open: { openFile($0, $1) }).equatable().id(turn.id)
-                        .background(TurnAnchorMarker(turnId: turn.id))
-                        .onAppear {
-                            model.conversationPrefetcher.noteVisible(index: index, session: id, turns: turns, model: model, dark: colorScheme == .dark)
-                        }
-                    if let sources = historySources[turn.id] { ChatHistorySources(session: id, sources: sources) }
-                    if let sources = projectSources[turn.id] { ProjectSessionSources(chat: id, sources: sources) }
-                    ForEach(graphs[turn.id] ?? []) { teamGraph($0) }
-                    ForEach(returned[turn.id] ?? []) { ReturnedResultCard(result: $0, sessionId: id) }
-                    if let placed = results[turn.id] { resultStack(placed) }
-                    ForEach(proposals[turn.id] ?? []) { proposalRow($0) }
+                    // One lazy child per turn, regardless of the number of cards attached to it.
+                    VStack(alignment: .leading, spacing: 20) {
+                        let live = turn.id == liveTurn?.id
+                        let latest = index == turns.count - 1 && !sendingTurn && (!running || live)
+                        let reseedNote = latest ? PhoneSessionAccounts.reseedNote(turn, latest: true, detail: model.detail, harnesses: harnesses) : nil
+                        TurnView(session: id, turn: turn, latest: latest, status: latest ? status : nil, running: live, frozen: !model.connected,
+                            delivery: live ? PhoneConversation.delivery(model.detail, turn: turn) : nil, switched: switches[turn.id],
+                            mark: mark, engine: engineName, helper: frame?.entry, fileScope: fileScope,
+                            teamCard: turn.user.flatMap { PhoneTeamReturn.card($0, teams: teams) },
+                            plan: latest ? sessionPlan : [],
+                            endSaid: latest && runEnd != nil,
+                            actions: (model.detailCached && !model.revalidatingDetail) ? .none : PhoneTurnActions.of(turn, latest: latest, running: latest && running, canSend: canSend, canFork: canFork,
+                                reseeds: canSend && reseedNote != nil),
+                            actionsDisabled: model.detailCached,
+                            index: index, canCite: canCite, reseedNote: live || !model.canRun ? nil : reseedNote, reseedBlocked: reseedBlocked,
+                            open: { openFile($0, $1) }).equatable().id(turn.id)
+                            .background(TurnAnchorMarker(turnId: turn.id))
+                            .onAppear {
+                                model.conversationPrefetcher.noteVisible(index: index, session: id, turns: turns, model: model, dark: colorScheme == .dark)
+                            }
+                        if let sources = historySources[turn.id] { ChatHistorySources(session: id, sources: sources) }
+                        if let sources = projectSources[turn.id] { ProjectSessionSources(chat: id, sources: sources) }
+                        ForEach(graphs[turn.id] ?? []) { teamGraph($0) }
+                        ForEach(returned[turn.id] ?? []) { ReturnedResultCard(result: $0, sessionId: id) }
+                        if let placed = results[turn.id] { resultStack(placed) }
+                        ForEach(proposals[turn.id] ?? []) { proposalRow($0) }
+                    }
                 }
                 if let side, side.session == id {
                     let rows = side.rows.filter { $0["anchor"]["kind"].string == "session" && $0["anchor"]["messageId"].string == nil }
@@ -358,7 +365,7 @@ struct ConversationView: View {
                 if let frame, PhoneAgentChat.isCurrent(model.snapshot, task: summary) { AgentConsultations(consultation: frame.mentions) }
                 if let submission, submission.awaitingEcho { submittingRow(submission) }
                 if running && !sendingTurn {
-                    RunStatusLine(person: frame != nil, waitingForReply: liveTurn.map { PhoneConversation.blocks($0, settled: false).isEmpty } ?? false,
+                    RunStatusLine(person: frame != nil, waitingForReply: liveTurn.map(PhoneConversation.waitingForReply) ?? false,
                         showsGenericStatus: !dictation.isActive).id("status")
                 } else if let runEnd {
                     RunEndView(end: runEnd, offersComputerCheck: offersComputerCheck)
@@ -902,35 +909,45 @@ private struct HeaderTitle: View {
 /** Above a long session's newest messages: loads the ones before them as the reader nears it, or when tapped. */
 private struct EarlierMessagesRow: View {
     let count: Int
-    let state: PhoneEarlierState
-    let load: () -> Void
-    @State private var showSpinner = false
+    let session: String
+    @EnvironmentObject private var model: PhoneModel
+    @State private var offerLoad = false
+
     var body: some View {
-        Button(action: load) {
-            HStack(spacing: PhoneSpace.s) {
-                switch state {
-                case .loading:
-                    if showSpinner { ProgressView().controlSize(.small).accessibilityHidden(true) }
-                    else { Image(systemName: "arrow.up").font(.footnote.weight(.semibold)).accessibilityHidden(true) }
-                case .failed: Image(systemName: "arrow.clockwise").font(.footnote.weight(.semibold)).accessibilityHidden(true)
-                case .idle: Image(systemName: "arrow.up").font(.footnote.weight(.semibold)).accessibilityHidden(true)
-                }
-                Text(state == .failed ? "更早的消息 · 重试" : "更早的消息").font(.subheadline.weight(.medium))
+        let state = model.history.state
+        let syncing = model.revalidatingDetail
+        let loading = syncing || state == .loading
+        let failed = !syncing && state == .failed
+        let available = model.earlierPage != nil
+        HStack(spacing: PhoneSpace.s) {
+            if failed {
+                Text("更早的消息加载失败").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber)
+                Button("重试", systemImage: "arrow.clockwise", action: load)
+                    .buttonStyle(PhoneActionStyle(.quiet))
+                    .accessibilityLabel("重试加载更早的消息")
+                    .disabled(!available)
+            } else if loading || !offerLoad {
+                PhoneInlineLoadingRow(title: syncing ? "正在更新会话…" : "正在加载更早的消息…")
+                    .accessibilityHidden(!loading)
+            } else {
+                Button("更早的消息", systemImage: "arrow.up", action: load)
+                    .buttonStyle(PhoneActionStyle(.quiet))
+                    .accessibilityValue("\(count) 条")
+                    .disabled(!available)
             }
-            .foregroundStyle(state == .failed ? PhoneTheme.amber : PhoneTheme.ink2)
-            .padding(.horizontal, PhoneSpace.page).frame(minHeight: 44)
-            .background(PhoneTheme.bubble, in: Capsule())
-            .contentShape(Capsule())
         }
-        .buttonStyle(PhonePressStyle()).frame(maxWidth: .infinity)
-        .disabled(state == .loading)
-        .accessibilityValue("\(count) 条")
-        .task(id: state) {
-            guard state == .loading else { showSpinner = false; return }
-            try? await Task.sleep(for: .milliseconds(250))
-            if !Task.isCancelled { showSpinner = true }
+        .frame(maxWidth: .infinity, minHeight: 44)
+        // Keep the same progress row mounted across the brief idle gaps between automatic reads.
+        .task(id: loading) {
+            guard !loading else { offerLoad = false; return }
+            do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
+            offerLoad = true
         }
-        .modifier(LoadsWhileVisible(state: state, load: load))
+        .modifier(LoadsWhileVisible(state: state) { model.loadEarlierIfIdle(for: session) })
+    }
+
+    private func load() {
+        Task { if model.sessionId == session { await model.loadEarlier() } }
     }
 }
 

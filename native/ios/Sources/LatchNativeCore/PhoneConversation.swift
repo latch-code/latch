@@ -10,6 +10,11 @@ public struct PhoneTranscriptFrame: Equatable, Sendable {
         self.offset = offset.rounded()
     }
 
+    /** Leave some history above the fold so the first upward swipe has somewhere to go. */
+    public var needsHistory: Bool {
+        viewportHeight > 0 && contentHeight > 0 && contentHeight < viewportHeight * 1.5
+    }
+
     public func position(after prior: Self?, away: Bool, scrolling: Bool?) -> (away: Bool, followEnd: Bool) {
         let overflow = contentHeight - viewportHeight
         guard viewportHeight > 0, overflow > 1 else { return (false, false) }
@@ -173,8 +178,8 @@ public struct PhoneTranscriptTurns: Sendable {
     /** `earlier`: messages loaded above a windowed detail (`PhoneEarlierMessages`), which join its first message. */
     public mutating func update(_ detail: NativeJSON, earlier held: [NativeJSON] = []) {
         let next = detail["messages"].array
-        let sameNext = Self.shared(next, messages) || Self.equalMessages(next, messages)
-        let sameHeld = Self.shared(held, earlier) || Self.equalMessages(held, earlier)
+        let sameNext = Self.equalMessages(next, messages)
+        let sameHeld = Self.equalMessages(held, earlier)
         if !sameNext || !sameHeld {
             let previousSettled = settled
             let oldMessages = messages
@@ -208,6 +213,35 @@ public struct PhoneTranscriptTurns: Sendable {
                 switches = PhoneConversation.switches(settled)
             }
         }
+        renderLive(detail)
+    }
+
+    /** A page can change only the old leading fragment. All prompt-led turns keep their reply buffers. */
+    public mutating func prepend(_ range: NativeMessageRange, to held: PhoneEarlierMessages?, detail: NativeJSON) -> PhoneEarlierMessages? {
+        guard let next = PhoneEarlierMessages.adding(range, to: held, detail: detail) else { return nil }
+        guard Self.equalMessages(held?.messages ?? [], earlier), Self.equalMessages(detail["messages"].array, messages) else {
+            update(detail, earlier: next.messages)
+            return next
+        }
+        var joined = PhoneConversation.turns(range.messages)
+        var retained = settled[...]
+        if let lead = retained.first, lead.user == nil {
+            // A page can split a reply, including steered input, before its user prompt is available.
+            joined[joined.count - 1].replies.append(contentsOf: lead.replies)
+            retained = retained.dropFirst()
+        }
+        lastTurnMessageStart = retained.isEmpty ? Self.computeLastTurnStart(in: range.messages) : lastTurnMessageStart + range.messages.count
+        joined.append(contentsOf: retained)
+        earlier = next.messages
+        settled = joined
+        settledGeneration += 1
+        // The previous model and thinking level can carry through turns without an answer.
+        switches = PhoneConversation.switches(settled)
+        renderLive(detail)
+        return next
+    }
+
+    private mutating func renderLive(_ detail: NativeJSON) {
         guard let live = PhoneConversation.liveMessage(detail, committed: messages) else { turns = settled; return }
         var result = settled
         if result.isEmpty { result.append(PhoneTurn(id: "lead:" + (live["id"].string ?? ""), user: nil, replies: [live])) }
@@ -275,7 +309,7 @@ public struct PhoneTranscriptTurns: Sendable {
     /** Fast-path structural check so revalidation with identical decoded messages keeps turn storage intact. */
     private static func equalMessages(_ a: [NativeJSON], _ b: [NativeJSON]) -> Bool {
         guard a.count == b.count else { return false }
-        if a.isEmpty { return true }
+        if a.isEmpty || shared(a, b) { return true }
         // Check tail first: live commits almost always append or mutate the newest message.
         guard a[a.count - 1] == b[b.count - 1], a[0] == b[0] else { return false }
         return a == b
@@ -431,11 +465,20 @@ public enum PhoneConversation {
         return "other"
     }
     private static func isQuestion(_ message: NativeJSON) -> Bool { message["toolName"].string == "ask_user" }
+    private static func hasProse(_ message: NativeJSON) -> Bool {
+        !(message["text"].string ?? "").isEmpty || !message["attachments"].array.isEmpty
+    }
+    /** A status line only needs to know if the first block exists, without grouping the command history. */
+    public static func waitingForReply(_ turn: PhoneTurn) -> Bool {
+        turn.replies.allSatisfy {
+            $0["role"].string == "assistant" && ($0["reasoning"].string ?? "").isEmpty && !hasProse($0)
+        }
+    }
     /**
      * Each block's finished steps joined into runs, live as settled (`PhoneWorkRuns`). In a running turn the last reply,
      * a thought whose answer has not begun, is still streaming and stays out of a run until it settles.
      */
-    public static func blocks(_ turn: PhoneTurn, settled: Bool) -> [PhoneTurnBlock] {
+    public static func blocks(_ turn: PhoneTurn, settled: Bool, includeWork: Bool = true) -> [PhoneTurnBlock] {
         var blocks: [PhoneTurnBlock] = [], work: [PhoneWorkItem] = []
         let last = turn.replies.last
         let liveId = !settled && last?["role"].string == "assistant" ? last?["id"].string : nil
@@ -450,10 +493,13 @@ public enum PhoneConversation {
         }
         for message in turn.replies {
             let role = message["role"].string
-            if role == "tool" && !isQuestion(message) { work.append(.tool(message)); continue }
+            if role == "tool" && !isQuestion(message) {
+                if includeWork { work.append(.tool(message)) }
+                continue
+            }
             if role == "assistant" {
-                if !(message["reasoning"].string ?? "").isEmpty { work.append(.thinking(message)) }
-                if (message["text"].string ?? "").isEmpty && message["attachments"].array.isEmpty { continue }
+                if includeWork && !(message["reasoning"].string ?? "").isEmpty { work.append(.thinking(message)) }
+                if !hasProse(message) { continue }
                 flush(); blocks.append(.prose(message)); continue
             }
             flush(); blocks.append(.note(message))
@@ -476,9 +522,11 @@ public enum PhoneConversation {
             return PhoneKeyed(id: id, element: element)
         }
     }
+    private static func hasAnswerText(_ message: NativeJSON) -> Bool {
+        message["role"].string == "assistant" && message["text"].string?.rangeOfCharacter(from: .whitespacesAndNewlines.inverted) != nil
+    }
     public static func turnText(_ turn: PhoneTurn) -> String {
-        turn.replies.filter { $0["role"].string == "assistant" && !($0["text"].string ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-            .compactMap { $0["text"].string }.joined(separator: "\n\n")
+        turn.replies.filter(hasAnswerText).compactMap { $0["text"].string }.joined(separator: "\n\n")
     }
     /** How a settled turn ended; the latest turn's status says it, an earlier one is read from its own messages. */
     public static func outcome(_ turn: PhoneTurn, latestStatus: String?) -> String {
@@ -492,7 +540,7 @@ public enum PhoneConversation {
     /** A failed or stopped turn stays open, and so does one that ended without a word, because its last row is all it said. */
     public static func workFolds(_ turn: PhoneTurn, outcome: String) -> Bool {
         guard outcome == "completed" else { return false }
-        return turn.replies.contains { $0["role"].string == "tool" && !isQuestion($0) } && !turnText(turn).isEmpty
+        return turn.replies.contains { $0["role"].string == "tool" && !isQuestion($0) } && turn.replies.contains(where: hasAnswerText)
     }
     public static func unrun(_ message: NativeJSON) -> String? {
         let state = message["state"].string

@@ -55,6 +55,55 @@ async function captureFirstRows(udid: string, token: string, shot: string, reade
   }
 }
 
+/** Release revalidation and the second page only after the Simulator has actually shown each preceding state. */
+async function captureConversationFill(udid: string, token: string, shot: string, reader: string, failing: boolean) {
+  const prompt = '再检查一次缓存读取'
+  const reply = '最新结果已确认'
+  const loading = '正在加载'
+  const updating = '正在更新'
+  const retry = '重试'
+  const failed = '加载失败'
+  const earlier = '更早'
+  const labels = [prompt, reply, loading, updating, retry, failed, earlier, '消息']
+  let latestY: number | undefined
+  const capture = async (path: string, visible: string[], hidden: string[]) => {
+    await vi.waitFor(
+      async () => {
+        await simctl('io', udid, 'screenshot', path)
+        const flags = visible.includes(updating) ? ['--vertical', '--settled'] : ['--vertical']
+        const rows = JSON.parse((await run(reader, [path, ...flags, ...labels])).stdout) as Record<string, number[]>
+        for (const word of [...visible, reply]) expect(rows[word], word).toHaveLength(1)
+        for (const word of hidden) expect(rows[word], word).toHaveLength(0)
+        for (const word of visible) expect(rows[word]![0], word).toBeLessThan(rows[reply]![0]!)
+        // Vision sometimes misreads 的 beside the spinner. Check the action and subject on the same line.
+        if (visible.includes(earlier)) {
+          for (const word of visible) expect(Math.abs(rows[word]![0]! - rows[earlier]![0]!), word).toBeLessThan(0.01)
+        }
+        const y = rows[reply]![0]!
+        if (visible.includes(prompt)) {
+          expect(y, 'A filled page follows the latest reply').toBeGreaterThan(0.5)
+          return
+        }
+        expect(rows[visible[0]!]![0]!, 'History status sits just below the toolbar').toBeLessThan(0.25)
+        expect(y, 'Short content starts near the top, without a blank or skeleton above it').toBeLessThan(0.45)
+        latestY ??= y
+        expect(Math.abs(latestY - y), 'Changing the history status keeps the reply in place').toBeLessThan(0.025)
+      },
+      { timeout: 20_000, interval: 500 },
+    )
+  }
+  const container = (await simctl('get_app_container', udid, 'codes.latch.ios.screens', 'data')).stdout.trim()
+  const gate = join(container, 'tmp', `fill-${token}`)
+  if (!failing) {
+    await capture(shot.replace('.png', '-cached.png'), [updating], [loading, retry, prompt])
+    await writeFile(gate + '.cached', '')
+  }
+  await capture(shot.replace('.png', '-loading.png'), [loading, earlier, '消息'], [updating, retry, prompt])
+  await writeFile(gate + '.loading', '')
+  if (failing) await capture(shot, [earlier, '消息', failed, retry], [loading, prompt])
+  else await capture(shot, [prompt], [earlier, retry])
+}
+
 /** Count the code surface in the actual Simulator screenshot; a detached text view cannot verify what the user saw. */
 async function expectCodeSurface(png: string, scratch: string, proof: unknown, theme: string) {
   const palettes = proof && typeof proof === 'object' && 'surfaceRGB' in proof ? proof.surfaceRGB : undefined
@@ -157,6 +206,9 @@ const SCENES = [
   'window-teardown',
   'conversation-limited',
   'conversation-reading',
+  'conversation-loading',
+  'conversation-fill',
+  'conversation-fill-retry',
   'conversation-window',
   'conversation-window-earlier',
   'conversation-window-retry',
@@ -462,6 +514,7 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
             const probe = scene === 'markdown-prose' || scene === 'markdown-dense' ? randomUUID() : undefined
             const quoteProbe = scene === 'reply-quote-draft' || scene === 'terminal-draft' ? randomUUID() : undefined
             const inboxProbe = scene === 'inbox-first-rows' ? randomUUID() : undefined
+            const fillProbe = scene === 'conversation-fill' || scene === 'conversation-fill-retry' ? randomUUID() : undefined
             const renderProbe = scene.startsWith('stream-bench') ? randomUUID() : undefined
             const windowProbe = scene === 'window-teardown' ? randomUUID() : undefined
             const started = performance.now()
@@ -476,6 +529,7 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
               ...(probe ? ['-LatchMarkdownProbe', probe] : []),
               ...(quoteProbe ? ['-LatchReplyQuoteProbe', quoteProbe] : []),
               ...(inboxProbe ? ['-LatchInboxProbe', inboxProbe] : []),
+              ...(fillProbe ? ['-LatchFillProbe', fillProbe] : []),
               ...(renderProbe ? ['-LatchRenderProbe', renderProbe] : []),
               // The same build without pacing, for a before-and-after of how evenly the reply appears.
               ...(renderProbe && process.env.LATCH_IOS_REVEAL_OFF === '1' ? ['-LatchRevealOff', '1'] : []),
@@ -484,6 +538,10 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
             const shot = join(output, `${scene}--${theme}--${device.name}.png`)
             if (inboxProbe) {
               await captureFirstRows(udid, inboxProbe, shot, textReader, started)
+              continue
+            }
+            if (fillProbe) {
+              await captureConversationFill(udid, fillProbe, shot, textReader, scene === 'conversation-fill-retry')
               continue
             }
             if (renderProbe) {

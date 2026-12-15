@@ -28,6 +28,9 @@ sources:
   - apps/web/src/MessageContent.tsx
   - apps/desktop/src/proxy.cjs
   - native/ios/Sources/LatchNativeCore/TaskStreamProjection.swift
+  - native/ios/Sources/LatchNativeCore/PhoneEarlierMessages.swift
+  - native/ios/Sources/LatchNativeCore/PhoneConversation.swift
+  - native/ios/App/Conversation/ConversationReader.swift
   - native/ios/Sources/LatchNativeCore/BodyPublication.swift
   - native/ios/Sources/LatchNativeCore/BodyReading.swift
   - native/ios/Sources/LatchNativeCore/Workspace.swift
@@ -361,6 +364,10 @@ iPhone 和 iPad 对当前会话的详情读取协商 `reader-v1`。不带 `row` 
 - **图片缩略图、预览与图表缓存。** 项目图片与附件支持 `?variant=thumb&max=360|960|1600`，由 Host 在空环境与 0700 临时目录中调用 `/usr/bin/sips` 生成 ≤ 512 KiB 的 JPEG 缩略图并做有界内存 LRU 缓存（命中缓存前仍复核文件描述符身份、权限、密钥策略与 `If-Match`）；附件另提供 `POST /link/api/attachments/resolve`（至多 64 项）批量签发句柄，权限或不存在均归为 `missing`。网页与桌面端按当前 `snapshotAuthority` 维护纯内存有界 LRU（不进浏览器存储，权限变化、登出或会话移除时立即清空）：合并 12ms 窗口内的文件与附件 `resolve`、打开或悬停预取会话尾部媒体、未缓存的图片进入滚动视口上下 800px 后才排队，取得名额就开始读取（至多 6 个名额，Host 每设备上限为 8），并缓存已渲染的 Mermaid/SVG 图表与尺寸。iOS 仅在持有有效 `BodyLease` 时按有界 LRU 加密缓存已验证缩略图、大图预览与会话内嵌图片元数据索引（独立 64 MiB / 512 项配额，锁定/过期不可读，`purge` 清空）：附件优先按 `(id, sha256)` 命中加密缓存跳过 `resolve`，Markdown 内嵌图片按批次 `resolve` 并按已知尺寸预留占位盒、ETag 变化或降权立即失效；Mermaid 图表与大图预览按当前窗口做内存 LRU 缓存，不再落盘解密临时文件。
 
 手机把读到的更早消息只放在内存里，接在尾窗之上，按绝对索引对齐；向上滚动时可提前预取下一页并预热解析，到达顶部前无缝衔接；尾窗每次重读时保留，重叠部分去掉，衔接不上（缺口、回退、ID 不符或已是完整详情）就丢弃。换会话、正文窗口关闭、失去读取权限、总数变少或 409 时也丢弃。它们不进缓存、不确认正文游标。窗口会话的流帧照旧是 `refresh`，手机重读正文至多每秒一次；Host 发布流帧前同样检查原生 JSON 结构，不合格的状态帧降为 `refresh`。
+
+iPhone 和 iPad 等当前正文通过复核后，按折叠后的高度判断是否要补页。少于可见高度的 1.5 倍时，按页向前读取，当前阅读最多自动补 4 页。每页接入后重新测量，即使一整页命令合进同一行、高度没变，也会按下一页的索引继续。到头、已够高或失败即停。主动上翻和点按仍可继续读取。
+
+预取和正式加载共用同一页的请求，按阅读代次、索引和衔接消息 ID 区分。接入时再次核对当前权限和正文窗口。读取中尾窗前移或总数增长导致页过旧时，最多重新读取一次。新页只重新分组新消息，并接上原来开头缺少提问的那段回复。已按提问分好的回合复用原有消息。
 
 **投影与发布门。**
 

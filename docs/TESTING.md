@@ -296,6 +296,8 @@ pnpm exec vitest run --config e2e/vitest.config.ts e2e/harness-acceptance.e2e.ts
 
 ### iOS 模拟器用例
 
+`conversation-fill` 先显示短缓存，复核后补入一页仍然折叠的命令，等截图读到加载提示再放行下一页。用例核对短页和提示靠上排列，等待时回复位置稳定，补满后原提问出现且最新回复在下半屏。`conversation-fill-retry` 在同一次打开中核对等待转为失败后原文保持原位，重试入口紧邻失败提示。
+
 会话列表和输入栏的截图可用 `LATCH_IOS_SCENES=workspace,work-list,conversation-reading` 筛选。`workspace-offline` 与 `work-list-offline` 展示同一台电脑断线后的两个列表。`notice-failure`、`notice-undo`、`conversation-offline`、`state-error` 与 `state-empty` 展示失败与「撤销」提示条、断线时的标题栏「重试」和共用的失败与空状态。`conversation-reading` 提供超过一屏的回复，供滚动和软键盘验收。`project-files` 场景可从会话进入项目文件夹，也可在消息输入框键入 `@`，按文件名筛选并点选引用。设置 `LATCH_IOS_LIVE_WORK=1` 会在 Live 夹具的临时 Host 建立一个项目、一条待办和一个关联会话。模拟器配对后可验证创建、发言、状态变更和文件预览。
 
 `session-team` 提供同一带队会话下的四名成员、同名独立会话和另一项目，用于检查成员排序、折叠、搜索和回到对应会话。
@@ -392,6 +394,8 @@ Android 工程（`native/android/`）共享同一套协议向量、Host 互操�
 ### 性能测量
 
 默认跳过。读数只用于同一台机器、安静窗口里的前后对比，不作跨机器阈值；没有开启断言的基线通过不代表预算达标。
+
+测原生会话滚动时，在本次新建的模拟器中用 `-LatchScene scroll-bench -LatchScrollBench <UUID>` 启动 `LatchScreens`，从该 App 的数据容器读取 `tmp/scroll-bench-<UUID>.json`。比较前插耗时和位置偏移前，先确认 `prependsDelta` 大于零、`anchorTracked` 为真。模拟器帧间隔不能推算真机帧率。
 
 | 开关 | 用例 | 选项 |
 | --- | --- | --- |

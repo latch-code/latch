@@ -4,6 +4,14 @@ import Network
 import SwiftUI
 import UIKit
 
+/** The loading row observes progress, the transcript observes its turns. Neither invalidates the entire workspace. */
+@MainActor @Observable final class PhoneConversationHistory {
+    fileprivate(set) var state = PhoneEarlierState.idle
+    fileprivate var reader: PhoneBodyRead?
+    fileprivate var earlier: PhoneEarlierMessages?
+    fileprivate var transcript = PhoneTranscriptTurns()
+}
+
 @MainActor private final class PhoneBodyRead {
     let id: UUID
     let workspace: NativeWorkspace
@@ -393,8 +401,8 @@ private struct HeldNavigationRoute {
             teamGraphsCache = nil
             if detail != .null && startingSessionPreview != nil { startingSessionPreview = nil }
             subagentStops.observe(detail)
-            if let earlier, !earlier.joins(detail) { self.earlier = nil; clearPrefetchedEarlier() }
-            transcriptTurns.update(detail, earlier: earlier?.messages ?? [])
+            if let earlier, !earlier.joins(detail) { history.earlier = nil; clearPrefetchedEarlier() }
+            history.transcript.update(detail, earlier: earlier?.messages ?? [])
             liveStream.sync(session: detail["summary"]["id"].string, detail: detail)
             if detail == .null {
                 historySourcesCache = nil
@@ -450,17 +458,17 @@ private struct HeldNavigationRoute {
     private static let maxSessionBodies = 12
     private var sessionMemoryObserverInstalled = false
     private var inboxPrefetchTask: Task<Void, Never>?
-    private struct PrefetchedEarlierPage {
-        let host: UUID
-        let selection: UUID
-        let content: UUID
-        let session: String
+    struct EarlierPage: Equatable {
+        let reader: UUID
         let before: Int
         let following: String?
-        let offer: NativeReadOffer<NativeMessageRange>
+        static func == (a: Self, b: Self) -> Bool {
+            guard a.reader == b.reader, a.before == b.before else { return false }
+            guard let lhs = a.following, let rhs = b.following else { return a.following == b.following }
+            return lhs.utf8.elementsEqual(rhs.utf8)
+        }
     }
-    private var prefetchedEarlier: PrefetchedEarlierPage?
-    private var prefetchEarlierTask: Task<Void, Never>?
+    private var earlierPrefetch: (page: EarlierPage, task: Task<NativeReadOffer<NativeMessageRange>?, Never>)?
     private func installSessionMemoryObserverIfNeeded() {
         guard !sessionMemoryObserverInstalled else { return }
         sessionMemoryObserverInstalled = true
@@ -507,9 +515,8 @@ private struct HeldNavigationRoute {
         inboxPrefetchTask = nil
     }
     private func clearPrefetchedEarlier() {
-        prefetchEarlierTask?.cancel()
-        prefetchEarlierTask = nil
-        prefetchedEarlier = nil
+        earlierPrefetch?.task.cancel()
+        earlierPrefetch = nil
     }
     private func clearSessionBodyCaches() {
         sessionBodyCache.removeAll()
@@ -584,7 +591,8 @@ private struct HeldNavigationRoute {
     }
     private var projectSourceCache = PhoneProjectActivity.SourceCache()
     /** The conversation's turns, kept with `detail`: a streaming delta changes only the live reply, not the settled turns. */
-    private(set) var transcriptTurns = PhoneTranscriptTurns()
+    let history = PhoneConversationHistory()
+    var transcriptTurns: PhoneTranscriptTurns { history.transcript }
     func projectSources() -> [String: PhoneProjectActivity.Sources] { projectSourceCache.sources(snapshot) }
     /** The conversation on screen is what this window read before the Mac went away. */
     @Published var detailCached = false
@@ -595,21 +603,16 @@ private struct HeldNavigationRoute {
         }
     }
     /** Messages loaded above a windowed detail as the person scrolls up. Memory only; they always join `detail`. */
-    @Published private(set) var earlier: PhoneEarlierMessages? {
-        didSet {
-            teamGraphsCache = nil
-            if !replacingDetail { transcriptTurns.update(detail, earlier: earlier?.messages ?? []) }
-        }
+    var earlier: PhoneEarlierMessages? { history.earlier }
+    private func replaceEarlier(_ value: PhoneEarlierMessages?) {
+        teamGraphsCache = nil
+        history.earlier = value
+        history.transcript.update(detail, earlier: value?.messages ?? [])
     }
-    /** The turns are rebuilt once, when the new detail arrives with what stays above it. */
-    private var replacingDetail = false
-    @Published private(set) var earlierState = PhoneEarlierState.idle
     /** A clipped message opened whole over the conversation. */
     @Published var fullText: PhoneFullText?
     /** Counts prepends, so the reader keeps the person's place while the content above grows. */
-    @Published private(set) var earlierPrepends = 0
-    /** Set by the reader while it moves by itself after a touch or a jump. */
-    var readerCoasting = false
+    private(set) var earlierPrepends = 0
     private var earlierRequest = UUID()
     @Published var previewProgress: PhonePreviewProgress?
     var previewJob: UUID?
@@ -687,7 +690,7 @@ private struct HeldNavigationRoute {
         return reconnectPresentation.permitsRequests(connected: connected, transportValid: installedTransport?.valid == true)
     }
     #if LATCH_SCREENS
-    func stageEarlier(_ value: PhoneEarlierMessages?) { earlier = value; earlierPrepends += 1 }
+    func stageEarlier(_ value: PhoneEarlierMessages?) { replaceEarlier(value); earlierPrepends += 1 }
     func stageReconnect() { _ = reconnectPresentation.begin() }
     func stagePublishedDetail(_ detail: NativeJSON, session: String) { showPublishedDetail(detail, session: session) }
     #endif
@@ -920,7 +923,10 @@ private struct HeldNavigationRoute {
         return bodyLease?.valid == true
     }
     @Published var contentGeneration = UUID() { didSet { if oldValue != contentGeneration { clearBodyReading() } } }
-    private var bodyRead: PhoneBodyRead?
+    private var bodyRead: PhoneBodyRead? {
+        get { history.reader }
+        set { history.reader = newValue }
+    }
     private var bodyOpening: (id: UUID, host: UUID, selection: UUID, content: UUID, session: String, lease: BodyLease, workspace: NativeWorkspace, task: Task<NativeBodyReading, Error>)?
     var canRun: Bool { connected && snapshot["device"]["status"].string == "active" && hasScope("run") }
     var canApproveStandard: Bool { connected && snapshot["device"]["status"].string == "active" && hasScope("approve:standard") }
@@ -1593,7 +1599,9 @@ private struct HeldNavigationRoute {
     }
     /** Selection changes withdraw App candidates immediately; the old handles can only close their own Core reader. */
     func clearBodyReading() {
-        earlierRequest = UUID(); earlier = nil; earlierState = .idle; fullText = nil
+        earlierRequest = UUID()
+        if earlier != nil { replaceEarlier(nil) }
+        history.state = .idle; fullText = nil
         clearPrefetchedEarlier()
         conversationPrefetcher.cancelAll()
         let previous = bodyRead, opening = bodyOpening
@@ -1701,9 +1709,7 @@ private struct HeldNavigationRoute {
         }
         // What was loaded above the window stays through a new read of it, re-keyed by absolute index.
         if let held = earlier {
-            replacingDetail = true
-            earlier = held.carried(from: freshestDetail, into: detail)
-            replacingDetail = false
+            history.earlier = held.carried(from: freshestDetail, into: detail)
         }
         self.detail = detail
         cacheSessionBody(detail, for: session)
@@ -1743,129 +1749,125 @@ private struct HeldNavigationRoute {
         _ = try await publishBody(workspace.readBody(for: context.reading), context: context)
         return bodyIsCurrent(context)
     }
-    /**
-     * The messages before what the conversation shows, as the person reaches its top. They join above it in memory only:
-     * never published, cached or acknowledged. A history changed underneath drops what was loaded.
-     */
-    /** One read of the messages before `before`; the returned offer publishes the range only while its read is current. */
-    typealias EarlierRead = (_ before: Int, _ following: String?) async throws -> (@MainActor ((NativeMessageRange) -> Bool) -> Bool)
+    /** A cached tail can be visible before the reader exists. It cannot authorize a history request. */
+    var earlierPage: EarlierPage? {
+        guard !detailCached, connected, let sessionId, detail["summary"]["id"].string == sessionId,
+              let next = PhoneEarlierMessages.next(detail: detail, held: earlier) else { return nil }
+        #if LATCH_SCREENS
+        if staged {
+            guard hasContentWindow, stagedEarlierRead != nil else { return nil }
+            return EarlierPage(reader: contentGeneration, before: next.before, following: next.following)
+        }
+        #endif
+        guard let context = bodyRead, bodyIsCurrent(context),
+              PhoneSessions.mayReadBody(snapshot: snapshot, sessionId: sessionId) else { return nil }
+        return EarlierPage(reader: context.id, before: next.before, following: next.following)
+    }
+
+    typealias EarlierOffer = @MainActor ((NativeMessageRange) -> Bool) -> Bool
     #if LATCH_SCREENS
     /** A stage replaces only the network read; joining, prepending and anchoring stay the product's. */
+    typealias EarlierRead = (_ before: Int, _ following: String?) async throws -> EarlierOffer
     var stagedEarlierRead: EarlierRead?
     #endif
 
-    /** Prefetches the next page of earlier messages while scrolling up so reaching the top splices with 0 ms wait. */
+    /** Keep one keyed task, including its completed offer. Cancellation never clears a newer reader's task. */
     func prefetchEarlier() {
-        guard earlierState == .idle, prefetchEarlierTask == nil,
-              let request = PhoneEarlierMessages.next(detail: detail, held: earlier),
-              let context = bodyRead, bodyIsCurrent(context), detail["summary"]["id"].string == context.session,
-              PhoneSessions.mayReadBody(snapshot: snapshot, sessionId: context.session) else { return }
-        if let staged = prefetchedEarlier, staged.session == context.session,
-           staged.before == request.before, staged.following == request.following { return }
-        let host = generation, selection = contentGeneration, content = privateSnapshot.epoch, session = context.session
-        prefetchEarlierTask = Task { [weak self] in
-            defer { self?.prefetchEarlierTask = nil }
-            guard let offer = try? await context.workspace.readEarlier(for: context.reading, before: request.before, following: request.following) else { return }
-            guard let self, !Task.isCancelled, self.bodyIsCurrent(context),
-                  self.generation == host, self.contentGeneration == selection, self.privateSnapshot.accepts(content) else { return }
-            self.prefetchedEarlier = PrefetchedEarlierPage(
-                host: host, selection: selection, content: content, session: session,
-                before: request.before, following: request.following, offer: offer)
+        guard history.state == .idle, let page = earlierPage, earlierPrefetch?.page != page,
+              let context = bodyRead, context.id == page.reader else { return }
+        clearPrefetchedEarlier()
+        earlierPrefetch = (page, Task { [weak self] in
+            let offer: NativeReadOffer<NativeMessageRange>
+            do {
+                offer = try await context.workspace.readEarlier(for: context.reading, before: page.before, following: page.following)
+            } catch {
+                self?.handleEarlierAccessLoss(error, page: page)
+                return nil
+            }
+            guard !Task.isCancelled, let self, self.earlierPage == page else { return nil }
             _ = offer.apply { range in
-                self.conversationPrefetcher.warmMessagesLocalOnly(range.messages, session: session, tailLimit: nil, model: self)
+                self.conversationPrefetcher.warmMessagesLocalOnly(range.messages, session: context.session, tailLimit: nil, model: self)
                 return true
             }
+            return offer
+        })
+    }
+
+    /** Expiry can invalidate the lease before the read throws. Only the same window may be withdrawn. */
+    private func handleEarlierAccessLoss(_ error: Error, page: EarlierPage) {
+        guard let context = bodyRead, context.id == page.reader, bodyIntentIsCurrent(context) else { return }
+        if [NativeFailure.expired, .forbidden, .revoked].contains(error as? NativeFailure)
+            || (error as? NativeReadFailure) == .bodyAccessChanged { clearPrivateContent() }
+    }
+
+    private func readEarlier(_ page: EarlierPage) async throws -> EarlierOffer {
+        #if LATCH_SCREENS
+        if staged, let stagedEarlierRead { return try await stagedEarlierRead(page.before, page.following) }
+        #endif
+        guard let context = bodyRead, context.id == page.reader else { throw CancellationError() }
+        let offer = try await context.workspace.readEarlier(for: context.reading, before: page.before, following: page.following)
+        return { publish in offer.apply(to: publish) }
+    }
+
+    func loadEarlierIfIdle(for session: String, filling: Bool = false) {
+        guard sessionId == session, history.state == .idle, let page = earlierPage else { return }
+        Task {
+            guard earlierPage == page, history.state == .idle else { return }
+            await loadEarlier(filling: filling)
         }
     }
 
-    func loadEarlier(retrying: Bool = false) async {
-        guard (retrying || earlierState != .loading), let request = PhoneEarlierMessages.next(detail: detail, held: earlier) else { return }
-        let read: EarlierRead, current: () -> Bool, readable: () -> Bool
-        #if LATCH_SCREENS
-        if staged {
-            guard let stagedEarlierRead else { return }
-            (read, current, readable) = (stagedEarlierRead, { true }, { true })
-        } else {
-            guard let source = earlierSource() else { return }
-            (read, current, readable) = source
-        }
-        #else
-        guard let source = earlierSource() else { return }
-        (read, current, readable) = source
-        #endif
-        let id = UUID(); earlierRequest = id; if earlierState != .loading { earlierState = .loading }
-        // Coalesce with an in-flight predictive prefetch instead of firing a duplicate HTTP request.
-        if let inflight = prefetchEarlierTask {
-            await inflight.value
-            guard earlierRequest == id, !Task.isCancelled else { return }
-        }
-        if let staged = prefetchedEarlier,
-           staged.host == generation, staged.selection == contentGeneration, staged.content == privateSnapshot.epoch,
-           staged.session == sessionId, staged.before == request.before, staged.following == request.following {
-            prefetchedEarlier = nil
-            // On iOS 17 (no UIKit scroll stabilizer), wait briefly for coasting to settle; on iOS 18+ splice immediately.
-            if #unavailable(iOS 18) {
-                for _ in 0..<8 where readerCoasting { try? await Task.sleep(for: .milliseconds(35)) }
-                guard earlierRequest == id, !Task.isCancelled else { return }
-            }
-            var shiftedWhileReading = false
-            let joined = staged.offer.apply { range in
-                guard current(), readable(), let now = PhoneEarlierMessages.next(detail: detail, held: earlier) else { return false }
-                if now.before != request.before { shiftedWhileReading = true; return false }
-                guard let next = PhoneEarlierMessages.adding(range, to: earlier, detail: detail) else { return false }
-                earlier = next; earlierPrepends += 1
-                return true
-            }
-            if joined {
-                earlierState = .idle
-                prefetchEarlier()
-                return
-            }
-            if shiftedWhileReading {
-                await loadEarlier(retrying: true)
-                return
-            }
+    /** A live tail can advance mid-read. Recheck the exact join, then allow at most one fresh read. */
+    func loadEarlier(filling: Bool = false) async {
+        guard history.state != .loading, let initial = earlierPage else { return }
+        let id = UUID()
+        earlierRequest = id
+        history.state = .loading
+        defer {
+            if earlierRequest == id, history.state == .loading { history.state = .idle }
         }
         do {
-            let offer = try await read(request.before, request.following)
-            if #unavailable(iOS 18) {
-                for _ in 0..<10 where readerCoasting { try? await Task.sleep(for: .milliseconds(40)) }
-                guard earlierRequest == id, !Task.isCancelled else { return }
+            for _ in 0...1 {
+                guard let page = earlierPage, page.reader == initial.reader, !Task.isCancelled else { return }
+                let apply: EarlierOffer
+                if let prefetch = earlierPrefetch, prefetch.page == page, let offer = await prefetch.task.value {
+                    apply = { publish in offer.apply(to: publish) }
+                } else {
+                    guard earlierRequest == id, !Task.isCancelled, let current = earlierPage, current.reader == initial.reader else { return }
+                    if current != page { continue }
+                    apply = try await readEarlier(page)
+                }
+                guard earlierRequest == id, !Task.isCancelled, let now = earlierPage, now.reader == initial.reader else { return }
+                clearPrefetchedEarlier()
+                if now != page { continue }
+                var stale = false
+                let joined = apply { range in
+                    if let window = PhoneConversation.messageWindow(detail), range.total < window.total {
+                        stale = true
+                        return false
+                    }
+                    guard let next = history.transcript.prepend(range, to: earlier, detail: detail) else { return false }
+                    teamGraphsCache = nil
+                    history.earlier = next
+                    earlierPrepends += 1
+                    return true
+                }
+                if joined {
+                    history.state = .idle
+                    if !filling { prefetchEarlier() }
+                    return
+                }
+                if !stale { break }
             }
-            var shiftedWhileReading = false
-            let joined = offer { range in
-                guard current(), readable(), let now = PhoneEarlierMessages.next(detail: detail, held: earlier) else { return false }
-                if now.before != request.before { shiftedWhileReading = true; return false }
-                guard let next = PhoneEarlierMessages.adding(range, to: earlier, detail: detail) else { return false }
-                earlier = next; earlierPrepends += 1
-                return true
-            }
-            if joined {
-                earlierState = .idle
-                prefetchEarlier()
-            } else if shiftedWhileReading {
-                // Keep `.loading` continuously across the internal shift retry so the button never flickers.
-                await loadEarlier(retrying: true)
-            } else {
-                earlierState = .failed
-            }
+            history.state = .failed
         } catch {
-            guard earlierRequest == id, current(), !(error is CancellationError) else { return }
-            if (error as? NativeFailure) == .changedElsewhere { earlier = nil; clearPrefetchedEarlier() }
-            if [NativeFailure.expired, .forbidden, .revoked].contains(error as? NativeFailure)
-                || (error as? NativeReadFailure) == .bodyAccessChanged { clearPrivateContent(); return }
-            earlierState = .failed
+            handleEarlierAccessLoss(error, page: initial)
+            guard earlierRequest == id, !Task.isCancelled, !(error is CancellationError),
+                  earlierPage?.reader == initial.reader else { return }
+            clearPrefetchedEarlier()
+            if (error as? NativeFailure) == .changedElsewhere { replaceEarlier(nil) }
+            history.state = .failed
         }
-    }
-    /** The Host read for the open body window: current while that window lasts, readable while this device may read it. */
-    private func earlierSource() -> (EarlierRead, () -> Bool, () -> Bool)? {
-        guard let context = bodyRead, bodyIsCurrent(context), detail["summary"]["id"].string == context.session else { return nil }
-        let read: EarlierRead = { before, following in
-            let offer = try await context.workspace.readEarlier(for: context.reading, before: before, following: following)
-            return { publish in offer.apply(to: publish) }
-        }
-        return (read, { [weak self] in self?.bodyIsCurrent(context) == true },
-                { [weak self] in self.map { PhoneSessions.mayReadBody(snapshot: $0.snapshot, sessionId: context.session) } ?? false })
     }
     /** Where a shown message sits in the whole session, for reading it by row. */
     func absoluteIndex(of messageId: String) -> Int? {

@@ -131,50 +131,52 @@ struct PhoneLoadingSkeleton: View {
                     if let label {
                         HStack(spacing: 8) {
                             ProgressView().controlSize(.small).tint(PhoneTheme.muted).accessibilityHidden(true)
-                            Text(label).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+                            Text(label).font(.subheadline.weight(.medium)).foregroundStyle(PhoneTheme.ink2)
                         }
                         .padding(.bottom, 2)
                     }
-                    if style == .list {
-                        ForEach(0..<5, id: \.self) { index in
-                            HStack(spacing: 12) {
-                                RoundedRectangle(cornerRadius: 6).fill(PhoneTheme.bubble).frame(width: 24, height: 24)
-                                VStack(alignment: .leading, spacing: 6) {
-                                    RoundedRectangle(cornerRadius: 4).fill(PhoneTheme.bubble)
-                                        .frame(width: CGFloat(140 + (index * 37) % 90), height: 14)
-                                    RoundedRectangle(cornerRadius: 4).fill(PhoneTheme.sunken)
-                                        .frame(width: CGFloat(90 + (index * 29) % 60), height: 11)
+                    Group {
+                        if style == .list {
+                            ForEach(0..<5, id: \.self) { index in
+                                HStack(spacing: 12) {
+                                    RoundedRectangle(cornerRadius: 6).fill(PhoneTheme.bubble).frame(width: 24, height: 24)
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        RoundedRectangle(cornerRadius: 4).fill(PhoneTheme.bubble)
+                                            .frame(width: CGFloat(140 + (index * 37) % 90), height: 14)
+                                        RoundedRectangle(cornerRadius: 4).fill(PhoneTheme.sunken)
+                                            .frame(width: CGFloat(90 + (index * 29) % 60), height: 11)
+                                    }
+                                    Spacer(minLength: 0)
                                 }
-                                Spacer(minLength: 0)
+                            }
+                        } else {
+                            // Calm user bubble + assistant reply blocks.
+                            HStack {
+                                Spacer(minLength: 80)
+                                RoundedRectangle(cornerRadius: 16).fill(PhoneTheme.bubble).frame(width: 190, height: 38)
+                            }
+                            VStack(alignment: .leading, spacing: 10) {
+                                RoundedRectangle(cornerRadius: 5).fill(PhoneTheme.bubble).frame(maxWidth: .infinity).frame(height: 14)
+                                RoundedRectangle(cornerRadius: 5).fill(PhoneTheme.bubble).frame(maxWidth: 280).frame(height: 14)
+                                RoundedRectangle(cornerRadius: 5).fill(PhoneTheme.sunken).frame(maxWidth: 220).frame(height: 14)
+                            }
+                            HStack {
+                                Spacer(minLength: 110)
+                                RoundedRectangle(cornerRadius: 16).fill(PhoneTheme.bubble).frame(width: 150, height: 36)
+                            }
+                            VStack(alignment: .leading, spacing: 10) {
+                                RoundedRectangle(cornerRadius: 5).fill(PhoneTheme.bubble).frame(maxWidth: .infinity).frame(height: 14)
+                                RoundedRectangle(cornerRadius: 5).fill(PhoneTheme.sunken).frame(maxWidth: 240).frame(height: 14)
                             }
                         }
-                    } else {
-                        // Calm user bubble + assistant reply blocks.
-                        HStack {
-                            Spacer(minLength: 80)
-                            RoundedRectangle(cornerRadius: 16).fill(PhoneTheme.bubble).frame(width: 190, height: 38)
-                        }
-                        VStack(alignment: .leading, spacing: 10) {
-                            RoundedRectangle(cornerRadius: 5).fill(PhoneTheme.bubble).frame(maxWidth: .infinity).frame(height: 14)
-                            RoundedRectangle(cornerRadius: 5).fill(PhoneTheme.bubble).frame(maxWidth: 280).frame(height: 14)
-                            RoundedRectangle(cornerRadius: 5).fill(PhoneTheme.sunken).frame(maxWidth: 220).frame(height: 14)
-                        }
-                        HStack {
-                            Spacer(minLength: 110)
-                            RoundedRectangle(cornerRadius: 16).fill(PhoneTheme.bubble).frame(width: 150, height: 36)
-                        }
-                        VStack(alignment: .leading, spacing: 10) {
-                            RoundedRectangle(cornerRadius: 5).fill(PhoneTheme.bubble).frame(maxWidth: .infinity).frame(height: 14)
-                            RoundedRectangle(cornerRadius: 5).fill(PhoneTheme.sunken).frame(maxWidth: 240).frame(height: 14)
-                        }
                     }
+                    .opacity(reduceMotion ? 0.7 : (pulsing ? 0.45 : 0.85))
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 1.0).repeatForever(autoreverses: true), value: pulsing)
+                    .onAppear { if !reduceMotion { pulsing = true } }
                     Spacer(minLength: 0)
                 }
                 .padding(.horizontal, PhoneSpace.page).padding(.top, PhoneSpace.m)
                 .frame(maxWidth: 760, alignment: .leading).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                .opacity(reduceMotion ? 0.7 : (pulsing ? 0.45 : 0.85))
-                .animation(reduceMotion ? nil : .easeInOut(duration: 1.0).repeatForever(autoreverses: true), value: pulsing)
-                .onAppear { if !reduceMotion { pulsing = true } }
                 .transition(.opacity)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(label ?? "正在读取")

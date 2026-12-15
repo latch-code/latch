@@ -202,17 +202,19 @@ func phoneProjectionFixture(_ input: [String: Any]) throws -> [String: Any] {
     }
     if let readings = input["transcriptFrames"] as? [[String: Int]] {
         var prior: PhoneTranscriptFrame?, away = false
+        var fill = [Int]()
         let positions = try readings.map { reading -> [Bool] in
             guard let height = reading["height"], let viewport = reading["viewport"], let offset = reading["offset"] else {
                 throw NativeFailure.invalidRecord
             }
             let frame = PhoneTranscriptFrame(contentHeight: CGFloat(height), viewportHeight: CGFloat(viewport), offset: CGFloat(offset))
+            if frame.needsHistory { fill.append(height) }
             let phase = reading["drag"].map { $0 == 1 }
             let position = frame.position(after: prior, away: away, scrolling: phase)
             prior = frame; away = position.away
             return [position.away, position.followEnd]
         }
-        return ["positions": positions]
+        return ["positions": positions, "fill": fill]
     }
     if case let .string(text) = value["pageText"], let length = value["pageLength"].integer, length > 0 && length <= 16_000 {
         let limit = Int(length)
@@ -417,23 +419,34 @@ private func earlierMessagesFixture(_ script: [String: Any]) throws -> [String: 
     let session = script["session"] as? String ?? "", instance = script["instance"] as? String ?? ""
     let tail = try json("tail")
     var held: PhoneEarlierMessages?, refused: [String] = []
+    var turns = PhoneTranscriptTurns()
+    turns.update(tail)
+    var matches = true, reused = 0
     for item in script["ranges"] as? [[String: Any]] ?? [] {
         guard let next = PhoneEarlierMessages.next(detail: tail, held: held), let body = item["value"] else { break }
         do {
             let value = try NativeJSON.decode(JSONSerialization.data(withJSONObject: body))
             let range = try NativeMessageRange(value, session: session, instance: instance, before: next.before,
                 following: item["following"] as? String ?? next.following)
-            held = PhoneEarlierMessages.adding(range, to: held, detail: tail)
+            let prior = turns.turns.dropLast().last
+            guard let joined = turns.prepend(range, to: held, detail: tail) else { throw NativeFailure.invalidRecord }
+            held = joined
+            let expected = PhoneConversation.turns(joined.messages + PhoneConversation.rendered(tail))
+            matches = matches && turns.turns == expected && turns.switches == PhoneConversation.switches(expected)
+            // A settled prompt-led turn just before the streaming tail should survive every prepend.
+            if let prior, prior.user != nil, !prior.replies.isEmpty,
+               let current = turns.turns.dropLast().last, current.id == prior.id,
+               prior.replies.withUnsafeBufferPointer({ old in current.replies.withUnsafeBufferPointer { old.baseAddress == $0.baseAddress } }) {
+                reused += 1
+            }
         } catch { refused.append((error as? NativeFailure)?.rawValue ?? "other") }
     }
     func carried(_ key: String) throws -> [Int] {
         try held?.carried(from: tail, into: json(key)).map { [$0.start, $0.messages.count] } ?? []
     }
-    var turns = PhoneTranscriptTurns()
-    turns.update(tail, earlier: held?.messages ?? [])
     let ids = (held?.messages ?? []).compactMap { $0["id"].string } + tail["messages"].array.compactMap { $0["id"].string }
     return ["held": held.map { [$0.start, $0.messages.count] } ?? [], "refused": refused, "next": try carried("next"),
-        "moved": try carried("moved"), "rewound": try carried("rewound"), "whole": try carried("whole"),
+        "moved": try carried("moved"), "rewound": try carried("rewound"), "whole": try carried("whole"), "replaced": try carried("replaced"),
         "contiguous": ids == (0..<ids.count).map { "m\($0)" }, "turns": turns.turns.count,
-        "more": PhoneEarlierMessages.next(detail: tail, held: held)?.before ?? -1]
+        "matches": matches, "reused": reused, "more": PhoneEarlierMessages.next(detail: tail, held: held)?.before ?? -1]
 }

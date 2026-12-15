@@ -102,6 +102,11 @@ func phoneWorkRunsFixture(_ input: Data) throws -> [String: Any] {
     }
     return [
         "cases": cases,
+        "visibility": value["visibility"].array.map { replies -> [String: Any] in
+            let turn = PhoneConversation.turns([user] + replies.array)[0]
+            return ["waiting": PhoneConversation.waitingForReply(turn),
+                    "folded": PhoneConversation.blocks(turn, settled: true, includeWork: false).map(\.key)]
+        },
         "words": value["words"].array.map { PhoneWorkRuns.words($0.array) },
         "glyphs": value["glyphs"].array.map { PhoneWorkRuns.glyph($0.array).rawValue },
         "caps": caps,
