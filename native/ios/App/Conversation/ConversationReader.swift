@@ -269,7 +269,10 @@ private struct ModernConversationReader<Content: View>: View {
                 stabilizer.configure(initialAway: initialAway, restorePosition: initialSavedPosition)
                 // Ask SwiftUI's ScrollViewProxy to materialize the tail turns on initial mount so LazyVStack
                 // never strands a long conversation's contentOffset in an unmaterialized blank estimated gap.
-                if !initialAway && turnCount > 0 {
+                if let saved = initialSavedPosition, let turn = saved.anchorId {
+                    // A remembered offset alone can land in an unmounted LazyVStack gap after reflow.
+                    reader.scrollTo(turn, anchor: .top)
+                } else if !initialAway && turnCount > 0 {
                     reader.scrollTo(ConversationAnchor.latest, anchor: .bottom)
                 }
             }
@@ -1436,7 +1439,9 @@ private struct ModernConversationReader<Content: View>: View {
      * and self-heals by asking SwiftUI's ScrollViewProxy to rematerialize the tail anchor.
      */
     private func recoverBlankViewportIfNeeded(in sv: UIScrollView) {
-        guard turnCount > 0,
+        // Non-turn cards can legitimately fill the viewport. Never take a reader back to the
+        // live tail while they are reading history or while a prepend is still settling.
+        guard !isAway, pendingRefine == nil, pendingRestoreAnchor == nil, turnCount > 0,
               sv.bounds.height > 120,
               sv.contentSize.height > 80,
               !isInteracting,
@@ -1444,8 +1449,7 @@ private struct ModernConversationReader<Content: View>: View {
               !isTouchActive,
               !sv.isDecelerating,
               !isProgrammaticJump,
-              prependPassesRemaining == 0,
-              blankRecoveryAttempts < 3 else {
+              prependPassesRemaining == 0 else {
             consecutiveBlankFrames = 0
             return
         }
@@ -1454,6 +1458,7 @@ private struct ModernConversationReader<Content: View>: View {
             blankRecoveryAttempts = 0
             return
         }
+        guard blankRecoveryAttempts < 3 else { return }
         consecutiveBlankFrames += 1
         if consecutiveBlankFrames < 2 {
             needsReconcile = true
@@ -1468,12 +1473,7 @@ private struct ModernConversationReader<Content: View>: View {
             sv.contentOffset = CGPoint(x: sv.contentOffset.x, y: min(maxY, max(minY, sv.contentOffset.y)))
             isAdjustingOffset = false
         }
-        isAway = false
-        anchor = nil
-        pendingRestoreTop = nil
-        pendingRestoreAnchor = nil
         didInitialPin = false
-        clearDisclosureFollowState()
         onRequestBottomAnchor?()
         pinToBottom(sv)
         lastContentHeight = sv.contentSize.height

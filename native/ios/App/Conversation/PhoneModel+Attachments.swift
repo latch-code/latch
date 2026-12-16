@@ -34,6 +34,9 @@ extension PhoneModel {
     static func topicTray(_ owner: String) -> String { PhoneAttachments.topicKey(owner) }
     func tray(_ key: String) -> PhoneAttachTray { attachTrays[key] ?? PhoneAttachTray() }
     func attachPreparingCount(_ key: String) -> Int { attachPreparing[key] ?? 0 }
+    func hasAttachments(_ key: String) -> Bool { attachPreparingCount(key) > 0 || !tray(key).isEmpty }
+    /** A picker still adding rows cannot be locked for sending. Uploads already have stable row IDs and can be awaited. */
+    func canSubmitAttachments(_ key: String) -> Bool { attachPreparingCount(key) == 0 && !attachLocked(key) }
     /** While its message is being sent or is unconfirmed, a place's attachments stay as they are. */
     func attachLocked(_ key: String) -> Bool { PhoneAttachments.locked(key: key, pending: pending, sending: attachSending[key] != nil) }
     func attachState(_ key: String) -> PhoneAttachState { attachStates[key] ?? PhoneAttachState() }
@@ -114,9 +117,8 @@ extension PhoneModel {
     }
 
     /**
-     * Runs picker preparation in the background after the system picker dismisses immediately, rendering instant
-     * preparing tiles in `AttachmentRows` and streaming each ready file straight into the upload queue as soon as
-     * its own encoding/remux finishes.
+     * A picker can dismiss before its files are ready. Reserve the rows until each pick reaches the upload queue
+     * or reports a refusal, retaining the order of the selection.
      */
     func beginAttachmentPrep(
         key: String?,
@@ -130,43 +132,43 @@ extension PhoneModel {
     ) {
         guard let key, count > 0 else { return }
         let jobId = UUID()
+        if attachPreparingCount(key) == 0, attachTrays[key]?.note != nil { attachTrays[key]?.note = nil }
         attachPreparing[key, default: 0] += count
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
             var remaining = count
             defer {
-                if remaining > 0, let cur = self.attachPreparing[key] {
+                // A dismissed picker must not decrement a newer job that reused the tray.
+                if self.attachPrepJobs[key]?.removeValue(forKey: jobId) != nil, remaining > 0, let cur = self.attachPreparing[key] {
                     let next = max(0, cur - remaining)
                     self.attachPreparing[key] = next > 0 ? next : nil
                 }
-                self.attachPrepJobs[key]?[jobId] = nil
                 if self.attachPrepJobs[key]?.isEmpty == true { self.attachPrepJobs[key] = nil }
             }
             if self.attachState(key).caps == nil, let selection {
                 await self.loadAttachCaps(key, selection: selection, harness: harness, asked: true)
             }
             await work { [weak self] picked in
-                guard let self else {
+                guard let self, self.attachPrepJobs[key]?[jobId] != nil, !Task.isCancelled else {
                     PhoneAttachStage.remove(picked.file)
                     return
                 }
-                if remaining > 0 {
-                    remaining -= 1
-                    if let cur = self.attachPreparing[key] {
-                        let next = max(0, cur - 1)
-                        self.attachPreparing[key] = next > 0 ? next : nil
-                    }
-                }
-                _ = self.finishAttachmentIntake(
+                let accepted = self.finishAttachmentIntake(
                     key,
                     selection: selection,
                     host: host,
                     reading: reading,
                     window: window,
                     pick: .files(1),
-                    picked: [picked],
-                    active: !Task.isCancelled
+                    picked: [picked]
                 )
+                if !accepted, self.generation == host, self.hasContentWindow, self.privateSnapshot.accepts(window) {
+                    self.attachTrays[key, default: PhoneAttachTray()].note = "附件未能添加，请检查连接和当前模型后重新选择。"
+                }
+                if remaining > 0, let current = self.attachPreparing[key] {
+                    remaining -= 1
+                    self.attachPreparing[key] = current > 1 ? current - 1 : nil
+                }
             }
         }
         attachPrepJobs[key, default: [:]][jobId] = task
@@ -189,9 +191,11 @@ extension PhoneModel {
         var tray = tray(key)
         let drop = { for item in picked { PhoneAttachStage.remove(item.file) } }
         guard !attachLocked(key) else { drop(); tray.note = PhoneAttachments.lockedWords; attachTrays[key] = tray; return }
-        tray.note = PhoneAttachments.pickNote(pick)
+        // A later successful item must not hide an earlier refusal from the same picker.
+        let note = PhoneAttachments.pickNote(pick)
+        if note != nil || attachPreparingCount(key) == 0 { tray.note = note }
         // Nothing to add is said, never silent; a selection the Host cannot check against is said too.
-        guard tray.note == nil, !picked.isEmpty else { drop(); attachTrays[key] = tray; return }
+        guard note == nil, !picked.isEmpty else { drop(); attachTrays[key] = tray; return }
         guard let selection else { drop(); tray.note = PhoneAttachments.unavailable(caps: nil, harness: .null, failed: true); attachTrays[key] = tray; return }
         let caps = attachState(key).caps
         var added: [UUID] = []
@@ -282,13 +286,9 @@ extension PhoneModel {
      * The caller ends it with `endAttachmentSend` whatever happens.
      */
     func attachmentsToSend(_ key: String, target: String?, owner: UUID) async -> Result<[String], PhoneAttachBlock> {
+        guard canSubmitAttachments(key) else { return .failure(.waiting) }
         let host = generation, window = privateSnapshot.epoch
         attachSending[key] = owner
-        // Wait for any freshly picked items still preparing off-main-actor before fixing the upload plan.
-        while let pendingPreps = attachPrepJobs[key], !pendingPreps.isEmpty {
-            for job in Array(pendingPreps.values) { await job.value }
-            guard generation == host, attachSending[key] == owner else { return .failure(.reason(PhoneAttachSend.movedWords)) }
-        }
         let plan = PhoneAttachSend(target: target, tray: tray(key))
         for job in plan.rows.compactMap({ uploadJobs[$0] }) { await job.value }
         guard generation == host, attachSending[key] == owner else { return .failure(.reason(PhoneAttachSend.movedWords)) }

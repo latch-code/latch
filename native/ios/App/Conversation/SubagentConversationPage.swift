@@ -31,28 +31,12 @@ struct SubagentDestination: Hashable, Identifiable {
                 return SubagentDestination(session: session, path: parentPath + [id])
             }
         }
-        var combined: [NativeJSON] = []
-        var seenIds = Set<String>()
-        for message in (model.earlier?.messages ?? []) + model.detail["messages"].array {
-            if let id = message["id"].string {
-                guard seenIds.insert(id).inserted else { continue }
-            }
-            combined.append(message)
+        guard let group = model.history.delegations.first(where: { group in
+            group.members.contains { $0["id"].string == targetId }
+        }) else { return [] }
+        return group.members.compactMap { message in
+            message["id"].string.map { SubagentDestination(session: session, path: [$0]) }
         }
-        // Group by turn (delimited by non-steered user messages) and return the turn containing `targetId`.
-        var currentTurn: [SubagentDestination] = []
-        var found = false
-        for message in combined {
-            if message["role"].string == "user", !message["steered"].bool {
-                if found { return currentTurn }
-                currentTurn.removeAll(keepingCapacity: true)
-                continue
-            }
-            guard case .object = message["subagent"], let id = message["id"].string else { continue }
-            currentTurn.append(SubagentDestination(session: session, path: [id]))
-            if id == targetId { found = true }
-        }
-        return found ? currentTurn : []
     }
 }
 
@@ -62,10 +46,23 @@ extension EnvironmentValues {
 
 /** Reading a child keeps the parent conversation, draft and stream mounted. Only Host-reported child controls act here. */
 struct SubagentConversationPage: View {
+    let target: SubagentDestination
+    let followUp: (() -> Void)?
+    @State private var selection: SubagentDestination?
+
+    // Each navigation level owns its selection. Moving sideways must keep the sheet and parent stack intact.
+    var body: some View {
+        let current = selection ?? target
+        SubagentDetail(target: current, followUp: followUp, onSelect: { selection = $0 })
+            .id(current)
+    }
+}
+
+private struct SubagentDetail: View {
     @EnvironmentObject private var model: PhoneModel
     let target: SubagentDestination
     let followUp: (() -> Void)?
-    var onSelect: ((SubagentDestination) -> Void)? = nil
+    let onSelect: (SubagentDestination) -> Void
 
     var body: some View {
         let message = target.message(in: model)
@@ -78,7 +75,7 @@ struct SubagentConversationPage: View {
             PhoneSubagents.row($0, requested: model.subagentStops.contains($0["id"].string ?? ""),
                                canStop: model.connected && model.hasScope("view"), approval: approvals.first)
         }
-        let siblings = onSelect != nil ? target.siblings(in: model) : []
+        let siblings = target.siblings(in: model)
         let siblingIndex = siblings.firstIndex(of: target)
 
         Group {
@@ -199,13 +196,13 @@ struct SubagentConversationPage: View {
         }
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
-                if let siblingIndex, siblings.count > 1, let onSelect {
+                if let siblingIndex, siblings.count > 1 {
                     HStack(spacing: 2) {
                         Button {
                             if siblingIndex > 0 { onSelect(siblings[siblingIndex - 1]) }
                         } label: {
                             Image(systemName: "chevron.left").font(.caption.weight(.semibold))
-                                .frame(width: 28, height: 32).contentShape(Rectangle())
+                                .frame(width: 44, height: 44).contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .foregroundStyle(siblingIndex > 0 ? PhoneTheme.ink : PhoneTheme.faint)
@@ -220,7 +217,7 @@ struct SubagentConversationPage: View {
                             if siblingIndex + 1 < siblings.count { onSelect(siblings[siblingIndex + 1]) }
                         } label: {
                             Image(systemName: "chevron.right").font(.caption.weight(.semibold))
-                                .frame(width: 28, height: 32).contentShape(Rectangle())
+                                .frame(width: 44, height: 44).contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .foregroundStyle(siblingIndex + 1 < siblings.count ? PhoneTheme.ink : PhoneTheme.faint)
@@ -260,7 +257,7 @@ struct SubagentConversationPage: View {
                 Spacer(minLength: 4)
                 if let status = row.status {
                     SubagentStatusBadge(
-                        status: statusText(status),
+                        status: status,
                         rawStatus: row.rawStatus,
                         waiting: row.waiting,
                         stopping: row.stopping,
@@ -368,10 +365,6 @@ struct SubagentConversationPage: View {
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(PhoneTheme.line, lineWidth: 0.5))
     }
 
-    private func statusText(_ status: String) -> String {
-        !model.connected && ["运行中", "等你处理", "正在停止…"].contains(status) ? "上次状态 · " + status : status
-    }
-
     private func author(_ title: String) -> some View {
         Label(PhoneConversation.visible(title), systemImage: "person.2").font(.subheadline.weight(.semibold)).foregroundStyle(PhoneTheme.ink)
     }
@@ -416,7 +409,7 @@ struct SubagentConversationPage: View {
                             .foregroundStyle(PhoneTheme.ink)
                         Spacer(minLength: 4)
                         if let nested, let status = nested.status {
-                            SubagentStatusBadge(status: statusText(status), rawStatus: nested.rawStatus, waiting: nested.waiting, stopping: nested.stopping, connected: model.connected, compact: true)
+                            SubagentStatusBadge(status: status, rawStatus: nested.rawStatus, waiting: nested.waiting, stopping: nested.stopping, connected: model.connected, compact: true)
                         }
                     }
                 }

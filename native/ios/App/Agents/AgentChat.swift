@@ -306,12 +306,14 @@ private struct NewTopicView: View {
         if PhoneSlash.actionOf(prompt) == nil, let issue = PhoneConversation.promptLengthIssue(prompt) { return issue }
         return PhoneAgents.blocker(catalog, agent: agent, choice: choice, connected: model.connected, canRun: model.canRun)
     }
-    private var canSend: Bool {
-        guard dictation.phase == .idle, PhoneAgentChat.slot(model.snapshot, owner: frame.owner)["state"].string == "empty" else { return false }
+    private var canSend: Bool { sendHighlighted && !slash.composing }
+    private var sendHighlighted: Bool {
+        guard dictation.phase == .idle, model.canSubmitAttachments(attachKey),
+              PhoneAgentChat.slot(model.snapshot, owner: frame.owner)["state"].string == "empty" else { return false }
         if PhoneSlash.actionOf(prompt) != nil {
-            if case .open = PhoneSlash.action(prompt, context: slashContext) { return !slash.composing }; return false
+            if case .open = PhoneSlash.action(prompt, context: slashContext) { return true }; return false
         }
-        return model.transportReady && blocker == nil && mine.isEmpty && !sending && !model.busy && !slash.composing && (!phonePromptTrim(prompt).isEmpty || !model.tray(attachKey).isEmpty)
+        return model.transportReady && blocker == nil && mine.isEmpty && !sending && !model.busy && (!phonePromptTrim(prompt).isEmpty || !model.tray(attachKey).isEmpty)
     }
     private var canDictate: Bool {
         slashContext.bodyOpen && model.canRun && readyChat == nil && mine.isEmpty && !sending
@@ -420,7 +422,7 @@ private struct NewTopicView: View {
                     model.holdDraft(PhonePending.joined(prior, prompt), for: readyChat)
                     prompt = ""
                     started(readyChat)
-                }.buttonStyle(PhoneActionStyle(.primary)).disabled(!model.tray(attachKey).isEmpty)
+                }.buttonStyle(PhoneActionStyle(.primary)).disabled(model.hasAttachments(attachKey))
                 if !model.tray(attachKey).isEmpty { Text("打开聊天前请先在此移除附件，再到聊天中添加。").font(PhoneTheme.caption) }
             }
             if let blocker { Text(blocker).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber).lineLimit(2).padding(.horizontal, 16).frame(maxWidth: .infinity, alignment: .leading) }
@@ -432,10 +434,10 @@ private struct NewTopicView: View {
                     loading: slash.loading, failure: slash.failure, maximumHeight: slashSpace, retry: { slash.retry += 1 },
                     choose: { slash.complete(menu, option: $0, text: $prompt, enabled: slashContext.bodyOpen && slashContext.canRun && !slashContext.pending) }).padding(.horizontal, 12)
             }
-            if readyChat == nil || !prompt.isEmpty || !model.tray(attachKey).isEmpty || !mine.isEmpty {
+            if readyChat == nil || !prompt.isEmpty || model.hasAttachments(attachKey) || !mine.isEmpty {
                 if canAddress {
                     AgentMentionField(consultation: frame.mentions, editor: slash, owner: frame.owner, text: $prompt, focused: $focused,
-                        hasMaterial: !model.tray(attachKey).isEmpty || !mentions.references.isEmpty || hasCodeQuote, mentions: mentions, maximumHeight: slashSpace) { field }
+                        hasMaterial: model.hasAttachments(attachKey) || !mentions.references.isEmpty || hasCodeQuote, mentions: mentions, maximumHeight: slashSpace) { field }
                 } else { field }
             }
         }.padding(.bottom, 8).padding(.top, 4)
@@ -493,19 +495,20 @@ private struct NewTopicView: View {
                 }
             }
         } action: {
+            let highlighted = sendHighlighted
             Button { send() } label: {
                 Group {
                     if sending { ProgressView().controlSize(.small).tint(.white) }
                     else { Image(systemName: "arrow.up").font(.system(size: 15, weight: .semibold)) }
                 }
-                .foregroundStyle(canSend || sending ? Color.white : PhoneTheme.faint)
+                .foregroundStyle(highlighted || sending ? Color.white : PhoneTheme.faint)
                 .frame(width: 36, height: 36)
-                .background(canSend || sending ? PhoneTheme.accent : PhoneTheme.bubble, in: Circle())
+                .background(highlighted || sending ? PhoneTheme.accent : PhoneTheme.bubble, in: Circle())
                 .padding(4)
                 .contentShape(.interaction, Rectangle())
                 .contentShape(.hoverEffect, Circle().inset(by: 4))
                 .hoverEffect(.highlight)
-            }.buttonStyle(PhonePressStyle()).disabled(!canSend).accessibilityLabel("发送")
+            }.buttonStyle(PhonePressStyle()).disabled(!highlighted || slash.composing).accessibilityLabel("发送")
         }
         .background(GeometryReader { proxy in
             Color.clear.onChange(of: proxy.frame(in: .global).minY, initial: true) { _, value in
@@ -541,9 +544,9 @@ private struct NewTopicView: View {
         Task {
             let submission = UUID()
             var ids: [String] = []
-            if !model.tray(attachKey).isEmpty {
+            if model.hasAttachments(key) {
                 // Waits for uploads still on their way; one that cannot go keeps the message here.
-                guard case let .success(value) = await model.attachmentsToSend(attachKey, target: nil, owner: submission) else { model.endAttachmentSend(attachKey, owner: submission); sending = false; return }
+                guard case let .success(value) = await model.attachmentsToSend(key, target: nil, owner: submission) else { model.endAttachmentSend(key, owner: submission); sending = false; return }
                 ids = value
             }
             guard model.generation == host, model.privateSnapshot.epoch == content, model.contentGeneration == reading else {

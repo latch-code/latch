@@ -17,7 +17,7 @@ const ALLOWED_MIMES: Record<string, string> = {
   'image/webp': 'webp',
   'image/gif': 'gif',
 }
-const MAX_SOURCE_BYTES = 20 * 1024 * 1024
+export const THUMBNAIL_SOURCE_BYTES = 20 * 1024 * 1024
 const MAX_THUMB_BYTES = 1024 * 1024
 const CACHE_MAX_ENTRIES = 160
 const CACHE_MAX_BYTES = 24 * 1024 * 1024
@@ -95,7 +95,7 @@ function isJpeg(bytes: Buffer): boolean {
 }
 
 async function renderWithSips(source: Buffer, ext: string, maxPixels: ThumbnailSize): Promise<Buffer | undefined> {
-  if (process.platform !== 'darwin' || source.length === 0 || source.length > MAX_SOURCE_BYTES) return undefined
+  if (process.platform !== 'darwin' || source.length === 0 || source.length > THUMBNAIL_SOURCE_BYTES) return undefined
   const base = join(tmpdir(), 'latch-thumb-')
   const dir = await mkdtemp(base)
   try {
@@ -151,7 +151,7 @@ export async function thumbnailOf(options: {
       const again = cacheGet(key)
       if (again) return again
       const source = await options.readSource()
-      if (!source || source.length === 0 || source.length > MAX_SOURCE_BYTES) return undefined
+      if (!source || source.length === 0 || source.length > THUMBNAIL_SOURCE_BYTES) return undefined
       const rendered = await renderWithSips(source, ext, options.maxPixels)
       if (rendered) cachePut(key, rendered)
       return rendered

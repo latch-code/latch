@@ -13,7 +13,7 @@ Vitest 驱动浏览器、Electron 与原生。临时 Host，隔离剪贴板。
 `workbench-keyboard.e2e.ts` 验证矮窗输入、审批菜单、键盘和焦点；`shell.e2e.ts` 验起始页、看板与旧顶栏迁移。
 `desktop-terminal.e2e.ts` 用假 shell；`team-auto.e2e.ts` 验依赖、审批与交回。
 
-`ios-app.e2e.ts` 用临时 DerivedData、固定依赖和禁签名的 iOS Simulator SDK 构建真实 App，检查 Mach-O 产物不含夹具身份；不启动模拟器或访问钥匙串。SDK 编译不能代替运行时布局、平台许可或真机验收。
+`ios-app.e2e.ts` 以临时 DerivedData、固定依赖、模拟器 SDK 免签构建 App，验 Mach-O 无夹具身份，不启动模拟器或访问钥匙串。`ios-screens` 的 `review-large` 验审阅耗时，不替代真机验收。
 
 `changes-panel.e2e.ts`、`git-hunks.e2e.ts` 用临时仓库验证撤销、冲突、按行暂存、只读历史与回执。
 

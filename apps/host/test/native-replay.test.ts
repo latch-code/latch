@@ -76,6 +76,49 @@ it('marks a state left out for its own session only, and keeps nothing for a ses
   expect(log.resume('boot-a', 0, 'other')).toEqual({ kind: 'events', events: [] })
   expect(log.resume('boot-a', 0, undefined)).toEqual({ kind: 'events', events: [] })
 })
+it('reserves the last body ledger slot for resumed and counts notices after merging them', () => {
+  const replay = new NativeReplay('boot-a')
+  const states = Array.from({ length: 8 }, (_, i) => replay.publish(event(i + 1, 'x'.repeat(i + 1))))
+  expect(replay.compact(states.slice(0, 7), 'selected')).toEqual(states.slice(0, 7))
+  const reduced = replay.compact(states, 'selected')!
+  expect(reduced).toHaveLength(1)
+  expect(reduced[0]).toBe(states[7])
+  expect(replay.cursorOf(reduced[0]!)).toBe('boot-a:8')
+
+  const hints = Array.from({ length: 16 }, (_, i) =>
+    replay.publish({ type: 'tasks-invalidated', instanceId: 'boot-a', revision: i + 9, sessionId: 'other' }),
+  )
+  const six = states.slice(0, 6)
+  expect(replay.compact([...six, ...hints], 'selected')).toEqual([...six, hints.at(-1)])
+  expect(replay.compact(hints, undefined)).toEqual([hints.at(-1)])
+})
+it('bounds mixed replay bursts without replacing a body or global refresh with another session’s hint', () => {
+  const replay = new NativeReplay('boot-a')
+  const burst = Array.from({ length: 8 }, (_, i) => [
+    replay.publish(event(i + 1)),
+    replay.publish({ type: 'tasks-invalidated', instanceId: 'boot-a', revision: i + 1, sessionId: 'other' }),
+  ]).flat()
+  const compact = replay.compact(burst, 'selected')!
+  expect(compact.map(item => replay.cursorOf(item))).toEqual(['boot-a:14', 'boot-a:15', 'boot-a:16'])
+  expect(compact.length + 1).toBeLessThanOrEqual(8)
+
+  const body = replay.bodyRefresh('boot-a', 9, 'selected')
+  const global = replay.publish({ type: 'refresh', instanceId: 'boot-a', revision: 10, discoveryEpoch: 'hint' })
+  const other = replay.publish({ type: 'tasks-invalidated', instanceId: 'boot-a', revision: 11, sessionId: 'other' })
+  const allTasks = replay.publish({ type: 'tasks-invalidated', instanceId: 'boot-a', revision: 10 })
+  expect(replay.compact([allTasks, other], 'selected')).toEqual([allTasks, other])
+  expect(replay.compact([body, global, other], 'selected')).toEqual([body, global, other])
+  expect(replay.compact([...burst, body, global, other], 'selected')!.slice(-3)).toEqual([body, global, other])
+})
+it('requests a checkpoint instead of overflowing the ledger with unmergeable refreshes', () => {
+  const replay = new NativeReplay('boot-a')
+  const changes = Array.from({ length: 4 }, (_, i) => [
+    replay.bodyRefresh('boot-a', i + 1, 'selected'),
+    replay.publish({ type: 'refresh', instanceId: 'boot-a', revision: i + 1, discoveryEpoch: String(i) }),
+  ]).flat()
+  expect(replay.compact(changes.slice(0, 7), 'selected')).toHaveLength(7)
+  expect(replay.compact(changes, 'selected')).toBeUndefined()
+})
 it('requires a checkpoint after count or byte compaction and records an explicit refresh for oversized body events', () => {
   const log = new NativeReplay('boot-a')
   for (let revision = 1; revision <= 257; revision++) log.publish({ type: 'refresh', instanceId: 'boot-a', revision })
@@ -109,10 +152,11 @@ it('writes a kept state with the given writer, once, so the caller can reuse the
   expect(written).toHaveLength(1)
 })
 
-it('skips serializing queue and plan bodies that cannot fit before shaping a native window', () => {
+it('skips serializing oversized queues, plans and nested tool output before shaping a native window', () => {
   const replay = new NativeReplay('boot-a')
   const queued = event(1),
-    planned = event(2)
+    planned = event(2),
+    delegated = event(3)
   queued.detail.queue = Array.from({ length: 70 }, (_, i) => ({
     id: String(i),
     text: 'q'.repeat(16_000),
@@ -120,8 +164,28 @@ it('skips serializing queue and plan bodies that cannot fit before shaping a nat
     state: 'waiting',
   }))
   planned.detail.plan = Array.from({ length: 300 }, () => ({ content: 'x'.repeat(3500), status: 'pending' }))
+  delegated.detail.messages = [
+    {
+      id: 'worker',
+      role: 'tool',
+      text: '',
+      subagent: {
+        title: 'Worker',
+        steps: Array.from({ length: 25 }, (_, index) => ({
+          id: String(index),
+          role: 'tool',
+          text: '',
+          tool: { output: 'x'.repeat(45_000) },
+        })),
+      },
+    },
+  ]
   const unexpected = (): never => {
     throw new Error('serialized oversized frame')
   }
-  for (const source of [queued, planned]) expect(replay.publish(source, true, unexpected).type).toBe('refresh')
+  for (const source of [queued, planned, delegated]) {
+    const marker = replay.publish(source, true, unexpected)
+    expect(marker.type).toBe('refresh')
+    expect(replay.bodyRefreshSession(marker)).toBe('selected')
+  }
 })

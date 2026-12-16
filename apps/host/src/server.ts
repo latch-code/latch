@@ -595,6 +595,7 @@ import {
   filesApproval,
   filesTaskContent,
   referenceOutputRows,
+  replayProjectionSource,
   workApproval,
   workTaskContent,
 } from './task-content.ts'
@@ -4362,6 +4363,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     }
     const workEvents = new WeakMap<TaskStateEvent, TaskStateEvent>()
     const filesEvents = new WeakMap<TaskStateEvent, TaskStateEvent>()
+    const replaySources = new WeakMap<TaskStateEvent, TaskDetail>()
     // Even the all-scope event strips Host-only fields. Compare the same source rows as HTTP without retaining
     // them on the projected events in the replay log.
     type TaskBroadcast = { delta: TaskDeltaBatch; history: HistoryWatch }
@@ -12957,12 +12959,15 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         return known
       }
     }
-    /** A session's detail as this caller's data scope shows it. */
-    const shownDetail = (caller: Caller, detail: TaskDetail): TaskDetail => {
-      const scope = caller.device ? devices.get(caller.device.id)?.dataScope : undefined
+    const scopedDetail = (scope: DataScope | undefined, detail: TaskDetail): TaskDetail => {
       if (scope === 'all') return allTaskContent(detail)
       return scope === 'files' ? filesTaskContent(detail, insideSession(detail.summary)) : workTaskContent(detail)
     }
+    /** A session's detail as this caller's data scope shows it. */
+    const shownDetail = (caller: Caller, detail: TaskDetail): TaskDetail =>
+      scopedDetail(caller.device ? devices.get(caller.device.id)?.dataScope : undefined, detail)
+    const replayDetail = (scope: DataScope | undefined, event: TaskStateEvent) =>
+      scope === 'all' ? event.detail : scopedDetail(scope, replaySources.get(event) ?? event.detail)
 
     /** Why this caller may not reuse the worktree a session holds, or undefined when it may. */
     async function worktreeHolder(caller: Caller, sessionId: string | undefined, markedPrivate = false): Promise<string | undefined> {
@@ -14783,9 +14788,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         // A `files` reader gets its own view when it was made for this event, and the work view otherwise.
         let projected = (scope === 'files' ? filesEvents.get(event) : undefined) ?? workEvents.get(event)
         if (!projected && stream.nativeOpening && nativeCursorOverride === undefined) {
-          // Replayed immutable event from NativeReplay: project lazily when a non-all reader actually replays it.
-          projected = { ...event, detail: workTaskContent(event.detail) }
-          workEvents.set(event, projected)
+          // File roots and symlinks can change while a reader is away.
+          projected = { ...event, detail: replayDetail(scope, event) }
         }
         if (!projected) {
           stream.delta?.clear()
@@ -15125,6 +15129,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           else nativeBodies.get(sessionId)!.keptAt = Date.now()
           // `jsonOf` caches the text, so web and desktop readers of `full` below reuse what the log wrote.
           const retained = nativeReplay.publish(full, held, jsonOf)
+          if (retained !== full && retained.type === 'task-state' && source !== full.detail)
+            replaySources.set(retained, replayProjectionSource(retained.detail, source))
           // Keep `full` (with deep-frozen messages) for web/delta readers so `task-delta.ts`'s WeakMap digest cache hits.
           const event = full
           const needsProjection = (scope: 'work' | 'files') =>
@@ -15133,12 +15139,10 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           if (needsProjection('work')) {
             const workEvent = project(workTaskContent(source))
             workEvents.set(event, workEvent)
-            if (retained !== event && retained.type === 'task-state') workEvents.set(retained, workEvent)
           }
           if (needsProjection('files')) {
             const filesEvent = project(filesTaskContent(source, insideSession(source.summary)))
             filesEvents.set(event, filesEvent)
-            if (retained !== event && retained.type === 'task-state') filesEvents.set(retained, filesEvent)
           }
           const invalidated = summaryChanged ? publishInvalidation(sessionId, globalRevision, isPrivate, activityUpdate) : undefined
           // Recorded with the event, so a replay after the session is gone still hides it.
@@ -20978,6 +20982,15 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         req.once('close', cleanupStream)
         res.once('close', cleanupStream)
         res.once('error', cleanupStream)
+        const sendCheckpoint = () =>
+          send(res, {
+            type: 'refresh',
+            instanceId,
+            revision,
+            discoveryEpoch: discoveryEpoch(),
+            directoryEpoch: relayDirectory.epoch(),
+            relayEpoch: relayEpoch(),
+          })
         if (resume?.kind === 'events') {
           // Filter out private events hidden from narrow-scope readers first so coalescing never replaces a visible
           // invalidation with a hidden private one, then coalesce burst task-states and contiguous metadata invalidations.
@@ -21003,39 +21016,10 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             floorRevision = event.revision
             return true
           })
-          const sessionStats = new Map<string, { count: number; bytes: number; latestIndex: number }>()
-          for (let i = 0; i < visibleReplay.length; i++) {
-            const event = visibleReplay[i]!
-            if (event.type !== 'task-state') continue
-            const prev = sessionStats.get(event.sessionId)
-            const bytes = nativeReplay.frameBytes(event) ?? 0
-            if (prev) {
-              prev.count += 1
-              prev.bytes += bytes
-              prev.latestIndex = i
-            } else {
-              sessionStats.set(event.sessionId, { count: 1, bytes, latestIndex: i })
-            }
-          }
-          const compact: Array<ChangeEvent | TaskStateEvent> = []
-          for (let i = 0; i < visibleReplay.length; i++) {
-            const event = visibleReplay[i]!
-            if (event.type === 'task-state') {
-              const stats = sessionStats.get(event.sessionId)
-              if (stats && (stats.count > 8 || stats.bytes > 262_144) && stats.latestIndex !== i) continue
-            }
-            const bodySession = event.type === 'refresh' ? nativeReplay.bodyRefreshSession(event) : undefined
-            const previous = compact.at(-1)
-            const prevBodySession = previous?.type === 'refresh' ? nativeReplay.bodyRefreshSession(previous) : undefined
-            if (bodySession !== undefined && bodySession === prevBodySession) compact[compact.length - 1] = event
-            else if (
-              bodySession === undefined
-              && prevBodySession === undefined
-              && ((previous?.type === 'tasks-invalidated' && (event.type === 'tasks-invalidated' || event.type === 'refresh'))
-                || (previous?.type === 'refresh' && event.type === 'refresh'))
-            )
-              compact[compact.length - 1] = event
-            else compact.push(event)
+          const compact = nativeReplay.compact(visibleReplay, sessionId)
+          if (!compact) {
+            sendCheckpoint()
+            return
           }
           for (const event of compact) {
             if (stream?.nativeOpening && stream.delta && event.type === 'task-state' && (nativeReplay.frameBytes(event) ?? 0) > 400_000) {
@@ -21045,12 +21029,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                 cursor !== undefined
                 && (deviceScope === 'all' || (!privateSession(event.detail.summary) && !hub!.agentPrivate(event.sessionId)))
               ) {
-                const scoped =
-                  deviceScope === 'all'
-                    ? event.detail
-                    : deviceScope === 'files'
-                      ? filesTaskContent(event.detail, insideSession(event.detail.summary))
-                      : workTaskContent(event.detail)
+                const scoped = replayDetail(deviceScope, event)
                 const shaped = shapeNativeTaskDetail(
                   stream.queuePreview ? queuePreviewDetail(scoped) : scoped,
                   event.detail.sync ?? { instanceId: event.instanceId, revision: event.revision, hostTime: event.hostTime ?? hostTime() },
@@ -21067,15 +21046,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             send(res, event)
           }
           if (stream && streamAllowed(stream)) write(res, stream, 'heartbeat', `id: ${nativeReplay.cursor()}\n: resumed\n\n`)
-        } else
-          send(res, {
-            type: 'refresh',
-            instanceId,
-            revision,
-            discoveryEpoch: discoveryEpoch(),
-            directoryEpoch: relayDirectory.epoch(),
-            relayEpoch: relayEpoch(),
-          })
+        } else sendCheckpoint()
         return
       }
       if (path === '/link/api/traffic' && method === 'GET') {

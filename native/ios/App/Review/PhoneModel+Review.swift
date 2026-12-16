@@ -184,8 +184,20 @@ extension PhoneModel {
     }
     /** A read of the review's routes inside the window; errors are the caller's to show. */
     func reviewRead(_ path: String, work: PhoneWorkReadStamp? = nil) async throws -> NativeJSON {
+        try await reviewRead(path, work: work, prepare: { $0 })
+    }
+
+    /** Sort the listing and decode file lines off the main actor, before the final window and navigation checks. */
+    nonisolated private static func prepareReview<Value: Sendable>(_ value: NativeJSON,
+        with prepare: @Sendable (NativeJSON) -> Value) async throws -> Value {
+        try Task.checkCancellation()
+        return prepare(value)
+    }
+
+    func reviewRead<Value: Sendable>(_ path: String, work: PhoneWorkReadStamp?,
+        prepare: @Sendable (NativeJSON) -> Value) async throws -> Value {
         #if LATCH_SCREENS
-        if staged { return try ScreensStage.review(path) }
+        if staged { return try await Self.prepareReview(ScreensStage.review(path, model: self), with: prepare) }
         #endif
         guard let workspace else { throw NativeFailure.unavailable }
         if work == nil { try await ensureVerified() }
@@ -199,7 +211,8 @@ extension PhoneModel {
             return workDestinationAllowed(route, itemId: itemId)
         }
         guard currentWork() else { throw CancellationError() }
-        let value = try await workspace.read(path, body: true, on: work?.transport)
+        let raw = try await workspace.read(path, body: true, on: work?.transport)
+        let value = try await Self.prepareReview(raw, with: prepare)
         guard !Task.isCancelled, host == generation, network == networkGeneration,
               privateSnapshot.accepts(window), hasContentWindow, currentWork() else { throw CancellationError() }
         return value

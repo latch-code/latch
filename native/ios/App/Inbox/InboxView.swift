@@ -325,7 +325,10 @@ struct InboxView: View {
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) { VStack(spacing: 6) { PendingWritesBar(); ControlPendingBar() } }
-        .syncTabBar(hidden: width != .compact && reviewing)
+        // Collapsing the iPad sidebar must not restore the tab bar over the review's title.
+        .background {
+            if width == .compact { Color.clear.syncTabBar(hidden: false) }
+        }
         .background(
             PhoneCompactSidebarAppearanceBridge(coordinator: selectionCoordinator) { returnedAfterHide in
                 guard width == .compact, model.newSessionDraft != nil else { return }

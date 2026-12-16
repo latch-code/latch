@@ -61,6 +61,51 @@ private func fixtureFailure(_ name: String) -> FixtureStage { FixtureStage(name:
 
 /** Retry and relay timing, the path filter, last winners, the timeline ring, the background hold and PING liveness. */
 @MainActor func runReconnectRules() async throws -> [String: Any] {
+    // A cold start owns the retry even while the workspace is being prepared. Only the most recent route wins.
+    let first = PhoneInitialDial()
+    first.retry()
+    var attempts = 0
+    try await first.run(mode: nil) { mode, manual in
+        attempts += 1
+        guard manual, attempts <= 2 else { throw fixtureFailure("cold-retry-count") }
+        if attempts == 1 {
+            guard mode == nil else { throw fixtureFailure("cold-retry-preference") }
+            first.retry()
+            first.retry(via: .relayOnly)
+            try Task.checkCancellation()
+            throw fixtureFailure("cold-retry-not-cancelled")
+        }
+        guard mode == .relayOnly else { throw fixtureFailure("cold-retry-relay") }
+        // An installation which won before cancellation must not start a second connection.
+        first.retry()
+    }
+    guard attempts == 2 else { throw fixtureFailure("cold-retry-missed") }
+    let normal = PhoneInitialDial()
+    do {
+        try await normal.run(mode: .relayPreferred) { mode, manual in
+            guard mode == .relayPreferred, !manual else { throw fixtureFailure("cold-dial") }
+            throw NativeFailure.unavailable
+        }
+        throw fixtureFailure("cold-dial-swallowed-failure")
+    } catch NativeFailure.unavailable {}
+
+    // Other computers have their own list-only connections. The selected computer's mode must not leak into them.
+    let lan = try NativePathCandidate(id: "lan", kind: .direct) { throw NativeFailure.unavailable }
+    let relay = try NativePathCandidate(id: "relay", kind: .relay) { throw NativeFailure.unavailable }
+    let backup = try NativePathCandidate(id: "backup", kind: .relay) { throw NativeFailure.unavailable }
+    let extra = try NativePathCandidate(id: "extra", kind: .relay) { throw NativeFailure.unavailable }
+    let choices = [lan, relay, backup, extra]
+    guard NativeListWatcher.orderedCandidates(choices, mode: .auto).map(\.id) == ["lan", "relay", "backup"],
+          NativeListWatcher.orderedCandidates(choices, mode: .relayPreferred).map(\.id) == ["relay", "backup", "lan"],
+          NativeListWatcher.orderedCandidates(choices, mode: .relayOnly).map(\.id) == ["relay", "backup"],
+          NativeListWatcher.orderedCandidates([lan], mode: .relayOnly).isEmpty else { throw fixtureFailure("watch-mode") }
+
+    let lookups = NativeRelayLookups()
+    guard lookups.begin("first"), !lookups.begin("first"),
+          (1...5).allSatisfy({ lookups.begin("other-\($0)") }), !lookups.begin("excess") else { throw fixtureFailure("dns-limit") }
+    lookups.finish("first")
+    guard lookups.begin("first") else { throw fixtureFailure("dns-stale") }
+
     // The Host's first list can be partial while the Harness starts. A confirmed empty list is already final.
     let partial: NativeJSON = .object(["tasks": .array([])])
     let complete: NativeJSON = .object(["tasks": .array([]), "tasksComplete": .bool(true)])
@@ -440,7 +485,7 @@ func livenessRules() throws -> [String: Any] {
         result["emptyBrowseLeavesNoMemory"] = emptyFailed && retried["device"]["id"].string == paired.device.deviceId
         await workspace.closeOpening()
     }
-    // Without a usable direct candidate the relay starts at once; behind one it waits 250 ms, behind a direct winner 600 ms.
+    // A pending direct candidate still gets 250 ms, a previous direct winner 600 ms.
     do {
         let workspace = try paired.workspace(prefetch: false), paths = NativePathOwner()
         func relayStart(_ candidates: [NativePathCandidate], delay: Duration?) async throws -> Double {
@@ -451,14 +496,93 @@ func livenessRules() throws -> [String: Any] {
             _ = try await paths.migrate(candidates + [relay], relayDelay: delay, workspace: workspace)
             return await box.starts.first ?? -1
         }
-        let faultPort = try fixturePort(["port": input["faultPort"] ?? 0])
-        let failing = try NativePathCandidate(id: "lan-gone", kind: .direct) { try await paired.open(port: faultPort) }
+        let busy = FixtureGate()
+        let pending = try NativePathCandidate(id: "lan-busy", kind: .direct) {
+            try await busy.wait()
+            throw NativeFailure.unavailable
+        }
         let alone = try await relayStart([], delay: nil)
-        let behindDirect = try await relayStart([failing], delay: nil)
+        let behindDirect = try await relayStart([pending], delay: nil)
         let behindWinner = try await relayStart([], delay: NativeReconnectPolicy.relayDelay(directKnown: false, lastWinner: .direct))
         timings["relayStartAloneMs"] = alone; timings["relayStartBehindDirectMs"] = behindDirect; timings["relayStartBehindWinnerMs"] = behindWinner
         result["relayStartsAtOnce"] = alone >= 0 && alone < 100 && behindDirect >= 250 && behindWinner >= 600
         await workspace.closeOpening()
+    }
+    // Freeze all stagger timers. Only actual failures can release the next path, and cancellation must drain every timer.
+    do {
+        let workspace = try paired.workspace(prefetch: false), timers = FixtureGate()
+        let paths = NativePathOwner(wait: { _ in try await timers.wait() })
+        let faultPort = try fixturePort(["port": input["faultPort"] ?? 0])
+        let order = ReconnectBox()
+        let gone = try NativePathCandidate(id: "gone", kind: .direct) {
+            await order.started(1)
+            return try await paired.open(port: faultPort)
+        }
+        let fallback = try NativePathCandidate(id: "fallback", kind: .relay) {
+            await order.started(2)
+            return try await paired.open()
+        }
+        let unused = try NativePathCandidate(id: "unused", kind: .relay) {
+            await order.started(0)
+            throw NativeFailure.unavailable
+        }
+        _ = try await paths.migrate([gone, fallback, unused], workspace: workspace)
+        let fastRelay = await order.starts == [1, 2]
+        let primary = try NativePathCandidate(id: "primary", kind: .relay) {
+            await order.started(3)
+            throw NativeFailure.unavailable
+        }
+        let backup = try NativePathCandidate(id: "backup", kind: .relay) {
+            await order.started(4)
+            throw NativeFailure.unavailable
+        }
+        let lan = try NativePathCandidate(id: "direct", kind: .direct) {
+            await order.started(5)
+            return try await paired.open()
+        }
+        let headStart = NativeReconnectPolicy.directDelay(mode: .relayPreferred, hasRelay: true)
+        _ = try await paths.migrate([lan, primary, backup], relayDelay: .zero, directDelay: headStart, workspace: workspace)
+        let fastDirect = await order.starts == [1, 2, 3, 4, 5]
+        // Both relays are now cooling. A late Bonjour result does not wait for a relay that never started.
+        _ = try await paths.migrate([primary, backup], later: NativeLateDirects { [lan] }, directDelay: headStart, workspace: workspace)
+        let lateDirect = await order.starts == [1, 2, 3, 4, 5, 5]
+        let held = FixtureGate()
+        let waiting = try NativePathCandidate(id: "held", kind: .relay) {
+            try await held.wait()
+            throw NativeFailure.unavailable
+        }
+        let attempt = Task { try await paths.migrate([waiting, unused], workspace: workspace) }
+        for _ in 0..<400 {
+            if await held.waiting { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let started = await held.waiting
+        attempt.cancel()
+        let cancelled = (try? await attempt.value) == nil
+        let kept = await workspace.installedPathKind() == .direct
+        result["fallbacks"] = ["failedDirect": fastRelay, "failedRelays": fastDirect, "lateDirect": lateDirect,
+                               "cancelled": started && cancelled && kept, "unusedStayedIdle": await order.starts == [1, 2, 3, 4, 5, 5]]
+        await workspace.closeOpening()
+    }
+    // The list-only watcher falls back sequentially. No direct attempt, content window or write is permitted.
+    do {
+        let (states, observer) = AsyncStream<NativeComputerState>.makeStream()
+        let watcher = NativeListWatcher(limit: 1) { reading in observer.yield(reading.state) }
+        let order = ReconnectBox()
+        let target = NativeWatchTarget(id: "watch", device: paired.device, mode: .relayOnly) {
+            [
+                try NativePathCandidate(id: "lan", kind: .direct) { await order.started(0); throw NativeFailure.unavailable },
+                try NativePathCandidate(id: "offline", kind: .relay) { await order.started(1); throw NativeFailure.unavailable },
+                try NativePathCandidate(id: "online", kind: .relay) { await order.started(2); return try await paired.open() },
+            ]
+        }
+        await watcher.watch([target], token: UUID())
+        var online = false
+        for await state in states where state != .connecting { online = state == .online; break }
+        await watcher.close()
+        observer.finish()
+        let requests = await watcher.requests(), attempts = await order.starts
+        result["watcherBackup"] = online && attempts == [1, 2] && requests == ["GET /link/api/native/revocation", "GET /link/api/snapshot"]
     }
     do {
         let workspace = try paired.workspace(prefetch: false), paths = NativePathOwner()
@@ -605,11 +729,18 @@ func livenessRules() throws -> [String: Any] {
         await workspace.closeOpening()
         let freshInstalls = ReconnectInstalls()
         let fresh = try paired.workspace(prefetch: true) { _ in freshInstalls.count += 1 }
+        let deferredRelay = ReconnectBox(), timer = FixtureGate()
+        let backup = try NativePathCandidate(id: "unused-after-revoke", kind: .relay) {
+            await deferredRelay.started(1)
+            throw NativeFailure.unavailable
+        }
+        let revokedPaths = NativePathOwner(wait: { _ in try await timer.wait() })
         var revoked = false
-        do { _ = try await NativePathOwner().migrate([NativePathCandidate(id: "lan-after-revoke", kind: .direct) { try await paired.open() }], workspace: fresh) }
+        do { _ = try await revokedPaths.migrate([NativePathCandidate(id: "lan-after-revoke", kind: .direct) { try await paired.open() }, backup], workspace: fresh) }
         catch { revoked = (error as? NativeFailure) == .revoked }
         let proof = await fresh.verifiedRevocation(), freshKind = await fresh.installedPathKind()
-        result["revocationFirst"] = revoked && freshInstalls.count == 0 && proof != nil && freshKind == nil
+        let relaySkipped = await deferredRelay.starts.isEmpty
+        result["revocationFirst"] = revoked && freshInstalls.count == 0 && proof != nil && freshKind == nil && relaySkipped
         await fresh.closeOpening()
     }
     result["timings"] = timings

@@ -416,12 +416,13 @@ public enum PhoneAttachments {
     public static func chips(_ message: NativeJSON) -> [PhoneAttachChip] {
         message["attachments"].array.prefix(perMessage).compactMap { ref in
             guard validRef(ref), let id = ref["id"].string, let name = ref["name"].string, let size = ref["size"].integer else { return nil }
-            let image = ref["kind"].string == "image"
-            // Quick Look handles redrawn raster images; PDFKit and sandboxed HTML handle PDF/HTML in memory.
             let mime = (ref["mime"].string ?? "").lowercased()
+            // The Host delivers larger pictures to the agent by path, retaining dimensions only for safe images.
+            let measuredFile = ref["kind"].string == "file" && (ref["width"].integer ?? 0) > 0 && (ref["height"].integer ?? 0) > 0
+            let image = ref["kind"].string == "image" || (measuredFile && PhonePreviewFailure.supportsRaster(mime))
             let opens: Bool = {
                 guard size <= largestFile else { return false }
-                if image { return ["image/png", "image/jpeg", "image/webp", "image/gif"].contains(mime) }
+                if image { return size <= PhonePreviewFailure.imageByteLimit && PhonePreviewFailure.supportsRaster(mime) }
                 if ref["kind"].string == "text" || mime == "text/html" { return size <= 524_288 }
                 if mime == "application/pdf" { return size <= 8_388_608 }
                 return false

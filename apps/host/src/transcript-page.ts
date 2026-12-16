@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import type { Message, MessageClip, Subagent, TaskDetail } from '@latch-code/protocol'
 import { AppError } from '@latch-code/sdk'
 import { NATIVE_JSON, nativeJsonFits, nativeJsonGrowth } from './native-json.ts'
-import { isDeepFrozen, taskTextExceeds } from './task-content.ts'
+import { deepFreezePlain, isDeepFrozen, messageTextUnits, taskTextExceeds } from './task-content.ts'
 
 const PAGE_UNITS = 12_000
 const MAX_PAGE_UNITS = 96_000
@@ -164,6 +164,9 @@ export function transcriptRow(query: URLSearchParams): number | 'latest' | undef
 const keyFits = (key: string) => Buffer.byteLength(key) <= NATIVE_JSON.keyBytes && !/\p{Surrogate}/u.test(key)
 
 const FROZEN_SENT_MESSAGE = new WeakMap<Message, { value: Message; size: number }>()
+// Each stand-in costs up to MESSAGE_BYTES. Limit the additional copies without keeping any original alive.
+const recentClips: WeakRef<Message>[] = []
+const CLIPPED_CACHE_LIMIT = 32
 
 /** Compact header-only subagent fallback so extreme message budgets never erase a child's identity. */
 function minimalChildPreview(agent: Subagent): Subagent {
@@ -199,7 +202,7 @@ function minimalChildPreview(agent: Subagent): Subagent {
 
 /** Shrink one oversized subagent step so a single large tool output never empties the child's recent timeline. */
 function previewChildStep(step: Message, maxBytes: number): Message | undefined {
-  if (nativeJsonFits(step, 7) && bytes(step) <= maxBytes) return step
+  if (messageTextUnits(step, maxBytes) <= maxBytes && nativeJsonFits(step, 7) && bytes(step) <= maxBytes) return step
   const next: Message = {
     id: clip(step.id, 256, 'both'),
     role: step.role,
@@ -263,12 +266,29 @@ function sentMessage(message: Message, budget: number): { value: Message; size: 
     const hit = FROZEN_SENT_MESSAGE.get(message)
     if (hit !== undefined) return hit
   }
-  const size = bytes(message)
-  if (size <= budget && nativeJsonFits(message, 2)) {
-    const whole = { value: message, size }
-    if (cacheable) FROZEN_SENT_MESSAGE.set(message, whole)
-    return whole
+  if (messageTextUnits(message, budget) <= budget) {
+    const size = bytes(message)
+    if (size <= budget && nativeJsonFits(message, 2)) {
+      const whole = { value: message, size }
+      if (cacheable) FROZEN_SENT_MESSAGE.set(message, whole)
+      return whole
+    }
   }
+  const clipped = clipMessage(message, budget)
+  if (cacheable) {
+    // Keep the same immutable row for HTTP revalidation and delta-v2 digests. The key is already scope-projected.
+    deepFreezePlain(clipped.value)
+    FROZEN_SENT_MESSAGE.set(message, clipped)
+    recentClips.push(new WeakRef(message))
+    if (recentClips.length > CLIPPED_CACHE_LIMIT) {
+      const oldest = recentClips.shift()?.deref()
+      if (oldest) FROZEN_SENT_MESSAGE.delete(oldest)
+    }
+  }
+  return clipped
+}
+
+function clipMessage(message: Message, budget: number): { value: Message; size: number } {
   const child = message.subagent
   const preview = child ? childPreview(child) : undefined
   const minimalChild = child ? minimalChildPreview(child) : undefined

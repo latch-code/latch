@@ -203,7 +203,9 @@ public struct PhoneTranscriptTurns: Sendable {
     private var messages: [NativeJSON] = []
     private var earlier: [NativeJSON] = []
     private var settled: [PhoneTurn] = []
-    /** Start index in `earlier + messages` of the last turn in `settled`, for O(1) tail-turn incremental updates. */
+    /** The last recorded model and level before the final turn, including across unanswered prompts. */
+    private var beforeLast: PhoneConversation.ModelContext = (nil, nil)
+    /** Start index in `earlier + messages` of the last turn in `settled`. */
     private var lastTurnMessageStart = 0
     public init() {}
     /** `earlier`: messages loaded above a windowed detail (`PhoneEarlierMessages`), which join its first message. */
@@ -219,14 +221,17 @@ public struct PhoneTranscriptTurns: Sendable {
                let tailRebuilt = Self.incrementalTailUpdate(
                    oldMessages: oldMessages,
                    newMessages: next,
-                   heldCount: held.count,
+                   held: held,
                    previousSettled: previousSettled,
                    lastStart: lastTurnMessageStart
                ) {
                 settled = tailRebuilt.turns
                 lastTurnMessageStart = tailRebuilt.lastStart
                 settledGeneration += 1
-                Self.updateTailSwitch(&switches, turns: settled)
+                let index = previousSettled.count - 1
+                let oldID = previousSettled[index].id
+                if switches[oldID] != nil { switches[oldID] = nil }
+                beforeLast = PhoneConversation.recordSwitches(settled[index...], from: beforeLast, into: &switches)
             } else {
                 let combined = held.isEmpty ? next : held + next
                 var rebuilt = PhoneConversation.turns(combined)
@@ -242,8 +247,7 @@ public struct PhoneTranscriptTurns: Sendable {
                 settled = rebuilt
                 lastTurnMessageStart = Self.computeLastTurnStart(in: combined)
                 settledGeneration += 1
-                // The streamed reply has no model of its own, so it never moves a switch.
-                switches = PhoneConversation.switches(settled)
+                rebuildSwitches()
             }
         }
         renderLive(detail)
@@ -270,7 +274,7 @@ public struct PhoneTranscriptTurns: Sendable {
         settled = joined
         settledGeneration += 1
         // The previous model and thinking level can carry through turns without an answer.
-        switches = PhoneConversation.switches(settled)
+        rebuildSwitches()
         renderLive(detail)
         return next
     }
@@ -296,30 +300,23 @@ public struct PhoneTranscriptTurns: Sendable {
         return 0
     }
 
-    /**
-     * Fast path for `delta-v2` `task-messages` tool/step updates at the end of a long conversation:
-     * when all messages prior to the last turn's start index are unchanged, rebuilds only the tail slice
-     * in O(tail) without allocating `held + next` or scanning earlier turns.
-     */
+    /** After checking the old prefix, regroup only the last turn, even when its prompt is on an earlier page. */
     private static func incrementalTailUpdate(
         oldMessages: [NativeJSON],
         newMessages: [NativeJSON],
-        heldCount: Int,
+        held: [NativeJSON],
         previousSettled: [PhoneTurn],
         lastStart: Int
     ) -> (turns: [PhoneTurn], lastStart: Int)? {
-        let localStart = lastStart - heldCount
-        guard localStart >= 0, localStart <= oldMessages.count, localStart <= newMessages.count else { return nil }
+        let localStart = max(0, lastStart - held.count)
+        guard localStart <= oldMessages.count, localStart <= newMessages.count else { return nil }
         for idx in 0..<localStart where oldMessages[idx] != newMessages[idx] { return nil }
-        let tailSlice = Array(newMessages[localStart...])
-        guard !tailSlice.isEmpty else { return nil }
-        var prefix = Array(previousSettled.dropLast())
+        let tailSlice = lastStart < held.count ? Array(held[lastStart...]) + newMessages : Array(newMessages[localStart...])
+        guard let first = tailSlice.first, lastStart == 0 || (first["role"].string == "user" && !first["steered"].bool) else { return nil }
         let tailTurns = PhoneConversation.turns(tailSlice)
-        // If `lastStart == 0` with no leading user message (`lead:...`) and a user message arrived, fall back if empty.
-        guard !tailTurns.isEmpty else { return nil }
-        if lastStart > 0 && tailSlice[0]["role"].string != "user" { return nil }
-        if lastStart > 0 && tailSlice[0]["steered"].bool { return nil }
-        prefix.reserveCapacity(prefix.count + tailTurns.count)
+        var prefix: [PhoneTurn] = []
+        prefix.reserveCapacity(previousSettled.count - 1 + tailTurns.count)
+        prefix.append(contentsOf: previousSettled.dropLast())
         for (offset, var turn) in tailTurns.enumerated() {
             if offset == 0, let priorLast = previousSettled.last, priorLast.id == turn.id, priorLast == turn {
                 turn = priorLast
@@ -328,16 +325,13 @@ public struct PhoneTranscriptTurns: Sendable {
             }
             prefix.append(turn)
         }
-        let nextLastStart = heldCount + localStart + computeLastTurnStart(in: tailSlice)
+        let nextLastStart = lastStart + computeLastTurnStart(in: tailSlice)
         return (prefix, nextLastStart)
     }
 
-    /** Updates `switches` incrementally when only the tail turns changed; falls back to full scan only if multi-turn tail added. */
-    private static func updateTailSwitch(_ switches: inout [String: String], turns: [PhoneTurn]) {
-        // `PhoneConversation.switches` reads at most one model label per turn across `turns`; for small/medium counts or
-        // when tail turns were appended, re-deriving from `turns` (already grouped, 1 user+first-assistant check per turn) is fast,
-        // and matches `PhoneConversation.switches(turns)` identically.
-        switches = PhoneConversation.switches(turns)
+    private mutating func rebuildSwitches() {
+        switches = [:]
+        beforeLast = PhoneConversation.recordSwitches(settled[...], into: &switches)
     }
     /** The same array storage: a delta that left the messages alone. */
     private static func shared(_ a: [NativeJSON], _ b: [NativeJSON]) -> Bool {
@@ -1188,8 +1182,20 @@ public enum PhoneConversation {
      */
     public static func switches(_ turns: [PhoneTurn]) -> [String: String] {
         var result: [String: String] = [:]
-        var model: String?, thinking: String?
-        for turn in turns {
+        _ = recordSwitches(turns[...], into: &result)
+        return result
+    }
+
+    fileprivate typealias ModelContext = (model: String?, thinking: String?)
+
+    /** The next tail update starts just before this final turn, which may still change or disappear. */
+    fileprivate static func recordSwitches(_ turns: ArraySlice<PhoneTurn>, from prior: ModelContext = (nil, nil),
+                                           into result: inout [String: String]) -> ModelContext {
+        var (model, thinking) = prior
+        var beforeLast = prior
+        for index in turns.indices {
+            if index == turns.endIndex - 1 { beforeLast = (model, thinking) }
+            let turn = turns[index]
             guard let step = modelStep(turn), let next = step["model"].string else { continue }
             let nextThinking = step["thinking"].string.map { thinkingWords[$0] ?? $0 }
             let fromThinking = thinking.flatMap { level in nextThinking.flatMap { $0 == level ? nil : level } }
@@ -1202,7 +1208,7 @@ public enum PhoneConversation {
             // A model without levels says nothing about the next one's.
             thinking = nextThinking ?? (modelChanged ? nil : thinking)
         }
-        return result
+        return beforeLast
     }
 
     // MARK: - Plan Mode, Thinking Sections, Shell Command & ANSI
@@ -1677,60 +1683,39 @@ public extension PhoneConversation {
      * TextKit 2 UITextView ever approaches GPU backing-store limits or misses the measurement cache.
      */
     static func plainTextChunks(_ text: String, maxUnits: Int = 1_200) -> [String] {
-        guard maxUnits > 0, text.utf16.count > maxUnits else { return [text] }
-        let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+        let maxLines = 64
+        guard maxUnits > 0, text.utf16.count > maxUnits || text.count(where: \.isNewline) >= maxLines else { return [text] }
         var chunks: [String] = []
-        var current = ""
-        var currentUnits = 0
-
-        func flush() {
-            guard !current.isEmpty else { return }
-            chunks.append(current)
-            current = ""
-            currentUnits = 0
-        }
-
-        func appendOversized(_ line: Substring) {
-            var start = line.startIndex
-            while start < line.endIndex {
-                var end = start
-                var units = 0
-                var lastBreak: String.Index?
-                while end < line.endIndex {
-                    let next = line.index(after: end)
-                    let step = line[end..<next].utf16.count
-                    if units + step > maxUnits && end > start { break }
-                    units += step
-                    if line[end].isWhitespace { lastBreak = next }
-                    end = next
+        var start = text.startIndex
+        while start < text.endIndex {
+            var end = start
+            var units = 0, lines = 1
+            var lineBreak: (cut: String.Index, resume: String.Index)?
+            var wordBreak: String.Index?
+            while end < text.endIndex {
+                let next = text.index(after: end)
+                let ch = text[end]
+                let step = text[end..<next].utf16.count
+                if ch.isNewline {
+                    lines += 1
+                    // Stacked text views supply one line break between chunks. Preserve every other blank line.
+                    if end > start { lineBreak = (end, next) }
                 }
-                let cut = (end < line.endIndex ? lastBreak : nil) ?? end
-                let sliceEnd = cut > start ? cut : end
-                chunks.append(String(line[start..<sliceEnd]))
-                start = sliceEnd
+                if end > start && (units + step > maxUnits || lines > maxLines) { break }
+                if ch.isWhitespace { wordBreak = next }
+                units += step
+                end = next
             }
+            if end == text.endIndex {
+                chunks.append(String(text[start...]))
+                break
+            }
+            let cut = lineBreak?.cut ?? wordBreak ?? end
+            chunks.append(String(text[start..<cut]))
+            start = lineBreak?.resume ?? cut
+            if start == text.endIndex { chunks.append("") }
         }
-
-        for line in lines {
-            let lineUnits = line.utf16.count
-            if lineUnits > maxUnits {
-                flush()
-                appendOversized(line)
-                continue
-            }
-            let sep = current.isEmpty ? 0 : 1
-            if currentUnits + sep + lineUnits > maxUnits && !current.isEmpty {
-                flush()
-            }
-            if !current.isEmpty {
-                current.append("\n")
-                currentUnits += 1
-            }
-            current.append(contentsOf: line)
-            currentUnits += lineUnits
-        }
-        flush()
-        return chunks.isEmpty ? [text] : chunks
+        return chunks
     }
 
     /**
@@ -1744,25 +1729,21 @@ public extension PhoneConversation {
         previewUnits: Int = 260,
         previewLines: Int = 6
     ) -> (preview: String, totalChars: Int)? {
-        var newlines = 0
-        for byte in text.utf8 where byte == 0x0A {
-            newlines += 1
-            if newlines >= thresholdLines { break }
-        }
-        guard text.utf16.count > thresholdUnits || newlines >= thresholdLines else { return nil }
-        var end = text.startIndex
+        guard text.utf16.count > thresholdUnits || text.count(where: \.isNewline) >= thresholdLines else { return nil }
+        // Collapse references before cutting, so the preview cannot expose part of a wire marker.
+        let display = PhoneInputReferences(text).display.drop(while: \.isWhitespace)
+        var end = display.startIndex
         var units = 0
         var seenLines = 0
-        var lastLineBreak: String.Index?
         var lastWordBreak: String.Index?
-        while end < text.endIndex {
-            let next = text.index(after: end)
-            let ch = text[end]
-            let step = text[end..<next].utf16.count
-            if units + step > previewUnits && end > text.startIndex { break }
-            if ch == "\n" {
+        while end < display.endIndex {
+            let next = display.index(after: end)
+            let ch = display[end]
+            let step = display[end..<next].utf16.count
+            if units + step > previewUnits && end > display.startIndex { break }
+            if ch.isNewline {
                 seenLines += 1
-                lastLineBreak = end
+                lastWordBreak = nil
                 if seenLines >= previewLines { break }
             } else if ch.isWhitespace {
                 lastWordBreak = end
@@ -1770,9 +1751,9 @@ public extension PhoneConversation {
             units += step
             end = next
         }
-        let cut = lastLineBreak ?? lastWordBreak ?? end
-        let prefix = String(text[..<(cut > text.startIndex ? cut : end)]).trimmingCharacters(in: .whitespacesAndNewlines)
+        let cut = lastWordBreak.flatMap { display[..<$0].utf16.count >= units / 2 ? $0 : nil } ?? end
+        let prefix = display[..<cut].trimmingCharacters(in: .whitespacesAndNewlines)
         guard !prefix.isEmpty else { return nil }
-        return (prefix + "…", text.count)
+        return (visible(prefix) + "…", text.count)
     }
 }

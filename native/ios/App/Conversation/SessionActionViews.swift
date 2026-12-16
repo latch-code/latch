@@ -39,7 +39,10 @@ struct SubagentStatusBadge: View {
     var connected: Bool = true
     var compact: Bool = false
 
+    private var stale: Bool { !connected && (stopping || waiting || rawStatus == "running") }
+
     private var tint: Color {
+        if stale { return PhoneTheme.muted }
         if waiting { return PhoneTheme.amber }
         if rawStatus == "failed" { return PhoneTheme.red }
         if !stopping && rawStatus == "running" && connected { return PhoneTheme.accent }
@@ -47,6 +50,7 @@ struct SubagentStatusBadge: View {
     }
 
     private var surface: Color {
+        if stale { return PhoneTheme.sunken }
         if waiting { return PhoneTheme.amber.opacity(0.14) }
         if rawStatus == "failed" { return PhoneTheme.red.opacity(0.14) }
         if !stopping && rawStatus == "running" && connected { return PhoneTheme.accent.opacity(0.14) }
@@ -54,7 +58,7 @@ struct SubagentStatusBadge: View {
     }
 
     var body: some View {
-        Text(status)
+        Text(stale ? "状态未知" : status)
             .font(compact ? .caption2.weight(.medium) : .caption.weight(.medium))
             .foregroundStyle(tint)
             .padding(.horizontal, compact ? 6 : 8)
@@ -74,9 +78,9 @@ struct SubagentLeadingMark: View {
 
     var body: some View {
         Group {
-            if stopping || (rawStatus == "running" && connected) {
+            if connected && (stopping || rawStatus == "running") {
                 ProgressView().controlSize(.mini).tint(PhoneTheme.accent)
-            } else if waiting {
+            } else if waiting && connected {
                 Image(systemName: "exclamationmark.circle.fill").font(.system(size: 13)).foregroundStyle(PhoneTheme.amber)
             } else if rawStatus == "failed" {
                 Image(systemName: "xmark.circle.fill").font(.system(size: 13)).foregroundStyle(PhoneTheme.red)
@@ -106,14 +110,9 @@ struct SubagentGroupView: View {
         let _ = RenderProbe.note("subagent")
         #endif
         let approvals = state.approvals
-        let activeRunning = !frozen && state.connected && messages.contains { $0["subagent"]["status"].string == "running" }
-        let busy = !frozen && messages.contains { message in
-            let id = message["id"].string
-            let hasApproval = id != nil && approvals.contains { $0["subagentId"].string == id }
-            return hasApproval || ["running", "waiting"].contains(message["subagent"]["status"].string ?? "")
-        }
-        let open = choice ?? busy
-        let counts = PhoneSubagents.groupCounts(messages, approvals: approvals)
+        let counts = PhoneSubagents.groupCounts(messages, approvals: approvals, connected: !frozen && state.connected)
+        let activeRunning = counts.contains { $0.status == "running" }
+        let open = choice ?? (activeRunning || counts.contains { $0.status == "waiting" })
         VStack(alignment: .leading, spacing: 0) {
             Button {
                 let next = !open
@@ -128,25 +127,29 @@ struct SubagentGroupView: View {
                             Image(systemName: "person.2").font(.system(size: 12, weight: .medium)).foregroundStyle(PhoneTheme.muted)
                         }
                     }.frame(width: 18).accessibilityHidden(true)
-                    Text("\(messages.count) 个子 Agent").foregroundStyle(PhoneTheme.ink).scaledFont(14, weight: .semibold)
-                    if counts.isEmpty {
-                        Text("还没开始").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
-                    } else {
-                        HStack(spacing: 6) {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) {
+                            Text("\(messages.count) 个子 Agent").scaledFont(14, weight: .semibold)
                             ForEach(counts, id: \.status) { item in
+                                let color = item.status == "waiting" ? PhoneTheme.amber
+                                    : item.status == "failed" ? PhoneTheme.red
+                                    : item.status == "running" ? PhoneTheme.accent : PhoneTheme.muted
                                 Text("\(item.count) \(item.words)")
                                     .font(.caption2.weight(.medium))
-                                    .foregroundStyle(item.status == "waiting" ? PhoneTheme.amber
-                                        : item.status == "failed" ? PhoneTheme.red
-                                        : item.status == "running" && state.connected ? PhoneTheme.accent : PhoneTheme.muted)
+                                    .foregroundStyle(color)
                                     .padding(.horizontal, 6).padding(.vertical, 2)
-                                    .background((item.status == "waiting" ? PhoneTheme.amber
-                                        : item.status == "failed" ? PhoneTheme.red
-                                        : item.status == "running" && state.connected ? PhoneTheme.accent : PhoneTheme.muted).opacity(0.12), in: Capsule())
-                                    .lineLimit(1)
+                                    .background(color.opacity(0.12), in: Capsule())
                             }
+                        }.fixedSize()
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("\(messages.count) 个子 Agent").scaledFont(14, weight: .semibold)
+                            Text(counts.map { "\($0.count) \($0.words)" }.joined(separator: " · "))
+                                .font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+                                .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
                         }
+                        .padding(.vertical, 6)
                     }
+                    .foregroundStyle(PhoneTheme.ink)
                     Spacer(minLength: 4)
                     Image(systemName: open ? "chevron.down" : "chevron.right")
                         .scaledFont(10, weight: .semibold, relativeTo: .caption2)
@@ -154,7 +157,7 @@ struct SubagentGroupView: View {
                         .frame(width: 12)
                 }
                 .padding(.horizontal, 12)
-                .frame(minHeight: 42)
+                .frame(minHeight: 44)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)

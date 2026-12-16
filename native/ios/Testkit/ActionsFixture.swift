@@ -79,6 +79,12 @@ func phoneActionsFixture(_ input: [String: Any]) throws -> [String: Any] {
         return control.rows.map { "\($0.name)|\($0.line ?? "")|\($0.neverAsks)" }
     }
     return [
+        "delegations": value["delegations"].array.map { entry in
+            PhoneSubagents.delegations(PhoneConversation.turns(entry["messages"].array)).map { group in
+                PhoneSubagents.groupCounts(group.members, approvals: entry["approvals"].array, connected: entry["connected"].bool)
+                    .map { "\($0.count) \($0.words)" }
+            }
+        },
         "subagents": value["subagents"].array.map { entry -> Any in
             guard let row = PhoneSubagents.row(entry["message"], requested: entry["requested"].bool, canStop: entry["canStop"].bool, approval: entry["approval"]) else { return NSNull() }
             return ["id": row.id, "title": row.title, "status": row.status ?? NSNull(), "canStop": row.canStop, "stopping": row.stopping, "waiting": row.waiting, "steps": row.steps.count]

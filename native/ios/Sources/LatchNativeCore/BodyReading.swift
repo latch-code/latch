@@ -14,6 +14,11 @@ public struct NativeBodyReading: Sendable {
     }
 }
 
+/** A cached screen is not proof that this reading has received a body. */
+public enum NativeBodyResume: Sendable {
+    case saved, ifApplied, repair
+}
+
 /** A real event that needs a metadata refresh; neither its cursor nor its required revision is supplied by the App. */
 public struct NativeBodyNotice: Sendable {
     public let event: NativeEvent
@@ -50,7 +55,7 @@ public enum NativeBodyEventResult: Sendable {
 }
 
 enum NativeBodyRequirement {
-    case body(UInt64), snapshot(UInt64), none
+    case body(UInt64), snapshot(UInt64, requiresBody: Bool = false), none
 }
 
 struct NativeBodyPosition {
@@ -159,12 +164,25 @@ final class NativeBodyState {
         return update
     }
 
+    /** A later invalidation for a different row cannot discharge a selected-session refresh. */
+    var needsBodyRefresh: Bool {
+        pending.contains { position in
+            guard case let .snapshot(revision, true) = position.requirement else { return false }
+            return bodyRevision.map { $0 < revision } ?? true
+        }
+    }
+
+    /** Leave space for concurrent list and detail offers while the display catches up. */
+    var shouldDrain: Bool { offers.count >= Self.pendingLimit / 2 || pending.count >= Self.pendingLimit - 2 }
+
     func covered(_ position: NativeBodyPosition) -> Bool {
         switch position.requirement {
         case let .body(required):
             guard let bodyRevision else { return false }
             return bodyRevision > required || bodyRevision == required && bodyPriority >= 2
-        case let .snapshot(required): return snapshotRevision.map { $0 >= required } ?? false
+        case let .snapshot(required, requiresBody):
+            guard let snapshotRevision, snapshotRevision >= required else { return false }
+            return !requiresBody || bodyRevision.map { $0 >= required } == true
         case .none: return true
         }
     }

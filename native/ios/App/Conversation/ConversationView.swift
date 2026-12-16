@@ -123,9 +123,9 @@ struct ConversationView: View {
             if hasContent && model.hasContentWindow {
                 let ask: (() -> Void)? = canFollowUp ? { focusAfterChild = id; subagent = nil } : nil
                 NavigationStack {
-                    SubagentConversationPage(target: target, followUp: ask, onSelect: { subagent = $0 })
+                    SubagentConversationPage(target: target, followUp: ask)
                         .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { subagent = nil } } }
-                        .navigationDestination(for: SubagentDestination.self) { SubagentConversationPage(target: $0, followUp: ask, onSelect: { subagent = $0 }) }
+                        .navigationDestination(for: SubagentDestination.self) { SubagentConversationPage(target: $0, followUp: ask) }
                 }
                 .presentationDetents([.large])
                 .presentationBackground(PhoneTheme.canvas)
@@ -371,7 +371,6 @@ struct ConversationView: View {
                             retryBlocked: retryBlocked, canHandOffBase: canHandOffBase, canCopyTranscript: canCopyTranscript,
                             index: index, canCite: canCite, reseedNote: live || !model.canRun ? nil : reseedNote, reseedBlocked: reseedBlocked,
                             open: { openFile($0, $1) }).equatable().id(turn.id)
-                            .background(TurnAnchorMarker(turnId: turn.id))
                             .onAppear {
                                 model.conversationPrefetcher.noteVisible(index: index, session: id, turns: turns, model: model, dark: colorScheme == .dark)
                             }
@@ -385,6 +384,7 @@ struct ConversationView: View {
                         if let placed = results[turn.id] { resultStack(placed) }
                         ForEach(proposals[turn.id] ?? []) { proposalRow($0) }
                     }
+                    .background(TurnAnchorMarker(turnId: turn.id))
                 }
                 if let side, side.session == id {
                     let rows = side.rows.filter { $0["anchor"]["kind"].string == "session" && $0["anchor"]["messageId"].string == nil }

@@ -52,6 +52,15 @@ import Foundation
     do { _ = try metadata.record(ordinal: 9, cursor: cursor(9), requirement: .body(1)) }
     catch { metadataBounded = (error as? NativeFailure) == .eventOverflow && metadata.pending.count == 8 }
 
+    let combined = state(10, 1)
+    combined.snapshotRevision = 12
+    let bodyNotice = try combined.record(ordinal: 1, cursor: cursor(1), requirement: .snapshot(11, requiresBody: true))
+    let otherNotice = try combined.record(ordinal: 2, cursor: cursor(2), requirement: .snapshot(12))
+    let held = combined.needsBodyRefresh && !combined.covered(bodyNotice) && combined.covered(otherNotice)
+        && combined.pending.prefix(while: combined.covered).isEmpty
+    combined.bodyRevision = 11
+    let caughtUp = !combined.needsBodyRefresh && combined.pending.allSatisfy(combined.covered)
+
     let oldOrigin = NativeEventOrigin()
     duringWrite.authority.bindStream(oldOrigin)
     let evidence = try duringWrite.authority.issue(lease: lease, origin: oldOrigin)
@@ -62,7 +71,7 @@ import Foundation
     var closedRefused = false
     do { _ = try duringWrite.authority.issue(lease: lease) } catch { closedRefused = (error as? NativeFailure) == .expired }
     await workspace.closeOpening()
-    return ["tailSurvivesOldWrite": tailSurvives, "tailCursorKept": tailCursor, "nilKeepsLastCursor": nilKeepsCursor,
+    return ["refreshHeld": held, "refreshCaughtUp": caughtUp, "tailSurvivesOldWrite": tailSurvives, "tailCursorKept": tailCursor, "nilKeepsLastCursor": nilKeepsCursor,
         "metadataBarrierKept": barrierKept, "appliedNoticeIdentityKept": appliedNoticeKept, "httpDoesNotCoverSameRevisionStream": httpDoesNotCover,
         "streamReceiptCovers": streamCovers, "metadataStillBounded": metadataBounded, "resetClearsProof": resetClearsProof, "closedRefused": closedRefused]
 }

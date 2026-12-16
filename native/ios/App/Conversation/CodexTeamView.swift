@@ -10,100 +10,55 @@ struct CodexTeamView: View {
     @State private var open = false
     @State private var selected: String?
 
-    private struct Delegation: Identifiable {
-        let id: String
-        let userMessageId: String?
-        var members: [NativeJSON] = []
-    }
+    private typealias Delegation = PhoneSubagents.Delegation
 
     /** Earlier turns sent from the team panel began with this request; it is left out where such a turn is quoted. */
     private static let request = "请启动 Codex 的子 Agent 并行处理下列任务。分工后等待各成员结果，再汇总给我。"
     private var ownsContent: Bool {
         model.sessionId == sessionId && model.detail["summary"]["id"].string == sessionId && model.verifiedUntil.map { $0 > Date() } == true
     }
-    private var messages: [NativeJSON] {
-        guard ownsContent else { return [] }
-        guard let earlier = model.earlier?.messages, !earlier.isEmpty else { return model.detail["messages"].array }
-        var seen = Set<String>()
-        var combined: [NativeJSON] = []
-        combined.reserveCapacity(earlier.count + model.detail["messages"].array.count)
-        for message in earlier + model.detail["messages"].array {
-            if let id = message["id"].string {
-                guard seen.insert(id).inserted else { continue }
-            }
-            combined.append(message)
-        }
-        return combined
-    }
     private var approvals: [NativeJSON] { ownsContent ? model.detail["approvals"].array : [] }
     private var availability: String? { ownsContent ? model.detail["codexTeam"].string : nil }
 
-    private var delegations: [Delegation] {
-        var ordered: [String] = []
-        var groups: [String: Delegation] = [:]
-        var currentTurnUser: String?
-        for message in messages {
-            if message["role"].string == "user", !message["steered"].bool {
-                currentTurnUser = message["id"].string
-                continue
-            }
-            guard case .object = message["subagent"] else { continue }
-            let team = message["subagent"]["team"]
-            let id = team["id"].string ?? currentTurnUser ?? "lead"
-            if groups[id] == nil {
-                ordered.append(id)
-                groups[id] = Delegation(id: id, userMessageId: team["userMessageId"].string ?? currentTurnUser)
-            }
-            groups[id]?.members.append(message)
-        }
-        return ordered.reversed().compactMap { groups[$0] }
-    }
-
     var body: some View {
-        let groups = delegations
-        let chosen = groups.first { $0.id == selected } ?? groups.first
-        if let chosen {
-            let counts = PhoneSubagents.groupCounts(chosen.members, approvals: approvals)
-            let runningCount = counts.first { $0.status == "running" }?.count ?? 0
-            let waitingCount = counts.first { $0.status == "waiting" }?.count ?? 0
-            let failedCount = counts.first { $0.status == "failed" }?.count ?? 0
-            let summarySuffix: String = {
-                if waitingCount > 0 { return "\(waitingCount) 等你处理" }
-                if runningCount > 0 && model.connected { return "\(runningCount) 运行中" }
-                if failedCount > 0 { return "\(failedCount) 失败" }
-                return "已完成"
-            }()
+        let groups = ownsContent ? model.history.delegations : []
+        if let latest = groups.first {
+            let counts = PhoneSubagents.groupCounts(latest.members, approvals: approvals, connected: model.connected && !model.detailCached)
+            let primary = counts.first { $0.status == "waiting" } ?? counts.first
+            let status = primary?.status ?? "unknown"
+            let summary = primary.map { $0.count == latest.members.count ? $0.words : "\($0.count) \($0.words)" } ?? "状态未知"
             Button {
+                selected = latest.id
                 open = true
             } label: {
                 HStack(spacing: 6) {
-                    if waitingCount > 0 {
+                    if status == "waiting" {
                         Image(systemName: "exclamationmark.circle.fill").font(.caption).foregroundStyle(PhoneTheme.amber)
-                    } else if runningCount > 0 && model.connected {
+                    } else if status == "running" {
                         ProgressView().controlSize(.mini).tint(PhoneTheme.accent)
                     } else {
                         Image(systemName: "person.2").font(.caption).foregroundStyle(PhoneTheme.muted)
                     }
-                    Text("\(chosen.members.count) 个子 Agent")
+                    Text("\(latest.members.count) 个子 Agent")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(PhoneTheme.ink)
                     Text("·")
                         .font(.caption)
                         .foregroundStyle(PhoneTheme.faint)
-                    Text(summarySuffix)
+                    Text(summary)
                         .font(.caption.weight(.medium))
-                        .foregroundStyle(waitingCount > 0 ? PhoneTheme.amber
-                            : failedCount > 0 ? PhoneTheme.red
-                            : runningCount > 0 && model.connected ? PhoneTheme.accent : PhoneTheme.muted)
+                        .foregroundStyle(status == "waiting" ? PhoneTheme.amber
+                            : status == "failed" ? PhoneTheme.red
+                            : status == "running" ? PhoneTheme.accent : PhoneTheme.muted)
                     Image(systemName: "chevron.right")
                         .scaledFont(9, weight: .semibold, relativeTo: .caption2)
                         .foregroundStyle(PhoneTheme.faint)
                 }
                 .padding(.horizontal, 12)
-                .frame(height: 32)
+                .frame(minHeight: 32)
                 .background(PhoneTheme.raised, in: Capsule())
-                .overlay(Capsule().strokeBorder(waitingCount > 0 ? PhoneTheme.amber.opacity(0.45) : PhoneTheme.line))
-                .frame(minHeight: 40)
+                .overlay(Capsule().strokeBorder(status == "waiting" ? PhoneTheme.amber.opacity(0.45) : PhoneTheme.line))
+                .frame(minHeight: 44)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -119,7 +74,7 @@ struct CodexTeamView: View {
                     NavigationStack {
                         ScrollView {
                             VStack(alignment: .leading, spacing: 14) {
-                                members(chosen, groups: groups)
+                                members(groups.first { $0.id == selected } ?? latest, groups: groups)
                                 if availability == "disabled" { note("当前 Codex 会话的原生协作已关闭。") }
                                 if model.detail["summary"]["modelRoute"] != .null { note("成员走当前会话的模型服务，调用量合计在此会话。") }
                                 if model.connected, model.hasScope("view"), model.detail["activity"] != .null,
@@ -175,7 +130,7 @@ struct CodexTeamView: View {
             }
             .buttonStyle(.plain)
         }
-        if let requestID = chosen.userMessageId, let request = messages.first(where: { $0["id"].string == requestID })?["text"].string {
+        if let requestID = chosen.userMessageId, let request = model.transcriptTurns.turns.first(where: { $0.user?["id"].string == requestID })?.user?["text"].string {
             let words = request.replacingOccurrences(of: Self.request, with: "").trimmingCharacters(in: .whitespacesAndNewlines)
             Text(PhoneConversation.visible(words.isEmpty ? request : words))
                 .font(.subheadline)
@@ -223,7 +178,7 @@ struct CodexTeamView: View {
                                     }
                                     if let status = row.status {
                                         SubagentStatusBadge(
-                                            status: !model.connected && ["运行中", "等你处理"].contains(status) ? "状态未知" : status,
+                                            status: status,
                                             rawStatus: row.rawStatus,
                                             waiting: row.waiting,
                                             stopping: row.stopping,

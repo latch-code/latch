@@ -104,9 +104,9 @@ private struct PreviewTransferBox<T>: @unchecked Sendable {
             }
         }
         let meta = try await workspace.resolveAttachment(id)
-        guard meta["source"].string == "attachment", meta["attachmentId"].string == id, !meta["secret"].bool, meta["actions"]["preview"].bool,
-              meta["kind"].string == "image", ["image/png", "image/jpeg", "image/webp", "image/gif"].contains(meta["mime"].string ?? ""),
-              let handle = meta["handle"].string, let etag = meta["etag"].string, let size = meta["size"].integer, size > 0, size <= 8_388_608 else { throw NativeFailure.unsupported }
+        guard meta["source"].string == "attachment", meta["attachmentId"].string == id,
+              let resolved = parseResolvedImage(meta) else { throw NativeFailure.unsupported }
+        let handle = resolved.handle, etag = resolved.etag
         let attKey = attachmentCacheKey(id: id, etagPrefix: etag, maxPixels: 960)
         if let hit = await cachedPictureFromVault(cacheName: attKey, maxPixels: 1200, lease: lease, workspace: workspace) {
             return hit
@@ -122,11 +122,13 @@ private struct PreviewTransferBox<T>: @unchecked Sendable {
         if let thumb = try? await workspace.fileThumbnail(handle: handle, etag: etag, maxPixels: 960, attachment: true) {
             data = thumb
             await workspace.storeCachedAsset(thumb, name: attKey, lease: lease)
-        } else {
-            data = try await workspace.fileWholeBytes(handle: handle, etag: etag, size: Int(size), attachment: true)
+        } else if resolved.size <= 8_388_608 {
+            data = try await workspace.fileWholeBytes(handle: handle, etag: etag, size: resolved.size, attachment: true)
             if data.count <= 524_288 {
                 await workspace.storeCachedAsset(data, name: attKey, lease: lease)
             }
+        } else {
+            throw PhonePreviewFailure.tooLarge(isImage: true)
         }
         try lease.requireValid()
         guard let image = await Task.detached(priority: .userInitiated, operation: { redrawn(data, maxPixels: 1200) }).value else { throw NativeFailure.unsupported }
@@ -142,9 +144,9 @@ private struct PreviewTransferBox<T>: @unchecked Sendable {
     }
     static func parseResolvedImage(_ meta: NativeJSON) -> ResolvedImageFile? {
         guard !meta["secret"].bool, meta["actions"]["preview"].bool, meta["kind"].string == "image",
-              ["image/png", "image/jpeg", "image/webp", "image/gif"].contains(meta["mime"].string ?? ""),
+              PhonePreviewFailure.supportsRaster(meta["mime"].string ?? ""),
               let handle = meta["handle"].string, let etag = meta["etag"].string,
-              let size = meta["size"].integer, size > 0, size <= 20_971_520 else { return nil }
+              let size = meta["size"].integer, size > 0, size <= PhonePreviewFailure.imageByteLimit else { return nil }
         let hex = etag.trimmingCharacters(in: CharacterSet(charactersIn: "\""))
         let width = meta["width"].integer.flatMap { (1...100_000).contains($0) ? CGFloat($0) : nil }
         let height = meta["height"].integer.flatMap { (1...100_000).contains($0) ? CGFloat($0) : nil }
@@ -212,7 +214,7 @@ private struct PreviewTransferBox<T>: @unchecked Sendable {
               let name = meta["name"].string, let size = meta["size"].integer else { throw PhonePreviewFailure.unsupported }
         let mime = (meta["mime"].string ?? "").lowercased()
         let text = ["text", "code", "markdown", "csv", "html"].contains(kind) || mime == "text/html"
-        let raster = kind == "image" && ["image/png", "image/jpeg", "image/webp", "image/gif"].contains(mime)
+        let raster = kind == "image" && PhonePreviewFailure.supportsRaster(mime)
         if raster {
             let previewKey = attachment ? attachmentCacheKey(id: reference, etagPrefix: etag, maxPixels: 1600) : thumbCacheKey(etag: etag, maxPixels: 1600)
             if let hit = PhonePictures.cachedPreview(previewKey, lease: lease) {

@@ -5,6 +5,9 @@ import { isDeepFrozen, taskTextExceeds } from './task-content.ts'
 
 type Event = ChangeEvent | TaskStateEvent
 const MAX_EVENT_BYTES = 1_048_000
+// NativeBodyState has eight ledger positions, including the final `resumed` cursor.
+const BODY_REPLAY_FRAMES = 7
+const BODY_REPLAY_BYTES = 262_144
 
 /**
  * What JSON.parse(JSON.stringify(value)) gives, as data no one else holds: deep-frozen members are kept by identity, since
@@ -92,6 +95,44 @@ export class NativeReplay {
   }
   bodyRefreshSession(event: Event): string | undefined {
     return this.bodyRefreshes.get(event)
+  }
+  /**
+   * Called after the session and visibility filters. Keep the canonical events so the original cursor and
+   * per-device projection survive. A body refresh, a global refresh and a list hint have distinct obligations.
+   */
+  compact(visible: readonly Event[], sessionId: string | undefined): Event[] | undefined {
+    let latest: TaskStateEvent | undefined
+    let bytes = 0
+    for (const event of visible) {
+      if (event.type !== 'task-state') continue
+      latest = event
+      bytes += this.frameBytes(event) ?? 0
+    }
+    const latestOnly = bytes > BODY_REPLAY_BYTES
+    let events = this.mergeNotices(visible, latestOnly ? latest : undefined)
+    if (sessionId === undefined || events.length <= BODY_REPLAY_FRAMES) return events
+    // Removing intermediate full states can join adjacent invalidations. Never discard an intervening
+    // refresh to make room: a checkpoint is cheaper than overflowing and replaying the same burst again.
+    if (latest && !latestOnly) events = this.mergeNotices(events, latest)
+    return events.length <= BODY_REPLAY_FRAMES ? events : undefined
+  }
+  private mergeNotices(visible: readonly Event[], latest?: TaskStateEvent): Event[] {
+    const events: Event[] = []
+    for (const event of visible) {
+      if (latest && event.type === 'task-state' && event !== latest) continue
+      const previous = events.at(-1)
+      if (
+        previous
+        && previous.type !== 'task-state'
+        && event.type !== 'task-state'
+        && this.bodyRefreshSession(previous) === this.bodyRefreshSession(event)
+        && (event.type === 'refresh'
+          || (previous.type === 'tasks-invalidated' && (previous.sessionId !== undefined || event.sessionId === undefined)))
+      )
+        events[events.length - 1] = event
+      else events.push(event)
+    }
+    return events
   }
   resume(epoch: string, after: number, sessionId: string | undefined): { kind: 'events'; events: Event[] } | { kind: 'checkpoint' } {
     const result = this.log.resume(epoch, after, () => ({

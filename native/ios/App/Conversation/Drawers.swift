@@ -509,6 +509,8 @@ struct QueueChips: View {
     let sessionId: String
     let canSend: Bool
     @State private var editing: PhoneQueueEdit?
+    @ScaledMetric(relativeTo: .footnote) private var rowHeight: CGFloat = 56
+    private var minimumRowHeight: CGFloat { max(48, rowHeight) }
     private var order: [String] { items.compactMap { $0["id"].string } }
     private var control: Bool { model.snapshot["catalog"]["features"]["queueControl"].bool }
     private var canAct: Bool { model.canRun && model.hasContentWindow && model.transportReady }
@@ -593,7 +595,8 @@ struct QueueChips: View {
                 ScrollView { rows }
                     .id(sessionId)
                     .scrollIndicators(.visible)
-                    .frame(maxHeight: 184)
+                    // Three actions, including the two hairlines. Do not expose a fourth half-button.
+                    .frame(maxHeight: min(184, 3 * minimumRowHeight + 1))
             } else {
                 rows
             }
@@ -713,7 +716,7 @@ struct QueueChips: View {
                         Image(systemName: "ellipsis")
                             .font(.subheadline)
                             .foregroundStyle(PhoneTheme.ink2)
-                            .frame(width: 34, height: 44)
+                            .frame(width: 44, height: 44)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -723,7 +726,7 @@ struct QueueChips: View {
             }
         }
         .padding(.leading, 12).padding(.trailing, 4)
-        .frame(minHeight: 48)
+        .frame(minHeight: minimumRowHeight)
     }
 
     private func shift(_ index: Int, by offset: Int, base: [String], revision: UInt64) {

@@ -126,6 +126,10 @@ import LatchNativeCore
     var iterator = stream.events.makeAsyncIterator()
     guard let event = try await iterator.next(),
           case let .update(update) = try await workspace.receive(event, from: stream, for: reading) else { throw NativeFailure.invalidRecord }
+    if mode == "scope" {
+        let old = try await workspace.detail(id)
+        guard try await workspace.cachedDetail(id) == old else { throw NativeFailure.invalidRecord }
+    }
     let snapshot = try await workspace.snapshot()
     let withdrawn = reading.publication.apply(update) { _ in true } == nil
     var staleRead = false, scopeReason = false
@@ -139,6 +143,7 @@ import LatchNativeCore
         return ["scopeReason": scopeReason, "metadataRefused": metadataRefused, "noNewSignatures": noNewSignatures,
             "pendingUnchanged": pending.count == 1 && pending[0].requestId == held.requestId && pending[0].body == held.body]
     }
+    let cacheWithdrawn = try await workspace.cachedDetail(id) == nil
     let current = try await workspace.beginBody(id), next = try await workspace.readBody(for: current)
     let allowed = current.publication.apply(next) { _ in true } != nil
     let windowKept = lease.valid, noNewSignatures = await keys.verificationCalls.value == signatures
@@ -146,7 +151,7 @@ import LatchNativeCore
     var expiredWins = false
     do { _ = try await workspace.readBody(for: reading) } catch { expiredWins = (error as? NativeFailure) == .expired }
     await workspace.endBody(current); await workspace.closeOpening()
-    return ["scope": snapshot["device"]["dataScope"].string ?? "", "oldOfferWithdrawn": withdrawn,
+    return ["scope": snapshot["device"]["dataScope"].string ?? "", "oldOfferWithdrawn": withdrawn, "oldCacheWithdrawn": cacheWithdrawn,
         "oldReadingRejected": staleRead, "newPublicReadingAllowed": allowed,
         "scopeReason": scopeReason, "windowKept": windowKept, "noNewSignatures": noNewSignatures, "expiredWins": expiredWins,
         "pendingUnchanged": pending.count == 1 && pending[0].requestId == held.requestId && pending[0].body == held.body]
@@ -190,6 +195,85 @@ import LatchNativeCore
 @MainActor func bodyOrderingFixture(_ workspace: NativeWorkspace, vault: EncryptedVault, id: String, mode: String) async throws -> [String: Any] {
     let reading = try await workspace.beginBody(id), stream = try await workspace.events(for: reading, incremental: true)
     var iterator = stream.events.makeAsyncIterator()
+    if mode.hasSuffix("-notices") {
+        let delayed = mode == "late-notices" ? try await workspace.currentCheckpointOffer(for: reading) : nil
+        guard let first = try await iterator.next(),
+              case let .notice(older) = try await workspace.receive(first, from: stream, for: reading),
+              let second = try await iterator.next(),
+              case let .notice(newer) = try await workspace.receive(second, from: stream, for: reading) else { throw NativeFailure.invalidRecord }
+        if mode == "late-notices" {
+            guard let delayed, let receipt = reading.publication.apply(delayed, to: { $0.checkpoint != nil }) else { throw NativeFailure.invalidRecord }
+            try await workspace.applied(receipt)
+        }
+        guard let update = try await workspace.readPendingBody(for: reading, after: newer) else { throw NativeFailure.invalidRecord }
+        var published = false
+        guard let receipt = reading.publication.apply(update, to: { value in
+            published = value.detail?["summary"]["id"].string == id
+            return value.checkpoint != nil
+        }) else { throw NativeFailure.invalidRecord }
+        try await workspace.applied(receipt)
+        let redundant = try await workspace.readPendingBody(for: reading, after: older)
+        let cursor = try await workspace.storedCursors(vault).map { try NativeJSON.decode($0) }
+        await workspace.endBody(reading); await workspace.closeOpening()
+        return ["body": published, "skipped": redundant == nil, "cursor": cursor?.array.first?["cursor"]["sequence"].integer ?? 0]
+    }
+    if mode == "display-burst" {
+        var publications = 0
+        for _ in 0..<32 {
+            guard let event = try await iterator.next() else { throw NativeFailure.invalidRecord }
+            let result = try await workspace.receiveForDisplay(event, from: stream, for: reading)
+            guard case let .update(update) = result.event else { throw NativeFailure.invalidRecord }
+            if result.shouldDrain {
+                guard let receipt = reading.publication.apply(update, to: { _ in true }) else { throw NativeFailure.invalidRecord }
+                try await workspace.applied(receipt); publications += 1
+            }
+        }
+        let cursor = try await workspace.storedCursors(vault).map { try NativeJSON.decode($0) }
+        await workspace.endBody(reading); await workspace.closeOpening()
+        return ["publications": publications, "cursor": cursor?.array.first?["cursor"]["sequence"].integer ?? 0]
+    }
+    if mode == "cached-reader" {
+        guard let initial = try await iterator.next(),
+              case let .update(update) = try await workspace.receive(initial, from: stream, for: reading),
+              let receipt = reading.publication.apply(update, to: { _ in true }) else { throw NativeFailure.invalidRecord }
+        try await workspace.applied(receipt)
+        // A replacement stream for this reader resumes. A newly opened reader showing the same cached
+        // text has no receipt yet and needs a checkpoint even if the Host is idle.
+        let resumed = try await workspace.events(for: reading, incremental: true, resume: .ifApplied)
+        await resumed.cancel()
+        await workspace.endBody(reading)
+        let cached = try await workspace.cachedDetail(id)
+        let opened = try await workspace.beginBody(id)
+        let fresh = try await workspace.events(for: opened, incremental: true, resume: .ifApplied)
+        var events = fresh.events.makeAsyncIterator()
+        guard let next = try await events.next(), case let .notice(notice) = try await workspace.receive(next, from: fresh, for: opened),
+              let replacement = try await workspace.readPendingBody(for: opened, after: notice),
+              let applied = opened.publication.apply(replacement, to: { $0.detail != nil && $0.checkpoint != nil }) else {
+            throw NativeFailure.invalidRecord
+        }
+        try await workspace.applied(applied)
+        await workspace.endBody(opened); await workspace.closeOpening()
+        return ["cached": cached != nil, "confirmed": true]
+    }
+    if mode == "replay-repair" {
+        guard let first = try await iterator.next(), case let .update(update) = try await workspace.receive(first, from: stream, for: reading),
+              let receipt = reading.publication.apply(update, to: { _ in true }) else { throw NativeFailure.invalidRecord }
+        try await workspace.applied(receipt)
+        let before = try await workspace.storedCursors(vault).map { try NativeJSON.decode($0) }
+        guard let bad = try await iterator.next(), case .repair = try await workspace.receive(bad, from: stream, for: reading) else {
+            throw NativeFailure.invalidRecord
+        }
+        let fresh = try await workspace.events(for: reading, incremental: true, resume: .repair)
+        var frames = fresh.events.makeAsyncIterator()
+        guard let next = try await frames.next(), case let .notice(notice) = try await workspace.receive(next, from: fresh, for: reading),
+              let replacement = try await workspace.readPendingBody(for: reading, after: notice),
+              let applied = reading.publication.apply(replacement, to: { $0.checkpoint != nil }) else { throw NativeFailure.invalidRecord }
+        try await workspace.applied(applied)
+        let after = try await workspace.storedCursors(vault).map { try NativeJSON.decode($0) }
+        await workspace.endBody(reading); await workspace.closeOpening()
+        return ["before": before?.array.first?["cursor"]["sequence"].integer ?? 0,
+                "after": after?.array.first?["cursor"]["sequence"].integer ?? 0]
+    }
     if mode == "host-state" {
         guard let foreign = try await iterator.next(), case .ignore = try await workspace.receive(foreign, from: stream, for: reading),
               let current = try await iterator.next(), case let .hostState(state) = try await workspace.receive(current, from: stream, for: reading),
@@ -313,11 +397,13 @@ import LatchNativeCore
     }
     let data = try await workspace.storedCursors(vault)
     let cursor = try data.map { try NativeJSON.decode($0) }.flatMap { $0.array.first?["cursor"]["sequence"].integer }
+    // An HTTP prefetch at the same revision cannot replace the already-applied stream or clear its dirty bit.
+    let prefetch = try await workspace.prefetchDetail(id)
     let cache = try await workspace.cachedDetail(id)
-    await workspace.endBody(reading)
     await workspace.closeOpening()
     return ["ignoredOlder": ignored, "text": text, "httpUnchanged": http.detail["liveText"].string == "HTTP newer",
-        "streamWinsSameRevision": priority, "cursor": cursor ?? 0, "cachedText": cache?["liveText"].string ?? ""]
+        "streamWinsSameRevision": priority, "cursor": cursor ?? 0, "cachedText": cache?["liveText"].string ?? "",
+        "prefetchKeptStream": prefetch == update.detail]
 }
 
 /** Real authenticated HTTP/SSE offers. No pure candidate or caller-provided revision can produce a receipt. */
@@ -383,7 +469,7 @@ import LatchNativeCore
         "noImplicitVerification": noVerification, "closedPublicationRefused": closed]
 }
 
-/** Diagnostic replay of the App's 100ms opaque-update publication, against actual Host events. */
+/** Stress the same reader pressure signal with a slow (100 ms) display and real Host events. */
 @MainActor func bodyCadenceFixture(_ workspace: NativeWorkspace, id: String) async throws -> [String: Any] {
     let reading = try await workspace.beginBody(id)
     let initial = try await workspace.readBody(for: reading)
@@ -392,6 +478,7 @@ import LatchNativeCore
     var held: NativeBodyUpdate?, publication: Task<Void, Never>?, metadata: Task<Void, Never>?
     var updates = 0, applied = 0, notices = 0, repairs = 0, full = 0, delta = 0, finalBytes = 0
     var failure = "", timings: [[String: Any]] = []
+    var finalText = ""
     let start = ContinuousClock.now
     func mark(_ kind: String) {
         let elapsed = start.duration(to: .now).components
@@ -403,7 +490,8 @@ import LatchNativeCore
         for try await event in stream.events {
             if event.type == "task-state" { full += 1 }
             if event.type == "task-delta" { delta += 1 }
-            switch try await workspace.receive(event, from: stream, for: reading) {
+            let delivery = try await workspace.receiveForDisplay(event, from: stream, for: reading)
+            switch delivery.event {
             case let .update(update):
                 updates += 1; held = update
                 if publication == nil {
@@ -413,7 +501,12 @@ import LatchNativeCore
                             while held != nil {
                                 try await Task.sleep(for: .milliseconds(100))
                                 guard !Task.isCancelled, let next = held else { return }; held = nil
-                                if let receipt = reading.publication.apply(next, to: { _ in true }) {
+                                if let receipt = reading.publication.apply(next, to: { value in
+                                    if let detail = value.detail, detail["summary"]["status"].string == "idle" {
+                                        finalText = detail["messages"].array.last?["text"].string ?? ""
+                                    }
+                                    return true
+                                }) {
                                     try await workspace.applied(receipt); applied += 1
                                 }
                             }
@@ -424,7 +517,7 @@ import LatchNativeCore
                 notices += 1; mark("notice")
                 metadata = Task {
                     do {
-                        let next = try await workspace.refreshBody(for: reading, after: notice)
+                        guard let next = try await workspace.readPendingBody(for: reading, after: notice) else { return }
                         mark("metadata-returned")
                         if let receipt = reading.publication.apply(next, to: { _ in true }) { try await workspace.applied(receipt) }
                         mark("metadata-applied")
@@ -434,14 +527,17 @@ import LatchNativeCore
             case .ignore, .hostState: break
             }
             if repairs > 0 { break }
+            if delivery.shouldDrain { await publication?.value; await metadata?.value }
             if event.type == "task-state", let value = try? NativeJSON.decode(event.data),
                value["detail"]["summary"]["status"].string == "idle", value["detail"]["messages"].array.count >= 22 {
                 finalBytes = value["detail"]["messages"].array.last?["text"].string?.utf8.count ?? 0; break
             }
         }
     } catch { failure = "stream-" + String(describing: error); mark("stream-failed") }
-    publication?.cancel(); metadata?.cancel(); _ = await publication?.value; _ = await metadata?.value
+    await publication?.value; await metadata?.value
+    mark("finished")
     await stream.cancel(); await workspace.endBody(reading); await workspace.closeOpening()
     return ["updates": updates, "applied": applied, "notices": notices, "repairs": repairs, "full": full, "delta": delta,
-        "finalBytes": finalBytes, "failure": failure, "timings": timings]
+        "finalBytes": finalBytes, "ordered": finalText == (0..<6000).map { "\($0) " }.joined(),
+        "failure": failure, "timings": timings]
 }

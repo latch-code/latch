@@ -186,14 +186,41 @@ public enum PhoneSubagents {
         }
     }
 
-    public static func groupCounts(_ messages: [NativeJSON], approvals: [NativeJSON] = []) -> [(status: String, words: String, count: Int)] {
+    public struct Delegation: Identifiable, Sendable {
+        public let id: String
+        public let userMessageId: String?
+        public fileprivate(set) var members: [NativeJSON] = []
+    }
+
+    /** Reuse the reader's joined pages and turn boundaries, including steered prompts. */
+    public static func delegations(_ turns: [PhoneTurn]) -> [Delegation] {
+        var groups: [Delegation] = []
+        var indices: [String: Int] = [:]
+        var seen = Set<String>()
+        for turn in turns {
+            for message in turn.replies {
+                guard case .object = message["subagent"], let row = message["id"].string, seen.insert(row).inserted else { continue }
+                let team = message["subagent"]["team"]
+                let user = turn.user?["id"].string
+                let id = team["id"].string ?? user ?? "lead"
+                if indices[id] == nil {
+                    indices[id] = groups.count
+                    groups.append(Delegation(id: id, userMessageId: team["userMessageId"].string ?? user))
+                }
+                if let index = indices[id] { groups[index].members.append(message) }
+            }
+        }
+        return groups.reversed()
+    }
+
+    public static func groupCounts(_ messages: [NativeJSON], approvals: [NativeJSON] = [], connected: Bool = true) -> [(status: String, words: String, count: Int)] {
+        let waiting = Set(approvals.compactMap { $0["subagentId"].string })
         var counts: [String: Int] = [:]
         for message in messages {
-            let id = message["id"].string
-            let hasApproval = id != nil && approvals.contains { $0["subagentId"].string == id }
-            if let status = hasApproval ? "waiting" : message["subagent"]["status"].string, words[status] != nil {
-                counts[status, default: 0] += 1
-            }
+            let hasApproval = message["id"].string.map(waiting.contains) == true
+            let reported = hasApproval ? "waiting" : message["subagent"]["status"].string ?? "unknown"
+            let stale = !connected && (reported == "running" || reported == "waiting")
+            counts[stale || words[reported] == nil ? "unknown" : reported, default: 0] += 1
         }
         return groupOrder.compactMap { status in
             guard let count = counts[status], let label = words[status] else { return nil }
@@ -1094,6 +1121,10 @@ extension PhoneSessions {
  * "unsupported format" banner that fired even for missing, oversized, or outside-workspace images.
  */
 public enum PhonePreviewFailure: Error, Equatable, Sendable {
+    public static let imageByteLimit: UInt64 = 20 * 1_048_576
+    public static func supportsRaster(_ mime: String) -> Bool {
+        ["image/png", "image/jpeg", "image/webp", "image/gif"].contains(mime.lowercased())
+    }
     case missing
     case outside
     case protectedPath
@@ -1128,7 +1159,7 @@ public enum PhonePreviewFailure: Error, Equatable, Sendable {
         _ meta: NativeJSON,
         maxTextBytes: UInt64 = 524_288,
         maxFileBytes: UInt64 = 8_388_608,
-        maxImageBytes: UInt64 = 20_971_520
+        maxImageBytes: UInt64 = imageByteLimit
     ) -> Self? {
         if meta["secret"].bool { return .secret }
         let kind = meta["kind"].string ?? ""
@@ -1142,7 +1173,7 @@ public enum PhonePreviewFailure: Error, Equatable, Sendable {
               let size = meta["size"].integer else { return .unsupported }
         let isText = ["text", "code", "markdown", "csv", "html"].contains(kind) || mime == "text/html"
         let isPdf = kind == "pdf" || mime == "application/pdf" || name.hasSuffix(".pdf")
-        let isRaster = kind == "image" && ["image/png", "image/jpeg", "image/webp", "image/gif"].contains(mime)
+        let isRaster = kind == "image" && supportsRaster(mime)
         if !meta["actions"]["preview"].bool {
             if let limit = meta["limit"].integer, size > limit { return .tooLarge(isImage: kind == "image") }
             return .unsupported

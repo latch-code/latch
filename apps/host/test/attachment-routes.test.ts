@@ -242,6 +242,22 @@ describe('authenticated attachment routes', () => {
       })
     const picture = await upload(png, 'image.png')
     expect(picture.status).toBe(201)
+    if (process.platform === 'darwin') {
+      // The model gets a path for this picture. A phone still gets a small JPEG instead of fetching the entire file.
+      const large = Buffer.alloc(8 * 1024 * 1024 + 1)
+      png.copy(large)
+      const uploadedImage = await upload(large, 'large.png')
+      expect(uploadedImage.status).toBe(201)
+      const { attachment } = (await uploadedImage.json()) as { attachment: AttachmentRef }
+      expect(attachment).toMatchObject({ kind: 'file', mime: 'image/png', width: 1, height: 1 })
+      const { file } = await local.json<{ file: { handle: string; etag: string } }>(`attachments/${attachment.id}/resolve`, { body: {} })
+      const path = `attachments/${file.handle}/content?variant=thumb&max=960`
+      const preview = await local.request(path, { headers: { 'if-match': file.etag } })
+      expect(preview.status).toBe(200)
+      expect(preview.headers.get('content-type')).toBe('image/jpeg')
+      expect((await preview.arrayBuffer()).byteLength).toBeLessThanOrEqual(1_048_576)
+      expect((await local.request(path, { headers: { 'if-match': '"stale"' } })).status).toBe(412)
+    }
     const uploaded = await upload(Buffer.from('logs'), 'note.txt')
     expect(uploaded.status).toBe(201)
     const ref = ((await uploaded.json()) as { attachment: AttachmentRef }).attachment

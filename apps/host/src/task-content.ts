@@ -3,6 +3,20 @@ import { simulatorInputDetail, simulatorInputOptions, simulatorInputTool } from 
 import type { Approval, DataScope, Message, TaskDetail, ToolDetail } from '@latch-code/protocol'
 import type { ConversationText } from '@latch-code/sdk'
 
+/** A lower bound only. Stop as soon as this message cannot fit, even when most output is in child tools. */
+export function messageTextUnits(message: Message, limit: number): number {
+  let units =
+    message.text.length + (message.reasoning?.length ?? 0) + (message.tool?.input?.length ?? 0) + (message.tool?.output?.length ?? 0)
+  const child = message.subagent
+  if (!child || units > limit) return units
+  units += (child.prompt?.length ?? 0) + (child.result?.length ?? 0) + (child.error?.length ?? 0)
+  for (const step of child.steps) {
+    if (units > limit) break
+    units += messageTextUnits(step, limit - units)
+  }
+  return units
+}
+
 // UTF-16 code units are a lower bound for JSON's UTF-8 bytes, including escaping. Avoid serializing an entire
 // long transcript just to conclude that a bounded native response cannot carry it.
 export function taskTextExceeds(detail: TaskDetail, limit: number): boolean {
@@ -16,8 +30,7 @@ export function taskTextExceeds(detail: TaskDetail, limit: number): boolean {
     if (size > limit) return true
   }
   for (const message of detail.messages) {
-    size +=
-      message.text.length + (message.reasoning?.length ?? 0) + (message.tool?.input?.length ?? 0) + (message.tool?.output?.length ?? 0)
+    size += messageTextUnits(message, limit - size)
     if (size > limit) return true
   }
   return size > limit
@@ -166,7 +179,10 @@ function isFileEdit(tool: ToolDetail | undefined, name: string | undefined): boo
 function workToolOutput(tool: ToolDetail, name: string | undefined): string | undefined {
   const { output, outputWithoutFiles } = tool
   if (output === undefined || (outputWithoutFiles === undefined && !isFileEdit(tool, name))) return output
-  return outputWithoutFiles !== undefined && encodedSize(outputWithoutFiles) <= encodedSize(output)
+  if (outputWithoutFiles === '' || outputWithoutFiles === output) return outputWithoutFiles
+  return outputWithoutFiles !== undefined
+    && outputWithoutFiles.length <= output.length * 6
+    && encodedSize(outputWithoutFiles) <= encodedSize(output)
     ? outputWithoutFiles
     : oldFileOutput(output, name)
 }
@@ -185,10 +201,10 @@ function shownTool(tool: ToolDetail, name: string | undefined): ToolDetail {
   }
 }
 
-function projectedItems<T>(items: T[], project: (item: T) => T): T[] {
+function projectedItems<T>(items: T[], project: (item: T, index: number) => T): T[] {
   let shown: T[] | undefined
   items.forEach((item, index) => {
-    const projected = project(item)
+    const projected = project(item, index)
     if (projected !== item) (shown ??= items.slice())[index] = projected
   })
   return shown ?? items
@@ -196,7 +212,7 @@ function projectedItems<T>(items: T[], project: (item: T) => T): T[] {
 
 function projectedChild(message: Message, project: (message: Message) => Message) {
   if (!message.subagent) return undefined
-  const steps = projectedItems(message.subagent.steps, project)
+  const steps = projectedItems(message.subagent.steps, row => project(row))
   return steps === message.subagent.steps ? message.subagent : { ...message.subagent, steps }
 }
 
@@ -255,7 +271,8 @@ export function isDeepFrozen(value: unknown, depth = 0): boolean {
   return true
 }
 
-function deepFreezePlain<T>(value: T): T {
+/** For newly projected plain data whose shared members have already passed isDeepFrozen. */
+export function deepFreezePlain<T>(value: T): T {
   if (value === null || typeof value !== 'object' || DEEP_FROZEN_MESSAGES.has(value)) return value
   if (!Array.isArray(value) && !isPlainObject(value)) return value
   const children = Array.isArray(value) ? value : Object.values(value)
@@ -330,13 +347,39 @@ export function allApproval(approval: Approval): Approval {
 }
 
 function projectedDetail(detail: TaskDetail, message: (value: Message) => Message, approval: (value: Approval) => Approval): TaskDetail {
-  const messages = projectedItems(detail.messages, message),
-    approvals = projectedItems(detail.approvals, approval)
+  const messages = projectedItems(detail.messages, row => message(row)),
+    approvals = projectedItems(detail.approvals, row => approval(row))
   return messages === detail.messages && approvals === detail.approvals ? detail : { ...detail, messages, approvals }
 }
 
 export function allTaskContent(detail: TaskDetail): TaskDetail {
   return projectedDetail(detail, allMessage, allApproval)
+}
+
+/** Only for re-projecting an immutable replay record. Keep bounded file provenance off every wire object. */
+export function replayProjectionSource(retained: TaskDetail, source: TaskDetail): TaskDetail {
+  function restore<T extends Message | Approval>(row: T, original: T): T {
+    const safe = original.tool?.outputWithoutFiles
+    if (!row.tool || safe === undefined) return row
+    const summary = workToolOutput({ ...row.tool, outputWithoutFiles: safe }, row.toolName) ?? ''
+    return { ...row, tool: { ...row.tool, outputWithoutFiles: summary } }
+  }
+  // allTaskContent and the replay copy preserve order, including unnamed and nested tool steps.
+  function messages(rows: Message[], originals: Message[]): Message[] {
+    return projectedItems(rows, (row, index) => {
+      const original = originals[index]!
+      if (row === original) return row
+      const next = restore(row, original)
+      if (!next.subagent) return next
+      const steps = messages(next.subagent.steps, original.subagent!.steps)
+      return steps === next.subagent.steps ? next : { ...next, subagent: { ...next.subagent, steps } }
+    })
+  }
+  return {
+    ...retained,
+    messages: messages(retained.messages, source.messages),
+    approvals: projectedItems(retained.approvals, (row, index) => restore(row, source.approvals[index]!)),
+  }
 }
 
 /** Called only at a response boundary, after classification and the final current-device authorization check. */

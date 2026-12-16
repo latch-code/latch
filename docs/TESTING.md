@@ -296,9 +296,19 @@ pnpm exec vitest run --config e2e/vitest.config.ts e2e/harness-acceptance.e2e.ts
 
 用独立数据目录和临时工作区启动 Host。在能互访的两个私网子网上分别连接 Mac 与 iPhone。USB 线可用于安装 App，验收办公 Wi‑Fi 时关闭个人热点。两端先看见六位数字，取消一次并确认 Mac 未增加设备。用新二维码重试，逐位核对后在 Mac 系统窗口批准，再确认手机能打开该测试 Host。登记后重新打开 App，用「用 Mac 的局域网地址重连」或扫新的二维码，检查仍是原来的一条设备记录。若首次只出现设备名，验收覆盖的是同网快捷配对。只记录流程结果，配对二维码不截图。
 
+### 原生重放与恢复
+
+`native-replay.test.ts` 与 `native.test.ts` 验可见事件合并、7 条业务事件加续接标记的边界和超限时的 checkpoint。`native-swift.test.ts` 用本地 HTTP/2 连接检查长行分片、连发 32 帧、列表和正文交错、迟到的列表快照不能代替正文、仅有预览的阅读从 checkpoint 开始、坏帧修复不再带旧游标、缓存降权与暂停写入时切会话。选路用例暂停错峰计时器，确认明确失败时仍可立即尝试备用路径，撤销后停止拨号。`e2e/native-swift-relay.e2e.ts` 验本地中继和换路后的恢复。
+
 ### iOS 模拟器用例
 
+用 `LATCH_IOS_SCENES=review-large` 从列表进入 222 个文件的「本轮」，切到 662 个文件的「这个会话」，前进到连续新增 1,200 行的文件再返回。检查首次绑定正文窗口、同一文件的请求次数、长差异首屏挂载行数和连翻后迟到的响应。iPad 还要在文件栏和标题中同时看到当前文件名，顶部标签栏保持隐藏。截图旁的 JSON 记录从触发操作到对应代码视图完成排版并与窗口相交的毫秒数。夹具的普通文件响应等待 60 毫秒，不含真实 Host 计算、设备验证和网络耗时。
+
 `conversation-fill` 先显示短缓存，复核后补入一页仍然折叠的命令，等截图读到加载提示再放行下一页。用例核对短页和提示靠上排列，等待时回复位置稳定，补满后原提问出现且最新回复在下半屏。`conversation-fill-retry` 在同一次打开中核对等待转为失败后原文保持原位，重试入口紧邻失败提示。
+
+用 `LATCH_IOS_SCENES=scroll-bench` 在流式长对话中检测上翻、补页和回到最新，记录各阶段帧耗时和阅读位置偏移，检查跳转后恢复跟随。
+
+`steer` 在实际输入栏中依次选择引导、排队和引导，记录麦克风和主按钮的屏幕位置及主按钮宽度，并核对两种操作的文字。`attachments-tray` 检查准备阶段不会锁住托盘或提交部分内容，先选的图片处理得更慢时仍按选择顺序入列。
 
 会话列表和输入栏的截图可用 `LATCH_IOS_SCENES=workspace,work-list,conversation-reading` 筛选。`workspace-offline` 与 `work-list-offline` 展示同一台电脑断线后的两个列表。`notice-failure`、`notice-undo`、`conversation-offline`、`state-error` 与 `state-empty` 展示失败与「撤销」提示条、断线时的标题栏「重试」和共用的失败与空状态。`conversation-reading` 提供超过一屏的回复，供滚动和软键盘验收。`project-files` 场景可从会话进入项目文件夹，也可在消息输入框键入 `@`，按文件名筛选并点选引用。设置 `LATCH_IOS_LIVE_WORK=1` 会在 Live 夹具的临时 Host 建立一个项目、一条待办和一个关联会话。模拟器配对后可验证创建、发言、状态变更和文件预览。
 

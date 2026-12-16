@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import type { Message, TaskDetail } from '@latch-code/protocol'
-import { allApproval, allTaskContent, workApproval, workTaskContent } from '../src/task-content.ts'
+import {
+  allApproval,
+  allTaskContent,
+  filesTaskContent,
+  replayProjectionSource,
+  workApproval,
+  workTaskContent,
+} from '../src/task-content.ts'
 import { transcriptResponse } from '../src/transcript-page.ts'
 import { NativeReplay } from '../src/native-replay.ts'
 
@@ -151,6 +158,18 @@ describe('restricted tool presentation', () => {
     expect(shown.messages[0]!.tool!.diffs).toEqual(original.tool!.diffs)
     expect(allApproval(approval).tool).not.toHaveProperty('outputWithoutFiles')
     expect(detail).toEqual(saved)
+    const replay = replayProjectionSource(structuredClone(shown), detail)
+    expect(workTaskContent(replay)).toEqual(workTaskContent(detail))
+    for (const inside of [true, false]) expect(filesTaskContent(replay, () => inside)).toEqual(filesTaskContent(detail, () => inside))
+    expect(JSON.stringify(shown)).not.toContain('outputWithoutFiles')
+  })
+
+  it('retains the live outcome code when the safe summary exceeds its file output', () => {
+    const text = 'TOOL_OUTCOME_UNKNOWN:'
+    const detail = source([edit({ text, tool: { kind: 'read', output: text, outputWithoutFiles: note } })])
+    const replay = replayProjectionSource(allTaskContent(detail), detail)
+    expect(workTaskContent(replay)).toEqual(workTaskContent(detail))
+    expect(workTaskContent(replay).messages[0]?.text).toBe(text)
   })
 
   it('does not expand small withheld results beyond the existing native event limit', () => {

@@ -33,7 +33,7 @@ import { canTruncate, contentLimit, fileEtag, fileFormat } from './metadata.ts'
 import { isReferenced, isReferenceListed, outsideReference, sessionReferences } from './references.ts'
 import { outsideKey, resolveOutside, type OutsideBinding, type OutsideGuard } from './outside.ts'
 import { openContent, sendContent } from './read.ts'
-import { parseThumbnailRequest, sendThumbnail, thumbnailOf } from './thumbnail.ts'
+import { parseThumbnailRequest, sendThumbnail, THUMBNAIL_SOURCE_BYTES, thumbnailOf } from './thumbnail.ts'
 import { FileReadQuota } from './quota.ts'
 import { FileSearchIndex, tooManyHung, trackHung } from './search.ts'
 import { GREP_LIMITS, GREP_QUERY_MAX, grepFiles, type GrepLimits } from './grep.ts'
@@ -851,7 +851,7 @@ export function createFileRoutes(options: FileRoutesOptions) {
             mime: format.mime,
             maxPixels: thumbSize,
             readSource: async () => {
-              if (file.size > Math.min(limit, 20 * 1024 * 1024)) return undefined
+              if (file.size > Math.min(limit, THUMBNAIL_SOURCE_BYTES)) return undefined
               const buf = Buffer.alloc(file.size)
               for (let at = 0; at < file.size;) {
                 const { bytesRead } = await fd.read(buf, at, file.size - at, at)

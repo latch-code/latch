@@ -18,6 +18,22 @@ import UIKit
     /** The list's search field, for the 内容中包含 scene. */
     static var query = ""
     static var scene: String { UserDefaults.standard.string(forKey: "LatchScene") ?? "code" }
+    static var microphoneFrame = CGRect.zero
+    static var actionFrame = CGRect.zero
+    static var composerProbe: URL? {
+        guard let id = UserDefaults.standard.string(forKey: "LatchComposerProbe"), UUID(uuidString: id) != nil else { return nil }
+        return FileManager.default.temporaryDirectory.appendingPathComponent("composer-\(id).json")
+    }
+    static func measureFollowUp(_ preference: Binding<PhoneFollowUpDefault?>) async {
+        guard scene == "steer", let composerProbe else { return }
+        var positions = [[CGFloat]]()
+        for mode in [PhoneFollowUpDefault.steer, .queue, .steer] {
+            preference.wrappedValue = mode
+            do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+            positions.append([microphoneFrame.midX, microphoneFrame.midY, actionFrame.midX, actionFrame.midY, actionFrame.width])
+        }
+        try? JSONEncoder().encode(positions).write(to: composerProbe, options: .atomic)
+    }
     /** Work rows a scene shows opened: counted runs by their key, or single steps. */
     static func opensWork(_ item: PhoneWorkItem) -> Bool {
         var run = false
@@ -992,6 +1008,19 @@ import UIKit
             model.attachStates["ses_review"] = PhoneAttachState(revision: "staged", caps: both)
             model.attachTrays["ses_review"] = tray([("IMG_0412.jpg", .image, .ready), ("IMG_0413.jpg", .image, .uploading(0.62)), ("spec.pdf", .file, .ready)])
             model.attachPreparing["ses_review"] = 1
+            if let composerProbe {
+                Task { @MainActor in
+                    let result = await model.attachmentsToSend("ses_review", target: "ses_review", owner: UUID())
+                    let blocked = result == .failure(.waiting) && model.attachSending["ses_review"] == nil
+                    var names: [String] = []
+                    await streamPickerItems(count: 4, prepare: { index in
+                        if index == 0 { try? await Task.sleep(for: .milliseconds(50)) }
+                        return PhonePicked(name: String(index), kind: .image, file: nil, size: 1)
+                    }, emit: { names.append($0.name) })
+                    let proof = ["blockedWhilePreparing": blocked, "ordered": names == ["0", "1", "2", "3"]]
+                    try? JSONEncoder().encode(proof).write(to: composerProbe, options: .atomic)
+                }
+            }
         case "attach":
             model.sessionId = "ses_review"; model.detail = conversation()
             model.attachStates["ses_review"] = PhoneAttachState(revision: "staged", caps: both)
@@ -2183,6 +2212,97 @@ extension ScreensStage {
 
 /** Review, 提交, handoffs and the Host's notices. */
 extension ScreensStage {
+    private static var reviewStart = 0.0
+    private static var firstReads = 0
+    private static var fileReads = 0
+    private static var lateReads = 0
+    private static func reviewFile(_ index: Int) -> String { String(format: "apps/host/src/actions/item%04d.ts", index) }
+
+    /** Reuse the opening path and the real picker and pager state. Stop the clock only once TextKit laid out the new file. */
+    static func measureReview(scope: Binding<PhoneReviewScope>, step: (Int) -> Void) async {
+        guard scene == "review-large", let id = UserDefaults.standard.string(forKey: "LatchReviewProbe"), UUID(uuidString: id) != nil else { return }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("review-\(id).json")
+        func mounted(_ view: UIView) -> [DiffLinesView] {
+            if let diff = view as? DiffLinesView { return [diff] }
+            return view.subviews.flatMap { mounted($0) }
+        }
+        func visible(_ tag: String) -> Bool {
+            for window in UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.keyWindow }) {
+                if mounted(window).contains(where: { diff in
+                    diff.key?.lines.first?.text.hasPrefix(tag) == true && diff.bounds.height > 0
+                        && diff.convert(diff.bounds, to: window).intersects(window.bounds)
+                }) { return true }
+            }
+            return false
+        }
+        func wait(_ tag: String, since start: Double) async throws -> Int {
+            while true {
+                try await Task.sleep(for: .milliseconds(16))
+                if visible(tag) { return Int((CACurrentMediaTime() - start) * 1000) }
+            }
+        }
+        do {
+            var stats: [String: Int] = [:]
+            stats["turnMs"] = try await wait("turn", since: reviewStart)
+            stats["turnReads"] = firstReads
+            let change = CACurrentMediaTime()
+            scope.wrappedValue = .session
+            stats["sessionMs"] = try await wait("session", since: change)
+            stats["sessionReads"] = fileReads
+            let next = CACurrentMediaTime()
+            step(1)
+            stats["nextMs"] = try await wait("added", since: next)
+            try await Task.sleep(for: .milliseconds(150))
+            let windows = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }
+            stats["mountedLines"] = windows.flatMap { mounted($0) }.reduce(0) { $0 + ($1.key?.lines.count ?? 0) }
+            let previous = CACurrentMediaTime()
+            step(-1)
+            stats["previousMs"] = try await wait("session", since: previous)
+            step(1); step(1)
+            while lateReads == 0 { try await Task.sleep(for: .milliseconds(16)) }
+            step(-1); step(-1)
+            try await Task.sleep(for: .milliseconds(300))
+            stats["keptSelection"] = visible("session") && !visible("late") ? 1 : 0
+            stats["readsAfterReturn"] = fileReads
+            try JSONEncoder().encode(stats).write(to: url, options: .atomic)
+        } catch {}
+    }
+
+    private static func largeReview(_ path: String) async throws -> NativeJSON {
+        if path.contains("/review-notes") { return .object(["notes": .array([])]) }
+        let session = path.contains("scope=session")
+        if path.contains("/changes/file") {
+            let added = path.contains("item0075.ts"), late = path.contains("item0076.ts")
+            if path.contains("item0074.ts") {
+                if session { fileReads += 1 } else { firstReads += 1 }
+            }
+            // Leave the request suspended through the first render of the file list.
+            if late {
+                lateReads += 1
+                try? await Task.sleep(for: .milliseconds(200))
+            } else { try await Task.sleep(for: .milliseconds(60)) }
+            let tag = late ? "late" : added ? "added" : session ? "session" : "turn"
+            let lines: [NativeJSON] = (1...(added ? 1200 : 156)).map { number in
+                let change = added || (57...61).contains(number)
+                var line: [String: NativeJSON] = [
+                    "kind": .string(change ? "add" : "context"), "newLine": .number(Double(number)),
+                    "text": .string("\(tag)\(number): value => value.trim(),")
+                ]
+                if !change { line["oldLine"] = .number(Double(number > 61 ? number - 5 : number)) }
+                return .object(line)
+            }
+            return .object(["hunks": .array([.object(["lines": .array(lines)])])])
+        }
+        let count = session ? 662 : 222
+        let files: [NativeJSON] = (0..<count).map { i in
+            let index = (i * 53) % count + (session ? 1 : 74)
+            return .object(["root": .string("latch"), "path": .string(reviewFile(index)), "status": .string("M"),
+                            "add": .number(index == 75 ? 1200 : 5), "byCommand": .bool(true)])
+        }
+        return .object(["scope": .string(session ? "session" : "turn"), "files": .array(files),
+                        "totals": .object(["add": .number(session ? 52646 : 15269), "del": .number(session ? 7000 : 2707)])])
+    }
+
     static var reviewSelection: PhoneLineSelection?
     static var delivering = false
     static var deliveryRefusal: (kind: String, value: NativeHostRefusal)?
@@ -2204,6 +2324,14 @@ extension ScreensStage {
             }
             reviewSelection = PhoneLineSelection(side: .new, start: 13, end: 14, anchor: 13)
             model.reviewTarget = PhoneReviewTarget(sessionId: "ses_actions", file: "native/ios/Sources/LatchNativeCore/PhoneAgents.swift")
+        case "review-large":
+            model.tab = .code; model.snapshot = withNotes
+            model.reviewShortcuts = ["ses_review": "复核 222 处改动"]
+            Task {
+                try? await Task.sleep(for: .seconds(1))
+                reviewStart = CACurrentMediaTime()
+                model.openReview("ses_review")
+            }
         case "review-list", "review-conversation":
             model.tab = .code; model.snapshot = withNotes; model.reviewShortcuts = ["ses_review": "复核 3 处改动", "ses_actions": "复核改动"]
             if name == "review-conversation" {
@@ -2251,7 +2379,15 @@ extension ScreensStage {
         return true
     }
     /** The review's canned Host answers, by route. */
-    static func review(_ path: String) throws -> NativeJSON {
+    static func review(_ path: String, model: PhoneModel) async throws -> NativeJSON {
+        if scene == "review-large" {
+            if path.contains("/changes?scope=turn") {
+                // First verification binds the window while the list request is suspended.
+                model.privateSnapshot.clear()
+                try await Task.sleep(for: .milliseconds(16))
+            }
+            return try await largeReview(path)
+        }
         let fileName = scene == "work-review" ? workLongFile : "native/ios/Sources/LatchNativeCore/PhoneAgents.swift"
         if path.contains("/changes/file") {
             var lines: [String] = []

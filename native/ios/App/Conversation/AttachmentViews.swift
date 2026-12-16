@@ -205,14 +205,12 @@ struct AttachmentRows: View {
             if !tray.items.isEmpty || preparing > 0 {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 10) {
-                        ForEach(tray.items.filter(usesCompactMediaTile)) { item in
-                            mediaTile(item)
+                        ForEach(tray.items) { item in
+                            if usesCompactMediaTile(item) { mediaTile(item) }
+                            else { fileCard(item) }
                         }
                         ForEach(0..<preparing, id: \.self) { index in
                             preparingTile(index: index)
-                        }
-                        ForEach(tray.items.filter { !usesCompactMediaTile($0) }) { item in
-                            fileCard(item)
                         }
                     }
                     .padding(.horizontal, inset)
@@ -220,9 +218,10 @@ struct AttachmentRows: View {
                     .padding(.bottom, 2)
                 }
             }
-            if (tray.busy || preparing > 0), tray.note == nil {
+            if tray.busy || preparing > 0 {
                 // iOS gives no moment to ask before the App leaves, so the warning stands while it is still true.
-                Text(PhoneAttachments.stayWords).font(.caption).foregroundStyle(PhoneTheme.muted)
+                Text((preparing > 0 ? "附件准备中，完成后可发送。\n" : "") + PhoneAttachments.stayWords)
+                    .font(.caption).foregroundStyle(PhoneTheme.muted)
                     .fixedSize(horizontal: false, vertical: true).padding(.horizontal, inset + 4)
             }
             if let note = tray.note {
@@ -333,10 +332,7 @@ struct AttachmentRows: View {
                 .fill(PhoneTheme.raised)
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .strokeBorder(PhoneTheme.line, lineWidth: 0.75)
-            VStack(spacing: 4) {
-                ProgressView().controlSize(.small).tint(PhoneTheme.muted)
-                Text("准备中").font(.caption2).foregroundStyle(PhoneTheme.muted)
-            }
+            ProgressView().controlSize(.small).tint(PhoneTheme.muted)
         }
         .frame(width: 64, height: 64)
         .accessibilityElement(children: .ignore)
@@ -541,7 +537,7 @@ struct AttachPicker: View {
         return { count, work in
             showPreparing = false
             // Mark this picker presentation answered so onDisappear does not emit a false `.lost` note.
-            _ = delivery.deliver(nil)
+            guard delivery.deliver(nil).action.report != nil else { return }
             onClose()
             if delivery.mounted { dismiss() }
             onStream?(count, work)
@@ -627,6 +623,31 @@ private struct PickerItem: @unchecked Sendable {
 /** Caps simultaneous picker item preparation to balance multi-core throughput against peak RAM/disk use. */
 private let pickerPrepConcurrency = 3
 
+/** Keep references such as "the second screenshot" meaningful when a later image finishes encoding first. */
+func streamPickerItems(count: Int, prepare: @escaping @Sendable (Int) async -> PhonePicked,
+                       emit: @MainActor @Sendable (PhonePicked) -> Void) async {
+    await withTaskGroup(of: (Int, PhonePicked).self) { group in
+        var next = 0, head = 0
+        var ready = [Int: PhonePicked]()
+        func enqueue() {
+            guard next < count, !Task.isCancelled else { return }
+            let index = next
+            next += 1
+            group.addTask { (index, await prepare(index)) }
+        }
+        for _ in 0..<min(pickerPrepConcurrency, count) { enqueue() }
+        while let (index, item) = await group.next() {
+            enqueue()
+            ready[index] = item
+            while let picked = ready.removeValue(forKey: head) {
+                head += 1
+                if Task.isCancelled { PhoneAttachStage.remove(picked.file) }
+                else { await emit(picked) }
+            }
+        }
+    }
+}
+
 private struct PhotoPicker: UIViewControllerRepresentable {
     let limit: Int
     let largest: Int
@@ -641,6 +662,7 @@ private struct PhotoPicker: UIViewControllerRepresentable {
         var configuration = PHPickerConfiguration()
         configuration.filter = allowsVideos ? .any(of: [.images, .videos]) : .images
         configuration.selectionLimit = max(1, remaining)
+        configuration.selection = .ordered
         // Avoid slow Photos-side HEVC -> H.264 / HEIC -> JPEG transcoding; images are re-encoded in ImageIO and videos are remuxed.
         configuration.preferredAssetRepresentationMode = .current
         let controller = PHPickerViewController(configuration: configuration); controller.delegate = context.coordinator
@@ -676,21 +698,9 @@ private struct PhotoPicker: UIViewControllerRepresentable {
             let items = results.prefix(PhoneAttachments.perMessage).enumerated().map { PickerItem(index: $0.offset, provider: $0.element.itemProvider) }
             if let onStream {
                 onStream(items.count) { emit in
-                    await withTaskGroup(of: PhonePicked.self) { group in
-                        var next = 0
-                        while next < min(pickerPrepConcurrency, items.count), !Task.isCancelled {
-                            let entry = items[next]; next += 1
-                            group.addTask { await Coordinator.prepare(entry, limit: limit, largest: largest).1 }
-                        }
-                        while let item = await group.next() {
-                            if Task.isCancelled { PhoneAttachStage.remove(item.file) }
-                            else { await emit(item) }
-                            if next < items.count, !Task.isCancelled {
-                                let entry = items[next]; next += 1
-                                group.addTask { await Coordinator.prepare(entry, limit: limit, largest: largest).1 }
-                            }
-                        }
-                    }
+                    await streamPickerItems(count: items.count, prepare: { index in
+                        await Coordinator.prepareOnMain(items[index], limit: limit, largest: largest)
+                    }, emit: emit)
                 }
                 return
             }
@@ -883,19 +893,11 @@ private struct FilePicker: UIViewControllerRepresentable {
             for extra in urls.dropFirst(PhoneAttachments.perMessage) { try? FileManager.default.removeItem(at: extra) }
             if let onStream, !kept.isEmpty {
                 onStream(kept.count) { emit in
-                    await withTaskGroup(of: PhonePicked.self) { group in
-                        var next = 0
-                        func enqueue() {
-                            guard next < kept.count, !Task.isCancelled else { return }
-                            let url = kept[next]; next += 1
-                            group.addTask { await PhoneAttachLoader.pickedFile(url: url, imageLimit: imageLimit, largest: largest) }
-                        }
-                        for _ in 0..<min(pickerPrepConcurrency, kept.count) { enqueue() }
-                        while let item = await group.next() {
-                            if Task.isCancelled { PhoneAttachStage.remove(item.file) }
-                            else { await emit(item) }
-                            enqueue()
-                        }
+                    await streamPickerItems(count: kept.count, prepare: { index in
+                        await PhoneAttachLoader.pickedFile(url: kept[index], imageLimit: imageLimit, largest: largest)
+                    }, emit: emit)
+                    if Task.isCancelled {
+                        for url in kept { try? FileManager.default.removeItem(at: url) }
                     }
                 }
                 return

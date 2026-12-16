@@ -159,7 +159,7 @@ struct NewSessionSheet: View {
         PhoneStart.blocker(catalog, choice: choice) ?? (PhoneSlash.actionOf(prompt) == nil ? PhoneConversation.promptLengthIssue(prompt) : nil)
     }
     private var canStart: Bool {
-        guard dictation.phase == .idle else { return false }
+        guard dictation.phase == .idle, !attaches || model.canSubmitAttachments(attachKey) else { return false }
         if PhoneSlash.actionOf(prompt) != nil {
             if case .open = PhoneSlash.action(prompt, context: slashContext) { return !slash.composing }; return false
         }
@@ -204,7 +204,7 @@ struct NewSessionSheet: View {
                         .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 4)
                 }
                 // Rows above the field, as in the composer: they stay in view with the keyboard up.
-                if attaches && (!model.tray(attachKey).isEmpty || model.tray(attachKey).note != nil) {
+                if attaches && (model.hasAttachments(attachKey) || model.tray(attachKey).note != nil) {
                     AttachmentRows(key: attachKey, selection: attachSelection, inset: 0).padding(.vertical, 2)
                 }
                 if let slashReason { Text(slashReason).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).frame(maxWidth: .infinity, alignment: .leading) }
@@ -433,7 +433,7 @@ struct NewSessionSheet: View {
         Task {
             let submission = UUID()
             var ids: [String] = []
-            if attaches, !model.tray(attachKey).isEmpty {
+            if attaches, model.hasAttachments(attachKey) {
                 // Waits for uploads still on their way; one that cannot go, or rows taken away meanwhile, keep the sheet open.
                 guard case let .success(value) = await model.attachmentsToSend(attachKey, target: nil, owner: submission) else { model.endAttachmentSend(attachKey, owner: submission); starting = false; return }
                 ids = value

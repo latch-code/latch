@@ -224,6 +224,7 @@ public actor NativeWorkspace {
     private var detailOrder: [String] = []
     private var appliedRevisions: [String: UInt64] = [:]
     private struct MemoryBodyEntry {
+        let generation: UInt64
         let instance: String
         let dataScope: String
         let etag: String?
@@ -234,6 +235,7 @@ public actor NativeWorkspace {
     }
     /** In-memory LRU cache of the newest body per session (cleared on lock/close/scope-change) so opens avoid 10 Hz disk fsyncs and support 304 revalidation. */
     private var memoryBodies: [String: MemoryBodyEntry] = [:]
+    private var memoryBodyGeneration: UInt64 = 0
     private var memoryBodyOrder: [String] = []
     private var lastBodyDiskWrite: [String: ContinuousClock.Instant] = [:]
     private typealias PrefetchedReaderDetail = (detail: NativeJSON, etag: String?, from304: Bool, storedBound: Int?)
@@ -242,8 +244,15 @@ public actor NativeWorkspace {
 
     private var currentDataScope: String { metadata["device"]["dataScope"].string ?? "" }
 
-    private func storeMemoryBody(_ id: String, instance: String, dataScope: String, etag: String?, detail: NativeJSON, storedBound: Int? = nil, dirty: Bool, persisted: Bool) {
-        memoryBodies[id] = MemoryBodyEntry(instance: instance, dataScope: dataScope, etag: etag, detail: detail, storedBound: storedBound, dirty: dirty, persisted: persisted)
+    /** A previous all-data body must never warm a narrower window. The vault also binds the device and Host root. */
+    private static func bodyCacheKey(_ id: String, instance: String, scope: String) -> String {
+        "detail-v2-" + LinkBytes.hex(LinkBytes.hash(Data("\(instance):\(scope):\(id)".utf8)))
+    }
+
+    @discardableResult private func storeMemoryBody(_ id: String, instance: String, dataScope: String, etag: String?, detail: NativeJSON, storedBound: Int? = nil, dirty: Bool, persisted: Bool) -> UInt64 {
+        memoryBodyGeneration &+= 1
+        memoryBodies[id] = MemoryBodyEntry(generation: memoryBodyGeneration, instance: instance, dataScope: dataScope, etag: etag,
+            detail: detail, storedBound: storedBound, dirty: dirty, persisted: persisted)
         memoryBodyOrder.removeAll { $0 == id }
         memoryBodyOrder.append(id)
         while memoryBodyOrder.count > Self.memoryBodyLimit {
@@ -253,6 +262,15 @@ public actor NativeWorkspace {
                 lastBodyDiskWrite.removeValue(forKey: victim)
             }
         }
+        return memoryBodyGeneration
+    }
+
+    /** A vault write can finish after another publication, an eviction or a change in access. Never reinsert its old value. */
+    private func markBodyStored(_ session: String, generation: UInt64) {
+        guard memoryBodies[session]?.generation == generation else { return }
+        memoryBodies[session]?.dirty = false
+        memoryBodies[session]?.persisted = true
+        lastBodyDiskWrite[session] = .now
     }
     private let bodyOwner = UUID()
     private var bodyAttempt = UUID()
@@ -583,7 +601,8 @@ public actor NativeWorkspace {
         guard epoch == current else { throw NativeFailure.unavailable }
         try lease.requireValid()
         if response.status == 304 {
-            if let candidateTag, let cached = memoryBodies[id], cached.instance == instance, cached.dataScope == scope,
+            if let candidateTag, let cached = memoryBodies[id], cached.etag == candidateTag,
+               cached.instance == instance, cached.dataScope == scope,
                currentDataScope == scope, response.headers["etag"] == candidateTag,
                response.headers["x-latch-instance"] == instance,
                let revText = response.headers["x-latch-revision"], let rev = UInt64(revText), rev <= LinkBytes.maximumInteger,
@@ -621,30 +640,31 @@ public actor NativeWorkspace {
     }
     public func detail(_ id: String) async throws -> NativeJSON {
         guard LinkBytes.matches(id, "[A-Za-z0-9_-]{1,160}") else { throw NativeFailure.invalidRecord }
-        let current = epoch
+        let current = epoch, access = accessEpoch
         guard let lease = await verification.currentLease() else { throw NativeFailure.expired }
         try lease.requireValid()
         let fetched = try await fetchReaderDetail(id, on: installedTransport)
         let value = fetched.detail
-        guard epoch == current else { throw NativeFailure.unavailable }
-        guard value["summary"]["id"].string == id, value["sync"]["instanceId"].string == instance,
+        guard epoch == current, accessEpoch == access else { throw NativeFailure.unavailable }
+        try lease.requireValid()
+        guard let instance, value["summary"]["id"].string == id, value["sync"]["instanceId"].string == instance,
               let next = value["sync"]["revision"].integer, next >= (detailRevisions[id] ?? 0) else { throw NativeFailure.invalidRecord }
         detailRevisions[id] = next; detailOrder.removeAll { $0 == id }; detailOrder.append(id)
         while detailOrder.count > 16 { detailRevisions.removeValue(forKey: detailOrder.removeFirst()) }
-        let alreadyPersisted = fetched.from304 && memoryBodies[id]?.persisted == true
+        let alreadyPersisted = fetched.from304 && memoryBodies[id]?.persisted == true && memoryBodies[id]?.etag == fetched.etag
         if !alreadyPersisted {
-            try await vault.storeBody(value.stored(), name: "detail-" + id, lease: lease)
+            try await vault.storeBody(value.stored(), name: Self.bodyCacheKey(id, instance: instance, scope: currentDataScope), lease: lease)
+            guard epoch == current, accessEpoch == access, next >= (detailRevisions[id] ?? 0) else { throw NativeFailure.unavailable }
+            try lease.requireValid()
             lastBodyDiskWrite[id] = .now
         }
-        if let instance { storeMemoryBody(id, instance: instance, dataScope: currentDataScope, etag: fetched.etag, detail: value, storedBound: fetched.storedBound, dirty: false, persisted: true) }
-        guard epoch == current else { throw NativeFailure.unavailable }
-        try lease.requireValid()
+        storeMemoryBody(id, instance: instance, dataScope: currentDataScope, etag: fetched.etag, detail: value, storedBound: fetched.storedBound, dirty: false, persisted: true)
         return value
     }
     /** Read-through background warm-up for list prefetching. Never opens a window, never advances cursors or body reading state. */
     public func prefetchDetail(_ id: String) async throws -> NativeJSON? {
         guard LinkBytes.matches(id, "[A-Za-z0-9_-]{1,160}") else { return nil }
-        let current = epoch, scope = currentDataScope
+        let current = epoch, scope = currentDataScope, access = accessEpoch
         guard let instance, let lease = await verification.currentLease(), lease.valid,
               PhoneSessions.mayReadBody(snapshot: metadata, sessionId: id) else { return nil }
         let token = UUID()
@@ -656,11 +676,16 @@ public actor NativeWorkspace {
         defer { if inflightPrefetches[id]?.id == token { inflightPrefetches.removeValue(forKey: id) } }
         let fetched = try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
         let value = fetched.detail
-        guard epoch == current, lease.valid, currentDataScope == scope,
+        guard epoch == current, accessEpoch == access, lease.valid, currentDataScope == scope,
               PhoneSessions.mayReadBody(snapshot: metadata, sessionId: id),
               value["bodyFormat"] == .null, value["summary"]["id"].string == id,
-              value["sync"]["instanceId"].string == instance, value["sync"]["revision"].integer != nil else { return nil }
-        let alreadyPersisted = fetched.from304 && memoryBodies[id]?.persisted == true
+              value["sync"]["instanceId"].string == instance, let revision = value["sync"]["revision"].integer,
+              revision >= (detailRevisions[id] ?? 0) else { return nil }
+        // A speculative read must not replace an equal-revision stream or clear its outstanding disk write.
+        if let cached = memoryBodies[id], let held = cached.detail["sync"]["revision"].integer, held >= revision {
+            return cached.detail
+        }
+        let alreadyPersisted = fetched.from304 && memoryBodies[id]?.persisted == true && memoryBodies[id]?.etag == fetched.etag
         storeMemoryBody(id, instance: instance, dataScope: scope, etag: fetched.etag, detail: value, storedBound: fetched.storedBound, dirty: false, persisted: alreadyPersisted)
         return value
     }
@@ -669,10 +694,16 @@ public actor NativeWorkspace {
         guard LinkBytes.matches(id, "[A-Za-z0-9_-]{1,160}") else { throw NativeFailure.invalidRecord }
         guard let lease = await verification.currentLease() else { throw NativeFailure.expired }
         try lease.requireValid()
+        guard let instance, PhoneSessions.mayReadBody(snapshot: metadata, sessionId: id) else { return nil }
+        let access = accessEpoch
         if let cached = memoryBodies[id], cached.instance == instance, cached.dataScope == currentDataScope { return cached.detail }
-        guard let data = try await vault.body(name: "detail-" + id, lease: lease) else { return nil }
+        let key = Self.bodyCacheKey(id, instance: instance, scope: currentDataScope)
+        guard let data = try await vault.body(name: key, lease: lease),
+              access == accessEpoch, self.instance == instance, PhoneSessions.mayReadBody(snapshot: metadata, sessionId: id) else { return nil }
+        try lease.requireValid()
+        if let cached = memoryBodies[id], cached.instance == instance, cached.dataScope == currentDataScope { return cached.detail }
         let value = try NativeJSON.decode(data)
-        guard value["summary"]["id"].string == id else { throw NativeFailure.storageUnavailable }
+        guard value["summary"]["id"].string == id, value["sync"]["instanceId"].string == instance else { throw NativeFailure.storageUnavailable }
         try lease.requireValid()
         return value
     }
@@ -1955,14 +1986,10 @@ public actor NativeWorkspace {
 
     private func expireBody(_ id: UUID) async {
         guard let state = bodyState, state.reading.id == id else { return }
-        let session = state.reading.sessionId, lease = state.lease
-        if let cached = memoryBodies[session], cached.dirty, lease.valid, let bytes = try? cached.detail.stored() {
-            try? await vault.storeBody(bytes, name: "detail-" + session, lease: lease)
-            storeMemoryBody(session, instance: cached.instance, dataScope: cached.dataScope, etag: cached.etag, detail: cached.detail, storedBound: cached.storedBound, dirty: false, persisted: true)
-            lastBodyDiskWrite[session] = .now
-        }
+        // A new selection may arrive during the vault write. Detach only this reader before the first suspension.
         let stream = state.stream, opening = state.opening
         state.withdraw(); bodyState = nil
+        await flushDirtyBody(state.reading.sessionId, lease: state.lease)
         if let opening, let opened = try? await opening.value { await opened.cancel() }
         await stream?.cancel()
     }
@@ -1986,19 +2013,20 @@ public actor NativeWorkspace {
     /** Flushes any in-memory dirty session bodies to the encrypted vault while the window lease is still valid (e.g. before background hold). */
     public func flushDirtyBodies() async {
         guard let lease = await verification.currentLease(), lease.valid else { return }
-        let keys = Array(memoryBodies.keys)
-        for session in keys {
-            guard lease.valid, let cached = memoryBodies[session], cached.dirty,
-                  let bytes = try? cached.detail.stored() else { continue }
-            if (try? await vault.storeBody(bytes, name: "detail-" + session, lease: lease)) != nil {
-                storeMemoryBody(session, instance: cached.instance, dataScope: cached.dataScope, etag: cached.etag, detail: cached.detail, storedBound: cached.storedBound, dirty: false, persisted: true)
-                lastBodyDiskWrite[session] = .now
-            }
-        }
+        for session in Array(memoryBodies.keys) { await flushDirtyBody(session, lease: lease) }
+    }
+
+    private func flushDirtyBody(_ session: String, lease: BodyLease) async {
+        guard lease.valid, let cached = memoryBodies[session], cached.dirty,
+              cached.instance == instance, cached.dataScope == currentDataScope,
+              let bytes = try? cached.detail.stored() else { return }
+        let name = Self.bodyCacheKey(session, instance: cached.instance, scope: cached.dataScope)
+        guard (try? await vault.storeBody(bytes, name: name, lease: lease)) != nil, lease.valid else { return }
+        markBodyStored(session, generation: cached.generation)
     }
 
     /** A logical reading may repair once. Reopening it afterwards always requests complete states. */
-    public func events(for reading: NativeBodyReading, incremental: Bool = false, messages: Bool = false) async throws -> NativeWorkspaceEvents {
+    public func events(for reading: NativeBodyReading, incremental: Bool = false, messages: Bool = false, resume: NativeBodyResume = .saved) async throws -> NativeWorkspaceEvents {
         let state = try body(reading), current = epoch
         let previous = state.stream, opening = state.opening
         state.resetStream()
@@ -2006,9 +2034,19 @@ public actor NativeWorkspace {
         if let opening, let opened = try? await opening.value { await opened.cancel() }
         await previous?.cancel()
         guard bodyState === state, state.streamAttempt == intent, epoch == current, state.lease.valid else { try bodyUnavailable(reading) }
+        // A repair must not replay the same overflowing or malformed range. Keep every other selection's cursor.
+        if resume == .repair {
+            state.repaired = true
+            state.snapshotRevision = nil
+            try await forgetCursor(sessionId: reading.sessionId)
+            guard bodyState === state, state.streamAttempt == intent, epoch == current, state.lease.valid else { try bodyUnavailable(reading) }
+        }
         let useIncremental = incremental && !state.repaired
+        // An idle Host can answer an up-to-date cursor with only "resumed". A screen with only a cached
+        // preview still needs the initial refresh, even if a previous reader persisted that exact cursor.
+        let useCursor = resume == .saved || (resume == .ifApplied && state.bodyRevision != nil)
         let operation = Task { try await self.openEvents(sessionId: reading.sessionId, expectedLease: state.lease,
-            incremental: useIncremental, messages: useIncremental && messages, reading: reading.id) }
+            incremental: useIncremental, messages: useIncremental && messages, reading: reading.id, useCursor: useCursor) }
         state.opening = operation
         defer { if state.streamAttempt == intent { state.opening = nil } }
         let stream = try await withTaskCancellationHandler { try await operation.value } onCancel: { operation.cancel() }
@@ -2027,48 +2065,49 @@ public actor NativeWorkspace {
             guard notice.reading == reading.id, state.pending.contains(where: { $0.id == notice.id }),
                   notice.event.provenance?.origin === state.origin else { throw NativeFailure.invalidRecord }
         }
-        let evidence = try state.authority.issue(lease: state.lease)
+        let evidence = try state.authority.issue(lease: state.lease, origin: notice?.event.provenance?.origin)
         let checkpoint = notice == nil ? nil : try await listCheckpoint()
         guard bodyState === state, epoch == current, state.authority.accepts(evidence) else { try bodyUnavailable(reading) }
-        if let notice, let checkpoint, notice.event.type == "tasks-invalidated",
+        if let notice, let checkpoint, !state.needsBodyRefresh, notice.event.type == "tasks-invalidated",
            let invalidated = (try? NativeJSON.decode(notice.event.data))?["sessionId"].string,
            !invalidated.utf8.elementsEqual(reading.sessionId.utf8),
            PhoneSessions.mayReadBody(snapshot: checkpoint.value, sessionId: reading.sessionId) {
             return try state.offer(NativeBodyUpdate(checkpointOnly: checkpoint, evidence: evidence), priority: 1, from304: true)
         }
-        // Skip redundant full body HTTP fetch when the checkpoint proves the session is unchanged at our current revision.
-        let detail: NativeJSON
-        var responseEtag: String? = nil
-        var from304 = false
-        var responseBound: Int? = nil
-        if let checkpoint, let latest = state.latest?.detail, latest != .null, let bodyRev = state.bodyRevision,
-           checkpoint.value["revision"].integer == bodyRev,
-           latest["sync"]["revision"].integer == bodyRev,
+        // Opening SSE resets the stream shadow. Only an applied receipt from this reader can cover the
+        // body at the checkpoint revision. A cached detail alone never supplies that proof or a delta base.
+        if let checkpoint, !state.repaired, let bodyRev = state.bodyRevision, checkpoint.value["revision"].integer == bodyRev,
+           let cached = memoryBodies[reading.sessionId], cached.instance == state.instanceId, cached.dataScope == currentDataScope,
+           cached.detail["sync"]["revision"].integer == bodyRev,
            let listed = checkpoint.value["tasks"].array.first(where: { $0["id"].string == reading.sessionId }),
-           listed["updatedAt"] == latest["summary"]["updatedAt"],
-           listed["status"] == latest["summary"]["status"],
-           Int(listed["pendingApprovals"].integer ?? 0) == latest["approvals"].array.count {
-            detail = latest
-            responseEtag = memoryBodies[reading.sessionId]?.etag
-            from304 = true
-            responseBound = NativeJSON.maximumBytes
-        } else {
-            let fetched = try await fetchReaderDetail(reading.sessionId, on: installedTransport)
-            guard bodyState === state, epoch == current, state.authority.accepts(evidence) else { try bodyUnavailable(reading) }
-            detail = fetched.detail
-            responseEtag = fetched.etag
-            from304 = fetched.from304
-            responseBound = fetched.storedBound
+           listed["updatedAt"] == cached.detail["summary"]["updatedAt"],
+           listed["status"] == cached.detail["summary"]["status"],
+           Int(listed["pendingApprovals"].integer ?? 0) == cached.detail["approvals"].array.count,
+           PhoneSessions.mayReadBody(snapshot: checkpoint.value, sessionId: reading.sessionId) {
+            return try state.offer(NativeBodyUpdate(checkpointOnly: checkpoint, evidence: evidence), priority: 1, from304: true)
         }
+        let fetched = try await fetchReaderDetail(reading.sessionId, on: installedTransport)
+        guard bodyState === state, epoch == current, state.authority.accepts(evidence) else { try bodyUnavailable(reading) }
+        let detail = fetched.detail
         // An older Host answers a session it cannot shape with one message's page; this phone shows only conversations.
         if detail["bodyFormat"] != .null { throw NativeFailure.unsupported }
         var check = NativeTaskPublicationGate(instanceId: state.instanceId, sessionId: reading.sessionId)
         let ticket = check.capture()
         guard detail["summary"]["id"].string?.utf8.elementsEqual(reading.sessionId.utf8) == true,
               detail["sync"]["instanceId"].string?.utf8.elementsEqual(state.instanceId.utf8) == true else { throw NativeFailure.invalidRecord }
-        let candidate = try NativeTaskCandidate(http: detail, storedBound: responseBound)
+        let candidate = try NativeTaskCandidate(http: detail, storedBound: fetched.storedBound)
         guard check.acceptHTTP(candidate, ticket: ticket) != nil else { throw NativeFailure.invalidRecord }
-        return try state.offer(NativeBodyUpdate(http: candidate, checkpoint: checkpoint, evidence: evidence), priority: 1, etag: responseEtag, from304: from304, storedBound: responseBound)
+        return try state.offer(NativeBodyUpdate(http: candidate, checkpoint: checkpoint, evidence: evidence), priority: 1, etag: fetched.etag, from304: fetched.from304, storedBound: fetched.storedBound)
+    }
+
+    /** A previous read may have covered a queued notice while it waited. Only a notice from this stream can be skipped. */
+    public func readPendingBody(for reading: NativeBodyReading, after notice: NativeBodyNotice) async throws -> NativeBodyUpdate? {
+        let state = try body(reading)
+        guard notice.reading == reading.id, let origin = state.origin,
+              notice.event.provenance?.origin === origin else { throw NativeFailure.invalidRecord }
+        guard let position = state.pending.first(where: { $0.id == notice.id }),
+              !state.covered(position) || state.needsBodyRefresh else { return nil }
+        return try await readBody(for: reading, after: notice)
     }
 
     public func refreshBody(for reading: NativeBodyReading, after notice: NativeBodyNotice) async throws -> NativeBodyUpdate {
@@ -2106,6 +2145,14 @@ public actor NativeWorkspace {
         guard page.index == index, page.field == field, page.part == part, page.messageId.utf8.elementsEqual(messageId.utf8),
               version.map({ $0 == page.version }) ?? true else { throw NativeFailure.changedElsewhere }
         return NativeReadOffer(value: page, evidence: evidence)
+    }
+
+    /** The UI can await outstanding publications before consuming another burst, without an extra actor hop per frame. */
+    public func receiveForDisplay(_ event: NativeEvent, from stream: NativeWorkspaceEvents, for reading: NativeBodyReading) async throws
+        -> (event: NativeBodyEventResult, shouldDrain: Bool) {
+        let result = try await receive(event, from: stream, for: reading)
+        let drain = bodyState.map { $0.reading.id == reading.id && $0.origin === stream.stream.origin && $0.shouldDrain } ?? false
+        return (result, drain)
     }
 
     /** Each actual frame reaches the shadow before a publication revision can suppress it. */
@@ -2161,7 +2208,9 @@ public actor NativeWorkspace {
                   value["instanceId"].string?.utf8.elementsEqual(state.instanceId.utf8) == true,
                   let revision = value["revision"].integer else { throw NativeFailure.invalidRecord }
             cause = .ledger
-            let position = try state.record(ordinal: provenance.ordinal, cursor: event.cursor, requirement: .snapshot(revision))
+            let affectsBody = event.type == "refresh" || value["sessionId"].string.map { $0.utf8.elementsEqual(reading.sessionId.utf8) } != false
+            let position = try state.record(ordinal: provenance.ordinal, cursor: event.cursor,
+                requirement: .snapshot(revision, requiresBody: affectsBody))
             if state.covered(position) { cause = .receipt; try await advanceBody(reading.id); return .ignore }
             return .notice(NativeBodyNotice(event: event, reading: reading.id, id: position.id))
         } catch {
@@ -2198,18 +2247,19 @@ public actor NativeWorkspace {
         if receipt.body, let latest = state.latest, latest.evidence === receipt.evidence, latest.detail != .null {
             let session = state.reading.sessionId
             let streaming = latest.detail["summary"]["status"].string == "running"
-            let alreadyPersisted = offer.from304 && memoryBodies[session]?.persisted == true
+            let alreadyPersisted = offer.from304 && memoryBodies[session]?.persisted == true && memoryBodies[session]?.etag == offer.etag
             // Keep streaming bodies in memory without blocking the actor on 2s sorted-key JSON encodes + fsync;
             // flush once when the run settles, on session switch (`expireBody`), or via `flushDirtyBodies()`.
             let shouldPersist = !alreadyPersisted && (!streaming || lastBodyDiskWrite[session] == nil)
             let scope = currentDataScope
-            storeMemoryBody(session, instance: state.instanceId, dataScope: scope, etag: offer.etag, detail: latest.detail, storedBound: offer.storedBound, dirty: !shouldPersist && !alreadyPersisted, persisted: alreadyPersisted)
+            let generation = storeMemoryBody(session, instance: state.instanceId, dataScope: scope, etag: offer.etag,
+                detail: latest.detail, storedBound: offer.storedBound, dirty: !alreadyPersisted, persisted: alreadyPersisted)
             if shouldPersist {
                 let current = epoch
-                try await vault.storeBody(latest.detail.stored(), name: "detail-" + session, lease: state.lease)
-                lastBodyDiskWrite[session] = .now
-                storeMemoryBody(session, instance: state.instanceId, dataScope: scope, etag: offer.etag, detail: latest.detail, storedBound: offer.storedBound, dirty: false, persisted: true)
+                let key = Self.bodyCacheKey(session, instance: state.instanceId, scope: scope)
+                try await vault.storeBody(latest.detail.stored(), name: key, lease: state.lease)
                 guard bodyState === state, epoch == current, state.authority.accepts(receipt.evidence) else { throw NativeFailure.expired }
+                markBodyStored(session, generation: generation)
             }
         }
         try await persistBodyProgress(state.reading.id)
@@ -2244,10 +2294,12 @@ public actor NativeWorkspace {
     public func events(sessionId: String? = nil, expectedLease: BodyLease? = nil) async throws -> NativeWorkspaceEvents {
         try await openEvents(sessionId: sessionId, expectedLease: expectedLease)
     }
-    private func openEvents(sessionId: String?, expectedLease: BodyLease?, incremental: Bool = false, messages: Bool = false, reading: UUID? = nil) async throws -> NativeWorkspaceEvents {
+    private func openEvents(sessionId: String?, expectedLease: BodyLease?, incremental: Bool = false, messages: Bool = false,
+        reading: UUID? = nil, useCursor: Bool = true) async throws -> NativeWorkspaceEvents {
         let (connection, current) = try transport()
-        try await loadCursors()
-        let selected = sessionId ?? "", cursor = cursors.first { $0.selection == selected && $0.cursor.epoch == instance }
+        if useCursor { try await loadCursors() }
+        let selected = sessionId ?? ""
+        let cursor = useCursor ? cursors.first { $0.selection == selected && $0.cursor.epoch == instance } : nil
         guard let lease = await verification.currentLease() else { throw NativeFailure.expired }
         if let expectedLease, !lease.sameWindow(as: expectedLease) { throw NativeFailure.expired }
         let stream = try await connection.events(sessionId: sessionId, lease: lease, cursor: cursor?.cursor, incremental: incremental, messages: messages)
@@ -2256,10 +2308,10 @@ public actor NativeWorkspace {
     }
     /** Closes only the matching body authorization; the authenticated transport and encrypted pending writes remain. */
     public func invalidateContentWindow(_ lease: BodyLease) async {
+        guard await verification.invalidate(lease) else { return }
         for (_, item) in inflightPrefetches { item.task.cancel() }
         inflightPrefetches.removeAll()
         memoryBodies.removeAll(); memoryBodyOrder.removeAll(); lastBodyDiskWrite.removeAll()
-        _ = await verification.invalidate(lease)
     }
     public func accepts(_ event: NativeEvent, from stream: NativeWorkspaceEvents, sessionId: String?) throws -> Bool {
         let selected = sessionId ?? ""
@@ -2373,24 +2425,25 @@ public actor NativeWorkspace {
     }
     @discardableResult public func closeOpening() async -> Bool {
         if let closingOpening { return await closingOpening.value }
+        let dirtyBody: (name: String, detail: NativeJSON, lease: BodyLease)? = {
+            guard let state = bodyState, state.lease.valid,
+                  let cached = memoryBodies[state.reading.sessionId], cached.dirty,
+                  cached.instance == instance, cached.dataScope == currentDataScope else { return nil }
+            return (Self.bodyCacheKey(state.reading.sessionId, instance: cached.instance, scope: cached.dataScope), cached.detail, state.lease)
+        }()
         let previous = connection, lastSnapshot = acceptedSnapshot
         connection = nil; reopen = nil; acceptedSnapshot = nil; installedKind = nil
         installedTransport?.withdraw(); installedTransport = nil
         attempt = UUID(); epoch = UUID(); instance = nil; revision = 0
         bodyAttempt = UUID(); bodyState?.withdraw(); bodyState = nil
         metadata = .null
-        let dirtyBody: (session: String, detail: NativeJSON, lease: BodyLease)? = {
-            guard let state = bodyState, state.lease.valid,
-                  let cached = memoryBodies[state.reading.sessionId], cached.dirty else { return nil }
-            return (state.reading.sessionId, cached.detail, state.lease)
-        }()
         for (_, item) in inflightPrefetches { item.task.cancel() }
         inflightPrefetches.removeAll()
         detailRevisions = [:]; detailOrder = []; appliedRevisions = [:]
         memoryBodies.removeAll(); memoryBodyOrder.removeAll(); lastBodyDiskWrite.removeAll()
         let closing = Task {
             if let dirtyBody, dirtyBody.lease.valid, let bytes = try? dirtyBody.detail.stored() {
-                try? await vault.storeBody(bytes, name: "detail-" + dirtyBody.session, lease: dirtyBody.lease)
+                try? await vault.storeBody(bytes, name: dirtyBody.name, lease: dirtyBody.lease)
             }
             await verification.closeOpening()
             await directoryResolver.close()

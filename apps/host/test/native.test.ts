@@ -480,9 +480,16 @@ describe('native Host entry with existing authorization', () => {
     20_000,
   )
 
-  it.each([undefined, 'delta-v0', 'delta-v1', 'delta-v2'])(
-    'negotiates native text frames without changing canonical replay: %s',
-    async protocol => {
+  const nativeFrameCases = [
+    [undefined, false],
+    ['delta-v0', false],
+    ['delta-v1', false],
+    ['delta-v2', false],
+    ['delta-v2', true],
+  ] as const
+  it.each(nativeFrameCases)(
+    'negotiates native text frames without changing canonical replay: %s with a windowed history: %s',
+    async (protocol, oversized) => {
       let currentTime = Date.now()
       const steps = Array.from({ length: 5 }, () => {
         let release!: () => void
@@ -594,6 +601,13 @@ describe('native Host entry with existing authorization', () => {
           ...value,
           messages: [
             ...value.messages,
+            ...(oversized ? [{ id: 'long-history', role: 'assistant' as const, text: 'x'.repeat(401_000) }] : []),
+            {
+              id: 'reported-read',
+              role: 'tool',
+              text: 'NATIVE_READ_BODY_9125',
+              tool: { kind: 'read', output: 'NATIVE_READ_BODY_9125', outputWithoutFiles: 'READ_COMPLETED' },
+            },
             {
               id: 'reported-edit',
               role: 'tool' as const,
@@ -625,6 +639,7 @@ describe('native Host entry with existing authorization', () => {
       expect(JSON.stringify(first.value)).toContain('NATIVE_FILE_BODY_6281')
       expect(JSON.stringify(first.value)).not.toContain('outputWithoutFiles')
       expect(JSON.stringify(first.value)).not.toContain('NATIVE_SAFE_STATUS')
+      if (oversized) expect(first.value).toMatchObject({ detail: { messageWindow: { total: 4 } } })
       // The retained work view must be a value, even if the trusted driver later mutates a returned nested object.
       for (const detail of reported) detail.messages.at(-1)!.tool!.decision!.at = 'LATE_DRIVER_MUTATION'
       steps[1]!.release()
@@ -669,10 +684,14 @@ describe('native Host entry with existing authorization', () => {
         expect(JSON.stringify(selected.body()[3]!.value)).not.toContain('NATIVE_FILE_BODY_6281')
         expect(JSON.stringify(selected.body()[3]!.value)).toContain('notes.txt')
         const limitedReplay = await open(protocol, `&resumeEpoch=${epoch}&resumeAfter=${sequence}`)
-        await expect.poll(() => limitedReplay.body().length).toBe(3)
-        expect(limitedReplay.body()[0]!.id).toBe(selected.body()[1]!.id)
+        // Above the replay budget a single windowed frame carries the newest canonical cursor.
+        await expect.poll(() => limitedReplay.body().length).toBe(oversized ? 1 : 3)
+        expect(limitedReplay.body()[0]!.id).toBe(selected.body()[oversized ? 3 : 1]!.id)
         expect(limitedReplay.body()[0]!.value).toMatchObject({ type: 'task-state', stream: { stateSeq: 1 } })
         expect(JSON.stringify(limitedReplay.body())).not.toContain('NATIVE_FILE_BODY_6281')
+        expect(JSON.stringify(limitedReplay.body())).not.toContain('NATIVE_READ_BODY_9125')
+        expect(JSON.stringify(limitedReplay.body()[0]!.value)).toContain('READ_COMPLETED')
+        if (oversized) expect(limitedReplay.body()[0]!.value).toMatchObject({ detail: { messageWindow: { total: 4 } } })
         expect(JSON.stringify(limitedReplay.body())).toContain('NATIVE_SAFE_STATUS')
         expect(JSON.stringify(limitedReplay.body())).not.toContain('LATE_DRIVER_MUTATION')
         expect(JSON.stringify(limitedReplay.body())).toContain('2026-11-14T00:00:00.000Z')
@@ -1134,6 +1153,17 @@ describe('native Host entry with existing authorization', () => {
     const resumed = await open(`?sessionId=${sessionId}&resumeEpoch=${epoch}&resumeAfter=${after}`)
     await expect.poll(() => resumed.frames.length).toBeGreaterThan(0)
     expect(resumed.frames[0]!.value).toMatchObject({ type: 'refresh', resumeRequired: true })
+
+    // A valid cursor is still unsafe to resume if the replay and its final cursor overflow the phone's ledger.
+    const beforeBurst = replay.sequence()
+    const revision = Number(resumed.frames[0]!.value.revision)
+    for (let i = 0; i < 4; i++) {
+      replay.bodyRefresh(replay.epoch, revision, sessionId)
+      replay.publish({ type: 'refresh', instanceId: replay.epoch, revision })
+    }
+    const checkpoint = await open(`?sessionId=${sessionId}&resumeEpoch=${epoch}&resumeAfter=${beforeBurst}`)
+    await expect.poll(() => checkpoint.frames[0]?.value).toMatchObject({ type: 'refresh', resumeRequired: true })
+    expect(sequenceOf(checkpoint.frames[0]!.id)).toBeGreaterThanOrEqual(beforeBurst + 8)
   })
 
   it('grants the fixed phone scopes and all data through exactly one confirmation', async () => {

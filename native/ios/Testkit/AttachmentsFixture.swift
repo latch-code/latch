@@ -339,6 +339,8 @@ func phoneAttachmentsFixture(_ input: [String: Any]) async throws -> [String: An
                    PhoneAttachments.admitStaged(staged: 0, adding: 50 * 1_048_576) ?? "ok"],
     ]
     result["chips"] = PhoneAttachments.chips(.object(["attachments": .array([
+        .object(["id": .string("img000000000000000000x"), "name": .string("wide.png"), "mime": .string("image/png"), "kind": .string("file"), "size": .number(12_582_912), "width": .number(2400), "height": .number(1800), "sha256": .string(String(repeating: "a", count: 64))]),
+        .object(["id": .string("img000000000000000000y"), "name": .string("unverified.png"), "mime": .string("image/png"), "kind": .string("file"), "size": .number(12_582_912), "sha256": .string(String(repeating: "a", count: 64))]),
         .object(["id": .string("img000000000000000000a"), "name": .string("shot.png"), "mime": .string("image/png"), "kind": .string("image"), "size": .number(204_800), "sha256": .string(String(repeating: "b", count: 64))]),
         .object(["id": .string("img000000000000000000b"), "name": .string("anim.gif"), "mime": .string("image/gif"), "kind": .string("image"), "size": .number(100), "sha256": .string(String(repeating: "c", count: 64))]),
         .object(["id": .string("pdf000000000000000000c"), "name": .string("spec.pdf"), "mime": .string("application/pdf"), "kind": .string("file"), "size": .number(2_097_152), "sha256": .string(String(repeating: "d", count: 64))]),

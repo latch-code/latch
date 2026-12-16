@@ -21,7 +21,7 @@ import { json, jsonBody } from './http-util.ts'
 import { byteRange } from './files/read.ts'
 import { FileReadQuota } from './files/quota.ts'
 import { contentLimit } from './files/metadata.ts'
-import { parseThumbnailRequest, sendThumbnail, thumbnailOf } from './files/thumbnail.ts'
+import { parseThumbnailRequest, sendThumbnail, THUMBNAIL_SOURCE_BYTES, thumbnailOf } from './files/thumbnail.ts'
 import { AttachmentStore } from './attachments.ts'
 import { ATTACHMENT_PARTS_PER_BULK, attachmentContext as context, type AttachmentUploads } from './attachment-uploads.ts'
 const ID = /^[A-Za-z0-9_-]{22}$/u
@@ -519,6 +519,15 @@ export function createAttachmentRoutes<Caller extends AttachmentCaller>(options:
           if (thumbSize !== undefined && previewKind(entry.ref) === 'image') {
             if (req.headers['if-match'] && req.headers['if-match'] !== tag)
               throw new AppError(412, 'attachment-changed', '附件内容已变化，请重新打开。')
+            // Only extend the old 8 MiB threshold for verified, non-sensitive raster images, even on cache hits.
+            if (
+              entry.ref.size > THUMBNAIL_SOURCE_BYTES
+              || (entry.ref.size > 8 * 1024 * 1024 && (!entry.ref.width || !entry.ref.height || entry.secret))
+            ) {
+              res.writeHead(415, { 'cache-control': 'no-store' })
+              res.end()
+              return true
+            }
             const key = `${device.id}\n${entry.ref.id}`,
               now = options.now()
             for (const [seen, until] of viewed) if (until <= now) viewed.delete(seen)
@@ -537,7 +546,6 @@ export function createAttachmentRoutes<Caller extends AttachmentCaller>(options:
               mime: servedMime(entry.ref),
               maxPixels: thumbSize,
               readSource: async () => {
-                if (entry.ref.size > 8 * 1024 * 1024) return undefined
                 const reader = await options.store.reader(entry.ref, reading.signal)
                 try {
                   return await reader.read(0, entry.ref.size)

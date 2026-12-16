@@ -195,12 +195,12 @@ struct NewSessionConversationView: View {
         return PhoneStart.blocker(catalog, choice: choice) ?? (PhoneSlash.actionOf(prompt) == nil ? PhoneConversation.promptLengthIssue(prompt) : nil)
     }
     private var canStart: Bool {
-        guard model.connected, dictation.phase == .idle, pasteID == nil, !model.attachLocked(attachKey) else { return false }
+        guard model.connected, dictation.phase == .idle, pasteID == nil, model.canSubmitAttachments(attachKey) else { return false }
         if PhoneSlash.actionOf(prompt) != nil {
             if case .open = PhoneSlash.action(prompt, context: slashContext) { return !slash.composing }
             return false
         }
-        let attached = !model.tray(attachKey).isEmpty || model.attachPreparingCount(attachKey) > 0
+        let attached = !model.tray(attachKey).isEmpty
         return blocker == nil && (!phonePromptTrim(prompt).isEmpty || attached) && model.canRun && !starting && model.pending.isEmpty
     }
     private var canDictate: Bool {
@@ -738,7 +738,7 @@ struct NewSessionConversationView: View {
 
     private var dock: some View {
         VStack(spacing: 6) {
-            if !model.tray(attachKey).isEmpty || model.tray(attachKey).note != nil || model.attachPreparingCount(attachKey) > 0 {
+            if model.hasAttachments(attachKey) || model.tray(attachKey).note != nil {
                 AttachmentRows(key: attachKey, selection: attachSelection)
             }
             if pasteID != nil {
@@ -816,8 +816,9 @@ struct NewSessionConversationView: View {
 
     private var sendButton: some View {
         let isAction = PhoneSlash.actionOf(prompt) != nil
-        let ink = canStart ? Color.white : PhoneTheme.faint
-        let fill = canStart ? PhoneTheme.accent : PhoneTheme.bubble
+        let highlighted = canStart
+        let ink = highlighted ? Color.white : PhoneTheme.faint
+        let fill = highlighted ? PhoneTheme.accent : PhoneTheme.bubble
         return Button { start() } label: {
             ZStack {
                 if starting {
@@ -836,7 +837,7 @@ struct NewSessionConversationView: View {
             .hoverEffect(.highlight)
         }
         .buttonStyle(PhonePressStyle())
-        .disabled(!canStart)
+        .disabled(!highlighted || slash.composing)
         .accessibilityLabel(isAction ? "打开" : "开始会话")
         .accessibilityIdentifier("new-session.send")
     }
@@ -1146,7 +1147,7 @@ struct NewSessionConversationView: View {
         let rawPrompt = prompt
         let text = phonePromptTrim(rawPrompt)
         let chosen = sending
-        let attachmentCount = model.tray(attachKey).items.count + model.attachPreparingCount(attachKey)
+        let attachmentCount = model.tray(attachKey).items.count
         sendingPrompt = text
         sendingAttachments = attachmentCount
         // Clear the composer and any previously held new-session draft immediately so `onDisappear`
@@ -1171,7 +1172,7 @@ struct NewSessionConversationView: View {
                 else { model.holdDraft(rawPrompt, for: draftKey) }
             }
             var ids: [String] = []
-            if !model.tray(attachKey).isEmpty || model.attachPreparingCount(attachKey) > 0 {
+            if model.hasAttachments(attachKey) {
                 guard case let .success(value) = await model.attachmentsToSend(attachKey, target: nil, owner: submission) else {
                     model.endAttachmentSend(attachKey, owner: submission)
                     model.startingSessionPreview = nil

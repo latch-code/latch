@@ -390,8 +390,8 @@ const STATE_WORDS: Record<string, string[]> = {
   'state-empty': ['还没有会话', '新会话'],
 }
 
-/** Body-evaluation counts while a reply streams (`StreamBench.swift`); only when `LATCH_IOS_SCENES` names them. */
-const BENCH_SCENES = ['stream-bench', 'stream-bench-side', 'stream-bench-long']
+/** Performance measurements are opt-in via `LATCH_IOS_SCENES`. */
+const BENCH_SCENES = ['stream-bench', 'stream-bench-side', 'stream-bench-long', 'scroll-bench', 'review-large']
 /** A narrow and a wide iPhone, and an iPad; the first device type of each list that this Xcode has. */
 const DEVICES = [
   { name: 'iphone-narrow', types: ['iPhone-16e', 'iPhone-17e', 'iPhone-16'] },
@@ -518,7 +518,8 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
         }
         used += 1
         await simctlSlow('bootstatus', udid, '-b')
-        await simctl('install', udid, application)
+        // A newly created runtime can still be migrating LaunchServices when bootstatus returns.
+        await (given ? simctl : simctlSlow)('install', udid, application)
         await simctl('privacy', udid, 'grant', 'camera', 'codes.latch.ios.screens').catch(() => {})
         if (given) borrowed = { udid, appearance: (await simctl('ui', udid, 'appearance')).stdout.trim() }
         // A fresh install's first launch is slow, so the first scene would be shot blank.
@@ -533,6 +534,9 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
             const inboxProbe = scene === 'inbox-first-rows' ? randomUUID() : undefined
             const fillProbe = scene === 'conversation-fill' || scene === 'conversation-fill-retry' ? randomUUID() : undefined
             const renderProbe = scene.startsWith('stream-bench') ? randomUUID() : undefined
+            const scrollProbe = scene === 'scroll-bench' ? randomUUID() : undefined
+            const composerProbe = scene === 'steer' || scene === 'attachments-tray' ? randomUUID() : undefined
+            const reviewProbe = scene === 'review-large' ? randomUUID() : undefined
             const windowProbe = scene === 'window-teardown' ? randomUUID() : undefined
             const started = performance.now()
             await simctl(
@@ -548,11 +552,41 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
               ...(inboxProbe ? ['-LatchInboxProbe', inboxProbe] : []),
               ...(fillProbe ? ['-LatchFillProbe', fillProbe] : []),
               ...(renderProbe ? ['-LatchRenderProbe', renderProbe] : []),
+              ...(scrollProbe ? ['-LatchScrollBench', scrollProbe] : []),
+              ...(composerProbe ? ['-LatchComposerProbe', composerProbe] : []),
               // The same build without pacing, for a before-and-after of how evenly the reply appears.
               ...(renderProbe && process.env.LATCH_IOS_REVEAL_OFF === '1' ? ['-LatchRevealOff', '1'] : []),
+              ...(reviewProbe ? ['-LatchReviewProbe', reviewProbe] : []),
               ...(windowProbe ? ['-LatchWindowProbe', windowProbe] : []),
             )
             const shot = join(output, `${scene}--${theme}--${device.name}.png`)
+            if (reviewProbe) {
+              const container = (await simctl('get_app_container', udid, 'codes.latch.ios.screens', 'data')).stdout.trim()
+              const proof = join(container, 'tmp', `review-${reviewProbe}.json`)
+              await vi.waitFor(() => stat(proof), { timeout: 30_000, interval: 250 })
+              await copyFile(proof, shot.replace('.png', '.json'))
+              const timing = JSON.parse(await readFile(proof, 'utf8')) as Record<string, number>
+              expect(timing).toMatchObject({ turnReads: 1, sessionReads: 1, readsAfterReturn: 1, keptSelection: 1 })
+              expect(timing.mountedLines).toBeGreaterThan(0)
+              expect(timing.mountedLines).toBeLessThan(1200)
+              for (const key of ['turnMs', 'sessionMs', 'nextMs', 'previousMs']) expect(timing[key], key).toBeLessThan(2000)
+            }
+            if (composerProbe) {
+              const container = (await simctl('get_app_container', udid, 'codes.latch.ios.screens', 'data')).stdout.trim()
+              const proof = join(container, 'tmp', `composer-${composerProbe}.json`)
+              await vi.waitFor(() => stat(proof), { timeout: 20_000 })
+              const measured: unknown = JSON.parse(await readFile(proof, 'utf8'))
+              if (scene === 'steer') {
+                const positions = measured as number[][]
+                expect(positions).toHaveLength(3)
+                expect(positions[0]![0]).toBeGreaterThan(0)
+                expect(positions[0]![2]! - positions[0]![0]!).toBeGreaterThanOrEqual(44)
+                expect(positions[0]![4]).toBeGreaterThanOrEqual(44)
+                expect(positions[1], 'Queue mode keeps the microphone and send target in place').toEqual(positions[0])
+                expect(positions[2], 'Switching back to steering keeps both targets in place').toEqual(positions[0])
+              } else expect(measured).toEqual({ blockedWhilePreparing: true, ordered: true })
+              await copyFile(proof, shot.replace('.png', '-composer.json'))
+            }
             if (inboxProbe) {
               await captureFirstRows(udid, inboxProbe, shot, textReader, started)
               continue
@@ -568,6 +602,19 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
               const result = JSON.parse(await readFile(counts, 'utf8')) as { perSecond: Record<string, number> }
               await writeFile(shot.replace('.png', '-renders.json'), JSON.stringify(result, null, 2))
               console.info(`${scene} ${theme} ${device.name} body evaluations per second`, result.perSecond)
+            }
+            if (scrollProbe) {
+              const container = (await simctl('get_app_container', udid, 'codes.latch.ios.screens', 'data')).stdout.trim()
+              const report = join(container, 'tmp', `scroll-bench-${scrollProbe}.json`)
+              await vi.waitFor(() => stat(report), { timeout: 90_000, interval: 500 })
+              await copyFile(report, shot.replace('.png', '-scroll.json'))
+              const result = JSON.parse(await readFile(report, 'utf8')) as {
+                initialContentHeight: number
+                viewportHeight: number
+                jump_to_latest_while_streaming: { wasAway: boolean; returnedToFollow: boolean }
+              }
+              expect(result.initialContentHeight).toBeGreaterThan(result.viewportHeight)
+              expect(result.jump_to_latest_while_streaming).toMatchObject({ wasAway: true, returnedToFollow: true })
             }
             if (windowProbe) {
               // Rows read the content window from the environment, not the model: closing it must still reach them.
@@ -1109,9 +1156,27 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
                 },
                 { timeout: 20_000, interval: 500 },
               )
-            } else if (device.name === 'ipad' && (scene === 'review' || scene === 'review-read-only' || scene === 'work-review')) {
-              const visible = scene === 'work-review' ? ['本轮改动', 'ARCHITECTURE.md', '写反馈'] : ['会话列表', 'PhoneAgents.swift']
+            } else if (scene === 'commit' || scene === 'commit-hook' || scene === 'commit-unknown') {
+              // The review is already readable while the commit page is still sliding in over it.
+              await vi.waitFor(
+                async () => {
+                  await captureReadableFrame(udid, scene, theme)
+                  const positions = JSON.parse((await run(textReader, [candidate, '--settled', '全部暂存'])).stdout) as Record<
+                    string,
+                    number[]
+                  >
+                  expect(positions['全部暂存']).toHaveLength(1)
+                },
+                { timeout: 20_000, interval: 500 },
+              )
+              await captureReadableFrame(udid, scene, theme)
+              await copyFile(candidate, shot)
+            } else if (device.name === 'ipad' && ['review', 'review-read-only', 'work-review', 'review-large'].includes(scene)) {
+              const splitFile = scene === 'work-review' ? 'ARCHITECTURE.md' : scene === 'review-large' ? 'item0074.ts' : undefined
+              const visible = scene === 'work-review' ? ['本轮改动', '写反馈'] : ['会话列表']
               const absent = scene === 'work-review' ? ['搜索看板', '让 iPad 分屏里的改动更好读'] : ['搜索会话或项目', '官网首页换新截图']
+              if (scene === 'review-large') absent.push('我的 Agent', '设置')
+              visible.push(splitFile ?? 'PhoneAgents.swift')
               if (scene === 'review') visible.push('写反馈')
               if (scene === 'review-read-only') {
                 visible.push('查看提交')
@@ -1124,10 +1189,17 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
                     string,
                     number[]
                   >
+                  if (splitFile && positions[splitFile]?.length !== 2) {
+                    // On 2x panels Vision sometimes drops the suffix of the bold filename in the sidebar.
+                    const scaled = join(scratch, 'review-columns.png')
+                    await run('/usr/bin/sips', ['-Z', '2048', candidate, '--out', scaled])
+                    const columns = JSON.parse((await run(textReader, [scaled, '--settled', splitFile])).stdout) as Record<string, number[]>
+                    positions[splitFile] = columns[splitFile]!
+                  }
                   for (const word of visible) expect(positions[word], word).not.toHaveLength(0)
                   for (const word of absent) expect(positions[word], word).toHaveLength(0)
-                  if (scene === 'work-review') {
-                    const file = positions['ARCHITECTURE.md']!
+                  if (splitFile) {
+                    const file = positions[splitFile]!
                     expect(file).toHaveLength(2)
                     expect(Math.min(...file), 'file in the file sidebar').toBeLessThan(0.1)
                     expect(Math.max(...file), 'heading in the diff').toBeGreaterThan(0.2)
@@ -1161,6 +1233,11 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
                     string,
                     number[]
                   >
+                  // Vision sometimes misses the disabled label on wide screens. Read the same frame with reversed contrast.
+                  if (inline && positions['提问']?.length === 0) {
+                    const inverted = JSON.parse((await run(textReader, [candidate, '--invert', '提问'])).stdout) as Record<string, number[]>
+                    positions['提问'] = inverted['提问']!
+                  }
                   for (const word of visible) expect(positions[word], `${device.name} ${theme} shows ${word}`).not.toHaveLength(0)
                   for (const word of hidden) expect(positions[word], `${device.name} ${theme} hides ${word}`).toHaveLength(0)
                 },
@@ -1358,11 +1435,9 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
                     return
                   }
                   if (scene === 'steer') {
-                    const positions = JSON.parse((await run(textReader, [shot, '--settled', '立即发送'])).stdout) as Record<
-                      string,
-                      number[]
-                    >
-                    expect(positions['立即发送']).toHaveLength(1)
+                    const labels = ['引导本轮', '排到下一轮']
+                    const positions = JSON.parse((await run(textReader, [shot, '--settled', ...labels])).stdout) as Record<string, number[]>
+                    for (const label of labels) expect(positions[label], label).toHaveLength(1)
                     return
                   }
                   // The last word of the empty message starts to the right of centre when the sheet shrinks to fit it.

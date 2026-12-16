@@ -87,12 +87,22 @@ func phoneOptimizationsFixture() async throws -> [String: Any] {
     let chunks = PhoneConversation.plainTextChunks(longLines, maxUnits: 1_200)
     let chunksBounded = chunks.count > 1 && chunks.allSatisfy { $0.utf16.count <= 1_200 }
     let chunksLossless = chunks.joined(separator: "\n") == longLines
+    let spaced = "\n\n标题" + String(repeating: "\n", count: 200) + "结尾\n"
+    let spacedChunks = PhoneConversation.plainTextChunks(spaced)
+    let carriageReturns = String(repeating: "update\r", count: 100)
+    let blankLinesPreserved = spacedChunks.joined(separator: "\n") == spaced
+        && spacedChunks.allSatisfy { $0.utf8.count(where: { $0 == 10 }) < 64 }
+        && PhoneConversation.plainTextChunks(carriageReturns).count == 2
+        && PhoneConversation.longUserPreview(carriageReturns) != nil
     let hugeSingleLine = String(repeating: "abcdef1234", count: 350) // 3500 chars with no newlines
     let singleLineChunks = PhoneConversation.plainTextChunks(hugeSingleLine, maxUnits: 1_200)
     let singleLineLossless = singleLineChunks.count == 3 && singleLineChunks.joined() == hugeSingleLine
     let previewShortNil = PhoneConversation.longUserPreview("短消息内容") == nil
     let previewLong = PhoneConversation.longUserPreview(longLines)
     let previewLongValid = previewLong != nil && previewLong!.preview.hasSuffix("…") && previewLong!.totalChars == longLines.count
+    let quoted = "[conversation-ref:00000000-0000-0000-0000-000000000000] 上次讨论 · read_conversation_reference\n请检查\u{200B}这段内容。"
+    let previewQuote = PhoneConversation.longUserPreview(quoted + hugeSingleLine)?.preview
+    let previewLabelVisible = previewQuote?.hasPrefix("〔会话：上次讨论〕\n请检查\\u{200B}这段内容。") == true
     let visibleASCII = PhoneConversation.visible("Hello world\n\t123!") == "Hello world\n\t123!"
     let visibleHidden = PhoneConversation.visible("a\u{200B}b") == "a\\u{200B}b"
     let visibleSingleLine = PhoneConversation.visible("a\nb", preservingLayout: false) == "a\\u{A}b"
@@ -316,9 +326,11 @@ func phoneOptimizationsFixture() async throws -> [String: Any] {
         "adHocTurnEqualityOk": adHocEqual && adHocNotEqual,
         "chunksBounded": chunksBounded,
         "chunksLossless": chunksLossless,
+        "blankLinesPreserved": blankLinesPreserved,
         "singleLineLossless": singleLineLossless,
         "previewShortNil": previewShortNil,
         "previewLongValid": previewLongValid,
+        "previewLabelVisible": previewLabelVisible,
         "visibleOk": visibleASCII && visibleHidden && visibleSingleLine,
         "dedupTitle": dedupTitle,
         "subMetaOk": subMetaOk,

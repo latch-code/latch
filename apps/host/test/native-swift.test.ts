@@ -70,6 +70,7 @@ import { nativeComparisonCode } from '../src/auth.ts'
 import { loadOrCreateHostIdentity } from '../src/identity.ts'
 import { base32 } from '../src/crypto.ts'
 import { shapeContent, textShape } from '../src/files/edit.ts'
+import { NativeReplay } from '../src/native-replay.ts'
 
 const root = fileURLToPath(new URL('../../../', import.meta.url))
 /** A data directory an earlier version left with a 通用 in it, which the Host keeps as an Agent: there is no built-in one. */
@@ -81,8 +82,8 @@ const nativeSeen = vi.hoisted(() => [] as Array<{ deviceId: string; method: stri
 const nativeDetailChecks = vi.hoisted(() => [] as Array<{ path: string; hadIfNoneMatch: boolean; status: number }>)
 /** `METHOD path` of requests the native listener answers 503 once without passing on: a write the Host never saw. */
 const nativeDrop = vi.hoisted(() => new Set<string>())
-/** `METHOD path` of requests the native listener holds once for the given milliseconds before passing on. */
-const nativeDelays = vi.hoisted(() => new Map<string, number>())
+/** Hold a request once, either for a duration or until a preceding operation has actually finished. */
+const nativeDelays = vi.hoisted(() => new Map<string, number | (() => Promise<void>)>())
 const nativeReadFaults = vi.hoisted(() => new Map<string, Array<{ status: number; code: string }>>())
 const nativeEventFaults = vi.hoisted(() => [] as Array<'end' | 'server' | 'transport' | 'metadata' | 'invalid'>)
 const nativeMalformedSuccess = vi.hoisted(() => new Set<string>())
@@ -371,7 +372,8 @@ vi.mock('../src/native.ts', async importOriginal => {
           const delay = nativeDelays.get(key)
           if (delay !== undefined) {
             nativeDelays.delete(key)
-            await new Promise(resolve => setTimeout(resolve, delay))
+            if (typeof delay === 'number') await new Promise(resolve => setTimeout(resolve, delay))
+            else await delay()
           }
           return options.handler(req, res, opening)
         },
@@ -2945,6 +2947,8 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
           res.end(JSON.stringify(revocation ? { revocation: null } : { error: 'temporary-unavailable' }))
         },
       })
+      const published = vi.spyOn(NativeReplay.prototype, 'publish')
+      const renameDevice = 'PATCH /link/api/devices/current'
       try {
         const response = await (await host.enroll({ listener: 'unix' })).request('native/pairings', { method: 'POST', body: {} })
         const { invitation } = (await response.json()) as { invitation: { payload: string } }
@@ -2957,6 +2961,23 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
         expect(await invoke({ ...input, operation: 'nativeProbe' })).toEqual({ status: 401 })
         await writeFile(join(host.workspaceRoot, 'notes.txt'), 'Swift file fixture')
         const requestId = randomUUID()
+        // With the phone offline the Host can defer the session's publication for 500 ms. The fixture needs a
+        // strictly newer list revision and must not consume or acknowledge the body to establish that order.
+        nativeDelays.set(renameDevice, async () => {
+          await vi.waitFor(
+            () => {
+              expect(
+                published.mock.results.some(
+                  result =>
+                    result.type === 'return'
+                    && result.value.type === 'task-state'
+                    && result.value.detail.summary.title === 'Replayed fixture',
+                ),
+              ).toBe(true)
+            },
+            { timeout: 5_000 },
+          )
+        })
         expect(await invoke({ ...input, faultPort: faulty.port, payload: invitation.payload, requestId, operation: 'nativePair' })).toEqual(
           {
             paired: true,
@@ -2991,6 +3012,8 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
         const detail = await owner.json<{ messages: Array<{ requestId?: string; text: string }> }>(`tasks/${snapshot.tasks[0]!.id}`)
         expect(detail.messages.find(message => message.requestId === requestId)?.text).toBe('Swift native fixture `notes.txt`')
       } finally {
+        published.mockRestore()
+        nativeDelays.delete(renameDevice)
         candidates.mockRestore()
         offset = 0
         await faulty.close()
@@ -3212,6 +3235,23 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
     await expect(invoke({ operation: 'events', oversizedLine: true })).rejects.toThrow('rejected')
     for (const invalid of [Buffer.from([100, 97, 116, 97, 58, 0xff, 10, 10]), Buffer.from('event: unsafe.event\n\n')])
       await expect(invoke({ operation: 'events', chunks: [invalid.toString('hex')] })).rejects.toThrow('rejected')
+  })
+  it('keeps a fragmented replay line through buffer compaction and bounds comment-only control bursts', async () => {
+    const first = 'a'.repeat(65_536)
+    const next = '手机🙂'.repeat(20_000)
+    const tail = Buffer.from(next)
+    const chunks = [Buffer.from(`event: task-state\ndata: ${first}\n\nid: fixture:7\nevent: task-messages\ndata: `)]
+    for (let i = 0; i < tail.length; i += 127) chunks.push(tail.subarray(i, i + 127))
+    chunks.push(Buffer.from('\r'), Buffer.from('\n\r\nid: fixture:9\n: resumed\n\n'))
+    expect(await invoke({ operation: 'events', chunks: chunks.map(chunk => chunk.toString('hex')) })).toEqual({
+      events: [
+        { type: 'task-state', data: first },
+        { type: 'task-messages', data: next, cursor: 'fixture:7' },
+        { type: 'resumed', data: '', cursor: 'fixture:9' },
+      ],
+    })
+    const burst = Buffer.from('id: fixture:9\n: heartbeat\n\n'.repeat(1025))
+    await expect(invoke({ operation: 'events', chunks: [burst.toString('hex')] })).rejects.toThrow('rejected')
   })
   it('binds native source replies to the private topic, frozen revision and exact decision request', async () => {
     const owner = 'agt_11111111-1111-4111-8111-111111111111'
@@ -4961,6 +5001,8 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
         rememberedInstalledDirectOnly: true,
         emptyBrowseLeavesNoMemory: true,
         relayStartsAtOnce: true,
+        fallbacks: { failedDirect: true, failedRelays: true, lateDirect: true, cancelled: true, unusedStayedIdle: true },
+        watcherBackup: true,
         relayCooldown: { ordinaryDialSkipsCooling: true, readyRelayPreferred: true, onlyRelayRetried: true, directStillCools: true },
         upgrade: {
           relayOnlyRefused: true,
@@ -4984,6 +5026,9 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
         expect.arrayContaining(['foreground', 'candidates', 'connect:direct', 'qualify:direct', 'install:direct']),
       )
       expect(result.phases).not.toContain('install:relay')
+      const output = join(root, 'test-results/native-reconnect')
+      await mkdir(output, { recursive: true })
+      await writeFile(join(output, 'loopback.json'), JSON.stringify({ timings: result.timings, fallbacks: result.fallbacks }, null, 2))
       const seen = (method: string, path: string) => nativeSeen.filter(entry => entry.method === method && entry.path === path).length
       // The unknown write went out once; neither the upgrade nor the recheck sent it again.
       expect(seen('PATCH', '/link/api/devices/current')).toBe(1)
@@ -5186,6 +5231,7 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
         expect(result.failure).toBe('')
         expect(result.delta).toBeGreaterThan(1000)
         expect(result.finalBytes).toBe(28890)
+        expect(result.ordered).toBe(true)
       } finally {
         await host.close()
       }
@@ -5681,6 +5727,8 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
         streamWinsSameRevision: true,
         cursor: 3,
         cachedText: actions[2]!.expect.detail.liveText,
+        prefetchKeptStream: true,
+        reopenedText: actions[2]!.expect.detail.liveText,
       })
       expect(script.opened).toEqual([{ delta: 'delta-v1', resume: false }])
       await expect.poll(() => script.closed).toBe(1)
@@ -5753,6 +5801,8 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
         await writeFile(join(output, `${mode}.json`), JSON.stringify(result, null, 2))
         if (mode === 'ledger-state') {
           expect(result).toEqual({
+            refreshHeld: true,
+            refreshCaughtUp: true,
             tailSurvivesOldWrite: true,
             tailCursorKept: true,
             nilKeepsLastCursor: true,
@@ -5767,6 +5817,7 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
           return
         }
         expect(result.storageTimedOut).toBe(false)
+        if (mode === 'vault-covered') expect(result.switchedDuringSave).toBe(true)
         expect(result.repaired).toBe(false)
         expect(result.receiptRefused).toBe(false)
         expect(result.cursor).toBe(9)
@@ -5782,6 +5833,12 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
   it.each([
     'metadata',
     'metadata-retry',
+    'mixed-notices',
+    'late-notices',
+    'cached-reader',
+    'other-notices',
+    'display-burst',
+    'replay-repair',
     'detail-retry',
     'overflow',
     'repair',
@@ -5835,7 +5892,17 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
                 : ['opening', 'scope', 'scope-no-view', 'reconnect'].includes(mode)
                   ? [full(1)]
                   : [full(1), bad]
-        const fallback = mode === 'repair' ? [full(10, false), bad] : [full(10, false)]
+        const unrelated = { ...refresh, type: 'tasks-invalidated', sessionId: 'another-session' }
+        const backlog =
+          mode === 'mixed-notices' || mode === 'late-notices'
+            ? [refresh, unrelated]
+            : mode === 'other-notices'
+              ? [unrelated, unrelated]
+              : mode === 'display-burst'
+                ? Array.from({ length: 32 }, (_, index) => full(index + 1))
+                : first
+        const fallback =
+          mode === 'repair' ? [full(10, false), bad] : mode === 'replay-repair' ? [{ ...refresh, resumeRequired: true }] : [full(10, false)]
         const wire = (frames: Array<Record<string, unknown>>, offset = 0) =>
           frames.map(
             (frame, index) =>
@@ -5843,7 +5910,12 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
           )
         const script = {
           details: [{ ...base.detail, liveText: 'Old HTTP body', sync: { instanceId, revision: actual.sync.revision } }],
-          streams: [wire(first), wire(fallback, 20)],
+          streams:
+            mode === 'cached-reader'
+              ? [wire([{ ...full(1), revision: snapshot.revision }]), wire([refresh], 1), wire([refresh], 2)]
+              : [wire(backlog), wire(fallback, 20)],
+          ...(mode === 'display-burst' ? { frameInterval: 0 } : {}),
+          ...(mode.endsWith('-notices') ? { snapshotFailures: 0 } : {}),
           opened: [] as Array<{ delta: string | string[] | undefined; resume: boolean }>,
           closed: 0,
           ...(['metadata', 'overflow'].includes(mode) ? { snapshotDelay: 250 } : {}),
@@ -5883,7 +5955,31 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
         })
         if (mode === 'overflow') expect(result).toMatchObject({ cause: 'ledger', pending: 8, covered: 0 })
         if (mode === 'repair') expect(result).toMatchObject({ cause: 'projection', pending: 1, covered: 0 })
-        if (mode === 'metadata' || mode === 'metadata-retry' || mode === 'detail-retry') {
+        if (mode === 'cached-reader') {
+          expect(result).toEqual({ cached: true, confirmed: true })
+          expect(script.opened).toEqual([
+            { delta: 'delta-v1', resume: false },
+            { delta: 'delta-v1', resume: true },
+            { delta: 'delta-v1', resume: false },
+          ])
+        } else if (mode.endsWith('-notices')) {
+          const mixed = mode !== 'other-notices'
+          expect(result).toEqual({ body: mixed, skipped: true, cursor: mixed ? 2 : 0 })
+          expect(nativeBodyScripts.get(sessionId)?.snapshotReads).toBe(1)
+          const deviceId = nativeBodyScripts.get(sessionId)?.deviceId
+          expect(
+            nativeSeen.filter(item => item.deviceId === deviceId && item.method === 'GET' && item.path === `/link/api/tasks/${sessionId}`),
+          ).toHaveLength(mixed ? 1 : 0)
+        } else if (mode === 'display-burst') {
+          expect(result).toEqual({ publications: 8, cursor: 32 })
+          expect(script.opened).toEqual([{ delta: 'delta-v1', resume: false }])
+        } else if (mode === 'replay-repair') {
+          expect(result).toEqual({ before: 1, after: 21 })
+          expect(script.opened).toEqual([
+            { delta: 'delta-v1', resume: false },
+            { delta: undefined, resume: false },
+          ])
+        } else if (mode === 'metadata' || mode === 'metadata-retry' || mode === 'detail-retry') {
           expect(result).toMatchObject({ cursorHeld: true, metadataOnly: true, text: '中🙂文', cursor: 3 })
           expect(result.metadataMs).toBeGreaterThanOrEqual(240)
           if (mode === 'metadata') expect(result.lateNoticeKeptSession).toBe(true)
@@ -5918,6 +6014,7 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
           expect(result).toEqual({
             scope: 'work',
             oldOfferWithdrawn: true,
+            oldCacheWithdrawn: true,
             oldReadingRejected: true,
             newPublicReadingAllowed: true,
             scopeReason: true,
@@ -5957,15 +6054,15 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
             { delta: undefined, resume: false },
           ])
         }
-        await expect
-          .poll(() => script.closed)
-          .toBe(
-            mode === 'reconnect'
-              ? 0
-              : ['metadata', 'metadata-retry', 'detail-retry', 'scope', 'scope-no-view', 'host-state'].includes(mode)
-                ? 1
-                : 2,
-          )
+        const streams =
+          mode === 'reconnect'
+            ? 0
+            : mode === 'cached-reader'
+              ? 3
+              : ['opening', 'overflow', 'repair', 'replay-repair'].includes(mode)
+                ? 2
+                : 1
+        await expect.poll(() => script.closed).toBe(streams)
         if (mode === 'opening') expect(nativeBodyScripts.get(sessionId)?.closedBeforeData).toEqual([true, false])
         const output = join(root, 'test-results/native-body-publication')
         await mkdir(output, { recursive: true })
@@ -7211,6 +7308,25 @@ S4 -->|是\n继续| End["保留\\n"]`
     expect(matches).toEqual([true, true, true, true, true])
     expect(rebuilt).toEqual([true, true, true, true, true])
     expect(keptFirst).toEqual([false, true, true, true, true])
+  })
+  it('reconciles model changes across the earlier page boundary when replay rewrites the tail', async () => {
+    const user = (id: string) => ({ id, role: 'user', text: id })
+    const reply = (id: string, model: string, thinking?: string) => ({ id, role: 'assistant', text: id, model, thinking })
+    const earlier = [user('u1'), reply('a1', 'm1', 'low'), user('unanswered'), user('u2')]
+    const changed = reply('a2', 'm1', 'high')
+    const { matches, keptFirst } = await invoke({
+      operation: 'phoneTranscriptTurns',
+      details: [
+        { earlier, detail: { messages: [reply('a2', 'm2')] } },
+        { messages: [changed] },
+        { messages: [changed, user('u3'), reply('a3', 'm2')] },
+        { messages: [changed, user('u4'), reply('a4', 'm1', 'high')] },
+        { messages: [changed, user('u4'), reply('a4', 'm1', 'low')] },
+        { messages: [] },
+      ],
+    })
+    expect(matches).toEqual(Array(6).fill(true))
+    expect(keptFirst).toEqual([false, true, true, true, true, true])
   })
   it('joins consecutive finished steps into one counted row by the web’s rule, and cuts an opened run after 8 steps', async () => {
     // The same cases as the web's 'runs of work' tests (apps/web/test/conversation.test.ts).
@@ -8670,10 +8786,11 @@ S4 -->|是\n继续| End["保留\\n"]`
       removedUpload: true,
       staged: ['等待上传的附件已占用 512 MB，请先发送或移除一些附件。', 'ok'],
     })
-    // A GIF is listed but not previewed: Quick Look stays with text and PNG/JPEG; a PDF is listed by its type and name;
-    // a malformed reference is left out.
+    // Large path-delivered images require dimensions from the Host. A malformed reference is left out.
     // Files sent by a computer remain visible even above the phone's upload limit, without a preview or thumbnail fetch.
     expect(result.chips).toEqual([
+      'wide.png|true|12 MB|true|image',
+      'unverified.png|false|12 MB|false|image',
       'shot.png|true|200 KB|true|image',
       'anim.gif|true|1 KB|true|image',
       'spec.pdf|false|2 MB|true|pdf',
@@ -9024,8 +9141,21 @@ S4 -->|是\n继续| End["保留\\n"]`
 
   it('derives the session actions the phone offers and the writes it sends for them', async () => {
     const at = (minute: number) => `2026-11-01T10:${String(minute).padStart(2, '0')}:00.000Z`
+    const delegations = {
+      messages: [
+        { role: 'user', id: 'first' },
+        { id: 'old', subagent: { status: 'cancelled' } },
+        { role: 'user', id: 'next' },
+        { id: 'active', subagent: { status: 'running' } },
+        { role: 'user', id: 'more', steered: true },
+        { id: 'approval', subagent: { status: 'running' } },
+        { id: 'future', subagent: { status: 'unrecognized' } },
+      ],
+      approvals: [{ subagentId: 'approval' }],
+    }
     const result = await invoke({
       operation: 'phoneActions',
+      delegations: [true, false].map(connected => ({ ...delegations, connected })),
       subagents: [
         {
           message: { id: 's1', role: 'tool', subagent: { title: 'Test runner', status: 'running', stoppable: true, steps: [{ id: 'x' }] } },
@@ -9457,6 +9587,10 @@ S4 -->|是\n继续| End["保留\\n"]`
         },
       ],
     })
+    expect(result.delegations).toEqual([
+      [['1 运行中', '1 等你处理', '1 状态未知'], ['1 已停止']],
+      [['3 状态未知'], ['1 已停止']],
+    ])
     expect(result.subagents).toEqual([
       { id: 's1', title: 'Test runner', status: '运行中', canStop: true, stopping: false, waiting: false, steps: 1 },
       { id: 's2', title: 'Test runner', status: '正在停止…', canStop: false, stopping: true, waiting: false, steps: 0 },
@@ -12795,9 +12929,11 @@ S4 -->|是\n继续| End["保留\\n"]`
       adHocTurnEqualityOk: true,
       chunksBounded: true,
       chunksLossless: true,
+      blankLinesPreserved: true,
       singleLineLossless: true,
       previewShortNil: true,
       previewLongValid: true,
+      previewLabelVisible: true,
       visibleOk: true,
       dedupTitle: true,
       subMetaOk: true,

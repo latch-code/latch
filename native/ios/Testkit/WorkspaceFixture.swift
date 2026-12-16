@@ -293,7 +293,19 @@ import LatchNativeCore
             return try await bodyLedgerFixture(workspace, lease: lease, id: id)
         }
         if input["bodyScript"] as? String == "shadow", let id = input["sessionId"] as? String {
-            return try await bodyShadowFixture(workspace, vault: vault, id: id)
+            var result = try await bodyShadowFixture(workspace, vault: vault, id: id)
+            // Reopen with the same computer and a newly verified lease. The old workspace closed without endBody.
+            let recovered = try EncryptedVault(directory: directory, key: vaultKey, binding: invitation.hostId)
+            let next = try NativeWorkspace(device: device, keys: keys, vault: recovered)
+            _ = try await next.install {
+                try await NativeHTTPConnection.open(host: "127.0.0.1", port: port, rootSpki: device.rootSpki,
+                    knockKey: device.knockKey, identity: keys.identity())
+            }
+            _ = try await next.verify()
+            _ = try await next.snapshot()
+            result["reopenedText"] = try await next.cachedDetail(id)?["liveText"].string ?? ""
+            await next.closeOpening()
+            return result
         }
         if input["bodyScript"] as? String == "opening", let id = input["sessionId"] as? String {
             return try await bodyOpeningFixture(workspace, id: id)

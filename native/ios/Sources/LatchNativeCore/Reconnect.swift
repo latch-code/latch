@@ -69,6 +69,38 @@ public struct PhoneResumingSession: Equatable, Sendable {
     }
 }
 
+/** A retry during cold start replaces only the dial. The caller still owns storage, selection and the first checkpoint. */
+@MainActor public final class PhoneInitialDial {
+    private var attempt: Task<Void, Error>?
+    private var retryRequested = false
+    private var retryMode: NativeConnectionMode?
+
+    public init() {}
+
+    public func retry(via mode: NativeConnectionMode? = nil) {
+        retryRequested = true
+        retryMode = mode
+        attempt?.cancel()
+    }
+
+    public func run(mode: NativeConnectionMode?, dial: @escaping @MainActor (NativeConnectionMode?, Bool) async throws -> Void) async throws {
+        while true {
+            try Task.checkCancellation()
+            let manual = retryRequested, preferred = manual ? retryMode : mode
+            retryRequested = false
+            let task = Task { try await dial(preferred, manual) }
+            attempt = task
+            let result = await withTaskCancellationHandler {
+                await task.result
+            } onCancel: { task.cancel() }
+            attempt = nil
+            try Task.checkCancellation()
+            // A connection installed just before cancellation still wins. Never re-dial on ordinary errors.
+            guard retryRequested, case .failure = result else { return try result.get() }
+        }
+    }
+}
+
 /** Retry and dial-order timing; pure so fixtures can check it. */
 public enum NativeReconnectPolicy {
     /** A newly connected Host may still be starting its Harnesses. A complete list, including an empty one, needs no retry. */
@@ -411,20 +443,37 @@ public struct NativeNetworkChangeFilter: Sendable {
     }
 }
 
+/** The foreground, path monitor and retry button may all request the same blocking lookup before it finishes. */
+package final class NativeRelayLookups: @unchecked Sendable {
+    private let lock = NSLock()
+    private var pending = Set<String>()
+    package init() {}
+    package func begin(_ name: String) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return pending.count < 6 && pending.insert(name).inserted
+    }
+    package func finish(_ name: String) {
+        lock.lock(); defer { lock.unlock() }
+        pending.remove(name)
+    }
+}
+
 /** Warms the system resolver for the relays' origin names when a path becomes usable. Names only; nothing is dialed. */
 public enum NativeRelayWarmup {
+    private static let lookups = NativeRelayLookups()
     public static func warm(_ book: NativeAddressBook?) {
         var names: [String] = []
         for relay in NativeRelayOrder.available(book).prefix(2) {
-            for url in relay.urls.prefix(4) {
+            for url in NativeEdgeOrigins.ordered(relay) {
                 guard let host = url.host, !AddressBookCodec.isIP(host.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))),
                       !names.contains(host) else { continue }
                 names.append(host)
             }
         }
         // getaddrinfo blocks; it runs on a dispatch queue, never on the Swift concurrency pool.
-        for name in names.prefix(6) {
+        for name in names.prefix(6) where lookups.begin(name) {
             DispatchQueue.global(qos: .utility).async {
+                defer { lookups.finish(name) }
                 var hints = addrinfo(), result: UnsafeMutablePointer<addrinfo>?
                 hints.ai_socktype = SOCK_STREAM
                 if getaddrinfo(name, "443", &hints, &result) == 0 { freeaddrinfo(result) }

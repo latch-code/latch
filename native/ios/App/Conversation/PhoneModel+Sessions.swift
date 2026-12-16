@@ -91,18 +91,26 @@ extension PhoneModel {
                 && ((!fromInbox && retained == nil) || (selectedTab == tab && selectedPath == agentPath))
                 && retained?.valid != false && (!fromInbox || (!workItemsShown && PhoneSessions.mayReadBody(snapshot: snapshot, sessionId: id)))
         }
+        var checkedCache: BodyLease?
+        func showCachedBodyIfNeeded() async {
+            guard detail == .null, stillReading(), transportReady, projectListConfirmed,
+                  let transport = installedTransport, let lease = bodyLease, lease.valid,
+                  checkedCache?.sameWindow(as: lease) != true else { return }
+            let cached = try? await workspace.cachedDetail(id)
+            // A concurrent live read may have already won while the vault was opening.
+            guard detail == .null, stillReading(), installedTransport === transport, transport.valid,
+                  bodyLease?.sameWindow(as: lease) == true, lease.valid else { return }
+            checkedCache = lease
+            guard let cached, PhoneSessions.mayReadBody(snapshot: snapshot, sessionId: id) else { return }
+            cacheSessionBody(cached, for: id)
+            applyCachedDetail(cached)
+        }
+        if hasContentWindow { await showCachedBodyIfNeeded() }
+        guard stillReading() else { return }
         do {
-            // If a valid lease is already open, hydrate vault cache immediately BEFORE awaiting ensureVerified so switching
-            // sessions renders in 0 ms with zero locked/loading flash.
-            if detail == .null, let existingLease = bodyLease, existingLease.valid,
-               let cached = try? await workspace.cachedDetail(id), stillReading(), existingLease.valid {
-                cacheSessionBody(cached, for: id)
-                applyCachedDetail(cached)
-            }
-            // If the shelf is already opening this window, wait for its binding before capturing the content epoch.
-            if let opening = teamListOpening, opening.transport === installedTransport { try await opening.task.value }
-            guard stillReading() else { return }
             do {
+                // A transient failure of the shelf's shared verification has the same retry budget as our own.
+                if let opening = teamListOpening, opening.transport === installedTransport { try await opening.task.value }
                 try await ensureVerified(resuming: retained, whileCurrent: stillReading)
             } catch {
                 // If an upgrade or concurrent binding swapped the transport mid-verify while we are already connected, retry once cleanly.
@@ -128,27 +136,19 @@ extension PhoneModel {
             if (error as? NativeFailure) != .declined { report(error, retry: { @MainActor [weak self] in await self?.openSession(id) }) }
             return
         }
-        var transport = installedTransport
         guard var lease = await workspace.lease(), stillReading(), retained?.sameWindow(as: lease) != false else { return }
-        // Show the vault's cached copy right away so reopening a session has zero loading flash while fresh state loads.
-        if detail == .null, let cached = try? await workspace.cachedDetail(id), stillReading(), lease.valid,
-           installedTransport === transport, transport?.valid == true {
-            cacheSessionBody(cached, for: id)
-            applyCachedDetail(cached)
-        }
+        await showCachedBodyIfNeeded()
         do {
             // Complete the initial body read BEFORE starting the SSE stream so Relay doesn't contend with parallel
             // duplicate reads or overflow the 8-slot pre-body event queue.
-            var applied = false
-            var lastReadError: Error?
             for attempt in 0..<2 {
                 guard stillReading() else { return }
                 do {
-                    applied = try await readSelectedBody(id, workspace: workspace)
-                    lastReadError = nil
+                    _ = try await readSelectedBody(id, workspace: workspace)
+                    guard stillReading() else { return }
+                    guard !detailCached, detail["summary"]["id"].string == id else { throw NativeReadFailure.failed }
                     break
                 } catch {
-                    lastReadError = error
                     guard attempt == 0, stillReading(), connected, !restoringTransport else { throw error }
                     let retryable = wentAway(error)
                         || (error as? NativeReadFailure) == .failed
@@ -161,35 +161,28 @@ extension PhoneModel {
                     if staleLease {
                         try await ensureVerified(resuming: nil, whileCurrent: stillReading)
                         if let freshLease = await workspace.lease() { lease = freshLease }
-                        transport = installedTransport
                     }
                 }
             }
-            if let lastReadError { throw lastReadError }
             guard stillReading() else { return }
             try lease.requireValid()
             startEvents()
-            if applied || (!detailCached && detail["summary"]["id"].string == id) {
-                let summary = detail["summary"]
-                let status = summary["status"].string
-                let failed = status == "failed" || (status == "idle" && summary["runOutcome"].string == "failed")
-                if failed, summary["board"]["group"].string == "attention", let settle = summary["board"]["settle"].string, !settle.isEmpty {
-                    Task { await workspace.attendOpened(sessionId: id, settle: settle) }
-                }
+            let summary = detail["summary"]
+            let status = summary["status"].string
+            let failed = status == "failed" || (status == "idle" && summary["runOutcome"].string == "failed")
+            if failed, summary["board"]["group"].string == "attention", let settle = summary["board"]["settle"].string, !settle.isEmpty {
+                Task { await workspace.attendOpened(sessionId: id, settle: settle) }
             }
         } catch {
             guard stillReading() else { return }
-            if error is CancellationError || wentAway(error) {
+            if error is CancellationError || wentAway(error) || (error as? NativeReadFailure) == .failed {
                 if restoringTransport || !connected {
                     resumeAfterListing = visibleSessionIntent(requiresRetainedLease: false)
                     return
                 }
                 // Keep any cached copy already on screen; if none exists, offer retry instead of spinning forever.
-                if detail == .null, let cached = try? await workspace.cachedDetail(id), stillReading(), lease.valid,
-                   installedTransport === transport, transport?.valid == true {
-                    cacheSessionBody(cached, for: id)
-                    applyCachedDetail(cached)
-                }
+                await showCachedBodyIfNeeded()
+                guard stillReading() else { return }
                 if detail == .null { detailFailed = id }
                 else { startEvents() }
             } else if [NativeFailure.expired, .forbidden, .contextChanged].contains(error as? NativeFailure) { report(error) }

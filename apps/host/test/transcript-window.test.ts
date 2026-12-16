@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Approval, Message, TaskDetail } from '@latch-code/protocol'
-import { allTaskContent, workTaskContent } from '../src/task-content.ts'
+import { allTaskContent, deepFreezePlain, isDeepFrozen, workTaskContent } from '../src/task-content.ts'
 import { queuePreviewDetail, shapeNativeTaskDetail, taskDetailEntity, transcriptResponse } from '../src/transcript-page.ts'
 import { NATIVE_JSON, nativeJsonFits, nativeJsonGrowth } from '../src/native-json.ts'
 import { NativeReplay } from '../src/native-replay.ts'
@@ -400,6 +400,39 @@ describe('native reader window', () => {
     expect(lastShell?.tool?.output?.endsWith('step-7-tail')).toBe(true)
     // Also fits when wrapped inside an SSE task-messages envelope.
     expect(nativeJsonFits({ type: 'task-messages', messages: { update: [{ index: 1, message: out }] } })).toBe(true)
+  })
+
+  it('reuses immutable clipped previews only for the same projected content', () => {
+    const child: Message = {
+      id: 'child',
+      role: 'tool',
+      text: '',
+      subagent: {
+        title: 'Worker',
+        steps: [
+          {
+            id: 'edit',
+            role: 'tool',
+            text: '',
+            tool: { kind: 'edit', output: 'x'.repeat(160_000) + 'FILE_BODY', outputWithoutFiles: 'summary' },
+          },
+        ],
+      },
+    }
+    const detail = source([child])
+    const shape = (shown: TaskDetail, revision: number) => shapeNativeTaskDetail(shown, { instanceId: 'host', revision })!.messages[0]!
+    const before = shape(allTaskContent(detail), 1)
+    child.subagent!.status = 'done'
+    expect(shape(allTaskContent(detail), 2).subagent?.status).toBe('done')
+    expect(before.subagent?.status).toBeUndefined()
+    deepFreezePlain(child)
+
+    const full = shape(allTaskContent(detail), 3)
+    expect(isDeepFrozen(full)).toBe(true)
+    expect(full.subagent?.steps[0]?.tool?.output).toContain('FILE_BODY')
+    expect(shape(workTaskContent(detail), 4).subagent?.steps[0]?.tool?.output).toBe('summary')
+    expect(shape(allTaskContent(detail), 5)).toBe(full)
+    expect(read(detail, 'before=1', workTaskContent).body).not.toContain('FILE_BODY')
   })
 
   it('preserves minimal subagent identity even when a message hits extreme budget pressure and keeps steer in shaped state', () => {

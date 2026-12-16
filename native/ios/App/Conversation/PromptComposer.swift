@@ -157,6 +157,7 @@ struct PromptComposer: View {
         let memberRound: PhoneMemberMentions.Round?
         let followUpChoices: (primary: PhoneFollowUp, alternate: PhoneFollowUp?)
         let heldBack: String?
+        let sendHighlighted: Bool
         let canSend: Bool
         let canSendWithAutoTeam: Bool
         let alternate: PhoneFollowUp?
@@ -170,9 +171,11 @@ struct PromptComposer: View {
         let context = buildSlashContext(controls: controls)
         let mentionInput = mentions(context, rawText: draft.raw)
         let menu = slashMenu(context, display: draft.display)
-        let tray = attachments
+        let attachmentCount = attachments.items.count + (attachKey.map { model.attachPreparingCount($0) } ?? 0)
+        let attached = attachmentCount > 0 || pasteID != nil
+        let hasDraft = !draft.trimmed.isEmpty || attached
         let fileRefs = mentionInput.references
-        let hasRoundMaterials = !tray.isEmpty || !fileRefs.isEmpty || draft.hasConversationRef || draft.hasCodeQuote
+        let hasRoundMaterials = attached || !fileRefs.isEmpty || draft.hasConversationRef || draft.hasCodeQuote
         let memberRound: PhoneMemberMentions.Round? = (gate == nil && !drawerOpen && !draft.hasCodeQuote && draft.slashAction == nil && draft.hasAt)
             ? mentionInput.team?.round(in: draft.raw, hasMaterials: hasRoundMaterials, fileRefs: fileRefs)
             : nil
@@ -180,7 +183,7 @@ struct PromptComposer: View {
             detail: model.detail,
             status: model.currentSummary["status"].string,
             queues: model.canQueueCurrent,
-            attached: !tray.isEmpty || pasteID != nil,
+            attached: attached,
             queueAttachments: model.canQueueAttachments,
             nextTurnOnly: model.stoppingCurrent || nextModel != nil || draft.hasConversationRef,
             preferred: followUpOverride ?? followUpDefault
@@ -191,27 +194,29 @@ struct PromptComposer: View {
             if let round = memberRound { return round.reason }
             if let issue = draft.lengthIssue { return issue }
             if isRunning, !fileRefs.isEmpty { return "本轮结束后才能发送文件引用" }
+            if isRunning, hasDraft, draft.slashAction == nil, followUp == .none { return "本轮结束后才能发送这条消息" }
             if (followUp == .queue && model.canQueueAttachments) || (followUp == .steer && model.detail["steerAttachments"].bool) { return nil }
-            return PhoneAttachments.heldBack(followUp, running: isRunning, count: tray.items.count)
+            return PhoneAttachments.heldBack(followUp, running: isRunning, count: attachmentCount)
         }()
-        let canSend: Bool = {
+        let sendHighlighted: Bool = {
             guard model.transportReady, dictation.phase == .idle, !sending, pasteID == nil,
-                  attachKey.map({ !model.attachLocked($0) }) ?? true else { return false }
+                  attachKey.map({ model.canSubmitAttachments($0) }) ?? true else { return false }
             if draft.slashAction != nil {
-                if case .open = PhoneSlash.action(draft.display, context: context) { return !slash.composing }
+                if case .open = PhoneSlash.action(draft.display, context: context) { return true }
                 return false
             }
             if let round = memberRound {
-                return round.reason == nil && !model.busy && model.pending.isEmpty && !slash.composing
+                return round.reason == nil && !model.busy && model.pending.isEmpty
             }
-            return (!draft.trimmed.isEmpty || !tray.isEmpty) && model.canRun && !model.busy && !slash.composing && model.pending.isEmpty
-                && (!isRunning || followUp != .none) && heldBack == nil
+            return hasDraft && model.canRun && !model.busy && model.pending.isEmpty && heldBack == nil
         }()
+        // Marked text may toggle on every syllable. Keep the face steady but block every submission path until committed.
+        let canSend = sendHighlighted && !slash.composing
         let canSendWithAutoTeam = canSend && !draft.trimmed.isEmpty && !drawerOpen && memberRound == nil && !hasRoundMaterials
             && draft.slashAction == nil && PhoneAutoTeam.supportsTurn(model.snapshot, detail: model.detail, session: draftId)
-        let alternate: PhoneFollowUp? = (!draft.trimmed.isEmpty || !tray.isEmpty) && !drawerOpen && memberRound == nil
-            && draft.slashAction == nil && fileRefs.isEmpty ? choices.alternate : nil
-        let showsStop = isRunning && draft.trimmed.isEmpty && (followUp == .none || heldBack != nil || (tray.isEmpty && pasteID == nil))
+        let alternate: PhoneFollowUp? = hasDraft && !drawerOpen && memberRound == nil
+            && draft.slashAction == nil && heldBack == nil ? choices.alternate : nil
+        let showsStop = isRunning && !hasDraft
         return RenderFrame(
             draft: draft,
             controls: controls,
@@ -223,6 +228,7 @@ struct PromptComposer: View {
             memberRound: memberRound,
             followUpChoices: choices,
             heldBack: heldBack,
+            sendHighlighted: sendHighlighted,
             canSend: canSend,
             canSendWithAutoTeam: canSendWithAutoTeam,
             alternate: alternate,
@@ -399,8 +405,8 @@ struct PromptComposer: View {
                     stopButton(quiet: drawerOpen, named: true)
                 }.padding(.horizontal, 16)
             }
-            if running && !dictation.isActive && gate == nil && !drawerOpen && !frame.showsStop
-                && frame.memberRound == nil && frame.draft.slashAction == nil && frame.followUp != .none {
+            if running && !dictation.isActive && gate == nil && !frame.showsStop
+                && frame.memberRound == nil && frame.draft.slashAction == nil && frame.heldBack == nil && frame.followUp != .none {
                 followUpModeBar(frame)
             }
             if let gate, !editsOffline { gateLine(gate) }
@@ -411,6 +417,7 @@ struct PromptComposer: View {
             } else { field(frame) }
             if !dictation.isActive && showsChips(controls: frame.controls) { chips(controls: frame.controls) }
         }
+        .onChange(of: frame.showsStop) { _, empty in if empty && !sending { followUpOverride = nil } }
     }
     private func insert() {
         guard let draftId, model.sessionId == draftId, model.hasContentWindow else { return }
@@ -473,9 +480,18 @@ struct PromptComposer: View {
                     canDictate && !slash.composing && model.generation == host && model.contentGeneration == reading
                         && model.privateSnapshot.accepts(opening) && model.sessionId == target
                 }
+                #if LATCH_SCREENS
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { ScreensStage.microphoneFrame = $0 }
+                #endif
             }
         } action: {
             action(frame)
+                #if LATCH_SCREENS
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { ScreensStage.actionFrame = $0 }
+                .task(id: frame.alternate != nil) {
+                    if frame.alternate != nil { await ScreensStage.measureFollowUp($followUpOverride) }
+                }
+                #endif
         }
         .background(GeometryReader { proxy in
             Color.clear.onChange(of: proxy.frame(in: .global).minY, initial: true) { _, value in
@@ -545,58 +561,27 @@ struct PromptComposer: View {
         }
     }
 
-    private enum ActionFace: Equatable {
-        case stop(quiet: Bool, stopping: Bool)
-        case send(sending: Bool)
-        case pill(label: String, symbol: String, spoken: String, sending: Bool)
-
-        var isStop: Bool {
-            if case .stop = self { return true }
-            return false
-        }
-    }
-
-    /**
-     * Send, follow-up (`立即发送` / `排队`), team dispatch (`派给成员`) and Stop share one concentric `Capsule` slot
-     * inset `8 pt` inside the `26 pt`-radius composer pill (`26 - 8 = 18 = 36 / 2`), so it never protrudes past the outer curve.
-     */
+    /** The mode label belongs above the editor so switching the running turn's action never moves the microphone. */
     private func action(_ frame: RenderFrame) -> some View {
         let stop = frame.showsStop
         let roundTarget = frame.memberRound
-        let expanded = !stop && (roundTarget != nil || (running && frame.followUp != .none && frame.draft.slashAction == nil))
-        let face: ActionFace = {
-            if stop {
-                return .stop(quiet: drawerOpen, stopping: model.stoppingCurrent)
-            }
-            if expanded {
-                let steer = frame.followUp == .steer
-                let label = roundTarget != nil ? "派给成员" : steer ? "立即发送" : "排队"
-                let symbol = roundTarget != nil ? "paperplane" : steer ? "arrow.up" : "text.badge.plus"
-                let spoken = roundTarget != nil || steer ? label : "排队发送"
-                return .pill(label: label, symbol: symbol, spoken: spoken, sending: sending)
-            }
-            return .send(sending: sending)
-        }()
+        let followUp = frame.draft.slashAction == nil ? frame.followUp : .send
         let stopContext = stop ? model.currentStopContext : nil
-        // Keep stop visually steady during brief sub-second Relay transport recovery while still gating actual requests on transportReady.
+        let stopping = stop && model.stoppingCurrent
         let enabled = stop
-            ? stopContext != nil && !sending && !model.stoppingCurrent && model.connected && !model.offline
+            ? stopContext != nil && !sending && !stopping && model.connected && !model.offline
             : frame.canSend
-        let ink: Color = switch face {
-        case let .stop(quiet, _): quiet ? PhoneTheme.ink2 : PhoneTheme.canvas
-        case let .send(isSending), let .pill(_, _, _, isSending):
-            isSending ? PhoneTheme.ink2 : frame.canSend ? Color.white : PhoneTheme.faint
-        }
-        let fill: Color = switch face {
-        case let .stop(quiet, _): quiet ? PhoneTheme.bubble : PhoneTheme.ink
-        case let .send(isSending), let .pill(_, _, _, isSending):
-            isSending ? PhoneTheme.bubble : frame.canSend ? PhoneTheme.accent : PhoneTheme.bubble
-        }
-        let spoken: String = switch face {
-        case let .stop(_, stopping): stopping ? "正在停止这一轮" : "停止这一轮"
-        case .send: "发送消息"
-        case let .pill(_, _, label, _): label
-        }
+        let ink = stop ? (drawerOpen ? PhoneTheme.ink2 : PhoneTheme.canvas)
+            : sending ? PhoneTheme.ink2 : frame.sendHighlighted ? Color.white : PhoneTheme.faint
+        let fill = stop ? (drawerOpen ? PhoneTheme.bubble : PhoneTheme.ink)
+            : frame.sendHighlighted ? PhoneTheme.accent : PhoneTheme.bubble
+        let spoken: String = {
+            if stop { return stopping ? "正在停止这一轮" : "停止这一轮" }
+            if roundTarget != nil { return "派给成员" }
+            if followUp == .steer { return "立即发送，引导本轮" }
+            if followUp == .queue { return "排到下一轮" }
+            return "发送消息"
+        }()
         let capsule = Capsule(style: .continuous)
         let insetCapsule = capsule.inset(by: 4)
         return Button {
@@ -605,46 +590,24 @@ struct PromptComposer: View {
             else { send() }
         } label: {
             Group {
-                switch face {
-                case let .pill(label, symbol, _, isSending):
+                if roundTarget != nil {
                     HStack(spacing: 5) {
-                        if isSending {
-                            ProgressView().controlSize(.small).tint(ink)
-                        } else {
-                            Image(systemName: symbol)
-                                .scaledFont(12.5, weight: .bold, relativeTo: .footnote)
-                                .accessibilityHidden(true)
-                        }
-                        Text(label)
-                            .scaledFont(14, weight: .semibold, relativeTo: .subheadline)
-                            .lineLimit(1)
+                        if sending { ProgressView().controlSize(.small).tint(ink) }
+                        else { Image(systemName: "paperplane").scaledFont(12.5, weight: .bold, relativeTo: .footnote) }
+                        Text("派给成员").scaledFont(14, weight: .semibold, relativeTo: .subheadline).lineLimit(1)
                     }
                     .foregroundStyle(ink)
                     .dynamicTypeSize(...DynamicTypeSize.accessibility2)
-                    .padding(.leading, 11)
-                    .padding(.trailing, 13)
+                    .padding(.leading, 11).padding(.trailing, 13)
                     .frame(minWidth: round, minHeight: round)
                     .fixedSize(horizontal: true, vertical: false)
-                case let .stop(_, stopping):
+                } else {
                     ZStack {
-                        if stopping {
+                        if stop ? stopping : sending {
                             ProgressView().controlSize(.small).tint(ink)
                         } else {
-                            Image(systemName: "stop.fill")
-                                .font(.subheadline.weight(.medium))
-                                .foregroundStyle(ink)
-                                .dynamicTypeSize(...DynamicTypeSize.accessibility2)
-                        }
-                    }
-                    .frame(width: round, height: round)
-                    .transaction { $0.animation = nil }
-                case let .send(isSending):
-                    ZStack {
-                        if isSending {
-                            ProgressView().controlSize(.small).tint(ink)
-                        } else {
-                            Image(systemName: "arrow.up")
-                                .font(.subheadline.weight(.semibold))
+                            Image(systemName: stop ? "stop.fill" : followUp == .queue ? "text.badge.plus" : "arrow.up")
+                                .font(.subheadline.weight(stop ? .medium : .semibold))
                                 .foregroundStyle(ink)
                                 .dynamicTypeSize(...DynamicTypeSize.accessibility2)
                         }
@@ -662,10 +625,8 @@ struct PromptComposer: View {
         }
         .buttonStyle(PhonePressStyle())
         .disabled(!enabled)
-        .animation(PhoneMotion.fading(.micro, reduce: reduceMotion), value: face.isStop)
-        .modifier(FollowUpContextMenu(alternate: expanded ? frame.alternate : nil, enabled: frame.canSend) { choice in
-            send(as: choice)
-        })
+        .animation(PhoneMotion.fading(.micro, reduce: reduceMotion), value: stop)
+        .modifier(FollowUpContextMenu(available: frame.alternate != nil && frame.canSend) { choice in send(as: choice) })
         .accessibilityLabel(spoken)
         .accessibilityIdentifier(stop ? "conversation.stop" : "conversation.send")
     }
@@ -728,7 +689,7 @@ struct PromptComposer: View {
     private func send(as override: PhoneFollowUp? = nil, autoTeam: Bool = false, autoTeamEdits: Bool = false) {
         let live = renderFrame()
         guard !autoTeam || live.canSendWithAutoTeam else { return }
-        guard override == nil || override == live.alternate else { return }
+        if let override, live.alternate == nil || (override != live.followUp && override != live.alternate) { return }
         guard let target = draftId, model.sessionId == target, gate == nil, live.canSend else { return }
         if let round = live.memberRound { dispatch(round); return }
         sendTaps += 1
@@ -760,7 +721,7 @@ struct PromptComposer: View {
             guard sendID == submission, model.generation == host, model.contentGeneration == reading, model.sessionId == target else { return }
             let failures = model.writeFailures
             var ids: [String] = []
-            if let key, !model.tray(key).isEmpty || model.attachPreparingCount(key) > 0 {
+            if let key, model.hasAttachments(key) {
                 lockedTray = key
                 let ready = await model.attachmentsToSend(key, target: target, owner: submission)
                 guard sendID == submission, model.generation == host, model.contentGeneration == reading, model.privateSnapshot.accepts(window),
@@ -894,11 +855,11 @@ struct PromptComposer: View {
                 .accessibilityIdentifier("composer.followup.queue")
                 Spacer(minLength: 4)
             } else if frame.followUp == .queue {
-                Label("本轮暂不支持中途引导 · 发送后排到下一轮", systemImage: "text.badge.plus")
+                Label("发送后排到下一轮", systemImage: "text.badge.plus")
                     .font(.caption).foregroundStyle(PhoneTheme.muted).lineLimit(1)
                 Spacer(minLength: 0)
             } else if frame.followUp == .steer {
-                Label("将直接引导当前运行中的这一轮", systemImage: "arrow.up")
+                Label("发送后引导本轮", systemImage: "arrow.up")
                     .font(.caption).foregroundStyle(PhoneTheme.muted).lineLimit(1)
                 Spacer(minLength: 0)
             }
@@ -911,14 +872,16 @@ struct PromptComposer: View {
         Button(action: action) {
             HStack(spacing: 4) {
                 Image(systemName: symbol).scaledFont(10.5, weight: .semibold, relativeTo: .caption2)
-                Text(title).font(.caption.weight(active ? .semibold : .medium))
+                Text(title).font(.caption.weight(.semibold)).multilineTextAlignment(.center)
             }
             .foregroundStyle(active ? PhoneTheme.canvas : PhoneTheme.ink2)
             .padding(.horizontal, 10)
-            .frame(height: 28)
+            .padding(.vertical, 5)
+            .frame(minHeight: 30)
+            .fixedSize(horizontal: false, vertical: true)
             .background(active ? PhoneTheme.ink : PhoneTheme.raised, in: Capsule())
             .overlay(Capsule().strokeBorder(active ? Color.clear : PhoneTheme.line))
-            .fixedSize(horizontal: true, vertical: false)
+            .frame(minHeight: 44)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -936,15 +899,14 @@ struct PromptComposer: View {
 }
 
 private struct FollowUpContextMenu: ViewModifier {
-    let alternate: PhoneFollowUp?
-    let enabled: Bool
-    let send: (PhoneFollowUp?) -> Void
+    let available: Bool
+    let send: (PhoneFollowUp) -> Void
 
     func body(content: Content) -> some View {
-        if let alternate, enabled {
+        if available {
             content.contextMenu {
-                Button("立即发送", systemImage: "arrow.up") { send(alternate == .steer ? alternate : nil) }
-                Button("排到下一轮", systemImage: "text.badge.plus") { send(alternate == .queue ? alternate : nil) }
+                Button("立即发送", systemImage: "arrow.up") { send(.steer) }
+                Button("排到下一轮", systemImage: "text.badge.plus") { send(.queue) }
             }
         } else {
             content
