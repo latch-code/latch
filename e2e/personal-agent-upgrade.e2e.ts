@@ -4,9 +4,10 @@ import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
-import { chromium, type Page } from '@playwright/test'
+import { chromium, type Browser, type Page } from '@playwright/test'
 import { expect, it } from 'vitest'
 import type {
+  AgentMention,
   AppSnapshot,
   CustomAgent,
   CustomAgentList,
@@ -16,13 +17,13 @@ import type {
   TeamPreset,
   WorkspaceInfo,
 } from '@latch-code/protocol'
-import { FAKE_ACP_AGENT } from '@latch-code/testkit'
+import { FAKE_ACP_AGENT, type TestDevice } from '@latch-code/testkit'
 import type { HarnessPlugin } from '@latch-code/sdk'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
-import { startTestHost } from './helpers/host.ts'
+import { startTestHost, type TestHost } from './helpers/host.ts'
 import { noHorizontalOverflow, reachable, settleShell } from './helpers/layout.ts'
 import { promptValue, setPromptSelection } from './helpers/prompt.ts'
-import { visualContext, VISUAL_TIME } from './helpers/visual.ts'
+import { visualContext, VISUAL_TIME, type VisualViewport } from './helpers/visual.ts'
 
 const exec = promisify(execFile)
 const OUT = 'test-results/personal-agent-upgrade-ui'
@@ -51,6 +52,49 @@ async function openProfile(page: Page, name: string) {
   const trigger = page.locator('.topbar').getByRole('button', { name: label, exact: true })
   if ((await trigger.getAttribute('aria-expanded')) !== 'true') await trigger.click()
   return page.getByRole('region', { name: label, exact: true })
+}
+
+async function paymentProject(root: string, owner: TestDevice) {
+  const repoDir = join(root, 'payments-service')
+  await exec('git', ['init', '-b', 'main', repoDir])
+  await exec('git', ['-C', repoDir, 'config', 'user.email', 'ui@example.com'])
+  await exec('git', ['-C', repoDir, 'config', 'user.name', 'UI Check'])
+  await writeFile(join(repoDir, 'index.ts'), 'export const retry = 3\n')
+  await exec('git', ['-C', repoDir, 'add', '.'])
+  await exec('git', ['-C', repoDir, 'commit', '-m', 'init'])
+
+  expect((await owner.addFolders({ paths: [repoDir], name: 'payments-service' })).status).toBeLessThan(300)
+  const projectId = (await owner.json<{ workspaces: WorkspaceInfo[] }>('workspaces')).workspaces.find(
+    item => item.name === 'payments-service',
+  )!.id
+
+  return { projectId, repoDir }
+}
+
+async function openDispatchReview(
+  browser: Browser,
+  viewport: VisualViewport,
+  host: TestHost,
+  owner: TestDevice,
+  agent: CustomAgent,
+  name: string,
+) {
+  const context = await visualContext(browser, viewport)
+  const page = await context.newPage()
+  await enrollBrowser(page, host, { name })
+  const deviceId = host.host.security.devices.list().find(device => device.name === name)!.id
+  await owner.confirmedJson(`devices/${deviceId}`, { method: 'PATCH', body: { dataScope: 'all' } })
+  await page.reload()
+  await connected(page)
+  if (viewport.name === 'desktop') await page.getByRole('radio', { name: '我的 Agent', exact: true }).first().click()
+  else
+    await page
+      .getByRole('navigation', { name: viewport.name === 'phone' ? '主导航' : '工作台导航', exact: true })
+      .getByRole('button', { name: '我的 Agent', exact: true })
+      .click()
+  await page.getByRole('list', { name: '我的 Agent', exact: true }).locator(`[data-agent-id="${agent.id}"]`).click()
+  const card = page.locator('.workspace .question-card:not([data-arming])').filter({ visible: true })
+  return { context, page, card }
 }
 
 const plugin: HarnessPlugin = {
@@ -183,18 +227,7 @@ it('renders delegated worktree Code tasks, Code-space jump, L3 interval schedule
   const browser = await chromium.launch(browserLaunchOptions())
   try {
     const owner = await host.enroll({ listener: 'unix' })
-    const repoDir = join(root, 'payments-service')
-    await exec('git', ['init', '-b', 'main', repoDir])
-    await exec('git', ['-C', repoDir, 'config', 'user.email', 'ui@example.com'])
-    await exec('git', ['-C', repoDir, 'config', 'user.name', 'UI Check'])
-    await writeFile(join(repoDir, 'index.ts'), 'export const retry = 3\n')
-    await exec('git', ['-C', repoDir, 'add', '.'])
-    await exec('git', ['-C', repoDir, 'commit', '-m', 'init'])
-
-    expect((await owner.addFolders({ paths: [repoDir], name: 'payments-service' })).status).toBeLessThan(300)
-    const projectId = (await owner.json<{ workspaces: WorkspaceInfo[] }>('workspaces')).workspaces.find(
-      item => item.name === 'payments-service',
-    )!.id
+    const { projectId, repoDir } = await paymentProject(root, owner)
 
     let coordinator = await owner.json<CustomAgent>('custom-agents', {
       method: 'POST',
@@ -638,6 +671,169 @@ it('keeps a first-message dispatch card in the Agent draft until sent and render
   }
 })
 
+it('confirms a mixed plan once, checks dependencies and shows the same six results on every device', async () => {
+  await mkdir(OUT, { recursive: true })
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'latch-mixed-ui-')))
+  const prompt = '请咨询产品和风控，再分工检查支付和退款。'
+  const consultations = [
+    { agentId: '', question: '哪些支付失败可以自动重试？' },
+    { agentId: '', question: '重复退款有哪些风险？' },
+  ]
+  let projectId: string
+  const fixture: HarnessPlugin = {
+    ...plugin,
+    activate(ctx) {
+      ctx.registerProvider({
+        id: 'ui-check-model',
+        name: 'UI check fixture',
+        model: 'fixture',
+        async *stream({ messages }) {
+          const last = messages.at(-1)
+          if (last?.role === 'user' && last.content === prompt) {
+            yield {
+              type: 'tool-call',
+              call: {
+                id: randomUUID(),
+                name: 'start_code_session',
+                arguments: {
+                  projectId,
+                  consultations,
+                  requirements: '核对回调签名',
+                  worktree: true,
+                  additionalTasks: [
+                    { projectId, requirements: '检查支付超时重试', worktree: true, after: [1] },
+                    { projectId, requirements: '检查退款幂等性', worktree: true },
+                    { projectId, requirements: '整理回归用例', worktree: true, after: [2, 3] },
+                  ],
+                },
+              },
+            }
+            yield { type: 'finish', reason: 'tool-calls' }
+          } else {
+            yield { type: 'text', text: '已核对支付和退款条件。' }
+            yield { type: 'finish', reason: 'stop' }
+          }
+        },
+      })
+    },
+  }
+  const host = await startTestHost({
+    hostName: '工作 Mac',
+    now: () => VISUAL_TIME,
+    clock: () => VISUAL_TIME,
+    demo: false,
+    providerId: 'ui-check-model',
+    plugins: [fixture],
+  })
+  const browser = await chromium.launch(browserLaunchOptions())
+  try {
+    const owner = await host.enroll({ listener: 'unix' })
+    projectId = (await paymentProject(root, owner)).projectId
+    const create = (name: string, grants: Partial<CustomAgentPatch>) =>
+      owner.json<CustomAgent>('custom-agents', {
+        method: 'POST',
+        body: { requestId: randomUUID(), name, harnessId: 'standard', mode: 'agent', skills: [], ...grants },
+      })
+    consultations[0]!.agentId = (await create('产品顾问', {})).id
+    consultations[1]!.agentId = (await create('风控顾问', { useOwnPermissionsForConsultations: true })).id
+    const agent = await create('研发统筹', { canDispatchCode: true, canConsultAgents: true, canConsultLocalAgents: true })
+    const { sessionId } = await owner.json<{ sessionId: string }>('tasks', {
+      method: 'POST',
+      body: { requestId: randomUUID(), customAgentId: agent.id, mode: 'agent', prompt },
+    })
+    const review = async () => (await owner.json<TaskDetail>(`tasks/${sessionId}`)).questions?.[0]?.dispatch
+    const dispatches = async () =>
+      (await owner.json<AppSnapshot>('snapshot')).handoffs?.filter(item => item.sourceSessionId === sessionId) ?? []
+    const mentions = async () => (await owner.json<{ mentions: AgentMention[] }>(`custom-agents/${agent.id}/mentions`)).mentions
+    await expect.poll(review, { timeout: 15_000 }).toMatchObject({
+      allowAdditions: true,
+      consultations: [{ mode: 'text-only' }, { mode: 'own-permissions' }],
+    })
+    const plan = (await review())!
+    expect(plan.tasks).toHaveLength(4)
+    const devices: Array<{ page: Page; viewport: VisualViewport }> = []
+    for (const viewport of [
+      { name: 'desktop', width: 1440, height: 900, touch: false },
+      { name: 'tablet', width: 820, height: 1180, touch: true },
+      { name: 'phone', width: 390, height: 844, touch: true },
+    ] as const) {
+      const name = `dispatch-mixed-${viewport.name}`
+      const { page, card } = await openDispatchReview(browser, viewport, host, owner, agent, name)
+      devices.push({ page, viewport })
+      const confirm = card.getByRole('button', { name: '确认 6 项', exact: true })
+      const additions = card.getByRole('checkbox', { name: '仅本轮允许追加代码会话' })
+      const tasks = card.locator('.dispatch-task')
+      await reachable(confirm)
+      expect(await card.locator('.dispatch-consultation input:checked').count()).toBe(2)
+      expect(await tasks.locator('.dispatch-task-intro input:checked').count()).toBe(4)
+      expect(await card.locator('select').count()).toBe(0)
+      expect(await additions.isChecked()).toBe(false)
+      for (const colorScheme of ['light', 'dark'] as const) {
+        await page.emulateMedia({ colorScheme, reducedMotion: 'reduce' })
+        await capture(page, `${name}-${colorScheme}`)
+      }
+      const first = tasks.first().getByRole('checkbox', { name: /^任务 1/u })
+      await first.press('Space')
+      await card.getByText('已一并取消 2 项后续任务。', { exact: true }).waitFor()
+      expect(await tasks.nth(1).getByRole('checkbox').isDisabled()).toBe(true)
+      expect(await tasks.last().getByRole('checkbox').isDisabled()).toBe(true)
+      await reachable(card.getByRole('button', { name: '确认 3 项', exact: true }))
+      await card.getByRole('button', { name: '全选', exact: true }).click()
+      await card.getByRole('button', { name: '取消全选', exact: true }).click()
+      expect(await card.getByRole('button', { name: '确认 0 项', exact: true }).isDisabled()).toBe(true)
+      await card.getByRole('button', { name: '全选', exact: true }).click()
+      await additions.check()
+      await tasks.first().locator('.dispatch-settings').click()
+      const worktree = tasks.first().getByRole('checkbox', { name: '独立工作树', exact: true })
+      await worktree.uncheck()
+      expect(await additions.isChecked()).toBe(false)
+      expect(await additions.isDisabled()).toBe(true)
+      await worktree.check()
+      await tasks.first().locator('.dispatch-settings').click()
+      expect(await additions.isChecked()).toBe(false)
+      await additions.check()
+      const approve = card.getByRole('button', { name: '确认 6 项并允许追加', exact: true })
+      await reachable(approve)
+      await capture(page, `${name}-scope-dark`)
+      expect(await dispatches()).toHaveLength(0)
+      expect(await mentions()).toHaveLength(0)
+      if (viewport.name === 'phone') {
+        const answer = page.waitForRequest(request => request.url().endsWith('/answer') && request.method() === 'POST')
+        await approve.click()
+        const body = (await answer).postDataJSON() as QuestionSubmission
+        expect(body.dispatch?.consulted).toEqual(plan.consultations!.map(item => item.id))
+        expect(body.dispatch?.tasks.map(item => item.id)).toEqual(plan.tasks.map(item => item.id))
+        expect(body.dispatch?.allowAdditions).toBe(true)
+      }
+    }
+
+    await expect.poll(async () => (await mentions()).filter(item => item.status === 'completed'), { timeout: 25_000 }).toHaveLength(2)
+    await expect.poll(async () => (await dispatches()).filter(item => item.status === 'returned'), { timeout: 25_000 }).toHaveLength(4)
+    expect(new Set((await dispatches()).map(item => item.targetSessionId)).size).toBe(4)
+    for (const { page, viewport } of devices) {
+      await page.locator('.workspace .question-card').filter({ visible: true }).waitFor({ state: 'hidden' })
+      if (viewport.name === 'phone') await page.locator('.topbar').getByRole('button', { name: '主页', exact: true }).click()
+      else await page.getByRole('radiogroup', { name: '视图切换', exact: true }).getByRole('radio', { name: '主页', exact: true }).click()
+      const workbench = page.locator('[data-agent-workbench]')
+      await workbench.getByRole('radio', { name: /^协作/u }).click()
+      const batch = workbench.locator('[data-agent-batch-id]')
+      await batch.getByText('已完成 6 / 6', { exact: true }).waitFor()
+      expect(await batch.locator('.agent-batch-item').count()).toBe(6)
+      await batch.locator('.agent-batch-item').first().getByRole('button').first().click()
+      await batch.locator('.agent-batch-detail').waitFor()
+      // Inspect the underlying receipts after the transient completion notice.
+      await page.locator('.attention-toast-content[data-attention-category="ready"]').waitFor({ state: 'hidden', timeout: 15000 })
+      await capture(page, `dispatch-mixed-${viewport.name}-result-dark`)
+    }
+    expect(await mentions()).toHaveLength(2)
+    expect(await dispatches()).toHaveLength(4)
+  } finally {
+    await browser.close()
+    await host.close()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 it('reviews Code dispatch on three widths, cancels a stale choice and retries the exact confirmation before remembering it', async () => {
   await mkdir(OUT, { recursive: true })
   const host = await startTestHost({
@@ -678,22 +874,8 @@ it('reviews Code dispatch on three widths, cancels a stale choice and retries th
       { name: 'tablet', width: 820, height: 1180, touch: true },
       { name: 'phone', width: 390, height: 844, touch: true },
     ] as const) {
-      const context = await visualContext(browser, viewport)
-      const page = await context.newPage()
       const name = `dispatch-review-${viewport.name}`
-      await enrollBrowser(page, host, { name })
-      const deviceId = host.host.security.devices.list().find(device => device.name === name)!.id
-      await owner.confirmedJson(`devices/${deviceId}`, { method: 'PATCH', body: { dataScope: 'all' } })
-      await page.reload()
-      await connected(page)
-      if (viewport.name === 'desktop') await page.getByRole('radio', { name: '我的 Agent', exact: true }).first().click()
-      else
-        await page
-          .getByRole('navigation', { name: viewport.name === 'phone' ? '主导航' : '工作台导航', exact: true })
-          .getByRole('button', { name: '我的 Agent', exact: true })
-          .click()
-      await page.getByRole('list', { name: '我的 Agent', exact: true }).locator(`[data-agent-id="${agent.id}"]`).click()
-      const card = page.locator('.workspace .question-card:not([data-arming])').filter({ visible: true })
+      const { context, page, card } = await openDispatchReview(browser, viewport, host, owner, agent, name)
       const confirm = card.getByRole('button', { name: '确认派发', exact: true })
       const cancel = card.getByRole('button', { name: '取消派发', exact: true })
       const remember = card.getByRole('checkbox', { name: '记住这套执行配置' })

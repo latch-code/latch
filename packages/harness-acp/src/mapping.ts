@@ -14,6 +14,7 @@ import type {
   SimulatorInputTool,
 } from '@latch-code/protocol'
 import { simulatorInputDetail, simulatorInputTool } from '@latch-code/protocol'
+import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 import type { WireKind } from './wires/index.ts'
 import {
@@ -118,6 +119,8 @@ export interface ToolState {
   judged?: ToolJudgement & { recorded?: true }
   /** The harness refused the call itself before it ran; kept once reported, since later reports leave it out. */
   blocked?: ToolBlock
+  /** This input already updated the checklist. A later status report must not replace a newer plan. */
+  checklistReported?: true
   /** The plan the call asked the person to approve (`HarnessProfile.readPlan`). */
   plan?: string
   /** The Harness's image tool, as Latch's own wire marks it (`ToolDetail.imageGeneration`). */
@@ -153,7 +156,10 @@ export function mergeTool(state: ToolState, fields: ToolFields, at: string): voi
       state.completedAt ??= at
     }
   }
-  if (fields.rawInput !== undefined) state.rawInput = fields.rawInput
+  if (fields.rawInput !== undefined) {
+    if (state.checklistReported && !isDeepStrictEqual(state.rawInput, fields.rawInput)) delete state.checklistReported
+    state.rawInput = fields.rawInput
+  }
   // Later updates may change the display title while keeping the original, corroborated call identity.
   const name =
     state.simulatorInput && (state.name === undefined || state.name === state.simulatorInput)
@@ -389,6 +395,7 @@ export function settleToolMessage(message: Message, at: string): boolean {
 const PLAN_STATUS_MAP: ReadonlyMap<string, PlanEntry['status']> = new Map<string, PlanEntry['status']>([
   ['pending', 'pending'],
   ['in_progress', 'in_progress'],
+  ['inProgress', 'in_progress'],
   ['running', 'in_progress'],
   ['active', 'in_progress'],
   ['completed', 'completed'],
@@ -400,18 +407,28 @@ const PLAN_STATUS_MAP: ReadonlyMap<string, PlanEntry['status']> = new Map<string
   ['error', 'failed'],
 ])
 const PLAN_PRIORITY = new Set(['high', 'medium', 'low'])
-export function planEntries(
-  entries: Array<{ content: string; status?: string | null; priority?: string | null; note?: string | null }>,
-): PlanEntry[] {
-  return entries.slice(0, 200).map(entry => ({
+
+interface PlanInput {
+  content: string
+  status?: string | null
+  priority?: string | null
+  note?: string | null
+}
+
+function planEntry(entry: PlanInput): PlanEntry {
+  return {
     content: clip(entry.content, 4000),
     status: PLAN_STATUS_MAP.get(entry.status ?? '') ?? 'pending',
     ...(PLAN_PRIORITY.has(entry.priority ?? '') ? { priority: entry.priority as NonNullable<PlanEntry['priority']> } : {}),
     ...(typeof entry.note === 'string' && entry.note.trim() ? { note: clip(entry.note.trim(), 500) } : {}),
-  }))
+  }
 }
 
-const CHECKLIST_TOOLS = new Set(['update_steps', 'update_plan', 'todo_write', 'write_todos', 'todowrite', 'TodoWrite'])
+export function planEntries(entries: PlanInput[]): PlanEntry[] {
+  return entries.map(planEntry)
+}
+
+const CHECKLIST_TOOLS = new Set(['update_steps', 'update_plan', 'todo_write', 'write_todos', 'todowrite', 'TodoWrite', 'updateTodos'])
 
 /** Extracts checklist entries from a harness's own step/todo tool input (`steps` or `todos`), when present. */
 export function toolPlanEntries(name: string | undefined, rawInput: unknown): PlanEntry[] | undefined {
@@ -419,8 +436,8 @@ export function toolPlanEntries(name: string | undefined, rawInput: unknown): Pl
   const input = rawInput as Record<string, unknown>
   const list = Array.isArray(input.steps) ? input.steps : Array.isArray(input.todos) ? input.todos : undefined
   if (!list) return undefined
-  const raw: Array<{ content: string; status?: string | null; priority?: string | null; note?: string | null }> = []
-  for (const item of list.slice(0, 200)) {
+  const entries: PlanEntry[] = []
+  for (const item of list) {
     if (!item || typeof item !== 'object' || Array.isArray(item)) continue
     const record = item as Record<string, unknown>
     const status = typeof record.status === 'string' ? record.status : undefined
@@ -431,14 +448,16 @@ export function toolPlanEntries(name: string | undefined, rawInput: unknown): Pl
       || (typeof record.content === 'string' ? record.content.trim() : '')
       || (typeof record.description === 'string' ? record.description.trim() : '')
     if (!content) continue
-    raw.push({
-      content,
-      status,
-      priority: typeof record.priority === 'string' ? record.priority : undefined,
-      note: typeof record.note === 'string' ? record.note : undefined,
-    })
+    entries.push(
+      planEntry({
+        content,
+        status,
+        priority: typeof record.priority === 'string' ? record.priority : undefined,
+        note: typeof record.note === 'string' ? record.note : undefined,
+      }),
+    )
   }
-  return planEntries(raw)
+  return entries
 }
 
 export type ConfigSource = 'options' | 'legacy'

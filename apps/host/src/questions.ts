@@ -15,7 +15,6 @@ import { AppError } from '@latch-code/sdk'
 import { canonicalJson, sha256Hex, writeFileAtomic } from '@latch-code/core/node-kit'
 import type { DeviceCaller } from './routes/registry.ts'
 import { dispatchProfileSchema } from './custom-agents.ts'
-import { MAX_CODE_DISPATCHES_PER_TURN } from './agent-consultations.ts'
 
 const key = z.string().regex(/^[A-Za-z0-9_-]{1,80}$/u)
 const id = z.string().min(1).max(256)
@@ -29,26 +28,26 @@ const questionSchema = z.strictObject({
 })
 const inputSchema = z.strictObject({ prompt: z.string().trim().min(1).max(2000), questions: z.array(questionSchema).min(1).max(10) })
 const selection = z.strictObject({
-  tasks: z
-    .array(
-      z.strictObject({
-        id: key,
-        worktree: z.boolean(),
-        returnScope: z.enum(['summary', 'summary-and-evidence', 'none']),
-        roles: z
-          .array(
-            z.strictObject({
-              id: key,
-              profile: dispatchProfileSchema,
-              goal: z.string().trim().min(1).max(TEAM_LIMITS.promptChars).optional(),
-            }),
-          )
-          .min(1)
-          .max(TEAM_LIMITS.members + 1),
-      }),
-    )
-    .min(1)
-    .max(MAX_CODE_DISPATCHES_PER_TURN),
+  tasks: z.array(
+    z.strictObject({
+      id: key,
+      worktree: z.boolean(),
+      returnScope: z.enum(['summary', 'summary-and-evidence', 'none']),
+      roles: z
+        .array(
+          z.strictObject({
+            id: key,
+            profile: dispatchProfileSchema,
+            goal: z.string().trim().min(1).max(TEAM_LIMITS.promptChars).optional(),
+          }),
+        )
+        .min(1)
+        .max(TEAM_LIMITS.members + 1),
+    }),
+  ),
+  excluded: z.array(key).optional(),
+  consulted: z.array(key).optional(),
+  allowAdditions: z.literal(true).optional(),
   remember: z.boolean().optional(),
 })
 export const questionSubmissionSchema = z.strictObject({
@@ -182,7 +181,7 @@ export class Questions {
     const flight: Review & { accepted?: Accepted } = { ...review }
     await this.publish(
       {
-        prompt: '确认派发代码任务',
+        prompt: review.plan.consultations?.length ? '确认本次分工' : '确认派发代码任务',
         questions: [
           {
             id: 'dispatch',

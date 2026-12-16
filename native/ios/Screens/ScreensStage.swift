@@ -510,6 +510,18 @@ import UIKit
             model.tab = .code; model.sessionId = "ses_run"; model.detail = json(patchText)
         case "steer":
             model.tab = .code; model.sessionId = "ses_run"; model.detail = json(steerText); model.draftInserts["ses_run"] = "顺便看一下测试有没有覆盖粘贴"
+        case "checklist-long":
+            model.tab = .code; model.sessionId = "ses_run"
+            model.detail = patched(json(steerText)) { detail in
+                let titles = ["检查排队回执", "核对消息顺序", "复测断线恢复", "检查截图附件", "处理修改冲突", "验证引导", "核对原始内容", "检查输入框焦点", "比较排队前后的滚动位置"]
+                let plan = NativeJSON.array((0..<256).map { index in
+                    .object(["content": .string(index < titles.count ? titles[index] : "验证第 \(index + 1) 项"),
+                             "status": .string(index < 8 ? "completed" : index == 8 ? "in_progress" : "pending")])
+                })
+                detail["messages"] = .array([.object(["id": .string("plan-user"), "role": .string("user"), "text": .string("检查待发队列和计划列表的显示。"),
+                                                     "turn": .object(["plan": plan])])])
+                detail["plan"] = plan
+            }
         case "prompt-queue":
             model.tab = .code; model.sessionId = "ses_run"
             model.snapshot = patched(value) { root in
@@ -520,7 +532,7 @@ import UIKit
             model.detail = patched(json(steerText)) { detail in
                 detail["summary"] = patched(detail["summary"]!) { $0["runId"] = .string("run_fixture") }
                 detail["steerAttachments"] = .bool(true)
-                detail["queue"] = .array(["检查粘贴后的焦点", "再看一下无障碍标签", "补上回归测试"].enumerated().map { index, text in
+                detail["queue"] = .array(["检查粘贴后的焦点", "再看一下无障碍标签", "补上回归测试", "核对原始回执", "检查重连", "复查排序", "验证编辑", "总结结果"].enumerated().map { index, text in
                     var row: [String: NativeJSON] = ["id": .string("queue_\(index)"), "text": .string(text), "state": .string("waiting"), "canSteer": .bool(true)]
                     if index < 2 { row["attachmentCount"] = .number(Double(2 - index)) }
                     return .object(row)
@@ -666,6 +678,36 @@ import UIKit
             model.snapshot = patched(model.snapshot) { object in
                 object["customAgents"] = .array(object["customAgents"]!.array + [json(releaseAgent)])
                 object["tasks"] = .array(object["tasks"]!.array + [json(waitingTask), json(failedTask)])
+            }
+        case "agent-batch-review", "agent-batch-active", "agent-batch-result":
+            model.tab = .agents; model.agentPath = [review]; model.sessionId = "ses_review"
+            chat(model, owner: review, session: "ses_review")
+            let title = NativeJSON.string("支付重试与重复扣款")
+            model.snapshot = patched(model.snapshot) { object in
+                object["tasks"] = .array(object["tasks"]!.array.map { task in
+                    if task.id == "ses_review" { return patched(task) { $0["title"] = title } }
+                    if task.id == "ses_actions" { return patched(task) { $0["title"] = .string("Web 防止重复点击") } }
+                    return task
+                })
+                object["catalog"] = patched(object["catalog"] ?? .null) { catalog in
+                    catalog["features"] = patched(catalog["features"] ?? .null) { $0["agentBatches"] = .bool(true) }
+                }
+            }
+            model.detail = patched(conversation()) { detail in
+                detail["summary"] = patched(detail["summary"]!) { $0["title"] = title }
+                detail["messages"] = json(#"""
+                [
+                  {"id":"batch-source","role":"user","text":"修复支付重试时的重复扣款，和架构、质量负责人一起确认。"},
+                  {"id":"batch-plan","role":"assistant","text":"我会分别核对服务端和两端的重试逻辑，再做集成回归。"}
+                ]
+                """#)
+                if name == "agent-batch-review" {
+                    let question = json(#"""
+                    {"id":"question-batch","state":"pending","toolCallId":"dispatch-batch","prompt":"确认分工",
+                     "questions":[{"id":"dispatch","label":"确认分工","options":[{"id":"confirm","label":"确认"},{"id":"cancel","label":"取消"}]}]}
+                    """#)
+                    detail["questions"] = .array([patched(question) { $0["dispatch"] = batchPlan }])
+                }
             }
         case "agent-chat", "agent-profile", "agent-memory":
             // 代码审阅's current topic, with a 「记住…」 proposal after its turn and one from outside content.
@@ -918,8 +960,52 @@ import UIKit
     private static var sourceReply: NativeJSON {
         json(#"{"id":"33330000-1111-4555-8555-333300000000","sessionId":"reply-topic","turnRequestId":"12340000-1111-4555-8555-123400000000","account":"文档助手（工作账号）","destination":"林舟 · 原私聊","message":"这次发布说明整理好了吗？","text":"发布说明已整理。请发来需要补充的项目，我再更新一下。","revision":2,"status":"draft","policy":{"mode":"review","revision":0,"audience":"private"}}"#)
     }
+    private static var batchPlan: NativeJSON {
+        let tasks = ["核对支付服务的幂等键", "Web 防止重复点击", "iOS 复用原请求编号", "完成集成回归"].enumerated().map { index, goal in
+            patched(json(#"""
+                {"project":"Checkout","worktree":true,"worktreeSupported":true,"returnScope":"summary-and-evidence",
+                 "roles":[{"id":"lead","name":"负责人","profile":{"harnessId":"codex","permission":"ask"}}]}
+                """#)) { task in
+                    task["id"] = .string("code-\(index)"); task["goal"] = .string(goal)
+                    if index == 3 { task["after"] = .array([.string("code-0")]) }
+                }
+        }
+        return patched(json("""
+            {"consultations":[
+              {"id":"ask-1","agentId":"general","name":"架构师","mode":"text-only","question":"支付重试如何保证同一订单只扣一次？"},
+              {"id":"ask-2","agentId":"\(daily)","name":"质量负责人","mode":"own-permissions","question":"检查回归用例对断网重试和双击的覆盖。"}],
+             "catalog":{"harnesses":[{"id":"codex","label":"Codex","permissions":[{"id":"ask","label":"按需询问"}]}]},
+             "allowAdditions":true,"canRemember":false}
+            """)) { $0["tasks"] = .array(tasks) }
+    }
+    private static var batchProgress: NativeJSON {
+        let done = scene == "agent-batch-result"
+        let labels = ["架构师", "质量负责人", "支付服务", "Web", "iOS", "集成回归"]
+        let summaries = ["同一订单的重试应复用幂等键。", "已补双击、断网和超时重试用例。", "重复请求只返回首次支付结果。", "已拦截重复点击。", "超时重试复用原请求编号。", "覆盖三种重试场景，均只扣款一次。"]
+        let plan = batchPlan
+        let rows = (plan["consultations"].array + plan["tasks"].array).enumerated().map { index, row -> NativeJSON in
+            let status = done ? "returned" : ["returned", "completed", "running", "waiting-approval", "running", "waiting"][index]
+            var item: [String: NativeJSON] = ["id": row["id"], "kind": .string(index < 2 ? "consult" : "code"),
+                "goal": index < 2 ? row["question"] : row["goal"], "name": .string(labels[index]), "status": .string(status)]
+            if index < 2 { item["mode"] = row["mode"] } else { item["worktree"] = .bool(true) }
+            if index == 3 { item["targetSessionId"] = .string("ses_actions") }
+            if index == 5 { item["after"] = row["after"] }
+            if done || index < 2 { item["summary"] = .string(summaries[index]) }
+            if done && index == 5 { item["delivery"] = .string("carry") }
+            return .object(item)
+        }
+        let batch = json("""
+            {"id":"30000000-1111-4111-8111-111111111111","sourceAgentId":"\(review)","sourceSessionId":"ses_review","sourceMessageId":"batch-source",
+             "revision":7,"paused":false,"stopping":false,"allowAdditions":\(!done),"createdAt":"{{-300}}"}
+            """)
+        return .object(["batches": .array([patched(batch) { $0["items"] = .array(rows) }])])
+    }
     static func read(_ path: String) -> PhoneAgentRead {
         if locked { return .locked }
+        if path.hasSuffix("/batches") {
+            if scene == "agent-batch-active" || scene == "agent-batch-result" { return .ready(batchProgress) }
+            return .ready(.object(["batches": .array([])]))
+        }
         if scene == "agent-source-reply" || scene == "agent-lark-markdown" {
             let row = scene == "agent-source-reply" ? sourceReply : patched(sourceReply) {
                 $0["pluginId"] = .string("lark"); $0["status"] = .string("sent")
@@ -967,6 +1053,7 @@ import UIKit
             return .ready(json(#"{"mentions":[]}"#))
         }
         if path.hasSuffix("/proposals") {
+            if scene.hasPrefix("agent-batch-") { return .ready(.object(["proposals": .array([])])) }
             return .ready(path.contains(review) ? json(proposalsText) : path.contains(daily) ? json(scheduleProposals) : json(#"{"proposals":[]}"#))
         }
         let id = String(path.split(separator: "/").last ?? "")

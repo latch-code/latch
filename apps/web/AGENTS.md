@@ -11,12 +11,12 @@
 | `src/markdown/` | 流式 Markdown |
 | `src/` | `main.tsx` → `App.tsx` → `shell/AppShell.tsx` |
 | `index.html`、`public/`、`vite.config.ts` | 入口、恢复页、开发代理 |
-| `test/`（Node） | `pnpm test --project @latch-code/web` |
+| `test/` | `@latch-code/web` 单测 |
 
-浏览器禁 Node。Host、core、testkit 仅测试。
+禁 Node。Host、core、testkit 仅测试。
 
 - `src/core/` 仅导入本目录、`react`、`@latch-code/protocol`，禁布局组件。
-- 按段收起，留插话，异常单列保留展开。失败命令单行。执行才动。滚动限 `useReadingPosition`，锚 `data-message-id`。刻度独滚，与待办用 `reveal`。换 Harness 分段读历史，撤权即清。
+- 按段收起，留插话，异常单列保留展开。子 Agent 分批显示。失败命令单行。执行才动。滚动限 `useReadingPosition`，锚 `data-message-id`。刻度独滚，与待办用 `reveal`。换 Harness 分段读历史，撤权即清。
 - 预览限授权句柄，媒体原地看，项目不借会话。树懒加载。不透明框与可信插件分开。`src/preview/AGENTS.md`。
 - 插件面板随会话清理，可信代码无隔离，`compose` 只追加草稿。创造草稿独立于目录，重试保留模式。
 - 市场随插件启停，iOS 不挂载；查源暂存只给本机完整管理设备；安装审阅绑已装与待装两版，成功留原窗，未知写绑 Host、设备。
@@ -36,8 +36,8 @@
 - Mac 缺听写桥时提示重开桌面端。
 - 电脑按来源识别，经 `computers.switchTo` 切换。
 - 头像 URL 末次释放即收。
-- 计量同 Host。拖入引用整删不补，输出勾选。首屏补齐，重读留锚，仅新消息淡入。派发按快照索引、目标去重定位，批审限原项。
-- 留原文，派发卡确认，偏好不授权。
+- 计量同 Host。拖入引用整删不补，输出勾选。首屏补齐，重读留锚，新消息淡入。派发按快照、目标去重定位，批审限原项。
+- 分工绑原文，确认列收件人，偏好不授权。
 - 删会话勾选才清临时产物，过期重选。
 - 设置留草稿、授权读回/准备原号；终端按需挂载保活，可删摘录。壳层原样重试未知写，接入离页不跳转，自行组队限本条。ProfileLayer 跨断点只移容器，保留实例，失去 `view`/`all` 即卸载。
 - [排队](../../docs/DESIGN.md#后续输入托盘)绑原上传；按能力引导，未知写用原号。裸@、/ 不预选，@@ 会话。私聊回执定位原轮；旁问原处写，助手聊天只添草稿。粘贴替换选区。

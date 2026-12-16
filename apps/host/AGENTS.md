@@ -11,7 +11,7 @@
 
 不变量：
 - [账号目录](../../docs/HARNESSES.md#同一个-harness-的多个账号)仅 Host 可见，本机确认，解绑仍私有。
-- 来源只信 `ListenerContext`。
+- 来源只信 `ListenerContext`。排队调序核全表。
 - 接入按存储和 ID 串行，重建后原会话只读。
 - 授权与执行先审计，失败即拒绝；撤销、拒绝、取消、删除与收紧照常（永久删 Agent 家除外），响应带 `x-latch-audit: failed`。审计 detail 只含 ID、哈希、枚举、布尔、计数。
 - 拒绝附言在审计前后复核 `run` 与私有权限。
@@ -24,8 +24,8 @@
 - 变更分域串行；项目用读写锁，撤权并行。会话冻结目录，摘要复核成员与权限。
 - 确认只经 `PresenceService`，无设备签名批准；组件先核验[固定身份](../../docs/ARCHITECTURE.md#应用包与命令行)。
 - 终端、工作电脑限 `host.sock`、`run`、`all`；终端复核目录身份，环境用 `terminalEnvironment`。
-- 我的 Agent：@ 投固定聊天，搜索核设备与本人已结算轮。派发、互询、查项目核本人本轮 view/run/all；派发复核，查普通 Code 摘要。家验身份可重建，`latch-home` 删。Standard 默认 startConfig，写档/输入核 scope；定时核等级，仅等权迁移。组队绑人、轮、项目。
-- 改绑核设备、请求 ID 和体哈希；互询忙闲仅供参考。
+- 我的 Agent：@ 投固定聊天，搜索核设备与本人已结算轮。派发、互询、查项目核本人轮 view/run/all；分工绑原轮，查普通 Code 摘要。家验身份可重建，`latch-home` 删。Standard 默认 startConfig，写档/输入核 scope；定时核等级，仅等权迁移。组队绑人、轮、项目。
+- 改绑核设备、请求 ID 和体哈希；忙闲仅供参考。
 - 旁问核选区/原设备/all，无工具。固定聊引用标外部。
 - 本机 MCP [提示](../../docs/MCP.md#提示)先审计并存来源再转发；远程拒绝。
 - 禁打包测试代码，组件自检。私有框架只取帧，转屏停 idb socket 输入。

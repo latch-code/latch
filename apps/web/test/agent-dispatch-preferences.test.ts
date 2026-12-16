@@ -2,8 +2,9 @@
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { expect, it, vi } from 'vitest'
-import type { DispatchCatalog, DispatchPreferences } from '@latch-code/protocol'
+import type { DispatchCatalog, DispatchPreferences, DispatchReview } from '@latch-code/protocol'
 import { DispatchPreferencesSetting, dispatchPreferenceProblem } from '../src/agents/DispatchPreferencesSetting.tsx'
+import { canConfirmDispatch, DispatchReviewFields, initialDispatchSelection } from '../src/composer/DispatchReviewFields.tsx'
 
 it('customizes future dispatches and lets the owner recover from a missing Harness without losing other choices', () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
@@ -73,5 +74,157 @@ it('customizes future dispatches and lets the owner recover from a missing Harne
     act(() => root.unmount())
     container.remove()
     vi.unstubAllGlobals()
+  }
+})
+
+function mountReview(review: DispatchReview) {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const container = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(container)
+  let selection = initialDispatchSelection(review)
+  const render = () =>
+    root.render(
+      createElement(DispatchReviewFields, {
+        review,
+        selection,
+        disabled: false,
+        onChange: next => {
+          selection = next
+          render()
+        },
+      }),
+    )
+  act(render)
+  return {
+    container,
+    get selection() {
+      return selection
+    },
+    click: (selector: string) => act(() => container.querySelector<HTMLElement>(selector)!.click()),
+    unmount() {
+      act(() => root.unmount())
+      container.remove()
+      vi.unstubAllGlobals()
+    },
+  }
+}
+
+it('requires fresh consent after any change to a plan, even when reverting to the original settings', () => {
+  const review: DispatchReview = {
+    catalog: {
+      defaultHarnessId: 'standard',
+      harnesses: [{ id: 'standard', label: 'Latch', models: [{ id: 'model', label: 'Model' }], permissions: [] }],
+    },
+    tasks: ['one', 'two'].map((id, index) => ({
+      id,
+      project: 'Payments',
+      goal: id,
+      worktree: true,
+      worktreeSupported: true,
+      returnScope: 'summary',
+      roles: [{ id: 'lead', name: 'Lead', profile: { harnessId: 'standard' } }],
+      ...(index ? { after: ['one'] } : {}),
+    })),
+    canRemember: false,
+    allowAdditions: true,
+  }
+  const view = mountReview(review)
+  const { container, click } = view
+  const additions = () => container.querySelector<HTMLInputElement>('.dispatch-additions input')!
+  const model = (id: string) =>
+    act(() => {
+      const field = container.querySelector<HTMLSelectElement>('select[aria-label="模型"]')!
+      field.value = id
+      field.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+  try {
+    expect(additions().checked).toBe(false)
+    act(() => additions().click())
+    expect(view.selection.allowAdditions).toBe(true)
+    expect(container.querySelector('select')).toBeNull()
+    click('.dispatch-settings')
+    expect(view.selection.allowAdditions).toBe(true)
+    model('model')
+    expect(view.selection.allowAdditions).toBeUndefined()
+    expect(additions().disabled).toBe(true)
+    model('')
+    expect(additions().checked).toBe(false)
+    act(() => additions().click())
+    expect(view.selection.allowAdditions).toBe(true)
+    click('.dispatch-flags input')
+    expect(view.selection.allowAdditions).toBeUndefined()
+    expect(additions().disabled).toBe(true)
+    click('.dispatch-flags input')
+    expect(additions().checked).toBe(false)
+    act(() => additions().click())
+    click('.dispatch-task-intro input')
+    expect(view.selection.allowAdditions).toBeUndefined()
+    expect(view.selection.excluded).toEqual(['one', 'two'])
+    expect(container.querySelector('[role="status"]')?.textContent).toContain('已一并取消 1 项后续任务')
+    expect(container.querySelectorAll<HTMLInputElement>('.dispatch-task-intro input')[1]!.disabled).toBe(true)
+  } finally {
+    view.unmount()
+  }
+})
+
+it('pages large plans, keeping offscreen permissions, dependencies and keyboard focus tied to the full decision', () => {
+  const review: DispatchReview = {
+    catalog: {
+      defaultHarnessId: 'one',
+      harnesses: [{ id: 'one', label: 'Latch', models: [], permissions: [{ id: 'rule', label: 'Edit' }] }],
+    },
+    consultations: Array.from({ length: 103 }, (_, i) => ({
+      id: `peer-${i}`,
+      agentId: `agent-${i}`,
+      name: `Agent ${i}`,
+      question: `Question ${i}`,
+      mode: i === 102 ? 'own-permissions' : 'text-only',
+    })),
+    tasks: Array.from({ length: 115 }, (_, i) => ({
+      id: `code-${i}`,
+      project: 'Payments',
+      goal: `Review ${i}`,
+      worktree: i !== 114,
+      worktreeSupported: true,
+      returnScope: 'summary',
+      roles: [{ id: 'lead', name: 'Lead', profile: { harnessId: 'one', ...(i === 114 ? { permission: 'rule' as const } : {}) } }],
+      ...(i > 0 ? { after: [`code-${i - 1}`] } : {}),
+    })),
+    canRemember: false,
+  }
+  const view = mountReview(review)
+  const { container, click } = view
+  const peers = () => container.querySelectorAll<HTMLInputElement>('.dispatch-consultation input')
+  const tasks = () => container.querySelectorAll<HTMLInputElement>('.dispatch-task-intro input')
+  try {
+    expect(peers()).toHaveLength(20)
+    expect(tasks()).toHaveLength(20)
+    expect(container.textContent).toContain('还有 178 项已勾选，尚未展开')
+    expect(container.textContent).toContain('1 位可按自己的权限使用工具')
+    expect(container.textContent).toContain('1 项直接在项目目录执行')
+    expect(container.textContent).toContain('1 项允许常规编辑')
+    expect(view.selection.consulted).toHaveLength(103)
+    expect(view.selection.tasks).toHaveLength(115)
+    expect(canConfirmDispatch(review, view.selection)).toBe(true)
+    click('.dispatch-page button')
+    expect(peers()).toHaveLength(40)
+    expect(document.activeElement).toBe(peers()[20])
+    expect(document.getElementById(peers()[20]!.getAttribute('aria-describedby')!)?.textContent).toContain('Question 20')
+    click('.dispatch-page button:last-child')
+    expect(peers()).toHaveLength(103)
+    expect(document.activeElement).toBe(peers()[40])
+    act(() => peers()[102]!.click())
+    expect(view.selection.consulted).toHaveLength(102)
+    click('.dispatch-task-intro input')
+    expect(view.selection.excluded).toHaveLength(116)
+    expect(container.textContent).toContain('已一并取消 114 项后续任务')
+    expect(container.textContent).not.toContain('尚未展开')
+    click('.dispatch-page button:last-child')
+    expect(tasks()).toHaveLength(115)
+    expect(document.activeElement).toBe(tasks()[20]!.closest('.dispatch-task'))
+    expect(tasks()[114]!.disabled).toBe(true)
+    expect(canConfirmDispatch(review, view.selection)).toBe(true)
+  } finally {
+    view.unmount()
   }
 })

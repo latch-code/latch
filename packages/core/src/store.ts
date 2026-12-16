@@ -162,7 +162,7 @@ const turnSchema = z.object({
   endedAt: z.string().optional(),
   activeMs: z.number().nonnegative().optional(),
   waitMs: z.number().nonnegative().optional(),
-  plan: z.array(planEntrySchema).max(200).optional(),
+  plan: z.array(planEntrySchema).optional(),
   // Only the steps a 「出错时改用」 service answered: its ID and model, never content.
   routed: z
     .object({
@@ -299,7 +299,7 @@ const taskSchema = z.object({
   }),
   messages: z.array(messageSchema),
   history: z.array(historySchema),
-  plan: z.array(planEntrySchema).max(200).optional(),
+  plan: z.array(planEntrySchema).optional(),
   skillContext: z.string().optional(),
   requestContext: requestContext.optional(),
   contextSteps: z.array(contextStep).max(CONTEXT_STEP_LIMIT).optional(),

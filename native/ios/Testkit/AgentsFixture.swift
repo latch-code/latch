@@ -6,6 +6,41 @@ func phoneAgentsFixture(_ input: [String: Any]) throws -> [String: Any] {
     let value = try NativeJSON.decode(JSONSerialization.data(withJSONObject: input))
     let snapshot = value["snapshot"], catalog = snapshot["catalog"]
     let general = PhoneAgents.record(snapshot, id: PhoneAgents.generalId)
+    if value["dispatchReview"] != .null {
+        guard var plan = PhoneDispatchReview(value["dispatchReview"]) else { return ["invalid": true] }
+        for command in value["commands"].array {
+            switch command.string {
+            case "none": plan.selectAll(false)
+            case "all": plan.selectAll(true)
+            case "add": plan.allowAdditions = plan.canAdd
+            case "model", "rule":
+                if let task = plan.tasks.first, let role = task["roles"].array.first {
+                    if command.string == "model" { plan.set(.modelId, to: "fast", task: task, role: role) }
+                    else { plan.set(.permission, to: "rule", task: task, role: role) }
+                }
+            case "folder": if let first = plan.tasks.first { plan.setWorktree(false, for: first) }
+            default: if let row = (plan.tasks + plan.consultations).first(where: { $0["id"] == command }) { plan.toggle(row) }
+            }
+        }
+        let reply = NativeJSON.object(plan.confirmation ?? [:])
+        return ["count": plan.selectedCount, "sessions": plan.sessionCount, "canAdd": plan.canAdd,
+                "answer": try JSONSerialization.jsonObject(with: reply.encoded())]
+    }
+    if value["agentBatch"] != .null {
+        let owner = value["owner"].string ?? ""
+        guard let batch = PhoneAgentBatch(value["agentBatch"], owner: owner) else { return ["invalid": true] }
+        let actions: [PhoneAgentBatch.Action] = [.pause, .resume, .stop, .revoke]
+        let controls = try actions.compactMap { action -> String? in
+            guard let write = try? batch.write(action) else { return nil }
+            let body = try NativeJSON.decode(write.body)
+            guard write.path == "/link/api/custom-agents/" + owner + "/batches/" + batch.id,
+                  PhoneAgentBatch.owner(of: write) == owner, PhoneAgentWrites.handles(write),
+                  PhonePending.words(write) == "分工操作结果待确认", body["requestId"].string == write.requestId,
+                  body["revision"].integer == batch.revision else { return "invalid" }
+            return body["action"].string
+        }
+        return ["completed": batch.completed, "approvals": batch.approvals, "active": batch.active, "controls": controls]
+    }
     if let row = PhoneSourceReply(value["sourceReply"], session: "topic") {
         let draft = try row.write(.save("修改后的全文"))
         let approve = try row.write(.approve)
@@ -496,9 +531,9 @@ func faceSlots() -> [String: Any] {
 private func queuedCases() throws -> [String] {
     let queued = try NativePendingWrite(method: .post, path: "/link/api/tasks/ses_1/prompt", fields: ["prompt": .string("排队的话"), "queue": .bool(true)])
     let plain = try NativePendingWrite(method: .post, path: "/link/api/tasks/ses_1/prompt", fields: ["prompt": .string("排队的话")])
-    func detail(_ state: String, text: String) throws -> NativeJSON {
+    func detail(_ state: String, text: String, clipped: Bool = false) throws -> NativeJSON {
         try NativeJSON.decode(JSONSerialization.data(withJSONObject: [
-            "summary": ["id": "ses_1"], "messages": [], "queue": [["id": "queue-1", "text": text, "queuedAt": "2026-11-12T00:00:00.000Z", "state": state]],
+            "summary": ["id": "ses_1"], "messages": [], "queue": [["id": "queue-1", "text": text, "textClipped": clipped, "queuedAt": "2026-11-12T00:00:00.000Z", "state": state]],
         ]))
     }
     return [
@@ -507,6 +542,7 @@ private func queuedCases() throws -> [String] {
         PhonePending.queuedTwin(queued, detail: try detail("dropped", text: "排队的话")) ?? "",
         PhonePending.queuedTwin(queued, detail: try detail("waiting", text: "别的")) ?? "",
         PhonePending.queuedTwin(plain, detail: try detail("waiting", text: "排队的话")) ?? "",
+        PhonePending.queuedTwin(queued, detail: try detail("waiting", text: "排队的话", clipped: true)) ?? "",
     ]
 }
 

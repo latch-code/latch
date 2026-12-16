@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { CustomAgent, GitPrComment, Handoff, HandoffList, TaskDetail, TaskSummary, WorkspaceInfo } from '@latch-code/protocol'
 import { FAKE_ACP_AGENT } from '@latch-code/testkit'
+import { SESSION_PROMPT_CHARS } from '@latch-code/protocol'
 import { AppError, type HarnessPlugin } from '@latch-code/sdk'
 import {
   AgentCodeReturns,
@@ -577,7 +578,7 @@ describe('handoff store', () => {
     expect((await stat(path)).size).toBeLessThan(full)
   }, 120_000)
 
-  it('never fills up for good: settled handoffs, those agreed with no return, and large ones make room', async () => {
+  it('keeps small handoffs beyond 256 and retires settled entries by byte size without replaying them', async () => {
     const state = await fake()
     const service = await state.open()
     const owner = callerOf('dev_owner')
@@ -585,7 +586,9 @@ describe('handoff store', () => {
       await service.create(owner, body({ requestId: `fill-request-${String(index).padStart(4, '0')}`, returnScope: 'none' }), res)
     const next = await service.create(owner, body({ requestId: 'fill-request-final' }), res)
     expect(next.created).toBe(true)
-    expect(await service.list(owner, 'source')).toHaveLength(256)
+    const retained = await service.list(owner, 'source')
+    expect(retained).toHaveLength(257)
+    expect(retained.some(item => item.requestId === 'fill-request-0000')).toBe(true)
 
     const large = await fake()
     const big = await large.open()
@@ -598,7 +601,12 @@ describe('handoff store', () => {
       )
     const size = (await stat(join(large.dataDir, 'handoffs', 'handoffs.json'))).size
     expect(size).toBeLessThan(9 * 1024 * 1024)
-    expect((await big.list(owner, 'source')).length).toBeLessThan(160)
+    const records = await big.list(owner, 'source')
+    expect(records.length).toBeLessThan(160)
+    await expect(
+      big.create(owner, body({ requestId: 'large-request-0000', returnScope: 'none', materials: [{ kind: 'text', text }] }), res),
+    ).rejects.toMatchObject({ status: 404 })
+    expect(await big.list(owner, 'source')).toHaveLength(records.length)
   }, 120_000)
 
   it('keeps privacy once seen: a dropped mark, a deleted session or a restart without its driver opens nothing', async () => {
@@ -796,6 +804,8 @@ describe("an Agent's code result on its way back to the Agent", () => {
       chat: options.chat ?? ('ready' as 'ready' | 'gone' | 'later'),
       newsLive: 'ready' as 'ready' | 'gone' | 'later',
       onAuthorize: undefined as ((item: AgentTurnItem) => void) | undefined,
+      clockOffset: 0,
+      attempted: [] as string[],
       idle: true,
       refuse: undefined as AppError | undefined,
       sendFails: undefined as AppError | Error | undefined,
@@ -804,7 +814,7 @@ describe("an Agent's code result on its way back to the Agent", () => {
     }
     const returns = new AgentCodeReturns({
       handoffs: service,
-      now: () => Date.now(),
+      now: () => Date.now() + control.clockOffset,
       log: text => state.logs.push(text),
       summary: async id => state.sessions.get(id)!.summary as TaskSummary,
       detail: async id => {
@@ -822,6 +832,7 @@ describe("an Agent's code result on its way back to the Agent", () => {
         if (control.refuse) throw control.refuse
       },
       async send(delivery, input) {
+        control.attempted.push(input.requestId)
         if (control.sendFails) throw control.sendFails
         const live = input.live?.() ?? 'ready'
         if (live !== 'ready') return live === 'gone' ? 'dropped' : 'later'
@@ -969,6 +980,92 @@ describe("an Agent's code result on its way back to the Agent", () => {
     // The card stays.
     expect((await service.get(callerOf('dev_owner'), made.value.id)).status).toBe('returned')
     expect(state.logs.filter(line => line.includes('没有'))).toEqual([])
+  })
+
+  it('never includes a later human turn or its outcome in a batch that settled while the Host was away', async () => {
+    const { state, service, control, settle, pass } = await loop()
+    const batch = { agentId: 'agt_1', batchId: randomUUID() }
+    await service.create(callerOf('dev_owner'), agentBody(1), res, batch)
+    settle(1, 'Original reply.')
+    state.sessions
+      .get('target-1')!
+      .messages.push(
+        { id: 'new-user', role: 'user', text: 'Private follow-up.' },
+        { id: 'new-assistant', role: 'assistant', text: 'Private answer.' },
+      )
+    await pass()
+    expect(control.sent).toHaveLength(1)
+    const prompt = control.sent[0]!.prompt
+    expect(prompt).toContain('Original reply.')
+    expect(prompt).toContain('原任务结果未确认')
+    expect(prompt).not.toContain('Private')
+    expect(prompt).not.toContain('改动 2 个文件')
+  })
+
+  it('waits for the other code results in a batch and delivers one fenced, bounded turn without delaying unrelated work', async () => {
+    const { service, control, settle, pass } = await loop()
+    const batch = { agentId: 'agt_1', batchId: randomUUID() }
+    for (let n = 1; n <= 3; n++)
+      await service.create(callerOf('dev_owner'), agentBody(n), res, n === 3 ? { agentId: batch.agentId } : batch)
+    settle(1, 'First.\n```\nnested\n```\n' + 'a'.repeat(11000))
+    settle(3)
+    await pass()
+    expect(control.sent).toHaveLength(1)
+    expect(control.sent[0]!.prompt).toContain('Done with task 3.')
+    expect(service.deliveries()).toMatchObject([{ batchId: batch.batchId, state: 'pending' }])
+    settle(2, 'Second.' + 'b'.repeat(11000))
+    await pass()
+    await pass()
+    expect(control.sent).toHaveLength(2)
+    const text = control.sent[1]!.prompt
+    expect(text.length).toBeLessThanOrEqual(SESSION_PROMPT_CHARS)
+    expect(text).toContain('target-1\n````\n')
+    expect(text).toContain('First.')
+    expect(text).toContain('target-2\n```\n')
+    expect(text).toContain('Second.')
+    expect(text).toContain('已截断')
+    expect(service.deliveries()).toEqual([])
+    expect(service.sentWithinHour('source')).toBe(2)
+  })
+
+  it('reconciles the original batch request after a restart even when its first target was deleted', async () => {
+    const first = await loop()
+    const batch = { agentId: 'agt_1', batchId: randomUUID() }
+    for (let n = 1; n <= 2; n++) {
+      await first.service.create(callerOf('dev_owner'), agentBody(n), res, batch)
+      first.settle(n)
+    }
+    first.control.sendFails = new AppError(503, 'harness-unavailable', 'Harness 当前不可用')
+    await first.pass()
+    expect(first.control.attempted).toHaveLength(1)
+    expect(first.service.deliveries().map(item => item.state)).toEqual(['sending', 'sending'])
+    await first.returns.close()
+    await first.service.sessionDeleted('target-1')
+    const next = await loop({ state: first.state })
+    next.control.held.add(first.control.attempted[0]!)
+    await next.pass()
+    await next.pass()
+    expect(next.control.attempted).toEqual([])
+    expect(next.service.deliveries()).toEqual([])
+    expect(next.service.sentWithinHour('source')).toBe(1)
+  })
+
+  it('carries stale and unauthorized batch results individually without losing them or waking the model', async () => {
+    const { service, control, returns, settle, pass } = await loop()
+    const batch = { agentId: 'agt_1', batchId: randomUUID() }
+    for (let n = 1; n <= 3; n++) await service.create(callerOf('dev_owner'), agentBody(n), res, batch)
+    settle(1)
+    await pass()
+    control.clockOffset = 25 * 60 * 60_000
+    await pass()
+    expect(returns.carryFor('source', 'agt_1')).toHaveLength(1)
+    control.clockOffset = 0
+    control.refuse = new AppError(403, 'automation-owner', '设备已不可用')
+    settle(2)
+    settle(3)
+    await pass()
+    expect(returns.carryFor('source', 'agt_1')).toHaveLength(3)
+    expect(control.attempted).toEqual([])
   })
 
   it('reads the chat before sending again a turn whose answer never came, and sends it again only if it is not there', async () => {

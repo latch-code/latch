@@ -3860,3 +3860,69 @@ button.helper-card:focus-visible {
   color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
+
+.agent-batches,
+.agent-batch-card,
+.agent-batch-detail,
+.agent-batch-items {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--sp-8);
+}
+.agent-batches {
+  width: 100%;
+  max-width: var(--content-width);
+  margin-inline: auto;
+}
+.agent-batch-items {
+  margin: 0;
+  padding: 0;
+  gap: 0;
+  list-style: none;
+}
+.agent-batch-card .agent-wb-card-title,
+.agent-batch-actions,
+.agent-batch-counts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-8);
+  min-width: 0;
+}
+.agent-batch-counts {
+  color: var(--ink-2);
+  font-size: var(--fs-caption);
+  font-variant-numeric: tabular-nums;
+}
+.agent-batch-item {
+  border-top: 1px solid var(--line);
+  min-width: 0;
+}
+.agent-batch-item .agent-wb-row-main {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) fit-content(38%) auto;
+  padding-inline: var(--sp-4);
+}
+.agent-batch-item .agent-wb-row-main[aria-expanded='true'] .agent-wb-row-title,
+.agent-batch-item .agent-wb-row-main > .ui-status-word {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.agent-batch-detail {
+  padding: var(--sp-4) var(--sp-4) var(--sp-12);
+  overflow-wrap: anywhere;
+  font-size: var(--fs-ui);
+  line-height: var(--lh-ui);
+}
+.agent-batch-detail > p {
+  margin: 0;
+  white-space: pre-wrap;
+}
+.agent-batch-detail > .agent-wb-row-meta:empty {
+  display: none;
+}
+.agent-batch-card > .agent-batch-actions {
+  border-top: 1px solid var(--line);
+  padding-top: var(--sp-8);
+}

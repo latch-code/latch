@@ -115,6 +115,36 @@ function clip(value: string, units: number, keep: 'both' | 'tail'): string {
   return wellFormed(value.slice(0, boundary(value, half)) + '\n\n…\n\n' + value.slice(boundary(value, value.length - half)))
 }
 
+/**
+ * The order and delivery metadata must always fit, even with many full-length prompts. Only an opted-in
+ * reader knows to fetch the revision-bound original before editing. Never change the canonical queue.
+ */
+export function queuePreviewDetail(shown: TaskDetail): TaskDetail {
+  const queue = shown.queue
+  if (!queue?.length) return shown
+  const budget = 16_384
+  let units = 0
+  for (const item of queue) {
+    if (item.textClipped) return shown
+    units += item.text.length
+    if (units > budget) break
+  }
+  if (units <= budget) return shown
+  const perItem = Math.min(256, Math.max(16, Math.floor(budget / queue.length)))
+  return {
+    ...shown,
+    queue: queue.map(item =>
+      item.text.length <= perItem
+        ? item
+        : {
+            ...item,
+            text: wellFormed(item.text.slice(0, boundary(item.text, perItem))) + '…',
+            textClipped: true,
+          },
+    ),
+  }
+}
+
 /** No index selects the ordinary body. A state page contains the non-message fields. */
 export function transcriptRow(query: URLSearchParams): number | 'latest' | undefined {
   const row = query.get('row')
@@ -270,18 +300,24 @@ function shapedState(shown: TaskDetail, total: number, sync: object) {
   }
   const size = () => bytes({ ...state, sync }) + MARKER_BYTES + bytes(clipped)
   let used = size()
+  // Keep the same budget for streaming fields as the queue grows. A checklist should not flicker
+  // out on every tool update just because its prompt was paged out of the tail.
+  const maxState = NATIVE_JSON.body - MESSAGE_BYTES - SLACK_BYTES
+  const extra = used > STATE_BYTES ? bytes(state.queue) + bytes(state.plan) : 0
+  const budget = Math.min(maxState, STATE_BYTES + extra)
   for (const key of SHED) {
-    if (used <= STATE_BYTES) break
+    if (used <= budget) break
+    if (key === 'plan' && STATE_BYTES + extra <= maxState) continue
     const value = state[key]
     if (value === undefined) continue
     if (key === 'liveText' || key === 'liveReasoning') {
       // Each UTF-16 unit is at least one byte on the wire: dropping as many units as bytes over is enough.
       const text = value as string
       if (!text) continue
-      state[key] = clip(text, Math.max(0, text.length - (used - STATE_BYTES) - 64), 'tail')
+      state[key] = clip(text, Math.max(0, text.length - (used - budget) - 64), 'tail')
     } else if (key === 'fileChanges') {
       const changes = value as NonNullable<TaskDetail['fileChanges']>
-      const room = STATE_BYTES - (used - bytes(changes))
+      const room = budget - (used - bytes(changes))
       let spent = bytes({ ...changes, files: [], truncated: true })
       const files: typeof changes.files = []
       for (const file of changes.files) {
@@ -294,21 +330,21 @@ function shapedState(shown: TaskDetail, total: number, sync: object) {
     clipped.push(key)
     used = size()
   }
-  if (used > STATE_BYTES) {
+  if (used > budget) {
     const large = Object.keys(state)
       .filter(key => !KEPT.has(key))
       .map(key => [key, bytes(state[key])] as const)
       .filter(([, size]) => size >= 4_096)
       .sort((a, b) => b[1] - a[1])
     for (const [key] of large) {
-      if (used <= STATE_BYTES) break
+      if (used <= budget) break
       delete state[key]
       clipped.push(key)
       used = size()
     }
   }
   // Still over: what must stay may grow the window up to what the phone decodes, the newest message keeping its room.
-  if (used > NATIVE_JSON.body - MESSAGE_BYTES - SLACK_BYTES) tooLarge()
+  if (used > maxState) tooLarge()
   return { state, clipped: [...new Set(clipped)], used, budget: Math.max(WINDOW_BYTES, used + MESSAGE_BYTES) }
 }
 

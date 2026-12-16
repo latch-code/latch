@@ -138,6 +138,21 @@ func invariantsPropertyFixture() throws -> [String: Any] {
     guard planEntries.count == 3, progress.done == 1, progress.total == 3 else {
         throw FixtureStage(name: "plan-progress")
     }
+    let longPlan: [NativeJSON] = (0...1000).map { index in
+        .object(["content": .string("Step \(index)"), "status": .string(index == 0 ? "skipped" : "completed")])
+    }
+    let saved = NativeJSON.object(["plan": .array(longPlan)])
+    let turns = PhoneConversation.turns([
+        .object(["role": .string("user"), "id": .string("one"), "turn": saved]),
+        .object(["role": .string("user"), "id": .string("two")]),
+    ])
+    let liveDetail = NativeJSON.object(["summary": planDetail["summary"], "plan": .array(longPlan)])
+    guard turns.count == 2, turns[0].plan.last?.content == "Step 1000", turns[1].plan.isEmpty,
+          !PhoneConversation.needsSessionPlan(turns), PhoneConversation.needsSessionPlan([turns[1]]),
+          PhoneConversation.planProgress(turns[0].plan).done == 1000,
+          let counts = PhoneQuestionAttention.planProgress(from: liveDetail, matching: "s1"), counts.total == 1001, counts.done == 1000 else {
+        throw FixtureStage(name: "plan-per-turn")
+    }
     let liveMsg = PhoneConversation.rendered(planDetail).last
     guard liveMsg?["state"].string == "streaming",
           PhoneConversation.reasoningSections(liveMsg?["reasoning"].string ?? "").first?.title == "Planning" else {

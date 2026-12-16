@@ -122,6 +122,8 @@ test('mentions start only the addressed Agent, replay once, and show only the ad
   const reader = await host.enroll({ listener: 'unix', scopes: ['view'], dataScope: 'all' })
   expect((await reader.request(lookup)).status).toBe(403)
   expect((await owner.request(path + '/by-request/' + randomUUID())).status).toBe(404)
+  expect(await reader.json(path + '?limit=1')).toMatchObject({ mentions: [{ id: sent.id }] })
+  expect(await reader.json(path + '/' + sent.id)).toMatchObject({ mention: { id: sent.id, reply: { text: 'Answer' } } })
   expect(original).toMatchObject({
     id: sent.id,
     targetSessionId: sessionId,

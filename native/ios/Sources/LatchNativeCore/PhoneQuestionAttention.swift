@@ -65,7 +65,7 @@ public struct PhonePlanProgress: Equatable, Sendable {
     public let done: Int
     public let total: Int
     public init?(done: Int, total: Int) {
-        guard (1...999).contains(total), (0...total).contains(done) else { return nil }
+        guard total > 0, (0...total).contains(done) else { return nil }
         self.done = done
         self.total = total
     }
@@ -248,8 +248,8 @@ public struct PhoneQuestionAttention: Equatable, Sendable {
     /** Reads bounded plan step counts from an open session's detail. */
     public static func planProgress(from detail: NativeJSON, matching sessionId: String) -> PhonePlanProgress? {
         guard detail["summary"]["id"].string == sessionId, case let .array(steps) = detail["plan"], !steps.isEmpty else { return nil }
-        let total = min(steps.count, 999)
-        let done = steps.prefix(total).reduce(0) { count, entry in
+        let total = steps.count
+        let done = steps.reduce(0) { count, entry in
             count + (entry["status"].string == "completed" ? 1 : 0)
         }
         return PhonePlanProgress(done: done, total: total)

@@ -50,7 +50,7 @@ const COPY = defineCopy(
   {
     largeFile: (size: number) => `文件较大，仅显示前 ${formatNumber(size)} MiB。`,
     downloadLarge: '附件较大，请下载后查看。',
-    viewLargeOnHost: '附件较大，请在运行 Latch 的电脑上查看。',
+    viewLargeOnHost: '附件较大，请在这段会话所在的电脑上查看。',
     previousPart: '上一段',
     nextPart: '下一段',
     part: (current: number, count: number) => `第 ${formatNumber(current)} / ${formatNumber(count)} 段`,

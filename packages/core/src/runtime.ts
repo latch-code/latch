@@ -120,7 +120,6 @@ import {
 } from './permission-modes.ts'
 import type { RuntimeState, RuntimeStore, StoredTask } from './store.ts'
 
-const DEFAULT_MAX_STEPS = 50
 /** How long a change that nothing waits on may stay in memory before it is written, unless another write takes it first. */
 const SOON_WRITE_MS = 1_000
 type JudgedOutcome = 'approved' | 'referred' | 'timed-out' | 'unknown' | 'ran-unasked'
@@ -199,6 +198,7 @@ export interface RuntimeOptions {
   providerId: string | (() => string)
   /** Model for new sessions that do not choose one; such sessions keep it until a prompt switches it. */
   defaultModel?: () => ModelRef | undefined
+  /** Optional positive limit on model requests per turn, including continuations after steering. */
   maxSteps?: number
   /**
    * Host classifier, called right before each tool call. R0 runs without approval; R1 asks and offers
@@ -603,7 +603,7 @@ function toolMessage(task: StoredTask, callId: string): Message | undefined {
   for (let index = task.messages.length - 1; index >= 0; index--) {
     const message = task.messages[index]!
     if (message.role === 'user' && !message.steered) return undefined
-    if (message.role === 'tool' && message.id === id) return message
+    if (message.role === 'tool' && message.id === id) return editableMessage(task, index)
   }
 }
 
@@ -724,35 +724,27 @@ function deepFreezeMessage<T>(value: T): T {
   return value
 }
 
-/**
- * Where the rows a session's changes may still edit begin: its turn's own user message (`turnMessageId`) or the latest
- * one that is not a steer, whichever comes first. `toolMessage` never looks past the latter, and a turn's settlement edits
- * only its prompt and the rows after it. Undefined when there is no such message.
- */
-function editableFrom(messages: readonly Message[], turnMessageId: string | undefined): number | undefined {
-  for (let index = messages.length - 1; index >= 0; index--) {
-    const message = messages[index]!
-    if (message.id === turnMessageId) return index
-    if (message.role === 'user' && !message.steered) {
-      if (turnMessageId === undefined) return index
-      const turn = messages.findLastIndex(item => item.id === turnMessageId)
-      return turn >= 0 ? Math.min(turn, index) : index
-    }
-  }
-  return undefined
+/** The first edit of a row in this transaction detaches it from earlier snapshots. */
+function editableMessage(task: StoredTask, index: number): Message {
+  const message = task.messages[index]
+  if (!Object.isFrozen(message)) return message
+  const copy = structuredClone(message)
+  task.messages[index] = copy
+  return copy
 }
 
 /**
- * A copy of the task that `operation` may change freely, sharing only what it cannot change: the rows before `from`,
- * frozen so that a change to one fails instead of altering an earlier snapshot, and the history's entries, which are only
- * ever appended (a turn's start rewrites them, on a whole copy: `commit`).
+ * A tool transition usually edits one row. Share the others, even during a long turn, and the immutable calls and
+ * history entries. A new turn rewrites the history on a whole copy (`commit`).
  */
-function editableCopy(task: StoredTask, from: number): StoredTask {
-  const { messages, history, ...rest } = task
-  const copy = structuredClone({ rest, tail: messages.slice(from) })
-  const kept = messages.slice(0, from)
-  for (const message of kept) deepFreezeMessage(message)
-  return { ...copy.rest, messages: kept.concat(copy.tail), history: history.slice() }
+function editableCopy(task: StoredTask): StoredTask {
+  const { messages, history, batch, ...rest } = task
+  return {
+    ...structuredClone(rest),
+    messages: messages.map(deepFreezeMessage),
+    history: history.slice(),
+    ...(batch ? { batch: { calls: batch.calls, started: batch.started.slice(), completed: batch.completed.slice() } } : {}),
+  }
 }
 
 class HarnessRuntime implements Bridge {
@@ -764,7 +756,7 @@ class HarnessRuntime implements Bridge {
   private state = emptyRuntimeState()
   private readonly store: RuntimeStore
   private readonly workspaceRoot: string
-  private readonly maxSteps: number
+  private readonly maxSteps?: number
   private readonly runs = new Map<string, Run>()
   private readonly pending = new Map<string, PendingApproval>()
   private readonly live = new Map<string, LiveStep>()
@@ -788,9 +780,9 @@ class HarnessRuntime implements Bridge {
     this.clock = options.clock ?? Date.now
     this.store = options.store ?? createSnapshotStore(options.dataDir)
     this.workspaceRoot = resolve(options.workspaceRoot)
-    this.maxSteps = options.maxSteps ?? DEFAULT_MAX_STEPS
-    if (!Number.isSafeInteger(this.maxSteps) || this.maxSteps < 1 || this.maxSteps > 100)
-      throw new Error('maxSteps must be between 1 and 100')
+    this.maxSteps = options.maxSteps
+    if (this.maxSteps !== undefined && (!Number.isSafeInteger(this.maxSteps) || this.maxSteps < 1))
+      throw new Error('maxSteps must be a positive safe integer')
   }
 
   private now(): string {
@@ -1051,11 +1043,9 @@ class HarnessRuntime implements Bridge {
   ): Promise<void> {
     return this.persist(
       () => {
-        // Model and tool transitions only change this session, and of it only the current turn's rows: the other
-        // histories and the earlier rows are shared with the snapshot before, never copied again.
         const current = this.task(this.state, id)
         if (needed && !needed(current)) return { value: undefined }
-        const task = editableCopy(current, editableFrom(current.messages, this.runs.get(id)?.userMessageId) ?? 0)
+        const task = editableCopy(current)
         operation(task)
         task.revision++
         task.summary.updatedAt = this.now()
@@ -1898,7 +1888,7 @@ class HarnessRuntime implements Bridge {
       lease,
       done,
       resolveDone,
-      acceptsSteers: !options.teamPlanning && runMode !== 'text-only' && this.maxSteps > 1,
+      acceptsSteers: !options.teamPlanning && runMode !== 'text-only' && this.maxSteps !== 1,
       activity: { phase: 'model', since: isoTime(clock.startedAt) },
       lastEventAt: clock.startedAt,
     }
@@ -1985,7 +1975,7 @@ class HarnessRuntime implements Bridge {
       task => {
         task.outsideRead = true
         const message = markableMessage(task)
-        if (message) message.origin = origin
+        if (message) editableMessage(task, task.messages.indexOf(message)).origin = origin
       },
       current => !current.outsideRead || markableMessage(current) !== undefined,
     )
@@ -2481,8 +2471,9 @@ class HarnessRuntime implements Bridge {
       if (plan !== undefined) {
         if (plan.length) task.plan = plan
         else delete task.plan
-        const prompt = task.messages.find(message => message.id === run.userMessageId)
-        if (prompt) {
+        const index = task.messages.findLastIndex(message => message.id === run.userMessageId)
+        if (index >= 0) {
+          const prompt = editableMessage(task, index)
           if (plan.length) prompt.turn = { ...prompt.turn, plan: structuredClone(plan) }
           else if (prompt.turn?.plan) {
             const { plan: _removed, ...rest } = prompt.turn
@@ -2640,8 +2631,9 @@ class HarnessRuntime implements Bridge {
       signal.throwIfAborted()
       const availableTools = [...base, ...remote].filter(tool => !tool.returnsImages || this.sees(run))
       const tools = new Map(availableTools.map(tool => [tool.name, tool]))
-      for (let step = 0; step < this.maxSteps; step++) {
-        if (step === this.maxSteps - 1 && run.acceptsSteers) {
+      const seen = new Set<string>()
+      for (let step = 0; this.maxSteps === undefined || step < this.maxSteps; step++) {
+        if (step + 1 === this.maxSteps && run.acceptsSteers) {
           run.acceptsSteers = false
           // A steer already being committed can still go with this request.
           await this.queue
@@ -2661,6 +2653,9 @@ class HarnessRuntime implements Bridge {
         const steerIds = new Set(run.teamPlanningFrom === undefined ? task.pendingSteers : undefined)
         const steers = steerIds.size ? task.messages.filter(message => steerIds.has(message.id)) : []
         const history = run.teamPlanningFrom === undefined ? task.history : task.history.slice(run.teamPlanningFrom)
+        if (step === 0) {
+          for (const item of history) for (const call of item.toolCalls ?? []) seen.add(call.id)
+        }
         const imageWindow = toolImageWindow(history)
         const messages: ModelMessage[] = await Promise.all(
           history.map(async (item, index) => {
@@ -2696,7 +2691,6 @@ class HarnessRuntime implements Bridge {
         if (run.mode === 'text-only')
           messages.unshift({ role: 'system', content: '本轮是另一位 Agent 发来的委托。请根据已有资料回复文字。' })
         messages.unshift({ role: 'system', content: BASE_PROMPT })
-        const seen = new Set(messages.flatMap(message => message.toolCalls?.map(call => call.id) ?? []))
         const calls: ToolCall[] = []
         let finished = false
         const sequence = (task.contextSteps?.at(-1)?.sequence ?? 0) + 1
@@ -2767,7 +2761,7 @@ class HarnessRuntime implements Bridge {
             if (run.mode === 'chat' && !tools.has(delta.call.name))
               throw new AppError(502, 'chat-tools-disabled', '普通对话模式不允许调用工具；本次工具请求已拒绝，未执行任何操作。')
             const call = safeCall(delta.call)
-            if (seen.has(call.id) || calls.length >= 32) throw new AppError(502, 'provider-protocol', '模型返回重复工具标识或过多工具调用')
+            if (seen.has(call.id)) throw new AppError(502, 'provider-protocol', '模型返回重复工具标识')
             seen.add(call.id)
             calls.push(call)
             context.toolCalls = calls.length
@@ -2902,8 +2896,9 @@ class HarnessRuntime implements Bridge {
               ...(failureCode ? { errorCode: failureCode } : {}),
               createdAt: at,
             })
-          const prompt = task.messages.find(message => message.id === run.userMessageId)
-          if (prompt) {
+          const index = task.messages.findLastIndex(message => message.id === run.userMessageId)
+          if (index >= 0) {
+            const prompt = editableMessage(task, index)
             prompt.turn = {
               ...(prompt.turn?.plan ? { plan: prompt.turn.plan } : {}),
               ...run.clock.turn(),
@@ -2924,7 +2919,7 @@ class HarnessRuntime implements Bridge {
               turn.findLast(message => message.role === 'assistant')
               ?? turn.findLast(message => !message.steered && message !== unreadSteers)
             if (target) {
-              recordFileOutputs(target, result, true)
+              recordFileOutputs(editableMessage(task, task.messages.lastIndexOf(target)), result, true)
               outputMessageId = target.id
             }
           }
@@ -3425,7 +3420,7 @@ function readBuiltinPlanEntries(call: ToolCall): PlanEntry[] | undefined {
   const steps = call.arguments.steps
   if (!Array.isArray(steps)) return undefined
   const entries: PlanEntry[] = []
-  for (const item of steps.slice(0, 200)) {
+  for (const item of steps) {
     if (!item || typeof item !== 'object' || Array.isArray(item)) continue
     const raw = item as Record<string, unknown>
     const title = typeof raw.title === 'string' ? raw.title.trim() : typeof raw.content === 'string' ? raw.content.trim() : ''

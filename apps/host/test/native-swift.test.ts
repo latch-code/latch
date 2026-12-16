@@ -6732,6 +6732,8 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
     expect(result.notAccepted).toEqual([...NOT_ACCEPTED_5XX].sort())
     // agent-start-failed, agent-refused and a handshake timeout accepted nothing; other 5xx and 408 are unknown; 4xx is definite.
     expect(result.unknown).toEqual([false, false, false, true, true, true, false, true])
+    // Plain-text queue/steer refusals carry the Host's explanation, without overriding authority or unknown delivery.
+    expect(result.queueRefusals).toEqual([true, true, true, false, false, false, false, false])
     expect(result.refusal).toBe('Flaky Agent 启动失败：进程退出（退出码 1）')
     expect(result.bare).toEqual([true, true])
   })
@@ -11308,6 +11310,108 @@ S4 -->|是\n继续| End["保留\\n"]`
     })
   })
 
+  it('reviews mixed dispatches on iOS without dropping ordered profiles, implicit dependents or explicit recipients', async () => {
+    const roles = [{ id: 'lead', name: '负责人', profile: { harnessId: 'standard', permission: 'ask' } }]
+    const tasks = ['api', 'web', 'ios', 'tests'].map((id, index) => ({
+      id,
+      project: 'checkout',
+      goal: id,
+      roles,
+      worktree: true,
+      worktreeSupported: true,
+      returnScope: 'summary',
+      after: index === 1 ? ['api'] : index === 3 ? ['web'] : [],
+    }))
+    const consultations = [
+      { id: 'arch', agentId: 'general', name: '架构', question: '检查重试', mode: 'text-only' },
+      { id: 'qa', agentId: 'agt_22222222-2222-4222-8222-222222222222', name: '质量', question: '检查覆盖率', mode: 'own-permissions' },
+    ]
+    const catalog = { harnesses: [{ id: 'standard', models: [{ id: 'fast' }], permissions: [{ id: 'ask' }, { id: 'rule' }] }] }
+    const dispatchReview = { tasks, consultations, catalog, allowAdditions: true }
+    const review = (commands: string[], overrides = {}) =>
+      invoke({ operation: 'phoneAgents', dispatchReview: { ...dispatchReview, ...overrides }, commands })
+    const ordered = tasks.map(({ id, worktree, returnScope }) => ({
+      id,
+      worktree,
+      returnScope,
+      roles: [{ id: 'lead', profile: roles[0]!.profile }],
+    }))
+    const answers = [{ questionId: 'dispatch', optionIds: ['confirm'] }]
+    expect(await review(['add', 'api', 'tests', 'qa'])).toEqual({
+      count: 2,
+      sessions: 1,
+      canAdd: true,
+      answer: { answers, dispatch: { tasks: ordered, consulted: ['arch'], excluded: ['api', 'web', 'tests', 'qa'] } },
+    })
+    expect(await review(['arch', 'qa', 'add'])).toEqual({
+      count: 4,
+      sessions: 4,
+      canAdd: true,
+      answer: { answers, dispatch: { tasks: ordered, consulted: [], excluded: ['arch', 'qa'], allowAdditions: true } },
+    })
+    expect(await review(['none'])).toEqual({ count: 0, sessions: 0, canAdd: false, answer: {} })
+    expect(await review(['add', 'folder'])).toMatchObject({ canAdd: false })
+    expect(await review(['add', 'model', 'rule'])).toEqual({
+      count: 6,
+      sessions: 4,
+      canAdd: false,
+      answer: {
+        answers,
+        dispatch: {
+          tasks: [
+            { ...ordered[0], roles: [{ id: 'lead', profile: { harnessId: 'standard', modelId: 'fast', permission: 'rule' } }] },
+            ...ordered.slice(1),
+          ],
+          consulted: ['arch', 'qa'],
+        },
+      },
+    })
+    expect(await review([], { tasks: [] })).toEqual({
+      count: 2,
+      sessions: 0,
+      canAdd: false,
+      answer: { answers, dispatch: { tasks: [], consulted: ['arch', 'qa'] } },
+    })
+    const chain = Array.from({ length: 1_000 }, (_, i) => ({ ...tasks[0], id: String(i), after: i ? [String(i - 1)] : [] }))
+    expect(await review(['0', '999'], { tasks: chain, consultations: undefined })).toEqual({
+      count: 0,
+      sessions: 0,
+      canAdd: false,
+      answer: {},
+    })
+    expect(await review([], { tasks: [{ ...tasks[0], after: ['api'] }] })).toEqual({ invalid: true })
+    expect(await review([], { consultations: [consultations[0], consultations[0]] })).toEqual({ invalid: true })
+  })
+
+  it('ties iOS batch controls to the Host owner and revision, leaving delivered consultations alone on stop', async () => {
+    const agentBatch = {
+      id: '11111111-1111-4111-8111-111111111111',
+      sourceAgentId: 'general',
+      sourceSessionId: 'owner',
+      sourceMessageId: 'm1',
+      revision: 7,
+      paused: false,
+      stopping: false,
+      allowAdditions: true,
+      items: [
+        { id: 'api', kind: 'code', name: 'API', goal: '重试', status: 'queued' },
+        { id: 'qa', kind: 'consult', name: '质量', goal: '覆盖率', status: 'waiting-approval' },
+      ],
+    }
+    const batch = (overrides = {}) => invoke({ operation: 'phoneAgents', owner: 'general', agentBatch: { ...agentBatch, ...overrides } })
+    expect(await batch()).toEqual({ completed: 0, active: true, approvals: 1, controls: ['pause', 'stop', 'revoke'] })
+    expect(await batch({ paused: true })).toMatchObject({ controls: ['resume', 'stop', 'revoke'] })
+    expect(await batch({ items: [agentBatch.items[1]], allowAdditions: false })).toMatchObject({ controls: [] })
+    expect(await batch({ items: [{ ...agentBatch.items[0], status: 'blocked' }], allowAdditions: false })).toEqual({
+      completed: 1,
+      active: false,
+      approvals: 0,
+      controls: [],
+    })
+    expect(await batch({ sourceAgentId: 'another' })).toEqual({ invalid: true })
+    expect(await batch({ id: '../unknown' })).toEqual({ invalid: true })
+  })
+
   it('derives the tabs, 我的 Agent and 应用 the phone shows, and the memory writes it sends', async () => {
     const at = (minute: number) => `2026-11-01T10:${String(minute).padStart(2, '0')}:00.000Z`
     const review = `agt_${'1'.repeat(8)}-1111-4111-8111-${'1'.repeat(12)}`
@@ -11790,7 +11894,7 @@ S4 -->|是\n继续| End["保留\\n"]`
     // 放弃这次提交 settles a message its session already lists by requestId as delivered; nothing else counts.
     expect(result.delivered).toEqual([true, false, false, false, false])
     // A queue item with the same text is only named (it may be another device's); returned text never replaces what was typed.
-    expect(result.queued).toEqual(['waiting', 'parked', '', '', ''])
+    expect(result.queued).toEqual(['waiting', 'parked', '', '', '', ''])
     expect(result.joined).toEqual(['回来的', '新写的\n\n回来的'])
   })
   it('keeps a page on its own owner, gives a held topic back once, retries a start only where it can open, and drops stale or closed proposal reads', async () => {

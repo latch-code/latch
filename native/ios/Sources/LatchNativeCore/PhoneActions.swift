@@ -265,7 +265,7 @@ public struct PhoneTurnActions: Equatable, Sendable {
 
 /** Queue writes are bound to the order and running turn shown by the Host. */
 public enum PhoneQueueControl {
-    case reorder, steer
+    case reorder, steer, edit, remove, send
 
     public init?(_ write: NativePendingWrite) {
         guard let method = NativeHTTPMethod(rawValue: write.method), let action = Self.action(method, write.path) else { return nil }
@@ -275,14 +275,19 @@ public enum PhoneQueueControl {
         let id = "[A-Za-z0-9_-]{1,160}"
         let queue = "/link/api/tasks/" + id + "/queue"
         if method == .put, LinkBytes.matches(path, queue) { return .reorder }
-        if method == .post, LinkBytes.matches(path, queue + "/" + id + "/steer") { return .steer }
+        let item = queue + "/" + id
+        if method == .patch, LinkBytes.matches(path, item) { return .edit }
+        if method == .delete, LinkBytes.matches(path, item) { return .remove }
+        if method == .post, LinkBytes.matches(path, item + "/send") { return .send }
+        if method == .post, LinkBytes.matches(path, item + "/steer") { return .steer }
         return nil
     }
 
     public static func reorder(session: String, revision: UInt64, base: [String], order: [String]) throws -> NativePendingWrite {
         let path = "/link/api/tasks/\(session)/queue"
-        guard action(.put, path) == .reorder, revision <= LinkBytes.maximumInteger, (1...5).contains(base.count), base.count == order.count, Set(base).count == base.count,
-              Set(base) == Set(order), base.allSatisfy({ LinkBytes.matches($0, "[A-Za-z0-9_-]{1,160}") }) else { throw NativeFailure.invalidRecord }
+        let ids = Set(base)
+        guard action(.put, path) == .reorder, revision <= LinkBytes.maximumInteger, !base.isEmpty, base.count == order.count, ids.count == base.count,
+              ids == Set(order), base.allSatisfy({ LinkBytes.matches($0, "[A-Za-z0-9_-]{1,160}") }) else { throw NativeFailure.invalidRecord }
         return try NativePendingWrite(method: .put, path: path, fields: [
             "baseRevision": .number(Double(revision)), "baseOrder": .array(base.map(NativeJSON.string)), "order": .array(order.map(NativeJSON.string)),
         ])
@@ -294,7 +299,61 @@ public enum PhoneQueueControl {
         return try NativePendingWrite(method: .post, path: path, fields: ["runId": .string(run), "contentRevision": .number(Double(contentRevision))])
     }
 
-    func confirmed(by answer: NativeJSON) -> Bool { answer[self == .steer ? "steered" : "ordered"] == .bool(true) }
+    var pendingWords: String {
+        switch self {
+        case .reorder: "队列顺序待确认"
+        case .steer: "追加结果待确认"
+        case .edit: "排队消息的修改结果待确认"
+        case .remove: "排队消息的移除结果待确认"
+        case .send: "排队消息的发送结果待确认"
+        }
+    }
+
+    func confirmed(by answer: NativeJSON) -> Bool {
+        let key = switch self {
+        case .reorder: "ordered"
+        case .steer: "steered"
+        case .edit: "edited"
+        case .remove: "removed"
+        case .send: "accepted"
+        }
+        return answer[key] == .bool(true)
+    }
+}
+
+/** A native transcript window may carry only a preview. Never put that preview into an editable field. */
+public struct PhoneQueueEdit: Identifiable, Sendable {
+    public let id: String
+    public let path: String
+    public let contentRevision: UInt64
+    public let attachmentCount: UInt64
+    public let initialText: String?
+
+    public init?(session: String, item: NativeJSON) {
+        guard let id = item["id"].string, LinkBytes.matches(id, "[A-Za-z0-9_-]{1,160}"),
+              LinkBytes.matches(session, "[A-Za-z0-9_-]{1,160}"),
+              item["contentRevision"] == .null || item["contentRevision"].integer != nil else { return nil }
+        self.id = id
+        path = "/link/api/tasks/\(session)/queue/\(id)"
+        contentRevision = item["contentRevision"].integer ?? 0
+        attachmentCount = item["attachmentCount"].integer ?? 0
+        initialText = item["textClipped"].bool ? nil : item["text"].string
+    }
+
+    public func matches(_ item: NativeJSON) -> Bool {
+        item["id"].string == id && (item["contentRevision"] == .null ? 0 : item["contentRevision"].integer) == contentRevision
+    }
+
+    public func fullText(_ content: NativeJSON) throws -> String {
+        guard content["contentRevision"].integer == contentRevision else { throw NativeFailure.changedElsewhere }
+        guard !content["textClipped"].bool, let text = content["text"].string else { throw NativeFailure.invalidRecord }
+        return text
+    }
+
+    public func save(_ text: String) throws -> NativePendingWrite {
+        // Leaving out attachmentIds keeps the Host's originals, including uploads owned by another device.
+        try NativePendingWrite(method: .patch, path: path, fields: ["text": .string(text), "contentRevision": .number(Double(contentRevision))])
+    }
 }
 
 public enum PhoneFollowUpDefault: String, Sendable {

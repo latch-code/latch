@@ -6,6 +6,7 @@ import UIKit
 struct AgentFrame {
     let owner: String
     let mentions: AgentMentionSession
+    let batches: AgentBatchPage
     let entry: PhoneAgentEntry
     let openProfile: () -> Void
     let openTopic: (String) -> Void
@@ -126,10 +127,15 @@ struct AgentChat: View {
             model.tab.rawValue, String(mentions.revision), String(model.snapshot["catalog"]["features"]["agentMentions"].bool)]) {
             await mentions.observe(model, owner: id)
         }
+        .task(id: [id, shown ?? "", model.sessionId ?? "", model.privateSnapshot.epoch.uuidString, model.generation.uuidString,
+            String(model.agentAccess == .ready), String(model.connected), model.tab.rawValue, String(mentions.batchRevision),
+            String(model.snapshot["catalog"]["features"]["agentBatches"].bool), String(model.detail["questions"].array.count)]) {
+            await mentions.observeBatches(model, owner: id, session: shown)
+        }
         .navigationDestination(item: $mentions.visit) { visit in
             AgentMentionVisitPage(consultation: mentions, visit: visit)
         }
-        .onChange(of: model.privateSnapshot.epoch) { _, _ in mentions.visit = nil; mentions.rows = []; mentions.readError = nil }
+        .onChange(of: model.privateSnapshot.epoch) { _, _ in mentions.visit = nil; mentions.rows = []; mentions.readError = nil; mentions.batchPage = .init() }
         .safeAreaInset(edge: .top, spacing: 0) {
             if let entry, model.agentAccess == .ready, entry.destination != .local {
                 AgentWorkComputer(entry: entry)
@@ -193,7 +199,7 @@ struct AgentChat: View {
         } else if model.sessionId != nil { model.closeSession() }
     }
     @ViewBuilder private func chat(_ entry: PhoneAgentEntry) -> some View {
-        let frame = AgentFrame(owner: id, mentions: mentions, entry: entry, openProfile: { profile = true }, openTopic: { reach($0) })
+        let frame = AgentFrame(owner: id, mentions: mentions, batches: mentions.batchPage, entry: entry, openProfile: { profile = true }, openTopic: { reach($0) })
         if let shown { AgentConversationPage(sessionId: shown, owner: id, frame: frame) }
         else if entry.destination != .local && !model.pending.contains(where: { PhonePending.topicOwner($0) == id }) {
             Color.clear.navigationBarTitleDisplayMode(.inline).toolbar { AgentFrameItems(frame: frame, topic: .null) }

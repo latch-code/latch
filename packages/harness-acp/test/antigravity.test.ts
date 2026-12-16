@@ -247,6 +247,21 @@ rl.on('line', line => {
       }, 20)
       return
     }
+    if (text.includes('follow-up-child')) {
+      send({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId: msg.params.sessionId,
+          update: {
+            sessionUpdate: 'tool_call', toolCallId: 'ask-again', title: 'Run send_message', status: 'completed',
+            rawInput: { Recipient: '11111111-1111-4111-8111-111111111111', Message: 'Another check' },
+          },
+        },
+      })
+      finishActive('end_turn')
+      return
+    }
     if (text.includes('subagent-flow')) {
       const sid = msg.params.sessionId
       const wakeupDelay = Number(process.env.FAKE_AGY_WAKEUP_MS || '180')
@@ -282,13 +297,26 @@ rl.on('line', line => {
       // Mirrors live agy acp: tool_call_update completes with empty content/rawOutput while parent transcript holds conversationIds.
       sendUpdate({ sessionUpdate: 'tool_call_update', toolCallId: 'sub-1', status: 'completed' })
       sendUpdate({ sessionUpdate: 'tool_call_update', toolCallId: 'sub-2', status: 'completed' })
+      for (let i = 3; i <= Number(process.env.FAKE_AGY_CHILDREN); i++) {
+        sendUpdate({ sessionUpdate: 'tool_call', toolCallId: 'sub-' + i, title: 'Run invoke_subagent', status: 'completed' })
+      }
       sendUpdate({
         sessionUpdate: 'agent_message_chunk',
         content: { type: 'text', text: '已并行启动两个子 Agent，正在等待它们返回结果。' },
       })
+      if (text.includes('inline-wake')) {
+        const update = { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'All finished.' } }
+        process.stdout.write([
+          { jsonrpc: '2.0', id: active.id, result: { stopReason: 'end_turn' } },
+          { jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update } },
+        ].map(message => JSON.stringify(message)).join('\\n') + '\\n')
+        active = null
+        return
+      }
       finishActive('end_turn', { inputTokens: 120, cachedReadTokens: 20, cachedWriteTokens: 0, outputTokens: 25, thoughtTokens: 5 })
       if (!neverWake) {
         const triggerWakeup = () => {
+          if (text.includes('exit-before-wake')) process.exit(1)
           const homeDir = process.env.FAKE_AGY_CLI_HOME
           if (homeDir) {
             const appDir = homeDir + '/.gemini/antigravity-cli'
@@ -789,6 +817,27 @@ it('parses Antigravity subagent transcripts read-only, recovers parent child IDs
   expect(JSON.stringify(parsed)).not.toContain('nested secret thought')
   expect(JSON.stringify(parsed)).not.toContain(leakedKey)
 
+  // Unchanged leaf files reuse their parsed steps. A parent's own timestamp cannot stand in for its children.
+  const poll = { ...place, leaves: new Map() }
+  const initial = await readAntigravitySubagent(poll, nestedId)
+  expect(await readAntigravitySubagent(poll, nestedId)).toBe(initial)
+  await readAntigravitySubagent(poll, childId)
+  await writeTranscript(
+    nestedId,
+    Array.from({ length: 240 }, (_, step_index) => ({
+      type: 'PLANNER_RESPONSE',
+      step_index,
+      status: 'DONE',
+      content: 'reply ' + step_index,
+    })),
+  )
+  const updated = await readAntigravitySubagent(poll, childId)
+  expect(updated!.steps[1]!.subagent?.steps).toHaveLength(240)
+  expect(updated!.steps[1]!.subagent?.result).toBe('reply 239')
+  // Never infer the status from the prefix when the newest entries cannot be read.
+  await writeTranscript(nestedId, Array(20_001).fill({ type: 'PLANNER_RESPONSE', status: 'DONE' }))
+  expect(await readAntigravitySubagent(poll, nestedId)).toBeUndefined()
+
   // Symlinked transcript directory or file is strictly rejected.
   const linkId = '44444444-4444-4444-8444-444444444444'
   await symlink(join(appDir, 'brain', childId), join(appDir, 'brain', linkId))
@@ -796,7 +845,11 @@ it('parses Antigravity subagent transcripts read-only, recovers parent child IDs
   expect(await readAntigravitySubagent(place, 'not-a-uuid')).toBeUndefined()
 })
 
-it('coalesces parallel Antigravity invoke_subagent calls, holds turn for reactive wakeup, and enriches steps from cliStore', async () => {
+it('keeps parallel Antigravity subagents in the same turn across a long wait and enriches their steps from cliStore', async () => {
+  const now = Date.now
+  let elapsed = 0
+  const clock = vi.spyOn(Date, 'now').mockImplementation(() => now() + elapsed)
+  cleanups.push(() => void clock.mockRestore())
   const cliHome = await mkdtemp(join(tmpdir(), 'latch-agy-live-subagents-'))
   cleanups.push(() => rm(cliHome, { recursive: true, force: true }))
   const appDataRoot = join(cliHome, '.gemini', 'antigravity-cli')
@@ -857,8 +910,12 @@ it('coalesces parallel Antigravity invoke_subagent calls, holds turn for reactiv
     ['Output 456 Worker', undefined, 'running'],
   ])
 
+  // Advance past the old 15-minute cutoff without changing the child process or polling timers.
+  elapsed = 24 * 60 * 60_000
   await writeFile(wakeGate, '1')
-  const settledDetail = await waitForDetail(bridge, sessionId, detail => detail.summary.status === 'idle')
+  const settledDetail = await waitForDetail(bridge, sessionId, detail => !detail.summary.live)
+  expect(settledDetail.summary.status).toBe('idle')
+  expect(settledDetail.summary.runId).toBe(waiting.summary.runId)
   expect(settledDetail.summary.live).toBeUndefined()
   expect(settledDetail.messages.filter(m => m.role === 'assistant').map(m => m.text)).toEqual([
     'Working.',
@@ -874,7 +931,54 @@ it('coalesces parallel Antigravity invoke_subagent calls, holds turn for reactiv
     ['done', '456', 'streamed', 1],
   ])
 
-  // Cancelling during awaitingSubagents settles immediately and marks unconfirmed async subagents unknown, never done/cancelled.
+  // The child still has its old DONE on disk until the CLI flushes the follow-up.
+  await bridge.prompt(sessionId, 'follow-up-child', 'sub-req-2')
+  const followUp = await waitForDetail(bridge, sessionId, item => item.summary.live?.awaitingSubagents === 1)
+  const child = followUp.messages.find(message => message.subagent)?.subagent
+  expect(child?.status).toBe('running')
+  expect(child?.result).toBeUndefined()
+  const log = join(appDataRoot, 'brain', child1, '.system_generated', 'logs', 'transcript.jsonl')
+  await writeFile(
+    log,
+    [
+      { type: 'USER_INPUT', step_index: 4, content: 'Another check' },
+      { type: 'PLANNER_RESPONSE', step_index: 5, status: 'DONE', content: 'New answer' },
+    ]
+      .map(entry => JSON.stringify(entry))
+      .join('\n') + '\n',
+    { flag: 'a' },
+  )
+  const updated = await waitForDetail(bridge, sessionId, item => item.summary.status === 'idle')
+  const latest = updated.messages.find(message => message.subagent)?.subagent
+  expect(latest?.result).toBe('New answer')
+  expect(latest?.steps.filter(step => step.role === 'user').map(step => step.text)).toEqual(['Another check'])
+})
+
+it('receives a wakeup in the same read as end_turn and settles all 65 children', async () => {
+  const { bridge } = await openFakeAntigravity({
+    env: { FAKE_AGY_CHILDREN: '65' },
+    pluginOptions: { subagentWakeupIdleMs: 60 },
+  })
+  const { sessionId } = await bridge.createTask({ prompt: 'subagent-flow inline-wake', requestId: 'sub-inline' })
+  const detail = await waitForDetail(bridge, sessionId, item => item.summary.status === 'idle')
+  expect(detail.messages.filter(m => m.subagent).map(m => m.subagent!.status)).toEqual(Array(65).fill('done'))
+  expect(detail.messages.filter(m => m.role === 'assistant').at(-1)?.text).toBe('All finished.')
+})
+
+it('reports process exit while waiting for a wakeup and leaves unconfirmed child results unknown', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'latch-agy-exit-'))
+  cleanups.push(() => rm(root, { recursive: true, force: true }))
+  const gate = join(root, 'exit')
+  const { bridge } = await openFakeAntigravity({ env: { FAKE_AGY_WAKE_GATE: gate } })
+  const { sessionId } = await bridge.createTask({ prompt: 'subagent-flow exit-before-wake', requestId: 'sub-exit' })
+  await waitForDetail(bridge, sessionId, item => item.summary.live?.awaitingSubagents === 2)
+  await writeFile(gate, '1')
+  const detail = await waitForDetail(bridge, sessionId, item => item.summary.status === 'failed')
+  expect(detail.summary.runEnd?.reason).toBe('process-exited')
+  expect(detail.messages.filter(m => m.subagent).map(m => m.subagent!.status)).toEqual(['unknown', 'unknown'])
+})
+
+it('cancels a turn that never wakes up and leaves unconfirmed child results unknown', async () => {
   const { bridge: cancelBridge } = await openFakeAntigravity({
     pluginOptions: { subagentPollMs: 30, subagentWakeupIdleMs: 60 },
   })

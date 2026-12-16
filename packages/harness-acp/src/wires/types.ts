@@ -32,6 +32,8 @@ export interface AgentWire {
   readonly closed: boolean
   /** Exited, being stopped, or no longer accepting input: hand no new work to it. */
   readonly stopping: boolean
+  /** The process still reports work, including background sessions that outlive the parent prompt. */
+  readonly hasRunningExecution?: boolean
   /**
    * A timeout or an aborted `signal` withdraws the request; a late reply is dropped. A wire that calls `onResult` does
    * so before it handles anything the agent wrote after the result, which awaiting the promise does not ensure; one that

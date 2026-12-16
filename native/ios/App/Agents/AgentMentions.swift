@@ -13,6 +13,8 @@ struct AgentMentionVisit: Hashable {
     @Published var readError: String?
     @Published var revision = 0
     @Published var visit: AgentMentionVisit?
+    @Published var batchPage = AgentBatchPage()
+    @Published var batchRevision = 0
 
     func observe(_ model: PhoneModel, owner: String) async {
         guard let path = PhoneAgentMentions.path(owner), model.agentAccess == .ready,
@@ -44,10 +46,11 @@ struct AgentMentionVisit: Hashable {
 struct AgentConsultations: View {
     @EnvironmentObject private var model: PhoneModel
     @ObservedObject var consultation: AgentMentionSession
+    var grouped: Set<String> = []
 
     var body: some View {
         let entries = consultation.rows.isEmpty ? [] : PhoneAgents.entries(model.snapshot, windowOpen: model.hasContentWindow)
-        ForEach(consultation.rows) { row in
+        ForEach(consultation.rows.filter { !grouped.contains($0.id) }) { row in
             let recipient = entries.first { $0.id == row.target }
             let recipientName = recipient?.name ?? "已移除的 Agent"
             let senderName = entries.first { $0.id == row.source }?.name ?? "原 Agent"

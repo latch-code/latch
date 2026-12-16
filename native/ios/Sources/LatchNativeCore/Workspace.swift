@@ -73,8 +73,9 @@ public struct NativePendingWrite: Codable, Sendable {
               path.hasPrefix("/link/api/"), path.utf8.count <= 1024, !path.contains("?"), !path.contains("#"),
               path.utf8.allSatisfy({ $0 >= 33 && $0 < 127 }), !path.contains("..") else { throw NativeFailure.invalidRecord }
         var input = fields
-        if PhoneWorkChange.omitsRequestId(method, path, fields) || PhoneQueueControl.action(method, path) != nil
-            || (method == .patch && LinkBytes.matches(path, "/link/api/tasks/[A-Za-z0-9_-]{1,160}/queue/[A-Za-z0-9_-]{1,160}")) { input.removeValue(forKey: "requestId") }
+        if PhoneWorkChange.omitsRequestId(method, path, fields) || PhoneQueueControl.action(method, path) != nil {
+            input.removeValue(forKey: "requestId")
+        }
         else { input["requestId"] = .string(requestId) }
         self.requestId = requestId; self.method = method.rawValue; self.path = path; self.teamRound = teamRound
         body = try NativeJSON.object(input).encoded()
@@ -569,7 +570,8 @@ public actor NativeWorkspace {
                 return joined
             }
         }
-        var headers = ["x-latch-body": "reader-v1"]
+        let readerHeaders = ["x-latch-body": "reader-v1", "x-latch-queue": "preview-v1"]
+        var headers = readerHeaders
         let candidateTag: String? = {
             guard let cached = memoryBodies[id], cached.instance == instance, cached.dataScope == scope,
                   let tag = cached.etag, LinkBytes.matches(tag, "\"[a-f0-9]{32}\"") else { return nil }
@@ -594,7 +596,7 @@ public actor NativeWorkspace {
                 return (.object(object), candidateTag, true, nextBound)
             }
             // Fallback to an unconditional read if any 304 header or local scope check did not match.
-            let full = try await connection.request(.get, path: "/link/api/tasks/" + id, headers: ["x-latch-body": "reader-v1"])
+            let full = try await connection.request(.get, path: "/link/api/tasks/" + id, headers: readerHeaders)
             guard epoch == current else { throw NativeFailure.unavailable }
             try lease.requireValid()
             guard full.status == 200 else {
@@ -1481,9 +1483,8 @@ public actor NativeWorkspace {
                 && (!decoded["autoTeamEdits"].bool || PhoneAutoTeam.allowsEdits(metadata, retry: retry))
                 && accessEpoch == access)
         }
-        let queueEdit = method == .patch && LinkBytes.matches(pending.path, "/link/api/tasks/[A-Za-z0-9_-]{1,160}/queue/[A-Za-z0-9_-]{1,160}")
         let queueControl = PhoneQueueControl.action(method, pending.path)
-        guard queueEdit || queueControl != nil || PhoneWorkChange.omitsRequestId(method, pending.path, decoded.object) || decoded["requestId"].string == pending.requestId else { throw NativeFailure.invalidRecord }
+        guard queueControl != nil || PhoneWorkChange.omitsRequestId(method, pending.path, decoded.object) || decoded["requestId"].string == pending.requestId else { throw NativeFailure.invalidRecord }
         let work = PhoneWorkChange(pending)
         func sameWorkAccess() -> Bool {
             guard let work else { return true }
@@ -1571,6 +1572,7 @@ public actor NativeWorkspace {
             if PhoneAgentMentions.owner(of: pending) != nil, !PhoneAgentMentions.confirms(value, write: pending) {
                 throw NativeFailure.resultUnknown
             }
+            if PhoneAgentBatch.owner(of: pending) != nil, value["accepted"] != .bool(true) { throw NativeFailure.resultUnknown }
             if let queueControl, !queueControl.confirmed(by: value) { throw NativeFailure.resultUnknown }
             if let teamControl = PhoneTeamControl(pending), !teamControl.confirmed(by: value) { throw NativeFailure.resultUnknown }
             if let round = pending.teamRound {
@@ -1614,6 +1616,8 @@ public actor NativeWorkspace {
         if response.status >= 500, let refusal { throw refusal }
         let failure = await responseFailure(response, lease: lease)
         guard mayReadWorkAnswer() else { throw CancellationError() }
+        // A plain-text prompt may fall back from steering to queueing. Surface its definite refusal too.
+        if let refusal, refusal.explainsQueueFailure(failure) { throw refusal }
         if explain, let refusal, failure != .expired { throw refusal }
         throw failure
     }

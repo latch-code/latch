@@ -54,6 +54,11 @@ export const AGENT_ACTIONS = {
     version: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
     executionId: hex64,
   }),
+  'agent.batch.control': z.strictObject({
+    customAgentId: opaqueId,
+    batchId: opaqueId,
+    operation: z.enum(['pause', 'resume', 'stop', 'revoke']),
+  }),
   'agent.mentioned': z.strictObject({
     /** Absent on a person's delivery from a device, sent from no Agent's chat. */
     sourceAgentId: opaqueId.optional(),

@@ -1249,6 +1249,7 @@ const CHECKLIST_TOOL_NAMES = new Set([
   'write_todos',
   'todowrite',
   'TodoWrite',
+  'updateTodos',
 ])
 
 /**

@@ -34,6 +34,7 @@ import { ConnectionBanners } from '../shell/ConnectionBanners.tsx'
 import { WorkbenchDecision } from '../shell/WorkbenchDecision.tsx'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import { AgentAvatar } from './AgentAvatar.tsx'
+import { AgentBatches } from './AgentBatches.tsx'
 import { AgentCollaboration } from './AgentCollaboration.tsx'
 import { AgentDispatch } from './AgentDispatch.tsx'
 import { supportsDelegation } from './helpers.ts'
@@ -540,6 +541,7 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
                 )}
                 {view === 'collaboration' && (
                   <>
+                    <AgentBatches shell={shell} />
                     <AgentTeams shell={shell} work={work} frozen={frozen} />
                     <AgentCollaboration shell={shell} owner={owner} restoreId={shell.restoringExchange} />
                     {shell.agentMentions.source !== owner && !work.teams.length && !presetsOn && (

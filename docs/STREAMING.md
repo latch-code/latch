@@ -72,7 +72,7 @@ Provider.stream             Standard Runtime             Host                   
 
 - 模型流与状态流是两种协议。Provider 的 `text` 与 `reasoning` 是新增片段；Host 给客户端的是合并后的完整 `TaskDetail`，或在协商后、其余状态未变时的正文追加帧。追加帧属于 Host 的订阅基线，不转发 Provider 的 token。
 - 工具执行只返回一次 `{ text }` 结果；通用的 stdout 流与百分比进度尚未实现。
-- Standard 写入单个会话的模型、工具或审批进度时，只复制当前会话，其他会话复用最近一次提交的历史。提交仍然串行，每次原子写入完整快照，成功后才对外发布。
+- Standard 写入单个会话的模型、工具或审批进度时，只复制当前会话，复用冻结的消息行和批次参数。修改已有消息时只复制要改的行，旧快照保持原样。提交仍然串行，每次原子写入完整快照，成功后才对外发布。
 - **没有 WAL、持久事件队列、Last-Event-ID 历史重放或逐事件缺口恢复。** 浏览器断线后通过当前快照收敛，不保证看过每个短暂的中间状态。SSE 关闭只移除订阅，不取消运行。创建与输入的幂等回执由 Runtime 持久化，审批决定与取消的回执由 Host 随会话保存。
 
 ## Host 的状态流
@@ -359,7 +359,7 @@ Swift 的选中会话经独立的正文阅读接口接收增量帧；列表流�
 
 iPhone 和 iPad 对当前会话的详情读取协商 `reader-v1`。不带 `row` 的读取总是回普通详情，手机总是按对话显示、可回复；Host 不再为它回 `transcript-v1`，旧 Host 回 `transcript-v1` 时手机显示普通的读取失败与重试。完整详情（投影后）按手机重新编码的大小（Swift 把 `1e-7` 写成 `1e-07`，`nativeJsonGrowth`）不超过 1 MiB、10,000 条消息，且通过原生 JSON 的结构检查（`native-json.ts`：深度 48、对象 512 键、键 256 字节、字符串 1 MiB、整数绝对值 2^53−1、无孤立代理项）时原样返回。否则 Host 整形后回最新的一段，带 `messageWindow: { start, total, clipped? }`；`start` 为 0 时也带，复制为 Markdown、「复制到这里为止」、查找标轮次与每秒一次的重读节流都以它为准。大小只按投影后的内容计。客户端按 Host 的拼写计大小与缓存（`/` 不转义）。旧手机的 `window=tail`（以及 `row=state`、`row=latest`）仍收；`window=tail` 总是回整形后带 `messageWindow` 的一段。
 
-- **非消息字段**先修结构：摘要与排队只把孤立代理项换成 U+FFFD，审批与提问不改一字节，违反即整次读取报 413 `task-state-too-large`；`liveText`、`liveReasoning` 保留末尾；其余违反结构的字段去掉。再控制在 128 KiB 内，按固定顺序让出：`contextSteps`、`contextEvents`、`requestContext`、`usageReport`、`results`、`fileChanges`（保留放得下的前几项并标 `truncated`）、`plan`、`liveReasoning`、`liveText`（两者保留末尾），然后是其余 4 KiB 以上、不必保留的字段，大的先去。让出的字段名写进 `messageWindow.clipped`。仍超出时，必须保留的部分最多把窗口撑到 1 MiB 减去一条消息与余量，再超才报 413。
+- **非消息字段**先修结构：摘要与排队只把孤立代理项换成 U+FFFD，审批与提问不改一字节，违反即整次读取报 413 `task-state-too-large`；`liveText`、`liveReasoning` 保留末尾；其余违反结构的字段去掉。队列与计划以外的字段以 128 KiB 为目标。只要能在原生响应上限内留足一条消息的空间，就为队列和计划另计实际字节，避免流式输出把清单挤掉。字段超出预算时依次让出 `contextSteps`、`contextEvents`、`requestContext`、`usageReport`、`results`、`fileChanges`（保留放得下的前几项并标 `truncated`）、`plan`、`liveReasoning`、`liveText`（两者保留末尾），然后是其余 4 KiB 以上、不必保留的字段，大的先去。让出的字段名写进 `messageWindow.clipped`。仍超出时，必须保留的部分最多把窗口撑到 1 MiB 减去一条消息与余量，再超才报 413。
 - **消息**从最新往前取，单条至多 128 KiB，总量至多 384 KiB（必需字段撑大时随之放宽），至少取最新一条。放不下或结构不合的消息换成替身：同一 `id`、`role`、时间与状态，正文、思考、工具输入与输出保留开头和结尾（中间为 `…`），结构超限的字段去掉，`clipped` 列出缩短的部分（`text`、`reasoning`、`input`、`output`、`details`）。`clipped` 只在响应里出现，不写入存储。
 - **更早的消息**按需读：`?format=reader-v1&before=<index>` 回 `{ bodyFormat: 'messages-v1', sessionId, messages, messageWindow: { start, total }, following?, sync }`，即 `before` 之前至多 256 条中放得进 384 KiB 的最新一段，消息同样可为替身；`following` 是 `before` 处消息的 ID，手机据此确认这一段与手上的内容相接。读取经同一详情权限、私有会话检查与数据范围投影，取自 Host 的完整详情。`before` 不能与 `row`、`window` 同用，为 0 或格式不对回 400 `transcript-page-invalid`，大于消息总数回 409 `transcript-page-changed`。
 - **全文**按 `row=<index>&fields=<text|reasoning|input|output|details>&part=<n>`（可选 `pageUnits=12000..96000`，默认 12,000）读一条消息的一个字段，回 `transcript-v1` 页（带 `messageId`），相邻页在同一个 Unicode 标量边界切开；续读须匹配同一记录与投影内容的版本，变化后回 409。普通 Standard 和 ACP 会话按索引只读这一条消息。
@@ -630,13 +630,14 @@ Standard 的单次组队将发起设备和请求体摘要与开始会话或接�
 支持附件排队的 Host 按上传设备保留图片或文件的占用。队列摘要只给出附件数量，网页与桌面端打开编辑时单独读取附件引用。尚未绑定到会话的附件仍只有上传设备能读其内容。原生端使用同一条队列请求，可将空的说明和图片 ID 一起提交。暂停或只编辑文字时保留原附件。实际派发时再校验模型能力、设备和会话，按保存后的顺序交付附件。移除排队项时释放占用，派发结果未知时保留原派发标识。
 
 - 详情与 SSE 的 `TaskDetail.queue` 按 Host 的派发顺序给出每项的 `id`、`text`、`queuedAt`、`state` 和可选原因。`state` 为 `waiting`、`parked` 或 `dropped`。支持队列操作时，`orderRevision` 表示所见顺序的修订（省略时为 0），`canSteer` 标出具备追加条件的项。`delivery` 在派发中、普通发送结果未知或追加结果未知时分别为 `sending`、`uncertain`、`steer-unknown`。设备身份与请求回执留在 Host。
+- iOS 在 reader-v1 详情与增量事件流上用 `x-latch-queue: preview-v1` 声明支持预览。队列正文合计超过 16,384 个 UTF-16 单元时，各项按队列长度分配预览空间，长文字标记 `textClipped`。完整顺序、附件数、修订、状态和操作能力照传。读取、实时推送和重放先按设备投影，再对长文字取预览。旧端不接收预览。编辑前读取单项全文并核对内容修订，保存也带原修订。预览不能作为重复发送或交付的证据。
 - 入队回执不生成用户消息；实际派发才生成带 `requestId` 与 `queuedAt` 的正常消息。编辑会换派发标识，原提交的重试仍命中同一项。
 - 从队列追加还需本轮有 `TaskDetail.steer`，发送带附件的项还需要 `TaskDetail.steerAttachments`。客户端带上所见 `runId` 与该项的 `contentRevision`（未编辑时为 0），Host 确认后，在这一轮保存一条带 `steered` 和原 `queuedAt` 的用户消息。迟到的操作不能追加到随后的轮次。
 - 两种 Driver 的 zod 快照保留 `queuedAt` 与 `TaskSummary.runOutcome`。新运行清除旧 outcome，真实结算后才写完成、失败、取消或中断。队列不从网络状态、`idle` 或文字猜测完成。
 
 ### 追加到运行中的一轮
 
-`TaskDetail.steer` 为真时，正在运行的这一轮还能接收文字，提交带 `steer: true`。能力由本轮 Harness 报告，要求停止后即消失。内置 Harness 按执行循环剩余的模型步数接受文字，ACP Agent 在 `initialize` 的 `_meta.steering.supported` 声明能力。
+`TaskDetail.steer` 为真时，正在运行的这一轮还能接收文字，提交带 `steer: true`。能力由本轮 Harness 报告，要求停止后即消失。内置 Harness 默认可持续接收引导。显式设置 `maxSteps` 时，最后一次模型请求开始前关闭引导。ACP Agent 在 `initialize` 的 `_meta.steering.supported` 声明能力。
 
 - **接收。** Host 经 `Bridge.steer` 转给 Harness；Agent 接收则回答 `{ steered: true }`，消息作为带 `steered` 的用户消息进入这一轮，不开新的一轮，客户端也不按它分轮。
 - **退回排队。** Harness 不支持、轮次已结束或 Agent 回答 `promptRequired` 时，同一请求按排队处理：有轮次在跑就排队，没有就直接作为新一轮发送。
@@ -650,7 +651,7 @@ Standard 的单次组队将发起设备和请求体摘要与开始会话或接�
 
 - Harness 启动的子 Agent 是会话记录里的一行工具消息，带 `Message.subagent`（名字、角色、模型、工作区模式、委托指令、可观测性 `streamed` / `envelope`、状态、步骤、结论与统计 `stats`）。父轮的委派、追问与终止调用并入对应的 `Message.subagent` 行，不重复生成普通工具行。它的状态只来自它自己的报告或已核实的本地子会话日志；所在的一轮结束或取消时仍未确认结算的记为 `unknown`。
 - 子 Agent 的对话页读取所属父会话的这条消息，以成员消息 ID 区分重名成员。子步骤里的 `role: user` 是主 Agent 追加的指令。只有信封的记录显示已知的委派与回报。成员没有独立输入框，回主对话追问时继续使用原会话草稿。
-- 后台异步子 Agent 仍在运行、父轮先行挂起等待唤醒时，会话保持 `running`，已验证快照的 `RunLive.awaitingSubagents` 标出等待中的后台子 Agent 数量（未验证列表省略该字段）。`work` 范围设备同样递归省略子 Agent 步骤中的文件差异正文。
+- 后台异步子 Agent 仍在运行、父轮先行挂起等待唤醒时，会话保持 `running`，不因等待过久而失败。已验证快照的 `RunLive.awaitingSubagents` 标出等待中的后台子 Agent 数量（未验证列表省略该字段）。`work` 范围设备同样递归省略子 Agent 步骤中的文件差异正文。
 - 它请求的审批在会话的 `approvals` 里，`Approval.subagent` 是它的名字，`Approval.subagentId` 指向已记录的成员行（含嵌套成员），没有 `toolCallId`。一轮结束后才到或仍在等的这类审批让会话处于 `waiting-approval`，详情里没有 `activity`；答复后会话回到这一轮结束时的状态。
 - 能单独停止的子 Agent 带 `Subagent.stoppable`；停止之后带 `stopping`，直到它报告结果或这一轮结束，页面在此之前不说已停止。
 
@@ -743,7 +744,7 @@ Codex 的原生委派在同一会话的详情里沿用 `Message.subagent`。
 
 **没有周期开销。**
 
-- Host 只有一个定时器，等最早到期的阈值；只在有运行可能越过阈值或正在沉默时存在，读的是 `Bridge.liveRuns()`（内存里的运行）。
+- Host 只有一个定时器，等最早到期的阈值；只在有运行可能越过阈值或正在沉默时存在，读的是 `Bridge.liveRuns()`（内存里的运行）。继续等造成的长间隔或驱动时钟偏差超出单次定时器范围时，分段等待，每次到点重新核对，避免定时器溢出后每毫秒唤醒。
 - 越过时只发一次普通的会话变化。沉默中的运行每 30 秒复查一次（Driver 不必为每个动静都通知），发现恢复时同样发一次变化。
 - 没有 `liveRuns` 的 Driver 在读取会话时同样会得到沉默状态，Host 只对支持此方法的 Driver 主动通报越过阈值。
 - 客户端用 `lastEventAt` 与 Host 时钟自己算分钟数，不需要 Host 持续推送。
@@ -847,7 +848,7 @@ Codex 的原生委派在同一会话的详情里沿用 `Message.subagent`。
 - 只在连接正常、Host 报告本轮正在执行时，摘要才显示执行动效：段内有当前思考、已报告或运行中的工具，或它是本轮末尾的一段而下一步还没到。两步之间本轮的转圈与计时留在末尾这一段上，不移到下方的「思考中」行再移回来；这一行只在本轮末尾不是工作段时出现。这一行悬在回复下方、操作行所在的留白里，不占高度：它在两步之间出现或撤下都不改变正文高度，跟随末尾的读者不会被顶起再放下；它显示时操作行让位。等待审批、断连和已结算的记录使用静态图标。
 - 提问、失败说明与回复正文始终可见，审批卡在输入框上方。
 
-**子 Agent 的步骤。** 只读对话按发生顺序展示正文与工具。连续的普通工具合成可展开的一行（`joinSubagentSteps`），运行中可见最近的活动。修改文件、人作过决定的步骤、失败、审批、图片与嵌套子 Agent 各自单列。摘要与主对话共用操作计数规则。
+**子 Agent 的步骤。** 只读对话按发生顺序展示正文与工具。连续的普通工具合成可展开的一行（`joinSubagentSteps`），运行中可见最近的活动。修改文件、人作过决定的步骤、失败、审批、图片与嵌套子 Agent 各自单列。摘要与主对话共用操作计数规则。长成员列表与对话先挂载最近 24 条，展开普通工具组先挂载最近 8 步。可按「查看更早的记录」每次向前再看 24 条。活动、待处理和异常项保留，查找与定位可以挂载早期记录。
 
 **思考。**
 

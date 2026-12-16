@@ -340,41 +340,59 @@ func phoneActionsFixture(_ input: [String: Any]) throws -> [String: Any] {
         let steered = try await settled(steering)
         try check(steered["messages"].array.filter { $0["steered"].bool }.compactMap { $0["text"].string } == ["check the tests too"], "steered once")
 
-        // 重试 sends the person's words again as a new turn; 复制 takes the turn's prose.
-        stage = "retry"
         stage = "queued steering and order"
         let queuedSession = try await start("steerable")
         let active = try await poll(queuedSession) { $0["steer"].bool }
         guard let run = active["summary"]["runId"].string else { throw FixtureStage(name: "queue run") }
-        let inputs = ["echo queue first", "echo queue second", "check the running turn"]
+        // Exceed the native reader's shared preview budget without sending a long prompt to the fake agent.
+        let inputs = ["echo queue first"] + (2...6).map { "echo queue \($0)" }
+            + ["echo " + String(repeating: "q", count: 800), String(repeating: "核", count: 15_900)]
         for input in inputs {
             _ = try await workspace.submit(NativePendingWrite(method: .post, path: "/link/api/tasks/\(queuedSession)/prompt",
                 fields: ["prompt": .string(input), "queue": .bool(true)]))
         }
         let initial = try await poll(queuedSession) { $0["queue"].array.count == inputs.count }
         let rows = initial["queue"].array, ids = rows.compactMap { $0["id"].string }
-        try check(ids.count == 3 && rows.allSatisfy { $0["canSteer"].bool }, "queue eligibility")
-        let order = [ids[1], ids[0], ids[2]]
+        try check(ids.count == inputs.count && rows.allSatisfy { $0["canSteer"].bool }, "queue eligibility")
+        let queueIndex = ids.count - 1
+        let order = Array(ids.dropLast().reversed()) + [ids[queueIndex]]
         let sort = try PhoneQueueControl.reorder(session: queuedSession, revision: rows.first?["orderRevision"].integer ?? 0, base: ids, order: order)
         try check(try await workspace.submit(sort)["ordered"].bool, "reorder")
         try check(try await workspace.submit(sort)["ordered"].bool, "same order")
         _ = try await poll(queuedSession) { $0["queue"].array.compactMap { $0["id"].string } == order }
-        let oldText = try PhoneQueueControl.steer(session: queuedSession, item: ids[2], run: run, contentRevision: rows[2]["contentRevision"].integer ?? 0)
+        guard rows[queueIndex]["textClipped"].bool,
+              let edit = PhoneQueueEdit(session: queuedSession, item: rows[queueIndex]), edit.initialText == nil,
+              edit.matches(rows[queueIndex]) else { throw FixtureStage(name: "queue preview") }
+        let content = try await workspace.read(edit.path, body: true)
+        try check(try edit.fullText(content) == inputs[queueIndex], "full queued text")
+        let oldText = try PhoneQueueControl.steer(session: queuedSession, item: ids[queueIndex], run: run, contentRevision: edit.contentRevision)
         let edited = "also check the fixtures"
-        _ = try await workspace.submit(NativePendingWrite(method: .patch, path: "/link/api/tasks/\(queuedSession)/queue/\(ids[2])", fields: ["text": .string(edited)]))
+        let save = try edit.save(edited)
+        let remove = try NativePendingWrite(method: .delete, path: edit.path, fields: [:])
+        let send = try NativePendingWrite(method: .post, path: edit.path + "/send", fields: [:])
+        try check(PhoneQueueControl(save) == .edit && PhoneQueueControl(remove) == .remove && PhoneQueueControl(send) == .send, "pending queue actions")
+        try check(PhonePending.words(save) == "排队消息的修改结果待确认", "pending queue edit")
+        _ = try await workspace.submit(save)
         let revised = try await poll(queuedSession) { $0["queue"].array.last?["text"].string == edited }
+        let changedText = try await workspace.read(edit.path, body: true)
+        try check(!edit.matches(revised["queue"].array[queueIndex]) && (try? edit.fullText(changedText)) == nil, "stale queued preview")
+        var conflict = false
+        do { _ = try await workspace.submit(edit.save("stale text")) } catch NativeFailure.changedElsewhere { conflict = true }
+        try check(conflict, "stale queue edit")
         var stale = false
         do { _ = try await workspace.submit(oldText) } catch NativeFailure.changedElsewhere { stale = true }
         try check(stale, "changed queued text")
         guard let revision = revised["queue"].array.last?["contentRevision"].integer, revision > 0 else { throw FixtureStage(name: "queue content revision") }
-        let take = try PhoneQueueControl.steer(session: queuedSession, item: ids[2], run: run, contentRevision: revision)
+        let take = try PhoneQueueControl.steer(session: queuedSession, item: ids[queueIndex], run: run, contentRevision: revision)
         try check(try await workspace.submit(take)["steered"].bool, "steer selected")
         try check(try await workspace.submit(take)["steered"].bool, "steer selected once")
         let drained = try await poll(queuedSession) { $0["summary"]["status"].string == "idle" && $0["messages"].array.last?["text"].string == "echo: echo queue first" }
         try check(drained["queue"].array.isEmpty && drained["messages"].array.filter { $0["role"].string == "user" }.compactMap { $0["text"].string } ==
-            ["steerable", edited, inputs[1], inputs[0]], "queue dispatch order")
+            ["steerable", edited] + Array(inputs.dropLast().reversed()), "queue dispatch order")
         try check(drained["messages"].array.filter { $0["steered"].bool }.compactMap { $0["text"].string } == [edited], "one selected steer")
         _ = try await workspace.sessionAction(PhoneSessionWrite.remove(queuedSession))
+        // 重试 sends the person's words again as a new turn; 复制 takes the turn's prose.
+        stage = "retry"
         let turns = PhoneConversation.turns(steered["messages"].array)
         guard let last = turns.last else { throw FixtureStage(name: "turns") }
         let offered = PhoneTurnActions.of(last, latest: true, running: false, canSend: true, canFork: true)

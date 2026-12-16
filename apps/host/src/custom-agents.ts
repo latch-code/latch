@@ -64,7 +64,6 @@ import { scheduleSchema } from './schedule.ts'
 import { HELPER_HOME_NAME, homeBelongsTo } from './session-folders.ts'
 
 export { CUSTOM_AGENT_ID } from '@latch-code/protocol'
-const MAX_AGENTS = 64
 const MAX_MEMORIES = 128
 /** Per owner. Past it the oldest dismissed go first, then the oldest saved; pending ones are never dropped. */
 export const MAX_PROPOSALS = 64
@@ -567,19 +566,19 @@ function checkRecords(state: OwnerRecords & { agents: Record_[]; general?: Recor
 }
 /** Version 3, frozen for the upgrade: 通用 always present, in its own shape. */
 const v3StateSchema = z
-  .strictObject({ version: z.literal(3), general: v3GeneralSchema, agents: z.array(agentSchema).max(MAX_AGENTS), ...ownerRecords })
+  .strictObject({ version: z.literal(3), general: v3GeneralSchema, agents: z.array(agentSchema), ...ownerRecords })
   .superRefine(checkRecords)
 type V3State = z.infer<typeof v3StateSchema>
 const stateSchema = z
   .strictObject({
     version: z.literal(4),
-    /** 通用 kept from an earlier version: an ordinary Agent with ID `general`, outside `agents` and its cap. */
+    /** 通用 kept from an earlier version: an ordinary Agent with ID `general`, outside `agents`. */
     general: generalRecordSchema.optional(),
     /** A version 3 通用 until `settleGeneral` keeps it as `general` or, blank in every record, drops it. */
     pendingGeneral: v3GeneralSchema.optional(),
     /** 通用's definition hash as version 3 had it, until its schedules name it (`finishGeneralSchedules`). */
     pendingGeneralSchedules: z.strictObject({ definition: hash }).optional(),
-    agents: z.array(agentSchema).max(MAX_AGENTS),
+    agents: z.array(agentSchema),
     ...ownerRecords,
   })
   .superRefine((state, ctx) => {
@@ -916,7 +915,6 @@ export class CustomAgents {
     const file = agentFileSchema.parse(input.file)
     const request = { requestId: rid, file }
     return this.mutate('create', 'agent', 'import', request, actor, state => {
-      if (state.agents.length >= MAX_AGENTS) throw new AppError(409, 'agent-limit', `最多保存 ${MAX_AGENTS} 个 Agent。`)
       const at = this.at(),
         id = `agt_${randomUUID()}`
       const { avatar: look, ...definition } = file.agent
@@ -1139,7 +1137,6 @@ export class CustomAgents {
         || (parsed.githubRepos?.length ?? 0) > 0
       if (parsed.workComputer && hasLocalGrant)
         throw new AppError(400, 'agent-work-computer-local', '工作电脑上的 Agent 不能在原电脑开启本机能力，请在目标电脑配置。')
-      if (state.agents.length >= MAX_AGENTS) throw new AppError(409, 'agent-limit', `最多保存 ${MAX_AGENTS} 个 Agent。`)
       const {
         requestId: _,
         avatar: chosen,

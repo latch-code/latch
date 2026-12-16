@@ -629,6 +629,14 @@ describe('error copy', () => {
     expect(describeFailure(409, 'bad code <b>', {})).toBe('没有完成，Latch 没有说明原因。')
   })
 
+  it('distinguishes queue capacity and steering failures without suggesting deleting conversations', () => {
+    const legacy = { host: '删除旧会话后重试' }
+    expect(describeFailure(409, 'queue-full', legacy)).toContain('等本轮结束后直接发送')
+    expect(describeFailure(409, 'queue-capacity', legacy)).toContain('移除不需要的排队消息')
+    expect(describeFailure(409, 'steer-failed', legacy)).toContain('本轮没有接受')
+    expect(describeFailure(409, 'steer-unknown', legacy)).toContain('未确认')
+  })
+
   it('words the review’s daily refusals and the terminal’s refusals from the catalog', () => {
     for (const code of [
       'workspace-permission',

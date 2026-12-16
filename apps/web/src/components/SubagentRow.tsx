@@ -6,10 +6,12 @@ import { hostNow, useTicker } from '../core/hostClock.ts'
 import { defineCopy, formatNumber, plural, useLocale } from '../core/i18n.ts'
 import { formatDuration } from '../format.ts'
 import {
+  alwaysShown,
   joinSubagentSteps,
   runGlyph,
   runWords,
   runClock,
+  STEP_CAP,
   subagentDuration,
   subagentStepCount,
   subagentTicker,
@@ -18,6 +20,7 @@ import {
 } from '../conversation.ts'
 import { MessageContent } from '../MessageContent.tsx'
 import { MESSAGE_COPY } from './messageRow.copy.ts'
+import { DEFER_WORK_STEPS, messageContainsId, TranscriptHydrationContext } from './transcriptHydration.ts'
 import { KindGlyph } from '../conversation/KindGlyph.tsx'
 import { ToolCard } from './ToolCard.tsx'
 import { VisibleText } from './VisibleText.tsx'
@@ -37,6 +40,8 @@ const COPY = defineCopy(
     envelopeRunning: '正在后台执行，此 Harness 只报告委托与结果',
     envelopeSettled: '当前 Harness 未公开内部工具步骤',
     truncated: '之后的步骤没有保留',
+    earlier: (count: number) => `查看更早的记录（剩余 ${formatNumber(count)} 条）`,
+    collapseEarlier: '收起更早的记录',
     team: (count: number) => `${count} 个子 Agent`,
     quiet: '还没开始',
     brief: '委托指令',
@@ -64,6 +69,8 @@ const COPY = defineCopy(
     envelopeRunning: 'Running in the background. This harness reports the task and result only.',
     envelopeSettled: 'Internal tool steps aren’t exposed by this Harness',
     truncated: 'Later steps weren’t kept',
+    earlier: (count: number) => `Show earlier entries (${formatNumber(count)} left)`,
+    collapseEarlier: 'Hide earlier entries',
     team: (count: number) => `${count} subagents`,
     quiet: 'Not started',
     brief: 'Task brief',
@@ -144,6 +151,54 @@ export const SubagentApprovals = createContext<readonly Approval[]>([])
 /** The fallback title saved by the Host is translated on display. */
 const UNNAMED = '子 Agent'
 
+function useFullHistory(messages: readonly Message[]) {
+  const { forceMount, revealMessageId } = useContext(TranscriptHydrationContext)
+  return useMemo(
+    () => forceMount || (revealMessageId !== undefined && messages.some(message => messageContainsId(message, revealMessageId))),
+    [forceMount, revealMessageId, messages],
+  )
+}
+
+const ongoing = (message: Message) => message.state === 'running' || message.state === 'queued'
+
+function needsAttention(message: Message) {
+  const child = message.subagent
+  return (
+    ongoing(message)
+    || child?.status === 'running'
+    || child?.status === 'waiting'
+    || child?.stopping === true
+    || message.tool?.judged?.outcome === 'denied'
+    || alwaysShown(message)
+  )
+}
+
+/** Once the reader asks for history, keep the rows they opened mounted while new steps arrive. */
+function useRecentRows<T>(rows: T[], whole: boolean, keep: (item: T) => boolean, preview = DEFER_WORK_STEPS) {
+  const [remaining, setRemaining] = useState<number>()
+  const end = rows.length - preview
+  if (whole || end < 2) return { visible: rows }
+  let hidden = 0
+  const visible = rows.filter((row, index) => {
+    if (index >= end || hidden === remaining || keep(row)) return true
+    hidden++
+    return false
+  })
+  if (hidden < 2 && remaining === undefined) return { visible: rows }
+  return {
+    visible: hidden < 2 ? rows : visible,
+    hold: remaining === undefined ? () => setRemaining(hidden) : undefined,
+    earlier: (
+      <Button
+        variant="ghost"
+        className="subagent-earlier"
+        onClick={() => setRemaining(hidden < 2 ? undefined : Math.max(0, hidden - DEFER_WORK_STEPS))}>
+        {hidden < 2 ? COPY.collapseEarlier : COPY.earlier(hidden)}
+      </Button>
+    ),
+  }
+}
+
 function SubagentTools({
   messages,
   approvals,
@@ -158,13 +213,18 @@ function SubagentTools({
   showLatest: boolean
 }) {
   const [open, setOpen] = useState(false)
-  const latest = showLatest ? (messages.findLast(step => step.state === 'running') ?? messages.at(-1)) : undefined
-  const label = latest && toolLabel(latest)
-  const words = label ? [label.verb, label.object].filter(Boolean).join(' ') : runWords(messages)
+  const whole = useFullHistory(messages)
+  const { visible, earlier, hold } = useRecentRows(open || whole ? messages : [], whole, ongoing, STEP_CAP)
+  const locale = useLocale()
+  const { glyph, words } = useMemo(() => {
+    const latest = messages.findLast(step => step.state === 'running') ?? (showLatest ? messages.at(-1) : undefined)
+    const label = latest && toolLabel(latest)
+    return { glyph: runGlyph(messages), words: label ? [label.verb, label.object].filter(Boolean).join(' ') : runWords(messages) }
+  }, [messages, showLatest, locale])
   return (
     <details className="subagent-tool-history" onToggle={event => setOpen(event.currentTarget.open)}>
       <summary className="process-row">
-        <KindGlyph kind={runGlyph(messages)} />
+        <KindGlyph kind={glyph} />
         <span className="process-label">
           <span className="process-object">
             <VisibleText text={words || COPY.activity} />
@@ -172,9 +232,10 @@ function SubagentTools({
         </span>
         <ChevronRightGlyph className="process-chevron" size={12} aria-hidden="true" />
       </summary>
-      {open && (
-        <div className="reads-rows">
-          {messages.map(step => (
+      {(open || whole) && (
+        <div className="reads-rows" onFocus={hold}>
+          {earlier}
+          {visible.map(step => (
             <ToolCard
               key={step.id}
               message={step}
@@ -244,6 +305,14 @@ export const SubagentConversation = memo(function SubagentConversation({
         : agent.steps
     return joinSubagentSteps(steps)
   }, [agent.steps, result])
+  const whole = useFullHistory(agent.steps)
+  const { visible, earlier, hold } = useRecentRows(joined, whole, item =>
+    item.kind === 'run'
+      ? item.messages.some(ongoing)
+      : needsAttention(item.message)
+        || item.message.role === 'system'
+        || approvals.some(approval => approval.subagentId === item.message.id),
+  )
   const report = result && (
     <div className="subagent-reply subagent-result">
       <span className="subagent-byline">
@@ -253,10 +322,11 @@ export const SubagentConversation = memo(function SubagentConversation({
     </div>
   )
   return (
-    <div className="subagent-conversation">
+    <div className="subagent-conversation" onFocus={hold}>
       {settled && report}
       {prompt && <Delegation parent={parent} text={prompt} />}
-      {joined.map((item, index) => {
+      {earlier}
+      {visible.map((item, index) => {
         if (item.kind === 'run') {
           return (
             <SubagentTools
@@ -265,7 +335,7 @@ export const SubagentConversation = memo(function SubagentConversation({
               approvals={approvals}
               frozen={frozen}
               inline={!onInspect}
-              showLatest={live && index === joined.length - 1}
+              showLatest={live && index === visible.length - 1}
             />
           )
         }
@@ -336,7 +406,7 @@ export const SubagentConversation = memo(function SubagentConversation({
 
 /** A direct link in the parent transcript, with an inline fallback for the history-only Harness preview. */
 export const SubagentRow = memo(function SubagentRow({ message, frozen }: { message: Message; frozen: boolean }) {
-  useLocale()
+  const locale = useLocale()
   const [open, setOpen] = useState(false)
   const [requested, setRequested] = useState(false)
   const stop = useContext(SubagentStop)
@@ -363,8 +433,8 @@ export const SubagentRow = memo(function SubagentRow({ message, frozen }: { mess
     && Boolean(agent.stats?.startedAt || message.startedAt || message.createdAt)
   useTicker(hasLiveClock ? 'second' : false)
   const now = hostNow()
-  const ticker = subagentTicker(agent, ownApproval)
-  const stepsCount = subagentStepCount(agent)
+  const ticker = useMemo(() => subagentTicker(agent, ownApproval), [agent, ownApproval, locale])
+  const stepsCount = useMemo(() => subagentStepCount(agent), [agent])
   const duration = subagentDuration(agent, message, now)
   const durationText = duration ? (duration.live ? runClock(duration.ms) : formatDuration(duration.ms) || undefined) : undefined
   const facts = [stepsCount > 0 ? COPY.stepCount(stepsCount) : undefined, durationText].filter(Boolean).join(' · ')
@@ -440,22 +510,17 @@ const TEAM_ORDER = ['running', 'waiting', 'failed', 'cancelled', 'unknown', 'don
 export const SubagentGroup = memo(function SubagentGroup({ messages, frozen }: { messages: Message[]; frozen: boolean }) {
   useLocale()
   const approvals = useContext(SubagentApprovals)
-  const busy =
-    !frozen
-    && messages.some(
-      message =>
-        message.subagent?.status === 'running'
-        || message.subagent?.status === 'waiting'
-        || approvals.some(approval => approval.subagentId === message.id),
-    )
-  const [choice, setChoice] = useState<boolean>()
-  const open = choice ?? busy
+  const pending = new Set(approvals.map(approval => approval.subagentId))
   const counts = new Map<string, number>()
   for (const message of messages) {
-    const hasApproval = approvals.some(approval => approval.subagentId === message.id)
-    const status = hasApproval ? 'waiting' : message.subagent?.status
+    const status = pending.has(message.id) ? 'waiting' : message.subagent?.status
     if (status) counts.set(status, (counts.get(status) ?? 0) + 1)
   }
+  const busy = !frozen && (counts.has('running') || counts.has('waiting'))
+  const [choice, setChoice] = useState<boolean>()
+  const open = choice ?? busy
+  const whole = useFullHistory(messages)
+  const { visible, earlier, hold } = useRecentRows(messages, whole, message => pending.has(message.id) || needsAttention(message))
   const said = TEAM_ORDER.filter(status => counts.has(status))
   return (
     <div className="subagent-group" data-open={open ? '' : undefined}>
@@ -486,11 +551,13 @@ export const SubagentGroup = memo(function SubagentGroup({ messages, frozen }: {
       </button>
       <Collapse
         open={open}
+        lazy={!whole && messages.length > DEFER_WORK_STEPS}
         onReveal={() => {
           setChoice(true)
         }}>
-        <div className="subagent-group-rows">
-          {messages.map(message => (
+        <div className="subagent-group-rows" onFocus={hold}>
+          {earlier}
+          {visible.map(message => (
             <SubagentRow key={message.id} message={message} frozen={frozen} />
           ))}
         </div>

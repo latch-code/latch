@@ -2,7 +2,6 @@ import type { HarnessPlugin, ToolDefinition } from '@latch-code/sdk'
 
 const STATUSES: ReadonlySet<string> = new Set(['pending', 'in_progress', 'completed', 'skipped', 'failed'])
 const PRIORITIES: ReadonlySet<string> = new Set(['high', 'medium', 'low'])
-const MAX_STEPS = 50
 const MAX_TITLE_CHARS = 500
 const MAX_NOTE_CHARS = 300
 
@@ -29,7 +28,6 @@ export function createPlanPlugin(): HarnessPlugin {
       properties: {
         steps: {
           type: 'array',
-          maxItems: MAX_STEPS,
           description: 'Full ordered list of steps for the current task (replaces the previous list).',
           items: {
             type: 'object',
@@ -50,9 +48,6 @@ export function createPlanPlugin(): HarnessPlugin {
       context.signal.throwIfAborted()
       if (!isRecord(args) || Object.keys(args).some(key => key !== 'steps') || !Array.isArray(args.steps)) {
         throw new Error('update_plan requires a `steps` array.')
-      }
-      if (args.steps.length > MAX_STEPS) {
-        throw new Error(`steps must contain at most ${MAX_STEPS} items.`)
       }
       for (const [index, step] of args.steps.entries()) {
         if (!isRecord(step)) throw new Error(`steps[${index}] must be an object.`)

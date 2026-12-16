@@ -7,7 +7,7 @@ import { defineCopy } from '../core/i18n.ts'
 import { hostNow } from '../core/hostClock.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import { AgentWorkDestination } from './AgentWorkComputer.tsx'
-import { AgentMentionHistory } from './AgentMentions.tsx'
+import { AgentMentionHistory, EarlierMentions } from './AgentMentions.tsx'
 import { AgentAvatar } from './AgentAvatar.tsx'
 import { personalChat } from './chat.ts'
 import { helperAbilities } from './helpers.ts'
@@ -182,7 +182,7 @@ export function AgentChat({ shell, owner, onBack }: { shell: ShellState; owner: 
   const sendingHere = shell.delegation.sendingFor(owner)
   // Only while nothing has been said: a first message on its way, or another device's chat, has no opening.
   const mentions = shell.agentMentions.source === owner ? shell.agentMentions : undefined
-  const hasMentions = !!(mentions?.rows.length || mentions?.readError)
+  const hasMentions = !!(mentions?.rows.length || mentions?.readError || mentions?.before)
   const opening = !hasMentions && !locked && !missing && !confirming && !agent?.workComputer && chat?.state === 'empty' && !pendingHere
   const fill = useCallback(
     (text: string, fromCode?: boolean) => {
@@ -212,6 +212,7 @@ export function AgentChat({ shell, owner, onBack }: { shell: ShellState; owner: 
         </header>
         {(locked || missing || confirming || waiting.length > 0 || opening || hasMentions) && (
           <div className="agent-chat-body">
+            {mentions && <EarlierMentions mentions={mentions} />}
             {mentions && <AgentMentionHistory mentions={mentions} snapshot={snapshot} open={shell.openMentionTarget} />}
             {opening && (
               <Opening shell={shell} owner={owner} name={name} disabled={!shell.access.scopes.has('run') || sendingHere} onFill={fill} />

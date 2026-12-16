@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   containsSecret,
   type AgentAvatar as PersonalAvatar,
@@ -10,6 +10,7 @@ import { Button, ChevronRightGlyph, Icon, InlineNotice } from '@latch-code/ui'
 import { runningHarness } from '../composerChoice.ts'
 import { api, ApiError, errorMessage, isUncertain, newRequestId } from '../core/api.ts'
 import { defineCopy, useLocale } from '../core/i18n.ts'
+import { snapshotAuthority } from '../core/useHarness.ts'
 import { SpeakerLine } from '../components/MessageRow.tsx'
 import { escapeHiddenCharacters, VisibleText } from '../components/VisibleText.tsx'
 import { storageDeviceCurrent } from '../core/deviceStorageScope.ts'
@@ -32,6 +33,7 @@ export const MENTION_COPY = defineCopy(
     unavailable: '这个 Agent 现在无法接收消息',
     busy: '正在处理另一轮',
     history: 'Agent 协作',
+    earlier: '加载更早的协作记录',
     byPerson: (name: string) => `你联系了${name}`,
     recipient: (name: string) => `发给${name}`,
     expand: '展开回复',
@@ -73,6 +75,7 @@ export const MENTION_COPY = defineCopy(
     unavailable: 'This Agent cannot receive messages now',
     busy: 'Already working',
     history: 'Agent collaboration',
+    earlier: 'Load earlier exchanges',
     byPerson: (name: string) => `You asked ${name}`,
     recipient: (name: string) => `To ${name}`,
     expand: 'Expand reply',
@@ -111,6 +114,29 @@ type Attempt = { request: Request; state: 'sending' | 'unknown' | 'failed'; reas
 
 const path = (source: string) => `custom-agents/${encodeURIComponent(source)}/mentions`
 const unsettled = (item: AgentMention) => ['sending', 'running', 'waiting-approval', 'unknown'].includes(item.status)
+
+type MentionPage = { mentions: AgentMention[]; before?: string }
+type MentionRead = {
+  window: object
+  rows: AgentMention[]
+  before?: string | undefined
+  extended?: boolean
+  restored?: string | undefined
+  error?: string
+  pageError?: string | undefined
+}
+
+export async function readMention(source: string, id: string, signal: AbortSignal) {
+  const { mention } = await api<{ mention: AgentMention }>(path(source) + '/' + encodeURIComponent(id), { signal })
+  return mention.id === id && mention.sourceAgentId === source ? mention : undefined
+}
+
+/** The live page also contains the oldest active exchanges. Merge on the receipt ID, never on the target chat. */
+function mergeMentions(older: AgentMention[], newer: AgentMention[]) {
+  const all = new Map(older.map(item => [item.id, item]))
+  for (const item of newer) all.set(item.id, item)
+  return [...all.values()].toSorted((a, b) => a.createdAt.localeCompare(b.createdAt))
+}
 
 type MentionScope = {
   recipients: Map<string, string>
@@ -161,7 +187,13 @@ function saveRequests(device: string, scope: MentionScope) {
   else sessionStorage.removeItem(storageKey(device))
 }
 
-export function useAgentMentions(snapshot: AppSnapshot, candidate: string | undefined, online: boolean, canRun: boolean) {
+export function useAgentMentions(
+  snapshot: AppSnapshot,
+  candidate: string | undefined,
+  online: boolean,
+  canRun: boolean,
+  restoreId?: string,
+) {
   const allowed =
     snapshot.catalog?.features?.agentMentions === true && readsAgents(snapshot) && snapshot.device.scopes?.includes('view') === true
   const source = allowed && listedAgents(snapshot)?.some(a => a.id === candidate && !a.workComputer) ? candidate : undefined
@@ -187,9 +219,65 @@ export function useAgentMentions(snapshot: AppSnapshot, candidate: string | unde
   const [, update] = useState(0)
   const [revision, setRevision] = useState(0)
   const reload = useCallback(() => setRevision(n => n + 1), [])
-  const [read, setRead] = useState<{ scope: typeof scope; source: string; rows: AgentMention[]; error?: string }>()
-  const rows = source && read?.scope === scope && read.source === source ? read.rows : []
-  const readError = source && read?.scope === scope && read.source === source ? read.error : undefined
+  // A removed peer or a reassigned personal chat invalidates retained history just like a private-access change.
+  const authority =
+    source
+    && JSON.stringify([
+      snapshotAuthority(snapshot),
+      listedAgents(snapshot)?.map(agent => {
+        const slot = personalChat(snapshot, agent.id)
+        return [agent.id, slot?.state === 'ready' ? slot.sessionId : slot?.state]
+      }),
+    ])
+  const window = useMemo(() => ({ scope, source, authority }), [scope, source, authority])
+  const [read, setRead] = useState<MentionRead>()
+  const [page, setPage] = useState<{ window: object; before: string }>()
+  if (read && read.window !== window) setRead(undefined)
+  const visible = read?.window === window ? read : undefined
+  const rows = visible?.rows ?? []
+  const readError = visible?.error
+  const before = visible?.before
+  const paging = page?.window === window && page.before === before
+  const loadMore = () => {
+    if (online && before && !paging) setPage({ window, before })
+  }
+  useEffect(() => {
+    if (!source || !online || !page || page.window !== window || page.before !== before) return undefined
+    const controller = new AbortController()
+    const { signal } = controller
+    void api<MentionPage>(path(source) + '?before=' + encodeURIComponent(page.before) + '&limit=50', { signal })
+      .then(
+        next => {
+          if (signal.aborted) return
+          setRead(previous =>
+            previous?.window === window && previous.before === page.before
+              ? {
+                  ...previous,
+                  extended: true,
+                  before: next.before,
+                  pageError: undefined,
+                  rows: mergeMentions(previous.rows, next.mentions),
+                }
+              : previous,
+          )
+        },
+        (cause: unknown) => {
+          if (signal.aborted) return
+          const denied = cause instanceof ApiError && [401, 403, 404, 409].includes(cause.status)
+          setRead(previous =>
+            previous?.window !== window
+              ? previous
+              : denied
+                ? { window, rows: [], error: errorMessage(cause) }
+                : { ...previous, pageError: errorMessage(cause) },
+          )
+        },
+      )
+      .finally(() => {
+        if (!signal.aborted) setPage(undefined)
+      })
+    return () => controller.abort()
+  }, [page, source, window, before, online])
   const active = rows.some(unsettled)
   // SSE only wakes a receipt read. A later turn on the same recipient must never settle this exchange.
   const pendingTargets = new Set(rows.filter(unsettled).map(row => row.targetSessionId))
@@ -209,18 +297,46 @@ export function useAgentMentions(snapshot: AppSnapshot, candidate: string | unde
     let timer: ReturnType<typeof setTimeout>
     const load = async () => {
       try {
-        const { mentions } = await api<{ mentions: AgentMention[] }>(path(source), { signal: controller.signal })
+        const { signal } = controller
+        const { mentions: latest, before: next } = await api<MentionPage>(path(source) + '?limit=50', { signal })
+        let mentions = latest
+        if (signal.aborted) return
+        if (restoreId && !mentions.some(row => row.id === restoreId)) {
+          const exact = await readMention(source, restoreId, signal).catch((error: unknown) => {
+            if (error instanceof ApiError && error.status === 404) return undefined
+            throw error
+          })
+          if (exact) mentions = mergeMentions([exact], latest)
+        }
         if (controller.signal.aborted) return
         const held = scope.attempts.get(source)
-        const confirmed =
+        let confirmed: Pick<AgentMention, 'targetSessionId' | 'status' | 'failure'> | undefined =
           held?.state === 'unknown'
-          && mentions.find(
-            row =>
-              row.requestId === held.request.body.requestId
-              && row.sourceAgentId === source
-              && row.targetAgentId === held.request.body.target.customAgentId
-              && row.initiator === 'person',
-          )
+            ? mentions.find(
+                row =>
+                  row.requestId === held.request.body.requestId
+                  && row.sourceAgentId === source
+                  && row.targetAgentId === held.request.body.target.customAgentId
+                  && row.initiator === 'person',
+              )
+            : undefined
+        if (next && !confirmed && held?.state === 'unknown') {
+          const receipt = await api<
+            Pick<AgentMention, 'sourceAgentId' | 'targetAgentId' | 'initiator' | 'requestId' | 'targetSessionId' | 'status'>
+          >(path(source) + '/by-request/' + encodeURIComponent(held.request.body.requestId), { signal }).catch((error: unknown) => {
+            if (error instanceof ApiError && error.status === 404) return undefined
+            throw error
+          })
+          if (signal.aborted) return
+          if (
+            receipt?.requestId === held.request.body.requestId
+            && receipt.sourceAgentId === source
+            && receipt.targetAgentId === held.request.body.target.customAgentId
+            && receipt.initiator === 'person'
+          ) {
+            confirmed = receipt
+          }
+        }
         if (held && confirmed && liveScope.current === scope && (confirmed.targetSessionId || confirmed.status === 'failed')) {
           if (confirmed.targetSessionId) {
             scope.delivered.set(source, held.request)
@@ -235,14 +351,27 @@ export function useAgentMentions(snapshot: AppSnapshot, candidate: string | unde
             /* A later read can settle the same receipt again. */
           }
         }
-        setRead({ scope, source, rows: mentions })
+        setRead(previous => {
+          const prior = previous?.window === window ? previous : undefined
+          const restored = restoreId ?? prior?.restored
+          const extended = !!next && !!prior?.extended
+          const older = next && prior ? prior.rows.filter(item => !unsettled(item) && (extended || item.id === restored)) : []
+          // A burst larger than the first page can leave a gap. Keep a cursor into it until the pages overlap again.
+          const contiguous = extended && prior?.rows.some(item => item.id === next)
+          return {
+            window,
+            rows: older.length ? mergeMentions(older, mentions) : mentions,
+            before: contiguous ? prior?.before : next,
+            restored,
+            extended,
+            pageError: prior?.pageError,
+          }
+        })
       } catch (cause) {
         if (controller.signal.aborted) return
         const denied = cause instanceof ApiError && [401, 403, 404].includes(cause.status)
         setRead(previous => ({
-          scope,
-          source,
-          rows: !denied && previous?.source === source && previous.scope === scope ? previous.rows : [],
+          ...(!denied && previous?.window === window ? previous : { window, rows: [] }),
           error: errorMessage(cause),
         }))
       }
@@ -253,7 +382,7 @@ export function useAgentMentions(snapshot: AppSnapshot, candidate: string | unde
       clearTimeout(timer)
       controller.abort()
     }
-  }, [scope, source, online, active, atWork, targetStates, revision, device])
+  }, [scope, source, online, active, atWork, targetStates, revision, device, window, restoreId])
 
   const agents = listedAgents(snapshot) ?? []
   const targets =
@@ -378,7 +507,11 @@ export function useAgentMentions(snapshot: AppSnapshot, candidate: string | unde
   return {
     source,
     rows,
-    loaded: source !== undefined && read?.scope === scope && read.source === source && !read.error,
+    loaded: !!visible && !visible.error && (!restoreId || visible.restored === restoreId),
+    before,
+    loadMore,
+    paging,
+    pageError: visible?.pageError,
     readError,
     reload,
     targets,
@@ -397,6 +530,26 @@ export function useAgentMentions(snapshot: AppSnapshot, candidate: string | unde
   }
 }
 export type AgentMentions = ReturnType<typeof useAgentMentions>
+
+export function EarlierMentions({ mentions, onLoad }: { mentions: AgentMentions; onLoad?: () => void }) {
+  if (!mentions.before) return null
+  return (
+    <>
+      {mentions.pageError && <InlineNotice tone="warn">{mentions.pageError}</InlineNotice>}
+      <Button
+        size="sm"
+        variant="ghost"
+        disabled={!mentions.online}
+        loading={mentions.paging}
+        onClick={() => {
+          onLoad?.()
+          mentions.loadMore()
+        }}>
+        {MENTION_COPY.earlier}
+      </Button>
+    </>
+  )
+}
 
 const REPLY_PREVIEW_CHARS = 1800
 const REPLY_PREVIEW_LINES = 24
@@ -467,6 +620,7 @@ export function AgentMentionHistory({
   open,
   items = mentions.rows,
   reportError = true,
+  replyAction,
 }: {
   mentions: Pick<
     AgentMentions,
@@ -476,6 +630,7 @@ export function AgentMentionHistory({
   open: (item: AgentMention) => void
   items?: AgentMention[]
   reportError?: boolean
+  replyAction?: ReactNode
 }) {
   useLocale()
   const chat = mentions.source
@@ -569,7 +724,7 @@ export function AgentMentionHistory({
                   {item.failure && <VisibleText text={item.failure} />}
                 </p>
               )}
-              {(targetAvailable || canRetry) && (
+              {(targetAvailable || canRetry || replyAction) && (
                 <footer className="agent-exchange-actions">
                   {canRetry && (
                     <Button size="xs" disabled={!mentions.online} onClick={() => void mentions.retry(item)}>
@@ -587,6 +742,7 @@ export function AgentMentionHistory({
                       <Icon icon={ChevronRightGlyph} size={12} />
                     </Button>
                   )}
+                  {replyAction}
                 </footer>
               )}
             </div>

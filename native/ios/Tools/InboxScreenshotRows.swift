@@ -48,10 +48,11 @@ if flags.contains("--readable-frame") {
 
 let image: CIImage
 if queueActions {
-    // On a phone, omit the queue text and trailing menu and reorder icons that Vision sometimes joins to the action name.
-    let left = floor(screenshot.extent.width * 0.5)
-    let right = floor(screenshot.extent.width * 0.8)
-    let column = CGRect(x: left, y: 0, width: right - left, height: screenshot.extent.height)
+    // Omit the queue text and trailing menu icons that Vision can join to the action name.
+    let tablet = flags.contains("--tablet")
+    let left = floor(screenshot.extent.width * (tablet ? 0.72 : 0.5))
+    let right = floor(screenshot.extent.width * (tablet ? 0.84 : 0.8))
+    let column = CGRect(x: left, y: 0, width: right - left, height: tablet ? ceil(screenshot.extent.height / 3) : screenshot.extent.height)
     image = screenshot.cropped(to: column).transformed(by: CGAffineTransform(translationX: -left, y: 0))
 } else {
     image = screenshot
@@ -77,7 +78,7 @@ for observation in request.results ?? [] {
                 context.render(extrema, toBitmap: &pixels, rowBytes: 8, bounds: extrema.extent, format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB())
                 if Int(pixels[4]) - Int(pixels[0]) < 140 { continue }
             }
-            positions[word, default: []].append(vertical ? 1 - match.boundingBox.midY : match.boundingBox.minX)
+            positions[word, default: []].append(vertical ? 1 - match.boundingBox.midY * image.extent.height / screenshot.extent.height : match.boundingBox.minX)
         }
     }
 }

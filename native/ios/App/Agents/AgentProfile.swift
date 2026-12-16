@@ -520,7 +520,7 @@ private struct ConsultationPermission: View {
                     .disabled(locked)
                 Text(!supported ? "当前运行方式不支持主动联系其他 Agent。" : legacy
                      ? "当前沿用之前授权的联系范围。扩大后，它也可以联系按自身权限接单的本机 Agent。"
-                     : "你直接发消息时，它每轮可联系同一台电脑上的一位 Agent。对方使用自己的模型和接单设置。")
+                     : "你直接发消息时，它可以联系其他本机 Agent。对方使用自己的模型和接单权限，会增加用量。")
                     .font(.caption).foregroundStyle(PhoneTheme.muted)
                 if legacy && supported {
                     Button("允许联系其他本机 Agent") { setPermission(true) }.buttonStyle(PhoneActionStyle(.secondary)).disabled(locked)
@@ -535,9 +535,10 @@ private struct ConsultationPermission: View {
                 Toggle("允许派出代码会话", isOn: Binding(get: { agent["canDispatchCode"].bool },
                                              set: { write(["canDispatchCode": .bool($0)]) }))
                     .font(.body.weight(.medium)).disabled(locked)
-                Text(supportsAutoTeam
-                     ? "你直接发消息时，Agent 可以在已保存项目中开启独立工作树任务。还可以在发送时授权这一轮自动组队。"
-                     : "你直接发消息时，Agent 可以在已保存项目中开启独立工作树任务。")
+                Text("你直接发消息时，Agent 可以在已保存项目中派发代码任务，会增加模型用量。" +
+                     (model.snapshot["catalog"]["features"]["agentBatches"].bool
+                        ? "同项目、同配置的独立工作树可按派发偏好自动启动。咨询和代码一起派发时，需确认这次分工。" : "") +
+                     (supportsAutoTeam ? "发送时可单独授权本轮自动组队。" : ""))
                     .font(.caption).foregroundStyle(PhoneTheme.muted)
             }
             if let outcome = held == nil ? state : .unknown {

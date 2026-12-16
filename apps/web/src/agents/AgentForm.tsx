@@ -30,11 +30,28 @@ import { DispatchPreferencesSetting, dispatchPreferenceProblem, useDispatchOptio
 import { GitHubSetting } from './GitHubSetting.tsx'
 import { BudgetControl, useModelSpend } from '../settings/ModelSpend.tsx'
 
+export const DELEGATION_COPY = defineCopy(
+  {
+    consultBrief: '可同时咨询多位 Agent',
+    consultDetail:
+      '你直接发消息时，它可以联系同一台电脑上的多位 Agent。对方使用自己的模型和接单设置。咨询和代码任务一起提出时，由你逐项确认。',
+    dispatchCodeBrief: '按派发设置执行',
+    dispatchCodeDetail:
+      '你直接发消息时，它可新建代码会话、派出团队或追问已派出的会话。符合已授权配置的独立工作树任务可一起执行。需要确认时，你可以逐项选择。',
+  },
+  {
+    consultBrief: 'Consult multiple Agents',
+    consultDetail:
+      'When you message this Agent directly, it can contact multiple Agents on this computer. Recipients use their own models and consultation settings. You review requests that combine consultations with code tasks.',
+    dispatchCodeBrief: 'Uses your dispatch settings',
+    dispatchCodeDetail:
+      'When you message this Agent directly, it can start code sessions, send teams or follow up on its own sessions. Worktree tasks with the same approved settings can run together. When asked, you can choose individual items.',
+  },
+)
+
 const COPY = defineCopy(
   {
     consult: '允许主动联系其他 Agent',
-    consultBrief: '你发消息时，每轮一位',
-    consultDetail: '你直接发消息时，它每轮可联系同一台电脑上的一位 Agent。对方使用自己的模型和接单设置。',
     consultLegacy: '当前沿用之前授权的联系范围。扩大后，它也可以联系同一台电脑上按自身权限接单的 Agent。',
     consultUpgrade: '允许联系同一台电脑上的其他 Agent',
     consultUnavailable: '当前运行方式不支持主动联系其他 Agent。',
@@ -44,8 +61,6 @@ const COPY = defineCopy(
     receiveTextExternal: '这个 Harness 以你的电脑账户运行。默认只回复文字，开启后可使用聊天中允许的工具。',
     receiveExternal: '这个 Harness 无法保证只回复文字。开启后，它可以接收委托，以你的电脑账户运行并使用聊天中允许的工具。',
     dispatchCode: '允许派出代码会话',
-    dispatchCodeBrief: '每轮最多 3 个',
-    dispatchCodeDetail: '你直接发消息时，它可以新建代码会话、按团队编制分工或追问已派出的会话。每轮最多派出 3 个。',
     dispatchCodeUnavailable: '当前运行方式不支持派出代码会话。',
     webSearch: '允许使用 Latch 联网搜索与读取网页',
     webSearchBrief: '搜索词发往搜索服务',
@@ -96,9 +111,6 @@ const COPY = defineCopy(
   },
   {
     consult: 'Allow this Agent to contact other Agents',
-    consultBrief: 'One per turn, on your messages',
-    consultDetail:
-      'When you message this Agent directly, it can contact one Agent on this computer per turn. The recipient uses its own model and consultation settings.',
     consultLegacy:
       'This Agent still has its previous contact permissions. Expanding them also lets it contact local Agents that accept requests with their own permissions.',
     consultUpgrade: 'Allow contacting other local Agents',
@@ -112,9 +124,6 @@ const COPY = defineCopy(
     receiveExternal:
       'This Harness cannot enforce a text-only reply. Turn this on to let it accept requests, run under your computer account, and use the tools allowed in its chat.',
     dispatchCode: 'Allow dispatching code sessions',
-    dispatchCodeBrief: 'Up to 3 per turn',
-    dispatchCodeDetail:
-      'When you message this Agent directly, it can start Code sessions, dispatch saved Team Presets, or send follow-ups to sessions it started (up to 3 per turn).',
     dispatchCodeUnavailable: 'The current mode or Harness does not support dispatching code tasks.',
     webSearch: 'Allow Latch web search and page reading',
     webSearchBrief: 'Terms go to the search service',
@@ -201,7 +210,13 @@ function ConsultationSetting({
         <SwitchRow
           className="agent-grant-dispatch"
           title={COPY.dispatchCode}
-          description={supported ? <Hint label={COPY.dispatchCodeBrief}>{COPY.dispatchCodeDetail}</Hint> : COPY.dispatchCodeUnavailable}
+          description={
+            supported ? (
+              <Hint label={DELEGATION_COPY.dispatchCodeBrief}>{DELEGATION_COPY.dispatchCodeDetail}</Hint>
+            ) : (
+              COPY.dispatchCodeUnavailable
+            )
+          }
           checked={canDispatchCode}
           disabled={disabled}
           onCheckedChange={onCodeDispatchChange}
@@ -218,7 +233,7 @@ function ConsultationSetting({
                 legacy ? (
                   COPY.consultLegacy
                 ) : (
-                  <Hint label={COPY.consultBrief}>{COPY.consultDetail}</Hint>
+                  <Hint label={DELEGATION_COPY.consultBrief}>{DELEGATION_COPY.consultDetail}</Hint>
                 )
               ) : (
                 COPY.consultUnavailable

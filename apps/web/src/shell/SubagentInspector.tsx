@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type { Approval } from '@latch-code/protocol'
 import { Badge, Button, ChevronLeftGlyph, ChevronRightGlyph, Icon, IconButton, StatusWord } from '@latch-code/ui'
 import { SUBAGENT_STATUS, SubagentConversation, workspaceModeWords } from '../components/SubagentRow.tsx'
@@ -97,7 +97,7 @@ export function SubagentInspector({
   const now = hostNow()
   const duration = subagentDuration(agent, message, now)
   const durationText = duration ? (duration.live ? runClock(duration.ms) : formatDuration(duration.ms) || undefined) : undefined
-  const stepsCount = subagentStepCount(agent)
+  const stepsCount = useMemo(() => subagentStepCount(agent), [agent])
   const tokenTotal = agent.stats?.usage ? agent.stats.usage.inputTokens + agent.stats.usage.outputTokens : undefined
 
   const siblingIndex = siblingIds.indexOf(row.id)

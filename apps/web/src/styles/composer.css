@@ -1647,6 +1647,11 @@ button.prompt-chip {
   color: var(--muted);
   font-weight: 400;
 }
+.prompt-queue-list {
+  max-height: min(24dvh, 216px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
 .prompt-queue ol {
   margin: 0;
   padding: 0;

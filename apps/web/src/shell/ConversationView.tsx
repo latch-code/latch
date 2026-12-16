@@ -41,7 +41,9 @@ import type { FailureStep } from '../conversation/failureAction.ts'
 import type { ShellState } from './useShellLayout.tsx'
 import { SourceHandoffDock, type HandoffRequest } from '../handoffs/SourceHandoff.tsx'
 import { TargetHandoffDock } from '../handoffs/TargetHandoff.tsx'
-import { AgentMentionHistory } from '../agents/AgentMentions.tsx'
+import { BatchCards, BatchProvider, BatchReadError } from '../agents/AgentBatches.tsx'
+import { batchPlacement } from '../agents/agentBatches.ts'
+import { AgentMentionHistory, EarlierMentions } from '../agents/AgentMentions.tsx'
 import { isPersonalChat, topicOwner } from '../agents/chat.ts'
 import { ProjectQuestion } from '../agents/ProjectWork.tsx'
 import { projectQueryAvailable } from '../agents/projectWork.ts'
@@ -377,11 +379,20 @@ export function ConversationView({
   )
   const mentions =
     shell.agentMentions.source && shell.agentMentions.source === topicOwner(current?.summary) ? shell.agentMentions : undefined
-  const placeMentions = (turns: ReadonlyArray<{ key: string; at: number | undefined }>) => {
+  const batches = shell.agentBatches.source === projectOwner ? shell.agentBatches.rows : undefined
+  const placeMentions = (turns: ReadonlyArray<{ key: string; at: number | undefined }>, groupedIds?: ReadonlySet<string>) => {
     if (!mentions?.rows.length) return undefined
     const grouped = placeByTime(
       turns,
-      mentions.rows.map(item => ({ at: item.createdAt, item })),
+      mentions.rows
+        .filter(
+          item =>
+            !groupedIds?.has(item.id)
+            || item.sourceSessionId !== current?.summary.id
+            || item.sourceAgentId !== projectOwner
+            || item.initiator !== 'agent',
+        )
+        .map(item => ({ at: item.createdAt, item })),
     )
     return new Map(
       [...grouped].map(([key, rows]) => [
@@ -396,70 +407,68 @@ export function ConversationView({
       ]),
     )
   }
-  const placeReturned = (turns: ReadonlyArray<{ key: string; at: number | undefined }>) => {
+  const renderResult = (item: (typeof returned)[number]) => {
+    const target = snapshot.tasks.find(task => task.id === item.targetSessionId)
+    const targetId = item.targetSessionId
+    return (
+      <ReturnedResult
+        key={item.id}
+        handoff={item}
+        targetTitle={target ? target.title || SHELL_COPY.untitled : undefined}
+        {...(target ? { onOpenTarget: () => choose(target.id) } : {})}
+        {...(targetId && catalog?.features?.filePreview
+          ? {
+              onOpenFile: (file: { root: string; path: string }) =>
+                shell.openFile({ sessionId: targetId, reference: file.path, rootId: file.root }),
+            }
+          : {})}
+        {...(target
+          ? {
+              onOpenMessage: (messageId: string) => {
+                shell.selectSearchHit({
+                  sessionId: target.id,
+                  messageId,
+                  title: target.title,
+                  snippet: '',
+                  match: { start: 0, end: 0 },
+                  updatedAt: target.updatedAt,
+                  archived: target.archived === true,
+                })
+              },
+            }
+          : {})}
+        {...(target
+        && catalog?.features?.gitDelivery === true
+        && access.scopes.has('run')
+        && !sessionReadOnly(target)
+        && target.mode !== 'chat'
+          ? {
+              delivery: {
+                canReadFiles: readsProjectFiles(snapshot.device.dataScope),
+                offline: connection === 'reconnecting' || connection === 'offline',
+                status: target.status,
+              },
+            }
+          : {})}
+        {...(access.scopes.has('run')
+          ? {
+              onQuote: (text: string) => {
+                submission.setDraft(previous => quotedSummary(previous, text))
+                requestAnimationFrame(() => composerRef.current?.focus())
+              },
+            }
+          : {})}
+      />
+    )
+  }
+  const placeReturned = (turns: ReadonlyArray<{ key: string; at: number | undefined }>, groupedIds?: ReadonlySet<string>) => {
     const placed = placeByTime(
       turns,
-      returned.map(item => ({ at: item.result?.at ?? item.updatedAt, item })),
+      returned
+        .filter(item => !groupedIds?.has(item.id) || item.contentRemoved || item.deliveryDraft)
+        .map(item => ({ at: item.result?.at ?? item.updatedAt, item })),
     )
-    return new Map(
-      [...placed].map(([key, items]) => [
-        key,
-        items.map(({ item }) => {
-          const target = snapshot.tasks.find(task => task.id === item.targetSessionId)
-          const targetId = item.targetSessionId
-          return (
-            <ReturnedResult
-              key={item.id}
-              handoff={item}
-              targetTitle={target ? target.title || SHELL_COPY.untitled : undefined}
-              {...(target ? { onOpenTarget: () => choose(target.id) } : {})}
-              {...(targetId && catalog?.features?.filePreview
-                ? {
-                    onOpenFile: (file: { root: string; path: string }) =>
-                      shell.openFile({ sessionId: targetId, reference: file.path, rootId: file.root }),
-                  }
-                : {})}
-              {...(target
-                ? {
-                    onOpenMessage: (messageId: string) => {
-                      shell.selectSearchHit({
-                        sessionId: target.id,
-                        messageId,
-                        title: target.title,
-                        snippet: '',
-                        match: { start: 0, end: 0 },
-                        updatedAt: target.updatedAt,
-                        archived: target.archived === true,
-                      })
-                    },
-                  }
-                : {})}
-              {...(target
-              && catalog?.features?.gitDelivery === true
-              && access.scopes.has('run')
-              && !sessionReadOnly(target)
-              && target.mode !== 'chat'
-                ? {
-                    delivery: {
-                      canReadFiles: readsProjectFiles(snapshot.device.dataScope),
-                      offline: connection === 'reconnecting' || connection === 'offline',
-                      status: target.status,
-                    },
-                  }
-                : {})}
-              {...(access.scopes.has('run')
-                ? {
-                    onQuote: (text: string) => {
-                      submission.setDraft(previous => quotedSummary(previous, text))
-                      requestAnimationFrame(() => composerRef.current?.focus())
-                    },
-                  }
-                : {})}
-            />
-          )
-        }),
-      ]),
-    )
+    return new Map([...placed].map(([key, items]) => [key, items.map(({ item }) => renderResult(item))]))
   }
   const transcriptPlaced = useMemo(() => {
     if (
@@ -470,20 +479,38 @@ export function ConversationView({
       && !sourceReplies.cards
       && !placeOwnTeams
       && !mentions?.rows.length
+      && !batches?.length
     )
       return undefined
-    return (turns: ReadonlyArray<{ key: string; at: number | undefined }>) =>
+    return (turns: ReadonlyArray<{ key: string; at: number | undefined }>) => {
+      const grouped = batches?.length ? batchPlacement(batches, current?.summary.id, turns) : undefined
+      const cards = grouped && new Map([...grouped.byTurn].map(([key, rows]) => [key, <BatchCards batches={rows} />]))
       // After a turn, what it proposed comes first (想定时), then the results of what was
       // set up since, which can only come later.
-      joinPlaced(
+      return joinPlaced(
         joinPlaced(
-          joinPlaced(joinPlaced(returned.length ? placeReturned(turns) : undefined, placeProposals?.(turns)), placeBoard?.(turns)),
+          joinPlaced(
+            joinPlaced(returned.length ? placeReturned(turns, grouped?.handoffs) : undefined, placeProposals?.(turns)),
+            placeBoard?.(turns),
+          ),
           // A team started from a turn's proposal stands where that proposal stood.
           placeOwnTeams?.(turns),
         ),
-        joinPlaced(joinPlaced(placeResults?.(turns), placeMentions(turns)), sourceReplies.cards),
+        joinPlaced(cards, joinPlaced(joinPlaced(placeResults?.(turns), placeMentions(turns, grouped?.mentions)), sourceReplies.cards)),
       )
-  }, [returned, placeProposals, placeBoard, placeOwnTeams, placeResults, mentions, sourceReplies.cards])
+    }
+  }, [
+    batches,
+    current?.summary.id,
+    projectOwner,
+    returned,
+    placeProposals,
+    placeBoard,
+    placeOwnTeams,
+    placeResults,
+    mentions,
+    sourceReplies.cards,
+  ])
   const forkChoice = () => ({
     harnessId: current?.summary.harnessId,
     workspaceId: projectFor(catalog, current?.summary),
@@ -719,6 +746,7 @@ export function ConversationView({
                           <TeamPageContext.Provider value={teamPage}>
                             <RoundPageContext.Provider value={roundPage}>
                               {olderHeld && <OlderHistoryRow detail={current} />}
+                              {mentions && <EarlierMentions mentions={mentions} />}
                               {!olderHeld && current.summary.worktree?.unfiltered !== undefined && (
                                 <div className="session-start-note" role="note">
                                   <Hint label={COPY.unfiltered(current.summary.worktree.unfiltered)}>{COPY.unfilteredHint}</Hint>
@@ -746,50 +774,53 @@ export function ConversationView({
                               )}
                               <ReplyQuoteSource.Provider value={replyQuoteSource!}>
                                 <SentCatalogue.Provider value={sentCatalogue}>
-                                  <Transcript
-                                    detail={current}
-                                    refreshingHistory={historyRefresh !== undefined}
-                                    projectSessionContext={projectContext}
-                                    live={shell.liveDetail}
-                                    observeStream={showTranscript && frozenAt === undefined}
-                                    projection={projection}
-                                    wrapSourceTurn={sourceReplies.wrapTurn}
-                                    replyViewport={reading.containerRef}
-                                    getReadingMessageId={reading.getReadingMessageId}
-                                    onSource={choose}
-                                    failureSteps={failureSteps}
-                                    checkUnknown={access.scopes.has('run')}
-                                    onFailureStep={handleFailureStep}
-                                    onCopyError={handleCopyError}
-                                    {...(canEditFrom ? { onEditFrom: handleEditFrom } : {})}
-                                    onFork={canFork ? handleFork : undefined}
-                                    approvals={approvals}
-                                    harnessName={harnessName}
-                                    startingModel={startingModel}
-                                    {...(speaker ? { speaker } : {})}
-                                    login={transcriptLogin}
-                                    harness={topHarness}
-                                    demo={demo}
-                                    active={active}
-                                    changes={transcriptChanges}
-                                    {...(current.summary.personal ? {} : { onStopSubagent: shell.stopSubagent })}
-                                    onReveal={reading.reveal}
-                                    onInspectSubagent={shell.inspectSubagent}
-                                    contextToolMessageId={shell.contextToolMessageId}
-                                    findOpen={findOpen}
-                                    revealMessageId={shell.revealMessageId}
-                                    {...(handing ? { onHandoff: handOff } : {})}
-                                    {...(stableOwnTeams ? { teams: stableOwnTeams } : {})}
-                                    {...(transcriptPlaced ? { placed: transcriptPlaced } : {})}
-                                    {...(frozenAt !== undefined ? { frozenAt } : {})}
-                                    cancelling={cancelState === 'cancelling'}
-                                    coarse={coarse}
-                                    providerName={providerName}
-                                    {...(fallbackStart !== undefined ? { fallbackStart } : {})}
-                                    {...(retry ? { retry } : {})}
-                                  />
+                                  <BatchProvider shell={shell} returned={returned} renderResult={renderResult}>
+                                    <Transcript
+                                      detail={current}
+                                      refreshingHistory={historyRefresh !== undefined}
+                                      projectSessionContext={projectContext}
+                                      live={shell.liveDetail}
+                                      observeStream={showTranscript && frozenAt === undefined}
+                                      projection={projection}
+                                      wrapSourceTurn={sourceReplies.wrapTurn}
+                                      replyViewport={reading.containerRef}
+                                      getReadingMessageId={reading.getReadingMessageId}
+                                      onSource={choose}
+                                      failureSteps={failureSteps}
+                                      checkUnknown={access.scopes.has('run')}
+                                      onFailureStep={handleFailureStep}
+                                      onCopyError={handleCopyError}
+                                      {...(canEditFrom ? { onEditFrom: handleEditFrom } : {})}
+                                      onFork={canFork ? handleFork : undefined}
+                                      approvals={approvals}
+                                      harnessName={harnessName}
+                                      startingModel={startingModel}
+                                      {...(speaker ? { speaker } : {})}
+                                      login={transcriptLogin}
+                                      harness={topHarness}
+                                      demo={demo}
+                                      active={active}
+                                      changes={transcriptChanges}
+                                      {...(current.summary.personal ? {} : { onStopSubagent: shell.stopSubagent })}
+                                      onReveal={reading.reveal}
+                                      onInspectSubagent={shell.inspectSubagent}
+                                      contextToolMessageId={shell.contextToolMessageId}
+                                      findOpen={findOpen}
+                                      revealMessageId={shell.revealMessageId}
+                                      {...(handing ? { onHandoff: handOff } : {})}
+                                      {...(stableOwnTeams ? { teams: stableOwnTeams } : {})}
+                                      {...(transcriptPlaced ? { placed: transcriptPlaced } : {})}
+                                      {...(frozenAt !== undefined ? { frozenAt } : {})}
+                                      cancelling={cancelState === 'cancelling'}
+                                      coarse={coarse}
+                                      providerName={providerName}
+                                      {...(fallbackStart !== undefined ? { fallbackStart } : {})}
+                                      {...(retry ? { retry } : {})}
+                                    />
+                                  </BatchProvider>
                                 </SentCatalogue.Provider>
                               </ReplyQuoteSource.Provider>
+                              {projectOwner && shell.agentBatches.source === projectOwner && <BatchReadError shell={shell} />}
                               {mentions?.readError && (
                                 <AgentMentionHistory mentions={mentions} items={[]} snapshot={snapshot} open={shell.openMentionTarget} />
                               )}

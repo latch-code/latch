@@ -61,6 +61,52 @@ const tray = (items: PromptQueueItem[], canSend: boolean, options: Partial<Compo
     }),
   )
 describe('queued follow-up presentation', () => {
+  it('mounts long queues in batches and follows the Host order across removals and moves', () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    const queue = Array.from({ length: 61 }, (_, i) => ({ ...item, id: 'item-' + i, text: 'Message ' + i }))
+    const render = (items: PromptQueueItem[]) =>
+      act(() =>
+        root.render(
+          createElement(QueueDrawer, {
+            sessionId: 'task',
+            items,
+            canSend: false,
+            canRemove: false,
+            running: true,
+            queueControl: true,
+            editing: false,
+            onEdit: undefined,
+            onRemovedUnknown: noop,
+            onChanged: async () => {},
+          }),
+        ),
+      )
+    const visible = () => [...host.querySelectorAll('li:not([aria-hidden]) .prompt-queue-text')].map(node => node.textContent)
+    try {
+      render(queue)
+      expect(host.querySelector('.prompt-queue-title')?.textContent).toBe('接下来 · 61')
+      expect(visible()).toEqual(queue.slice(0, 24).map(entry => entry.text))
+      const list = host.querySelector<HTMLElement>('.prompt-queue-list')!
+      Object.defineProperties(list, { scrollHeight: { value: 800 }, clientHeight: { value: 200 }, scrollTop: { value: 550 } })
+      act(() => {
+        list.dispatchEvent(new Event('scroll'))
+      })
+      expect(visible()).toHaveLength(48)
+      act(() => list.querySelector('button')!.click())
+      expect(visible()).toEqual(queue.map(entry => entry.text))
+      const next = [queue.at(-1)!, ...queue.slice(1, -1)]
+      render(next)
+      expect(visible()).toEqual(next.map(entry => entry.text))
+    } finally {
+      act(() => root.unmount())
+      host.remove()
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('gives each row one menu with its order, 编辑 and 移除, and none when the row allows nothing', () => {
     const two = [item, { ...item, id: 'other', text: 'Second' }]
     const html = tray(two, true)

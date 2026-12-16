@@ -34,7 +34,7 @@ struct TurnView: View, Equatable {
     var fileScope = PhoneFileScope()
     /** The prompt is a team's results the Host sent: drawn as their card, not as the person's words. */
     var teamCard: PhoneTeamReturn.Card? = nil
-    /** Agent's structured checklist (`TaskDetail.plan`) shown on the active/latest turn. */
+    /** This turn’s saved checklist, falling back to the session plan only on the latest turn. */
     var plan: [PhonePlanEntry] = []
     /** The run's own line says how it ended, so the footer does not say it twice. */
     let endSaid: Bool
@@ -99,7 +99,7 @@ struct TurnView: View, Equatable {
             if !plan.isEmpty {
                 let liveStep = running ? turn.replies.last(where: { $0["role"].string == "tool" && $0["state"].string == "running" })
                     .map { let label = PhoneConversation.toolLabel($0); return [label.verb, label.object].compactMap { $0 }.joined(separator: " ") } : nil
-                PlanCardView(plan: plan, active: running && !frozen, activity: liveStep)
+                PlanCardView(plan: plan, active: running && !frozen, activity: liveStep, defaultOpen: latest || running)
             }
             if folds {
                 Button {
@@ -671,11 +671,13 @@ struct PlanCardView: View {
     let plan: [PhonePlanEntry]
     var active: Bool = false
     var activity: String? = nil
+    var defaultOpen = true
+    @State private var visibleSteps = 8
     @State private var userChoice: Bool?
     @Environment(\.scrollStabilizer) private var scrollStabilizer
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var open: Bool { userChoice ?? true }
+    private var open: Bool { userChoice ?? defaultOpen }
 
     var body: some View {
         let progress = PhoneConversation.planProgress(plan)
@@ -710,7 +712,7 @@ struct PlanCardView: View {
             if open {
                 Rectangle().fill(PhoneTheme.line).frame(height: 0.5)
                 VStack(alignment: .leading, spacing: 8) {
-                    ForEach(plan) { entry in
+                    ForEach(plan.prefix(visibleSteps)) { entry in
                         HStack(alignment: .top, spacing: 8) {
                             stepIcon(entry.status)
                                 .frame(width: 16, height: 18)
@@ -726,8 +728,9 @@ struct PlanCardView: View {
                                         .font(PhoneTheme.caption)
                                         .foregroundStyle(PhoneTheme.muted)
                                 }
-                                if entry.status == .inProgress, active, let activity, !activity.isEmpty {
-                                    Text(PhoneConversation.visible(activity))
+                                if active, entry.id == progress.current?.id {
+                                    // Keep the line in place as consecutive tool calls start and finish.
+                                    Text(PhoneConversation.visible(activity ?? "进行中"))
                                         .font(.system(.caption, design: .monospaced))
                                         .foregroundStyle(PhoneTheme.accent)
                                         .lineLimit(1).truncationMode(.tail)
@@ -737,7 +740,20 @@ struct PlanCardView: View {
                         }
                         // One element per step: its words, then its state, which the icon and strikethrough only show.
                         .accessibilityElement(children: .combine)
-                        .accessibilityValue(Self.statusWords(entry.status))
+                        .accessibilityValue(!active && entry.status == .inProgress ? "未完成" : Self.statusWords(entry.status))
+                    }
+                    if plan.count > visibleSteps {
+                        if active, let current = progress.current, !plan.prefix(visibleSteps).contains(where: { $0.id == current.id }) {
+                            Text("当前 · \(PhoneConversation.visible(current.content))")
+                                .font(PhoneTheme.caption).foregroundStyle(PhoneTheme.ink).lineLimit(2)
+                        }
+                        Button {
+                            scrollStabilizer?.noteDisclosure(expanding: true)
+                            visibleSteps += 32
+                        } label: {
+                            Label("显示更多步骤（还有 \(plan.count - visibleSteps) 项）", systemImage: "chevron.down")
+                                .font(PhoneTheme.caption.weight(.medium)).frame(minHeight: 44)
+                        }.buttonStyle(.plain).foregroundStyle(PhoneTheme.muted)
                     }
                 }
                 .padding(12)

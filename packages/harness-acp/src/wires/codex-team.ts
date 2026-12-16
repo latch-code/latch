@@ -22,7 +22,7 @@ const collaboration = z.object({
   tool: z.literal('spawnAgent'),
   status: z.enum(['inProgress', 'completed', 'failed', 'interrupted']),
   senderThreadId: nativeId,
-  receiverThreadIds: z.array(nativeId).max(64),
+  receiverThreadIds: z.array(nativeId),
   prompt: z
     .string()
     .max(64 * 1024)
@@ -95,7 +95,6 @@ interface Member {
   role?: string
   childTurnId?: string
   terminal?: TeamWorkState
-  active?: true
   restored?: true
   result?: string
   failure?: string
@@ -105,6 +104,7 @@ interface Member {
 /** A new wire follows only proved descendants of the thread it was opened for. */
 export class CodexTeam {
   private readonly members = new Map<string, Member>()
+  private readonly running = new Set<string>()
 
   constructor(
     readonly rootId: string,
@@ -120,27 +120,29 @@ export class CodexTeam {
   }
 
   hasActiveMember(id?: string): boolean {
-    const active = (member?: Member) => {
-      if (!member?.active) return false
-      // A child can keep working after its direct Team ancestor has ended.
-      for (let ancestor: Member | undefined = member; ancestor; ancestor = this.members.get(ancestor.parentId)) {
-        if (ancestor.parentId === this.rootId) return ancestor.parentTurnId !== undefined || ancestor.restored === true
-      }
+    if (id === undefined) {
+      for (const child of this.running) if (this.hasActiveMember(child)) return true
       return false
     }
-    return id === undefined ? [...this.members.values()].some(active) : active(this.members.get(id))
+    if (!this.running.has(id)) return false
+    // A child can keep working after its direct Team ancestor has ended.
+    for (let ancestor = this.members.get(id); ancestor; ancestor = this.members.get(ancestor.parentId)) {
+      if (ancestor.parentId === this.rootId) return ancestor.parentTurnId !== undefined || ancestor.restored === true
+    }
+    return false
   }
 
-  activeMembers(): Array<{ threadId: string; turnId: string }> {
-    return [...this.members].flatMap(([threadId, member]) =>
-      this.hasActiveMember(threadId) && member.childTurnId ? [{ threadId, turnId: member.childTurnId }] : [],
-    )
+  *activeMembers(): Iterable<{ threadId: string; turnId: string }> {
+    for (const threadId of this.running) {
+      const turnId = this.members.get(threadId)?.childTurnId
+      if (turnId && this.hasActiveMember(threadId)) yield { threadId, turnId }
+    }
   }
 
   spawnTargets(item: CodexTeamItem): string[] {
     if (item.type === 'subAgentActivity') return item.kind === 'started' ? [item.agentThreadId] : []
     if (item.tool !== 'spawnAgent' || item.senderThreadId !== this.rootId || item.status !== 'completed') return []
-    return item.receiverThreadIds.filter(id => item.agentsStates[id]?.status !== 'notFound')
+    return [...new Set(item.receiverThreadIds.filter(id => item.agentsStates[id]?.status !== 'notFound'))]
   }
 
   acceptsTurn(id: string, turnId: unknown): boolean {
@@ -187,11 +189,10 @@ export class CodexTeam {
     // Only a new observed child turn, rather than a late tool or snapshot, can reopen a member.
     if (member.childTurnId) {
       member.previousTurns ??= new Set()
-      if (member.previousTurns.size < 64) member.previousTurns.add(member.childTurnId)
-      else return
+      member.previousTurns.add(member.childTurnId)
     }
     member.childTurnId = turnId
-    member.active = true
+    this.running.add(id)
     delete member.terminal
     delete member.result
     delete member.failure
@@ -210,7 +211,7 @@ export class CodexTeam {
     if (!state) return
     member.childTurnId = turnId
     member.terminal = state
-    delete member.active
+    this.running.delete(id)
     if (status === 'failed' && failure) member.failure = failure
     this.publish(id, {
       ...(member.title ? { title: member.title } : {}),
@@ -240,7 +241,7 @@ export class CodexTeam {
         ...(member.title ? { title: member.title } : {}),
         ...(member.result ? { result: member.result } : {}),
         ...(member.failure ? { failure: member.failure } : {}),
-        ...(member.terminal ? { state: member.terminal } : member.active ? { state: { state: 'running' } } : {}),
+        ...(member.terminal ? { state: member.terminal } : this.running.has(thread.id) ? { state: { state: 'running' } } : {}),
       })
     return true
   }
@@ -269,7 +270,6 @@ export class CodexTeam {
     if (id === this.rootId || id === parentId || (parentId !== this.rootId && !this.members.has(parentId))) return
     const known = this.members.get(id)
     if (known) return known.parentId === parentId ? known : undefined
-    if (this.members.size >= 256) return
     const member = { parentId }
     this.members.set(id, member)
     return member

@@ -1,5 +1,5 @@
 import { Fragment, memo, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
-import { TranscriptHydrationContext, type TranscriptHydration } from './transcriptHydration.ts'
+import { DEFER_WORK_STEPS, messageContainsId, TranscriptHydrationContext, type TranscriptHydration } from './transcriptHydration.ts'
 import { WINDOW_FROM_TURNS, turnHeights, turnIndexOf } from './transcriptWindow.ts'
 import { TurnSlotContext, useTranscriptWindow } from '../hooks/useTranscriptWindow.ts'
 import { Eraser, RotateCcw } from 'lucide-react'
@@ -181,20 +181,9 @@ function QuestionRow({ message, context }: { message: Message; context: RowConte
   return <ToolRow message={message} context={context} />
 }
 
-/**
- * Large closed process disclosures defer mounting their inner rows until opened, searched (`FindBar`), or targeted by
- * `reveal`, eliminating hundreds of hidden DOM nodes and tool-card parses on heavy multi-step turns while keeping small
- * disclosures mounted for instant find and context-panel inspection.
- */
-const DEFER_WORK_STEPS = 24
 const DEFER_REST_STEPS = 16
 
 type Disclosure = 'unopened' | 'open' | 'closed'
-
-function messageContainsId(message: Pick<Message, 'id' | 'subagent'>, id: string): boolean {
-  if (message.id === id) return true
-  return message.subagent?.steps.some(step => messageContainsId(step, id)) === true
-}
 
 function containsStep(rows: readonly WorkStep[], id: string | undefined): boolean {
   return id !== undefined && rows.some(item => messageContainsId(item.message, id))

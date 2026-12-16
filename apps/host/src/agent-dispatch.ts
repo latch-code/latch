@@ -20,9 +20,27 @@ export function initialSelection(tasks: DispatchTask[]): DispatchSelection {
 /** Only explicitly editable fields can differ. Never take project, target session or task identity from the answer. */
 export function checkSelection(plan: DispatchReview, choice: DispatchSelection) {
   if (choice.tasks.length !== plan.tasks.length || (choice.remember && !plan.canRemember)) throw invalid()
+  const excluded = new Set(choice.excluded)
+  const ids = new Set([...plan.tasks, ...(plan.consultations ?? [])].map(task => task.id))
+  if (excluded.size !== (choice.excluded?.length ?? 0) || excluded.size >= ids.size || [...excluded].some(id => !ids.has(id)))
+    throw invalid()
+  const selectedPeers = plan.consultations?.filter(peer => !excluded.has(peer.id)).map(peer => peer.id)
+  if (JSON.stringify(selectedPeers) !== JSON.stringify(choice.consulted)) throw invalid()
+  if (choice.allowAdditions && (choice.remember || !plan.allowAdditions || !plan.tasks.some(task => !excluded.has(task.id))))
+    throw invalid()
   for (const [index, task] of plan.tasks.entries()) {
     const value = choice.tasks[index]!
     if (value.id !== task.id || value.roles.length !== task.roles.length) throw invalid()
+    if (!excluded.has(task.id)) {
+      if (task.after?.some(id => excluded.has(id))) throw invalid()
+      if (
+        choice.allowAdditions
+        && (!value.worktree
+          || value.returnScope !== task.returnScope
+          || canonicalJson(value.roles[0]?.profile) !== canonicalJson(task.roles[0]?.profile))
+      )
+        throw invalid()
+    }
     if (value.worktree && !task.worktreeSupported) throw invalid()
     if (task.returnScope === 'summary' && value.returnScope === 'summary-and-evidence') throw invalid()
     if ((task.team || task.continuation) && value.worktree !== task.worktree) throw invalid()

@@ -956,6 +956,9 @@
 .subagent-conversation > * {
   min-width: 0;
 }
+.subagent-earlier {
+  place-self: start;
+}
 .subagent-delegation,
 .subagent-reply {
   display: flex;

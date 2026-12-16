@@ -108,6 +108,27 @@ describe('queued follow-ups', () => {
         await enqueue(second)
         await expect.poll(() => tray.locator('.prompt-queue-title').textContent()).toBe('接下来 · 2')
         await expect.poll(async () => (await owner.json<TaskDetail>(path)).queue?.length).toBe(2)
+        if (width === 390) {
+          // The queue can grow past the mounted batch while this phone is reading the conversation.
+          const extra: string[] = []
+          for (let index = 3; index <= 27; index++) {
+            const { queued } = await owner.json<{ queued: { id: string } }>(path + '/prompt', {
+              method: 'POST',
+              body: { prompt: `后续消息 ${index}`, queue: true, requestId: randomUUID() },
+            })
+            extra.push(queued.id)
+          }
+          await expect.poll(() => tray.locator('.prompt-queue-title').textContent()).toBe('接下来 · 27')
+          const list = tray.locator('.prompt-queue-list')
+          await expect.poll(() => list.evaluate(el => el.scrollHeight > el.clientHeight)).toBe(true)
+          await list.evaluate(el => el.scrollTo(0, el.scrollHeight))
+          const last = tray.locator('.prompt-queue-text', { hasText: '后续消息 27' })
+          await last.scrollIntoViewIfNeeded()
+          await expect.poll(() => input.isVisible()).toBe(true)
+          await page.screenshot({ path: 'test-results/queue-long-phone.png', fullPage: true })
+          for (const id of extra) await owner.json(path + '/queue/' + id, { method: 'DELETE' })
+          await expect.poll(() => tray.getByRole('listitem').count()).toBe(2)
+        }
         // Leave the send button's hover preview before returning to the draft and editing a queue row.
         await page.mouse.move(0, 0)
         await input.fill(`仍在输入的草稿 ${width}`)

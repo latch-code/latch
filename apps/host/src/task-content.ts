@@ -7,6 +7,14 @@ import type { ConversationText } from '@latch-code/sdk'
 // long transcript just to conclude that a bounded native response cannot carry it.
 export function taskTextExceeds(detail: TaskDetail, limit: number): boolean {
   let size = detail.liveText.length + (detail.liveReasoning?.length ?? 0)
+  for (const item of detail.queue ?? []) {
+    size += item.text.length
+    if (size > limit) return true
+  }
+  for (const step of detail.plan ?? []) {
+    size += step.content.length + (step.note?.length ?? 0)
+    if (size > limit) return true
+  }
   for (const message of detail.messages) {
     size +=
       message.text.length + (message.reasoning?.length ?? 0) + (message.tool?.input?.length ?? 0) + (message.tool?.output?.length ?? 0)

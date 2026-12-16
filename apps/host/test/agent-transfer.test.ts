@@ -432,6 +432,12 @@ test('the phone app may export by its scope but never imports: the route refuses
         importAgent: async () => (calls.push('import'), { value: {}, audited: true }),
         list: () => [],
       } as never,
+      batches: () => {
+        throw new Error('unexpected batch')
+      },
+      cancelBatchTask: () => {
+        throw new Error('unexpected cancellation')
+      },
       mentions: () => {
         throw new Error('unexpected mention')
       },

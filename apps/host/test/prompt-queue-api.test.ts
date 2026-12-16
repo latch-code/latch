@@ -193,6 +193,38 @@ describe('queue HTTP boundaries', () => {
     expect(delivered).toEqual([body.prompt])
     expect((await detail()).queue ?? []).toEqual([])
   })
+  it('queues a sixth message after a declined immediate injection, replays it once and reorders all items', async () => {
+    const steer = vi.fn(async () => 'prompt-required' as const)
+    const { phone, owner, path, detail, calls, release } = await fixture(undefined, undefined, steer)
+    const prompts = Array.from({ length: 6 }, (_, i) => String(i) + '任务'.repeat(4000))
+    for (const prompt of prompts.slice(0, 5)) {
+      await phone.json(path + '/prompt', { method: 'POST', body: { queue: true, prompt, requestId: randomUUID() } })
+    }
+    const body = { steer: true, prompt: prompts[5], requestId: randomUUID() }
+    const follow = () => phone.json<{ queued: { id: string } }>(path + '/prompt', { method: 'POST', body })
+    const receipt = await follow()
+    expect(await follow()).toEqual(receipt)
+    expect(steer).toHaveBeenCalledTimes(1)
+    const baseOrder = (await detail()).queue!.map(item => item.id)
+    expect(baseOrder).toHaveLength(6)
+    expect(baseOrder[5]).toBe(receipt.queued.id)
+    const reader = { 'x-latch-body': 'reader-v1' }
+    const legacy = await phone.json<TaskDetail>(path, { headers: reader })
+    expect(legacy.queue!.map(item => item.text)).toEqual(prompts)
+    const preview = await phone.json<TaskDetail>(path, { headers: { ...reader, 'x-latch-queue': 'preview-v1' } })
+    expect(preview.queue!.map(item => item.id)).toEqual(baseOrder)
+    expect(preview.queue!.every(item => item.textClipped && item.text.length < 300)).toBe(true)
+    const row = path + '/queue/' + receipt.queued.id
+    expect(await phone.json(row)).toMatchObject({ text: prompts[5], contentRevision: 0 })
+    await phone.json(row, { method: 'PATCH', body: { text: 'Edited sixth', contentRevision: 0 } })
+    expect((await phone.request(row, { method: 'PATCH', body: { text: preview.queue![5]!.text, contentRevision: 0 } })).status).toBe(409)
+    const order = baseOrder.toReversed()
+    expect(await phone.json(path + '/queue', { method: 'PUT', body: { baseOrder, order, baseRevision: 0 } })).toEqual({ ordered: true })
+    expect((await detail()).queue!.map(item => item.id)).toEqual(order)
+    release.shift()!()
+    await expect.poll(() => calls[1]).toBe('Edited sixth')
+    await owner.json(path + '/cancel', { method: 'POST', body: { requestId: randomUUID() } })
+  })
   it('applies only the order a run device saw, audits once, and dispatches that order on the next completion', async () => {
     const { host, owner, phone, calls, release, path, detail } = await fixture()
     const ids: string[] = []

@@ -12,12 +12,13 @@ import { Badge, Button, ChevronRightGlyph, Drawer, EditGlyph, Icon, InlineNotice
 import { api, ApiError, inlineError, MessageError } from '../core/api.ts'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { cardTakesKeys, useArmed } from './useArmed.ts'
-import { defineCopy, listText } from '../core/i18n.ts'
+import { defineCopy, formatNumber, listText, plural } from '../core/i18n.ts'
 import {
   canConfirmDispatch,
   dispatchAnswer,
   DispatchReviewFields,
   initialDispatchSelection,
+  isDispatchPlan,
   matchesDispatch,
 } from './DispatchReviewFields.tsx'
 
@@ -39,6 +40,8 @@ const COPY = defineCopy(
     previous: '上一题',
     retry: '重试这次回答',
     dispatch: '确认派发',
+    plan: '确认本次分工',
+    confirmPlan: (count: number, additions: boolean) => `确认 ${formatNumber(count)} 项${additions ? '并允许追加' : ''}`,
     continuation: '继续原代码会话',
     confirmContinuation: '确认继续',
     cancelContinuation: '取消追问',
@@ -70,6 +73,9 @@ const COPY = defineCopy(
     previous: 'Previous question',
     retry: 'Retry this answer',
     dispatch: 'Confirm dispatch',
+    plan: 'Review assignments',
+    confirmPlan: (count: number, additions: boolean) =>
+      additions ? `Confirm ${formatNumber(count)} and allow more` : plural(count, { one: 'Confirm {n} item', other: 'Confirm {n} items' }),
     continuation: 'Continue the original code session',
     confirmContinuation: 'Continue session',
     cancelContinuation: 'Cancel follow-up',
@@ -477,8 +483,17 @@ export function QuestionDrawer({
     }
   }, [question.dispatch, locked, armed, canAnswer, options, state, pageKeys])
   const last = draft.step === question.questions.length - 1
-  const continuing = question.dispatch?.tasks.every(task => task.continuation)
-  const dispatchTitle = continuing ? COPY.continuation : COPY.dispatch
+  const plan = question.dispatch && isDispatchPlan(question.dispatch)
+  const continuing = !plan && question.dispatch?.tasks[0]?.continuation
+  const dispatchTitle = plan ? COPY.plan : continuing ? COPY.continuation : COPY.dispatch
+  const selectedCount =
+    (draft.dispatch?.tasks.length ?? 0) + (question.dispatch?.consultations?.length ?? 0) - (draft.dispatch?.excluded?.length ?? 0)
+  const confirmLabel =
+    plan || draft.dispatch?.allowAdditions
+      ? COPY.confirmPlan(selectedCount, !!draft.dispatch?.allowAdditions)
+      : continuing
+        ? COPY.confirmContinuation
+        : COPY.dispatch
   const prompt = question.dispatch ? undefined : meaningfulQuestionPrompt(question, current.label)
   const otherSelected = draft.other.includes(current.id)
   const savedOther = otherSelected ? answer.other?.trim() : undefined
@@ -530,7 +545,13 @@ export function QuestionDrawer({
         </div>
       )}
       {question.dispatch && draft.dispatch && (
-        <DispatchReviewFields review={question.dispatch} selection={draft.dispatch} disabled={locked} onChange={state.changeDispatch} />
+        <DispatchReviewFields
+          key={question.id}
+          review={question.dispatch}
+          selection={draft.dispatch}
+          disabled={locked}
+          onChange={state.changeDispatch}
+        />
       )}
       {canAnswer && !question.dispatch && (
         <div
@@ -630,7 +651,7 @@ export function QuestionDrawer({
                 variant="primary"
                 disabled={!armed || locked || !draft.dispatch || !canConfirmDispatch(question.dispatch, draft.dispatch)}
                 onClick={() => state.decideDispatch('confirm')}>
-                {continuing ? COPY.confirmContinuation : COPY.dispatch}
+                {confirmLabel}
               </Button>
             </>
           ) : current.multiple ? (

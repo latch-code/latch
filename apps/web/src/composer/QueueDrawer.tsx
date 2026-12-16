@@ -28,6 +28,7 @@ const COPY = defineCopy(
     deliveryUnknown: '发送结果未确认',
     checkQueue: '未发送 · 请检查排队内容',
     next: (count: number) => `接下来 · ${formatNumber(count)}`,
+    more: (count: number) => `查看更多（还剩 ${formatNumber(count)} 条）`,
     removedUnknown: '排队项已移除；此前的发送结果仍未确认，请核对会话记录。',
     queue: '排队发送',
     notSent: (reason: string) => `未发送：${reason}`,
@@ -51,6 +52,7 @@ const COPY = defineCopy(
     deliveryUnknown: 'Delivery unconfirmed',
     checkQueue: 'Unsent · Review the queue',
     next: (count: number) => `Up next · ${formatNumber(count)}`,
+    more: (count: number) => `Show more (${formatNumber(count)} left)`,
     removedUnknown: 'Removed from the queue. The earlier send is still unconfirmed. Check the conversation.',
     queue: 'Queued messages',
     notSent: (reason: string) => `Unsent · ${reason}`,
@@ -96,6 +98,9 @@ function QueueRow({ open, arrived, children }: { open: boolean; arrived: boolean
   )
 }
 
+// Only the presentation is batched. A move always uses the complete Host order and its original revision.
+const QUEUE_BATCH = 24
+
 /** Retain removed rows only for the shared 140ms disclosure exit; their controls are already inert. */
 function QueueRows({
   items,
@@ -106,36 +111,47 @@ function QueueRows({
   arrive: boolean
   render(item: PromptQueueItem, index: number): ReactNode
 }) {
+  const [limit, setLimit] = useState(QUEUE_BATCH)
   const [previous, setPrevious] = useState(items)
-  const [rows, setRows] = useState(() => items.map(item => ({ item, open: true, arrived: arrive })))
+  const [rows, setRows] = useState(() => items.map((item, index) => ({ item, index, arrived: arrive })))
   if (previous !== items) {
     setPrevious(items)
-    const merged = items.map(item => ({ item, open: true, arrived: rows.find(row => row.item.id === item.id)?.arrived ?? true }))
-    rows.forEach((row, index) => {
-      if (!items.some(item => item.id === row.item.id)) merged.splice(index, 0, { ...row, open: false })
-    })
-    setRows(merged)
+    // Keep exiting rows at their old positions and fill the other slots in the new order in one pass.
+    const live = new Set(items.map(item => item.id))
+    const next = items.map((item, index) => ({ item, index, arrived: true }))
+    let cursor = 0
+    const merged = rows.map(row => (live.has(row.item.id) ? next[cursor++]! : { ...row, index: -1 }))
+    setRows(merged.concat(next.slice(cursor)))
   }
   const leaving = rows
-    .filter(row => !row.open)
+    .filter(row => row.index < 0)
     .map(row => row.item.id)
     .join(',')
   useEffect(() => {
     if (!leaving) return undefined
-    const timer = setTimeout(() => setRows(current => current.filter(row => row.open)), MOTION.panelExit)
+    const timer = setTimeout(() => setRows(current => current.filter(row => row.index >= 0)), MOTION.panelExit)
     return () => clearTimeout(timer)
   }, [leaving])
   return (
-    <ol>
-      {rows.map(row => (
-        <QueueRow key={row.item.id} open={row.open} arrived={row.arrived}>
-          {render(
-            row.item,
-            items.findIndex(item => item.id === row.item.id),
-          )}
-        </QueueRow>
-      ))}
-    </ol>
+    <div
+      className="prompt-queue-list"
+      onScroll={({ currentTarget }) => {
+        const { scrollHeight, scrollTop, clientHeight } = currentTarget
+        if (limit < items.length && scrollTop + 2 * clientHeight >= scrollHeight) setLimit(limit + QUEUE_BATCH)
+      }}>
+      <ol>
+        {rows.slice(0, limit).map(row => (
+          <QueueRow key={row.item.id} open={row.index >= 0} arrived={row.arrived && row.index < QUEUE_BATCH}>
+            {render(row.item, row.index)}
+          </QueueRow>
+        ))}
+      </ol>
+      {items.length > limit && (
+        <Button size="xs" variant="ghost" onClick={() => setLimit(limit + QUEUE_BATCH)}>
+          {COPY.more(items.length - limit)}
+        </Button>
+      )}
+    </div>
   )
 }
 

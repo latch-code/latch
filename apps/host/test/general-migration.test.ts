@@ -174,7 +174,7 @@ test('the kept 通用 takes the skills that were on, and drops the ones that wen
   expect(all.store.general()?.skills).toEqual(['web:search', 'files:read'])
 })
 
-test('64 Agents and a kept 通用 open together, and 通用 is not one of the 64', async () => {
+test('a migrated store with 64 Agents and 通用 can add another Agent and reopen', async () => {
   const agents = Array.from({ length: 64 }, (_value, index) => ({
     id: `agt_00000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
     name: `Agent ${index}`,
@@ -197,12 +197,11 @@ test('64 Agents and a kept 通用 open together, and 通用 is not one of the 64
       { requestId: randomUUID(), name: '第 65 个', description: '', harnessId: 'standard', mode: 'agent', instructions: '', skills: [] },
       actor,
     ),
-  ).rejects.toMatchObject({ code: 'agent-limit' })
-  // A full store still opens, so nobody is locked out of their own records.
+  ).resolves.toMatchObject({ value: { name: '第 65 个' } })
   await store.close()
   stores.splice(stores.indexOf(store), 1)
   const again = await reopen()
-  expect(again.list()).toHaveLength(64)
+  expect(again.list()).toHaveLength(65)
   expect(again.general()).toMatchObject({ id: GENERAL_AGENT_ID })
 })
 

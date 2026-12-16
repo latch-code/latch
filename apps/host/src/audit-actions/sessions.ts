@@ -47,7 +47,7 @@ export const SESSION_ACTIONS = {
     evidence: count,
     summaryHash: hex64,
     by: z.literal('host').optional(),
-    outcome: z.enum(['completed', 'failed', 'cancelled', 'interrupted']).optional(),
+    outcome: z.enum(['completed', 'failed', 'cancelled', 'interrupted', 'unknown']).optional(),
   }),
   /**
    * A returned result handed to the Agent that dispatched it, before it is sent: as a turn of its own nobody pressed

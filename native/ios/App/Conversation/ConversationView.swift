@@ -316,7 +316,10 @@ struct ConversationView: View {
                         Label(crumb.words, systemImage: "arrow.turn.down.right").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).lineLimit(1)
                     }.buttonStyle(.plain).disabled(!crumb.listed).accessibilityHint("返回来源会话")
                 }
-                let returned = model.openHandoffs.isEmpty ? [:] : PhoneHandoffs.place(PhoneHandoffs.results(model.openHandoffs, sessionId: id), turns: turns)
+                let batches = visibleBatches
+                let receipts = PhoneHandoffs.results(model.openHandoffs, sessionId: id)
+                let grouped = Dictionary(receipts.filter { batches.handoffs.contains($0.id) }.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+                let returned = receipts.isEmpty ? [:] : PhoneHandoffs.place(receipts.filter { !batches.handoffs.contains($0.id) }, turns: turns)
                 ForEach(returned[""] ?? []) { ReturnedResultCard(result: $0, sessionId: id) }
                 let proposals = placedProposals(turns)
                 let results = placedResults(turns)
@@ -324,7 +327,7 @@ struct ConversationView: View {
                 ForEach(proposals[""] ?? []) { proposalRow($0) }
                 let teams = model.hasContentWindow && model.privateSnapshot.confirmed ? model.snapshot["teams"].array : []
                 let graphs = hasContent ? model.cachedTeamGraphs(session: id) : [:]
-                let sessionPlan = hasContent ? model.detailDerived().plan : []
+                let sessionPlan = hasContent && PhoneConversation.needsSessionPlan(turns) ? model.detailDerived().plan : []
                 ForEach(graphs[""] ?? []) { teamGraph($0) }
                 if turns.isEmpty && !sessionPlan.isEmpty {
                     PlanCardView(plan: sessionPlan, active: running)
@@ -339,7 +342,7 @@ struct ConversationView: View {
                             delivery: live ? PhoneConversation.delivery(model.detail, turn: turn) : nil, switched: switches[turn.id],
                             mark: mark, engine: engineName, helper: frame?.entry, fileScope: fileScope,
                             teamCard: turn.user.flatMap { PhoneTeamReturn.card($0, teams: teams) },
-                            plan: latest ? sessionPlan : [],
+                            plan: hasContent && !turn.plan.isEmpty ? turn.plan : (latest ? sessionPlan : []),
                             endSaid: latest && runEnd != nil,
                             actions: (model.detailCached && !model.revalidatingDetail) ? .none : PhoneTurnActions.of(turn, latest: latest, running: latest && running, canSend: canSend, canFork: canFork,
                                 reseeds: canSend && reseedNote != nil),
@@ -353,6 +356,9 @@ struct ConversationView: View {
                         if let sources = historySources[turn.id] { ChatHistorySources(session: id, sources: sources) }
                         if let sources = projectSources[turn.id] { ProjectSessionSources(chat: id, sources: sources) }
                         ForEach(graphs[turn.id] ?? []) { teamGraph($0) }
+                        if let frame, let rows = batches.byMessage[turn.id] {
+                            ForEach(rows) { AgentBatchCard(frame: frame, batch: $0, returns: grouped) }
+                        }
                         ForEach(returned[turn.id] ?? []) { ReturnedResultCard(result: $0, sessionId: id) }
                         if let placed = results[turn.id] { resultStack(placed) }
                         ForEach(proposals[turn.id] ?? []) { proposalRow($0) }
@@ -362,7 +368,22 @@ struct ConversationView: View {
                     let rows = side.rows.filter { $0["anchor"]["kind"].string == "session" && $0["anchor"]["messageId"].string == nil }
                     if !rows.isEmpty { CodeSideQuestionTurns(rows: rows, session: id) }
                 }
-                if let frame, PhoneAgentChat.isCurrent(model.snapshot, task: summary) { AgentConsultations(consultation: frame.mentions) }
+                if let frame, PhoneAgentChat.isCurrent(model.snapshot, task: summary) {
+                    // The source can precede the loaded transcript window. Keep it reachable, never guess a turn by time.
+                    if !batches.rows.isEmpty {
+                        let loaded = Set(turns.map(\.id))
+                        ForEach(batches.rows.filter { !loaded.contains($0.message) }) {
+                            AgentBatchCard(frame: frame, batch: $0, returns: grouped)
+                        }
+                    }
+                    if batches.failed {
+                        HStack {
+                            Text("暂时无法读取分工").font(.caption).foregroundStyle(PhoneTheme.muted)
+                            Button("重试") { frame.mentions.batchRevision += 1 }.buttonStyle(PhoneActionStyle(.quiet))
+                        }
+                    }
+                    AgentConsultations(consultation: frame.mentions, grouped: batches.mentions)
+                }
                 if let submission, submission.awaitingEcho { submittingRow(submission) }
                 if running && !sendingTurn {
                     RunStatusLine(person: frame != nil, waitingForReply: liveTurn.map(PhoneConversation.waitingForReply) ?? false,
@@ -615,6 +636,10 @@ struct ConversationView: View {
     /** A team this session started, after the turn its latest round came from. */
     private func teamGraph(_ card: PhoneTeamGraph.Card) -> some View {
         TeamGraphView(card: card, leadName: engine, leadMark: model.engineMark(model.runningEngine(summary)))
+    }
+    private var visibleBatches: AgentBatchPage {
+        guard let frame, hasContent, frame.batches.visible(model, owner: frame.owner, session: id) else { return .init() }
+        return frame.batches
     }
     /** This topic's proposals and the 「记住…」 the Host did not keep, each after its turn; none outside 我的 Agent. */
     private func placedProposals(_ turns: [PhoneTurn]) -> [String: [PhoneProposal]] {

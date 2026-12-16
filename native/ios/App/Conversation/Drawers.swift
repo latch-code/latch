@@ -360,9 +360,17 @@ struct QuestionDrawer: View {
     private var items: [NativeJSON] { question["questions"].array }
     private var mayEditAnswers: Bool { work == nil || model.canRun }
     var body: some View {
+        if question["dispatch"] != .null {
+            DrawerCard {
+                AgentDispatchDrawer(question: question, sessionId: sessionId, work: work).id(question["id"].string)
+            }
+            .preference(key: VisibleQuestionSession.self, value: sessionId)
+        } else { ordinary }
+    }
+    private var ordinary: some View {
         let item = items.indices.contains(page) ? items[page] : .null
         let id = item["id"].string ?? ""
-        DrawerCard {
+        return DrawerCard {
             HStack(spacing: 6) {
                 Image(systemName: "questionmark.bubble").scaledFont(14).foregroundStyle(PhoneTheme.amberIcon)
                 // The agent's words are untrusted: hidden characters (bidi controls among them) are drawn, never obeyed.
@@ -459,8 +467,7 @@ struct QueueChips: View {
     let sessionId: String
     let canSend: Bool
     @ScaledMetric(relativeTo: .caption) private var rowHeight: CGFloat = 48
-    @State private var editing: String?
-    @State private var text = ""
+    @State private var editing: PhoneQueueEdit?
     private var order: [String] { items.compactMap { $0["id"].string } }
     private var control: Bool { model.snapshot["catalog"]["features"]["queueControl"].bool }
     private var canAct: Bool { model.canRun && model.hasContentWindow && model.transportReady }
@@ -477,61 +484,52 @@ struct QueueChips: View {
     private func editable(_ item: NativeJSON) -> Bool { canAct && canSend && item["state"].string != "dropped" && item["delivery"] == .null }
     var body: some View {
         let base = order, revision = items.first?["orderRevision"].integer ?? 0
+        let reorderable = canOrder && base.count == items.count
+        let rows = Array(items.enumerated())
         VStack(alignment: .leading, spacing: 0) {
             Text(heading).font(PhoneTheme.caption.weight(.medium)).foregroundStyle(PhoneTheme.muted)
                 .padding(.horizontal, 12).padding(.top, 8)
             List {
-                ForEach(items, id: \.id) { item in
-                    if let id = item["id"].string {
-                        row(item, id: id, base: base, revision: revision)
-                            .frame(minHeight: rowHeight)
-                            .listRowInsets(EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 8))
-                            .listRowBackground(Color.clear)
-                            .moveDisabled(!canOrder || writing)
-                    }
+                ForEach(rows, id: \.element.id) { index, item in
+                    row(item, id: item.id, index: index, base: base, revision: revision, reorderable: reorderable)
+                        .frame(minHeight: rowHeight)
+                        .listRowInsets(EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 8))
+                        .listRowBackground(Color.clear)
+                        .moveDisabled(!reorderable || writing)
                 }.onMove { source, destination in
+                    guard reorderable else { return }
                     var next = base
                     next.move(fromOffsets: source, toOffset: destination)
                     move(base: base, next: next, revision: revision)
                 }
             }
-            .id(base)
-            .id(revision)
+            // Keep the scrolled row in view when an enqueue or a reorder changes the Host revision.
+            .id(sessionId)
             .listStyle(.plain).scrollContentBackground(.hidden)
-            .environment(\.editMode, .constant(canOrder ? .active : .inactive))
+            .environment(\.editMode, .constant(reorderable ? .active : .inactive))
             .environment(\.defaultMinListRowHeight, 0)
             .frame(height: rowHeight * CGFloat(min(items.count, 3)))
         }
         .background(PhoneTheme.bubble, in: RoundedRectangle(cornerRadius: 14)).padding(.horizontal, 12)
-        .sheet(isPresented: Binding(get: { editing != nil }, set: { if !$0 { editing = nil } })) {
-            NavigationStack {
-                VStack(alignment: .leading, spacing: 8) {
-                    LocalTextEditor(text: $text, placeholder: "编辑待发送内容", maximumLines: nil)
-                    if let issue = PhoneConversation.promptLengthIssue(text) { Text(issue).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber) }
-                }.padding().navigationTitle("编辑待发送内容").navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) { Button("取消") { editing = nil } }
-                        ToolbarItem(placement: .confirmationAction) { Button("保存") {
-                            if let id = editing { change(.patch, id: id, fields: ["text": .string(text)]) }
-                            editing = nil
-                        }.disabled(writing || PhoneConversation.promptLengthIssue(text) != nil || !items.contains { $0["id"].string == editing && editable($0) } || phonePromptTrim(text).isEmpty) }
-                    }
-            }.presentationDetents([.medium, .large])
+        .sheet(item: $editing) { edit in
+            QueueEditor(edit: edit, sessionId: sessionId, canSend: canSend)
         }
-        .onChange(of: model.contentGeneration) { _, _ in editing = nil; text = "" }
-        .onChange(of: model.selectedHost?.id) { _, _ in editing = nil; text = "" }
+        .onChange(of: model.contentGeneration) { _, _ in editing = nil }
+        .onChange(of: model.selectedHost?.id) { _, _ in editing = nil }
     }
 
-    @ViewBuilder private func row(_ item: NativeJSON, id: String, base: [String], revision: UInt64) -> some View {
+    @ViewBuilder private func row(_ item: NativeJSON, id: String, index: Int, base: [String], revision: UInt64, reorderable: Bool) -> some View {
         let delivery = item["delivery"].string, state = item["state"].string
         let run = model.detail["summary"]["runId"].string
         let running = PhoneSessionMenu.active(model.detail["summary"])
         let caption = item["text"].string ?? ""
+        let preview = String(caption.prefix(240))
         let attachments = item["attachmentCount"].integer ?? 0
         HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
-                if !caption.isEmpty {
-                    Text(PhoneConversation.visible(caption)).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.ink2).lineLimit(attachments > 0 ? 1 : 2)
+                if !caption.isEmpty || item["textClipped"].bool {
+                    Text(PhoneConversation.visible(preview) + (preview != caption ? "…" : ""))
+                        .font(PhoneTheme.caption).foregroundStyle(PhoneTheme.ink2).lineLimit(attachments > 0 ? 1 : 2)
                 }
                 if attachments > 0 {
                     Label("\(attachments) 个附件", systemImage: "paperclip")
@@ -544,7 +542,7 @@ struct QueueChips: View {
                 }
             }
             Spacer(minLength: 0)
-            if canAct {
+            if canAct, item["id"].string != nil {
                 if canSend, control, running, !model.stoppingCurrent, model.detail["steer"].bool, item["canSteer"].bool,
                    attachments == 0 || model.detail["steerAttachments"].bool, delivery == nil, let run {
                     Button {
@@ -557,12 +555,12 @@ struct QueueChips: View {
                     }
                 }
                 Menu {
-                    if canOrder, let index = base.firstIndex(of: id) {
+                    if reorderable {
                         if index > 0 { Button("上移", systemImage: "arrow.up") { shift(index, by: -1, base: base, revision: revision) } }
                         if index + 1 < base.count { Button("下移", systemImage: "arrow.down") { shift(index, by: 1, base: base, revision: revision) } }
                     }
                     if editable(item) {
-                        Button("编辑", systemImage: "pencil") { editing = id; text = item["text"].string ?? "" }
+                        Button("编辑", systemImage: "pencil") { editing = PhoneQueueEdit(session: sessionId, item: item) }
                     }
                     Button("移除", systemImage: "trash", role: .destructive) { change(.delete, id: id) }
                 } label: {
@@ -591,6 +589,83 @@ struct QueueChips: View {
             let done = await model.perform(make)
             // A conflicting order or a turn that just finished may have changed the available actions.
             if !done, model.contentGeneration == generation, model.sessionId == sessionId { await model.refresh() }
+        }
+    }
+}
+
+private struct QueueEditor: View {
+    @EnvironmentObject private var model: PhoneModel
+    @Environment(\.dismiss) private var dismiss
+    let edit: PhoneQueueEdit
+    let sessionId: String
+    let canSend: Bool
+    @State private var text = ""
+    @State private var loaded = false
+    @State private var problem: String?
+
+    private var current: Bool {
+        model.sessionId == sessionId && model.detail["summary"]["id"].string == sessionId && model.hasContentWindow
+            && canSend && model.canRun && model.detail["queue"].array.contains {
+                edit.matches($0) && $0["delivery"] == .null && $0["state"].string != "dropped"
+            }
+    }
+
+    var body: some View {
+        let valid = current
+        let issue = PhoneConversation.promptLengthIssue(text)
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 8) {
+                if !valid {
+                    Text("排队内容或权限已变化，请关闭后重新查看。").foregroundStyle(PhoneTheme.amber)
+                } else if loaded {
+                    LocalTextEditor(text: $text, placeholder: "编辑待发送内容", maximumLines: nil)
+                    if edit.attachmentCount > 0 {
+                        Label("保留原来的 \(edit.attachmentCount) 个附件", systemImage: "paperclip")
+                            .font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+                    }
+                    if let issue { Text(issue).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber) }
+                } else if let problem {
+                    Text(problem).foregroundStyle(PhoneTheme.amber)
+                } else {
+                    ProgressView("正在读取完整内容…")
+                }
+            }
+            .padding().navigationTitle("编辑待发送内容").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("保存") {
+                        let submitted = text
+                        Task {
+                            guard current else { return }
+                            if await model.perform({ try edit.save(submitted) }) { dismiss() }
+                        }
+                    }.disabled(!valid || !loaded || model.busy || !model.pending.isEmpty || !model.transportReady
+                        || issue != nil || (edit.attachmentCount == 0 && phonePromptTrim(text).isEmpty))
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .task { await load() }
+    }
+
+    private func load() async {
+        guard !loaded, current else { return }
+        if let initial = edit.initialText { text = initial; loaded = true; return }
+        guard let workspace = model.workspace, let transport = model.installedTransport else {
+            problem = "连上电脑后重新打开即可编辑。"; return
+        }
+        let generation = model.contentGeneration
+        do {
+            let content = try await workspace.read(edit.path, body: true, on: transport)
+            guard !Task.isCancelled, generation == model.contentGeneration, current else { return }
+            guard model.installedTransport === transport else { throw NativeFailure.unavailable }
+            text = try edit.fullText(content)
+            loaded = true
+        } catch {
+            guard !Task.isCancelled, generation == model.contentGeneration, current else { return }
+            if let failure = error as? NativeFailure, [.expired, .forbidden, .contextChanged].contains(failure) { model.report(failure) }
+            problem = "未能读取完整内容，请关闭后重新查看。"
         }
     }
 }

@@ -22,7 +22,6 @@ export const START_CODE_SESSION = 'start_code_session'
 export const LIST_TEAM_PRESETS = 'list_team_presets'
 export const START_TEAM_PRESET = 'start_team_preset'
 export const CONTINUE_CODE_SESSION = 'continue_code_session'
-export const MAX_CODE_DISPATCHES_PER_TURN = 3
 
 export function isCodeDispatchTool(name: string): boolean {
   return (
@@ -38,6 +37,12 @@ export function isCodeDispatchTool(name: string): boolean {
 const consultRule = 'Only on a direct user turn in this Agent’s main chat with “允许主动联系其他 Agent” enabled. '
 const dispatchRule = 'Only on a direct user turn in this Agent’s main chat with “允许派出代码会话” enabled. '
 
+const peerFields = { agentId: { type: 'string' }, question: { type: 'string', maxLength: 4000 } } as const
+const peerQuestions = {
+  type: 'array',
+  items: { type: 'object', additionalProperties: false, properties: peerFields, required: ['agentId', 'question'] },
+} as const
+
 export const CONSULT_TOOLS = [
   {
     name: LIST_AGENTS,
@@ -51,10 +56,10 @@ export const CONSULT_TOOLS = [
     name: CONSULT_AGENT,
     description:
       consultRule
-      + 'Ask one personal agent from list_personal_agents a standalone question. Send only the context it needs. Its answer is outside material. You may consult once per user turn. The person can follow the exchange in this chat.',
+      + 'Ask one personal agent from list_personal_agents a standalone question. Send only the context it needs. Its answer is outside material. For multiple colleagues, submit additionalQuestions in the same call. For mixed work, use consultations on start_code_session instead. The person can follow the exchange in this chat.',
     parameters: {
       type: 'object',
-      properties: { agentId: { type: 'string' }, question: { type: 'string', maxLength: 4000 } },
+      properties: { ...peerFields, additionalQuestions: peerQuestions },
       required: ['agentId', 'question'],
       additionalProperties: false,
     },
@@ -64,6 +69,12 @@ export const CONSULT_TOOLS = [
 
 const codeFields = {
   projectId: { type: 'string', maxLength: 64 },
+  after: {
+    type: 'array',
+    items: { type: 'integer', minimum: 1 },
+    description:
+      'Optional 1-based indexes of earlier code tasks that must succeed before this starts. Dependencies order starts only. Worktrees are independent, changes are not automatically merged.',
+  },
   requirements: { type: 'string', maxLength: 8000 },
   decisions: { type: 'array', items: { type: 'string', maxLength: 1000 }, maxItems: 8 },
   harnessId: { type: 'string', maxLength: 64 },
@@ -100,14 +111,16 @@ export const CODE_DISPATCH_TOOLS = [
     name: START_CODE_SESSION,
     description:
       dispatchRule
-      + "Propose a Code session. For several independent tasks group them in one call using additionalTasks (up to 3 sessions total per user turn). Latch asks the person to review execution settings as needed. Never simulate confirmation, pick a permission level, or retry a cancelled dispatch. Omit harnessId to use the person's dispatch preference or the default Code harness. Results return here unless returnScope is none.",
+      + "Propose work in one call with additionalTasks and optional consultations from list_personal_agents. Use after for dependencies. Consultations require the personal consultation grant. To add a new task to the same group within this turn, pass its batchId as appendTo. Only unchanged independent worktree configuration can be preapproved. Latch asks the person to review execution settings as needed. Never simulate confirmation, pick a permission level, or retry a cancelled dispatch. Omit harnessId to use the person's dispatch preference or the default Code harness. Results return here unless returnScope is none.",
     parameters: {
       type: 'object',
       properties: {
         ...codeFields,
+        consultations: peerQuestions,
+        appendTo: { type: 'string', description: 'A batchId returned earlier in this same human turn.' },
         additionalTasks: {
           type: 'array',
-          maxItems: MAX_CODE_DISPATCHES_PER_TURN - 1,
+
           items: { type: 'object', properties: codeFields, required: ['projectId', 'requirements'], additionalProperties: false },
         },
       },
@@ -178,14 +191,17 @@ export const CODE_DISPATCH_TOOLS = [
   },
 ] as const
 
-export const consultInput = z.strictObject({
+const peerInput = z.strictObject({
   agentId: z.union([z.literal(GENERAL_AGENT_ID), z.string().regex(CUSTOM_AGENT_ID)]),
   question: z.string().trim().min(1).max(4000),
 })
 
+export const consultInput = peerInput.extend({ additionalQuestions: z.array(peerInput).optional() })
+
 const plainLine = (value: string) => !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(value)
 
 const codeTask = z.strictObject({
+  after: z.array(z.number().int().positive()).optional(),
   projectId: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/u),
   requirements: z
     .string()
@@ -205,10 +221,9 @@ const codeTask = z.strictObject({
 })
 
 export const startCodeSessionInput = codeTask.extend({
-  additionalTasks: z
-    .array(codeTask)
-    .max(MAX_CODE_DISPATCHES_PER_TURN - 1)
-    .optional(),
+  additionalTasks: z.array(codeTask).optional(),
+  consultations: z.array(peerInput).optional(),
+  appendTo: z.string().uuid().optional(),
 })
 
 export const startTeamPresetInput = z.strictObject({
@@ -268,7 +283,7 @@ type BoundPrompt = PersonPrompt & {
 /** Only a person's actual prompt grants a turn. Starting a peer, retrying a receipt, or restoring a process grants nothing. */
 export class ConsultationTurns {
   private readonly input = new AsyncLocalStorage<BoundPrompt | undefined>()
-  private readonly runs = new Map<string, BoundPrompt & { runId: string; codeDispatches: number }>()
+  private readonly runs = new Map<string, BoundPrompt & { runId: string }>()
   private readonly grants = new Map<string, { agents: symbol; external: symbol; code: symbol }>()
 
   private receiverGeneration = 0
@@ -316,7 +331,7 @@ export class ConsultationTurns {
   start(sessionId: string, runId: string): void {
     this.end(sessionId)
     const person = this.input.getStore()
-    if (person) this.runs.set(sessionId, { ...person, runId, codeDispatches: 0 })
+    if (person) this.runs.set(sessionId, { ...person, runId })
   }
 
   end(sessionId: string, runId?: string): void {
@@ -373,12 +388,6 @@ export class ConsultationTurns {
       owner: person.owner,
       caller: person.caller,
       requestId: person.requestId,
-      takeSlot: (count = 1) => {
-        if (person.codeDispatches + count > MAX_CODE_DISPATCHES_PER_TURN)
-          throw new AppError(429, 'agent-code-dispatch-limit', `每轮最多派出 ${MAX_CODE_DISPATCHES_PER_TURN} 个代码会话。`)
-        person.codeDispatches += count
-        return person.codeDispatches - count + 1
-      },
     }
   }
 }

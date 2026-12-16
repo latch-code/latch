@@ -44,7 +44,7 @@ import type { DeviceAccess } from '../core/permissions.ts'
 import type { AgentCreationToken } from '../core/agentCreation.ts'
 import { AgentAvatar } from './AgentAvatar.tsx'
 import { PersonalSkills, personalSkillProblem } from './PersonalSkills.tsx'
-import { AgentCapabilities, WriteNotice } from './AgentForm.tsx'
+import { AgentCapabilities, DELEGATION_COPY, WriteNotice } from './AgentForm.tsx'
 import { DraftAvatarPicker } from './AvatarPicker.tsx'
 import { GitHubSetting } from './GitHubSetting.tsx'
 import {
@@ -120,12 +120,7 @@ const COPY = defineCopy(
     capWeb: '联网与网页',
     capGitHub: 'GitHub 只读',
     dispatchCode: '允许派出代码会话',
-    dispatchCodeBrief: '每轮最多 3 个',
-    dispatchCodeDetail:
-      '你直接发消息时，它可以在已保存的项目中开启独立工作树代码会话、按团队编制派发多角色协作或追问已派出会话，结果自动交回到对话与主页。',
     consultLocal: '允许主动联系其他 Agent',
-    consultLocalBrief: '你发消息时，每轮一位',
-    consultLocalDetail: '你直接发消息时，它每轮可联系同一台电脑上的一位 Agent。对方使用自己的模型和接单设置。',
     webSearch: '允许联网搜索与读取网页',
     webSearchBrief: '结果标为外部资料',
     webSearchDetail: '可使用「设置 › 模型服务」中配置的搜索服务并读取公开网页正文。',
@@ -185,13 +180,7 @@ const COPY = defineCopy(
     capWeb: 'Web search & read',
     capGitHub: 'GitHub read-only',
     dispatchCode: 'Allow dispatching code sessions',
-    dispatchCodeBrief: 'Up to 3 per turn',
-    dispatchCodeDetail:
-      'When you message this Agent directly, it can start isolated worktree code sessions, dispatch saved Team Presets, or send follow-ups to sessions it started, returning results to chat and Home.',
     consultLocal: 'Allow contacting other Agents',
-    consultLocalBrief: 'One per turn, on your messages',
-    consultLocalDetail:
-      'When you message this Agent directly, it can contact one Agent on this computer per turn. The recipient uses its own model and consultation settings.',
     webSearch: 'Allow web search and page reading',
     webSearchBrief: 'Marked as external material',
     webSearchDetail: 'Uses the search service configured in Settings › Model services and reads public web pages.',
@@ -1084,14 +1073,14 @@ export function HelperCreate({
                       <>
                         <SwitchRow
                           title={COPY.dispatchCode}
-                          description={<Hint label={COPY.dispatchCodeBrief}>{COPY.dispatchCodeDetail}</Hint>}
+                          description={<Hint label={DELEGATION_COPY.dispatchCodeBrief}>{DELEGATION_COPY.dispatchCodeDetail}</Hint>}
                           checked={Boolean(effectiveDraft.canDispatchCode)}
                           disabled={locked}
                           onCheckedChange={value => update({ canDispatchCode: value })}
                         />
                         <SwitchRow
                           title={COPY.consultLocal}
-                          description={<Hint label={COPY.consultLocalBrief}>{COPY.consultLocalDetail}</Hint>}
+                          description={<Hint label={DELEGATION_COPY.consultBrief}>{DELEGATION_COPY.consultDetail}</Hint>}
                           checked={Boolean(effectiveDraft.canConsultLocal)}
                           disabled={locked}
                           onCheckedChange={value => update({ canConsultLocal: value })}

@@ -727,6 +727,20 @@ describe('OpenCode server wire', () => {
     expect(updates.at(-1)?.update).toMatchObject({ status: 'completed', locations: [{ path: join(cwd, 'a.txt') }] })
   })
 
+  it('keeps reporting a background execution after the parent prompt settles', async () => {
+    const { fake, wire, created } = await started()
+    const sessionID = created.sessionId
+    expect(wire.hasRunningExecution).toBe(false)
+    const { turn } = await beginSteerableTurn(fake, wire, sessionID, 'delegate')
+    fake.emit('session.created', { sessionID: 'ses_child', parentID: sessionID, title: 'Explore' })
+    fake.emit('session.execution.started', { sessionID: 'ses_child' })
+    fake.emit('session.execution.succeeded', { sessionID })
+    await expect(turn).resolves.toMatchObject({ stopReason: 'end_turn' })
+    expect(wire.hasRunningExecution).toBe(true)
+    fake.emit('session.execution.succeeded', { sessionID: 'ses_child' })
+    await vi.waitFor(() => expect(wire.hasRunningExecution).toBe(false))
+  })
+
   it('marks a subagent’s calls and asks as the ACP route does, on the session that started it', async () => {
     const { fake, wire, created, updates, requests } = await started(async () => ({ outcome: { outcome: 'selected', optionId: 'once' } }))
     const sessionID = created.sessionId

@@ -21,6 +21,8 @@ import type {
 import { AGENT_AVATAR_IMAGE, AGENT_FILE_BYTES, GENERAL_AGENT_ID, isNativeListener } from '@latch-code/protocol'
 import { AppError } from '@latch-code/sdk'
 import { parseAgentFile, type AgentActor, type AgentMutation, type CustomAgents } from '../custom-agents.ts'
+import type { ServerResponse } from 'node:http'
+import type { AgentBatches } from '../agent-batches.ts'
 import type { AgentMentions } from '../agent-mentions.ts'
 import type { AgentFolders } from '../agent-folders.ts'
 import type { AgentPlans } from '../agent-plans.ts'
@@ -34,6 +36,8 @@ import { CONFIG_BODY_LIMIT, type Caller, type DeviceCaller, type RouteContext, t
 export interface AgentRouteDeps {
   agents: CustomAgents
   mentions: () => AgentMentions
+  batches: () => AgentBatches
+  cancelBatchTask: (caller: DeviceCaller, sessionId: string, runId: string, requestId: string, res: ServerResponse) => Promise<void>
   /** After an Agent is deleted: what other stores kept for it goes too. Never rejects. */
   removed?: (agentId: string) => Promise<void>
   plans: () => AgentPlans
@@ -129,6 +133,8 @@ function mentionReference(mention: AgentMention) {
     reply: reply && { messageId: reply.messageId },
   }
 }
+const BATCHES = /^\/link\/api\/custom-agents\/(agt_[a-f0-9-]{36}|general)\/batches(?:\/([a-f0-9-]{36}))?$/u
+const MENTION_ITEM = /^\/link\/api\/custom-agents\/(agt_[a-f0-9-]{36}|general)\/mentions\/([a-f0-9-]{36})$/u
 const MENTIONS = /^\/link\/api\/custom-agents\/(agt_[a-f0-9-]{36}|general)\/mentions$/u
 /** A person's message to one Agent from a device, sent from no Agent's chat: a 待办 handed to another computer. */
 const DELIVERIES = '/link/api/agent-deliveries'
@@ -189,6 +195,7 @@ export function createAgentRoutes(context: RouteContext, deps: AgentRouteDeps): 
         customAgents: true,
         agentWorkComputer: true,
         agentMentions: true,
+        agentBatches: true,
         agentMentionLookup: true,
         agentDelivery: true,
         sourceReplies: true,
@@ -230,12 +237,61 @@ export function createAgentRoutes(context: RouteContext, deps: AgentRouteDeps): 
         json(res, mentionReference(await deps.mentions().byRequest(caller, receipt[1]!, receipt[2]!)))
         return true
       }
+      const batch = BATCHES.exec(path)
+      if (batch) {
+        context.requireDevice(caller)
+        res.setHeader('cache-control', 'no-store')
+        const owner = batch[1]!
+        if (method === 'GET' && !batch[2]) {
+          deps.agents.record(owner)
+          const slot = deps.agents.chats()[owner]
+          json(res, { batches: slot?.state === 'ready' ? await deps.batches().list(caller, owner, slot.sessionId) : [] })
+        } else if (method === 'POST' && batch[2]) {
+          const input = await jsonBody(req, CONFIG_BODY_LIMIT)
+          json(
+            res,
+            await deps
+              .batches()
+              .control(
+                caller,
+                owner,
+                batch[2],
+                input,
+                (target, runId, requestId) => deps.cancelBatchTask(caller, target, runId, requestId, res),
+                res,
+              ),
+          )
+        } else throw new AppError(404, 'not-found', '接口不存在。')
+        return true
+      }
+      const singleMention = method === 'GET' && MENTION_ITEM.exec(path)
+      if (singleMention) {
+        context.requireDevice(caller)
+        res.setHeader('cache-control', 'no-store')
+        json(res, { mention: await deps.mentions().get(caller, singleMention[1]!, singleMention[2]!) })
+        return true
+      }
       const mentions = MENTIONS.exec(path)
       if (mentions) {
         context.requireDevice(caller)
         res.setHeader('cache-control', 'no-store')
-        if (method === 'GET') json(res, { mentions: await deps.mentions().list(caller, mentions[1]!) })
-        else if (method === 'POST') await send(caller, mentions[1]!)
+        if (method === 'GET') {
+          const search = new URL(req.url ?? '/', 'http://latch.invalid').searchParams
+          const before = search.get('before')
+          const page =
+            search.has('limit') || before !== null
+              ? {
+                  limit: z.coerce
+                    .number()
+                    .int()
+                    .positive()
+                    .max(200)
+                    .parse(search.get('limit') ?? 50),
+                  ...(before !== null ? { before: z.string().uuid().parse(before) } : {}),
+                }
+              : undefined
+          json(res, await deps.mentions().readPage(caller, mentions[1]!, page))
+        } else if (method === 'POST') await send(caller, mentions[1]!)
         else throw new AppError(404, 'not-found', '接口不存在。')
         return true
       }

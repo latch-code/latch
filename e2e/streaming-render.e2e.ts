@@ -269,6 +269,15 @@ describe('streaming render', () => {
     const live = page.locator('[data-message-id="reply-live"]')
     await expect.poll(() => live.textContent()).toContain('正在回复')
     const mounted = page.locator('[data-message-id]')
+    // The first measurement replaces estimated slots with real turns. Count only reads after that layout has settled.
+    await page.locator('.transcript').evaluate(async view => {
+      await document.fonts.ready
+      let height: number
+      do {
+        height = view.scrollHeight
+        await new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done())))
+      } while (view.scrollHeight !== height)
+    })
     // Far history stays in slots. The settled row beside the active turn is mounted throughout.
     expect(await page.locator('[data-turn-slot="user-0"]').count()).toBe(1)
     expect(await mounted.count()).toBeLessThan(past.length)

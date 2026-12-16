@@ -44,6 +44,7 @@ describe('built-in runtime checklist plan', () => {
   it('records update_plan steps on both TaskDetail.plan and the turn user message, persists across reload, and clears on freshContext', async () => {
     const dir = await tempDir()
     const snapshotPath = join(dir, 'runtime.json')
+    const tail = Array.from({ length: 250 }, (_, index) => ({ title: String(index), status: 'pending' }))
     let step = 0
     const provider: ModelProvider = {
       id: 'fixture',
@@ -80,6 +81,7 @@ describe('built-in runtime checklist plan', () => {
                   { title: '调研现有链路', status: 'completed', priority: 'high' },
                   { title: '实现内联卡片', status: 'completed' },
                   { title: '执行回归验收', status: 'skipped' },
+                  ...tail,
                 ],
               },
             },
@@ -116,6 +118,7 @@ describe('built-in runtime checklist plan', () => {
       { content: '调研现有链路', status: 'completed', priority: 'high' },
       { content: '实现内联卡片', status: 'completed' },
       { content: '执行回归验收', status: 'skipped' },
+      ...tail.map(({ title, status }) => ({ content: title, status })),
     ])
     const firstUser = afterFirst.messages.find(message => message.role === 'user')
     expect(firstUser?.turn?.plan).toEqual(afterFirst.plan)

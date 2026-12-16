@@ -3,7 +3,8 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import type { Approval, Message, Subagent, TaskDetail } from '@latch-code/protocol'
 import { joinSubagentSteps, runStatus, subagentDuration, subagentStepCount, subagentTicker } from '../src/conversation.ts'
-import { SubagentApprovals, SubagentGroup, SubagentInspect, SubagentRow } from '../src/components/SubagentRow.tsx'
+import { SubagentApprovals, SubagentConversation, SubagentGroup, SubagentInspect, SubagentRow } from '../src/components/SubagentRow.tsx'
+import { TranscriptHydrationContext } from '../src/components/transcriptHydration.ts'
 import { overviewAgents } from '../src/shell/overviewAgents.ts'
 import { SubagentInspector } from '../src/shell/SubagentInspector.tsx'
 import { activityWords } from '../src/sessions.ts'
@@ -123,6 +124,34 @@ describe('subagent execution flow presentation', () => {
         { kind: 'step', message: exception },
         { kind: 'run', messages: [finished[2]] },
       ])
+    }
+  })
+
+  it('keeps exceptions and live children visible ahead of recent entries and can reveal the older ones', () => {
+    const steps: Message[] = [
+      { id: 'first', role: 'assistant', text: 'Earlier response' },
+      { ...readStep('failed', 'failed.ts'), state: 'failed' },
+      { ...readStep('pending', 'pending.ts'), state: 'awaiting-approval' },
+      subagentMessage('nested', { title: 'Active member', status: 'running', stoppable: true, steps: [] }),
+      ...Array.from({ length: 240 }, (_, i): Message => ({ id: String(i), role: 'assistant', text: `Response ${i}` })),
+    ]
+    const conversation = createElement(SubagentConversation, {
+      agent: { title: 'Reviewer', status: 'running', steps },
+      approvals: [],
+      frozen: false,
+      onInspect: () => {},
+    })
+    const initial = renderToStaticMarkup(conversation)
+    expect(initial).not.toContain('Earlier response')
+    expect(initial).toContain('查看更早的记录')
+    expect(initial).toContain('failed.ts')
+    expect(initial).toContain('pending.ts')
+    expect(initial).toContain('Active member')
+    expect(initial).toContain('Response 239')
+    for (const value of [{ forceMount: true }, { forceMount: false, revealMessageId: 'first' }]) {
+      const full = renderToStaticMarkup(createElement(TranscriptHydrationContext.Provider, { value }, conversation))
+      expect(full).toContain('Earlier response')
+      expect(full).not.toContain('查看更早的记录')
     }
   })
 

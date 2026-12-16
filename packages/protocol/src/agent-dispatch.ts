@@ -45,6 +45,7 @@ export interface DispatchRole {
 }
 
 export interface DispatchTask {
+  after?: string[]
   id: string
   project: string
   goal: string
@@ -62,6 +63,8 @@ export interface DispatchTask {
 export interface DispatchReview {
   catalog: DispatchCatalog
   tasks: DispatchTask[]
+  consultations?: DispatchConsultation[]
+  allowAdditions?: true
   canRemember: boolean
 }
 
@@ -72,5 +75,65 @@ export interface DispatchSelection {
     returnScope: HandoffReturnScope
     roles: Array<Pick<DispatchRole, 'id' | 'profile' | 'goal'>>
   }>
+  excluded?: string[]
+  /** Explicit acknowledgement prevents older clients from confirming invisible recipients. */
+  consulted?: string[]
+  allowAdditions?: true
   remember?: boolean
+}
+
+export interface DispatchConsultation {
+  id: string
+  agentId: string
+  name: string
+  question: string
+  mode: 'text-only' | 'own-permissions'
+}
+
+/** Private to the originating Agent. The Host projects the original handoff or consultation, never a whole target chat. */
+export interface AgentBatchItem {
+  id: string
+  kind: 'code' | 'consult'
+  name: string
+  goal: string
+  after?: string[]
+  status:
+    | 'queued'
+    | 'waiting'
+    | 'starting'
+    | 'running'
+    | 'waiting-approval'
+    | 'returned'
+    | 'completed'
+    | 'failed'
+    | 'cancelled'
+    | 'unknown'
+    | 'blocked'
+    | 'stopping'
+  handoffId?: string
+  mentionId?: string
+  targetSessionId?: string
+  summary?: string
+  /** Only the completion of this exact turn is redundant when reading its batch. */
+  completionEventId?: string
+  delivery?: 'pending' | 'sent' | 'carry'
+  worktree?: boolean
+  mode?: DispatchConsultation['mode']
+}
+export interface AgentBatch {
+  id: string
+  sourceAgentId: string
+  sourceSessionId: string
+  sourceMessageId: string
+  createdAt: string
+  revision: number
+  paused: boolean
+  stopping: boolean
+  allowAdditions: boolean
+  items: AgentBatchItem[]
+}
+export interface AgentBatchControl {
+  requestId: string
+  action: 'pause' | 'resume' | 'stop' | 'revoke'
+  revision: number
 }

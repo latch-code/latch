@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Approval, Message, TaskDetail } from '@latch-code/protocol'
 import { allTaskContent, workTaskContent } from '../src/task-content.ts'
-import { taskDetailEntity, transcriptResponse } from '../src/transcript-page.ts'
+import { taskDetailEntity, transcriptResponse, shapeNativeTaskDetail, queuePreviewDetail } from '../src/transcript-page.ts'
 import { NATIVE_JSON, nativeJsonFits, nativeJsonGrowth } from '../src/native-json.ts'
 import { NativeReplay } from '../src/native-replay.ts'
 
@@ -47,6 +47,33 @@ it('refreshes the HTTP entity and ETag when a frozen accessor returns new text',
   const after = taskDetailEntity(detail, { instanceId: 'host', revision: 2 })
   expect(after.etag).not.toBe(before.etag)
   expect(JSON.parse(after.body).messages[0].text).toBe(text)
+})
+
+it('bounds a native queue preview without removing any actions or displacing the checklist', () => {
+  const queue = Array.from({ length: 1000 }, (_, i) => ({
+    id: 'queue-' + i,
+    text: '123456789012345' + '🧪'.repeat(7900),
+    state: 'waiting' as const,
+    queuedAt: '2026-12-07T00:00:00.000Z',
+    orderRevision: 7,
+    contentRevision: i,
+    attachmentCount: 2,
+    canSteer: true as const,
+  }))
+  const plan = [{ content: 'Keep the plan', status: 'in_progress' as const }]
+  const detail = source([reply(0)], { queue, plan })
+  const preview = queuePreviewDetail(detail)
+  const window = shapeNativeTaskDetail(preview, { instanceId: 'host', revision: 1 })!
+  expect(nativeJsonFits(window)).toBe(true)
+  expect(Buffer.byteLength(JSON.stringify(window))).toBeLessThan(NATIVE_JSON.body)
+  expect(window.queue).toHaveLength(queue.length)
+  expect(window.queue?.at(-1)).toEqual({ ...queue.at(-1), text: '123456789012345🧪…', textClipped: true })
+  expect(window.plan).toEqual(plan)
+  const busy = shapeNativeTaskDetail({ ...preview, liveText: 'x'.repeat(200_000) + 'end' }, { instanceId: 'host', revision: 2 })!
+  expect(busy.plan).toEqual(plan)
+  expect(busy.liveText.endsWith('end')).toBe(true)
+  expect(detail.queue![0]!.text).toHaveLength(15815)
+  expect(queuePreviewDetail(preview)).toBe(preview)
 })
 
 describe('NativeJSON limits', () => {

@@ -173,6 +173,10 @@ extension PhoneModel {
         // Busy for the whole check, so no retry of the same request starts meanwhile.
         busy = true; defer { if generation == current { busy = false } }
         var proposals: [PhoneProposal]?
+        if let owner = PhoneAgentBatch.owner(of: write) {
+            guard let path = PhoneAgentBatch.path(owner), case let .ready(list) = await readAgentPart(path),
+                  case .array = list["batches"] else { return nil }
+        }
         if let owner = PhoneAgentWrites.owner(write) ?? PhoneAgentWrites.decisionOwner(write) {
             guard let read = await readProposals(owner) else { return nil }
             proposals = read

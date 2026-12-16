@@ -188,6 +188,29 @@ describe('run silence', () => {
     }
   })
 
+  it('waits in safe timer intervals for a driver timestamp far ahead of the Host clock', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const timer = vi.spyOn(globalThis, 'setTimeout')
+    try {
+      const f = await silence('approval')
+      const chunk = 2_147_483_647
+      f.live.current = { ...f.live.current!, activity: 'model', lastEventAt: iso(chunk) }
+      f.source.notify('s1')
+      f.changes.length = 0
+      expect(timer).toHaveBeenLastCalledWith(expect.any(Function), chunk)
+      f.advance(chunk)
+      await vi.advanceTimersByTimeAsync(chunk)
+      expect(f.changes).toEqual([])
+      expect(timer).toHaveBeenLastCalledWith(expect.any(Function), thresholds.model)
+      f.advance(thresholds.model)
+      await vi.advanceTimersByTimeAsync(thresholds.model)
+      expect(f.changes).toEqual(['s1'])
+    } finally {
+      timer.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+
   it('gives a command longer than the model, and never counts waiting on a person or a stop as silence', async () => {
     const f = await silence('command')
     f.advance(300_000)

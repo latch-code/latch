@@ -37,6 +37,24 @@ async function turn(sessionId, promptText) {
   const say = value => update(sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: value } })
   const think = value => update(sessionId, { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: value } })
   const tool = (value, kind = 'tool_call') => update(sessionId, { sessionUpdate: kind, ...value })
+  if (promptText.includes('分批查看子任务')) {
+    for (let index = 1; index <= 70; index++) {
+      const child = sessionId + '-worker-' + index
+      const report = state => update(sessionId, { sessionUpdate: 'subagent_update', sessionId: child, title: '检查员 ' + index, state })
+      report({ state: 'running' })
+      if (index === 70) {
+        for (let step = 1; step <= 216; step++) {
+          const path = 'item-' + step + '.ts'
+          update(child, {
+            sessionUpdate: 'tool_call', toolCallId: 'read-' + step, title: 'Read ' + path,
+            kind: 'read', status: 'completed', locations: [{ path }],
+          })
+        }
+      }
+      report({ state: 'idle', stopReason: 'end_turn' })
+    }
+    return { stopReason: 'end_turn' }
+  }
   if (promptText.includes('折叠步骤对齐')) {
     tool({ toolCallId: 'fold_other', title: 'Run manage_task', kind: 'other', status: 'completed' })
     think('先检查命令与日志。')
@@ -567,6 +585,60 @@ describe('tool rows and command blocks', () => {
         throw error
       }
     }
+  })
+
+  it('mounts large subagent groups and tool histories in batches, newest first', async () => {
+    const title = '分批查看子任务'
+    const { sessionId } = await owner.json<{ sessionId: string }>('tasks', {
+      method: 'POST',
+      body: { harnessId: 'rows-agent', prompt: title, requestId: randomUUID() },
+    })
+    await owner.json(`tasks/${sessionId}`, { method: 'PATCH', body: { title } })
+    await poll(async () => (await detail(sessionId)).summary.status === 'idle', 'all subagents to finish')
+    for (const [width, height] of [
+      [390, 844],
+      [768, 1024],
+      [1440, 900],
+    ] as const)
+      for (const theme of ['light', 'dark'] as const) {
+        const page = await open(width, height, theme, title)
+        const group = page.locator('.subagent-group')
+        const heading = group.getByRole('button', { name: /70 个子 Agent/u })
+        await heading.waitFor()
+        const rows = group.locator('.subagent-row')
+        expect(await rows.count()).toBe(0)
+        await heading.click()
+        await expect.poll(() => rows.count()).toBe(24)
+        const more = group.getByRole('button', { name: /查看更早的记录/u })
+        await reachable(more)
+        await more.click()
+        await expect.poll(() => rows.count()).toBe(48)
+        await more.click()
+        await rows.first().getByText('检查员 1', { exact: true }).waitFor()
+        expect(await rows.count()).toBe(70)
+        await rows.last().locator('.subagent-toggle').click()
+        const child = page.getByRole('region', { name: '子 Agent 对话', exact: true })
+        await child.getByRole('heading', { name: '检查员 70', exact: true }).waitFor()
+        const tools = child.locator('details.subagent-tool-history')
+        await tools.locator('summary').click()
+        const cards = tools.locator('.tool-card')
+        await expect.poll(() => cards.count()).toBe(8)
+        await cards.last().getByText('item-216.ts', { exact: false }).first().waitFor()
+        const earlier = tools.getByRole('button', { name: /查看更早的记录/u })
+        await reachable(earlier)
+        await noHorizontalOverflow(page, child)
+        await page.screenshot({ path: `${OUTPUT}/b2-long-subagent--${width}--${theme}.png`, animations: 'disabled' })
+        await earlier.press('Enter')
+        await expect.poll(() => cards.count()).toBe(32)
+        expect(await earlier.evaluate(button => button === document.activeElement)).toBe(true)
+        if (width === 1440 && theme === 'dark') {
+          for (let i = 0; i < 8; i++) await earlier.click()
+          await expect.poll(() => cards.count()).toBe(216)
+          await cards.first().getByText('item-1.ts', { exact: false }).first().waitFor()
+          await tools.getByRole('button', { name: '收起更早的记录', exact: true }).click()
+          await expect.poll(() => cards.count()).toBe(8)
+        }
+      }
   })
 
   it('preserves the focused step, disclosure and position through tool updates and turn settlement', async () => {

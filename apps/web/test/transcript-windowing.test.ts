@@ -212,6 +212,40 @@ describe('a long transcript mounts only the turns near the viewport', () => {
     }
   })
 
+  it('keeps the active plan step visible, expands by batch and restores the reader’s range after find', async () => {
+    const plan = Array.from({ length: 137 }, (_, i) => ({
+      content: 'Task ' + i,
+      status: i === 83 ? ('in_progress' as const) : ('pending' as const),
+    }))
+    const detail = longDetail(1, { plan })
+    const view = await open(detail)
+    try {
+      const count = () => scroller.querySelectorAll('.plan-entry').length
+      const select = (text: string) =>
+        act(() =>
+          [...scroller.querySelectorAll<HTMLButtonElement>('.plan-card-body button')].find(button => button.textContent === text)!.click(),
+        )
+      expect(scroller.querySelector('.plan-card-count')?.textContent).toBe('0/137')
+      expect(scroller.querySelector('.plan-in_progress .plan-text')?.textContent).toBe('Task 83')
+      expect(scroller.querySelector('.plan-in_progress')?.getAttribute('aria-posinset')).toBe('84')
+      expect(count()).toBe(24)
+      select('查看前面的 24 步')
+      select('查看后面的 24 步')
+      expect(count()).toBe(72)
+      await view.draw(detail, { findOpen: true })
+      expect(count()).toBe(plan.length)
+      expect(scroller.querySelector('.plan-text')?.textContent).toBe('Task 0')
+      await view.draw(detail, { findOpen: false })
+      expect(count()).toBe(72)
+      select('显示全部 137 步')
+      expect(count()).toBe(plan.length)
+      select('收起更多步骤')
+      expect(count()).toBe(24)
+    } finally {
+      await view.close()
+    }
+  })
+
   it('mounts the turn of a row being revealed, and of a row asked for by ID', async () => {
     const detail = longDetail(1000)
     const view = await open(detail)

@@ -341,7 +341,7 @@ extension PhoneModel {
         }
         do {
             if !retried { pending.append(request) }
-            let value = try await workspace.submit(request, explain: attached || PhoneQueueControl(request) != nil,
+            let value = try await workspace.submit(request, explain: attached || PhoneQueueControl(request) != nil || PhoneDispatchReview.isAnswer(request),
                 retryAnswered: { attached && $0.code == "attachment-released" })
             guard generation == current else { return false }
             // Keep the submitting row until the refreshed transcript can take its place.

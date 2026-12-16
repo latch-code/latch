@@ -211,6 +211,8 @@ export class PromptQueues {
   private closed = false
   /** Each session's visible items in queue order, rebuilt with `entries`: the event flush asks after a session often. */
   private bySession = new Map<string, readonly Record[]>()
+  private readonly receiptsByDevice = new Map<string, number>()
+  private visible = 0
   /** A `changed` per session still waiting for the lock: one made meanwhile would find what that one finds. */
   private readonly waitingChanges = new Map<string, Promise<void>>()
   private constructor(
@@ -325,6 +327,10 @@ export class PromptQueues {
     return count
   }
 
+  count(sessionId: string): number {
+    return this.items(sessionId).length
+  }
+
   view(sessionId: string, steerAttachments = false): PromptQueueItem[] {
     return this.items(sessionId).map(item => ({
       id: item.id,
@@ -398,10 +404,10 @@ export class PromptQueues {
       await this.options.check(actor, sessionId, model, binding)
       const detail = await this.options.detail(sessionId)
       const items = this.items(sessionId)
+      if (this.entries.size >= MAX_RECEIPTS || (this.receiptsByDevice.get(actor.deviceId) ?? 0) >= RECEIPTS_PER_DEVICE)
+        throw new AppError(409, 'queue-full', '排队回执存储已满，请等本轮结束后直接发送。')
       if (!ACTIVE.has(detail.summary.status) && !items.length) {
         const next = new Map(this.entries)
-        if (next.size >= MAX_RECEIPTS || [...next.values()].filter(item => item.deviceId === actor.deviceId).length >= RECEIPTS_PER_DEVICE)
-          throw new AppError(409, 'queue-full', '排队回执已满，请删除不需要的旧会话后重试')
         const immediate: Record = {
           ...actor,
           id: `queue-${randomUUID()}`,
@@ -462,12 +468,8 @@ export class PromptQueues {
         }
         return { accepted: true }
       }
-      if (items.length >= 5) throw new AppError(409, 'queue-full', '最多排队 5 条，请先移除一条')
-      if ([...this.entries.values()].filter(item => VISIBLE.has(item.state)).length >= 1000)
-        throw new AppError(409, 'queue-full', 'Host 的排队内容已满，请先移除不需要的内容')
+      if (this.visible >= 1000) throw new AppError(409, 'queue-capacity', '这台电脑的待发队列已满，请等队列发出一些消息后再试。')
       const next = new Map(this.entries)
-      if (next.size >= MAX_RECEIPTS || [...next.values()].filter(item => item.deviceId === actor.deviceId).length >= RECEIPTS_PER_DEVICE)
-        throw new AppError(409, 'queue-full', '排队回执已满，请删除不需要的旧会话后重试')
       const item: Record = {
         ...actor,
         id: `queue-${randomUUID()}`,
@@ -647,11 +649,12 @@ export class PromptQueues {
       await authorize()
       const items = this.items(sessionId)
       const { baseOrder, order, baseRevision } = input
+      const base = new Set(baseOrder)
       if (
         order.length !== baseOrder.length
-        || new Set(baseOrder).size !== baseOrder.length
+        || base.size !== baseOrder.length
         || new Set(order).size !== order.length
-        || !order.every(id => baseOrder.includes(id))
+        || !order.every(id => base.has(id))
       )
         throw new AppError(400, 'invalid-input', '请提供同一组排队内容的完整顺序。')
       if (items.length === order.length && items.every((item, i) => item.id === order[i])) return
@@ -954,8 +957,12 @@ export class PromptQueues {
   /** After every change to `entries`, so `items` reads them as they now are. */
   private index(): void {
     const bySession = new Map<string, Record[]>()
+    this.receiptsByDevice.clear()
+    this.visible = 0
     for (const item of this.entries.values()) {
+      this.receiptsByDevice.set(item.deviceId, (this.receiptsByDevice.get(item.deviceId) ?? 0) + 1)
       if (!VISIBLE.has(item.state)) continue
+      this.visible++
       const items = bySession.get(item.sessionId)
       if (items) items.push(item)
       else bySession.set(item.sessionId, [item])

@@ -21,6 +21,8 @@ import {
   type WorkProposalSummary,
 } from '@latch-code/protocol'
 
+export const readyNotificationId = (sessionId: string, settle: string) => 'rdy:' + sessionId + ':' + settle
+
 const MAX_RETAINED_ITEMS = 64
 const MAX_ACTIVE_ITEMS = 256
 const ABNORMAL_END_REASONS = new Set<RunEnd['reason']>(['process-exited', 'login-required', 'turn-ended'])
@@ -454,7 +456,7 @@ export class HostNotificationHub {
       }
 
       // Keep existing unread ready/problem items active while the session stays settled at the same run.
-      const readyEventId = settle ? `rdy:${task.id}:${settle}` : undefined
+      const readyEventId = settle ? readyNotificationId(task.id, settle) : undefined
       if (readyEventId && this.byEventId.get(readyEventId)?.active) {
         stillActive.add(readyEventId)
       }

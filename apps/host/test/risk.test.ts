@@ -94,7 +94,9 @@ describe('classifyStandardCall', () => {
         ctx,
       ),
     ).resolves.toEqual({ text: 'OK' })
-    await expect(registered!.execute({ steps: [{ title: '', status: 'pending' }] }, ctx)).rejects.toThrow(/title/u)
+    const steps = Array.from({ length: 250 }, (_, index) => ({ title: String(index), status: 'pending' }))
+    await expect(registered!.execute({ steps }, ctx)).resolves.toEqual({ text: 'OK' })
+    await expect(registered!.execute({ steps: [...steps, { title: '', status: 'pending' }] }, ctx)).rejects.toThrow(/steps\[250\]\.title/u)
     await expect(registered!.execute({ steps: [{ title: 'Step', status: 'unknown' }] }, ctx)).rejects.toThrow(/status/u)
     await expect(registered!.execute({ steps: [{ title: 'Step', status: 'pending', extra: true }] }, ctx)).rejects.toThrow(/unknown field/u)
   })

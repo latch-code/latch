@@ -44,6 +44,8 @@ import { CustomAgents, harnessFixed, looksSecret, rememberRequest, type AgentAct
 import { DataExports } from './data-export.ts'
 import { AgentFolders, HomeHelper, archiveLabel } from './agent-folders.ts'
 import { withGeneralHomeSessions } from './agent-home-sessions.ts'
+import { AgentBatches, type BatchInput } from './agent-batches.ts'
+import { batchReport } from './agent-batch-report.ts'
 import { AgentMentions } from './agent-mentions.ts'
 import {
   checkCodeContext,
@@ -209,6 +211,8 @@ import {
   type DispatchProfile,
   type DispatchTask,
   type DispatchSelection,
+  type DispatchConsultation,
+  type AgentMention,
   type ModelRef,
   type PermissionLevel,
   type PluginInfo,
@@ -582,7 +586,7 @@ import { HostComputer, KEEP_AWAKE_HOLD_MS, desktopReportSchema } from './compute
 import { TrafficMeter, type FrameKind, type StreamMeter } from './traffic.ts'
 import { type TaskDeltaBatch, TaskDeltaCache, TaskDeltaStream } from './task-delta.ts'
 import { historyPage, historyTail, type HistoryWatch } from './task-history.ts'
-import { shapeNativeTaskDetail, taskDetailEntity, transcriptResponseEntity, transcriptRow } from './transcript-page.ts'
+import { queuePreviewDetail, shapeNativeTaskDetail, taskDetailEntity, transcriptResponseEntity, transcriptRow } from './transcript-page.ts'
 import { NATIVE_JSON, nativeJsonFits, nativeJsonGrowth } from './native-json.ts'
 import {
   allApproval,
@@ -1493,6 +1497,7 @@ interface EventStream {
   delta?: TaskDeltaStream
   /** The reader holds the newest turns and reads older ones by cursor: complete states carry only the newest page. */
   historyTail?: true
+  queuePreview?: true
   activityUpdates?: true
   scope: string
 }
@@ -2997,6 +3002,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       { managed: 'core', revision: executionBuildRevision('standard-harness') },
     )
     await registry.enable('standard-harness')
+    let agentBatches: AgentBatches
     const consultationTurns = new ConsultationTurns()
     const consultationReplies = new ConsultationReplies()
     const webRevocations = new Map<string, symbol>()
@@ -3561,6 +3567,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     })
     lifecycleListeners.on('runSettled', ({ sessionId, runId }) => {
       consultationTurns.end(sessionId, runId)
+      agentBatches?.end(sessionId, runId)
       githubRuns.end(sessionId, runId)
       if (autoTeamTurns.get(sessionId)?.runId === runId) autoTeamTurns.delete(sessionId)
       if (teamVerifications.get(sessionId)?.runId === runId) {
@@ -3571,6 +3578,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     })
     lifecycleListeners.on('sessionDeleted', ({ sessionId }) => {
       consultationTurns.end(sessionId)
+      agentBatches?.end(sessionId)
       githubRuns.forget(sessionId)
       autoTeamTurns.delete(sessionId)
       teamVerifications.delete(sessionId)
@@ -4215,6 +4223,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           },
         })
         await sideQuestions.forget('session', id).catch(() => log('已删除会话的旁支问题将在下次核对时清理。'))
+        await agentBatches?.forget('session', id)
         await agentMentions.forget('session', id)
         await conversationRefs.forget(id)
         await promptQueues.forgetSession(id)
@@ -4884,12 +4893,19 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       agents: {
         agents: customAgents,
         mentions: () => agentMentions,
+        batches: () => agentBatches,
+        async cancelBatchTask(caller, sessionId, runId, requestId, res) {
+          agentAccess(caller)
+          agentAccess(caller, true)
+          await cancelTask(caller, sessionId, { runId, requestId }, res)
+        },
         // Only once it is really gone: a deletion still being confirmed keeps its budget.
         removed: async id => {
           if (customAgents.list().some(agent => agent.id === id)) return
           webRevocations.delete(id)
           githubRevocations.delete(id)
           consultationTurns.forget(id)
+          await agentBatches?.forget('agent', id).catch(() => log('未能清理已删除 Agent 的分工。'))
           await sideQuestions.forget('agent', id).catch(() => log('未能清理已删除 Agent 的旁支问题。'))
           await agentMentions.forget('agent', id).catch(error => log(`清理已删除 Agent 的提及失败：${errorText(error)}`))
           await modelSpend.forget('agent', id).catch(error => log(`清除预算失败：${errorText(error)}`))
@@ -5036,7 +5052,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             }),
           )
         },
-        queued: id => promptQueues.view(id).length + (promptQueues.pendingIn(id) ? 1 : 0),
+        queued: id => promptQueues.count(id) + (promptQueues.pendingIn(id) ? 1 : 0),
         questions: id => questions.view(id).length,
         async cancel(caller, sessionId, runId, res) {
           await cancelTask(caller, sessionId, runId ? { runId } : {}, res)
@@ -6489,7 +6505,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         if (
           task.status !== 'idle'
           || questions.view(id).length
-          || promptQueues.view(id).length
+          || promptQueues.count(id)
           || promptQueues.pendingIn(id)
           || turnRequests.someInFlight(key => key.startsWith(`${id}:`))
         )
@@ -6874,9 +6890,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         // Only a turn under way is waited for: it ends by itself, its approval by its expiry. A question or a queued
         // input on an idle session can stay for good, so that session takes no event, as before.
         if (ACTIVE_STATUSES.has(summary.status) || unattendedRuns.has(sessionId)) return 'busy'
-        return questions.view(sessionId).length > 0 || promptQueues.view(sessionId).length > 0 || promptQueues.pendingIn(sessionId)
-          ? 'gone'
-          : 'idle'
+        return questions.view(sessionId).length > 0 || promptQueues.count(sessionId) > 0 ? 'gone' : 'idle'
       },
       startSession: async ({ requestId, agentId, title, prompt, projectId, authorize, sourceReplyPlugin }) => {
         authorize()
@@ -7317,6 +7331,38 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       })
     }
     startupCleanup.push(() => handoffs.close())
+    agentBatches = await AgentBatches.open(dataDir, {
+      check(caller, owner, session, write) {
+        agentAccess(caller)
+        if (write) {
+          agentAccess(caller, true)
+          customAgents.assertWorksHere(owner)
+        }
+        const slot = customAgents.chats()[owner]
+        if (slot?.state !== 'ready' || slot.sessionId !== session || sessionOwner(session) !== owner) throw staleDispatch()
+      },
+      audit: async (caller, owner, batchId, input, res) => {
+        await audited(
+          {
+            action: 'agent.batch.control',
+            actor: actorOf(caller),
+            target: batchId,
+            detail: { customAgentId: owner, batchId, operation: input.action },
+          },
+          input.action === 'resume' ? undefined : (res ?? true),
+        )
+      },
+      report: (caller, owner, session, requests) =>
+        batchReport(caller, owner, session, requests, {
+          handoffs,
+          mentions: agentMentions,
+          detail: id => hub!.detail(id),
+          project: id => (id === 'default' ? START_DIRECTORY : (savedProject(id)?.name ?? '')),
+          peer: id => customAgents.find(id)?.name ?? '',
+        }),
+      changed: () => refresh(),
+    })
+    startupCleanup.push(() => agentBatches.close())
     const startingPresetRequests = new Set<string>()
     const agentCodeReturns = new AgentCodeReturns({
       handoffs,
@@ -7356,7 +7402,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         && !updateWindow.isOpen()
         && !unattendedRuns.has(id)
         && questions.view(id).length === 0
-        && promptQueues.view(id).length === 0
+        && promptQueues.count(id) === 0
         && !promptQueues.pendingIn(id)
         && !turnRequests.someInFlight(key => key.startsWith(`${id}:`))
       )
@@ -10642,9 +10688,10 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         throw denied('expired')
       if (detail.summary.mode !== 'agent' || detail.permission?.modeTiers?.[detail.permission.expectedMode ?? '']?.tier === 'plan')
         throw denied('mode')
+      return prompt.id
     }
 
-    async function callPersonalAgent(sessionId: string, runId: string, tool: string, args: unknown, signal: AbortSignal): Promise<string> {
+    function consultationTargets(sessionId: string, runId: string, signal: AbortSignal) {
       const authorize = () => {
         signal.throwIfAborted()
         const active = consultationTurns.forRun(sessionId, runId)
@@ -10654,19 +10701,100 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         if (grant === 'local' || active.scope === 'builtin') return active
         return { ...active, scope: grant }
       }
-      const { caller, owner, requestId } = authorize()
-      await checkDelegationTurn(sessionId, runId, requestId, consultDenied)
+      const { owner } = authorize()
       const localTargets = (only?: string) => {
         const grant = authorize()
-        const general = customAgents.general()
+        const general = only === undefined ? customAgents.general() : undefined
+        const target = only === undefined ? undefined : customAgents.find(only)
+        const candidates = only === undefined ? [...(general ? [general] : []), ...customAgents.list()] : target ? [target] : []
         // Only the Agents this Host really has: there is nothing to consult while 我的 Agent is empty.
-        return [...(general ? [general] : []), ...customAgents.list()].flatMap(agent => {
+        return candidates.flatMap(agent => {
           if (agent.id === owner || (only !== undefined && agent.id !== only)) return []
           if (agentPlans.unavailable(agent)) return []
           const mode = consultationReceiver(agent, grant)
-          return mode ? [{ id: agent.id, harnessId: agent.harnessId, name: agent.name, description: agent.description, mode }] : []
+          return mode
+            ? [
+                {
+                  id: agent.id,
+                  revision: agent.revision,
+                  harnessId: agent.harnessId,
+                  name: agent.name,
+                  description: agent.description,
+                  mode,
+                },
+              ]
+            : []
         })
       }
+      return { localTargets, authorize }
+    }
+
+    function prepareConsultations(sessionId: string, runId: string, signal: AbortSignal, inputs: { agentId: string; question: string }[]) {
+      const { localTargets, authorize } = consultationTargets(sessionId, runId, signal)
+      const { caller, owner } = authorize()
+      const offered = new Map(localTargets().map(item => [item.id, item]))
+      const seen = new Set<string>()
+      const consultations: DispatchConsultation[] = inputs.map(({ agentId, question }, index) => {
+        const target = offered.get(agentId)
+        if (!target || seen.has(agentId)) throw consultDenied('target')
+        if (redactKnownSecrets(question) !== question || mentionsConversationReference(question))
+          throw new AppError(400, 'agent-mention-invalid', '请移除问题中的凭据或会话引用。')
+        seen.add(agentId)
+        return { id: 'consult-' + index, agentId, name: redactKnownSecrets(target.name), question, mode: target.mode }
+      })
+      function check(peer: DispatchConsultation) {
+        const target = localTargets(peer.agentId)[0]
+        if (!target || target.mode !== peer.mode || target.revision !== offered.get(peer.agentId)?.revision) throw consultDenied('target')
+      }
+      function send(peer: DispatchConsultation, requestId: string, verify: () => void) {
+        const current = () => {
+          verify()
+          check(peer)
+        }
+        current()
+        return consultationTurns.prompt(undefined, () =>
+          agentMentions.send(
+            caller,
+            owner,
+            {
+              requestId,
+              target: { kind: 'agent', customAgentId: peer.agentId },
+              text: peer.question,
+            },
+            { sessionId, name: customAgents.record(owner).name, mode: peer.mode, authorize: current },
+          ),
+        )
+      }
+      async function reply(peer: DispatchConsultation, sent: AgentMention) {
+        const mention = await consultationReplies.wait(sent, {
+          signal,
+          authorize: () => check(peer),
+          read: () => agentMentions.get(caller, owner, sent.id),
+        })
+        check(peer)
+        if (mention.status === 'completed' && mention.reply) {
+          await harnessHub.markOutsideContent(sessionId, 'agent-mention')
+          check(peer)
+          return {
+            agentId: peer.agentId,
+            status: mention.status,
+            reply: redactKnownSecrets(mention.reply.text),
+            more: !!mention.reply.more,
+          }
+        }
+        return {
+          agentId: peer.agentId,
+          status: mention.status,
+          note: 'This exchange is visible in the originating chat. Do not send the request again.',
+        }
+      }
+      return { consultations, check, authorize, send, reply }
+    }
+
+    async function callPersonalAgent(sessionId: string, runId: string, tool: string, args: unknown, signal: AbortSignal): Promise<string> {
+      const { authorize, localTargets } = consultationTargets(sessionId, runId, signal)
+      const { caller, owner, requestId } = authorize()
+      const sourceMessageId = await checkDelegationTurn(sessionId, runId, requestId, consultDenied)
       authorize()
       if (tool === LIST_AGENTS) {
         // Names and duties may have been imported. Mark that material before the model sees it, as for a peer's answer.
@@ -10698,46 +10826,31 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           }),
         )
       }
-      const { agentId, question } = consultInput.parse(args)
-      const mode = localTargets(agentId)[0]?.mode
-      if (!mode) throw consultDenied('target')
-      const check = () => {
-        if (localTargets(agentId)[0]?.mode !== mode) throw consultDenied('target')
+      const { additionalQuestions = [], ...first } = consultInput.parse(args)
+      const peers = prepareConsultations(sessionId, runId, signal, [first, ...additionalQuestions])
+      const peer = peers.consultations[0]!
+      if (!additionalQuestions.length) {
+        const key = sha256Hex(canonicalJson(['agent-consult', sessionId, runId, peer.agentId, peer.question]))
+        return JSON.stringify(await peers.reply(peer, await peers.send(peer, key, authorize)))
       }
-      // The receipt bounds agent-initiated dispatch to one target and one question per human turn, including parallel calls.
-      const body = {
-        requestId: sha256Hex(JSON.stringify(['agent-consult', sessionId, runId])),
-        target: { kind: 'agent', customAgentId: agentId },
-        text: question,
-      }
-      const sent = await consultationTurns.prompt(undefined, () =>
-        agentMentions.send(caller, owner, body, {
-          sessionId,
-          name: customAgents.record(owner).name,
-          mode,
-          authorize: check,
-        }),
-      )
-      const mention = await consultationReplies.wait(sent, {
+      const { batchId, results } = await agentBatches.run({
+        caller,
+        origin: { sourceAgentId: owner, sourceSessionId: sessionId, runId, sourceMessageId },
+        items: peers.consultations.map(item => ({ id: item.id, name: item.name, kind: 'consult', goal: item.question, mode: item.mode })),
         signal,
-        authorize: check,
-        read: () => agentMentions.get(caller, owner, sent.id),
+        check: authorize,
+        start: async (item, key, _id, verify) => {
+          const target = peers.consultations.find(p => p.id === item.id)!
+          return { peer: target, sent: await peers.send(target, key, verify) }
+        },
       })
-      check()
-      if (mention.status === 'completed' && mention.reply) {
-        await harnessHub.markOutsideContent(sessionId, 'agent-mention')
-        check()
-        return JSON.stringify({
-          agentId,
-          status: mention.status,
-          reply: redactKnownSecrets(mention.reply.text),
-          more: !!mention.reply.more,
-        })
-      }
+      const replies = await Promise.all(results.map(({ peer, sent }) => peers.reply(peer, sent)))
       return JSON.stringify({
-        agentId,
-        status: mention.status,
-        note: 'This exchange is visible in the originating chat. Do not send the request again.',
+        batchId,
+        replies,
+        ...(replies.length !== peers.consultations.length
+          ? { note: 'Some requests were not confirmed. Check their receipts. Do not retry the batch.' }
+          : {}),
       })
     }
 
@@ -10788,7 +10901,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         return active
       }
       const { caller, owner, requestId } = authorize()
-      await checkDelegationTurn(sessionId, runId, requestId, codeDispatchDenied)
+      const sourceMessageId = await checkDelegationTurn(sessionId, runId, requestId, codeDispatchDenied)
+      const origin = { sourceAgentId: owner, sourceSessionId: sessionId, runId, sourceMessageId }
       authorize()
       // A new Code session's default, as the composer starts one; the chat's own Harness may be one that cannot run commands.
       const preferredHarness = defaultHarnessId()
@@ -10847,10 +10961,17 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       }
       const agent = customAgents.record(owner)
       const preferences: DispatchPreferences = agent.dispatchPreferences ?? { mode: 'smart' }
-      const review = async (tasks: DispatchTask[], projects: string[], extraCheck?: (person: DeviceCaller) => void) => {
+      const review = async (
+        tasks: DispatchTask[],
+        projects: string[],
+        extraCheck?: (person: DeviceCaller) => void,
+        peers?: ReturnType<typeof prepareConsultations>,
+        appendTo?: string,
+      ) => {
         // Continuing a session has no editable launch profile. Do not build or send the model catalogue.
         const continuation = tasks[0]!.continuation
-        const projectIds = continuation ? [] : [...new Set(projects)]
+        const distinctProjects = [...new Set(projects)]
+        const projectIds = continuation ? [] : distinctProjects
         const offers = new Map(projectIds.map(id => [id, dispatchProfiles(caller, id)]))
         const offered = offers.get(projects[0]!)?.catalog ?? { harnesses: [], defaultHarnessId: preferredHarness }
         const catalog =
@@ -10861,13 +10982,30 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                 // A default and its thinking levels can differ across projects. Explicit models carry their own levels.
                 harnesses: offered.harnesses.map(({ defaultModelLabel: _label, efforts: _levels, ...option }) => option),
               }
-        const plan = { tasks, catalog, canRemember: tasks.length === 1 && !tasks[0]!.team && !tasks[0]!.continuation }
+        const base = tasks[0]!
+        const profile = base.roles[0]!.profile
+        const homogeneous =
+          projectIds.length === 1
+          && !base.team
+          && !continuation
+          && profile.permission !== 'rule'
+          && tasks.every(
+            t => t.worktree && t.returnScope === base.returnScope && canonicalJson(t.roles[0]!.profile) === canonicalJson(profile),
+          )
+        const plan = {
+          tasks,
+          catalog,
+          ...(peers ? { consultations: peers.consultations } : {}),
+          ...(homogeneous && preferences.mode !== 'always' && !appendTo ? { allowAdditions: true as const } : {}),
+          canRemember: !peers && !appendTo && tasks.length === 1 && !base.team && !continuation,
+        }
+
         if (!plan.catalog.harnesses.length && !tasks[0]?.continuation)
           throw new AppError(409, 'dispatch-unavailable', '没有可派发的 Harness，请检查运行状态和模型服务。')
         const snapshotKey = () =>
           sha256Hex(
             canonicalJson([
-              projects.map(id => (id === 'default' ? workspaceRoot : (savedProject(id) ?? null))),
+              distinctProjects.map(id => (id === 'default' ? workspaceRoot : (savedProject(id) ?? null))),
               caller.device.scopes,
               devices.prFollowEpoch(caller.device.id) ?? null,
               agent.id,
@@ -10887,10 +11025,12 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           agentAccess(person)
           agentAccess(person, true)
           checkSelection(plan, selection)
-          const selected = selection.tasks.flatMap(task => task.roles.map(role => role.profile))
+          const excluded = new Set(selection.excluded)
+          for (const peer of peers?.consultations ?? []) if (!excluded.has(peer.id)) peers!.check(peer)
+          const selected = selection.tasks.flatMap(task => (excluded.has(task.id) ? [] : task.roles.map(role => role.profile)))
           const live = revalidate ? new Map(projectIds.map(id => [id, dispatchProfiles(caller, id, selected)])) : offers
           for (const [index, task] of selection.tasks.entries()) {
-            if (tasks[index]!.continuation) continue
+            if (tasks[index]!.continuation || excluded.has(task.id)) continue
             const id = projects[index]!
             const issued = offers.get(id)!
             const fresh = live.get(id)!
@@ -10907,6 +11047,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           }
         }
         const initial = initialSelection(tasks)
+        if (peers) initial.consulted = peers.consultations.map(peer => peer.id)
         let valid = true
         try {
           validate(initial, caller, false)
@@ -10919,15 +11060,29 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             throw error
           valid = false
         }
+        const execution = homogeneous && valid ? offers.get(projectIds[0]!)!.resolve(profile) : undefined
+        const keyFor = (scope: DispatchTask['returnScope']) =>
+          execution ? sha256Hex(canonicalJson([identity, revision, profile, scope, execution])) : undefined
+        const grantKey = keyFor(base.returnScope)
+        if (appendTo) {
+          // The original consent also covers sharing less of the new result.
+          const scopes = ['none', 'summary', 'summary-and-evidence'] as const
+          for (const scope of scopes.slice(scopes.indexOf(base.returnScope))) {
+            const key = keyFor(scope)
+            if (agentBatches.mayAppend(appendTo, origin, key ?? '') && key && !peers)
+              return { selection: initial, offers, check: current, useGrant: key }
+            if (!key || peers) break
+          }
+        }
         const decision = dispatchConfirmations.review(
           JSON.stringify([caller.device.id, owner]),
           preferences,
-          tasks,
+          homogeneous && !tasks.some(task => task.after?.length) ? [base] : tasks,
           identity,
           valid,
           preferredHarness,
         )
-        if (!decision.ask) return { selection: initial, offers, check: current }
+        if (!decision.ask && !peers && !appendTo) return { selection: initial, offers, check: current }
         const resume = waitForUser?.()
         const answer = await questions.reviewDispatch(sessionId, signal, { plan, validate }).finally(() => resume?.())
         const selection = answer.selection
@@ -10953,18 +11108,21 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           revision = saved.value.revision
           refresh()
         }
+        const skipped = new Set(selection.excluded)
+        const edits = selection.tasks.some(task => !skipped.has(task.id) && task.roles.some(role => role.profile.permission === 'rule'))
         const check = () => {
           current(answer.caller)
           agentAccess(answer.caller)
           agentAccess(answer.caller, true)
-          if (selection.tasks.some(t => t.roles.some(r => r.profile.permission === 'rule'))) {
+          if (edits) {
             recheck(caller, 'approve:standard')
             recheck(answer.caller, 'approve:standard')
           }
         }
         check()
-        decision.remember(first)
-        return { selection, offers, check }
+        if (!peers && !appendTo && tasks.length === 1) decision.remember(first)
+        if (selection.allowAdditions && !grantKey) throw staleDispatch()
+        return { selection, offers, check, ...(selection.allowAdditions && grantKey ? { grantKey } : {}) }
       }
       const cancelled = JSON.stringify({ status: 'cancelled', note: 'The person cancelled the dispatch. Do not retry it.' })
       if (tool === CONTINUE_CODE_SESSION) {
@@ -10986,7 +11144,6 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         const info = mode ? permission?.modeTiers?.[mode] : undefined
         const tier = info?.tier ?? (mode && permission?.modeTiers ? 'never' : undefined)
         const scopes = tier ? modeScopes(tier) : []
-        const slot = authorize().takeSlot()
         const projectId = targetSummary.workspaceId ?? 'default'
         const approved = await review(
           [
@@ -11023,7 +11180,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         )
           throw staleDispatch()
         approved.check()
-        const handoffRequestId = sha256Hex(JSON.stringify(['agent-code-continue', sessionId, runId, slot]))
+        const handoffRequestId = randomUUID()
         const { value: handoff } = await consultationTurns.prompt(undefined, () =>
           handoffs.create(
             caller,
@@ -11074,7 +11231,6 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         const project = await dispatchProject(parsed.projectId)
         const linkedAgents = customAgents.list().filter(item => !item.workComputer)
         const linked = activeRoles.map(role => linkedAgents.find(a => a.id === role.customAgentId))
-        const slot = authorize().takeSlot()
         const approved = await review(
           [
             {
@@ -11142,7 +11298,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         })
         const useWorktree = chosen.worktree
         approved.check()
-        const handoffRequestId = sha256Hex(JSON.stringify(['agent-team-preset', sessionId, runId, slot]))
+        const handoffRequestId = randomUUID()
         startingPresetRequests.add(handoffRequestId)
         try {
           const leadRequirements = `你是本次按团队编制「${preset.name}」派出的带队会话。团队成员已在各自独立工作树中并行开始，请先简短确认已知晓以下总目标（不要自己修改项目文件），等所有成员交回结果后再按验收要求核对并输出最终汇总：\n\n${parsed.goal}`
@@ -11178,7 +11334,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             throw new AppError(409, 'team-lead-unstarted', '带队代码会话未能启动，团队没有建立。')
           }
           approved.check()
-          const teamRequestId = derivedUuid(['agent-team-preset-start', sessionId, runId, slot])
+          const teamRequestId = derivedUuid(['agent-team-preset-start', sessionId, runId, handoffRequestId])
           const startedTeam = await consultationTurns.prompt(undefined, () =>
             teamRoutes.startForLead(caller, handoff.targetSessionId!, {
               requestId: teamRequestId,
@@ -11208,11 +11364,17 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           agentCodeReturns.poke()
         }
       }
-      const { additionalTasks = [], ...first } = startCodeSessionInput.parse(args)
+      const { additionalTasks = [], consultations = [], appendTo, ...first } = startCodeSessionInput.parse(args)
       const inputs = [first, ...additionalTasks]
-      const projects = await Promise.all(inputs.map(input => dispatchProject(input.projectId)))
+      const uniqueProjects = new Map<string, Awaited<ReturnType<typeof dispatchProject>>>()
+      for (const { projectId } of inputs)
+        if (!uniqueProjects.has(projectId)) uniqueProjects.set(projectId, await dispatchProject(projectId))
+      const projects = inputs.map(input => uniqueProjects.get(input.projectId)!)
+      const peers = consultations.length ? prepareConsultations(sessionId, runId, signal, consultations) : undefined
       const tasks: DispatchTask[] = inputs.map((input, index) => {
         const project = projects[index]!
+        if (input.after?.some(n => n > index) || new Set(input.after).size !== (input.after?.length ?? 0))
+          throw new AppError(400, 'dispatch-dependency-invalid', '前置任务必须是清单中更早的代码任务，且不能重复。')
         if (input.worktree && !project.worktreeSupported)
           throw new AppError(400, 'worktree-project', '该项目不支持所请求的独立工作树，未派发。')
         const saved = preferences.profile
@@ -11232,6 +11394,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             : preferred
         return {
           id: `code-${index}`,
+          ...(input.after?.length ? { after: input.after.map(n => 'code-' + (n - 1)) } : {}),
           project: project.name,
           goal: redactKnownSecrets([input.requirements, ...(input.decisions ?? [])].join('\n')),
           worktreeSupported: project.worktreeSupported,
@@ -11240,74 +11403,110 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           roles: [{ id: 'worker', name: '执行', profile }],
         }
       })
-      const slot = authorize().takeSlot(tasks.length)
       const approved = await review(
         tasks,
         projects.map(p => p.id),
+        undefined,
+        peers,
+        appendTo,
       )
       if (!approved) return cancelled
-      const launches = approved.selection.tasks.map((task, index) => {
+      const excluded = new Set(approved.selection.excluded)
+      const launch = async (i: number, handoffRequestId: string, verify: () => void, batchId?: string) => {
+        const input = inputs[i]!
+        const task = approved.selection.tasks[i]!
         const profile = task.roles[0]!.profile
-        const { model, ...execution } = approved.offers.get(inputs[index]!.projectId)!.resolve(profile)
-        return { profile, task, model, execution }
-      })
-      const results = []
-      for (const [i, input] of inputs.entries()) {
-        try {
-          const { task, profile, model, execution } = launches[i]!
-          approved.check()
-          const handoffRequestId = sha256Hex(JSON.stringify(['agent-code-dispatch', sessionId, runId, slot + i]))
-          const { value: handoff } = await consultationTurns.prompt(undefined, () =>
-            handoffs.create(
-              caller,
-              {
-                requestId: handoffRequestId,
-                sourceSessionId: sessionId,
-                target: {
-                  kind: 'new-session',
-                  projectId: input.projectId,
-                  harnessId: profile.harnessId,
-                  mode: 'agent',
-                  ...(model ? { model } : {}),
-                  ...(task.worktree ? { worktree: true as const } : {}),
-                },
-                materials: [],
-                requirements: input.requirements,
-                decisions: input.decisions ?? [],
-                returnScope: task.returnScope,
+        const { model, ...execution } = approved.offers.get(input.projectId)!.resolve(profile)
+        verify()
+        const { value: handoff } = await consultationTurns.prompt(undefined, () =>
+          handoffs.create(
+            caller,
+            {
+              requestId: handoffRequestId,
+              sourceSessionId: sessionId,
+              target: {
+                kind: 'new-session',
+                projectId: input.projectId,
+                harnessId: profile.harnessId,
+                mode: 'agent',
+                ...(model ? { model } : {}),
+                ...(task.worktree ? { worktree: true as const } : {}),
               },
-              undefined,
-              {
-                withoutDeviceGrant: true,
-                agentId: owner,
-                authorize: approved.check,
-                execution: { ...execution, ...(profile.permission === 'rule' ? { edits: true as const } : {}) },
-              },
-            ),
-          )
-          results.push({
-            handoffId: handoff.id,
-            status: handoff.status,
-            targetSessionId: handoff.targetSessionId ?? null,
-            projectId: input.projectId,
-            harnessId: profile.harnessId,
-            worktree: task.worktree,
-            note:
-              handoff.returnScope === 'none'
-                ? 'This delegated Code session is linked in the chat so the person can inspect its worktree, diff and terminal. With returnScope none, no result comes back here.'
-                : 'This delegated Code session is linked in the chat so the person can inspect its worktree, diff and terminal. When it ends, its result comes back to this chat by itself; do not ask the person to hand it back.',
-          })
-        } catch (error) {
-          if (!results.length || signal.aborted) throw error
-          // A later start may have reached its driver. Never replay the successful prefix as one batch.
-          return JSON.stringify({
-            tasks: results,
-            incompleteFrom: i + 1,
-            note: 'Check the remaining handoff receipts in this chat. Do not retry the batch.',
-          })
+              materials: [],
+              requirements: input.requirements,
+              decisions: input.decisions ?? [],
+              returnScope: task.returnScope,
+            },
+            undefined,
+            {
+              withoutDeviceGrant: true,
+              agentId: owner,
+              authorize: verify,
+              ...(batchId ? { batchId } : {}),
+              execution: { ...execution, ...(profile.permission === 'rule' ? { edits: true as const } : {}) },
+            },
+          ),
+        )
+        return {
+          handoffId: handoff.id,
+          status: handoff.status,
+          targetSessionId: handoff.targetSessionId ?? null,
+          projectId: input.projectId,
+          harnessId: profile.harnessId,
+          worktree: task.worktree,
+          note:
+            handoff.returnScope === 'none'
+              ? 'This delegated Code session is linked in the chat so the person can inspect its worktree, diff and terminal. With returnScope none, no result comes back here.'
+              : 'This delegated Code session is linked in the chat so the person can inspect its worktree, diff and terminal. When it ends, its result comes back to this chat by itself; do not ask the person to hand it back.',
         }
       }
-      return JSON.stringify(results.length === 1 ? results[0] : { tasks: results })
+      if (tasks.length === 1 && !peers && !appendTo && !approved.selection.allowAdditions)
+        return JSON.stringify(await launch(0, randomUUID(), approved.check))
+      const proposed: BatchInput[] = [
+        ...(peers?.consultations ?? []).map(peer => ({
+          id: peer.id,
+          name: peer.name,
+          goal: peer.question,
+          kind: 'consult' as const,
+          mode: peer.mode,
+        })),
+        ...tasks.map((task, index) => ({
+          id: task.id,
+          kind: 'code' as const,
+          name: task.project,
+          goal: task.goal,
+          worktree: approved.selection.tasks[index]!.worktree,
+          ...(task.after ? { after: task.after } : {}),
+        })),
+      ]
+      const items = proposed.filter(item => !excluded.has(item.id))
+      const indexes = new Map(tasks.map((task, index) => [task.id, index]))
+      const advisors = new Map(peers?.consultations.map(peer => [peer.id, peer]))
+      const { batchId, results } = await agentBatches.run({
+        caller,
+        origin,
+        items,
+        signal,
+        check: approved.check,
+        ...(appendTo ? { appendTo } : {}),
+        ...('useGrant' in approved && approved.useGrant ? { useGrant: approved.useGrant } : {}),
+        ...('grantKey' in approved && approved.grantKey ? { grantKey: approved.grantKey } : {}),
+        start: async (item, key, id, verify) => {
+          if (item.kind === 'code') return { id: item.id, code: await launch(indexes.get(item.id)!, key, verify, id) }
+          const peer = advisors.get(item.id)!
+          return { id: item.id, peer, sent: await peers!.send(peer, key, verify) }
+        },
+      })
+      const replies = await Promise.all(results.flatMap(row => (row.sent ? [peers!.reply(row.peer, row.sent)] : [])))
+      const dispatched = results.flatMap(row => (row.code ? [{ id: row.id, ...row.code }] : []))
+      return JSON.stringify({
+        batchId,
+        tasks: dispatched,
+        ...(peers ? { replies } : {}),
+        ...(results.length < items.length
+          ? { note: 'Some tasks did not start or their state is unknown. Check the receipts in the chat. Do not retry the batch.' }
+          : {}),
+      })
     }
 
     async function builtinMcpTools({
@@ -14580,6 +14779,10 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       }
       if (stream.delta && event.type === 'task-state' && (!stream.nativeOpening || nativeCursor !== undefined)) {
         // Changes are counted against the complete history, so a paged reader's indexes are the session's own.
+        if (stream.queuePreview) {
+          const detail = queuePreviewDetail(event.detail)
+          if (detail !== event.detail) event = { ...event, detail }
+        }
         let projected = stream.delta.encode(event, batch?.delta)
         let source = event
         if (stream.nativeOpening && projected.type === 'task-messages') {
@@ -14738,7 +14941,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     }
 
     function hasQueuedNext(sessionId: string): boolean {
-      return promptQueues.view(sessionId).some(item => item.state === 'waiting' || item.delivery === 'sending')
+      return promptQueues.pendingIn(sessionId)
     }
 
     function prNoticeOf(sessionId: string) {
@@ -14927,16 +15130,16 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           const retainedFrameBytes = retained.type === 'task-state' ? (nativeReplay.frameBytes(retained) ?? Infinity) : Infinity
           const retainedCursor = nativeReplay.cursorOf(retained)
           const windowedByScope = new Map<string, TaskStateEvent | null>()
-          const windowedNativeEvent = (deviceScope: string | undefined): TaskStateEvent | undefined => {
-            const key = deviceScope ?? 'work'
+          const windowedNativeEvent = (deviceScope: string | undefined, preview: boolean): TaskStateEvent | undefined => {
+            const key = (deviceScope ?? 'work') + (preview ? ':preview' : '')
             if (windowedByScope.has(key)) return windowedByScope.get(key) ?? undefined
             const scoped =
-              key === 'all'
+              deviceScope === 'all'
                 ? full.detail
-                : key === 'files'
+                : deviceScope === 'files'
                   ? (filesEvents.get(event)?.detail ?? filesTaskContent(source, insideSession(source.summary)))
                   : (workEvents.get(event)?.detail ?? workTaskContent(source))
-            const shaped = shapeNativeTaskDetail(scoped, source.sync)
+            const shaped = shapeNativeTaskDetail(preview ? queuePreviewDetail(scoped) : scoped, source.sync)
             const wrapped: TaskStateEvent | null = shaped ? { ...full, detail: shaped } : null
             windowedByScope.set(key, wrapped)
             return wrapped ?? undefined
@@ -14949,7 +15152,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                 if (stream.delta && retainedCursor !== undefined && (retained.type === 'refresh' || retainedFrameBytes > 400_000)) {
                   const deviceScope = devices.get(stream.deviceId)?.dataScope
                   if (deviceScope === 'all' || (!privateSession(detail.summary) && !hub!.agentPrivate(sessionId))) {
-                    const shaped = windowedNativeEvent(deviceScope)
+                    const shaped = windowedNativeEvent(deviceScope, !!stream.queuePreview)
                     if (shaped) {
                       if (deviceScope === 'files') filesEvents.set(shaped, shaped)
                       else if (deviceScope !== 'all') workEvents.set(shaped, shaped)
@@ -16101,7 +16304,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       const unknown =
         (summary.runEnd?.unknownResultCount ?? summary.runEnd?.unknownResults?.length ?? 0) > 0
         && !(settle !== undefined && attended?.settle === settle && attended.checked === true)
-      if (summary.status === 'running' || summary.status === 'waiting-approval' || promptQueues.view(sessionId).length || unknown)
+      if (summary.status === 'running' || summary.status === 'waiting-approval' || promptQueues.count(sessionId) || unknown)
         throw new AppError(409, 'agent-chat-move-pending', '旧聊天里还有进行中、排队或结果未核对的消息，处理完再发送。')
     }
 
@@ -17675,7 +17878,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       const authorize = () => checkQueuedPrompt(queueActor(caller), sessionId, undefined, undefined, true)
       if (!itemId) {
         await authorize()
-        const ids = z.array(z.string().min(1).max(256)).min(1).max(5)
+        const ids = z.array(z.string().min(1).max(256)).min(1)
         const input = z
           .strictObject({ baseOrder: ids, order: ids, baseRevision: z.number().int().nonnegative() })
           .parse(await jsonBody(req, TASK_BODY_LIMIT))
@@ -17914,9 +18117,13 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         if (reader) {
           const selected =
             record && record.count > 0 ? { count: record.count, index: row === 'latest' ? record.count - 1 : row! } : undefined
+          const preview = req.headers['x-latch-queue'] === 'preview-v1' && !query.has('row') && !query.has('before')
           const { body, etag } = transcriptResponseEntity(
             detail,
-            source => shownDetail(caller, source),
+            source => {
+              const shown = shownDetail(caller, source)
+              return preview ? queuePreviewDetail(shown) : shown
+            },
             instanceId,
             detailRevision,
             query,
@@ -20724,6 +20931,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             ? { activityUpdates: true as const }
             : {}),
           ...(sessionId && !nativeOpening && query.get(TASK_HISTORY_QUERY) === TASK_HISTORY_TAIL ? { historyTail: true as const } : {}),
+          ...(nativeOpening && req.headers['x-latch-queue'] === 'preview-v1' ? { queuePreview: true as const } : {}),
           ...(sessionId && req.headers[TASK_DELTA_HEADER] === TASK_DELTA_PROTOCOL
             ? { delta: new TaskDeltaStream(randomUUID(), deltaCache) }
             : sessionId && req.headers[TASK_DELTA_HEADER] === TASK_MESSAGES_PROTOCOL
@@ -20810,7 +21018,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                       ? filesTaskContent(event.detail, insideSession(event.detail.summary))
                       : workTaskContent(event.detail)
                 const shaped = shapeNativeTaskDetail(
-                  scoped,
+                  stream.queuePreview ? queuePreviewDetail(scoped) : scoped,
                   event.detail.sync ?? { instanceId: event.instanceId, revision: event.revision, hostTime: event.hostTime ?? hostTime() },
                 )
                 if (shaped) {
@@ -21526,6 +21734,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             // First, while the engines still answer: a check made against a closing Host would pause on its way out.
             { run: () => automations.close(), timeoutMs: 5_000 },
             { run: () => sideQuestions.close(), timeoutMs: 5_000 },
+            { run: () => agentBatches.close(), timeoutMs: 5000 },
             { run: () => agentMentions.close(), timeoutMs: 5_000 },
             // A trigger waiting behind a running turn ends here, before the turn is ended for the stop.
             { run: () => pluginTriggers?.close(), timeoutMs: 5_000 },

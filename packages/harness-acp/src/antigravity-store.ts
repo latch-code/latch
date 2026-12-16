@@ -13,7 +13,7 @@ import { basename, isAbsolute, join, normalize, relative, resolve, sep } from 'n
 import { redactKnownSecrets, sha256Hex } from '@latch-code/core/node-kit'
 import type { Message, Subagent, SubagentStats, SubagentWorkspaceMode, TokenUsage } from '@latch-code/protocol'
 import { append, clip, mergeTool, TOOL_TEXT_LIMIT, toolMessage, type ToolState } from './mapping.ts'
-import { MAX_DEPTH, MAX_STEPS } from './subagents.ts'
+import { MAX_DEPTH, upsertSubagentStep } from './subagents.ts'
 
 const AGY_CONVERSATION_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu
 const FILE_BYTES = 16 * 1024 * 1024
@@ -29,11 +29,12 @@ export interface AntigravityStorePlace {
   uid: number
   args: readonly string[]
   redact: (text: string) => string
+  /** Only for one reactive wait. A nested transcript can advance without a write to its parent. */
+  leaves?: Map<string, { revision: string; snapshot: AntigravitySubagentSnapshot }>
 }
 
 export interface AntigravitySubagentSnapshot {
   steps: Message[]
-  truncated?: true
   model?: string
   result?: string
   error?: string
@@ -154,7 +155,8 @@ async function readJsonLines(handle: FileHandle, size: number): Promise<Record<s
       const line = pendingBytes ? Buffer.concat([...pending, piece]) : piece
       pending = []
       pendingBytes = 0
-      if (!pushLine(line)) return entries
+      // A partial prefix cannot say whether a child is still running.
+      if (!pushLine(line)) return undefined
     }
     if (start < data.length) {
       const rest = Buffer.from(data.subarray(start))
@@ -163,7 +165,7 @@ async function readJsonLines(handle: FileHandle, size: number): Promise<Record<s
       pending.push(rest)
     }
   }
-  if (pendingBytes) pushLine(Buffer.concat(pending))
+  if (pendingBytes && !pushLine(Buffer.concat(pending))) return undefined
   return entries
 }
 
@@ -470,9 +472,15 @@ export async function readAntigravitySubagent(
 
   const opened = await openOwnFile(join(logsDir, 'transcript.jsonl'), place.uid, FILE_BYTES)
   if (!opened) return undefined
+  const { dev, ino, size, mtimeMs, ctimeMs } = opened.info
+  const revision = [dev, ino, size, mtimeMs, ctimeMs].join(':')
+  const leaves = depth === 1 ? place.leaves : undefined
   let entries: Record<string, unknown>[] | undefined
   try {
-    entries = await readJsonLines(opened.handle, opened.info.size)
+    const previous = leaves?.get(normalizedId)
+    if (previous?.revision === revision) return previous.snapshot
+    leaves?.delete(normalizedId)
+    entries = await readJsonLines(opened.handle, size)
   } finally {
     await opened.handle.close().catch(() => {})
   }
@@ -480,7 +488,6 @@ export async function readAntigravitySubagent(
 
   const redact = (text: string) => place.redact(redactKnownSecrets(text))
   const steps: Message[] = []
-  let truncated = false
   let model: string | undefined
   let startedAt: string | undefined
   let latestAt: string | undefined
@@ -494,18 +501,7 @@ export async function readAntigravitySubagent(
   let errorText: string | undefined
   let settledStatus: 'running' | 'done' | 'failed' = 'running'
 
-  const pushStep = (step: Message): void => {
-    const existing = steps.findIndex(item => item.id === step.id)
-    if (existing >= 0) {
-      steps[existing] = step
-      return
-    }
-    if (steps.length >= MAX_STEPS) {
-      truncated = true
-      return
-    }
-    steps.push(step)
-  }
+  const pushStep = (step: Message): void => upsertSubagentStep(steps, step)
 
   let seenUserInputs = 0
   for (let i = 0; i < entries.length; i++) {
@@ -525,6 +521,7 @@ export async function readAntigravitySubagent(
         const followUp = extractUserFollowUp(entry.content)
         if (followUp) {
           settledStatus = 'running'
+          lastReply = undefined
           errorText = undefined
           pushStep({
             id: `agy:${sha256Hex(JSON.stringify([normalizedId, 'followup', entry.step_index ?? i]))}`,
@@ -615,7 +612,7 @@ export async function readAntigravitySubagent(
             nestedId && depth + 1 <= MAX_DEPTH
               ? await readAntigravitySubagent(place, nestedId, depth + 1, new Set([...visited, normalizedId]))
               : undefined
-          const subStatus: Subagent['status'] = nestedSnap ? nestedSnap.status : generic ? 'running' : 'running'
+          const subStatus: Subagent['status'] = nestedSnap?.status ?? 'running'
           const nestedSubagent: Subagent = {
             title: childTitle,
             ...(childRole ? { role: childRole } : {}),
@@ -626,7 +623,6 @@ export async function readAntigravitySubagent(
             ...(childPrompt ? { prompt: childPrompt } : {}),
             status: subStatus,
             steps: nestedSnap?.steps ?? [],
-            ...(nestedSnap?.truncated ? { truncated: true } : {}),
             ...(nestedSnap?.result ? { result: nestedSnap.result } : {}),
             ...(nestedSnap?.error ? { error: nestedSnap.error } : {}),
             ...(nestedSnap?.stats ? { stats: nestedSnap.stats } : {}),
@@ -727,13 +723,14 @@ export async function readAntigravitySubagent(
     ...(usage ? { usage } : {}),
   }
 
-  return {
+  const snapshot = {
     steps,
-    ...(truncated ? { truncated: true as const } : {}),
     ...(model ? { model } : {}),
     ...(lastReply ? { result: lastReply } : {}),
     ...(errorText ? { error: errorText } : {}),
     status: settledStatus,
     stats,
   }
+  if (leaves && !steps.some(step => step.subagent)) leaves.set(normalizedId, { revision, snapshot })
+  return snapshot
 }

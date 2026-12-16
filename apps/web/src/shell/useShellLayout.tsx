@@ -85,6 +85,7 @@ import { backRoute, initialRoute, keepSwitchFocus, readHomeShown, useSpaces, wri
 import { visibleEntries, type AgentPageTarget, type AppTarget, type MyAgentTarget, type ShellEntry, type ShellRoute } from './routes.ts'
 import { useAgentRemoval, useDelegation } from '../agents/useAgentWrites.ts'
 import { useAgentMentions } from '../agents/AgentMentions.tsx'
+import { useAgentBatches } from '../agents/agentBatches.ts'
 import { openAgent, isPersonalChat, newTopicShowing, ownerName, personalChat, topicOwner, type ProfileSection } from '../agents/chat.ts'
 import type { SchedulePrefill } from '../agents/activity.ts'
 import { askDelegateFocus } from '../agents/delegateFocus.ts'
@@ -250,6 +251,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   const [agentDraftSeed, setAgentDraftSeed] = useState<{ owner: string; text: string; scope: SessionDrafts; fromCode?: true }>()
   const [projectVisit, setProjectVisit] = useState<{
     target: ProjectSessionSource
+    batch?: string
     origin:
       | { kind: 'overview'; scrollTop: number }
       | {
@@ -678,7 +680,18 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
       setProjectWorkSelection(DEFAULT_PROJECT_SELECTION)
     }
   }, [projectVisit, projectReturn, restoringProject, projectWorkAllowed, canBrowseCodeProjects])
-  const agentMentions = useAgentMentions(snapshot, mentionSource, connection === 'connected', access.scopes.has('run'))
+  const agentMentions = useAgentMentions(
+    snapshot,
+    mentionSource,
+    connection === 'connected',
+    access.scopes.has('run'),
+    mentionVisit?.phase === 'returning' && mentionVisit.source === mentionSource ? mentionVisit.mentionId : undefined,
+  )
+  const agentBatches = useAgentBatches(
+    snapshot,
+    conversationVisible || route.myAgent?.work === 'collaboration' ? mentionSource : undefined,
+    connection === 'connected',
+  )
   const wasConversationVisible = useRef(conversationVisible)
   const settingsOpen = settings !== null && entries.includes('settings')
   const wereSettingsOpen = useRef(settingsOpen)
@@ -1559,11 +1572,18 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
           ...(teamId ? { teamId } : {}),
           ...(handoffId ? { handoffId } : {}),
         }
-      } else if (conversationVisible && mentionSource && selectedId && control.closest('.handoff-delegated')) {
+      } else if (conversationVisible && mentionSource && selectedId && control.closest('.handoff-delegated, .agent-batch-card')) {
         origin = { kind: 'chat', owner: mentionSource, sessionId: selectedId }
       }
       const retain = () => {
-        if (origin) setProjectVisit({ origin, target: { sessionId, projectId: task.workspaceId ?? 'default' }, phase: 'target' })
+        const batch = control.closest<HTMLElement>('[data-agent-batch-id]')?.dataset.agentBatchId
+        if (origin)
+          setProjectVisit({
+            origin,
+            target: { sessionId, projectId: task.workspaceId ?? 'default' },
+            phase: 'target',
+            ...(batch ? { batch } : {}),
+          })
         if (typeof destination === 'object') {
           setSearchTarget({ sessionId, messageId: destination.messageId })
           reading.show(sessionId, destination.messageId)
@@ -1592,12 +1612,18 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   useLayoutEffect(() => {
     if (!restoringProject) return undefined
     const { origin, target } = restoringProject
+    if (restoringProject.batch && agentBatches.loading) return undefined
     if (origin.kind === 'chat' && (!conversationVisible || selectedId !== origin.sessionId || current?.summary.id !== selectedId))
       return undefined
     if (origin.kind === 'chat' && origin.anchor) {
       // Its turn may be in older history than the newest pages read: those are read first, then this runs again.
       if (awaitingHistory(current, [origin.anchor])) return undefined
       requestTranscriptRow(origin.anchor)
+    }
+    if (origin.kind === 'chat' && restoringProject.batch) {
+      const prompt = agentBatches.rows.find(row => row.id === restoringProject.batch)?.sourceMessageId
+      if (prompt && awaitingHistory(current, [prompt])) return undefined
+      if (prompt) requestTranscriptRow(prompt)
     }
     const frame = requestAnimationFrame(() => {
       const selector = `[data-project-session-link="${CSS.escape(target.sessionId)}"]`
@@ -1645,9 +1671,11 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
           focus.focus({ preventScroll: true })
         } else composerRef.current?.focus({ preventScroll: true })
       } else {
-        const trigger = appShell.current?.querySelector<HTMLElement>(
-          `.handoff-delegated [data-delegated-session="${CSS.escape(target.sessionId)}"]`,
-        )
+        const trigger = restoringProject.batch
+          ? appShell.current?.querySelector<HTMLElement>(
+              `[data-agent-batch-id="${CSS.escape(restoringProject.batch)}"] [data-agent-session="${CSS.escape(target.sessionId)}"]`,
+            )
+          : appShell.current?.querySelector<HTMLElement>(`.handoff-delegated [data-delegated-session="${CSS.escape(target.sessionId)}"]`)
         const focus = trigger ?? appShell.current?.querySelector<HTMLElement>('.agent-request-summary') ?? composerRef.current
         focus?.focus({ preventScroll: true })
         trigger?.scrollIntoView({ block: 'nearest' })
@@ -1657,6 +1685,8 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     return () => cancelAnimationFrame(frame)
   }, [
     restoringProject,
+    agentBatches.loading,
+    agentBatches.rows,
     conversationVisible,
     selectedId,
     current,
@@ -2790,7 +2820,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     }
   })
   useLayoutEffect(() => {
-    if (!returningToMention) return
+    if (!returningToMention || agentBatches.loading) return
     if (!agentMentions.rows.some(item => item.id === mentionVisit.mentionId)) {
       if (agentMentions.loaded) {
         setMentionVisit(undefined)
@@ -2815,6 +2845,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     return () => cancelAnimationFrame(frame)
   }, [
     returningToMention,
+    agentBatches.loading,
     mentionVisit,
     agentMentions.rows,
     agentMentions.loaded,
@@ -3455,8 +3486,11 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     openAgentSession,
     agentSessionView,
     setAgentSessionView,
+    restoringBatch: restoringProject?.batch ? { id: restoringProject.batch, sessionId: restoringProject.target.sessionId } : undefined,
     restoringDelegatedSession:
-      restoringProject?.origin.kind === 'chat' && !restoringProject.origin.anchor ? restoringProject.target.sessionId : undefined,
+      restoringProject?.origin.kind === 'chat' && !restoringProject.origin.anchor && !restoringProject.batch
+        ? restoringProject.target.sessionId
+        : undefined,
     restoringAgentSession:
       restoringProject?.origin.kind === 'workbench' && restoringProject.origin.work === 'code'
         ? restoringProject.target.sessionId
@@ -3475,8 +3509,9 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     delegation,
     agentRemovals,
     agentMentions,
+    agentBatches,
     openMentionTarget,
-    restoringExchange: returningToMention && mentionVisit.fromCollaboration ? mentionVisit.mentionId : undefined,
+    restoringExchange: returningToMention ? mentionVisit.mentionId : undefined,
     mentionReturnLabel: atMentionTarget
       ? COPY.backToAgent(escapeSecurityText(ownerName(listedAgents(snapshot), mentionVisit.source)))
       : undefined,

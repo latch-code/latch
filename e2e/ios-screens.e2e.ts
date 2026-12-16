@@ -227,6 +227,10 @@ const SCENES = [
   'subagent-conversation',
   'steer',
   'prompt-queue',
+  'checklist-long',
+  'agent-batch-review',
+  'agent-batch-active',
+  'agent-batch-result',
   'clearing',
   'approval-more',
   'approval-note',
@@ -696,6 +700,32 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
                 { timeout: 20_000, interval: 500 },
               )
               await copyFile(candidate, shot)
+            } else if (scene.startsWith('agent-batch-')) {
+              const visible =
+                scene === 'agent-batch-review'
+                  ? ['架构师', '只回复文字', '检查回归用例', '按自身权限接单', '确认6项']
+                  : scene === 'agent-batch-active'
+                    ? ['查看请求', '等待支付服务', '暂停派发']
+                    : ['首次支付结果', '覆盖三种重试场景', '等下次对话读取']
+              const hidden = scene === 'agent-batch-result' ? ['暂停派发', '查看请求'] : ['提交回答']
+              await vi.waitFor(
+                async () => {
+                  await captureReadableFrame(udid, scene, theme)
+                  const positions = JSON.parse((await run(textReader, [candidate, '--vertical', ...visible, ...hidden])).stdout) as Record<
+                    string,
+                    number[]
+                  >
+                  let last = 0
+                  for (const word of visible) {
+                    expect(positions[word], word).toHaveLength(1)
+                    expect(positions[word]![0], word).toBeGreaterThan(last)
+                    last = positions[word]![0]!
+                  }
+                  for (const word of hidden) expect(positions[word], word).toEqual([])
+                },
+                { timeout: 20_000, interval: 500 },
+              )
+              await copyFile(candidate, shot)
             } else if (scene.startsWith('agent-consultation')) {
               await vi.waitFor(
                 async () => {
@@ -1118,9 +1148,10 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
                       return positions['引导']!
                     }
                     let rows = await queueRows()
-                    if (rows.length < 3 && device.name !== 'ipad') {
-                      rows = await queueRows('--queue-actions')
-                      if (theme === 'dark' && rows.length < 3) rows = await queueRows('--queue-actions', '--invert')
+                    if (rows.length < 3) {
+                      const crop = device.name === 'ipad' ? ['--queue-actions', '--tablet'] : ['--queue-actions']
+                      rows = await queueRows(...crop)
+                      if (theme === 'dark' && rows.length < 3) rows = await queueRows(...crop, '--invert')
                     }
                     expect(rows).toHaveLength(3)
                     const [first, second, third] = rows.toSorted((a, b) => a - b)

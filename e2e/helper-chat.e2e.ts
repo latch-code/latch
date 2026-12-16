@@ -144,25 +144,28 @@ it('addresses one other personal Agent from an empty or existing chat and reads 
     const question = personalReviewQuestion
     await field.fill(question)
     const attempts: string[] = []
-    await page.route(`**/custom-agents/${source.id}/mentions`, async route => {
-      if (route.request().method() !== 'POST') {
-        // Neither the acceptance nor the read-back is visible until this tab retries after reload.
-        if (attempts.length === 1) {
-          const response = await route.fetch()
-          if (response.ok()) return route.abort('failed')
-          return route.fulfill({ response })
+    await page.route(
+      url => url.pathname === '/link/api/custom-agents/' + source.id + '/mentions',
+      async route => {
+        if (route.request().method() !== 'POST') {
+          // Neither the acceptance nor the read-back is visible until this tab retries after reload.
+          if (attempts.length === 1) {
+            const response = await route.fetch()
+            if (response.ok()) return route.abort('failed')
+            return route.fulfill({ response })
+          }
+          return route.continue()
         }
-        return route.continue()
-      }
-      const sent = route.request().postDataJSON() as { requestId: string; target: { customAgentId: string }; text: string }
-      expect(sent.target.customAgentId).toBe(target.id)
-      expect(sent.text).toBe(question)
-      attempts.push(sent.requestId)
-      if (attempts.length !== 1) return route.continue()
-      const accepted = await route.fetch()
-      expect(accepted.ok()).toBe(true)
-      await route.abort('failed')
-    })
+        const sent = route.request().postDataJSON() as { requestId: string; target: { customAgentId: string }; text: string }
+        expect(sent.target.customAgentId).toBe(target.id)
+        expect(sent.text).toBe(question)
+        attempts.push(sent.requestId)
+        if (attempts.length !== 1) return route.continue()
+        const accepted = await route.fetch()
+        expect(accepted.ok()).toBe(true)
+        await route.abort('failed')
+      },
+    )
     await addressed.click()
     const retry = page.getByRole('button', { name: '重试同一请求', exact: true })
     await retry.waitFor()

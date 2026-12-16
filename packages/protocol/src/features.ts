@@ -111,6 +111,7 @@ export interface HostFeatures {
   agentMentions?: true
   /** A device can read its own manual mention by request ID without resending it. */
   agentMentionLookup?: true
+  agentBatches?: true
   /** `/agent-deliveries`: a person's message to one Agent from a device, sent from no Agent's chat, read back by request ID. */
   agentDelivery?: true
   /** `/tasks/:id/side-questions`: private text-only questions anchored to a Code session. */
@@ -203,6 +204,8 @@ export interface QueuedPromptContent {
 
 /** Visible queue state; authority and deduplication receipts remain private to the Host. */
 export interface PromptQueueItem {
+  /** A native reader requested a preview. Load the current content and revision before editing. */
+  textClipped?: true
   attachmentCount?: number
   id: string
   text: string

@@ -363,6 +363,7 @@ const SAMPLES: Record<AuditAction, Record<string, unknown>> = {
     bytes: 10,
   },
   'agent.consultation.guard-verified': { harnessId: 'dsh', sessionId, runId: 'run-1', version: 1, executionId: hex },
+  'agent.batch.control': { customAgentId: 'general', batchId: 'batch_1', operation: 'stop' },
   'agent.mentioned': { sourceAgentId: 'general', targetAgentId: 'agt_1', initiator: 'person', textHash: hex },
   'agent.side-question.asked': { requestHash: hex },
   'agent.chat.retired': { customAgentId: 'general', sessionId: 'task-1', reason: 'home-moved' },

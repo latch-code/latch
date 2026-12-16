@@ -414,7 +414,11 @@ describe('independent harness runtime', () => {
     expect(initial.tasks[sessionId]).toMatchObject({ summary: { status: 'running' }, revision: 1 })
     expect(initial.tasks[sessionId].messages.map(message => message.role)).toEqual(['user'])
     expect(settled.tasks[sessionId]).toMatchObject({ summary: { status: 'idle', runOutcome: 'completed' } })
-    expect(settled.tasks[sessionId].messages.find(message => message.role === 'tool')?.state).toBe('completed')
+    const rows = saved.flatMap(state => state.tasks[sessionId].messages.filter(message => message.role === 'tool'))
+    expect(rows.slice(0, 3).map(row => row.state)).toEqual(['queued', 'running', 'completed'])
+    // The next model request and the final settlement should share the finished row, even within this turn.
+    expect(rows.length).toBeGreaterThan(3)
+    for (const row of rows.slice(3)) expect(row).toBe(rows[2])
     for (const snapshot of saved.slice(1)) expect(snapshot.tasks.history).toBe(initial.tasks.history)
   })
 
@@ -895,7 +899,7 @@ describe('independent harness runtime', () => {
     expect(afterReset!.toolContributions).toEqual({ largest: [newResult], added: [newResult] })
   })
 
-  it('bounds request observations, restores their numbering, and never attributes a failed reply to an earlier request', async () => {
+  it('keeps default turns running beyond 50 steps while bounding observations and restoring their numbering', async () => {
     const dataDir = await directory()
     let step = 0
     const provider: ModelProvider = {
@@ -903,30 +907,37 @@ describe('independent harness runtime', () => {
       async *stream({ messages }) {
         if (messages.at(-1)?.content === 'fail now') throw new Error('private failure reason')
         ++step
-        if (step <= 33) yield { type: 'tool-call', call: { id: `call-${step}`, name: 'write_note', arguments: {} } }
+        if (step <= 51) yield { type: 'tool-call', call: { id: `call-${step}`, name: 'write_note', arguments: {} } }
         yield { type: 'usage', inputTokens: step, outputTokens: 0 }
-        yield { type: 'finish', reason: step <= 33 ? 'tool-calls' : 'stop' }
+        yield { type: 'finish', reason: step <= 51 ? 'tool-calls' : 'stop' }
       },
     }
     // This custom Provider accepts the tool directly, even though its schema cannot be sent as JSON.
     const customTool = { ...tool(async () => ({ text: 'ok' }), false), parameters: { custom: 1n } }
     const backend = registry(provider, [customTool])
-    const open = () => own(createRuntime({ dataDir, workspaceRoot: dataDir, registry: backend, providerId: 'fixture', maxSteps: 40 }))
+    const open = () => own(createRuntime({ dataDir, workspaceRoot: dataDir, registry: backend, providerId: 'fixture' }))
     const original = open()
     const { sessionId } = await original.createTask({ prompt: 'go', requestId: 'context-bounds' })
     await waitStatus(original, sessionId, 'idle')
     await original.close()
     const restarted = open()
     const history = (await restarted.detail(sessionId)).contextSteps!
-    expect(history.map(step => step.sequence)).toEqual(Array.from({ length: 32 }, (_, index) => index + 3))
-    expect(history.at(-1)).toMatchObject({ inputTokens: 34, outputTokens: 0, toolCalls: 0, status: 'completed', unmeasuredTools: 1 })
+    expect(history.map(item => item.sequence)).toEqual(Array.from({ length: 32 }, (_, index) => index + 21))
+    expect(history.at(-1)).toMatchObject({
+      inputTokens: 52,
+      outputTokens: 0,
+      toolCalls: 0,
+      toolResults: 51,
+      status: 'completed',
+      unmeasuredTools: 1,
+    })
     await restarted.prompt(sessionId, 'fail now', 'context-fail', { freshContext: true })
     await waitStatus(restarted, sessionId, 'failed')
     const last = (await restarted.detail(sessionId)).contextSteps!
     expect(last).toHaveLength(32)
     expect(last.at(-2)).toEqual(history.at(-1))
     expect(last.at(-1)).toMatchObject({
-      sequence: 35,
+      sequence: 53,
       freshContext: true,
       userMessages: 1,
       assistantMessages: 0,
@@ -1694,6 +1705,54 @@ describe('independent harness runtime', () => {
     expect(acquire.mock.calls.map(call => call[0])).toEqual(['fixture', 'other'])
     expect((await bridge.detail(sessionId)).summary.model).toBe('other-model')
     expect((await bridge.detail(sessionId)).messages.filter(message => message.role === 'user')).toHaveLength(2)
+  })
+
+  it('checks approval and returns every result in order for a single batch larger than 32 calls', async () => {
+    const dataDir = await directory()
+    const ids = Array.from({ length: 34 }, (_, index) => `batch-${index + 1}`)
+    const executed: string[] = []
+    const returned: ModelMessage[] = []
+    const provider: ModelProvider = {
+      ...textProvider(),
+      async *stream({ messages }) {
+        if (messages.at(-1)?.role === 'tool') {
+          returned.push(...messages.filter(message => message.role === 'tool'))
+          yield { type: 'finish', reason: 'stop' }
+          return
+        }
+        for (const id of ids) yield { type: 'tool-call', call: { id, name: 'write_note', arguments: { id } } }
+        yield { type: 'finish', reason: 'tool-calls' }
+      },
+    }
+    const write = tool(async (_, { callId }) => {
+      executed.push(callId)
+      return { text: callId }
+    }, false)
+    const open = () =>
+      own(
+        createRuntime({
+          dataDir,
+          workspaceRoot: dataDir,
+          registry: registry(provider, [write]),
+          providerId: provider.id,
+          maxSteps: 101,
+          classifyToolCall: async input => (input.arguments.id === ids[32] ? 'R2' : 'R0'),
+        }),
+      )
+    const bridge = open()
+    const { sessionId } = await bridge.createTask({ prompt: 'batch', requestId: 'batch' })
+    await waitStatus(bridge, sessionId, 'waiting-approval')
+    expect(executed).toEqual(ids.slice(0, 32))
+    expect(bridge.approvals()[0]).toMatchObject({ toolCallId: ids[32], risk: 'R2' })
+    await bridge.decide(bridge.approvals()[0].id, 'reject')
+    await waitStatus(bridge, sessionId, 'idle')
+    expect(executed).toEqual(ids.filter(id => id !== ids[32]))
+    expect(returned.map(message => message.toolCallId)).toEqual(ids)
+    expect(returned[32]?.isError).toBe(true)
+    await bridge.close()
+    const restored = await open().detail(sessionId)
+    expect(restored.contextSteps).toMatchObject([{ toolCalls: 34 }, { toolResults: 34 }])
+    expect(restored.messages.filter(message => message.role === 'tool')[32]?.tool?.decision?.outcome).toBe('rejected')
   })
 
   it('stops at the step limit and records unknown tools as errors instead of dispatching arbitrary code', async () => {

@@ -108,3 +108,20 @@ it('writes a kept state with the given writer, once, so the caller can reuse the
   expect(log.publish(event(2), false, json)).toEqual(event(2))
   expect(written).toHaveLength(1)
 })
+
+it('skips serializing queue and plan bodies that cannot fit before shaping a native window', () => {
+  const replay = new NativeReplay('boot-a')
+  const queued = event(1),
+    planned = event(2)
+  queued.detail.queue = Array.from({ length: 70 }, (_, i) => ({
+    id: String(i),
+    text: 'q'.repeat(16_000),
+    queuedAt: '2026-12-07T00:00:00.000Z',
+    state: 'waiting',
+  }))
+  planned.detail.plan = Array.from({ length: 300 }, () => ({ content: 'x'.repeat(3500), status: 'pending' }))
+  const unexpected = (): never => {
+    throw new Error('serialized oversized frame')
+  }
+  for (const source of [queued, planned]) expect(replay.publish(source, true, unexpected).type).toBe('refresh')
+})

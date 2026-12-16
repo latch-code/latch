@@ -5,7 +5,7 @@
 isomorphic：用 ECMAScript 标准库，禁用 `node:*`、DOM 与 Node 全局变量（`tsconfig.isomorphic.json`、`.oxlintrc.json`）。没有依赖，不使用其他 workspace 包；模块没有副作用。入口 `.` 导出类型与值，`./types`（`src/types.ts`）只有类型。
 
 不变量：
-- 沉默算运行中。派发计划仅在提问详情。
+- 沉默算运行中。派发计划仅在提问详情。排队预览标 `textClipped`。
 - 工作电脑只含 Host 与助手 ID，缺省本机。协作按 Agent ID，收发分别授权，缺省关。
 - `side-questions.ts` 选区偏移按 UTF-16，差异带修订号。旁问走独立路由，转聊天用引用标题。
 - `autoTeam` 只表示用户授权 Host 为当前轮次启动符合条件的分工。临时专家代号仅指向人本轮选出的 Agent 指令。
@@ -23,7 +23,7 @@ isomorphic：用 ECMAScript 标准库，禁用 `node:*`、DOM 与 Node 全局变
 - 文件上下文区分 session 和带 Harness 的 workspace；目录 DTO 不含绝对路径，旧会话 `FileOpenTarget` 仍兼容。
 - `pluginCreation` 由 Host 投影；`source.kind` 区分创作包与页面。
 - 插件资产摘要含不可用原因，无私有路径。审阅绑修订与基版。`HostCatalog.workspacePages` 只报启用的内置页标识与版本。
-- 项目会话按 ID 归属，旧记录缺省为默认目录；`project-sessions.ts` 只传普通 Code 摘要。
+- 项目会话按 ID 归属，旧记录缺省为默认目录；`project-sessions.ts` 仅普通 Code 摘要。分工显式选收件人。
 - 插件页面 DTO 无凭据（[APP-PAGES](../../docs/APP-PAGES.md)）；`terminal.ts` 区分会话和项目，仅 `host.sock`。
 
-要跑什么按 `pnpm check -- --plan`。消息与快照见 [docs/STREAMING.md](../../docs/STREAMING.md)，代码地图见 [docs/ARCHITECTURE.md](../../docs/ARCHITECTURE.md)。
+按 `pnpm check -- --plan`。消息与快照见 [docs/STREAMING.md](../../docs/STREAMING.md)，代码地图见 [docs/ARCHITECTURE.md](../../docs/ARCHITECTURE.md)。

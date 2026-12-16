@@ -2,9 +2,10 @@
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { AgentMention } from '@latch-code/protocol'
+import type { AgentMention, AppSnapshot } from '@latch-code/protocol'
 import { AgentCollaboration } from '../src/agents/AgentCollaboration.tsx'
-import type { AgentMentions } from '../src/agents/AgentMentions.tsx'
+import { useAgentMentions, type AgentMentions } from '../src/agents/AgentMentions.tsx'
+import * as requests from '../src/core/api.ts'
 import type { ShellState } from '../src/shell/useShellLayout.tsx'
 
 const createdAt = '2026-12-01T12:30:00Z'
@@ -27,6 +28,7 @@ const exchange = (id: string, extra: Partial<AgentMention> = {}): AgentMention =
 let unmount: (() => void) | undefined
 afterEach(() => {
   unmount?.()
+  vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
 
@@ -62,6 +64,7 @@ function mount(overrides: Partial<AgentMentions> = {}, restoreId?: string, pendi
     access: { scopes: new Set(['view', 'run']) },
     openMyAgent,
     openMentionTarget,
+    agentBatches: { rows: [] },
     agentMentions: {
       source: owner,
       targets: [
@@ -84,6 +87,51 @@ function mount(overrides: Partial<AgentMentions> = {}, restoreId?: string, pendi
 }
 
 describe('Agent collaboration in the workbench', () => {
+  it('keeps the earliest pending decision visible ahead of the current history page', () => {
+    const first = exchange('approval', { status: 'waiting-approval' })
+    const { host } = mount({ rows: [first, ...Array.from({ length: 50 }, (_, index) => exchange(String(index)))] })
+    expect(host.querySelector('[data-workbench-exchange]')?.getAttribute('data-workbench-exchange')).toBe('approval')
+  })
+
+  it('merges older pages by receipt, retains them on refresh and restores a missing exchange directly', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const host = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(host)
+    unmount = () => {
+      act(() => root.unmount())
+      host.remove()
+    }
+    const snapshot = {
+      customAgents: [{ id: owner }, { id: 'agt_qa' }],
+      device: { id: 'viewer', status: 'active', scopes: ['view'], dataScope: 'all' },
+      catalog: { features: { agentMentions: true } },
+      tasks: [],
+    } as unknown as AppSnapshot
+    const latest = { mentions: [exchange('latest')], before: 'latest' }
+    const get = vi
+      .spyOn(requests, 'api')
+      .mockResolvedValueOnce(latest)
+      .mockResolvedValueOnce({ mentions: [exchange('older'), exchange('latest')] })
+      .mockResolvedValueOnce(latest)
+      .mockResolvedValueOnce(latest)
+      .mockResolvedValueOnce({ mention: exchange('restore') })
+    let current!: AgentMentions
+    function Reader({ restore }: { restore?: string }) {
+      current = useAgentMentions(snapshot, owner, true, false, restore)
+      return null
+    }
+    await act(async () => root.render(createElement(Reader, {})))
+    expect(get.mock.calls[0]?.[0]).toBe('custom-agents/' + owner + '/mentions?limit=50')
+    await act(async () => current.loadMore())
+    expect(get.mock.calls[1]?.[0]).toBe('custom-agents/' + owner + '/mentions?before=latest&limit=50')
+    expect(current.before).toBeUndefined()
+    await act(async () => current.reload())
+    expect(current.rows.map(item => item.id).toSorted()).toEqual(['latest', 'older'])
+    await act(async () => root.render(createElement(Reader, { restore: 'restore' })))
+    expect(get.mock.calls.at(-1)?.[0]).toBe('custom-agents/' + owner + '/mentions/restore')
+    expect(current.rows.some(item => item.id === 'restore')).toBe(true)
+  })
+
   it('selects an available recipient in the originating chat without sending anything', () => {
     const { host, click, select, openMyAgent, send } = mount()
     expect(host.textContent).toContain('正在处理另一轮')

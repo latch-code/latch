@@ -35,6 +35,15 @@ public struct PhoneTurn: Equatable, Sendable, Identifiable {
     public let id: String
     public let user: NativeJSON?
     public var replies: [NativeJSON]
+    /** Parse when the turn is built so live deltas do not rebuild every historical checklist. */
+    public let plan: [PhonePlanEntry]
+
+    init(id: String, user: NativeJSON?, replies: [NativeJSON]) {
+        self.id = id
+        self.user = user
+        self.replies = replies
+        plan = user.map { PhoneConversation.plan($0["turn"]) } ?? []
+    }
 }
 
 public struct PhoneChatHistorySource: Equatable, Sendable, Identifiable {
@@ -1162,8 +1171,13 @@ public enum PhoneConversation {
         }
     }
 
+    /** A session may retain the last checklist even when the next turn did not report one. */
+    public static func needsSessionPlan(_ turns: [PhoneTurn]) -> Bool {
+        !turns.contains { !$0.plan.isEmpty }
+    }
+
     public static func planProgress(_ plan: [PhonePlanEntry]) -> (done: Int, total: Int, current: PhonePlanEntry?) {
-        let done = plan.filter { $0.status == .completed || $0.status == .skipped }.count
+        let done = plan.count { $0.status == .completed }
         let current = plan.first { $0.status == .inProgress }
         return (done, plan.count, current)
     }

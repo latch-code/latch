@@ -1023,12 +1023,18 @@ private func compactReferenceEdits(conversation: String) -> [String: Any] {
 /** Which answers to a write leave its result unknown, and which are the Host's definite refusal with its own words. */
 func phoneRefusalsFixture() -> [String: Any] {
     func body(_ code: String, _ message: String) -> Data { Data(#"{"error":"\#(code)","message":"\#(message)"}"#.utf8) }
+    func shown(_ code: String, _ failure: NativeFailure) -> Bool {
+        NativeHostRefusal.parse(status: 409, body: body(code, "没有发送"))?.explainsQueueFailure(failure) == true
+    }
     let cases: [(Int, String)] = [
         (503, "agent-start-failed"), (502, "agent-refused"), (504, "agent-handshake-timeout"), (503, "storage-unavailable"),
         (502, "harness-timeout"), (408, "timeout"), (409, "harness-version-unsupported"), (500, "internal-error"),
     ]
     return [
         "notAccepted": NativeHostRefusal.notAccepted5xx.sorted(),
+        "queueRefusals": [shown("queue-full", .unsupported), shown("queue-capacity", .busy), shown("steer-failed", .unsupported),
+            shown("steer-unknown", .resultUnknown), shown("queue-full", .forbidden), shown("queue-full", .expired),
+            shown("queue-full", .contextChanged), shown("harness-version-unsupported", .unsupported)],
         "unknown": cases.map { NativeHostRefusal.leavesUnknown(status: $0.0, body: body($0.1, "x")) },
         "refusal": NativeHostRefusal.parse(status: 503, body: body("agent-start-failed", "Flaky Agent 启动失败：进程退出（退出码 1）"))?.message ?? "",
         // A 5xx with no code, or not JSON at all, stays unknown.

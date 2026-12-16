@@ -50,7 +50,7 @@ const MAX_TEXT_BYTES = 8 * 1024 * 1024
 const MAX_RECENT_REQUESTS = 32_768
 const RECEIPT_MS = 7 * 24 * 60 * 60 * 1000
 const state = z.strictObject({
-  records: z.array(record).max(MAX_RECORDS),
+  records: z.array(record),
   /** Recently retired requests keep no conversation content. */
   retired: z.record(z.string().regex(/^[a-f0-9]{64}$/u), z.number().int()),
 })
@@ -210,27 +210,58 @@ export class AgentMentions {
   }
 
   wasDispatched(targetAgentId: string, requestId: string): boolean {
-    return this.journal.read().records.some(item => item.targetAgentId === targetAgentId && item.dispatchId === requestId)
+    return this.journal.read(state => state.records.some(item => item.targetAgentId === targetAgentId && item.dispatchId === requestId))
   }
 
-  async list(caller: DeviceCaller, sourceAgentId: string): Promise<AgentMention[]> {
+  async list(
+    caller: DeviceCaller,
+    sourceAgentId: string,
+    requests?: ReadonlySet<string>,
+    runs?: Map<string, string>,
+  ): Promise<AgentMention[]> {
+    return (await this.readPage(caller, sourceAgentId, undefined, requests, runs)).mentions
+  }
+
+  async readPage(
+    caller: DeviceCaller,
+    sourceAgentId: string,
+    page?: { limit: number; before?: string | undefined },
+    requests?: ReadonlySet<string>,
+    runs?: Map<string, string>,
+  ): Promise<{ mentions: AgentMention[]; before?: string }> {
     this.deps.access(caller, false)
     this.deps.owner(sourceAgentId, false)
     await this.journal.recover()
-    const records = this.journal
-      .read()
-      .records.filter(item => item.sourceAgentId === sourceAgentId)
-      .slice(-100)
+    // Choose the window before any target reads. Unsettled records stay on page one even
+    // if their delivery predates the oldest visible reply.
+    const { records, before } = this.journal.read(state => {
+      const rows = state.records.filter(item => item.sourceAgentId === sourceAgentId && (!requests || requests.has(item.requestId)))
+      if (!page) return { records: rows, before: undefined }
+      const end = page.before ? rows.findIndex(item => item.id === page.before) : rows.length
+      if (end < 0) throw new AppError(409, 'agent-history-changed', '协作记录有变化，请刷新后重试。')
+      const active = (item: MentionRecord) => !item.outcome && !item.refusal && !this.observedOutcomes.has(item.id)
+      const history = rows.slice(0, end).filter(item => !active(item))
+      const start = history.length > page.limit ? history[history.length - page.limit]!.id : undefined
+      const window = new Set(history.slice(-page.limit).map(item => item.id))
+      return { records: rows.filter(item => window.has(item.id) || (!page.before && active(item))), before: start }
+    })
     const details = new Map<string, Promise<TaskDetail | undefined>>()
-    const views = await Promise.all(records.map(item => this.present(caller, item, details)))
+    const views = await Promise.all(records.map(item => this.present(caller, item, details, runs)))
     this.deps.access(caller, false)
     this.deps.owner(sourceAgentId, false)
-    const existing = new Map(this.journal.read().records.map(item => [item.id, item]))
+    const existing = new Map(
+      this.journal.read(state =>
+        state.records
+          .filter(item => item.sourceAgentId === sourceAgentId)
+          .map(({ id, outcome, targetAgentId }) => [id, { outcome, targetAgentId }] as const),
+      ),
+    )
     const live = this.deps.owners()
-    return views.flatMap(view => {
+    const mentions = views.flatMap(view => {
       const item = existing.get(view.id)
       return item && live.has(item.targetAgentId) ? [withRecordedOutcome(view, item.outcome)] : []
     })
+    return { mentions, ...(before && existing.has(before) ? { before } : {}) }
   }
 
   get(caller: DeviceCaller, sourceAgentId: string, id: string): Promise<AgentMention> {
@@ -425,6 +456,7 @@ export class AgentMentions {
     caller: DeviceCaller,
     item: MentionRecord,
     details: Map<string, Promise<TaskDetail | undefined>>,
+    runs?: Map<string, string>,
   ): Promise<AgentMention> {
     const { id, requestId, initiator, sourceAgentId, targetAgentId, sourceSessionId, text, createdAt } = item
     const view: AgentMention = {
@@ -464,6 +496,7 @@ export class AgentMentions {
     delete view.canRetry
     view.targetSessionId = session
     view.targetMessageId = turn.turn.userMessageId
+    if (turn.turn.runId) runs?.set(id, turn.turn.runId)
     const last = turn.replies.at(-1)
     if (last) {
       const excerpt = cut(redactKnownSecrets(last.text), 16_000)
@@ -535,7 +568,7 @@ export class AgentMentions {
       draft.retired[sha256Hex(item.requestId)] = now + RECEIPT_MS
       if (draft.records.length - remove.size < MAX_RECORDS && bytes < MAX_TEXT_BYTES) break
     }
-    if (draft.records.length - remove.size >= MAX_RECORDS || bytes >= MAX_TEXT_BYTES)
+    if (bytes >= MAX_TEXT_BYTES)
       throw new AppError(409, 'agent-mention-capacity', '尚未结束的提及占满了记录，请先处理目标聊天中的进行项或确认结果未知的发送。')
     draft.records = draft.records.filter(row => !remove.has(row.id))
     return retired

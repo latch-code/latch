@@ -453,6 +453,7 @@ public enum PhonePendingKind: Equatable, Sendable {
 public enum PhonePending {
     public static func kind(_ write: NativePendingWrite) -> PhonePendingKind {
         if let round = write.teamRound { return .session(id: round.session) }
+        if let owner = PhoneAgentBatch.owner(of: write) { return .agent(id: owner) }
         if write.path == "/link/api/tasks" && write.method == "POST" {
             if let id = (try? NativeJSON.decode(write.body))?["customAgentId"].string { return .topic(owner: id) }
             return .start
@@ -470,10 +471,12 @@ public enum PhonePending {
     public static func words(_ write: NativePendingWrite) -> String {
         if let reply = PhoneSourceReply.Write(write) { return reply.step == "draft" ? "原消息草稿保存结果待确认" : "原消息回复决定待确认" }
         if write.teamRound != nil { return "派给团队成员的结果待确认" }
+        if PhoneAgentBatch.owner(of: write) != nil { return "分工操作结果待确认" }
+        if PhoneDispatchReview.isAnswer(write) { return "分工决定结果待确认" }
         if let teamControl = PhoneTeamControl(write) { return teamControl.pendingWords }
         if PhoneAgentMentions.owner(of: write) != nil { return "协作发送结果未知" }
         if let fields = try? NativeJSON.decode(write.body), fields.object["canConsultAgents"] != nil || fields.object["useOwnPermissionsForConsultations"] != nil { return "协作设置待确认" }
-        if let action = PhoneQueueControl(write) { return action == .steer ? "追加结果待确认" : "队列顺序待确认" }
+        if let action = PhoneQueueControl(write) { return action.pendingWords }
         if let words = PhoneHistory.pendingWords(write) { return words }
         switch kind(write) {
         case .topic: return "第一条消息结果待确认"
@@ -514,7 +517,7 @@ public enum PhonePending {
     public static func queuedTwin(_ write: NativePendingWrite, detail: NativeJSON) -> String? {
         guard case let .session(id) = kind(write), let text = prompt(write), detail["summary"]["id"].string == id,
               let body = try? NativeJSON.decode(write.body), body["queue"].bool || body["steer"].bool else { return nil }
-        let states = detail["queue"].array.filter { $0["text"].string == text }.compactMap { $0["state"].string }
+        let states = detail["queue"].array.filter { !$0["textClipped"].bool && $0["text"].string == text }.compactMap { $0["state"].string }
         return states.contains("waiting") ? "waiting" : states.contains("parked") ? "parked" : nil
     }
     /** Text 放弃这次提交 gives back, after what is already in the input and never in its place. */

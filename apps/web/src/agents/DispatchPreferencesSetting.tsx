@@ -11,9 +11,9 @@ const COPY = defineCopy(
     mode: '派发确认',
     modes: { smart: '智能确认', always: '每次确认', defaults: '使用默认配置' },
     details: {
-      smart: '首次派发、更换项目或配置时先确认。多项任务和团队分工一起确认。',
+      smart: '首次派发、更换项目或配置时先确认。同项目、同配置的独立工作树任务可一起执行。团队分工或同时咨询其他 Agent 时仍需确认。',
       always: '每次派发前都由你确认，可以修改或取消。',
-      defaults: '单个任务直接派发。多项任务、团队分工、扩大权限或配置不可用时仍需确认。',
+      defaults: '单项任务和同项目、同配置的多项独立工作树任务可直接派发。其他组合、团队分工、扩大权限或配置不可用时仍需确认。',
     },
     execution: '执行配置',
     profiles: { code: '跟随 Code 默认', custom: '自定义' },
@@ -34,9 +34,11 @@ const COPY = defineCopy(
     mode: 'Confirm dispatch',
     modes: { smart: 'Smart', always: 'Every time', defaults: 'Use defaults' },
     details: {
-      smart: 'Confirm the first dispatch and changes to the project or settings. Review batches and team assignments together.',
+      smart:
+        'Confirm the first dispatch and changes to the project or settings. Tasks with the same project and settings can run together in separate worktrees. Teams and plans with consultations still require review.',
       always: 'Review, change or cancel each dispatch before it starts.',
-      defaults: 'Single tasks start immediately. Batches, teams, broader permissions and unavailable settings still require review.',
+      defaults:
+        'Single tasks and tasks with the same project and settings in separate worktrees can start directly. Other combinations, teams, broader permissions and unavailable settings still require review.',
     },
     execution: 'Execution settings',
     profiles: { code: 'Use Code defaults', custom: 'Customize' },

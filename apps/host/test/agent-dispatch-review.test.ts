@@ -1,8 +1,19 @@
 import { randomUUID } from 'node:crypto'
 import { expect, test } from 'vitest'
-import type { AppSnapshot, CustomAgent, CustomAgentDetail, HandoffList, QuestionSubmission, TaskDetail } from '@latch-code/protocol'
+import type {
+  AgentBatch,
+  AgentMention,
+  AppSnapshot,
+  DispatchSelection,
+  CustomAgent,
+  CustomAgentDetail,
+  HandoffList,
+  QuestionSubmission,
+  TaskDetail,
+} from '@latch-code/protocol'
 import type { ModelProvider } from '@latch-code/sdk'
 import { CONTINUE_CODE_SESSION, START_CODE_SESSION } from '../src/agent-consultations.ts'
+import { initialSelection } from '../src/agent-dispatch.ts'
 import { startTestHost } from './helpers/host.ts'
 
 test('reviews two Code tasks together and launches only the accepted models and permissions once', async () => {
@@ -283,3 +294,170 @@ test('smart dispatch remembers a confirmed profile and always mode can cancel th
     await host.close()
   }
 }, 30_000)
+
+test('a mixed plan requires explicit recipients and stops only its queued work and its own running Code turn', async () => {
+  const hold = (text: string) => {
+    let release!: () => void
+    const waiting = new Promise<void>(resolve => {
+      release = resolve
+    })
+    return { text, waiting, release, signal: undefined as AbortSignal | undefined }
+  }
+  const advisor = hold('Review the pricing proposal')
+  const owned = hold('Check the outstanding cases')
+  const newer = hold('My own follow-up')
+  const blocked = 'Run the dependent check'
+  let peerId = ''
+  let dependentStarted = false
+  const provider: ModelProvider = {
+    id: 'mixed-stop-provider',
+    name: 'Stop fixture',
+    model: 'test',
+    async *stream({ messages, signal }) {
+      const last = messages.at(-1)!
+      if (last.role === 'user' && (last.content === 'Advice only' || last.content === 'Code only')) {
+        const defaults = { projectId: 'default', returnScope: 'none' }
+        yield {
+          type: 'tool-call',
+          call: {
+            id: randomUUID(),
+            name: START_CODE_SESSION,
+            arguments: {
+              ...defaults,
+              requirements: 'Read the proposal',
+              consultations: [{ agentId: peerId, question: advisor.text }],
+              additionalTasks: [
+                { ...defaults, requirements: owned.text },
+                { ...defaults, requirements: blocked, after: [2] },
+              ],
+            },
+          },
+        }
+        yield { type: 'finish', reason: 'tool-calls' }
+        return
+      }
+      if (last.role === 'user') {
+        if (last.content.includes(blocked)) dependentStarted = true
+        const gate = [advisor, owned, newer].find(item => last.content.includes(item.text))
+        if (gate) {
+          gate.signal = signal
+          await Promise.race([
+            gate.waiting,
+            new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true })),
+          ])
+        }
+      }
+      yield { type: 'text', text: 'Reviewed.' }
+      yield { type: 'finish', reason: 'stop' }
+    },
+  }
+  const host = await startTestHost({
+    providerId: provider.id,
+    plugins: [{ id: 'mixed-stop-fixture', name: 'Stop', version: '1', description: '', activate: ctx => ctx.registerProvider(provider) }],
+  })
+  try {
+    const owner = await host.enroll({ listener: 'unix' })
+    const viewer = await host.enroll({ listener: 'unix', scopes: ['view'], dataScope: 'all' })
+    const create = (name: string, lead = false) =>
+      owner.json<CustomAgent>('custom-agents', {
+        method: 'POST',
+        body: {
+          requestId: randomUUID(),
+          name,
+          harnessId: 'standard',
+          mode: 'agent',
+          ...(lead ? { canDispatchCode: true, canConsultAgents: true, canConsultLocalAgents: true } : {}),
+        },
+      })
+    peerId = (await create('Advisor')).id
+    const agent = await create('Coordinator', true)
+    const { sessionId } = await owner.json<{ sessionId: string }>('tasks', {
+      method: 'POST',
+      body: { requestId: randomUUID(), customAgentId: agent.id, prompt: 'Advice only' },
+    })
+    const detail = (id = sessionId) => owner.json<TaskDetail>(`tasks/${id}`)
+    const prompt = (id: string, text: string) =>
+      owner.json(`tasks/${id}/prompt`, { method: 'POST', body: { requestId: randomUUID(), prompt: text } })
+    const handoffs = async () => (await owner.json<HandoffList>(`handoffs?sessionId=${encodeURIComponent(sessionId)}`)).handoffs
+    const mentions = async () => (await owner.json<{ mentions: AgentMention[] }>(`custom-agents/${agent.id}/mentions`)).mentions
+    const path = `custom-agents/${agent.id}/batches`
+    const latest = async () => (await owner.json<{ batches: AgentBatch[] }>(path)).batches[0]
+    const stop = (batch: AgentBatch) => ({ requestId: randomUUID(), action: 'stop', revision: batch.revision })
+    const timeout = { timeout: 15_000 }
+    const plan = async () => {
+      await expect.poll(async () => (await detail()).questions?.length, timeout).toBe(1)
+      const question = (await detail()).questions![0]!
+      const review = question.dispatch!
+      expect(review.consultations).toMatchObject([{ agentId: peerId, mode: 'text-only' }])
+      const submit = (changes: Partial<DispatchSelection>) =>
+        owner.request(`tasks/${sessionId}/questions/${question.id}/answer`, {
+          method: 'POST',
+          body: {
+            requestId: randomUUID(),
+            answers: [{ questionId: 'dispatch', optionIds: ['confirm'] }],
+            dispatch: { ...initialSelection(review.tasks), ...changes },
+          } satisfies QuestionSubmission,
+        })
+      return { submit, peer: review.consultations![0]!.id, code: review.tasks.map(item => item.id) }
+    }
+
+    const first = await plan()
+    // A legacy answer includes every Code task, but never showed the recipient to the person.
+    expect((await first.submit({})).status).toBe(400)
+    expect((await first.submit({ consulted: [first.peer], excluded: [first.peer] })).status).toBe(400)
+    expect((await first.submit({ consulted: [], excluded: [first.peer, ...first.code] })).status).toBe(400)
+    expect((await detail()).questions?.[0]?.state).toBe('pending')
+    expect(await handoffs()).toHaveLength(0)
+    expect(await mentions()).toHaveLength(0)
+    expect((await first.submit({ consulted: [first.peer], excluded: first.code })).status).toBe(200)
+    await expect.poll(async () => (await latest())?.items.map(item => item.status), timeout).toEqual(['running'])
+    await expect.poll(() => advisor.signal?.aborted, timeout).toBe(false)
+    const advice = (await latest())!
+    const shared = advice.items[0]!.targetSessionId!
+    expect(await owner.json(`${path}/${advice.id}`, { method: 'POST', body: stop(advice) })).toEqual({ accepted: true })
+    expect(advisor.signal?.aborted).toBe(false)
+    expect((await detail(shared)).summary.status).toBe('running')
+    advisor.release()
+    await expect.poll(async () => (await detail()).summary.status, timeout).toBe('idle')
+    expect(await mentions()).toMatchObject([{ targetAgentId: peerId, status: 'completed' }])
+    expect(await handoffs()).toHaveLength(0)
+
+    await prompt(sessionId, 'Code only')
+    const second = await plan()
+    expect((await second.submit({ consulted: [], excluded: [second.peer] })).status).toBe(200)
+    await expect.poll(() => owned.signal?.aborted, timeout).toBe(false)
+    await expect.poll(async () => (await latest())?.items.slice(1).map(item => item.status), timeout).toEqual(['running', 'waiting'])
+    const code = (await latest())!
+    const reused = code.items[0]!.targetSessionId!
+    const current = code.items[1]!.targetSessionId!
+    await expect.poll(async () => (await detail(reused)).summary.status, timeout).toBe('idle')
+    await prompt(reused, newer.text)
+    await expect.poll(() => newer.signal?.aborted, timeout).toBe(false)
+    const newRun = (await detail(reused)).summary.runId
+    const command = stop(code)
+    const control = `${path}/${code.id}`
+    expect((await viewer.request(control, { method: 'POST', body: command })).status).toBe(403)
+    expect((await owner.request(`custom-agents/${peerId}/batches/${code.id}`, { method: 'POST', body: command })).status).toBe(404)
+    expect(owned.signal?.aborted).toBe(false)
+    expect(await owner.json(control, { method: 'POST', body: command })).toEqual({ accepted: true })
+    await expect.poll(async () => (await detail(current)).summary.status, timeout).toBe('cancelled')
+    expect(owned.signal?.aborted).toBe(true)
+    expect((await latest())?.items[2]).toMatchObject({ kind: 'code', status: 'cancelled' })
+    expect((await latest())?.items[2]?.targetSessionId).toBeUndefined()
+    // Retrying a lost receipt must not turn a stop into a cancellation of an unrelated follow-up.
+    expect(await owner.json(control, { method: 'POST', body: command })).toEqual({ accepted: true })
+    expect((await detail(reused)).summary).toMatchObject({ status: 'running', runId: newRun })
+    expect(newer.signal?.aborted).toBe(false)
+    newer.release()
+    await expect.poll(async () => (await detail(reused)).summary.status, timeout).toBe('idle')
+    await expect.poll(async () => (await detail()).summary.status, timeout).toBe('idle')
+    expect(await mentions()).toHaveLength(1)
+    expect(await handoffs()).toHaveLength(2)
+    expect(dependentStarted).toBe(false)
+  } finally {
+    advisor.release()
+    owned.release()
+    newer.release()
+    await host.close()
+  }
+}, 45_000)

@@ -126,6 +126,7 @@ export const AUDIT_LABELS: Readonly<Record<AuditAction, readonly [AuditKind, str
   'agent.folder.exporting': ['agents', '导出 Agent 的文件夹'],
   'agent.folder.exported': ['agents', 'Agent 文件夹的导出结果'],
   'agent.consultation.guard-verified': ['agents', '已核对文字委托的工具限制'],
+  'agent.batch.control': ['agents', '管理分工'],
   'agent.mentioned': ['agents', '提及另一位 Agent'],
   'agent.side-question.asked': ['agents', '向 Agent 提出旁支问题'],
   'agent.chat.retired': ['agents', 'Agent 的聊天换到新的家'],
