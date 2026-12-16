@@ -1665,7 +1665,27 @@ button.prompt-chip {
   display: flex;
   align-items: center;
   gap: var(--sp-8);
-  min-height: 32px;
+  min-height: 40px;
+  padding: var(--sp-6) var(--sp-4);
+}
+.prompt-queue li + li .prompt-queue-row {
+  border-top: 1px solid var(--line);
+}
+@media (hover: hover) {
+  .prompt-queue-row:hover {
+    background: var(--hover);
+  }
+}
+.prompt-queue-row:is([aria-current], [data-dragging]) {
+  border-radius: var(--r-8);
+  background: var(--press);
+}
+.prompt-queue-editing {
+  padding-inline: var(--sp-8);
+  color: var(--ink-2);
+  font-size: var(--fs-caption);
+  font-weight: 500;
+  flex: none;
 }
 .prompt-queue-row[data-drop='before'] {
   box-shadow: inset 0 2px var(--ink);
@@ -1673,41 +1693,54 @@ button.prompt-chip {
 .prompt-queue-row[data-drop='after'] {
   box-shadow: inset 0 -2px var(--ink);
 }
-.prompt-queue-grip {
+.prompt-queue-grip[draggable='true'] {
   cursor: grab;
 }
-.prompt-queue-grip:active {
+.prompt-queue-grip[draggable='true']:active {
   cursor: grabbing;
 }
-.prompt-queue-text {
+.prompt-queue-content {
   flex: 1;
   min-width: 0;
+}
+.prompt-queue-text,
+.prompt-queue-reason {
+  display: block;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .prompt-queue-reason {
-  display: block;
   color: var(--muted);
   font-size: var(--fs-caption);
-  overflow: hidden;
-  text-overflow: ellipsis;
+  line-height: var(--lh-caption-para);
 }
 .prompt-queue-actions {
   display: flex;
   gap: var(--sp-4);
   flex-shrink: 0;
 }
-/* The grip, 编辑 and 移除 come with the pointer or focus on the row; 引导 and 发送 always show, and touch shows all. */
+/* Keep the grip visible so the reorder menu is discoverable without hovering. */
 @media (hover: hover) and (pointer: fine) {
-  .prompt-queue-row:not(:hover, :focus-within, [data-drop])
-    :is(.prompt-queue-grip, .prompt-queue-hover):not([aria-expanded='true'], [aria-busy='true']) {
+  .prompt-queue-row:not(:hover, :focus-within) .prompt-queue-hover:not([aria-busy='true']) {
     opacity: 0;
   }
 }
-@media (max-width: 767.98px) {
+@container composer-stack (width < 480px) {
   .prompt-queue-row {
     min-height: 44px;
+    gap: var(--sp-4);
+    padding: var(--sp-4) 0;
+  }
+  .prompt-queue-text {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .prompt-queue-actions {
+    gap: 0;
   }
 }
 

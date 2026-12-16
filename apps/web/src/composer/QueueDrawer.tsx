@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type DragEvent, type ReactNode } from 'react'
 import type { PromptQueueItem, QueuedPromptContent } from '@latch-code/protocol'
 import { ArrowDown, ArrowUp, GripVertical } from 'lucide-react'
 import {
@@ -44,6 +44,7 @@ const COPY = defineCopy(
     up: '上移',
     down: '下移',
     edit: '编辑',
+    editing: '编辑中',
     remove: '移除',
   },
   {
@@ -68,17 +69,18 @@ const COPY = defineCopy(
     up: 'Move up',
     down: 'Move down',
     edit: 'Edit',
+    editing: 'Editing',
     remove: 'Remove',
   },
 )
 
-/** A queued message on one line; when it is cut off, its whole text is the tooltip, and the line takes focus for it. */
-function QueueText({ text, children }: { text: string; children: ReactNode }) {
+/** Each line has its own clipping boundary, including a long reason supplied by the Host. */
+function QueueText({ text, reason = false }: { text: string; reason?: boolean }) {
   const [ref, clipped] = useClipped<HTMLSpanElement>(text)
   return (
     <Tooltip content={clipped ? escapeHiddenCharacters(text) : undefined} describe={false}>
-      <span ref={ref} className="prompt-queue-text" tabIndex={clipped ? 0 : undefined}>
-        {children}
+      <span ref={ref} className={reason ? 'prompt-queue-reason' : 'prompt-queue-text'} tabIndex={clipped ? 0 : undefined}>
+        <VisibleText text={text} />
       </span>
     </Tooltip>
   )
@@ -100,6 +102,24 @@ function QueueRow({ open, arrived, children }: { open: boolean; arrived: boolean
 
 // Only the presentation is batched. A move always uses the complete Host order and its original revision.
 const QUEUE_BATCH = 24
+const QUEUE_DRAG = 'application/x-latch-queue-item'
+
+interface QueueDrag {
+  from: number
+  order: string[]
+  revision: number
+  marker?: { row: number; edge: 'before' | 'after' } | undefined
+}
+
+/** Paint the edge under the pointer, even if the other side of the gap has already scrolled out of view. */
+function insertion(event: DragEvent, from: number, row: number) {
+  const { top, height } = event.currentTarget.getBoundingClientRect()
+  const middle = top + height / 2
+  const after = event.clientY > middle || (event.clientY === middle && row > from)
+  const gap = row + (after ? 1 : 0)
+  const to = gap > from ? gap - 1 : gap
+  return { to, marker: to === from ? undefined : { row, edge: after ? ('after' as const) : ('before' as const) } }
+}
 
 /** Retain removed rows only for the shared 140ms disclosure exit; their controls are already inert. */
 function QueueRows({
@@ -167,7 +187,7 @@ export function QueueDrawer({
   steerAttachments,
   running,
   onEdit,
-  editing,
+  editingId,
   onRemovedUnknown,
   onChanged,
 }: {
@@ -181,15 +201,28 @@ export function QueueDrawer({
   steerAttachments?: boolean | undefined
   running: boolean
   onEdit: ((id: string, content: QueuedPromptContent) => void) | undefined
-  editing: boolean
+  editingId?: string | undefined
   onRemovedUnknown(message: string): void
   onChanged(): Promise<void>
 }) {
   const [busy, setBusy] = useState<string | null>(null),
     [notice, setNotice] = useState<{ cause: unknown }>()
   const changing = useRef(false)
-  const [drag, setDrag] = useState<{ id: string; order: string[]; revision: number; target?: string } | null>(null)
-  const canOrder = !editing && queueControl && canSend && items.length > 1 && items.every(item => !item.delivery)
+  const [drag, setDrag] = useState<QueueDrag | null>(null)
+  const idle = !editingId && busy === null
+  const canOrder = queueControl && canSend && items.length > 1 && items.every(item => !item.delivery)
+  const revision = items[0]?.orderRevision ?? 0
+  // A refresh can unmount the drag source without ever delivering dragend.
+  if (
+    drag
+    && (!idle
+      || !canOrder
+      || drag.revision !== revision
+      || drag.order.length !== items.length
+      || items.some((item, i) => item.id !== drag.order[i]))
+  ) {
+    setDrag(null)
+  }
   const queuePath = `tasks/${encodeURIComponent(sessionId)}/queue`
   const editRead = useRef<AbortController | undefined>(undefined)
   useEffect(() => () => editRead.current?.abort(), [])
@@ -246,11 +279,10 @@ export function QueueDrawer({
       setBusy(null)
     }
   }
-  const move = (id: string, target: string, baseOrder = items.map(item => item.id), baseRevision = items[0]?.orderRevision ?? 0) => {
-    if (!canOrder || changing.current || id === target) return
-    const from = baseOrder.indexOf(id),
-      to = baseOrder.indexOf(target)
-    if (from < 0 || to < 0) return
+  const move = (from: number, to: number, baseOrder = items.map(item => item.id), baseRevision = revision) => {
+    if (!canOrder || !idle || changing.current || from === to) return
+    const id = baseOrder[from]
+    if (!id || !baseOrder[to]) return
     const order = baseOrder.slice()
     order.splice(from, 1)
     order.splice(to, 0, id)
@@ -273,10 +305,10 @@ export function QueueDrawer({
             const canSteer = canSteerRun && item.canSteer && !steerAttachmentsBlocked && !item.delivery && item.state !== 'dropped'
             const canResume = !running && index === 0 && item.state === 'parked' && item.delivery !== 'steer-unknown'
             const neighbors = [
-              { target: items[index - 1], label: COPY.up, icon: ArrowUp },
-              { target: items[index + 1], label: COPY.down, icon: ArrowDown },
+              { to: index - 1, label: COPY.up, icon: ArrowUp },
+              { to: index + 1, label: COPY.down, icon: ArrowDown },
             ]
-            const idle = !editing && busy === null
+            const selected = item.id === editingId
             const editable = canSend && !!onEdit && item.state !== 'dropped' && !item.delivery
             const remove = () => {
               void change(item.id + '/remove', async () => {
@@ -291,8 +323,8 @@ export function QueueDrawer({
                     id: 'order',
                     items:
                       canOrder && index >= 0
-                        ? neighbors.flatMap(({ target, label, icon }) =>
-                            target ? [{ id: target.id, label, icon, onSelect: () => move(item.id, target.id) }] : [],
+                        ? neighbors.flatMap(({ to, label, icon }) =>
+                            items[to] ? [{ id: items[to].id, label, icon, onSelect: () => move(index, to) }] : [],
                           )
                         : [],
                   },
@@ -311,20 +343,29 @@ export function QueueDrawer({
             return (
               <div
                 className="prompt-queue-row"
-                data-drop={
-                  drag?.target === item.id && drag.id !== item.id ? (index < drag.order.indexOf(drag.id) ? 'before' : 'after') : undefined
-                }
+                aria-current={selected || undefined}
+                data-dragging={drag?.from === index ? '' : undefined}
+                data-drop={drag?.marker?.row === index ? drag.marker.edge : undefined}
                 onDragOver={event => {
-                  if (!drag || !canOrder || index < 0) return
+                  if (!drag || index < 0 || !event.dataTransfer.types.includes(QUEUE_DRAG)) return
                   event.preventDefault()
                   event.dataTransfer.dropEffect = 'move'
-                  if (drag.target !== item.id) setDrag({ ...drag, target: item.id })
+                  const { marker } = insertion(event, drag.from, index)
+                  if (drag.marker?.row !== marker?.row || drag.marker?.edge !== marker?.edge) setDrag({ ...drag, marker })
+                }}
+                onDragLeave={event => {
+                  if (
+                    drag?.marker?.row !== index
+                    || (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))
+                  )
+                    return
+                  setDrag({ ...drag, marker: undefined })
                 }}
                 onDrop={event => {
-                  if (!drag || index < 0) return
+                  if (!drag || index < 0 || !event.dataTransfer.types.includes(QUEUE_DRAG)) return
                   event.preventDefault()
                   event.stopPropagation()
-                  move(drag.id, item.id, drag.order, drag.revision)
+                  move(drag.from, insertion(event, drag.from, index).to, drag.order, drag.revision)
                   setDrag(null)
                 }}>
                 {canOrder && index >= 0 ? (
@@ -339,15 +380,15 @@ export function QueueDrawer({
                         icon={GripVertical}
                         size="xs"
                         disabled={!idle}
-                        draggable={busy === null}
+                        draggable={idle}
                         onDragStart={event => {
-                          if (changing.current) {
+                          if (!idle || changing.current) {
                             event.preventDefault()
                             return
                           }
-                          event.dataTransfer.setData('application/x-latch-queue-item', item.id)
+                          event.dataTransfer.setData(QUEUE_DRAG, 'move')
                           event.dataTransfer.effectAllowed = 'move'
-                          setDrag({ id: item.id, order: items.map(entry => entry.id), revision: items[0]?.orderRevision ?? 0 })
+                          setDrag({ from: index, order: items.map(entry => entry.id), revision })
                         }}
                         onDragEnd={() => setDrag(null)}
                       />
@@ -357,70 +398,64 @@ export function QueueDrawer({
                 ) : (
                   hasMenu && <Menu label={COPY.actions} context={rowOf('.prompt-queue-row')} sections={sections} />
                 )}
-                <QueueText text={item.text}>
-                  <VisibleText text={item.text} />
-                  {item.attachmentCount && <span className="prompt-queue-reason">{COPY.attachments(item.attachmentCount)}</span>}
-                  {item.state === 'dropped' && (
-                    <span className="prompt-queue-reason">
-                      <VisibleText text={COPY.notSent(item.reason ?? COPY.changed)} />
-                    </span>
-                  )}
-                  {(item.state === 'parked' || item.delivery === 'sending') && item.reason && (
-                    <span className="prompt-queue-reason">
-                      <VisibleText text={item.reason} />
-                    </span>
-                  )}
+                <div className="prompt-queue-content">
+                  {item.text && <QueueText text={item.text} />}
+                  {!!item.attachmentCount && <QueueText text={COPY.attachments(item.attachmentCount)} reason={!!item.text} />}
+                  {item.state === 'dropped' && <QueueText reason text={COPY.notSent(item.reason ?? COPY.changed)} />}
+                  {(item.state === 'parked' || item.delivery === 'sending') && item.reason && <QueueText reason text={item.reason} />}
                   {canSend && canSteerRun && !canSteer && item.state === 'waiting' && !item.delivery && (
-                    <span className="prompt-queue-reason">
-                      {steerAttachmentsBlocked ? COPY.steerAttachmentsUnavailable : COPY.steerItemUnavailable}
-                    </span>
+                    <QueueText reason text={steerAttachmentsBlocked ? COPY.steerAttachmentsUnavailable : COPY.steerItemUnavailable} />
                   )}
-                </QueueText>
-                <span className="prompt-queue-actions">
-                  {(canSteer || canResume) && canSend && (
-                    <Button
-                      size="xs"
-                      variant={canSteer ? 'ghost' : 'primary'}
-                      icon={canSteer ? SendGlyph : undefined}
-                      tooltip={deliveryBlocked ?? (canSteer ? COPY.steerHint : undefined)}
-                      loading={busy === itemPath}
-                      disabled={!!deliveryBlocked || editing || busy !== null}
-                      onClick={() => {
-                        void change(itemPath, () =>
-                          canSteer
-                            ? api(itemPath + '/steer', {
-                                method: 'POST',
-                                body: { runId: steerRunId, contentRevision: item.contentRevision ?? 0 },
-                              })
-                            : api(itemPath + '/send', { method: 'POST' }),
-                        )
-                      }}>
-                      {canSteer ? COPY.steer : COPY.send}
-                    </Button>
-                  )}
-                  {editable && (
-                    <IconButton
-                      className="prompt-queue-hover"
-                      size="xs"
-                      label={COPY.edit}
-                      icon={EditGlyph}
-                      disabled={!idle}
-                      busy={busy === item.id + '/edit'}
-                      onClick={() => void openEditor(item, itemPath)}
-                    />
-                  )}
-                  {canRemove && (
-                    <IconButton
-                      className="prompt-queue-hover"
-                      size="xs"
-                      icon={TrashGlyph}
-                      label={COPY.remove}
-                      busy={busy === item.id + '/remove'}
-                      disabled={!idle}
-                      onClick={remove}
-                    />
-                  )}
-                </span>
+                </div>
+                {selected ? (
+                  <span className="prompt-queue-editing">{COPY.editing}</span>
+                ) : (
+                  <span className="prompt-queue-actions">
+                    {(canSteer || canResume) && canSend && (
+                      <Button
+                        size="xs"
+                        variant={canSteer ? 'ghost' : 'primary'}
+                        icon={canSteer ? SendGlyph : undefined}
+                        tooltip={deliveryBlocked ?? (canSteer ? COPY.steerHint : undefined)}
+                        loading={busy === itemPath}
+                        disabled={!!deliveryBlocked || !idle}
+                        onClick={() => {
+                          void change(itemPath, () =>
+                            canSteer
+                              ? api(itemPath + '/steer', {
+                                  method: 'POST',
+                                  body: { runId: steerRunId, contentRevision: item.contentRevision ?? 0 },
+                                })
+                              : api(itemPath + '/send', { method: 'POST' }),
+                          )
+                        }}>
+                        {canSteer ? COPY.steer : COPY.send}
+                      </Button>
+                    )}
+                    {editable && (
+                      <IconButton
+                        className="prompt-queue-hover"
+                        size="xs"
+                        label={COPY.edit}
+                        icon={EditGlyph}
+                        disabled={!idle}
+                        busy={busy === item.id + '/edit'}
+                        onClick={() => void openEditor(item, itemPath)}
+                      />
+                    )}
+                    {canRemove && (
+                      <IconButton
+                        className="prompt-queue-hover"
+                        size="xs"
+                        icon={TrashGlyph}
+                        label={COPY.remove}
+                        busy={busy === item.id + '/remove'}
+                        disabled={!idle}
+                        onClick={remove}
+                      />
+                    )}
+                  </span>
+                )}
               </div>
             )
           }}

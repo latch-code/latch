@@ -20,6 +20,61 @@ async function queueByDefault(page: Page): Promise<void> {
   await closeSettings(settings)
 }
 
+async function imageQueue() {
+  const first = '先等待界面草稿'
+  let release = () => {}
+  const finish = new Promise<void>(resolve => {
+    release = resolve
+  })
+  const seen: Array<{ text: string; images: string[] }> = []
+  const host = await startTestHost({
+    providerId: 'queue-vision',
+    plugins: [
+      {
+        id: 'queued-image-fixture',
+        name: '排队图片测试',
+        version: '1',
+        description: '',
+        activate(ctx) {
+          ctx.registerProvider({
+            id: 'queue-vision',
+            name: 'Vision fixture',
+            model: 'fixture',
+            modelCapabilities: { fixture: { vision: true } },
+            async *stream({ messages }) {
+              const last = messages.at(-1)!
+              seen.push({ text: last.content, images: (last.attachments ?? []).flatMap(a => (a.type === 'image' ? [a.data] : [])) })
+              if (last.content === first) {
+                await finish
+              }
+              yield { type: 'text', text: '已核对' }
+              yield { type: 'finish', reason: 'stop' }
+            },
+          })
+        },
+      },
+    ],
+  })
+  return { host, first, seen, release }
+}
+
+function queueScreenshots(page: Page) {
+  return page.evaluate(() => {
+    const canvas = document.createElement('canvas')
+    canvas.width = 128
+    canvas.height = 80
+    const draw = canvas.getContext('2d')!
+    return ['#315568', '#467147'].map(background => {
+      draw.fillStyle = background
+      draw.fillRect(0, 0, canvas.width, canvas.height)
+      draw.fillStyle = 'white'
+      draw.fillRect(12, 20, 72, 8)
+      draw.fillRect(12, 48, 100, 4)
+      return canvas.toDataURL('image/png').split(',')[1]!
+    })
+  })
+}
+
 describe('queued follow-ups', () => {
   it('queues and edits during work, drains after success, parks at stop, resumes explicitly and displays dropped authority', async () => {
     const releases = new Map<string, () => void>(),
@@ -112,9 +167,11 @@ describe('queued follow-ups', () => {
           // The queue can grow past the mounted batch while this phone is reading the conversation.
           const extra: string[] = []
           for (let index = 3; index <= 27; index++) {
+            const prompt =
+              index === 27 ? '后续消息 27 检查长消息折行时，能否看清前后两条消息的分界，并确认所有按钮都能点到。' : `后续消息 ${index}`
             const { queued } = await owner.json<{ queued: { id: string } }>(path + '/prompt', {
               method: 'POST',
-              body: { prompt: `后续消息 ${index}`, queue: true, requestId: randomUUID() },
+              body: { prompt, queue: true, requestId: randomUUID() },
             })
             extra.push(queued.id)
           }
@@ -124,6 +181,9 @@ describe('queued follow-ups', () => {
           await list.evaluate(el => el.scrollTo(0, el.scrollHeight))
           const last = tray.locator('.prompt-queue-text', { hasText: '后续消息 27' })
           await last.scrollIntoViewIfNeeded()
+          await expect.poll(() => last.getAttribute('tabindex')).toBe('0')
+          expect(await last.evaluate(el => Math.round(el.clientHeight / parseFloat(getComputedStyle(el).lineHeight)))).toBe(2)
+          await noHorizontalOverflow(page, tray)
           await expect.poll(() => input.isVisible()).toBe(true)
           await page.screenshot({ path: 'test-results/queue-long-phone.png', fullPage: true })
           for (const id of extra) await owner.json(path + '/queue/' + id, { method: 'DELETE' })
@@ -134,15 +194,53 @@ describe('queued follow-ups', () => {
         await input.fill(`仍在输入的草稿 ${width}`)
         await tray.getByRole('button', { name: '编辑', exact: true }).first().click()
         const composer = page.locator('form.composer:visible'),
-          editInput = composer.getByRole('textbox')
+          editInput = composer.getByRole('textbox', { name: '排队消息', exact: true })
         await expect.poll(() => promptValue(editInput)).toBe(`下一句 ${width}`)
+        await tray.locator('.prompt-queue-row[aria-current="true"]').getByText('编辑中').waitFor()
+        await composer.getByText('正在编辑第 1 条排队消息').waitFor()
         await editInput.fill(edited)
         await composer.getByRole('button', { name: /^保存/u }).click()
         await tray.locator('.prompt-queue-text', { hasText: edited }).waitFor()
         const rows = tray.getByRole('listitem')
         const grip = rows.nth(1).getByRole('button', { name: '调整顺序', exact: true })
         if (width === 1440) {
-          await grip.dragTo(rows.first())
+          const third = '最后再检查一遍'
+          await input.fill('')
+          await enqueue(third)
+          await rows.nth(2).waitFor()
+          await input.fill(`仍在输入的草稿 ${width}`)
+          const order = () => rows.locator('.prompt-queue-text').allTextContents()
+          const firstGrip = rows.first().getByRole('button', { name: '调整顺序', exact: true })
+          let writes = 0
+          page.on('request', request => {
+            if (request.method() === 'PUT' && request.url().endsWith('/queue')) writes++
+          })
+          await firstGrip.dragTo(rows.nth(1), { targetPosition: { x: 60, y: 5 } })
+          // The upper half of the last row means the gap before it, not the end of the list.
+          await firstGrip.dragTo(rows.nth(2), { targetPosition: { x: 60, y: 5 } })
+          await expect.poll(order).toEqual([second, edited, third])
+          expect(writes).toBe(1)
+          const lastGrip = rows.nth(2).getByRole('button', { name: '调整顺序', exact: true })
+          const rowHeight = (await rows.first().boundingBox())!.height
+          await lastGrip.dragTo(rows.first(), { targetPosition: { x: 60, y: rowHeight - 5 } })
+          await expect.poll(order).toEqual([second, third, edited])
+          expect(writes).toBe(2)
+          await rows.nth(1).getByRole('button', { name: '编辑', exact: true }).click()
+          await expect.poll(() => promptValue(editInput)).toBe(third)
+          await editInput.fill('保留这份修改')
+          await expect.poll(() => promptValue(editInput)).toBe('保留这份修改')
+          const other = (await owner.json<TaskDetail>(path)).queue![1]!
+          await owner.json(`${path}/queue/${other.id}`, {
+            method: 'PATCH',
+            body: { text: '来自另一台设备', contentRevision: other.contentRevision ?? 0 },
+          })
+          await composer.getByText(/这条消息已更新/u).waitFor()
+          expect(await editInput.isEditable()).toBe(false)
+          expect(await promptValue(editInput)).toBe('保留这份修改')
+          expect(await composer.getByRole('button', { name: '保存', exact: true }).isEnabled()).toBe(false)
+          await composer.getByRole('button', { name: '关闭', exact: true }).click()
+          await expect.poll(order).toEqual([second, '来自另一台设备', edited])
+          await rows.nth(1).getByRole('button', { name: '移除', exact: true }).click()
         } else {
           if (width === 768) await grip.press('Enter')
           else await grip.tap()
@@ -187,41 +285,8 @@ describe('queued follow-ups', () => {
     }
   })
   it('restores queued attachments after reload, isolates edits from the current draft and delivers the saved files once', async () => {
-    const first = '先等待界面草稿'
+    const { host, first, seen, release } = await imageQueue()
     const follow = '下一轮按图检查按钮'
-    let release = () => {}
-    const finish = new Promise<void>(resolve => {
-      release = resolve
-    })
-    const seen: Array<{ text: string; images: string[] }> = []
-    const host = await startTestHost({
-      providerId: 'queue-vision',
-      plugins: [
-        {
-          id: 'queued-image-fixture',
-          name: '排队图片测试',
-          version: '1',
-          description: '',
-          activate(ctx) {
-            ctx.registerProvider({
-              id: 'queue-vision',
-              name: 'Vision fixture',
-              model: 'fixture',
-              modelCapabilities: { fixture: { vision: true } },
-              async *stream({ messages }) {
-                const last = messages.at(-1)!
-                seen.push({ text: last.content, images: (last.attachments ?? []).flatMap(a => (a.type === 'image' ? [a.data] : [])) })
-                if (last.content === first) {
-                  await finish
-                }
-                yield { type: 'text', text: '已核对' }
-                yield { type: 'finish', reason: 'stop' }
-              },
-            })
-          },
-        },
-      ],
-    })
     const browser = await chromium.launch(browserLaunchOptions())
     try {
       const owner = await host.enroll({ listener: 'unix' })
@@ -235,32 +300,38 @@ describe('queued follow-ups', () => {
       await expect.poll(() => seen.length).toBe(1)
       await openSession(page, sessionId)
       const composer = page.locator('form.composer:visible')
-      const screenshots = await page.evaluate(() => {
-        const canvas = document.createElement('canvas')
-        canvas.width = 128
-        canvas.height = 80
-        const draw = canvas.getContext('2d')!
-        return ['#315568', '#467147'].map(background => {
-          draw.fillStyle = background
-          draw.fillRect(0, 0, canvas.width, canvas.height)
-          draw.fillStyle = 'white'
-          draw.fillRect(12, 20, 72, 8)
-          draw.fillRect(12, 48, 100, 4)
-          return canvas.toDataURL('image/png').split(',')[1]!
-        })
-      })
+      const screenshots = await queueScreenshots(page)
       const attach = async (names: string[], count: number) => {
         await composer.getByLabel('选择附件', { exact: true }).setInputFiles(
           names.map(name => ({
             name,
             mimeType: 'image/png',
-            buffer: Buffer.from(screenshots[name === 'after.png' ? 1 : 0]!, 'base64'),
+            buffer: Buffer.from(screenshots[0], 'base64'),
           })),
         )
         await expect.poll(() => composer.locator('.attachment-draft[data-state="ready"]').count()).toBe(count)
       }
       const remove = (name: string) => composer.getByRole('button', { name: `移除附件 ${name}`, exact: true })
       const input = composer.getByRole('textbox')
+      const drop = async (target: typeof input, name: string, bytes: string, whileLocked?: () => Promise<void>) => {
+        const dataTransfer = await page.evaluateHandle(
+          file => {
+            const data = new DataTransfer()
+            data.items.add(new File([Uint8Array.from(atob(file.bytes), c => c.charCodeAt(0))], file.name, { type: 'image/png' }))
+            return data
+          },
+          { bytes, name },
+        )
+        await target.dispatchEvent('dragenter', { dataTransfer })
+        await target.dispatchEvent('dragover', { dataTransfer })
+        if (whileLocked) {
+          expect(await page.locator('.attachment-drop-mask').count()).toBe(0)
+          await whileLocked()
+        } else await page.getByText('松开以添加到正在编辑的排队消息', { exact: true }).waitFor()
+        await target.dispatchEvent('drop', { dataTransfer })
+        await dataTransfer.dispose()
+        expect(await page.locator('.attachment-drop-mask').count()).toBe(0)
+      }
       const save = composer.getByRole('button', { name: /^保存/u })
       const cancel = composer.getByRole('button', { name: /^取消/u })
       await attach(['button.png', 'before.png'], 2)
@@ -290,8 +361,9 @@ describe('queued follow-ups', () => {
       await remove('before.png').click()
       const [uploaded] = await Promise.all([
         page.waitForResponse(response => response.request().method() === 'POST' && response.url().endsWith('/link/api/attachments')),
-        attach(['temporary.png'], 2),
+        drop(page.locator('main.workspace'), 'temporary.png', screenshots[0]),
       ])
+      await expect.poll(() => remove('temporary.png').count()).toBe(1)
       const { attachment: temporary } = (await uploaded.json()) as { attachment: { id: string } }
       await input.fill('取消这次修改')
       const [released] = await Promise.all([
@@ -303,9 +375,11 @@ describe('queued follow-ups', () => {
       expect(released.ok()).toBe(true)
       await expect.poll(() => promptValue(input)).toBe(draft)
       await remove('draft.png').waitFor()
+      expect(await composer.locator('.attachment-draft').count()).toBe(1)
       await edit.click()
       await remove('before.png').click()
-      await attach(['after.png'], 2)
+      await drop(input, 'after.png', screenshots[1])
+      await expect.poll(() => composer.locator('.attachment-draft[data-state="ready"]').count()).toBe(2)
       expect(await promptValue(input)).toBe('')
       for (const [width, height] of [
         [390, 844],
@@ -335,13 +409,18 @@ describe('queued follow-ups', () => {
       await retry.waitFor()
       expect(await input.isEditable()).toBe(false)
       expect(await remove('after.png').isDisabled()).toBe(true)
-      await retry.click()
-      await expect.poll(() => promptValue(input)).toBe(draft)
+      // A drag that began in a locked editor must not fall through to the draft if the retry finishes before drop.
+      await drop(input, 'locked.png', screenshots[0], async () => {
+        await retry.click()
+        await expect.poll(() => promptValue(input)).toBe(draft)
+      })
+      expect(await remove('locked.png').count()).toBe(0)
       expect(changes).toHaveLength(2)
       expect(changes[0]!.status).toBe(200)
       expect(changes[1]).toEqual(changes[0])
       await page.unroute(path)
       await remove('draft.png').waitFor()
+      expect(await composer.locator('.attachment-draft').count()).toBe(1)
       await edit.click()
       await remove('button.png').waitFor()
       await remove('after.png').waitFor()
@@ -357,6 +436,73 @@ describe('queued follow-ups', () => {
       const delivered = (await detail()).messages.filter(message => message.queuedAt)
       expect(delivered).toHaveLength(1)
       expect(delivered[0]?.attachments?.map(file => file.name)).toEqual(['button.png', 'after.png'])
+    } finally {
+      release()
+      await browser.close()
+      await host.close()
+    }
+  })
+
+  it('recovers phone images on a second device when a queued preview and the first sent batch miss', async () => {
+    const { host, first, seen, release } = await imageQueue()
+    const browser = await chromium.launch(browserLaunchOptions())
+    try {
+      const owner = await host.enroll({ listener: 'unix' })
+      const phone = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true })
+      const pc = await browser.newPage({ viewport: { width: 1440, height: 900 } })
+      await enrollBrowser(phone, host, { name: '上传手机' })
+      await enrollBrowser(pc, host, { name: '查看电脑' })
+      const { sessionId } = await owner.json<{ sessionId: string }>('tasks', {
+        method: 'POST',
+        body: { prompt: first, requestId: randomUUID() },
+      })
+      await expect.poll(() => seen.length).toBe(1)
+      await openSession(phone, sessionId)
+      await openSession(pc, sessionId)
+      const screenshots = await queueScreenshots(phone)
+      const composer = phone.locator('form.composer:visible')
+      await composer
+        .getByLabel('选择附件', { exact: true })
+        .setInputFiles(
+          screenshots.map((data, index) => ({ name: `phone-${index}.png`, mimeType: 'image/png', buffer: Buffer.from(data, 'base64') })),
+        )
+      await expect.poll(() => composer.locator('.attachment-draft[data-state="ready"]').count()).toBe(2)
+      await composer.getByRole('button', { name: '排队发送', exact: true }).click()
+      const queue = pc.getByRole('region', { name: '排队发送', exact: true })
+      await queue.getByText('2 个附件', { exact: true }).waitFor()
+
+      // A real miss while queued and a temporary miss at publication must not keep the sent tiles on file icons.
+      let editing = true
+      let missedSentBatch = false
+      await pc.route(/\/attachments\/(?:[^/]+\/)?resolve$/u, async route => {
+        const response = await route.fetch()
+        if (!response.ok()) return route.fulfill({ response })
+        if (!route.request().url().endsWith('/attachments/resolve')) {
+          if (editing) return route.abort('connectionreset')
+          return route.fulfill({ response })
+        }
+        const { files } = (await response.json()) as { files: Array<{ id: string; status: string }> }
+        if (missedSentBatch || files.length !== 2 || !files.every(entry => entry.status === 'ok')) return route.fulfill({ response })
+        if (!editing) missedSentBatch = true
+        return route.fulfill({ response, json: { files: files.map(({ id }) => ({ id, status: 'missing' })) } })
+      })
+      await queue.getByRole('button', { name: '编辑', exact: true }).click()
+      const editor = pc.getByRole('form', { name: '正在编辑排队消息', exact: true })
+      for (const name of ['phone-0.png', 'phone-1.png'])
+        await editor.getByRole('button', { name: `移除附件 ${name}`, exact: true }).waitFor()
+      await expect.poll(() => editor.locator('.attachment-tile-type').count()).toBe(2)
+      await editor.getByRole('button', { name: '取消', exact: true }).click()
+      await editor.waitFor({ state: 'hidden' })
+      editing = false
+      release()
+      await expect.poll(() => seen.slice(1).map(turn => turn.images)).toEqual([screenshots])
+      await queue.waitFor({ state: 'hidden' })
+      const pictures = pc.locator('.message-user .message-attachments img')
+      await expect
+        .poll(() => pictures.evaluateAll(nodes => nodes.map(node => node instanceof HTMLImageElement && node.naturalWidth)))
+        .toEqual([128, 128])
+      expect(missedSentBatch).toBe(true)
+      await pc.unrouteAll({ behavior: 'wait' })
     } finally {
       release()
       await browser.close()

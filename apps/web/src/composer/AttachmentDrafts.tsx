@@ -1,4 +1,17 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type MouseEvent, type PointerEvent } from 'react'
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+  type DragEvent,
+  type MouseEvent,
+  type PointerEvent,
+  type RefObject,
+} from 'react'
 import { ATTACHMENT_FILE_BYTES, type AttachmentRef, type FileMetadata } from '@latch-code/protocol'
 import {
   Button,
@@ -167,11 +180,17 @@ export function pasteAttachments(event: ClipboardEvent, controller: AttachmentDr
     controller.add([new File([text], 'pasted-text.txt', { type: 'text/plain' })], text)
   }
 }
-export function dropAttachments(event: DragEvent, controller: AttachmentDraftController) {
+export interface AttachmentReceiver {
+  controller: AttachmentDraftController
+  queued: boolean
+}
+export const AttachmentDropTarget = createContext<RefObject<AttachmentReceiver | null> | undefined>(undefined)
+
+export function dropAttachments(event: DragEvent, controller: AttachmentDraftController | undefined) {
   if (![...event.dataTransfer.types].includes('Files')) return
   event.preventDefault()
   event.stopPropagation()
-  controller.setDragging(false)
+  if (!controller?.canAdd) return
   if ([...event.dataTransfer.items].some(item => item.webkitGetAsEntry?.()?.isDirectory)) {
     controller.setError(COPY.folderSettings)
     return
@@ -603,6 +622,9 @@ export function AttachmentDrafts({
   const [preview, setPreview] = useState<string>(),
     [confirm, setConfirm] = useState<string>()
   const item = controller.items.find(item => item.key === preview)
+  // Register the tray actually mounted in this column, including during a queue edit.
+  const target = useContext(AttachmentDropTarget)
+  useImperativeHandle(locked || !controller.canAdd ? undefined : target, () => ({ controller, queued: !!queued }), [controller, queued])
   return (
     <>
       {controller.error && (
@@ -629,6 +651,7 @@ export function AttachmentDrafts({
             {queued?.refs.map(ref => (
               <MessageAttachment
                 key={ref.id}
+                queued
                 attachment={ref}
                 sessionId={queued.sessionId}
                 corner={<RemoveAttachment name={ref.name} locked={locked} onRemove={() => queued.remove(ref.id)} />}
@@ -651,7 +674,7 @@ export function AttachmentDrafts({
         <DraftPreview
           key={item.key}
           item={item}
-          locked={locked}
+          locked={locked || !controller.canAdd}
           onClose={() => setPreview(undefined)}
           onReplace={text => {
             controller.remove(item.key)

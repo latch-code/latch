@@ -795,13 +795,15 @@ export function SessionComposer({
     && selectedId === queueEdit.sessionId
     && shell.snapshot.device.id === queueEdit.deviceId
     && gate.kind === 'open'
-    && !asked
     && !noting
+    && !shell.preparingSend
     && !submission.pending
     && !submission.sending
       ? queueEdit
       : undefined
   if (queueEdit && !editing) setQueueEdit(undefined)
+  const editedIndex = editing ? (current?.queue?.findIndex(item => item.id === editing.id) ?? -1) : -1
+  const editedItem = current?.queue?.[editedIndex]
   // Keyed, in order: the stack slides each one in and out as it comes and goes.
   const drawers = [
     current && workspaceChanged.has(current.summary.id) && (
@@ -841,10 +843,14 @@ export function SessionComposer({
         asker={speaker?.name ?? (activeRunning ? harnessName(activeRunning) : 'Harness')}
         canAnswer={questionActions.canAnswer}
         disabledReason={dispatchOffline ? (shell.connection === 'offline' ? CONNECTION_COPY.offline : SHELL_COPY.reconnecting) : undefined}
-        onOther={() => {
-          earlierDraft.release()
-          composerRef.current?.focus()
-        }}
+        onOther={
+          editing
+            ? undefined
+            : () => {
+                earlierDraft.release()
+                composerRef.current?.focus()
+              }
+        }
       />
     ),
     approvals.length > 0 && (
@@ -928,9 +934,9 @@ export function SessionComposer({
         steerRunId={steer ? current.summary.runId : undefined}
         steerAttachments={current.steerAttachments}
         running={shell.active || current.approvals.length > 0}
-        editing={!!editing}
+        editingId={editing?.id}
         onEdit={
-          asked || noting || submission.sending
+          asked || noting || submission.sending || shell.preparingSend
             ? undefined
             : (id, content) => setQueueEdit({ sessionId: selectedId, deviceId: shell.snapshot.device.id, id, content })
         }
@@ -1264,13 +1270,12 @@ export function SessionComposer({
                 key={editing.id}
                 sessionId={editing.sessionId}
                 itemId={editing.id}
+                position={editedIndex + 1}
+                stale={!!editedItem && (editedItem.contentRevision ?? 0) !== editing.content.contentRevision}
                 original={editing.content}
                 selection={{ harnessId: summary?.harnessId ?? '', ...(editing.content.model ? { model: editing.content.model } : {}) }}
                 allowAttachments={catalog?.features?.queueAttachments === true}
-                writable={
-                  sessionBlock === undefined
-                  && !!current?.queue?.some(item => item.id === editing.id && item.state !== 'dropped' && !item.delivery)
-                }
+                writable={sessionBlock === undefined && !!editedItem && editedItem.state !== 'dropped' && !editedItem.delivery}
                 online={shell.connection === 'connected'}
                 sendKey={preferences.sendKey}
                 coarse={coarse}

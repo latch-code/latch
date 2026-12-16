@@ -1,6 +1,6 @@
 import { useCallback, useContext, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { isFileMetadata, type AttachmentRef, type FileContext, type FileMetadata } from '@latch-code/protocol'
-import { api, ApiError } from '../core/api.ts'
+import { api, ApiError, ApiTimeoutError, NoAnswerError } from '../core/api.ts'
 import { fileContextBody, fileRoute } from './fileContext.ts'
 import { DRAWING_LIMITS } from './diagram-svg.ts'
 import { drawingFromAnswer, mediaBytes, mediaFromAnswer, thumbnailUrlFor, type MediaKind, type ResolvedMedia } from './fileImages.ts'
@@ -894,32 +894,52 @@ function queueAttachmentMetadata(id: string, epoch: number): Promise<FileMetadat
   })
 }
 
-/** Resolves an attachment's preview handle using the authority-scoped in-memory cache and micro-batcher. */
+/** Batch misses and a single 404 can both be transient when another device's image is published. */
+async function attachmentMetadata(id: string, epoch: number, signal: AbortSignal, image: boolean) {
+  try {
+    const file = await queueAttachmentMetadata(id, epoch)
+    if (file || !image) return file
+  } catch (cause) {
+    const transient =
+      cause instanceof NoAnswerError
+      || cause instanceof ApiTimeoutError
+      || (cause instanceof ApiError && (cause.status === 404 || cause.status >= 500))
+    if (!image || !transient) throw cause
+  }
+  await new Promise<void>(resolve => setTimeout(resolve, 250))
+  if (epoch !== authorityEpoch || signal.aborted) throw abortError()
+  return queueAttachmentMetadata(id, epoch)
+}
+
+/** The editor's shorter-lived previews must not seed (or inherit) the transcript's handles and misses. */
 export async function resolveAttachmentMedia(
   sessionId: string,
   attachment: Pick<AttachmentRef, 'id' | 'sha256' | 'name' | 'mime' | 'size' | 'width' | 'height'>,
   type: MediaKind,
   signal?: AbortSignal,
-  options?: { force?: boolean },
+  options?: { force?: boolean; queued?: boolean },
 ): Promise<ResolvedAttachmentMedia> {
   const key = attachmentCacheKey(sessionId, attachment.id, attachment.sha256)
-  if (options?.force) invalidateAttachmentMedia(sessionId, attachment.id, attachment.sha256)
-  else {
+  const shared = !options?.queued
+  if (shared && options?.force) invalidateAttachmentMedia(sessionId, attachment.id, attachment.sha256)
+  else if (shared) {
     const cached = peekAttachmentMedia(sessionId, attachment.id, attachment.sha256)
     if (cached === 'failed') throw new Error('attachment-unavailable')
     if (cached) return cached
   }
   const epoch = authorityEpoch
   const inflightKey = `${epoch}\0${key}`
-  let inflight = options?.force ? undefined : inflightAttachments.get(inflightKey)
+  const coalesce = shared && !options?.force
+  let inflight = coalesce ? inflightAttachments.get(inflightKey) : undefined
   if (!inflight) {
     const controller = new AbortController()
     const promise = (async (): Promise<ResolvedAttachmentMedia | 'failed'> => {
       const file = options?.force
         ? await resolveSingleAttachment(attachment.id, controller.signal)
-        : await queueAttachmentMetadata(attachment.id, epoch)
+        : await attachmentMetadata(attachment.id, epoch, controller.signal, type === 'image')
+      if (epoch !== authorityEpoch || controller.signal.aborted) throw abortError()
       const resolved = attachmentFromMetadata(attachment, type, file)
-      if (epoch === authorityEpoch) {
+      if (shared) {
         const now = Date.now()
         touchLru(
           attachmentCache,
@@ -937,13 +957,13 @@ export async function resolveAttachmentMedia(
       if (inflightAttachments.get(inflightKey)?.promise === promise) inflightAttachments.delete(inflightKey)
     })
     inflight = { epoch, promise, waiters: 0, controller }
-    if (!options?.force) inflightAttachments.set(inflightKey, inflight)
+    if (coalesce) inflightAttachments.set(inflightKey, inflight)
   }
   inflight.waiters++
   const entry = inflight
   const resolved = await withCallerAbort(entry.promise, signal, () => {
     entry.waiters--
-    if (entry.waiters <= 0 && options?.force) entry.controller.abort()
+    if (entry.waiters <= 0 && !coalesce) entry.controller.abort()
   })
   if (resolved === 'failed') throw new Error('attachment-unavailable')
   return resolved

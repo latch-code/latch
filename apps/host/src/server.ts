@@ -3915,6 +3915,19 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       authorize: requireScope,
       recheck,
       capabilities: attachmentCapabilities,
+      queuedImageAccess: async (caller, sessionId, id, owner, requestId) => {
+        const held = () => promptQueues.hasEditableUpload(sessionId, id, owner, requestId)
+        if (!held()) return false
+        try {
+          requireDevice(caller)
+          requireDesktop(caller)
+          await authorizeQueueRead(caller, sessionId)
+        } catch (cause) {
+          if (cause instanceof AppError && cause.status < 500) return false
+          throw cause
+        }
+        return held()
+      },
       unused: (caller, reserved) => unusedReservations(caller.device!.id, reserved),
       busy: (caller, requestId) => reservationBusy(caller.device!.id, requestId),
       limit: caller => limits.classC.take(caller.device!.id),
@@ -3930,7 +3943,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       sessionAccess: async (caller, id) => {
         requireScope(caller, 'view')
         await assertSessionAccess(caller, id)
-        return hub!.detail(id)
+        const detail = await hub!.detail(id)
+        checkPrivateSession(caller, id)
+        return detail
       },
     })
     /**
@@ -17868,6 +17883,13 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         throw new AppError(409, 'command-queued', `/${named} 不能排队或追加，请等本轮结束后发送。`)
     }
 
+    async function authorizeQueueRead(caller: Caller, sessionId: string): Promise<void> {
+      requireScope(caller, 'run')
+      await checkQueuedPrompt(queueActor(caller), sessionId, undefined, undefined, true)
+      recheck(caller, 'view')
+      checkPrivateSession(caller, sessionId)
+    }
+
     async function handleQueue(req: IncomingMessage, res: ServerResponse, caller: Caller, path: string, method: string): Promise<boolean> {
       const match = path.match(/^\/link\/api\/tasks\/([^/]+)\/queue(?:\/([^/]+)(\/send|\/steer)?)?$/u)
       if (!match || (!match[2] && method !== 'PUT')) return false
@@ -17894,13 +17916,12 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         json(res, await promptQueues.remove(sessionId, itemId, () => recheck(caller, 'run')))
         return true
       }
-      await authorize()
       if (method === 'GET' && !match[3]) {
-        recheck(caller, 'view')
-        checkPrivateSession(caller, sessionId)
+        await authorizeQueueRead(caller, sessionId)
         json(res, promptQueues.content(sessionId, itemId))
         return true
       }
+      await authorize()
       if (method === 'PATCH' && !match[3]) {
         const input = z
           .strictObject({

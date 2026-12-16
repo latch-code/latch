@@ -265,6 +265,42 @@ describe('authority-bound media cache and micro-batching', () => {
     expect(isImageLoaded(`/link/api/files/${HANDLE_A}?v=${'a'.repeat(32)}`)).toBe(false)
     expect(peekDiagramCache('mermaid', 'light', 'graph TD; A-->B')).toBeUndefined()
   })
+
+  it('retries a single missing image once and keeps editor previews out of the published message cache', async () => {
+    const ref = attachmentRef(HANDLE_A)
+    const original = imageMeta({ source: 'attachment', attachmentId: ref.id })
+    const read = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ error: 'attachment-missing' }, { status: 404 }))
+      .mockResolvedValueOnce(Response.json({ file: original }))
+      .mockResolvedValueOnce(Response.json({ file: { ...original, handle: HANDLE_B } }))
+    vi.stubGlobal('fetch', read)
+    const queued = await resolveAttachmentMedia('session-1', ref, 'image', undefined, { queued: true })
+    expect(queued.url).toContain(HANDLE_A)
+    expect(peekAttachmentMedia('session-1', ref.id, ref.sha256)).toBeUndefined()
+    const sent = await resolveAttachmentMedia('session-1', ref, 'image')
+    expect(sent.url).toContain(HANDLE_B)
+    expect(read).toHaveBeenCalledTimes(3)
+  })
+
+  it('does not retry an explicit denial or an image miss after the editor is closed', async () => {
+    const ref = attachmentRef(HANDLE_A)
+    const controller = new AbortController()
+    const read = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ error: 'scope-required' }, { status: 403 }))
+      .mockImplementationOnce(() => {
+        controller.abort()
+        return Response.json({ error: 'attachment-missing' }, { status: 404 })
+      })
+    vi.stubGlobal('fetch', read)
+    await expect(resolveAttachmentMedia('session-1', ref, 'image')).rejects.toMatchObject({ status: 403 })
+    await expect(resolveAttachmentMedia('session-1', ref, 'image', controller.signal, { queued: true })).rejects.toMatchObject({
+      name: 'AbortError',
+    })
+    await new Promise<void>(resolve => setTimeout(resolve, 300))
+    expect(read).toHaveBeenCalledTimes(2)
+  })
 })
 
 describe('session media pre-warming and streaming block settlement', () => {

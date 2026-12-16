@@ -1039,7 +1039,7 @@ export function Composer({
       {queueTray}
       {referenceNotice}
       {!locked && readOnly === undefined && mentions.menu}
-      {attachments && !sendingFromInput && (
+      {attachments && !sendingFromInput && !sideQuestionEditor && (
         <AttachmentDrafts
           controller={attachments}
           locked={locked}

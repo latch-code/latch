@@ -186,7 +186,7 @@ exit "$check_rc"
 | 日志脱敏与秘密形状 | `tests/redact.test.ts`；新增秘密格式时补用例 |
 | Host 进程、数据目录锁、`pnpm latch`、`--disable-sigusr1` | `security.test.ts`、`cli.test.ts` |
 | 路径、项目目录与会话文件夹 | `paths.test.ts`、`projects.test.ts`、`session-folders.test.ts` |
-| 排队编辑、顺序与本轮追加 | `prompt-queues.test.ts`、`prompt-queue-api.test.ts` 检查长队列、并发、重启、追加回退与未知结果。`transcript-window.test.ts` 验长队列预览和计划共存。`ios-screens.e2e.ts` 的 `prompt-queue` 与 `checklist-long` 检查八条待发消息与长清单。`e2e/prompt-queue.e2e.ts` 和原生的 `native-swift.test.ts` 核对消息顺序。Web 用例还检查编辑附件、恢复草稿、假 Agent 收到的图片，以及点「引导」后内置模型在同一轮收到的实际输入。内置循环的长轮次、显式步数限制、批量审批和重启回执见 `tests/runtime.test.ts` |
+| 排队编辑、顺序与本轮追加 | `prompt-queues.test.ts`、`prompt-queue-api.test.ts` 检查长队列、并发、重启、追加回退与未知结果。`transcript-window.test.ts` 验长队列预览和计划共存。`ios-screens.e2e.ts` 的 `prompt-queue` 与 `checklist-long` 检查八条待发消息与长清单。`e2e/prompt-queue.e2e.ts` 和原生的 `native-swift.test.ts` 核对消息顺序。`prompt-queue-api.test.ts` 另验跨设备预览的授权和撤回、消息已发布但图片仍在绑定的窗口。`desktop-attachments.e2e.ts` 在隔离 Electron 验证其他设备排队图片的缩略图、大图和派发后显示。Web 用例还检查双设备图片预览失败后的恢复、拖放插入位置、跨设备编辑冲突、图片拖入与草稿恢复、假 Agent 收到的图片，以及点「引导」后内置模型在同一轮收到的实际输入。`questions.e2e.ts` 检查提问到来时保留排队编辑。内置循环的长轮次、显式步数限制、批量审批和重启回执见 `tests/runtime.test.ts` |
 | 风险分级与审批 | `risk.test.ts`、`tests/runtime.test.ts`、`hub.test.ts`；Latch 内置的权限档位是 `tests/permission-modes.test.ts`、`builtin-modes.test.ts`、`apps/web/test/builtin-permission.test.ts` 与 `e2e/builtin-modes.e2e.ts` |
 | 审批与取消的回执 | `server.test.ts` 的 `receipts and cancels`、`session-meta.test.ts` |
 | Agent 引用会话 | `conversation-references.test.ts` 检查首轮读取、跨设备拒绝、并发重放、旧授权、索引同步失败重试、分批检索、变更和撤权。`browser-mcp.test.ts` 用假 ACP 验证首条读取及受限租约。`e2e/conversation-references.e2e.ts` 覆盖新建与已有会话的 @ 选取、拖入、输入中授权、刷新、去重、重试、撤销和发送。iOS 的 `conversation-reference` 场景显示同一选择器。 |

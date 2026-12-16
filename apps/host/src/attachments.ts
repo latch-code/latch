@@ -564,9 +564,9 @@ export class AttachmentStore {
     await input.recheck()
     const ext = name.includes('.') ? name.split('.').at(-1)!.toLowerCase() : ''
     const kind = attachmentKind(first, ext, size)
-    const dims = kind.kind === 'image' ? imageDimensions(first, kind.mime) : undefined
-    // A picture whose size cannot be read, or that is too large to show, still goes: as a file, by its path.
-    const picture = kind.kind === 'image' && dims && dims.width * dims.height <= 40_000_000
+    // A picture over the model's byte limit still goes by path. Preserve safe preview dimensions independently.
+    const dims = size <= ATTACHMENT_FILE_LIMIT && kind.mime.startsWith('image/') ? imageDimensions(first, kind.mime) : undefined
+    const picture = dims && dims.width <= 40_000 && dims.height <= 40_000 && dims.width * dims.height <= 40_000_000
     const text = kind.kind === 'text' ? await inspectText(temporary, first, input.recheck) : undefined
     const sniffed: { kind: AttachmentRef['kind']; mime: AttachmentRef['mime'] } =
       kind.kind === 'image' && !picture
@@ -616,7 +616,16 @@ export class AttachmentStore {
       && Math.max(entry.createdAt + ATTACHMENT_TTL, this.leases.get(entry.ref.id) ?? 0) <= this.now()
     )
   }
-  get(id: string): { ref: AttachmentRef; owner: string; taskId?: string; creationRequestId?: string; secret: boolean } | undefined {
+  get(id: string):
+    | {
+        ref: AttachmentRef
+        owner: string
+        taskId?: string
+        creationRequestId?: string
+        claim?: { sessionId: string; requestId: string }
+        secret: boolean
+      }
+    | undefined {
     const entry = this.state.entries[id]
     if (!ID.test(id) || !entry || this.expired(entry)) return undefined
     return structuredClone({
@@ -624,6 +633,7 @@ export class AttachmentStore {
       owner: entry.owner,
       secret: entry.secret,
       ...(entry.taskId ? { taskId: entry.taskId } : {}),
+      ...(entry.claim?.sessionId ? { claim: { sessionId: entry.claim.sessionId, requestId: entry.claim.requestId } } : {}),
       ...(entry.creationRequestId ? { creationRequestId: entry.creationRequestId } : {}),
     })
   }

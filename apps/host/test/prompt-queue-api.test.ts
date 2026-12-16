@@ -10,6 +10,27 @@ import { AttachmentStore } from '../src/attachments.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 
 const hosts: TestHost[] = []
+const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64')
+
+async function uploadImage(device: TestDevice, name = 'photo.png', bytes = png) {
+  const metadata = {
+    requestId: randomUUID(),
+    name,
+    size: bytes.length,
+    selection: { harnessId: 'standard' },
+    secretAcknowledged: name === '.env',
+  }
+  const { attachment } = await device.json<{ attachment: AttachmentRef }>('attachments', {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/octet-stream',
+      'x-latch-attachment': Buffer.from(JSON.stringify(metadata)).toString('base64url'),
+    },
+    rawBody: bytes,
+  })
+  return attachment
+}
+
 afterEach(async () => {
   vi.restoreAllMocks()
   for (const host of hosts.splice(0)) await host.close()
@@ -85,6 +106,96 @@ async function fixture(steerQueued?: Bridge['steerQueued'], beforeDetail?: () =>
   return { host, owner, phone, calls, release, path, detail }
 }
 describe('queue HTTP boundaries', () => {
+  it('limits cross-device previews to non-sensitive images still held by an editable queue item', async () => {
+    const { host, owner, phone, path } = await fixture()
+    const editor = await host.enroll({ listener: 'unix', scopes: ['view', 'run'] })
+    const viewer = await host.enroll({ listener: 'unix', scopes: ['view'] })
+    const remote = await host.enroll({ scopes: ['view', 'run'] })
+    const photo = await uploadImage(phone)
+    const privateDraft = await uploadImage(phone, 'draft.png')
+    const sensitive = await uploadImage(phone, '.env')
+    const resolve = (device: TestDevice) => device.request(`attachments/${photo.id}/resolve`, { body: {} })
+    expect((await resolve(editor)).status).toBe(404)
+    const enqueue = () =>
+      phone.json<{ queued: { id: string } }>(path + '/prompt', {
+        body: { prompt: 'Check', requestId: randomUUID(), attachmentIds: [photo.id, sensitive.id], queue: true },
+      })
+    const { queued } = await enqueue()
+    const row = `${path}/queue/${queued.id}`
+    expect((await resolve(viewer)).status).toBe(404)
+    expect((await resolve(remote)).status).toBe(404)
+    const batch = await editor.json<{ files: { status: string; file?: { handle: string } }[] }>('attachments/resolve', {
+      body: { ids: [photo.id, privateDraft.id, sensitive.id] },
+    })
+    expect(batch.files.map(file => file.status)).toEqual(['ok', 'missing', 'missing'])
+    const content = `attachments/${batch.files[0].file!.handle}/content`
+    expect((await phone.request(content)).status).toBe(404)
+    expect(Buffer.from(await (await editor.request(content)).arrayBuffer())).toEqual(png)
+    expect(
+      (await editor.request(`attachments/${photo.id}/reuse`, { body: { requestId: randomUUID(), selection: { harnessId: 'standard' } } }))
+        .status,
+    ).toBe(404)
+    const other = await uploadImage(owner, 'desktop.png')
+    await owner.json(row, { method: 'PATCH', body: { text: 'Now compare', attachmentIds: [photo.id, other.id], contentRevision: 0 } })
+    expect((await editor.request(`attachments/${other.id}/resolve`, { body: {} })).status).toBe(200)
+    expect((await editor.request(content, { headers: { range: 'bytes=1-3' } })).status).toBe(206)
+    await owner.json(row, { method: 'PATCH', body: { text: 'Only desktop', attachmentIds: [other.id], contentRevision: 1 } })
+    expect((await editor.request(content)).status).toBe(404)
+    expect((await resolve(editor)).status).toBe(404)
+    const second = await enqueue()
+    expect((await editor.request(content)).status).toBe(404)
+    const newFile = await editor.json<{ file: { handle: string } }>(`attachments/${photo.id}/resolve`, { body: {} })
+    const next = `attachments/${newFile.file.handle}/content`
+    expect((await editor.request(next)).status).toBe(200)
+    await owner.json(`devices/${editor.id}`, { method: 'PATCH', body: { scopes: ['view'] } })
+    expect((await editor.request(next)).status).toBe(404)
+    await owner.json(`${path}/queue/${second.queued.id}`, { method: 'DELETE' })
+    expect((await resolve(owner)).status).toBe(404)
+    expect((await resolve(phone)).status).toBe(200)
+  })
+  it('shows a published phone image to a session viewer even while the attachment index is still being bound', async () => {
+    const { host, owner, phone, path, release, detail } = await fixture()
+    const viewer = await host.enroll({ scopes: ['view'] })
+    const photo = await uploadImage(phone)
+    await phone.json(path + '/prompt', {
+      body: { prompt: 'Look here', requestId: randomUUID(), attachmentIds: [photo.id], queue: true },
+    })
+    const queued = await owner.json<{ file: { handle: string } }>(`attachments/${photo.id}/resolve`, { body: {} })
+    const resolve = () => viewer.request(`attachments/${photo.id}/resolve`, { body: {} })
+    expect((await resolve()).status).toBe(404)
+    let resume!: () => void
+    const pending = new Promise<void>(done => {
+      resume = done
+    })
+    const bind = AttachmentStore.prototype.bind
+    const binding = vi.spyOn(AttachmentStore.prototype, 'bind').mockImplementationOnce(async function (this: AttachmentStore, ...args) {
+      await pending
+      await bind.call(this, ...args)
+    })
+    release.shift()!()
+    try {
+      await expect.poll(() => binding.mock.calls.length).toBe(1)
+      expect((await detail()).messages.some(message => message.role === 'user' && message.attachments?.[0]?.id === photo.id)).toBe(true)
+      const { file } = await viewer.json<{ file: { handle: string } }>(`attachments/${photo.id}/resolve`, { body: {} })
+      const bytes = await viewer.request(`attachments/${file.handle}/content`)
+      expect(bytes.status).toBe(200)
+      expect(Buffer.from(await bytes.arrayBuffer())).toEqual(png)
+    } finally {
+      resume()
+      await expect.poll(async () => (await detail()).queue).toEqual([])
+    }
+    expect((await resolve()).status).toBe(200)
+    expect((await owner.request(`attachments/${queued.file.handle}/content`)).status).toBe(404)
+  })
+  it('previews a PNG delivered by path without changing how the model receives it', async () => {
+    const { owner, phone, path } = await fixture()
+    const photo = await uploadImage(phone, 'large.png', Buffer.concat([png, Buffer.alloc(5 * 1024 * 1024)]))
+    expect(photo).toMatchObject({ kind: 'file', mime: 'image/png', width: 1, height: 1 })
+    await phone.json(path + '/prompt', { body: { prompt: '', requestId: randomUUID(), attachmentIds: [photo.id], queue: true } })
+    expect(await owner.json(`attachments/${photo.id}/resolve`, { body: {} })).toMatchObject({
+      file: { kind: 'image', width: 1, height: 1, actions: { preview: true, download: false } },
+    })
+  })
   it('refuses queued steering when its author loses run while the final operator check is waiting', async () => {
     let finalCheck = false
     let reduction: Promise<unknown> | undefined
@@ -431,6 +542,7 @@ describe('steering a running turn over HTTP', () => {
     const editPath = `${path}/queue/${entry.id}`
     expect((await readOnly.request(editPath)).status).toBe(403)
     expect(await owner.json(editPath)).toEqual({ text: '', attachments: [queued], contentRevision: 0 })
+    expect((await owner.request(`attachments/${queued.id}/resolve`, { body: {} })).status).toBe(404)
     await owner.json(editPath, { method: 'PATCH', body: { text: 'Edited' } })
     const extra = await upload(owner, harnessId, 'Added by editor')
     const discard = await upload(owner, harnessId, 'Remove this file')

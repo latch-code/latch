@@ -377,7 +377,6 @@ export function useAttachments({
   const [noteDetail, setNoteDetail] = useState('')
   const [readFailure, setReadFailure] = useState<CapabilityReadFailure>()
   const [preparing, setPreparing] = useState(false)
-  const [dragging, setDragging] = useState(false)
   // The Host takes two uploads from a device at a time: the rest wait their turn here rather than being refused.
   const slots = useRef({ active: 0, waiting: [] as Array<() => void> })
   const inTurn = async <T>(signal: AbortSignal, send: () => Promise<T>): Promise<T> => {
@@ -406,7 +405,6 @@ export function useAttachments({
   const reset = (published = false) => {
     resetTray(trayRef.current, published)
     setPreparing(false)
-    setDragging(false)
     setNote('')
   }
   useLayoutEffect(() => {
@@ -415,14 +413,12 @@ export function useAttachments({
     const listener = (cleared?: boolean) => {
       if (cleared) {
         setPreparing(false)
-        setDragging(false)
         setNote('')
       }
       setTick(value => value + 1)
     }
     current.listeners.add(listener)
     setPreparing(false)
-    setDragging(false)
     setNote('')
     setTick(value => value + 1)
     return () => {
@@ -668,9 +664,10 @@ export function useAttachments({
       })
     target.jobs.set(key, { controller, promise })
   }
+  const canAdd = enabled && !locked && !preparing
   const add = (files: File[], pastedText?: string) => {
     const target = trayRef.current
-    if (!enabled || locked || preparing || !files.length) return
+    if (!canAdd || !files.length) return
     if (retainedCount + target.items.length + files.length > 8) {
       setError(COPY.limit, target)
       return
@@ -776,8 +773,8 @@ export function useAttachments({
   }
   return {
     items,
-    dragging,
-    setDragging,
+    canAdd,
+    trayKey: resolvedKey,
     caps,
     checking,
     note,

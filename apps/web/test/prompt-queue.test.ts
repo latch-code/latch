@@ -54,7 +54,6 @@ const tray = (items: PromptQueueItem[], canSend: boolean, options: Partial<Compo
       running: false,
       queueControl: true,
       onRemovedUnknown: noop,
-      editing: false,
       onEdit: noop,
       onChanged: async () => {},
       ...options,
@@ -77,7 +76,6 @@ describe('queued follow-up presentation', () => {
             canRemove: false,
             running: true,
             queueControl: true,
-            editing: false,
             onEdit: undefined,
             onRemovedUnknown: noop,
             onChanged: async () => {},
@@ -115,6 +113,16 @@ describe('queued follow-up presentation', () => {
     expect(html).not.toContain(' title=')
     const bare = tray([item], false, { canRemove: false, onEdit: undefined })
     expect(bare).not.toContain('排队消息操作')
+  })
+  it('marks the item being edited by ID and gives attachment-only messages their own primary line', () => {
+    const photo = { ...item, id: 'photo', text: '', attachmentCount: 2 }
+    const html = tray([item, photo], true, { editingId: photo.id })
+    const dom = new DOMParser().parseFromString(html, 'text/html')
+    const current = dom.querySelector('.prompt-queue-row[aria-current="true"]')!
+    expect(current.querySelector('.prompt-queue-text')?.textContent).toBe('2 个附件')
+    expect(current.querySelector('.prompt-queue-editing')?.textContent).toBe('编辑中')
+    expect(dom.querySelector('[draggable="true"]')).toBeNull()
+    expect(dom.querySelectorAll('.prompt-queue-grip')).toHaveLength(2)
   })
   it('puts a queued draft in the stop slot on desktop and touch', () => {
     const capable = renderComposer(true)

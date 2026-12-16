@@ -13,7 +13,8 @@ The UI in this directory is browser code. `office-frame.ts` is a separate IIFE e
 - PDF range requests convert the library's exclusive end to the parent's inclusive end (`end - 1`). Only the fixed CMap/font directories and validated resource basenames may be fetched. Disable XFA, WASM, automatic fetch and streaming; do not invoke PDF scripting APIs.
 - Keep PDF module failures inside the preview.
 - Terminate workers, cancel loads/renders, close ports and revoke renderer resources on file/version changes and unmount. Product chrome uses UI tokens; PDF selection geometry and Office content preserve document-space typography.
-- Session and workspace file contexts have separate tabs; workspace requests always name the selected Harness. Tree reads are lazy, cancellable and paged; never follow a symlink or save bytes/handles in browser storage.
+- Keep session and workspace tabs separate. Workspace requests name the Harness. Load trees lazily in cancellable pages. Never follow symlinks or persist bytes/handles.
+- Keep queue previews out of transcript caches.
 - File history uses recorded tool diffs and frozen root IDs. Keep both sides' line numbers and unknown previous-content warnings; split review expands the desktop pane, while phones stay unified.
 - Keep Markdown URL/depth rules and the math DOM allowlist. Render, zoom and download only lexer-validated diagram images; touch and WebKit render on demand. `drawing-frame.ts`: frame-only. Never use HTML string sinks or a default Trusted Types policy.
 - HTML DOMParser stays in `html-frame.ts`. Static mode strips document scripts; `html-script` is only offered by a desktop shell that declares network restrictions. Never pass a secret, session state or another file to either variant. `html-canvas.ts`: frame-only.

@@ -1,8 +1,8 @@
 import { DROP_COPY, ReferenceDrag, useReferenceDrag } from '../conversation/referenceDrag.ts'
 import { SHELL_COPY } from './copy.ts'
 import { DETACHED, DetachedPlace } from '../panel/terminal/fills.ts'
-import { useCallback, useEffect, useLayoutEffect, useMemo, type DragEvent } from 'react'
-import { dropAttachments } from '../composer/AttachmentDrafts.tsx'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent } from 'react'
+import { AttachmentDropTarget, DocumentPreview, dropAttachments, type AttachmentReceiver } from '../composer/AttachmentDrafts.tsx'
 import { overlayDismissed } from '../escapeGrace.ts'
 import { FileOpenContext, FolderOpenContext } from '../preview/fileContext.ts'
 
@@ -67,7 +67,6 @@ import { StartCounts } from './StartCounts.tsx'
 import { codeSession } from '../board/items.ts'
 import type { BoardSurface as BoardView } from '../board/BoardSurface.tsx'
 import { FilePreview } from '../components/SessionPanels.tsx'
-import { DocumentPreview } from '../composer/AttachmentDrafts.tsx'
 import { boardCounts } from '../sessions.ts'
 import { conversationInFront } from './conversationShown.ts'
 import { backdropLevel } from '../preferences.ts'
@@ -120,11 +119,9 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
     catalog,
     submission,
     choice,
-    attachmentDraft,
     unread,
     sessionMenu,
     gate,
-    rejectionNote,
     conversationEpoch,
     viewport,
     phone,
@@ -303,33 +300,42 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
         : !pendingStart && shell.current?.canReferenceConversation === true && shell.current.summary.id === selectedId),
     start,
   )
-  // Both surfaces cover the whole column. Only the active input receives a drop.
-  const acceptsFiles =
-    catalog?.features?.attachments === true
-    && (start ? !shell.creator && homeShell.gate.kind === 'open' : gate.kind === 'open' && !rejectionNote?.open)
+  // Both surfaces can stay mounted. Never redirect a drop if its editor changed during the drag.
+  const conversationDrop = useRef<AttachmentReceiver | null>(null)
+  const homeDrop = useRef<AttachmentReceiver | null>(null)
+  const dropTarget = start ? homeDrop : conversationDrop
+  // null means the drag entered a locked editor. It stays blocked even if saving finishes before drop.
+  const [fileDrag, setFileDrag] = useState<{ key: string; queued: boolean } | null>()
+  const receiver = () => {
+    const target = dropTarget.current
+    return target && (fileDrag === undefined || fileDrag?.key === target.controller.trayKey) ? target : undefined
+  }
   const dropEvents = {
     onDragEnter(event: DragEvent) {
       if (referenceDrag.enter(event)) return
-      if (acceptsFiles && event.dataTransfer.types.includes('Files')) {
+      if (event.dataTransfer.types.includes('Files')) {
         event.preventDefault()
-        attachmentDraft.setDragging(true)
+        const target = receiver()
+        if (fileDrag === undefined) setFileDrag(target ? { key: target.controller.trayKey, queued: target.queued } : null)
       }
     },
     onDragOver(event: DragEvent) {
       if (referenceDrag.enter(event)) return
-      if (event.dataTransfer.types.includes('Files')) event.preventDefault()
+      if (event.dataTransfer.types.includes('Files')) {
+        event.preventDefault()
+        event.dataTransfer.dropEffect = receiver() ? 'copy' : 'none'
+      }
     },
     onDragLeave(event: DragEvent) {
       if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) {
         referenceDrag.leave()
-        attachmentDraft.setDragging(false)
+        setFileDrag(undefined)
       }
     },
     onDropCapture(event: DragEvent) {
       if (referenceDrag.drop(event)) return
-      attachmentDraft.setDragging(false)
-      if (acceptsFiles) dropAttachments(event, attachmentDraft)
-      else if (event.dataTransfer.types.includes('Files')) event.preventDefault()
+      setFileDrag(undefined)
+      dropAttachments(event, receiver()?.controller)
     },
   }
   const dropMask = referenceDrag.over ? (
@@ -339,9 +345,9 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
         <span>{DROP_COPY.scope}</span>
       </div>
     </div>
-  ) : attachmentDraft.dragging ? (
+  ) : fileDrag ? (
     <div className="attachment-drop-mask" role="status">
-      {SHELL_COPY.dropAttachments}
+      {fileDrag.queued ? SHELL_COPY.dropQueuedAttachments : SHELL_COPY.dropAttachments}
     </div>
   ) : null
   const workbench = (
@@ -562,13 +568,15 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                         </div>
                       )}
                       {/* The conversation's paper: on phones it rises under the header on the ground. */}
-                      <ConversationView
-                        shell={shell}
-                        visible={visibleConversation}
-                        starting={pendingStart || null}
-                        backdrop={backdropEnabled ? level : 'off'}
-                        backdropKind={shell.preferences.backdropStyle}
-                      />
+                      <AttachmentDropTarget.Provider value={conversationDrop}>
+                        <ConversationView
+                          shell={shell}
+                          visible={visibleConversation}
+                          starting={pendingStart || null}
+                          backdrop={backdropEnabled ? level : 'off'}
+                          backdropKind={shell.preferences.backdropStyle}
+                        />
+                      </AttachmentDropTarget.Provider>
                     </div>
                     {page.present && (summary || filesVisible) && (
                       <section
@@ -741,7 +749,9 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                       {/* On a phone the input keeps to the foot, and the count line stands over it. */}
                       {phone && <StartCounts counts={counts} onGroup={shell.askBoardGroup} />}
                       <SendingBubble shell={homeShell} />
-                      <SessionComposer shell={shell} home />
+                      <AttachmentDropTarget.Provider value={homeDrop}>
+                        <SessionComposer shell={shell} home />
+                      </AttachmentDropTarget.Provider>
                     </div>
                     {!phone && <StartCounts counts={counts} onGroup={shell.askBoardGroup} />}
                     {!submission.fork && !shell.creator && (

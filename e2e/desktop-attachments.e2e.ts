@@ -1,5 +1,5 @@
 import { _electron, type ElectronApplication } from '@playwright/test'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { mkdir, mkdtemp, open, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -10,6 +10,7 @@ import { desktopShellEnvironment } from '@latch-code/host/desktop-host'
 import type { HarnessPlugin, ModelMessage } from '@latch-code/sdk'
 import { latchEnv } from '@latch-code/host/env'
 import { startTestHost, type TestHost } from './helpers/host.ts'
+import { openSession } from './helpers/layout.ts'
 import { promptSelection, promptValue, setPromptSelection } from './helpers/prompt.ts'
 
 async function openDesktop({ onTestFinished }: TestContext, plugin?: HarnessPlugin, now = Date.now) {
@@ -60,10 +61,10 @@ async function openDesktop({ onTestFinished }: TestContext, plugin?: HarnessPlug
   await page.locator('.app-shell[data-connection="connected"]').waitFor()
   expect(fixture.presence.requests).toHaveLength(0)
   const composer = page.getByRole('region', { name: '新会话', exact: true }).locator('form')
-  return { page, application, composer, root }
+  return { page, application, composer, root, fixture }
 }
 
-function attachmentReceiver(receive: (messages: ModelMessage[]) => void): HarnessPlugin {
+function attachmentReceiver(receive: (messages: ModelMessage[]) => void | Promise<void>): HarnessPlugin {
   return {
     id: 'electron-attachment',
     name: 'test',
@@ -76,7 +77,7 @@ function attachmentReceiver(receive: (messages: ModelMessage[]) => void): Harnes
         model: 'fixture',
         modelCapabilities: { fixture: { vision: true } },
         async *stream({ messages }) {
-          receive(messages)
+          await receive(messages)
           yield { type: 'text', text: '桌面附件已收到' }
           yield { type: 'finish', reason: 'stop' }
         },
@@ -178,6 +179,81 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
     expect(page.url()).toBe('latch://app/link/')
     await mkdir('test-results/attachments', { recursive: true })
     await page.screenshot({ path: 'test-results/attachments/electron-private-image.png', animations: 'disabled' })
+  })
+
+  it('previews a phone upload in the desktop queue editor before the message is sent', async context => {
+    let release!: () => void
+    const waiting = new Promise<void>(done => {
+      release = done
+    })
+    const { page, fixture } = await openDesktop(
+      context,
+      attachmentReceiver(() => waiting),
+    )
+    try {
+      const phone = await fixture.enroll({ name: '上传手机', scopes: ['view', 'run'] })
+      const { sessionId } = await phone.json<{ sessionId: string }>('tasks', {
+        body: {
+          requestId: randomUUID(),
+          harnessId: 'standard',
+          model: { providerId: 'visual', model: 'fixture' },
+          prompt: '先检查当前布局',
+        },
+      })
+      await openSession(page, sessionId)
+      // Only the phone uploads this file. The Electron renderer has no draft blob for it.
+      const png = Buffer.from(
+        await page.evaluate(() => {
+          const canvas = document.createElement('canvas')
+          canvas.width = 1280
+          canvas.height = 800
+          const draw = canvas.getContext('2d')!
+          draw.scale(10, 10)
+          draw.fillStyle = '#315568'
+          draw.fillRect(0, 0, 128, 80)
+          draw.fillStyle = 'white'
+          draw.fillRect(12, 20, 72, 8)
+          draw.fillRect(12, 48, 100, 4)
+          return canvas.toDataURL('image/png').split(',')[1]
+        }),
+        'base64',
+      )
+      const metadata = { requestId: randomUUID(), sessionId, name: 'phone.png', size: png.length, selection: { harnessId: 'standard' } }
+      const { attachment } = await phone.json<{ attachment: { id: string } }>('attachments', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/octet-stream',
+          'x-latch-attachment': Buffer.from(JSON.stringify(metadata)).toString('base64url'),
+        },
+        rawBody: png,
+      })
+      await phone.json(`tasks/${sessionId}/prompt`, {
+        body: { requestId: randomUUID(), prompt: '再按手机截图检查按钮', queue: true, attachmentIds: [attachment.id] },
+      })
+      const queue = page.getByRole('region', { name: '排队发送', exact: true })
+      await queue.getByRole('button', { name: '编辑', exact: true }).click()
+      const editor = page.getByRole('form', { name: '正在编辑排队消息', exact: true })
+      const tile = editor.getByRole('button', { name: /^phone\.png /u })
+      await expect
+        .poll(() => tile.locator('img').evaluate((img: HTMLImageElement) => [img.naturalWidth, img.naturalHeight]))
+        .toEqual([360, 225])
+      await editor.screenshot({ path: 'test-results/attachments/electron-queued-phone-image.png', animations: 'disabled' })
+      await tile.click()
+      const viewer = page.getByRole('dialog', { name: 'phone.png', exact: true })
+      await expect
+        .poll(() => viewer.getByRole('img', { name: 'phone.png', exact: true }).evaluate((img: HTMLImageElement) => img.naturalWidth))
+        .toBe(1280)
+      await page.keyboard.press('Escape')
+      await viewer.waitFor({ state: 'hidden' })
+      await editor.getByRole('button', { name: '取消', exact: true }).click()
+      release()
+      await queue.waitFor({ state: 'hidden' })
+      await expect
+        .poll(() => page.locator('.message-user .message-attachments img').evaluate((img: HTMLImageElement) => img.naturalWidth))
+        .toBe(360)
+    } finally {
+      release()
+    }
   })
 
   it('delivers a 51 MiB MOV by path and downloads the same bytes after its preview handle expires', async context => {

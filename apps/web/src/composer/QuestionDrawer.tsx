@@ -35,6 +35,7 @@ const COPY = defineCopy(
     multiple: '可多选',
     recommended: '推荐',
     other: '其他…',
+    finishEditing: '先保存或取消排队消息的编辑',
     notAllowed: '此设备没有回答权限。',
     answeredElsewhere: '已在别处回答',
     previous: '上一题',
@@ -68,6 +69,7 @@ const COPY = defineCopy(
     multiple: 'Choose any',
     recommended: 'Recommended',
     other: 'Other…',
+    finishEditing: 'Save or cancel your queue edit first',
     notAllowed: 'This device cannot answer questions.',
     answeredElsewhere: 'Answered elsewhere',
     previous: 'Previous question',
@@ -446,7 +448,7 @@ export function QuestionDrawer({
   asker: string
   disabledReason?: string | undefined
   canAnswer: boolean
-  onOther: () => void
+  onOther: (() => void) | undefined
 }) {
   const { question, draft, locked } = state
   const current = question.questions[draft.step]!
@@ -609,7 +611,7 @@ export function QuestionDrawer({
           <button
             type="button"
             className="question-option question-other"
-            disabled={locked}
+            disabled={locked || !onOther}
             aria-label={COPY.other}
             aria-pressed={otherSelected ? true : undefined}
             onClick={onOther}>
@@ -618,6 +620,7 @@ export function QuestionDrawer({
             </span>
             <span className="question-option-body">
               <span className="question-option-title">{COPY.other}</span>
+              {!onOther && <span className="question-option-description">{COPY.finishEditing}</span>}
               {savedOther && (
                 <span className="question-option-description">
                   <VisibleText text={savedOther} />

@@ -56,6 +56,7 @@ export interface AttachmentRoutesOptions<Caller extends AttachmentCaller> {
   authorize(caller: Caller, scope: DeviceScope): void
   recheck(caller: Caller, scope: DeviceScope): void
   sessionAccess(caller: Caller, id: string): Promise<TaskDetail>
+  queuedImageAccess(caller: Caller, sessionId: string, id: string, owner: string, requestId: string): Promise<boolean>
   capabilities(caller: Caller, selection: AttachmentSelection, sessionId?: string): Promise<AttachmentCapabilities>
   /** Of this device's reserved uploads, the IDs the Host proves now that no saved message or request needs. */
   unused(caller: Caller, reserved: ReturnType<AttachmentStore['reserved']>): Promise<ReadonlySet<string>>
@@ -99,47 +100,81 @@ function servedMime(ref: AttachmentRef): string {
 }
 export function createAttachmentRoutes<Caller extends AttachmentCaller>(options: AttachmentRoutesOptions<Caller>) {
   const releases = new Map<string, { asked: string; released: Promise<{ count: number; bytes: number }> }>()
-  const handles = new Map<string, { device: string; id: string; until: number }>(),
+  type PreviewEntry = NonNullable<ReturnType<AttachmentStore['get']>> & { queued?: true }
+  type PreviewHandle = { device: string; id: string; until: number; claim?: { sessionId: string; requestId: string } }
+  const handles = new Map<string, PreviewHandle>(),
     viewed = new Map<string, number>(),
     quota = new FileReadQuota(options.now)
-  const get = async (caller: Caller, id: string, sessions?: Map<string, TaskDetail | null>) => {
+  const get = async (caller: Caller, id: string, sessions?: Map<string, TaskDetail | null>): Promise<PreviewEntry> => {
     options.recheck(caller, 'view')
     const device = caller.device
     if (!device) throw new AppError(401, 'unauthorized', '请先连接设备。')
     const entry = options.store.get(id)
     if (!entry) throw new AppError(404, 'attachment-missing', '附件已过期或不存在。')
-    if (entry.taskId) {
-      let detail: TaskDetail | null | undefined = sessions?.get(entry.taskId)
+    // A prompt can appear in the transcript before the private file has finished moving into its session.
+    // A reservation locates the session but never grants access by itself.
+    const claim =
+      entry.owner !== device.id
+      && !entry.secret
+      && entry.ref.width
+      && entry.ref.height
+      && entry.ref.size <= ATTACHMENT_FILE_BYTES
+      && previewKind(entry.ref) === 'image'
+        ? entry.claim
+        : undefined
+    const sessionId = entry.taskId ?? claim?.sessionId
+    if (sessionId) {
+      let detail: TaskDetail | null | undefined = sessions?.get(sessionId)
       if (detail === undefined) {
         try {
-          detail = await options.sessionAccess(caller, entry.taskId)
-          sessions?.set(entry.taskId, detail)
+          detail = await options.sessionAccess(caller, sessionId)
+          sessions?.set(sessionId, detail)
         } catch (cause) {
-          if (sessions && cause instanceof AppError && (cause.status === 403 || cause.status === 404)) {
-            sessions.set(entry.taskId, null)
+          if ((sessions || claim) && cause instanceof AppError && (cause.status === 403 || cause.status === 404)) {
+            sessions?.set(sessionId, null)
             detail = null
           } else throw cause
         }
       }
-      if (!detail || !detail.messages.some(message => message.attachments?.some(ref => ref.id === id)))
-        throw new AppError(404, 'attachment-missing', '会话中没有这个附件。')
+      const published = detail?.messages.some(
+        message =>
+          (!claim || message.role === 'user')
+          && message.attachments?.some(ref => ref.id === id && (!claim || ref.sha256 === entry.ref.sha256)),
+      )
+      if (!published) {
+        if (entry.taskId) throw new AppError(404, 'attachment-missing', '会话中没有这个附件。')
+        if (!detail || !claim || !(await options.queuedImageAccess(caller, sessionId, id, entry.owner, claim.requestId)))
+          throw new AppError(404, 'attachment-missing', '附件已过期或不存在。')
+        options.recheck(caller, 'view')
+        return { ...entry, queued: true }
+      }
     } else if (entry.owner !== device.id) throw new AppError(404, 'attachment-missing', '附件已过期或不存在。')
     options.recheck(caller, 'view')
     return entry
   }
-  const issueMetadata = (
-    deviceId: string,
-    id: string,
-    entry: NonNullable<ReturnType<AttachmentStore['get']>>,
-    listener: ListenerClass,
-  ): FileMetadata => {
+  const readHandle = async (caller: Caller, handle: PreviewHandle) => {
+    const entry = await get(caller, handle.id)
+    // Withdrawing a draft and queuing it again must not reactivate a handle from its previous reservation.
+    if (
+      handle.claim
+      && (!entry.queued || entry.claim?.sessionId !== handle.claim.sessionId || entry.claim.requestId !== handle.claim.requestId)
+    )
+      throw new AppError(404, 'attachment-missing', '附件预览已过期，请重新打开。')
+    return entry
+  }
+  const issueMetadata = (deviceId: string, id: string, entry: PreviewEntry, listener: ListenerClass): FileMetadata => {
     const now = options.now()
     for (const [key, value] of handles) if (value.until <= now) handles.delete(key)
     if (handles.size >= 4096) handles.delete(handles.keys().next().value!)
     const handle = randomBytes(16).toString('base64url')
-    handles.set(handle, { device: deviceId, id, until: now + 10 * 60_000 })
+    handles.set(handle, {
+      device: deviceId,
+      id,
+      until: now + 10 * 60_000,
+      ...(entry.queued && entry.claim ? { claim: entry.claim } : {}),
+    })
     const kind = previewKind(entry.ref)
-    const download = !isNativeListener(listener) || entry.ref.size <= ATTACHMENT_FILE_BYTES
+    const download = !entry.queued && (!isNativeListener(listener) || entry.ref.size <= ATTACHMENT_FILE_BYTES)
     const preview =
       entry.ref.size <= ATTACHMENT_FILE_BYTES
       || (download
@@ -471,7 +506,7 @@ export function createAttachmentRoutes<Caller extends AttachmentCaller>(options:
         const handle = handles.get(id)
         if (!handle || handle.device !== device.id || handle.until <= options.now())
           throw new AppError(404, 'attachment-missing', '附件预览已过期，请重新打开。')
-        const entry = await get(caller, handle.id),
+        const entry = await readHandle(caller, handle),
           local = isLocalListener(caller.connection.listener),
           budget = quota.begin(device.id, local)
         const reading = new AbortController()
@@ -513,7 +548,7 @@ export function createAttachmentRoutes<Caller extends AttachmentCaller>(options:
             })
             if (thumb) {
               budget.consume(thumb.length)
-              await get(caller, handle.id)
+              await readHandle(caller, handle)
               sendThumbnail(res, thumb, tag)
               return true
             }
@@ -586,11 +621,11 @@ export function createAttachmentRoutes<Caller extends AttachmentCaller>(options:
                     res.once('close', ready)
                   })
                   if (res.destroyed) return true
-                  await get(caller, handle.id)
+                  await readHandle(caller, handle)
                 }
               }
               const bytes = await reader.read(offset, length)
-              await get(caller, handle.id)
+              await readHandle(caller, handle)
               if (res.destroyed) return true
               if (!res.write(bytes)) {
                 const drained = await new Promise<boolean>(done => {

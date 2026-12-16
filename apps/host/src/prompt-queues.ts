@@ -295,6 +295,19 @@ export class PromptQueues {
     return this.items(sessionId).flatMap(item => item.attachmentIds ?? [])
   }
 
+  /** A reservation can outlive its item. Only an editable item still naming this exact upload can share it. */
+  hasEditableUpload(sessionId: string, attachmentId: string, owner: string, requestId: string): boolean {
+    return this.items(sessionId).some(
+      item =>
+        (item.state === 'waiting' || item.state === 'parked')
+        && !this.unconfirmedWrites.has(item.id)
+        && item.attachmentIds?.includes(attachmentId)
+        && queueUploads(item, [attachmentId], item.requestId).some(
+          group => group.actor.deviceId === owner && group.requestId === requestId,
+        ),
+    )
+  }
+
   knows(sessionId: string, deviceId: string, requestId: string): boolean {
     for (const item of this.entries.values())
       if (item.sessionId === sessionId && item.deviceId === deviceId && item.requestId === requestId) return true

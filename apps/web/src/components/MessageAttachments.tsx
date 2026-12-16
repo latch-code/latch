@@ -47,12 +47,14 @@ export function MessageAttachment({
   attachment,
   inline = false,
   sessionId: sourceSessionId,
+  queued = false,
   corner,
   stripSeen,
 }: {
   attachment: AttachmentRef
   inline?: boolean
   sessionId?: string
+  queued?: boolean
   corner?: ReactNode
   stripSeen?: boolean
 }) {
@@ -75,7 +77,9 @@ export function MessageAttachment({
   // Resolve a strip's handles together for keyboard navigation. The tiles still load bytes only when visible.
   const seen = visible || stripSeen
   const cached =
-    drawn && sessionId && open && retry?.key !== key ? peekAttachmentMedia(sessionId, attachment.id, attachment.sha256) : undefined
+    !queued && drawn && sessionId && open && retry?.key !== key
+      ? peekAttachmentMedia(sessionId, attachment.id, attachment.sha256)
+      : undefined
   const resolved = failed === key ? undefined : media?.key === key ? media.resolved : cached && cached !== 'failed' ? cached : undefined
   const localSrc = drawn && !inline && failed !== key ? peekLocalAttachmentPreview(attachment.id, attachment.sha256, sessionId) : undefined
   const picture = type === 'image' ? (resolved ? resolved.url : localSrc) : undefined
@@ -85,7 +89,7 @@ export function MessageAttachment({
     const again = retry?.key === key
     if (!needsResolve || !sessionId || (!seen && !again && !localSrc)) return
     const controller = new AbortController()
-    void resolveAttachmentMedia(sessionId, attachment, type, controller.signal, again ? { force: true } : undefined)
+    void resolveAttachmentMedia(sessionId, attachment, type, controller.signal, { force: again, queued })
       .then(found => {
         if (!controller.signal.aborted) {
           setFailed(undefined)
@@ -98,20 +102,20 @@ export function MessageAttachment({
     return () => {
       controller.abort()
     }
-  }, [needsResolve, seen, localSrc, key, sessionId, attachment, type, retry])
+  }, [needsResolve, seen, localSrc, key, sessionId, attachment, type, retry, queued])
 
   const openPane = () => {
     if (sessionId) open?.({ sessionId, reference: attachment.name, attachmentId: attachment.id })
   }
   const renewHandle = (at?: number) => {
-    if (sessionId) invalidateAttachmentMedia(sessionId, attachment.id, attachment.sha256)
+    if (sessionId && !queued) invalidateAttachmentMedia(sessionId, attachment.id, attachment.sha256)
     setMedia(undefined)
     if (retry?.key === key) setFailed(key)
     else setRetry({ key, ...(at ? { at } : {}) })
   }
   const refresh =
     sessionId && open && drawn
-      ? (signal: AbortSignal) => resolveAttachmentMedia(sessionId, attachment, type, signal, { force: true })
+      ? (signal: AbortSignal) => resolveAttachmentMedia(sessionId, attachment, type, signal, { force: true, queued })
       : undefined
   // An agent's picture, video or sound is drawn in its reply at its own size, as media a reply links to is; until the
   // Host answers, it holds its place with a calm breathing skeleton, and what cannot be drawn is the tile.

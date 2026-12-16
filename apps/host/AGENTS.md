@@ -11,7 +11,7 @@
 
 不变量：
 - [账号目录](../../docs/HARNESSES.md#同一个-harness-的多个账号)仅 Host 可见，本机确认，解绑仍私有。
-- 来源只信 `ListenerContext`。排队调序核全表。
+- 来源只信 `ListenerContext`。调序核全表。
 - 接入按存储和 ID 串行，重建后原会话只读。
 - 授权与执行先审计，失败即拒绝；撤销、拒绝、取消、删除与收紧照常（永久删 Agent 家除外），响应带 `x-latch-audit: failed`。审计 detail 只含 ID、哈希、枚举、布尔、计数。
 - 拒绝附言在审计前后复核 `run` 与私有权限。
@@ -31,7 +31,7 @@
 - 禁打包测试代码，组件自检。私有框架只取帧，转屏停 idb socket 输入。
 - `work` 不见文件差异；扩展报告限 `admin`、普通来源；投影不改参数、回执、终态。
 - `src/paths.ts`、`host-state.ts`、`env.ts` 只用可擦除语法（`tsconfig.strip.json`，Vite、Vitest 直读）。
-- [附件](../../docs/ARCHITECTURE.md#附件)私存，逐块核权，下载绑设备，大文件分片，排队保留上传者，派发复核。
+- [附件](../../docs/ARCHITECTURE.md#附件)私存逐块核权，下载绑设备，大文件分片，排队绑上传者，本机看图，派发复核。
 - 树/搜索限 files/all，Mac 限 `latch-files` 描述符。快照跳过构建缓存。索引无权，逐页核权。外部引用满查原文。预览绑 Harness/根身份/版本，晚回复核设备/正文窗口。
 - 创作绑 Host 目录。查源、暂存限本机 `admin`、`all`，Git 暂存绑提交。市场随插件启停。
 - [外观](../../docs/CUSTOMIZATION.md#host)写入需基版与回执，替换前复核权限。
