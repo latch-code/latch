@@ -260,6 +260,7 @@ const SCENES = [
   'code-status',
   'search',
   'agents',
+  'agents-lark-inbox',
   'agents-loading',
   'agents-faces',
   'agents-locked',
@@ -267,6 +268,7 @@ const SCENES = [
   'agents-empty',
   'agents-failed',
   'agent-chat',
+  'agent-home',
   'agent-history-sources',
   'agent-new',
   'agent-mentions',
@@ -306,6 +308,7 @@ const SCENES = [
   'agent-library',
   'general',
   'apps',
+  'apps-single',
   'app-page',
   'pairing',
   'pairing-denied',
@@ -612,9 +615,12 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
                 initialContentHeight: number
                 viewportHeight: number
                 jump_to_latest_while_streaming: { wasAway: boolean; returnedToFollow: boolean }
+                stale_tail_offset: { overshootPt: number; visibleText: boolean; keptHistory: boolean }
               }
               expect(result.initialContentHeight).toBeGreaterThan(result.viewportHeight)
               expect(result.jump_to_latest_while_streaming).toMatchObject({ wasAway: true, returnedToFollow: true })
+              expect(result.stale_tail_offset.overshootPt).toBeLessThanOrEqual(0.5)
+              expect(result.stale_tail_offset).toMatchObject({ visibleText: true, keptHistory: true })
             }
             if (windowProbe) {
               // Rows read the content window from the environment, not the model: closing it must still reach them.
@@ -1044,6 +1050,44 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
                   >
                   for (const word of visible) expect(positions[word], word).not.toHaveLength(0)
                   for (const word of hidden) expect(positions[word], word).toHaveLength(0)
+                },
+                { timeout: 20_000, interval: 500 },
+              )
+              await copyFile(candidate, shot)
+            } else if (scene === 'agents-lark-inbox' || scene === 'agent-home') {
+              await vi.waitFor(
+                async () => {
+                  await captureReadableFrame(udid, scene, theme)
+                  const visible =
+                    scene === 'agents-lark-inbox'
+                      ? ['我的 Agent', '等你处理', '飞书对话', '文档助手', 'Latch 推荐官', '全部聊天']
+                      : ['去对话', '需要你', 'Latch 推荐官', '定时任务', '每周发布周报']
+                  const invert = theme === 'dark' ? ['--invert'] : []
+                  const positions = JSON.parse((await run(textReader, [candidate, ...invert, ...visible])).stdout) as Record<
+                    string,
+                    number[]
+                  >
+                  for (const word of visible) expect(positions[word], word).not.toHaveLength(0)
+                },
+                { timeout: 20_000, interval: 500 },
+              )
+              await copyFile(candidate, shot)
+            } else if (scene === 'apps' || scene === 'apps-single' || scene === 'app-page') {
+              await vi.waitFor(
+                async () => {
+                  await captureReadableFrame(udid, scene, theme)
+                  const visible =
+                    scene === 'app-page'
+                      ? ['发布检查', '在电脑或浏览器中打开页面', '发版前清单核对', '结构化数据存储', '诊断记录', '读取会话摘要']
+                      : scene === 'apps-single'
+                        ? ['应用', '发布检查', '发布检查记录']
+                        : ['应用', '发布检查', '站会看板']
+                  const invert = theme === 'dark' ? ['--invert'] : []
+                  const positions = JSON.parse((await run(textReader, [candidate, ...invert, ...visible])).stdout) as Record<
+                    string,
+                    number[]
+                  >
+                  for (const word of visible) expect(positions[word], word).not.toHaveLength(0)
                 },
                 { timeout: 20_000, interval: 500 },
               )

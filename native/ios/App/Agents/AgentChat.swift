@@ -8,11 +8,14 @@ struct AgentFrame {
     let mentions: AgentMentionSession
     let batches: AgentBatchPage
     let entry: PhoneAgentEntry
+    var viewMode: AgentViewMode = .chat
+    var needsYouCount: Int = 0
+    var toggleViewMode: (() -> Void)? = nil
     let openProfile: () -> Void
     let openTopic: (String) -> Void
 }
 
-/** The Agent's profile button sits between Back and the conversation actions. */
+/** The Agent's profile button sits between Back and the conversation actions, paired with the 对话 | 主页 switch. */
 struct AgentFrameItems: ToolbarContent {
     let frame: AgentFrame
     /** The open topic's summary; null on a new topic. */
@@ -24,6 +27,67 @@ struct AgentFrameItems: ToolbarContent {
         } else {
             ToolbarItem(placement: .principal) { AgentFrameTitle(frame: frame, topic: topic, compact: compact) }
         }
+        if let toggle = frame.toggleViewMode {
+            ToolbarItem(placement: .topBarTrailing) {
+                AgentModeSwitchButton(
+                    viewMode: frame.viewMode,
+                    needsYouCount: frame.needsYouCount,
+                    compact: compact,
+                    toggle: toggle
+                )
+            }
+        }
+    }
+}
+
+private struct AgentModeSwitchButton: View {
+    let viewMode: AgentViewMode
+    let needsYouCount: Int
+    let compact: Bool
+    let toggle: () -> Void
+
+    var body: some View {
+        let isHome = viewMode == .home
+        let showAmberBadge = !isHome && needsYouCount > 0
+        Button(action: toggle) {
+            if compact {
+                ZStack(alignment: .topTrailing) {
+                    Image(systemName: isHome ? "bubble.left" : "rectangle.grid.1x2")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(PhoneTheme.ink)
+                        .frame(width: 34, height: 34)
+                    if showAmberBadge {
+                        Circle()
+                            .fill(PhoneTheme.amberIcon)
+                            .frame(width: 7, height: 7)
+                            .offset(x: -3, y: 4)
+                    }
+                }
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+            } else {
+                HStack(spacing: 5) {
+                    Image(systemName: isHome ? "bubble.left" : "rectangle.grid.1x2")
+                        .font(.caption.weight(.semibold))
+                    Text(isHome ? "对话" : "主页")
+                        .font(.footnote.weight(.semibold))
+                    if showAmberBadge {
+                        Text(needsYouCount, format: .number)
+                            .font(.caption2.weight(.bold).monospacedDigit())
+                            .foregroundStyle(PhoneTheme.amber)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(PhoneTheme.amber.opacity(0.16), in: Capsule())
+                    }
+                }
+                .foregroundStyle(PhoneTheme.ink)
+                .padding(.horizontal, 10)
+                .frame(minHeight: 34)
+                .contentShape(Rectangle())
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(isHome ? "切到对话" : (showAmberBadge ? "切到主页，\(needsYouCount) 项需要处理" : "切到主页"))
     }
 }
 
@@ -99,10 +163,24 @@ struct AgentChat: View {
     @State private var picked: String?
     @State private var firstPage = false
     @State private var profile = false
+    @State private var requestedProfilePart: AgentProfileSheet.Part?
+    @State private var viewMode: AgentViewMode = .chat
     @Environment(\.horizontalSizeClass) private var width
     private var tasks: [NativeJSON] { model.snapshot["tasks"].array }
-    private var entry: PhoneAgentEntry? { PhoneAgents.entry(model.snapshot, id: id, windowOpen: model.verifiedUntil != nil) }
+    private var dashboard: PhoneAgentsDashboard { model.agentsDashboard() }
+    private var workbenchSlice: PhoneAgentWorkbenchSlice? { dashboard.workbenches[id] }
+    private var entry: PhoneAgentEntry? {
+        workbenchSlice?.entry ?? PhoneAgents.entry(model.snapshot, id: id, windowOpen: model.verifiedUntil != nil)
+    }
+    /** Consumes `agentTopicToOpen` on Frame 0 so tapping a Feishu or waiting topic never flashes NewTopicView or personalChat first. */
+    private var incomingTopicTarget: String? {
+        guard let target = model.agentTopicToOpen,
+              model.agentPath.first == id,
+              PhoneAgentChat.home(tasks, session: target, owner: id) == .agents else { return nil }
+        return target
+    }
     private var shown: String? {
+        if let incomingTopicTarget { return incomingTopicTarget }
         if let picked { return picked }
         if firstPage || model.pending.contains(where: { PhonePending.kind($0) == .topic(owner: id) }) { return nil }
         return PhoneAgentChat.session(model.snapshot, owner: id)
@@ -137,31 +215,53 @@ struct AgentChat: View {
         }
         .onChange(of: model.privateSnapshot.epoch) { _, _ in mentions.visit = nil; mentions.rows = []; mentions.readError = nil; mentions.batchPage = .init() }
         .safeAreaInset(edge: .top, spacing: 0) {
-            if let entry, model.agentAccess == .ready, entry.destination != .local {
-                AgentWorkComputer(entry: entry)
-                    .padding(.horizontal, 16).padding(.vertical, 8)
-            } else if let entry, model.agentAccess == .ready {
-                let detail = shown != nil && model.detail["summary"]["id"].string == shown ? model.detail : .null
-                let harness = model.engineInfo(detail["summary"]["harnessId"].string ?? entry.harnessId)
-                if harness["level"].string == "L3" {
-                    HelperPermissionLine(name: entry.name, note: PhoneHelperSpeech.permission(detail, harness: harness))
-                        .padding(.horizontal, 16).padding(.vertical, 6)
-                } else if PhoneAgentChat.isCurrent(model.snapshot, task: detail["summary"]) {
-                    let controls = PhoneSessionConfig.controls(detail, harness: harness).filter { $0.kind == .permission }
-                    if !controls.isEmpty {
-                        HStack {
-                            ConfigChips(controls: controls, chip: { AnyView($0.font(PhoneTheme.caption).frame(minHeight: 44).contentShape(Rectangle())) })
-                                .disabled(!model.canRun)
-                            Spacer(minLength: 0)
-                        }.padding(.horizontal, 16)
+            if viewMode == .chat {
+                VStack(spacing: 0) {
+                    if let entry, model.agentAccess == .ready, entry.destination != .local {
+                        AgentWorkComputer(entry: entry)
+                            .padding(.horizontal, 16).padding(.vertical, 8)
+                    } else if let entry, model.agentAccess == .ready {
+                        let detail = shown != nil && model.detail["summary"]["id"].string == shown ? model.detail : .null
+                        let harness = model.engineInfo(detail["summary"]["harnessId"].string ?? entry.harnessId)
+                        if harness["level"].string == "L3" {
+                            HelperPermissionLine(name: entry.name, note: PhoneHelperSpeech.permission(detail, harness: harness))
+                                .padding(.horizontal, 16).padding(.vertical, 6)
+                        } else if PhoneAgentChat.isCurrent(model.snapshot, task: detail["summary"]) {
+                            let controls = PhoneSessionConfig.controls(detail, harness: harness).filter { $0.kind == .permission }
+                            if !controls.isEmpty {
+                                HStack {
+                                    ConfigChips(controls: controls, chip: { AnyView($0.font(PhoneTheme.caption).frame(minHeight: 44).contentShape(Rectangle())) })
+                                        .disabled(!model.canRun)
+                                    Spacer(minLength: 0)
+                                }.padding(.horizontal, 16)
+                            }
+                        }
+                    }
+                    if model.agentAccess == .ready, let shown,
+                       let slice = workbenchSlice,
+                       slice.personalSessionId != shown {
+                        nonPrimaryTopicBar(currentId: shown, slice: slice)
                     }
                 }
             }
         }
         // A pushed conversation on a phone needs the room, a new topic as much as a topic.
         .syncTabBar(hidden: width == .compact && model.agentAccess == .ready)
-        .sheet(isPresented: $profile) {
-            AgentProfileSheet(id: id, openTopic: { topic in profile = false; reach(topic) }).presentationCornerRadius(28)
+        .sheet(isPresented: $profile, onDismiss: { requestedProfilePart = nil }) {
+            AgentProfileSheet(
+                id: id,
+                initialPart: requestedProfilePart,
+                openWorkbench: {
+                    profile = false
+                    viewMode = .home
+                },
+                openTopic: { topic in
+                    profile = false
+                    viewMode = .chat
+                    reach(topic)
+                }
+            )
+            .presentationCornerRadius(28)
         }
         // The topic shown is the one this page keeps open; a topic opened elsewhere meanwhile is replaced when it shows again.
         .task(id: [shown ?? "", model.verifiedUntil == nil ? "closed" : "open", mentions.visit == nil ? "source" : "visit", model.tab.rawValue]) {
@@ -170,16 +270,25 @@ struct AgentChat: View {
         .onChange(of: model.tab == .agents ? model.agentDraftDestination : nil, initial: true) { _, target in
             guard let target, target.owner == id, model.tab == .agents, model.agentPath.first == id,
                   PhoneAgentChat.session(model.snapshot, owner: id) == target.session else { return }
-            picked = nil; firstPage = false; profile = false; mentions.visit = nil
+            picked = nil; firstPage = false; profile = false; mentions.visit = nil; viewMode = .chat
             model.agentDraftDestination = nil
+        }
+        .onChange(of: model.agentInitialMode?.owner == id ? model.agentInitialMode?.mode : nil, initial: true) { _, requested in
+            guard let initial = model.agentInitialMode, initial.owner == id else { return }
+            viewMode = initial.mode
+            if let part = initial.profilePart {
+                requestedProfilePart = part
+                profile = true
+            }
+            model.agentInitialMode = nil
         }
         .onChange(of: model.agentTopicToOpen, initial: true) { _, target in
             guard let target, model.agentPath.first == id,
                   PhoneAgentChat.home(tasks, session: target, owner: id) == .agents else { return }
-            picked = target; profile = false; model.agentTopicToOpen = nil
+            picked = target; profile = false; viewMode = .chat; model.agentTopicToOpen = nil
         }
         .task(id: [id, PhoneProposals.signature(model.snapshot, owner: id), model.verifiedUntil == nil ? "closed" : "open"]) { await model.loadProposals(id) }
-        .onChange(of: model.verifiedUntil == nil) { _, closed in if closed { profile = false } }
+        .onChange(of: model.verifiedUntil == nil) { _, closed in if closed { profile = false; viewMode = .chat } }
         #if LATCH_SCREENS
         .onAppear { if ScreensStage.profile { profile = true } }
         #endif
@@ -189,22 +298,154 @@ struct AgentChat: View {
      * names no Agent and is Code's) opens in Code, as the web's `choose` does.
      */
     private func reach(_ session: String) {
-        if PhoneAgentChat.home(tasks, session: session, owner: id) == .agents { picked = session; return }
+        if PhoneAgentChat.home(tasks, session: session, owner: id) == .agents {
+            viewMode = .chat
+            if session == PhoneAgentChat.session(model.snapshot, owner: id) {
+                picked = nil
+                firstPage = false
+            } else {
+                picked = session
+            }
+            return
+        }
         Task { model.tab = .code; await model.openSession(session) }
     }
     private func follow() async {
         guard model.tab == .agents, model.agentAccess == .ready else { return }
         if let shown {
+            model.warmAgentIfNeeded(owner: id, sessionId: shown)
             if model.sessionId != shown { await model.openSession(shown) }
         } else if model.sessionId != nil { model.closeSession() }
     }
-    @ViewBuilder private func chat(_ entry: PhoneAgentEntry) -> some View {
-        let frame = AgentFrame(owner: id, mentions: mentions, batches: mentions.batchPage, entry: entry, openProfile: { profile = true }, openTopic: { reach($0) })
-        if let shown { AgentConversationPage(sessionId: shown, owner: id, frame: frame) }
-        else if entry.destination != .local && !model.pending.contains(where: { PhonePending.topicOwner($0) == id }) {
-            Color.clear.navigationBarTitleDisplayMode(.inline).toolbar { AgentFrameItems(frame: frame, topic: .null) }
+    @ViewBuilder private func nonPrimaryTopicBar(currentId: String, slice: PhoneAgentWorkbenchSlice) -> some View {
+        let currentItem = slice.openTopics.first { $0.id == currentId }
+        HStack(spacing: 8) {
+            Text(currentItem?.kind.words ?? "历史话题")
+                .font(PhoneTheme.caption.weight(.medium))
+                .foregroundStyle(PhoneTheme.muted)
+            Spacer(minLength: 6)
+            if slice.openTopics.count > 1 {
+                Menu {
+                    if let personal = slice.personalSessionId {
+                        Button {
+                            picked = nil; firstPage = false
+                            if model.sessionId != personal { Task { await model.openSession(personal) } }
+                        } label: {
+                            Label("固定聊天", systemImage: "bubble.left")
+                        }
+                    } else if slice.entry.destination == .local && slice.entry.available && model.canRun {
+                        Button {
+                            picked = nil; firstPage = true
+                        } label: {
+                            Label("开始固定聊天", systemImage: "plus.bubble")
+                        }
+                    }
+                    Divider()
+                    ForEach(slice.openTopics.prefix(12)) { topic in
+                        Button {
+                            reach(topic.id)
+                        } label: {
+                            let label = PhoneConversation.visible(topic.title) + " · " + topic.kind.words
+                            if topic.id == currentId { Label(label, systemImage: "checkmark") }
+                            else { Text(label) }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text("切换话题")
+                        Image(systemName: "chevron.up.chevron.down").font(.caption2)
+                    }
+                    .font(PhoneTheme.caption.weight(.medium))
+                    .foregroundStyle(PhoneTheme.ink2)
+                    .frame(minHeight: 34)
+                }
+            }
+            if let personal = slice.personalSessionId {
+                Button {
+                    picked = nil; firstPage = false
+                    if model.sessionId != personal { Task { await model.openSession(personal) } }
+                } label: {
+                    Text("回固定聊天")
+                        .font(PhoneTheme.caption.weight(.semibold))
+                        .foregroundStyle(PhoneTheme.ink)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(PhoneTheme.bubble, in: Capsule())
+                }
+                .buttonStyle(.plain)
+            } else if slice.entry.destination == .local && slice.entry.available && model.canRun {
+                Button {
+                    picked = nil; firstPage = true
+                } label: {
+                    Text("开始固定聊天")
+                        .font(PhoneTheme.caption.weight(.semibold))
+                        .foregroundStyle(PhoneTheme.ink)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(PhoneTheme.bubble, in: Capsule())
+                }
+                .buttonStyle(.plain)
+            }
         }
-        else { NewTopicView(frame: frame, started: { picked = $0; firstPage = false }).onAppear { firstPage = true } }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 4)
+        .background(PhoneTheme.canvas)
+    }
+    @ViewBuilder private func chat(_ entry: PhoneAgentEntry) -> some View {
+        let needsCount = workbenchSlice?.needsYouCount ?? 0
+        let frame = AgentFrame(
+            owner: id,
+            mentions: mentions,
+            batches: mentions.batchPage,
+            entry: entry,
+            viewMode: viewMode,
+            needsYouCount: needsCount,
+            toggleViewMode: {
+                PhoneKeyboard.dismiss()
+                viewMode = viewMode == .chat ? .home : .chat
+            },
+            openProfile: { requestedProfilePart = nil; profile = true },
+            openTopic: { reach($0) }
+        )
+        ZStack {
+            Group {
+                if let shown {
+                    AgentConversationPage(sessionId: shown, owner: id, frame: frame)
+                } else if entry.destination != .local && !model.pending.contains(where: { PhonePending.topicOwner($0) == id }) {
+                    Color.clear.navigationBarTitleDisplayMode(.inline).toolbar { AgentFrameItems(frame: frame, topic: .null, compact: width == .compact) }
+                } else {
+                    NewTopicView(frame: frame, started: { picked = $0; firstPage = false }).onAppear { firstPage = true }
+                }
+            }
+            .opacity(viewMode == .chat ? 1 : 0)
+            .allowsHitTesting(viewMode == .chat)
+            .accessibilityHidden(viewMode != .chat)
+
+            if viewMode == .home {
+                AgentWorkbenchView(
+                    owner: id,
+                    frame: frame,
+                    switchToChat: { targetTopic in
+                        if let targetTopic {
+                            reach(targetTopic)
+                        } else {
+                            picked = nil
+                            viewMode = .chat
+                        }
+                    },
+                    openProfilePart: { part in
+                        requestedProfilePart = part
+                        profile = true
+                    },
+                    fillDraftAndChat: { starterText in
+                        let targetKey = PhoneAgentChat.session(model.snapshot, owner: id) ?? PhoneModel.topicTray(id)
+                        model.addToDraft(starterText, session: targetKey)
+                        picked = nil
+                        viewMode = .chat
+                    }
+                )
+            }
+        }
     }
 }
 
@@ -342,10 +583,66 @@ private struct NewTopicView: View {
                     .frame(maxWidth: 760).padding(.horizontal, 20).padding(.vertical, 28).frame(maxWidth: .infinity)
             } else if waiting.isEmpty, frame.mentions.rows.isEmpty, frame.entry.destination == .local, frame.entry.available, model.canRun, mine.isEmpty,
                PhoneAgentChat.slot(model.snapshot, owner: frame.owner)["state"].string == "empty" {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("想让\(frame.entry.name)先帮你做什么？").font(.title3.weight(.semibold)).foregroundStyle(PhoneTheme.ink)
-                    if !frame.entry.duty.isEmpty { Text(frame.entry.duty).font(PhoneTheme.body).foregroundStyle(PhoneTheme.muted) }
-                }.frame(maxWidth: 760, alignment: .leading).padding(.horizontal, 20).padding(.vertical, 28).frame(maxWidth: .infinity)
+                let starters = PhoneAgentOpening.starters(snapshot: model.snapshot, owner: frame.owner)
+                let caps = model.agentsDashboard().workbenches[frame.owner]?.capabilities ?? []
+                VStack(alignment: .leading, spacing: 14) {
+                    AgentFace(avatar: frame.entry.avatar, size: 44, face: frame.entry.face)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("想让\(frame.entry.name)先帮你做什么？")
+                            .font(.title3.weight(.semibold))
+                            .foregroundStyle(PhoneTheme.ink)
+                        if !frame.entry.duty.isEmpty {
+                            Text(frame.entry.duty)
+                                .font(PhoneTheme.body)
+                                .foregroundStyle(PhoneTheme.muted)
+                        }
+                    }
+                    if !caps.isEmpty {
+                        FlowChips {
+                            ForEach(caps, id: \.self) { cap in
+                                Text(cap)
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(PhoneTheme.ink2)
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 4)
+                                    .background(PhoneTheme.bubble, in: Capsule())
+                            }
+                        }
+                    }
+                    if !starters.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            ForEach(starters) { starter in
+                                Button {
+                                    prompt = PhoneAgentOpening.fillDraft(prompt, with: starter.text)
+                                    focused = true
+                                } label: {
+                                    HStack(spacing: 8) {
+                                        Text(starter.label)
+                                            .font(.subheadline.weight(.medium))
+                                            .foregroundStyle(PhoneTheme.ink)
+                                            .multilineTextAlignment(.leading)
+                                        Spacer(minLength: 4)
+                                        Image(systemName: "arrow.up.left")
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(PhoneTheme.muted)
+                                            .accessibilityHidden(true)
+                                    }
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 10)
+                                    .frame(minHeight: 44)
+                                    .background(PhoneTheme.bubble, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(sending)
+                            }
+                        }
+                        .padding(.top, 2)
+                    }
+                }
+                .frame(maxWidth: 760, alignment: .leading)
+                .padding(.horizontal, 20)
+                .padding(.vertical, 24)
+                .frame(maxWidth: .infinity)
             } else if !waiting.isEmpty {
                 ResultStack(results: waiting, openActivity: frame.openProfile, openRun: frame.openTopic,
                     openFile: { file, run in files.open(model, reference: file.path, root: file.root, session: run) })
@@ -358,7 +655,7 @@ private struct NewTopicView: View {
             await model.loadResults(frame.owner)
         }
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar { AgentFrameItems(frame: frame, topic: .null) }
+        .toolbar { AgentFrameItems(frame: frame, topic: .null, compact: width == .compact) }
         .conversationDock { dock.frame(maxWidth: 760).frame(maxWidth: .infinity) }
         .task(id: frame.owner + "\(agent["revision"].integer ?? 0)") {
             choice = PhoneAgents.choice(catalog, agent: agent)

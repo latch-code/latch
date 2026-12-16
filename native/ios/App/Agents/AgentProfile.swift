@@ -5,6 +5,8 @@ struct AgentProfileSheet: View {
     @EnvironmentObject private var model: PhoneModel
     @Environment(\.dismiss) private var dismiss
     let id: String
+    var initialPart: Part? = nil
+    var openWorkbench: (() -> Void)? = nil
     let openTopic: (String) -> Void
     enum Part: String, CaseIterable {
         case activity = "动态", library = "资料库", memory = "记忆", runSettings = "运行设置"
@@ -65,12 +67,16 @@ struct AgentProfileSheet: View {
             case .none: break
             }
         }
-        #if LATCH_SCREENS
         .onAppear {
+            if let initialPart {
+                part = initialPart
+                if initialPart == .runSettings || initialPart == .memory { detent = .large }
+            }
+            #if LATCH_SCREENS
             if let staged = ScreensStage.profilePart { part = staged }
             if part == .runSettings { detent = .large }
+            #endif
         }
-        #endif
     }
     private func reload() { reading = UUID() }
     private func content(_ entry: PhoneAgentEntry) -> some View {
@@ -172,6 +178,14 @@ struct AgentProfileSheet: View {
             HStack(alignment: .top) {
                 AgentFace(avatar: entry.avatar, size: 64, face: entry.face)
                 Spacer()
+                if let openWorkbench {
+                    Button {
+                        openWorkbench()
+                    } label: {
+                        Label("打开主页", systemImage: "rectangle.grid.1x2")
+                    }
+                    .buttonStyle(PhoneActionStyle(.secondary, capsule: true))
+                }
                 NavigationLink { settings(entry) } label: {
                     PhoneActionLabel("Agent 设置", systemImage: "gearshape", iconOnly: true)
                 }.buttonStyle(.plain).foregroundStyle(PhoneTheme.ink)

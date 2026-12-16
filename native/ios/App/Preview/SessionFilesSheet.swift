@@ -86,6 +86,7 @@ struct SessionFilesSheet: View {
             }
         }
         .listStyle(.plain)
+        .listSectionSeparator(.hidden)
         .presentationDetents([.large])
     }
 }

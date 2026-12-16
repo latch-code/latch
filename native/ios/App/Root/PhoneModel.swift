@@ -313,11 +313,19 @@ private struct HeldNavigationRoute {
             deferredSummarySession = nil
             shelfCache = nil
             inboxDerivedCache = nil
+            agentsDashboardCache = nil
+            appsDashboardCache = nil
+            larkConversationsCache = nil
             boardSnapshotCache = nil
             teamGraphsCache = nil
             projectSourceCache.updateList(snapshot, replacing: oldValue)
         }
     }
+    var agentsDashboardCache: (windowOpen: Bool, connected: Bool, controls: Set<String>, value: PhoneAgentsDashboard)?
+    var appsDashboardCache: (connected: Bool, controls: Set<String>, value: PhoneAppsDashboard)?
+    var larkConversationsCache: (window: UUID, snapshotVersion: UInt64, replyRevision: String, raw: NativeJSON, value: [PhoneSourceReply.Conversation])?
+    var warmedAgentSessions = Set<String>()
+    var canHydrateSelectedBody: Bool { storageAvailable && !hold.holding }
     var boardSnapshotCache: (privateAllowed: Bool, windowOpen: Bool, value: PhoneBoardSnapshot)?
     /** Cached per-snapshot Inbox derivations so high-frequency streaming ticks do O(1) work instead of O(N²) array scans. */
     struct InboxDerived {
@@ -328,6 +336,7 @@ private struct HeldNavigationRoute {
         let harnessesById: [String: NativeJSON]
         let projectByTaskId: [String: String]
         let engineByTaskId: [String: (mark: String?, name: String)]
+        let originLabelByTaskId: [String: String]
     }
     private var inboxDerivedCache: InboxDerived?
     func inboxDerived() -> InboxDerived {
@@ -339,14 +348,24 @@ private struct HeldNavigationRoute {
         for item in catalogHarnesses {
             if let id = item["id"].string, harnesses[id] == nil { harnesses[id] = item }
         }
+        var appTitles: [String: String] = [:]
+        for app in snapshot["apps"].array {
+            if let pid = app["pluginId"].string, let aid = app["appId"].string {
+                appTitles["\(pid)/\(aid)"] = app["title"].string ?? aid
+            }
+        }
         var projects: [String: String] = [:]
         var engines: [String: (mark: String?, name: String)] = [:]
+        var origins: [String: String] = [:]
         projects.reserveCapacity(tasks.count)
         engines.reserveCapacity(tasks.count)
         for task in tasks {
             guard let id = task["id"].string else { continue }
             if let name = PhoneSessions.project(of: task, workspaces: workspaces)?["name"].string {
                 projects[id] = name
+            }
+            if let originApp = task["origin"]["app"].string, !originApp.isEmpty {
+                origins[id] = "来自 " + (appTitles[originApp] ?? "插件页面")
             }
             let hid = PhoneSessionAccounts.running(task, harnesses: catalogHarnesses)
             let info = hid.flatMap { harnesses[$0] } ?? .null
@@ -361,7 +380,8 @@ private struct HeldNavigationRoute {
             archivedCount: PhoneSessions.archived(tasks).count,
             harnessesById: harnesses,
             projectByTaskId: projects,
-            engineByTaskId: engines
+            engineByTaskId: engines,
+            originLabelByTaskId: origins
         )
         inboxDerivedCache = computed
         return computed
@@ -826,6 +846,7 @@ private struct HeldNavigationRoute {
     }
     /** 我的 Agent's pushed pages, by Agent; 应用's, by page. */
     @Published var agentPath: [String] = []
+    @Published var agentInitialMode: (owner: String, mode: AgentViewMode, profilePart: AgentProfileSheet.Part?)?
     @Published var agentDraftDestination: AgentDraftDestination?
     var codeSideQuestionDrafts: [String: CodeSideQuestionForm] = [:]
     /** Preserves explicit @ file mention choices per composer across session/view switches within the same content window. */
@@ -3154,6 +3175,10 @@ private struct HeldNavigationRoute {
         agentProjectMarks = nil
         if questionAttention != nil { questionAttention = nil }
         agentTopicToOpen = nil
+        agentInitialMode = nil
+        agentsDashboardCache = nil
+        larkConversationsCache = nil
+        warmedAgentSessions.removeAll()
         decisionFocus = nil
         resumeAfterListing = nil
         privateSnapshot.clear()

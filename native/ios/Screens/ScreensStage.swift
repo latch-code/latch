@@ -722,6 +722,44 @@ import UIKit
             model.tab = .code; query = "relay"
             model.contentSearch = PhoneContentSearch(query: "relay", hits: PhoneSearch.results(json(hitsText)).hits, truncated: false)
         case "agents", "agents-locked", "agent-create": model.tab = .agents
+        case "agents-lark-inbox", "agent-home":
+            model.tab = .agents
+            let docAgent = #"{"id":"\#(docs)","name":"文档助手","harnessId":"standard","mode":"agent","available":true,"canAutomate":true,"canSearchWeb":true,"skillCount":1,"memoryCount":2,"sessionCount":1,"revision":1,"avatar":{"kind":"face","bracket":"curly","eyes":"dot","hue":"pine"}}"#
+            let recAgent = #"{"id":"\#(daily)","name":"Latch 推荐官","description":"负责整体梳理总结 Latch 的更新和发布","harnessId":"standard","mode":"agent","available":true,"canAutomate":true,"canDispatchCode":true,"canUseGitHub":true,"skillCount":2,"memoryCount":3,"sessionCount":1,"revision":1,"avatar":{"kind":"face","bracket":"round","eyes":"dot","hue":"slate"}}"#
+            let larkTask = json(#"{"id":"ses_lark_1","title":"飞书 / Lark (latch-demo-bot· 私聊) · 你好呀","harnessId":"standard","mode":"agent","status":"idle","updatedAt":"{{-180}}","agent":{"customAgentId":"\#(docs)"}}"#)
+            let recTask = json(#"{"id":"ses_rec_1","title":"梳理本周版本发布亮点","harnessId":"standard","mode":"agent","status":"idle","updatedAt":"{{-2400}}","agent":{"customAgentId":"\#(daily)"}}"#)
+            model.snapshot = patched(model.snapshot) { root in
+                var catalog = root["catalog"]!.object, features = catalog["features"]!.object
+                features["larkConversations"] = .bool(true)
+                features["sourceReplies"] = .bool(true)
+                catalog["features"] = .object(features)
+                root["catalog"] = .object(catalog)
+                root["customAgents"] = .array([json(docAgent), json(recAgent)])
+                root["tasks"] = .array([larkTask, recTask])
+                root["agentChats"] = .object([
+                    docs: .object(["state": .string("empty")]),
+                    daily: .object(["state": .string("ready"), "sessionId": .string("ses_rec_1")])
+                ])
+                root["pluginTopics"] = .array([
+                    .object(["sessionId": .string("ses_lark_1"), "receivedAt": .string(stamp.string(from: Date().addingTimeInterval(-180)))])
+                ])
+                root["agentProposals"] = .object([
+                    daily: .object(["pending": .number(2), "at": .string(stamp.string(from: Date().addingTimeInterval(-300)))])
+                ])
+                root["automations"] = .array([])
+                root["handoffs"] = .array([])
+                root["approvals"] = .array([])
+            }
+            if name == "agent-home" {
+                let extraTopic = json(#"{"id":"ses_rec_old","title":"0.4 版本发布亮点复盘","harnessId":"standard","mode":"agent","status":"idle","updatedAt":"{{-86400}}","agent":{"customAgentId":"\#(daily)"}}"#)
+                let schedule = json(#"{"id":"\#(checks)","name":"每周发布周报","customAgentId":"\#(daily)","enabled":true,"state":"idle","nextRunAt":"{{7200}}","schedule":{"kind":"weekly","day":5,"hour":18,"minute":0}}"#)
+                model.snapshot = patched(model.snapshot) { root in
+                    root["tasks"] = .array((root["tasks"]?.array ?? []) + [extraTopic])
+                    root["automations"] = .array([schedule])
+                }
+                var store = PhoneProposalStore(); let token = store.begin(daily); store.finish(daily, token: token, list: json(scheduleProposals), windowOpen: true); model.proposals = store
+                model.selectAgent(daily, mode: .home)
+            }
         case let name where name.hasPrefix("agent-project"):
             stageProjectActivity(model, name: name)
         case "agent-source-reply", "agent-lark-markdown":
@@ -904,8 +942,34 @@ import UIKit
             // A 通用 this Host kept; none is built in.
             model.tab = .agents; model.agentPath = [PhoneAgents.generalId]
             model.snapshot = patched(model.snapshot) { $0["generalAgent"] = json(#"{"id":"general","name":"通用","harnessId":"standard","available":true}"#) }
-        case "apps": model.tab = .apps
-        case "app-page": model.tab = .apps; model.appPath = ["release-check/main"]
+        case "apps", "apps-single", "app-page":
+            model.tab = .apps
+            let rev1 = String(repeating: "a", count: 64)
+            let rev2 = String(repeating: "b", count: 64)
+            let hash1 = String(repeating: "c", count: 64)
+            let hash2 = String(repeating: "d", count: 64)
+            let releaseApp = json("""
+                {"pluginId":"release-check","appId":"main","title":"发布检查","icon":"list-checks","pluginName":"发布检查记录","version":"1.0.1","revision":"\(rev1)","bundleHash":"\(hash1)","status":"ready","dataVersion":1,
+                 "capabilities":{"tasks.read":true,"tasks.start":{"projects":"any"},"tasks.readOwn":true,"storage":["plugin","project"]}}
+                """)
+            let standupApp = json("""
+                {"pluginId":"standup","appId":"board","title":"站会看板","icon":"calendar","pluginName":"站会同步","version":"0.3.2","revision":"\(rev2)","bundleHash":"\(hash2)","status":"ready","dataVersion":1,
+                 "capabilities":{"tasks.read":true,"storage":["plugin"]}}
+                """)
+            let appSession = json(#"""
+                {"id":"ses_app_release","title":"0.5.0 发版前清单核对","status":"idle","updatedAt":"{{-240}}","harnessId":"codex","workspaceId":"latch","mode":"agent","branch":"release/0.5.0","origin":{"app":"release-check/main","requestId":"11111111-1111-4111-8111-111111111111"}}
+                """#)
+            model.snapshot = patched(model.snapshot) { root in
+                if name == "apps-single" {
+                    root["apps"] = .array([releaseApp])
+                } else {
+                    root["apps"] = .array([releaseApp, standupApp])
+                    root["tasks"] = .array((root["tasks"]?.array ?? []) + [appSession])
+                }
+            }
+            if name == "app-page" {
+                model.appPath = ["release-check/main"]
+            }
         case "conversation-locked", "conversation-locked-offline":
             // Content closed with the session open: the dock stays at the bottom while the quota line says Codex is out.
             model.tab = .code; model.sessionId = "ses_review"; model.detail = .null; model.verifiedUntil = nil
@@ -1100,6 +1164,17 @@ import UIKit
     }
     static func read(_ path: String) -> PhoneAgentRead {
         if locked { return .locked }
+        if path.hasPrefix("/link/api/apps/release-check/data/status") {
+            return .ready(json(#"{"generation":2,"dataVersion":1,"codeVersion":1,"status":"ready","documents":6,"bytes":14592}"#))
+        }
+        if path.hasPrefix("/link/api/apps/") && path.contains("/diagnostics") {
+            return .ready(json(#"{"diagnostics":[]}"#))
+        }
+        if path == "/link/api/lark-conversations", (scene == "agents-lark-inbox" || scene == "agent-home") {
+            return .ready(json(#"""
+            {"conversations":[{"sessionId":"ses_lark_1","kind":"private","title":"飞书 / Lark (latch-demo-bot· 私聊) · 你好呀","sender":"张三","preview":"目前在飞书这边还是没法直接查看 Latch 项目的代码、会话与本地工作树，可回到工作台继续处理。","outgoing":true,"status":"sent"}]}
+            """#))
+        }
         if path.hasSuffix("/batches") {
             if scene == "agent-batch-active" || scene == "agent-batch-result" { return .ready(batchProgress) }
             return .ready(.object(["batches": .array([])]))

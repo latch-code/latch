@@ -67,14 +67,35 @@ public enum PhoneSpaces {
     }
 }
 
-/** Applied plugin pages. The App lists them; it cannot show them yet. */
+/** Applied plugin pages (`formatVersion: 2`, `apps[]`). iOS does not execute plugin JS bundles; it inspects metadata, capabilities, originated sessions, data status, and diagnostics. */
 public struct PhoneAppEntry: Equatable, Sendable, Identifiable {
     public let pluginId: String
     public let appId: String
     public let title: String
+    public let pluginName: String
     public let plugin: String
+    public let version: String?
+    public let revision: String?
     public let icon: String?
+    public let status: PhoneAppPageStatus
+    public let dataVersion: Int
+    public let bundleHash: String?
+    public let hasStorage: Bool
+    public let canStartTasks: Bool
+    public let rawCapabilities: NativeJSON
     public var id: String { pluginId + "/" + appId }
+
+    public var isBuilt: Bool {
+        guard let bundleHash, !bundleHash.isEmpty else { return false }
+        return true
+    }
+
+    public var pluginLine: String {
+        if let version, !version.isEmpty {
+            return "\(plugin) · v\(version)"
+        }
+        return plugin
+    }
 }
 
 public enum PhoneApps {
@@ -83,9 +104,37 @@ public enum PhoneApps {
             // A plugin's settings page (`placement: settings`) belongs to 设置 › 插件, which this app does not show.
             guard page["status"].string != "disabled", page["placement"].string != "settings",
                 let pluginId = page["pluginId"].string, let appId = page["appId"].string else { return nil }
-            return PhoneAppEntry(pluginId: pluginId, appId: appId, title: page["title"].string ?? appId,
-                plugin: "插件 · " + (page["pluginName"].string ?? pluginId), icon: page["icon"].string)
+            let pluginName = page["pluginName"].string ?? pluginId
+            let caps = page["capabilities"]
+            let storageScopes = caps["storage"].array.compactMap(\.string)
+            return PhoneAppEntry(
+                pluginId: pluginId,
+                appId: appId,
+                title: page["title"].string ?? appId,
+                pluginName: pluginName,
+                plugin: "插件 · " + pluginName,
+                version: page["version"].string.flatMap { $0.isEmpty ? nil : $0 },
+                revision: page["revision"].string.flatMap { $0.isEmpty ? nil : $0 },
+                icon: page["icon"].string,
+                status: PhoneAppPageStatus(raw: page["status"].string),
+                dataVersion: Int(page["dataVersion"].integer ?? 1),
+                bundleHash: page["bundleHash"].string.flatMap { $0.isEmpty ? nil : $0 },
+                hasStorage: !storageScopes.isEmpty,
+                canStartTasks: caps["tasks.start"] != .null,
+                rawCapabilities: caps
+            )
         }
+    }
+
+    /** 「来自 <页面名>」 for a session originated by an App page, matching web `originTitle` in `plugin-pages/model.ts`. */
+    public static func originLabel(_ task: NativeJSON, snapshot: NativeJSON) -> String? {
+        guard let origin = task["origin"]["app"].string, !origin.isEmpty else { return nil }
+        let matched = snapshot["apps"].array.first { page in
+            guard let pid = page["pluginId"].string, let aid = page["appId"].string else { return false }
+            return "\(pid)/\(aid)" == origin
+        }
+        let title = matched?["title"].string ?? "插件页面"
+        return "来自 " + title
     }
 }
 

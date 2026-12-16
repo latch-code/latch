@@ -437,7 +437,7 @@ struct ReviewView: View {
     private func fileList(_ chosen: @escaping () -> Void) -> some View {
         ScrollViewReader { reader in
             List {
-                ForEach(store.keys, id: \.self) { key in
+                ForEach(Array(store.keys.enumerated()), id: \.element) { idx, key in
                     let path = key.path
                     Button { store.select(key, model: model, target: target); chosen() } label: {
                         HStack(alignment: .top, spacing: 8) {
@@ -457,8 +457,11 @@ struct ReviewView: View {
                     }
                     .buttonStyle(.plain).accessibilityAddTraits(key == store.current ? .isSelected : [])
                     .listRowBackground(key == store.current ? PhoneTheme.line.opacity(0.65) : Color.clear)
+                    .listRowSeparator(.hidden, edges: .top)
+                    .listRowSeparator(idx == store.keys.count - 1 ? .hidden : .visible, edges: .bottom)
+                    .listRowSeparatorTint(PhoneTheme.line)
                 }
-            }.listStyle(.plain).scrollContentBackground(.hidden).background(PhoneTheme.sunken)
+            }.listStyle(.plain).listSectionSeparator(.hidden).scrollContentBackground(.hidden).background(PhoneTheme.sunken)
             .onChange(of: store.current, initial: true) { _, key in
                 if let key { reader.scrollTo(key) }
             }

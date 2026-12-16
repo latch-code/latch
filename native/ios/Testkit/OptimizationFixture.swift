@@ -312,6 +312,232 @@ func phoneOptimizationsFixture() async throws -> [String: Any] {
         && terminal?.kind == .completed
         && terminal?.durationSeconds == 135
 
+    // 10. PhoneAgentsDashboard O(A+T) single-pass projection, PhoneAgentOpening starter drafts, and Lark Conversation enrichment
+    let agentDocId = "agt_11111111-1111-4111-8111-111111111111"
+    let agentRecId = "agt_22222222-2222-4222-8222-222222222222"
+    let dashSnapshot: NativeJSON = .object([
+        "device": .object(["status": .string("active"), "dataScope": .string("all"), "scopes": .array([.string("view"), .string("run")])]),
+        "catalog": .object([
+            "features": .object(["customAgents": .bool(true), "singleAgentChat": .bool(true), "automations": .bool(true), "larkConversations": .bool(true), "sourceReplies": .bool(true)]),
+            "harnesses": .array([.object(["id": .string("standard"), "name": .string("内置"), "agentContext": .string("private")])]),
+            "workspaces": .array([.object(["id": .string("latch"), "name": .string("Latch")])]),
+        ]),
+        "customAgents": .array([
+            .object([
+                "id": .string(agentDocId),
+                "name": .string("文档助手"),
+                "harnessId": .string("standard"),
+                "mode": .string("agent"),
+                "available": .bool(true),
+                "canAutomate": .bool(true),
+                "canSearchWeb": .bool(true),
+                "avatar": .object(["kind": .string("face"), "bracket": .string("curly"), "eyes": .string("dot"), "hue": .string("pine")]),
+            ]),
+            .object([
+                "id": .string(agentRecId),
+                "name": .string("Latch 推荐官"),
+                "description": .string("负责整体梳理总结 Latch 的更新和发布"),
+                "defaultProjectId": .string("latch"),
+                "harnessId": .string("standard"),
+                "mode": .string("agent"),
+                "available": .bool(true),
+                "canAutomate": .bool(true),
+                "canDispatchCode": .bool(true),
+                "canUseGitHub": .bool(true),
+                "avatar": .object(["kind": .string("face"), "bracket": .string("round"), "eyes": .string("dot"), "hue": .string("slate")]),
+            ]),
+        ]),
+        "tasks": .array([
+            .object([
+                "id": .string("ses_lark"),
+                "title": .string("飞书私聊"),
+                "status": .string("idle"),
+                "updatedAt": .string("2026-12-16T11:00:00Z"),
+                "agent": .object(["customAgentId": .string(agentDocId)]),
+            ]),
+            .object([
+                "id": .string("ses_wait"),
+                "title": .string("梳理本周发布说明"),
+                "status": .string("waiting-approval"),
+                "updatedAt": .string("2026-12-16T11:05:00Z"),
+                "board": .object(["group": .string("attention"), "reason": .string("approval")]),
+                "agent": .object(["customAgentId": .string(agentRecId)]),
+            ]),
+            .object([
+                "id": .string("ses_arch"),
+                "title": .string("早期归档话题"),
+                "status": .string("idle"),
+                "archived": .bool(true),
+                "updatedAt": .string("2026-12-10T09:00:00Z"),
+                "agent": .object(["customAgentId": .string(agentDocId)]),
+            ]),
+        ]),
+        "approvals": .array([
+            .object(["id": .string("apr_1"), "sessionId": .string("ses_wait")]),
+        ]),
+        "agentChats": .object([
+            agentDocId: .object(["state": .string("empty")]),
+            agentRecId: .object(["state": .string("ready"), "sessionId": .string("ses_wait")]),
+        ]),
+        "agentProposals": .object([
+            agentRecId: .object(["pending": .number(2), "at": .string("2026-12-16T11:04:00Z")]),
+        ]),
+        "automations": .array([
+            .object([
+                "id": .string("auto_11111111-1111-4111-8111-111111111111"),
+                "name": .string("每周发布周报"),
+                "customAgentId": .string(agentRecId),
+                "enabled": .bool(true),
+                "nextRunAt": .string("2026-12-17T09:00:00Z"),
+                "schedule": .object(["kind": .string("weekdays"), "time": .string("09:00")]),
+            ]),
+        ]),
+        "pluginTopics": .array([
+            .object(["sessionId": .string("ses_lark"), "receivedAt": .string("2026-12-16T11:00:00Z")]),
+        ]),
+    ])
+    let larkPayload: NativeJSON = .object([
+        "conversations": .array([
+            .object([
+                "sessionId": .string("ses_lark"),
+                "kind": .string("private"),
+                "title": .string("你好呀"),
+                "sender": .string("张三"),
+                "preview": .string("帮我看下文档"),
+                "outgoing": .bool(true),
+                "status": .string("draft"),
+            ]),
+        ]),
+    ])
+    let builtDash = PhoneAgentsDashboard.build(dashSnapshot, windowOpen: true, connected: true)
+    let closedDash = PhoneAgentsDashboard.build(dashSnapshot, windowOpen: false, connected: true)
+    let startersRec = PhoneAgentOpening.starters(snapshot: dashSnapshot, owner: agentRecId)
+    let larkRows = PhoneSourceReply.conversations(larkPayload, snapshot: dashSnapshot)
+    let agentsDashboardOk = closedDash == .empty
+        && builtDash.rows.count == 2
+        && builtDash.rows[0].entry.name == "文档助手"
+        && builtDash.rows[1].entry.name == "Latch 推荐官"
+        && builtDash.rows[1].entry.face == .waiting
+        && builtDash.rows[1].liveWords == "等你批准"
+        && builtDash.rows[1].needsYouCount == 3
+        && builtDash.rows[1].nextRunName == "每周发布周报"
+        && builtDash.attentionTopics.count == 1
+        && builtDash.attentionTopics[0].id == "ses_wait"
+        && builtDash.proposalAttention.count == 1
+        && builtDash.proposalAttention[0].count == 2
+        && builtDash.openTopicCount == 2
+        && builtDash.archivedTopicCount == 1
+        && builtDash.totalScheduleCount == 1
+        && builtDash.enabledScheduleCount == 1
+        && builtDash.workbenches[agentRecId]?.capabilities == ["代码派发", "GitHub"]
+        && startersRec.count == 3
+        && startersRec.contains { $0.id == "dispatch-code" }
+        && PhoneAgentOpening.fillDraft("", with: "记住：") == "记住："
+        && PhoneAgentOpening.fillDraft("已有内容  ", with: "记住：") == "已有内容\n记住："
+        && PhoneAgentOpening.fillDraft("记住：测试", with: "记住：") == "记住：测试"
+        && larkRows.count == 1
+        && larkRows[0].ownerName == "文档助手"
+        && larkRows[0].kindWords == "飞书私聊"
+        && larkRows[0].ownerAvatar.hue == "pine"
+
+    let appsRev = String(repeating: "e", count: 64)
+    let appsBundle = String(repeating: "f", count: 64)
+    let appsSnapshot: NativeJSON = .object([
+        "catalog": .object([
+            "workspaces": .array([
+                .object(["id": .string("latch"), "name": .string("Latch 主仓")]),
+            ]),
+            "harnesses": .array([
+                .object(["id": .string("codex"), "capabilities": .object(["display": .object(["label": .string("Codex"), "mark": .string("codex")])])]),
+            ]),
+            "skills": .array([
+                .object(["id": .string("rel-skill"), "pluginId": .string("release-check"), "name": .string("发版核查")]),
+            ]),
+        ]),
+        "approvals": .array([
+            .object(["id": .string("apr_app"), "sessionId": .string("ses_app_wait")]),
+        ]),
+        "apps": .array([
+            .object([
+                "pluginId": .string("release-check"),
+                "appId": .string("main"),
+                "title": .string("发布检查"),
+                "icon": .string("list-checks"),
+                "pluginName": .string("发布检查记录"),
+                "version": .string("1.0.1"),
+                "revision": .string(appsRev),
+                "bundleHash": .string(appsBundle),
+                "status": .string("ready"),
+                "dataVersion": .number(1),
+                "capabilities": .object([
+                    "tasks.read": .bool(true),
+                    "tasks.start": .object(["projects": .array([.string("latch")])]),
+                    "tasks.readOwn": .bool(true),
+                    "storage": .array([.string("plugin"), .string("project")]),
+                ]),
+            ]),
+            .object([
+                "pluginId": .string("release-check"),
+                "appId": .string("opts"),
+                "title": .string("插件设置"),
+                "placement": .string("settings"),
+                "status": .string("ready"),
+            ]),
+        ]),
+        "tasks": .array([
+            .object([
+                "id": .string("ses_app_wait"),
+                "title": .string("核对 CHANGELOG"),
+                "status": .string("waiting-approval"),
+                "updatedAt": .string("2026-12-16T10:00:00.000Z"),
+                "harnessId": .string("codex"),
+                "workspaceId": .string("latch"),
+                "origin": .object(["app": .string("release-check/main"), "requestId": .string("11111111-1111-4111-8111-111111111111")]),
+            ]),
+            .object([
+                "id": .string("ses_app_priv"),
+                "title": .string("私有会话不应归入页面"),
+                "status": .string("idle"),
+                "updatedAt": .string("2026-12-16T10:05:00.000Z"),
+                "harnessId": .string("codex"),
+                "agentPrivate": .bool(true),
+                "origin": .object(["app": .string("release-check/main"), "requestId": .string("22222222-2222-4222-8222-222222222222")]),
+            ]),
+        ]),
+    ])
+    let builtApps = PhoneAppsDashboard.build(appsSnapshot, connected: true)
+    let parsedDataStatus = PhoneAppsDashboard.parseDataStatus(.object([
+        "generation": .number(2),
+        "dataVersion": .number(1),
+        "codeVersion": .number(1),
+        "status": .string("ready"),
+        "documents": .number(6),
+        "bytes": .number(14592),
+    ]))
+    let parsedDiagnostics = PhoneAppsDashboard.parseDiagnostics(.object([
+        "diagnostics": .array([
+            .object(["id": .string("d1"), "at": .string("2026-12-16T09:00:00.000Z"), "appId": .string("main"), "source": .string("build"), "message": .string("旧记录")]),
+            .object(["id": .string("d2"), "at": .string("2026-12-16T09:30:00.000Z"), "appId": .string("main"), "source": .string("bridge"), "code": .string("capability-denied"), "message": .string("新记录")]),
+        ]),
+    ]))
+    let appsDashboardOk = builtApps.rows.count == 1
+        && builtApps.rows[0].entry.plugin == "插件 · 发布检查记录"
+        && builtApps.rows[0].entry.pluginLine == "插件 · 发布检查记录 · v1.0.1"
+        && builtApps.rows[0].entry.isBuilt
+        && builtApps.rows[0].sessionCount == 1
+        && builtApps.rows[0].waitingCount == 1
+        && builtApps.rows[0].capabilities.count == 4
+        && builtApps.rows[0].capabilities[1].detail.contains("Latch 主仓")
+        && builtApps.rows[0].pluginSkills == ["发版核查"]
+        && builtApps.attentionSessions.count == 1
+        && builtApps.attentionSessions[0].id == "ses_app_wait"
+        && PhoneApps.originLabel(appsSnapshot["tasks"].array[0], snapshot: appsSnapshot) == "来自 发布检查"
+        && PhoneAppsDashboard.diagnosticsPath(for: builtApps.rows[0].entry) == "/link/api/apps/release-check/diagnostics?app=release-check%2Fmain&revision=\(appsRev)"
+        && PhoneAppsDashboard.dataStatusPath(for: builtApps.rows[0].entry) == "/link/api/apps/release-check/data/status?app=release-check%2Fmain&revision=\(appsRev)"
+        && parsedDataStatus?.byteWords == "14 KB"
+        && parsedDiagnostics.map(\.id) == ["d2", "d1"]
+        && parsedDiagnostics.first?.source == .bridge
+
     return [
         "rfcParity": rfcParity,
         "rfcRejectsInvalid": rfcRejectsInvalid,
@@ -341,5 +567,7 @@ func phoneOptimizationsFixture() async throws -> [String: Any] {
         "actionKindOk": actionKindOk,
         "connectionModeOk": connectionModeOk,
         "badgeAndNotificationsOk": badgeAndNotificationsOk,
+        "agentsDashboardOk": agentsDashboardOk,
+        "appsDashboardOk": appsDashboardOk,
     ]
 }

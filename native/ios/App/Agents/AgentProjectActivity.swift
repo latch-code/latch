@@ -187,6 +187,7 @@ struct AgentProjectActivityView: View {
             }
             .id(selection.page)
             .listStyle(.plain)
+            .listSectionSeparator(.hidden)
             .listSectionSpacing(14)
             .scrollContentBackground(.hidden)
             .background(PhoneTheme.canvas)

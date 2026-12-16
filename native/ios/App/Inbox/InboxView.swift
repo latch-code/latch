@@ -462,7 +462,8 @@ struct InboxView: View {
                             let isRowSelected = activeTag == tag
                             let nextSelected = index + 1 < visibleRows.count
                                 && activeTag == InboxRowTag(shelf: shelf.id, session: visibleRows[index + 1].id)
-                            let hideSeparator = (isRowSelected || nextSelected) && selectionCoordinator.isClearingCompactSelection == false
+                            let hideSeparator = index == visibleRows.count - 1
+                                || ((isRowSelected || nextSelected) && selectionCoordinator.isClearingCompactSelection == false)
                             sessionRow(
                                 row,
                                 acrossProjects: acrossProjects,
@@ -486,7 +487,8 @@ struct InboxView: View {
                                         coordinator: selectionCoordinator
                                     )
                                 )
-                                .listRowSeparator(hideSeparator ? .hidden : .visible)
+                                .listRowSeparator(.hidden, edges: .top)
+                                .listRowSeparator(hideSeparator ? .hidden : .visible, edges: .bottom)
                                 .listRowSeparatorTint(PhoneTheme.line)
                                 .sessionActions(row.task, model: model) { swiped += 1 }
                                 .onAppear {
@@ -506,6 +508,7 @@ struct InboxView: View {
             }
         }
         .listStyle(.plain)
+        .listSectionSeparator(.hidden)
         .listSectionSpacing(.compact)
         .tint(PhoneTheme.canvas)
         .scrollContentBackground(.hidden)
@@ -574,7 +577,8 @@ struct InboxView: View {
         let rowId = row.id
         let engine = derived.engineByTaskId[rowId] ?? (mark: model.engineMark(model.runningEngine(task)), name: model.engineName(model.runningEngine(task)))
         let projectOrBranch = acrossProjects ? (derived.projectByTaskId[rowId] ?? "对话") : task["branch"].string
-        let meta = ([engine.name] + [projectOrBranch].compactMap { $0.map(PhoneConversation.visible) }).joined(separator: " · ")
+        let originLabel = derived.originLabelByTaskId[rowId]
+        let meta = ([engine.name] + [projectOrBranch, originLabel].compactMap { $0.map(PhoneConversation.visible) }).joined(separator: " · ")
         let isSessionOpen = model.sessionId == rowId
         let unread = !isSessionOpen && model.unread(task)
         let relativeTime = PhoneTime.parse(task["updatedAt"]).map { PhoneTime.relative($0, now: now) } ?? ""
@@ -1445,7 +1449,7 @@ struct PendingWritesBar: View {
 }
 
 /** The computer menu: each computer's name, state and what waits there; choosing one switches to it. */
-private struct ComputerMenu: View {
+struct ComputerMenu: View {
     @EnvironmentObject private var model: PhoneModel
     @Environment(\.horizontalSizeClass) private var width
     var body: some View {

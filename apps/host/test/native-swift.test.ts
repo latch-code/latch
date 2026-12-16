@@ -5003,7 +5003,15 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
         relayStartsAtOnce: true,
         fallbacks: { failedDirect: true, failedRelays: true, lateDirect: true, cancelled: true, unusedStayedIdle: true },
         watcherBackup: true,
-        relayCooldown: { ordinaryDialSkipsCooling: true, readyRelayPreferred: true, onlyRelayRetried: true, directStillCools: true },
+        relayCooldown: {
+          ordinaryDialSkipsCooling: true,
+          readyRelayPreferred: true,
+          onlyRelayRetried: true,
+          directStillCools: true,
+          recoveredRelayReady: true,
+          directOnly: true,
+          lateOnly: true,
+        },
         upgrade: {
           relayOnlyRefused: true,
           installedDirect: true,
@@ -12944,6 +12952,8 @@ S4 -->|是\n继续| End["保留\\n"]`
       actionKindOk: true,
       connectionModeOk: true,
       badgeAndNotificationsOk: true,
+      agentsDashboardOk: true,
+      appsDashboardOk: true,
     })
   })
 })

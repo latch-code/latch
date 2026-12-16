@@ -33,6 +33,12 @@ extension AgentMentionSession {
             return
         }
         guard model.connected else { return }
+        if batchPage.rows.isEmpty, let cached = model.cachedAgentPart(path), case let .array(all) = cached["batches"] {
+            let seeded = all.compactMap { PhoneAgentBatch($0, owner: owner) }.filter { $0.session == session }
+            if seeded.count == all.count && Set(seeded.map(\.id)).count == seeded.count {
+                batchPage = AgentBatchPage(window: window, rows: seeded)
+            }
+        }
         repeat {
             let response = await model.readAgentPart(path)
             guard !Task.isCancelled, model.generation == host, empty.visible(model, owner: owner, session: session) else { return }

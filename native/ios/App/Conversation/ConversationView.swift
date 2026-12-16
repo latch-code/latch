@@ -213,18 +213,19 @@ struct ConversationView: View {
                 .accessibilityLabel("\(model.currentComputerName) 不在线，重试连接")
             }
         }
+        let chatToolbarVisible = frame?.viewMode != .home
         ToolbarItemGroup(placement: .topBarTrailing) {
-            if canFind {
+            if chatToolbarVisible && canFind {
                 Button {
                     PhoneKeyboard.dismiss()
                     finding = .search
                 } label: { ConversationHeaderIcon("在会话中查找", systemImage: "magnifyingglass") }
                 .keyboardShortcut("f", modifiers: .command)
             }
-            if canOpenFiles && !filesInTopicMenu {
+            if chatToolbarVisible && canOpenFiles && !filesInTopicMenu {
                 Button(action: openSessionFiles) { ConversationHeaderIcon("文件", systemImage: "folder") }
             }
-            if showsTopicActions {
+            if chatToolbarVisible && showsTopicActions {
                 Menu {
                     if filesInTopicMenu {
                         Section { Button("文件", systemImage: "folder", action: openSessionFiles) }
@@ -250,11 +251,12 @@ struct ConversationView: View {
             hasContent ? PhoneConversation.subtitle(model.detail, engine: engine) : ([engine], false, nil)
         let delegated = PhoneAgents.ownerName(model.snapshot, task: hasContent ? model.detail["summary"] : summary, windowOpen: model.verifiedUntil != nil)
         let current = hasContent ? model.detail["summary"] : summary
+        let originApp = PhoneApps.originLabel(current, snapshot: model.snapshot)
         let imported = PhoneHistory.mark(current, sourceLabel: current["imported"]["from"].string.flatMap { from in
             model.engineInfo(from) != .null ? model.engineName(from) : nil
         })
         return HeaderTitle(title: (hasContent ? model.detail["summary"]["title"].string : nil) ?? model.summary(of: id)["title"].string ?? "会话",
-            subtitle: (([delegated, imported?.label].compactMap { $0 }) + line.parts, line.neverAsks, line.amber), detail: imported?.detail)
+            subtitle: (([delegated, originApp, imported?.label].compactMap { $0 }) + line.parts, line.neverAsks, line.amber), detail: imported?.detail)
     }
     /** After a declined Face ID or a closed window: the session's name stays, and one plain way back in. There is no unlock screen before the first try. */
     @ViewBuilder private var locked: some View {
