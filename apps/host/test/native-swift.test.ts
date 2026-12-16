@@ -12779,4 +12779,35 @@ S4 -->|是\n继续| End["保留\\n"]`
       await host.close()
     }
   }, 45_000)
+
+  it('verifies iOS RFC3339 parser, vault index preservation, O(1) turn versions, long-message chunking, subagent metadata and queue runId', async () => {
+    expect(await invoke({ operation: 'phoneOptimizations' })).toEqual({
+      rfcParity: true,
+      rfcRejectsInvalid: true,
+      indexedAfterFirst: true,
+      indexedAfterSecond: true,
+      indexedAfterOverwrite: true,
+      vaultReadBackOk: true,
+      invalidatedByExternal: true,
+      settledSameVersion: true,
+      liveBumpedVersion: true,
+      settledPreservedOnTailCommit: true,
+      adHocTurnEqualityOk: true,
+      chunksBounded: true,
+      chunksLossless: true,
+      singleLineLossless: true,
+      previewShortNil: true,
+      previewLongValid: true,
+      visibleOk: true,
+      dedupTitle: true,
+      subMetaOk: true,
+      activeRunIdOk: true,
+      previewFailureOk: true,
+      reconnectNoticeTimingOk: true,
+      bannerStateOk: true,
+      actionKindOk: true,
+      connectionModeOk: true,
+      badgeAndNotificationsOk: true,
+    })
+  })
 })

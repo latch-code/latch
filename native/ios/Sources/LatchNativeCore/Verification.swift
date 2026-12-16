@@ -109,8 +109,8 @@ public actor NativeVerification {
             throw error
         }
     }
-    public func restore(on connection: NativeHTTPConnection) async throws -> Bool {
-        try installPrepared(prepare: await prepareRestore(on: connection), on: connection) != nil
+    public func restore(on connection: NativeHTTPConnection, timeoutSeconds: Int64 = 15) async throws -> Bool {
+        try installPrepared(prepare: await prepareRestore(on: connection, timeoutSeconds: timeoutSeconds), on: connection) != nil
     }
     /** A companion resumes the original receipt without changing which connection owns system confirmation. */
     func attachCompanion(on connection: NativeHTTPConnection) async throws -> BodyLease {
@@ -124,12 +124,12 @@ public actor NativeVerification {
         guard try resumedUntil(response) == window.until else { throw NativeFailure.invalidRecord }
         return window.lease
     }
-    func prepareRestore(on connection: NativeHTTPConnection) async throws -> PreparedWindowRestore {
+    func prepareRestore(on connection: NativeHTTPConnection, timeoutSeconds: Int64 = 15) async throws -> PreparedWindowRestore {
         // An ongoing system confirmation still owns its challenge connection; do not close it mid-signature.
         if let flight { _ = try? await flight.value }
         let current = opening, expected = version
         if let window, window.lease.valid {
-            let response = try await connection.request(.post, path: "/link/api/native/verification/resume", body: json(["appOpenId": current, "windowToken": window.token]))
+            let response = try await connection.request(.post, path: "/link/api/native/verification/resume", body: json(["appOpenId": current, "windowToken": window.token]), timeoutSeconds: timeoutSeconds)
             guard current == opening, expected == version else { throw NativeFailure.expired }
             if response.status == 403 {
                 version = UUID(); _ = authority.replace(); self.window = nil; windowConnection = nil
@@ -141,7 +141,7 @@ public actor NativeVerification {
             return PreparedWindowRestore(opening: current, version: expected, state: .existing(window.token, window.until))
         }
         if let proof {
-            let response = try await connection.request(.post, path: "/link/api/native/verification/recover", body: json(["appOpenId": current, "proofReceipt": proof]))
+            let response = try await connection.request(.post, path: "/link/api/native/verification/recover", body: json(["appOpenId": current, "proofReceipt": proof]), timeoutSeconds: timeoutSeconds)
             guard current == opening, expected == version else { throw NativeFailure.expired }
             if response.status == 403 {
                 discardRejectedRecovery()

@@ -203,9 +203,7 @@ struct ConversationText: UIViewRepresentable {
         coordinator.sideSelection = nil
         MarkdownTextViewPool.recycle(uiView)
     }
-    func updateUIView(_ view: MarkdownTextView, context: Context) {
-        let coordinator = context.coordinator, trait = context.environment.sizeCategory
-        coordinator.links = links; coordinator.onLink = onLink; coordinator.citation = replyCitation; coordinator.sideSelection = sideSelection
+    private func applyContent(to view: MarkdownTextView, coordinator: Coordinator, trait: ContentSizeCategory) {
         if !wraps {
             if view.textContainer.widthTracksTextView || view.textContainer.lineBreakMode != .byClipping {
                 view.textContainer.lineBreakMode = .byClipping
@@ -229,12 +227,18 @@ struct ConversationText: UIViewRepresentable {
         let font = monospaced ? UIFont.monospacedSystemFont(ofSize: scaled - 2, weight: .regular) : UIFont.systemFont(ofSize: scaled)
         view.display(NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: ink]))
     }
+    func updateUIView(_ view: MarkdownTextView, context: Context) {
+        let coordinator = context.coordinator, trait = context.environment.sizeCategory
+        coordinator.links = links; coordinator.onLink = onLink; coordinator.citation = replyCitation; coordinator.sideSelection = sideSelection
+        applyContent(to: view, coordinator: coordinator, trait: trait)
+    }
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: MarkdownTextView, context: Context) -> CGSize? {
         let width: CGFloat
         if wraps {
             guard let proposed = proposal.width, proposed > 0, proposed.isFinite else { return nil }
             width = proposed
         } else { width = 0 }
+        let hasBody = (rich?.length ?? 0) > 0 || !text.isEmpty
         if let rich {
             if cachesSize, let hit = ConversationTextSizeCache.lookup(rich: rich, width: width, wraps: wraps) { return hit }
             // Text still arriving keeps only its own last measure, outside the shared cache.
@@ -242,19 +246,30 @@ struct ConversationText: UIViewRepresentable {
         } else if cachesSize, let hit = ConversationTextSizeCache.lookupPlain(text: text, fontSize: size, monospaced: monospaced, width: width, wraps: wraps) {
             return hit
         }
-        let result: CGSize
+        // SwiftUI can measure a newly dequeued pooled UITextView before updateUIView installs its attributedText.
+        if hasBody && uiView.attributedText.length == 0 {
+            applyContent(to: uiView, coordinator: context.coordinator, trait: context.environment.sizeCategory)
+        }
+        var result: CGSize
         if !wraps {
-            let size = uiView.attributedText.boundingRect(with: CGSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude),
+            let measured = uiView.attributedText.boundingRect(with: CGSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude),
                 options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil).size
-            result = CGSize(width: ceil(size.width) + 2, height: ceil(size.height))
+            result = CGSize(width: ceil(measured.width) + 2, height: ceil(measured.height))
         } else {
             result = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
+            if hasBody && (!result.height.isFinite || result.height < 4) {
+                let fallback = uiView.attributedText.boundingRect(with: CGSize(width: width, height: .greatestFiniteMagnitude),
+                    options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil).size
+                result = CGSize(width: width, height: max(ceil(fallback.height), 16))
+            }
         }
-        if let rich {
-            if cachesSize { ConversationTextSizeCache.store(result, rich: rich, width: width, wraps: wraps) }
-            else { context.coordinator.measured = (rich, width, result) }
-        } else if cachesSize {
-            ConversationTextSizeCache.storePlain(result, text: text, fontSize: size, monospaced: monospaced, width: width, wraps: wraps)
+        if result.height.isFinite && result.height > 0 {
+            if let rich {
+                if cachesSize { ConversationTextSizeCache.store(result, rich: rich, width: width, wraps: wraps) }
+                else { context.coordinator.measured = (rich, width, result) }
+            } else if cachesSize {
+                ConversationTextSizeCache.storePlain(result, text: text, fontSize: size, monospaced: monospaced, width: width, wraps: wraps)
+            }
         }
         return result
     }

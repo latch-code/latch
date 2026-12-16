@@ -851,7 +851,7 @@ export function createFileRoutes(options: FileRoutesOptions) {
             mime: format.mime,
             maxPixels: thumbSize,
             readSource: async () => {
-              if (file.size > Math.min(limit, 8 * 1024 * 1024)) return undefined
+              if (file.size > Math.min(limit, 20 * 1024 * 1024)) return undefined
               const buf = Buffer.alloc(file.size)
               for (let at = 0; at < file.size;) {
                 const { bytesRead } = await fd.read(buf, at, file.size - at, at)

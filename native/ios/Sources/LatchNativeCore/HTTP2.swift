@@ -142,8 +142,10 @@ public actor NativeHTTPConnection {
                 try stream.pipeline.syncOperations.addHandlers(HTTP2FramePayloadToHTTP1ClientCodec(httpProtocol: .https), HTTPResponseCollector(promise: response, maximum: maximum, timeoutSeconds: timeoutSeconds))
             }
         }
-        let stream = try await opening.stream.get()
+        var openedStream: (any Channel)?
         do {
+            let stream = try await opening.stream.get()
+            openedStream = stream
             if method == .get || method == .head { try Task.checkCancellation() }
             var fields = HTTPHeaders([("host", "native.latch.invalid"), ("accept", "application/json")])
             if headers["range"] == nil { fields.add(name: "accept-encoding", value: "br, gzip") }
@@ -159,8 +161,10 @@ public actor NativeHTTPConnection {
                 try await opening.response.get()
             } onCancel: { stream.close(promise: nil) }
         } catch {
-            try? await stream.close().get()
+            if let openedStream { try? await openedStream.close().get() }
             if Task.isCancelled && (method == .get || method == .head) { throw CancellationError() }
+            // A stream that failed to open sent no request bytes on the wire.
+            if openedStream == nil { throw NativeFailure.unavailable }
             throw NativeFailure.resultUnknown
         }
     }

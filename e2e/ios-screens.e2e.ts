@@ -167,7 +167,10 @@ const SCENES = [
   'inbox-attention-dot',
   'inbox-notifications',
   'inbox-notifications-urgent',
+  'notification-center',
   'inbox-pinned',
+  'inbox-reconnecting',
+  'inbox-offline-paths',
   'workspace',
   'workspace-offline',
   'session-team',
@@ -178,6 +181,7 @@ const SCENES = [
   'usage-quota',
   'usage-spend',
   'question-reminder',
+  'completion-reminder',
   'push-approval',
   'conversation',
   'conversation-steps',
@@ -225,6 +229,9 @@ const SCENES = [
   'conversation-held-choices',
   'subagents',
   'subagent-conversation',
+  'subagent-running',
+  'subagent-missing',
+  'long-user-message',
   'steer',
   'prompt-queue',
   'checklist-long',
@@ -240,7 +247,10 @@ const SCENES = [
   'delete',
   'archived',
   'notice-failure',
+  'notice-warning',
   'notice-undo',
+  'conversation-pending-write',
+  'attachments-tray',
   'conversation-offline',
   'state-error',
   'state-empty',
@@ -359,6 +369,7 @@ const SCENES = [
   'licenses',
   'computers',
   'computers-settings',
+  'host-connection-options',
   'attach',
   'attach-unavailable',
   'attach-held',
@@ -621,6 +632,193 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
                   expect(positions['旧请求返回时已经切换会话']![0]).toBeLessThan(positions['主 Agent 委派']![0]!)
                   for (const label of visible) expect(positions[label], label).toHaveLength(1)
                   expect(positions['file-hidden.swift']).toEqual([])
+                },
+                { timeout: 30_000, interval: 500 },
+              )
+              await copyFile(candidate, shot)
+            } else if (scene === 'subagent-running') {
+              const visible = ['运行中', '执行中', '回主对话追问']
+              await vi.waitFor(
+                async () => {
+                  await simctl('io', udid, 'screenshot', candidate)
+                  const region = device.name === 'ipad' ? join(scratch, 'subagent-running-sheet.png') : candidate
+                  if (region !== candidate) await run('/usr/bin/sips', ['-c', '1480', '1240', candidate, '--out', region])
+                  const invert = theme === 'dark' ? ['--invert'] : []
+                  const positions = JSON.parse(
+                    (await run(textReader, [region, '--vertical', ...invert, ...visible, 'Popper'])).stdout,
+                  ) as Record<string, number[]>
+                  expect(positions.Popper!.length, 'Popper').toBeGreaterThanOrEqual(1)
+                  for (const label of visible) expect(positions[label], label).toHaveLength(1)
+                },
+                { timeout: 30_000, interval: 500 },
+              )
+              await copyFile(candidate, shot)
+            } else if (scene === 'subagent-missing') {
+              const visible = ['暂未读取到这条子Agent记录', '重新读取']
+              await vi.waitFor(
+                async () => {
+                  await simctl('io', udid, 'screenshot', candidate)
+                  const region = device.name === 'ipad' ? join(scratch, 'subagent-missing-sheet.png') : candidate
+                  if (region !== candidate) await run('/usr/bin/sips', ['-c', '1480', '1240', candidate, '--out', region])
+                  const positions = JSON.parse((await run(textReader, [region, '--vertical', ...visible])).stdout) as Record<
+                    string,
+                    number[]
+                  >
+                  for (const label of visible) expect(positions[label], label).toHaveLength(1)
+                },
+                { timeout: 30_000, interval: 500 },
+              )
+              await copyFile(candidate, shot)
+            } else if (scene === 'long-user-message') {
+              const visible = ['展开全文', '已收到完整记录']
+              await vi.waitFor(
+                async () => {
+                  await simctl('io', udid, 'screenshot', candidate)
+                  const positions = JSON.parse((await run(textReader, [candidate, '--vertical', ...visible])).stdout) as Record<
+                    string,
+                    number[]
+                  >
+                  for (const label of visible) expect(positions[label], label).toHaveLength(1)
+                },
+                { timeout: 30_000, interval: 500 },
+              )
+              await copyFile(candidate, shot)
+            } else if (scene === 'inbox-reconnecting') {
+              const visible = ['正在重连', '立即重试', '改用中继重连', '正在删除']
+              await vi.waitFor(
+                async () => {
+                  await simctl('io', udid, 'screenshot', candidate)
+                  const positions = JSON.parse((await run(textReader, [candidate, '--vertical', ...visible])).stdout) as Record<
+                    string,
+                    number[]
+                  >
+                  for (const label of visible) expect(positions[label], label).toHaveLength(1)
+                },
+                { timeout: 30_000, interval: 500 },
+              )
+              await copyFile(candidate, shot)
+            } else if (scene === 'inbox-offline-paths') {
+              const visible = ['不在线', '经中继重连', '局域网重连']
+              await vi.waitFor(
+                async () => {
+                  await simctl('io', udid, 'screenshot', candidate)
+                  const positions = JSON.parse((await run(textReader, [candidate, '--vertical', ...visible])).stdout) as Record<
+                    string,
+                    number[]
+                  >
+                  for (const label of visible) expect(positions[label], label).toHaveLength(1)
+                },
+                { timeout: 30_000, interval: 500 },
+              )
+              await copyFile(candidate, shot)
+            } else if (scene === 'host-connection-options') {
+              const visible = ['连接偏好', '当前路径', '局域网直连', '可用中继', '改用中继连接']
+              await vi.waitFor(
+                async () => {
+                  await simctl('io', udid, 'screenshot', candidate)
+                  const args = theme === 'dark' ? [candidate, '--vertical', '--invert', ...visible] : [candidate, '--vertical', ...visible]
+                  const positions = JSON.parse((await run(textReader, args)).stdout) as Record<string, number[]>
+                  for (const label of visible) expect(positions[label], label).toHaveLength(1)
+                },
+                { timeout: 30_000, interval: 500 },
+              )
+              await copyFile(candidate, shot)
+            } else if (scene === 'notification-center') {
+              const visible = ['需要你处理', '异常与待核对', '已完成', '全部已读', '高风险']
+              await vi.waitFor(
+                async () => {
+                  await simctl('io', udid, 'screenshot', candidate)
+                  const args = theme === 'dark' ? [candidate, '--vertical', '--invert', ...visible] : [candidate, '--vertical', ...visible]
+                  const positions = JSON.parse((await run(textReader, args)).stdout) as Record<string, number[]>
+                  for (const label of visible) expect(positions[label]?.length ?? 0, label).toBeGreaterThanOrEqual(1)
+                },
+                { timeout: 30_000, interval: 500 },
+              )
+              await copyFile(candidate, shot)
+            } else if (scene === 'completion-reminder') {
+              const visible = ['会话已完成', '查看']
+              await vi.waitFor(
+                async () => {
+                  await simctl('io', udid, 'screenshot', candidate)
+                  const args = theme === 'dark' ? [candidate, '--vertical', '--invert', ...visible] : [candidate, '--vertical', ...visible]
+                  const positions = JSON.parse((await run(textReader, args)).stdout) as Record<string, number[]>
+                  for (const label of visible) expect(positions[label]?.length ?? 0, label).toBeGreaterThanOrEqual(1)
+                },
+                { timeout: 30_000, interval: 500 },
+              )
+              await copyFile(candidate, shot)
+            } else if (scene === 'recovering-chat') {
+              const visible = ['连接中断', '立即重试', '请再看一下相关测试']
+              await vi.waitFor(
+                async () => {
+                  await simctl('io', udid, 'screenshot', candidate)
+                  const positions = JSON.parse((await run(textReader, [candidate, '--vertical', ...visible])).stdout) as Record<
+                    string,
+                    number[]
+                  >
+                  expect(positions['请再看一下相关测试'], '请再看一下相关测试').toHaveLength(1)
+                  expect(positions['连接中断']?.length ?? 0, '连接中断').toBeGreaterThanOrEqual(1)
+                  expect(positions['立即重试']?.length ?? 0, '立即重试').toBeGreaterThanOrEqual(1)
+                },
+                { timeout: 30_000, interval: 500 },
+              )
+              await copyFile(candidate, shot)
+            } else if (scene === 'attachments-tray') {
+              const visible = ['准备中', '传完前请留在 Latch']
+              await vi.waitFor(
+                async () => {
+                  await simctl('io', udid, 'screenshot', candidate)
+                  const invert = theme === 'dark' ? ['--invert'] : []
+                  const positions = JSON.parse((await run(textReader, [candidate, '--vertical', ...invert, ...visible])).stdout) as Record<
+                    string,
+                    number[]
+                  >
+                  for (const label of visible) expect(positions[label], label).toHaveLength(1)
+                },
+                { timeout: 30_000, interval: 500 },
+              )
+              await copyFile(candidate, shot)
+            } else if (scene === 'conversation-pending-write') {
+              const visible = ['提交结果待确认', '重试这次提交', '放弃这次提交']
+              await vi.waitFor(
+                async () => {
+                  await simctl('io', udid, 'screenshot', candidate)
+                  const invert = theme === 'dark' ? ['--invert'] : []
+                  const positions = JSON.parse((await run(textReader, [candidate, '--vertical', ...invert, ...visible])).stdout) as Record<
+                    string,
+                    number[]
+                  >
+                  for (const label of visible) expect(positions[label], label).toHaveLength(1)
+                },
+                { timeout: 30_000, interval: 500 },
+              )
+              await copyFile(candidate, shot)
+            } else if (scene === 'notice-failure') {
+              const visible = ['暂时无法连接这台电脑', '重试']
+              await vi.waitFor(
+                async () => {
+                  await simctl('io', udid, 'screenshot', candidate)
+                  const invert = theme === 'dark' ? ['--invert'] : []
+                  const positions = JSON.parse((await run(textReader, [candidate, '--vertical', ...invert, ...visible])).stdout) as Record<
+                    string,
+                    number[]
+                  >
+                  for (const label of visible) expect(positions[label], label).toHaveLength(1)
+                },
+                { timeout: 30_000, interval: 500 },
+              )
+              await copyFile(candidate, shot)
+            } else if (scene === 'notice-warning') {
+              const visible = ['连接中断', '立即核对']
+              await vi.waitFor(
+                async () => {
+                  await simctl('io', udid, 'screenshot', candidate)
+                  const invert = theme === 'dark' ? ['--invert'] : []
+                  const positions = JSON.parse((await run(textReader, [candidate, '--vertical', ...invert, ...visible])).stdout) as Record<
+                    string,
+                    number[]
+                  >
+                  for (const label of visible) expect(positions[label], label).toHaveLength(1)
                 },
                 { timeout: 30_000, interval: 500 },
               )
@@ -1151,7 +1349,7 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
                     if (rows.length < 3) {
                       const crop = device.name === 'ipad' ? ['--queue-actions', '--tablet'] : ['--queue-actions']
                       rows = await queueRows(...crop)
-                      if (theme === 'dark' && rows.length < 3) rows = await queueRows(...crop, '--invert')
+                      if (rows.length < 3) rows = await queueRows(...crop, '--invert')
                     }
                     expect(rows).toHaveLength(3)
                     const [first, second, third] = rows.toSorted((a, b) => a - b)

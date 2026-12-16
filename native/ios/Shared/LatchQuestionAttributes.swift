@@ -34,6 +34,8 @@ struct LatchQuestionAttributes: ActivityAttributes {
         var companionSession: String? = nil
         /** Closed-vocabulary terminal reason when companionPhase is "failed" (e.g. "login-required", "process-exited"). */
         var terminalReason: String? = nil
+        /** Bounded run duration in seconds (1...86400) for finish/failure summary cards. */
+        var terminalDurationSeconds: Int? = nil
 
         private static let manifests: Set<String> = ["package.json", "Package.swift", "pyproject.toml", "Cargo.toml", "go.mod"]
         private static let commands: Set<String> = [
@@ -105,6 +107,10 @@ struct LatchQuestionAttributes: ActivityAttributes {
             }
         }
 
+        var terminalDurationLabel: String? {
+            PhoneBadgePolicy.formatDuration(seconds: terminalDurationSeconds)
+        }
+
         var operation: String? {
             switch approvalOperation {
             case "readFile": "读取文件"
@@ -150,4 +156,5 @@ struct LatchQuestionAttributes: ActivityAttributes {
     static var listLink: URL { URL(string: LatchLink.scheme + "://pending/list")! }
     static var runningLink: URL { URL(string: LatchLink.scheme + "://pending/running")! }
     static var decisionLink: URL { URL(string: LatchLink.scheme + "://pending/decision")! }
+    static var settledLink: URL { URL(string: LatchLink.scheme + "://pending/settled")! }
 }

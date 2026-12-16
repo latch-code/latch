@@ -167,7 +167,7 @@ struct NewSessionSheet: View {
         return blocker == nil && (!phonePromptTrim(prompt).isEmpty || attached) && (fork == nil ? model.canRun : model.canFork) && !starting && model.pending.isEmpty
     }
     private var canDictate: Bool {
-        bodyOpen && (fork == nil ? model.canRun : model.canFork) && !starting && !slash.composing
+        bodyOpen && (fork == nil ? model.canRun : model.canFork) && !starting
             && importing == nil && !modelPicker && attachSource == nil
     }
     private var supportsAutoTeam: Bool {
@@ -236,7 +236,7 @@ struct NewSessionSheet: View {
                         let host = model.generation, reading = model.contentGeneration, opening = model.privateSnapshot.epoch
                         DictationControl(state: dictation, draft: $prompt, selection: { focused ? slash.selection : nil },
                             selectionRequest: $slash.selectionRequest, enabled: canDictate) {
-                            canDictate && model.generation == host && model.contentGeneration == reading
+                            canDictate && !slash.composing && model.generation == host && model.contentGeneration == reading
                                 && model.privateSnapshot.accepts(opening)
                         }
                     }

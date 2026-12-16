@@ -46,37 +46,58 @@ enum PhoneTheme {
         case plain, keyword, string, comment, number, function, punctuation
         case type, attribute, property, `operator`, flag, variable, path
     }
+    private static let synPlain = uiDynamic(0x27272A, 0xE4E4E7)
+    private static let synPunctuation = uiDynamic(0x6A6A73, 0xA1A1AA)
+    private static let synKeyword = uiDynamic(0x7C3AA8, 0xC8A2F0)
+    private static let synString = uiDynamic(0x16794B, 0x7FD6A4)
+    private static let synComment = uiDynamic(0x8B8B94, 0x71717A)
+    private static let synNumber = uiDynamic(0xB45309, 0xF2A072)
+    private static let synFunction = uiDynamic(0x0F6E78, 0x79D0D6)
+    private static let synType = uiDynamic(0x1D52C4, 0x7DB0FA)
+    private static let synAttribute = uiDynamic(0x9A5A16, 0xE6B47C)
+    private static let synProperty = uiDynamic(0x1E56A0, 0x93C5FD)
+    private static let synVariable = uiDynamic(0x9A3412, 0xFDBA74)
+    private static let synPath = uiDynamic(0x0F6E78, 0x67E8F9)
     static func syntax(_ role: Syntax) -> UIColor {
         switch role {
-        case .plain: uiDynamic(0x27272A, 0xE4E4E7)
-        case .punctuation, .operator: uiDynamic(0x6A6A73, 0xA1A1AA)
-        case .keyword: uiDynamic(0x7C3AA8, 0xC8A2F0)
-        case .string: uiDynamic(0x16794B, 0x7FD6A4)
-        case .comment: uiDynamic(0x8B8B94, 0x71717A)
-        case .number: uiDynamic(0xB45309, 0xF2A072)
-        case .function: uiDynamic(0x0F6E78, 0x79D0D6)
-        case .type: uiDynamic(0x1D52C4, 0x7DB0FA)
-        case .attribute, .flag: uiDynamic(0x9A5A16, 0xE6B47C)
-        case .property: uiDynamic(0x1E56A0, 0x93C5FD)
-        case .variable: uiDynamic(0x9A3412, 0xFDBA74)
-        case .path: uiDynamic(0x0F6E78, 0x67E8F9)
+        case .plain: synPlain
+        case .punctuation, .operator: synPunctuation
+        case .keyword: synKeyword
+        case .string: synString
+        case .comment: synComment
+        case .number: synNumber
+        case .function: synFunction
+        case .type: synType
+        case .attribute, .flag: synAttribute
+        case .property: synProperty
+        case .variable: synVariable
+        case .path: synPath
         }
     }
     /** Terminal ANSI SGR palette matching web's --ansi-* content colours. */
     enum Ansi: CaseIterable {
         case red, green, yellow, blue, magenta, cyan, grey
     }
+    private static let ansiRed = uiDynamic(0xB91C1C, 0xF87171)
+    private static let ansiGreen = uiDynamic(0x15803D, 0x4ADE80)
+    private static let ansiYellow = uiDynamic(0xB45309, 0xFBBF24)
+    private static let ansiBlue = uiDynamic(0x1D52C4, 0x60A5FA)
+    private static let ansiMagenta = uiDynamic(0x7C3AA8, 0xC084FC)
+    private static let ansiCyan = uiDynamic(0x0F6E78, 0x22D3EE)
+    private static let ansiGrey = uiDynamic(0x6A6A73, 0xA1A1AA)
     static func ansi(_ color: Ansi) -> UIColor {
         switch color {
-        case .red: uiDynamic(0xB91C1C, 0xF87171)
-        case .green: uiDynamic(0x15803D, 0x4ADE80)
-        case .yellow: uiDynamic(0xB45309, 0xFBBF24)
-        case .blue: uiDynamic(0x1D52C4, 0x60A5FA)
-        case .magenta: uiDynamic(0x7C3AA8, 0xC084FC)
-        case .cyan: uiDynamic(0x0F6E78, 0x22D3EE)
-        case .grey: uiDynamic(0x6A6A73, 0xA1A1AA)
+        case .red: ansiRed
+        case .green: ansiGreen
+        case .yellow: ansiYellow
+        case .blue: ansiBlue
+        case .magenta: ansiMagenta
+        case .cyan: ansiCyan
+        case .grey: ansiGrey
         }
     }
+    static let diffAddInk = uiDynamic(0x15803D, 0x4ADE80)
+    static let diffRemoveInk = uiDynamic(0xB91C1C, 0xF87171)
     static let diffAddBg = uiDynamic(0x15803D, 0x4ADE80, alpha: (0.09, 0.13))
     static let diffRemoveBg = uiDynamic(0xB91C1C, 0xF87171, alpha: (0.09, 0.14))
     /** Text styles whose default size is the one drawn here before, so they follow Dynamic Type: 16, 15 and 13 pt. */

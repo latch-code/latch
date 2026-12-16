@@ -1,3 +1,4 @@
+import { approvalAgent } from './apple-push.ts'
 import { approvalPresentation, NativePush, pushActivity, pushChange, pushLookup, type PendingPush } from './native-push.ts'
 import { HostNotificationHub, type RemoteWorkNoticeInput } from './notifications.ts'
 import { SessionObservations } from './session-observations.ts'
@@ -15470,17 +15471,28 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             })
           }
           for (const q of questions.view(task.id))
-            if (q.state === 'pending') items.push({ ...owner, id: q.id, kind: 'question', scope: 'run' })
+            if (q.state === 'pending') {
+              const safePreset = !owner.private && preset ? approvalAgent.safeParse(preset).data : undefined
+              items.push({ ...owner, id: q.id, kind: 'question', scope: 'run', ...(safePreset ? { agent: safePreset } : {}) })
+            }
         }
         if (complete) return items
         return { partial: true as const, items, present: new Set(tasks.map(task => task.id)), ...(onlyHeld ? { held } : {}) }
       },
       settlements() {
+        let agents: ReturnType<typeof config.settings>['agents'] | undefined
         return {
           sequence: notifications.currentSequence(),
           items: notifications.settlementItems().flatMap(item => {
             if (!item.sessionId) return []
-            const detail = item.private
+            const isPriv = item.private || harnessHub.agentPrivate(item.sessionId)
+            const harnessId = !isPriv ? harnessHub.ownerOf(item.sessionId) : undefined
+            const agentRecord = harnessId ? (agents ??= config.settings().agents).find(record => record.id === harnessId) : undefined
+            const safePreset =
+              agentRecord && agentRecord.enabled && agentRecord.confirmedCommand && runsPresetCommand(agentRecord)
+                ? approvalAgent.safeParse(agentRecord.presetId).data
+                : undefined
+            const detail = isPriv
               ? undefined
               : item.kind === 'schedule-result'
                 ? ('schedule-result' as const)
@@ -15505,10 +15517,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                 eventId: item.eventId,
                 sessionId: item.sessionId,
                 kind: item.category === 'problem' ? ('failed' as const) : ('completed' as const),
-                private: item.private,
+                private: isPriv,
                 scope: item.requiredScope,
                 active: item.active,
                 ...(detail ? { detail } : {}),
+                ...(safePreset ? { agent: safePreset } : {}),
               },
             ]
           }),

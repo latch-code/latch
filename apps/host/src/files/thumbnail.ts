@@ -17,8 +17,8 @@ const ALLOWED_MIMES: Record<string, string> = {
   'image/webp': 'webp',
   'image/gif': 'gif',
 }
-const MAX_SOURCE_BYTES = 8 * 1024 * 1024
-const MAX_THUMB_BYTES = 512 * 1024
+const MAX_SOURCE_BYTES = 20 * 1024 * 1024
+const MAX_THUMB_BYTES = 1024 * 1024
 const CACHE_MAX_ENTRIES = 160
 const CACHE_MAX_BYTES = 24 * 1024 * 1024
 const MAX_CONCURRENCY = 3
@@ -103,25 +103,23 @@ async function renderWithSips(source: Buffer, ext: string, maxPixels: ThumbnailS
     const inputPath = join(dir, `in.${ext}`)
     const outputPath = join(dir, 'out.jpg')
     await writeFile(inputPath, source, { mode: 0o600 })
-    await execFileAsync(
-      SIPS_PATH,
-      [
-        '-Z',
-        String(maxPixels),
-        '-s',
-        'format',
-        'jpeg',
-        '-s',
-        'formatOptions',
-        maxPixels <= 360 ? '72' : '78',
-        inputPath,
-        '--out',
-        outputPath,
-      ],
-      { env: {}, timeout: SIPS_TIMEOUT_MS, maxBuffer: 64 * 1024 },
-    )
-    const out = await readFile(outputPath)
-    if (!isJpeg(out) || out.length === 0 || out.length > MAX_THUMB_BYTES) return undefined
+    const encode = async (quality: number): Promise<Buffer | undefined> => {
+      await execFileAsync(
+        SIPS_PATH,
+        ['-Z', String(maxPixels), '-s', 'format', 'jpeg', '-s', 'formatOptions', String(quality), inputPath, '--out', outputPath],
+        { env: {}, timeout: SIPS_TIMEOUT_MS, maxBuffer: 64 * 1024 },
+      )
+      const out = await readFile(outputPath)
+      return isJpeg(out) && out.length > 0 ? out : undefined
+    }
+    const primaryQuality = maxPixels <= 360 ? 72 : 78
+    let out = await encode(primaryQuality)
+    if (!out) return undefined
+    if (out.length > MAX_THUMB_BYTES && primaryQuality > 60) {
+      out = await encode(60)
+      if (!out) return undefined
+    }
+    if (out.length > MAX_THUMB_BYTES) return undefined
     return out
   } catch {
     return undefined

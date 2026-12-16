@@ -87,9 +87,12 @@ enum CodeHighlight {
         let style = NSMutableParagraphStyle(); style.minimumLineHeight = size * 1.48; style.maximumLineHeight = size * 1.48
         let result = NSMutableAttributedString(string: code, attributes: [.font: font, .foregroundColor: PhoneTheme.syntax(.plain), .paragraphStyle: style])
         guard !lang.isEmpty, code.utf16.count <= 120_000 else { return result }
+        result.beginEditing()
+        defer { result.endEditing() }
         if ["diff", "patch"].contains(lang) {
             diff(result, code)
         } else if shellLangs.contains(lang) {
+            result.endEditing()
             let highlighted = shellLine(code, size: size, cached: cached)
             if let key { store(key: key, code: code, language: lang, size: size, rich: highlighted) }
             return highlighted
@@ -116,6 +119,7 @@ enum CodeHighlight {
         guard command.utf16.count <= 65_536 else {
             return NSAttributedString(string: command, attributes: [.font: font, .foregroundColor: PhoneTheme.syntax(.plain), .paragraphStyle: style])
         }
+        result.beginEditing()
         for token in PhoneShellTokens.tokenize(command) {
             let role: PhoneTheme.Syntax
             var tokenFont = font
@@ -135,6 +139,7 @@ enum CodeHighlight {
                 .paragraphStyle: style,
             ]))
         }
+        result.endEditing()
         if let key { store(key: key, code: command, language: lang, size: size, rich: result) }
         return result
     }
@@ -150,6 +155,7 @@ enum CodeHighlight {
         let style = NSMutableParagraphStyle(); style.minimumLineHeight = size * 1.45; style.maximumLineHeight = size * 1.45
         let result = NSMutableAttributedString()
         let segments = PhoneAnsi.parse(output)
+        result.beginEditing()
         for segment in segments {
             let baseColor = segment.color.map { Self.ansiColor($0) } ?? PhoneTheme.syntax(.plain)
             let fg = segment.dim ? baseColor.withAlphaComponent(0.65) : baseColor
@@ -159,6 +165,7 @@ enum CodeHighlight {
                 .paragraphStyle: style,
             ]))
         }
+        result.endEditing()
         store(key: key, code: output, language: "__ansi", size: size, rich: result)
         return result
     }
@@ -186,37 +193,55 @@ enum CodeHighlight {
     }
 
     private static func scanFamily(_ result: NSMutableAttributedString, _ code: String, family: Family) {
-        let text = code as NSString, length = text.length
+        let units = Array(code.utf16)
+        let length = units.count
+        let lineTokens = family.line.map { Array($0.utf16) }
+        let blockTokens = family.block.map { (Array($0.0.utf16), Array($0.1.utf16)) }
+        let quoteUnits = Set(family.quotes.compactMap { $0.utf16.first })
         func paint(_ range: NSRange, _ role: PhoneTheme.Syntax) { result.addAttribute(.foregroundColor, value: PhoneTheme.syntax(role), range: range) }
-        func starts(_ token: String, at index: Int) -> Bool {
-            let count = (token as NSString).length
-            return index + count <= length && text.substring(with: NSRange(location: index, length: count)) == token
+        func matches(_ token: [UInt16], at index: Int) -> Bool {
+            let count = token.count
+            guard index + count <= length else { return false }
+            for i in 0..<count where units[index + i] != token[i] { return false }
+            return true
+        }
+        func find(_ token: [UInt16], from start: Int) -> Int? {
+            let count = token.count
+            guard count > 0, start + count <= length else { return nil }
+            let first = token[0]
+            var i = start
+            let limit = length - count
+            while i <= limit {
+                if units[i] == first && matches(token, at: i) { return i }
+                i += 1
+            }
+            return nil
         }
         var index = 0
         scan: while index < length {
-            if let token = family.line.first(where: { starts($0, at: index) }), token != "#" || index == 0 || !isWord(text.character(at: index - 1)) {
-                let end = text.range(of: "\n", options: [], range: NSRange(location: index, length: length - index)).location
-                let stop = end == NSNotFound ? length : end
-                paint(NSRange(location: index, length: stop - index), .comment); index = stop; continue
-            }
-            for (open, close) in family.block where starts(open, at: index) {
-                let found = text.range(of: close, options: [], range: NSRange(location: index + (open as NSString).length, length: length - index - (open as NSString).length))
-                let stop = found.location == NSNotFound ? length : found.location + found.length
+            for token in lineTokens where matches(token, at: index) {
+                if token.count == 1 && token[0] == 35 && index > 0 && isWord(units[index - 1]) { continue }
+                var stop = index + token.count
+                while stop < length && units[stop] != 10 { stop += 1 }
                 paint(NSRange(location: index, length: stop - index), .comment); index = stop; continue scan
             }
-            let unit = text.character(at: index)
-            if family.attributes, (unit == 64 || (unit == 35 && (index == 0 || text.character(at: index - 1) == 10 || text.character(at: index - 1) == 32))) {
+            for (open, close) in blockTokens where matches(open, at: index) {
+                let stop = find(close, from: index + open.count).map { $0 + close.count } ?? length
+                paint(NSRange(location: index, length: stop - index), .comment); index = stop; continue scan
+            }
+            let unit = units[index]
+            if family.attributes, (unit == 64 || (unit == 35 && (index == 0 || units[index - 1] == 10 || units[index - 1] == 32))) {
                 var cursor = index + 1
-                while cursor < length, isWord(text.character(at: cursor)) || text.character(at: cursor) == 45 { cursor += 1 }
+                while cursor < length, isWord(units[cursor]) || units[cursor] == 45 { cursor += 1 }
                 if cursor > index + 1 {
                     paint(NSRange(location: index, length: cursor - index), .attribute)
                     index = cursor; continue
                 }
             }
-            if let scalar = Unicode.Scalar(unit), family.quotes.contains(Character(scalar)) {
+            if quoteUnits.contains(unit) {
                 var cursor = index + 1
                 while cursor < length {
-                    let next = text.character(at: cursor)
+                    let next = units[cursor]
                     if next == 92 { cursor += 2; continue }
                     if next == unit { cursor += 1; break }
                     if next == 10 && unit != 96 { break }
@@ -226,42 +251,44 @@ enum CodeHighlight {
                 var role: PhoneTheme.Syntax = .string
                 if family.jsonKeys {
                     var look = stop
-                    while look < length, text.character(at: look) == 32 || text.character(at: look) == 9 { look += 1 }
-                    if look < length, text.character(at: look) == 58 { role = .property }
+                    while look < length, units[look] == 32 || units[look] == 9 { look += 1 }
+                    if look < length, units[look] == 58 { role = .property }
                 }
                 paint(NSRange(location: index, length: stop - index), role); index = stop; continue
             }
-            if isDigit(unit), index == 0 || !isWord(text.character(at: index - 1)) {
+            if isDigit(unit), index == 0 || !isWord(units[index - 1]) {
                 var cursor = index + 1
-                while cursor < length, isWord(text.character(at: cursor)) || text.character(at: cursor) == 46 { cursor += 1 }
+                while cursor < length, isWord(units[cursor]) || units[cursor] == 46 { cursor += 1 }
                 paint(NSRange(location: index, length: cursor - index), .number); index = cursor; continue
             }
             if isWord(unit) {
                 var cursor = index + 1
-                while cursor < length, isWord(text.character(at: cursor)) || (family.kvKeys && text.character(at: cursor) == 45) { cursor += 1 }
-                let word = text.substring(with: NSRange(location: index, length: cursor - index))
+                while cursor < length, isWord(units[cursor]) || (family.kvKeys && units[cursor] == 45) { cursor += 1 }
                 if family.kvKeys {
                     var look = cursor
-                    while look < length, text.character(at: look) == 32 || text.character(at: look) == 9 { look += 1 }
-                    if look < length, (text.character(at: look) == 58 || text.character(at: look) == 61) {
+                    while look < length, units[look] == 32 || units[look] == 9 { look += 1 }
+                    if look < length, (units[look] == 58 || units[look] == 61) {
                         paint(NSRange(location: index, length: cursor - index), .property)
                         index = cursor; continue
                     }
                 }
+                let word = String(decoding: units[index..<cursor], as: UTF16.self)
                 if family.keywords.contains(family.caseless ? word.lowercased() : word) {
                     paint(NSRange(location: index, length: cursor - index), .keyword)
-                } else if family.calls, cursor < length, text.character(at: cursor) == 40 {
+                } else if family.calls, cursor < length, units[cursor] == 40 {
                     paint(NSRange(location: index, length: cursor - index), .function)
-                } else if family.types, unit >= 65 && unit <= 90, word.count > 1, word.contains(where: { $0.isLowercase }) {
-                    paint(NSRange(location: index, length: cursor - index), .type)
+                } else if family.types, unit >= 65 && unit <= 90, cursor - index > 1 {
+                    var hasLower = false
+                    for k in (index + 1)..<cursor where units[k] >= 97 && units[k] <= 122 { hasLower = true; break }
+                    if hasLower { paint(NSRange(location: index, length: cursor - index), .type) }
                 }
                 index = cursor; continue
             }
             if family.keywords.isEmpty, unit == 60 {
                 var cursor = index + 1
-                if cursor < length, text.character(at: cursor) == 47 { cursor += 1 }
+                if cursor < length, units[cursor] == 47 { cursor += 1 }
                 let start = cursor
-                while cursor < length, isWord(text.character(at: cursor)) || text.character(at: cursor) == 45 { cursor += 1 }
+                while cursor < length, isWord(units[cursor]) || units[cursor] == 45 { cursor += 1 }
                 if cursor > start { paint(NSRange(location: start, length: cursor - start), .keyword) }
                 index = max(cursor, index + 1); continue
             }
@@ -292,9 +319,9 @@ enum CodeHighlight {
         for line in code.components(separatedBy: "\n") {
             let length = (line as NSString).length, range = NSRange(location: location, length: length)
             if line.hasPrefix("+"), !line.hasPrefix("+++") {
-                result.addAttributes([.foregroundColor: UIColor(PhoneTheme.green), .backgroundColor: PhoneTheme.diffAddBg], range: range)
+                result.addAttributes([.foregroundColor: PhoneTheme.diffAddInk, .backgroundColor: PhoneTheme.diffAddBg], range: range)
             } else if line.hasPrefix("-"), !line.hasPrefix("---") {
-                result.addAttributes([.foregroundColor: UIColor(PhoneTheme.red), .backgroundColor: PhoneTheme.diffRemoveBg], range: range)
+                result.addAttributes([.foregroundColor: PhoneTheme.diffRemoveInk, .backgroundColor: PhoneTheme.diffRemoveBg], range: range)
             } else if line.hasPrefix("@@") {
                 result.addAttribute(.foregroundColor, value: PhoneTheme.syntax(.function), range: range)
             } else if line.hasPrefix("diff ") || line.hasPrefix("+++") || line.hasPrefix("---") {

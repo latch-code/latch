@@ -315,7 +315,7 @@ private struct NewTopicView: View {
     }
     private var canDictate: Bool {
         slashContext.bodyOpen && model.canRun && readyChat == nil && mine.isEmpty && !sending
-            && !slash.composing && !modelPicker && attachSource == nil
+            && !modelPicker && attachSource == nil
     }
     private var supportsAutoTeam: Bool {
         let fields = try? model.topicFields(owner: frame.owner, agent: agent, choice: choice, prompt: "")
@@ -488,7 +488,7 @@ private struct NewTopicView: View {
                 let host = model.generation, reading = model.contentGeneration, opening = model.privateSnapshot.epoch
                 DictationControl(state: dictation, draft: $prompt, selection: { focused ? slash.selection : nil },
                     selectionRequest: $slash.selectionRequest, enabled: canDictate) {
-                    canDictate && model.generation == host && model.contentGeneration == reading
+                    canDictate && !slash.composing && model.generation == host && model.contentGeneration == reading
                         && model.privateSnapshot.accepts(opening)
                 }
             }

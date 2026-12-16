@@ -83,6 +83,8 @@ public struct PhoneTerminalOutcome: Equatable, Sendable {
     public let isPrivate: Bool
     public let publicTitle: String?
     public let reason: String?
+    /** Bounded elapsed run seconds (1...86400) for a crisp finish summary; nil when unknown. */
+    public let durationSeconds: Int?
 }
 
 /** In-memory summary of one running session from the authenticated snapshot. */
@@ -207,12 +209,22 @@ public struct PhoneQuestionAttention: Equatable, Sendable {
      * so a companion Live Activity can linger briefly with its final outcome before iOS auto-dismisses it.
      * Intentional cancellations without unknown results return `nil` for immediate dismissal.
      */
-    public static func terminalOutcome(for previousRunning: [PhoneRunningSession], in snapshot: NativeJSON) -> PhoneTerminalOutcome? {
+    public static func terminalOutcome(
+        for previousRunning: [PhoneRunningSession],
+        in snapshot: NativeJSON,
+        now: Date = Date()
+    ) -> PhoneTerminalOutcome? {
         guard !previousRunning.isEmpty, case let .array(tasks) = snapshot["tasks"] else { return nil }
         let byId = Dictionary(uniqueKeysWithValues: tasks.compactMap { task -> (String, NativeJSON)? in
             guard let id = task["id"].string else { return nil }
             return (id, task)
         })
+        func elapsed(_ prev: PhoneRunningSession) -> Int? {
+            guard let startedAt = prev.startedAt else { return nil }
+            let raw = Int(now.timeIntervalSince(startedAt).rounded())
+            guard (1...86_400).contains(raw) else { return nil }
+            return raw
+        }
         var completedCandidate: PhoneTerminalOutcome?
         for prev in previousRunning {
             guard let task = byId[prev.session], !task["archived"].bool else { continue }
@@ -224,22 +236,27 @@ public struct PhoneQuestionAttention: Equatable, Sendable {
                 ?? task["runEnd"]["unknownResults"].array.count
             let isPrivate = prev.isPrivate || task["agentPrivate"].bool || task["personal"] != .null || PhoneAgentChat.owner(task) != nil
             let title = isPrivate ? nil : (sanitizedPublicTitle(task["title"].string) ?? prev.publicTitle)
+            let duration = elapsed(prev)
             if unknownCount > 0 {
                 return PhoneTerminalOutcome(kind: .failed, session: prev.session, presetAgent: prev.presetAgent,
-                                            isPrivate: isPrivate, publicTitle: title, reason: "unknown-outcome")
+                                            isPrivate: isPrivate, publicTitle: title, reason: "unknown-outcome",
+                                            durationSeconds: duration)
             }
             if status == "failed" || runOutcome == "failed" {
                 let safeReason = (endReason == "login-required" || endReason == "process-exited" || endReason == "turn-ended") ? endReason : nil
                 return PhoneTerminalOutcome(kind: .failed, session: prev.session, presetAgent: prev.presetAgent,
-                                            isPrivate: isPrivate, publicTitle: title, reason: safeReason)
+                                            isPrivate: isPrivate, publicTitle: title, reason: safeReason,
+                                            durationSeconds: duration)
             }
             if status == "interrupted", endReason == "login-required" || endReason == "process-exited" || endReason == "turn-ended" {
                 return PhoneTerminalOutcome(kind: .failed, session: prev.session, presetAgent: prev.presetAgent,
-                                            isPrivate: isPrivate, publicTitle: title, reason: endReason)
+                                            isPrivate: isPrivate, publicTitle: title, reason: endReason,
+                                            durationSeconds: duration)
             }
             if status == "idle", runOutcome == nil || runOutcome == "completed", completedCandidate == nil {
                 completedCandidate = PhoneTerminalOutcome(kind: .completed, session: prev.session, presetAgent: prev.presetAgent,
-                                                          isPrivate: isPrivate, publicTitle: title, reason: nil)
+                                                          isPrivate: isPrivate, publicTitle: title, reason: nil,
+                                                          durationSeconds: duration)
             }
         }
         return completedCandidate
@@ -332,6 +349,14 @@ public struct PhoneForegroundFeed: Sendable {
 
         public var isStateful: Bool {
             self != .completed
+        }
+
+        /** Auto-dismiss dwell seconds for foreground non-modal banners (decisions and failures linger longer than completions). */
+        public var displaySeconds: Int {
+            switch self {
+            case .completed: 6
+            case .approval, .question, .failed: 10
+            }
         }
     }
 
@@ -804,5 +829,95 @@ public enum PhoneNotificationInbox {
             urgentBadgeCount: decisionCount + problemCount,
             unreadCount: unreadCount
         )
+    }
+
+    /** Lightweight structural signature so cached summaries invalidate whenever live task decisions or failures change. */
+    public static func cacheSignature(snapshot: NativeJSON) -> String {
+        let seq = snapshot["notifications"]["sequence"].integer ?? 0
+        let activeCount = snapshot["notifications"]["activeIds"].array.count
+        let approvalCount = snapshot["approvals"].array.count
+        var taskCount = 0
+        var waitingQuestions = 0
+        var attentionProblems = 0
+        var waitingApprovals = 0
+        if case let .array(tasks) = snapshot["tasks"] {
+            taskCount = tasks.count
+            for task in tasks where !task["archived"].bool {
+                let status = task["status"].string ?? ""
+                if status == "waiting-approval" { waitingApprovals += 1 }
+                let q = Int(clamping: task["pendingQuestions"].integer ?? 0)
+                if q > 0 { waitingQuestions += q }
+                if task["board"]["group"].string == "attention" {
+                    let reason = task["board"]["reason"].string
+                    if reason == "failed" || reason == "unknown" { attentionProblems += 1 }
+                }
+            }
+        }
+        return "\(seq):\(activeCount):\(approvalCount):\(taskCount):\(waitingApprovals):\(waitingQuestions):\(attentionProblems)"
+    }
+}
+
+/** Per-device preference for what counts toward the iOS Home Screen App Icon badge. */
+public enum PhoneBadgeMode: String, CaseIterable, Identifiable, Equatable, Sendable {
+    case allUnread
+    case urgentOnly
+    case off
+
+    public var id: String { rawValue }
+
+    /** Wire enum synced to Host APNs subscriptions (`all` / `urgent` / `off`). */
+    public var wireValue: String {
+        switch self {
+        case .allUnread: "all"
+        case .urgentOnly: "urgent"
+        case .off: "off"
+        }
+    }
+
+    public var label: String {
+        switch self {
+        case .allUnread: "全部未读"
+        case .urgentOnly: "仅待处理与异常"
+        case .off: "关闭"
+        }
+    }
+
+    public var explanation: String {
+        switch self {
+        case .allUnread: "在主屏幕图标角标显示待审批、提问、异常以及未读已完成会话的总数（含其他在线电脑待处理项）。"
+        case .urgentOnly: "只在主屏幕图标角标显示待审批、提问和执行异常数量，已完成会话不亮角标。"
+        case .off: "主屏幕图标不显示数字角标，应用内通知中心仍照常记录。"
+        }
+    }
+}
+
+/** Pure Home Screen badge calculation shared between foreground reconciliation and local fallback alerts. */
+public enum PhoneBadgePolicy {
+    public static func iconBadge(
+        mode: PhoneBadgeMode,
+        summary: PhoneNotificationSummary,
+        otherComputerUrgentCount: Int = 0
+    ) -> Int {
+        let extra = max(0, otherComputerUrgentCount)
+        let raw: Int = switch mode {
+        case .allUnread: summary.badgeCount + extra
+        case .urgentOnly: summary.urgentBadgeCount + extra
+        case .off: 0
+        }
+        return max(0, min(raw, 999))
+    }
+
+    /** Formats bounded run seconds (`1...86400`) for concise Live Activity and completion notices. */
+    public static func formatDuration(seconds: Int?) -> String? {
+        guard let seconds, (1...86_400).contains(seconds) else { return nil }
+        if seconds < 60 { return "\(seconds) 秒" }
+        let minutes = seconds / 60
+        let remSeconds = seconds % 60
+        if minutes < 60 {
+            return remSeconds > 0 ? "\(minutes) 分 \(remSeconds) 秒" : "\(minutes) 分钟"
+        }
+        let hours = minutes / 60
+        let remMinutes = minutes % 60
+        return remMinutes > 0 ? "\(hours) 小时 \(remMinutes) 分" : "\(hours) 小时"
     }
 }

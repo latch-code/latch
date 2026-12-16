@@ -33,9 +33,30 @@ extension PhoneModel {
     static let newSessionTray = PhoneAttachments.newSessionKey
     static func topicTray(_ owner: String) -> String { PhoneAttachments.topicKey(owner) }
     func tray(_ key: String) -> PhoneAttachTray { attachTrays[key] ?? PhoneAttachTray() }
+    func attachPreparingCount(_ key: String) -> Int { attachPreparing[key] ?? 0 }
     /** While its message is being sent or is unconfirmed, a place's attachments stay as they are. */
     func attachLocked(_ key: String) -> Bool { PhoneAttachments.locked(key: key, pending: pending, sending: attachSending[key] != nil) }
     func attachState(_ key: String) -> PhoneAttachState { attachStates[key] ?? PhoneAttachState() }
+    func attachCacheKey(selection: NativeJSON?, harness: NativeJSON) -> String? {
+        guard let selection else { return nil }
+        let selected = (try? selection.encoded()).flatMap { String(data: $0, encoding: .utf8) } ?? ""
+        guard !selected.isEmpty else { return nil }
+        return selected + "|" + PhoneAttachments.revision(harness)
+    }
+    /**
+     * Immediate capabilities for the ＋ menu: returns verified caps first, then the cross-session cache for this
+     * exact Harness/model selection, and while the first Host read is still in flight offers optimistic image+file
+     * entry so the person never hits a double-tap "添加附件" probe. Host verification still runs before upload.
+     */
+    func effectiveAttachCaps(_ key: String, selection: NativeJSON?, harness: NativeJSON) -> PhoneAttachCaps? {
+        let state = attachState(key)
+        if let caps = state.caps { return caps }
+        if let cacheKey = attachCacheKey(selection: selection, harness: harness), let cached = attachCapsCache[cacheKey] {
+            return cached
+        }
+        guard canRun, transportReady, !state.failed else { return nil }
+        return PhoneAttachCaps(images: true, text: true, textBytes: 512 * 1024, files: true)
+    }
     /** The selection an upload in a session is checked against: that session's own Harness and project. */
     func attachSelection(_ key: String) -> NativeJSON? {
         guard sessionOf(key) != nil else { return nil }
@@ -69,20 +90,86 @@ extension PhoneModel {
         let selected = (try? selection.encoded()).flatMap { String(data: $0, encoding: .utf8) } ?? ""
         let wanted = selected + "|" + PhoneAttachments.revision(harness)
         var state = attachState(key)
-        guard state.revision != wanted || (state.caps == nil && (asked || !state.failed)) else { return }
-        // A new selection starts unknown; the same one read again keeps what it knew until the answer comes.
-        if !state.revision.hasPrefix(selected + "|") { state.caps = nil }
+        if state.caps == nil, let cached = attachCapsCache[wanted] {
+            state.caps = cached
+        }
+        guard state.revision != wanted || (state.caps == nil && (asked || !state.failed)) else {
+            if attachStates[key] != state { attachStates[key] = state }
+            return
+        }
+        // A new selection starts from cache (if known); the same one read again keeps what it knew until the answer comes.
+        if !state.revision.hasPrefix(selected + "|") { state.caps = attachCapsCache[wanted] }
         state.revision = wanted; state.failed = false; attachStates[key] = state
         let current = generation, reading = contentGeneration
         do {
             let caps = try await workspace.attachmentCapabilities(selection: selection, sessionId: sessionOf(key))
             guard generation == current, contentGeneration == reading, attachStates[key]?.revision == wanted else { return }
+            attachCapsCache[wanted] = caps
             attachStates[key]?.caps = caps
         } catch {
             guard generation == current, contentGeneration == reading, attachStates[key]?.revision == wanted else { return }
             attachStates[key]?.failed = true
             if [NativeFailure.expired, .forbidden, .contextChanged].contains(error as? NativeFailure) { report(error) }
         }
+    }
+
+    /**
+     * Runs picker preparation in the background after the system picker dismisses immediately, rendering instant
+     * preparing tiles in `AttachmentRows` and streaming each ready file straight into the upload queue as soon as
+     * its own encoding/remux finishes.
+     */
+    func beginAttachmentPrep(
+        key: String?,
+        selection: NativeJSON?,
+        harness: NativeJSON,
+        host: UUID,
+        reading: UUID,
+        window: UUID,
+        count: Int,
+        work: @escaping @Sendable (@escaping @MainActor @Sendable (PhonePicked) -> Void) async -> Void
+    ) {
+        guard let key, count > 0 else { return }
+        let jobId = UUID()
+        attachPreparing[key, default: 0] += count
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            var remaining = count
+            defer {
+                if remaining > 0, let cur = self.attachPreparing[key] {
+                    let next = max(0, cur - remaining)
+                    self.attachPreparing[key] = next > 0 ? next : nil
+                }
+                self.attachPrepJobs[key]?[jobId] = nil
+                if self.attachPrepJobs[key]?.isEmpty == true { self.attachPrepJobs[key] = nil }
+            }
+            if self.attachState(key).caps == nil, let selection {
+                await self.loadAttachCaps(key, selection: selection, harness: harness, asked: true)
+            }
+            await work { [weak self] picked in
+                guard let self else {
+                    PhoneAttachStage.remove(picked.file)
+                    return
+                }
+                if remaining > 0 {
+                    remaining -= 1
+                    if let cur = self.attachPreparing[key] {
+                        let next = max(0, cur - 1)
+                        self.attachPreparing[key] = next > 0 ? next : nil
+                    }
+                }
+                _ = self.finishAttachmentIntake(
+                    key,
+                    selection: selection,
+                    host: host,
+                    reading: reading,
+                    window: window,
+                    pick: .files(1),
+                    picked: [picked],
+                    active: !Task.isCancelled
+                )
+            }
+        }
+        attachPrepJobs[key, default: [:]][jobId] = task
     }
     /** ＋ when nothing can be attached: the reason, next to the input. */
     func explainAttach(_ key: String, harness: NativeJSON, selection: NativeJSON?) {
@@ -195,8 +282,14 @@ extension PhoneModel {
      * The caller ends it with `endAttachmentSend` whatever happens.
      */
     func attachmentsToSend(_ key: String, target: String?, owner: UUID) async -> Result<[String], PhoneAttachBlock> {
-        let plan = PhoneAttachSend(target: target, tray: tray(key)), host = generation, window = privateSnapshot.epoch
+        let host = generation, window = privateSnapshot.epoch
         attachSending[key] = owner
+        // Wait for any freshly picked items still preparing off-main-actor before fixing the upload plan.
+        while let pendingPreps = attachPrepJobs[key], !pendingPreps.isEmpty {
+            for job in Array(pendingPreps.values) { await job.value }
+            guard generation == host, attachSending[key] == owner else { return .failure(.reason(PhoneAttachSend.movedWords)) }
+        }
+        let plan = PhoneAttachSend(target: target, tray: tray(key))
         for job in plan.rows.compactMap({ uploadJobs[$0] }) { await job.value }
         guard generation == host, attachSending[key] == owner else { return .failure(.reason(PhoneAttachSend.movedWords)) }
         if !privateSnapshot.accepts(window) {
@@ -212,6 +305,10 @@ extension PhoneModel {
     func endAttachmentSend(_ key: String, owner: UUID) { PhoneAttachments.releaseSend(key, owner: owner, locks: &attachSending) }
     /** A place's composer went away: its uploads stop, and the Host's unsent drafts are dropped. */
     func dropAttachments(_ key: String) {
+        if let jobs = attachPrepJobs.removeValue(forKey: key) {
+            for job in jobs.values { job.cancel() }
+        }
+        attachPreparing[key] = nil
         guard let tray = attachTrays[key] else { return }
         for item in tray.items { uploadJobs[item.id]?.cancel(); uploadJobs[item.id] = nil }
         let uploads = tray.unfinishedUploads
@@ -225,11 +322,23 @@ extension PhoneModel {
         }
     }
     /** The message went: its attachments now belong to the session, and nothing of them stays staged here. */
-    func attachmentsSent(_ key: String) { attachTrays[key]?.clear(); attachTrays[key] = nil }
+    func attachmentsSent(_ key: String) {
+        if let jobs = attachPrepJobs.removeValue(forKey: key) {
+            for job in jobs.values { job.cancel() }
+        }
+        attachPreparing[key] = nil
+        attachTrays[key]?.clear()
+        attachTrays[key] = nil
+    }
     /** Staged files go with the window, the computer or the lock; the Host's drafts expire there on their own. */
     func clearAttachments() {
+        for jobs in attachPrepJobs.values {
+            for job in jobs.values { job.cancel() }
+        }
+        attachPrepJobs = [:]
+        attachPreparing = [:]
         for job in uploadJobs.values { job.cancel() }
-        uploadJobs = [:]; uploadTail = nil; attachTrays = [:]; attachStates = [:]; attachSending = [:]
+        uploadJobs = [:]; uploadTail = nil; attachTrays = [:]; attachStates = [:]; attachCapsCache = [:]; attachSending = [:]
         PhoneAttachStage.purge(); PhonePictures.clear()
     }
 }

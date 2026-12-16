@@ -35,6 +35,8 @@ struct ConversationReader<Content: View>: View {
     var prepends = 0
     /** The turns shown; iOS 17 brings the one that was first back to the top after earlier messages join above it. */
     var turnIds: [String] = []
+    /** Number of rendered turns in the transcript, used to detect and recover from LazyVStack blank viewports. */
+    var turnCount = 0
     /** Resolves a turn ID's current index when a large LazyVStack prepend estimate undershoots by > 1 screen. */
     var turnIndexOf: ((String) -> Int?)? = nil
     /** True while the session is actively streaming at the bottom. */
@@ -57,7 +59,7 @@ struct ConversationReader<Content: View>: View {
         Group {
             if #available(iOS 18, *) {
                 ModernConversationReader(session: session, offersTurnIndex: offersTurnIndex, submittedPrompt: submittedPrompt,
-                    prepends: prepends, turnIndexOf: turnIndexOf, live: live, prefetchEarlier: prefetchEarlier, nearStart: nearStart,
+                    prepends: prepends, turnCount: turnCount, turnIndexOf: turnIndexOf, live: live, prefetchEarlier: prefetchEarlier, nearStart: nearStart,
                     needsHistory: $needsHistory, selectedTurn: $selectedTurn, openIndex: openIndex, content: { content })
             } else {
                 legacyBody
@@ -191,6 +193,7 @@ private struct ModernConversationReader<Content: View>: View {
     let offersTurnIndex: Bool
     let submittedPrompt: String?
     let prepends: Int
+    let turnCount: Int
     let turnIndexOf: ((String) -> Int?)?
     let live: Bool
     let prefetchEarlier: (() -> Void)?
@@ -210,7 +213,7 @@ private struct ModernConversationReader<Content: View>: View {
     @State private var stabilizer = ConversationScrollStabilizer()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    @MainActor init(session: String, offersTurnIndex: Bool, submittedPrompt: String?, prepends: Int,
+    @MainActor init(session: String, offersTurnIndex: Bool, submittedPrompt: String?, prepends: Int, turnCount: Int,
                     turnIndexOf: ((String) -> Int?)?, live: Bool,
                     prefetchEarlier: (() -> Void)?, nearStart: (() -> Void)?, needsHistory: Binding<Bool>, selectedTurn: Binding<String?>,
                     openIndex: @escaping () -> Void, @ViewBuilder content: @escaping () -> Content) {
@@ -218,6 +221,7 @@ private struct ModernConversationReader<Content: View>: View {
         self.offersTurnIndex = offersTurnIndex
         self.submittedPrompt = submittedPrompt
         self.prepends = prepends
+        self.turnCount = turnCount
         self.turnIndexOf = turnIndexOf
         self.live = live
         self.prefetchEarlier = prefetchEarlier
@@ -227,7 +231,8 @@ private struct ModernConversationReader<Content: View>: View {
         self.openIndex = openIndex
         self.content = content
         let saved = ConversationScrollMemory.shared.restore(session: session)
-        let restoredAway = saved?.away == true
+        let savedAnchorMissing = saved?.anchorId.map { turnIndexOf?($0) == nil } ?? false
+        let restoredAway = saved?.away == true && !savedAnchorMissing
         self.initialAway = restoredAway
         self.initialSavedPosition = restoredAway ? saved : nil
         self._showsReturnPill = State(initialValue: restoredAway)
@@ -253,11 +258,27 @@ private struct ModernConversationReader<Content: View>: View {
             .onAppear {
                 keptPrepends = prepends
                 scrollActivity.away = initialAway
+                stabilizer.turnCount = turnCount
+                stabilizer.onRequestBottomAnchor = {
+                    reader.scrollTo(ConversationAnchor.latest, anchor: .bottom)
+                }
                 stabilizer.onStateChanged = { isAway, showPill in
                     if scrollActivity.away != isAway { scrollActivity.away = isAway }
                     if showsReturnPill != showPill { showsReturnPill = showPill }
                 }
                 stabilizer.configure(initialAway: initialAway, restorePosition: initialSavedPosition)
+                // Ask SwiftUI's ScrollViewProxy to materialize the tail turns on initial mount so LazyVStack
+                // never strands a long conversation's contentOffset in an unmaterialized blank estimated gap.
+                if !initialAway && turnCount > 0 {
+                    reader.scrollTo(ConversationAnchor.latest, anchor: .bottom)
+                }
+            }
+            .onChange(of: turnCount) { oldCount, nextCount in
+                stabilizer.turnCount = nextCount
+                if oldCount == 0 && nextCount > 0 && !stabilizer.isAway {
+                    stabilizer.resetBlankRecovery()
+                    reader.scrollTo(ConversationAnchor.latest, anchor: .bottom)
+                }
             }
             .onDisappear {
                 scrollActivity.scrolling = false
@@ -436,14 +457,23 @@ private struct ModernConversationReader<Content: View>: View {
     private var lastOffsetY: CGFloat = 0
     private var reportedAway = false
     private var reportedPill = false
+    private var consecutiveBlankFrames = 0
+    private var blankRecoveryAttempts = 0
 
     var hasPendingPrepend: Bool { prependPassesRemaining > 0 }
+    var turnCount = 0
     var turnIndexOf: ((String) -> Int?)?
+    var onRequestBottomAnchor: (() -> Void)?
     var currentTop: CGFloat? {
         guard let sv = scrollView else { return nil }
         return sv.contentOffset.y + sv.adjustedContentInset.top
     }
     var onStateChanged: ((_ away: Bool, _ showPill: Bool) -> Void)?
+
+    func resetBlankRecovery() {
+        consecutiveBlankFrames = 0
+        blankRecoveryAttempts = 0
+    }
 
     private var isTouchingScrollView: Bool {
         guard let sv = scrollView else { return false }
@@ -574,7 +604,10 @@ private struct ModernConversationReader<Content: View>: View {
         markers.removeAll()
         anchor = nil
         turnIndexOf = nil
+        onRequestBottomAnchor = nil
         onStateChanged = nil
+        consecutiveBlankFrames = 0
+        blankRecoveryAttempts = 0
     }
 
     func register(turnId: String, view: UIView) {
@@ -964,10 +997,10 @@ private struct ModernConversationReader<Content: View>: View {
         scheduleReconcile(immediate: false)
     }
 
-    /** Multi-pass initial bottom placement so LazyVStack transcripts of 40+ turns reach the true live tail on Frame 0. */
+    /** Bounded multi-pass initial bottom placement so LazyVStack transcripts reach the live tail without stalling Frame 0. */
     private func convergeInitialBottom(_ sv: UIScrollView) {
         guard sv.bounds.height > 0 else { return }
-        for _ in 0..<10 {
+        for _ in 0..<4 {
             let beforeH = sv.contentSize.height
             pinToBottom(sv)
             sv.setNeedsLayout()
@@ -1248,6 +1281,7 @@ private struct ModernConversationReader<Content: View>: View {
             lastInsetBottom = sv.adjustedContentInset.bottom
             lastOffsetY = sv.contentOffset.y
             reportStateIfNeeded(in: sv)
+            if isPreCommit { recoverBlankViewportIfNeeded(in: sv) }
             return
         }
 
@@ -1393,6 +1427,69 @@ private struct ModernConversationReader<Content: View>: View {
         lastViewportHeight = sv.bounds.height
         lastOffsetY = sv.contentOffset.y
         reportStateIfNeeded(in: sv)
+        if isPreCommit { recoverBlankViewportIfNeeded(in: sv) }
+    }
+
+    /**
+     * Detects when LazyVStack's estimated height shifts or a stale restored offset leaves zero mounted turn markers
+     * intersecting the visible scroll viewport (presenting a blank white/black canvas despite `hasContent == true`),
+     * and self-heals by asking SwiftUI's ScrollViewProxy to rematerialize the tail anchor.
+     */
+    private func recoverBlankViewportIfNeeded(in sv: UIScrollView) {
+        guard turnCount > 0,
+              sv.bounds.height > 120,
+              sv.contentSize.height > 80,
+              !isInteracting,
+              !isTouchingScrollView,
+              !isTouchActive,
+              !sv.isDecelerating,
+              !isProgrammaticJump,
+              prependPassesRemaining == 0,
+              blankRecoveryAttempts < 3 else {
+            consecutiveBlankFrames = 0
+            return
+        }
+        if hasMountedVisibleMarker(in: sv) {
+            consecutiveBlankFrames = 0
+            blankRecoveryAttempts = 0
+            return
+        }
+        consecutiveBlankFrames += 1
+        if consecutiveBlankFrames < 2 {
+            needsReconcile = true
+            return
+        }
+        consecutiveBlankFrames = 0
+        blankRecoveryAttempts += 1
+        let minY = -sv.adjustedContentInset.top
+        let maxY = max(minY, sv.contentSize.height - sv.bounds.height + sv.adjustedContentInset.bottom)
+        if sv.contentOffset.y < minY - 0.5 || sv.contentOffset.y > maxY + 0.5 {
+            isAdjustingOffset = true
+            sv.contentOffset = CGPoint(x: sv.contentOffset.x, y: min(maxY, max(minY, sv.contentOffset.y)))
+            isAdjustingOffset = false
+        }
+        isAway = false
+        anchor = nil
+        pendingRestoreTop = nil
+        pendingRestoreAnchor = nil
+        didInitialPin = false
+        clearDisclosureFollowState()
+        onRequestBottomAnchor?()
+        pinToBottom(sv)
+        lastContentHeight = sv.contentSize.height
+        lastOffsetY = sv.contentOffset.y
+        reportStateIfNeeded(in: sv)
+    }
+
+    private func hasMountedVisibleMarker(in sv: UIScrollView) -> Bool {
+        let probeRect = sv.bounds.insetBy(dx: 0, dy: -80)
+        for box in markers.values {
+            guard let view = box.view, view.window != nil, view.bounds.height > 0.5 else { continue }
+            if view.convert(view.bounds, to: sv).intersects(probeRect) {
+                return true
+            }
+        }
+        return false
     }
 
     /**
@@ -1683,6 +1780,7 @@ private struct ReadingControlsOverlay: View {
     let reduceMotion: Bool
     let openIndex: () -> Void
     let toLatest: () -> Void
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         ZStack {
@@ -1690,31 +1788,51 @@ private struct ReadingControlsOverlay: View {
                 HStack(spacing: 0) {
                     if offersTurnIndex {
                         Button(action: openIndex) {
-                            Label("定位提问", systemImage: "list.bullet")
-                                .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                            Image(systemName: "list.bullet")
+                                .font(.footnote.weight(.semibold))
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
                         }
-                        Rectangle().fill(PhoneTheme.line).frame(width: 1, height: 14).accessibilityHidden(true)
+                        .accessibilityLabel("定位提问")
+                        Rectangle().fill(PhoneTheme.lineStrong).frame(width: 0.75, height: 15).accessibilityHidden(true)
                     }
                     Button(action: toLatest) {
-                        Label("回到最新", systemImage: "arrow.down")
-                            .padding(.horizontal, 12).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                        HStack(spacing: 5) {
+                            Image(systemName: "arrow.down")
+                                .font(.caption.weight(.bold))
+                                .accessibilityHidden(true)
+                            Text("回到最新")
+                                .font(.footnote.weight(.semibold))
+                        }
+                        .padding(.horizontal, 14)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                     }
+                    .accessibilityLabel("回到最新")
                 }
-                .font(.subheadline.weight(.medium)).foregroundStyle(PhoneTheme.ink2).buttonStyle(ReadingPillButtonStyle())
+                .foregroundStyle(PhoneTheme.ink)
+                .buttonStyle(ReadingPillButtonStyle())
                 .background {
-                    Capsule().fill(PhoneTheme.raised).overlay { Capsule().strokeBorder(PhoneTheme.line) }
-                        .padding(.vertical, 6).shadow(color: .black.opacity(0.08), radius: 3, y: 1)
-                        .allowsHitTesting(false)
+                    ZStack {
+                        Capsule().fill(.ultraThinMaterial)
+                        Capsule().fill(colorScheme == .dark ? Color(white: 0.16).opacity(0.92) : Color.white.opacity(0.95))
+                    }
+                    .overlay {
+                        Capsule().strokeBorder(colorScheme == .dark ? Color.white.opacity(0.16) : PhoneTheme.lineStrong, lineWidth: 0.75)
+                    }
+                    .padding(.vertical, 5)
+                    .shadow(color: .black.opacity(colorScheme == .dark ? 0.50 : 0.14), radius: 10, y: 4)
+                    .allowsHitTesting(false)
                 }
                 .background(KeyboardDismissExclusion())
                 .frame(maxWidth: .infinity)
                 .background {
                     LinearGradient(stops: [
                         .init(color: PhoneTheme.canvas.opacity(0), location: 0),
-                        .init(color: PhoneTheme.canvas, location: 0.68),
+                        .init(color: PhoneTheme.canvas.opacity(0.86), location: 0.55),
                         .init(color: PhoneTheme.canvas, location: 1),
                     ], startPoint: .top, endPoint: .bottom)
-                    .padding(.top, -12)
+                    .padding(.top, -20)
                     .allowsHitTesting(false).accessibilityHidden(true)
                 }
                 // Fades both ways: a jump back to the latest takes the pill with it rather than cutting it out.

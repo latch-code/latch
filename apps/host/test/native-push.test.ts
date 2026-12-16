@@ -78,7 +78,7 @@ function scenario(deliver?: AppleSend, persist: () => Promise<void> = async () =
   instances.push(push)
   const token = randomBytes(32).toString('hex'),
     start = randomBytes(32).toString('hex')
-  const register = (previewKey?: string, completions?: boolean, failures?: boolean) =>
+  const register = (previewKey?: string, completions?: boolean, failures?: boolean, badgeMode?: 'all' | 'urgent' | 'off') =>
     push.change(
       'phone',
       {
@@ -88,6 +88,7 @@ function scenario(deliver?: AppleSend, persist: () => Promise<void> = async () =
         ...(previewKey ? { previewKey } : {}),
         ...(completions !== undefined ? { completions } : {}),
         ...(failures !== undefined ? { failures } : {}),
+        ...(badgeMode !== undefined ? { badgeMode } : {}),
       },
       () => {},
     )
@@ -715,10 +716,12 @@ it('delivers privacy-preserving Session Ready and failure alerts when completion
   expect(s.messages[1]).toMatchObject({ kind: 'alert', token: s.token, attention: 'failed' })
   expect(applePayload(s.messages[0]!, 100)).toEqual({
     aps: {
-      alert: { title: 'Latch', body: '一个会话已完成，点按查看结果。' },
+      alert: { title: 'Latch', subtitle: '会话已完成', body: '一个会话已完成，点按查看结果。' },
       sound: 'default',
       'thread-id': `latch.${s.route}.ready`,
       'interruption-level': 'active',
+      'relevance-score': 0.65,
+      category: 'latch.session.ready',
       badge: 1,
     },
     route: s.route,
@@ -726,10 +729,12 @@ it('delivers privacy-preserving Session Ready and failure alerts when completion
   })
   expect(applePayload(s.messages[1]!, 100)).toEqual({
     aps: {
-      alert: { title: 'Latch', body: '一个会话需要你查看。' },
+      alert: { title: 'Latch', subtitle: '执行异常', body: '一个会话需要你查看。' },
       sound: 'default',
       'thread-id': `latch.${s.route}.problem`,
       'interruption-level': 'time-sensitive',
+      'relevance-score': 0.85,
+      category: 'latch.session.problem',
       badge: 1,
     },
     route: s.route,
@@ -785,15 +790,69 @@ it('supports independent completion vs failure switches, closed-vocabulary detai
 
   expect(s.messages).toHaveLength(2)
   expect(applePayload(s.messages[0]!, 100).aps).toMatchObject({
-    alert: { title: 'Latch', body: '一个会话需要重新登录才能继续。' },
+    alert: { title: 'Latch', subtitle: '需要重新登录', body: '一个会话需要重新登录才能继续。' },
     'interruption-level': 'time-sensitive',
+    'relevance-score': 0.85,
+    category: 'latch.session.problem',
     badge: 2,
   })
   expect(applePayload(s.messages[1]!, 100).aps).toMatchObject({
-    alert: { title: 'Latch', body: '一个会话需要你查看。' },
+    alert: { title: 'Latch', subtitle: '执行异常', body: '一个会话需要你查看。' },
     'interruption-level': 'time-sensitive',
+    'relevance-score': 0.85,
+    category: 'latch.session.problem',
     badge: 2,
   })
+})
+
+it('respects badgeMode (all / urgent / off) and includes verified preset agent names only for non-private settlements', async () => {
+  const s = scenario()
+  s.access.get('phone')!.private = true
+  await s.register(undefined, true, true, 'all')
+  s.pending.length = 0
+
+  s.addSettlement({
+    eventId: 'cmp:codex:r1',
+    sessionId: 'codex-session',
+    kind: 'completed',
+    private: false,
+    scope: 'view',
+    agent: 'codex',
+  })
+  s.addSettlement({
+    eventId: 'cmp:priv:r1',
+    sessionId: 'priv-codex',
+    kind: 'completed',
+    private: true,
+    scope: 'view',
+    agent: 'codex',
+  })
+  await s.push.flush()
+  await s.push.flush()
+
+  expect(s.messages).toHaveLength(2)
+  expect(applePayload(s.messages[0]!, 100).aps).toMatchObject({
+    alert: { title: 'Latch', subtitle: 'Codex · 已完成', body: '一个会话已完成，点按查看结果。' },
+    category: 'latch.session.ready',
+    'relevance-score': 0.65,
+    badge: 1,
+  })
+  expect(applePayload(s.messages[1]!, 100).aps).toMatchObject({
+    alert: { title: 'Latch', subtitle: '会话已完成', body: '一个会话已完成，点按查看结果。' },
+    badge: 2,
+  })
+
+  // Switching badgeMode to `off` sends badge: 0 even with completed & failed alerts.
+  await s.register(undefined, true, true, 'off')
+  s.addSettlement({
+    eventId: 'cmp:quiet:r2',
+    sessionId: 'quiet-session',
+    kind: 'completed',
+    private: false,
+    scope: 'view',
+  })
+  await s.push.flush()
+  expect(applePayload(s.messages[2]!, 100).aps).toMatchObject({ badge: 0 })
 })
 
 it('keeps pushing the decisions a partial list has, and ends only what that list speaks for', async () => {

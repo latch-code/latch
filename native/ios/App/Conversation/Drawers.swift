@@ -14,15 +14,30 @@ private struct DrawerCard<Content: View>: View {
 }
 
 /** As tall as its content up to a limit, then it scrolls; sizes synchronously on Frame 0 with no 0 -> limit jump. */
+/** Single-pass height-capped scroll box: measures content once instead of double-instantiating via ViewThatFits. */
 struct BoundedScroll<Content: View>: View {
     let limit: CGFloat
     @ViewBuilder var content: Content
+    @State private var measuredHeight: CGFloat?
+
     var body: some View {
-        ViewThatFits(in: .vertical) {
-            content.fixedSize(horizontal: false, vertical: true)
-            ScrollView { content }.frame(height: limit)
+        let cap = limit
+        let clamped = min(cap, max(1, measuredHeight ?? cap))
+        ScrollView {
+            content
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .onGeometryChange(for: CGFloat.self) { geo in
+                    geo.size.height
+                } action: { next in
+                    let quantized = next.rounded(.up)
+                    if measuredHeight == nil || abs((measuredHeight ?? 0) - quantized) >= 1 {
+                        measuredHeight = quantized
+                    }
+                }
         }
-        .frame(maxHeight: limit)
+        .scrollDisabled((measuredHeight ?? 0) <= cap + 1)
+        .scrollBounceBehavior(.basedOnSize)
+        .frame(height: clamped)
     }
 }
 
@@ -460,13 +475,39 @@ struct QuestionDrawer: View {
     }
 }
 
+/** Compact capsule badge for attachment counts, avoiding SwiftUI Label's oversized icon spacing. */
+struct AttachmentCountPill: View {
+    let count: Int
+    var emphasized = false
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: "paperclip")
+                .scaledFont(10, weight: .semibold, relativeTo: .caption2)
+                .accessibilityHidden(true)
+            Text("\(count) 个附件")
+                .font(.caption2.weight(.medium))
+                .monospacedDigit()
+                .lineLimit(1)
+        }
+        .foregroundStyle(emphasized ? PhoneTheme.ink2 : PhoneTheme.muted)
+        .padding(.horizontal, 7)
+        .padding(.vertical, 3)
+        .background(PhoneTheme.sunken, in: Capsule())
+        .overlay(Capsule().strokeBorder(PhoneTheme.line, lineWidth: 0.5))
+        .fixedSize()
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(count) 个附件")
+    }
+}
+
 /** The Host owns the queue; a move submits the complete order the person saw. */
 struct QueueChips: View {
     @EnvironmentObject private var model: PhoneModel
+    @Environment(\.colorScheme) private var colorScheme
     let items: [NativeJSON]
     let sessionId: String
     let canSend: Bool
-    @ScaledMetric(relativeTo: .caption) private var rowHeight: CGFloat = 48
     @State private var editing: PhoneQueueEdit?
     private var order: [String] { items.compactMap { $0["id"].string } }
     private var control: Bool { model.snapshot["catalog"]["features"]["queueControl"].bool }
@@ -474,43 +515,92 @@ struct QueueChips: View {
     private var canOrder: Bool {
         canAct && canSend && control && items.count > 1 && items.allSatisfy { $0["delivery"] == .null }
     }
+    private var activeSummary: NativeJSON { model.currentSummary != .null ? model.currentSummary : model.detail["summary"] }
+    private var running: Bool { PhoneSessionMenu.active(activeSummary) || PhoneSessionMenu.active(model.detail["summary"]) }
+    private var activeRun: String? { PhoneQueueControl.activeRunId(detail: model.detail, summary: activeSummary) }
+    private var hasAttention: Bool {
+        items.contains(where: {
+            ["steer-unknown", "uncertain"].contains($0["delivery"].string ?? "")
+                || ["parked", "dropped"].contains($0["state"].string ?? "")
+        })
+    }
     private var heading: String {
         if items.contains(where: { ["steer-unknown", "uncertain"].contains($0["delivery"].string ?? "") }) { return "发送结果待确认" }
         if items.contains(where: { $0["state"].string == "parked" }) { return "已暂停 · 请确认后发送" }
         if items.contains(where: { $0["state"].string == "dropped" }) { return "未发送 · 请检查排队内容" }
-        return "接下来 · \(items.count)"
+        return "接下来"
+    }
+    private var steerHint: String? {
+        guard running, !model.stoppingCurrent else { return nil }
+        if control, model.detail["steer"].bool, activeRun != nil { return nil }
+        return "本轮暂不能从队列引导"
     }
     private var writing: Bool { model.busy || !model.pending.isEmpty }
     private func editable(_ item: NativeJSON) -> Bool { canAct && canSend && item["state"].string != "dropped" && item["delivery"] == .null }
+    private func canSteer(_ item: NativeJSON) -> Bool {
+        let attachments = item["attachmentCount"].integer ?? 0
+        return canAct && canSend && control && running && !model.stoppingCurrent
+            && model.detail["steer"].bool && item["canSteer"].bool
+            && (attachments == 0 || model.detail["steerAttachments"].bool)
+            && item["delivery"].string == nil && activeRun != nil
+    }
     var body: some View {
         let base = order, revision = items.first?["orderRevision"].integer ?? 0
         let reorderable = canOrder && base.count == items.count
-        let rows = Array(items.enumerated())
+        let borderColor = hasAttention
+            ? PhoneTheme.amber.opacity(colorScheme == .dark ? 0.36 : 0.30)
+            : PhoneTheme.line
         VStack(alignment: .leading, spacing: 0) {
-            Text(heading).font(PhoneTheme.caption.weight(.medium)).foregroundStyle(PhoneTheme.muted)
-                .padding(.horizontal, 12).padding(.top, 8)
-            List {
-                ForEach(rows, id: \.element.id) { index, item in
-                    row(item, id: item.id, index: index, base: base, revision: revision, reorderable: reorderable)
-                        .frame(minHeight: rowHeight)
-                        .listRowInsets(EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 8))
-                        .listRowBackground(Color.clear)
-                        .moveDisabled(!reorderable || writing)
-                }.onMove { source, destination in
-                    guard reorderable else { return }
-                    var next = base
-                    next.move(fromOffsets: source, toOffset: destination)
-                    move(base: base, next: next, revision: revision)
+            HStack(spacing: 6) {
+                Image(systemName: hasAttention ? "exclamationmark.circle.fill" : "text.line.first.and.arrowtriangle.forward")
+                    .scaledFont(11, weight: .semibold, relativeTo: .caption2)
+                    .foregroundStyle(hasAttention ? PhoneTheme.amber : PhoneTheme.muted)
+                    .accessibilityHidden(true)
+                Text(heading)
+                    .font(PhoneTheme.caption.weight(.semibold))
+                    .foregroundStyle(hasAttention ? PhoneTheme.amber : PhoneTheme.ink2)
+                Text("\(items.count)")
+                    .font(.caption2.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(hasAttention ? PhoneTheme.amber : PhoneTheme.muted)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1)
+                    .background(hasAttention ? PhoneTheme.amber.opacity(0.14) : PhoneTheme.sunken, in: Capsule())
+                    .fixedSize()
+                Spacer(minLength: 4)
+                if let steerHint {
+                    Text(steerHint).font(.caption2).foregroundStyle(PhoneTheme.muted).lineLimit(1)
+                } else if items.count > 3 {
+                    Text("上下滑动查看全部")
+                        .font(.caption2)
+                        .foregroundStyle(PhoneTheme.faint)
+                        .lineLimit(1)
                 }
             }
-            // Keep the scrolled row in view when an enqueue or a reorder changes the Host revision.
-            .id(sessionId)
-            .listStyle(.plain).scrollContentBackground(.hidden)
-            .environment(\.editMode, .constant(reorderable ? .active : .inactive))
-            .environment(\.defaultMinListRowHeight, 0)
-            .frame(height: rowHeight * CGFloat(min(items.count, 3)))
+            .padding(.horizontal, 12).padding(.top, 9).padding(.bottom, 7)
+            Rectangle().fill(PhoneTheme.line).frame(height: 0.5)
+            // Plain VStack (wrapped in ScrollView only above 3 items) avoids UITableView edit-mode touch hijacking so "引导" and menu actions stay instant and reliable.
+            let rows = VStack(spacing: 0) {
+                ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                    if let id = item["id"].string {
+                        row(item, id: id, index: index, base: base, revision: revision, reorderable: reorderable)
+                        if index + 1 < items.count {
+                            Rectangle().fill(PhoneTheme.line).frame(height: 0.5).padding(.leading, 42)
+                        }
+                    }
+                }
+            }
+            if items.count > 3 {
+                ScrollView { rows }
+                    .id(sessionId)
+                    .scrollIndicators(.visible)
+                    .frame(maxHeight: 184)
+            } else {
+                rows
+            }
         }
-        .background(PhoneTheme.bubble, in: RoundedRectangle(cornerRadius: 14)).padding(.horizontal, 12)
+        .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(borderColor, lineWidth: 0.75))
+        .padding(.horizontal, 12)
         .sheet(item: $editing) { edit in
             QueueEditor(edit: edit, sessionId: sessionId, canSend: canSend)
         }
@@ -520,54 +610,120 @@ struct QueueChips: View {
 
     @ViewBuilder private func row(_ item: NativeJSON, id: String, index: Int, base: [String], revision: UInt64, reorderable: Bool) -> some View {
         let delivery = item["delivery"].string, state = item["state"].string
-        let run = model.detail["summary"]["runId"].string
-        let running = PhoneSessionMenu.active(model.detail["summary"])
         let caption = item["text"].string ?? ""
         let preview = String(caption.prefix(240))
         let attachments = item["attachmentCount"].integer ?? 0
-        HStack(spacing: 8) {
-            VStack(alignment: .leading, spacing: 2) {
+        let steerable = canSteer(item)
+        let warningText: String? = if let reason = item["reason"].string, !reason.isEmpty {
+            PhoneConversation.visible(reason)
+        } else if state == "parked" {
+            "已暂停"
+        } else if state == "dropped" {
+            "未发送"
+        } else {
+            nil
+        }
+        HStack(alignment: .center, spacing: 10) {
+            Text("\(index + 1)")
+                .font(.caption2.weight(.semibold).monospacedDigit())
+                .foregroundStyle(PhoneTheme.muted)
+                .frame(width: 22, height: 22)
+                .background(PhoneTheme.sunken, in: Circle())
+                .overlay(Circle().strokeBorder(PhoneTheme.line, lineWidth: 0.5))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
                 if !caption.isEmpty || item["textClipped"].bool {
-                    Text(PhoneConversation.visible(preview) + (preview != caption ? "…" : ""))
-                        .font(PhoneTheme.caption).foregroundStyle(PhoneTheme.ink2).lineLimit(attachments > 0 ? 1 : 2)
+                    Text(PhoneConversation.visible(preview) + (preview != caption || item["textClipped"].bool ? "…" : ""))
+                        .font(PhoneTheme.caption)
+                        .foregroundStyle(PhoneTheme.ink)
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .lineLimit(attachments > 0 || warningText != nil ? 1 : 2)
                 }
-                if attachments > 0 {
-                    Label("\(attachments) 个附件", systemImage: "paperclip")
-                        .font(PhoneTheme.caption).foregroundStyle(caption.isEmpty ? PhoneTheme.ink2 : PhoneTheme.muted)
-                }
-                if let reason = item["reason"].string {
-                    Text(PhoneConversation.visible(reason)).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber).lineLimit(1)
-                } else if state == "parked" || state == "dropped" {
-                    Text(state == "parked" ? "已暂停" : "未发送").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber)
+                if attachments > 0 || warningText != nil {
+                    HStack(spacing: 6) {
+                        if attachments > 0 {
+                            AttachmentCountPill(count: Int(attachments), emphasized: caption.isEmpty)
+                        }
+                        if let warningText {
+                            Text(warningText)
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(PhoneTheme.amber)
+                                .lineLimit(1)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(PhoneTheme.amber.opacity(colorScheme == .dark ? 0.16 : 0.12), in: Capsule())
+                        }
+                    }
                 }
             }
-            Spacer(minLength: 0)
-            if canAct, item["id"].string != nil {
-                if canSend, control, running, !model.stoppingCurrent, model.detail["steer"].bool, item["canSteer"].bool,
-                   attachments == 0 || model.detail["steerAttachments"].bool, delivery == nil, let run {
-                    Button {
-                        submit { try PhoneQueueControl.steer(session: sessionId, item: id, run: run, contentRevision: item["contentRevision"].integer ?? 0) }
-                    } label: { Text("引导").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle()) }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, 6)
+            if canAct {
+                HStack(spacing: 2) {
+                    if steerable, let run = activeRun {
+                        Button {
+                            submit { try PhoneQueueControl.steer(session: sessionId, item: id, run: run, contentRevision: item["contentRevision"].integer ?? 0) }
+                        } label: {
+                            Text("引导")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(PhoneTheme.ink)
+                                .padding(.horizontal, 12)
+                                .frame(height: 30)
+                                .background(PhoneTheme.canvas, in: Capsule())
+                                .overlay(Capsule().strokeBorder(PhoneTheme.lineStrong, lineWidth: 0.75))
+                                .frame(minHeight: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(writing)
+                        .accessibilityLabel("引导")
                         .accessibilityHint("追加到正在运行的这一轮")
-                } else if canSend, !running, id == base.first, state == "parked", delivery == nil || delivery == "uncertain" {
-                    Button { change(.post, id: id, suffix: "/send") } label: {
-                        Text("发送").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                        .accessibilityIdentifier("queue.steer.\(id)")
+                    } else if canSend, !running, id == base.first, state == "parked", delivery == nil || delivery == "uncertain" {
+                        Button { change(.post, id: id, suffix: "/send") } label: {
+                            Text("发送")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(PhoneTheme.ink)
+                                .padding(.horizontal, 12)
+                                .frame(height: 30)
+                                .background(PhoneTheme.canvas, in: Capsule())
+                                .overlay(Capsule().strokeBorder(PhoneTheme.lineStrong, lineWidth: 0.75))
+                                .frame(minHeight: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(writing)
                     }
+                    Menu {
+                        if steerable, let run = activeRun {
+                            Button("引导本轮", systemImage: "arrow.up") {
+                                submit { try PhoneQueueControl.steer(session: sessionId, item: id, run: run, contentRevision: item["contentRevision"].integer ?? 0) }
+                            }
+                        }
+                        if reorderable {
+                            if index > 0 { Button("上移", systemImage: "arrow.up") { shift(index, by: -1, base: base, revision: revision) } }
+                            if index + 1 < base.count { Button("下移", systemImage: "arrow.down") { shift(index, by: 1, base: base, revision: revision) } }
+                        }
+                        if editable(item) {
+                            Button("编辑", systemImage: "pencil") { editing = PhoneQueueEdit(session: sessionId, item: item) }
+                        }
+                        Button("移除", systemImage: "trash", role: .destructive) { change(.delete, id: id) }
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .font(.subheadline)
+                            .foregroundStyle(PhoneTheme.ink2)
+                            .frame(width: 34, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(writing)
+                    .accessibilityLabel("排队消息操作")
                 }
-                Menu {
-                    if reorderable {
-                        if index > 0 { Button("上移", systemImage: "arrow.up") { shift(index, by: -1, base: base, revision: revision) } }
-                        if index + 1 < base.count { Button("下移", systemImage: "arrow.down") { shift(index, by: 1, base: base, revision: revision) } }
-                    }
-                    if editable(item) {
-                        Button("编辑", systemImage: "pencil") { editing = PhoneQueueEdit(session: sessionId, item: item) }
-                    }
-                    Button("移除", systemImage: "trash", role: .destructive) { change(.delete, id: id) }
-                } label: {
-                    Image(systemName: "ellipsis").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
-                }.accessibilityLabel("排队消息操作")
             }
-        }.buttonStyle(.borderless).font(PhoneTheme.caption.weight(.medium)).tint(PhoneTheme.ink).disabled(writing)
+        }
+        .padding(.leading, 12).padding(.trailing, 4)
+        .frame(minHeight: 48)
     }
 
     private func shift(_ index: Int, by offset: Int, base: [String], revision: UInt64) {
@@ -646,6 +802,7 @@ private struct QueueEditor: View {
             }
         }
         .presentationDetents([.medium, .large])
+        .presentationBackground(PhoneTheme.canvas)
         .task { await load() }
     }
 
@@ -677,11 +834,13 @@ struct AbandonSessionWrite: View {
     var body: some View {
         if let receipt = pending.teamRound, PhoneSessions.mayReadBody(snapshot: model.snapshot, sessionId: receipt.session) {
             Button("查看带队会话") { Task { await model.openSession(receipt.session) } }
-                .font(PhoneTheme.caption).disabled(model.busy || !model.transportReady)
+                .buttonStyle(PendingWritePillButtonStyle(emphasis: .secondary))
+                .disabled(model.busy || !model.transportReady)
         }
         let abandon = pending.teamRound == nil ? "放弃重试" : "结束等待"
         Button(abandon) { confirming = true }
-            .font(PhoneTheme.caption).disabled(model.busy || !model.hasContentWindow)
+            .buttonStyle(PendingWritePillButtonStyle(emphasis: .secondary))
+            .disabled(model.busy || !model.hasContentWindow)
             .confirmationDialog(pending.teamRound == nil ? "放弃重试这次队列操作？" : "结束等待这次派活？", isPresented: $confirming) {
                 Button(abandon, role: .destructive) { Task { await model.abandonSessionWrite(pending) } }
                 Button("取消", role: .cancel) {}

@@ -42,6 +42,9 @@ struct TurnView: View, Equatable {
     var actions = PhoneTurnActions.none
     /** Keeps TurnActionBar space reserved while revalidating cached detail without allowing premature taps. */
     var actionsDisabled = false
+    var retryBlocked = false
+    var canHandOffBase = false
+    var canCopyTranscript = false
     var index = 0
     /** A settled reply's words may be quoted into the draft (`ReplyCitation`). */
     var canCite = false
@@ -56,7 +59,7 @@ struct TurnView: View, Equatable {
     nonisolated static func == (a: TurnView, b: TurnView) -> Bool {
         a.session == b.session && a.turn == b.turn && a.latest == b.latest && a.status == b.status && a.running == b.running && a.frozen == b.frozen && a.delivery == b.delivery
             && a.switched == b.switched && a.mark == b.mark && a.engine == b.engine && a.fileScope == b.fileScope
-            && a.endSaid == b.endSaid && a.actions == b.actions && a.actionsDisabled == b.actionsDisabled && a.helper == b.helper && a.teamCard == b.teamCard
+            && a.endSaid == b.endSaid && a.actions == b.actions && a.actionsDisabled == b.actionsDisabled && a.retryBlocked == b.retryBlocked && a.canHandOffBase == b.canHandOffBase && a.canCopyTranscript == b.canCopyTranscript && a.helper == b.helper && a.teamCard == b.teamCard
             && a.plan == b.plan && a.canCite == b.canCite && a.reseedNote == b.reseedNote && a.reseedBlocked == b.reseedBlocked
     }
     private var outcome: String { PhoneConversation.outcome(turn, latestStatus: status) }
@@ -129,7 +132,6 @@ struct TurnView: View, Equatable {
                                         WorkRow(session: session, item: item, frozen: frozen, person: helper != nil, open: open, scope: fileScope)
                                     }
                                 }
-                                ClippedWorkButtons(session: session, items: items)
                             }
                         }
                     case let .prose(message):
@@ -225,7 +227,8 @@ struct TurnView: View, Equatable {
         default: EmptyView()
         }
         if !actions.isEmpty && (latest || tapped) {
-            TurnActionBar(actions: actions, index: index, turn: turn, showsCopy: copyInActionBar)
+            TurnActionBar(actions: actions, index: index, turn: turn, showsCopy: copyInActionBar,
+                          retryBlocked: retryBlocked, canHandOffBase: canHandOffBase, canCopyTranscript: canCopyTranscript)
                 .disabled(actionsDisabled)
                 .opacity(actionsDisabled ? 0.5 : 1)
                 .padding(.leading, -8)
@@ -269,6 +272,8 @@ struct UserBubble: View {
     var open: ((String, String?) -> Void)? = nil
     /** A text rebuild's first message: the rebuilt conversation shown only when asked for. */
     @State private var unfolded = false
+    /** Long pasted prompts collapse to a readable preview by default and render in chunks when expanded. */
+    @State private var expandedLongText = false
     var body: some View {
         #if LATCH_SCREENS
         let _ = RenderProbe.note("bubble")
@@ -281,6 +286,7 @@ struct UserBubble: View {
                     .frame(maxWidth: .infinity, alignment: .trailing)
             }
             let text = fold?.rest ?? message["text"].string ?? ""
+            let longPreview = fold == nil ? PhoneConversation.longUserPreview(text) : nil
             if !text.isEmpty || fold != nil || !chips.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     if let fold {
@@ -295,26 +301,66 @@ struct UserBubble: View {
                             }.font(.subheadline).foregroundStyle(PhoneTheme.ink2)
                                 .frame(minHeight: 44).contentShape(Rectangle())
                         }.buttonStyle(PhonePressStyle()).accessibilityValue(unfolded ? "已展开" : "已折叠")
-                        if unfolded { ConversationText(text: PhoneConversation.visible(fold.context), monospaced: true, size: 14) }
+                        if unfolded {
+                            VStack(alignment: .leading, spacing: 0) {
+                                ForEach(Array(PhoneConversation.plainTextChunks(PhoneConversation.visible(fold.context)).enumerated()), id: \.offset) { part in
+                                    ConversationText(text: part.element, monospaced: true, size: 14)
+                                }
+                            }
+                        }
                     }
                     if !text.isEmpty || fold != nil {
-                        ForEach(Array(PhoneInputReferences.messageParts(text).enumerated()), id: \.offset) { entry in
-                            switch entry.element {
-                            case .text(let words):
-                                ConversationText(text: words)
-                            case .reply(let quote):
-                                VStack(alignment: .leading, spacing: 4) {
-                                    ConversationText(text: PhoneConversation.visible(quote.text))
-                                    if quote.session == window.session {
-                                        Button { original = quote } label: {
-                                            Label("查看引用原文", systemImage: "quote.bubble").font(.subheadline)
-                                                .foregroundStyle(PhoneTheme.ink2).frame(minHeight: 44).contentShape(Rectangle())
-                                        }.buttonStyle(.plain)
+                        if let longPreview, !expandedLongText {
+                            ConversationText(text: longPreview.preview)
+                        } else {
+                            ForEach(Array(PhoneInputReferences.messageParts(text).enumerated()), id: \.offset) { entry in
+                                switch entry.element {
+                                case .text(let words):
+                                    let chunks = PhoneConversation.plainTextChunks(words)
+                                    if chunks.count == 1 {
+                                        ConversationText(text: chunks[0])
+                                    } else {
+                                        VStack(alignment: .leading, spacing: 0) {
+                                            ForEach(Array(chunks.enumerated()), id: \.offset) { part in
+                                                ConversationText(text: part.element)
+                                            }
+                                        }
                                     }
+                                case .reply(let quote):
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        ForEach(Array(PhoneConversation.plainTextChunks(PhoneConversation.visible(quote.text)).enumerated()), id: \.offset) { part in
+                                            ConversationText(text: part.element)
+                                        }
+                                        if quote.session == window.session {
+                                            Button { original = quote } label: {
+                                                Label("查看引用原文", systemImage: "quote.bubble").font(.subheadline)
+                                                    .foregroundStyle(PhoneTheme.ink2).frame(minHeight: 44).contentShape(Rectangle())
+                                            }.buttonStyle(.plain)
+                                        }
+                                    }
+                                    .padding(.leading, 10)
+                                    .overlay(alignment: .leading) { Rectangle().fill(PhoneTheme.lineStrong).frame(width: 2) }
                                 }
-                                .padding(.leading, 10)
-                                .overlay(alignment: .leading) { Rectangle().fill(PhoneTheme.lineStrong).frame(width: 2) }
                             }
+                        }
+                        if let longPreview {
+                            Button {
+                                scrollStabilizer?.noteDisclosure(expanding: !expandedLongText)
+                                withAnimation(PhoneMotion.moving(.panel, reduce: reduceMotion)) { expandedLongText.toggle() }
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Text(expandedLongText ? "收起长消息" : "展开全文（共 \(longPreview.totalChars) 字）")
+                                        .font(PhoneTheme.caption.weight(.medium))
+                                    Image(systemName: expandedLongText ? "chevron.up" : "chevron.down")
+                                        .scaledFont(10, weight: .semibold)
+                                }
+                                .foregroundStyle(PhoneTheme.ink2)
+                                .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityValue(expandedLongText ? "已展开" : "已折叠")
+                            .accessibilityIdentifier("user-bubble-expand")
                         }
                     }
                     if !chips.isEmpty {
@@ -328,7 +374,7 @@ struct UserBubble: View {
             let line = [time, delivery].compactMap { $0 }.joined(separator: " · ")
             if !line.isEmpty { Text(line).font(.caption).foregroundStyle(PhoneTheme.faint) }
         }.frame(maxWidth: .infinity, alignment: .trailing)
-        .sheet(item: $original) { OriginalReplyPassage(quote: $0) }
+        .sheet(item: $original) { OriginalReplyPassage(quote: $0).presentationBackground(PhoneTheme.canvas) }
         .onChange(of: window.selection) { _, _ in original = nil }
     }
 }
@@ -505,7 +551,7 @@ private struct WorkRow: View {
             case let .tool(message):
                 if case .object = message["subagent"] { SubagentRowView(message: message) }
                 else if PhoneConversation.toolKind(message) == "execute", PhoneConversation.blocked(message) == nil {
-                    CommandRowView(message: message, frozen: frozen, open: open, scope: scope, selection: toolSelection(message), inRun: inRun)
+                    CommandRowView(session: session, message: message, frozen: frozen, open: open, scope: scope, selection: toolSelection(message), inRun: inRun)
                 } else { tool(message) }
             }
         }
@@ -555,7 +601,7 @@ private struct WorkRow: View {
             ? PhonePatchText.parse(output, paths: places) : nil
         row(icon: icon(message), words: verb + object, detail: patch == nil ? detail : nil, stat: blocked == nil ? PhoneConversation.diffStat(message["tool"]) : nil, tail: tail,
             running: state == "running" && !frozen, diff: blocked == nil ? diffs : [], open: blocked == nil && diffs.count == 1 ? diffs.first?["path"].string : nil,
-            places: patch == nil ? places : [], patch: patch, expandable: patch != nil || !(detail ?? "").isEmpty || !places.isEmpty || message["tool"]["plan"].string != nil, message: message)
+            places: patch == nil ? places : [], patch: patch, expandable: patch != nil || !(detail ?? "").isEmpty || !places.isEmpty || message["tool"]["plan"].string != nil || PhoneFullText(session: session, message: message) != nil, message: message)
         if !message["attachments"].array.isEmpty {
             ReplyAttachments(message: message, open: open).padding(.leading, Self.indent).padding(.bottom, 6)
         }
@@ -656,6 +702,10 @@ private struct WorkRow: View {
                     .background { if !thought { RoundedRectangle(cornerRadius: 10).fill(PhoneTheme.sunken) } }
                     .padding(.leading, Self.indent)
             }
+        }
+        if let message, message["clipped"] != .null {
+            ClippedMessageButton(session: session, message: message)
+                .padding(.leading, Self.indent)
         }
     }
     private func toolSelection(_ message: NativeJSON?) -> CodeSideTextSelection? {
@@ -909,6 +959,10 @@ private struct ThinkingRowView: View {
                 }
                 .padding(.leading, WorkRow.indent)
                 .padding(.bottom, 8)
+                if message["clipped"] != .null {
+                    ClippedMessageButton(session: session, message: message)
+                        .padding(.leading, WorkRow.indent)
+                }
             }
         }
     }
@@ -1049,6 +1103,7 @@ private struct CommandRowView: View {
     @Environment(\.workDisclosure) private var disclosure
     @Environment(\.scrollStabilizer) private var scrollStabilizer
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let session: String
     let message: NativeJSON
     let frozen: Bool
     let open: (String, String?) -> Void
@@ -1217,6 +1272,10 @@ private struct CommandRowView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 10))
                 .padding(.leading, WorkRow.indent)
                 .padding(.bottom, 8)
+                if message["clipped"] != .null {
+                    ClippedMessageButton(session: session, message: message)
+                        .padding(.leading, WorkRow.indent)
+                }
             }
 
             if !message["attachments"].array.isEmpty {

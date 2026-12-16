@@ -54,6 +54,8 @@ struct PromptComposer: View {
     @State private var settled: String?
     @AppStorage(PhoneFaceID.key) private var faceID = false
     @AppStorage(PhoneFollowUpDefault.key) private var followUpDefault = PhoneFollowUpDefault.steer
+    /** Per-draft override while running so the user can switch between 引导本轮 and 排到下一轮 in one tap without changing global settings. */
+    @State private var followUpOverride: PhoneFollowUpDefault?
     /** The picker opened from the input menu. */
     @State private var choosingReference = false
     @State private var attachSource: AttachSource?
@@ -181,7 +183,7 @@ struct PromptComposer: View {
             attached: !tray.isEmpty || pasteID != nil,
             queueAttachments: model.canQueueAttachments,
             nextTurnOnly: model.stoppingCurrent || nextModel != nil || draft.hasConversationRef,
-            preferred: followUpDefault
+            preferred: followUpOverride ?? followUpDefault
         )
         let followUp = choices.primary
         let isRunning = running
@@ -259,7 +261,7 @@ struct PromptComposer: View {
     }
     private var canDictate: Bool {
         (gate == nil && model.canRun || editsOffline) && !drawerOpen && model.hasContentWindow
-            && !sending && !slash.composing && !choosingReference && slashControl == nil && slashStart == nil && attachSource == nil
+            && !sending && !choosingReference && slashControl == nil && slashStart == nil && attachSource == nil
     }
     private var resolvedSpecialists: (items: [PhoneAutoTeam.Specialist], ids: [String]) {
         let summary = model.detail["summary"]
@@ -326,7 +328,7 @@ struct PromptComposer: View {
             }
             slash.changed(value)
         }
-        .onChange(of: model.privateSnapshot.epoch) { _, _ in sendID = nil; pasteID = nil; autoTeamAgents = []; choosingReference = false; draftMemo.clear(); controlsMemo.clear(); specialistsMemo.clear(); slash.clear(); slashControl = nil; slashStart = nil; dictation.cancel() }
+        .onChange(of: model.privateSnapshot.epoch) { _, _ in sendID = nil; pasteID = nil; autoTeamAgents = []; followUpOverride = nil; choosingReference = false; draftMemo.clear(); controlsMemo.clear(); specialistsMemo.clear(); slash.clear(); slashControl = nil; slashStart = nil; dictation.cancel() }
         .onChange(of: model.contentGeneration) { _, _ in dictation.cancel() }
         .onChange(of: mentionContext) { _, _ in mentionState.clearSearch() }
         .onChange(of: autoTeamSpecialistIDs) { _, ids in
@@ -340,12 +342,15 @@ struct PromptComposer: View {
         .sheet(item: $slashStart) { NewSessionSheet(fork: $0.fork, initialChoice: $0.choice, initialPrompt: $0.prompt).presentationCornerRadius(28) }
         // An iPad keeps this composer while the session beside the list changes.
         .onChange(of: draftId) { _, _ in
-            sendID = nil; pasteID = nil; choosingReference = false; nextModel = nil; autoTeamAgents = []
+            sendID = nil; pasteID = nil; choosingReference = false; nextModel = nil; autoTeamAgents = []; followUpOverride = nil
             draftMemo.clear(); controlsMemo.clear(); specialistsMemo.clear(); slash.clear(); slashControl = nil; slashStart = nil; dictation.cancel()
         }
-        .onChange(of: model.selectedHost?.id) { _, _ in nextModel = nil; dictation.cancel() }
+        .onChange(of: model.selectedHost?.id) { _, _ in nextModel = nil; followUpOverride = nil; dictation.cancel() }
         // A turn that starts takes back 清空上下文, as the web's composer does.
-        .onChange(of: running) { _, now in if now, let id = draftId { model.clearing.remove(id) } }
+        .onChange(of: running) { _, now in
+            if now, let id = draftId { model.clearing.remove(id) }
+            if !now { followUpOverride = nil }
+        }
         .modifier(AttachSupport(key: attachKey, selection: attachKey.flatMap { model.attachSelection($0) }, harness: harness, source: $attachSource))
     }
     private var primaryComposer: some View {
@@ -393,6 +398,10 @@ struct PromptComposer: View {
                     Spacer(minLength: 8)
                     stopButton(quiet: drawerOpen, named: true)
                 }.padding(.horizontal, 16)
+            }
+            if running && !dictation.isActive && gate == nil && !drawerOpen && !frame.showsStop
+                && frame.memberRound == nil && frame.draft.slashAction == nil && frame.followUp != .none {
+                followUpModeBar(frame)
             }
             if let gate, !editsOffline { gateLine(gate) }
             else if let agent = addressing {
@@ -453,7 +462,7 @@ struct PromptComposer: View {
     }
     private func field(_ frame: RenderFrame) -> some View {
         DictationInputSurface(dictation: dictation, focused: $focused) {
-            inputMenu(frame).disabled(!model.transportReady)
+            inputMenu(frame).disabled(!model.connected || model.offline)
         } editor: {
             editor(frame)
         } microphone: {
@@ -461,7 +470,7 @@ struct PromptComposer: View {
                 let host = model.generation, reading = model.contentGeneration, opening = model.privateSnapshot.epoch, target = draftId
                 DictationControl(state: dictation, draft: draftText, selection: { focused ? slash.selection : nil },
                     selectionRequest: $slash.selectionRequest, enabled: canDictate) {
-                    canDictate && model.generation == host && model.contentGeneration == reading
+                    canDictate && !slash.composing && model.generation == host && model.contentGeneration == reading
                         && model.privateSnapshot.accepts(opening) && model.sessionId == target
                 }
             }
@@ -474,7 +483,7 @@ struct PromptComposer: View {
                 slashSpaceBox.latest = next
                 let popupRelevant = (next < 44) != (slashSpace < 44)
                     || (focused && (frame.draft.display.hasPrefix("/") || frame.draft.hasAt || addressing != nil))
-                if popupRelevant, abs(next - slashSpace) >= 2 { slashSpace = next }
+                if popupRelevant, abs(next - slashSpace) >= 12 { slashSpace = next }
             }
         })
     }
@@ -569,8 +578,9 @@ struct PromptComposer: View {
             return .send(sending: sending)
         }()
         let stopContext = stop ? model.currentStopContext : nil
+        // Keep stop visually steady during brief sub-second Relay transport recovery while still gating actual requests on transportReady.
         let enabled = stop
-            ? stopContext != nil && !sending && !model.stoppingCurrent && model.transportReady
+            ? stopContext != nil && !sending && !model.stoppingCurrent && model.connected && !model.offline
             : frame.canSend
         let ink: Color = switch face {
         case let .stop(quiet, _): quiet ? PhoneTheme.ink2 : PhoneTheme.canvas
@@ -623,11 +633,11 @@ struct PromptComposer: View {
                             Image(systemName: "stop.fill")
                                 .font(.subheadline.weight(.medium))
                                 .foregroundStyle(ink)
-                                .contentTransition(reduceMotion ? .opacity : .symbolEffect(.replace))
                                 .dynamicTypeSize(...DynamicTypeSize.accessibility2)
                         }
                     }
                     .frame(width: round, height: round)
+                    .transaction { $0.animation = nil }
                 case let .send(isSending):
                     ZStack {
                         if isSending {
@@ -636,11 +646,11 @@ struct PromptComposer: View {
                             Image(systemName: "arrow.up")
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(ink)
-                                .contentTransition(reduceMotion ? .opacity : .symbolEffect(.replace))
                                 .dynamicTypeSize(...DynamicTypeSize.accessibility2)
                         }
                     }
                     .frame(width: round, height: round)
+                    .transaction { $0.animation = nil }
                 }
             }
             .background(fill, in: capsule)
@@ -750,7 +760,7 @@ struct PromptComposer: View {
             guard sendID == submission, model.generation == host, model.contentGeneration == reading, model.sessionId == target else { return }
             let failures = model.writeFailures
             var ids: [String] = []
-            if let key, !model.tray(key).isEmpty {
+            if let key, !model.tray(key).isEmpty || model.attachPreparingCount(key) > 0 {
                 lockedTray = key
                 let ready = await model.attachmentsToSend(key, target: target, owner: submission)
                 guard sendID == submission, model.generation == host, model.contentGeneration == reading, model.privateSnapshot.accepts(window),
@@ -762,7 +772,7 @@ struct PromptComposer: View {
                                         autoTeamEdits: autoTeamEdits)
             if !sent, model.writeFailures != failures { model.feel(.error) }
             if sent, sendID == submission {
-                mentionState.clear(); if let id = draftId { model.clearHeldMentions(for: id) }; autoTeamAgents = []
+                mentionState.clear(); if let id = draftId { model.clearHeldMentions(for: id) }; autoTeamAgents = []; followUpOverride = nil
             }
         }
     }
@@ -863,17 +873,65 @@ struct PromptComposer: View {
                             }
                         }
                     } label: {
-                        chip { HStack(spacing: 6) { EngineTile(mark: model.engineMark(model.runningEngine(summary)), size: chipMark); Text(current ?? "模型"); Image(systemName: "chevron.down").scaledFont(9, weight: .semibold, relativeTo: .caption2) } }
+                        chip { HStack(spacing: 6) { EngineTile(mark: model.engineMark(model.runningEngine(summary)), size: chipMark); Text(current ?? "模型").lineLimit(1).truncationMode(.tail).frame(maxWidth: 168, alignment: .leading); Image(systemName: "chevron.down").scaledFont(9, weight: .semibold, relativeTo: .caption2) } }
                     }
-                    .buttonStyle(PhonePressStyle())
+                    .buttonStyle(.plain)
                 }
             }.padding(.horizontal, 12)
         }
     }
+    @ViewBuilder private func followUpModeBar(_ frame: RenderFrame) -> some View {
+        HStack(spacing: 6) {
+            if frame.alternate != nil {
+                let steerActive = frame.followUp == .steer
+                followUpModePill(title: "引导本轮", symbol: "arrow.up", active: steerActive) {
+                    followUpOverride = .steer
+                }
+                .accessibilityIdentifier("composer.followup.steer")
+                followUpModePill(title: "排到下一轮", symbol: "text.badge.plus", active: !steerActive) {
+                    followUpOverride = .queue
+                }
+                .accessibilityIdentifier("composer.followup.queue")
+                Spacer(minLength: 4)
+            } else if frame.followUp == .queue {
+                Label("本轮暂不支持中途引导 · 发送后排到下一轮", systemImage: "text.badge.plus")
+                    .font(.caption).foregroundStyle(PhoneTheme.muted).lineLimit(1)
+                Spacer(minLength: 0)
+            } else if frame.followUp == .steer {
+                Label("将直接引导当前运行中的这一轮", systemImage: "arrow.up")
+                    .font(.caption).foregroundStyle(PhoneTheme.muted).lineLimit(1)
+                Spacer(minLength: 0)
+            }
+        }
+        .padding(.horizontal, 16)
+        .transaction { $0.animation = nil }
+    }
+
+    private func followUpModePill(title: String, symbol: String, active: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Image(systemName: symbol).scaledFont(10.5, weight: .semibold, relativeTo: .caption2)
+                Text(title).font(.caption.weight(active ? .semibold : .medium))
+            }
+            .foregroundStyle(active ? PhoneTheme.canvas : PhoneTheme.ink2)
+            .padding(.horizontal, 10)
+            .frame(height: 28)
+            .background(active ? PhoneTheme.ink : PhoneTheme.raised, in: Capsule())
+            .overlay(Capsule().strokeBorder(active ? Color.clear : PhoneTheme.line))
+            .fixedSize(horizontal: true, vertical: false)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(active ? [.isSelected] : [])
+    }
+
     private func chip<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
-        content().font(.subheadline).foregroundStyle(PhoneTheme.ink2).lineLimit(1).padding(.horizontal, 12).frame(minHeight: 32)
+        content().font(.subheadline).foregroundStyle(PhoneTheme.ink2).lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .padding(.horizontal, 12).frame(height: 32)
             .background(PhoneTheme.raised, in: Capsule()).overlay(Capsule().strokeBorder(PhoneTheme.line))
             .frame(minHeight: 44).contentShape(Rectangle())
+            .transaction { $0.animation = nil }
     }
 }
 
@@ -946,21 +1004,13 @@ extension PromptComposer {
         let showsAbandonWrite = PhoneTeamControl(pending) != nil
             || ((pending.teamRound != nil || PhoneQueueControl(pending) != nil) && draftId != nil && PhonePending.kind(pending) == .session(id: draftId!))
         let showsAbandonPrompt = PhonePending.prompt(pending) != nil && draftId != nil && PhonePending.kind(pending) == .session(id: draftId!)
-        return ViewThatFits(in: .horizontal) {
-            HStack(spacing: 8) {
-                Label(PhonePending.words(pending), systemImage: "clock").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber)
-                Spacer(minLength: 8)
-                pendingWriteActions(pending, canRetry: canRetry, showsAbandonWrite: showsAbandonWrite, showsAbandonPrompt: showsAbandonPrompt)
-            }
-            VStack(alignment: .leading, spacing: 4) {
-                Label(PhonePending.words(pending), systemImage: "clock").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber)
-                HStack(spacing: 8) {
-                    pendingWriteActions(pending, canRetry: canRetry, showsAbandonWrite: showsAbandonWrite, showsAbandonPrompt: showsAbandonPrompt)
-                    Spacer(minLength: 0)
-                }
-            }
+        return PendingWriteCard(
+            title: PhonePending.words(pending),
+            detail: canRetry ? "未收到电脑回执，重试沿用同一请求" : nil
+        ) {
+            pendingWriteActions(pending, canRetry: canRetry, showsAbandonWrite: showsAbandonWrite, showsAbandonPrompt: showsAbandonPrompt)
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, 12)
     }
 
     @ViewBuilder fileprivate func pendingWriteActions(
@@ -972,14 +1022,14 @@ extension PromptComposer {
         // A new topic's start is retried on its own page or the list, never into this conversation.
         if canRetry {
             Button("重试这次提交") { Task { if PhoneHistory.isImport(pending) { await model.retryPending(pending) } else { await model.submit(pending) } } }
-                .buttonStyle(PhoneActionStyle(.quiet)).disabled(model.busy || !model.transportReady)
+                .buttonStyle(PendingWritePillButtonStyle(emphasis: .primary)).disabled(model.busy || !model.transportReady)
         }
         if showsAbandonWrite {
             AbandonSessionWrite(pending: pending)
         }
         if showsAbandonPrompt {
             Button("放弃这次提交") { Task { await abandon(pending) } }
-                .buttonStyle(PhoneActionStyle(.quiet)).disabled(model.busy)
+                .buttonStyle(PendingWritePillButtonStyle(emphasis: .secondary)).disabled(model.busy)
             InfoHint(text: PromptComposer.abandonHint)
         }
     }

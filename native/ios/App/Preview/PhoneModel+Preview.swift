@@ -5,11 +5,21 @@ struct PhonePreviewProgress: Equatable { let completed: Int; let total: Int }
 
 extension PhoneModel {
     func cancelPreview() { previewJob = nil; previewing = false; previewProgress = nil }
-    func previewFailed(_ failure: Error) {
+    func previewFailed(_ failure: Error, retry: (@MainActor () async -> Void)? = nil) {
         guard !Task.isCancelled, !(failure is CancellationError) else { return }
-        if [.expired, .forbidden, .contextChanged].contains(failure as? NativeFailure) { report(failure) }
-        else if Self.outOfReach(failure) { notify("暂时无法从 Mac 读取此文件，请稍后重试。") }
-        else { notify("此文件暂不能在手机预览（支持文本、代码、Markdown、PDF、HTML 与图片）。") }
+        if let specific = failure as? PhonePreviewFailure {
+            notify(specific.userMessage, retry: specific.retryable ? retry : nil)
+        } else if [.expired, .forbidden, .contextChanged].contains(failure as? NativeFailure) {
+            report(failure)
+        } else if Self.outOfReach(failure) {
+            notify("暂时无法从 Mac 读取此文件。", retry: retry)
+        } else if (failure as? NativeFailure) == .busy {
+            notify("请求较忙，请稍后再试。", retry: retry)
+        } else if (failure as? NativeFailure) == .changedElsewhere {
+            notify("文件内容已变化，请重新打开。", retry: retry)
+        } else {
+            notify("暂时无法预览这个文件。", retry: retry)
+        }
     }
     /** A file of the open session, or of `session` (a run's, from a result card or 资料库) under that session's file rules. */
     func preview(reference: String, root: String?, session: String? = nil, access: NativeFileAccess? = nil) async throws -> PreviewItem {

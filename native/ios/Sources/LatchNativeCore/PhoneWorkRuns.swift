@@ -186,13 +186,21 @@ public enum PhoneWorkRuns {
         return PhoneConversation.unrun(message) == nil
     }
 
+    private static let compoundCommandRegex = try! NSRegularExpression(pattern: #"[|;&<>`\n]|\$\("#)
+    private static let cuaDriverRegex = try! NSRegularExpression(pattern: #"(^|[\s;&|()`'"/])cua-driver(\s|$|['";&|)])"#)
+    private static let cuaDoMcpRegex = try! NSRegularExpression(pattern: #"(^|[\s;&|()`'"/])cua\s+(?:do|mcp)(\s|$)"#)
+
+    private static func matches(_ regex: NSRegularExpression, in text: String) -> Bool {
+        regex.firstMatch(in: text, range: NSRange(location: 0, length: (text as NSString).length)) != nil
+    }
+
     /** What the Harness says a plain command does (Codex); a compound line stays the command it is. */
     private static func shownActions(_ message: NativeJSON) -> [NativeJSON]? {
         let tool = message["tool"], actions = tool["actions"].array
         guard !actions.isEmpty, tool["kind"].string == nil || tool["kind"].string == "execute",
               !["awaiting-approval", "queued"].contains(message["state"].string ?? ""),
               let line = command(tool["input"], singleLine: true),
-              line.range(of: "[|;&<>`\\n]|\\$\\(", options: .regularExpression) == nil else { return nil }
+              !matches(compoundCommandRegex, in: line) else { return nil }
         return actions
     }
 
@@ -210,8 +218,7 @@ public enum PhoneWorkRuns {
     }
 
     private static func bypassesComputer(_ command: String) -> Bool {
-        command.range(of: #"(^|[\s;&|()`'"/])cua-driver(\s|$|['";&|)])"#, options: .regularExpression) != nil
-            || command.range(of: #"(^|[\s;&|()`'"/])cua\s+(?:do|mcp)(\s|$)"#, options: .regularExpression) != nil
+        matches(cuaDriverRegex, in: command) || matches(cuaDoMcpRegex, in: command)
     }
 }
 

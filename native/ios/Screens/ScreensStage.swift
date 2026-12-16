@@ -281,10 +281,12 @@ import UIKit
             stageFirstRows(model, base: value)
         case "inbox-attention", "inbox-attention-large", "inbox-attention-dot":
             stageInboxAttention(model, base: value)
-        case "inbox-notifications", "inbox-notifications-urgent":
-            stageInboxNotifications(model, base: value, urgent: name == "inbox-notifications-urgent")
+        case "inbox-notifications", "inbox-notifications-urgent", "notification-center":
+            stageInboxNotifications(model, base: value, urgent: name != "inbox-notifications", openSheet: name == "notification-center")
         case "question-reminder":
             stageQuestionReminder(model)
+        case "completion-reminder":
+            stageCompletionReminder(model, base: value)
         case "session-team":
             model.snapshot = sessionTeamSnapshot(value)
         case "team-results":
@@ -383,6 +385,8 @@ import UIKit
                     }
                 }
             } else if name == "recovering-chat" {
+                model.selectedHost = host("studiohostaaaa", "aaaaaaaaaaaaaaaaaaaaaa", "Mac Studio")
+                model.hosts = [model.selectedHost].compactMap { $0 }
                 model.draftInserts["ses_review"] = "请再看一下相关测试。"
                 model.stageReconnect()
             }
@@ -490,12 +494,38 @@ import UIKit
             model.detail = patched(json(actionsText)) { detail in
                 detail["messages"] = json(#"""
                 [{"id":"m1","role":"user","text":"检查列表读取。"},{"id":"m2","role":"tool","state":"completed","subagent":{
-                  "title":"Leibniz","role":"审阅","status":"done","prompt":"检查会话切换时列表的读取顺序。","result":"旧请求返回时已经切换会话。",
+                  "title":"Leibniz","role":"审阅","model":"gpt-5.4","workspaceMode":"branch","status":"done","stats":{"toolCount":3,"startedAt":"2026-12-15T10:00:00Z","completedAt":"2026-12-15T10:00:42Z","usage":{"inputTokens":11200,"outputTokens":3000}},
+                  "prompt":"检查会话切换时列表的读取顺序。","result":"旧请求返回时已经切换会话。",
                   "steps":[{"id":"read","role":"tool","state":"completed","tool":{"kind":"read","title":"file-hidden.swift"}},
                   {"id":"extra","role":"user","text":"再检查取消时序。"},
                   {"id":"failure","role":"tool","state":"failed","tool":{"kind":"execute","title":"run-check","output":"timeout"}},
-                  {"id":"final","role":"assistant","text":"旧请求返回时已经切换会话。"}]}}]
+                  {"id":"final","role":"assistant","text":"旧请求返回时已经切换会话。"}]}},
+                 {"id":"m3","role":"tool","state":"completed","subagent":{
+                  "title":"Gauss","role":"测试","status":"done","stats":{"toolCount":2,"startedAt":"2026-12-15T10:00:00Z","completedAt":"2026-12-15T10:00:18Z"},"result":"回归通过。","steps":[]}}]
                 """#)
+            }
+        case "subagent-running":
+            model.tab = .code; model.sessionId = "ses_actions"
+            model.detail = patched(json(actionsText)) { detail in
+                detail["messages"] = json(#"""
+                [{"id":"m1","role":"user","text":"检查并发与工作树状态。"},{"id":"m2","role":"tool","state":"running","subagent":{
+                  "title":"Popper","role":"排查","model":"gpt-5.4","status":"running","stats":{"toolCount":1,"startedAt":"{{-42}}"},
+                  "steps":[{"id":"cmd1","role":"tool","state":"running","tool":{"kind":"execute","title":"cd /Users/bytedance/personal/latch-worktrees/agent-limits && git status --short --branch; cat apps/host/AGENTS.md && rg -n '派[发出]|主动联系' docs/"}}]}}]
+                """#)
+            }
+        case "subagent-missing":
+            model.tab = .code; model.sessionId = "ses_actions"
+            model.detail = patched(json(actionsText)) { detail in
+                detail["messages"] = json(#"[{"id":"m1","role":"user","text":"检查子 Agent 记录。"}]"#)
+            }
+        case "long-user-message":
+            model.tab = .code; model.sessionId = "ses_review"
+            let longPrompt = "以下是会话记录：\n<会话记录>\n" + String(repeating: "工具 · 检查会话与滚动稳定性并验证超长消息不会黑屏。\n", count: 180) + "</会话记录>"
+            model.detail = patched(conversation()) { detail in
+                detail["messages"] = .array([
+                    .object(["id": .string("u_long"), "role": .string("user"), "text": .string(longPrompt), "createdAt": .string("2026-12-15T10:00:00Z")]),
+                    .object(["id": .string("a_long"), "role": .string("assistant"), "text": .string("已收到完整记录，长消息已默认收起并按块渲染，展开后也可流畅滚动。"), "createdAt": .string("2026-12-15T10:00:08Z")]),
+                ])
             }
         case "subagents":
             model.tab = .code; model.sessionId = "ses_actions"; _ = model.subagentStops.begin("m3")
@@ -600,6 +630,40 @@ import UIKit
         case "delete":
             model.tab = .code; model.deleting = value["tasks"].array.first { $0["id"].string == "ses_site" }
         case "archived": model.tab = .code; model.showArchived = true
+        case "inbox-reconnecting":
+            // Relay interrupted while a row action is in flight: calm amber banner + per-row progress indicator.
+            model.tab = .code
+            model.selectedHost = host("studiohostaaaa", "aaaaaaaaaaaaaaaaaaaaaa", "Mac Studio")
+            model.hosts = [model.selectedHost].compactMap { $0 }
+            model.stagedHostWays = (lan: true, relayCount: 2)
+            model.stageReconnect()
+            model.stageSessionActionInFlight("ses_site", kind: .delete)
+        case "inbox-offline-paths":
+            // Offline inbox card showing clear smart Retry, Relay reconnect, and LAN reconnect choices.
+            model.tab = .code
+            stageDisconnected(model)
+            model.stagedHostWays = (lan: true, relayCount: 2)
+        case "host-connection-options":
+            // Settings -> Computer detail showing live path, relay node count, connection mode picker, and path switch.
+            model.tab = .settings
+            model.selectedHost = host("studiohostaaaa", "aaaaaaaaaaaaaaaaaaaaaa", "Mac Studio")
+            model.hosts = [model.selectedHost].compactMap { $0 }
+            model.stagedHostWays = (lan: true, relayCount: 2)
+            model.stageActivePathKind(.direct)
+        case "notice-warning":
+            // Uncertain outcome after a Relay interruption mid-delete: amber warning toast with safe reconciliation.
+            model.tab = .code
+            model.selectedHost = host("studiohostaaaa", "aaaaaaaaaaaaaaaaaaaaaa", "Mac Studio")
+            model.hosts = [model.selectedHost].compactMap { $0 }
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(600))
+                model.notifyWarning(PhoneSessionActionKind.delete.unknownResultWords(computer: model.currentComputerName), actionTitle: "立即核对") {}
+            }
+        case "conversation-pending-write":
+            model.tab = .code; model.sessionId = "ses_review"; model.detail = conversation()
+            if let write = try? NativePendingWrite(method: .post, path: "/link/api/tasks/ses_review/prompt", fields: ["prompt": .string("请再核对一下边界条件")]) {
+                model.pending = [write]
+            }
         case "notice-failure":
             // An ordinary failure passes at the top with 重试, over the conversation it happened in.
             model.tab = .code; model.sessionId = "ses_review"; model.detail = conversation()
@@ -923,6 +987,11 @@ import UIKit
             return tray
         }
         switch name {
+        case "attachments-tray":
+            model.sessionId = "ses_review"; model.detail = conversation()
+            model.attachStates["ses_review"] = PhoneAttachState(revision: "staged", caps: both)
+            model.attachTrays["ses_review"] = tray([("IMG_0412.jpg", .image, .ready), ("IMG_0413.jpg", .image, .uploading(0.62)), ("spec.pdf", .file, .ready)])
+            model.attachPreparing["ses_review"] = 1
         case "attach":
             model.sessionId = "ses_review"; model.detail = conversation()
             model.attachStates["ses_review"] = PhoneAttachState(revision: "staged", caps: both)
@@ -1863,7 +1932,7 @@ extension ScreensStage {
         if scene == "inbox-attention-dot" { model.tab = .settings }
     }
 
-    private static func stageInboxNotifications(_ model: PhoneModel, base: NativeJSON, urgent: Bool) {
+    private static func stageInboxNotifications(_ model: PhoneModel, base: NativeJSON, urgent: Bool, openSheet: Bool = false) {
         let hosts = [
             host("studiohostaaaa", "aaaaaaaaaaaaaaaaaaaaaa", "Studio-MacBook-Pro"),
             host("buildminibbbb", "bbbbbbbbbbbbbbbbbbbbbb", "build-mini"),
@@ -1878,21 +1947,50 @@ extension ScreensStage {
         let items: NativeJSON = urgent
             ? json("""
             [
-              {"eventId":"evt_dec_1","category":"decision","kind":"approval","sessionId":"ses_wait","sessionTitle":"升级 swift-nio 到 2.104","projectName":"latch","at":"{{-120}}","active":true},
-              {"eventId":"evt_err_1","category":"problem","kind":"failed","sessionId":"ses_old","sessionTitle":"检查 relay 的超时","projectName":"latch","at":"{{-240}}","active":true},
-              {"eventId":"evt_ok_1","category":"ready","kind":"completed","sessionId":"ses_review","sessionTitle":"复核 PhoneAgents 的改动","projectName":"latch","at":"{{-300}}","active":false}
+              {"eventId":"evt_dec_1","category":"decision","kind":"approval","risk":"elevated","sessionId":"ses_wait","sessionTitle":"升级 swift-nio 到 2.104","projectName":"latch","agentName":"Codex","at":"{{-120}}","active":true},
+              {"eventId":"evt_err_1","category":"problem","kind":"failed","endReason":"process-exited","sessionId":"ses_old","sessionTitle":"检查 relay 的超时","projectName":"latch","agentName":"Claude Agent","at":"{{-240}}","active":true},
+              {"eventId":"evt_ok_1","category":"ready","kind":"completed","sessionId":"ses_review","sessionTitle":"复核 PhoneAgents 的改动","projectName":"latch","agentName":"Codex","at":"{{-300}}","active":false}
             ]
             """)
             : json("""
             [
-              {"eventId":"evt_ok_1","category":"ready","kind":"completed","sessionId":"ses_review","sessionTitle":"复核 PhoneAgents 的改动","projectName":"latch","at":"{{-120}}","active":false},
-              {"eventId":"evt_ok_2","category":"ready","kind":"completed","sessionId":"ses_site","sessionTitle":"官网首页换新截图","projectName":"官网","at":"{{-240}}","active":false},
-              {"eventId":"evt_ok_3","category":"ready","kind":"completed","sessionId":"ses_actions","sessionTitle":"让 relay 的超时可配置","projectName":"latch","at":"{{-360}}","active":false}
+              {"eventId":"evt_ok_1","category":"ready","kind":"completed","sessionId":"ses_review","sessionTitle":"复核 PhoneAgents 的改动","projectName":"latch","agentName":"Codex","at":"{{-120}}","active":false},
+              {"eventId":"evt_ok_2","category":"ready","kind":"completed","sessionId":"ses_site","sessionTitle":"官网首页换新截图","projectName":"官网","agentName":"Latch","at":"{{-240}}","active":false},
+              {"eventId":"evt_ok_3","category":"ready","kind":"completed","sessionId":"ses_actions","sessionTitle":"让 relay 的超时可配置","projectName":"latch","agentName":"Codex","at":"{{-360}}","active":false}
             ]
             """)
         let activeIds: NativeJSON = urgent ? .array([.string("evt_dec_1"), .string("evt_err_1")]) : .array([])
         model.snapshot = patched(base) { fields in
             fields["notifications"] = .object(["sequence": .number(urgent ? 2 : 1), "activeIds": activeIds, "items": items])
+        }
+        if openSheet {
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(350))
+                PhoneNotificationLedger.shared.sheetPresented = true
+            }
+        }
+    }
+
+    private static func stageCompletionReminder(_ model: PhoneModel, base: NativeJSON) {
+        guard let computer = host("studiohostaaaa", "aaaaaaaaaaaaaaaaaaaaaa", "Mac Studio") else { return }
+        model.hosts = [computer]; model.selectedHost = computer
+        model.tab = .code
+        model.snapshot = patched(base) { fields in
+            fields["tasksComplete"] = .bool(true)
+            fields["notifications"] = .object(["sequence": .number(1), "activeIds": .array([]), "items": .array([])])
+        }
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(700))
+            let items: NativeJSON = json("""
+            [
+              {"seq":2,"eventId":"cmp:ses_review:r2","category":"ready","kind":"completed","sessionId":"ses_review","sessionTitle":"复核 PhoneAgents 的改动","projectName":"latch","agentName":"Codex","at":"{{-10}}","active":false},
+              {"seq":3,"eventId":"cmp:ses_site:r3","category":"ready","kind":"completed","sessionId":"ses_site","sessionTitle":"官网首页换新截图","projectName":"官网","agentName":"Latch","at":"{{-5}}","active":false}
+            ]
+            """)
+            model.snapshot = patched(model.snapshot) { fields in
+                fields["notifications"] = .object(["sequence": .number(3), "activeIds": .array([]), "items": items])
+            }
+            model.lastConfirmed = Date()
         }
     }
 

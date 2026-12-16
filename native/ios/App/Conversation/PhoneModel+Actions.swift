@@ -4,7 +4,8 @@ import LatchNativeCore
 /** The web's session actions, each through the Host's own route and the workspace's receipts. */
 extension PhoneModel {
     func resetSessionActions() {
-        clearing = []; subagentStops = PhoneSubagentStops(); forkDraft = nil; renaming = nil; deleting = nil; contentSearch = PhoneContentSearch(); showArchived = false
+        clearing = []; subagentStops = PhoneSubagentStops(); forkDraft = nil; renaming = nil; deleting = nil
+        sessionActionsInFlight = [:]; configInFlight = nil; contentSearch = PhoneContentSearch(); showArchived = false
     }
     var canFork: Bool { canRun && snapshot["catalog"]["features"]["fork"].bool }
     var canSearchContent: Bool { snapshot["catalog"]["features"]["search"].bool && hasScope("view") }
@@ -12,7 +13,14 @@ extension PhoneModel {
     func summary(of id: String) -> NativeJSON { snapshot["tasks"].array.first { $0["id"].string == id } ?? (detail["summary"]["id"].string == id ? detail["summary"] : .null) }
 
     /** Any write built in the core: the same gates and receipts as a message. */
-    @discardableResult func perform(_ make: () throws -> NativePendingWrite) async -> Bool {
+    @discardableResult func perform(_ make: () throws -> NativePendingWrite, blockedAction: String = "执行操作") async -> Bool {
+        guard transportReady else {
+            notifyTransportBlocked(PhoneReconnectCopy.actionBlocked(
+                action: blockedAction, restoring: restoringTransport, offline: offline, computer: currentComputerName
+            ))
+            feel(.error)
+            return false
+        }
         let current = generation, reading = contentGeneration
         do {
             guard canRun else { throw NativeFailure.forbidden }
@@ -25,14 +33,30 @@ extension PhoneModel {
 
     /** 停止 on one subagent's row, as the web's: 正在停止… until the Host says otherwise, gone on any failure or unknown answer. */
     func stopSubagent(_ id: String) async {
-        guard let workspace, let session = sessionId else { return }
+        guard let session = sessionId else { return }
+        guard transportReady, let workspace else {
+            notifyTransportBlocked(PhoneReconnectCopy.actionBlocked(
+                action: "停止子 Agent", restoring: restoringTransport, offline: offline, computer: currentComputerName
+            ))
+            feel(.error)
+            return
+        }
         let current = generation
         let outcome = await PhoneSubagentStops.run(id, get: { subagentStops }, set: { subagentStops = $0 }, current: { generation == current }) {
             try await ensureVerified()
             _ = try await workspace.stopSubagent(sessionId: session, subagentId: id)
         }
         guard let outcome, generation == current else { return }
-        if case let .failure(error) = outcome, !wentAway(error) { report(error) }
+        if case let .failure(error) = outcome {
+            if wentAway(error) {
+                notifyTransportBlocked(PhoneReconnectCopy.actionBlocked(
+                    action: "停止子 Agent", restoring: restoringTransport, offline: offline, computer: currentComputerName
+                ))
+            } else {
+                report(error)
+            }
+            feel(.error)
+        }
         await refresh()
     }
 
@@ -45,6 +69,13 @@ extension PhoneModel {
         forkDraft = PhoneForkDraft(taskId: id, upToMessageId: messageId, title: title, turn: counted ? index + 1 : 0)
     }
     func startFork(_ draft: PhoneForkDraft, plan: PhoneForkPlan, prompt: String, fileRefs: [PhoneFileMatches.Hit] = []) async -> Bool {
+        guard transportReady else {
+            notifyTransportBlocked(PhoneReconnectCopy.actionBlocked(
+                action: "分叉会话", restoring: restoringTransport, offline: offline, computer: currentComputerName
+            ))
+            feel(.error)
+            return false
+        }
         let current = generation
         do {
             guard canFork, PhoneConversation.promptLengthIssue(prompt) == nil else { throw NativeFailure.forbidden }
@@ -76,21 +107,25 @@ extension PhoneModel {
     /** 权限, 模型 or 思考: the Harness's own setting; the session shows the new value only once the Host reads it back. */
     func setConfig(_ configId: String, value: String) async {
         guard let id = sessionId, canChooseConfig(configId, value: value) else { return }
-        let detail = self.detail
-        await perform { try PhoneSessionConfig.write(sessionId: id, configId: configId, value: value, detail: detail) }
+        let detail = self.detail, current = generation
+        configInFlight = configId
+        defer { if generation == current, configInFlight == configId { configInFlight = nil } }
+        await perform({ try PhoneSessionConfig.write(sessionId: id, configId: configId, value: value, detail: detail) }, blockedAction: "修改会话设置")
     }
 
     /** A model of another account of the session's preset: the session moves there before the next message. */
     func setAccount(_ account: String, value: String) async {
         guard let id = sessionId else { return }
-        let detail = self.detail, harnesses = snapshot["catalog"]["harnesses"].array
-        await perform { try PhoneSessionAccounts.write(sessionId: id, account: account, value: value, detail: detail, harnesses: harnesses) }
+        let detail = self.detail, harnesses = snapshot["catalog"]["harnesses"].array, current = generation
+        configInFlight = "model"
+        defer { if generation == current, configInFlight == "model" { configInFlight = nil } }
+        await perform({ try PhoneSessionAccounts.write(sessionId: id, account: account, value: value, detail: detail, harnesses: harnesses) }, blockedAction: "切换模型")
     }
     /** 带文字记录重新开始: the agent refused its own session after an account move; a new one goes on with the text record. */
     func reseedSession() async {
         guard let id = sessionId else { return }
         let detail = self.detail, harnesses = snapshot["catalog"]["harnesses"].array
-        await perform { try PhoneSessionAccounts.reseed(sessionId: id, detail: detail, harnesses: harnesses) }
+        await perform({ try PhoneSessionAccounts.reseed(sessionId: id, detail: detail, harnesses: harnesses) }, blockedAction: "重新开始会话")
     }
 
     /** 清空上下文 marks the next message; 保留上下文 takes it back. Nothing goes to the Host until that message is sent. */
@@ -101,23 +136,43 @@ extension PhoneModel {
     func choose(_ action: PhoneMenuItem.Action, task: NativeJSON) async {
         guard let id = task["id"].string else { return }
         switch action {
-        case .rename: renaming = task
+        case .rename:
+            guard !isSessionActionInFlight(id) else { inform("正在处理这条会话，请稍候。"); return }
+            guard transportReady else {
+                notifyTransportBlocked(PhoneSessionActionKind.rename.blockedWords(
+                    restoring: restoringTransport, offline: offline, computer: currentComputerName
+                ))
+                feel(.error)
+                return
+            }
+            renaming = task
         case .pin:
             let pinning = !task["pinned"].bool
-            guard await sessionAction(setsValue: true, { try PhoneSessionWrite.pin(id, pinned: pinning) }) else { return }
+            let kind: PhoneSessionActionKind = .pin(pinning)
+            guard await sessionAction(id: id, kind: kind, { try PhoneSessionWrite.pin(id, pinned: pinning) }) else { return }
             offerUndo(pinning ? "已置顶" : "已取消置顶") { [weak self] in
-                _ = await self?.sessionAction(setsValue: true) { try PhoneSessionWrite.pin(id, pinned: !pinning) }
+                _ = await self?.sessionAction(id: id, kind: .pin(!pinning)) { try PhoneSessionWrite.pin(id, pinned: !pinning) }
             }
         case .clear: toggleClearing(id)
         case .archive:
             let archiving = !task["archived"].bool
-            guard await sessionAction(setsValue: true, { try PhoneSessionWrite.archive(id, archived: archiving) }) else { return }
+            let kind: PhoneSessionActionKind = .archive(archiving)
+            guard await sessionAction(id: id, kind: kind, { try PhoneSessionWrite.archive(id, archived: archiving) }) else { return }
             if archiving, sessionId == id { closeSession() }
             // The Host forgets a PR it was following when a session is archived; 撤销 brings back the session, not that.
             offerUndo(archiving ? "已归档" : "已取消归档") { [weak self] in
-                _ = await self?.sessionAction(setsValue: true) { try PhoneSessionWrite.archive(id, archived: !archiving) }
+                _ = await self?.sessionAction(id: id, kind: .archive(!archiving)) { try PhoneSessionWrite.archive(id, archived: !archiving) }
             }
-        case .delete: deleting = task
+        case .delete:
+            guard !isSessionActionInFlight(id) else { inform("正在处理这条会话，请稍候。"); return }
+            guard transportReady else {
+                notifyTransportBlocked(PhoneSessionActionKind.delete.blockedWords(
+                    restoring: restoringTransport, offline: offline, computer: currentComputerName
+                ))
+                feel(.error)
+                return
+            }
+            deleting = task
         case .copy:
             guard detail["summary"]["id"].string == id else { return }
             let latest = freshestDetail
@@ -126,40 +181,95 @@ extension PhoneModel {
     }
     @discardableResult func rename(_ task: NativeJSON, title: String) async -> Bool {
         guard let id = task["id"].string else { return false }
-        return await sessionAction(setsValue: true) { try PhoneSessionWrite.rename(id, title: title) }
+        return await sessionAction(id: id, kind: .rename) { try PhoneSessionWrite.rename(id, title: title) }
     }
     func delete(_ task: NativeJSON) async {
-        guard transportReady, let id = task["id"].string else { return }
+        guard let id = task["id"].string else { return }
+        guard !isSessionActionInFlight(id) else {
+            inform("正在删除这条会话，请稍候。")
+            return
+        }
+        guard transportReady else {
+            notifyTransportBlocked(PhoneSessionActionKind.delete.blockedWords(
+                restoring: restoringTransport, offline: offline, computer: currentComputerName
+            ))
+            feel(.error)
+            return
+        }
         // Off the session first: a read of what is being deleted would only fail.
         if sessionId == id { closeSession() }
-        if await sessionAction({ try PhoneSessionWrite.remove(id) }) { clearing.remove(id); _ = heldDrafts.take(for: id) }
+        if await sessionAction(id: id, kind: .delete, { try PhoneSessionWrite.remove(id) }) {
+            clearing.remove(id); _ = heldDrafts.take(for: id)
+        }
     }
     /**
-     * Rename, pin, archive and delete as the web does them: one plain request, no receipt kept. Whatever the answer, the
-     * list is read again, and what the Host lists is the truth; a failure or a lost answer is said once. `setsValue`: the
-     * request sets a value (pin, archive, rename), so sending it again is safe and a failed one offers 重试.
+     * Rename, pin, archive and delete as the web does them: one plain request, no receipt kept. Each target row shows
+     * in-flight progress and blocks duplicate taps until settled; transport interruptions or unknown answers are surfaced
+     * clearly with safe reconciliation rather than silently dropped.
      */
-    @discardableResult func sessionAction(setsValue: Bool = false, _ make: @escaping @Sendable () throws -> PhoneSessionRequest) async -> Bool {
-        guard let workspace else { return false }
+    @discardableResult func sessionAction(
+        id: String,
+        kind: PhoneSessionActionKind,
+        _ make: @escaping @Sendable () throws -> PhoneSessionRequest
+    ) async -> Bool {
+        guard !isSessionActionInFlight(id) else {
+            inform("正在处理这条会话，请稍候。")
+            return false
+        }
+        guard transportReady, let workspace else {
+            notifyTransportBlocked(kind.blockedWords(
+                restoring: restoringTransport, offline: offline, computer: currentComputerName
+            ))
+            feel(.error)
+            return false
+        }
         let current = generation
+        sessionActionsInFlight[id] = kind
+        defer { if generation == current { sessionActionsInFlight.removeValue(forKey: id) } }
         do {
-            guard canRun, connected else { throw NativeFailure.forbidden }
+            guard canRun else { throw NativeFailure.forbidden }
             let request = try make()
             try await ensureVerified()
             guard current == generation else { return false }
             _ = try await workspace.sessionAction(request)
             guard current == generation else { return false }
-            await refresh()
+            let synced = await refresh()
+            if !synced, current == generation, kind == .delete {
+                inform("已删除会话，正在同步列表…")
+            }
             return true
         } catch {
             guard current == generation else { return false }
-            if (error as? NativeFailure) == .resultUnknown { self.error = "没有收到电脑的答复" }
-            else {
+            feel(.error)
+            let failure = error as? NativeFailure
+            if failure == .resultUnknown {
+                // Connection dropped or timed out mid-flight: never auto-resend; tell the user clearly and offer reconciliation.
+                notifyWarning(kind.unknownResultWords(computer: currentComputerName), actionTitle: "立即核对") { [weak self] in
+                    guard let self, self.generation == current else { return }
+                    if self.transportReady { _ = await self.refresh() }
+                    else { self.retryConnection() }
+                }
+                if transportReady { _ = await refresh() }
+            } else if failure == .unavailable {
+                let words = kind.unavailableWords(computer: currentComputerName)
+                if kind.setsValue {
+                    notify(words, retry: { @MainActor [weak self] in
+                        guard let self, self.generation == current else { return }
+                        if !self.transportReady { self.retryConnection(); return }
+                        _ = await self.sessionAction(id: id, kind: kind, make)
+                    })
+                } else {
+                    notifyTransportBlocked(words)
+                }
+                if transportReady { _ = await refresh() }
+            } else {
                 var again: (@MainActor () async -> Void)?
-                if setsValue { again = { @MainActor [weak self] in _ = await self?.sessionAction(setsValue: true, make) } }
+                if kind.setsValue {
+                    again = { @MainActor [weak self] in _ = await self?.sessionAction(id: id, kind: kind, make) }
+                }
                 report(error, retry: again)
+                if transportReady { _ = await refresh() }
             }
-            await refresh()
             return false
         }
     }

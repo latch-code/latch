@@ -525,7 +525,8 @@ struct DictationControl: View {
         } else {
             Image(systemName: "mic").scaledFont(15, weight: .medium)
                 .dynamicTypeSize(...DynamicTypeSize.accessibility2)
-                .foregroundStyle(PhoneTheme.muted).opacity(enabled ? 1 : 0.42)
+                .foregroundStyle(PhoneTheme.ink2).opacity(enabled ? 1 : 0.42)
+                .transaction { $0.animation = nil }
         }
     }
 }

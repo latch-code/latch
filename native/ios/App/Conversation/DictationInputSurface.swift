@@ -20,7 +20,7 @@ struct DictationInputSurface<Menu: View, Editor: View, Microphone: View, Action:
         let active = dictation.isActive
         let shape = RoundedRectangle(cornerRadius: active ? 18 : inSheet ? 16 : 26, style: .continuous)
         return DictationInputLayout(active: active, inSheet: inSheet) {
-            ZStack { if !active { menu() } }
+            ZStack { if !active { menu() } }.transaction { if !active { $0.animation = nil } }
             ZStack {
                 editor()
                     .background {
@@ -28,8 +28,8 @@ struct DictationInputSurface<Menu: View, Editor: View, Microphone: View, Action:
                             .onTapGesture { focused = true }.accessibilityHidden(true)
                     }
             }
-            ZStack { microphone() }
-            ZStack { if !active { action() } }
+            ZStack { microphone() }.transaction { if !active { $0.animation = nil } }
+            ZStack { if !active { action() } }.transaction { if !active { $0.animation = nil } }
             ZStack {
                 if active { DictationRecordingStatus(state: dictation).transition(arrival) }
             }.animation(PhoneMotion.fading(.enter, reduce: reduceMotion), value: active)

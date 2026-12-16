@@ -259,6 +259,15 @@ describe('Host thumbnail generation invariants', () => {
         readSource: async () => Buffer.from('not a png at all', 'utf8'),
       })
       expect(bad).toBeUndefined()
+
+      // Sources over the 20 MiB remote image limit are refused without spawning sips.
+      const oversized = await thumbnailOf({
+        etag: '"thumb-oversized-etag"',
+        mime: 'image/png',
+        maxPixels: 1600,
+        readSource: async () => Buffer.alloc(21 * 1024 * 1024),
+      })
+      expect(oversized).toBeUndefined()
     },
   )
 })

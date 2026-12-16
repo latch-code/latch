@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import type { Message, MessageClip, TaskDetail } from '@latch-code/protocol'
+import type { Message, MessageClip, Subagent, TaskDetail } from '@latch-code/protocol'
 import { AppError } from '@latch-code/sdk'
 import { NATIVE_JSON, nativeJsonFits, nativeJsonGrowth } from './native-json.ts'
 import { isDeepFrozen, taskTextExceeds } from './task-content.ts'
@@ -42,6 +42,11 @@ const KEPT = new Set([
   'approvals',
   'questions',
   'queue',
+  'steer',
+  'steerAttachments',
+  'clearContext',
+  'canReferenceConversation',
+  'codexTeam',
   'liveText',
   'liveReasoning',
   'liveMessageId',
@@ -160,6 +165,98 @@ const keyFits = (key: string) => Buffer.byteLength(key) <= NATIVE_JSON.keyBytes 
 
 const FROZEN_SENT_MESSAGE = new WeakMap<Message, { value: Message; size: number }>()
 
+/** Compact header-only subagent fallback so extreme message budgets never erase a child's identity. */
+function minimalChildPreview(agent: Subagent): Subagent {
+  const preview: Subagent = { title: clip(agent.title, 256, 'both'), steps: [], truncated: true }
+  for (const key of [
+    'status',
+    'stopping',
+    'stoppable',
+    'role',
+    'model',
+    'workspaceMode',
+    'observability',
+    'stats',
+    'continuationOf',
+    'async',
+  ] as const) {
+    const value = agent[key]
+    if (value !== undefined && nativeJsonFits(value, 6) && bytes(value) <= 2_048) Object.assign(preview, { [key]: value })
+  }
+  if (agent.team) {
+    const id = agent.team.id
+    const memberId = agent.team.memberId
+    if (nativeJsonFits(id, 7) && bytes(id) <= 512 && nativeJsonFits(memberId, 7) && bytes(memberId) <= 512) {
+      const team: NonNullable<Subagent['team']> = { id, memberId }
+      if (agent.team.userMessageId !== undefined && nativeJsonFits(agent.team.userMessageId, 7) && bytes(agent.team.userMessageId) <= 512) {
+        team.userMessageId = agent.team.userMessageId
+      }
+      preview.team = team
+    }
+  }
+  return preview
+}
+
+/** Shrink one oversized subagent step so a single large tool output never empties the child's recent timeline. */
+function previewChildStep(step: Message, maxBytes: number): Message | undefined {
+  if (nativeJsonFits(step, 7) && bytes(step) <= maxBytes) return step
+  const next: Message = {
+    id: clip(step.id, 256, 'both'),
+    role: step.role,
+    text: clip(step.text, 1_024, 'both'),
+  }
+  for (const key of ['state', 'createdAt', 'startedAt', 'completedAt', 'toolName'] as const) {
+    const value = step[key]
+    if (value !== undefined && nativeJsonFits(value, 8) && bytes(value) <= 256) Object.assign(next, { [key]: value })
+  }
+  if (step.reasoning) next.reasoning = clip(step.reasoning, 512, 'both')
+  if (step.subagent) next.subagent = minimalChildPreview(step.subagent)
+  if (step.tool) {
+    const tool: NonNullable<Message['tool']> = {}
+    for (const key of ['kind', 'title', 'locations', 'actions', 'blocked', 'judged', 'decision'] as const) {
+      const value = step.tool[key]
+      if (value !== undefined && nativeJsonFits(value, 8) && bytes(value) <= 2_048) Object.assign(tool, { [key]: value })
+    }
+    if (step.tool.input !== undefined) tool.input = clip(step.tool.input, 512, 'both')
+    if (step.tool.output !== undefined) tool.output = clip(step.tool.output, 1_536, 'tail')
+    if (step.tool.diffs && nativeJsonFits(step.tool.diffs, 8) && bytes(step.tool.diffs) <= 2_048) tool.diffs = step.tool.diffs
+    next.tool = tool
+  }
+  if (nativeJsonFits(next, 7) && bytes(next) <= maxBytes) return next
+  // Last resort: drop verbose tool output/diffs while keeping the step heading and status visible.
+  if (next.tool) {
+    delete next.tool.output
+    delete next.tool.input
+    delete next.tool.diffs
+  }
+  next.text = clip(step.text, 256, 'both')
+  delete next.reasoning
+  return nativeJsonFits(next, 7) && bytes(next) <= maxBytes ? next : undefined
+}
+
+/** A growing child must not turn into an anonymous tool while its inspector is open. Only use projected content. */
+function childPreview(agent: Subagent): Subagent {
+  const preview = minimalChildPreview(agent)
+  if (agent.description) preview.description = clip(agent.description, 512, 'both')
+  if (agent.prompt) preview.prompt = clip(agent.prompt, 1_024, 'both')
+  const result = agent.result ?? agent.team?.result
+  const error = agent.error ?? agent.team?.failure
+  if (result) preview.result = clip(result, 4_096, 'both')
+  if (error) preview.error = clip(error, 1_024, 'both')
+  // Keep recent steps within budget; shrink oversized tool outputs rather than dropping every step.
+  let room = 40_960
+  for (const step of agent.steps.slice(-24).reverse()) {
+    const candidate = previewChildStep(step, Math.min(room, 8_192))
+    if (!candidate) continue
+    const size = bytes(candidate) + 1
+    if (size > room) continue
+    preview.steps.push(candidate)
+    room -= size
+  }
+  preview.steps.reverse()
+  return preview
+}
+
 function sentMessage(message: Message, budget: number): { value: Message; size: number } {
   const cacheable = budget === MESSAGE_BYTES && isDeepFrozen(message)
   if (cacheable) {
@@ -172,6 +269,9 @@ function sentMessage(message: Message, budget: number): { value: Message; size: 
     if (cacheable) FROZEN_SENT_MESSAGE.set(message, whole)
     return whole
   }
+  const child = message.subagent
+  const preview = child ? childPreview(child) : undefined
+  const minimalChild = child ? minimalChildPreview(child) : undefined
   for (const units of [16_384, 4_096, 1_024, 256]) {
     const marks = new Set<MessageClip>()
     const fit = (text: string, mark: MessageClip) => {
@@ -180,6 +280,10 @@ function sentMessage(message: Message, budget: number): { value: Message; size: 
       return next
     }
     const value: Message = { ...message, id: clip(message.id, 1_024, 'both'), text: fit(message.text, 'text') }
+    if (preview) {
+      value.subagent = preview
+      marks.add('details')
+    }
     if (message.reasoning !== undefined) value.reasoning = fit(message.reasoning, 'reasoning')
     if (message.tool) {
       const tool = { ...message.tool }
@@ -210,21 +314,25 @@ function sentMessage(message: Message, budget: number): { value: Message; size: 
     // Reserve one slot for `clipped` so the resulting message object stays within NATIVE_JSON.keys.
     if (valueKeys.length >= NATIVE_JSON.keys) {
       for (const key of valueKeys) {
-        if (MESSAGE_CORE.has(key)) continue
+        if (MESSAGE_CORE.has(key) || key === 'subagent') continue
         delete value[key]
         marks.add('details')
         if (Object.keys(value).length < NATIVE_JSON.keys) break
       }
     }
-    // The last attempt makes room by leaving out structured fields, largest first.
+    // The last attempt makes room by leaving out structured fields, largest first — shrinking `subagent` to header-only instead of deleting it.
     if (units === 256) {
       const optional = (Object.keys(value) as Array<keyof Message>)
-        .filter(key => !MESSAGE_CORE.has(key))
+        .filter(key => !MESSAGE_CORE.has(key) && key !== 'subagent')
         .map(key => [key, bytes(value[key])] as const)
         .sort((a, b) => b[1] - a[1])
       for (const [key] of optional) {
         if (bytes(value) + MARKER_BYTES <= budget) break
         delete value[key]
+        marks.add('details')
+      }
+      if (value.subagent && minimalChild && bytes(value) + MARKER_BYTES > budget) {
+        value.subagent = minimalChild
         marks.add('details')
       }
       if (value.tool && bytes(value) + MARKER_BYTES > budget) {
@@ -242,6 +350,7 @@ function sentMessage(message: Message, budget: number): { value: Message; size: 
     id: clip(message.id, 256, 'both'),
     role: message.role,
     text: clip(message.text, 256, 'both'),
+    ...(minimalChild ? { subagent: minimalChild } : {}),
     clipped: [
       'text',
       'details',

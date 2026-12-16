@@ -78,7 +78,8 @@ final class KnockFramer: NWProtocolFramerImplementation {
         do {
             guard let state else { throw NativeFailure.invalidRecord }
             framer.writeOutput(data: try NativeCrypto.knock(key: state.knockKey, binding: state.binding, timeMs: state.startedAt, nonce: state.nonce))
-            framer.scheduleWakeup(wakeupTime: .milliseconds(3000))
+            // Relay handshakes traverse outer padding and two network hops; keep 3 s fast-fail on LAN and 7 s (within the 8 s step budget) on Relay.
+            framer.scheduleWakeup(wakeupTime: .milliseconds(state.relayDeadline != nil ? 7000 : 3000))
         } catch { framer.markFailed(error: .posix(.EAUTH)) }
         return .willMarkReady
     }

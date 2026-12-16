@@ -49,10 +49,10 @@ if flags.contains("--readable-frame") {
 let image: CIImage
 if queueActions {
     // Omit the queue text and trailing menu icons that Vision can join to the action name.
-    let tablet = flags.contains("--tablet")
-    let left = floor(screenshot.extent.width * (tablet ? 0.72 : 0.5))
-    let right = floor(screenshot.extent.width * (tablet ? 0.84 : 0.8))
-    let column = CGRect(x: left, y: 0, width: right - left, height: tablet ? ceil(screenshot.extent.height / 3) : screenshot.extent.height)
+    let wide = flags.contains("--tablet") || screenshot.extent.width / screenshot.extent.height > 0.6
+    let left = floor(screenshot.extent.width * (wide ? 0.70 : 0.62))
+    let right = floor(screenshot.extent.width * (wide ? 0.898 : 0.865))
+    let column = CGRect(x: left, y: 0, width: right - left, height: screenshot.extent.height)
     image = screenshot.cropped(to: column).transformed(by: CGAffineTransform(translationX: -left, y: 0))
 } else {
     image = screenshot
@@ -67,7 +67,8 @@ var positions = Dictionary(uniqueKeysWithValues: words.map { ($0, [Double]()) })
 for observation in request.results ?? [] {
     guard let text = observation.topCandidates(1).first else { continue }
     for word in words {
-        let pattern = word.map { NSRegularExpression.escapedPattern(for: String($0)) }.joined(separator: #"\s*"#)
+        // Vision's zh-Hans+en-US recognizer inconsistently drops spaces between Latin and CJK words on 2x dark frames.
+        let pattern = word.filter { !$0.isWhitespace }.map { NSRegularExpression.escapedPattern(for: String($0)) }.joined(separator: #"\s*"#)
         if let range = text.string.range(of: pattern, options: .regularExpression),
            let match = try text.boundingBox(for: range) {
             if settled {

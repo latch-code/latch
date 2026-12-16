@@ -403,7 +403,8 @@ public actor NativeWorkspace {
      */
     public func recheckWindow() async throws -> Bool {
         let (connection, current) = try transport()
-        let kept = try await verification.restore(on: connection)
+        // Fail fast (6 s vs 15 s) if carrier NAT silently dropped the held socket while backgrounded.
+        let kept = try await verification.restore(on: connection, timeoutSeconds: 6)
         guard epoch == current else { throw NativeFailure.unavailable }
         return kept
     }
@@ -912,10 +913,9 @@ public actor NativeWorkspace {
         let (primary, current) = try transport()
         guard let lease = await verification.currentLease() else { throw NativeFailure.expired }; try lease.requireValid()
         try access?.check(installedTransport, window: lease)
-        // The device has one bulk slot on the Host: while an upload holds it, an explicit read stays on the control connection.
+        // The device has one bulk slot on the Host: while an upload or another bulk read holds it, fall back to the control connection.
         let useBulk = !attachment && explicitOpen && primary.usesRelay && count >= 131_072 && metadata["catalog"]["features"]["nativeBulk"].bool
-            && uploadLane == nil && uploadRun == nil
-        guard !useBulk || !bulkBusy else { throw NativeFailure.unavailable }
+            && uploadLane == nil && uploadRun == nil && !bulkBusy
         if !useBulk {
             return try await readFile(connection: primary, handle: handle, etag: etag, offset: offset, count: count,
                 epoch: current, lease: lease, attachment: attachment, progress: progress)

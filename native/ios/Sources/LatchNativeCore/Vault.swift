@@ -105,6 +105,7 @@ public actor EncryptedVault {
     static let snapshotRefreshInterval = Duration.seconds(300)
     /** In-memory directory index validated against the vault directory's nanosecond mtime. */
     private var fileIndex: [String: Int]?
+    var hasFileIndex: Bool { fileIndex != nil }
     private var assetOrder: [String] = []
     private var indexedMtime: (Int, Int)?
 
@@ -225,12 +226,16 @@ public actor EncryptedVault {
         guard LinkBytes.matches(value, "[A-Za-z0-9_-]{1,100}") else { throw NativeFailure.invalidRecord }
         return "asset-" + value + ".lcache"
     }
-    private func validate() throws {
+    private func validateDirectoryIdentity() throws -> stat {
         guard key != nil else { throw NativeFailure.storageUnavailable }
         var current = stat(), named = stat()
         guard fstat(fd, &current) == 0, lstat(directory.path, &named) == 0,
               current.st_dev == device, current.st_ino == inode, named.st_dev == device, named.st_ino == inode,
               current.st_uid == geteuid(), current.st_mode & 0o077 == 0, named.st_mode & S_IFMT == S_IFDIR else { throw NativeFailure.storageUnavailable }
+        return current
+    }
+    private func validate() throws {
+        let current = try validateDirectoryIdentity()
         if let expected = indexedMtime,
            (current.st_mtimespec.tv_sec, current.st_mtimespec.tv_nsec) != expected {
             // Directory changed outside this actor: force a fresh verified scan on the next write.
@@ -355,6 +360,8 @@ public actor EncryptedVault {
         assetOrder.append(name)
     }
     private func writeSealed(_ data: Data, filename name: String, syncDirectory: Bool) throws {
+        // Validate external directory state BEFORE creating the temporary file so our own O_CREAT mtime bump does not wipe `fileIndex`.
+        try validate()
         let temporary = ".cache-" + UUID().uuidString
         let file = openat(fd, temporary, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
         guard file >= 0 else { throw NativeFailure.storageUnavailable }
@@ -372,7 +379,7 @@ public actor EncryptedVault {
             }
         }
         guard fsync(file) == 0 else { throw NativeFailure.storageUnavailable }
-        try validate()
+        _ = try validateDirectoryIdentity()
         guard renameat(fd, temporary, fd, name) == 0, !syncDirectory || fsync(fd) == 0 else { throw NativeFailure.storageUnavailable }
         fileIndex?[name] = data.count
         refreshMtime()

@@ -122,7 +122,7 @@ private struct AgentList: View {
         // A list with nothing in it draws its state in the middle of the page, not as a row under the title.
         let bare = access != .ready || (entries.isEmpty && delegated.isEmpty && model.createdHelper == nil)
         List(selection: $selection) {
-            if !model.connected && (model.hostNotice != nil || (model.offline && !bare)) { CodeConnectionRow() }
+            if (!model.connected && (model.hostNotice != nil || (model.offline && !bare))) || model.showsReconnectingBanner { CodeConnectionRow() }
             switch access {
             case .loading, .locked, .confirming, .closed, .hidden: EmptyView()
             case .ready:

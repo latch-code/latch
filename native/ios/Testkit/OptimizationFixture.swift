@@ -1,0 +1,333 @@
+import Darwin
+import Foundation
+@testable import LatchNativeCore
+
+/**
+ * Verifies the iOS optimization & UX fixes in LatchNativeCore:
+ * 1. Lock-free RFC 3339 `PhoneTime.parse` exact parity with `ISO8601DateFormatter` (leap years, fractions, offsets, invalid dates).
+ * 2. `EncryptedVault.writeSealed` preserves `fileIndex` across sequential writes AND still invalidates on external directory mutation.
+ * 3. `PhoneTurn` O(1) `contentVersion` stays unchanged on settled turns across streaming / incremental updates while bumping on live turn edits.
+ * 4. `PhoneConversation.plainTextChunks`, `longUserPreview`, and `visible` ASCII fast path vs hidden Unicode escaping.
+ * 5. `PhoneSubagents` displayTitle dedup, running last-tool ticker fallback, duration/token formatting, and `PhoneQueueControl.activeRunId`.
+ */
+func phoneOptimizationsFixture() async throws -> [String: Any] {
+    // 1. RFC 3339 PhoneTime.parse parity against ISO8601DateFormatter
+    let frac = ISO8601DateFormatter()
+    frac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    let whole = ISO8601DateFormatter()
+    whole.formatOptions = [.withInternetDateTime]
+    let validSamples = [
+        "1970-01-01T00:00:00Z",
+        "2024-02-29T23:59:59.999Z",
+        "2026-12-15T19:40:21+08:00",
+        "2026-07-04T08:15:30.123-05:30",
+        "2026-01-01T00:00:00.5Z",
+    ]
+    var rfcParity = true
+    for sample in validSamples {
+        let got = PhoneTime.parse(.string(sample))
+        let expected = frac.date(from: sample) ?? whole.date(from: sample)
+        guard let got, let expected, abs(got.timeIntervalSince1970 - expected.timeIntervalSince1970) < 0.000_002 else {
+            rfcParity = false
+            break
+        }
+    }
+    if let micro = PhoneTime.parse(.string("2026-07-04T08:15:30.123456-05:30")),
+       let lowerZ = PhoneTime.parse(.string("2026-06-30T12:00:00z")),
+       let upperZ = PhoneTime.parse(.string("2026-06-30T12:00:00Z")) {
+        let base = frac.date(from: "2026-07-04T08:15:30.123-05:30")!
+        if abs((micro.timeIntervalSince1970 - base.timeIntervalSince1970) - 0.000_456) > 0.000_002 { rfcParity = false }
+        if abs(lowerZ.timeIntervalSince1970 - upperZ.timeIntervalSince1970) > 0.000_002 { rfcParity = false }
+    } else {
+        rfcParity = false
+    }
+    let invalidSamples = ["", "not-a-date", "2025-02-29T00:00:00Z", "2026-13-01T00:00:00Z", "2026-04-31T00:00:00Z", "2026-01-01T25:00:00Z"]
+    let rfcRejectsInvalid = invalidSamples.allSatisfy { PhoneTime.parse(.string($0)) == nil }
+
+    // 2. Vault fileIndex preserved across sequential writes, invalidated on external mutation
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("latch-opt-vault-" + UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let vault = try EncryptedVault(directory: directory, key: LinkBytes.random(32), binding: "opt-fixture")
+    try await vault.storeMetadata(Data("one".utf8), name: "a")
+    let indexedAfterFirst = await vault.hasFileIndex
+    try await vault.storeMetadata(Data("two".utf8), name: "b")
+    let indexedAfterSecond = await vault.hasFileIndex
+    try await vault.storeMetadata(Data("three".utf8), name: "a")
+    let indexedAfterOverwrite = await vault.hasFileIndex
+    let readBackA = try await vault.metadata(name: "a").flatMap { String(data: $0, encoding: .utf8) }
+    let readBackB = try await vault.metadata(name: "b").flatMap { String(data: $0, encoding: .utf8) }
+    // Simulate an external directory mutation (touch a stray file directly in the vault directory).
+    let stray = directory.appendingPathComponent("stray-external")
+    // Ensure mtime visibly advances even on coarse filesystem timestamps.
+    try? await Task.sleep(for: .milliseconds(20))
+    FileManager.default.createFile(atPath: stray.path, contents: Data("x".utf8), attributes: [.posixPermissions: 0o600])
+    _ = try? await vault.metadata(name: "a")
+    let invalidatedByExternal = await !vault.hasFileIndex
+
+    // 3. PhoneTurn O(1) contentVersion stability across streaming & tail updates
+    var transcript = PhoneTranscriptTurns()
+    let m1 = NativeJSON.object(["id": .string("u1"), "role": .string("user"), "text": .string("First")])
+    let a1 = NativeJSON.object(["id": .string("a1"), "role": .string("assistant"), "text": .string("Done 1")])
+    let m2 = NativeJSON.object(["id": .string("u2"), "role": .string("user"), "text": .string("Second")])
+    let a2 = NativeJSON.object(["id": .string("a2"), "role": .string("assistant"), "text": .string("Working")])
+    transcript.update(.object(["messages": .array([m1, a1, m2, a2]), "liveText": .string("hel")]))
+    let settledV0 = transcript.turns[0].contentVersion
+    let liveV0 = transcript.turns[1].contentVersion
+    transcript.update(.object(["messages": .array([m1, a1, m2, a2]), "liveText": .string("hello world")]))
+    let settledSameVersion = settledV0 != 0 && transcript.turns[0].contentVersion == settledV0
+    let liveBumpedVersion = transcript.turns[1].contentVersion != liveV0 && transcript.turns[1].contentVersion != 0
+    let a2Done = NativeJSON.object(["id": .string("a2"), "role": .string("assistant"), "text": .string("Working finished")])
+    transcript.update(.object(["messages": .array([m1, a1, m2, a2Done])]))
+    let settledPreservedOnTailCommit = transcript.turns[0].contentVersion == settledV0
+    let adHocEqual = PhoneTurn(id: "x", user: m1, replies: [a1]) == PhoneTurn(id: "x", user: m1, replies: [a1])
+    let adHocNotEqual = PhoneTurn(id: "x", user: m1, replies: [a1]) != PhoneTurn(id: "x", user: m1, replies: [a2])
+
+    // 4. Long user text chunking, preview threshold, and visible() ASCII fast path
+    let longLines = (0..<120).map { "第 \($0) 行：检查长文本分块与零黑屏渲染效果。0123456789" }.joined(separator: "\n")
+    let chunks = PhoneConversation.plainTextChunks(longLines, maxUnits: 1_200)
+    let chunksBounded = chunks.count > 1 && chunks.allSatisfy { $0.utf16.count <= 1_200 }
+    let chunksLossless = chunks.joined(separator: "\n") == longLines
+    let hugeSingleLine = String(repeating: "abcdef1234", count: 350) // 3500 chars with no newlines
+    let singleLineChunks = PhoneConversation.plainTextChunks(hugeSingleLine, maxUnits: 1_200)
+    let singleLineLossless = singleLineChunks.count == 3 && singleLineChunks.joined() == hugeSingleLine
+    let previewShortNil = PhoneConversation.longUserPreview("短消息内容") == nil
+    let previewLong = PhoneConversation.longUserPreview(longLines)
+    let previewLongValid = previewLong != nil && previewLong!.preview.hasSuffix("…") && previewLong!.totalChars == longLines.count
+    let visibleASCII = PhoneConversation.visible("Hello world\n\t123!") == "Hello world\n\t123!"
+    let visibleHidden = PhoneConversation.visible("a\u{200B}b") == "a\\u{200B}b"
+    let visibleSingleLine = PhoneConversation.visible("a\nb", preservingLayout: false) == "a\\u{A}b"
+
+    // 5. Subagent row metadata, displayTitle dedup, running last-tool ticker fallback, queue activeRunId
+    let dedupTitle = PhoneSubagents.displayTitle("子 Agent", inGroup: false) == "子 Agent"
+        && PhoneSubagents.displayTitle("Halley", inGroup: false) == "子 Agent Halley"
+        && PhoneSubagents.displayTitle("Halley", inGroup: true) == "Halley"
+    let runningSubagent = NativeJSON.object([
+        "id": .string("sub_1"),
+        "role": .string("tool"),
+        "startedAt": .string("2026-12-15T10:00:00Z"),
+        "subagent": .object([
+            "title": .string("Halley"),
+            "role": .string("research"),
+            "workspaceMode": .string("branch"),
+            "status": .string("running"),
+            "truncated": .bool(true),
+            "stats": .object([
+                "toolCount": .number(5),
+                "startedAt": .string("2026-12-15T10:00:00Z"),
+                "completedAt": .string("2026-12-15T10:01:18Z"),
+                "usage": .object(["inputTokens": .number(11_200), "outputTokens": .number(3_000)]),
+            ]),
+            "steps": .array([
+                .object(["id": .string("t1"), "role": .string("tool"), "state": .string("completed"),
+                         "tool": .object(["kind": .string("read"), "title": .string("PhoneModel.swift")])]),
+            ]),
+        ]),
+    ])
+    let subRow = PhoneSubagents.row(runningSubagent, requested: false, canStop: true)
+    let subMetaOk = subRow?.rawStatus == "running"
+        && subRow?.workspaceMode == "独立分支"
+        && subRow?.truncated == true
+        && subRow?.durationMs == 78_000
+        && subRow?.tokens == 14_200
+        && subRow?.ticker?.contains("PhoneModel.swift") == true
+        && PhoneSubagents.formatDuration(seconds: 78) == "1m 18s"
+        && PhoneSubagents.formatTokens(14_200) == "14.2k"
+    let runFromLive = PhoneQueueControl.activeRunId(
+        detail: .object(["summary": .object(["live": .object(["runId": .string("run_live_1")])])]),
+        summary: .null
+    ) == "run_live_1"
+    let runFromSummary = PhoneQueueControl.activeRunId(
+        detail: .object(["summary": .object(["runId": .string("run_old")])]),
+        summary: .object(["live": .object(["runId": .string("run_fresh")])])
+    ) == "run_fresh"
+
+    // 6. Specific file/image preview failure classification (and 8-20 MiB image eligibility)
+    let largeImgMeta = NativeJSON.object([
+        "handle": .string("h_12345678901234567890"),
+        "etag": .string("\"0123456789abcdef0123456789abcdef\""),
+        "kind": .string("image"),
+        "mime": .string("image/png"),
+        "name": .string("desktop-dark.png"),
+        "size": .number(12_000_000),
+        "actions": .object(["preview": .bool(true)]),
+    ])
+    let hugeImgMeta = NativeJSON.object([
+        "handle": .string("h_12345678901234567890"),
+        "etag": .string("\"0123456789abcdef0123456789abcdef\""),
+        "kind": .string("image"),
+        "mime": .string("image/png"),
+        "name": .string("huge.png"),
+        "size": .number(25_000_000),
+        "actions": .object(["preview": .bool(true)]),
+    ])
+    let refusedPixelsMeta = NativeJSON.object([
+        "kind": .string("image"),
+        "mime": .string("image/png"),
+        "name": .string("tall.png"),
+        "refused": .object(["preview": .string("file-too-large")]),
+    ])
+    let secretMeta = NativeJSON.object(["secret": .bool(true), "kind": .string("text"), "name": .string(".env")])
+    let zipMeta = NativeJSON.object([
+        "handle": .string("h_12345678901234567890"),
+        "etag": .string("\"0123456789abcdef0123456789abcdef\""),
+        "kind": .string("binary"),
+        "mime": .string("application/octet-stream"),
+        "name": .string("archive.zip"),
+        "size": .number(1024),
+        "actions": .object(["preview": .bool(false)]),
+    ])
+    let previewFailureOk = PhonePreviewFailure.checkMetadata(largeImgMeta) == nil
+        && PhonePreviewFailure.checkMetadata(hugeImgMeta) == .tooLarge(isImage: true)
+        && PhonePreviewFailure.checkMetadata(refusedPixelsMeta) == .tooLarge(isImage: true)
+        && PhonePreviewFailure.checkMetadata(secretMeta) == .secret
+        && PhonePreviewFailure.checkMetadata(zipMeta) == .unsupported
+        && PhonePreviewFailure.fromResolveStatus("missing") == .missing
+        && PhonePreviewFailure.fromResolveStatus("outside") == .outside
+        && PhonePreviewFailure.fromResolveStatus("protected") == .protectedPath
+        && PhonePreviewFailure.missing.userMessage.contains("找不到")
+        && PhonePreviewFailure.tooLarge(isImage: true).userMessage.contains("图片")
+
+    // 7. Relay recovery banner timing, unified banner state machine, and per-row session action feedback copy
+    let t0 = ContinuousClock.now
+    var reconnectUI = PhoneReconnectPresentation()
+    let lost = reconnectUI.begin(at: t0)
+    let noticeAt = lost.flatMap { reconnectUI.reconnectingDeadline(for: $0) }
+    let reconnectNoticeTimingOk = lost != nil
+        && noticeAt == t0.advanced(by: PhoneReconnectPresentation.noticeDelay)
+        && !reconnectUI.shouldShowReconnecting(at: t0.advanced(by: .milliseconds(1_199)), for: lost!)
+        && reconnectUI.shouldShowReconnecting(at: t0.advanced(by: .milliseconds(1_200)), for: lost!)
+        && !reconnectUI.shouldShowOffline(at: t0.advanced(by: .milliseconds(1_200)), for: lost!)
+    let bannerStateOk = PhoneReconnectPresentation.bannerState(
+            connected: true, offline: false, restoring: false, reconnectingVisible: false,
+            hasHostNotice: false, hasSelectedHost: true, retryInitiated: false, connectingVisible: false
+        ) == .hidden
+        && PhoneReconnectPresentation.bannerState(
+            connected: true, offline: false, restoring: true, reconnectingVisible: false,
+            hasHostNotice: false, hasSelectedHost: true, retryInitiated: false, connectingVisible: false
+        ) == .hidden
+        && PhoneReconnectPresentation.bannerState(
+            connected: true, offline: false, restoring: true, reconnectingVisible: true,
+            hasHostNotice: false, hasSelectedHost: true, retryInitiated: false, connectingVisible: false
+        ) == .reconnecting
+        && PhoneReconnectPresentation.bannerState(
+            connected: true, offline: false, restoring: true, reconnectingVisible: false,
+            hasHostNotice: false, hasSelectedHost: true, retryInitiated: true, connectingVisible: false
+        ) == .reconnecting
+        && PhoneReconnectPresentation.bannerState(
+            connected: false, offline: true, restoring: false, reconnectingVisible: false,
+            hasHostNotice: false, hasSelectedHost: true, retryInitiated: false, connectingVisible: false
+        ) == .offline
+        && PhoneReconnectPresentation.bannerState(
+            connected: false, offline: false, restoring: false, reconnectingVisible: false,
+            hasHostNotice: true, hasSelectedHost: true, retryInitiated: false, connectingVisible: false
+        ) == .hostNotice
+        && PhoneReconnectPresentation.bannerState(
+            connected: false, offline: false, restoring: false, reconnectingVisible: false,
+            hasHostNotice: false, hasSelectedHost: true, retryInitiated: false, connectingVisible: true
+        ) == .connecting
+    let actionKindOk = PhoneSessionActionKind.delete.inFlightLabel == "正在删除…"
+        && !PhoneSessionActionKind.delete.setsValue
+        && PhoneSessionActionKind.archive(true).inFlightLabel == "正在归档…"
+        && PhoneSessionActionKind.archive(true).setsValue
+        && PhoneSessionActionKind.pin(true).setsValue
+        && PhoneSessionActionKind.rename.setsValue
+        && PhoneSessionActionKind.delete.blockedWords(restoring: true, offline: false, computer: "Mac").contains("正在重连")
+        && PhoneSessionActionKind.delete.blockedWords(restoring: false, offline: true, computer: "Mac").contains("不在线")
+        && PhoneSessionActionKind.delete.unknownResultWords(computer: "Mac").contains("未能确认是否已删除会话")
+        && PhoneSessionActionKind.delete.unavailableWords(computer: "Mac").contains("未能删除会话")
+        && PhoneReconnectCopy.menuUnavailableReason(restoring: true, offline: false) == "正在重连…"
+        && PhoneReconnectCopy.menuUnavailableReason(restoring: false, offline: true) == "电脑不在线"
+
+    // 8. Connection mode preference, smart cellular/manual relay delay, direct delay & cooldown bounds
+    let connectionModeOk = NativeConnectionMode.auto.effective(hasRelay: false) == .auto
+        && NativeConnectionMode.relayPreferred.effective(hasRelay: true) == .relayPreferred
+        && NativeConnectionMode.relayPreferred.effective(hasRelay: false) == .auto
+        && NativeConnectionMode.relayOnly.effective(hasRelay: true) == .relayOnly
+        && NativeConnectionMode.relayOnly.effective(hasRelay: false) == .auto
+        && NativeReconnectPolicy.effectiveRelayDelay(mode: .auto, recovering: false, manualRetry: false, onLocalNetwork: false, directKnown: true, lastWinner: .direct) == .zero
+        && NativeReconnectPolicy.effectiveRelayDelay(mode: .auto, recovering: false, manualRetry: true, onLocalNetwork: true, directKnown: true, lastWinner: .direct) == .zero
+        && NativeReconnectPolicy.effectiveRelayDelay(mode: .auto, recovering: true, manualRetry: false, onLocalNetwork: true, directKnown: true, lastWinner: .direct) == .zero
+        && NativeReconnectPolicy.effectiveRelayDelay(mode: .relayPreferred, recovering: false, manualRetry: false, onLocalNetwork: true, directKnown: true, lastWinner: .direct) == .zero
+        && NativeReconnectPolicy.effectiveRelayDelay(mode: .relayOnly, recovering: false, manualRetry: false, onLocalNetwork: true, directKnown: true, lastWinner: .direct) == .zero
+        && NativeReconnectPolicy.effectiveRelayDelay(mode: .auto, recovering: false, manualRetry: false, onLocalNetwork: true, directKnown: true, lastWinner: nil) == .milliseconds(250)
+        && NativeReconnectPolicy.effectiveRelayDelay(mode: .auto, recovering: false, manualRetry: false, onLocalNetwork: true, directKnown: false, lastWinner: .direct) == .milliseconds(600)
+        && NativeReconnectPolicy.directDelay(mode: .relayPreferred, hasRelay: true) == .milliseconds(1500)
+        && NativeReconnectPolicy.directDelay(mode: .relayPreferred, hasRelay: false) == .zero
+        && NativeReconnectPolicy.directDelay(mode: .auto, hasRelay: true) == .zero
+        && NativePathOwner.relayCooldown < NativePathOwner.directCooldown
+        && NativePathOwner.backupRelayStagger == .milliseconds(1500)
+
+    // 9. App icon badge policy, duration formatting, cache signature invalidation & terminal outcome duration
+    let sampleSummary = PhoneNotificationSummary(
+        entries: [], decisionCount: 1, problemCount: 1, readyUnreadCount: 3, badgeCount: 5, urgentBadgeCount: 2, unreadCount: 4
+    )
+    let sigBase: NativeJSON = .object([
+        "notifications": .object(["sequence": .number(1), "activeIds": .array([])]),
+        "approvals": .array([]),
+        "tasks": .array([.object(["id": .string("s1"), "status": .string("running"), "pendingQuestions": .number(0)])]),
+    ])
+    let sigQuestion: NativeJSON = .object([
+        "notifications": .object(["sequence": .number(1), "activeIds": .array([])]),
+        "approvals": .array([]),
+        "tasks": .array([.object(["id": .string("s1"), "status": .string("running"), "pendingQuestions": .number(2)])]),
+    ])
+    let sigFailed: NativeJSON = .object([
+        "notifications": .object(["sequence": .number(1), "activeIds": .array([])]),
+        "approvals": .array([]),
+        "tasks": .array([.object(["id": .string("s1"), "status": .string("failed"), "board": .object(["group": .string("attention"), "reason": .string("failed")])])]),
+    ])
+    let nowAnchor = Date(timeIntervalSince1970: 1_800_000_200)
+    let prevRunning = [PhoneRunningSession(session: "s1", activity: .command, startedAt: Date(timeIntervalSince1970: 1_800_000_065), presetAgent: "codex", isPrivate: false, publicTitle: "重构通知系统")]
+    let settledSnap: NativeJSON = .object([
+        "tasks": .array([.object(["id": .string("s1"), "title": .string("重构通知系统"), "status": .string("idle"), "runOutcome": .string("completed")])])
+    ])
+    let terminal = PhoneQuestionAttention.terminalOutcome(for: prevRunning, in: settledSnap, now: nowAnchor)
+    let badgeAndNotificationsOk = PhoneBadgePolicy.iconBadge(mode: .allUnread, summary: sampleSummary, otherComputerUrgentCount: 2) == 7
+        && PhoneBadgePolicy.iconBadge(mode: .urgentOnly, summary: sampleSummary, otherComputerUrgentCount: 2) == 4
+        && PhoneBadgePolicy.iconBadge(mode: .off, summary: sampleSummary, otherComputerUrgentCount: 2) == 0
+        && PhoneBadgePolicy.iconBadge(mode: .allUnread, summary: sampleSummary, otherComputerUrgentCount: 1500) == 999
+        && PhoneBadgeMode.allUnread.wireValue == "all"
+        && PhoneBadgeMode.urgentOnly.wireValue == "urgent"
+        && PhoneBadgeMode.off.wireValue == "off"
+        && PhoneBadgePolicy.formatDuration(seconds: 42) == "42 秒"
+        && PhoneBadgePolicy.formatDuration(seconds: 135) == "2 分 15 秒"
+        && PhoneBadgePolicy.formatDuration(seconds: 3900) == "1 小时 5 分"
+        && PhoneBadgePolicy.formatDuration(seconds: 0) == nil
+        && PhoneBadgePolicy.formatDuration(seconds: 90_000) == nil
+        && PhoneForegroundFeed.Kind.completed.displaySeconds == 6
+        && PhoneForegroundFeed.Kind.approval.displaySeconds == 10
+        && PhoneForegroundFeed.Kind.failed.displaySeconds == 10
+        && PhoneNotificationInbox.cacheSignature(snapshot: sigBase) != PhoneNotificationInbox.cacheSignature(snapshot: sigQuestion)
+        && PhoneNotificationInbox.cacheSignature(snapshot: sigBase) != PhoneNotificationInbox.cacheSignature(snapshot: sigFailed)
+        && terminal?.kind == .completed
+        && terminal?.durationSeconds == 135
+
+    return [
+        "rfcParity": rfcParity,
+        "rfcRejectsInvalid": rfcRejectsInvalid,
+        "indexedAfterFirst": indexedAfterFirst,
+        "indexedAfterSecond": indexedAfterSecond,
+        "indexedAfterOverwrite": indexedAfterOverwrite,
+        "vaultReadBackOk": readBackA == "three" && readBackB == "two",
+        "invalidatedByExternal": invalidatedByExternal,
+        "settledSameVersion": settledSameVersion,
+        "liveBumpedVersion": liveBumpedVersion,
+        "settledPreservedOnTailCommit": settledPreservedOnTailCommit,
+        "adHocTurnEqualityOk": adHocEqual && adHocNotEqual,
+        "chunksBounded": chunksBounded,
+        "chunksLossless": chunksLossless,
+        "singleLineLossless": singleLineLossless,
+        "previewShortNil": previewShortNil,
+        "previewLongValid": previewLongValid,
+        "visibleOk": visibleASCII && visibleHidden && visibleSingleLine,
+        "dedupTitle": dedupTitle,
+        "subMetaOk": subMetaOk,
+        "activeRunIdOk": runFromLive && runFromSummary,
+        "previewFailureOk": previewFailureOk,
+        "reconnectNoticeTimingOk": reconnectNoticeTimingOk,
+        "bannerStateOk": bannerStateOk,
+        "actionKindOk": actionKindOk,
+        "connectionModeOk": connectionModeOk,
+        "badgeAndNotificationsOk": badgeAndNotificationsOk,
+    ]
+}

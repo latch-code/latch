@@ -14,15 +14,19 @@ struct PhoneQuestionReminders: ViewModifier {
     static let enabledKey = "LatchQuestionReminders"
     @EnvironmentObject private var model: PhoneModel
     @ObservedObject private var ledger = PhoneNotificationLedger.shared
+    @ObservedObject private var push = PhonePush.shared
     @Environment(\.scenePhase) private var phase
-    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
     @AppStorage(Self.enabledKey) private var enabled = true
     @State private var drawerSession: String?
     @State private var feed = PhoneForegroundFeed()
     @State private var bannerQueue: [PhoneForegroundFeed.Banner] = []
+    @State private var hapticEvent: HapticEvent?
 
-    private var reminder: PhoneForegroundFeed.Banner? { bannerQueue.first }
+    private struct HapticEvent: Equatable {
+        let id: String
+        let kind: PhoneForegroundFeed.Kind
+    }
 
     private var activeVisibleSession: String? {
         if let drawerSession { return drawerSession }
@@ -33,26 +37,87 @@ struct PhoneQuestionReminders: ViewModifier {
         return nil
     }
 
+    private var otherComputerUrgentCount: Int {
+        model.otherComputerGroups.reduce(0) { $0 + $1.items.count }
+    }
+
+    private func iconBadgeCount(for summary: PhoneNotificationSummary) -> Int {
+        PhoneBadgePolicy.iconBadge(
+            mode: push.badgeMode,
+            summary: summary,
+            otherComputerUrgentCount: otherComputerUrgentCount
+        )
+    }
+
     private func dismissBanner(_ eventId: String) {
         if bannerQueue.contains(where: { $0.eventId == eventId }) {
             bannerQueue.removeAll { $0.eventId == eventId }
         }
+        publishBanner()
     }
 
     private func clearBanners() {
         if !bannerQueue.isEmpty { bannerQueue = [] }
+        model.notices.setReminder(nil)
+    }
+
+    private func syncIconBadge(_ summary: PhoneNotificationSummary) {
+        let badge = iconBadgeCount(for: summary)
+        push.syncBadge(count: badge)
+        if phase == .active {
+            push.retractDeliveredIfNeeded(activeCount: summary.urgentBadgeCount, badgeCount: badge, host: model.selectedHost)
+        }
+    }
+
+    private func publishBanner() {
+        guard enabled, phase == .active, push.hint == nil,
+              let head = bannerQueue.first, head.session != activeVisibleSession else {
+            model.notices.setReminder(nil)
+            return
+        }
+        let words = copy(for: head)
+        let isElevated = head.risk == "elevated"
+        let remaining = max(0, bannerQueue.count - 1)
+        let eventId = head.eventId
+        let computer = head.computer
+        let session = head.session
+        model.notices.setReminder(PhoneReminderBanner(
+            eventId: eventId,
+            icon: words.icon,
+            tint: words.tint,
+            borderTint: borderTint(for: head, isElevated: isElevated),
+            badgeTag: words.badgeTag,
+            title: words.title,
+            subtitle: words.subtitle,
+            actionLabel: words.actionLabel,
+            closeLabel: words.closeLabel,
+            remainingCount: remaining,
+            displaySeconds: head.kind.displaySeconds,
+            open: {
+                dismissBanner(eventId)
+                ledger.markRead([eventId])
+                push.retractDelivered(forSession: session, computer: computer)
+                Task { await model.openNotifiedSession(computer: computer, session: session) }
+            },
+            openCenter: {
+                ledger.sheetPresented = true
+            },
+            dismiss: {
+                dismissBanner(eventId)
+            }
+        ))
     }
 
     private func reconcile() {
         let computerId = model.selectedHost?.id
-        let summary = ledger.summary(computer: computerId, snapshot: model.snapshot, privateConfirmed: model.hasContentWindow && model.privateSnapshot.confirmed)
-        PhonePush.shared.syncBadge(count: summary.urgentBadgeCount)
-        if phase == .active {
-            PhonePush.shared.retractDeliveredIfNeeded(activeCount: summary.urgentBadgeCount, host: model.selectedHost)
-            if let visible = activeVisibleSession {
-                ledger.markSessionRead(visible, in: summary)
+        var summary = ledger.summary(computer: computerId, snapshot: model.snapshot, privateConfirmed: model.hasContentWindow && model.privateSnapshot.confirmed)
+        if phase == .active, let visible = activeVisibleSession {
+            if ledger.markSessionRead(visible, in: summary) {
+                summary = ledger.summary(computer: computerId, snapshot: model.snapshot, privateConfirmed: model.hasContentWindow && model.privateSnapshot.confirmed)
             }
+            push.retractDelivered(forSession: visible, computer: computerId)
         }
+        syncIconBadge(summary)
         guard model.connected else {
             clearBanners()
             feed.reset()
@@ -61,10 +126,11 @@ struct PhoneQuestionReminders: ViewModifier {
         // During the app's existing 30s background connection window, post a local fallback alert if APNs is not active.
         if phase != .active {
             clearBanners()
-            if enabled, !PhonePush.shared.confirmed(model.selectedHost) {
+            if enabled, !push.confirmed(model.selectedHost) {
                 let backgroundFresh = feed.observeBackground(computer: computerId, snapshot: model.snapshot)
+                let badge = iconBadgeCount(for: summary)
                 for item in backgroundFresh {
-                    PhonePush.shared.postLocalGraceAlert(for: item)
+                    push.postLocalGraceAlert(for: item, badgeCount: badge)
                 }
             }
             return
@@ -73,6 +139,7 @@ struct PhoneQuestionReminders: ViewModifier {
             clearBanners()
             return
         }
+        let previousHead = bannerQueue.first?.eventId
         let nextQueue = feed.observeQueue(
             computer: computerId,
             snapshot: model.snapshot,
@@ -81,7 +148,11 @@ struct PhoneQuestionReminders: ViewModifier {
         )
         if nextQueue != bannerQueue {
             bannerQueue = nextQueue
+            if let head = nextQueue.first, head.eventId != previousHead {
+                hapticEvent = HapticEvent(id: head.eventId, kind: head.kind)
+            }
         }
+        publishBanner()
     }
 
     func body(content: Content) -> some View {
@@ -91,71 +162,99 @@ struct PhoneQuestionReminders: ViewModifier {
                 if let next, bannerQueue.contains(where: { $0.session == next }) {
                     bannerQueue.removeAll { $0.session == next }
                 }
+                publishBanner()
             }
             .onChange(of: model.lastConfirmed, initial: true) { _, _ in reconcile() }
             .onChange(of: model.questionAttention) { _, _ in reconcile() }
             .onChange(of: model.sessionId) { _, _ in reconcile() }
             .onChange(of: model.tab) { _, _ in reconcile() }
             .onChange(of: model.hasContentWindow) { _, _ in reconcile() }
+            .onChange(of: push.hint) { _, _ in publishBanner() }
+            .onChange(of: colorScheme) { _, _ in publishBanner() }
+            .onChange(of: otherComputerUrgentCount) { _, _ in
+                let summary = ledger.summary(computer: model.selectedHost?.id, snapshot: model.snapshot, privateConfirmed: model.hasContentWindow && model.privateSnapshot.confirmed)
+                syncIconBadge(summary)
+            }
+            .onChange(of: push.badgeMode) { _, _ in
+                let summary = ledger.summary(computer: model.selectedHost?.id, snapshot: model.snapshot, privateConfirmed: model.hasContentWindow && model.privateSnapshot.confirmed)
+                syncIconBadge(summary)
+            }
             .onChange(of: ledger.revision) { _, _ in
                 let summary = ledger.summary(computer: model.selectedHost?.id, snapshot: model.snapshot, privateConfirmed: model.hasContentWindow && model.privateSnapshot.confirmed)
-                PhonePush.shared.syncBadge(count: summary.urgentBadgeCount)
+                syncIconBadge(summary)
             }
             .onChange(of: phase) { _, _ in reconcile() }
             .onChange(of: enabled) { _, on in
                 if !on { clearBanners() }
                 else { reconcile() }
             }
-            .overlay(alignment: .top) {
-                if enabled, phase == .active, let reminder, reminder.session != activeVisibleSession {
-                    banner(reminder, remainingCount: max(0, bannerQueue.count - 1))
-                        .transition(PhoneMotion.rise(reduce: reduceMotion))
-                        .task(id: reminder.eventId) {
-                            if voiceOver {
-                                UIAccessibility.post(notification: .announcement, argument: copy(for: reminder).title)
-                                return
-                            }
-                            do { try await Task.sleep(for: .seconds(8)) } catch { return }
-                            dismissBanner(reminder.eventId)
-                        }
-                }
+            .onDisappear { model.notices.setReminder(nil) }
+            .sensoryFeedback(trigger: hapticEvent) { _, event in
+                guard let event else { return nil }
+                return event.kind == .completed ? .success : .warning
             }
-            .animation(PhoneMotion.moving(.panel, reduce: reduceMotion), value: reminder?.eventId)
     }
 
-    private func copy(for target: PhoneForegroundFeed.Banner) -> (icon: String, tint: Color, title: String, action: String, closeLabel: String) {
+    private struct BannerCopy {
+        let icon: String
+        let tint: Color
+        let badgeTag: String?
+        let title: String
+        let subtitle: String
+        let actionLabel: String
+        let closeLabel: String
+    }
+
+    private func copy(for target: PhoneForegroundFeed.Banner) -> BannerCopy {
         let attention = model.questionAttention
         let row = model.snapshot["tasks"].array.first { $0["id"].string == target.session }
         let isPrivate = row.map { $0["agentPrivate"].bool || $0["personal"] != .null || PhoneAgentChat.owner($0) != nil } ?? false
         let rawTitle = isPrivate ? nil : row?["title"].string.map(PhoneConversation.visible)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let sessionTitle = rawTitle.flatMap { !$0.isEmpty && $0 != "会话" && $0 != "新会话" ? $0 : nil }
         let running = attention?.runningSessions.count ?? 0
-        func subtitle(_ action: String) -> String {
-            let context = [sessionTitle, isPrivate ? nil : target.projectName].compactMap { $0 }.joined(separator: " · ")
-            if !context.isEmpty { return "\(context) · \(action)" }
-            if running > 1 { return "\(running) 个运行中 · \(action)" }
-            return action
+        func subtitle(_ fallback: String) -> String {
+            let parts = [sessionTitle, isPrivate ? nil : target.agentName, isPrivate ? nil : target.projectName].compactMap { $0 }
+            if !parts.isEmpty { return parts.joined(separator: " · ") }
+            if running > 1 { return "\(running) 个会话运行中" }
+            return fallback
         }
         switch target.kind {
         case .approval:
             let count = attention?.approvalSessions.count ?? 0
+            let isElevated = target.risk == "elevated"
             let title: String
-            if target.risk == "elevated" && count <= 1 {
-                title = "高风险审批等你确认"
+            if isElevated && count <= 1 {
+                title = "审批等你确认"
             } else if target.feedKind == "plan-approval" && count <= 1 {
-                title = "实现方案已就绪，等你确认"
+                title = "实现方案已就绪"
             } else if target.feedKind == "proposal-ready" && count <= 1 {
                 title = "团队分工草案待确认"
             } else {
                 title = count > 1 ? "有 \(count) 个审批等你处理" : "有审批等你处理"
             }
-            return ("hand.raised.fill", PhoneTheme.amberIcon, title, subtitle("去处理"), "关闭审批提醒")
+            return BannerCopy(
+                icon: isElevated ? "exclamationmark.shield.fill" : "hand.raised.fill",
+                tint: isElevated ? PhoneTheme.red : PhoneTheme.amberIcon,
+                badgeTag: isElevated ? "高风险" : nil,
+                title: title,
+                subtitle: subtitle("点击核对并处理"),
+                actionLabel: "去处理",
+                closeLabel: "关闭审批提醒"
+            )
         case .question:
             let count = attention?.entries.count ?? 0
             let title = target.feedKind == "stuck" && count == 0
-                ? "会话遇到阻塞，等你处理"
-                : count > 1 ? "有 \(count) 个问题等你回答" : "有问题等你回答"
-            return ("questionmark.bubble.fill", PhoneTheme.amberIcon, title, subtitle("去回答"), "关闭提问提醒")
+                ? "会话遇到阻塞"
+                : count > 1 ? "有 \(count) 个问题等你回答" : "Agent 有问题等你回答"
+            return BannerCopy(
+                icon: "questionmark.bubble.fill",
+                tint: PhoneTheme.amberIcon,
+                badgeTag: nil,
+                title: title,
+                subtitle: subtitle("点击前往回答"),
+                actionLabel: "去回答",
+                closeLabel: "关闭提问提醒"
+            )
         case .completed:
             let title: String
             switch target.feedKind {
@@ -164,14 +263,22 @@ struct PhoneQuestionReminders: ViewModifier {
             case "pr-feedback": title = "PR 有新反馈"
             default: title = "会话已完成"
             }
-            return ("checkmark.circle.fill", PhoneTheme.accent, title, subtitle("查看"), "关闭完成提醒")
+            return BannerCopy(
+                icon: "checkmark.circle.fill",
+                tint: PhoneTheme.green,
+                badgeTag: nil,
+                title: title,
+                subtitle: subtitle("任务已执行完毕"),
+                actionLabel: "查看",
+                closeLabel: "关闭完成提醒"
+            )
         case .failed:
             let title: String
             if target.feedKind == "unknown-outcome" {
                 if let count = target.unknownCount, count > 0 {
-                    title = "会话有 \(count) 条结果未知待核对"
+                    title = "有 \(count) 条结果未知待核对"
                 } else {
-                    title = "会话有结果未知待核对"
+                    title = "有结果未知待核对"
                 }
             } else if target.feedKind == "schedule-paused" {
                 title = "定时任务已暂停"
@@ -184,54 +291,25 @@ struct PhoneQuestionReminders: ViewModifier {
             } else {
                 title = "会话执行失败"
             }
-            return ("exclamationmark.circle.fill", PhoneTheme.red, title, subtitle("去查看"), "关闭异常提醒")
+            return BannerCopy(
+                icon: "exclamationmark.circle.fill",
+                tint: PhoneTheme.red,
+                badgeTag: nil,
+                title: title,
+                subtitle: subtitle("点击查看原因"),
+                actionLabel: "查看",
+                closeLabel: "关闭异常提醒"
+            )
         }
     }
 
-    private func banner(_ target: PhoneForegroundFeed.Banner, remainingCount: Int) -> some View {
-        let words = copy(for: target)
-        return HStack(spacing: 4) {
-            Button {
-                dismissBanner(target.eventId)
-                ledger.markRead([target.eventId])
-                Task { await model.openNotifiedSession(computer: target.computer, session: target.session) }
-            } label: {
-                PhoneNavigationLabel {
-                    HStack(spacing: 8) {
-                        Image(systemName: words.icon).foregroundStyle(words.tint)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(words.title).font(.subheadline.weight(.medium)).lineLimit(1)
-                            Text(words.action).font(.caption).foregroundStyle(PhoneTheme.muted).lineLimit(1)
-                        }
-                    }
-                }
-                .padding(.leading, 14).padding(.vertical, 8).frame(minHeight: 44).contentShape(Rectangle())
-            }
-            .accessibilityLabel("\(words.title)，\(words.action)")
-            if remainingCount > 0 {
-                Button {
-                    ledger.sheetPresented = true
-                } label: {
-                    Text("+\(remainingCount)")
-                        .font(.caption.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(PhoneTheme.ink)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(PhoneTheme.bubble, in: Capsule())
-                        // The capsule stays small; the place that takes the tap is a full 44 pt.
-                        .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
-                }
-                .accessibilityLabel("还有 \(remainingCount) 条通知，打开通知中心")
-            }
-            Button { dismissBanner(target.eventId) } label: {
-                PhoneActionLabel(words.closeLabel, systemImage: "xmark", iconOnly: true)
-                    .font(.caption.weight(.semibold)).foregroundStyle(PhoneTheme.muted)
-            }
+    private func borderTint(for target: PhoneForegroundFeed.Banner, isElevated: Bool) -> Color {
+        if isElevated || target.kind == .failed {
+            return PhoneTheme.red.opacity(colorScheme == .dark ? 0.36 : 0.24)
         }
-        .buttonStyle(PhonePressStyle()).foregroundStyle(PhoneTheme.ink)
-        .background {
-            RoundedRectangle(cornerRadius: 16).fill(PhoneTheme.raised).shadow(color: .black.opacity(0.14), radius: 8, y: 2)
+        if target.kind == .approval || target.kind == .question {
+            return PhoneTheme.amber.opacity(colorScheme == .dark ? 0.38 : 0.26)
         }
-        .frame(maxWidth: 460).padding(.horizontal, 12).padding(.top, 52)
+        return PhoneTheme.green.opacity(colorScheme == .dark ? 0.30 : 0.22)
     }
 }

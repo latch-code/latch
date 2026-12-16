@@ -200,11 +200,11 @@ struct NewSessionConversationView: View {
             if case .open = PhoneSlash.action(prompt, context: slashContext) { return !slash.composing }
             return false
         }
-        let attached = !model.tray(attachKey).isEmpty
+        let attached = !model.tray(attachKey).isEmpty || model.attachPreparingCount(attachKey) > 0
         return blocker == nil && (!phonePromptTrim(prompt).isEmpty || attached) && model.canRun && !starting && model.pending.isEmpty
     }
     private var canDictate: Bool {
-        bodyOpen && model.canRun && !starting && !slash.composing && importing == nil && !modelPicker && slashPicker == nil && attachSource == nil
+        bodyOpen && model.canRun && !starting && importing == nil && !modelPicker && slashPicker == nil && attachSource == nil
     }
     private var supportsAutoTeam: Bool {
         PhoneAutoTeam.supports(model.snapshot, harnessId: choice.harnessId, mode: choice.workspaceId == nil ? "chat" : "agent")
@@ -679,15 +679,19 @@ struct NewSessionConversationView: View {
                     UserBubble(message: .object(["text": .string(sendingPrompt)]), delivery: nil)
                 }
                 if sendingAttachments > 0 {
-                    Label("\(sendingAttachments) 个附件", systemImage: "paperclip")
-                        .font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+                    AttachmentCountPill(count: sendingAttachments)
                         .frame(maxWidth: .infinity, alignment: .trailing)
                 }
                 HStack(spacing: 6) {
-                    ProgressView().controlSize(.mini).accessibilityHidden(true)
+                    ProgressView().controlSize(.mini).tint(PhoneTheme.muted).accessibilityHidden(true)
                     Text("正在开始会话…")
                 }
-                .font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+                .font(PhoneTheme.caption.weight(.medium))
+                .foregroundStyle(PhoneTheme.muted)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(PhoneTheme.raised, in: Capsule())
+                .overlay(Capsule().strokeBorder(PhoneTheme.line, lineWidth: 0.5))
             }
             .padding(.horizontal, 16).padding(.top, 12).padding(.bottom, 24)
             .frame(maxWidth: 760, alignment: .leading).frame(maxWidth: .infinity)
@@ -696,24 +700,12 @@ struct NewSessionConversationView: View {
 
     @ViewBuilder private var pendingWritesSection: some View {
         ForEach(model.writesAwaitingConfirmation, id: \.requestId) { pending in
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) {
-                    Label(PhonePending.words(pending), systemImage: "clock")
-                        .font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber)
-                    Spacer(minLength: 8)
-                    pendingWriteActions(pending)
-                }
-                VStack(alignment: .leading, spacing: 6) {
-                    Label(PhonePending.words(pending), systemImage: "clock")
-                        .font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber)
-                    HStack(spacing: 8) {
-                        pendingWriteActions(pending)
-                        Spacer(minLength: 0)
-                    }
-                }
+            PendingWriteCard(
+                title: PhonePending.words(pending),
+                detail: pending.teamRound == nil ? "未收到电脑回执，重试沿用同一请求" : nil
+            ) {
+                pendingWriteActions(pending)
             }
-            .padding(12)
-            .background(PhoneTheme.bubble, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
     }
 
@@ -725,7 +717,7 @@ struct NewSessionConversationView: View {
                     else { _ = await model.submit(pending) }
                 }
             }
-            .buttonStyle(PhoneActionStyle(.quiet))
+            .buttonStyle(PendingWritePillButtonStyle(emphasis: .primary))
             .disabled(model.busy || !model.connected)
         }
         if PhonePending.prompt(pending) != nil, PhonePending.kind(pending) == .start {
@@ -737,7 +729,7 @@ struct NewSessionConversationView: View {
                     }
                 }
             }
-            .buttonStyle(PhoneActionStyle(.quiet)).disabled(model.busy)
+            .buttonStyle(PendingWritePillButtonStyle(emphasis: .secondary)).disabled(model.busy)
             InfoHint(text: PromptComposer.abandonStartHint)
         }
     }
@@ -746,7 +738,7 @@ struct NewSessionConversationView: View {
 
     private var dock: some View {
         VStack(spacing: 6) {
-            if !model.tray(attachKey).isEmpty || model.tray(attachKey).note != nil {
+            if !model.tray(attachKey).isEmpty || model.tray(attachKey).note != nil || model.attachPreparingCount(attachKey) > 0 {
                 AttachmentRows(key: attachKey, selection: attachSelection)
             }
             if pasteID != nil {
@@ -798,7 +790,7 @@ struct NewSessionConversationView: View {
                     let host = model.generation, reading = model.contentGeneration, opening = model.privateSnapshot.epoch
                     DictationControl(state: dictation, draft: $prompt, selection: { focused ? slash.selection : nil },
                         selectionRequest: $slash.selectionRequest, enabled: canDictate) {
-                        canDictate && model.generation == host && model.contentGeneration == reading
+                        canDictate && !slash.composing && model.generation == host && model.contentGeneration == reading
                             && model.privateSnapshot.accepts(opening)
                     }
                 }
@@ -811,7 +803,7 @@ struct NewSessionConversationView: View {
                     slashSpaceBox.latest = next
                     let popupRelevant = (next < 44) != (slashSpace < 44)
                         || (focused && (prompt.hasPrefix("/") || prompt.contains("@")))
-                    if popupRelevant, abs(next - slashSpace) >= 2 { slashSpace = next }
+                    if popupRelevant, abs(next - slashSpace) >= 12 { slashSpace = next }
                 }
             })
 
@@ -892,7 +884,7 @@ struct NewSessionConversationView: View {
                 }
             }
         }
-        .buttonStyle(PhonePressStyle())
+        .buttonStyle(.plain)
         .accessibilityLabel("Harness · " + engineName)
         .accessibilityIdentifier("new-session.chip.harness")
     }
@@ -907,17 +899,23 @@ struct NewSessionConversationView: View {
                 chip {
                     HStack(spacing: 5) {
                         Text(modelDisplayName)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .frame(maxWidth: 168, alignment: .leading)
                         Image(systemName: "chevron.right").scaledFont(9, weight: .semibold, relativeTo: .caption2)
                             .foregroundStyle(PhoneTheme.faint)
                     }
                 }
             }
-            .buttonStyle(PhonePressStyle())
+            .buttonStyle(.plain)
             .accessibilityLabel("模型 · " + modelDisplayName)
             .accessibilityIdentifier("new-session.chip.model")
         } else {
             chip(muted: true) {
                 Text(modelDisplayName)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: 168, alignment: .leading)
             }
             .accessibilityLabel("模型 · " + modelDisplayName)
         }
@@ -947,7 +945,7 @@ struct NewSessionConversationView: View {
                     }
                 }
             }
-            .buttonStyle(PhonePressStyle())
+            .buttonStyle(.plain)
             .accessibilityLabel("思考 · " + name)
             .accessibilityIdentifier("new-session.chip.thinking")
         } else if !ownThinkingOptions.isEmpty {
@@ -975,7 +973,7 @@ struct NewSessionConversationView: View {
                     }
                 }
             }
-            .buttonStyle(PhonePressStyle())
+            .buttonStyle(.plain)
             .accessibilityLabel("思考 · " + chipLabel)
             .accessibilityIdentifier("new-session.chip.thinking")
         } else if let id = choice.harnessId, let value = unreadThinkingValue {
@@ -1000,7 +998,7 @@ struct NewSessionConversationView: View {
                     }
                 }
             }
-            .buttonStyle(PhonePressStyle())
+            .buttonStyle(.plain)
             .disabled(harness["catalogueRead"]["running"].bool)
             .accessibilityIdentifier("new-session.chip.thinking")
         }
@@ -1021,7 +1019,7 @@ struct NewSessionConversationView: View {
             } label: {
                 chip(amber: view.amber) { face }
             }
-            .buttonStyle(PhonePressStyle())
+            .buttonStyle(.plain)
             .accessibilityLabel("权限 · " + view.label)
             .accessibilityIdentifier("new-session.chip.permission")
         } else {
@@ -1038,11 +1036,14 @@ struct NewSessionConversationView: View {
                 HStack(spacing: 5) {
                     Image(systemName: choice.workspaceId == nil ? "bubble.left" : "folder").scaledFont(12, relativeTo: .caption)
                     Text(projectName)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .frame(maxWidth: 156, alignment: .leading)
                     chevronDown
                 }
             }
         }
-        .buttonStyle(PhonePressStyle())
+        .buttonStyle(.plain)
         .accessibilityLabel("项目 · " + projectName)
         .accessibilityIdentifier("new-session.chip.project")
     }
@@ -1073,12 +1074,14 @@ struct NewSessionConversationView: View {
             .font(.subheadline.weight(.medium))
             .foregroundStyle(fg)
             .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
             .padding(.horizontal, 10)
-            .frame(minHeight: 32)
+            .frame(height: 32)
             .background(PhoneTheme.raised, in: Capsule())
             .overlay(Capsule().strokeBorder(border))
             .frame(minHeight: 44)
             .contentShape(Rectangle())
+            .transaction { $0.animation = nil }
     }
 
     private var chevronDown: some View {
@@ -1143,7 +1146,7 @@ struct NewSessionConversationView: View {
         let rawPrompt = prompt
         let text = phonePromptTrim(rawPrompt)
         let chosen = sending
-        let attachmentCount = model.tray(attachKey).items.count
+        let attachmentCount = model.tray(attachKey).items.count + model.attachPreparingCount(attachKey)
         sendingPrompt = text
         sendingAttachments = attachmentCount
         // Clear the composer and any previously held new-session draft immediately so `onDisappear`
@@ -1168,7 +1171,7 @@ struct NewSessionConversationView: View {
                 else { model.holdDraft(rawPrompt, for: draftKey) }
             }
             var ids: [String] = []
-            if !model.tray(attachKey).isEmpty {
+            if !model.tray(attachKey).isEmpty || model.attachPreparingCount(attachKey) > 0 {
                 guard case let .success(value) = await model.attachmentsToSend(attachKey, target: nil, owner: submission) else {
                     model.endAttachmentSend(attachKey, owner: submission)
                     model.startingSessionPreview = nil

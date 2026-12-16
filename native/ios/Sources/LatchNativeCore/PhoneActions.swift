@@ -14,11 +14,17 @@ public struct PhoneSubagentRow: Equatable, Sendable, Identifiable {
     public let error: String?
     public let ticker: String?
     public let stepCount: Int
+    /** Raw Host status (`running`, `waiting`, `done`, `failed`, `cancelled`, `unknown`). */
+    public let rawStatus: String?
     /** Nothing said, nothing shown. */
     public let status: String?
     public let waiting: Bool
     public let stopping: Bool
     public let canStop: Bool
+    public let truncated: Bool
+    public let durationMs: UInt64?
+    public let startedAt: Date?
+    public let tokens: UInt64?
     public let steps: [NativeJSON]
 }
 
@@ -43,6 +49,32 @@ public enum PhoneSubagents {
         return line.count > max ? String(line.prefix(max)) + "…" : line
     }
 
+    /** Avoids duplicating "子 Agent 子 Agent" when an unnamed child uses the default title outside a group. */
+    public static func displayTitle(_ title: String, inGroup: Bool) -> String {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return "子 Agent" }
+        if inGroup || trimmed == "子 Agent" || trimmed.hasPrefix("子 Agent ") { return trimmed }
+        return "子 Agent " + trimmed
+    }
+
+    /** Formats subagent duration concisely with tabular digits (`42s`, `1m 18s`). */
+    public static func formatDuration(seconds: TimeInterval) -> String? {
+        guard seconds.isFinite, seconds >= 1 else { return nil }
+        let whole = Int(seconds.rounded(.down))
+        if whole < 60 { return "\(whole)s" }
+        let mins = whole / 60, secs = whole % 60
+        if mins < 60 { return secs == 0 ? "\(mins)m" : "\(mins)m \(secs)s" }
+        let hours = mins / 60, remMins = mins % 60
+        return remMins == 0 ? "\(hours)h" : "\(hours)h \(remMins)m"
+    }
+
+    public static func formatTokens(_ count: UInt64) -> String? {
+        guard count > 0 else { return nil }
+        if count >= 1_000_000 { return String(format: "%.1fM", Double(count) / 1_000_000) }
+        if count >= 1_000 { return String(format: "%.1fk", Double(count) / 1_000) }
+        return "\(count)"
+    }
+
     public static func ticker(_ agent: NativeJSON, approval: NativeJSON? = nil) -> String? {
         if let approval, case .object = approval {
             let heading = PhoneConversation.toolHeading(approval["tool"], toolName: approval["toolName"].string)
@@ -62,8 +94,13 @@ public enum PhoneSubagents {
         let said = agent["result"].string ?? agent["team"]["result"].string ?? agent["error"].string ?? agent["team"]["failure"].string
             ?? steps.last(where: { $0["role"].string != "tool" && $0["role"].string != "user" && $0["subagent"] == .null && !($0["text"].string ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })?["text"].string
         if let summary = firstLine(said) { return summary }
-        if ["running", "waiting"].contains(agent["status"].string ?? ""), agent["observability"].string == "envelope" {
-            return "后台运行中"
+        // While running between tool calls, show the latest completed tool step instead of going blank.
+        if ["running", "waiting"].contains(agent["status"].string ?? "") {
+            if let recentTool = steps.last(where: { $0["role"].string == "tool" && $0["subagent"] == .null }) {
+                let label = PhoneConversation.toolLabel(recentTool)
+                if let text = firstLine([label.verb, label.object].compactMap { $0 }.joined(separator: " ")) { return text }
+            }
+            if agent["observability"].string == "envelope" { return "后台运行中" }
         }
         return nil
     }
@@ -85,6 +122,23 @@ public enum PhoneSubagents {
         let reportedTools = Int(agent["stats"]["toolCount"].integer ?? 0)
         let rawRole = agent["role"].string?.trimmingCharacters(in: .whitespacesAndNewlines)
         let role = (rawRole?.isEmpty == false && rawRole != title) ? rawRole : nil
+        let startedAt = PhoneTime.parse(agent["stats"]["startedAt"])
+            ?? PhoneTime.parse(message["startedAt"])
+            ?? PhoneTime.parse(message["createdAt"])
+        let completedAt = PhoneTime.parse(agent["stats"]["completedAt"])
+            ?? PhoneTime.parse(message["completedAt"])
+        let durationMs: UInt64? = agent["stats"]["durationMs"].integer ?? {
+            guard let start = startedAt, let end = completedAt, end >= start else { return nil }
+            return UInt64((end.timeIntervalSince(start) * 1000).rounded())
+        }()
+        let usage = agent["stats"]["usage"]
+        let tokens: UInt64? = {
+            if let direct = agent["stats"]["totalTokens"].integer ?? agent["stats"]["tokens"].integer, direct > 0 { return direct }
+            let input = usage["inputTokens"].integer ?? 0
+            let output = usage["outputTokens"].integer ?? 0
+            let sum = input + output
+            return sum > 0 ? sum : nil
+        }()
         return PhoneSubagentRow(
             id: id,
             title: title,
@@ -98,10 +152,15 @@ public enum PhoneSubagents {
             error: (agent["error"].string ?? agent["team"]["failure"].string)?.trimmingCharacters(in: .whitespacesAndNewlines),
             ticker: ticker(agent, approval: hasApproval ? approval : nil),
             stepCount: max(reportedTools, observedTools),
+            rawStatus: rawStatus,
             status: stopping ? "正在停止…" : rawStatus.flatMap { words[$0] },
             waiting: !stopping && rawStatus == "waiting",
             stopping: stopping,
             canStop: canStop && stoppable && !stopping,
+            truncated: agent["truncated"].bool,
+            durationMs: durationMs,
+            startedAt: startedAt,
+            tokens: tokens,
             steps: steps
         )
     }
@@ -297,6 +356,15 @@ public enum PhoneQueueControl {
         let path = "/link/api/tasks/\(session)/queue/\(item)/steer"
         guard action(.post, path) == .steer, contentRevision <= LinkBytes.maximumInteger, LinkBytes.matches(run, "[A-Za-z0-9_-]{1,128}") else { throw NativeFailure.invalidRecord }
         return try NativePendingWrite(method: .post, path: path, fields: ["runId": .string(run), "contentRevision": .number(Double(contentRevision))])
+    }
+
+    /** Resolves the active run ID from the freshest summary or detail payload, including `live.runId`. */
+    public static func activeRunId(detail: NativeJSON, summary: NativeJSON) -> String? {
+        for source in [summary, detail["summary"]] {
+            if let run = source["runId"].string, !run.isEmpty { return run }
+            if let live = source["live"]["runId"].string, !live.isEmpty { return live }
+        }
+        return nil
     }
 
     var pendingWords: String {
@@ -1018,5 +1086,102 @@ extension PhoneSessions {
             }
         }
         return [PhoneShelf(id: "archived", label: "", tasks: found, order: teams.map(PhoneTeamOrder.init), projects: projects)]
+    }
+}
+
+/**
+ * Specific, honest reasons a file or image reference could not be previewed on iOS, replacing the old catch-all
+ * "unsupported format" banner that fired even for missing, oversized, or outside-workspace images.
+ */
+public enum PhonePreviewFailure: Error, Equatable, Sendable {
+    case missing
+    case outside
+    case protectedPath
+    case folder
+    case notFile
+    case unreadable
+    case notReferenced
+    case invalidPath
+    case secret
+    case tooLarge(isImage: Bool)
+    case imageDimensions
+    case imageDecode
+    case changed
+    case unsupported
+
+    public static func fromResolveStatus(_ status: String?) -> Self {
+        switch status {
+        case "missing": .missing
+        case "outside": .outside
+        case "protected": .protectedPath
+        case "folder": .folder
+        case "not-file": .notFile
+        case "unreadable": .unreadable
+        case "not-referenced": .notReferenced
+        case "invalid": .invalidPath
+        default: .unsupported
+        }
+    }
+
+    /** Returns `nil` when `meta` is eligible for mobile preview, or the specific refusal reason. */
+    public static func checkMetadata(
+        _ meta: NativeJSON,
+        maxTextBytes: UInt64 = 524_288,
+        maxFileBytes: UInt64 = 8_388_608,
+        maxImageBytes: UInt64 = 20_971_520
+    ) -> Self? {
+        if meta["secret"].bool { return .secret }
+        let kind = meta["kind"].string ?? ""
+        let mime = (meta["mime"].string ?? "").lowercased()
+        let name = (meta["name"].string ?? "").lowercased()
+        let refused = meta["refused"]["preview"].string
+        if refused == "file-too-large" { return .tooLarge(isImage: kind == "image") }
+        if refused == "file-image-dimensions" { return .imageDimensions }
+        if refused == "file-secret" { return .secret }
+        guard meta["handle"].string != nil, meta["etag"].string != nil, !kind.isEmpty, !name.isEmpty,
+              let size = meta["size"].integer else { return .unsupported }
+        let isText = ["text", "code", "markdown", "csv", "html"].contains(kind) || mime == "text/html"
+        let isPdf = kind == "pdf" || mime == "application/pdf" || name.hasSuffix(".pdf")
+        let isRaster = kind == "image" && ["image/png", "image/jpeg", "image/webp", "image/gif"].contains(mime)
+        if !meta["actions"]["preview"].bool {
+            if let limit = meta["limit"].integer, size > limit { return .tooLarge(isImage: kind == "image") }
+            return .unsupported
+        }
+        if isRaster {
+            if size == 0 { return .imageDecode }
+            if size > maxImageBytes { return .tooLarge(isImage: true) }
+            return nil
+        }
+        if isText {
+            if size > maxTextBytes { return .tooLarge(isImage: false) }
+            return nil
+        }
+        if isPdf {
+            if size > maxFileBytes { return .tooLarge(isImage: false) }
+            return nil
+        }
+        return .unsupported
+    }
+
+    public var retryable: Bool { self == .changed }
+
+    public var userMessage: String {
+        switch self {
+        case .missing: "Mac 上找不到这个文件，可能已被移动或删除。"
+        case .outside: "文件不在当前会话的文件夹内，无法直接预览。"
+        case .protectedPath: "这是受保护的路径，不能在手机预览。"
+        case .folder: "这是一个文件夹，请从右上角文件列表打开。"
+        case .notFile: "这不是可预览的普通文件。"
+        case .unreadable: "Mac 暂时没有读取这个文件的权限。"
+        case .notReferenced: "当前设备权限只能查看对话里提及的文件。"
+        case .invalidPath: "文件路径无效，无法预览。"
+        case .secret: "文件可能包含敏感内容，请在 Mac 上查看。"
+        case .tooLarge(true): "图片体积或像素超过手机预览上限，请在 Mac 上查看。"
+        case .tooLarge(false): "文件超过手机预览上限，请在 Mac 上查看。"
+        case .imageDimensions: "无法识别这张图片的尺寸，请在 Mac 上查看。"
+        case .imageDecode: "图片无法解码，请在 Mac 上查看。"
+        case .changed: "文件内容已变化，请重新打开。"
+        case .unsupported: "暂不支持在手机预览此格式。"
+        }
     }
 }

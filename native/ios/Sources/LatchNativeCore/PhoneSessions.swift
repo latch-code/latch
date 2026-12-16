@@ -104,8 +104,7 @@ public struct PhoneShelfDisclosure {
 }
 
 public enum PhoneTime {
-    // A list draws many of these on every update, and building a formatter costs far more than using one. Foundation documents
-    // this class as safe to share, and nothing changes its options after this.
+    // Fallback formatters for formatting and exotic RFC 3339 variants; the hot parse path is lock-free pure Swift.
     private nonisolated(unsafe) static let fractional = formatter([.withInternetDateTime, .withFractionalSeconds])
     private nonisolated(unsafe) static let whole = formatter([.withInternetDateTime])
     private static func formatter(_ options: ISO8601DateFormatter.Options) -> ISO8601DateFormatter {
@@ -113,13 +112,105 @@ public enum PhoneTime {
         value.formatOptions = options
         return value
     }
+    private static let gregorian: Calendar = {
+        var value = Calendar(identifier: .gregorian)
+        value.timeZone = .autoupdatingCurrent
+        return value
+    }()
+    private enum FastParseResult { case date(Date), invalid, fallback }
+    /** Lock-free pure-Swift RFC 3339 parser (`YYYY-MM-DDTHH:MM:SS[.frac](Z|±HH:MM)`), rejecting invalid calendar dates without Foundation locks. */
+    private static func fastParseRFC3339(_ text: String) -> FastParseResult {
+        let bytes = Array(text.utf8)
+        let n = bytes.count
+        guard n >= 20 else { return .fallback }
+        func digit(_ i: Int) -> Int? {
+            let b = bytes[i]
+            return (b >= 48 && b <= 57) ? Int(b - 48) : nil
+        }
+        func two(_ i: Int) -> Int? {
+            guard let a = digit(i), let b = digit(i + 1) else { return nil }
+            return a * 10 + b
+        }
+        func four(_ i: Int) -> Int? {
+            guard let a = two(i), let b = two(i + 2) else { return nil }
+            return a * 100 + b
+        }
+        guard bytes[4] == 45, bytes[7] == 45, (bytes[10] == 84 || bytes[10] == 116 || bytes[10] == 32),
+              bytes[13] == 58, bytes[16] == 58,
+              let year = four(0), let month = two(5), let day = two(8),
+              let hour = two(11), let minute = two(14), let second = two(17) else {
+            return .fallback
+        }
+        if second == 60 { return .fallback }
+        guard (1...12).contains(month), (0...23).contains(hour), (0...59).contains(minute), (0...59).contains(second) else {
+            return .invalid
+        }
+        let leap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0)
+        let maxDay: Int
+        switch month {
+        case 2: maxDay = leap ? 29 : 28
+        case 4, 6, 9, 11: maxDay = 30
+        default: maxDay = 31
+        }
+        guard (1...maxDay).contains(day) else { return .invalid }
+        var cursor = 19
+        var frac = 0.0
+        if cursor < n && bytes[cursor] == 46 {
+            cursor += 1
+            let start = cursor
+            var scale = 0.1
+            while cursor < n, let d = digit(cursor) {
+                if cursor - start < 9 {
+                    frac += Double(d) * scale
+                    scale *= 0.1
+                }
+                cursor += 1
+            }
+            guard cursor > start else { return .invalid }
+        }
+        guard cursor < n else { return .invalid }
+        let tzOffsetSeconds: Int
+        let tz = bytes[cursor]
+        if (tz == 90 || tz == 122) && cursor + 1 == n {
+            tzOffsetSeconds = 0
+        } else if tz == 43 || tz == 45 {
+            let sign = tz == 43 ? 1 : -1
+            let remaining = n - cursor
+            if remaining == 6 && bytes[cursor + 3] == 58,
+               let tzH = two(cursor + 1), let tzM = two(cursor + 4),
+               (0...23).contains(tzH), (0...59).contains(tzM) {
+                tzOffsetSeconds = sign * (tzH * 3600 + tzM * 60)
+            } else if remaining == 5,
+                      let tzH = two(cursor + 1), let tzM = two(cursor + 3),
+                      (0...23).contains(tzH), (0...59).contains(tzM) {
+                tzOffsetSeconds = sign * (tzH * 3600 + tzM * 60)
+            } else {
+                return .invalid
+            }
+        } else {
+            return .invalid
+        }
+        // Civil date to Unix days (Howard Hinnant's proleptic Gregorian algorithm).
+        let y = year - (month <= 2 ? 1 : 0)
+        let era = (y >= 0 ? y : y - 399) / 400
+        let yoe = y - era * 400
+        let doy = (153 * (month + (month > 2 ? -3 : 9)) + 2) / 5 + day - 1
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+        let days = Int64(era * 146097 + doe - 719468)
+        let wholeSeconds = days * 86_400 + Int64(hour * 3600 + minute * 60 + second - tzOffsetSeconds)
+        return .date(Date(timeIntervalSince1970: Double(wholeSeconds) + frac))
+    }
     public static func parse(_ value: NativeJSON) -> Date? {
-        guard let text = value.string else { return nil }
-        return fractional.date(from: text) ?? whole.date(from: text)
+        guard let text = value.string, !text.isEmpty else { return nil }
+        switch fastParseRFC3339(text) {
+        case let .date(date): return date
+        case .invalid: return nil
+        case .fallback: return fractional.date(from: text) ?? whole.date(from: text)
+        }
     }
     /** The protocol's form, to the millisecond, as `parse` reads it back. */
     public static func format(_ date: Date) -> String { fractional.string(from: date) }
-    private static func calendar() -> Calendar { var value = Calendar(identifier: .gregorian); value.timeZone = .current; return value }
+    private static func calendar() -> Calendar { gregorian }
     private static func days(from then: Date, to now: Date) -> Int {
         let calendar = calendar()
         return calendar.dateComponents([.day], from: calendar.startOfDay(for: then), to: calendar.startOfDay(for: now)).day ?? 0

@@ -24,8 +24,9 @@ struct PhoneStateView: View {
     var immediate = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.colorScheme) private var colorScheme
     /** The symbol grows with the text, so it stays in proportion at large type. */
-    @ScaledMetric(relativeTo: .headline) private var symbolSize: CGFloat = 28
+    @ScaledMetric(relativeTo: .headline) private var symbolSize: CGFloat = 24
     @State private var waited = false
 
     static func loading(_ words: String? = nil, fill: Bool = true, immediate: Bool = false) -> PhoneStateView {
@@ -52,9 +53,24 @@ struct PhoneStateView: View {
             } else {
                 VStack(spacing: PhoneSpace.m) {
                     if let symbol {
-                        Image(systemName: symbol).font(.system(size: symbolSize, weight: .regular)).imageScale(.medium)
-                            .foregroundStyle(tone == .failure ? PhoneTheme.red : PhoneTheme.muted)
-                            .frame(height: symbolSize * 9 / 7).accessibilityHidden(true)
+                        let badgeSide = min(max(symbolSize * 2.3, 52), 76)
+                        let tint = tone == .failure ? PhoneTheme.red : PhoneTheme.muted
+                        let fill = tone == .failure
+                            ? PhoneTheme.red.opacity(colorScheme == .dark ? 0.16 : 0.10)
+                            : PhoneTheme.raised
+                        let ring = tone == .failure
+                            ? PhoneTheme.red.opacity(colorScheme == .dark ? 0.34 : 0.24)
+                            : PhoneTheme.line
+                        ZStack {
+                            Circle().fill(fill)
+                            Circle().strokeBorder(ring, lineWidth: 0.75)
+                            Image(systemName: symbol)
+                                .font(.system(size: symbolSize, weight: .medium))
+                                .imageScale(.medium)
+                                .foregroundStyle(tint)
+                        }
+                        .frame(width: badgeSide, height: badgeSide)
+                        .accessibilityHidden(true)
                     }
                     VStack(spacing: PhoneSpace.xs) {
                         if let title {
@@ -63,7 +79,12 @@ struct PhoneStateView: View {
                                 if let hint { HintButton(label: "详情", text: hint) }
                             }
                         }
-                        if let detail { Text(detail).font(.subheadline).foregroundStyle(PhoneTheme.muted) }
+                        if let detail {
+                            Text(detail)
+                                .font(.subheadline)
+                                .foregroundStyle(PhoneTheme.muted)
+                                .lineSpacing(2)
+                        }
                     }
                     if let action {
                         Button(action.title, action: action.run).buttonStyle(PhoneActionStyle(prominent ? .primary : .secondary))
@@ -114,14 +135,115 @@ struct PhoneInlineLoadingRow: View {
     }
 }
 
-/** Calm, low-contrast skeleton placeholder shown only after a 300 ms delay on high-latency Relay loads. */
+/** Amber status card for an unconfirmed submission or control write, replacing bare floating amber text above the dock. */
+struct PendingWriteCard<Actions: View>: View {
+    let title: String
+    var detail: String? = nil
+    @ViewBuilder let actions: () -> Actions
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private var header: some View {
+        HStack(spacing: 9) {
+            ZStack {
+                Circle().fill(PhoneTheme.amber.opacity(colorScheme == .dark ? 0.22 : 0.15))
+                Image(systemName: "clock")
+                    .scaledFont(12, weight: .semibold, relativeTo: .footnote)
+                    .foregroundStyle(PhoneTheme.amber)
+            }
+            .frame(width: 26, height: 26)
+            .accessibilityHidden(true)
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title)
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(PhoneTheme.amber)
+                    .multilineTextAlignment(.leading)
+                    .lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
+                if let detail {
+                    Text(detail)
+                        .font(.caption2)
+                        .foregroundStyle(PhoneTheme.muted)
+                        .multilineTextAlignment(.leading)
+                        .lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
+                }
+            }
+        }
+    }
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) {
+                header
+                Spacer(minLength: 6)
+                HStack(spacing: 6) { actions() }
+            }
+            .padding(.vertical, 4)
+            VStack(alignment: .leading, spacing: 2) {
+                header
+                HStack(spacing: 8) {
+                    actions()
+                    Spacer(minLength: 0)
+                }
+                .padding(.leading, 35)
+            }
+            .padding(.top, 8)
+            .padding(.bottom, 2)
+        }
+        .padding(.horizontal, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            PhoneTheme.amber.opacity(colorScheme == .dark ? 0.13 : 0.08),
+            in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(PhoneTheme.amber.opacity(colorScheme == .dark ? 0.34 : 0.26), lineWidth: 0.75)
+        )
+    }
+}
+
+/** Tactile pill button style for pending-write retry and abandon actions inside `PendingWriteCard`. */
+struct PendingWritePillButtonStyle: ButtonStyle {
+    enum Emphasis { case primary, secondary }
+    let emphasis: Emphasis
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        let fill: Color = emphasis == .primary
+            ? PhoneTheme.amber.opacity(colorScheme == .dark ? 0.22 : 0.16)
+            : PhoneTheme.raised
+        let border: Color = emphasis == .primary
+            ? PhoneTheme.amber.opacity(colorScheme == .dark ? 0.45 : 0.34)
+            : PhoneTheme.lineStrong
+        let ink: Color = emphasis == .primary ? PhoneTheme.amber : PhoneTheme.ink2
+        configuration.label
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(ink)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .padding(.horizontal, 11)
+            .frame(height: 30)
+            .background(fill, in: Capsule())
+            .overlay(Capsule().strokeBorder(border, lineWidth: 0.75))
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+            .opacity(isEnabled ? (configuration.isPressed ? 0.65 : 1) : 0.45)
+    }
+}
+
+/** Calm, low-contrast skeleton placeholder shown on high-latency Relay loads, with a gentle recovery button if waiting exceeds 4 s. */
 struct PhoneLoadingSkeleton: View {
     enum Style { case list, conversation }
     let style: Style
     var label: String? = nil
     var immediate = false
+    var slowHint: String? = nil
+    var slowAction: (title: String, run: () -> Void)? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var shown = false
+    @State private var slowed = false
     @State private var pulsing = false
 
     var body: some View {
@@ -132,8 +254,33 @@ struct PhoneLoadingSkeleton: View {
                         HStack(spacing: 8) {
                             ProgressView().controlSize(.small).tint(PhoneTheme.muted).accessibilityHidden(true)
                             Text(label).font(.subheadline.weight(.medium)).foregroundStyle(PhoneTheme.ink2)
+                            Spacer(minLength: 8)
+                            if slowed, let slowAction {
+                                Button(action: slowAction.run) {
+                                    Text(slowAction.title)
+                                        .font(.footnote.weight(.semibold))
+                                        .foregroundStyle(PhoneTheme.ink)
+                                        .lineLimit(1)
+                                        .fixedSize(horizontal: true, vertical: false)
+                                        .padding(.horizontal, 10)
+                                        .frame(height: 30)
+                                        .background(PhoneTheme.raised, in: Capsule())
+                                        .overlay(Capsule().strokeBorder(PhoneTheme.lineStrong, lineWidth: 0.75))
+                                        .frame(minWidth: 44, minHeight: 44)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .transition(.opacity)
+                            }
                         }
                         .padding(.bottom, 2)
+                        if slowed, let slowHint {
+                            Text(slowHint)
+                                .font(PhoneTheme.caption)
+                                .foregroundStyle(PhoneTheme.muted)
+                                .padding(.top, -10)
+                                .transition(.opacity)
+                        }
                     }
                     Group {
                         if style == .list {
@@ -178,7 +325,7 @@ struct PhoneLoadingSkeleton: View {
                 .padding(.horizontal, PhoneSpace.page).padding(.top, PhoneSpace.m)
                 .frame(maxWidth: 760, alignment: .leading).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 .transition(.opacity)
-                .accessibilityElement(children: .ignore)
+                .accessibilityElement(children: slowed && slowAction != nil ? .contain : .ignore)
                 .accessibilityLabel(label ?? "正在读取")
             } else {
                 Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -187,9 +334,14 @@ struct PhoneLoadingSkeleton: View {
             }
         }
         .task {
-            if immediate || reduceMotion { shown = true; return }
-            do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
-            withAnimation(PhoneMotion.fading(.enter, reduce: reduceMotion)) { shown = true }
+            if immediate || reduceMotion { shown = true }
+            else {
+                do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+                withAnimation(PhoneMotion.fading(.enter, reduce: reduceMotion)) { shown = true }
+            }
+            guard slowAction != nil else { return }
+            do { try await Task.sleep(for: .seconds(4)) } catch { return }
+            withAnimation(PhoneMotion.fading(.enter, reduce: reduceMotion)) { slowed = true }
         }
     }
 }

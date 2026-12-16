@@ -30,6 +30,20 @@ public struct PhoneTranscriptFrame: Equatable, Sendable {
     }
 }
 
+/** Process-wide monotonic turn stamp so settled `PhoneTurn` equality in SwiftUI short-circuits in O(1). */
+private enum PhoneTurnVersion {
+    private static let lock = NSLock()
+    private nonisolated(unsafe) static var counter: UInt64 = 0
+    static func next() -> UInt64 {
+        lock.lock()
+        counter &+= 1
+        if counter == 0 { counter = 1 }
+        let value = counter
+        lock.unlock()
+        return value
+    }
+}
+
 /** A prompt and everything that answered it, up to the next prompt. */
 public struct PhoneTurn: Equatable, Sendable, Identifiable {
     public let id: String
@@ -37,12 +51,20 @@ public struct PhoneTurn: Equatable, Sendable, Identifiable {
     public var replies: [NativeJSON]
     /** Parse when the turn is built so live deltas do not rebuild every historical checklist. */
     public let plan: [PhonePlanEntry]
+    /** Non-zero monotonic stamp owned by `PhoneTranscriptTurns`; zero for ad-hoc turns compared structurally. */
+    public var contentVersion: UInt64 = 0
 
-    init(id: String, user: NativeJSON?, replies: [NativeJSON]) {
+    public init(id: String, user: NativeJSON?, replies: [NativeJSON], contentVersion: UInt64 = 0) {
         self.id = id
         self.user = user
         self.replies = replies
         plan = user.map { PhoneConversation.plan($0["turn"]) } ?? []
+        self.contentVersion = contentVersion
+    }
+
+    public static func == (lhs: PhoneTurn, rhs: PhoneTurn) -> Bool {
+        if lhs.contentVersion != 0 && lhs.contentVersion == rhs.contentVersion { return true }
+        return lhs.id == rhs.id && lhs.user == rhs.user && lhs.replies == rhs.replies
     }
 }
 
@@ -209,10 +231,12 @@ public struct PhoneTranscriptTurns: Sendable {
                 let combined = held.isEmpty ? next : held + next
                 var rebuilt = PhoneConversation.turns(combined)
                 let common = min(previousSettled.count, rebuilt.count)
-                for index in 0..<common {
-                    if previousSettled[index].id == rebuilt[index].id, previousSettled[index] == rebuilt[index] {
-                        // Keep the previous turn's backing `[NativeJSON]` buffer so SwiftUI `TurnView.==` short-circuits in O(1).
+                for index in 0..<rebuilt.count {
+                    if index < common, previousSettled[index].id == rebuilt[index].id, previousSettled[index] == rebuilt[index] {
+                        // Keep the previous turn's backing `[NativeJSON]` buffer and `contentVersion` so `TurnView.==` is O(1).
                         rebuilt[index] = previousSettled[index]
+                    } else {
+                        rebuilt[index].contentVersion = PhoneTurnVersion.next()
                     }
                 }
                 settled = rebuilt
@@ -239,6 +263,7 @@ public struct PhoneTranscriptTurns: Sendable {
             joined[joined.count - 1].replies.append(contentsOf: lead.replies)
             retained = retained.dropFirst()
         }
+        for index in 0..<joined.count { joined[index].contentVersion = PhoneTurnVersion.next() }
         lastTurnMessageStart = retained.isEmpty ? Self.computeLastTurnStart(in: range.messages) : lastTurnMessageStart + range.messages.count
         joined.append(contentsOf: retained)
         earlier = next.messages
@@ -253,8 +278,11 @@ public struct PhoneTranscriptTurns: Sendable {
     private mutating func renderLive(_ detail: NativeJSON) {
         guard let live = PhoneConversation.liveMessage(detail, committed: messages) else { turns = settled; return }
         var result = settled
-        if result.isEmpty { result.append(PhoneTurn(id: "lead:" + (live["id"].string ?? ""), user: nil, replies: [live])) }
-        else { result[result.count - 1].replies.append(live) }
+        if result.isEmpty { result.append(PhoneTurn(id: "lead:" + (live["id"].string ?? ""), user: nil, replies: [live], contentVersion: PhoneTurnVersion.next())) }
+        else {
+            result[result.count - 1].replies.append(live)
+            result[result.count - 1].contentVersion = PhoneTurnVersion.next()
+        }
         turns = result
     }
 
@@ -295,6 +323,8 @@ public struct PhoneTranscriptTurns: Sendable {
         for (offset, var turn) in tailTurns.enumerated() {
             if offset == 0, let priorLast = previousSettled.last, priorLast.id == turn.id, priorLast == turn {
                 turn = priorLast
+            } else {
+                turn.contentVersion = PhoneTurnVersion.next()
             }
             prefix.append(turn)
         }
@@ -464,13 +494,13 @@ public enum PhoneConversation {
     public static func toolKind(_ message: NativeJSON) -> String {
         if let kind = message["tool"]["kind"].string { return kind }
         let name = (message["toolName"].string ?? "").lowercased()
-        func has(_ words: String) -> Bool { name.range(of: words, options: .regularExpression) != nil }
-        if has("write|edit|patch|update|create") { return "edit" }
-        if has("read|cat|open|view") { return "read" }
-        if has("list|search|find|grep|glob") { return "search" }
-        if has("shell|exec|run|command|bash|task") { return "execute" }
-        if has("fetch|http|web|url") { return "fetch" }
-        if has("delete|remove") { return "delete" }
+        guard !name.isEmpty else { return "other" }
+        if name.contains("write") || name.contains("edit") || name.contains("patch") || name.contains("update") || name.contains("create") { return "edit" }
+        if name.contains("read") || name.contains("cat") || name.contains("open") || name.contains("view") { return "read" }
+        if name.contains("list") || name.contains("search") || name.contains("find") || name.contains("grep") || name.contains("glob") { return "search" }
+        if name.contains("shell") || name.contains("exec") || name.contains("run") || name.contains("command") || name.contains("bash") || name.contains("task") { return "execute" }
+        if name.contains("fetch") || name.contains("http") || name.contains("web") || name.contains("url") { return "fetch" }
+        if name.contains("delete") || name.contains("remove") { return "delete" }
         return "other"
     }
     private static func isQuestion(_ message: NativeJSON) -> Bool { message["toolName"].string == "ask_user" }
@@ -598,12 +628,19 @@ public enum PhoneConversation {
         return (["已工作" + (spent.map { " " + $0 } ?? "")] + (failed > 0 ? ["\(failed) 步失败"] : []) + (rejected > 0 ? ["\(rejected) 步被拒绝"] : [])
             + (denied > 0 ? ["模型拦下 \(denied) 次"] : []) + (ruled > 0 ? ["规则拦下 \(ruled) 次"] : [])).joined(separator: " · ")
     }
+    private static let toolCodePrefix = try! NSRegularExpression(pattern: "^TOOL_[A-Z_]+:\\s*")
+    private static let shellWrapperPrefix = try! NSRegularExpression(pattern: #"^(?:/usr/bin/env\s+)?(?:/bin/|/usr/bin/)?(?:zsh|bash|sh)\s+-(?:l?c|cl)\s+"#)
+
     /** One line for a failed row: the first line it reported, without the runtime's code, and cut. */
     public static func failureReason(_ message: NativeJSON) -> String {
         var output = message["tool"]["output"].string ?? message["text"].string ?? ""
         if output.hasPrefix("APPROVAL_REJECTED:") { output = String(output.dropFirst(18)) }
         var line = output.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.first { !$0.isEmpty } ?? ""
-        if let code = line.range(of: "^TOOL_[A-Z_]+:\\s*", options: .regularExpression) { line.removeSubrange(code) }
+        if line.hasPrefix("TOOL_"),
+           let match = toolCodePrefix.firstMatch(in: line, range: NSRange(location: 0, length: (line as NSString).length)),
+           let swiftRange = Range(match.range, in: line) {
+            line.removeSubrange(swiftRange)
+        }
         if line.isEmpty { return "没有成功" }
         return line.count > 120 ? String(line.prefix(120)) + "…" : line
     }
@@ -983,6 +1020,15 @@ public enum PhoneConversation {
     /** The text with each hidden character drawn as `\u{XXXX}`, as the web marks them. */
     public static func visible(_ text: String) -> String { visible(text, preservingLayout: true) }
     public static func visible(_ text: String, preservingLayout: Bool) -> String {
+        // Fast UTF-8 ASCII path: printable ASCII (+ optional \n/\t/\r) needs zero Unicode scalar decoding.
+        var allSafeASCII = true
+        for byte in text.utf8 {
+            if byte >= 0x20 && byte < 0x7F { continue }
+            if preservingLayout && (byte == 0x0A || byte == 0x09 || byte == 0x0D) { continue }
+            allSafeASCII = false
+            break
+        }
+        if allSafeASCII { return text }
         let needsEscape = text.unicodeScalars.contains { scalar in
             hidden(scalar) || (!preservingLayout && (scalar == "\n" || scalar == "\t" || scalar == "\r"))
         }
@@ -1234,7 +1280,8 @@ public enum PhoneConversation {
     /** Unwraps a single outer shell wrapper (`/bin/zsh -lc "..."`, `bash -c '...'`, `sh -c '...'`) for clean display. */
     public static func unwrapShell(_ raw: String) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let range = trimmed.range(of: #"^(?:/usr/bin/env\s+)?(?:/bin/|/usr/bin/)?(?:zsh|bash|sh)\s+-(?:l?c|cl)\s+"#, options: .regularExpression) else {
+        guard let match = shellWrapperPrefix.firstMatch(in: trimmed, range: NSRange(location: 0, length: (trimmed as NSString).length)),
+              let range = Range(match.range, in: trimmed) else {
             return trimmed
         }
         let rest = String(trimmed[range.upperBound...])
@@ -1621,5 +1668,111 @@ public enum PhoneShellTokens {
             return (1...8).contains(ext.count) && ext.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber) }
         }
         return false
+    }
+}
+
+public extension PhoneConversation {
+    /**
+     * Splits long plain text into bounded UTF-16 chunks at newline/word boundaries so no single non-scrolling
+     * TextKit 2 UITextView ever approaches GPU backing-store limits or misses the measurement cache.
+     */
+    static func plainTextChunks(_ text: String, maxUnits: Int = 1_200) -> [String] {
+        guard maxUnits > 0, text.utf16.count > maxUnits else { return [text] }
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+        var chunks: [String] = []
+        var current = ""
+        var currentUnits = 0
+
+        func flush() {
+            guard !current.isEmpty else { return }
+            chunks.append(current)
+            current = ""
+            currentUnits = 0
+        }
+
+        func appendOversized(_ line: Substring) {
+            var start = line.startIndex
+            while start < line.endIndex {
+                var end = start
+                var units = 0
+                var lastBreak: String.Index?
+                while end < line.endIndex {
+                    let next = line.index(after: end)
+                    let step = line[end..<next].utf16.count
+                    if units + step > maxUnits && end > start { break }
+                    units += step
+                    if line[end].isWhitespace { lastBreak = next }
+                    end = next
+                }
+                let cut = (end < line.endIndex ? lastBreak : nil) ?? end
+                let sliceEnd = cut > start ? cut : end
+                chunks.append(String(line[start..<sliceEnd]))
+                start = sliceEnd
+            }
+        }
+
+        for line in lines {
+            let lineUnits = line.utf16.count
+            if lineUnits > maxUnits {
+                flush()
+                appendOversized(line)
+                continue
+            }
+            let sep = current.isEmpty ? 0 : 1
+            if currentUnits + sep + lineUnits > maxUnits && !current.isEmpty {
+                flush()
+            }
+            if !current.isEmpty {
+                current.append("\n")
+                currentUnits += 1
+            }
+            current.append(contentsOf: line)
+            currentUnits += lineUnits
+        }
+        flush()
+        return chunks.isEmpty ? [text] : chunks
+    }
+
+    /**
+     * Returns a bounded preview when a user message is exceptionally long (e.g. pasted transcripts or logs) so the
+     * bubble stays compact in `LazyVStack` until expanded on demand.
+     */
+    static func longUserPreview(
+        _ text: String,
+        thresholdUnits: Int = 2_400,
+        thresholdLines: Int = 40,
+        previewUnits: Int = 260,
+        previewLines: Int = 6
+    ) -> (preview: String, totalChars: Int)? {
+        var newlines = 0
+        for byte in text.utf8 where byte == 0x0A {
+            newlines += 1
+            if newlines >= thresholdLines { break }
+        }
+        guard text.utf16.count > thresholdUnits || newlines >= thresholdLines else { return nil }
+        var end = text.startIndex
+        var units = 0
+        var seenLines = 0
+        var lastLineBreak: String.Index?
+        var lastWordBreak: String.Index?
+        while end < text.endIndex {
+            let next = text.index(after: end)
+            let ch = text[end]
+            let step = text[end..<next].utf16.count
+            if units + step > previewUnits && end > text.startIndex { break }
+            if ch == "\n" {
+                seenLines += 1
+                lastLineBreak = end
+                if seenLines >= previewLines { break }
+            } else if ch.isWhitespace {
+                lastWordBreak = end
+            }
+            units += step
+            end = next
+        }
+        let cut = lastLineBreak ?? lastWordBreak ?? end
+        let prefix = String(text[..<(cut > text.startIndex ? cut : end)]).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !prefix.isEmpty else { return nil }
+        return (prefix + "…", text.count)
     }
 }

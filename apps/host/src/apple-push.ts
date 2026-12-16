@@ -34,6 +34,7 @@ export const approvalCommand = z.enum([
 ])
 export const approvalFileType = z.enum(['Swift', 'TypeScript', 'JavaScript', 'Python', 'Rust', 'Go', 'JSON', 'Markdown', 'TOML', 'YAML'])
 export const approvalAgent = z.enum(AGENT_PRESETS.map(preset => preset.id))
+const presetDisplayName = new Map(AGENT_PRESETS.map(preset => [preset.id, preset.name]))
 export const approvalTargetLimit = 10_000
 export const alertDetail = z.enum([
   'elevated',
@@ -83,6 +84,7 @@ export interface AppleMessage {
   route: string
   ticket: string
   detail?: AlertDetail
+  agent?: ApprovalPreview['approvalAgent']
   badge?: number
   approvalPreview?: ApprovalPreview
   approvalSession?: string
@@ -134,25 +136,62 @@ function closedAlertBody(attention: AppleMessage['attention'], detail: AlertDeta
   return '一个会话需要你查看。'
 }
 
+function closedAlertSubtitle(attention: AppleMessage['attention'], detail: AlertDetail | undefined, agentName: string | undefined): string {
+  if (attention === 'approval') {
+    if (detail === 'elevated') return '高风险审批'
+    if (detail === 'plan-approval') return '方案待确认'
+    if (detail === 'proposal-ready') return '分工待确认'
+    return agentName ? `${agentName} · 待审批` : '待审批'
+  }
+  if (attention === 'question') {
+    if (detail === 'stuck') return '会话遇阻'
+    return agentName ? `${agentName} · 提问` : 'Agent 提问'
+  }
+  if (attention === 'completed') {
+    if (detail === 'schedule-result') return '定时任务已完成'
+    if (detail === 'team-ready') return '团队已完成汇总'
+    if (detail === 'pr-feedback') return 'PR 有新反馈'
+    return agentName ? `${agentName} · 已完成` : '会话已完成'
+  }
+  if (detail === 'login-required') return '需要重新登录'
+  if (detail === 'process-exited') return '进程异常退出'
+  if (detail === 'turn-ended') return '回合意外中断'
+  if (detail === 'unknown-outcome') return '结果待核对'
+  if (detail === 'schedule-paused') return '定时任务已暂停'
+  return agentName ? `${agentName} · 执行异常` : '执行异常'
+}
+
+function alertCategory(attention: AppleMessage['attention']): string {
+  if (attention === 'approval') return 'latch.pending.approval'
+  if (attention === 'question') return 'latch.pending.question'
+  if (attention === 'completed') return 'latch.session.ready'
+  return 'latch.session.problem'
+}
+
 /** Public approval previews have a closed wire vocabulary. Session and decision identifiers stay on the Host. */
 export function applePayload(message: AppleMessage, timestamp: number) {
   const safeDetail = message.detail ? alertDetail.safeParse(message.detail).data : undefined
+  const safeAgentId = message.agent ? approvalAgent.safeParse(message.agent).data : undefined
+  const safeAgentName = safeAgentId ? presetDisplayName.get(safeAgentId) : undefined
+  const subtitle = closedAlertSubtitle(message.attention, safeDetail, safeAgentName)
   const body = closedAlertBody(message.attention, safeDetail)
-  const alert = { title: 'Latch', body }
+  const alert = { title: 'Latch', subtitle, body }
   if (message.kind === 'alert') {
     const group = message.attention === 'completed' ? 'ready' : message.attention === 'failed' ? 'problem' : 'decision'
     const safeBadge =
       typeof message.badge === 'number' && Number.isInteger(message.badge) && message.badge >= 0 && message.badge <= 999
         ? message.badge
         : undefined
+    const relevanceScore = message.attention === 'completed' ? 0.65 : message.attention === 'failed' ? 0.85 : 1
     return {
       aps: {
         alert,
         sound: 'default',
         'thread-id': `latch.${message.route}.${group}`,
         'interruption-level': message.attention === 'completed' ? 'active' : 'time-sensitive',
+        'relevance-score': relevanceScore,
+        category: alertCategory(message.attention),
         ...(safeBadge !== undefined ? { badge: safeBadge } : {}),
-        ...(message.attention === 'approval' ? { category: 'latch.pending.approval' } : {}),
       },
       route: message.route,
       ticket: message.ticket,

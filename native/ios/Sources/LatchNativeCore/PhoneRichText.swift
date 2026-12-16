@@ -280,6 +280,34 @@ public enum PhoneRichText {
         return trimmed.split(separator: "#", maxSplits: 1).first.map(String.init)
     }
 
+    private static let schemeRegex = try! NSRegularExpression(pattern: #"^[a-z][a-z0-9+.\-]*:"#, options: .caseInsensitive)
+    private static let lineSuffixRegex = try! NSRegularExpression(pattern: #":[0-9]+(:[0-9]+)?$"#)
+    private static let hashLineRegex = try! NSRegularExpression(pattern: #"^#L[0-9]+(C[0-9]+)?$"#)
+    private static let bareStripRegex = try! NSRegularExpression(pattern: #"(#L[0-9]+(C[0-9]+)?|:[0-9]+(:[0-9]+)?)$"#)
+    private static let extNameRegex = try! NSRegularExpression(pattern: #"^.+\.[A-Za-z0-9]{1,10}$"#)
+    private static let alphaRegex = try! NSRegularExpression(pattern: #"[A-Za-z]"#)
+    private static let htmlCommentRegex = try! NSRegularExpression(pattern: #"<!--[\s\S]*?-->"#)
+    private static let htmlBrRegex = try! NSRegularExpression(pattern: #"^<br\s*/?>$"#, options: .caseInsensitive)
+    private static let htmlDisclosureRegex = try! NSRegularExpression(pattern: #"</?(?:details|summary)(?:\s[^<>]*)?>"#, options: .caseInsensitive)
+
+    private static func firstMatchRange(_ regex: NSRegularExpression, in text: String) -> Range<String.Index>? {
+        guard let m = regex.firstMatch(in: text, range: NSRange(location: 0, length: (text as NSString).length)) else { return nil }
+        return Range(m.range, in: text)
+    }
+
+    private static func firstMatchRange(_ regex: NSRegularExpression, in slice: Substring) -> Range<Substring.Index>? {
+        let s = String(slice)
+        guard let m = regex.firstMatch(in: s, range: NSRange(location: 0, length: (s as NSString).length)),
+              let r = Range(m.range, in: s) else { return nil }
+        let start = slice.index(slice.startIndex, offsetBy: s.distance(from: s.startIndex, to: r.lowerBound))
+        let end = slice.index(slice.startIndex, offsetBy: s.distance(from: s.startIndex, to: r.upperBound))
+        return start..<end
+    }
+
+    private static func replacing(_ regex: NSRegularExpression, in text: String, with replacement: String) -> String {
+        regex.stringByReplacingMatches(in: text, range: NSRange(location: 0, length: (text as NSString).length), withTemplate: replacement)
+    }
+
     /** Inline code worth asking the Host about. Only its positive answer makes this a file in the reply. */
     public static func codeFileCandidate(_ text: String) -> String? {
         guard (3...512).contains(text.utf16.count),
@@ -290,21 +318,20 @@ public enum PhoneRichText {
         if text.lowercased().hasPrefix("file:") {
             guard let url = URLComponents(string: text), url.host == nil || url.host == "" || url.host == "localhost" else { return nil }
             path = url.percentEncodedPath + (url.percentEncodedFragment.map { "#" + $0 } ?? "")
-        } else if let scheme = text.range(of: #"^[a-z][a-z0-9+.\-]*:"#,
-                             options: [.regularExpression, .caseInsensitive]) {
-            guard let suffix = text.range(of: #":[0-9]+(:[0-9]+)?$"#, options: .regularExpression),
+        } else if let scheme = firstMatchRange(schemeRegex, in: text) {
+            guard let suffix = firstMatchRange(lineSuffixRegex, in: text),
                   text.index(after: suffix.lowerBound) == scheme.upperBound, text[scheme].contains(".") else { return nil }
         }
-        if let hash = path.firstIndex(of: "#"), path[hash...].range(of: #"^#L[0-9]+(C[0-9]+)?$"#, options: .regularExpression) == nil {
+        if let hash = path.firstIndex(of: "#"), firstMatchRange(hashLineRegex, in: path[hash...]) == nil {
             path = String(path[..<hash])
         }
         path = path.removingPercentEncoding ?? path
         guard path.rangeOfCharacter(from: .controlCharacters) == nil,
               !path.hasSuffix("/") else { return nil }
-        let bare = path.replacingOccurrences(of: #"(#L[0-9]+(C[0-9]+)?|:[0-9]+(:[0-9]+)?)$"#, with: "", options: .regularExpression)
+        let bare = replacing(bareStripRegex, in: path, with: "")
         let name = bare.split(separator: "/").last.map(String.init) ?? ""
-        guard name.range(of: #"^.+\.[A-Za-z0-9]{1,10}$"#, options: .regularExpression) != nil,
-              name.split(separator: ".").last?.range(of: #"[A-Za-z]"#, options: .regularExpression) != nil else { return nil }
+        guard firstMatchRange(extNameRegex, in: name) != nil,
+              let ext = name.split(separator: ".").last, firstMatchRange(alphaRegex, in: ext) != nil else { return nil }
         return path
     }
 
@@ -464,13 +491,12 @@ public enum PhoneRichText {
          * goes on its own, as it would as its own block.
          */
         mutating func html(_ value: String, depth: Int, quote: Int) {
-            let withoutComments = value.replacingOccurrences(of: "<!--[\\s\\S]*?-->", with: "", options: .regularExpression)
-            let disclosure = "</?(?:details|summary)(?:\\s[^<>]*)?>"
+            let withoutComments = PhoneRichText.replacing(PhoneRichText.htmlCommentRegex, in: value, with: "")
             var kept: [String] = [], words: [String] = []
             for raw in withoutComments.components(separatedBy: "\n") {
                 let line = raw.trimmingCharacters(in: .whitespaces)
-                if line.isEmpty || line.range(of: "^<br\\s*/?>$", options: [.regularExpression, .caseInsensitive]) != nil { continue }
-                let stripped = line.replacingOccurrences(of: disclosure, with: "", options: [.regularExpression, .caseInsensitive]).trimmingCharacters(in: .whitespaces)
+                if line.isEmpty || PhoneRichText.firstMatchRange(PhoneRichText.htmlBrRegex, in: line) != nil { continue }
+                let stripped = PhoneRichText.replacing(PhoneRichText.htmlDisclosureRegex, in: line, with: "").trimmingCharacters(in: .whitespaces)
                 if stripped.isEmpty { continue }
                 kept.append(raw); words.append(stripped)
             }
@@ -492,7 +518,7 @@ public enum PhoneRichText {
             guard inline.contains(.inlineHTML) else { return slice }
             let value = String(slice.characters).trimmingCharacters(in: .whitespaces)
             if value.hasPrefix("<!--") { return AttributedString() }
-            if value.range(of: "^<br\\s*/?>$", options: [.regularExpression, .caseInsensitive]) != nil { return AttributedString("\n") }
+            if PhoneRichText.firstMatchRange(PhoneRichText.htmlBrRegex, in: value) != nil { return AttributedString("\n") }
             var plain = slice; plain.inlinePresentationIntent = nil
             return plain
         }

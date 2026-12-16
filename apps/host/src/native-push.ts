@@ -27,6 +27,7 @@ const previewKey = z
     const bytes = Buffer.from(key, 'base64')
     return bytes.length === 32 && bytes.toString('base64') === key
   })
+const badgeModeSchema = z.enum(['all', 'urgent', 'off'])
 const enable = z.strictObject({
   route: pushRoute,
   token: pushToken,
@@ -34,6 +35,7 @@ const enable = z.strictObject({
   previewKey: previewKey.optional(),
   completions: z.boolean().optional(),
   failures: z.boolean().optional(),
+  badgeMode: badgeModeSchema.optional(),
 })
 const activity = z.strictObject({ route: pushRoute, ticket: pushTicket, update: pushToken })
 const lookup = z.strictObject({ route: pushRoute, ticket: pushTicket })
@@ -68,6 +70,7 @@ export interface PendingPush {
   private: boolean
   scope: DeviceScope
   detail?: AlertDetail
+  agent?: ApprovalPreview['approvalAgent']
   approvalPreview?: ApprovalPreview
   sessionPreview?: { title: string; fileName?: string | undefined }
 }
@@ -80,6 +83,7 @@ export interface SettlementPush {
   scope: DeviceScope
   active?: boolean
   detail?: AlertDetail
+  agent?: ApprovalPreview['approvalAgent']
 }
 export interface ResolvedPushTarget {
   sessionId: string
@@ -423,14 +427,31 @@ export class NativePush {
     if (kind === 'completed') return sub.completions === true
     return sub.failures !== undefined ? sub.failures : sub.completions === true
   }
-  private badgeCount(deviceId: string, visiblePendingCount: number, feed?: { items: SettlementPush[] }): number {
+  private badgeCount(
+    deviceId: string,
+    sub: Subscription,
+    visiblePendingCount: number,
+    feed?: { items: SettlementPush[] },
+    newCompletedTicket?: string,
+  ): number {
+    if (sub.badgeMode === 'off') return 0
     let problems = 0
     if (feed) {
       for (const item of feed.items) {
         if (item.kind === 'failed' && item.active !== false && this.visibleSettlement(deviceId, item)) problems += 1
       }
     }
-    return Math.min(999, visiblePendingCount + problems)
+    let completed = 0
+    if (sub.badgeMode === 'all') {
+      const now = Date.now()
+      const tickets = new Set<string>()
+      for (const entry of sub.settledTickets ?? []) {
+        if (entry.kind === 'completed' && now - entry.at <= SETTLED_TICKET_TTL_MS) tickets.add(entry.ticket)
+      }
+      if (newCompletedTicket) tickets.add(newCompletedTicket)
+      completed = tickets.size
+    }
+    return Math.min(999, visiblePendingCount + problems + completed)
   }
   private isPrivate(item: PendingPush): boolean {
     return item.private || this.options.privateNow?.(item.sessionId) === true
@@ -636,9 +657,10 @@ export class NativePush {
               ? sealSessionPreview(sub.previewKey, sub.route, ticket, publicApproval.sessionPreview)
               : undefined
           const safeDetail = !this.isPrivate(candidate) ? candidate.detail : undefined
-          const badge = kind === 'alert' ? this.badgeCount(id, visible.length, this.options.settlements?.()) : undefined
+          const safeAgent = !this.isPrivate(candidate) ? (candidate.agent ?? candidate.approvalPreview?.approvalAgent) : undefined
+          const badge = kind === 'alert' ? this.badgeCount(id, sub, visible.length, this.options.settlements?.()) : undefined
           const abort = new AbortController()
-          this.sending.set(id, { abort, item: candidate, publicPreview: !!(preview || session || safeDetail) })
+          this.sending.set(id, { abort, item: candidate, publicPreview: !!(preview || session || safeDetail || safeAgent) })
           try {
             const outcome = await this.send(
               {
@@ -648,6 +670,7 @@ export class NativePush {
                 ticket,
                 attention: candidate.kind,
                 ...(safeDetail ? { detail: safeDetail } : {}),
+                ...(safeAgent ? { agent: safeAgent } : {}),
                 ...(badge !== undefined ? { badge } : {}),
                 approvalPreview: preview,
                 approvalSession: session,
@@ -710,9 +733,10 @@ export class NativePush {
             })
             const isPriv = nextSettlement.private || this.options.privateNow?.(nextSettlement.sessionId) === true
             const safeDetail = !isPriv ? nextSettlement.detail : undefined
-            const badge = this.badgeCount(id, visible.length, feed)
+            const safeAgent = !isPriv && nextSettlement.agent ? approvalAgent.safeParse(nextSettlement.agent).data : undefined
+            const badge = this.badgeCount(id, sub, visible.length, feed, nextSettlement.kind === 'completed' ? ticket : undefined)
             const abort = new AbortController()
-            this.sending.set(id, { abort, publicPreview: Boolean(safeDetail) })
+            this.sending.set(id, { abort, publicPreview: Boolean(safeDetail || safeAgent) })
             try {
               const outcome = await this.send(
                 {
@@ -722,6 +746,7 @@ export class NativePush {
                   ticket,
                   attention: nextSettlement.kind,
                   ...(safeDetail ? { detail: safeDetail } : {}),
+                  ...(safeAgent ? { agent: safeAgent } : {}),
                   badge,
                 },
                 abort.signal,

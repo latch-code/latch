@@ -87,6 +87,8 @@ struct PhoneRootView: View {
                 model.openPendingList()
             } else if url == LatchQuestionAttributes.runningLink {
                 Task { await model.openPendingRunning() }
+            } else if url == LatchQuestionAttributes.settledLink {
+                Task { await model.openPendingSettled() }
             } else if url == LatchQuestionAttributes.decisionLink || url == LatchQuestionAttributes.link {
                 Task { await model.requestPendingQuestion() }
             } else if url == LatchLink.quota {
@@ -137,6 +139,7 @@ struct PhoneRootView: View {
     private func pushChanged() {
         push.updateForegroundContext(model: model, active: pushPhase == .active)
         if pushPhase == .active {
+            push.refreshAuthorizationStatus()
             Task { await push.open(model); await push.sync(model) }
         } else {
             Task { await push.syncActivities(model) }
@@ -153,6 +156,7 @@ private struct PushOpeningBanner: View {
     @EnvironmentObject private var model: PhoneModel
     @ObservedObject var push: PhonePush
     @State private var waitedLong = false
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var computer: String {
@@ -171,14 +175,19 @@ private struct PushOpeningBanner: View {
                     .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
             }.buttonStyle(.plain).foregroundStyle(PhoneTheme.accent).accessibilityHint("不再打开这条提醒")
         }
-        .padding(.leading, 14).padding(.trailing, 4)
+        .padding(.leading, 14).padding(.trailing, 6).padding(.vertical, 4)
         .background {
-            RoundedRectangle(cornerRadius: 16).fill(PhoneTheme.raised).shadow(color: .black.opacity(0.14), radius: 8, y: 2)
-                .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(PhoneTheme.lineStrong, lineWidth: 0.5) }
+            let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+            ZStack {
+                shape.fill(.regularMaterial)
+                shape.fill(colorScheme == .dark ? Color(white: 0.11).opacity(0.86) : Color.white.opacity(0.90))
+            }
+            .shadow(color: .black.opacity(colorScheme == .dark ? 0.44 : 0.13), radius: 14, y: 6)
+            .overlay { shape.strokeBorder(PhoneTheme.lineStrong, lineWidth: 0.75) }
         }
-        .frame(maxWidth: 460).padding(.horizontal, 16).padding(.top, 52)
-        .opacity(waitedLong ? 0.9 : 1)
-        .transition(PhoneMotion.rise(reduce: reduceMotion))
+        .frame(maxWidth: 460).padding(.horizontal, 12).padding(.top, 8)
+        .opacity(waitedLong ? 0.92 : 1)
+        .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
         .accessibilityElement(children: .contain)
         .task(id: push.hint) {
             waitedLong = false
@@ -194,12 +203,13 @@ struct ControlPendingBar: View {
     var body: some View {
         // The record of a control is saved before it is sent, so while it is out there is nothing yet to confirm.
         if model.controlPending != .null && model.controlsInFlight.isEmpty {
-            HStack(spacing: 12) {
-                Label("上次操作结果待确认", systemImage: "clock").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber)
-                Spacer()
+            PendingWriteCard(title: "上次操作结果待确认", detail: "重试沿用原请求，不会重复执行") {
                 Button("重试这次操作") { Task { await model.retryControl() } }
-                    .buttonStyle(PhoneActionStyle(.secondary)).disabled(model.busy || !model.transportReady)
-            }.padding(.horizontal, 16).padding(.vertical, 10).background(.bar)
+                    .buttonStyle(PendingWritePillButtonStyle(emphasis: .primary))
+                    .disabled(model.busy || !model.transportReady)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
         }
     }
 }
