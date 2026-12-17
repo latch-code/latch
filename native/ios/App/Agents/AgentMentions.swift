@@ -95,29 +95,51 @@ struct AgentConsultations: View {
 /** Keep the source conversation and its scroll position mounted while reading the addressed turn on this Host. */
 struct AgentMentionVisitPage: View {
     @EnvironmentObject private var model: PhoneModel
+    @Environment(\.horizontalSizeClass) private var width
     @ObservedObject var consultation: AgentMentionSession
     let visit: AgentMentionVisit
     @State private var detail: PhoneAgentRead = .loading
     @State private var observedWindow: UUID?
     @State private var revision = 0
     private var destination: PhoneAgentMentionDestination { visit.destination }
-    private var accessible: Bool {
-        consultation.visit == visit && model.agentPath.first == visit.source && model.tab == .agents && model.connected
+    /** Keeps the pushed view rendered through normal pop transitions while immediately withdrawing content on lock, disconnect, or revocation. */
+    private var readable: Bool {
+        (consultation.visit == nil || consultation.visit == visit)
+            && model.agentPath.first == visit.source && model.tab == .agents && model.connected
             && model.hasContentWindow && model.agentAccess == .ready && PhoneAgents.entry(model.snapshot, id: visit.source) != nil
             && destination.available(in: model.snapshot)
     }
+    private var accessible: Bool {
+        consultation.visit == visit && readable
+    }
+    private var title: String {
+        PhoneAgents.entry(model.snapshot, id: destination.target).map { PhoneConversation.visible($0.name) } ?? "原回合"
+    }
+    private var detailPath: String { "/link/api/tasks/" + destination.session }
+    private var shownDetail: PhoneAgentRead {
+        if observedWindow == model.privateSnapshot.epoch { return detail }
+        if let cached = model.cachedAgentPart(detailPath) { return .ready(cached) }
+        return .loading
+    }
     var body: some View {
         Group {
-            if !accessible {
+            if !readable {
                 PhoneStateView(title: "原会话暂不可查看", symbol: "bubble.left")
+                    .background(PhoneTheme.canvas)
+                    .navigationTitle(title)
+                    .navigationBarTitleDisplayMode(.inline)
+                    .syncTabBar(hidden: width == .compact)
             } else if destination.focus == .chat {
                 // Hosts with no message anchor can still open the original, currently readable conversation.
                 AgentConversationPage(sessionId: destination.session, owner: visit.source)
-                    .task { if model.sessionId != destination.session { await model.openSession(destination.session) } }
+                    .task {
+                        guard accessible else { return }
+                        if model.sessionId != destination.session { await model.openSession(destination.session) }
+                    }
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
-                        switch observedWindow == model.privateSnapshot.epoch ? detail : .loading {
+                        switch shownDetail {
                         case let .ready(value):
                             if let record = destination.record(in: value, snapshot: model.snapshot) {
                                 switch destination.focus {
@@ -142,21 +164,27 @@ struct AgentMentionVisitPage: View {
                         }
                     }.frame(maxWidth: 760, alignment: .leading).padding(16).frame(maxWidth: .infinity)
                 }
-                .navigationTitle(PhoneAgents.entry(model.snapshot, id: destination.target).map { PhoneConversation.visible($0.name) } ?? "原回合")
+                .background(PhoneTheme.canvas)
+                .navigationTitle(title)
                 .navigationBarTitleDisplayMode(.inline)
+                .syncTabBar(hidden: width == .compact)
             }
         }
-        .task(id: [model.privateSnapshot.epoch.uuidString, model.generation.uuidString, String(accessible), String(revision)]) {
+        .task(id: [model.privateSnapshot.epoch.uuidString, model.generation.uuidString, String(readable), String(accessible), String(revision)]) {
+            guard readable else {
+                detail = .loading
+                observedWindow = nil
+                return
+            }
+            guard accessible, destination.focus != .chat else { return }
             let window = model.privateSnapshot.epoch
             observedWindow = window
-            let path = "/link/api/tasks/" + destination.session
-            if let cached = model.cachedAgentPart(path) {
+            if let cached = model.cachedAgentPart(detailPath) {
                 detail = .ready(cached)
             } else {
                 detail = .loading
             }
-            guard accessible, destination.focus != .chat else { return }
-            let result = await model.readAgentPart(path)
+            let result = await model.readAgentPart(detailPath)
             guard accessible, model.privateSnapshot.accepts(window), !Task.isCancelled else { return }
             detail = result
         }

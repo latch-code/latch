@@ -130,15 +130,24 @@ private struct AgentProfileButtonStyle: ButtonStyle {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     func makeBody(configuration: Configuration) -> some View {
         let shape = Capsule()
+        let pressMotion = PhoneMotion.fading(.micro, reduce: reduceMotion)
         configuration.label
-            .transaction { $0.animation = nil }
             .padding(.horizontal, horizontalPadding).frame(minHeight: 44)
-            .background(configuration.isPressed ? PhoneTheme.selectedRow : Color.clear, in: shape)
+            .background {
+                shape
+                    .fill(PhoneTheme.selectedRow)
+                    .animation(pressMotion) { fill in
+                        fill.opacity(configuration.isPressed ? 1 : 0)
+                    }
+                    .allowsHitTesting(false)
+            }
             .contentShape(.interaction, Rectangle())
             .contentShape(.hoverEffect, shape)
             .hoverEffect(.highlight)
-            .scaleEffect(configuration.isPressed && enabled && !reduceMotion ? 0.985 : 1)
-            .animation(PhoneMotion.fading(.micro, reduce: reduceMotion), value: configuration.isPressed)
+            .animation(pressMotion) { view in
+                view.scaleEffect(configuration.isPressed && enabled && !reduceMotion ? 0.985 : 1)
+            }
+            .stripButtonReleaseTransaction(isPressed: configuration.isPressed)
     }
 }
 

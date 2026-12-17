@@ -326,7 +326,7 @@ pnpm exec vitest run --config e2e/vitest.config.ts e2e/harness-acceptance.e2e.ts
 
 `agents-loading` 可与 `agents`、`agents-locked` 对照检查首次读取、已有目录和权限不足。`question-reminder` 在 App 内建立基线后产生一个模拟提问。可分别点横幅与灵动岛回到会话，提交回答后检查两处提醒撤下。需在支持灵动岛的 iPhone 模拟器上验收系统展示。
 
-`agent-consultation` 可从来源回执点进原回复并用系统返回回到来源。`agent-consultation-approval` 可允许或拒绝原审批。夹具随即切到下一轮审批，原回执打开的页面应收起审批控件。
+`agent-consultation` 可从来源回执点进原回复并用系统返回回到来源；`agent-consultation-long` 提供超过折叠阈值的长协作回复，用于核对展开/收起按钮与「查看原对话」往返过渡。`agent-consultation-approval` 可允许或拒绝原审批。夹具随即切到下一轮审批，原回执打开的页面应收起审批控件。
 
 `review-conversation`、`agent-review-conversation` 与 `work-review-conversation` 用于在 Code、我的 Agent 和待办关联会话里分别输入 `/changes`，打开差异后返回同一会话。此时切到 Code，应看不到从我的 Agent 或待办留下的审阅页面。
 

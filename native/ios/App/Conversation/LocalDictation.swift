@@ -377,8 +377,10 @@ private struct DictationPressStyle: ButtonStyle {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .opacity(configuration.isPressed ? 0.66 : 1)
-            .animation(PhoneMotion.fading(.micro, reduce: reduceMotion), value: configuration.isPressed)
+            .animation(PhoneMotion.fading(.micro, reduce: reduceMotion)) { view in
+                view.opacity(configuration.isPressed ? 0.66 : 1)
+            }
+            .stripButtonReleaseTransaction(isPressed: configuration.isPressed)
     }
 }
 
@@ -473,9 +475,11 @@ struct DictationControl: View {
     var body: some View {
         ZStack { face.accessibilityHidden(true) }
         .animation(PhoneMotion.fading(.enter, reduce: reduceMotion), value: state.isActive)
-        .opacity(pressed ? 0.74 : 1)
-        .scaleEffect(pressed && !reduceMotion ? 0.97 : 1)
-        .animation(PhoneMotion.fading(.micro, reduce: reduceMotion), value: pressed)
+        .animation(PhoneMotion.fading(.micro, reduce: reduceMotion)) { view in
+            view
+                .opacity(pressed ? 0.74 : 1)
+                .scaleEffect(pressed && !reduceMotion ? 0.97 : 1)
+        }
         .frame(minWidth: 44, minHeight: 44)
         .overlay {
             DictationButton(phase: state.phase, enabled: enabled, start: start, stop: state.stop, highlight: { pressed = $0 })

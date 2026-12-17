@@ -288,6 +288,7 @@ const SCENES = [
   'agent-new',
   'agent-mentions',
   'agent-consultation',
+  'agent-consultation-long',
   'agent-consultation-person',
   'agent-consultation-approval',
   'agent-consultation-failed',
@@ -1198,13 +1199,15 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
                       ? ['代码审阅问每日简报', '按自身权限接单', '等待批准', '在对方聊天查看审批']
                       : scene === 'agent-consultation-failed'
                         ? ['你问每日简报', '模型服务暂时不可用']
-                        : [
-                            scene === 'agent-consultation' ? '代码审阅问每日简报' : '你问每日简报',
-                            '先补齐空列表测试',
-                            '核对重复提交',
-                            '查看原对话',
-                          ]
-                  const absent = ['已回复', '**']
+                        : scene === 'agent-consultation-long'
+                          ? ['展开回复', '查看原对话']
+                          : [
+                              scene === 'agent-consultation' ? '代码审阅问每日简报' : '你问每日简报',
+                              '先补齐空列表测试',
+                              '核对重复提交',
+                              '查看原对话',
+                            ]
+                  const absent = scene === 'agent-consultation-long' ? ['收起回复', '**'] : ['已回复', '**']
                   const positions = JSON.parse((await run(textReader, [candidate, '--vertical', ...checked, ...absent])).stdout) as Record<
                     string,
                     number[]

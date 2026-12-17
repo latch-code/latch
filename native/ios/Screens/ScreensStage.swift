@@ -1172,7 +1172,7 @@ import UIKit
                 }
                 detail["messages"] = .array(Array(conversation.prefix(2)) + intervening + Array(conversation.dropFirst(2)))
             }
-        case "agent-new", "agent-mentions", "agent-consultation", "agent-consultation-person", "agent-consultation-approval", "agent-consultation-failed":
+        case "agent-new", "agent-mentions", "agent-consultation", "agent-consultation-long", "agent-consultation-person", "agent-consultation-approval", "agent-consultation-failed":
             if name == "agent-mentions" {
                 model.snapshot = patched(model.snapshot) { root in
                     root["catalog"] = patched(root["catalog"]!) { catalog in
@@ -1182,7 +1182,14 @@ import UIKit
                     }
                 }
             }
-            model.tab = .agents; model.agentPath = [review]; chat(model, owner: review, session: nil)
+            model.tab = .agents; model.agentPath = [review]
+            if name == "agent-consultation-long" {
+                chat(model, owner: review, session: "ses_review")
+                model.sessionId = "ses_review"
+                model.detail = conversation()
+            } else {
+                chat(model, owner: review, session: nil)
+            }
             if name.hasPrefix("agent-consultation") {
                 chat(model, owner: daily, session: "ses_daily_talk")
                 model.snapshot = patched(model.snapshot) {
@@ -1570,13 +1577,24 @@ import UIKit
                       "initiator":"person","text":"把这次审阅的待办整理成三条。","status":"failed","failure":"模型服务暂时不可用。"}]}
                     """))
             }
-            if ["agent-consultation", "agent-consultation-person"].contains(scene), path == PhoneAgentMentions.path(review) {
+            if ["agent-consultation", "agent-consultation-long", "agent-consultation-person"].contains(scene), path == PhoneAgentMentions.path(review) {
                 let initiator = scene == "agent-consultation-person" ? "person" : "agent"
-                return .ready(json("""
-                    {"mentions":[{"id":"example","requestId":"example-0000000001","sourceAgentId":"\(review)","targetAgentId":"\(daily)",
-                      "initiator":"\(initiator)","consultationMode":"text-only","targetSessionId":"ses_daily_talk","targetMessageId":"request-1","text":"把这次审阅的待办整理成三条。","status":"completed",
-                      "reply":{"messageId":"reply-1","text":"**先补齐空列表测试。**\\n\\n1. 核对重复提交。\\n2. 在手机上确认回复的显示。"}}]}
-                    """))
+                let replyText = scene == "agent-consultation-long" ? Self.longConsultationReply : "**先补齐空列表测试。**\n\n1. 核对重复提交。\n2. 在手机上确认回复的显示。"
+                return .ready(.object([
+                    "mentions": .array([.object([
+                        "id": .string("example"),
+                        "requestId": .string("example-0000000001"),
+                        "sourceAgentId": .string(review),
+                        "targetAgentId": .string(daily),
+                        "initiator": .string(initiator),
+                        "consultationMode": .string("text-only"),
+                        "targetSessionId": .string("ses_daily_talk"),
+                        "targetMessageId": .string("request-1"),
+                        "text": .string("把这次审阅的待办整理成三条。"),
+                        "status": .string("completed"),
+                        "reply": .object(["messageId": .string("reply-1"), "text": .string(replyText)]),
+                    ])]),
+                ]))
             }
             return .ready(json(#"{"mentions":[]}"#))
         }
@@ -1599,6 +1617,37 @@ import UIKit
         return .missing
     }
 
+    private static let longConsultationReply = """
+    如果你是在问我能做什么，我目前可以帮你处理这些事：
+
+    1. 代码、文档与本机任务
+    - 研发与调试：读写和修改代码、运行本机终端命令、排查 Bug、做 Code Review、写技术方案或调研资料。
+    - 扩展技能：支持文档、表格、多维表格、日历、任务、会议与联网搜索等常见工作流。
+
+    2. 已挂载的 4 个专属技能
+    - 外部协作：处理外部消息、查看上下文并安全起草回复。
+    - 接入本机模型服务：帮你把本机 OpenAI / Anthropic 兼容网关接入 Latch，并标明需要你手动操作的步骤。
+    - 发布检查：基于证据核对发布准备项，区分已验证和未验证内容。
+    - 交接清单：为下一位接手人整理已有证据、未完成事项与下一步。
+
+    3. GitHub（只读 + 交付起草）
+    - 可经本机 gh 只读查看单个 Issue 或 PR（标题、状态、作者、标签、正文、近期评论、以及 PR 的评审和检查结果）。
+    - 不会直接评论、改标签、提交、推送、开 PR 或合并；如果后续开启了代码任务派发，可以在任务交回后起草 Commit 信息和 PR 标题/正文。
+
+    4. 提案与交互能力
+    - 安全提案（你确认后才生效）：帮你提议长期记忆（偏好/规则）、看板待办、定时任务，以及会话卡片的标题/标签/备注。
+    - 页面与设备协作：配合浏览器查看和操作网页，查看控制台报错，以及配合本机模拟器做界面验证。
+
+    5. 会话与历史整理
+    - 汇总多轮修改结论并按文件归类，方便审阅与回溯。
+    - 保持草稿与上下文边界清晰，不擅自执行未授权写操作。
+
+    当前受限于设置的两项：
+    - 本会话当前未开启「主动协作（联系其他个人 Agent）」和「派出代码会话 / 团队编制」，暂时无法直接去问其他 Latch 个人 Agent 或拉起独立代码会话。
+
+    另外确认一下：你说的「他」是指我本人，还是想让我去问另一位同事 / 另一个 Agent？如果是后者，告诉我具体是谁就行。
+    """
+
     private static var consultationDetail: NativeJSON {
         patched(json(dailyConversation)) { detail in
             let message = json(#"{"id":"request-1","role":"user","text":"把这次审阅的待办整理成三条。"}"#)
@@ -1609,8 +1658,9 @@ import UIKit
                 }
                 detail["approvals"] = json(#"[{"id":"consultation-approval","sessionId":"ses_daily_talk","risk":"R1","toolName":"write_file","tool":{"title":"写入「原审批.txt」"}}]"#)
             } else {
+                let replyText = scene == "agent-consultation-long" ? Self.longConsultationReply : "**先补齐空列表测试。**\n\n1. 核对重复提交。\n2. 在手机上确认回复的显示。"
                 detail["messages"] = .array([message,
-                    json(#"{"id":"reply-1","role":"assistant","text":"**先补齐空列表测试。**\n\n1. 核对重复提交。\n2. 在手机上确认回复的显示。"}"#),
+                    .object(["id": .string("reply-1"), "role": .string("assistant"), "text": .string(replyText)]),
                     json(#"{"id":"request-2","role":"user","text":"继续下一个任务。"}"#)
                 ])
             }

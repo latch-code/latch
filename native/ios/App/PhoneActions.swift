@@ -67,26 +67,39 @@ struct PhoneActionStyle: ButtonStyle {
         let ink = configuration.role == .destructive ? PhoneTheme.red : PhoneTheme.ink
         let shape = RoundedRectangle(cornerRadius: capsule ? 999 : 10, style: .continuous)
         let visualHeight: CGFloat = capsule ? 36 : 44
+        let pressMotion = PhoneMotion.fading(.micro, reduce: reduceMotion)
         configuration.label
+            .contentTransition(.identity)
             .font(.subheadline.weight(.semibold))
             .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
             .minimumScaleFactor(typeSize.isAccessibilitySize ? 1 : 0.92)
             .foregroundStyle(primary ? PhoneTheme.canvas : ink)
-            .transaction { $0.animation = nil }
             .padding(.horizontal, quiet ? 6 : 12)
             // Text taller than the minimum height still keeps room above and below inside the button's shape.
             .padding(.vertical, typeSize.isAccessibilitySize ? 8 : 0)
             .frame(minWidth: visualHeight, minHeight: visualHeight)
-            .background(primary ? ink : configuration.isPressed ? PhoneTheme.selectedRow : .clear, in: shape)
+            .background {
+                shape
+                    .fill(primary ? ink : PhoneTheme.selectedRow)
+                    .animation(pressMotion) { fill in
+                        fill.opacity(primary || configuration.isPressed ? 1 : 0)
+                    }
+                    .allowsHitTesting(false)
+            }
             .overlay { if emphasis == .secondary { shape.strokeBorder(PhoneTheme.lineStrong).allowsHitTesting(false) } }
             .contentShape(.hoverEffect, shape)
             .hoverEffect(.highlight)
             .padding(.vertical, capsule ? 4 : 0)
             .frame(minWidth: 44, minHeight: 44)
             .contentShape(.interaction, Rectangle())
-            .opacity(enabled ? (configuration.isPressed && primary ? 0.78 : 1) : 0.45)
-            .scaleEffect(configuration.isPressed && enabled && !reduceMotion ? 0.98 : 1)
-            .animation(PhoneMotion.fading(.micro, reduce: reduceMotion), value: configuration.isPressed)
+            // Strip SwiftUI Button's leaked highlight-release transaction (~0.47 s) while preserving explicit caller animations (e.g. PhoneMotion.panel)
+            // and keeping tactile press feedback scoped strictly to opacity and scale.
+            .animation(pressMotion) { view in
+                view
+                    .opacity(enabled ? (configuration.isPressed && primary ? 0.78 : 1) : 0.45)
+                    .scaleEffect(configuration.isPressed && enabled && !reduceMotion ? 0.98 : 1)
+            }
+            .stripButtonReleaseTransaction(isPressed: configuration.isPressed)
             .layoutPriority(1)
     }
 }
@@ -102,10 +115,69 @@ struct PhonePressStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .transaction { $0.animation = nil }
-            .opacity(enabled && configuration.isPressed ? 0.82 : 1)
-            .scaleEffect(configuration.isPressed && enabled && !reduceMotion ? scale : 1)
-            .animation(PhoneMotion.fading(.micro, reduce: reduceMotion), value: configuration.isPressed)
+            .contentTransition(.identity)
+            .animation(PhoneMotion.fading(.micro, reduce: reduceMotion)) { view in
+                view
+                    .opacity(enabled && configuration.isPressed ? 0.82 : 1)
+                    .scaleEffect(configuration.isPressed && enabled && !reduceMotion ? scale : 1)
+            }
+            .stripButtonReleaseTransaction(isPressed: configuration.isPressed)
+    }
+}
+
+/**
+ * SwiftUI's `Button` injects its own highlight-release animation (~0.47 s) into `ButtonStyle.makeBody`
+ * across touch-up passes. When the button's action mutates sibling layout without `withAnimation`, that
+ * leaked transaction animates the tapped button's frame across its stack. Capture the exact `Animation`
+ * injected on the `isPressed: true -> false` transition and strip only that animation on immediate
+ * follow-up passes, leaving explicit caller animations (e.g. `PhoneMotion.panel`) intact.
+ */
+@MainActor private final class ButtonReleaseTransactionFilter {
+    private var wasPressed = false
+    private var leakedRelease: Animation?
+    private var leakedUntil: CFTimeInterval = 0
+
+    func filter(_ transaction: inout Transaction, isPressed: Bool) {
+        let now = CACurrentMediaTime()
+        if isPressed {
+            wasPressed = true
+            leakedRelease = nil
+            leakedUntil = 0
+            transaction.animation = nil
+            return
+        }
+        if wasPressed {
+            wasPressed = false
+            if let animation = transaction.animation {
+                leakedRelease = animation
+                leakedUntil = now + 0.15
+                transaction.animation = nil
+            }
+            return
+        }
+        if let leaked = leakedRelease {
+            if now <= leakedUntil, transaction.animation == leaked {
+                transaction.animation = nil
+            } else {
+                leakedRelease = nil
+                leakedUntil = 0
+            }
+        }
+    }
+}
+
+private struct StripButtonReleaseTransaction: ViewModifier {
+    let isPressed: Bool
+    @State private var filter = ButtonReleaseTransactionFilter()
+
+    func body(content: Content) -> some View {
+        content.transaction { filter.filter(&$0, isPressed: isPressed) }
+    }
+}
+
+extension View {
+    func stripButtonReleaseTransaction(isPressed: Bool) -> some View {
+        modifier(StripButtonReleaseTransaction(isPressed: isPressed))
     }
 }
 
