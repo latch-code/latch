@@ -65,7 +65,7 @@ it('ends the active beat 2 seconds after large mode, whatever a large period car
     const clock = new PaddingClock('host', 0),
       cells: Array<[number, number]> = []
     let queued = 0,
-      wake = PADDING.idleMs
+      wake: number = PADDING.idleMs
     for (let now = 0; now < 12000; now++) {
       if (now === 4990) {
         queued = bytes
