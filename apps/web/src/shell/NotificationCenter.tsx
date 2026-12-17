@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, Bell, CheckCheck, CheckCircle2, CircleAlert, Clock, GitPullRequest, Hand, HelpCircle, Users } from 'lucide-react'
 import type { Approval, ApprovalOption } from '@latch-code/protocol'
 import {
@@ -70,6 +70,7 @@ const COPY = defineCopy(
     allowOnce: '允许',
     retryDecision: '重试',
     uncertainHint: '结果未知',
+    offline: '连接中断，重连后可以处理',
   },
   {
     title: 'Notifications',
@@ -104,6 +105,7 @@ const COPY = defineCopy(
     allowOnce: 'Allow',
     retryDecision: 'Retry',
     uncertainHint: 'Unconfirmed',
+    offline: 'Connection lost. You can decide once it is back.',
   },
 )
 
@@ -205,6 +207,15 @@ export function resolveInlineApproval(approval: Approval, gate: ApprovalGate): I
   }
 }
 
+/**
+ * The place whose row takes focus once the row that held it has left the list: the row that moved up into its place,
+ * or the last row when it was the last. `undefined` while the row is still listed; -1 when no row is left.
+ */
+export function focusSlotAfterLeave(rowIds: readonly string[], last: { eventId: string; slot: number } | undefined): number | undefined {
+  if (!last || rowIds.includes(last.eventId)) return undefined
+  return Math.min(last.slot, rowIds.length - 1)
+}
+
 function InlineApprovalActions({
   approval,
   view,
@@ -222,7 +233,10 @@ function InlineApprovalActions({
   const armed = useArmed(`${approval.id}\n${slot}`)
   const busy = shell.approvalBusy.get(approval.id)
   const uncertain = shell.approvalStatuses.get(approval.id)?.uncertain
-  const disabled = !armed || busy !== undefined || shell.connection !== 'connected'
+  const offline = shell.connection !== 'connected'
+  const disabled = !armed || busy !== undefined || offline
+  // A disabled button stays focusable, so its tooltip can say what it waits for.
+  const why = offline ? { tooltip: COPY.offline } : {}
 
   if (uncertain) {
     return (
@@ -232,6 +246,7 @@ function InlineApprovalActions({
           size="xs"
           variant="outline"
           disabled={disabled || !shell.canRetryApproval(uncertain)}
+          {...why}
           onClick={() => {
             void shell.decide(approval, uncertain.decision, uncertain.optionId, uncertain.note, true)
           }}>
@@ -249,6 +264,7 @@ function InlineApprovalActions({
           variant="outline"
           loading={busy === view.rejectOption.id}
           disabled={disabled}
+          {...why}
           onClick={() => {
             void shell.decide(approval, 'reject', explicit ? view.rejectOption!.id : undefined)
           }}>
@@ -261,6 +277,7 @@ function InlineApprovalActions({
           variant="secondary"
           loading={busy === view.allowOption.id}
           disabled={disabled}
+          {...why}
           onClick={() => {
             void shell.decide(approval, 'allow', explicit ? view.allowOption!.id : undefined)
           }}>
@@ -289,6 +306,21 @@ function NotificationCenterBody({ shell }: { shell: ShellState }) {
     && !shownPrefs.failure
 
   const filtered = filterNotificationEntries(notificationCenter.entries, filter)
+  const listRef = useRef<HTMLDivElement>(null)
+  /** The row focus was last in. */
+  const focusedRow = useRef<{ eventId: string; slot: number }>(undefined)
+  const rowKeys = filtered.map(entry => entry.eventId).join('\n')
+  // A row decided or dismissed from the keyboard leaves under its own button. Focus moves to the row that took its
+  // place, or to the list, so the next key still lands in the notifications and not on the page behind them.
+  useLayoutEffect(() => {
+    const list = listRef.current
+    const slot = focusSlotAfterLeave(rowKeys ? rowKeys.split('\n') : [], focusedRow.current)
+    if (!list || slot === undefined) return
+    focusedRow.current = undefined
+    if (document.activeElement && document.activeElement !== document.body) return
+    const next = list.querySelectorAll<HTMLElement>('.notif-row')[slot]?.querySelector<HTMLElement>('button') ?? list
+    next.focus()
+  }, [rowKeys])
   const canOpenSettings = entries.includes('settings')
   // 「3 分钟前」 moves on while the list stays open.
   const nowMs = useTicker('minute')
@@ -393,7 +425,7 @@ function NotificationCenterBody({ shell }: { shell: ShellState }) {
         <FilterPills<NotificationFilter> label={COPY.notifications} value={filter} options={filterOptions} onValueChange={setFilter} />
       </div>
 
-      <div className="notif-center-list" role="list">
+      <div ref={listRef} className="notif-center-list" role="list" tabIndex={-1}>
         {filtered.length === 0 ? (
           <div className="notif-center-empty">
             <EmptyState title={emptyCopy.title} description={emptyCopy.detail} />
@@ -454,7 +486,10 @@ function NotificationCenterBody({ shell }: { shell: ShellState }) {
                 className="notif-row"
                 data-category={entry.category}
                 data-unread={entry.unread ? '' : undefined}
-                data-secure={secureRow ? '' : undefined}>
+                data-secure={secureRow ? '' : undefined}
+                onFocus={() => {
+                  focusedRow.current = { eventId: entry.eventId, slot }
+                }}>
                 <div className="notif-row-top-wrap">
                   {leadsTo(entry) ? (
                     <button type="button" className="notif-row-main" onClick={() => handleOpen(entry)}>

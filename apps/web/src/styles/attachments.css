@@ -368,6 +368,8 @@ button.attachment-tile-face:disabled {
   width: 0;
   height: 0;
   overflow: hidden;
+  /* Read by the drawing: ink for a mark, canvas for its number, and the accent that rings the chosen one. */
+  border-top-color: var(--accent);
   background: var(--canvas);
   color: var(--ink);
   pointer-events: none;
@@ -424,6 +426,10 @@ button.attachment-tile-face:disabled {
 .pin-annotate-canvas:not([data-marks]) {
   pointer-events: none;
 }
+/* Nine marks placed: a press on the picture adds nothing, a press on a number still picks it up. */
+.pin-annotate-canvas[data-full] {
+  cursor: default;
+}
 .pin-annotate-discard {
   min-width: 0;
   margin-right: auto;
@@ -477,6 +483,10 @@ button.attachment-tile-face:disabled {
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   line-height: var(--lh-meta);
+}
+.pin-annotate-row[data-active] > .pin-annotate-badge {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 .pin-annotate-input {
   flex: 1 1 auto;

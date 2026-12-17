@@ -55,6 +55,10 @@
   max-height: 360px;
   overflow-y: auto;
 }
+/* Focus rests here only when the row it was in left and no row has a button to take it. */
+.notif-center-list:focus {
+  outline: none;
+}
 
 .notif-center-empty {
   padding: var(--sp-24) var(--sp-12);
@@ -245,6 +249,11 @@
   justify-content: flex-end;
   gap: var(--sp-6);
   padding: 0 var(--sp-8) var(--sp-8) calc(var(--sp-8) + 24px + var(--sp-8));
+}
+
+/* The buttons look ready while the row arms, as an approval card's do: only presses wait. */
+.notif-row-inline-actions[data-arming] [aria-disabled='true']:not([aria-busy='true']) {
+  opacity: 1;
 }
 
 .notif-row-uncertain {

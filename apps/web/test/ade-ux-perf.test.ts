@@ -5,7 +5,17 @@ import { describe, expect, it, vi } from 'vitest'
 import { cleanNotificationExcerpt, type Approval, type ChangeList, type CurrentDevice, type TurnChanges } from '@latch-code/protocol'
 import type { SyntaxToken } from '../src/preview/highlight-protocol.ts'
 import { createLineTokenSlicer, tokensMatchText } from '../src/components/DiffView.tsx'
-import { createPinMark, drawPinMarks, formatPinNotes, pinBadgeRadius, type PinCanvasContext } from '../src/composer/ImagePinAnnotate.tsx'
+import {
+  createPinMark,
+  drawPinMarks,
+  formatPinNotes,
+  freePinPoint,
+  movePinMark,
+  pinBadgeCenter,
+  pinBadgeRadius,
+  pinMarkAt,
+  type PinCanvasContext,
+} from '../src/composer/ImagePinAnnotate.tsx'
 import type { Turn } from '../src/conversation.ts'
 import { ChangesLinkContext } from '../src/conversation/changesLink.ts'
 import { pillLabels, TurnCards } from '../src/conversation/TurnCards.tsx'
@@ -25,7 +35,7 @@ import {
   safeSvgComparisonSide,
   VisualImageDiff,
 } from '../src/panel/changes/VisualDiff.tsx'
-import { resolveInlineApproval } from '../src/shell/NotificationCenter.tsx'
+import { focusSlotAfterLeave, resolveInlineApproval } from '../src/shell/NotificationCenter.tsx'
 
 vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
 
@@ -217,8 +227,39 @@ describe('safeSvgComparisonSide and VisualImageDiff', () => {
         slider.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }))
       })
       expect(slider.getAttribute('aria-valuenow')).toBe('0')
+      expect(slider.getAttribute('aria-valuetext')).toBe('修改前 0%，修改后 100%')
+      act(() => {
+        slider.dispatchEvent(new KeyboardEvent('keydown', { key: 'PageUp', bubbles: true }))
+      })
+      expect(slider.getAttribute('aria-valuenow')).toBe('25')
     } finally {
       view.unmount()
+    }
+  })
+
+  it('opens the next image the way the last one was compared, and offers each side large from side by side', () => {
+    const before = safeSvgComparisonSide('<svg viewBox="0 0 16 16"><rect width="8" height="8"/></svg>')!
+    const after = safeSvgComparisonSide('<svg viewBox="0 0 16 16"><rect width="16" height="16"/></svg>')!
+    // The test above left the page on the swipe.
+    const view = mount(createElement(VisualImageDiff, { before, after }))
+    try {
+      expect(view.container.querySelector('[role="slider"]')).toBeTruthy()
+      const sideTab = [...view.container.querySelectorAll<HTMLButtonElement>('button')].find(btn => btn.textContent?.includes('并排对比'))!
+      act(() => {
+        sideTab.click()
+      })
+      const frames = [...view.container.querySelectorAll<HTMLButtonElement>('button.visual-diff-frame')]
+      expect(frames.map(frame => frame.getAttribute('aria-label'))).toEqual(['放大查看修改前', '放大查看修改后'])
+    } finally {
+      view.unmount()
+    }
+    // A file with one side has nothing to swipe, whatever was chosen last.
+    const single = mount(createElement(VisualImageDiff, { after }))
+    try {
+      expect(single.container.querySelectorAll('button.visual-diff-frame')).toHaveLength(1)
+      expect(single.container.querySelector('[role="slider"]')).toBeNull()
+    } finally {
+      single.unmount()
     }
   })
 })
@@ -311,6 +352,68 @@ describe('ImagePinAnnotate geometry, note formatting, and canvas drawing', () =>
     expect(calls.filter(entry => entry.startsWith('rect:'))).toHaveLength(2)
     expect(calls.some(entry => entry.startsWith('text:1@'))).toBe(true)
     expect(calls.some(entry => entry.startsWith('text:2@'))).toBe(true)
+
+    // The chosen mark gets one more ring and its box the accent; the saved picture, drawn with no choice, gets neither.
+    const arcs = calls.filter(entry => entry.startsWith('arc:')).length
+    calls.length = 0
+    const strokes: string[] = []
+    const watched: PinCanvasContext = {
+      ...ctx,
+      strokeRect: (x, y, w, h) => {
+        strokes.push(String(watched.strokeStyle))
+        ctx.strokeRect(x, y, w, h)
+      },
+    }
+    drawPinMarks(
+      watched,
+      [{ point: [0, 0] }, { point: [20, 40], box: { from: [80, 90], to: [20, 40] } }],
+      { fill: '#111', ink: '#fff', ring: '#fff', accent: '#06f' },
+      natural,
+      1,
+    )
+    expect(calls.filter(entry => entry.startsWith('arc:'))).toHaveLength(arcs + 1)
+    expect(strokes).toEqual(['#fff', '#06f'])
+  })
+
+  it('finds the mark under a press, moves a mark inside the picture, and places a keyboard pin clear of the others', () => {
+    const natural = { width: 400, height: 300 }
+    const radius = pinBadgeRadius(natural)
+    const edge = pinBadgeCenter([0, 0], natural)
+    expect(edge[0]).toBeGreaterThanOrEqual(radius + 2)
+    expect(pinBadgeCenter([200, 150], natural)).toEqual([200, 150])
+
+    const marks = [{ point: [0, 0] as const }, { point: [200, 150] as const }, { point: [204, 150] as const }]
+    // A pin at the edge is found where its number is drawn, not at the corner it was pressed at.
+    expect(pinMarkAt(marks, edge, natural)).toBe(0)
+    // Two numbers overlap: the later one is drawn on top, so it is the one pressed.
+    expect(pinMarkAt(marks, [202, 150], natural)).toBe(2)
+    expect(pinMarkAt(marks, [300, 60], natural)).toBe(-1)
+    expect(pinMarkAt(marks, [200 + radius + 6, 150], natural)).toBe(-1)
+    // A finger reaches further than the number's own circle.
+    expect(pinMarkAt([{ point: [200, 150] }], [200 + radius + 6, 150], natural, radius + 10)).toBe(0)
+
+    // A pin follows the pointer from where its number is drawn and stops at the picture's edge.
+    expect(movePinMark({ point: [0, 0] as const }, 10, 5, natural).point).toEqual([edge[0] + 10, edge[1] + 5])
+    expect(movePinMark({ point: [200, 150] as const }, 9000, -9000, natural).point).toEqual(pinBadgeCenter([400, 0], natural))
+    // A box moves whole: its size is kept when it reaches an edge.
+    const box = { point: [20, 40] as const, box: { from: [80, 90] as const, to: [20, 40] as const } }
+    expect(movePinMark(box, 10, -10, natural)).toEqual({ point: [30, 30], box: { from: [90, 80], to: [30, 30] } })
+    expect(movePinMark(box, -500, 500, natural)).toEqual({ point: [0, 250], box: { from: [60, 300], to: [0, 250] } })
+
+    expect(freePinPoint([], natural)).toEqual([200, 150])
+    const second = freePinPoint([{ point: [200, 150] }], natural)
+    expect(second).not.toEqual([200, 150])
+    expect(pinMarkAt([{ point: [200, 150] }], second, natural)).toBe(-1)
+  })
+})
+
+describe('focus after a notification row leaves', () => {
+  it('goes to the row that took its place, the last row when it was last, and nowhere while the row is still listed', () => {
+    expect(focusSlotAfterLeave(['a', 'b', 'c'], undefined)).toBeUndefined()
+    expect(focusSlotAfterLeave(['a', 'b', 'c'], { eventId: 'b', slot: 1 })).toBeUndefined()
+    expect(focusSlotAfterLeave(['a', 'c'], { eventId: 'b', slot: 1 })).toBe(1)
+    expect(focusSlotAfterLeave(['a', 'b'], { eventId: 'c', slot: 2 })).toBe(1)
+    expect(focusSlotAfterLeave([], { eventId: 'a', slot: 0 })).toBe(-1)
   })
 })
 
