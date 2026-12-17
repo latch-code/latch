@@ -1118,6 +1118,7 @@ private struct HeldNavigationRoute {
     private var refreshId: UUID?
     private var pendingEvent: (NativeEvent, NativeWorkspaceEvents, String?)?
     private var expiryTask: Task<Void, Never>?
+    private var renewalTask: Task<Void, Never>?
     private let listPublication = NativeListPublication()
     private var initialListTask: Task<Void, Never>?
     private var reconnectTask: (id: UUID, task: Task<Void, Never>)?
@@ -1702,6 +1703,8 @@ private struct HeldNavigationRoute {
             guard !Task.isCancelled, current == generation else { return }
             closeBodyWindow(lease, current: current)
         }
+        renewalTask?.cancel()
+        renewalTask = Task { await renewBeforeExpiry(lease, current: current) }
         restoreArchivedDrafts(current)
         // Back from the short hold, its own merge of the kept attachments says this afterwards.
         if !resumingHold { noteInterruptedUploads() }
@@ -1767,6 +1770,46 @@ private struct HeldNavigationRoute {
         }
         interruptedUploads = [:]
     }
+    /**
+     * With Face ID off, the window is renewed in place shortly before it ends, so what is on screen, its streams and a
+     * relay connection carry on instead of closing and opening again. With Face ID on nothing is renewed, since the
+     * signature would ask the person: the window ends as before.
+     */
+    private func renewBeforeExpiry(_ lease: BodyLease, current: UUID) async {
+        var attempts = 0
+        while !Task.isCancelled, current == generation, bodyLease?.sameWindow(as: lease) == true, lease.valid {
+            let lead = lease.verifiedUntil.timeIntervalSinceNow - 90
+            if lead > 0 {
+                do { try await Task.sleep(for: .seconds(min(lead, 30))) } catch { return }
+                continue
+            }
+            guard attempts < 3, PhoneUnlock.reopensAtExpiry(faceID: PhoneFaceID.isOn), let workspace else { return }
+            // In the background, mid-verification or between paths nothing signs; the loop looks again while the window lasts.
+            if hold.holding || !connected || verifying || restoringTransport {
+                do { try await Task.sleep(for: .seconds(5)) } catch { return }
+                continue
+            }
+            attempts += 1
+            let result = await workspace.renewWindow()
+            guard !Task.isCancelled, current == generation, bodyLease?.sameWindow(as: lease) == true else { return }
+            switch result {
+            case .renewed:
+                attempts = 0
+                if lease.valid { verifiedUntil = lease.verifiedUntil }
+            case .early:
+                attempts -= 1
+                do { try await Task.sleep(for: .seconds(10)) } catch { return }
+            case .unknown:
+                // The Host may have renewed: a recheck on this path reads its deadline for the window.
+                _ = try? await workspace.recheckWindow()
+                guard !Task.isCancelled, current == generation, bodyLease?.sameWindow(as: lease) == true else { return }
+                if lease.valid { verifiedUntil = lease.verifiedUntil }
+                do { try await Task.sleep(for: .seconds(10)) } catch { return }
+            case .expired:
+                return
+            }
+        }
+    }
     private func closeBodyWindow(_ lease: BodyLease, current: UUID) {
         guard current == generation, bodyLease?.sameWindow(as: lease) == true else { return }
 #if LATCH_SCREENS
@@ -1776,7 +1819,7 @@ private struct HeldNavigationRoute {
             && (lastReopen.map { $0.duration(to: .now) >= .seconds(60) } ?? true)
             && (sessionId != nil || tab == .agents || workItemsShown)
         if willReopen { reopeningContent = true }
-        bodyLease = nil; pendingLoadedLease = nil; expiryTask?.cancel(); clearPrivateContent(); verifiedUntil = nil
+        bodyLease = nil; pendingLoadedLease = nil; expiryTask?.cancel(); renewalTask?.cancel(); clearPrivateContent(); verifiedUntil = nil
         eventTask?.cancel()
         if willReopen {
             Task { await reopenContent(current) }
