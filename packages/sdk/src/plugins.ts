@@ -352,9 +352,16 @@ export interface PluginAgentTriggerInput {
   projectId?: string
 }
 export interface PluginAgentTriggerResult {
+  /** The topic session the event started or continued; empty when `status` is `'held'`. */
   sessionId: string
   created: boolean
   replayed: boolean
+  /**
+   * `'held'`: the Agent takes outside events only from people its owner listed and this sender is not one of them. No
+   * turn started and none may ever start; the owner decides in Latch. Say nothing in the conversation about it, and do
+   * not retry: the same `requestId` answers `'held'` again. Absent: the event was accepted as before.
+   */
+  status?: 'held'
 }
 export interface PluginAgentBridge {
   /** Hosts supporting a person's standing permission for replies to one verified conversation. */
