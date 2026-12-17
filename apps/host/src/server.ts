@@ -62,9 +62,11 @@ import {
 import { DataInventoryService } from './data-inventory.ts'
 import { Automations, automationSummary, type AutomationStartInput } from './automations.ts'
 import { PluginReplies, type PluginReplyDelivery } from './plugin-replies.ts'
+import { PluginDecisions } from './plugin-decisions.ts'
 import {
   collectSourceReplyDrafts,
   recoverSourceReplyBindings,
+  sourceReplyDeciderSchema,
   sourceReplyDecisionSchema,
   sourceReplyPolicySchema,
   sourceReplyDraftSchema,
@@ -2168,12 +2170,16 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     registry.useCommands(name => resolveCommand(name))
     let pluginTriggers: PluginTriggers | undefined
     let githubWakes: GitHubWakes | undefined
+    let pluginDecisions: PluginDecisions | undefined
     let recoveringTriggerReceipts = false
     registry.useAgents(id =>
       pluginSettingsOwner(id)
         ? {
             conversationReplies: true,
             conversationReplyTiming: true,
+            conversationDecisions: true,
+            decide: input =>
+              pluginDecisions ? pluginDecisions.decide(id, input) : Promise.reject(new AppError(503, 'host-starting', 'Latch 正在启动。')),
             list: () =>
               pluginTriggers ? pluginTriggers.bridgeFor(id).list() : Promise.reject(new AppError(503, 'host-starting', 'Latch 正在启动。')),
             trigger: input =>
@@ -3049,7 +3055,16 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     })
     startupCleanup.push(() => computer.close())
     const dispatchConfirmations = new DispatchConfirmations()
-    const questions = await Questions.open({ dataDir, changed: id => refresh(id), detail: id => hub!.detail(id), log })
+    const questions = await Questions.open({
+      dataDir,
+      changed: id => {
+        refresh(id)
+        // Asleep unless someone was let to answer in an outside conversation (plugin-decisions.ts).
+        pluginDecisions?.touch(id)
+      },
+      detail: id => hub!.detail(id),
+      log,
+    })
     startupCleanup.push(() => questions.close())
     registry.register(createQuestionsPlugin(questions), { managed: 'core', revision: executionBuildRevision('user-questions') })
     await registry.enable('user-questions')
@@ -6800,8 +6815,10 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           return undefined
         return { ...grant, since: larkActiveSince }
       },
+      decisionsOffered: binding => registry.offersDecisions(binding.pluginId, binding.pluginRevision),
       changed: () => {
         sourceReplyRevision = randomUUID()
+        pluginDecisions?.sweep()
         if (!starting && !closing) refreshPrivate()
       },
     })
@@ -6852,6 +6869,69 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     const onReplySettled = (sessionId: string) => {
       void reconcileReplyDrafts(sessionId).catch(() => log('外部消息的回复草稿暂未同步。'))
     }
+    const decisionRelay = new PluginDecisions({
+      now,
+      anyDecider: () => pluginReplies.hasDeciders(),
+      ownerKey: replyOwner,
+      questions: id => questions.view(id),
+      questionState: id => questions.stateOf(id),
+      turn: async id => (await hub!.detail(id)).messages.findLast(row => row.role === 'user' && !row.steered)?.requestId,
+      event: id => pluginReplies.latestOpen(id),
+      decider: (sessionId, eventId) => pluginReplies.decider(sessionId, eventId),
+      senderOf: (event, key) => pluginReplies.senderOf(event, key),
+      verify: (sessionId, event, deviceId) => {
+        verifyReplySource(sessionId, event)
+        // Once a person has spoken in the topic from Latch, what it asks is theirs to answer there.
+        if (!hub!.pluginContextOf(sessionId)) throw new AppError(409, 'plugin-decider-topic-taken', '这个话题已在 Latch 里接着聊。')
+        authorizeAutomation(deviceId, { customAgentId: event.agentId }, 'schedule')
+      },
+      agentName: id => customAgents.find(id)?.name ?? '',
+      acquire: (id, revision) => registry.acquireDecisionHandler(id, revision),
+      answer: async ({ sessionId, questionId, innerId, optionId, deviceId, requestId, authorize, audit, accepted }) => {
+        const device = devices.get(deviceId)
+        if (!device) throw new AppError(403, 'plugin-decider-inactive', '这项许可已失效。')
+        // The device that gave the permission answers: every check a person's own answer passes is made for it.
+        const caller = queuedCaller({ deviceId, listener: device.listener, dataScope: 'all' })
+        const check = async () => {
+          authorize()
+          recheck(caller, 'run')
+          if (devices.get(deviceId)?.dataScope !== caller.device.dataScope) throw scopeRequired('run')
+          await assertSessionAccess(caller, sessionId)
+          assertWritable(sessionId)
+          await assertSessionWorkspace(sessionId)
+          const detail = await hub!.detail(sessionId)
+          if (detail.permission?.drift || detail.summary.permissionDrift) throw new AppError(409, 'permission-drift', '会话权限已变化')
+          recheck(caller, 'run')
+          authorize()
+        }
+        await check()
+        await questions.answer(
+          sessionId,
+          questionId,
+          deviceId,
+          { requestId, answers: [{ questionId: innerId, optionIds: [optionId] }] },
+          check,
+          async () => {
+            try {
+              await audit()
+            } catch {
+              throw new AppError(503, 'audit-unavailable', '审计记录暂时无法保存，本次回答尚未接收，请重试')
+            }
+          },
+          // An answer from outside steers the turn: it keeps no device-input grant.
+          () => {
+            accepted()
+            removeSimulatorRun(sessionId)
+          },
+          caller,
+        )
+      },
+      audit: (event, tolerant) => audited(event, tolerant),
+      record: (sessionId, eventId, decisionId, choice) => pluginReplies.recordDecision(sessionId, eventId, decisionId, choice),
+      log,
+    })
+    pluginDecisions = decisionRelay
+    startupCleanup.push(() => decisionRelay.close())
     const triggerOptions: PluginTriggersOptions = {
       dataDir,
       audit,
@@ -6870,7 +6950,10 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           const kind = customAgents.record(agentId).harnessId === STANDARD ? 'standard' : 'acp'
           return new Date(now() + policy.get().unattended.approvalTtlHours[kind] * 3_600_000).toISOString()
         },
-        attached: onReplySettled,
+        attached: sessionId => {
+          onReplySettled(sessionId)
+          decisionRelay.touch(sessionId)
+        },
       },
       targets: () => {
         const maxLevel = policy.get().unattended.maxLevel
@@ -14497,6 +14580,80 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         json(res, { requestId: input.requestId, reply })
         return
       }
+      if (action === 'decider') {
+        const input = { ...key, ...sourceReplyDeciderSchema.parse(body) }
+        const deviceEpoch = devices.replyEpoch(caller.device.id)
+        const authorize = () => {
+          access.authorize()
+          recheck(caller, 'admin')
+          if (input.mode === 'on') {
+            requireLocal(caller)
+            if (devices.replyEpoch(caller.device.id) !== deviceEpoch)
+              throw new AppError(409, 'device-scope-changed', '授权设备的权限已变化。')
+            recheck(caller, 'approve:elevated')
+            recheck(caller, 'run')
+          }
+        }
+        authorize()
+        const plan = pluginReplies.deciderPlan(input)
+        if (!plan.changed) {
+          // A no-op must never become a permission if another device loses authority while a write waits.
+          json(res, { requestId: input.requestId, reply: pluginReplies.get(sessionId, id) })
+          return
+        }
+        const check = () => {
+          authorize()
+          if (input.mode !== 'on') return
+          verifyReplySource(sessionId, plan.binding)
+          if (!registry.offersDecisions(plan.binding.pluginId, plan.binding.pluginRevision))
+            throw new AppError(409, 'plugin-decision-unavailable', '来源插件现在不能把提问发到对话里。')
+          if (!hub!.pluginContextOf(sessionId))
+            throw new AppError(409, 'plugin-decider-topic-taken', '这个话题已在 Latch 里接着聊，新消息会进新的话题，请到那里开启。')
+          // What the Agent asks there is its own wording: the conversation must already take its replies unreviewed.
+          if (!plan.direct) throw new AppError(409, 'plugin-decider-needs-direct', '请先把这个会话的回复方式改为直接回复。')
+          try {
+            authorizeAutomation(caller.device.id, { customAgentId: plan.binding.agentId }, 'schedule')
+          } catch {
+            throw new AppError(403, 'plugin-decider-device', '这台设备现在不能为这个 Agent 的后台运行作保，请换一台常用设备开启。')
+          }
+        }
+        check()
+        const person = plan.senderName ?? '这条消息的发送者'
+        const stepup =
+          input.mode === 'on'
+            ? await confirm(
+                req,
+                caller,
+                'policy.change',
+                { ...input, kind: 'decider', scopeHash: plan.key, senderHash: plan.senderHash, deviceEpoch: deviceEpoch ?? null },
+                { form: 'policy.several', slots: { count: '1' } },
+                [
+                  { label: 'Agent', value: redactKnownSecrets(customAgents.record(plan.binding.agentId).name) },
+                  { label: '对话', value: redactKnownSecrets(plan.binding.source.destination) },
+                  { label: '可以替你回答的人', value: redactKnownSecrets(person) },
+                ],
+                ['这个人在这个对话里作出的选择，会当作你对这个 Agent 提问的回答。工具审批、放宽权限和派发代码任务仍只能在 Latch 里确认。'],
+                redactKnownSecrets(plan.binding.source.destination),
+              )
+            : 'none'
+        const reply = await pluginReplies.setDecider(
+          input,
+          check,
+          async (scopeHash, senderHash) => {
+            const detail = { sessionId, pluginId: plan.binding.pluginId, scopeHash }
+            await audited(
+              input.mode === 'on'
+                ? { action: 'plugin.decider.granted', actor: actorOf(caller), target: id, stepup, detail: { ...detail, senderHash } }
+                : { action: 'plugin.decider.revoked', actor: actorOf(caller), target: id, detail },
+              input.mode === 'off' ? res : undefined,
+            )
+          },
+          deviceEpoch,
+        )
+        access.authorize()
+        json(res, { requestId: input.requestId, reply })
+        return
+      }
       const decision = sourceReplyDecisionSchema.parse(body)
       const authorize = () => {
         access.authorize()
@@ -21249,7 +21406,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         json(res, { conversations })
         return
       }
-      const sourceReply = /^\/link\/api\/tasks\/([^/]+)\/source-replies(?:\/([a-f0-9-]{36})(?:\/(draft|decision|policy))?)?$/u.exec(path)
+      const replyRoute = /^\/link\/api\/tasks\/([^/]+)\/source-replies(?:\/([a-f0-9-]{36})(?:\/(draft|decision|policy|decider))?)?$/u
+      const sourceReply = replyRoute.exec(path)
       if (sourceReply) {
         requireScope(caller, 'view')
         await sourceReplyRoute(req, res, caller, method, safeDecode(sourceReply[1]!), sourceReply[2], sourceReply[3])

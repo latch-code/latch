@@ -201,6 +201,7 @@ export function createAgentRoutes(context: RouteContext, deps: AgentRouteDeps): 
         agentWakes: true,
         sourceReplies: true,
         larkConversations: true,
+        pluginDecisions: true,
       }) satisfies HostFeatures,
     async route({ req, res, caller, path, method }) {
       const delivery = path === DELIVERIES || path.startsWith(DELIVERIES + '/')

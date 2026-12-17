@@ -591,3 +591,141 @@ it('keeps the conversation grant while evicting its last expired reply and revok
   await reopened.deleteSession(session)
   expect(reopened.ticket(next, session)).toBeUndefined()
 })
+
+it('keeps a verified sender as a hash and a name, and gives one of them a say only while all it rests on holds', async () => {
+  const start = Date.UTC(2026, 0, 1)
+  let time = start
+  let offered = true
+  let standing = true
+  const dataDir = await mkdtemp(join(tmpdir(), 'source-deciders-'))
+  paths.push(dataDir)
+  const reopen = async () => {
+    const store = await PluginReplies.open({ dataDir, now: () => time, grantCurrent: () => standing, decisionsOffered: () => offered })
+    stores.push(store)
+    return store
+  }
+  const key = 'c'.repeat(64)
+  const incoming = (sender = key, name = '周敏') =>
+    binding({
+      settingsRevision: '1'.repeat(64),
+      source: {
+        ...source,
+        receivedAt: new Date(time).toISOString(),
+        conversation: { key: 'a'.repeat(64), kind: 'private' },
+        sender: { key: sender, name },
+      },
+    })
+  let store = await reopen()
+  const unhashed = binding({ source: { ...source, sender: { key: '周敏' } } })
+  await expect(store.bind(unhashed)).rejects.toMatchObject({ code: 'plugin-reply-source' })
+  const original = incoming()
+  const first = await attached(store, original)
+  expect(first.decider).toEqual({ name: '周敏', granted: false, revision: 0 })
+  expect(store.hasDeciders()).toBe(false)
+  expect(store.decider(session, first.id)).toBeUndefined()
+  await store.close()
+  const text = await readFile(join(dataDir, 'agents', 'plugin-replies.json'), 'utf8')
+  const saved = JSON.parse(text)
+  const hash: string = saved.rows[0].sender.hash
+  expect(text).not.toContain(key)
+  expect(saved.deciders).toBeUndefined()
+  expect(saved.rows[0].source.sender).toBeUndefined()
+  expect(saved.rows[0].sender).toEqual({ hash: store.senderOf(original, key), name: '周敏' })
+
+  store = await reopen()
+  const grant = { id: first.id, sessionId: session, requestId: randomUUID(), baseRevision: 0, deviceId: 'owner', mode: 'on' as const }
+  // Whatever the Agent asks there is its own wording: the conversation must already take its replies unreviewed.
+  expect(store.deciderPlan(grant)).toMatchObject({ changed: true, direct: false, senderHash: hash, senderName: '周敏' })
+  await store.setPolicy({ ...mutation(first), baseRevision: 0, mode: 'direct' }, noop, async () => {})
+  expect(store.deciderPlan(grant).direct).toBe(true)
+  const audited: string[][] = []
+  const granted = await store.setDecider(grant, noop, async (scope, sender) => void audited.push([scope, sender]), 'epoch')
+  expect(granted.decider).toEqual({ name: '周敏', granted: true, revision: 1 })
+  expect(audited).toEqual([[expect.stringMatching(/^[0-9a-f]{64}$/u), hash]])
+  expect(store.hasDeciders()).toBe(true)
+  expect(store.deciderPlan(grant).changed).toBe(false)
+  await expect(store.setDecider({ ...grant, requestId: randomUUID() }, noop, async () => {})).rejects.toMatchObject({
+    code: 'plugin-decider-changed',
+  })
+
+  // An event that arrived before the permission carries none of it.
+  expect(store.decider(session, first.id)).toBeUndefined()
+  time += 1_000
+  const next = incoming()
+  await store.bind(next, session, undefined, store.ticket(next, session))
+  await store.attach(next.turnRequestId, session)
+  const row = store.list(session)[0]!
+  const held = { deviceId: 'owner', key: audited[0]![0], revision: 1, sender: hash, conversation: 'a'.repeat(64) }
+  expect(store.decider(session, row.id)).toEqual(held)
+  expect(store.latestOpen(session)).toMatchObject({ id: row.id, sender: hash, turnRequestId: next.turnRequestId })
+
+  // Someone else's message in the same conversation.
+  time += 1_000
+  const stranger = incoming('e'.repeat(64), '路人')
+  await store.bind(stranger, session, undefined, store.ticket(stranger, session))
+  await store.attach(stranger.turnRequestId, session)
+  const theirs = store.list(session)[0]!
+  expect(theirs.decider).toEqual({ name: '路人', granted: false, revision: 1 })
+  expect(store.decider(session, theirs.id)).toBeUndefined()
+  expect(store.decider(session, row.id)).toEqual(held)
+
+  // The plugin can no longer show a decision, the device no longer stands, or the event ran out of time.
+  offered = false
+  expect(store.decider(session, row.id)).toBeUndefined()
+  expect(store.get(session, row.id).decider).toBeUndefined()
+  offered = true
+  standing = false
+  expect(store.decider(session, row.id)).toBeUndefined()
+  expect(store.get(session, row.id).decider).toMatchObject({ granted: false })
+  standing = true
+  const now = time
+  time = Date.parse('2027-01-01T00:00:00.000Z')
+  expect(store.decider(session, row.id)).toBeUndefined()
+  time = now
+  expect(store.decider(session, row.id)).toEqual(held)
+
+  await store.recordDecision(session, row.id, randomUUID(), '发给团队')
+  expect(store.get(session, row.id).decided).toEqual([{ at: new Date(time).toISOString(), choice: '发给团队', by: '周敏' }])
+
+  // Back under review, nothing of the Agent's leaves unread, so nothing is answered outside either.
+  await store.setPolicy({ ...mutation(row), baseRevision: 1, mode: 'review' }, noop, async () => {})
+  expect(store.decider(session, row.id)).toBeUndefined()
+
+  // One person per conversation: naming another replaces the first, and taking it back ends whoever holds it.
+  const replaced = await store.setDecider({ ...grant, id: theirs.id, requestId: randomUUID(), baseRevision: 1 }, noop, async () => {})
+  expect(replaced.decider).toEqual({ name: '路人', granted: true, revision: 2 })
+  expect(store.get(session, row.id).decider).toMatchObject({ granted: false, revision: 2 })
+  const off = await store.setDecider({ ...grant, requestId: randomUUID(), baseRevision: 2, mode: 'off' }, noop, async () => {})
+  expect(off.decider).toMatchObject({ granted: false, revision: 3 })
+  expect(store.get(session, theirs.id).decider).toMatchObject({ granted: false, revision: 3 })
+  expect(store.hasDeciders()).toBe(false)
+
+  await store.setDecider({ ...grant, requestId: randomUUID(), baseRevision: 3 }, noop, async () => {})
+  await store.close()
+  store = await reopen()
+  expect(store.hasDeciders()).toBe(true)
+  expect(store.get(session, first.id).decider).toMatchObject({ granted: true, revision: 4 })
+  // Nothing bound before this start is answered from outside.
+  expect(store.decider(session, row.id)).toBeUndefined()
+  await store.deleteSession(session)
+  expect(store.hasDeciders()).toBe(false)
+})
+
+it('shows no permission control for an event without a verified sender, a conversation or a plugin that can show decisions', async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'source-deciders-'))
+  paths.push(dataDir)
+  const conversation = { key: 'a'.repeat(64), kind: 'private' as const }
+  const sender = { key: 'c'.repeat(64) }
+  const capable = await PluginReplies.open({ dataDir, grantCurrent: () => true, decisionsOffered: () => true })
+  stores.push(capable)
+  const unsigned = await attached(capable, binding({ source: { ...source, conversation } }))
+  const nowhere = await attached(capable, binding({ source: { ...source, sender } }))
+  const signed = await attached(capable, binding({ source: { ...source, conversation, sender } }))
+  expect([unsigned.decider, nowhere.decider, signed.decider]).toEqual([undefined, undefined, { granted: false, revision: 0 }])
+  const request = { sessionId: session, requestId: randomUUID(), baseRevision: 0, deviceId: 'owner', mode: 'on' as const }
+  expect(() => capable.deciderPlan({ ...request, id: unsigned.id })).toThrow()
+  expect(() => capable.deciderPlan({ ...request, id: nowhere.id })).toThrow()
+  // A Host run without the capability reads the same journal as before.
+  const { store } = await open()
+  expect((await attached(store, binding({ source: { ...source, conversation, sender } }))).decider).toBeUndefined()
+})
