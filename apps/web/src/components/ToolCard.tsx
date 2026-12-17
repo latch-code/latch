@@ -449,7 +449,7 @@ function ToolFiles({ message, settled, rootId }: { message: Message; settled: bo
  * A file's text as a read reported it: plain until its tokens arrive, and the same characters afterwards, so colour lands
  * without moving anything. An agent's line numbers and wrapper lines stay out of the grammar.
  */
-function SourceOutput({ text, language, enabled }: { text: string; language: string; enabled: boolean }) {
+const SourceOutput = memo(function SourceOutput({ text, language, enabled }: { text: string; language: string; enabled: boolean }) {
   const view = useMemo(() => sourceView(text), [text])
   const grammar = useMemo(() => outputGrammar(text, language), [text, language])
   const tokens = useHighlightedTokens(view.body, grammar, enabled)
@@ -475,7 +475,7 @@ function SourceOutput({ text, language, enabled }: { text: string; language: str
       </>
     )
   }, [tokens, view])
-}
+})
 
 /** The wrapper a command came in, by its program's name; pressing it copies the line exactly as the agent reported it. */
 function ShellTag({ shell, reported }: { shell: string; reported: string }) {
