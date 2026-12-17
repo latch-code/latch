@@ -365,9 +365,15 @@ export function useChanges(
 
   /** One file's hunks, asked for only when it opens. */
   const readFile = useCallback(
-    (file: Pick<ChangedFile, 'root' | 'path'>, signal: AbortSignal) =>
+    (file: Pick<ChangedFile, 'root' | 'path'>, signal: AbortSignal, heldImages?: readonly string[]) =>
       api<FileChangeDetail>(
-        `${base}/file?${new URLSearchParams({ ...Object.fromEntries(new URLSearchParams(shown)), root: file.root, path: file.path, context: String(WHOLE_FILE) }).toString()}`,
+        `${base}/file?${new URLSearchParams({
+          ...Object.fromEntries(new URLSearchParams(shown)),
+          root: file.root,
+          path: file.path,
+          context: String(WHOLE_FILE),
+          ...(heldImages?.length ? { held: heldImages.join(',') } : {}),
+        }).toString()}`,
         { signal },
       ),
     [base, shown],

@@ -85,14 +85,47 @@ export function safeSvgComparisonSide(source: string): VisualSide | undefined {
   }
 }
 
-export function rasterComparisonSides(images: { before?: ChangedImageSide; after?: ChangedImageSide }): {
+type ChangedImages = { before?: ChangedImageSide; after?: ChangedImageSide }
+
+export function rasterComparisonSides(images: ChangedImages): {
   before?: VisualSide
   after?: VisualSide
 } {
-  return {
-    ...(images.before ? { before: { url: `data:${images.before.mime};base64,${images.before.base64}`, bytes: images.before.bytes } } : {}),
-    ...(images.after ? { after: { url: `data:${images.after.mime};base64,${images.after.base64}`, bytes: images.after.bytes } } : {}),
+  const side = (image: ChangedImageSide | undefined): VisualSide | undefined =>
+    image?.base64 === undefined ? undefined : { url: `data:${image.mime};base64,${image.base64}`, bytes: image.bytes }
+  const before = side(images.before)
+  const after = side(images.after)
+  return { ...(before ? { before } : {}), ...(after ? { after } : {}) }
+}
+
+/** The digests of the image sides a row holds with their bytes, to name on its next read. */
+export function heldImageDigests(held: ChangedImages | undefined): string[] | undefined {
+  const digests = [held?.before, held?.after].flatMap(side => (side?.digest && side.base64 !== undefined ? [side.digest] : []))
+  return digests.length > 0 ? [...new Set(digests)] : undefined
+}
+
+/**
+ * A read's image sides with the bytes the Host left out filled in from the sides the row held. An unchanged side
+ * stays the object it was, and an unchanged pair the pair it was, so nothing decodes the same image again.
+ * `'missing'`: a side came without bytes and the row no longer holds them.
+ */
+export function carriedImages(answered: ChangedImages | undefined, held: ChangedImages | undefined): ChangedImages | undefined | 'missing' {
+  if (!answered) return undefined
+  const known = [held?.before, held?.after].filter(side => side?.digest !== undefined && side.base64 !== undefined)
+  let missing = false
+  const carry = (side: ChangedImageSide | undefined): ChangedImageSide | undefined => {
+    if (!side) return undefined
+    const same = side.digest === undefined ? undefined : known.find(item => item!.digest === side.digest && item!.mime === side.mime)
+    if (same) return same
+    if (side.base64 === undefined) missing = true
+    return side
   }
+  const before = carry(answered.before)
+  const after = carry(answered.after)
+  if (missing) return held ? 'missing' : undefined
+  if (held && before === held.before && after === held.after) return held
+  if (before === answered.before && after === answered.after) return answered
+  return { ...(before ? { before } : {}), ...(after ? { after } : {}) }
 }
 
 export function SvgReviewToggle({ value, onChange }: { value: SvgReviewTab; onChange: (next: SvgReviewTab) => void }) {

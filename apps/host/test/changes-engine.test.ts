@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { FileDiff } from '@latch-code/protocol'
 import { FAKE_ACP_AGENT } from '@latch-code/testkit'
 import { ChangesEngine, type ChangeLimits, type ChangesSession } from '../src/changes/engine.ts'
+import { sha256 } from '../src/changes/sides.ts'
 import { findGit, GitReader } from '../src/changes/git.ts'
 import { ObjectStore } from '../src/changes/objects.ts'
 import { directoryKey, SessionFiles } from '../src/changes/records.ts'
@@ -736,10 +737,21 @@ describe('visual image comparison payloads on file details', () => {
 
     const detail = await f.engine.file({ session: f.session, scope: 'turn', file: { root: 'main', path: 'icon.png' } })
     expect(detail.file.binary).toBe(true)
+    const before = { mime: 'image/png', bytes: PNG_1X1_A.byteLength, digest: sha256(PNG_1X1_A) }
+    const after = { mime: 'image/png', bytes: PNG_1X1_B.byteLength, digest: sha256(PNG_1X1_B) }
     expect(detail.images).toEqual({
-      before: { mime: 'image/png', base64: PNG_1X1_A.toString('base64'), bytes: PNG_1X1_A.byteLength },
-      after: { mime: 'image/png', base64: PNG_1X1_B.toString('base64'), bytes: PNG_1X1_B.byteLength },
+      before: { ...before, base64: PNG_1X1_A.toString('base64') },
+      after: { ...after, base64: PNG_1X1_B.toString('base64') },
     })
+
+    // A reader that holds one side gets that side by digest alone; a digest it does not have changes nothing.
+    const again = await f.engine.file({
+      session: f.session,
+      scope: 'turn',
+      file: { root: 'main', path: 'icon.png' },
+      heldImages: [before.digest, 'f'.repeat(64)],
+    })
+    expect(again.images).toEqual({ before, after: { ...after, base64: PNG_1X1_B.toString('base64') } })
 
     const spoof = await f.engine.file({ session: f.session, scope: 'turn', file: { root: 'main', path: 'spoof.png' } })
     expect(spoof.file.binary).toBe(true)

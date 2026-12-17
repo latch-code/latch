@@ -178,25 +178,28 @@ const IMAGE_EXTENSIONS: ReadonlyArray<{ pattern: RegExp; family: 'png' | 'jpeg' 
   { pattern: /\.webp$/iu, family: 'webp', mime: 'image/webp' },
 ]
 
-function verifiedImageSide(bytes: Uint8Array | undefined, path: string): ChangedImageSide | undefined {
+function verifiedImageSide(bytes: Uint8Array | undefined, path: string, held: ReadonlySet<string>): ChangedImageSide | undefined {
   if (!bytes || bytes.length === 0) return undefined
   const match = IMAGE_EXTENSIONS.find(entry => entry.pattern.test(path))
   if (!match || !matchesFamily(match.family, bytes)) return undefined
+  const digest = sha256(bytes)
   return {
     mime: match.mime,
-    base64: Buffer.from(bytes).toString('base64'),
     bytes: bytes.length,
+    digest,
+    ...(held.has(digest) ? {} : { base64: Buffer.from(bytes).toString('base64') }),
   }
 }
 
 /**
  * Verified before/after raster image payloads for visual comparison in ChangesPanel, only when neither side is hidden
- * for secrets, size or missing retention.
+ * for secrets, size or missing retention. A side whose digest is in `held` goes without its bytes: the reader showing
+ * the file has them from its last read, so a megabyte is not encoded and sent again each time the list changes.
  */
-export function imagesOf(pair: Pair, compared: Compared): FileChangeDetail['images'] {
+export function imagesOf(pair: Pair, compared: Compared, held: ReadonlySet<string> = new Set()): FileChangeDetail['images'] {
   if (compared.hidden && compared.hidden !== 'binary') return undefined
-  const before = pair.before ? verifiedImageSide(compared.before.bytes, pair.oldPath ?? pair.path) : undefined
-  const after = pair.after ? verifiedImageSide(compared.after.bytes, pair.path) : undefined
+  const before = pair.before ? verifiedImageSide(compared.before.bytes, pair.oldPath ?? pair.path, held) : undefined
+  const after = pair.after ? verifiedImageSide(compared.after.bytes, pair.path, held) : undefined
   if (!before && !after) return undefined
   if ((pair.before && !before) || (pair.after && !after)) return undefined
   return {

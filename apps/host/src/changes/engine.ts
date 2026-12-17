@@ -1057,6 +1057,8 @@ export class ChangesEngine {
     turnId?: string
     file: FileMention
     context?: number
+    /** Digests of images the reader already holds: those sides come back without their bytes. */
+    heldImages?: readonly string[]
   }): Promise<FileChangeDetail> {
     checkSession(input.session)
     checkScope(input.scope)
@@ -1068,7 +1070,7 @@ export class ChangesEngine {
       if (!pair) throw new AppError(404, 'change-file-missing', '这个文件在这个范围里没有改动。')
       const contents = await this.contentsFor(scoped, [pair], TEXT_LIMIT * 2)
       const compared = await compareSides(pair, contents)
-      const images = imagesOf(pair, compared)
+      const images = imagesOf(pair, compared, new Set(input.heldImages))
       const context = typeof input.context === 'number' && !Number.isNaN(input.context) ? Math.max(0, Math.floor(input.context)) : 3
       return {
         scope: input.scope,

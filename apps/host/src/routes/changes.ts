@@ -126,6 +126,15 @@ function queryOf(url: string | undefined): { scope: ChangeScope; turnId?: string
   return { scope: scope as ChangeScope, ...(turnId ? { turnId } : {}), params }
 }
 
+/** The image digests a reader says it holds (`held=<sha256>,<sha256>`): a file has two sides, so two at most. */
+function heldImagesOf(value: string | null): string[] {
+  if (!value) return []
+  return value
+    .split(',', 3)
+    .slice(0, 2)
+    .filter(digest => /^[0-9a-f]{64}$/u.test(digest))
+}
+
 async function fileDetail(request: Parameters<ChangesEngine['file']>[0], changes: ChangesEngine): Promise<FileChangeDetail> {
   const detail = await changes.file(request)
   return detail.hunks ? { ...detail, revision: sha256Hex(canonicalJson(detail)) } : detail
@@ -329,7 +338,16 @@ export function createChangeRoutes(context: RouteContext): ChangeRoutes {
       const file = { root: params.get('root') ?? session.folders[0]?.id ?? '', path: params.get('path') ?? '' }
       if (!isFileMention(file)) throw new AppError(400, 'change-file-invalid', '文件引用无效。')
       const lines = params.get('context')
-      return fileDetail({ ...target, file, ...(lines === null ? {} : { context: Math.min(Number(lines), WHOLE_FILE_CONTEXT) }) }, changes)
+      const heldImages = heldImagesOf(params.get('held'))
+      return fileDetail(
+        {
+          ...target,
+          file,
+          ...(lines === null ? {} : { context: Math.min(Number(lines), WHOLE_FILE_CONTEXT) }),
+          ...(heldImages.length > 0 ? { heldImages } : {}),
+        },
+        changes,
+      )
     }
     const body = await answer()
     assertFilesVisible(caller, 'view')
