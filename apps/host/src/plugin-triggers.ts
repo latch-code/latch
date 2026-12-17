@@ -746,8 +746,9 @@ export class PluginTriggers {
             if (present) this.unhold(state, id)
             return { value: undefined, changed: present }
           })
-          this.options.reachChanged?.()
         }
+        // Taken: the count of held requests in the snapshot is one lower, whether or not a new session shows it.
+        this.options.reachChanged?.()
         return { decision, sessionId: result.sessionId }
       } catch (error) {
         this.refusals.set(id, error instanceof AppError ? error.message.slice(0, 200) : '没有接成，请稍后再试。')
