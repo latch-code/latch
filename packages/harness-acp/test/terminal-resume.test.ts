@@ -163,5 +163,22 @@ describe('AgentRuntime.prepareTerminalResume', () => {
       }
       expect(alive).toBe(false)
     })
+
+    // The session is the terminal's now: warming would start a second driver beside the CLI, so it is refused.
+    expect(await bridge.warm!(sessionId)).toBe(false)
+    expect((await readLogs()).filter(entry => entry.event === 'start')).toHaveLength(1)
+
+    // A turn sent here takes the session back, and from then on it warms like any other.
+    await bridge.prompt(sessionId, 'back in Latch', 'req-2')
+    await vi.waitFor(
+      async () => {
+        const detail = await bridge.detail(sessionId)
+        expect(detail.summary.status).toBe('idle')
+      },
+      { timeout: 8_000, interval: 15 },
+    )
+    expect((await readLogs()).filter(entry => entry.event === 'start')).toHaveLength(2)
+    await bridge.prepareTerminalResume!(sessionId)
+    expect(await bridge.warm!(sessionId)).toBe(false)
   })
 })

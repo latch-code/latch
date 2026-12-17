@@ -78,6 +78,7 @@ const COPY = defineCopy(
     terminalResume: '在终端中续开',
     terminalResumeBusy: '这一轮结束后才能在终端中续开',
     terminalResumeRouted: '经 Latch 网关的会话不能在终端中续开',
+    terminalResumeHandedOff: '这个会话正在终端里续开。回到这里发送前，先在终端里退出 CLI，免得两边同时写同一个会话。',
     moveTo: (name: string) => `换到 ${name} 继续`,
     unsupported: '不再支持',
     offerStopped: '提供它的插件没有在运行',
@@ -133,6 +134,8 @@ const COPY = defineCopy(
     terminalResume: 'Continue in terminal',
     terminalResumeBusy: 'Wait for this turn to finish before continuing in the terminal',
     terminalResumeRouted: 'Sessions routed through the Latch gateway cannot continue in the terminal',
+    terminalResumeHandedOff:
+      'This session continues in the terminal. Quit the CLI there before you send here, so the two never write to the same session at once.',
     moveTo: (name: string) => `Continue with ${name}`,
     unsupported: 'No longer supported',
     offerStopped: 'The plugin that provides it is not running',
@@ -435,6 +438,8 @@ export function DraftHarnessControl({
 export const forkBusy = () => CONTROL_COPY.forkBusy
 export const terminalResumeBusy = () => COPY.terminalResumeBusy
 export const terminalResumeRouted = () => COPY.terminalResumeRouted
+/** Under the input after a hand-off, until the conversation moves on here. */
+export const terminalResumeHandedOff = () => COPY.terminalResumeHandedOff
 
 /** 在终端中续开 in the session's Harness popover: stops any idle driver process and pastes the CLI resume command into the built-in terminal. */
 export interface SessionTerminalResume {

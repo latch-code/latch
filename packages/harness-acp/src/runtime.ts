@@ -1227,6 +1227,11 @@ export class AgentRuntime implements Bridge {
   private readonly spawning = new Map<string, Promise<Live>>()
   /** Sessions whose process `warm` is starting: they take no other session's place. */
   private readonly warming = new Set<string>()
+  /**
+   * Sessions handed to their CLI in the terminal. `warm` starts no process for one, so nothing but the person's next
+   * turn here brings a second driver to the native session.
+   */
+  private readonly terminalHandoffs = new Set<string>()
   /** Requests on a task's process outside a turn or setup, such as a config change; its process must not be stopped. */
   private readonly holds = new Map<string, number>()
   /** Sessions whose agent 核对 is reading: nothing else may reach their process meanwhile. */
@@ -4567,6 +4572,7 @@ export class AgentRuntime implements Bridge {
     if (task.acp.skills || task.acp.proposals || task.acp.workProposals)
       await removeSessionSkills(skillsDirectory(this.options.dataDir, sessionId))
     delete this.state.tasks[sessionId]
+    this.terminalHandoffs.delete(sessionId)
     this.commandCache.forget(sessionId)
     this.extensionReports.forget(sessionId)
     for (const [key, receipt] of Object.entries(this.state.receipts)) {
@@ -7539,6 +7545,8 @@ export class AgentRuntime implements Bridge {
     const cost = this.state.tasks[taskId]?.usageReport?.cost
     if (cost) run.costBase = { ...cost }
     this.runs.set(taskId, run)
+    // A turn sent here is the person's word that the session is back from the terminal.
+    this.terminalHandoffs.delete(taskId)
     return run
   }
 
@@ -9978,7 +9986,9 @@ export class AgentRuntime implements Bridge {
 
   /**
    * Stops any warm idle process holding `sessionId` and returns the one-line CLI resume command for the built-in
-   * terminal, ensuring Latch's ACP driver and the person's terminal CLI never drive the same native session at once.
+   * terminal. Until the person's next turn here `warm` leaves the session alone, so Latch starts no second driver for
+   * the native session by itself. Whether the CLI still runs in the terminal is not known here: the next turn is the
+   * person's decision.
    */
   async prepareTerminalResume(sessionId: string): Promise<{ command: string }> {
     if (this.closed) throw new AppError(503, 'agent-closed', `${this.agent.name} 已停止`)
@@ -9998,6 +10008,7 @@ export class AgentRuntime implements Bridge {
       throw new AppError(409, 'task-running', '这一轮结束后才能在终端中续开')
     const command = terminalResumeCommand(this.agent, task.acp.acpSessionId)
     if (!command) throw new AppError(409, 'terminal-resume-unstarted', '发送第一轮后再在终端中续开')
+    this.terminalHandoffs.add(sessionId)
     if (live && !live.wire.stopping) {
       this.holdIdle(live)
       await live.wire.stop('stop', this.limits.stopGraceMs)
@@ -10015,6 +10026,7 @@ export class AgentRuntime implements Bridge {
     const task = this.state.tasks[sessionId]
     if (!task || task.summary.status === 'running' || task.summary.status === 'waiting-approval') return false
     if (this.busy(sessionId) || this.lives.has(sessionId)) return false
+    if (this.terminalHandoffs.has(sessionId)) return false
     const running = [...this.lives.values()].filter(live => !live.wire.stopping).length + this.spawning.size
     if (running >= (this.limits.maxProcesses ?? PROCESS_POOL_TARGET)) return false
     this.warming.add(sessionId)

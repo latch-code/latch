@@ -26,6 +26,7 @@ import {
   HistoryGlyph,
   MessageGlyph,
   ShieldAlertGlyph,
+  TerminalGlyph,
   CopyButton,
   Drawer,
   ValuePicker,
@@ -86,6 +87,7 @@ import {
   forkBusy,
   SessionHarnessControl,
   terminalResumeBusy,
+  terminalResumeHandedOff,
   terminalResumeRouted,
   type SessionFork,
   type SessionTerminalResume,
@@ -560,6 +562,10 @@ export function SessionComposer({
   // Latch's own sentences name the computer on any page but the Latch app on it.
   const computer = access.local ? undefined : computerName(shell.snapshot.hostName)
   const lastMessage = current?.summary.id === selectedId ? current?.messages.at(-1) : undefined
+  // Sessions this page handed to the terminal, each with the message that was last then: the caption under the input
+  // goes by itself once the conversation has a newer one, sent from here or anywhere else.
+  const [terminalHandoffs, setTerminalHandoffs] = useState<ReadonlyMap<string, string>>(() => new Map())
+  const handedToTerminal = lastMessage !== undefined && terminalHandoffs.get(current?.summary.id ?? '') === lastMessage.id
   // The latest turn into a new session, where the Host can fork and this device may start one. The Host refuses a turn
   // that has not ended, so the row says to wait instead.
   const fork: SessionFork | undefined =
@@ -624,8 +630,13 @@ export function SessionComposer({
               : {}),
           onResume: () => {
             const sessionId = current.summary.id
+            const handedAt = lastMessage.id
             void api<{ command: string }>(`tasks/${encodeURIComponent(sessionId)}/terminals/resume`, { method: 'POST' })
-              .then(answer => terminalFills.request(sessionId, answer.command))
+              .then(answer => {
+                // The Host has stopped its process by now, so the caption holds even if typing the command fails.
+                setTerminalHandoffs(before => new Map(before).set(sessionId, handedAt))
+                return terminalFills.request(sessionId, answer.command)
+              })
               .catch((cause: unknown) => {
                 setToast({ text: errorMessage(cause), tone: 'error' })
               })
@@ -1505,6 +1516,11 @@ export function SessionComposer({
                 {COMPOSER_COPY.rebuild} <VisibleText text={seedService} />
               </Hint>
             </div>
+          ) : handedToTerminal ? (
+            <p className="composer-notice" data-tint="warn" role="note">
+              <Icon icon={TerminalGlyph} size={14} />
+              {terminalResumeHandedOff()}
+            </p>
           ) : undefined
         }
         vitalsLead={
