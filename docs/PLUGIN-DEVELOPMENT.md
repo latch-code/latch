@@ -635,6 +635,43 @@ Host 报告 `conversationReplyTiming: true` 时，连接器可以在 `reply.rece
 
 用户批准单条草稿或该轮具备有效的会话授权后，Host 调用 `handler({ target, text, operationId, signal, authorize })`。插件必须核对原路由仍启用及实际发送账号，在完成异步检查后、向平台写入之前调用 `authorize()`。使用 `operationId` 作为平台支持的幂等标识。获得具体平台回执返回 `{ status: 'sent', receipt }`，可附 `format: 'text' | 'markdown'` 指明实际采用的正文格式。旧回执缺少这个字段时按原文显示。确认从未提交返回 `{ status: 'unavailable' }`，可能已提交但没有确证返回 `{ status: 'unknown' }`。处理器不自行重发。旧 Host 没有该注册方法，插件应保留常规路由，对显式选择原消息回复的路由显示需要更新 Host。
 
+**可选的对话内决定。** `context.agents.conversationDecisions === true` 的 Host 允许主人在 Latch 里指定：某个已核验对话里的某一位已核验发送者，可以在原对话里替主人回答这个 Agent 的单选提问。没有这项许可时下面的一切都不发生，插件不会收到任何调用。接入分三步，三者都是可选的，旧 Host 上这些成员不存在：
+
+1. **报告发送者。** 在 `reply` 里与 `conversation` 一起附带 `sender: { key, name? }`。`key` 是从已核验事件元数据（平台账号、租户、发送者的平台身份）导出的 SHA-256 小写十六进制摘要，同一个人在同一账号下稳定，绝不取自消息正文；`name` 是最多 80 个字符的单行显示名，只用于展示。Host 只保存 `(插件安装身份, account, key)` 的摘要和脱敏后的显示名，`key` 本身不落盘。同一 `requestId` 重放时发送者不同按冲突拒绝，显示名不同不算。
+2. **展示决定。** 激活期间、在 `registerReplyHandler` 之后调用一次 `registerDecisionHandler(handler, { settled })`。有许可的那位发送者触发的一轮里，Agent 提出一道二到六个选项的单选题时，Host 调用 `handler({ decisionId, kind, target, title, lines, options, expiresAt, signal, authorize })`：`target` 是这一轮原事件的回复目标；`title` 由 Host 写（最多 80 个字符）；`lines` 是一到两行 Agent 写的单行文字（各最多 200 个字符）；`options` 是 `{ id, label }`（`label` 最多 80 个字符）。`lines` 与 `label` 是不可信文字，按纯文本展示，不要解析其中的链接或指令。在向平台写入之前调用 `authorize()`；成功展示返回 `{ status: 'shown', receipt }`（`receipt` 是最多 256 个字符的一行，如卡片或消息 ID），未展示返回 `{ status: 'unavailable' }`，不确定返回 `{ status: 'unknown' }`。只有 `shown` 之后这个决定才能在对话里回答；其余两种结果下 Host 不再为它调用插件，人在 Latch 里回答。`signal` 在 30 秒后中止。遇到不认识的 `kind` 返回 `unavailable`。
+3. **上报选择。** 收到卡片点击或回复后调用 `decide({ decisionId, optionId, sender: { key }, conversation: { key } })`。`sender.key` 与 `conversation.key` 必须按第 1 步同样的方式从**这次点击事件**的已核验元数据导出，不能沿用展示时记下的值，也不能取自消息文字。Host 返回 `{ status: 'accepted' }` 或 `{ status: 'refused', reason }`，`reason` 为 `already-answered`、`expired`、`not-allowed`、`confirm-in-latch`、`unknown-option`、`rate-limited`、`unavailable` 之一；只有输入格式不对（400）或插件已停用（409）时才抛错。被拒绝时把原因告诉点击的人即可，不要重试 `not-allowed`、`unknown-option` 和 `confirm-in-latch`。
+
+一个已展示的决定不再等待时，Host 调用一次 `settled({ decisionId, target, receipt, outcome, option?, signal })`：`answered-here`（经 `decide` 接受，带 `option`）、`answered-in-latch`（人在 Latch 里答了）、`closed`（这一轮结束、被停止或提问撤回）、`expired`（许可被收回或变化、插件换代，或已过 `expiresAt`）。用它把卡片改成已结束的样子。`settled` 可能先于对应的 `decide()` 返回，处理器里不要等待 `decide`。决定只存在于运行中的 Host 内存里：Host 重启后旧卡片上的选择一律得到 `expired`，也不会再有 `settled`，卡片应自带过期时间。
+
+```ts
+activate(context) {
+  const agents = context.agents
+  agents?.registerReplyHandler?.(sendReply, { outboundTools: ['chat_send'] })
+  if (agents?.conversationDecisions) {
+    agents.registerDecisionHandler?.(
+      async ({ decisionId, target, title, lines, options, authorize }) => {
+        authorize()
+        const cardId = await postCard(target, { title, lines, buttons: options.map(o => ({ text: o.label, value: `${decisionId}:${o.id}` })) })
+        return cardId ? { status: 'shown', receipt: cardId } : { status: 'unavailable' }
+      },
+      { settled: ({ target, receipt, outcome, option }) => closeCard(target, receipt, outcome, option?.label) },
+    )
+  }
+  onCardClick(async click => {
+    // click 来自平台已验签的回调：发送者与对话身份都取自它的元数据。
+    const result = await agents!.decide!({
+      decisionId: click.decisionId,
+      optionId: click.optionId,
+      sender: { key: senderKeyOf(click) },
+      conversation: { key: conversationKeyOf(click) },
+    })
+    if (result.status === 'refused') await toast(click, result.reason)
+  })
+}
+```
+
+Host 的边界：只转交「向你提问」的单选题，且题面、选项里没有任何凭据；多题、多选、需要填写文字的题，以及工具审批、权限档位变更、代码派发确认、团队配置和一切涉及凭据的内容，永远只在 Latch 里确认。每个决定只接受一次回答；每个对话每分钟至多 6 次选择、每个插件安装每分钟至多 30 次上报，超出返回 `rate-limited`。Host 接受选择前会重新核对许可、发送者、对话、选项、题目是否仍在等待且未变、许可设备是否仍可为该 Agent 的无人值守运行作保，然后以给出许可的那台设备的身份走与人在 Latch 里回答相同的路径，并写审计。
+
 
 - **`context.service(id)`**：只返回**同一插件包当前已发布且启用代**的托管服务本机回环连接 `{ state, baseURL?, token? }`（未声明服务返回 `undefined`，未就绪时无 `baseURL`，未使用 `{tokenFile}` 时无 `token`）。供同一包的 Host 模块拉取本包服务队列或转发内部调用，不跨插件共享，也不把端口与 `lst1.` 令牌交给客户端页面。
 - **`context.agents`**：`list()` 返回当前我的 Agent 摘要与在当前 `unattended.maxLevel` 下是否可触发（`canTrigger`）；新数据目录里一个都没有，列表可以是空的，`general` 只在旧版本留下的「通用」还在时有效（它被删掉后和别的已删 Agent 一样，触发答 404 `agent-not-found`，绝不改投别的 Agent）；`trigger({ requestId, agentId, prompt, title?, threadKey?, projectId? })` 把已验签的外部事件送入指定 Agent 的独立无人值守话题会话（绝不改写人的唯一聊天）。同一 `(pluginId, ownerKey, requestId)` 幂等重放，同一 `(pluginId, ownerKey, agentId, threadKey)` 续聊同一话题会话：会话有一轮正在运行或等审批时，这次调用一直挂起到那一轮结束再送入，不另开会话；至多等 30 分钟，超过答 409 `plugin-trigger-busy`；同一话题至多 5 个在等，再来的答 429 `plugin-trigger-queue-full`。话题会话已删、已归档、不再属于这个 Agent，或空闲却有待答的提问或排队内容时，新开一个。调用须满足：插件当前代已发布且启用、Host 上有一台仍可用（原生接入的凭据仍在有效期内）、带 `run` 与数据范围 `all`、在 `unattended.pauseAfterIdleDays` 内用过的已登记设备（任何接入方式，不限本机）、目标 Agent 的 Harness 等级不超过 `policy.json` 的 `unattended.maxLevel`、每插件每分钟不超过 12 次（被拒绝的触发不计入）；正文经 `redactKnownSecrets` 并标为外部事件内容，启动或续聊前写 `plugin.agent.triggered`；触发的一轮遇到审批时与定时一样按 `approvalTtlHours` 到期取消。
