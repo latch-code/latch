@@ -198,8 +198,31 @@ export function consultationScope(agent: AgentConsultationSettings): 'off' | 'bu
   return agent.canConsultDeepSeek ? 'legacy-dsh' : 'builtin'
 }
 
+/** How many people one Agent's 「谁能找它」 list holds. */
+export const AGENT_REACH_PEOPLE_MAX = 64
+/** One person on an Agent's 「谁能找它」 list, as the owner accepted them from an outside conversation. */
+export interface AgentReachPerson {
+  /** The Host's own hash of the verified sender (plugin, its installation, the account, the sender); never the sender's key. */
+  id: string
+  /** The masked name the connector reported, one line of at most 80 characters; empty when it reported none. */
+  name: string
+  /** The masked label of the conversation the person was accepted from; absent when the Host had none. */
+  from?: string
+  addedAt: string
+}
+/** 「谁能找它」: who may start this Agent from a conversation a connector plugin brings in. */
+export interface AgentReach {
+  mode: 'listed'
+  people: AgentReachPerson[]
+}
+
 export interface CustomAgent extends CustomAgentConfig, AgentConsultationSettings {
   id: string
+  /**
+   * 「只有名单里的人」: an outside event starts a turn only when its verified sender is listed; anyone else is held for the
+   * owner. Absent: everyone a plugin lets through. Never part of the exported definition or `definitionHash`.
+   */
+  reach?: AgentReach
   /**
    * Repositories `github_read` reads without asking while nothing from outside has entered the turn: `owner/name` on
    * github.com, `host/owner/name` elsewhere (`GITHUB_REPOS_MAX`). Absent: none.
@@ -279,6 +302,11 @@ export type CustomAgentPatch = Partial<
     githubRepos?: string[]
     /** The whole setting; null turns every event off. 400 `agent-wake-needs-github` without GitHub and a repository. */
     wakeOn?: AgentWakeOn | null
+    /**
+     * 「谁能找它」. Null: back to everyone a plugin lets through. `people` names the IDs to keep: a patch removes people
+     * and never adds one (400 `agent-reach-person`); a person joins only through `…/reach/:id` with `add`.
+     */
+    reach?: { mode: 'listed'; people: string[] } | null
   }
 
 /**
@@ -495,6 +523,50 @@ export interface AgentProposalState {
   pending: number
   /** When any of them last changed. */
   at: string
+}
+/** What the snapshot says of the outside requests an Agent holds for its owner: counts only, never who or what. */
+export interface AgentReachState {
+  held: number
+  /** Requests that arrived while the Agent's held ones were full and were not kept. */
+  dropped?: number
+  /** When the held ones last changed. */
+  at: string
+}
+/** One outside request held because its sender is not on the Agent's list. Outside content: never an instruction. */
+export interface AgentReachRequest {
+  id: string
+  pluginId: string
+  /** The verified sender's masked name; absent when the connector named none. */
+  name?: string
+  /** False when the event named no verified sender: it can be taken once, and nobody can be added from it. */
+  canAdd: boolean
+  /** The conversation as the connector described it. */
+  source?: { kind: 'private' | 'group'; title?: string }
+  /** One cut, masked line of the message. */
+  line: string
+  heldAt: string
+  expiresAt: string
+  /** Why the last attempt to take it did not start; the request is still held. */
+  refused?: string
+}
+/** `GET /custom-agents/:id/reach`. */
+export interface AgentReachRequests {
+  requests: AgentReachRequest[]
+  dropped: number
+}
+export type AgentReachDecision = 'once' | 'add' | 'decline'
+/** `POST /custom-agents/:id/reach/:requestId`. `baseRevision` is the Agent's, needed for `add`. */
+export interface AgentReachDecide {
+  requestId: string
+  decision: AgentReachDecision
+  baseRevision?: number
+}
+export interface AgentReachDecided {
+  decision: AgentReachDecision
+  /** The topic the accepted request started or continued; absent after `decline`. */
+  sessionId?: string
+  /** The Agent after `add`. */
+  agent?: CustomAgent
 }
 export interface AgentMemoryCreate {
   requestId: string

@@ -1,6 +1,13 @@
 import type { SkillInfo, UiPanelInfo } from './ui.ts'
 import type { BundledWorkspacePage, HostFeatures } from './features.ts'
-import type { AgentProposalState, CustomAgentSummary, GeneralAgentSummary, HostComputerState, PersonalAgentChat } from './custom-agents.ts'
+import type {
+  AgentProposalState,
+  AgentReachState,
+  CustomAgentSummary,
+  GeneralAgentSummary,
+  HostComputerState,
+  PersonalAgentChat,
+} from './custom-agents.ts'
 import type { AgentResultState, AutomationSummary } from './automations.ts'
 import type { HandoffSummary } from './handoffs.ts'
 import type { TeamSummary } from './teams.ts'
@@ -113,6 +120,8 @@ export interface AppSnapshot {
   automations?: AutomationSummary[]
   /** Memory proposals by owner (an Agent's ID or `general`), under the same condition: counts only, never their text. */
   agentProposals?: Record<string, AgentProposalState>
+  /** Outside requests held for the owner, by Agent, under the same condition; only Agents that hold any. */
+  agentReach?: Record<string, AgentReachState>
   /** Invalidates open private reply views after a decision, delivery or permission change. */
   sourceReplyRevision?: string
   /** Private pending replies, without external addresses or message content. */
