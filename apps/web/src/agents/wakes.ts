@@ -83,8 +83,7 @@ export const WAKE_COPY = defineCopy(
     skippedWhy: {
       'hour-limit': `It was already woken ${GITHUB_WAKES_PER_HOUR} times this hour; this event is not made up later.`,
       'day-limit': `It was already woken ${GITHUB_WAKES_PER_DAY} times today; this event is not made up later.`,
-      'not-allowed':
-        'It may not start by itself right now: check that it is available, and the level Settings allows for unattended runs.',
+      'not-allowed': 'It may not start by itself right now: check that it is available, and the level Settings allows for unattended runs.',
       'start-failed': 'The turn could not start. Later events wake it as usual.',
     } satisfies Record<GitHubWakeSkip, string>,
     woken: 'Woken by GitHub',

@@ -480,7 +480,13 @@ describe('GitHub wake-ups: the timer', () => {
     await first.next()
     await first.wakes.close()
     const starts: Start[] = []
-    const answer = { total: 2, items: [{ number: 6, title: 'New' }, { number: 5, title: 'Old' }] }
+    const answer = {
+      total: 2,
+      items: [
+        { number: 6, title: 'New' },
+        { number: 5, title: 'Old' },
+      ],
+    }
     const again = await GitHubWakes.open({
       dataDir: first.dataDir,
       cli: { run: async () => ({ code: 0, timedOut: false, stdout: JSON.stringify(answer), stderr: '' }) },
