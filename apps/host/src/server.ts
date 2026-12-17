@@ -11113,7 +11113,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           valid,
           preferredHarness,
         )
-        if (!decision.ask && !peers && !appendTo) return { selection: initial, offers, check: current }
+        // The one start no card stands behind: a grant from 允许追加 above was given on a card.
+        if (!decision.ask && !peers && !appendTo) return { selection: initial, offers, check: current, unasked: true as const }
         const resume = waitForUser?.()
         const answer = await questions.reviewDispatch(sessionId, signal, { plan, validate }).finally(() => resume?.())
         const selection = answer.selection
@@ -11225,7 +11226,12 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
               returnScope: approved.selection.tasks[0]!.returnScope,
             },
             undefined,
-            { withoutDeviceGrant: true, agentId: owner, authorize: approved.check },
+            {
+              withoutDeviceGrant: true,
+              agentId: owner,
+              authorize: approved.check,
+              ...('unasked' in approved ? { unasked: true } : {}),
+            },
           ),
         )
         return JSON.stringify({
@@ -11474,6 +11480,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
               agentId: owner,
               authorize: verify,
               ...(batchId ? { batchId } : {}),
+              ...('unasked' in approved ? { unasked: true } : {}),
               execution: { ...execution, ...(profile.permission === 'rule' ? { edits: true as const } : {}) },
             },
           ),

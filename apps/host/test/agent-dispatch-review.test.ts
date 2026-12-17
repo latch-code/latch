@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { expect, test } from 'vitest'
 import type {
   AgentBatch,
@@ -260,7 +262,9 @@ test('smart dispatch remembers a confirmed profile and always mode can cancel th
     await settle()
     const saved = (await owner.json<CustomAgentDetail>(`custom-agents/${agent.id}`)).agent
     expect(saved.dispatchPreferences).toEqual({ mode: 'smart', ...settings })
-    expect(await handoffs()).toHaveLength(1)
+    const confirmed = await handoffs()
+    expect(confirmed).toHaveLength(1)
+    expect(confirmed[0]).not.toHaveProperty('unasked')
 
     // No answer is sent for this turn. Its successful completion proves that the Host reused the decision.
     await next('Delegate second')
@@ -268,6 +272,9 @@ test('smart dispatch remembers a confirmed profile and always mode can cancel th
     const launched = await handoffs()
     expect(launched).toHaveLength(2)
     expect(new Set(launched.map(item => item.targetSessionId)).size).toBe(2)
+    // The start nobody was asked about says so; the confirmed one still does not.
+    expect(launched.map(item => item.unasked).toSorted()).toEqual([true, undefined])
+    expect(launched.find(item => item.id === confirmed[0]!.id)).not.toHaveProperty('unasked')
     for (const item of launched) {
       expect(item.returnScope).toBe('none')
       const worker = await owner.json<TaskDetail>(`tasks/${item.targetSessionId}`)
@@ -290,6 +297,106 @@ test('smart dispatch remembers a confirmed profile and always mode can cancel th
     await settle()
     expect(JSON.parse(outcomes.at(-1)!)).toMatchObject({ status: 'cancelled' })
     expect((await handoffs()).map(item => item.id)).toEqual(launched.map(item => item.id))
+  } finally {
+    await host.close()
+  }
+}, 30_000)
+
+test('a start with no review card is marked for readers of its source and in the audit, and a confirmed one is not', async () => {
+  const provider: ModelProvider = {
+    id: 'unasked-provider',
+    name: 'Unasked fixture',
+    model: 'coordinator',
+    async *stream({ messages }) {
+      const last = messages.at(-1)!
+      if (last.role === 'user' && last.content.startsWith('Delegate ')) {
+        yield {
+          type: 'tool-call',
+          call: {
+            id: randomUUID(),
+            name: START_CODE_SESSION,
+            arguments: { projectId: 'default', requirements: last.content, returnScope: 'none' },
+          },
+        }
+        yield { type: 'finish', reason: 'tool-calls' }
+        return
+      }
+      yield { type: 'text', text: 'Done.' }
+      yield { type: 'finish', reason: 'stop' }
+    },
+  }
+  const host = await startTestHost({
+    providerId: provider.id,
+    plugins: [{ id: 'unasked-fixture', name: 'Unasked', version: '1', description: '', activate: ctx => ctx.registerProvider(provider) }],
+  })
+  try {
+    const owner = await host.enroll({ listener: 'unix' })
+    const agent = await owner.json<CustomAgent>('custom-agents', {
+      method: 'POST',
+      body: {
+        requestId: randomUUID(),
+        name: 'Coordinator',
+        harnessId: 'standard',
+        mode: 'agent',
+        canDispatchCode: true,
+        dispatchPreferences: { mode: 'defaults' },
+      },
+    })
+    const { sessionId } = await owner.json<{ sessionId: string }>('tasks', {
+      method: 'POST',
+      body: { requestId: randomUUID(), customAgentId: agent.id, prompt: 'Delegate first' },
+    })
+    const path = `tasks/${sessionId}`
+    const detail = () => owner.json<TaskDetail>(path)
+    const handoffs = async () => (await owner.json<HandoffList>(`handoffs?sessionId=${encodeURIComponent(sessionId)}`)).handoffs
+    const summary = async (id: string) => (await owner.json<AppSnapshot>('snapshot')).handoffs?.find(item => item.id === id)
+    const created = async (handoffId: string) =>
+      (await readFile(join(host.dataDir, 'audit', 'audit.jsonl'), 'utf8'))
+        .split('\n')
+        .filter(Boolean)
+        .map(line => JSON.parse(line) as { action: string; detail?: Record<string, unknown> })
+        .find(event => event.action === 'handoff.created' && event.detail?.handoffId === handoffId)?.detail
+    const settle = async () => {
+      await expect.poll(async () => (await detail()).summary.status, { timeout: 15_000 }).toBe('idle')
+      expect((await detail()).questions ?? []).toHaveLength(0)
+    }
+
+    // 放手做: the single task starts and nobody is asked.
+    await expect.poll(async () => (await handoffs()).length, { timeout: 15_000 }).toBe(1)
+    await settle()
+    const direct = (await handoffs())[0]!
+    expect(direct).toMatchObject({ unasked: true, returnScope: 'none' })
+    await expect.poll(async () => (await summary(direct.id))?.unasked).toBe(true)
+    expect(await created(direct.id)).toMatchObject({ handoffId: direct.id, unasked: true })
+
+    // 先给我看: the same request waits for the answer, and what a person confirmed carries no mark.
+    const { revision } = (await owner.json<CustomAgentDetail>(`custom-agents/${agent.id}`)).agent
+    await owner.json(`custom-agents/${agent.id}`, {
+      method: 'PATCH',
+      body: { requestId: randomUUID(), baseRevision: revision, dispatchPreferences: { mode: 'always' } },
+    })
+    await owner.json(`${path}/prompt`, { method: 'POST', body: { requestId: randomUUID(), prompt: 'Delegate second' } })
+    await expect.poll(async () => (await detail()).questions?.length, { timeout: 15_000 }).toBe(1)
+    expect(await handoffs()).toHaveLength(1)
+    const question = (await detail()).questions![0]!
+    await owner.json(`${path}/questions/${question.id}/answer`, {
+      method: 'POST',
+      body: {
+        requestId: randomUUID(),
+        answers: [{ questionId: 'dispatch', optionIds: ['confirm'] }],
+        dispatch: initialSelection(question.dispatch!.tasks),
+      } satisfies QuestionSubmission,
+    })
+    await expect.poll(async () => (await handoffs()).length, { timeout: 15_000 }).toBe(2)
+    await settle()
+    const asked = (await handoffs()).find(item => item.id !== direct.id)!
+    expect(asked).not.toHaveProperty('unasked')
+    await expect.poll(async () => (await summary(asked.id))?.id).toBe(asked.id)
+    expect(await summary(asked.id)).not.toHaveProperty('unasked')
+    const audited = await created(asked.id)
+    expect(audited).toMatchObject({ handoffId: asked.id })
+    expect(audited).not.toHaveProperty('unasked')
+    expect((await summary(direct.id))?.unasked).toBe(true)
   } finally {
     await host.close()
   }

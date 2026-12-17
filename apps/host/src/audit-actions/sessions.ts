@@ -38,6 +38,8 @@ export const SESSION_ACTIONS = {
     decisions: count,
     returnScope: z.enum(['none', 'summary', 'summary-and-evidence']),
     promptHash: hex64,
+    /** An Agent's dispatch that started under its saved level, with no review card. */
+    unasked: z.literal(true).optional(),
   }),
   /** By a person, or (`by: 'host'`) by the Host when the target of an Agent's `start_code_session` settled. */
   'handoff.returned': z.strictObject({
