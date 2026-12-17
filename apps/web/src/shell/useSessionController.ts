@@ -1337,10 +1337,20 @@ export function useSessionController({
           notifications: snapshot.notifications,
           catalog: snapshot.catalog,
           customAgents: snapshot.customAgents,
+          ...(snapshot.teams ? { teams: snapshot.teams } : {}),
         },
         { ledger: notificationLedger, isSessionUnread: unread },
       ),
-    [snapshot.tasks, snapshot.approvals, snapshot.notifications, snapshot.catalog, snapshot.customAgents, notificationLedger, unread],
+    [
+      snapshot.tasks,
+      snapshot.approvals,
+      snapshot.notifications,
+      snapshot.catalog,
+      snapshot.customAgents,
+      snapshot.teams,
+      notificationLedger,
+      unread,
+    ],
   )
   const hasUnreadReady = useMemo(
     () => notificationCenter.readyUnreadCount > 0 || snapshot.tasks.some(task => !task.archived && task.status === 'idle' && unread(task)),
@@ -1572,7 +1582,15 @@ export function useSessionController({
       feedWatermark.current = step.watermark
       previousApprovals.current = new Set(snapshot.approvals.map(item => item.id))
       if (!isVisible) return
-      const candidates = step.fresh.filter(item => item.sessionId && item.sessionId !== visibleSessionId)
+      const liveIds = new Set(snapshot.tasks.filter(task => isActive(task.status)).map(task => task.id))
+      const openLeadIds = new Set(
+        (snapshot.teams ?? []).filter(team => team.state === 'running' || team.state === 'returning').map(team => team.leadSessionId),
+      )
+      const candidates = step.fresh.filter(item => {
+        if (!item.sessionId || item.sessionId === visibleSessionId) return false
+        if (item.category !== 'decision' && (liveIds.has(item.sessionId) || openLeadIds.has(item.sessionId))) return false
+        return true
+      })
       if (candidates.length > 0) {
         setAttentionQueue(previous => mergeAttentionQueue(previous, candidates, visibleSessionId))
       }
@@ -1602,18 +1620,29 @@ export function useSessionController({
     [snapshot.notifications],
   )
   useEffect(() => {
+    const liveIds = new Set(snapshot.tasks.filter(task => isActive(task.status)).map(task => task.id))
+    const openLeadIds = new Set(
+      (snapshot.teams ?? []).filter(team => team.state === 'running' || team.state === 'returning').map(team => team.leadSessionId),
+    )
     setAttentionQueue(previous => {
       if (!previous.length) return previous
       const next = previous.filter(item => {
         if (item.sessionId === visibleSessionId) return false
-        if (!snapshot.tasks.some(task => task.id === item.sessionId)) return false
+        if (!snapshot.tasks.some(task => task.id === item.sessionId && !task.archived)) return false
         if (item.approvalId !== undefined && !snapshot.approvals.some(approval => approval.id === item.approvalId)) return false
-        if (activeFeedIds !== undefined && isStatefulNotificationKind(item.kind) && !activeFeedIds.has(item.eventId)) return false
+        if (item.category !== 'decision' && (liveIds.has(item.sessionId) || openLeadIds.has(item.sessionId))) return false
+        if (
+          activeFeedIds !== undefined
+          && (isStatefulNotificationKind(item.kind) || /^(?:rdy|prf|rwd):/u.test(item.eventId))
+          && !activeFeedIds.has(item.eventId)
+        ) {
+          return false
+        }
         return true
       })
       return next.length === previous.length ? previous : next
     })
-  }, [visibleSessionId, snapshot.tasks, snapshot.approvals, activeFeedIds])
+  }, [visibleSessionId, snapshot.tasks, snapshot.teams, snapshot.approvals, activeFeedIds])
   const approvalCursor = useRef<string | null>(null)
   const [approvalFocus, setApprovalFocus] = useState<string | null>(null)
   const [approvalTarget, setApprovalTarget] = useState<{ sessionId: string; approvalId: string }>()

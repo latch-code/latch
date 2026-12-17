@@ -1079,7 +1079,7 @@ export class HarnessHub implements Bridge {
       throw new AppError(502, 'session-id-collision', `Harness ${id} 返回的会话标识已属于另一个 Harness`)
     }
     if (historyImport && reserved === result.sessionId) this.rememberImport(result.sessionId, historyImport)
-    this.options.onSessionActive?.(result.sessionId)
+    if (!input.seed && !input.teamLeadWait) this.options.onSessionActive?.(result.sessionId)
     // Mark security-relevant flags in memory before any disk write so a failed write or early turn never widens visibility.
     const agentOwner = input.agentContext?.agent
     const agentPrivate = Boolean(input.agentContext && !agentOwner)

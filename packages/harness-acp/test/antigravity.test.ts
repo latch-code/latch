@@ -12,7 +12,12 @@ import {
   setLoginPrograms,
   type AcpAgentOptions,
 } from '../src/index.ts'
-import { extractAntigravityConversationId, readAntigravityParentSubagents, readAntigravitySubagent } from '../src/antigravity-store.ts'
+import {
+  extractAntigravityConversationId,
+  readAntigravityParentSubagents,
+  readAntigravityParentTurnState,
+  readAntigravitySubagent,
+} from '../src/antigravity-store.ts'
 import { antigravitySavedRules } from '../src/profiles/antigravity.ts'
 import { readAntigravityMcpList, readAntigravityPluginList } from '../src/profiles/antigravity-extensions.ts'
 import {
@@ -363,6 +368,49 @@ rl.on('line', line => {
             writeChild(child2, '456')
           }
           sendUpdate({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Both subagents answered.' } })
+          if (text.includes('multi-step-wake') && homeDir) {
+            const parentTranscript = homeDir + '/.gemini/antigravity-cli/brain/' + sid + '/.system_generated/logs/transcript.jsonl'
+            fs.appendFileSync(
+              parentTranscript,
+              [
+                JSON.stringify({ type: 'USER_INPUT', step_index: 4, status: 'DONE', content: 'Subagent replies delivered' }),
+                JSON.stringify({
+                  type: 'PLANNER_RESPONSE',
+                  step_index: 5,
+                  status: 'DONE',
+                  tool_calls: [{ name: 'read_file', args: { Path: JSON.stringify('/repo/notes.md') } }],
+                }),
+                JSON.stringify({ type: 'GENERIC', step_index: 6, status: 'DONE', content: 'notes body' }),
+              ].join('\\n') + '\\n',
+            )
+            sendUpdate({
+              sessionUpdate: 'tool_call',
+              toolCallId: 'wake-read-1',
+              title: 'Run read_file',
+              kind: 'read',
+              status: 'in_progress',
+              rawInput: { Path: '/repo/notes.md' },
+            })
+            sendUpdate({ sessionUpdate: 'tool_call_update', toolCallId: 'wake-read-1', status: 'completed' })
+            // Pause longer than 3x subagentWakeupIdleMs (60ms) while parent transcript is mid-turn waiting on the next model call.
+            setTimeout(() => {
+              fs.appendFileSync(
+                parentTranscript,
+                JSON.stringify({
+                  type: 'PLANNER_RESPONSE',
+                  step_index: 7,
+                  status: 'DONE',
+                  content: '两个子 Agent 已全部返回并完成核对：123 与 456。',
+                }) + '\\n',
+              )
+              sendUpdate({
+                sessionUpdate: 'agent_message_chunk',
+                content: { type: 'text', text: '两个子 Agent 已全部返回并完成核对：123 与 456。' },
+              })
+              sendUpdate({ sessionUpdate: 'usage_update', used: 12000, size: 1048576 })
+            }, 220)
+            return
+          }
           sendUpdate({
             sessionUpdate: 'agent_message_chunk',
             content: { type: 'text', text: '两个子 Agent 已全部返回：123 与 456。' },
@@ -1132,4 +1180,58 @@ it('normalizes delegation calls across Claude, OpenCode, Goose and Antigravity a
   const reloaded = await reloadedStore.load()
   await reloadedStore.close()
   expect(reloaded.tasks['t1']?.messages[0]?.subagent).toEqual(subagentMsg.subagent)
+})
+
+it('keeps a multi-step reactive Antigravity wakeup turn running across silent model pauses until the parent transcript and usage settle', async () => {
+  const cliHome = await mkdtemp(join(tmpdir(), 'latch-agy-multistep-wake-'))
+  cleanups.push(() => rm(cliHome, { recursive: true, force: true }))
+  const appDataRoot = join(cliHome, '.gemini', 'antigravity-cli')
+  const parentUuid = '88888888-8888-4888-8888-888888888888'
+  const child1 = '11111111-1111-4111-8111-111111111111'
+  const child2 = '22222222-2222-4222-8222-222222222222'
+  const parentLogs = join(appDataRoot, 'brain', parentUuid, '.system_generated', 'logs')
+  await mkdir(parentLogs, { recursive: true })
+  await writeFile(
+    join(parentLogs, 'transcript.jsonl'),
+    [
+      JSON.stringify({
+        type: 'PLANNER_RESPONSE',
+        step_index: 1,
+        status: 'DONE',
+        tool_calls: [
+          { name: 'invoke_subagent', args: { Role: '"Output 123 Worker"', TypeName: '"research"', Prompt: '"123"' } },
+          { name: 'invoke_subagent', args: { Role: '"Output 456 Worker"', TypeName: '"research"', Prompt: '"456"' } },
+        ],
+      }),
+      JSON.stringify({ type: 'GENERIC', step_index: 2, status: 'DONE', content: `{"conversationId":"${child1}"}` }),
+      JSON.stringify({ type: 'GENERIC', step_index: 3, status: 'DONE', content: `{"conversationId":"${child2}"}` }),
+    ].join('\n') + '\n',
+  )
+
+  const place = { home: cliHome, uid: process.getuid!(), args: [], redact: (s: string) => s }
+  expect(await readAntigravityParentTurnState(place, parentUuid)).toEqual({ entryCount: 3, midTurn: true })
+
+  const { bridge } = await openFakeAntigravity({
+    env: { FAKE_AGY_CLI_HOME: cliHome, FAKE_AGY_SESSION_ID: parentUuid, FAKE_AGY_WAKEUP_MS: '40' },
+    pluginOptions: {
+      subagentPollMs: 25,
+      subagentWakeupIdleMs: 60,
+      cliStore: { home: cliHome },
+    },
+  })
+  const { sessionId } = await bridge.createTask({ prompt: 'subagent-flow multi-step-wake', requestId: 'sub-multistep-1' })
+
+  // Once wake-read-1 completes, the parent pauses 220ms (> 3x subagentWakeupIdleMs) before its final model response.
+  // Because wake-read-1 was a tool step and parent transcript.jsonl is mid-turn (`GENERIC`), it must stay `running`!
+  const midWake = await waitForDetail(bridge, sessionId, detail =>
+    detail.messages.some(m => m.role === 'tool' && !m.subagent && m.state === 'completed'),
+  )
+  await new Promise(resolve => setTimeout(resolve, 110))
+  const stillRunning = await bridge.detail(sessionId)
+  expect(stillRunning.summary.status).toBe('running')
+  expect(stillRunning.summary.runId).toBe(midWake.summary.runId)
+
+  const settled = await waitForDetail(bridge, sessionId, detail => detail.summary.status === 'idle')
+  expect(await readAntigravityParentTurnState(place, parentUuid)).toEqual({ entryCount: 7, midTurn: false })
+  expect(settled.messages.filter(m => m.role === 'assistant').at(-1)?.text).toBe('两个子 Agent 已全部返回并完成核对：123 与 456。')
 })

@@ -2511,17 +2511,19 @@ extension ScreensStage {
             [
               {"eventId":"evt_dec_1","category":"decision","kind":"approval","risk":"elevated","sessionId":"ses_wait","sessionTitle":"升级 swift-nio 到 2.104","projectName":"latch","agentName":"Codex","at":"{{-120}}","active":true},
               {"eventId":"evt_err_1","category":"problem","kind":"failed","endReason":"process-exited","sessionId":"ses_old","sessionTitle":"检查 relay 的超时","projectName":"latch","agentName":"Claude Agent","at":"{{-240}}","active":true},
-              {"eventId":"evt_ok_1","category":"ready","kind":"completed","sessionId":"ses_review","sessionTitle":"复核 PhoneAgents 的改动","projectName":"latch","agentName":"Codex","at":"{{-300}}","active":false}
+              {"eventId":"evt_ok_1","category":"ready","kind":"completed","sessionId":"ses_review","sessionTitle":"复核 PhoneAgents 的改动","projectName":"latch","agentName":"Codex","at":"{{-300}}","active":true}
             ]
             """)
             : json("""
             [
-              {"eventId":"evt_ok_1","category":"ready","kind":"completed","sessionId":"ses_review","sessionTitle":"复核 PhoneAgents 的改动","projectName":"latch","agentName":"Codex","at":"{{-120}}","active":false},
-              {"eventId":"evt_ok_2","category":"ready","kind":"completed","sessionId":"ses_site","sessionTitle":"官网首页换新截图","projectName":"官网","agentName":"Latch","at":"{{-240}}","active":false},
-              {"eventId":"evt_ok_3","category":"ready","kind":"completed","sessionId":"ses_actions","sessionTitle":"让 relay 的超时可配置","projectName":"latch","agentName":"Codex","at":"{{-360}}","active":false}
+              {"eventId":"evt_ok_1","category":"ready","kind":"completed","sessionId":"ses_review","sessionTitle":"复核 PhoneAgents 的改动","projectName":"latch","agentName":"Codex","at":"{{-120}}","active":true},
+              {"eventId":"evt_ok_2","category":"ready","kind":"completed","sessionId":"ses_site","sessionTitle":"官网首页换新截图","projectName":"官网","agentName":"Latch","at":"{{-240}}","active":true},
+              {"eventId":"evt_ok_3","category":"ready","kind":"completed","sessionId":"ses_actions","sessionTitle":"让 relay 的超时可配置","projectName":"latch","agentName":"Codex","at":"{{-360}}","active":true}
             ]
             """)
-        let activeIds: NativeJSON = urgent ? .array([.string("evt_dec_1"), .string("evt_err_1")]) : .array([])
+        let activeIds: NativeJSON = urgent
+            ? .array([.string("evt_dec_1"), .string("evt_err_1"), .string("evt_ok_1")])
+            : .array([.string("evt_ok_1"), .string("evt_ok_2"), .string("evt_ok_3")])
         model.snapshot = patched(base) { fields in
             fields["notifications"] = .object(["sequence": .number(urgent ? 2 : 1), "activeIds": activeIds, "items": items])
         }
@@ -2545,12 +2547,16 @@ extension ScreensStage {
             try? await Task.sleep(for: .milliseconds(700))
             let items: NativeJSON = json("""
             [
-              {"seq":2,"eventId":"cmp:ses_review:r2","category":"ready","kind":"completed","sessionId":"ses_review","sessionTitle":"复核 PhoneAgents 的改动","projectName":"latch","agentName":"Codex","at":"{{-10}}","active":false},
-              {"seq":3,"eventId":"cmp:ses_site:r3","category":"ready","kind":"completed","sessionId":"ses_site","sessionTitle":"官网首页换新截图","projectName":"官网","agentName":"Latch","at":"{{-5}}","active":false}
+              {"seq":2,"eventId":"cmp:ses_review:r2","category":"ready","kind":"completed","sessionId":"ses_review","sessionTitle":"复核 PhoneAgents 的改动","projectName":"latch","agentName":"Codex","at":"{{-10}}","active":true},
+              {"seq":3,"eventId":"cmp:ses_site:r3","category":"ready","kind":"completed","sessionId":"ses_site","sessionTitle":"官网首页换新截图","projectName":"官网","agentName":"Latch","at":"{{-5}}","active":true}
             ]
             """)
             model.snapshot = patched(model.snapshot) { fields in
-                fields["notifications"] = .object(["sequence": .number(3), "activeIds": .array([]), "items": items])
+                fields["notifications"] = .object([
+                    "sequence": .number(3),
+                    "activeIds": .array([.string("cmp:ses_review:r2"), .string("cmp:ses_site:r3")]),
+                    "items": items,
+                ])
             }
             model.lastConfirmed = Date()
         }

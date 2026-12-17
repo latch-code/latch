@@ -597,4 +597,83 @@ describe('HostNotificationHub and notification protocol helpers', () => {
     expect(hub.reconcile(makeInput({ tasks: [settled], hasQueuedNext: queued }))).toBe(false)
     expect(hub.viewFor({ dataScope: 'all' }).items).toEqual([])
   })
+
+  it('prevents false completions on adopted/unstarted sessions, idle updatedAt touches, open team leads, and already-inactive ready feed items', () => {
+    const hub = new HostNotificationHub(() => false)
+    const chat = makeTask({
+      id: 'chat-touch',
+      title: 'Chat without runId',
+      status: 'idle',
+      runId: undefined,
+      runOutcome: 'completed',
+      updatedAt: '2026-12-01T12:00:00.000Z',
+    })
+    const lead = makeTask({ id: 'lead-open', title: 'Team lead', status: 'running', runId: 'lead-r1' })
+    hub.reconcile(makeInput({ tasks: [chat, lead] }))
+
+    // 1. Fast chat-mode run without runId settles once via noteRunStarted, then subsequent idle updatedAt touches emit nothing.
+    hub.noteRunStarted('chat-touch')
+    const chatDone1: TaskSummary = { ...chat, updatedAt: '2026-12-01T12:00:05.000Z' }
+    expect(hub.reconcile(makeInput({ tasks: [chatDone1, lead] }))).toBe(true)
+    expect(hub.viewFor({ dataScope: 'all' }).items.filter(i => i.sessionId === 'chat-touch')).toHaveLength(1)
+
+    // Metadata/rename/stray touch changes updatedAt while chat-touch stays idle -> must NOT emit a second completed notification!
+    const chatTouched: TaskSummary = { ...chatDone1, title: 'Renamed chat', updatedAt: '2026-12-01T12:00:15.000Z' }
+    expect(hub.pendingExcerptSessions([chatTouched])).toEqual([])
+    expect(hub.reconcile(makeInput({ tasks: [chatTouched, lead] }))).toBe(false)
+    expect(hub.viewFor({ dataScope: 'all' }).items.filter(i => i.sessionId === 'chat-touch')).toHaveLength(1)
+
+    // 2. Adopted external CLI session and unstarted seeded session appearing after seed emit zero completions.
+    const adopted = makeTask({
+      id: 'adopted-agy',
+      title: 'External Antigravity run',
+      status: 'idle',
+      runId: undefined,
+      runOutcome: undefined,
+      createdAt: '2026-12-01T12:01:00.000Z',
+      updatedAt: '2026-12-01T12:01:00.000Z',
+      imported: { from: 'antigravity', mode: 'native' },
+    })
+    const seededIdle = makeTask({
+      id: 'seeded-wait',
+      title: 'Waiting lead draft',
+      status: 'idle',
+      runId: undefined,
+      runOutcome: undefined,
+      createdAt: '2026-12-01T12:01:00.000Z',
+      updatedAt: '2026-12-01T12:01:00.000Z',
+    })
+    expect(hub.pendingExcerptSessions([adopted, seededIdle])).toEqual([])
+    expect(hub.reconcile(makeInput({ tasks: [chatTouched, lead, adopted, seededIdle] }))).toBe(false)
+    expect(hub.viewFor({ dataScope: 'all' }).items.some(i => i.sessionId === 'adopted-agy' || i.sessionId === 'seeded-wait')).toBe(false)
+
+    // 3. Lead session finishes its dispatch turn while its team is still `running` / `returning` -> no premature completion!
+    const runningTeam: TeamSummary = {
+      id: 'tem_open',
+      leadSessionId: 'lead-open',
+      state: 'running',
+      members: [{ itemId: 'w_1', sessionId: 'm-1', title: 'Worker', name: 'Worker', harnessId: 'standard', state: 'running' }],
+      createdAt: '2026-12-01T12:00:00.000Z',
+      updatedAt: '2026-12-01T12:01:00.000Z',
+    }
+    const leadIdle: TaskSummary = { ...lead, status: 'idle', runOutcome: 'completed', updatedAt: '2026-12-01T12:01:10.000Z' }
+    expect(hub.pendingExcerptSessions([leadIdle], () => false, [runningTeam])).toEqual([])
+    expect(hub.reconcile(makeInput({ tasks: [chatTouched, leadIdle], teams: [runningTeam] }))).toBe(false)
+    expect(hub.viewFor({ dataScope: 'all' }).items.some(i => i.sessionId === 'lead-open')).toBe(false)
+
+    // If the team ends as `kept` (not stopped), `team-ready` emits and stays active on subsequent reconciles while lead stays idle.
+    const keptTeam: TeamSummary = { ...runningTeam, state: 'kept', kept: 'lead-gone', updatedAt: '2026-12-01T12:02:00.000Z' }
+    expect(hub.reconcile(makeInput({ tasks: [chatTouched, leadIdle], teams: [keptTeam] }))).toBe(true)
+    expect(hub.viewFor({ dataScope: 'all' }).activeIds).toContain('rdy:team:tem_open:1')
+    expect(hub.reconcile(makeInput({ tasks: [chatTouched, leadIdle], teams: [keptTeam] }))).toBe(false)
+    expect(hub.viewFor({ dataScope: 'all' }).activeIds).toContain('rdy:team:tem_open:1')
+
+    // 4. If chat-touch starts running again before a client observes its earlier `completed` event, `advanceNotificationFeed` emits no stale ready popup.
+    const stepBase = { watermark: 0 }
+    expect(
+      hub.reconcile(makeInput({ tasks: [{ ...chatTouched, status: 'running', runId: 'chat-r2' }, leadIdle], teams: [keptTeam] })),
+    ).toBe(true)
+    const afterResume = advanceNotificationFeed(stepBase.watermark, hub.viewFor({ dataScope: 'all' }))
+    expect(afterResume.fresh.some(i => i.sessionId === 'chat-touch')).toBe(false)
+  })
 })

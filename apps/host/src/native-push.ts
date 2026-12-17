@@ -432,24 +432,29 @@ export class NativePush {
     sub: Subscription,
     visiblePendingCount: number,
     feed?: { items: SettlementPush[] },
-    newCompletedTicket?: string,
+    newCompletedSessionId?: string,
   ): number {
     if (sub.badgeMode === 'off') return 0
     let problems = 0
+    const activeCompletedEventIds = feed ? new Set<string>() : undefined
     if (feed) {
       for (const item of feed.items) {
-        if (item.kind === 'failed' && item.active !== false && this.visibleSettlement(deviceId, item)) problems += 1
+        if (item.active === false || !this.visibleSettlement(deviceId, item)) continue
+        if (item.kind === 'failed') problems += 1
+        else if (item.kind === 'completed') activeCompletedEventIds!.add(item.eventId)
       }
     }
     let completed = 0
     if (sub.badgeMode === 'all') {
       const now = Date.now()
-      const tickets = new Set<string>()
+      const sessions = new Set<string>()
       for (const entry of sub.settledTickets ?? []) {
-        if (entry.kind === 'completed' && now - entry.at <= SETTLED_TICKET_TTL_MS) tickets.add(entry.ticket)
+        if (entry.kind !== 'completed' || now - entry.at > SETTLED_TICKET_TTL_MS) continue
+        if (activeCompletedEventIds && !activeCompletedEventIds.has(entry.id)) continue
+        sessions.add(entry.sessionId)
       }
-      if (newCompletedTicket) tickets.add(newCompletedTicket)
-      completed = tickets.size
+      if (newCompletedSessionId) sessions.add(newCompletedSessionId)
+      completed = sessions.size
     }
     return Math.min(999, visiblePendingCount + problems + completed)
   }
@@ -718,7 +723,7 @@ export class NativePush {
           let nextSettlement: SettlementPush | undefined
           for (const item of feed.items) {
             if (item.seq <= watermark) continue
-            if (this.wantsSettlement(sub, item.kind) && this.visibleSettlement(id, item)) {
+            if (item.active !== false && this.wantsSettlement(sub, item.kind) && this.visibleSettlement(id, item)) {
               nextSettlement = item
               break
             }
@@ -734,7 +739,13 @@ export class NativePush {
             const isPriv = nextSettlement.private || this.options.privateNow?.(nextSettlement.sessionId) === true
             const safeDetail = !isPriv ? nextSettlement.detail : undefined
             const safeAgent = !isPriv && nextSettlement.agent ? approvalAgent.safeParse(nextSettlement.agent).data : undefined
-            const badge = this.badgeCount(id, sub, visible.length, feed, nextSettlement.kind === 'completed' ? ticket : undefined)
+            const badge = this.badgeCount(
+              id,
+              sub,
+              visible.length,
+              feed,
+              nextSettlement.kind === 'completed' ? nextSettlement.sessionId : undefined,
+            )
             const abort = new AbortController()
             this.sending.set(id, { abort, publicPreview: Boolean(safeDetail || safeAgent) })
             try {

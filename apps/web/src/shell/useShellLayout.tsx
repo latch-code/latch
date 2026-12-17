@@ -1915,13 +1915,17 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   }, [refresh, snapshot.device.id])
   useEffect(() => {
     browserNotificationsFor(snapshot.device.id)?.observe(
-      { notifications: snapshot.notifications },
+      {
+        notifications: snapshot.notifications,
+        tasks: snapshot.tasks,
+        ...(snapshot.teams ? { teams: snapshot.teams } : {}),
+      },
       {
         appFocused,
         visibleSessionId: sessionInFront ? selectedId : null,
       },
     )
-  }, [snapshot.device.id, snapshot.notifications, appFocused, sessionInFront, selectedId])
+  }, [snapshot.device.id, snapshot.notifications, snapshot.tasks, snapshot.teams, appFocused, sessionInFront, selectedId])
   // The ?sessionId= stream updates `current` directly without fetching a full snapshot; pull one snapshot when a hidden,
   // unfocused or covered selected session settles or asks for input so the Host notification feed catches up at once.
   const selectedFeedKey =

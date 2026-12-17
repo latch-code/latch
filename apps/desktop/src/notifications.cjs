@@ -498,11 +498,14 @@ function createNotifications(options) {
       if (first !== undefined) activeHandles.delete(first)
     }
   }
+  const ACTIVE_TRACKED_READY = /^(?:rdy|prf|rwd):/u
   const retractMissing = (sourceKey, keepIds) => {
     const prefix = `${sourceKey}\u0000`
     for (const [key, entry] of activeHandles) {
-      if (!key.startsWith(prefix) || !entry.stateful) continue
-      if (!keepIds.has(key.slice(prefix.length))) {
+      if (!key.startsWith(prefix)) continue
+      const eventId = key.slice(prefix.length)
+      if (!entry.stateful && !ACTIVE_TRACKED_READY.test(eventId) && !eventId.startsWith('end:')) continue
+      if (!keepIds.has(eventId)) {
         activeHandles.delete(key)
         try {
           entry.handle.close()
@@ -599,6 +602,29 @@ function createNotifications(options) {
       return
     }
     watermarks.set(source.key, Math.max(prevWatermark, feed.sequence))
+    const liveTaskIds = new Set(
+      (Array.isArray(snapshot?.tasks) ? snapshot.tasks : [])
+        .filter(
+          task =>
+            task
+            && typeof task === 'object'
+            && typeof task.id === 'string'
+            && !task.archived
+            && (task.status === 'running' || task.status === 'waiting-approval'),
+        )
+        .map(task => task.id),
+    )
+    const openTeamLeads = new Set(
+      (Array.isArray(snapshot?.teams) ? snapshot.teams : [])
+        .filter(
+          team =>
+            team
+            && typeof team === 'object'
+            && typeof team.leadSessionId === 'string'
+            && (team.state === 'running' || team.state === 'returning'),
+        )
+        .map(team => team.leadSessionId),
+    )
     const eligible = []
     for (const item of feed.items) {
       if (
@@ -612,7 +638,16 @@ function createNotifications(options) {
       )
         continue
       const stateful = STATEFUL_FEED_KINDS.has(item.kind)
-      if (!item.active && stateful) continue
+      const activeTracked = stateful || ACTIVE_TRACKED_READY.test(item.eventId)
+      if (!item.active && activeTracked) continue
+      if (
+        !activeTracked
+        && item.category !== 'decision'
+        && item.kind !== 'schedule-paused'
+        && typeof item.sessionId === 'string'
+        && (liveTaskIds.has(item.sessionId) || openTeamLeads.has(item.sessionId))
+      )
+        continue
       await ensureOptIn(source.key)
       const setting = item.category === 'decision' ? 'approval' : item.category === 'problem' ? 'failure' : 'completion'
       const burstKey = `${source.key}\u0000${item.sessionId ?? item.eventId}\u0000${item.category}`

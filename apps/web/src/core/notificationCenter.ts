@@ -131,6 +131,8 @@ const COPY = defineCopy(
 
 /** A delegation followed on a work computer (`rwa:`, `rwd:`, `rwf:` from the Host): no session here, only its 待办. */
 const REMOTE_WORK_EVENT = /^rw[adf]:/u
+/** Modern Host ready events stay in `activeIds` while settled and flip `active: false` when superseded or resumed; legacy `cmp:` events emitted `active: false`. */
+const ACTIVE_TRACKED_READY = /^(?:rdy|prf|rwd):/u
 
 /** The 待办 a remote delegation's row opens; undefined for any other row. */
 export function remoteWorkItemOf(entry: Pick<NotificationCenterEntry, 'eventId' | 'sessionId' | 'itemId'>): string | undefined {
@@ -261,7 +263,7 @@ const isAgentTask = (task: Pick<TaskSummary, 'agent' | 'generalChat'> | undefine
  * so the inbox is immediately helpful even right after a cold reload.
  */
 export function buildNotificationCenter(
-  snapshot: Pick<AppSnapshot, 'tasks' | 'approvals' | 'notifications' | 'catalog' | 'customAgents'>,
+  snapshot: Pick<AppSnapshot, 'tasks' | 'approvals' | 'notifications' | 'catalog' | 'customAgents'> & Partial<Pick<AppSnapshot, 'teams'>>,
   options: {
     ledger: NotificationLedgerState
     isSessionUnread: (task: TaskSummary) => boolean
@@ -270,6 +272,9 @@ export function buildNotificationCenter(
   const readSet = new Set(options.ledger.readIds)
   const dismissedSet = new Set(options.ledger.dismissedIds)
   const tasksById = new Map(snapshot.tasks.map(task => [task.id, task]))
+  const activeTeamLeads = new Set(
+    (snapshot.teams ?? []).filter(team => team.state === 'running' || team.state === 'returning').map(team => team.leadSessionId),
+  )
   const workspaceNames = new Map((snapshot.catalog?.workspaces ?? []).map(item => [item.id, item.name]))
   const harnessNames = new Map(
     (snapshot.catalog?.harnesses ?? []).map(item => [item.id, item.capabilities?.display?.label ? harnessName(item) : item.id]),
@@ -289,6 +294,7 @@ export function buildNotificationCenter(
   }
 
   const byEventId = new Map<string, NotificationCenterEntry>()
+  const latestSettledBySession = new Map<string, string>()
   const coveredSessionCategories = new Set<string>()
   const activeFeedIds = snapshot.notifications ? new Set(snapshot.notifications.activeIds) : undefined
 
@@ -298,10 +304,29 @@ export function buildNotificationCenter(
     // Skip items belonging to sessions that have been archived or deleted.
     if (item.sessionId && task?.archived) continue
     const active = activeFeedIds ? activeFeedIds.has(item.eventId) : item.active
-    // Hide already-resolved decisions from the feed once they are no longer active.
-    if (item.category === 'decision' && !active) continue
-    if (item.sessionId) coveredSessionCategories.add(`${item.sessionId}\u0000${item.category}`)
+    const readyTracked = item.category !== 'ready' || ACTIVE_TRACKED_READY.test(item.eventId)
+    if (item.sessionId && !task && !active && readyTracked && !REMOTE_WORK_EVENT.test(item.eventId) && item.kind !== 'schedule-paused')
+      continue
+    // Hide already-resolved decisions and superseded/inactive modern completions from the feed.
+    if ((item.category === 'decision' || (item.category === 'ready' && readyTracked)) && !active) continue
+    const sessionExecuting =
+      Boolean(task && (task.status === 'running' || task.status === 'waiting-approval'))
+      || Boolean(item.sessionId && activeTeamLeads.has(item.sessionId))
+    // An executing session (or lead waiting on running team members) must never be listed as completed or failed from an earlier turn.
+    if (item.category !== 'decision' && item.kind !== 'schedule-paused' && sessionExecuting) continue
+    if (item.sessionId && item.category !== 'decision' && item.kind !== 'schedule-paused') {
+      // Newer settled outcomes of the same session supersede older ready/problem rows of that session.
+      const previousId = latestSettledBySession.get(item.sessionId)
+      if (previousId && previousId !== item.eventId) byEventId.delete(previousId)
+      coveredSessionCategories.add(`${item.sessionId}\u0000ready`)
+      coveredSessionCategories.add(`${item.sessionId}\u0000problem`)
+    } else if (item.sessionId) {
+      coveredSessionCategories.add(`${item.sessionId}\u0000${item.category}`)
+    }
     if (dismissedSet.has(item.eventId) && !(item.category === 'decision' && active)) continue
+    if (item.sessionId && item.category !== 'decision' && item.kind !== 'schedule-paused') {
+      latestSettledBySession.set(item.sessionId, item.eventId)
+    }
     const ctx = resolveContext(task)
     const sessionTitle = item.sessionTitle || (task ? cleanNotificationTitle(task.title, 80) || undefined : undefined)
     const excerpt = item.excerpt ? cleanNotificationExcerpt(item.excerpt, 120) || undefined : undefined
@@ -310,7 +335,7 @@ export function buildNotificationCenter(
         ? active
         : item.category === 'problem'
           ? active && !readSet.has(item.eventId)
-          : !readSet.has(item.eventId) && (task === undefined || options.isSessionUnread(task))
+          : (readyTracked ? active : true) && !readSet.has(item.eventId) && (task === undefined || options.isSessionUnread(task))
     byEventId.set(item.eventId, {
       eventId: item.eventId,
       category: item.category,
@@ -414,7 +439,7 @@ export function buildNotificationCenter(
       continue
     }
 
-    if (task.status === 'running' || task.status === 'waiting-approval') continue
+    if (task.status === 'running' || task.status === 'waiting-approval' || activeTeamLeads.has(task.id)) continue
 
     const unknownCount = task.runEnd?.unknownResultCount ?? task.runEnd?.unknownResults?.length ?? 0
     if (unknownCount > 0 && task.board?.reason === 'unknown' && !hasEntryForSessionCategory(task.id, 'problem')) {
@@ -463,12 +488,11 @@ export function buildNotificationCenter(
       continue
     }
 
-    if (
-      task.status === 'idle'
-      && (task.runOutcome === undefined || task.runOutcome === 'completed')
-      && options.isSessionUnread(task)
-      && !hasEntryForSessionCategory(task.id, 'ready')
-    ) {
+    const hasSettledRun =
+      task.runOutcome === 'completed'
+      || task.runId !== undefined
+      || (task.runOutcome === undefined && task.imported === undefined && snapshot.notifications === undefined)
+    if (task.status === 'idle' && hasSettledRun && options.isSessionUnread(task) && !hasEntryForSessionCategory(task.id, 'ready')) {
       const settle = task.board?.settle ?? task.runId ?? task.updatedAt
       const eventId = `rdy:${task.id}:${settle}`
       if (!dismissedSet.has(eventId) && !readSet.has(eventId)) {

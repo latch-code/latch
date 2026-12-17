@@ -292,6 +292,63 @@ func phoneOptimizationsFixture() async throws -> [String: Any] {
         "tasks": .array([.object(["id": .string("s1"), "title": .string("重构通知系统"), "status": .string("idle"), "runOutcome": .string("completed")])])
     ])
     let terminal = PhoneQuestionAttention.terminalOutcome(for: prevRunning, in: settledSnap, now: nowAnchor)
+    let openTeamSnap: NativeJSON = .object([
+        "tasks": .array([.object(["id": .string("s1"), "title": .string("重构通知系统"), "status": .string("idle"), "runOutcome": .string("completed")])]),
+        "teams": .array([.object(["id": .string("tem_1"), "leadSessionId": .string("s1"), "state": .string("running")])]),
+    ])
+    let openTeamTerminal = PhoneQuestionAttention.terminalOutcome(for: prevRunning, in: openTeamSnap, now: nowAnchor)
+
+    // Notification lifecycle governance: running sessions hide prior completions, multi-turn completions deduplicate to 1,
+    // cacheSignature invalidates on idle <-> running transitions, and foreground banners retract when a session resumes running.
+    let governanceSnap: NativeJSON = .object([
+        "tasks": .array([
+            .object(["id": .string("s_running"), "title": .string("Latch Cross-Agent Review"), "status": .string("running")]),
+            .object(["id": .string("s_multi"), "title": .string("Clicking Causes Page Jump"), "status": .string("idle"), "runOutcome": .string("completed")]),
+            .object(["id": .string("s_lead"), "title": .string("Team Lead"), "status": .string("idle"), "runOutcome": .string("completed")]),
+        ]),
+        "teams": .array([
+            .object(["id": .string("tem_lead"), "leadSessionId": .string("s_lead"), "state": .string("running")]),
+        ]),
+        "notifications": .object([
+            "sequence": .number(5),
+            "activeIds": .array([.string("rdy:s_multi:r3")]),
+            "items": .array([
+                .object(["seq": .number(1), "eventId": .string("rdy:s_running:r1"), "category": .string("ready"), "kind": .string("completed"), "sessionId": .string("s_running"), "sessionTitle": .string("Latch Cross-Agent Review"), "active": .bool(false)]),
+                .object(["seq": .number(2), "eventId": .string("rdy:s_multi:r1"), "category": .string("ready"), "kind": .string("completed"), "sessionId": .string("s_multi"), "sessionTitle": .string("Clicking Causes Page Jump"), "active": .bool(false)]),
+                .object(["seq": .number(3), "eventId": .string("rdy:s_multi:r2"), "category": .string("ready"), "kind": .string("completed"), "sessionId": .string("s_multi"), "sessionTitle": .string("Clicking Causes Page Jump"), "active": .bool(false)]),
+                .object(["seq": .number(4), "eventId": .string("rdy:s_multi:r3"), "category": .string("ready"), "kind": .string("completed"), "sessionId": .string("s_multi"), "sessionTitle": .string("Clicking Causes Page Jump"), "active": .bool(true)]),
+                .object(["seq": .number(5), "eventId": .string("rdy:s_lead:r1"), "category": .string("ready"), "kind": .string("completed"), "sessionId": .string("s_lead"), "sessionTitle": .string("Team Lead"), "active": .bool(false)]),
+            ]),
+        ]),
+    ])
+    let governanceSummary = PhoneNotificationInbox.build(snapshot: governanceSnap, readIds: [], dismissedIds: [])
+    let sigIdle: NativeJSON = .object([
+        "notifications": .object(["sequence": .number(1), "activeIds": .array([])]),
+        "approvals": .array([]),
+        "tasks": .array([.object(["id": .string("s1"), "status": .string("idle"), "pendingQuestions": .number(0)])]),
+    ])
+    var fgFeed = PhoneForegroundFeed()
+    _ = fgFeed.observeQueue(
+        computer: "mac1",
+        snapshot: .object(["tasks": .array([.object(["id": .string("s_multi"), "status": .string("running")])]), "notifications": .object(["sequence": .number(3), "activeIds": .array([]), "items": .array([])])]),
+        visibleSession: nil,
+        currentQueue: []
+    )
+    let fgArrived = fgFeed.observeQueue(computer: "mac1", snapshot: governanceSnap, visibleSession: nil, currentQueue: [])
+    let governanceResumedSnap: NativeJSON = .object([
+        "tasks": .array([
+            .object(["id": .string("s_multi"), "title": .string("Clicking Causes Page Jump"), "status": .string("running")]),
+        ]),
+        "notifications": .object([
+            "sequence": .number(5),
+            "activeIds": .array([]),
+            "items": .array([
+                .object(["seq": .number(4), "eventId": .string("rdy:s_multi:r3"), "category": .string("ready"), "kind": .string("completed"), "sessionId": .string("s_multi"), "active": .bool(false)]),
+            ]),
+        ]),
+    ])
+    let fgRetracted = fgFeed.observeQueue(computer: "mac1", snapshot: governanceResumedSnap, visibleSession: nil, currentQueue: fgArrived)
+
     let badgeAndNotificationsOk = PhoneBadgePolicy.iconBadge(mode: .allUnread, summary: sampleSummary, otherComputerUrgentCount: 2) == 7
         && PhoneBadgePolicy.iconBadge(mode: .urgentOnly, summary: sampleSummary, otherComputerUrgentCount: 2) == 4
         && PhoneBadgePolicy.iconBadge(mode: .off, summary: sampleSummary, otherComputerUrgentCount: 2) == 0
@@ -309,8 +366,15 @@ func phoneOptimizationsFixture() async throws -> [String: Any] {
         && PhoneForegroundFeed.Kind.failed.displaySeconds == 10
         && PhoneNotificationInbox.cacheSignature(snapshot: sigBase) != PhoneNotificationInbox.cacheSignature(snapshot: sigQuestion)
         && PhoneNotificationInbox.cacheSignature(snapshot: sigBase) != PhoneNotificationInbox.cacheSignature(snapshot: sigFailed)
+        && PhoneNotificationInbox.cacheSignature(snapshot: sigBase) != PhoneNotificationInbox.cacheSignature(snapshot: sigIdle)
         && terminal?.kind == .completed
         && terminal?.durationSeconds == 135
+        && openTeamTerminal == nil
+        && governanceSummary.entries.map(\.id) == ["rdy:s_multi:r3"]
+        && governanceSummary.readyUnreadCount == 1
+        && governanceSummary.badgeCount == 1
+        && fgArrived.map(\.eventId) == ["rdy:s_multi:r3"]
+        && fgRetracted.isEmpty
 
     // 10. PhoneAgentsDashboard O(A+T) single-pass projection, PhoneAgentOpening starter drafts, and Lark Conversation enrichment
     let agentDocId = "agt_11111111-1111-4111-8111-111111111111"

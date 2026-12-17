@@ -1181,4 +1181,78 @@ describe('what waits, from Host snapshots', () => {
     expect(openItem).toHaveBeenCalledTimes(1)
     expect(open).not.toHaveBeenCalled()
   })
+
+  it('never announces a running session as completed and retracts open macOS completion banners when the session starts a new turn', async () => {
+    const shown: Array<Record<string, unknown>> = []
+    const closed: string[] = []
+    let tasks = [{ id: 's-run', title: 'Latch Cross-Agent Review', status: 'running' }]
+    let feed = { sequence: 0, activeIds: [] as string[], items: [] as Array<Record<string, unknown>> }
+    const controller = createNotifications({
+      snapshot: async () => ({ tasks, approvals: [], notifications: feed }),
+      focused: () => false,
+      supported: () => true,
+      show: (payload: Record<string, unknown>) => {
+        shown.push(payload)
+        return { close: () => closed.push(String(payload.body)) }
+      },
+      open: vi.fn(),
+    })
+    cleanup.push(() => controller.close())
+    await controller.set({ completion: true, failure: true, approval: true, title: true, sound: true })
+    await controller.poll()
+
+    // 1. An already-inactive completion (`active: false`) arriving while the session is currently `running` produces zero banners.
+    feed = {
+      sequence: 1,
+      activeIds: [],
+      items: [
+        {
+          seq: 1,
+          eventId: 'rdy:s-run:r1',
+          category: 'ready',
+          kind: 'completed',
+          at: '2026-12-01T12:00:01.000Z',
+          active: false,
+          sessionId: 's-run',
+          sessionTitle: 'Latch Cross-Agent Review',
+        },
+      ],
+    }
+    await controller.poll()
+    expect(shown).toHaveLength(0)
+
+    // 2. Session settles turn 2 (`active: true`, `status: 'idle'`) -> banner displays.
+    tasks = [{ id: 's-run', title: 'Latch Cross-Agent Review', status: 'idle' }]
+    feed = {
+      sequence: 2,
+      activeIds: ['rdy:s-run:r2'],
+      items: [
+        ...feed.items,
+        {
+          seq: 2,
+          eventId: 'rdy:s-run:r2',
+          category: 'ready',
+          kind: 'completed',
+          at: '2026-12-01T12:05:00.000Z',
+          active: true,
+          sessionId: 's-run',
+          sessionTitle: 'Latch Cross-Agent Review',
+        },
+      ],
+    }
+    await controller.poll()
+    expect(shown).toHaveLength(1)
+    expect(shown[0]).toMatchObject({ title: 'Latch Cross-Agent Review', body: '一个会话已完成。' })
+    expect(closed).toEqual([])
+
+    // 3. Session starts turn 3 (`status: 'running'`, `rdy:s-run:r2` leaves `activeIds`) -> open macOS completion banner is retracted!
+    tasks = [{ id: 's-run', title: 'Latch Cross-Agent Review', status: 'running' }]
+    feed = {
+      sequence: 2,
+      activeIds: [],
+      items: feed.items.map(item => ({ ...item, active: false })),
+    }
+    await controller.poll()
+    expect(closed).toEqual(['一个会话已完成。'])
+  })
 })

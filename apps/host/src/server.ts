@@ -15380,8 +15380,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         }
         const approvals = await decorateAll(rawApprovals, [...listedTasks])
         const proposalRows = new Map(workItems.proposals().map(row => [row.id, row]))
+        const teamSummaries = teamRoutes.summaries('all')
         const prNotices = harnessHub.followedPrs().flatMap(sessionId => prNoticeOf(sessionId) ?? [])
-        const excerptIds = notifications.pendingExcerptSessions(listedTasks, hasQueuedNext)
+        const excerptIds = notifications.pendingExcerptSessions(listedTasks, hasQueuedNext, teamSummaries)
         const replyExcerpts = new Map<string, string>()
         if (excerptIds.length > 0) {
           await Promise.all(
@@ -15406,7 +15407,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             const row = proposalRows.get(id)
             return row ? workProposalRoutes.isPrivate(row) : false
           },
-          teams: teamRoutes.summaries('all'),
+          teams: teamSummaries,
           isTeamPrivate: id => {
             const record = teams.get(id)
             return record ? teamRoutes.isPrivate(record) : false

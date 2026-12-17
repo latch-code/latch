@@ -225,6 +225,11 @@ public struct PhoneQuestionAttention: Equatable, Sendable {
             guard (1...86_400).contains(raw) else { return nil }
             return raw
         }
+        let activeTeamLeads = Set(snapshot["teams"].array.compactMap { team -> String? in
+            let state = team["state"].string
+            guard state == "running" || state == "returning" else { return nil }
+            return team["leadSessionId"].string
+        })
         var completedCandidate: PhoneTerminalOutcome?
         for prev in previousRunning {
             guard let task = byId[prev.session], !task["archived"].bool else { continue }
@@ -253,7 +258,8 @@ public struct PhoneQuestionAttention: Equatable, Sendable {
                                             isPrivate: isPrivate, publicTitle: title, reason: endReason,
                                             durationSeconds: duration)
             }
-            if status == "idle", runOutcome == nil || runOutcome == "completed", completedCandidate == nil {
+            if status == "idle", !activeTeamLeads.contains(prev.session),
+               runOutcome == nil || runOutcome == "completed", completedCandidate == nil {
                 completedCandidate = PhoneTerminalOutcome(kind: .completed, session: prev.session, presetAgent: prev.presetAgent,
                                                           isPrivate: isPrivate, publicTitle: title, reason: nil,
                                                           durationSeconds: duration)
@@ -433,15 +439,23 @@ public struct PhoneForegroundFeed: Sendable {
             watermark = nil
             previousQuestionAttention = PhoneQuestionAttention(computer: currentComputer, snapshot: snapshot)
         }
-        let taskIds = Set(snapshot["tasks"].array.filter { !$0["archived"].bool }.compactMap { $0["id"].string })
+        let exec = Self.executionSets(in: snapshot)
         var queue = currentQueue.filter { banner in
-            banner.computer == currentComputer && banner.session != visibleSession && taskIds.contains(banner.session)
+            guard banner.computer == currentComputer, banner.session != visibleSession, exec.taskIds.contains(banner.session) else {
+                return false
+            }
+            if (banner.kind == .completed || banner.kind == .failed) && banner.feedKind != "schedule-paused" {
+                if exec.liveIds.contains(banner.session) || exec.openTeamLeads.contains(banner.session) {
+                    return false
+                }
+            }
+            return true
         }
 
         let feed = snapshot["notifications"]
         if let sequence = feed["sequence"].integer, case let .array(rawItems) = feed["items"], case let .array(rawActive) = feed["activeIds"] {
             let activeIds = Set(rawActive.compactMap(\.string))
-            queue.removeAll { $0.stateful && !activeIds.contains($0.eventId) }
+            queue.removeAll { ($0.stateful || Self.isActiveTrackedReadyId($0.eventId)) && !activeIds.contains($0.eventId) }
             defer { previousQuestionAttention = PhoneQuestionAttention(computer: currentComputer, snapshot: snapshot) }
             guard let prevWatermark = watermark, sequence >= prevWatermark else {
                 watermark = sequence
@@ -451,7 +465,16 @@ public struct PhoneForegroundFeed: Sendable {
             var byEventId = Dictionary(uniqueKeysWithValues: queue.map { ($0.eventId, $0) })
             for item in rawItems {
                 guard let banner = Self.banner(from: item, computer: currentComputer, prevWatermark: prevWatermark,
-                                               visibleSession: visibleSession, taskIds: taskIds) else { continue }
+                                               visibleSession: visibleSession, exec: exec, activeIds: activeIds) else { continue }
+                if (banner.kind == .completed || banner.kind == .failed) && banner.feedKind != "schedule-paused" {
+                    for (existingId, existing) in byEventId
+                        where existingId != banner.eventId
+                        && existing.session == banner.session
+                        && (existing.kind == .completed || existing.kind == .failed)
+                        && existing.feedKind != "schedule-paused" {
+                        byEventId.removeValue(forKey: existingId)
+                    }
+                }
                 byEventId[banner.eventId] = banner
             }
             return Self.sortQueue(Array(byEventId.values))
@@ -493,11 +516,23 @@ public struct PhoneForegroundFeed: Sendable {
             return []
         }
         watermark = max(prevWatermark, sequence)
-        let taskIds = Set(snapshot["tasks"].array.filter { !$0["archived"].bool }.compactMap { $0["id"].string })
+        let activeIds: Set<String>? = {
+            guard case let .array(raw) = feed["activeIds"] else { return nil }
+            return Set(raw.compactMap(\.string))
+        }()
+        let exec = Self.executionSets(in: snapshot)
+        var bySessionOutcome: [String: Int] = [:]
         var fresh: [Banner] = []
         for item in rawItems {
             guard let banner = Self.banner(from: item, computer: currentComputer, prevWatermark: prevWatermark,
-                                           visibleSession: nil, taskIds: taskIds) else { continue }
+                                           visibleSession: nil, exec: exec, activeIds: activeIds) else { continue }
+            if (banner.kind == .completed || banner.kind == .failed) && banner.feedKind != "schedule-paused" {
+                if let prevIdx = bySessionOutcome[banner.session] {
+                    fresh[prevIdx] = banner
+                    continue
+                }
+                bySessionOutcome[banner.session] = fresh.count
+            }
             fresh.append(banner)
         }
         return Self.sortQueue(fresh)
@@ -513,21 +548,54 @@ public struct PhoneForegroundFeed: Sendable {
         return observeQueue(computer: currentComputer, snapshot: snapshot, visibleSession: visibleSession, currentQueue: initial).first
     }
 
+    private struct ExecutionSets {
+        let taskIds: Set<String>
+        let liveIds: Set<String>
+        let openTeamLeads: Set<String>
+    }
+
+    private static func executionSets(in snapshot: NativeJSON) -> ExecutionSets {
+        var taskIds = Set<String>()
+        var liveIds = Set<String>()
+        for task in snapshot["tasks"].array where !task["archived"].bool {
+            guard let id = task["id"].string else { continue }
+            taskIds.insert(id)
+            let status = task["status"].string ?? ""
+            if status == "running" || status == "waiting-approval" {
+                liveIds.insert(id)
+            }
+        }
+        let openTeamLeads = Set(snapshot["teams"].array.compactMap { team -> String? in
+            let state = team["state"].string
+            guard state == "running" || state == "returning" else { return nil }
+            return team["leadSessionId"].string
+        })
+        return ExecutionSets(taskIds: taskIds, liveIds: liveIds, openTeamLeads: openTeamLeads)
+    }
+
     private static func banner(
         from item: NativeJSON,
         computer currentComputer: String,
         prevWatermark: UInt64,
         visibleSession: String?,
-        taskIds: Set<String>
+        exec: ExecutionSets,
+        activeIds: Set<String>?
     ) -> Banner? {
         guard let seq = item["seq"].integer, seq > prevWatermark,
               let eventId = item["eventId"].string, !eventId.isEmpty,
               let session = item["sessionId"].string, PhoneComputers.listable(session),
-              session != visibleSession, taskIds.contains(session),
+              session != visibleSession, exec.taskIds.contains(session),
               let rawKind = item["kind"].string,
               let mapped = Self.mapKind(rawKind, category: item["category"].string) else { return nil }
         let stateful = Self.isStatefulFeedKind(rawKind)
-        if stateful && !item["active"].bool { return nil }
+        let activeTracked = stateful || Self.isActiveTrackedReadyId(eventId)
+        let active = activeIds?.contains(eventId) ?? item["active"].bool
+        if activeTracked && !active { return nil }
+        if (mapped == .completed || mapped == .failed) && rawKind != "schedule-paused" {
+            if exec.liveIds.contains(session) || exec.openTeamLeads.contains(session) {
+                return nil
+            }
+        }
         return Banner(
             computer: currentComputer,
             eventId: eventId,
@@ -565,6 +633,10 @@ public struct PhoneForegroundFeed: Sendable {
             default: return nil
             }
         }
+    }
+
+    fileprivate static func isActiveTrackedReadyId(_ eventId: String) -> Bool {
+        eventId.hasPrefix("rdy:") || eventId.hasPrefix("prf:") || eventId.hasPrefix("rwd:")
     }
 
     private static func isStatefulFeedKind(_ rawKind: String) -> Bool {
@@ -680,7 +752,14 @@ public enum PhoneNotificationInbox {
             return (id, PhoneConversation.visible(name))
         })
 
+        let activeTeamLeads = Set(snapshot["teams"].array.compactMap { team -> String? in
+            let state = team["state"].string
+            guard state == "running" || state == "returning" else { return nil }
+            return team["leadSessionId"].string
+        })
+
         var byId: [String: PhoneNotificationEntry] = [:]
+        var latestSettledBySession: [String: String] = [:]
         var coveredSessionCategories = Set<String>()
         let activeFeedIds: Set<String>? = {
             guard case let .array(raw) = snapshot["notifications"]["activeIds"] else { return nil }
@@ -698,9 +777,26 @@ public enum PhoneNotificationInbox {
                 let task = tasksById[sessionId]
                 if task?["archived"].bool == true { continue }
                 let active = activeFeedIds?.contains(eventId) ?? item["active"].bool
-                if category == .decision && !active { continue }
-                coveredSessionCategories.insert("\(sessionId)\u{0}\(category.rawValue)")
+                let readyTracked = category != .ready || PhoneForegroundFeed.isActiveTrackedReadyId(eventId)
+                if task == nil && !active && readyTracked && kind != "schedule-paused" { continue }
+                if (category == .decision || (category == .ready && readyTracked)) && !active { continue }
+                let taskStatus = task?["status"].string ?? ""
+                let sessionExecuting = taskStatus == "running" || taskStatus == "waiting-approval" || activeTeamLeads.contains(sessionId)
+                // An executing session (or lead waiting on running team members) must never be shown as completed or failed from an earlier turn.
+                if category != .decision && kind != "schedule-paused" && sessionExecuting { continue }
+                if category != .decision && kind != "schedule-paused" {
+                    if let prevId = latestSettledBySession[sessionId], prevId != eventId {
+                        byId.removeValue(forKey: prevId)
+                    }
+                    coveredSessionCategories.insert("\(sessionId)\u{0}ready")
+                    coveredSessionCategories.insert("\(sessionId)\u{0}problem")
+                } else {
+                    coveredSessionCategories.insert("\(sessionId)\u{0}\(category.rawValue)")
+                }
                 if dismissedIds.contains(eventId) && !(category == .decision && active) { continue }
+                if category != .decision && kind != "schedule-paused" {
+                    latestSettledBySession[sessionId] = eventId
+                }
                 let isPrivate = task.map { $0["agentPrivate"].bool || $0["personal"] != .null || PhoneAgentChat.owner($0) != nil } ?? false
                 let rawTitle = item["sessionTitle"].string ?? task?["title"].string
                 let sessionTitle = rawTitle.map(PhoneConversation.visible)?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -710,7 +806,7 @@ public enum PhoneNotificationInbox {
                 let unread: Bool = switch category {
                 case .decision: active
                 case .problem: active && !readIds.contains(eventId)
-                case .ready: !readIds.contains(eventId)
+                case .ready: (readyTracked ? active : true) && !readIds.contains(eventId)
                 }
                 byId[eventId] = PhoneNotificationEntry(
                     id: eventId,
@@ -781,7 +877,21 @@ public enum PhoneNotificationInbox {
                 continue
             }
             let status = task["status"].string ?? ""
-            guard status != "running" && status != "waiting-approval" else { continue }
+            if status == "running", task["live"]["activity"].string != "cancelling",
+               PhoneSessions.stuckOnRequest(task["live"]), !coveredSessionCategories.contains("\(sessionId)\u{0}decision") {
+                let askedAt = task["live"]["unrecognized"]["at"].string ?? task["updatedAt"].string ?? ""
+                let eventId = "stk:\(sessionId):\(askedAt)"
+                if byId[eventId] == nil {
+                    byId[eventId] = PhoneNotificationEntry(
+                        id: eventId, category: .decision, kind: "stuck", sessionId: sessionId, sessionTitle: title,
+                        projectName: projectName, agentName: nil, endReason: nil, unknownCount: nil, questionCount: nil,
+                        risk: nil, at: PhoneTime.parse(task["live"]["unrecognized"]["at"]) ?? PhoneTime.parse(task["updatedAt"]),
+                        active: true, unread: true, isPrivate: isPrivate
+                    )
+                }
+                continue
+            }
+            guard status != "running" && status != "waiting-approval" && !activeTeamLeads.contains(sessionId) else { continue }
             let boardGroup = task["board"]["group"].string
             let boardReason = task["board"]["reason"].string
             let settle = task["board"]["settle"].string ?? task["runId"].string ?? task["updatedAt"].string ?? ""
@@ -831,20 +941,24 @@ public enum PhoneNotificationInbox {
         )
     }
 
-    /** Lightweight structural signature so cached summaries invalidate whenever live task decisions or failures change. */
+    /** Lightweight structural signature so cached summaries invalidate whenever live task execution, decisions or settlements change. */
     public static func cacheSignature(snapshot: NativeJSON) -> String {
         let seq = snapshot["notifications"]["sequence"].integer ?? 0
-        let activeCount = snapshot["notifications"]["activeIds"].array.count
+        let activeSig = snapshot["notifications"]["activeIds"].array.compactMap(\.string).joined(separator: ",")
         let approvalCount = snapshot["approvals"].array.count
         var taskCount = 0
         var waitingQuestions = 0
         var attentionProblems = 0
-        var waitingApprovals = 0
+        var liveSig: [String] = []
         if case let .array(tasks) = snapshot["tasks"] {
             taskCount = tasks.count
             for task in tasks where !task["archived"].bool {
+                let id = task["id"].string ?? ""
                 let status = task["status"].string ?? ""
-                if status == "waiting-approval" { waitingApprovals += 1 }
+                if status == "running" || status == "waiting-approval" {
+                    let stuck = status == "running" && PhoneSessions.stuckOnRequest(task["live"]) ? ":stk" : ""
+                    liveSig.append("\(id):\(status)\(stuck)")
+                }
                 let q = Int(clamping: task["pendingQuestions"].integer ?? 0)
                 if q > 0 { waitingQuestions += q }
                 if task["board"]["group"].string == "attention" {
@@ -853,7 +967,12 @@ public enum PhoneNotificationInbox {
                 }
             }
         }
-        return "\(seq):\(activeCount):\(approvalCount):\(taskCount):\(waitingApprovals):\(waitingQuestions):\(attentionProblems)"
+        let teamSig = snapshot["teams"].array.compactMap { team -> String? in
+            let state = team["state"].string ?? ""
+            guard state == "running" || state == "returning" else { return nil }
+            return "\(team["leadSessionId"].string ?? ""):\(state)"
+        }.joined(separator: ",")
+        return "\(seq)|\(activeSig)|\(approvalCount)|\(taskCount)|\(waitingQuestions)|\(attentionProblems)|\(liveSig.joined(separator: ","))|\(teamSig)"
     }
 }
 
