@@ -104,7 +104,10 @@ const rowSchema = z.strictObject({
   /** The verified author of this event, as `senderHash` and a masked name. Absent: the plugin named none. */
   sender: z.strictObject({ hash: requestHash, name: line.optional() }).optional(),
   /** Choices the permitted person made in the conversation during this turn; the newest last. */
-  decided: z.array(z.strictObject({ at: stamp, choice: line })).max(MAX_DECIDED).optional(),
+  decided: z
+    .array(z.strictObject({ at: stamp, choice: line }))
+    .max(MAX_DECIDED)
+    .optional(),
 })
 type Row = z.infer<typeof rowSchema>
 const MAX_ROWS = 512
@@ -862,7 +865,11 @@ export class PluginReplies {
 
   /** Remembered on the turn so the timeline can say where its question was answered. */
   async recordDecision(sessionId: string, id: string, decisionId: string, choice: string): Promise<void> {
-    const shown = displayText(choice).replace(/\s+/gu, ' ').trim().slice(0, 80).replace(/\p{Surrogate}$/u, '')
+    const shown = displayText(choice)
+      .replace(/\s+/gu, ' ')
+      .trim()
+      .slice(0, 80)
+      .replace(/\p{Surrogate}$/u, '')
     await this.recover()
     await this.journal.change(
       `decided:${decisionId}`,

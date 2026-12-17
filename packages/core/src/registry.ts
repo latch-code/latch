@@ -531,10 +531,7 @@ export class PluginRegistry implements RuntimeRegistry {
                   ...(rawAgents.conversationDecisions && rawAgents.decide
                     ? {
                         conversationDecisions: true as const,
-                        registerDecisionHandler: (
-                          handler: PluginDecisionHandler,
-                          options?: { settled?: PluginDecisionSettledHandler },
-                        ) => {
+                        registerDecisionHandler: (handler: PluginDecisionHandler, options?: { settled?: PluginDecisionSettledHandler }) => {
                           assertLive()
                           const settled = options?.settled
                           // A decision is shown where its reply would go: no reply handler, no decisions.
