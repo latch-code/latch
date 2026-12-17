@@ -1814,6 +1814,7 @@ export function SetupNotices({ shell }: { shell: ShellState }) {
       {submission.fork && !submission.fork.moved && (
         <InlineNotice
           tone="neutral"
+          icon={GitFork}
           className="fork-notice"
           action={
             <Button size="xs" variant="ghost" onClick={() => submission.setFork(null)}>
@@ -1821,7 +1822,6 @@ export function SetupNotices({ shell }: { shell: ShellState }) {
             </Button>
           }>
           <Hint
-            lead={<Icon icon={GitFork} size={14} />}
             label={
               <VisibleText
                 text={

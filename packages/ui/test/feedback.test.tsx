@@ -9,6 +9,7 @@ import {
   DialogSurface,
   EmptyState,
   ErrorState,
+  Hint,
   IconButton,
   InlineNotice,
   Loading,
@@ -19,7 +20,7 @@ import {
   Tile,
   Toast,
 } from '../src/index.ts'
-import { ShieldCheck } from 'lucide-react'
+import { GitFork, ShieldCheck } from 'lucide-react'
 import { emulateMedia, press } from './helpers.ts'
 
 const color = (element: Element | null) => (element ? getComputedStyle(element).color : '')
@@ -71,6 +72,48 @@ describe('notices and toasts', () => {
     expect(screen.getByRole('status').element().textContent).toBe('连接已中断已显示的内容都在。')
     press(screen.getByRole('button', { name: '关闭' }))
     expect(closed).toHaveBeenCalledOnce()
+  })
+
+  it('aligns a tooltip hint with a neutral notice’s glyph and keeps tone and security glyphs pinned', async () => {
+    const screen = await render(
+      <div>
+        <InlineNotice
+          icon={GitFork}
+          action={
+            <Button size="xs" variant="ghost">
+              取消分叉
+            </Button>
+          }>
+          <Hint label="从「讨论另一个方案」分叉">文件不会复制或回滚。</Hint>
+        </InlineNotice>
+        <InlineNotice>默认中性提示</InlineNotice>
+        <InlineNotice tone="warn" icon={GitFork}>
+          警告保持原图形
+        </InlineNotice>
+        <InlineNotice secure icon={GitFork}>
+          安全横幅保持原图形
+        </InlineNotice>
+      </div>,
+    )
+    const notices = screen.container.querySelectorAll('.ui-notice')
+    const fork = notices[0]!
+    expect(fork.querySelectorAll('svg')).toHaveLength(1)
+    expect(fork.querySelector('.ui-hint-lead')).toBeNull()
+    const glyph = fork.querySelector('.ui-notice-glyph')!
+    const label = fork.querySelector('.ui-hint-label')!
+    const action = fork.querySelector('.ui-notice-action')!
+    expect(color(label)).toBe('rgb(52, 52, 59)')
+    const mid = (element: Element) => {
+      const box = element.getBoundingClientRect()
+      return box.top + box.height / 2
+    }
+    expect(Math.abs(mid(glyph) - mid(label))).toBeLessThanOrEqual(0.5)
+    expect(Math.abs(mid(glyph) - mid(action))).toBeLessThanOrEqual(0.5)
+    // Neutral takes the custom glyph; warnings and security banners keep their tone glyph.
+    const defaultNeutralSvg = notices[1]!.querySelector('.ui-notice-glyph')!.innerHTML
+    expect(glyph.innerHTML).not.toBe(defaultNeutralSvg)
+    expect(notices[3]!.querySelector('.ui-notice-glyph')!.innerHTML).toBe(defaultNeutralSvg)
+    expect(notices[2]!.querySelector('.ui-notice-glyph')!.innerHTML).not.toBe(glyph.innerHTML)
   })
 
   it('takes a toast away after its time', async () => {

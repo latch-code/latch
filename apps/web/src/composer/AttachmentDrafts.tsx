@@ -668,14 +668,8 @@ export function AttachmentDrafts({
       )}
       {controller.note && !controller.error && (
         <InlineNotice>
-          {/* The notice draws its own glyph: the Hint adds only its label and ⓘ. */}
-          {controller.noteDetail ? (
-            <Hint lead={<></>} label={controller.note}>
-              {controller.noteDetail}
-            </Hint>
-          ) : (
-            controller.note
-          )}
+          {/* The notice draws its own glyph: the Hint adds only its label and tooltip. */}
+          {controller.noteDetail ? <Hint label={controller.note}>{controller.noteDetail}</Hint> : controller.note}
         </InlineNotice>
       )}
       {controller.heldBack && <InlineNotice tone="warn">{controller.heldBack}</InlineNotice>}
