@@ -27,6 +27,7 @@ import { harnessName } from '../composerChoice.ts'
 import { defineCopy, formatNumber, plural, useLocale } from '../core/i18n.ts'
 import { ConnectionBanners } from '../shell/ConnectionBanners.tsx'
 import { WorkbenchDecision } from '../shell/WorkbenchDecision.tsx'
+import { topicSourceChip } from './TopicSourceChip.tsx'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import { DelegatedAttention, delegatedAttention } from './DelegatedAttention.tsx'
 import { UnaskedWord } from './UnaskedMark.tsx'
@@ -400,6 +401,7 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
                         task={task}
                         shell={shell}
                         person={personOf(rows, task)}
+                        origin={topicSourceChip(shell, task.id)}
                         emphasis={task.id === activeDecision}
                         expanded={task.id === activeDecision}
                         onExpand={() => setOpened(task.id)}

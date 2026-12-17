@@ -4056,6 +4056,34 @@ button.helper-card:focus-visible {
   color: var(--muted);
   font-size: var(--fs-ui);
 }
+.source-reply-decider-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-8);
+}
+/* 「在飞书里选了…」: one quiet line of its own, above the delivery state. */
+.source-chat-decided {
+  flex: 1 0 100%;
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  overflow-wrap: anywhere;
+}
+/* 「飞书 · 对话名」 beside a needs-you row: where its topic came from. */
+.source-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-4);
+  min-width: 0;
+  max-width: 100%;
+  padding: 0 var(--sp-6);
+  border: 1px solid var(--line);
+  border-radius: var(--r-full);
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+  overflow-wrap: anywhere;
+}
 
 .agent-personal-skills,
 .agent-personal-skill-fields {

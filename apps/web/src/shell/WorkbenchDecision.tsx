@@ -163,9 +163,12 @@ export function WorkbenchDecision({
   featured = false,
   navigation,
   person,
+  origin,
 }: {
   task: TaskSummary
   shell: ShellState
+  /** Where the topic came from when an outside conversation opened it (`topicSourceChip`), beside the source line. */
+  origin?: ReactNode
   /**
    * A topic of 我的 Agent: the card is the helper's. Its title carries the name (「小满想改 …」), the source line is the face
    * and the name, and no project, Harness or model is said.
@@ -355,6 +358,7 @@ export function WorkbenchDecision({
     <div className="work-decision-context">
       {/* An approval's title already names the helper (「小满 想改 …」): the source line does not say it again. */}
       {!(person && approval) && source}
+      {origin}
       {!(resultVerb && !approval && !asked) && (
         <Button
           variant="ghost"

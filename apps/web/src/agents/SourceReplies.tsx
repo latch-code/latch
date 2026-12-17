@@ -14,6 +14,7 @@ import { useAgentWrites } from './useAgentWrites.ts'
 import { InlineConfirm } from '../components/InlineConfirm.tsx'
 import { FeishuConversationTurn, feishuReviewCopy, feishuDraftText } from './FeishuConversationTurn.tsx'
 import { WriteNotice } from './AgentForm.tsx'
+import { decidedLine, deciderControl } from './conversationSource.ts'
 
 const COPY = defineCopy(
   {
@@ -60,6 +61,21 @@ const COPY = defineCopy(
     unknownHelp: '消息可能已发出。核对原请求的回执，或在原会话中查看。',
     receipt: '发送回执',
     readOnly: '此设备没有批准外发的权限。',
+    decider: '替你回答提问',
+    deciderOn: '已允许',
+    deciderOff: '未开启',
+    deciderSomeone: '这条消息的发送者',
+    deciderWhat: (name: string) =>
+      `允许后，这个 Agent 在这个对话里提出的单选问题会发到对话中，${name}可以直接在那里选，选了就算你的回答。你仍然可以在 Latch 里回答同一个问题。`,
+    deciderLimits: '只包括 Agent 的提问。工具审批、放宽权限、派发代码任务、提交和合并，仍然只能由你在 Latch 里确认。',
+    deciderScope: '只对这个话题里的这个对话和这一个人有效；对话里原先被允许的人会被换掉。来源插件更新或它的设置改动后，需要重新允许。',
+    deciderUndo: '想收回时，回到这里点「收回」，立刻生效。',
+    deciderEnable: (name: string) => `允许${name}在这里替你回答`,
+    deciderConfirm: '确认允许',
+    deciderCancel: '先不',
+    deciderRevoke: '收回',
+    deciderNeedsDirect: '先把这个会话改为直接回复，才能把提问发到对话里。',
+    deciderLocal: '可在执行电脑上开启。',
     status: {
       available: '可起草',
       draft: '待审批',
@@ -115,6 +131,23 @@ const COPY = defineCopy(
     unknownHelp: 'The message may have been sent. Check the original receipt or conversation.',
     receipt: 'Delivery receipt',
     readOnly: 'This device cannot approve outgoing messages.',
+    decider: 'Answering questions for you',
+    deciderOn: 'Allowed',
+    deciderOff: 'Off',
+    deciderSomeone: 'the sender of this message',
+    deciderWhat: (name: string) =>
+      `Once allowed, single-choice questions this Agent asks in this conversation are posted there, and ${name} can choose right there. Their choice counts as your answer. You can still answer the same question in Latch.`,
+    deciderLimits:
+      'Only the Agent’s questions. Tool approvals, wider permissions, dispatching code tasks, commits and merges still need you in Latch.',
+    deciderScope:
+      'Applies to this conversation in this topic and to this one person; anyone allowed here before is replaced. After the source plugin or its settings change, allow it again.',
+    deciderUndo: 'To take it back, return here and choose Take back. It applies at once.',
+    deciderEnable: (name: string) => `Let ${name} answer for you here`,
+    deciderConfirm: 'Allow',
+    deciderCancel: 'Not now',
+    deciderRevoke: 'Take back',
+    deciderNeedsDirect: 'Switch this conversation to direct replies first, so questions can be posted there.',
+    deciderLocal: 'Turn this on from the computer running this agent.',
     status: {
       available: 'Ready to draft',
       draft: 'Awaiting approval',
@@ -292,6 +325,27 @@ export function SourceReplyDialog({
       baseRevision: policy.revision,
     })
   }
+  const deciderWrites = useAgentWrites(onSettled, undefined, {
+    deviceId: snapshot.device.id,
+    allowed: allowed && access.admin,
+    localConfirmation: true,
+  })
+  const [deciderOpen, setDeciderOpen] = useState(false)
+  const [deciderAsking, setDeciderAsking] = useState(false)
+  const decider = deciderControl({
+    feature: shell.catalog?.features?.pluginDecisions === true,
+    reply: fetched,
+    access: { admin: access.admin, local: access.local, elevated: access.scopes.has('approve:elevated') && access.scopes.has('run') },
+  })
+  // Giving it writes to a live topic; taking it back only needs the Host.
+  const deciderOnline = decider.show && decider.granted ? connection === 'connected' && allowed : online
+  const changeDecider = (mode: 'on' | 'off') => {
+    if (!decider.show || decider.action !== (mode === 'on' ? 'grant' : 'revoke') || !deciderOnline) return
+    setDeciderAsking(false)
+    void deciderWrites.run('decider', sourceReplyPath(target) + '/decider', 'POST', { mode, baseRevision: decider.revision })
+  }
+  const deciderBusy = !deciderOnline || deciderWrites.saving || deciderWrites.held
+  const deciderName = decider.show && decider.name ? `「${decider.name}」` : COPY.deciderSomeone
   const active = row?.status === 'available' || row?.status === 'draft'
   const canEdit = online && active && access.scopes.has('run')
   const canApprove = online && row?.status === 'draft' && access.scopes.has('approve:elevated')
@@ -486,6 +540,11 @@ export function SourceReplyDialog({
               </p>
             </div>
           ) : null}
+          {row.decided?.map(item => (
+            <p key={item.at} className="source-chat-decided">
+              <VisibleText text={decidedLine(row.pluginId, item)} />
+            </p>
+          ))}
           {row.status === 'draft' && !access.scopes.has('approve:elevated') && <p>{COPY.readOnly}</p>}
           {row.status === 'unknown' && <InlineNotice tone="warn">{check === 'checked' ? COPY.noReceipt : COPY.unknownHelp}</InlineNotice>}
           {row.status === 'unavailable' && <InlineNotice tone="warn">{COPY.unavailableHelp}</InlineNotice>}
@@ -523,6 +582,53 @@ export function SourceReplyDialog({
                 onReload={reload}
                 onRetry={() => {
                   void policyWrites.retry()
+                }}
+              />
+            </details>
+          )}
+          {decider.show && (
+            <details className="source-reply-policy" open={deciderOpen} onToggle={event => setDeciderOpen(event.currentTarget.open)}>
+              <summary>
+                {COPY.decider} · {decider.granted ? COPY.deciderOn : COPY.deciderOff}
+              </summary>
+              <p>
+                <VisibleText text={COPY.deciderWhat(deciderName)} />
+              </p>
+              <p>{COPY.deciderLimits}</p>
+              <p>{COPY.deciderScope}</p>
+              <p>{COPY.deciderUndo}</p>
+              {decider.action === 'revoke' ? (
+                <Button size="xs" onClick={() => changeDecider('off')} disabled={deciderBusy}>
+                  {COPY.deciderRevoke}
+                </Button>
+              ) : decider.action === 'grant' && deciderAsking ? (
+                <div className="source-reply-decider-confirm">
+                  <Button size="xs" variant="primary" onClick={() => changeDecider('on')} disabled={deciderBusy}>
+                    {COPY.deciderConfirm}
+                  </Button>
+                  <Button size="xs" variant="ghost" onClick={() => setDeciderAsking(false)}>
+                    {COPY.deciderCancel}
+                  </Button>
+                </div>
+              ) : decider.action === 'grant' ? (
+                <Button size="xs" onClick={() => setDeciderAsking(true)} disabled={deciderBusy}>
+                  <VisibleText text={COPY.deciderEnable(deciderName)} />
+                </Button>
+              ) : decider.hint === 'needs-direct' ? (
+                <p>{COPY.deciderNeedsDirect}</p>
+              ) : decider.hint === 'local' ? (
+                <p>{COPY.deciderLocal}</p>
+              ) : null}
+              <InlineConfirm active={deciderWrites.saving} rank={2} reveal />
+              <WriteNotice
+                state={deciderWrites.state}
+                onAbandon={() => {
+                  deciderWrites.clear()
+                  reload()
+                }}
+                onReload={reload}
+                onRetry={() => {
+                  void deciderWrites.retry()
                 }}
               />
             </details>
