@@ -510,6 +510,8 @@ describe('route guards', () => {
       ['POST', 'native/verification', { signature: 'x' }, { phone: [404, 'not-found'] }],
       ['POST', 'native/verification/recover', {}, { browser: [404, 'not-found'] }],
       ['POST', 'native/verification/resume', {}, { browser: [404, 'not-found'] }],
+      ['POST', 'native/verification/renew/challenge', { appOpenId: 'route-guard-open-0001' }, { browser: [404, 'not-found'] }],
+      ['POST', 'native/verification/renew', { signature: 'x' }, { phone: [404, 'not-found'] }],
     ]
     const results: Record<string, Outcome> = {}
     const expected: Record<string, Outcome> = {}

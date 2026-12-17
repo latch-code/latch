@@ -164,6 +164,9 @@ export class NativeWorkspace {
   private windowClient?: NativeHttpClient
   private proofReceipt?: string
   private verifying?: Promise<'verified' | 'unknown'>
+  private renewing?: Promise<'renewed' | 'early' | 'expired' | 'unknown'>
+  /** A renewal whose answer was lost: the Host may hold a later deadline for the same token than this receipt. */
+  private renewalUnknown?: WindowReceipt
   private stopped = false
   private reconnecting?: NativeReconnect
   private revocation?: NativeRevocation
@@ -315,8 +318,17 @@ export class NativeWorkspace {
         })
         if (response.status === 200) {
           const value = object(response.body)
-          if (value.verifiedUntil !== new Date(savedWindow.verifiedUntil).toISOString()) throw new Error('Native window deadline changed')
-          restored = savedWindow
+          const until = typeof value.verifiedUntil === 'string' ? Date.parse(value.verifiedUntil) : Number.NaN
+          if (until === savedWindow.verifiedUntil) restored = savedWindow
+          // Only a renewal this opening signed and never heard back from may have moved the deadline, and only later.
+          else if (
+            this.renewalUnknown === savedWindow
+            && value.verifiedUntil === new Date(until).toISOString()
+            && until > savedWindow.verifiedUntil
+            && until <= Date.now() + 11 * 60_000
+          )
+            restored = { ...savedWindow, verifiedUntil: until }
+          else throw new Error('Native window deadline changed')
         } else if (response.status !== 403) throw new Error('Native window resume failed')
       } else if (proof) restored = await this.recover(client, proof)
       return { checkpoint: this.parseCheckpoint(await client.request('GET', '/link/api/snapshot')), restored }
@@ -329,6 +341,7 @@ export class NativeWorkspace {
     if (this.window === savedWindow && this.proofReceipt === proof) {
       this.window = installed.snapshot.restored
       this.windowClient = this.window ? installed.connection : undefined
+      this.renewalUnknown = undefined
     }
     return 'connected'
   }
@@ -451,6 +464,65 @@ export class NativeWorkspace {
       })
       .catch(() => {})
     return pending
+  }
+  /**
+   * Extends the held window in place near its end: the Host keeps its token, its generation and every connection that
+   * resumed it, so nothing is withdrawn or reopened. `early` leaves the window as it is, `expired` takes a fresh `verify`,
+   * and `unknown` keeps the old deadline until the next path's resume reads the Host's.
+   */
+  renew(signStatement: (statement: string) => Promise<Uint8Array>): Promise<'renewed' | 'early' | 'expired' | 'unknown'> {
+    if (this.renewing) return this.renewing
+    const pending = this.renewOnce(signStatement)
+    this.renewing = pending
+    void pending
+      .finally(() => {
+        if (this.renewing === pending) this.renewing = undefined
+      })
+      .catch(() => {})
+    return pending
+  }
+  private async renewOnce(signStatement: (statement: string) => Promise<Uint8Array>): Promise<'renewed' | 'early' | 'expired' | 'unknown'> {
+    const client = this.client(),
+      window = this.window
+    if (!window || this.windowClient !== client || window.verifiedUntil <= Date.now() || this.verifying) return 'expired'
+    const response = await client.request('POST', '/link/api/native/verification/renew/challenge', { appOpenId: this.appOpenId })
+    if (response.status === 409) return 'early'
+    if (response.status === 403) return 'expired'
+    if (response.status !== 200) throw new Error('Native renewal challenge unavailable')
+    const challenge = parse(
+      z.strictObject({
+        nonce: z.string().regex(/^[A-Za-z0-9_-]{16,80}$/u),
+        expiresAt: z.int().nonnegative(),
+        appOpenId: z.literal(this.appOpenId),
+      }),
+      response.body,
+    )
+    if (challenge.expiresAt < Date.now() || challenge.expiresAt > Date.now() + 65_000)
+      throw new Error('Native verification challenge outside its time window')
+    const signature = await signStatement(
+      nativeVerificationText(this.hostId, this.deviceId, challenge.nonce, challenge.expiresAt, this.appOpenId),
+    )
+    if (this.stopped) throw new Error('Native workspace closed')
+    // A verification or a path change during the signature owns the window now.
+    if (this.window !== window || this.windowClient !== client) return 'expired'
+    let answer: HttpResponse
+    try {
+      answer = await client.request('POST', '/link/api/native/verification/renew', {
+        signature: Buffer.from(signature).toString('base64url'),
+      })
+    } catch {
+      if (this.window === window) this.renewalUnknown = window
+      return 'unknown'
+    }
+    if (this.stopped) throw new Error('Native workspace closed')
+    if (answer.status !== 200) return 'expired'
+    const value = parse(z.strictObject({ verifiedUntil: z.iso.datetime() }), answer.body),
+      verifiedUntil = Date.parse(value.verifiedUntil)
+    if (!Number.isFinite(verifiedUntil) || verifiedUntil < window.verifiedUntil || verifiedUntil > Date.now() + 11 * 60_000)
+      throw new Error('Invalid native Host response')
+    if (this.window !== window || this.windowClient !== client) return 'expired'
+    this.window = { ...window, verifiedUntil }
+    return 'renewed'
   }
   private async verifyOnce(signStatement: (statement: string) => Promise<Uint8Array>): Promise<'verified' | 'unknown'> {
     const client = this.client()
