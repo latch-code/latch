@@ -2796,6 +2796,64 @@ describe('native Host entry with existing authorization', () => {
     expect((await workspace.request('GET', '/link/api/tasks/missing')).status).toBe(404)
     expect(signStatement).toHaveBeenCalledTimes(3)
   })
+  it('keeps the extended window across concurrent renewal and path migration, and clears a Host-rejected window before re-verifying', async () => {
+    let now = Date.now()
+    const host = await startTestHost({ native: { host: '127.0.0.1', port: 0 }, now: () => now })
+    cleanup.push(() => host.close())
+    const registered = await pair(host)
+    const workspace = new NativeWorkspace({ ...registered.clientOptions, hostId: host.host.hostId, deviceId: registered.deviceId })
+    cleanup.push(() => workspace.close())
+    const paths = [{ id: 'current-lan', kind: 'direct' as const, address: '127.0.0.1', port: host.host.nativePort! }]
+    expect(await workspace.migrate(paths)).toBe('connected')
+    const signStatement = vi.fn(async (statement: string) =>
+      sign('sha256', Buffer.from(statement), { key: registered.verification.privateKey, dsaEncoding: 'ieee-p1363' }),
+    )
+    vi.spyOn(Date, 'now').mockImplementation(() => now)
+    expect(await workspace.verify(signStatement)).toBe('verified')
+    now += 9 * 60_000
+    // Pause migrate() right after /verification/resume returns the old deadline, let renew() complete on the old path,
+    // then let migrate() finish installing the new path. The extended deadline must remain bound to the new path.
+    const request = NativeHttpClient.prototype.request
+    let resumeReached!: () => void
+    const reached = new Promise<void>(resolve => {
+      resumeReached = resolve
+    })
+    let releaseSnapshot!: () => void
+    const gate = new Promise<void>(resolve => {
+      releaseSnapshot = resolve
+    })
+    let heldSnapshot = false
+    const spy = vi.spyOn(NativeHttpClient.prototype, 'request').mockImplementation(async function (this: NativeHttpClient, ...input) {
+      if (input[1] === '/link/api/snapshot' && !heldSnapshot) {
+        heldSnapshot = true
+        resumeReached()
+        await gate
+      }
+      return request.apply(this, input)
+    })
+    workspace.networkChanged()
+    const migrating = workspace.migrate(paths)
+    await reached
+    expect(await workspace.renew(signStatement)).toBe('renewed')
+    const renewedDeadline = now + 10 * 60_000
+    releaseSnapshot()
+    expect(await migrating).toBe('connected')
+    spy.mockRestore()
+    expect(workspace.bodyVerifiedUntil()).toBe(renewedDeadline)
+    expect((await workspace.request('GET', '/link/api/tasks/missing')).status).toBe(404)
+    // Another opening supersedes the window while its original deadline has not passed yet.
+    const raw = connect(host.host.nativePort!, '127.0.0.1')
+    raw.on('error', () => {})
+    const other = await openNativeHttp(raw, { path: 'direct' }, registered.clientOptions)
+    cleanup.push(() => other.close())
+    expect((await other.request('POST', '/link/api/native/verification/challenge', { appOpenId: 'newer-app-opening-01' })).status).toBe(200)
+    // renew() sees the explicit 403 and discards the stale window & proof so verify() actually re-verifies with the Host.
+    expect(await workspace.renew(signStatement)).toBe('expired')
+    expect(workspace.bodyVerifiedUntil()).toBe(0)
+    expect(await workspace.verify(signStatement)).toBe('verified')
+    expect(signStatement).toHaveBeenCalledTimes(3)
+    expect((await workspace.request('GET', '/link/api/tasks/missing')).status).toBe(404)
+  })
   it('keeps a write outcome unknown across path replacement and never resends it automatically', async () => {
     const host = await startTestHost({ native: { host: '127.0.0.1', port: 0 } })
     cleanup.push(() => host.close())
@@ -3034,6 +3092,46 @@ describe('native Host entry with existing authorization', () => {
       .request('POST', '/link/api/native/verification/renew', { signature: signed(pending) })
       .catch(() => undefined)
     expect(answer?.status ?? 401).not.toBe(200)
+  })
+  it('allows only one renewal and one audit entry when sibling connections hold concurrent renewal challenges', async () => {
+    let now = Date.now()
+    const host = await startTestHost({ native: { host: '127.0.0.1', port: 0 }, now: () => now })
+    cleanup.push(() => host.close())
+    const registered = await pair(host)
+    const { client, deviceId, verification } = registered
+    const receipt = await verifyDevice(host, client, deviceId, verification.privateKey)
+    const raw = connect(host.host.nativePort!, '127.0.0.1')
+    raw.on('error', () => {})
+    const second = await openNativeHttp(raw, { path: 'direct' }, registered.clientOptions)
+    cleanup.push(() => second.close())
+    expect(
+      (
+        await second.request('POST', '/link/api/native/verification/resume', {
+          appOpenId: receipt.appOpenId,
+          windowToken: receipt.windowToken,
+        })
+      ).status,
+    ).toBe(200)
+    const signChallenge = (value: { nonce: string; expiresAt: number }) =>
+      sign('sha256', Buffer.from(nativeVerificationText(host.host.hostId, deviceId, value.nonce, value.expiresAt, receipt.appOpenId)), {
+        key: verification.privateKey,
+        dsaEncoding: 'ieee-p1363',
+      }).toString('base64url')
+    const before = host.host.security.audit.head().seq
+    now += 6 * 60_000
+    const [firstChallenge, secondChallenge] = await Promise.all([
+      client.request('POST', '/link/api/native/verification/renew/challenge', { appOpenId: receipt.appOpenId }),
+      second.request('POST', '/link/api/native/verification/renew/challenge', { appOpenId: receipt.appOpenId }),
+    ])
+    const firstIssued = body<{ nonce: string; expiresAt: number }>(firstChallenge)
+    const secondIssued = body<{ nonce: string; expiresAt: number }>(secondChallenge)
+    const [firstAnswer, secondAnswer] = await Promise.all([
+      client.request('POST', '/link/api/native/verification/renew', { signature: signChallenge(firstIssued) }),
+      second.request('POST', '/link/api/native/verification/renew', { signature: signChallenge(secondIssued) }),
+    ])
+    expect([firstAnswer.status, secondAnswer.status].toSorted((a, b) => a - b)).toEqual([200, 409])
+    expect(host.host.security.audit.head().seq).toBe(before + 1)
+    expect(host.host.security.audit.lastOf('device.native.verified')?.seq).toBe(before + 1)
   })
   it('guards private work items and checks the window again after reading an exact reply', async () => {
     let now = Date.now()

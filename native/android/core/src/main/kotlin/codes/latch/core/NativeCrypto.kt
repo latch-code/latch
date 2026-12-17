@@ -55,6 +55,9 @@ interface NativeIdentityProvider {
   /** Signs `input` with the verification P-256 key (subject to biometric prompt when enabled), returning 64-byte `(r || s)`. */
   suspend fun signVerification(input: ByteArray): ByteArray
 
+  /** Signs `input` with the verification P-256 key without ever showing a system biometric prompt. */
+  suspend fun signVerificationSilent(input: ByteArray): ByteArray = signVerification(input)
+
   /** Signs `tbsCertificate` DER with the connection P-256 key, returning ASN.1 DER `(r, s)` for X.509 certificates. */
   fun signConnectionDer(tbsDer: ByteArray): ByteArray = P256Crypto.p1363ToDer(signConnection(tbsDer))
 }

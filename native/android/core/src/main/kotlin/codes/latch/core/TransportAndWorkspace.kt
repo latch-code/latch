@@ -1,11 +1,14 @@
 package codes.latch.core
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.coroutineContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -830,10 +833,11 @@ class LatchWorkspaceClient(
   private val diffEtags = LinkedHashMap<String, Pair<String, JsonObject>>()
   private var activeBulkDownload: Triple<String, String, NativeTransport>? = null // handle, etag, companion
   private val activeUploads = java.util.concurrent.atomic.AtomicInteger(0)
+  @Volatile private var renewalInFlight = false
   private var pendingCoverDeadlineNs: Long = 0L
 
   val isQuiet: Boolean
-    get() = transport.isIdle && activeBulkDownload == null && activeUploads.get() == 0
+    get() = transport.isIdle && activeBulkDownload == null && activeUploads.get() == 0 && !renewalInFlight
 
   /**
    * Seamlessly upgrades an active Relay connection back to a qualified Direct LAN `NativeTransport` while idle
@@ -870,7 +874,13 @@ class LatchWorkspaceClient(
         )
         if (resumeRes.status !in 200..299) return@withContext false
         resumeRes.json?.jsonObject?.get("verifiedUntil")?.strOrNull()?.let { untilIso ->
-          currentLease = lease.copy(expiresAtMs = parseIsoToMs(untilIso))
+          val resumedUntilMs = parseIsoToMs(untilIso)
+          synchronized(this@LatchWorkspaceClient) {
+            val held = currentLease
+            if (held != null && held.windowToken == lease.windowToken) {
+              currentLease = held.copy(expiresAtMs = maxOf(held.expiresAtMs, resumedUntilMs))
+            }
+          }
         }
       }
       // 3. Re-verify quietness synchronously right before atomic swap.
@@ -1005,42 +1015,73 @@ class LatchWorkspaceClient(
   }
 
   /**
-   * Extends the held content window in place near its end (`renew/challenge` -> `signVerification` -> `renew`).
+   * Extends the held content window in place near its end (`renew/challenge` -> `signVerificationSilent` -> `renew`).
    * The Host keeps the window token, so this connection, its streams and every companion that resumed it stay up.
    * Returns `null` when the Host says the window is not yet within five minutes of its end.
+   * `canSign` is checked immediately before touching the verification key (after the challenge round-trip) so entering
+   * background, showing the privacy curtain or enabling biometric lock never signs.
    */
-  suspend fun renewVerificationWindow(lease: VerificationLease): VerificationLease? {
-    val chRes = transport.requestJson(
-      "POST",
-      "/link/api/native/verification/renew/challenge",
-      buildJsonObject { put("appOpenId", lease.appOpenId) },
-    )
-    if (chRes.status == 409 && NativeEnrollmentClient.extractErrorCode(chRes.json) == "native-renewal-early") return null
-    requireOk(chRes)
-    val chObj = chRes.json!!.jsonObject
-    val nonce = chObj["nonce"]?.strOrNull() ?: throw NativeException(NativeFailureCode.INVALID_RECORD)
-    val expiresAt = chObj["expiresAt"]?.safeNonNegLong() ?: throw NativeException(NativeFailureCode.INVALID_RECORD)
-    val statement = NativeWireCrypto.nativeVerificationText(
-      hostId = profile.hostId,
-      deviceId = profile.deviceId,
-      nonce = nonce,
-      expiresAt = expiresAt,
-      appOpenId = lease.appOpenId,
-    )
-    val sig64 = identity.signVerification(statement.encodeToByteArray())
-    val res = transport.requestJson(
-      "POST",
-      "/link/api/native/verification/renew",
-      buildJsonObject { put("signature", LinkBytes.base64url(sig64)) },
-    )
-    requireOk(res)
-    val untilIso = res.json!!.jsonObject["verifiedUntil"]?.strOrNull() ?: throw NativeException(NativeFailureCode.INVALID_RECORD)
-    val until = parseIsoToMs(untilIso)
-    if (until < lease.expiresAtMs) throw NativeException(NativeFailureCode.INVALID_RECORD)
-    val updated = lease.copy(expiresAtMs = until)
-    // A newer verification or a closed window owns the lease now; the Host's deadline for this token is still reported.
-    if (currentLease?.windowToken == lease.windowToken) currentLease = updated
-    return updated
+  suspend fun renewVerificationWindow(
+    lease: VerificationLease,
+    canSign: () -> Boolean = { true },
+  ): VerificationLease? {
+    val activeTransport = transport
+    renewalInFlight = true
+    try {
+      val chRes = activeTransport.requestJson(
+        "POST",
+        "/link/api/native/verification/renew/challenge",
+        buildJsonObject { put("appOpenId", lease.appOpenId) },
+      )
+      if (chRes.status == 409 && NativeEnrollmentClient.extractErrorCode(chRes.json) == "native-renewal-early") return null
+      if (chRes.status == 403 || chRes.status == 401) {
+        synchronized(this) { if (currentLease?.windowToken == lease.windowToken) currentLease = null }
+      }
+      requireOk(chRes)
+      val chObj = chRes.json!!.jsonObject
+      val nonce = chObj["nonce"]?.strOrNull() ?: throw NativeException(NativeFailureCode.INVALID_RECORD)
+      val expiresAt = chObj["expiresAt"]?.safeNonNegLong() ?: throw NativeException(NativeFailureCode.INVALID_RECORD)
+      val statement = NativeWireCrypto.nativeVerificationText(
+        hostId = profile.hostId,
+        deviceId = profile.deviceId,
+        nonce = nonce,
+        expiresAt = expiresAt,
+        appOpenId = lease.appOpenId,
+      )
+      coroutineContext.ensureActive()
+      if (!canSign() || transport !== activeTransport || currentLease?.windowToken != lease.windowToken) {
+        throw CancellationException("Window renewal cancelled before signing")
+      }
+      val sig64 = identity.signVerificationSilent(statement.encodeToByteArray())
+      coroutineContext.ensureActive()
+      if (!canSign() || transport !== activeTransport || currentLease?.windowToken != lease.windowToken) {
+        throw CancellationException("Window renewal cancelled after signing")
+      }
+      val res = activeTransport.requestJson(
+        "POST",
+        "/link/api/native/verification/renew",
+        buildJsonObject { put("signature", LinkBytes.base64url(sig64)) },
+      )
+      if (res.status == 409 && NativeEnrollmentClient.extractErrorCode(res.json) == "native-renewal-early") return null
+      if (res.status == 403 || res.status == 401 || res.status == 409) {
+        synchronized(this) { if (currentLease?.windowToken == lease.windowToken) currentLease = null }
+      }
+      requireOk(res)
+      val untilIso = res.json!!.jsonObject["verifiedUntil"]?.strOrNull() ?: throw NativeException(NativeFailureCode.INVALID_RECORD)
+      val until = parseIsoToMs(untilIso)
+      if (until < lease.expiresAtMs) throw NativeException(NativeFailureCode.INVALID_RECORD)
+      val updated = lease.copy(expiresAtMs = maxOf(lease.expiresAtMs, until))
+      // A newer verification or a closed window owns the lease now; the Host's deadline for this token is still reported.
+      synchronized(this) {
+        val held = currentLease
+        if (held != null && held.windowToken == lease.windowToken) {
+          currentLease = held.copy(expiresAtMs = maxOf(held.expiresAtMs, updated.expiresAtMs))
+        }
+      }
+      return updated
+    } finally {
+      renewalInFlight = false
+    }
   }
 
   /** Recovers a content window if `/verification` timed out after signing. */
