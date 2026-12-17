@@ -639,7 +639,7 @@ it('keeps a verified sender as a hash and a name, and gives one of them a say on
   await store.setPolicy({ ...mutation(first), baseRevision: 0, mode: 'direct' }, noop, async () => {})
   expect(store.deciderPlan(grant).direct).toBe(true)
   const audited: string[][] = []
-  const granted = await store.setDecider(grant, noop, async (scope, sender) => void audited.push([scope, sender]), 'epoch')
+  const granted = await store.setDecider(grant, noop, async (scope, sender) => void audited.push([scope, sender]), randomUUID())
   expect(granted.decider).toEqual({ name: '周敏', granted: true, revision: 1 })
   expect(audited).toEqual([[expect.stringMatching(/^[0-9a-f]{64}$/u), hash]])
   expect(store.hasDeciders()).toBe(true)
@@ -718,14 +718,16 @@ it('shows no permission control for an event without a verified sender, a conver
   const sender = { key: 'c'.repeat(64) }
   const capable = await PluginReplies.open({ dataDir, grantCurrent: () => true, decisionsOffered: () => true })
   stores.push(capable)
-  const unsigned = await attached(capable, binding({ source: { ...source, conversation } }))
-  const nowhere = await attached(capable, binding({ source: { ...source, sender } }))
-  const signed = await attached(capable, binding({ source: { ...source, conversation, sender } }))
+  // A conversation has a setting of its own only under a settings revision, as every event of an installed plugin carries.
+  const settingsRevision = '1'.repeat(64)
+  const unsigned = await attached(capable, binding({ settingsRevision, source: { ...source, conversation } }))
+  const nowhere = await attached(capable, binding({ settingsRevision, source: { ...source, sender } }))
+  const signed = await attached(capable, binding({ settingsRevision, source: { ...source, conversation, sender } }))
   expect([unsigned.decider, nowhere.decider, signed.decider]).toEqual([undefined, undefined, { granted: false, revision: 0 }])
   const request = { sessionId: session, requestId: randomUUID(), baseRevision: 0, deviceId: 'owner', mode: 'on' as const }
   expect(() => capable.deciderPlan({ ...request, id: unsigned.id })).toThrow()
   expect(() => capable.deciderPlan({ ...request, id: nowhere.id })).toThrow()
   // A Host run without the capability reads the same journal as before.
   const { store } = await open()
-  expect((await attached(store, binding({ source: { ...source, conversation, sender } }))).decider).toBeUndefined()
+  expect((await attached(store, binding({ settingsRevision, source: { ...source, conversation, sender } }))).decider).toBeUndefined()
 })
