@@ -173,13 +173,16 @@ export function agentsHomeData({ snapshot, stopping }: Pick<ShellState, 'snapsho
   return { attention, delegated, running, results, upcoming, recent }
 }
 
+/** The empty state offers the first few roles as pills; the creation page's gallery has every template. */
+const ONBOARD_PILLS = 5
+
 /** A Host with no Agents: clear onboarding with quick-start role templates and explicit creation. */
 export function NoAgents({ shell }: { shell: Pick<ShellState, 'access' | 'connection' | 'openMyAgent' | 'snapshot'> }) {
   const canCreate = shell.access.scopes.has('run')
   const unreachable = unreachableWords(shell.connection, shell.snapshot.hostName)
   const offline = unreachable !== undefined
   const title = useId()
-  const templates = agentTemplates()
+  const templates = agentTemplates().slice(0, ONBOARD_PILLS)
   return (
     <section className="agents-first-task agents-no-agents" aria-labelledby={title} data-empty="agents">
       <AgentAvatar avatar="unknown" size={40} />
