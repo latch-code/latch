@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { GitFork } from 'lucide-react'
 import {
   modelIdKey,
@@ -351,26 +351,16 @@ export function DraftHarnessControl({
   computer?: string | undefined
 }) {
   const [adding, setAdding] = useState(false)
-  const entries = engineEntries(catalog, choice.workspaceId)
+  const entries = useMemo(() => engineEntries(catalog, choice.workspaceId), [catalog, choice.workspaceId])
   const chosen = entries.find(entry => entry.harness.id === choice.harnessId)
   const harness = chosen?.harness
   // Accounts of one preset are one row here; the trigger keeps the chosen account's own name.
-  const menu = harnessMenuEntries(entries, choice.harnessId)
+  const menu = useMemo(() => harnessMenuEntries(entries, choice.harnessId), [entries, choice.harnessId])
   const shownLabel = chosen && menu.find(entry => entry.harness.id === chosen.harness.id)?.label !== chosen.label ? chosen.label : undefined
-  const canAdd = !access.legacy && access.admin && presetsToAdd(catalog).length > 0
-  const noService = harness?.capabilities.models.owner === 'latch' && !choice.model
-  // A pin names a saved Harness; one still on offer is saved by its first session.
-  const canPin =
-    !access.legacy && access.local && access.admin && catalog.features?.pinnedDefaults === true && !noService && !harness?.offer
-  const boundary = harness && isolationTip(harness)
-  return (
-    <ValuePicker
-      label="Harness"
-      frosted={!adding}
-      placeholder={COPY.chooseHarness}
-      value={harness?.id}
-      {...(shownLabel ? { valueText: shownLabel } : {})}
-      options={menu.map(entry => ({
+  const canAdd = useMemo(() => !access.legacy && access.admin && presetsToAdd(catalog).length > 0, [access.legacy, access.admin, catalog])
+  const options = useMemo(
+    () =>
+      menu.map(entry => ({
         value: entry.harness.id,
         label: entry.label,
         // Where its program is belongs to the hover, not to a line under every name.
@@ -378,7 +368,24 @@ export function DraftHarnessControl({
         ...(access.admin && entry.harness.bound?.path ? { hint: escapeHiddenCharacters(entry.harness.bound.path) } : {}),
         media: <HarnessTile harness={entry.harness} size={20} />,
         ...(entry.disabledReason ? { disabledReason: entry.disabledReason } : {}),
-      }))}
+      })),
+    [menu, access.admin, computer],
+  )
+  const noService = harness?.capabilities.models.owner === 'latch' && !choice.model
+  // A pin names a saved Harness; one still on offer is saved by its first session.
+  const canPin =
+    !access.legacy && access.local && access.admin && catalog.features?.pinnedDefaults === true && !noService && !harness?.offer
+  const hasFooter = Boolean((canPin && harness) || canAdd || onManage)
+  const boundary = harness && isolationTip(harness)
+  return (
+    <ValuePicker
+      label="Harness"
+      frosted={!adding}
+      lazy
+      placeholder={COPY.chooseHarness}
+      value={harness?.id}
+      {...(shownLabel ? { valueText: shownLabel } : {})}
+      options={options}
       header={{ title: 'Harness' }}
       width={adding ? 'md' : 'sm'}
       leading={harness ? <HarnessTile harness={harness} size={16} /> : HarnessGlyph}
@@ -396,24 +403,26 @@ export function DraftHarnessControl({
         if (readsOnSelect(chosen, access)) readOnSelect(chosen, onRead)
       }}
       footer={
-        <div className="model-footer">
-          {canPin && harness && <PinChoiceRow catalog={catalog} harness={harness} model={choice.model} onChanged={onDefaultsChanged} />}
-          {canAdd && (
-            <MenuFooterLink
-              icon={PlusGlyph}
-              chevron={false}
-              onClick={() => {
-                setAdding(true)
-              }}>
-              {COPY.addHarnessMenu}
-            </MenuFooterLink>
-          )}
-          {onManage && (
-            <MenuFooterLink icon={HarnessGlyph} chevron={false} closes onClick={onManage}>
-              {COPY.manageHarnesses}
-            </MenuFooterLink>
-          )}
-        </div>
+        hasFooter ? (
+          <div className="model-footer">
+            {canPin && harness && <PinChoiceRow catalog={catalog} harness={harness} model={choice.model} onChanged={onDefaultsChanged} />}
+            {canAdd && (
+              <MenuFooterLink
+                icon={PlusGlyph}
+                chevron={false}
+                onClick={() => {
+                  setAdding(true)
+                }}>
+                {COPY.addHarnessMenu}
+              </MenuFooterLink>
+            )}
+            {onManage && (
+              <MenuFooterLink icon={HarnessGlyph} chevron={false} closes onClick={onManage}>
+                {COPY.manageHarnesses}
+              </MenuFooterLink>
+            )}
+          </div>
+        ) : undefined
       }
       panel={
         adding ? (

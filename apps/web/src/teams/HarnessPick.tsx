@@ -1,3 +1,4 @@
+import { useMemo } from 'react'
 import type { HarnessInfo, ModelRef } from '@latch-code/protocol'
 import { ValuePicker } from '@latch-code/ui'
 import { HarnessTile, MarkTile } from '../components/BrandTile.tsx'
@@ -26,15 +27,20 @@ export function HarnessPick({
   onChange: (harnessId: string) => void
 }) {
   const current = listed.find(harness => harness.id === value)
-  const options = (current && !ready.includes(current) ? [...ready, current] : ready).map(harness => ({
-    value: harness.id,
-    label: escapeHiddenCharacters(harnessName(harness)),
-    media: <HarnessTile harness={harness} size={20} />,
-  }))
+  const options = useMemo(
+    () =>
+      (current && !ready.includes(current) ? [...ready, current] : ready).map(harness => ({
+        value: harness.id,
+        label: escapeHiddenCharacters(harnessName(harness)),
+        media: <HarnessTile harness={harness} size={20} />,
+      })),
+    [current, ready],
+  )
   return (
     <span className="team-harness">
       <ValuePicker
         label={TEAM_COPY.harness}
+        lazy
         value={current ? value : undefined}
         placeholder={value || TEAM_COPY.noHarness}
         options={options}
