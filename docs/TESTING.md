@@ -543,7 +543,7 @@ testkit 另导出：`FAKE_ACP_AGENT`、`FAKE_CODEX_APP_SERVER`、`FAKE_PI_AGENT`
 | `fake-codex-app-server.mjs`（`FAKE_CODEX_APP_SERVER`） | Codex 的 app-server |
 | `fake-pi-agent.mjs`（`FAKE_PI_AGENT`） | pi 的 RPC |
 | `fake-mcp-stdio.mjs`（`FAKE_MCP_STDIO`） | stdio 的 MCP 服务器，见 [MCP.md](MCP.md#测试替身) |
-| `fake-gh.mjs`（`installFakeGh`） | `gh` |
+| `fake-gh.mjs`（`installFakeGh`） | `gh`，含事件叫醒读的三个只读列表（`reviewRequested`、带标签的 `issues`、`headChecks`；`apiFails` 让它们失败）。它不运行 jq，直接给出 Host 的 `--jq` 模板应得的结构 |
 
 `fake-acp-agent.mjs` 的规则：
 

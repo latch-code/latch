@@ -497,7 +497,7 @@ R2 的情形与原因（`riskReason`）：
 | `unparsable-arguments` | 调用的参数无法解析 |
 | `sensitive-field` | 浏览器工具往密码、一次性验证码、卡号或隐藏字段输入，或往从没读到过的元素输入 |
 | `web-fetch` | Host 的 `web_fetch` 不在人亲手发起的一轮里（无人值守、交回的结果或 PR 消息那一轮、别的 Agent 代问）；人自己这一轮读公开网页为 R0 |
-| `github-read` | Host 的 `github_read` 读不在 Agent 仓库列表里的仓库，或本轮已有外部内容；人这一轮亲手写的 issue 或 PR 链接为 R0 |
+| `github-read` | Host 的 `github_read` 读不在 Agent 仓库列表里的仓库，或本轮已有外部内容；人这一轮亲手写的 issue 或 PR 链接为 R0，GitHub 事件叫醒的话题里 Host 点名的那一项在仓库仍在列表里时也为 R0 |
 
 - 第三方工具的 `requiresApproval: false` 被忽略。它只在没有分级器的场合（直接用 `createRuntime` 的测试）决定是否询问。
 - 第三方插件工具的审批默认一律落回 R2（`每次确认`）。Host 在向界面下发审批卡时，为已注册的第三方插件工具附带归属信息 `Approval.plugin`（`{ id, name }`，丢弃 Driver 自报的值，内置与受管插件不附带）。人可以在 **设置 › 插件 › `<插件>` › 工具权限**（`GET`/`PUT /link/api/plugins/:id/tool-trust`）或直接在 Mac 审批卡上为单个第三方插件工具显式放宽到 `session`（按会话，R1）或 `auto`（不再询问，R0）：放宽只允许在本机经 `PresenceService` 确认并写入 `policy.json` 的 `pluginToolTrust`（先审计 `policy.changed`），收紧与重置无需确认且任意 `admin` 设备可执行；内置插件、受管插件、Host 工具与远程 MCP 工具始终忽略 `pluginToolTrust`。放宽后的第三方工具返回 `external: true`，仍会记录工具预览并标记会话已读外部内容（`outsideRead`）。卸载插件包时自动清除该插件已保存的 `pluginToolTrust` 条目。
