@@ -143,6 +143,35 @@ describe('aggregate Linux interface accounting', () => {
     await symlink(join(f.dataDir, 'target'), path)
     await expect(f.open()).rejects.toThrow()
   })
+  it('coalesces periodic disk writes while keeping 1 s in-memory accounting fresh and flushing on close', async () => {
+    const f = await fixture(),
+      meter = await f.open()
+    await meter.setUsed(0)
+    const path = join(f.dataDir, 'quota.json')
+    const beforeDisk = JSON.parse(await readFile(path, 'utf8')) as { monthlyUsed: number; at: number }
+    // Idle 1 s samples keep health true without rewriting quota.json.
+    f.time(Date.UTC(2026, 9, 1, 0, 0, 1))
+    await meter.sample({ coalescePersist: true })
+    expect(meter.snapshot()).toMatchObject({ healthy: true, monthlyUsed: 0 })
+    expect((JSON.parse(await readFile(path, 'utf8')) as { at: number }).at).toBe(beforeDisk.at)
+    // Small traffic below 1 MiB and 10 s updates in-memory accounting immediately without writing every second.
+    f.add(500, 500)
+    f.time(Date.UTC(2026, 9, 1, 0, 0, 2))
+    await meter.sample({ coalescePersist: true })
+    expect(meter.snapshot().monthlyUsed).toBe(1000)
+    expect((JSON.parse(await readFile(path, 'utf8')) as { monthlyUsed: number }).monthlyUsed).toBe(0)
+    // Reaching the 10 s flush interval persists the accumulated usage.
+    f.time(Date.UTC(2026, 9, 1, 0, 0, 12))
+    await meter.sample({ coalescePersist: true })
+    expect((JSON.parse(await readFile(path, 'utf8')) as { monthlyUsed: number }).monthlyUsed).toBe(1000)
+    // Additional traffic flushes durably on close().
+    f.add(200, 300)
+    f.time(Date.UTC(2026, 9, 1, 0, 0, 13))
+    await meter.sample({ coalescePersist: true })
+    expect((JSON.parse(await readFile(path, 'utf8')) as { monthlyUsed: number }).monthlyUsed).toBe(1000)
+    await meter.close()
+    expect((JSON.parse(await readFile(path, 'utf8')) as { monthlyUsed: number }).monthlyUsed).toBe(1500)
+  })
 })
 describe('provider calendar boundaries', () => {
   it('respects DST, half-hour offsets and reset days beyond a short month', () => {

@@ -1,25 +1,56 @@
-import { concat, Reader, uint } from './bytes.ts'
-
 export type WebSocketFrame = { opcode: 2 | 8 | 9 | 10; payload: Uint8Array }
+
+const EMPTY = new Uint8Array(0)
 
 export function encodeFrame(frame: WebSocketFrame, mask?: Uint8Array): Uint8Array {
   const length = frame.payload.length
   if (length > 65_536 || (frame.opcode !== 2 && length > 125) || (mask && mask.length !== 4))
     throw new RangeError('Invalid WebSocket frame')
-  const header = concat(
-    uint(0x80 | frame.opcode, 1),
-    uint((mask ? 0x80 : 0) | (length < 126 ? length : length < 65_536 ? 126 : 127), 1),
-    length < 126 ? new Uint8Array() : uint(length, length < 65_536 ? 2 : 8),
-    mask ?? new Uint8Array(),
-  )
-  const payload = frame.payload.slice()
-  if (mask) for (let index = 0; index < length; index++) payload[index] = payload[index]! ^ mask[index % 4]!
-  return concat(header, payload)
+  const extra = length < 126 ? 0 : length < 65_536 ? 2 : 8
+  const maskLen = mask ? 4 : 0
+  const headerLen = 2 + extra + maskLen
+  const out = new Uint8Array(headerLen + length)
+  out[0] = 0x80 | frame.opcode
+  out[1] = (mask ? 0x80 : 0) | (length < 126 ? length : length < 65_536 ? 126 : 127)
+  if (extra === 2) {
+    out[2] = (length >>> 8) & 0xff
+    out[3] = length & 0xff
+  } else if (extra === 8) {
+    out[6] = (length >>> 24) & 0xff
+    out[7] = (length >>> 16) & 0xff
+    out[8] = (length >>> 8) & 0xff
+    out[9] = length & 0xff
+  }
+  const src = frame.payload
+  if (mask) {
+    const m0 = mask[0]!,
+      m1 = mask[1]!,
+      m2 = mask[2]!,
+      m3 = mask[3]!
+    const maskOffset = 2 + extra
+    out[maskOffset] = m0
+    out[maskOffset + 1] = m1
+    out[maskOffset + 2] = m2
+    out[maskOffset + 3] = m3
+    let i = 0
+    const end4 = length & ~3
+    for (; i < end4; i += 4) {
+      out[headerLen + i] = src[i]! ^ m0
+      out[headerLen + i + 1] = src[i + 1]! ^ m1
+      out[headerLen + i + 2] = src[i + 2]! ^ m2
+      out[headerLen + i + 3] = src[i + 3]! ^ m3
+    }
+    for (; i < length; i++) out[headerLen + i] = src[i]! ^ mask[i & 3]!
+  } else if (length > 0) {
+    out.set(src, headerLen)
+  }
+  return out
 }
 
 /** A bounded incremental parser: no fragments, extensions or text are accepted. */
 export class WebSocketParser {
-  private pending: Uint8Array = new Uint8Array()
+  private pending: Uint8Array = EMPTY
+  private readOffset = 0
   private readonly masked: boolean
   constructor(masked: boolean) {
     this.masked = masked
@@ -28,32 +59,86 @@ export class WebSocketParser {
     const output: WebSocketFrame[] = []
     let offset = 0
     while (offset < chunk.length) {
-      const room = 65_550 - this.pending.length
+      const held = this.pending.length - this.readOffset
+      const room = 65_550 - held
       if (room <= 0) throw new RangeError('WebSocket receive buffer full')
       const size = Math.min(room, chunk.length - offset)
-      this.pending = concat(this.pending, chunk.slice(offset, offset + size))
+      if (held === 0) {
+        this.pending = offset === 0 && size === chunk.length ? chunk : chunk.subarray(offset, offset + size)
+        this.readOffset = 0
+      } else {
+        const merged = new Uint8Array(held + size)
+        merged.set(this.pending.subarray(this.readOffset), 0)
+        merged.set(chunk.subarray(offset, offset + size), held)
+        this.pending = merged
+        this.readOffset = 0
+      }
       offset += size
+      const buf = this.pending
+      const total = buf.length
+      let pos = this.readOffset
       for (;;) {
-        if (this.pending.length < 2) break
-        const head = this.pending[0]!,
-          second = this.pending[1]!
-        if ((head & 0xf0) !== 0x80 || ![2, 8, 9, 10].includes(head & 0x0f) || Boolean(second & 0x80) !== this.masked)
+        const available = total - pos
+        if (available < 2) break
+        const head = buf[pos]!,
+          second = buf[pos + 1]!,
+          opcode = head & 0x0f
+        if (
+          (head & 0xf0) !== 0x80
+          || (opcode !== 2 && opcode !== 8 && opcode !== 9 && opcode !== 10)
+          || Boolean(second & 0x80) !== this.masked
+        )
           throw new RangeError('Invalid WebSocket header')
         const code = second & 0x7f,
           extra = code === 127 ? 8 : code === 126 ? 2 : 0
-        if (this.pending.length < 2 + extra) break
-        const reader = new Reader(this.pending.slice(2, 2 + extra))
-        const length = extra ? reader.number(extra as 2 | 8) : code
-        if (length > 65_536 || (code === 126 && length < 126) || (code === 127 && length < 65_536) || ((head & 0xf) !== 2 && length > 125))
+        if (available < 2 + extra) break
+        let length: number
+        if (extra === 0) {
+          length = code
+        } else if (extra === 2) {
+          length = (buf[pos + 2]! << 8) | buf[pos + 3]!
+        } else {
+          const hi = buf[pos + 2]! * 16_777_216 + buf[pos + 3]! * 65_536 + buf[pos + 4]! * 256 + buf[pos + 5]!
+          if (hi !== 0) throw new RangeError('Invalid WebSocket length')
+          length = ((buf[pos + 6]! << 24) >>> 0) + (buf[pos + 7]! << 16) + (buf[pos + 8]! << 8) + buf[pos + 9]!
+        }
+        if (length > 65_536 || (code === 126 && length < 126) || (code === 127 && length < 65_536) || (opcode !== 2 && length > 125))
           throw new RangeError('Invalid WebSocket length')
         const header = 2 + extra + (this.masked ? 4 : 0)
-        if (this.pending.length < header + length) break
-        const payload = this.pending.slice(header, header + length)
-        if (this.masked)
-          for (let index = 0; index < length; index++) payload[index] = payload[index]! ^ this.pending[2 + extra + (index % 4)]!
-        if ((head & 0xf) === 8 && length === 1) throw new RangeError('Invalid close frame')
-        output.push({ opcode: (head & 0xf) as 2 | 8 | 9 | 10, payload })
-        this.pending = this.pending.slice(header + length)
+        if (available < header + length) break
+        const payloadStart = pos + header
+        const payload = new Uint8Array(length)
+        if (this.masked) {
+          const maskPos = pos + 2 + extra
+          const m0 = buf[maskPos]!,
+            m1 = buf[maskPos + 1]!,
+            m2 = buf[maskPos + 2]!,
+            m3 = buf[maskPos + 3]!
+          let i = 0
+          const end4 = length & ~3
+          for (; i < end4; i += 4) {
+            payload[i] = buf[payloadStart + i]! ^ m0
+            payload[i + 1] = buf[payloadStart + i + 1]! ^ m1
+            payload[i + 2] = buf[payloadStart + i + 2]! ^ m2
+            payload[i + 3] = buf[payloadStart + i + 3]! ^ m3
+          }
+          for (; i < length; i++) payload[i] = buf[payloadStart + i]! ^ buf[maskPos + (i & 3)]!
+        } else if (length > 0) {
+          payload.set(buf.subarray(payloadStart, payloadStart + length))
+        }
+        if (opcode === 8 && length === 1) throw new RangeError('Invalid close frame')
+        output.push({ opcode: opcode as 2 | 8 | 9 | 10, payload })
+        pos += header + length
+      }
+      if (pos === total) {
+        this.pending = EMPTY
+        this.readOffset = 0
+      } else if (pos > 0 || this.pending.buffer === chunk.buffer) {
+        // Own the unparsed tail when leaving feed so caller buffer reuse never mutates parser state.
+        this.pending = buf.slice(pos)
+        this.readOffset = 0
+      } else {
+        this.readOffset = pos
       }
     }
     return output

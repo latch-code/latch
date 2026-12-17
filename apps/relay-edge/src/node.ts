@@ -2,6 +2,7 @@ import {
   decodeMessage,
   EDGE_RELAY,
   encodeMessage,
+  MAX_DATA,
   MAX_MESSAGE,
   OUTER_PADDING,
   REGISTRATION_WORK,
@@ -83,6 +84,8 @@ const PREAUTH_MESSAGES = 2
 /** PAD messages are the client's three-second outer cover only: about 75 on the 40 ms grid, with slack. */
 const COVER_PADS = 120
 const COVER_MS = OUTER_PADDING.durationMs + 500
+/** Authenticated high-RTT clients anchor cover to their first frame so cellular RTT never trips 4400. */
+const AUTH_COVER_MS = OUTER_PADDING.durationMs + 1500
 /** One application PING per this interval at most; clients send one every `EDGE_RELAY.pingIntervalMs`. */
 const PING_MIN_MS = 15_000
 function limits(text: string | undefined): EdgeLimits {
@@ -190,6 +193,7 @@ interface Socket {
   role: Role
   ws: EdgeWebSocket
   opened: number
+  firstMessageAt?: number
   lastSeen: number
   lastPing: number
   closed: boolean
@@ -399,7 +403,18 @@ export class EdgeNode {
       this.buffers.authenticate(socket.ws)
     }
     if (message.type === 'registration-work') socket.workAsked = true
-    const payload = encodeMessage(message, 2)
+    let payload: Uint8Array
+    if (
+      message.type === 'data'
+      && message.data.byteOffset === 1
+      && message.data.buffer.byteLength === message.data.byteLength + 1
+      && message.data.byteLength <= MAX_DATA
+    ) {
+      const whole = new Uint8Array(message.data.buffer)
+      payload = whole[0] === 0 ? whole : encodeMessage(message, 2)
+    } else {
+      payload = encodeMessage(message, 2)
+    }
     if (socket.outer && !socket.outer.stopped) {
       if (!this.buffers.queue(socket.ws, payload.length)) {
         this.close(socket, 4302)
@@ -417,14 +432,21 @@ export class EdgeNode {
       return
     }
     socket.lastSeen = now
+    socket.firstMessageAt ??= now
     this.traffic.messagesIn++
     this.traffic.bytesIn += frameBytes(data.byteLength, true)
+    const bytes = new Uint8Array(data)
     let message: RelayMessage
-    try {
-      message = decodeMessage(new Uint8Array(data), 2)
-    } catch {
-      this.close(socket, 4400)
-      return
+    if (socket.spliced && bytes.length >= 1 && bytes[0] === 0 && bytes.length <= MAX_DATA + 1) {
+      // Zero-copy fast path for spliced DATA frames: retains the single ArrayBuffer for direct forwarding.
+      message = { type: 'data', data: bytes.subarray(1) }
+    } else {
+      try {
+        message = decodeMessage(bytes, 2)
+      } catch {
+        this.close(socket, 4400)
+        return
+      }
     }
     if (message.type === 'ping') {
       if (now - socket.lastPing < PING_MIN_MS) {
@@ -436,8 +458,9 @@ export class EdgeNode {
       return
     }
     if (message.type === 'pad') {
-      // Only a client's or DATA leg's three-second outer cover sends PAD to the node.
-      if (socket.role === 'host' || now - socket.opened > COVER_MS || ++socket.pads > COVER_PADS) this.close(socket, 4400)
+      // Pre-auth sockets enforce COVER_MS from open; authenticated sockets anchor to their first frame with high-RTT slack.
+      const expired = socket.authenticated ? now - socket.firstMessageAt > AUTH_COVER_MS : now - socket.opened > COVER_MS
+      if (socket.role === 'host' || expired || ++socket.pads > COVER_PADS) this.close(socket, 4400)
       return
     }
     const expectedProof = message.type === 'registration-proof' && socket.workAsked

@@ -45,6 +45,7 @@ import java.security.cert.X509Certificate
 import java.time.Instant
 import java.time.OffsetDateTime
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.GZIPInputStream
@@ -525,6 +526,25 @@ class NativeTransport private constructor(
       }
     }
 
+    private data class CachedClientCert(val generated: P256Certificate.Generated, val expiresAtMs: Long)
+    private val cachedClientCerts = ConcurrentHashMap<String, CachedClientCert>()
+
+    private fun clientCertFor(identity: NativeIdentityProvider): P256Certificate.Generated {
+      val nowMs = System.currentTimeMillis()
+      val key = LinkBytes.hex(identity.connectionSpki)
+      val existing = cachedClientCerts[key]
+      if (existing != null && existing.expiresAtMs - nowMs > 5 * 60_000L) {
+        return existing.generated
+      }
+      // Cache the 1-hour self-signed mTLS cert in memory to skip repeated StrongBox/TEE signing on reconnects.
+      val created = P256Certificate.create(identity, nowMs)
+      if (cachedClientCerts.size >= 8 && !cachedClientCerts.containsKey(key)) {
+        cachedClientCerts.keys.firstOrNull()?.let { cachedClientCerts.remove(it) }
+      }
+      cachedClientCerts[key] = CachedClientCert(created, nowMs + 3_600_000L)
+      return created
+    }
+
     private fun buildInnerSslContext(
       pinnedCertDer: ByteArray,
       identity: NativeIdentityProvider?,
@@ -546,7 +566,7 @@ class NativeTransport private constructor(
       }
 
       val keyManagers: Array<KeyManager>? = if (identity != null) {
-        val freshCert = P256Certificate.create(identity)
+        val freshCert = clientCertFor(identity)
         val km = object : X509ExtendedKeyManager() {
           override fun chooseClientAlias(keyType: Array<out String>?, issuers: Array<out Principal>?, socket: Socket?): String = "device"
           override fun chooseEngineClientAlias(keyType: Array<out String>?, issuers: Array<out Principal>?, engine: SSLEngine?): String = "device"

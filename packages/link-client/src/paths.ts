@@ -181,7 +181,12 @@ export class PathManager<Connection extends LinkConnection> {
     // Reserve one initial worker for relay; a silent third LAN address must not hold it until a timeout.
     const candidates = [...direct.slice(0, 2), ...relay.slice(0, 1), ...direct.slice(2), ...relay.slice(1)]
     let next = 0,
-      lock: Promise<void> = Promise.resolve()
+      remainingDirect = direct.length
+    let releaseRelay!: () => void
+    const relayReady = new Promise<void>(resolve => {
+      releaseRelay = resolve
+    })
+    if (remainingDirect === 0) releaseRelay()
     let settle!: (result: PathResult<Connection, Snapshot>) => void
     const result = new Promise<PathResult<Connection, Snapshot>>(resolve => {
       settle = resolve
@@ -195,7 +200,18 @@ export class PathManager<Connection extends LinkConnection> {
         race.controllers.add(controller)
         let connection: Connection | undefined
         try {
-          if (candidate.kind === 'relay' && direct.length) await delay(this.options.relayDelayMs, controller)
+          if (candidate.kind === 'relay' && remainingDirect > 0) {
+            const wait = new AbortController()
+            const forward = () => wait.abort()
+            controller.signal.addEventListener('abort', forward, { once: true })
+            try {
+              await Promise.race([delay(this.options.relayDelayMs, wait).catch(() => {}), relayReady])
+            } finally {
+              wait.abort()
+              controller.signal.removeEventListener('abort', forward)
+            }
+            if (controller.signal.aborted) throw new Error('Path setup cancelled')
+          }
           if (!this.currentRace(race) || race.installed) return
           const connecting = candidate.connect(controller.signal)
           void connecting.then(
@@ -211,34 +227,25 @@ export class PathManager<Connection extends LinkConnection> {
             continue
           }
           race.held.add(connection)
-          const previous = lock
-          let release!: () => void
-          lock = new Promise(resolve => {
-            release = resolve
-          })
-          await previous
-          try {
-            if (!this.currentRace(race) || race.installed || controller.signal.aborted) continue
-            const snapshot = await bounded(resume(connection, controller.signal), controller, this.options.resumeTimeoutMs)
-            if (!this.currentRace(race) || race.installed || controller.signal.aborted) continue
-            race.installed = true
-            race.held.delete(connection)
-            race.controllers.delete(controller)
-            const old = this.active
-            this.active = { connection, candidateId: candidate.id }
-            this.failures.delete(candidate.id)
-            if (old && old.connection !== connection) this.dispose(old.connection)
-            for (const other of race.controllers) other.abort()
-            for (const other of race.held) this.dispose(other)
-            race.held.clear()
-            const installed: PathResult<Connection, Snapshot> = { kind: 'installed', connection, candidateId: candidate.id, snapshot }
-            this.activeResult = installed
-            settle(installed)
-            return
-          } finally {
-            release()
-          }
+          // Run resume concurrently across connected candidates so one stalled path cannot delay a faster peer.
+          const snapshot = await bounded(resume(connection, controller.signal), controller, this.options.resumeTimeoutMs)
+          if (!this.currentRace(race) || race.installed || controller.signal.aborted) continue
+          race.installed = true
+          race.held.delete(connection)
+          race.controllers.delete(controller)
+          const old = this.active
+          this.active = { connection, candidateId: candidate.id }
+          this.failures.delete(candidate.id)
+          if (old && old.connection !== connection) this.dispose(old.connection)
+          for (const other of race.controllers) other.abort()
+          for (const other of race.held) this.dispose(other)
+          race.held.clear()
+          const installed: PathResult<Connection, Snapshot> = { kind: 'installed', connection, candidateId: candidate.id, snapshot }
+          this.activeResult = installed
+          settle(installed)
+          return
         } catch {
+          if (candidate.kind === 'direct' && --remainingDirect <= 0) releaseRelay()
           if (this.currentRace(race) && !race.installed) {
             if (this.failures.size >= 16) this.failures.delete(this.failures.keys().next().value!)
             this.failures.set(candidate.id, this.options.now() + this.options.retryAfterMs)

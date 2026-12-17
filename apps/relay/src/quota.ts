@@ -87,6 +87,8 @@ export class QuotaMeter {
   private healthy = true
   private sampling?: Promise<void>
   private timer?: ReturnType<typeof setInterval>
+  private persistedAt = 0
+  private unflushedBytes = 0
   private constructor(input: { dataDir: string; config: QuotaConfig; counter?: () => Promise<NetworkCounter>; now?: () => number }) {
     this.config = input.config
     this.path = join(input.dataDir, 'quota.json')
@@ -155,11 +157,15 @@ export class QuotaMeter {
         dailyBudget: Math.floor((config.monthlyBytes * 0.99) / at.daysRemaining),
       }
       await writePrivate(meter.path, `${JSON.stringify(meter.state)}\n`)
+      meter.persistedAt = now
     }
     return meter
   }
-  sample(): Promise<void> {
-    if (this.sampling) return this.sampling
+  sample(options?: { coalescePersist?: boolean }): Promise<void> {
+    if (this.sampling) {
+      if (!options?.coalescePersist) return this.sampling.then(() => this.sample())
+      return this.sampling
+    }
     const work = this.queue
       .then(async () => {
         const raw = await this.counter(),
@@ -192,7 +198,20 @@ export class QuotaMeter {
             : Math.max(0, Math.floor((this.config.monthlyBytes * 0.99 - monthlyUsed + dailyUsed) / at.daysRemaining)),
         }
         schema.parse(next)
-        await writePrivate(this.path, `${JSON.stringify(next)}\n`)
+        const pendingBytes = this.unflushedBytes + bytes
+        const mustPersist =
+          !options?.coalescePersist
+          || !sameDay
+          || !sameCycle
+          || raw.boot !== previous.boot
+          || (pendingBytes > 0 && (pendingBytes >= 1_048_576 || now - this.persistedAt >= 10_000))
+        if (mustPersist) {
+          await writePrivate(this.path, `${JSON.stringify(next)}\n`)
+          this.persistedAt = now
+          this.unflushedBytes = 0
+        } else {
+          this.unflushedBytes = pendingBytes
+        }
         this.state = next
         this.period = at
         this.healthy = true
@@ -269,6 +288,8 @@ export class QuotaMeter {
           dailyBudget: Math.max(0, Math.floor((this.config.monthlyBytes * 0.99 - bytes + this.state.dailyUsed) / at.daysRemaining)),
         }
       await writePrivate(this.path, `${JSON.stringify(next)}\n`)
+      this.persistedAt = next.at
+      this.unflushedBytes = 0
       this.state = next
     })
     this.queue = work.catch(() => {
@@ -281,7 +302,7 @@ export class QuotaMeter {
   }
   start(): void {
     this.timer ??= setInterval(() => {
-      void this.sample().catch(() => {})
+      void this.sample({ coalescePersist: true }).catch(() => {})
     }, 1000)
     this.timer.unref()
   }

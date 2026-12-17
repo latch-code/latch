@@ -319,6 +319,32 @@ describe('edge relay node', () => {
     expect(batch.reduce((sum, payload) => sum + frameBytes(payload.length, false), 0) % 4096).toBe(0)
   })
 
+  it('tolerates high-RTT cover PAD from an authenticated phone while still closing pads past the cap', async () => {
+    const t = setup()
+    const value = await t.credentials()
+    const host = await t.open('host')
+    await t.register(host, value)
+    const client = await t.open('client', '198.51.100.0/24')
+    // Simulate a 600 ms one-way cellular delay before the first client frame reaches the edge node.
+    await t.clock.advance(600)
+    const challenge = await t.hello(client, 'client')
+    client.send({
+      type: 'bound-admit',
+      proof: await makeProof(nodeCrypto, value.device.seed, value.pass, challenge.timeMs, challenge.nonce),
+    })
+    expect(await client.next(t.clock, 1)).toEqual({ type: 'admitted' })
+    // Last cover PAD arrives 3.4 s after the first client frame (4.0 s after ws.accept): must stay open.
+    await t.clock.advance(3300)
+    client.send({ type: 'pad', data: new Uint8Array(16) })
+    await settle()
+    expect(client.closed).toBeUndefined()
+    // Past the 4.5 s authenticated cover cap, a late PAD is still rejected with 4400.
+    await t.clock.advance(1300)
+    client.send({ type: 'pad', data: new Uint8Array(16) })
+    await settle()
+    expect(client.closed).toBe(4400)
+  })
+
   it('arms its alarm only while sockets are connected', async () => {
     const t = setup()
     await t.objects.object('n')

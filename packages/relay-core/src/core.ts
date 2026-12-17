@@ -220,7 +220,16 @@ export class RelayCore {
           return
         }
         if (this.connections.get(id) !== connection || this.connections.get(partner.peer.id) !== partner) return
-        await partner.peer.send(message)
+        const send = partner.peer.send(message)
+        const pending = partner.peer.metrics?.().pendingWriteBytes
+        if (pending === undefined || pending >= 24_576) {
+          await send
+        } else {
+          // Pipeline below the partner's cover/write watermark so multi-frame TLS flights pack into one 40 ms cover tick.
+          void send.catch(() => {
+            if (this.connections.get(id) === connection) this.close(id, 4400)
+          })
+        }
         return
       }
       const edge = this.options.edgeIdentity !== undefined && connection.peer.edge !== false
@@ -631,6 +640,11 @@ export class RelayCore {
       this.close(connection.peer.id, 4302)
       return
     }
+    const control = this.connections.get(route.control)
+    if (!control) {
+      this.close(connection.peer.id, 4101)
+      return
+    }
     this.authenticated(connection)
     connection.phase = 'pending'
     connection.route = key
@@ -639,24 +653,16 @@ export class RelayCore {
     connection.pendingKey = requestKey
     this.holderActivity.set(holderPublic, { active: activity.active + 1, pending: activity.pending + 1 })
     this.pending.set(requestKey, { client: connection.peer.id, route: key, nonce: new Set(), opened: this.options.now() })
-    await connection.peer.send({ type: 'admitted' })
-    if (
-      this.connections.get(connection.peer.id) !== connection
-      || connection.phase !== 'pending'
-      || this.pending.get(requestKey)?.client !== connection.peer.id
-    )
-      return
-    const control = this.connections.get(route.control)
-    if (!control) {
-      this.close(connection.peer.id, 4101)
-      return
-    }
-    await control.peer.send({
-      type: 'open',
-      connection: request,
-      routeId: route.id,
-      ...(connection.peer.profile ? { profile: connection.peer.profile } : {}),
-    })
+    // Send ADMITTED (padded phone leg) and OPEN (unpadded Host control leg) concurrently so Host dials immediately.
+    await Promise.all([
+      connection.peer.send({ type: 'admitted' }),
+      control.peer.send({
+        type: 'open',
+        connection: request,
+        routeId: route.id,
+        ...(connection.peer.profile ? { profile: connection.peer.profile } : {}),
+      }),
+    ])
   }
   private async attach(connection: Connection, message: Extract<RelayMessage, { type: 'attach' }>): Promise<void> {
     const key = hex(message.routeId),
@@ -699,10 +705,13 @@ export class RelayCore {
     client.partner = connection.peer.id
     connection.peer.markSpliced?.()
     client.peer.markSpliced?.()
-    await connection.peer.send({ type: 'attached' })
     const tag = Uint8Array.from(client.tag!.match(/../gu)!, byte => Number.parseInt(byte, 16))
-    await connection.peer.send({ type: 'spliced', connection: message.connection, passTag: tag })
-    await client.peer.send({ type: 'spliced', connection: message.connection, passTag: tag })
+    // Batch ATTACHED + SPLICED into one cover tick on the Host DATA leg and notify the phone in parallel.
+    await Promise.all([
+      connection.peer.send({ type: 'attached' }),
+      connection.peer.send({ type: 'spliced', connection: message.connection, passTag: tag }),
+      client.peer.send({ type: 'spliced', connection: message.connection, passTag: tag }),
+    ])
   }
   disconnect(id: number): void {
     const connection = this.connections.get(id)

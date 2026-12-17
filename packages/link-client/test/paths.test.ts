@@ -178,3 +178,52 @@ it('bounds resume and ignores a callback that resolves after its deadline', asyn
   expect(paths.current()).toBeUndefined()
   expect(connection.closes).toBe(1)
 })
+it('releases relay immediately when all direct candidates fail and lets a faster resume win concurrently', async () => {
+  vi.useFakeTimers()
+  const paths = manager({ relayDelayMs: 250 })
+  const relayConn = new FakeConnection()
+  const dialRelay = vi.fn(async () => relayConn)
+  const fastFail = await paths.migrate(
+    [
+      {
+        id: 'lan-dead',
+        kind: 'direct',
+        async connect() {
+          throw new Error('ECONNREFUSED')
+        },
+      },
+      { id: 'relay-1', kind: 'relay', connect: dialRelay },
+    ],
+    async () => 'relay-ready',
+  )
+  // No timer advance needed: relay started immediately once the direct candidate failed.
+  expect(dialRelay).toHaveBeenCalledOnce()
+  expect(fastFail).toMatchObject({ kind: 'installed', candidateId: 'relay-1', snapshot: 'relay-ready' })
+
+  const slowConn = new FakeConnection()
+  const fastConn = new FakeConnection()
+  const slowResume = deferred<string>()
+  const race = paths.migrate(
+    [
+      {
+        id: 'lan-stalled-resume',
+        kind: 'direct',
+        async connect() {
+          return slowConn
+        },
+      },
+      {
+        id: 'lan-fast-resume',
+        kind: 'direct',
+        async connect() {
+          return fastConn
+        },
+      },
+    ],
+    async conn => (conn === slowConn ? slowResume.promise : 'fast-state'),
+  )
+  const installed = await race
+  expect(installed).toMatchObject({ kind: 'installed', candidateId: 'lan-fast-resume', snapshot: 'fast-state' })
+  expect(slowConn.closes).toBe(1)
+  expect(fastConn.closes).toBe(0)
+})

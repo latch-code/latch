@@ -91,7 +91,7 @@ public actor NativeHTTPConnection {
         cancellation: NativeConnectionCancellation, fastLiveness: Bool, pathProbe: Bool) async throws -> NativeHTTPConnection {
         // Control connections need enough receive window for a windowed task-state (~400 KiB) in one RTT over relay.
         let streamWindow = fileTransferBuffer ? 2_097_152 : 524_288
-        let connectionWindow = fileTransferBuffer ? 2_097_152 : 1_048_576
+        let connectionWindow = fileTransferBuffer ? 4_194_304 : 1_048_576
         let group = NIOTSEventLoopGroup(loopCount: 1)
         let completion = group.next().makePromise(of: Void.self), gate = HostProofGate(state: state, completion: completion)
         do {

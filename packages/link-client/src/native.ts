@@ -84,9 +84,10 @@ export async function acceptNative(
   let secure: Duplex | undefined, helper: NativeTlsConnection | undefined
   try {
     const now = options.now?.() ?? Date.now(),
-      devices = options.devices()
+      devices = options.devices(),
+      handshakeTimeoutMs = binding.path === 'relay' ? 8000 : 3000
     if (devices.length > 1032) throw new RangeError('Native device limit')
-    const opening = await readExact(stream, 32, 3000)
+    const opening = await readExact(stream, 32, handshakeTimeoutMs)
     let device: NativeDevice | undefined
     for (const candidate of devices) if (await verifyKnock(nodeCrypto, candidate.knockKey, binding, now, opening)) device = candidate
     if (!device || !options.isActive(device.id)) throw new Error('Native authentication failed')
@@ -116,6 +117,7 @@ export async function acceptNative(
         : [],
       peerSpki: expectedSpki?.toString('base64url') ?? '',
       protocol: binding.path === 'relay' ? 'latch-pad/1' : 'h2',
+      handshakeTimeoutMs,
     })
     secure = helper.socket
     if (!options.isActive(device.id)) throw new Error('Native authentication failed')
@@ -155,9 +157,10 @@ export async function connectNative(
   try {
     if (!options.pairing && (!options.certificate || !options.key)) throw new Error('Native device identity required')
     const now = Date.now(),
+      handshakeTimeoutMs = binding.path === 'relay' ? 8000 : 3000,
       opening = await knock(nodeCrypto, options.knockKey, binding, now)
     stream.write(opening)
-    const preflight = new Reader(await record(stream)),
+    const preflight = new Reader(await record(stream, handshakeTimeoutMs)),
       certificate = preflight.field(4096),
       mac = preflight.take(32)
     preflight.done()
@@ -174,10 +177,10 @@ export async function connectNative(
       ALPNProtocols: [binding.path === 'relay' ? 'latch-pad/1' : 'h2'],
       secureOptions: constants.SSL_OP_NO_TICKET,
     })
-    await once(secure, 'secureConnect', { signal: AbortSignal.timeout(3000) })
+    await once(secure, 'secureConnect', { signal: AbortSignal.timeout(handshakeTimeoutMs) })
     if (!secure.authorized || secure.alpnProtocol !== (binding.path === 'relay' ? 'latch-pad/1' : 'h2'))
       throw new Error('Native TLS failed')
-    const proof = new Reader(await record(secure)),
+    const proof = new Reader(await record(secure, handshakeTimeoutMs)),
       root = proof.field(256),
       before = proof.number(8),
       after = proof.number(8),

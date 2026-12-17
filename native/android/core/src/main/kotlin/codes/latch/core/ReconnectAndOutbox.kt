@@ -327,6 +327,8 @@ class NativePathDialer {
 
     val relayRelease = CompletableDeferred<Unit>()
     if (eligibleDirect.isEmpty()) relayRelease.complete(Unit)
+    val backupRelayRelease = CompletableDeferred<Unit>()
+    val directRelease = CompletableDeferred<Unit>()
 
     val relayDelayMs = NativeReconnectPolicy.effectiveRelayDelayMs(
       mode = effectiveMode,
@@ -337,13 +339,16 @@ class NativePathDialer {
       lastWinner = winningPaths.winner(gatewayHashHex),
     )
     val directDelayMs = NativeReconnectPolicy.directDelayMs(effectiveMode, eligibleRelays.isNotEmpty())
+    if (directDelayMs == 0L) directRelease.complete(Unit)
 
     val outcomes = Channel<Result<DialWinner>>(Channel.UNLIMITED)
     val won = AtomicBoolean(false)
     val remainingDirect = AtomicInteger(eligibleDirect.size)
-    val totalCandidates = eligibleDirect.size + eligibleRelays.take(2).size
+    val relayCount = eligibleRelays.take(2).size
+    val remainingRelays = AtomicInteger(relayCount)
+    val totalCandidates = eligibleDirect.size + relayCount
     val directSem = Semaphore(2)
-    val jobs = ArrayList<Job>(totalCandidates + 1)
+    val jobs = ArrayList<Job>(totalCandidates + 2)
 
     if (relayDelayMs == 0L) {
       relayRelease.complete(Unit)
@@ -355,12 +360,20 @@ class NativePathDialer {
         },
       )
     }
+    if (directDelayMs > 0L && eligibleDirect.isNotEmpty()) {
+      jobs.add(
+        launch {
+          delay(directDelayMs)
+          directRelease.complete(Unit)
+        },
+      )
+    }
 
     for ((host, port) in eligibleDirect) {
       jobs.add(
         launch(Dispatchers.IO) {
           try {
-            if (directDelayMs > 0L) delay(directDelayMs)
+            if (directDelayMs > 0L) directRelease.await()
             directSem.withPermit {
               if (won.get()) return@withPermit
               val t = NativeTransport.connectDirect(
@@ -399,7 +412,18 @@ class NativePathDialer {
         launch(Dispatchers.IO) {
           try {
             relayRelease.await()
-            if (idx > 0) delay(NativeReconnectPolicy.BACKUP_RELAY_STAGGER_MS * idx)
+            if (idx > 0) {
+              // Wake backup relay immediately if primary relay fails fast, instead of waiting the full 1500 ms stagger.
+              val stagger = launch {
+                delay(NativeReconnectPolicy.BACKUP_RELAY_STAGGER_MS * idx)
+                backupRelayRelease.complete(Unit)
+              }
+              try {
+                backupRelayRelease.await()
+              } finally {
+                stagger.cancel()
+              }
+            }
             if (won.get()) return@launch
             val t = NativeTransport.connectRelay(
               relay = relay,
@@ -419,6 +443,8 @@ class NativePathDialer {
             throw e
           } catch (e: Throwable) {
             cooldownUntilMs["relay:$rKey"] = System.currentTimeMillis() + NativeReconnectPolicy.RELAY_COOLDOWN_MS
+            if (idx == 0) backupRelayRelease.complete(Unit)
+            if (remainingRelays.decrementAndGet() <= 0) directRelease.complete(Unit)
             outcomes.trySend(Result.failure(e))
           }
         },

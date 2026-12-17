@@ -1,7 +1,9 @@
 import { randomBytes } from 'node:crypto'
 import type { QuotaSnapshot } from './quota.ts'
+const IDLE_RETAIN_MS = 500
 interface Bucket {
   tokens: number
+  lastActiveAt: number
 }
 interface Group extends Bucket {
   routes: Map<string, Bucket>
@@ -89,10 +91,18 @@ export class FairScheduler {
     if (bytes === 0) return Promise.resolve(true)
     const weights = new Map<string, number>()
     for (const prefix of prefixes) if (prefix.length > 64) return Promise.resolve(false)
+    const now = (this.options.now ?? Date.now)()
     for (const prefix of prefixes) {
       weights.set(prefix, (weights.get(prefix) ?? 0) + 1 / prefixes.length)
-      if (!this.groups.has(prefix))
-        this.groups.set(prefix, { tokens: 0, routes: new Map(), indices: this.indices(prefix), weight: 1, fresh: true })
+      let group = this.groups.get(prefix)
+      if (!group) {
+        group = { tokens: 0, lastActiveAt: now, routes: new Map(), indices: this.indices(prefix), weight: 1, fresh: true }
+        this.groups.set(prefix, group)
+      } else {
+        group.lastActiveAt = now
+        const routeBucket = group.routes.get(route)
+        if (routeBucket) routeBucket.lastActiveAt = now
+      }
       const routes = this.recent.get(prefix) ?? new Set<string>()
       routes.add(route)
       this.recent.set(prefix, routes)
@@ -164,10 +174,17 @@ export class FairScheduler {
         routes.add(item.route)
         active.set(prefix, routes)
       }
-    for (const [prefix] of this.groups) if (!active.has(prefix)) this.groups.delete(prefix)
+    for (const [prefix, group] of this.groups) {
+      if (!active.has(prefix) && (now - group.lastActiveAt > IDLE_RETAIN_MS || this.groups.size > this.options.maxConnections * 2)) {
+        this.groups.delete(prefix)
+      } else if (!active.has(prefix)) {
+        for (const [route, bucket] of group.routes) if (now - bucket.lastActiveAt > IDLE_RETAIN_MS) group.routes.delete(route)
+      }
+    }
     if (!quota.healthy || !quota.calibrated || quota.rate <= 0) {
       this.global = 0
       this.usable = false
+      this.groups.clear()
       return
     }
     const rate = quota.rate,
@@ -178,6 +195,7 @@ export class FairScheduler {
     let normal = 0
     for (const prefix of active.keys()) {
       const group = this.groups.get(prefix)!
+      group.lastActiveAt = now
       const used = Math.min(...group.indices.map(index => this.daily[index]!))
       group.weight = used >= quota.dailyBudget * this.options.prefixDailyShare ? this.options.overageFactor : 1
       if (group.weight === 1) normal++
@@ -193,12 +211,17 @@ export class FairScheduler {
         ? Math.min(burst * share, this.global * share)
         : Math.min(burst * share, group.tokens + rate * share * elapsed)
       group.fresh = false
-      for (const route of group.routes.keys()) if (!routes.has(route)) group.routes.delete(route)
+      for (const [route, bucket] of group.routes)
+        if (!routes.has(route) && now - bucket.lastActiveAt > IDLE_RETAIN_MS) group.routes.delete(route)
       for (const route of routes) {
         const cap = (burst * share) / routes.size,
           bucket = group.routes.get(route)
-        if (bucket) bucket.tokens = Math.min(cap, bucket.tokens + ((rate * share) / routes.size) * elapsed)
-        else group.routes.set(route, { tokens: Math.min(cap, group.tokens / routes.size) })
+        if (bucket) {
+          bucket.tokens = Math.min(cap, bucket.tokens + ((rate * share) / routes.size) * elapsed)
+          bucket.lastActiveAt = now
+        } else {
+          group.routes.set(route, { tokens: Math.min(cap, group.tokens / routes.size), lastActiveAt: now })
+        }
       }
     }
     const queue = [...this.waiting.values()]

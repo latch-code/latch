@@ -326,6 +326,7 @@ export async function startRelay(
       socket.destroy()
       return
     }
+    socket.setNoDelay(true)
     const roleChar = urlPath.slice(4, 5)
     const id = ++sequence,
       role = roleChar === 'h' ? 'host' : roleChar === 'd' ? 'data' : 'client',

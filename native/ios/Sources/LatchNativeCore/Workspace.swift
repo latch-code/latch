@@ -945,7 +945,10 @@ public actor NativeWorkspace {
         guard let lease = await verification.currentLease() else { throw NativeFailure.expired }; try lease.requireValid()
         try access?.check(installedTransport, window: lease)
         // The device has one bulk slot on the Host: while an upload or another bulk read holds it, fall back to the control connection.
-        let useBulk = !attachment && explicitOpen && primary.usesRelay && count >= 131_072 && metadata["catalog"]["features"]["nativeBulk"].bool
+        // Reuse an already-open companion for tail slices smaller than 128 KiB instead of falling back to the 40 ms control lane.
+        let reuseCompanion = bulk?.handle == handle && bulk?.etag == etag && (bulk?.until.timeIntervalSinceNow ?? 0) > 2
+        let useBulk = !attachment && explicitOpen && primary.usesRelay && (count >= 131_072 || reuseCompanion)
+            && metadata["catalog"]["features"]["nativeBulk"].bool
             && uploadLane == nil && uploadRun == nil && !bulkBusy
         if !useBulk {
             return try await readFile(connection: primary, handle: handle, etag: etag, offset: offset, count: count,
@@ -1066,7 +1069,60 @@ public actor NativeWorkspace {
         try Task.checkCancellation(); try lease.requireValid()
         guard epoch == current, result.count == count else { throw NativeFailure.unavailable }; return result
     }
-    /** Reads up to 8 MiB of a file/attachment: single 1 MiB GETs pipelined up to 4-way on Direct LAN; Relay uses bulk/safe ranges. */
+    private final class BulkWholeProgress: @unchecked Sendable {
+        private let lock = NSLock()
+        private var perSlice: [Int]
+        private let size: Int
+        private let report: (@Sendable (Int, Int) -> Void)?
+        init(count: Int, size: Int, report: (@Sendable (Int, Int) -> Void)?) {
+            perSlice = Array(repeating: 0, count: count); self.size = size; self.report = report
+        }
+        func update(slice idx: Int, done: Int) {
+            let totalDone = lock.withLock { () -> Int in
+                perSlice[idx] = max(perSlice[idx], done)
+                return perSlice.reduce(0, +)
+            }
+            report?(min(totalDone, size), size)
+        }
+    }
+    private func readBulkWhole(handle: String, etag: String, size: Int, epoch current: UUID, lease: BodyLease,
+        progress: (@Sendable (Int, Int) -> Void)?) async throws -> Data {
+        do {
+            let connection = try await companion(handle: handle, etag: etag, minimum: size, epoch: current, lease: lease)
+            guard let activeBulk = bulk, activeBulk.connection === connection else { throw NativeFailure.unavailable }
+            var slices: [(Int, Int)] = [], at = 0
+            while at < size { let amount = min(1_048_576, size - at); slices.append((at, amount)); at += amount }
+            var parts = Array(repeating: Data(), count: slices.count)
+            let tracker = BulkWholeProgress(count: slices.count, size: size, report: progress)
+            try await withThrowingTaskGroup(of: (Int, Data).self) { group in
+                var next = 0
+                func enqueue(_ idx: Int) {
+                    let slice = slices[idx]
+                    group.addTask {
+                        let bytes = try await connection.fileRange(handle: handle, etag: etag, offset: slice.0, count: slice.1,
+                            total: activeBulk.size, lease: lease) { done, _ in
+                            tracker.update(slice: idx, done: done)
+                        }
+                        return (idx, bytes)
+                    }
+                }
+                while next < min(4, slices.count) { enqueue(next); next += 1 }
+                while let (idx, bytes) = try await group.next() {
+                    try Task.checkCancellation(); try lease.requireValid()
+                    guard epoch == current else { throw NativeFailure.unavailable }
+                    parts[idx] = bytes
+                    if next < slices.count { enqueue(next); next += 1 }
+                }
+            }
+            coverCompanion()
+            var out = Data()
+            out.reserveCapacity(size)
+            for part in parts { out.append(part) }
+            guard out.count == size else { throw NativeFailure.unavailable }
+            return out
+        } catch { await closeCompanion(); if Task.isCancelled { throw CancellationError() }; throw error }
+    }
+    /** Reads up to 8 MiB of a file/attachment: single 1 MiB GETs pipelined up to 4-way on Direct LAN or bulk Relay companions. */
     public func fileWholeBytes(handle: String, etag: String, size: Int, explicitOpen: Bool = false, attachment: Bool = false,
         access: NativeFileAccess? = nil, progress: (@Sendable (Int, Int) -> Void)? = nil) async throws -> Data {
         guard LinkBytes.matches(handle, "[A-Za-z0-9_-]{22}"), LinkBytes.matches(etag, "\"[a-f0-9]{32}\""),
@@ -1075,6 +1131,18 @@ public actor NativeWorkspace {
         guard let lease = await verification.currentLease() else { throw NativeFailure.expired }; try lease.requireValid()
         try access?.check(installedTransport, window: lease)
         if primary.usesRelay {
+            let canPipelineBulk = !attachment && explicitOpen && size > 1_048_576
+                && metadata["catalog"]["features"]["nativeBulk"].bool
+                && metadata["catalog"]["features"]["nativeBulkStream"].bool
+                && uploadLane == nil && uploadRun == nil && !bulkBusy
+            if canPipelineBulk {
+                bulkBusy = true
+                let operation = Task { try await self.readBulkWhole(handle: handle, etag: etag, size: size,
+                    epoch: current, lease: lease, progress: progress) }
+                bulkRun = operation
+                defer { bulkRun = nil; bulkBusy = false }
+                return try await withTaskCancellationHandler { try await operation.value } onCancel: { operation.cancel() }
+            }
             var data = Data()
             data.reserveCapacity(size)
             while data.count < size {
@@ -1282,9 +1350,8 @@ public actor NativeWorkspace {
                     if bulk, laneRetryAt.map({ ContinuousClock.now >= $0 }) ?? true {
                         if let (companion, fresh) = try await openUploadLane(upload.id, requestId: draft.requestId, epoch: current, lease: lease) {
                             lane = companion; width = PhoneAttachments.partsInFlight; laneRetryAt = nil
-                            // A new companion asks for the progress first: an earlier one's last parts may have landed since, and a
-                            // part the Host already has is not sent again (one landing later still gets the same answer).
-                            if fresh {
+                            // Skip the extra progress GET on step 1 of a brand-new upload (the Host just reported received == []).
+                            if fresh && !(steps == 1 && upload.received.isEmpty) {
                                 upload = try await uploadStatus(companion, upload, size: draft.size, epoch: current, lease: lease)
                                 if let ref = upload.attachment { coverUploadLane(); return ref }
                                 tracker.confirm(upload.received)
