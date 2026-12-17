@@ -94,9 +94,10 @@ public struct NativeBodyUpdate: Sendable {
 /** The consumer accepted one exact update. This does not prove a painted frame, grant a lease, or acknowledge a cursor. */
 public struct NativeBodyApplied: Sendable {
     let evidence: NativeBodyEvidence
-    let body: Bool
+    enum Body: Sendable { case none, assigned, reconfirmed }
+    let body: Body
     let snapshot: Bool
-    fileprivate init(_ evidence: NativeBodyEvidence, body: Bool, snapshot: Bool) {
+    fileprivate init(_ evidence: NativeBodyEvidence, body: Body, snapshot: Bool) {
         self.evidence = evidence; self.body = body; self.snapshot = snapshot
     }
 }
@@ -118,6 +119,8 @@ public struct NativeBodyValue: Sendable {
     private let instanceId: String
     private var gate: NativeTaskPublicationGate
     private var snapshotFloor: (revision: UInt64, order: UInt64)?
+    private var displayed: (revision: UInt64, evidence: NativeBodyEvidence)?
+    private var lastReconfirmation: UUID?
     private var applying = false
 
     init(instanceId: String, sessionId: String, authority: NativeBodyAuthority) {
@@ -148,13 +151,22 @@ public struct NativeBodyValue: Sendable {
             let position = (revision: revision, order: list.order)
             if snapshotFloor.map({ position > $0 }) ?? true { checkpoint = list; nextSnapshotFloor = position }
         }
-        guard accepted != nil || checkpoint != nil else { return nil }
+        // A handoff may retire the stream after the screen accepts a body but before Workspace
+        // consumes its receipt. Reconfirm only that same revision under the new reader evidence.
+        // The replay may be a different projection, so neither display it again nor cache its bytes.
+        let reconfirm = accepted == nil && lastReconfirmation != update.evidence.id && displayed.map {
+            update.candidate?.revision == $0.revision && !authority.accepts($0.evidence)
+        } == true
+        guard accepted != nil || checkpoint != nil || reconfirm else { return nil }
 
         return authority.whileCurrent(update.evidence) {
             guard publish(NativeBodyValue(detail: accepted, checkpoint: checkpoint)) else { return nil }
             gate = next
             snapshotFloor = nextSnapshotFloor
-            return NativeBodyApplied(update.evidence, body: accepted != nil, snapshot: checkpoint != nil)
+            if let candidate = update.candidate, accepted != nil { displayed = (candidate.revision, update.evidence) }
+            if reconfirm { lastReconfirmation = update.evidence.id }
+            let body: NativeBodyApplied.Body = accepted != nil ? .assigned : reconfirm ? .reconfirmed : .none
+            return NativeBodyApplied(update.evidence, body: body, snapshot: checkpoint != nil)
         }
     }
 }

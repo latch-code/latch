@@ -34,8 +34,14 @@ extension PhoneModel {
     static func topicTray(_ owner: String) -> String { PhoneAttachments.topicKey(owner) }
     func tray(_ key: String) -> PhoneAttachTray { attachTrays[key] ?? PhoneAttachTray() }
     func attachPreparingCount(_ key: String) -> Int { attachPreparing[key] ?? 0 }
-    func hasAttachments(_ key: String) -> Bool { attachPreparingCount(key) > 0 || !tray(key).isEmpty }
-    /** A picker still adding rows cannot be locked for sending. Uploads already have stable row IDs and can be awaited. */
+    func attachmentCount(_ key: String) -> Int { tray(key).items.count + attachPreparingCount(key) }
+    func hasAttachments(_ key: String) -> Bool { attachmentCount(key) > 0 }
+    /** Only a registered picker job can account for a row that is not staged yet. */
+    func canBeginAttachmentSend(_ key: String) -> Bool {
+        guard !attachLocked(key) else { return false }
+        if attachPreparingCount(key) == 0 { return true }
+        return attachPrepJobs[key]?.isEmpty == false && attachmentCount(key) <= PhoneAttachments.perMessage && tray(key).note == nil
+    }
     func canSubmitAttachments(_ key: String) -> Bool { attachPreparingCount(key) == 0 && !attachLocked(key) }
     /** While its message is being sent or is unconfirmed, a place's attachments stay as they are. */
     func attachLocked(_ key: String) -> Bool { PhoneAttachments.locked(key: key, pending: pending, sending: attachSending[key] != nil) }
@@ -74,10 +80,10 @@ extension PhoneModel {
             (sessionOf(key) == nil || selection == attachSelection(key))
     }
     @discardableResult func finishAttachmentIntake(_ key: String?, selection: NativeJSON?, host: UUID, reading: UUID, window: UUID,
-        pick: PhoneAttachPick, picked: [PhonePicked], active: Bool = true) -> Bool {
-        let sameTarget = active && key.map { acceptsAttachmentIntake($0, selection: selection, host: host, reading: reading) } == true
+        pick: PhoneAttachPick, picked: [PhonePicked], preparation: UUID? = nil) -> Bool {
+        let sameTarget = key.map { acceptsAttachmentIntake($0, selection: selection, host: host, reading: reading) } == true
         guard let files = PhoneAttachments.takePicked(picked, window: window, currentWindow: privateSnapshot.epoch, sameTarget: sameTarget), let key else { return false }
-        addAttachments(key, pick: pick, picked: files, selection: selection)
+        addAttachments(key, pick: pick, picked: files, selection: selection, preparation: preparation)
         return true
     }
     /** Places that start a session (the sheet, a new topic) have no session ID yet. */
@@ -131,6 +137,12 @@ extension PhoneModel {
         work: @escaping @Sendable (@escaping @MainActor @Sendable (PhonePicked) -> Void) async -> Void
     ) {
         guard let key, count > 0 else { return }
+        guard !attachLocked(key) else {
+            // A dismissed document picker can still own temporary copies. Let its cancellation clean them up.
+            let discarded = Task { await work { PhoneAttachStage.remove($0.file) } }
+            discarded.cancel()
+            return
+        }
         let jobId = UUID()
         if attachPreparingCount(key) == 0, attachTrays[key]?.note != nil { attachTrays[key]?.note = nil }
         attachPreparing[key, default: 0] += count
@@ -160,7 +172,8 @@ extension PhoneModel {
                     reading: reading,
                     window: window,
                     pick: .files(1),
-                    picked: [picked]
+                    picked: [picked],
+                    preparation: jobId
                 )
                 if !accepted, self.generation == host, self.hasContentWindow, self.privateSnapshot.accepts(window) {
                     self.attachTrays[key, default: PhoneAttachTray()].note = "附件未能添加，请检查连接和当前模型后重新选择。"
@@ -187,10 +200,11 @@ extension PhoneModel {
      * Checks each pick against the limits before any upload, then uploads the ones that fit, one at a time. A pick that
      * is not added has its staged file removed at once.
      */
-    func addAttachments(_ key: String, pick: PhoneAttachPick, picked: [PhonePicked], selection: NativeJSON?) {
+    private func addAttachments(_ key: String, pick: PhoneAttachPick, picked: [PhonePicked], selection: NativeJSON?, preparation: UUID?) {
         var tray = tray(key)
         let drop = { for item in picked { PhoneAttachStage.remove(item.file) } }
-        guard !attachLocked(key) else { drop(); tray.note = PhoneAttachments.lockedWords; attachTrays[key] = tray; return }
+        let registered = preparation.flatMap { attachPrepJobs[key]?[$0] } != nil
+        guard registered || !attachLocked(key) else { drop(); tray.note = PhoneAttachments.lockedWords; attachTrays[key] = tray; return }
         // A later successful item must not hide an earlier refusal from the same picker.
         let note = PhoneAttachments.pickNote(pick)
         if note != nil || attachPreparingCount(key) == 0 { tray.note = note }
@@ -206,7 +220,7 @@ extension PhoneModel {
             if tray.add(draft) { added.append(draft.id) } else { PhoneAttachStage.remove(file) }
         }
         attachTrays[key] = tray
-        for id in added { startUpload(key, id: id, selection: selection) }
+        for id in added { startUpload(key, id: id, selection: selection, preparation: preparation) }
     }
     /** Why this pick is not added; nil when it is. Every composer's staged bytes count, this tray's as it is now. */
     private func refusal(_ item: PhonePicked, key: String, tray: PhoneAttachTray, caps: PhoneAttachCaps?) -> String? {
@@ -218,8 +232,8 @@ extension PhoneModel {
         return PhoneAttachments.admitStaged(staged: staged, adding: file.size)
     }
     /** Uploads queue behind each other, as the workspace sends one at a time. */
-    func startUpload(_ key: String, id: UUID, selection: NativeJSON, acknowledge: Bool = false) {
-        guard let workspace, !attachLocked(key) else { return }
+    func startUpload(_ key: String, id: UUID, selection: NativeJSON, acknowledge: Bool = false, preparation: UUID? = nil) {
+        guard let workspace, !attachLocked(key) || preparation.flatMap({ attachPrepJobs[key]?[$0] }) != nil else { return }
         if acknowledge { attachTrays[key]?.acknowledge(id) }
         attachTrays[key]?.set(id, .uploading(0))
         let current = generation, previous = uploadTail, sessionId = sessionOf(key)
@@ -280,15 +294,47 @@ extension PhoneModel {
             if let upload = removed.upload { await workspace.abortAttachmentUpload(upload) }
         }
     }
-    /**
-     * Begins a send with attachments: the target and the rows are fixed now, the place is locked, and its uploads are
-     * waited for. Afterwards the IDs go only to that same place with every one of those rows; otherwise the reason is said.
-     * The caller ends it with `endAttachmentSend` whatever happens.
-     */
-    func attachmentsToSend(_ key: String, target: String?, owner: UUID) async -> Result<[String], PhoneAttachBlock> {
-        guard canSubmitAttachments(key) else { return .failure(.waiting) }
-        let host = generation, window = privateSnapshot.epoch
+    /** First-message editors have local fields. Freeze that exact value before the first suspension. */
+    func beginFirstAttachments(_ key: String, owner: UUID, prompt: String) -> Bool {
+        guard hasContentWindow, canRun, canBeginAttachmentSend(key) else { return false }
+        heldDrafts.set(prompt, for: key, opening: heldDrafts.opening, permitted: true)
+        return beginAttachmentSend(key, owner: owner, prompt: prompt)
+    }
+
+    /** Reserve both halves at the tap. The user can start another draft before any upload finishes. */
+    func beginAttachmentSend(_ key: String, owner: UUID, prompt: String) -> Bool {
+        guard canBeginAttachmentSend(key), hasAttachments(key), hasContentWindow else { return false }
+        if case let .failure(.reason(words)) = tray(key).sendable(attachState(key).caps) {
+            attachTrays[key]?.note = words
+            return false
+        }
+        guard heldDrafts.reserve(for: key, owner: owner, matching: prompt) else { return false }
         attachSending[key] = owner
+        return true
+    }
+    func uploadingPrompt(for key: String) -> (requestId: String, text: String)? {
+        guard hasContentWindow, let owner = attachSending[key], let text = heldDrafts.reserved(for: key, owner: owner) else { return nil }
+        return (owner.uuidString, text)
+    }
+    /** Wait for the original rows, without moving them or changing the upload jobs' identities. */
+    func attachmentsToSend(_ key: String, target: String?, owner: UUID, expected: Int? = nil) async -> Result<[String], PhoneAttachBlock> {
+        if let expected {
+            guard attachSending[key] == owner, expected > 0 else { return .failure(.waiting) }
+            // No new picker can join once reserved. A skipped, refused or missing row cancels the whole send.
+            if let jobs = attachPrepJobs[key] {
+                for job in jobs.values { await job.value }
+            }
+            guard attachSending[key] == owner else { return .failure(.reason(PhoneAttachSend.movedWords)) }
+            guard tray(key).items.count == expected, attachPreparingCount(key) == 0 else {
+                let words = tray(key).note ?? "有附件未能添加，消息未发送。请检查附件后重试。"
+                attachTrays[key, default: PhoneAttachTray()].note = words
+                return .failure(.reason(words))
+            }
+        } else {
+            guard canSubmitAttachments(key) else { return .failure(.waiting) }
+            attachSending[key] = owner
+        }
+        let host = generation, window = privateSnapshot.epoch
         let plan = PhoneAttachSend(target: target, tray: tray(key))
         for job in plan.rows.compactMap({ uploadJobs[$0] }) { await job.value }
         guard generation == host, attachSending[key] == owner else { return .failure(.reason(PhoneAttachSend.movedWords)) }
@@ -302,7 +348,11 @@ extension PhoneModel {
         if case let .failure(.reason(words)) = result { attachTrays[key, default: PhoneAttachTray()].note = words }
         return result
     }
-    func endAttachmentSend(_ key: String, owner: UUID) { PhoneAttachments.releaseSend(key, owner: owner, locks: &attachSending) }
+    func endAttachmentSend(_ key: String, owner: UUID) {
+        // A write that reached pending has already claimed its draft, including a lost receipt.
+        heldDrafts.restoreReservation(for: key, owner: owner)
+        PhoneAttachments.releaseSend(key, owner: owner, locks: &attachSending)
+    }
     /** A place's composer went away: its uploads stop, and the Host's unsent drafts are dropped. */
     func dropAttachments(_ key: String) {
         if let jobs = attachPrepJobs.removeValue(forKey: key) {
@@ -338,6 +388,7 @@ extension PhoneModel {
         attachPrepJobs = [:]
         attachPreparing = [:]
         for job in uploadJobs.values { job.cancel() }
+        for (key, owner) in attachSending { heldDrafts.restoreReservation(for: key, owner: owner) }
         uploadJobs = [:]; uploadTail = nil; attachTrays = [:]; attachStates = [:]; attachCapsCache = [:]; attachSending = [:]
         PhoneAttachStage.purge(); PhonePictures.clear()
     }

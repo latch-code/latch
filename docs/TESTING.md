@@ -186,7 +186,7 @@ exit "$check_rc"
 | 日志脱敏与秘密形状 | `tests/redact.test.ts`；新增秘密格式时补用例 |
 | Host 进程、数据目录锁、`pnpm latch`、`--disable-sigusr1` | `security.test.ts`、`cli.test.ts` |
 | 路径、项目目录与会话文件夹 | `paths.test.ts`、`projects.test.ts`、`session-folders.test.ts` |
-| 排队编辑、顺序与本轮追加 | `prompt-queues.test.ts`、`prompt-queue-api.test.ts` 检查长队列、并发、重启、追加回退与未知结果。`transcript-window.test.ts` 验长队列预览和计划共存。`ios-screens.e2e.ts` 的 `prompt-queue` 与 `checklist-long` 检查八条待发消息与长清单。`e2e/prompt-queue.e2e.ts` 和原生的 `native-swift.test.ts` 核对消息顺序。`prompt-queue-api.test.ts` 另验跨设备预览的授权和撤回、消息已发布但图片仍在绑定的窗口。`desktop-attachments.e2e.ts` 在隔离 Electron 验证其他设备排队图片的缩略图、大图和派发后显示。Web 用例还检查双设备图片预览失败后的恢复、拖放插入位置、跨设备编辑冲突、图片拖入与草稿恢复、假 Agent 收到的图片，以及点「引导」后内置模型在同一轮收到的实际输入。`questions.e2e.ts` 检查提问到来时保留排队编辑。内置循环的长轮次、显式步数限制、批量审批和重启回执见 `tests/runtime.test.ts` |
+| 排队编辑、顺序与本轮追加 | `prompt-queues.test.ts`、`prompt-queue-api.test.ts` 检查长队列、并发、重启、慢附件跨轮、原手机窗口过期后跨端编辑与派发、实际操作者验证过期时拒绝、派发成功后读不到新轮次、追加回退与未知结果。`transcript-window.test.ts` 验长队列预览和计划共存。`ios-screens.e2e.ts` 的 `prompt-queue` 与 `checklist-long` 检查八条待发消息、长命令只显示一次和长清单，并覆盖提交中与结果未知的切换、展开时本轮结束或内容被其他设备修改。`e2e/prompt-queue.e2e.ts` 检查三宽浅深色收放、切换、编辑与草稿、收起后执行和暂停，并与原生的 `native-swift.test.ts` 核对消息顺序。`prompt-queue-api.test.ts` 另验跨设备预览的授权和撤回、消息已发布但图片仍在绑定的窗口。`desktop-attachments.e2e.ts` 在隔离 Electron 验证其他设备排队图片的缩略图、大图和派发后显示。Web 用例还检查双设备图片预览失败后的恢复、拖放插入位置、跨设备编辑冲突、图片拖入与草稿恢复、假 Agent 收到的图片，以及点「引导」后内置模型在同一轮收到的实际输入。`questions.e2e.ts` 检查提问到来时保留排队编辑。内置循环的长轮次、显式步数限制、批量审批和重启回执见 `tests/runtime.test.ts` |
 | 风险分级与审批 | `risk.test.ts`、`tests/runtime.test.ts`、`hub.test.ts`；Latch 内置的权限档位是 `tests/permission-modes.test.ts`、`builtin-modes.test.ts`、`apps/web/test/builtin-permission.test.ts` 与 `e2e/builtin-modes.e2e.ts` |
 | 审批与取消的回执 | `server.test.ts` 的 `receipts and cancels`、`session-meta.test.ts` |
 | Agent 引用会话 | `conversation-references.test.ts` 检查首轮读取、跨设备拒绝、并发重放、旧授权、索引同步失败重试、分批检索、变更和撤权。`browser-mcp.test.ts` 用假 ACP 验证首条读取及受限租约。`e2e/conversation-references.e2e.ts` 覆盖新建与已有会话的 @ 选取、拖入、输入中授权、刷新、去重、重试、撤销和发送。iOS 的 `conversation-reference` 场景显示同一选择器。 |
@@ -298,7 +298,7 @@ pnpm exec vitest run --config e2e/vitest.config.ts e2e/harness-acceptance.e2e.ts
 
 ### 原生重放与恢复
 
-`native-replay.test.ts` 与 `native.test.ts` 验可见事件合并、7 条业务事件加续接标记的边界和超限时的 checkpoint。`native-swift.test.ts` 用本地 HTTP/2 连接检查长行分片、连发 32 帧、列表和正文交错、迟到的列表快照不能代替正文、仅有预览的阅读从 checkpoint 开始、坏帧修复不再带旧游标、缓存降权与暂停写入时切会话。选路用例暂停错峰计时器，确认明确失败时仍可立即尝试备用路径，撤销后停止拨号。`e2e/native-swift-relay.e2e.ts` 验本地中继和换路后的恢复。
+`native-replay.test.ts` 与 `native.test.ts` 验大段中文及表情文本的完整编码次数、原生结构限额、可见事件合并、7 条业务事件加续接标记的边界和超限时的 checkpoint。`native-swift.test.ts` 用本地 HTTP/2 连接检查长行分片、连发 32 帧、列表和正文交错、迟到的列表快照不能代替正文、仅有预览的阅读从 checkpoint 开始、坏帧修复不再带旧游标、缓存降权与暂停写入时切会话。`replay-interrupted` 在界面应用正文后切断旧流，核对迟到回执被拒、新流接续游标且不重绘同一版本。排队互操作分别在原窗和换窗后检查纯截图自动派发、原始字节及原请求重试不重复交付。`native.test.ts` 连排三条，分别验证超时、重新验证后断开仍按序执行，以及撤销、降权和主动停止仍拦截。手动引导的同轮重试只交付一次。选路用例验证冷却恢复、仅剩直连和迟到的直连，并暂停错峰计时器，确认明确失败时仍可立即尝试备用路径，撤销后停止拨号。`e2e/native-swift-relay.e2e.ts` 验本地中继和换路后的恢复。
 
 ### iOS 模拟器用例
 
@@ -306,9 +306,17 @@ pnpm exec vitest run --config e2e/vitest.config.ts e2e/harness-acceptance.e2e.ts
 
 `conversation-fill` 先显示短缓存，复核后补入一页仍然折叠的命令，等截图读到加载提示再放行下一页。用例核对短页和提示靠上排列，等待时回复位置稳定，补满后原提问出现且最新回复在下半屏。`conversation-fill-retry` 在同一次打开中核对等待转为失败后原文保持原位，重试入口紧邻失败提示。
 
-用 `LATCH_IOS_SCENES=scroll-bench` 在流式长对话中检测上翻、补页和回到最新，记录各阶段帧耗时和阅读位置偏移，检查跳转后恢复跟随。
+`conversation-reopen` 和 `conversation-reopen-history` 用多页历史的真实会话视图，分别检查旧位置超出折叠后的正文时最新回复可见、仍有效的历史问题恢复在屏幕上部。两种情况均不注入滚动手势。`conversation-reopen-updates` 从最新轮定位到历史提问，再提交已有回复并新增一问一答，检查提问仍在上方且按钮显示「2 条新内容」。另用 `scroll-bench` 模拟目标轮挂载前连续触发八次布局提交，检查只请求一次，挂载后仍相对导航栏下缘恢复阅读位置。
 
-`steer` 在实际输入栏中依次选择引导、排队和引导，记录麦克风和主按钮的屏幕位置及主按钮宽度，并核对两种操作的文字。`attachments-tray` 检查准备阶段不会锁住托盘或提交部分内容，先选的图片处理得更慢时仍按选择顺序入列。
+`stream-bench-long` 让定稿带上最后一段，检查格式和新段落、同一行未重新挂载、没有回退到纯文本或旧前缀，并测量并发请求同文时实际解析的次数。在 512 个会话中连续读取末项 100 次，检查仅解析一次，同修订更新、切换和清空后读取新结果。
+
+用 `LATCH_IOS_SCENES=scroll-bench` 在流式长对话中检测上翻、补页和回到最新，记录各阶段帧耗时和阅读位置偏移，检查跳转后恢复跟随。再让暂停队列占用实际高度，模拟布局恢复到超出底部的旧偏移。断言进入时已有可见正文，流式阅读和两种补页保持位置。另模拟补页增加 600 点高度、原行延迟挂载时又上翻 16 点，检查下一次滚动前后的位置与原行重新挂载后的实测偏差。核对队列弹出后仍跟随末尾、偏移已纠正、视口内确有正文。记录最后一轮实际下缘与滚动高度，截图时保留暂停的队列。上翻后收起队列，检查阅读位置保持不变。复现三次定位请求耗尽后尾轮才挂载、只露出底部留白时的恢复，并检查不会干扰主动上翻。
+
+`attach-keyboard-dismiss` 在队列暂停、草稿含附件时实际输入，核对收起按钮的命中区域、编辑控件识别和再次编辑，收起两次后文字与附件仍在。`prompt-queue` 和 `prompt-queue-paused` 验证默认收起时只有一行、整行可点、实际收放、更新保留状态、清空复位，并核对展开后的正文、暂停提示、直接引导和回复框位置。`prompt-queue-failed` 和 `prompt-queue-unknown` 验证折叠时保留异常提示。`prompt-queue-updated` 检查桌面编辑后同一行自动更新文字、附件数和引导按钮。`prompt-queue-finished` 检查本轮结束后，已暂停的队首可以直接发送。两个场景均检查无核对页。
+
+`steer` 在实际输入栏中依次选择引导、排队和引导，记录麦克风和主按钮的屏幕位置及主按钮宽度，并核对两种操作的文字。`attachments-tray` 检查准备阶段不会锁住托盘或提交部分内容，先选的图片处理得更慢时仍按选择顺序入列。用本地图片提供器验证粘贴后立即发送会等待原图，超量粘贴不会抢先提交。
+
+`attach-upload-` 通过会话、新会话和 Agent 首聊的真实输入控件发送，包含运行中只排队一张图的情况，暂停模拟上传，核对屏幕上原文、附件进度与下一条草稿的位置。模拟中断后检查同一附件可重试、两段文字都保留、没有提前写入待确认请求。`attach-upload-prepare` 在文件准备时发送，检查其中一份读取失败会阻止整条提交。
 
 会话列表和输入栏的截图可用 `LATCH_IOS_SCENES=workspace,work-list,conversation-reading` 筛选。`workspace-offline` 与 `work-list-offline` 展示同一台电脑断线后的两个列表。`notice-failure`、`notice-undo`、`conversation-offline`、`state-error` 与 `state-empty` 展示失败与「撤销」提示条、断线时的标题栏「重试」和共用的失败与空状态。`conversation-reading` 提供超过一屏的回复，供滚动和软键盘验收。`project-files` 场景可从会话进入项目文件夹，也可在消息输入框键入 `@`，按文件名筛选并点选引用。设置 `LATCH_IOS_LIVE_WORK=1` 会在 Live 夹具的临时 Host 建立一个项目、一条待办和一个关联会话。模拟器配对后可验证创建、发言、状态变更和文件预览。
 
@@ -383,7 +391,7 @@ Agent 自行组队用 `e2e/team-auto.e2e.ts` 在临时 Host、本地模型与假
 
 原生会话首屏用 `ios-screens` 的 `inbox-first-rows` 场景验收。夹具先提供会话摘要，测试从模拟器截图中确认项目行已经出现，再放行团队关系，核对同一成员只出现一次并缩进到带队会话下。`inbox-pinned` 核对「置顶」在「等你处理」之后、置顶会话在项目里再出现一次（SE 这类矮屏上第二次落在标签栏下，用默认设备跑）。共用状态的场景登记在 `STATE_WORDS`，检查符号、标题和唯一的操作居中、各出现一次。长会话的尾窗由 `task-content.test.ts`（Host 按序列化后的字节切窗）、`transcript-window.test.ts`（结构超限与过大的消息成为替身、审批与提问原样、`before` 范围读取）与 `native-swift.test.ts`（Host 的结构检查与 Swift 解码一致、整形后的会话都按对话打开、更早的消息接得上）核对；`conversation-window-earlier` 与 `conversation-clipped` 场景截「更早的消息」与「显示全文」。
 
-`conversation-sending` 场景停在发送回执到达前。截图检查新消息、发送进度与输入栏从上到下的顺序，同时核对这段时间没有出现重试按钮。
+`prompt-inflight` 延迟排队回执，发送后立即输入相同文字并给新草稿选发送方式。检查第一条的暂存、输入焦点、防重与回执后的新草稿。`conversation-sending` 场景停在发送回执到达前。截图检查新消息、发送进度与输入栏从上到下的顺序，同时核对这段时间没有出现重试按钮。
 
 `native-push.test.ts` 用本地 HTTP/2 假 Apple 服务和临时密钥检查签名、投递、失效令牌回退及待办撤回。`ios-screens` 的 `push-approval` 场景检查原生待审批界面。要验收手机锁屏时的真实投递和灵动岛入口，需要匹配签名的 iPhone、Apple 推送凭据和发出审批的测试 Host，见[手机通知说明](IOS-NOTIFICATIONS.md)。
 
@@ -400,6 +408,8 @@ Android 工程（`native/android/`）共享同一套协议向量、Host 互操�
 | `./gradlew :core:test` | JUnit 4 共享向量（`security-v1`、`link-v1`、`task-delta-v1`、`slash-match-v1`、`shell-unwrap-v1`、`board-v1`）、`EncryptedVault`、`PacedTextReveal` 与 Markdown 解析 |
 | `pnpm test --project @latch-code/host-android` | `apps/host/test/native-android.test.ts`：直连 TLS 1.3 mTLS、跨子网六位核对码、`outer-pad-v2` 中继、304 ETag、`delta-v2` SSE、文件与看板、个人 Agent、10 分钟窗口续期与设备撤销墓碑 |
 | `e2e/android-app.e2e.ts` | 构建 `assembleProductDebug`，核对 APK 内置开源与品牌许可声明，并扫描全部 `classes*.dex` 确认不含 `ScreensStage`、`LiveSoftwareKeys`、`RenderProbe` 或软件密钥符号 |
+
+队列场景使用 `--es latch_scene prompt-queue` 或 `--es latch_scene prompt-queue-paused`。核对默认只显示「接下来」、数量和必要的暂停提示，点按后按顺序列出正文和附件数，再次点按后隐藏明细。用 `--es latch_theme light` 或 `--es latch_theme dark` 选择外观。
 
 模拟器验收只使用 `screens` 变体（`codes.latch.android.screens`）和本次新建、结束后删除的 AVD，配合 `startTestHost`（临时目录与端口 0）实走会话、看板、审批、提问、个人 Agent、浅深色与手机/平板双栏布局；配对凭据不进命令行、日志或截图。
 

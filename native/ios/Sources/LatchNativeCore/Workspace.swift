@@ -2233,7 +2233,7 @@ public actor NativeWorkspace {
     private func applyBodyReceipt(_ receipt: NativeBodyApplied) async throws {
         guard let state = bodyState, state.authority.accepts(receipt.evidence) else { throw NativeFailure.expired }
         guard var offer = state.offers[receipt.evidence.id], offer.evidence === receipt.evidence else { return }
-        if receipt.body {
+        if receipt.body != .none {
             if state.bodyRevision == nil || offer.bodyRevision > state.bodyRevision!
                 || offer.bodyRevision == state.bodyRevision && offer.priority > state.bodyPriority {
                 state.bodyRevision = offer.bodyRevision; state.bodyPriority = offer.priority
@@ -2244,7 +2244,7 @@ public actor NativeWorkspace {
         }
         if receipt.snapshot, let revision = offer.snapshotRevision { state.snapshotRevision = max(state.snapshotRevision ?? 0, revision) }
         offer.applied = true; state.offers[receipt.evidence.id] = offer
-        if receipt.body, let latest = state.latest, latest.evidence === receipt.evidence, latest.detail != .null {
+        if receipt.body == .assigned, let latest = state.latest, latest.evidence === receipt.evidence, latest.detail != .null {
             let session = state.reading.sessionId
             let streaming = latest.detail["summary"]["status"].string == "running"
             let alreadyPersisted = offer.from304 && memoryBodies[session]?.persisted == true && memoryBodies[session]?.etag == offer.etag

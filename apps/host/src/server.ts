@@ -138,7 +138,7 @@ import {
   REFERENCE_TOOL,
   unavailableReference,
 } from './conversation-references.ts'
-import { PromptQueues, queueUploads, type QueueActor } from './prompt-queues.ts'
+import { isQueuedDeliveryWriter, PromptQueues, queueUploads, type QueueActor } from './prompt-queues.ts'
 import { Questions } from './questions.ts'
 import { buildDispatchProfiles } from './dispatch-profiles.ts'
 import { checkSelection, DispatchConfirmations, initialSelection, staleDispatch } from './agent-dispatch.ts'
@@ -4440,6 +4440,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     startupCleanup.push(() => agentProbes.close())
     /** The audit records of a queue item sent at once, until it is sent or refused (then marked `action.failed`). */
     const queueAudits = new Map<string, number[]>()
+    // Private to this Host. HTTP callers and other delayed operations (e.g. PR follow-ups) never join this set.
+    const queuedDeliveryCallers = new WeakSet<Caller>()
     const promptQueues = await PromptQueues.open({
       dataDir,
       now,
@@ -4539,9 +4541,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                   const owner = sessionOwner(sessionId)
                   for (const writer of writers) authorizeCodeContext(queuedCaller(writer), owner, sessionId)
                 }
-                checkPrivateSession(queuedCaller(actor), sessionId, true)
-                if (input.editor) checkPrivateSession(queuedCaller(input.editor), sessionId, true)
-                for (const { actor: uploader } of uploads) checkPrivateSession(queuedCaller(uploader), sessionId, true)
+                for (const writer of writers) checkPrivateSession(queuedCaller(writer), sessionId, true)
               },
             ),
         )
@@ -4563,7 +4563,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         const authorizeBuiltinMode = queuedAgentModeGuard(sessionId, writers)
         const authorize = async () => {
           await input.authorize()
-          // An earlier writer's grant or native window can expire while a later writer's session checks await I/O.
+          // Writer grants and the operator's window can expire during the asynchronous checks.
           assertWritable(sessionId)
           for (const writer of writers) checkPrivateSession(queuedCaller(writer), sessionId, true)
         }
@@ -5563,9 +5563,17 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       const native = isNativeListener(caller.connection.listener) ? devices.authenticateNative(caller.device.id) : undefined
       const current = native?.ok ? native.device : devices.get(caller.device.id)
       if (!current || (native ? !native.ok : !devices.isActive(current.id))) throw authFailure('device-revoked')
-      if (native?.ok && !caller.nativeWindowExempt && nativeRoutes.verifiedUntil(caller.nativeOpening) <= now())
-        throw new AppError(403, 'native-verification-required', '请先在手机上完成身份验证')
+      if (native?.ok && !caller.nativeWindowExempt) requireReadingWindow(caller)
       if (scope && !current.scopes.includes(scope)) throw scopeRequired(scope)
+    }
+
+    function requireReadingWindow(caller: Caller): void {
+      if (
+        isNativeListener(caller.connection.listener)
+        && !queuedDeliveryCallers.has(caller)
+        && nativeRoutes.verifiedUntil(caller.nativeOpening) <= now()
+      )
+        throw new AppError(403, 'native-verification-required', '请先在手机上完成身份验证')
     }
 
     function privateVisible(caller: Caller, summary: TaskSummary): boolean {
@@ -15784,12 +15792,10 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     // ---- Tasks -----------------------------------------------------------------------------------
 
     async function assertSessionAccess(caller: DeviceCaller, sessionId: string): Promise<void> {
-      if (isNativeListener(caller.connection.listener) && nativeRoutes.verifiedUntil(caller.nativeOpening) <= now())
-        throw new AppError(403, 'native-verification-required', '请先在手机上完成身份验证')
+      requireReadingWindow(caller)
       await checkPrivateSession(caller, sessionId, true)
       await hub!.harnessOf(sessionId)
-      if (isNativeListener(caller.connection.listener) && nativeRoutes.verifiedUntil(caller.nativeOpening) <= now())
-        throw new AppError(403, 'native-verification-required', '请先在手机上完成身份验证')
+      requireReadingWindow(caller)
     }
 
     /**
@@ -17818,7 +17824,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     }
 
     function queueWindowClosed(): AppError {
-      return new AppError(409, 'queue-paused', '原手机验证窗口已结束；请移除此项后重新排队')
+      return new AppError(409, 'queue-paused', '本次操作的验证已过期，请重新验证后重试。')
     }
 
     function queuedAgentModeGuard(sessionId: string, writers: readonly QueueActor[]): PromptOptions['authorizeBuiltinMode'] {
@@ -17855,13 +17861,15 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             ...(actor.nativeWindowHash ? { windowHash: actor.nativeWindowHash } : {}),
           }
         : undefined
-      if (native && nativeRoutes.verifiedUntil(opening) <= now()) throw queueWindowClosed()
+      const delivery = native && isQueuedDeliveryWriter(actor)
+      if (native && !delivery && nativeRoutes.verifiedUntil(opening) <= now()) throw queueWindowClosed()
       const caller: DeviceCaller = {
         device,
         connection: { listener: actor.listener, origin: '', remoteAddress: '' },
         ...(opening ? { nativeOpening: opening } : {}),
       }
       requireScope(caller, 'run')
+      if (delivery) queuedDeliveryCallers.add(caller)
       return caller
     }
 
@@ -17963,16 +17971,32 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       }
       if (method === 'POST' && match[3] === '/steer') {
         const input = z
-          .strictObject({ runId: z.string().min(1).max(128), contentRevision: z.number().int().nonnegative() })
+          .strictObject({
+            runId: z.string().min(1).max(128),
+            contentRevision: z.number().int().nonnegative(),
+            confirmWindow: z.literal(true).optional(),
+          })
           .parse(await jsonBody(req, TASK_BODY_LIMIT))
         await promptQueues.steer(sessionId, itemId, input, queueActor(caller), authorize)
         json(res, { steered: true })
         return true
       }
       if (method === 'POST' && match[3] === '/send') {
+        const input = z
+          .union([
+            z.strictObject({}),
+            z.strictObject({ confirmWindow: z.literal(true).optional(), contentRevision: z.number().int().nonnegative() }),
+          ])
+          .parse(await optionalJsonBody(req))
         // 立即发送 starts a turn: not inside the install window, while the item is still waiting to be sent.
         if (updateWindow.isOpen() && promptQueues.view(sessionId).some(item => item.id === itemId)) refuseWhileUpdating('turn')
-        await promptQueues.send(sessionId, itemId, authorize, queueActor(caller))
+        await promptQueues.send(
+          sessionId,
+          itemId,
+          authorize,
+          queueActor(caller),
+          'contentRevision' in input ? input.contentRevision : undefined,
+        )
         json(res, { accepted: true })
         return true
       }

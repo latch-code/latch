@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { TaskDetail } from '@latch-code/protocol'
 import { AppError } from '@latch-code/sdk'
-import { PromptQueues, type QueueActor, type QueueOptions } from '../src/prompt-queues.ts'
+import { isQueuedDeliveryWriter, PromptQueues, queueUploads, type QueueActor, type QueueOptions } from '../src/prompt-queues.ts'
 
 const roots: string[] = []
 afterEach(async () => {
@@ -284,6 +284,50 @@ describe('persistent Host prompt queues', () => {
     expect(await queue.submit(actor, 'task', first)).toEqual({ accepted: true })
     expect(options.send).toHaveBeenCalledTimes(2)
   })
+  it('keeps a late upload in order between completion and dispatch of the next prompt', async () => {
+    const { queue, detail, options } = await fixture()
+    options.holdAttachments = vi.fn(async () => {})
+    const phone: QueueActor = { ...actor, listener: 'native-direct', nativeWindowHash: 'a'.repeat(64) }
+    const first = input('First')
+    const upload = { ...input('Photo'), attachmentIds: ['A'.repeat(22)] }
+    await queue.submit(phone, 'task', first)
+    completed(detail)
+    await queue.submit(phone, 'task', upload)
+    expect(queue.view('task').map(row => row.state)).toEqual(['waiting', 'waiting'])
+    expect(options.send).not.toHaveBeenCalled()
+    await queue.changed('task')
+    expect(options.send).toHaveBeenCalledOnce()
+    completed(detail)
+    await queue.changed('task')
+    const deliveries = vi.mocked(options.send).mock.calls
+    expect(deliveries.map(([, , sent]) => sent.requestId)).toEqual([first.requestId, upload.requestId])
+    expect(deliveries.every(([writer]) => isQueuedDeliveryWriter(writer))).toBe(true)
+    expect(deliveries[1]![2].attachmentIds).toEqual(upload.attachmentIds)
+    expect(queue.view('task')).toEqual([])
+  })
+  it.each(['automatic', 'manual'])('settles an accepted %s prompt if reading its new run fails', async mode => {
+    const { queue, detail, options } = await fixture()
+    const first = input('Delivered')
+    await queue.submit(actor, 'task', first)
+    await queue.submit(actor, 'task', input('Later'))
+    const id = queue.view('task')[0]!.id
+    const read = vi.spyOn(options, 'detail')
+    vi.mocked(options.send).mockImplementationOnce(async () => {
+      read.mockRejectedValueOnce(new Error('session temporarily unreadable'))
+    })
+    completed(detail)
+    if (mode === 'manual') {
+      await queue.stopped('task')
+      await queue.send('task', id)
+    } else await queue.changed('task')
+    expect(queue.lookup('task', { id })?.state).toBe('sent')
+    expect(queue.view('task')).toMatchObject([{ text: 'Later', state: 'parked' }])
+    await queue.changed('task')
+    const reopened = await PromptQueues.open(options)
+    expect(await reopened.submit(actor, 'task', first)).toEqual({ accepted: true })
+    expect(reopened.view('task')).toEqual(queue.view('task'))
+    expect(options.send).toHaveBeenCalledOnce()
+  })
   it('reads nothing for a queue that cannot move, waits for no other session and folds calls that wait for the lock', async () => {
     const { queue, detail, options } = await fixture()
     const read = vi.spyOn(options, 'detail')
@@ -527,6 +571,25 @@ describe('persistent Host prompt queues', () => {
     expect(options.steer).toHaveBeenCalledOnce()
   })
 
+  it('never requeues an injected steer when its attachment publication is refused', async () => {
+    const { queue, detail, options } = await fixture()
+    detail.steer = true
+    detail.steerAttachments = true
+    options.holdAttachments = vi.fn(async () => {})
+    options.steer = vi.fn(async () => 'injected' as const)
+    options.bindAttachments = vi.fn(async () => {
+      throw new AppError(409, 'queue-paused', 'window expired')
+    })
+    await queue.submit(actor, 'task', { ...input(), attachmentIds: ['A'.repeat(22)] })
+    const id = queue.view('task')[0]!.id
+    await expect(queue.steer('task', id, { runId: 'run-1', contentRevision: 0 }, actor, async () => {})).rejects.toMatchObject({
+      code: 'steer-unknown',
+    })
+    completed(detail)
+    await queue.changed('task')
+    expect(queue.view('task')).toMatchObject([{ id, delivery: 'steer-unknown' }])
+    expect(options.send).not.toHaveBeenCalled()
+  })
   it('keeps an unknown steer out of fresh turns across restart and settles only from its own user message', async () => {
     const { queue, detail, options } = await fixture()
     options.steer = vi.fn(async () => {
@@ -631,16 +694,19 @@ describe('persistent Host prompt queues', () => {
     },
   )
   it('does not infer completion from idle, a changed run identity or pending approvals', async () => {
-    for (const reason of ['unknown', 'changed', 'approval']) {
+    for (const reason of ['unknown', 'changed', 'approval', 'stopped']) {
       const { queue, detail, options } = await fixture()
       await queue.submit(actor, 'task', input())
       completed(detail)
       if (reason === 'unknown') delete detail.summary.runOutcome
       if (reason === 'changed') detail.summary.runId = 'another-run'
       if (reason === 'approval') detail.approvals = [{} as TaskDetail['approvals'][number]]
+      if (reason === 'stopped') await queue.stopped('task')
+      await queue.submit(actor, 'task', input('Late'))
+      expect(queue.view('task')[1]!.state).toBe('parked')
       await queue.changed('task')
       expect(options.send).not.toHaveBeenCalled()
-      expect(queue.view('task')[0]!.state).toBe('parked')
+      expect(queue.view('task').map(row => row.state)).toEqual(['parked', 'parked'])
     }
   })
   it('parks at restart, keeps removals idempotent, and never resurrects an old request', async () => {
@@ -670,9 +736,64 @@ describe('persistent Host prompt queues', () => {
     await queue.remove('task', queue.view('task')[0]!.id)
     expect(queue.view('task')).toEqual([])
   })
-  it('keeps a native lease private and parks an expired opening without rebinding or losing the prompt', async () => {
+  it('uses stored phone identities only after admission and checks every editor and uploader during delivery', async () => {
     const { queue, detail, options } = await fixture()
-    const native = { ...actor, nativeWindowHash: 'a'.repeat(64) }
+    const phone: QueueActor = { ...actor, listener: 'native-direct', nativeWindowHash: 'a'.repeat(64) }
+    const editor: QueueActor = { ...phone, deviceId: 'editor', listener: 'native-relay', nativeWindowHash: 'b'.repeat(64) }
+    const files = ['A'.repeat(22), 'B'.repeat(22)]
+    options.holdAttachments = vi.fn(async () => {})
+    const request = { ...input(), attachmentIds: [files[0]!] }
+    await queue.submit(phone, 'task', request)
+    const id = queue.view('task')[0]!.id
+    await queue.edit('task', id, { text: 'Changed', contentRevision: 0, attachmentIds: files }, editor)
+    const check = vi.mocked(options.check)
+    expect(check.mock.calls.every(([writer]) => !isQueuedDeliveryWriter(writer))).toBe(true)
+    check.mockClear()
+    completed(detail)
+    await queue.changed('task')
+    const [source, , delivery] = vi.mocked(options.send).mock.calls[0]!
+    await delivery.authorize?.()
+    const groups = queueUploads(source, files, request.requestId)
+    expect(groups.map(group => group.actor.deviceId)).toEqual([phone.deviceId, editor.deviceId])
+    expect(groups.every(group => isQueuedDeliveryWriter(group.actor))).toBe(true)
+    expect(check.mock.calls.map(([writer]) => writer.deviceId)).toEqual(['device', 'editor', 'editor', 'editor', 'editor'])
+    expect(check.mock.calls.every(([writer]) => isQueuedDeliveryWriter(writer))).toBe(true)
+    expect([phone, editor].some(isQueuedDeliveryWriter)).toBe(false)
+    expect(delivery.text).toBe('Changed')
+    expect(queue.view('task')).toEqual([])
+  })
+  it.each(['restart', 'stop'])('resumes the full phone queue once from the desktop after %s', async reason => {
+    const { queue, detail, options } = await fixture()
+    const phone: QueueActor = { ...actor, deviceId: 'phone', listener: 'native-direct', nativeWindowHash: 'a'.repeat(64) }
+    for (const text of ['First', 'Second']) await queue.submit(phone, 'task', input(text))
+    if (reason === 'stop') await queue.stopped('task')
+    const resumed = reason === 'restart' ? await PromptQueues.open(options) : queue
+    vi.mocked(options.check).mockImplementation(async writer => {
+      if (writer.deviceId === phone.deviceId && !isQueuedDeliveryWriter(writer)) throw new AppError(409, 'queue-paused', 'window expired')
+    })
+    completed(detail)
+    await resumed.changed('task')
+    expect(options.send).not.toHaveBeenCalled()
+    const [first, second] = resumed.view('task')
+    const authorize = vi.fn(async () => {})
+    await resumed.send('task', first!.id, authorize, actor, 0)
+    expect(authorize).toHaveBeenCalledOnce()
+    expect(resumed.view('task')).toMatchObject([{ id: second!.id, state: 'waiting' }])
+    completed(detail)
+    await resumed.changed('task')
+    await resumed.send('task', first!.id, authorize, actor, 0)
+    const deliveries = vi.mocked(options.send).mock.calls
+    expect(deliveries.map(([source, , delivery]) => [source.deviceId, delivery.text])).toEqual([
+      ['phone', 'First'],
+      ['phone', 'Second'],
+    ])
+    expect(deliveries[0]![2].sender).toBe(actor)
+    expect(deliveries[1]![2].sender).toBeUndefined()
+    expect(resumed.view('task')).toEqual([])
+  })
+  it('keeps a native lease private and still parks a writer refusal without rebinding or losing the prompt', async () => {
+    const { queue, detail, options, dataDir } = await fixture()
+    const native: QueueActor = { ...actor, listener: 'native-direct', nativeWindowHash: 'a'.repeat(64) }
     await queue.submit(native, 'task', input('Native intent'))
     expect(JSON.stringify(queue.view('task'))).not.toContain(native.nativeWindowHash)
     vi.mocked(options.check).mockRejectedValue(new AppError(409, 'queue-paused', 'window expired'))
@@ -681,6 +802,94 @@ describe('persistent Host prompt queues', () => {
     expect(options.send).not.toHaveBeenCalled()
     expect(queue.view('task')[0]).toMatchObject({ text: 'Native intent', state: 'parked' })
     expect(vi.mocked(options.check).mock.calls.at(-1)?.[0].nativeWindowHash).toBe(native.nativeWindowHash)
+    const file = join(dataDir, 'queues.json')
+    const saved = JSON.parse(await readFile(file, 'utf8'))
+    saved.items[0].reason = '验证窗口已变化，请检查后重新加入队列'
+    await writeFile(file, JSON.stringify(saved))
+    const reopened = await PromptQueues.open(options)
+    expect(reopened.view('task')).toEqual(queue.view('task'))
+    expect(reopened.view('task')[0]?.reason).toContain('发送第一条')
+  })
+  it.each(['before', 'during'])('steers a PC edit with a phone attachment when the uploader window expires %s delivery', async phase => {
+    const { queue, detail, options } = await fixture()
+    const phone: QueueActor = { ...actor, deviceId: 'phone', listener: 'native-direct', nativeWindowHash: 'a'.repeat(64) }
+    options.holdAttachments = vi.fn(async () => {})
+    options.bindAttachments = vi.fn(async () => {})
+    detail.steer = true
+    detail.steerAttachments = true
+    await queue.submit(actor, 'task', input('First'))
+    await queue.submit(actor, 'task', input('Second'))
+    const id = queue.view('task')[1]!.id
+    const file = 'A'.repeat(22)
+    await queue.edit('task', id, { text: 'Second', attachmentIds: [file], contentRevision: 0 }, phone)
+    await queue.edit('task', id, 'Edited', actor)
+    let expired = phase === 'before'
+    vi.mocked(options.check).mockImplementation(async writer => {
+      if (expired && writer.deviceId === phone.deviceId && !isQueuedDeliveryWriter(writer))
+        throw new AppError(409, 'queue-paused', 'window expired')
+    })
+    options.steer = vi.fn<NonNullable<QueueOptions['steer']>>(async (_, __, delivery) => {
+      expired = true
+      await delivery.authorize()
+      return 'injected'
+    })
+    const steer = () => queue.steer('task', id, { runId: 'run-1', contentRevision: 2 }, actor, async () => {})
+    await steer()
+    await steer()
+    expect(options.steer).toHaveBeenCalledOnce()
+    const [source, , delivery] = vi.mocked(options.steer).mock.calls[0]!
+    expect(delivery).toMatchObject({ text: 'Edited', attachmentIds: [file], sender: actor })
+    const uploadedBy = queueUploads(source, [file], delivery.attachmentRequestId!)[0]!.actor
+    expect(uploadedBy.deviceId).toBe(phone.deviceId)
+    expect(isQueuedDeliveryWriter(uploadedBy)).toBe(true)
+    expect(options.bindAttachments).toHaveBeenCalledExactlyOnceWith(uploadedBy, 'task', [file])
+    expect(queue.view('task')).toMatchObject([{ text: 'First', state: 'waiting' }])
+    completed(detail)
+    await queue.changed('task')
+    expect(vi.mocked(options.send).mock.calls.map(([, , sent]) => sent.text)).toEqual(['First'])
+    expect(queue.view('task')).toEqual([])
+  })
+  it('accepts legacy steer fields without lending another phone’s window to writers or resuming paused followers', async () => {
+    const { queue, detail, options } = await fixture()
+    const phone: QueueActor = { ...actor, listener: 'native-direct', nativeWindowHash: 'a'.repeat(64) }
+    const verified: QueueActor = { ...phone, deviceId: 'other', listener: 'native-relay', nativeWindowHash: 'b'.repeat(64) }
+    const files = ['A'.repeat(22), 'B'.repeat(22)]
+    options.holdAttachments = vi.fn(async () => {})
+    options.bindAttachments = vi.fn(async () => {})
+    options.steer = vi.fn<NonNullable<QueueOptions['steer']>>(async (_, __, delivery) => {
+      await delivery.authorize()
+      return 'injected'
+    })
+    detail.steer = true
+    detail.steerAttachments = true
+    await queue.submit(phone, 'task', { ...input(), attachmentIds: [files[0]!] })
+    await queue.submit(phone, 'task', input('Later'))
+    const first = queue.view('task')[0]!.id
+    await queue.edit('task', first, { text: 'Edited', contentRevision: 0, attachmentIds: files }, phone)
+    await queue.stopped('task')
+    const checks = vi.mocked(options.check).mockClear()
+    const confirmation = { runId: 'run-1', contentRevision: 1, confirmWindow: true as const }
+    const authorize = vi.fn(async () => {})
+    const steer = () => queue.steer('task', first, confirmation, verified, authorize)
+    const expired = new AppError(403, 'native-verification-required', 'expired')
+    authorize.mockRejectedValueOnce(expired)
+    await expect(steer()).rejects.toBe(expired)
+    expect(options.steer).not.toHaveBeenCalled()
+    await steer()
+    await steer()
+    expect(options.steer).toHaveBeenCalledOnce()
+    const [source, , delivery] = vi.mocked(options.steer).mock.calls[0]!
+    expect(source).toMatchObject(phone)
+    expect(delivery.sender).toBe(verified)
+    expect(isQueuedDeliveryWriter(delivery.sender)).toBe(false)
+    expect(
+      checks.mock.calls.every(([writer]) => isQueuedDeliveryWriter(writer) && writer.nativeWindowHash === phone.nativeWindowHash),
+    ).toBe(true)
+    expect(options.bindAttachments).toHaveBeenCalledTimes(2)
+    expect(queue.view('task')).toMatchObject([{ text: 'Later', state: 'parked' }])
+    completed(detail)
+    await queue.changed('task')
+    expect(options.send).not.toHaveBeenCalled()
   })
   it('retains the exact request after unknown delivery and refuses editing until that delivery is resolved', async () => {
     const { queue, detail, options } = await fixture()
@@ -693,6 +902,47 @@ describe('persistent Host prompt queues', () => {
     expect(item).toMatchObject({ state: 'parked', reason: expect.stringContaining('未确认') })
     await expect(queue.edit('task', item.id, 'Changed', actor)).rejects.toMatchObject({ code: 'queue-settled' })
     await queue.send('task', item.id)
+    expect(vi.mocked(options.send).mock.calls.map(call => call[2].requestId)).toEqual([body.requestId, body.requestId])
+  })
+  it('keeps the original request in the queue when steering is refused after a new phone window', async () => {
+    const { queue, detail, options } = await fixture()
+    const phone: QueueActor = { ...actor, listener: 'native-direct', nativeWindowHash: 'a'.repeat(64) }
+    const current: QueueActor = { ...phone, nativeWindowHash: 'b'.repeat(64) }
+    detail.steer = true
+    options.steer = vi.fn(async () => 'prompt-required' as const)
+    await queue.submit(phone, 'task', input())
+    const id = queue.view('task')[0]!.id
+    vi.mocked(options.check).mockImplementation(async writer => {
+      if (!isQueuedDeliveryWriter(writer) && writer.nativeWindowHash !== current.nativeWindowHash)
+        throw new AppError(409, 'queue-paused', 'window expired')
+    })
+    await expect(
+      queue.steer('task', id, { runId: 'run-1', contentRevision: 0, confirmWindow: true }, current, async () => {}),
+    ).rejects.toMatchObject({ code: 'queue-steer-unavailable' })
+    expect(queue.view('task')).toMatchObject([{ id, state: 'waiting' }])
+    const original = queue.lookup('task', { id })
+    completed(detail)
+    await queue.changed('task')
+    expect(options.send).toHaveBeenCalledOnce()
+    expect(vi.mocked(options.send).mock.calls[0]![2].requestId).toBe(original!.sendRequestId)
+    expect(queue.view('task')).toEqual([])
+  })
+  it('never treats a manual timeout as acceptance or unlocks an uncertain message after losing the window', async () => {
+    const { queue, detail, options } = await fixture()
+    const phone: QueueActor = { ...actor, listener: 'native-relay', nativeWindowHash: 'a'.repeat(64) }
+    const body = input()
+    await queue.submit(phone, 'task', body)
+    await queue.stopped('task')
+    const id = queue.view('task')[0]!.id
+    completed(detail)
+    const send = () => queue.send('task', id, async () => {}, phone)
+    vi.mocked(options.send).mockRejectedValueOnce(new Error('timeout'))
+    await expect(send()).rejects.toMatchObject({ status: 503, code: 'queue-send-unknown' })
+    vi.mocked(options.check).mockRejectedValueOnce(new AppError(409, 'queue-paused', 'window expired'))
+    await expect(send()).rejects.toMatchObject({ code: 'queue-send-unknown' })
+    expect(queue.view('task')).toMatchObject([{ id, delivery: 'uncertain' }])
+    await expect(queue.edit('task', id, 'Duplicate', phone)).rejects.toMatchObject({ code: 'queue-settled' })
+    await send()
     expect(vi.mocked(options.send).mock.calls.map(call => call[2].requestId)).toEqual([body.requestId, body.requestId])
   })
   it('keeps a durable receipt for an idle queue:true request so its retry during the run cannot enqueue it again', async () => {
@@ -717,7 +967,7 @@ describe('persistent Host prompt queues', () => {
     })
     const reopened = await PromptQueues.open(options)
     completed(detail)
-    await reopened.send('task', result.queued.id)
+    await expect(reopened.send('task', result.queued.id)).rejects.toMatchObject({ code: 'queue-paused' })
     expect(options.send).not.toHaveBeenCalled()
     expect(reopened.view('task')[0]).toMatchObject({ text: 'Changed intent', state: 'dropped' })
     expect(JSON.stringify(reopened.view('task'))).not.toContain('editor')

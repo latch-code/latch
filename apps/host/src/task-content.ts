@@ -3,37 +3,57 @@ import { simulatorInputDetail, simulatorInputOptions, simulatorInputTool } from 
 import type { Approval, DataScope, Message, TaskDetail, ToolDetail } from '@latch-code/protocol'
 import type { ConversationText } from '@latch-code/sdk'
 
+const frozenMessageBytes = new WeakMap<Message, number>()
+const units = (text?: string) => text?.length ?? 0
+const utf8 = (text?: string) => (text ? Buffer.byteLength(text) : 0)
+
 /** A lower bound only. Stop as soon as this message cannot fit, even when most output is in child tools. */
-export function messageTextUnits(message: Message, limit: number): number {
-  let units =
-    message.text.length + (message.reasoning?.length ?? 0) + (message.tool?.input?.length ?? 0) + (message.tool?.output?.length ?? 0)
+function messageSize(message: Message, limit: number, sizeOf: typeof units): number {
+  const reusable = sizeOf === utf8 && isDeepFrozen(message)
+  const known = reusable ? frozenMessageBytes.get(message) : undefined
+  if (known !== undefined) return known
+  let size = sizeOf(message.text) + sizeOf(message.reasoning) + sizeOf(message.tool?.input) + sizeOf(message.tool?.output)
   const child = message.subagent
-  if (!child || units > limit) return units
-  units += (child.prompt?.length ?? 0) + (child.result?.length ?? 0) + (child.error?.length ?? 0)
-  for (const step of child.steps) {
-    if (units > limit) break
-    units += messageTextUnits(step, limit - units)
+  if (child) {
+    if (size > limit) return size
+    size += sizeOf(child.prompt) + sizeOf(child.result) + sizeOf(child.error)
+    for (const step of child.steps) {
+      if (size > limit) return size
+      size += messageSize(step, limit - size, sizeOf)
+    }
+    // A child may itself have short-circuited. Never cache a partial count.
+    if (size > limit) return size
   }
-  return units
+  if (reusable) frozenMessageBytes.set(message, size)
+  return size
 }
 
-// UTF-16 code units are a lower bound for JSON's UTF-8 bytes, including escaping. Avoid serializing an entire
-// long transcript just to conclude that a bounded native response cannot carry it.
-export function taskTextExceeds(detail: TaskDetail, limit: number): boolean {
-  let size = detail.liveText.length + (detail.liveReasoning?.length ?? 0)
+export function messageTextUnits(message: Message, limit: number): number {
+  return messageSize(message, limit, units)
+}
+
+function taskTextSize(detail: TaskDetail, limit: number, sizeOf: typeof units): number {
+  let size = sizeOf(detail.liveText) + sizeOf(detail.liveReasoning)
   for (const item of detail.queue ?? []) {
-    size += item.text.length
-    if (size > limit) return true
+    size += sizeOf(item.text)
+    if (size > limit) return size
   }
   for (const step of detail.plan ?? []) {
-    size += step.content.length + (step.note?.length ?? 0)
-    if (size > limit) return true
+    size += sizeOf(step.content) + sizeOf(step.note)
+    if (size > limit) return size
   }
   for (const message of detail.messages) {
-    size += messageTextUnits(message, limit - size)
-    if (size > limit) return true
+    if (size > limit) break
+    size += messageSize(message, limit - size, sizeOf)
   }
-  return size > limit
+  return size
+}
+
+// Raw UTF-8 takes one to three bytes per UTF-16 unit. Scan bytes only when that can prove an overflow.
+// JSON escaping and structure can add bytes, so callers still check the exact encoded size.
+export function taskTextExceeds(detail: TaskDetail, limit: number): boolean {
+  const length = taskTextSize(detail, limit, units)
+  return length > limit || (length * 3 > limit && taskTextSize(detail, limit, utf8) > limit)
 }
 
 const PATH_KEYS = new Set([

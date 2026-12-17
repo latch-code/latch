@@ -189,3 +189,47 @@ it('skips serializing oversized queues, plans and nested tool output before shap
     expect(replay.bodyRefreshSession(marker)).toBe('selected')
   }
 })
+
+it('skips full-frame writes on every streamed update of a multibyte history that needs a window', () => {
+  const replay = new NativeReplay('boot-a')
+  const history = Object.freeze({ id: 'm1', role: 'assistant' as const, text: '汉'.repeat(300_000) })
+  const source = event()
+  source.detail.messages = [history, { id: 'm2', role: 'tool', text: '', tool: { output: '🧪'.repeat(40_000) } }]
+  let writes = 0
+  for (let i = 1; i <= 12; i++) {
+    source.revision = i
+    source.detail.liveText += '。'
+    const marker = replay.publish(source, true, value => {
+      writes++
+      return JSON.stringify(value)
+    })
+    expect(replay.bodyRefreshSession(marker)).toBe('selected')
+  }
+  expect(replay.resume('boot-a', 0, 'other')).toEqual({ kind: 'events', events: [] })
+  expect(replay.cursor()).toBe('boot-a:12')
+  expect(writes).toBe(0)
+})
+
+it('rejects over-limit native container shapes without encoding the history', () => {
+  const source = event()
+  source.detail.messages = Array.from({ length: 10_001 }, (_, i) => ({ id: String(i), role: 'user', text: '' }))
+  const replay = new NativeReplay('boot-a')
+  const marker = replay.publish(source, true, () => {
+    throw new Error('serialized an undecodable array')
+  })
+  expect(replay.bodyRefreshSession(marker)).toBe('selected')
+})
+
+it('keeps exact boundary frames and counts UTF-8 and escaped bytes for eviction', () => {
+  const replay = new NativeReplay('启动')
+  const source = event(1, '🧪汉\n"'.repeat(90_000))
+  source.detail.liveText += 'x'.repeat(1_048_000 - Buffer.byteLength(JSON.stringify(source)))
+  const kept = replay.publish(source)
+  expect(kept.type).toBe('task-state')
+  expect(replay.frameBytes(kept)).toBe(Buffer.byteLength(replay.frame(kept)!))
+  source.detail.liveText += 'x'
+  const marker = replay.publish(source)
+  expect(replay.bodyRefreshSession(marker)).toBe('selected')
+  expect(replay.frameBytes(marker)).toBe(Buffer.byteLength(replay.frame(marker)!))
+  expect(replay.resume('启动', 1, 'selected')).toEqual({ kind: 'events', events: [marker] })
+})

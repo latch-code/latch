@@ -255,6 +255,46 @@ import LatchNativeCore
         await workspace.endBody(opened); await workspace.closeOpening()
         return ["cached": cached != nil, "confirmed": true]
     }
+    if mode == "replay-interrupted" {
+        func cursor() async throws -> UInt64 {
+            try await workspace.storedCursors(vault).map { try NativeJSON.decode($0) }?.array.first?["cursor"]["sequence"].integer ?? 0
+        }
+        guard let first = try await iterator.next(),
+              case let .update(initial) = try await workspace.receive(first, from: stream, for: reading),
+              let start = reading.publication.apply(initial, to: { $0.detail != nil }) else { throw NativeFailure.invalidRecord }
+        try await workspace.applied(start)
+        // A same-revision HTTP result can arrive during handoff. Its receipt cannot discharge a stream frame.
+        let http = try await workspace.readBody(for: reading)
+        guard let httpReceipt = reading.publication.apply(http, to: { $0.detail != nil }) else { throw NativeFailure.invalidRecord }
+        try await workspace.applied(httpReceipt)
+        let delayed = try await workspace.readBody(for: reading)
+        guard let second = try await iterator.next(),
+              case let .update(shown) = try await workspace.receive(second, from: stream, for: reading),
+              let interrupted = reading.publication.apply(shown, to: { $0.detail != nil }) else { throw NativeFailure.invalidRecord }
+        let resumed = try await workspace.events(for: reading, incremental: true, resume: .ifApplied)
+        var staleRefused = false
+        do { try await workspace.applied(interrupted) } catch { staleRefused = true }
+        if let late = reading.publication.apply(delayed, to: { $0.detail == nil }) { try await workspace.applied(late) }
+        let before = try await cursor()
+        var events = resumed.events.makeAsyncIterator(), duplicates = 0
+        guard let frame = try await events.next(),
+              case let .update(replayed) = try await workspace.receive(frame, from: resumed, for: reading) else { throw NativeFailure.invalidRecord }
+        guard reading.publication.apply(replayed, to: { _ in false }) == nil, try await cursor() == before else {
+            throw NativeFailure.invalidRecord
+        }
+        if let fresh = reading.publication.apply(replayed, to: { value in
+            if value.detail != nil { duplicates += 1 }
+            return true
+        }) {
+            try await workspace.applied(fresh)
+            try await workspace.applied(fresh)
+        }
+        guard reading.publication.apply(replayed, to: { _ in true }) == nil,
+              try await workspace.cachedDetail(id) == http.detail else { throw NativeFailure.invalidRecord }
+        let after = try await cursor()
+        await workspace.endBody(reading); await workspace.closeOpening()
+        return ["before": before, "staleRefused": staleRefused, "after": after, "duplicateAssignments": duplicates]
+    }
     if mode == "replay-repair" {
         guard let first = try await iterator.next(), case let .update(update) = try await workspace.receive(first, from: stream, for: reading),
               let receipt = reading.publication.apply(update, to: { _ in true }) else { throw NativeFailure.invalidRecord }

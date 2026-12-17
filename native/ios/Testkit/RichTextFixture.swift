@@ -132,6 +132,7 @@ func phoneTranscriptTurnsFixture(_ input: Data) throws -> [String: Any] {
     }
     let vectors = try NativeJSON.decode(input)
     var memo = PhoneTranscriptTurns(), current = NativeJSON.null, held: [NativeJSON] = []
+    var counts: [Int] = []
     var matches: [Bool] = [], rebuilt: [Bool] = [], keptFirst: [Bool] = []
     for step in vectors["details"].array {
         if case let .array(nextHeld) = step["earlier"] {
@@ -149,13 +150,14 @@ func phoneTranscriptTurnsFixture(_ input: Data) throws -> [String: Any] {
         let generation = memo.settledGeneration
         let priorFirst = memo.turns.first
         memo.update(current, earlier: held)
+        counts.append(memo.messageCount)
         let combined = held.isEmpty ? PhoneConversation.rendered(current) : held + PhoneConversation.rendered(current)
         let expected = PhoneConversation.turns(combined)
         matches.append(memo.turns == expected && memo.switches == PhoneConversation.switches(expected))
         rebuilt.append(memo.settledGeneration != generation)
         keptFirst.append(sharesFirstReplies(priorFirst, memo.turns.first))
     }
-    return ["matches": matches, "rebuilt": rebuilt, "keptFirst": keptFirst]
+    return ["matches": matches, "rebuilt": rebuilt, "keptFirst": keptFirst, "counts": counts]
 }
 
 /** Team results as the phone reads them: which message is one, its rows, a member's reply to a round. */

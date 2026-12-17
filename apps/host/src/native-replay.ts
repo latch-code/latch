@@ -49,16 +49,19 @@ export class NativeReplay {
    */
   publish(event: Event, keep = true, json: (event: Event) => string = value => JSON.stringify(value)): Event {
     if (event.type === 'task-state' && !keep) return event
-    let payload = event.type === 'task-state' && taskTextExceeds(event.detail, MAX_EVENT_BYTES) ? undefined : json(event)
+    const needsWindow = event.type === 'task-state' && (taskTextExceeds(event.detail, MAX_EVENT_BYTES) || !nativeJsonFits(event))
+    let payload = needsWindow ? undefined : json(event)
+    let bytes = payload === undefined ? 0 : Buffer.byteLength(payload)
     // A state the phone's decoder cannot hold is read again as a shaped detail instead.
     let value: Event | undefined
-    if (payload === undefined || Buffer.byteLength(payload) > MAX_EVENT_BYTES || (event.type === 'task-state' && !nativeJsonFits(event))) {
+    if (payload === undefined || bytes > MAX_EVENT_BYTES) {
       value = { type: 'refresh', instanceId: event.instanceId, revision: event.revision }
       payload = JSON.stringify(value)
+      bytes = Buffer.byteLength(payload)
     }
     // Keep an immutable copy, so a driver cannot mutate retained history after the size check.
     value ??= event.type === 'task-state' ? (retainedCopy(event) as Event) : (JSON.parse(payload) as Event)
-    this.append(value, payload)
+    this.append(value, payload, bytes)
     if (event.type === 'task-state' && value.type === 'refresh') this.bodyRefreshes.set(value, event.sessionId)
     return value
   }
@@ -69,10 +72,12 @@ export class NativeReplay {
     this.bodyRefreshes.set(value, sessionId)
     return value
   }
-  private append(value: Event, payload: string): void {
+  private append(value: Event, payload: string, payloadBytes = Buffer.byteLength(payload)): void {
     const sequence = this.log.currentSequence() + 1,
-      frame = `id: ${this.epoch}:${sequence}\nevent: ${value.type}\ndata: ${payload}\n\n`,
-      bytes = Buffer.byteLength(frame)
+      prefix = `id: ${this.epoch}:${sequence}\nevent: ${value.type}\ndata: `,
+      frame = `${prefix}${payload}\n\n`,
+      // Measuring the assembled frame would scan and flatten the full payload again.
+      bytes = Buffer.byteLength(prefix) + payloadBytes + 2
     const entry = this.log.append({ event: value, frame, bytes })
     this.entries.set(value, { sequence: entry.sequence, frame, bytes })
   }

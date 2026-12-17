@@ -10,7 +10,6 @@ struct PhoneDecisionContext {
 extension PhoneModel {
     var canQueueAttachments: Bool { canQueueCurrent && snapshot["catalog"]["features"]["queueAttachments"].bool }
     var canQueueCurrent: Bool { snapshot["catalog"]["features"]["queue"].bool }
-    var currentSummary: NativeJSON { PhoneSessions.currentSummary(snapshot: snapshot, detail: detail, sessionId: sessionId, cached: detailCached) }
     /** Whether the open session is stopping: this phone asked and has no answer yet, or the Host says so, whoever asked. */
     var stoppingCurrent: Bool {
         guard let sessionId else { return false }
@@ -269,9 +268,11 @@ extension PhoneModel {
             return done
         } catch { report(error); return false }
     }
-    /** `steer`: into the running turn, where the Harness takes that now. A message after 清空上下文 starts a new context; it is never queued or steered. */
-    /** `target`: with attachments, the session the send began in; the message goes nowhere else. */
-    @discardableResult func send(text: String, queue: Bool = false, steer: Bool = false, nextModel: PhoneModelChoice? = nil, attachments: [String] = [], fileRefs: [PhoneFileMatches.Hit] = [], target: String?? = nil, takingDraft: Bool = false, autoTeam: Bool = false, autoTeamAgents: [String] = [], autoTeamEdits: Bool = false) async -> Bool {
+    /** Attachments keep the session and, for an immediate steer, the turn selected before the upload. */
+    @discardableResult func send(text: String, followUp: PhoneFollowUp = .send, steerRun: String? = nil, nextModel: PhoneModelChoice? = nil,
+        attachments: [String] = [], fileRefs: [PhoneFileMatches.Hit] = [], target: String?? = nil, draftOwner: UUID? = nil,
+        autoTeam: Bool = false, autoTeamAgents: [String] = [], autoTeamEdits: Bool = false) async -> Bool {
+        let queue = followUp == .queue, steer = followUp == .steer
         guard transportReady else {
             notifyTransportBlocked(PhoneReconnectCopy.actionBlocked(
                 action: steer ? "引导本轮" : queue ? "加入队列" : "发送消息",
@@ -281,14 +282,37 @@ extension PhoneModel {
             return false
         }
         if let target, target != sessionId { if let key = target { attachTrays[key, default: PhoneAttachTray()].note = PhoneAttachSend.movedWords }; return false }
-        guard !phonePromptTrim(text).isEmpty || !attachments.isEmpty, PhoneConversation.promptLengthIssue(text) == nil,
-              attachments.count <= PhoneAttachments.perMessage,
-              attachments.isEmpty || ((!steer || detail["steerAttachments"].bool) && (!queue || canQueueAttachments)) else { return false }
+        guard followUp != .none, !phonePromptTrim(text).isEmpty || !attachments.isEmpty, PhoneConversation.promptLengthIssue(text) == nil,
+              attachments.count <= PhoneAttachments.perMessage else { return false }
         let current = generation, selected = sessionId, reading = contentGeneration
+        // Recheck after verification, before submit claims the reservation.
+        func draftCurrent() -> Bool {
+            guard generation == current, sessionId == selected, contentGeneration == reading else { return false }
+            if let draftOwner {
+                guard let selected, heldDrafts.reserved(for: selected, owner: draftOwner) != nil,
+                      attachments.isEmpty || attachSending[selected] == draftOwner else { return false }
+            }
+            guard !attachments.isEmpty, let selected else { return true }
+            if busy || !pending.isEmpty {
+                attachTrays[selected]?.note = "草稿已保留，请等上一项操作完成后再发送。"
+                return false
+            }
+            if let issue = followUp.attachmentIssue(steerRun: detailCached ? nil : steerRun, summary: currentSummary,
+                detail: detail, stopping: stoppingCurrent, queueAttachments: canQueueAttachments) {
+                attachTrays[selected]?.note = issue
+                return false
+            }
+            return true
+        }
         do {
             guard canRun else { throw NativeFailure.forbidden }
+            #if LATCH_SCREENS
+            if staged, ScreensStage.scene == "prompt-inflight", let selected, let draftOwner, let proof = ScreensStage.composerProbe {
+                return await ScreensStage.acceptPrompt(self, session: selected, owner: draftOwner, text: text, proof: proof)
+            }
+            #endif
             try await ensureVerified()
-            guard current == generation, selected == sessionId, reading == contentGeneration else { return false }
+            guard draftCurrent() else { return false }
             guard pending.isEmpty else { throw NativeFailure.resultUnknown }
             let path = selected.map { "/link/api/tasks/" + $0 + "/prompt" } ?? "/link/api/tasks"
             var fields: [String: NativeJSON] = ["prompt": .string(text)]
@@ -313,7 +337,8 @@ extension PhoneModel {
                 try PhoneMentionScope.session(selected).attach(fileRefs, to: &fields, snapshot: snapshot)
             }
             if !attachments.isEmpty { fields["attachmentIds"] = .array(attachments.map { .string($0) }) }
-            let sent = await submit(try NativePendingWrite(method: .post, path: path, fields: fields), takingDraft: takingDraft)
+            let request = try NativePendingWrite(method: .post, path: path, fields: fields, requestId: (draftOwner ?? UUID()).uuidString)
+            let sent = await submit(request, draftOwner: draftOwner, whileCurrent: draftCurrent)
             if sent, fresh, pending.isEmpty, let selected { clearing.remove(selected) }
             return sent
         } catch { noteWriteFailure(error); report(error); return false }
@@ -357,7 +382,14 @@ extension PhoneModel {
             return false
         } catch { report(error); return false }
     }
-    @discardableResult func submit(_ request: NativePendingWrite, takingDraft: Bool = false, whileCurrent: () -> Bool = { true }) async -> Bool {
+    /** A queue action still on the wire has no retry or abandon action until its outcome is known. */
+    func beginSubmission(_ request: NativePendingWrite, promptSession: String?, control: PhoneQueueControl?, retry: Bool) {
+        if (promptSession != nil || control != nil) && submittingRequestId != request.requestId { submittingRequestId = request.requestId }
+        if !retry { pending.append(request) }
+    }
+
+    @discardableResult func submit(_ request: NativePendingWrite, draftOwner: UUID? = nil,
+        whileCurrent: () -> Bool = { true }, queueIssue: ((_ message: String, _ code: String) -> Void)? = nil) async -> Bool {
         if request.teamRound != nil { return false }
         guard let workspace, transportReady, !busy else { return false }
         let current = generation, initialReading = contentGeneration
@@ -373,35 +405,46 @@ extension PhoneModel {
         // A message with attachments hears the Host's own refusal: `attachment-released` proves it was not delivered, even on a retry.
         let attached = PhoneAttachments.count(request) > 0, retried = pending.contains { $0.requestId == request.requestId }
         let promptSession = PhoneHistory.promptSession(request.path)
-        let opening = heldDrafts.opening, window = privateSnapshot.epoch
-        var taken: String?
-        if let id = promptSession {
-            submittingPromptId = request.requestId
-            if takingDraft, !retried, let text = PhonePending.prompt(request) {
-                taken = heldDrafts.take(for: id, matching: text)
-            }
+        let control = PhoneQueueControl(request)
+        // Only a visible queue control initiates a new change. A late retry cannot recreate a settled write.
+        if control != nil {
+            guard canRun, retried ? pending.count == 1 : (queueIssue != nil && pending.isEmpty) else { return false }
         }
-        defer { if generation == current, submittingPromptId == request.requestId { submittingPromptId = nil } }
+        let opening = heldDrafts.opening, window = privateSnapshot.epoch
+        let attachmentKey = attached ? Self.trayKey(request) : nil
+        var taken: String?
+        if let draftOwner {
+            guard !retried, let promptSession, draftOwner.uuidString == request.requestId,
+                  let held = heldDrafts.claim(for: promptSession, owner: draftOwner) else { return false }
+            taken = held
+        } else if !retried, let key = attachmentKey, let owner = attachSending[key] {
+            taken = heldDrafts.claim(for: key, owner: owner)
+        }
+        defer { if generation == current, submittingRequestId == request.requestId { submittingRequestId = nil } }
         var mayReturnPrompt: Bool {
             guard let promptSession, hasContentWindow, privateSnapshot.accepts(window), canRun else { return false }
             return PhoneSessions.mayReadBody(snapshot: snapshot, sessionId: promptSession)
         }
         func discardRefusedWrite(confirmedRetry: Bool = false, mayRestore: Bool = true) {
             pending.removeAll { $0.requestId == request.requestId }
+            if promptSession == nil, let key = attachmentKey, let taken, !taken.isEmpty, mayRestore,
+               hasContentWindow, privateSnapshot.accepts(window), canRun {
+                heldDrafts.restore(taken, for: key, opening: opening)
+            }
             heldDrafts.restoreRefusedPrompt(request, taken: taken, confirmedRetry: confirmedRetry, opening: opening, permitted: mayRestore && mayReturnPrompt)
         }
         do {
-            if !retried { pending.append(request) }
-            let value = try await workspace.submit(request, explain: attached || PhoneQueueControl(request) != nil || PhoneDispatchReview.isAnswer(request),
-                retryAnswered: { attached && $0.code == "attachment-released" })
+            beginSubmission(request, promptSession: promptSession, control: control, retry: retried)
+            let value = try await workspace.submit(request, explain: attached || control != nil || PhoneDispatchReview.isAnswer(request),
+                retryAnswered: { attached && $0.code == "attachment-released" }, mustBePending: retried && control != nil)
             guard generation == current else { return false }
             // Keep the submitting row until the refreshed transcript can take its place.
             if promptSession == nil { pending.removeAll { $0.requestId == request.requestId } }
             defer { if promptSession != nil, generation == current { pending.removeAll { $0.requestId == request.requestId } } }
-            if attached, let key = Self.trayKey(request) { attachmentsSent(key) }
+            if let key = attachmentKey { attachmentsSent(key) }
             guard contentGeneration == reading else { return false }
             if request.method == "POST", let target = selected, sessionId == target, hasContentWindow, canRun,
-               privateSnapshot.accepts(window), whileCurrent(), request.path == "/link/api/tasks/\(target)/conversation-references",
+               privateSnapshot.accepts(window), request.path == "/link/api/tasks/\(target)/conversation-references", whileCurrent(),
                let id = value["reference"].string.flatMap(UUID.init(uuidString:)) {
                 let fields = try? JSONDecoder().decode(NativeJSON.self, from: request.body)
                 let name = fields?["source"].string.flatMap { summary(of: $0)["title"].string } ?? "会话"
@@ -409,10 +452,17 @@ extension PhoneModel {
                 heldDrafts.set(PhoneInputReferences.insertingGrant(id, title: name, in: currentDraft),
                     for: target, opening: opening, permitted: true)
             }
+            func moveNextDraft() {
+                guard let key = attachmentKey, let id = value["sessionId"].string,
+                      generation == current, hasContentWindow, privateSnapshot.accepts(window), heldDrafts.opening == opening,
+                      let next = heldDrafts.take(for: key) else { return }
+                heldDrafts.restore(next, for: id, opening: opening)
+            }
             if request.method == "POST", request.path == "/link/api/tasks", PhonePending.topicOwner(request) == nil {
                 // Clear any held new-session draft and mentions as soon as the Host accepts the start,
                 // before `sessionId` unmounts the new-session view or after a retry from the list bar.
-                clearHeldDraft(for: Self.newSessionTray)
+                if attached { moveNextDraft() }
+                else { clearHeldDraft(for: Self.newSessionTray) }
                 clearHeldMentions(for: Self.newSessionTray)
                 returnedText[Self.newSessionTray] = nil
             }
@@ -425,6 +475,8 @@ extension PhoneModel {
             }
             noteWriteReceipt()
             await refresh()
+            // A new topic keeps its original editor mounted until finishTopic returns.
+            if attached, PhonePending.topicOwner(request) != nil { moveNextDraft() }
             return true
         } catch let unsettled as NativeUnsettledRefusal {
             // Still unknown: the pending row stays, with the Host's words.
@@ -433,11 +485,18 @@ extension PhoneModel {
             return false
         } catch let refusal as NativeHostRefusal {
             guard generation == current else { return false }
-            noteWriteFailure()
+            let update = control.flatMap { _ in Self.queueUpdate(refusal) }
+            if update == nil { noteWriteFailure() }
             discardRefusedWrite(confirmedRetry: retried)
             // A released attachment still belongs to the original session's tray after navigating away.
             guard hasContentWindow, privateSnapshot.accepts(window),
                   contentGeneration == reading || (refusal.code == "attachment-released" && mayReturnPrompt) else { return false }
+            if let update, let queueIssue {
+                guard selected == sessionId, contentGeneration == reading else { return false }
+                queueIssue(update, refusal.code)
+                await refresh()
+                return false
+            }
             attachmentRefused(request, refusal: refusal, retried: retried)
             return false
         } catch {
@@ -445,7 +504,7 @@ extension PhoneModel {
             noteWriteFailure(error)
             let failure = error as? NativeFailure
             // A local retry failure says nothing about delivery of the first request.
-            if failure != .resultUnknown && !(retried && promptSession != nil) {
+            if failure != .resultUnknown && !(retried && (promptSession != nil || control != nil)) {
                 discardRefusedWrite(mayRestore: failure != .expired && failure != .revoked && failure != .forbidden && failure != .contextChanged)
             }
             guard contentGeneration == reading else { return false }
@@ -455,6 +514,20 @@ extension PhoneModel {
                PhoneHistory.stopsAsLost(detail["summary"]["id"].string == id ? detail["summary"] : summary(of: id)) { lostSessions.insert(id); return false }
             report(error)
             return (error as? NativeFailure) == .resultUnknown
+        }
+    }
+    /** Ordinary concurrency conflicts belong beside the queue. Access denials and unknown writes keep their own paths. */
+    static func queueUpdate(_ refusal: NativeHostRefusal) -> String? {
+        guard refusal.status == 409 || (refusal.status == 404 && refusal.code == "queue-not-found") else { return nil }
+        switch refusal.code {
+        case "queue-order": return "队列顺序已变化，请按最新顺序操作。"
+        case "queue-content-changed": return "消息刚刚更新，请重试。"
+        case "queue-settled", "queue-not-found": return "这条消息已处理，请查看最新队列。"
+        case "queue-steer-unavailable", "steer-unavailable": return "未能引导本轮，请查看这条消息的排队状态。"
+        case "task-running": return "本轮还在进行，结束后可从队首发送。"
+        case "queue-paused", "queue-context-changed":
+            return refusal.message.isEmpty ? "队列已暂停，消息仍保留。" : PhoneConversation.visible(refusal.message)
+        default: return nil
         }
     }
     /** The composer a message's attachments came from. */

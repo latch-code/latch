@@ -18,13 +18,121 @@ import UIKit
     /** The list's search field, for the 内容中包含 scene. */
     static var query = ""
     static var scene: String { UserDefaults.standard.string(forKey: "LatchScene") ?? "code" }
+    private static let pausedQueue: NativeJSON = .array([.object([
+        "id": .string("queue_paused"), "state": .string("parked"), "canSteer": .bool(true),
+        "text": .string("这个入口还需要保留吗？"), "attachmentCount": .number(1), "reason": .string("上轮已停止"),
+    ])])
+    static var queueSize = CGSize.zero
+    static var queueHeaderSize = CGSize.zero
+    static var toggleQueue: (() -> Void)?
+    /** Exercise the installed SwiftUI button, including its real action and disclosure state. */
+    struct QueueButtonProbe: PrimitiveButtonStyle {
+        func makeBody(configuration: Configuration) -> some View {
+            Button(configuration)
+                .onGeometryChange(for: CGSize.self) { $0.size } action: { ScreensStage.queueHeaderSize = $0 }
+                .onAppear { ScreensStage.toggleQueue = configuration.trigger }
+                .onDisappear { ScreensStage.toggleQueue = nil }
+        }
+    }
+    private static func measureQueue(_ model: PhoneModel, proof: URL) async {
+        var checks = [String: Bool]()
+        defer { try? JSONEncoder().encode(checks).write(to: proof, options: .atomic) }
+        for _ in 0..<100 {
+            if toggleQueue != nil, queueSize.height > 0, queueHeaderSize.height > 0 { break }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        try? await Task.sleep(for: .milliseconds(650))
+        guard let session = model.sessionId, toggleQueue != nil else { return }
+        let original = model.detail
+        if let request = try? PhoneQueueControl.steer(session: session, item: "first", run: "run_fixture", contentRevision: 0) {
+            model.beginSubmission(request, promptSession: nil, control: PhoneQueueControl(request), retry: false)
+            checks["submitting"] = model.pending.count == 1 && model.writesAwaitingConfirmation.isEmpty
+            model.submittingRequestId = nil
+            checks["unconfirmed"] = model.writesAwaitingConfirmation.map(\.requestId) == [request.requestId]
+            model.pending = []
+        }
+        func update(_ status: Int, _ code: String) -> String? {
+            PhoneModel.queueUpdate(NativeHostRefusal(status: status, code: code, message: "冲突", details: .null))
+        }
+        checks["conflict"] = update(409, "queue-paused") != nil && update(409, "queue-order") != nil
+            && update(409, "queue-content-changed") != nil && update(403, "scope-required") == nil
+            && update(409, "steer-unknown") == nil && update(503, "queue-send-unknown") == nil
+        let folded = queueSize
+        checks["compact"] = folded.height >= 44 && folded.height <= 48
+        checks["wholeRow"] = abs(folded.width - queueHeaderSize.width) < 1 && abs(folded.height - queueHeaderSize.height) < 1
+        try? Data().write(to: proof.appendingPathExtension("collapsed"))
+        for _ in 0..<300 {
+            if FileManager.default.fileExists(atPath: proof.appendingPathExtension("continue").path) { break }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        toggleQueue?()
+        try? await Task.sleep(for: .milliseconds(450))
+        let rows = queueSize.height - folded.height
+        checks["expanded"] = rows >= 44 && rows <= 185
+        let updated = patched(original) { detail in
+            detail["queue"] = .array(original["queue"].array + [.object([
+                "id": .string("queue_more"), "state": .string("waiting"), "text": .string("下一条"),
+            ])])
+        }
+        model.stagePublishedDetail(updated, session: session)
+        try? await Task.sleep(for: .milliseconds(450))
+        checks["keptExpanded"] = queueSize.height > folded.height + 40
+        toggleQueue?()
+        try? await Task.sleep(for: .milliseconds(450))
+        checks["collapsed"] = queueSize == folded
+        model.stagePublishedDetail(original, session: session)
+        try? await Task.sleep(for: .milliseconds(450))
+        checks["keptCollapsed"] = queueSize == folded
+        toggleQueue?()
+        try? await Task.sleep(for: .milliseconds(450))
+        model.stagePublishedDetail(patched(original) { $0["queue"] = .array([]) }, session: session)
+        try? await Task.sleep(for: .milliseconds(550))
+        checks["empty"] = toggleQueue == nil
+        model.stagePublishedDetail(original, session: session)
+        try? await Task.sleep(for: .milliseconds(550))
+        checks["reset"] = toggleQueue != nil && queueSize == folded
+        toggleQueue?()
+        guard scene == "prompt-queue-updated" || scene == "prompt-queue-finished" else { return }
+        // Capture the real expanded row before publishing a desktop edit or the end of the current run.
+        try? await Task.sleep(for: .milliseconds(450))
+        try? Data().write(to: proof.appendingPathExtension("before"))
+        for _ in 0..<300 {
+            if FileManager.default.fileExists(atPath: proof.appendingPathExtension("publish").path) { break }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        let revised = patched(original) { detail in
+            detail["sync"] = patched(original["sync"]) { $0["revision"] = .number(43) }
+            if scene == "prompt-queue-updated" {
+                detail["queue"] = .array([patched(original["queue"].array[0]) { item in
+                    item["contentRevision"] = .number(1)
+                    item["text"] = .string("检查新版布局")
+                    item["attachmentCount"] = .number(2)
+                }])
+            } else {
+                @MainActor func finished(_ summary: NativeJSON) -> NativeJSON {
+                    patched(summary) { fields in
+                        fields["status"] = .string("completed")
+                        fields["live"] = nil
+                    }
+                }
+                model.snapshot = patched(model.snapshot) { root in
+                    root["tasks"] = .array(model.snapshot["tasks"].array.map { $0["id"].string == session ? finished($0) : $0 })
+                }
+                detail["summary"] = finished(original["summary"])
+                detail["steer"] = .bool(false)
+            }
+        }
+        model.stagePublishedDetail(revised, session: session)
+    }
     static var microphoneFrame = CGRect.zero
     static var actionFrame = CGRect.zero
     static var composerProbe: URL? {
         guard let id = UserDefaults.standard.string(forKey: "LatchComposerProbe"), UUID(uuidString: id) != nil else { return nil }
         return FileManager.default.temporaryDirectory.appendingPathComponent("composer-\(id).json")
     }
+    private static var promptMode: Binding<PhoneFollowUpDefault?>?
     static func measureFollowUp(_ preference: Binding<PhoneFollowUpDefault?>) async {
+        if scene == "prompt-inflight" { promptMode = preference; return }
         guard scene == "steer", let composerProbe else { return }
         var positions = [[CGFloat]]()
         for mode in [PhoneFollowUpDefault.steer, .queue, .steer] {
@@ -33,6 +141,158 @@ import UIKit
             positions.append([microphoneFrame.midX, microphoneFrame.midY, actionFrame.midX, actionFrame.midY, actionFrame.width])
         }
         try? JSONEncoder().encode(positions).write(to: composerProbe, options: .atomic)
+    }
+
+    private static func find(in view: UIView, matching: (UIView) -> Bool) -> UIView? {
+        if matching(view) { return view }
+        for child in view.subviews {
+            if let found = find(in: child, matching: matching) { return found }
+        }
+        return nil
+    }
+    private static func focusComposer() async -> LocalPromptView? {
+        for _ in 0..<100 {
+            if let window = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).flatMap(\.windows).first(where: \.isKeyWindow),
+               let editor = find(in: window, matching: { $0 is LocalPromptView }) as? LocalPromptView, editor.becomeFirstResponder() {
+                return editor
+            }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        return nil
+    }
+    /** Delay the staged answer until the next draft and its delivery choice are on screen. */
+    static func acceptPrompt(_ model: PhoneModel, session: String, owner: UUID, text: String, proof: URL) async -> Bool {
+        for _ in 0..<600 {
+            if FileManager.default.fileExists(atPath: proof.appendingPathExtension("continue").path) {
+                return model.heldDrafts.claim(for: session, owner: owner) == text
+            }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        return false
+    }
+    private static func measurePlainPrompt(_ model: PhoneModel, key: String, proof: URL) async {
+        var checks = [String: Bool]()
+        defer {
+            promptMode = nil
+            try? JSONEncoder().encode(checks).write(to: proof, options: .atomic)
+        }
+        guard let input = await focusComposer() else { return }
+        let text = "下一条草稿"
+        input.insertText(text)
+        for _ in 0..<100 {
+            if promptMode != nil, input.completionKeys.contains("submit") { break }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        guard let mode = promptMode else { return }
+        mode.wrappedValue = .queue
+        try? await Task.sleep(for: .milliseconds(250))
+        input.completionCommand?("submit")
+        try? await Task.sleep(for: .milliseconds(450))
+        let held = model.heldDrafts.preparingPrompt(for: key, requestId: model.submittingRequestId)
+        checks["reserved"] = held?.text == text && held?.status == "正在排队…"
+        checks["cleared"] = input.text.isEmpty && input.isFirstResponder
+        checks["resetMode"] = mode.wrappedValue == nil
+        input.insertText(text)
+        try? await Task.sleep(for: .milliseconds(450))
+        mode.wrappedValue = .queue
+        try? await Task.sleep(for: .milliseconds(250))
+        checks["editable"] = input.text == text && model.heldDrafts.text(for: key, visible: true) == text
+        checks["blockedDuplicate"] = !input.completionKeys.contains("submit") && model.pending.isEmpty
+        try? Data().write(to: proof.appendingPathExtension("focused"))
+        for _ in 0..<600 {
+            if model.submittingRequestId == nil, input.completionKeys.contains("submit") { break }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        checks["settled"] = model.submittingRequestId == nil && model.pending.isEmpty && input.completionKeys.contains("submit")
+        checks["keptNext"] = input.text == text && model.heldDrafts.text(for: key, visible: true) == text && input.isFirstResponder
+        checks["retainedMode"] = mode.wrappedValue == .queue
+    }
+    private static func measureAttachmentMessage(_ model: PhoneModel, key: String, proof: URL) async {
+        var checks = [String: Bool]()
+        defer { try? JSONEncoder().encode(checks).write(to: proof, options: .atomic) }
+        guard let input = await focusComposer() else { return }
+        let original = scene == "attach-upload-queue" ? "" : "请对照设计稿检查", next = "下一条草稿"
+        let release = proof.appendingPathExtension("continue")
+        let gate = Task {
+            for _ in 0..<600 {
+                if FileManager.default.fileExists(atPath: release.path) { break }
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+        }
+        let file = model.tray(key).items.last
+        if let file {
+            model.uploadJobs[file.id] = Task { @MainActor in
+                await gate.value
+                model.attachTrays[key]?.set(file.id, .failed("上传中断，请重试。"))
+                model.uploadJobs[file.id] = nil
+            }
+        } else {
+            model.beginAttachmentPrep(key: key, selection: model.attachSelection(key), harness: .null, host: model.generation,
+                                      reading: model.contentGeneration, window: model.privateSnapshot.epoch, count: 2) { emit in
+                await gate.value
+                let staged = try? PhoneAttachStage.write(Data("example".utf8))
+                await emit(PhonePicked(name: "notes.txt", kind: .text, file: staged, size: 7))
+                await emit(PhonePicked(name: "layout.pdf", kind: .file, file: nil, size: 1, failure: "文件无法读取，请重新选择。"))
+            }
+        }
+        if !original.isEmpty { input.insertText(original) }
+        try? await Task.sleep(for: .milliseconds(500))
+        checks["enabled"] = input.completionKeys.contains("submit")
+        input.completionCommand?("submit")
+        try? await Task.sleep(for: .milliseconds(450))
+        checks["reserved"] = model.uploadingPrompt(for: key)?.text == original
+        checks["cleared"] = input.text.isEmpty && input.isFirstResponder
+        checks["blockedDuplicate"] = !input.completionKeys.contains("submit") && model.pending.isEmpty
+        input.insertText(next)
+        try? await Task.sleep(for: .milliseconds(600))
+        checks["editable"] = input.text == next && model.heldDrafts.text(for: key, visible: true) == next
+        try? Data().write(to: proof.appendingPathExtension("focused"))
+        await gate.value
+        try? await Task.sleep(for: .milliseconds(550))
+        checks["recovered"] = input.text == (original.isEmpty ? next : original + "\n\n" + next) && model.attachSending[key] == nil
+        let kept = file.map { model.tray(key).items.last?.id == $0.id } ?? (model.tray(key).items.map(\.name) == ["notes.txt"])
+        checks["retryable"] = kept && model.pending.isEmpty && model.canSubmitAttachments(key)
+    }
+    private static func measureKeyboardDismiss(_ model: PhoneModel, session: String, proof: URL) async {
+        var checks = [String: Bool]()
+        defer { try? JSONEncoder().encode(checks).write(to: proof, options: .atomic) }
+        guard let input = await focusComposer(), let window = input.window else { return }
+        let attachment = model.tray(session).items.first?.id
+        input.insertText("保留草稿")
+        try? await Task.sleep(for: .milliseconds(650))
+        let folded = queueSize
+        toggleQueue?()
+        try? await Task.sleep(for: .milliseconds(450))
+        checks["expandedWithKeyboard"] = queueSize.height > folded.height + 40 && input.isFirstResponder && input.text == "保留草稿"
+        toggleQueue?()
+        try? await Task.sleep(for: .milliseconds(450))
+        checks["collapsedWithKeyboard"] = queueSize == folded && input.isFirstResponder && input.text == "保留草稿"
+        checks["transcriptRecognizesInput"] = PhoneKeyboard.activeInput(in: window) === input
+        guard let button = find(in: window, matching: { $0.accessibilityIdentifier == "composer.dismiss-keyboard" }) as? UIButton else { return }
+        let buttonFrame = button.convert(button.bounds, to: window)
+        if let microphone = find(in: window, matching: { $0.accessibilityIdentifier == "dictation.microphone" }) {
+            checks["separateControls"] = input.convert(input.bounds, to: window).maxX <= buttonFrame.minX + 0.5
+                && buttonFrame.maxX <= microphone.convert(microphone.bounds, to: window).minX + 0.5
+        }
+        let center = button.convert(CGPoint(x: button.bounds.midX, y: button.bounds.midY), to: window)
+        checks["hittable"] = button.bounds.width >= 44 && button.bounds.height >= 44 && window.hitTest(center, with: nil)?.isDescendant(of: button) == true
+        try? Data().write(to: proof.appendingPathExtension("focused"))
+        for _ in 0..<100 {
+            if FileManager.default.fileExists(atPath: proof.appendingPathExtension("continue").path) { break }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        button.sendActions(for: .primaryActionTriggered)
+        try? await Task.sleep(for: .milliseconds(500))
+        checks["dismissed"] = !input.isFirstResponder
+        checks["refocused"] = input.becomeFirstResponder()
+        input.selectedRange = NSRange(location: input.textStorage.length, length: 0)
+        input.insertText("，继续写")
+        try? await Task.sleep(for: .milliseconds(500))
+        _ = PhoneKeyboard.activeInput(in: window)?.resignFirstResponder()
+        try? await Task.sleep(for: .milliseconds(500))
+        checks["dismissedAgain"] = !input.isFirstResponder
+        checks["keptDraft"] = model.heldDrafts.text(for: session, visible: true) == "保留草稿，继续写"
+        checks["keptAttachment"] = attachment != nil && model.tray(session).items.first?.id == attachment
     }
     /** Work rows a scene shows opened: counted runs by their key, or single steps. */
     static func opensWork(_ item: PhoneWorkItem) -> Bool {
@@ -422,7 +682,7 @@ import UIKit
             model.tab = .code; model.sessionId = "ses_review"; model.detail = conversation()
             if let write = try? NativePendingWrite(method: .post, path: "/link/api/tasks/ses_review/prompt", fields: ["prompt": .string("再看一下发送回执")]) {
                 model.pending = [write]
-                model.submittingPromptId = write.requestId
+                model.submittingRequestId = write.requestId
                 model.busy = true
             }
         case "code-side-question", "code-side-question-log", "code-side-question-mention", "code-side-question-handoff", "code-side-question-handoff-empty":
@@ -476,6 +736,8 @@ import UIKit
                 }
             }
             StreamBench.stage(model, long: name == "stream-bench-long")
+        case "conversation-reopen", "conversation-reopen-history", "conversation-reopen-updates":
+            ScrollBench.reopen(model, history: name != "conversation-reopen", updates: name == "conversation-reopen-updates")
         case "scroll-bench":
             ScrollBench.stage(model)
         case "markdown", "markdown-code", "markdown-prose", "markdown-dense", "markdown-diagram", "markdown-diagram-unsupported":
@@ -554,6 +816,9 @@ import UIKit
             model.tab = .code; model.sessionId = "ses_run"; model.detail = json(stepsText)
         case "conversation-patch":
             model.tab = .code; model.sessionId = "ses_run"; model.detail = json(patchText)
+        case "prompt-inflight":
+            model.tab = .code; model.sessionId = "ses_run"; model.detail = json(steerText)
+            if let composerProbe { Task { await measurePlainPrompt(model, key: "ses_run", proof: composerProbe) } }
         case "steer":
             model.tab = .code; model.sessionId = "ses_run"; model.detail = json(steerText); model.draftInserts["ses_run"] = "顺便看一下测试有没有覆盖粘贴"
         case "checklist-long":
@@ -568,7 +833,7 @@ import UIKit
                                                      "turn": .object(["plan": plan])])])
                 detail["plan"] = plan
             }
-        case "prompt-queue":
+        case "prompt-queue", "prompt-queue-paused", "prompt-queue-updated", "prompt-queue-finished", "prompt-queue-failed", "prompt-queue-unknown":
             model.tab = .code; model.sessionId = "ses_run"
             model.snapshot = patched(value) { root in
                 root["catalog"] = patched(value["catalog"]) { catalog in
@@ -578,12 +843,49 @@ import UIKit
             model.detail = patched(json(steerText)) { detail in
                 detail["summary"] = patched(detail["summary"]!) { $0["runId"] = .string("run_fixture") }
                 detail["steerAttachments"] = .bool(true)
+                if name == "prompt-queue-failed" || name == "prompt-queue-unknown" {
+                    var item = pausedQueue.array[0].object
+                    item["canSteer"] = .bool(false)
+                    if name == "prompt-queue-failed" {
+                        item["state"] = .string("dropped")
+                        item["reason"] = .string("设备已无权发送")
+                    } else {
+                        item["delivery"] = .string("uncertain")
+                        item["reason"] = .string("发送结果未确认，请重试这一项")
+                    }
+                    detail["queue"] = .array([.object(item)])
+                    return
+                }
+                if name == "prompt-queue-updated" {
+                    detail["queue"] = .array([patched(pausedQueue.array[0]) { fields in
+                        fields["state"] = .string("waiting")
+                        fields["reason"] = nil
+                    }])
+                    return
+                }
+                if name != "prompt-queue" {
+                    detail["queue"] = pausedQueue
+                    return
+                }
+                let command = "xcodebuild -project native/ios/Latch.xcodeproj -scheme LatchScreens -destination 'generic/platform=iOS Simulator' build"
+                detail["summary"] = patched(detail["summary"]!) { summary in
+                    summary["live"] = patched(summary["live"]!) { live in
+                        live["activity"] = .string("command")
+                        live["commandName"] = .string(command)
+                    }
+                }
+                let build = NativeJSON.object([
+                    "id": .string("build"), "role": .string("tool"), "toolName": .string("shell"), "state": .string("running"),
+                    "tool": .object(["kind": .string("execute"), "input": .string(#"{"command":"\#(command)"}"#)]),
+                ])
+                detail["messages"] = .array(detail["messages"]!.array + [build])
                 detail["queue"] = .array(["检查粘贴后的焦点", "再看一下无障碍标签", "补上回归测试", "核对原始回执", "检查重连", "复查排序", "验证编辑", "总结结果"].enumerated().map { index, text in
                     var row: [String: NativeJSON] = ["id": .string("queue_\(index)"), "text": .string(text), "state": .string("waiting"), "canSteer": .bool(true)]
                     if index < 2 { row["attachmentCount"] = .number(Double(2 - index)) }
                     return .object(row)
                 })
             }
+            if let composerProbe { Task { await measureQueue(model, proof: composerProbe) } }
         case "clearing":
             model.tab = .code; model.sessionId = "ses_review"; model.detail = conversation(); model.clearing = ["ses_review"]
         case "push-approval":
@@ -1067,6 +1369,32 @@ import UIKit
             return tray
         }
         switch name {
+        case "attach-upload-message", "attach-upload-new", "attach-upload-topic", "attach-upload-prepare", "attach-upload-queue":
+            let key: String
+            if name == "attach-upload-new" {
+                creating = true
+                key = PhoneModel.newSessionTray
+            } else if name == "attach-upload-topic" {
+                model.tab = .agents; model.agentPath = [review]; chat(model, owner: review, session: nil)
+                key = PhoneModel.topicTray(review)
+            } else if name == "attach-upload-queue" {
+                key = "ses_run"
+                model.sessionId = key; model.detail = json(steerText)
+                let catalog = model.snapshot["catalog"]
+                model.snapshot = patched(model.snapshot) { root in
+                    root["catalog"] = patched(catalog) { $0["features"] = patched(catalog["features"]) { $0["queueAttachments"] = .bool(true) } }
+                }
+            } else {
+                key = "ses_review"
+                model.sessionId = key; model.detail = conversation()
+            }
+            model.attachStates[key] = PhoneAttachState(revision: "staged", caps: both)
+            if name == "attach-upload-queue" {
+                model.attachTrays[key] = tray([("IMG_0421.jpg", .image, .uploading(0.45))])
+            } else if name != "attach-upload-prepare" {
+                model.attachTrays[key] = tray([("IMG_0421.jpg", .image, .ready), ("layout.pdf", .file, .uploading(0.45))])
+            }
+            if let composerProbe { Task { await measureAttachmentMessage(model, key: key, proof: composerProbe) } }
         case "attachments-tray":
             model.sessionId = "ses_review"; model.detail = conversation()
             model.attachStates["ses_review"] = PhoneAttachState(revision: "staged", caps: both)
@@ -1081,7 +1409,28 @@ import UIKit
                         if index == 0 { try? await Task.sleep(for: .milliseconds(50)) }
                         return PhonePicked(name: String(index), kind: .image, file: nil, size: 1)
                     }, emit: { names.append($0.name) })
-                    let proof = ["blockedWhilePreparing": blocked, "ordered": names == ["0", "1", "2", "3"]]
+                    // Use a provider directly so the simulator's pasteboard stays untouched.
+                    let key = PhoneModel.newSessionTray, owner = UUID()
+                    let provider = NSItemProvider(item: photo(0.4) as NSData, typeIdentifier: "public.jpeg")
+                    model.attachStates[key] = PhoneAttachState(revision: "staged", caps: both)
+                    model.pasteAttachments(Array(repeating: provider, count: PhoneAttachments.perMessage + 1),
+                                           key: key, selection: .object([:]), harness: .null)
+                    let overflowBlocked = !model.canBeginAttachmentSend(key)
+                    model.dropAttachments(key)
+                    model.pasteAttachments([provider], key: key, selection: .object([:]), harness: .null)
+                    let reserved = model.beginAttachmentSend(key, owner: owner, prompt: "")
+                    if let jobs = model.attachPrepJobs[key] {
+                        for job in jobs.values { await job.value }
+                    }
+                    let id = "att0000000000000000001"
+                    if let image = model.tray(key).items.first {
+                        _ = model.attachTrays[key]?.ready(image.id, ref: ref(id, image.name, image: true, size: image.size))
+                    }
+                    let ids = await model.attachmentsToSend(key, target: nil, owner: owner, expected: 1)
+                    model.endAttachmentSend(key, owner: owner)
+                    model.dropAttachments(key)
+                    let proof = ["blockedWhilePreparing": blocked, "ordered": names == ["0", "1", "2", "3"],
+                                 "overflowBlocked": overflowBlocked, "pastePrepared": reserved && ids == .success([id])]
                     try? JSONEncoder().encode(proof).write(to: composerProbe, options: .atomic)
                 }
             }
@@ -1096,6 +1445,12 @@ import UIKit
             model.attachStates["ses_review"] = PhoneAttachState(revision: "staged",
                 caps: PhoneAttachCaps(images: false, text: false, textBytes: 0, reason: "这个 Harness 不接收图片和文件。"))
             var held = PhoneAttachTray(); held.note = "这个 Harness 不接收图片和文件。"; model.attachTrays["ses_review"] = held
+        case "attach-keyboard-dismiss":
+            model.sessionId = "ses_review"
+            model.detail = patched(conversation()) { $0["queue"] = pausedQueue }
+            model.attachStates["ses_review"] = PhoneAttachState(revision: "staged", caps: both)
+            model.attachTrays["ses_review"] = tray([("IMG_0412.jpg", .image, .ready)])
+            if let composerProbe { Task { await measureKeyboardDismiss(model, session: "ses_review", proof: composerProbe) } }
         case "attach-held":
             model.sessionId = "ses_run"; model.detail = json(steerText)
             model.attachStates["ses_run"] = PhoneAttachState(revision: "staged", caps: both)

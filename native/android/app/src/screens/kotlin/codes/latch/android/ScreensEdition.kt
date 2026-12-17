@@ -18,6 +18,7 @@ import codes.latch.android.model.LatchAppViewModel
 import codes.latch.android.model.PersonalAgentItem
 import codes.latch.android.model.QuestionCardItem
 import codes.latch.android.model.QuestionPromptItem
+import codes.latch.android.model.QueuedPromptItem
 import codes.latch.android.model.QuotaMeterRow
 import codes.latch.android.model.SessionSummaryItem
 import codes.latch.android.model.SettledTurnItem
@@ -159,6 +160,21 @@ class LiveSoftwareKeys(private val appContext: Context) : DeviceIdentityManager 
 }
 
 object ScreensStage {
+  private fun promptQueue(scene: String): List<QueuedPromptItem> {
+    val paused = scene == "prompt-queue-paused"
+    if (!paused && scene != "prompt-queue") return emptyList()
+    return listOf("对照两张截图检查输入框的间距", "补充深色模式验收", "").mapIndexed { index, text ->
+      val row = buildJsonObject {
+        put("id", "queued-$index")
+        put("text", text)
+        put("state", if (paused) "parked" else "waiting")
+        if (index != 1) put("attachmentCount", if (index == 0) 2 else 1)
+        if (paused) put("reason", if (index == 0) "请在原手机上核对后发送或引导" else "队列已暂停，请确认后发送")
+      }
+      checkNotNull(QueuedPromptItem.fromJson(row))
+    }
+  }
+
   fun applyCannedScene(scene: String, viewModel: LatchAppViewModel) {
     val fakeMac = PreparedNativeDevice(
       hostId = "fpi3wdcevcl4gct2ucmrzxry3adc7zcb3zinud2gqjjuj5qc5atq",
@@ -281,8 +297,10 @@ object ScreensStage {
         codeSubView = if (scene == "board") CodeSubView.BOARD else CodeSubView.SESSIONS,
         selectedSessionId = when (scene) {
           "conversation", "approval", "question" -> "sess-approval"
+          "prompt-queue", "prompt-queue-paused" -> "sess-running"
           else -> null
         },
+        queuedPrompts = promptQueue(scene),
         activeApprovals = if (scene == "approval") {
           listOf(
             ApprovalCardItem(

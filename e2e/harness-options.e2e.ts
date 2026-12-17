@@ -510,6 +510,7 @@ describe("choosing a Harness's own options before the first message", () => {
       await page.getByRole('button', { name: '停止', exact: true }).filter({ visible: true }).click()
       await expect.poll(async () => (await latest()).summary.status).toBe('cancelled')
       const queue = page.getByRole('region', { name: '排队发送', exact: true })
+      await queue.getByRole('button', { name: '展开排队消息', exact: true, expanded: false }).click()
       const resume = queue.getByRole('button', { name: '发送', exact: true })
       await expect.poll(() => resume.isEnabled()).toBe(true)
 
@@ -732,8 +733,10 @@ describe("choosing a Harness's own options before the first message", () => {
       await expect.poll(async () => (await latest()).summary.status).toBe('failed')
       const session = await latest()
       expect(current(session, 'mode')).toBe('read-only')
+      // The chip shows the pending choice for the next send, even while the Agent is still read-only.
+      expect(session.startChoices?.find(choice => choice.category === 'mode')?.value).toBe('agent-full-access')
       await writeFile(answer, '')
-      await expect.poll(() => permissionWords(page)).toContain('Read Only')
+      await expect.poll(() => permissionWords(page)).toContain('Full Access')
       await openEntry(page)
       const accepted = page.waitForResponse(
         response => response.request().method() === 'POST' && /\/tasks\/[^/]+\/config$/u.test(response.url()),
@@ -741,6 +744,7 @@ describe("choosing a Harness's own options before the first message", () => {
       await row(page, /Read Only/u).click()
       await page.keyboard.press('Escape')
       expect((await accepted).ok()).toBe(true)
+      await expect.poll(() => permissionWords(page)).toContain('Read Only')
       const next = page.getByRole('textbox', { name: '继续对话', exact: true })
       await next.fill('重选严格档后继续')
       await next.press('Meta+Enter')

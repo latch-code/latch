@@ -134,12 +134,39 @@ data class QuestionCardItem(
   val prompts: List<QuestionPromptItem>,
 )
 
+/** Order is the priority of the single status shown when the queue is collapsed. */
+enum class QueueStatus { WAITING, SENDING, PAUSED, DROPPED, UNCERTAIN }
+
 @Immutable
 data class QueuedPromptItem(
   val id: String,
   val text: String,
   val contentRevision: Int = 0,
-)
+  val status: QueueStatus = QueueStatus.WAITING,
+  val reason: String? = null,
+  val attachmentCount: Int = 0,
+) {
+  companion object {
+    fun fromJson(row: JsonObject): QueuedPromptItem? {
+      val id = row["id"]?.str() ?: return null
+      val status = when {
+        row["delivery"]?.str() in listOf("uncertain", "steer-unknown") -> QueueStatus.UNCERTAIN
+        row["state"]?.str() == "dropped" -> QueueStatus.DROPPED
+        row["state"]?.str() == "parked" -> QueueStatus.PAUSED
+        row["delivery"]?.str() == "sending" -> QueueStatus.SENDING
+        else -> QueueStatus.WAITING
+      }
+      return QueuedPromptItem(
+        id = id,
+        text = row["text"]?.str() ?: row["prompt"]?.str() ?: "",
+        contentRevision = row["contentRevision"]?.int() ?: 0,
+        status = status,
+        reason = row["reason"]?.str()?.takeIf { it.isNotBlank() }?.let { SecurityText.escapeSecurityText(it) },
+        attachmentCount = row["attachmentCount"]?.int()?.coerceAtLeast(0) ?: 0,
+      )
+    }
+  }
+}
 
 @Immutable
 data class WorkBoardItem(
@@ -317,6 +344,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
   private var publicationGate: NativeTaskPublicationGate? = null
   private var latestStreamCandidate: NativeTaskCandidate? = null
   private var streamCoalescerJob: Job? = null
+  private var queueExpiryJob: Job? = null
 
   init {
     val prefs = vaultStore.loadPreferences()
@@ -346,6 +374,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
     _uiState.update {
       it.copy(
         privacyCurtainVisible = true,
+        queuedPrompts = emptyList(),
         settledTurns = emptyList(),
         liveText = "",
         liveReasoning = "",
@@ -566,6 +595,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
         pairedDevices = remaining,
         activeHostId = nextHostId,
         selectedSessionId = null,
+        queuedPrompts = emptyList(),
         settledTurns = emptyList(),
         sessions = emptyList(),
         workItems = emptyList(),
@@ -622,7 +652,12 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
   private suspend fun openWindowAndSync(client: LatchWorkspaceClient, activity: FragmentActivity?) {
     val lease = withContext(Dispatchers.IO) { client.openVerificationWindow() }
     _uiState.update {
-      it.copy(contentWindowOpen = true, contentWindowExpiresAtMs = lease.expiresAtMs)
+      it.copy(contentWindowOpen = true, contentWindowExpiresAtMs = lease.expiresAtMs, queuedPrompts = emptyList())
+    }
+    queueExpiryJob?.cancel()
+    queueExpiryJob = viewModelScope.launch {
+      delay((lease.expiresAtMs - System.currentTimeMillis()).coerceAtLeast(0L))
+      _uiState.update { it.copy(queuedPrompts = emptyList()) }
     }
     try {
       val refreshedBook = withContext(Dispatchers.IO) { client.refreshAddressBook() }
@@ -749,12 +784,14 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
     }
     workspaceClient = null
     if (clearWindow) {
+      queueExpiryJob?.cancel()
       _uiState.value.activeHostId?.let { vaultStore.purgeBodyCaches(it) }
       _uiState.update {
         it.copy(
           connectionState = "offline",
           contentWindowOpen = false,
           contentWindowExpiresAtMs = 0L,
+          queuedPrompts = emptyList(),
         )
       }
     }
@@ -766,6 +803,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
     _uiState.update {
       it.copy(
         selectedSessionId = sessionId,
+        queuedPrompts = if (sessionId != null && sessionId == it.selectedSessionId) it.queuedPrompts else emptyList(),
         settledTurns = if (sessionId == null) emptyList() else it.settledTurns,
         liveText = if (sessionId == null) "" else it.liveText,
         liveReasoning = if (sessionId == null) "" else it.liveReasoning,
@@ -780,7 +818,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
     if (sessionId != null) {
       viewModelScope.launch {
         loadSessionDetail(sessionId)
-        startEventStream(client, sessionId)
+        if (workspaceClient === client && _uiState.value.selectedSessionId == sessionId) startEventStream(client, sessionId)
       }
     } else {
       startEventStream(client, null)
@@ -791,6 +829,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
     val client = workspaceClient ?: return
     try {
       val (detail, _) = withContext(Dispatchers.IO) { client.getTaskDetail(sessionId) }
+      if (workspaceClient !== client || _uiState.value.selectedSessionId != sessionId) return
       client.currentLease?.let { lease ->
         vaultStore.cacheTaskDetailBody(client.profile.hostId, sessionId, detail, lease)
       }
@@ -1559,13 +1598,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
     }.orEmpty()
 
     val queue = (detail["queue"] as? JsonArray)?.mapNotNull { el ->
-      val qo = el as? JsonObject ?: return@mapNotNull null
-      val qid = qo["id"]?.str() ?: return@mapNotNull null
-      QueuedPromptItem(
-        id = qid,
-        text = qo["text"]?.str() ?: qo["prompt"]?.str() ?: "",
-        contentRevision = qo["contentRevision"]?.int() ?: 0,
-      )
+      QueuedPromptItem.fromJson(el as? JsonObject ?: return@mapNotNull null)
     }.orEmpty()
 
     val liveMsgId = detail["liveMessageId"]?.str()
@@ -1595,7 +1628,11 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
         liveReasoning = liveReas,
         activeApprovals = approvals,
         activeQuestions = questions,
-        queuedPrompts = queue,
+        queuedPrompts = when {
+          prev.privacyCurtainVisible || !prev.contentWindowOpen || prev.contentWindowExpiresAtMs <= System.currentTimeMillis() -> emptyList()
+          prev.selectedSessionId != sid -> prev.queuedPrompts
+          else -> queue
+        },
       )
     }
   }

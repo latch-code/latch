@@ -71,6 +71,7 @@ test('keeps text written before a question arrived as the next message, until �
       body: { prompt: '下一步', queue: true, requestId: randomUUID() },
     })
     const tray = page.getByRole('region', { name: '排队发送', exact: true })
+    await tray.getByRole('button', { name: '展开排队消息', exact: true, expanded: false }).click()
     await tray.getByRole('button', { name: '编辑', exact: true }).click()
     const edit = page.getByRole('textbox', { name: '排队消息', exact: true })
     await edit.fill('尚未保存的后续步骤')

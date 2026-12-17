@@ -127,26 +127,26 @@ public enum PhoneRichText {
         let lines = tail.split(separator: "\n", omittingEmptySubsequences: false)
         let diagramLines = tail.range(of: "mermaid", options: .caseInsensitive) == nil ? [] :
             tail.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
-        guard var parsed = parse(tail, diagramLines: diagramLines, positions: true, cutLines: lines) else {
+        guard let parsed = parse(tail, diagramLines: diagramLines, positions: true, cutLines: lines) else {
             return PhoneRichStream(text: text, blocks: blocks(text))
         }
         var tailFence = fence
         for line in lines { tailFence.feed(line) }
-        var all = head + parsed.blocks
+        // The carried head already resolved standalone images. Inspect only new paragraphs, once.
+        let fresh = parsed.blocks.map { images($0) ?? $0 }
+        var all = head + fresh
         markOpenFence(&all, open: tailFence.open != nil)
-        all = all.map { images($0) ?? $0 }
         guard let cut = parsed.cuts.last else {
             return PhoneRichStream(text: text, blocks: all, clean: clean, cut: start, head: head, headNesting: headNesting, headFence: fence)
         }
         // Everything before the cut is final: its blocks, its deepest nesting and the fence scan at its end.
         var offset = 0
         for line in lines.prefix(cut.line - 1) { offset += line.utf8.count + 1 }
-        parsed.blocks.removeSubrange(cut.count...)
         var nextFence = fence
         for line in lines.prefix(cut.line - 1) { nextFence.feed(line) }
         let headTail = lines.prefix(cut.line - 1).joined(separator: "\n")
         return PhoneRichStream(text: text, blocks: all, clean: clean, cut: start + offset,
-            head: head + parsed.blocks.map { images($0) ?? $0 }, headNesting: max(headNesting, nesting(headTail)), headFence: nextFence)
+            head: head + fresh.prefix(cut.count), headNesting: max(headNesting, nesting(headTail)), headFence: nextFence)
     }
 
     /** No link reference definition, `$$` or carriage return from `from` on: the tokens that let later text change earlier lines. */

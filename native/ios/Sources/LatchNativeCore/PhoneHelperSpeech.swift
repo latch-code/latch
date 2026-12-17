@@ -38,14 +38,20 @@ public enum PhoneHelperSpeech {
         default: return "在动手"
         }
     }
-    public static func status(_ detail: NativeJSON, stopping: Bool, engine: String, hostNow: Date) -> PhoneRunStatus {
-        let original = PhoneConversation.runStatus(detail, stopping: stopping, engine: engine, hostNow: hostNow)
+    public static func status(_ detail: NativeJSON, stopping: Bool, engine: String, hostNow: Date, waitingForReply: Bool) -> PhoneRunStatus {
+        let original = PhoneConversation.runStatus(detail, stopping: stopping, engine: engine, hostNow: hostNow, waitingForReply: waitingForReply)
         guard original.tone == .plain || original.tone == .quiet else { return original }
+        let live = detail["summary"]["live"]
+        if stopping || detail["activity"]["phase"].string == "cancelling" || live["activity"].string == "cancelling" {
+            return PhoneRunStatus(tone: .plain, text: "在停下", clock: nil)
+        }
+        if original.tone == .quiet {
+            return original.text.isEmpty ? original : PhoneRunStatus(tone: .quiet, text: "等你点头", clock: nil)
+        }
+        if (live["awaitingSubagents"].integer ?? 0) > 0 { return original }
         let phase = detail["activity"]["phase"].string ?? detail["summary"]["live"]["activity"].string
         let text: String
-        if stopping || phase == "cancelling" { text = "在停下" }
-        else if !detail["questions"].array.isEmpty || !detail["approvals"].array.isEmpty || phase == "approval" { text = "等你点头" }
-        else if phase == "starting" || phase == "tracking" { text = "在准备" }
+        if phase == "starting" || phase == "tracking" { text = "在准备" }
         else if phase == "tool" || phase == "command" {
             let call = PhoneConversation.turns(detail["messages"].array).last?.replies.last { $0["role"].string == "tool" && $0["state"].string == "running" }
             text = tool(call ?? .object(["toolName": detail["activity"]["toolName"]]))

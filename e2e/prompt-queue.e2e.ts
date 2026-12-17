@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { chromium, type Page } from '@playwright/test'
+import { chromium, type Locator, type Page } from '@playwright/test'
 import { describe, expect, it } from 'vitest'
 import type { TaskDetail } from '@latch-code/protocol'
 import type { HarnessPlugin, ModelProvider } from '@latch-code/sdk'
@@ -18,6 +18,16 @@ async function queueByDefault(page: Page): Promise<void> {
   await openSection(settings, '通用')
   await settings.getByRole('radiogroup', { name: '运行中默认发送方式' }).getByRole('radio', { name: '排队', exact: true }).click()
   await closeSettings(settings)
+}
+
+const expand = (tray: Locator) => tray.getByRole('button', { name: '展开排队消息', exact: true, expanded: false })
+const collapse = (tray: Locator) => tray.getByRole('button', { name: '收起排队消息', exact: true, expanded: true })
+
+async function expectCollapsed(tray: Locator): Promise<void> {
+  await expand(tray).waitFor()
+  await expect.poll(() => tray.getByRole('listitem').count()).toBe(0)
+  expect(await tray.getByRole('button').count()).toBe(1)
+  await expect.poll(() => tray.evaluate(node => node.getBoundingClientRect().height)).toBeLessThanOrEqual(46)
 }
 
 async function imageQueue() {
@@ -158,11 +168,31 @@ describe('queued follow-ups', () => {
           expect((await reply).status()).toBe(202)
         }
         await enqueue(`下一句 ${width}`, width === 1440)
+        await expectCollapsed(tray)
+        expect(await tray.locator('.prompt-queue-title').textContent()).toBe('接下来 · 1')
+        if (width === 390) await expand(tray).tap()
+        else if (width === 768) await expand(tray).press('Enter')
+        else await expand(tray).click()
+        await collapse(tray).waitFor()
         // The row's text, not its tooltip, which repeats it when the line is cut off.
         await tray.locator('.prompt-queue-text', { hasText: `下一句 ${width}` }).waitFor()
         await enqueue(second)
         await expect.poll(() => tray.locator('.prompt-queue-title').textContent()).toBe('接下来 · 2')
         await expect.poll(async () => (await owner.json<TaskDetail>(path)).queue?.length).toBe(2)
+        if (width === 1440) {
+          const other = '切换到没有排队内容的会话'
+          const { sessionId } = await owner.json<{ sessionId: string }>('tasks', {
+            method: 'POST',
+            body: { prompt: other, requestId: randomUUID() },
+          })
+          await expect.poll(() => releases.has(other)).toBe(true)
+          releases.get(other)!()
+          await openSession(page, sessionId)
+          await tray.waitFor({ state: 'hidden' })
+          await openSession(page, created.sessionId)
+          await expectCollapsed(tray)
+          await expand(tray).click()
+        }
         if (width === 390) {
           // The queue can grow past the mounted batch while this phone is reading the conversation.
           const extra: string[] = []
@@ -176,6 +206,9 @@ describe('queued follow-ups', () => {
             extra.push(queued.id)
           }
           await expect.poll(() => tray.locator('.prompt-queue-title').textContent()).toBe('接下来 · 27')
+          await collapse(tray).tap()
+          await expectCollapsed(tray)
+          await expand(tray).tap()
           const list = tray.locator('.prompt-queue-list')
           await expect.poll(() => list.evaluate(el => el.scrollHeight > el.clientHeight)).toBe(true)
           await list.evaluate(el => el.scrollTo(0, el.scrollHeight))
@@ -199,6 +232,12 @@ describe('queued follow-ups', () => {
         await tray.locator('.prompt-queue-row[aria-current="true"]').getByText('编辑中').waitFor()
         await composer.getByText('正在编辑第 1 条排队消息').waitFor()
         await editInput.fill(edited)
+        await collapse(tray).press('Space')
+        await expectCollapsed(tray)
+        expect(await promptValue(editInput)).toBe(edited)
+        await expand(tray).press('Enter')
+        await tray.locator('.prompt-queue-row[aria-current="true"]').getByText('编辑中').waitFor()
+        expect(await promptValue(editInput)).toBe(edited)
         await composer.getByRole('button', { name: /^保存/u }).click()
         await tray.locator('.prompt-queue-text', { hasText: edited }).waitFor()
         const rows = tray.getByRole('listitem')
@@ -259,15 +298,28 @@ describe('queued follow-ups', () => {
         releases.get(first)!()
         await expect.poll(() => calls.includes(second)).toBe(true)
         await expect.poll(async () => (await owner.json<TaskDetail>(path)).queue?.map(item => item.text)).toEqual([edited])
+        await expect.poll(() => rows.locator('.prompt-queue-text').allTextContents()).toEqual([edited])
+        await collapse(tray).click()
+        await expectCollapsed(tray)
         await page.getByRole('button', { name: '停止', exact: true }).click()
         await tray.getByText('已暂停 · 请确认后发送', { exact: true }).waitFor()
+        await expectCollapsed(tray)
+        await page.screenshot({ path: `test-results/queue-parked-${width}-collapsed.png`, animations: 'disabled' })
+        await expand(tray).click()
+        await tray.getByRole('button', { name: '发送', exact: true }).click({ trial: true })
         await page.screenshot({ path: `test-results/queue-parked-${width}.png`, fullPage: true })
         await tray.getByRole('button', { name: '发送', exact: true }).click()
         await expect.poll(() => calls.includes(edited)).toBe(true)
+        await tray.waitFor({ state: 'hidden' })
         await enqueue(`暂时不用 ${width}`)
+        await expectCollapsed(tray)
+        await expand(tray).click()
         await tray.getByRole('button', { name: '移除', exact: true }).click()
         await expect.poll(async () => (await owner.json<TaskDetail>(path)).queue).toEqual([])
+        await tray.waitFor({ state: 'hidden' })
         await enqueue(`权限改变后不发送 ${width}`)
+        await expectCollapsed(tray)
+        await expand(tray).click()
         await tray.locator('.prompt-queue-text', { hasText: `权限改变后不发送 ${width}` }).waitFor()
         await owner.json(`devices/${deviceId}`, { method: 'PATCH', body: { scopes: ['view'] } })
         releases.get(edited)!()
@@ -338,10 +390,15 @@ describe('queued follow-ups', () => {
       await composer.getByRole('button', { name: '排队发送', exact: true }).click()
       const queue = page.getByRole('region', { name: '排队发送', exact: true })
       const edit = queue.getByRole('button', { name: '编辑', exact: true })
+      await expectCollapsed(queue)
+      expect(await queue.getByText('本轮不能接收附件', { exact: true }).isVisible()).toBe(false)
+      await expand(queue).click()
       await queue.getByText('2 个附件').waitFor()
       await queue.getByText('本轮不能接收附件', { exact: true }).waitFor()
       expect(await queue.getByRole('button', { name: '引导', exact: true }).count()).toBe(0)
       await page.reload()
+      await expectCollapsed(queue)
+      await expand(queue).click()
       await queue.getByText('2 个附件').waitFor()
       const draft = '这是还没排队的草稿'
       await input.fill(draft)
@@ -469,7 +526,10 @@ describe('queued follow-ups', () => {
       await expect.poll(() => composer.locator('.attachment-draft[data-state="ready"]').count()).toBe(2)
       await composer.getByRole('button', { name: '排队发送', exact: true }).click()
       const queue = pc.getByRole('region', { name: '排队发送', exact: true })
+      await expectCollapsed(queue)
+      await expand(queue).click()
       await queue.getByText('2 个附件', { exact: true }).waitFor()
+      await expectCollapsed(phone.getByRole('region', { name: '排队发送', exact: true }))
 
       // A real miss while queued and a temporary miss at publication must not keep the sent tiles on file icons.
       let editing = true
@@ -574,6 +634,7 @@ describe('queued follow-ups', () => {
         ])
         expect(queued.status()).toBe(202)
         expect(queued.request().postDataJSON()).toMatchObject({ prompt: text, queue: true })
+        if (text === later) await expand(tray).click()
         await tray.locator('.prompt-queue-text', { hasText: text }).waitFor()
       }
       await input.fill(draft)
@@ -595,6 +656,14 @@ describe('queued follow-ups', () => {
             .toEqual(Array(3).fill('rgba(0, 0, 0, 0)'))
           await noHorizontalOverflow(page, tray)
           await page.screenshot({ path: `test-results/queue-steer-standard-${width}-${colorScheme}.png`, animations: 'disabled' })
+          await collapse(tray).click()
+          await expectCollapsed(tray)
+          await reachable(expand(tray))
+          await noHorizontalOverflow(page, tray)
+          expect(await promptValue(input)).toBe(draft)
+          await page.mouse.move(0, 0)
+          await page.screenshot({ path: `test-results/queue-folded-${width}-${colorScheme}.png`, animations: 'disabled' })
+          await expand(tray).click()
         }
       }
       const [accepted] = await Promise.all([
@@ -604,6 +673,9 @@ describe('queued follow-ups', () => {
       expect(accepted.status()).toBe(200)
       expect(accepted.request().postDataJSON()).toEqual({ runId, contentRevision: 0 })
       await expect.poll(async () => (await detail()).queue?.map(item => item.text)).toEqual([later])
+      await collapse(tray).click()
+      await expectCollapsed(tray)
+      await expect.poll(() => tray.locator('.prompt-queue-title').textContent()).toBe('接下来 · 1')
       expect(await promptValue(input)).toBe(draft)
       expect(calls).toEqual([first])
       releaseFirst()
@@ -615,6 +687,7 @@ describe('queued follow-ups', () => {
       releaseSteered()
       await expect.poll(() => calls).toEqual([first, now, later])
       await expect.poll(async () => (await detail()).queue).toEqual([])
+      await tray.waitFor({ state: 'hidden' })
       const nextPrompt = (await detail()).messages.find(message => message.role === 'user' && message.text === later)
       expect(nextPrompt).toMatchObject({ queuedAt: expect.any(String) })
       expect(nextPrompt?.steered).toBeUndefined()
@@ -647,6 +720,9 @@ describe('queued follow-ups', () => {
       const queued = '下一轮再检查'
       await input.fill(queued)
       await page.getByRole('button', { name: '排队发送', exact: true }).click()
+      await expectCollapsed(tray)
+      expect(await tray.getByText('本轮暂不能从队列引导', { exact: true }).isVisible()).toBe(false)
+      await expand(tray).click()
       await tray.locator('.prompt-queue-text', { hasText: queued }).waitFor()
       await tray.getByText('本轮暂不能从队列引导', { exact: true }).waitFor()
       expect(await tray.getByRole('button', { name: '引导', exact: true }).count()).toBe(0)
@@ -754,6 +830,9 @@ describe('queued follow-ups', () => {
       expect(queuedResponse.status()).toBe(202)
       expect(queuedResponse.request().postDataJSON()).toMatchObject({ queue: true, prompt: now, attachmentIds: [expect.any(String)] })
       await expect.poll(async () => (await detail()).queue?.map(item => item.text)).toEqual([earlier, now])
+      await expectCollapsed(tray)
+      await expect.poll(() => tray.locator('.prompt-queue-title').textContent()).toBe('接下来 · 2')
+      await expand(tray).click()
       const row = tray.getByRole('listitem').filter({ hasText: now })
       await input.fill('还在写的草稿')
       const steer = row.getByRole('button', { name: '引导', exact: true })

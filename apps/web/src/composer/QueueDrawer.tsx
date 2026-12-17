@@ -1,11 +1,16 @@
-import { useEffect, useRef, useState, type DragEvent, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type DragEvent, type ReactNode } from 'react'
 import type { PromptQueueItem, QueuedPromptContent } from '@latch-code/protocol'
-import { ArrowDown, ArrowUp, GripVertical } from 'lucide-react'
+import { ArrowDown, ArrowUp, GripVertical, ListOrdered } from 'lucide-react'
 import {
+  AlertGlyph,
   Button,
+  ChevronDownGlyph,
+  ChevronRightGlyph,
+  ClipGlyph,
   Collapse,
   Drawer,
   EditGlyph,
+  Icon,
   IconButton,
   InlineNotice,
   Menu,
@@ -31,6 +36,9 @@ const COPY = defineCopy(
     more: (count: number) => `查看更多（还剩 ${formatNumber(count)} 条）`,
     removedUnknown: '排队项已移除；此前的发送结果仍未确认，请核对会话记录。',
     queue: '排队发送',
+    expand: '展开排队消息',
+    collapse: '收起排队消息',
+    sending: '正在发送',
     notSent: (reason: string) => `未发送：${reason}`,
     changed: '权限或会话已变化',
     send: '发送',
@@ -56,6 +64,9 @@ const COPY = defineCopy(
     more: (count: number) => `Show more (${formatNumber(count)} left)`,
     removedUnknown: 'Removed from the queue. The earlier send is still unconfirmed. Check the conversation.',
     queue: 'Queued messages',
+    expand: 'Expand queued messages',
+    collapse: 'Collapse queued messages',
+    sending: 'Sending',
     notSent: (reason: string) => `Unsent · ${reason}`,
     changed: 'Permissions or session changed',
     send: 'Send',
@@ -122,18 +133,10 @@ function insertion(event: DragEvent, from: number, row: number) {
 }
 
 /** Retain removed rows only for the shared 140ms disclosure exit; their controls are already inert. */
-function QueueRows({
-  items,
-  arrive,
-  render,
-}: {
-  items: PromptQueueItem[]
-  arrive: boolean
-  render(item: PromptQueueItem, index: number): ReactNode
-}) {
+function QueueRows({ items, render }: { items: PromptQueueItem[]; render(item: PromptQueueItem, index: number): ReactNode }) {
   const [limit, setLimit] = useState(QUEUE_BATCH)
   const [previous, setPrevious] = useState(items)
-  const [rows, setRows] = useState(() => items.map((item, index) => ({ item, index, arrived: arrive })))
+  const [rows, setRows] = useState(() => items.map((item, index) => ({ item, index, arrived: false })))
   if (previous !== items) {
     setPrevious(items)
     // Keep exiting rows at their old positions and fill the other slots in the new order in one pass.
@@ -175,22 +178,7 @@ function QueueRows({
   )
 }
 
-/** Queue contents come from the Host; actions use each item's stable identity even after an uncertain response. */
-export function QueueDrawer({
-  sessionId,
-  items,
-  canSend,
-  deliveryBlocked,
-  canRemove,
-  queueControl,
-  steerRunId,
-  steerAttachments,
-  running,
-  onEdit,
-  editingId,
-  onRemovedUnknown,
-  onChanged,
-}: {
+interface QueueDrawerProps {
   sessionId: string
   items: PromptQueueItem[]
   canSend: boolean
@@ -204,7 +192,31 @@ export function QueueDrawer({
   editingId?: string | undefined
   onRemovedUnknown(message: string): void
   onChanged(): Promise<void>
-}) {
+}
+
+/** The open panel belongs to one non-empty queue. Switching sessions or draining it also ends in-flight reads. */
+export function QueueDrawer(props: QueueDrawerProps) {
+  return props.items.length ? <SessionQueue key={props.sessionId} {...props} /> : null
+}
+
+function SessionQueue({
+  sessionId,
+  items,
+  canSend,
+  deliveryBlocked,
+  canRemove,
+  queueControl,
+  steerRunId,
+  steerAttachments,
+  running,
+  onEdit,
+  editingId,
+  onRemovedUnknown,
+  onChanged,
+}: QueueDrawerProps) {
+  const [expanded, setExpanded] = useState(false)
+  const panelId = useId()
+  const summaryId = useId()
   const [busy, setBusy] = useState<string | null>(null),
     [notice, setNotice] = useState<{ cause: unknown }>()
   const changing = useRef(false)
@@ -242,22 +254,21 @@ export function QueueDrawer({
       if (!controller.signal.aborted) setBusy(null)
     }
   }
-  const [empty, setEmpty] = useState(items.length === 0)
-  const [opening, setOpening] = useState(0)
-  if (empty !== (items.length === 0)) {
-    setEmpty(items.length === 0)
-    if (items.length) setOpening(current => current + 1)
-  }
-  const paused = items.some(item => item.state !== 'waiting')
   const canSteerRun = running && queueControl && !!steerRunId
   const showSteerUnavailable = canSend && running && !canSteerRun && items.some(item => item.state === 'waiting' && !item.delivery)
-  const heading = items.some(item => item.delivery === 'steer-unknown' || item.delivery === 'uncertain')
+  const unknown = items.some(item => item.delivery === 'steer-unknown' || item.delivery === 'uncertain')
+  const dropped = items.some(item => item.state === 'dropped')
+  const parked = items.some(item => item.state === 'parked')
+  const status = unknown
     ? COPY.deliveryUnknown
-    : items.some(item => item.state === 'parked')
-      ? COPY.paused
-      : items.some(item => item.state === 'dropped')
-        ? COPY.checkQueue
-        : COPY.next(items.length)
+    : dropped
+      ? COPY.checkQueue
+      : parked
+        ? COPY.paused
+        : items.some(item => item.delivery === 'sending')
+          ? COPY.sending
+          : undefined
+  const tone = unknown ? 'warn' : dropped ? 'error' : parked ? 'warn' : undefined
   const error = notice && inlineError(notice.cause)
   const change = async (id: string, write: () => Promise<unknown>) => {
     if (changing.current) return
@@ -289,18 +300,39 @@ export function QueueDrawer({
     void change(id + '/order', () => api(queuePath, { method: 'PUT', body: { baseOrder, order, baseRevision } }))
   }
   return (
-    // Rows enter after the ancestor is open; reopening a skipped until-found subtree can freeze its transitions.
-    <Collapse key={opening} open={items.length > 0}>
-      <Drawer className="prompt-queue" label={COPY.queue} data-paused={paused ? '' : undefined}>
-        <p className="prompt-queue-title" role="status">
-          {heading}
-          {showSteerUnavailable && <span className="prompt-queue-steer-hint">{COPY.steerUnavailable}</span>}
-        </p>
+    <Drawer className="prompt-queue" label={COPY.queue} data-tone={tone}>
+      <Button
+        variant="ghost"
+        block
+        className="prompt-queue-toggle"
+        aria-label={expanded ? COPY.collapse : COPY.expand}
+        aria-expanded={expanded}
+        aria-controls={panelId}
+        aria-describedby={summaryId}
+        onClick={() => {
+          setDrag(null)
+          setExpanded(open => !open)
+        }}>
+        <Icon icon={tone ? AlertGlyph : ListOrdered} size={16} />
+        <span className="prompt-queue-summary" role="status" aria-atomic="true" id={summaryId}>
+          <span className="prompt-queue-title">{COPY.next(items.length)}</span>
+          {status && <span className="prompt-queue-state">{status}</span>}
+        </span>
+        <Icon icon={expanded ? ChevronDownGlyph : ChevronRightGlyph} size={14} />
+      </Button>
+      <Collapse id={panelId} open={expanded} lazy onReveal={() => setExpanded(true)} aria-hidden={!expanded || undefined}>
+        {showSteerUnavailable && <p className="prompt-queue-steer-hint">{COPY.steerUnavailable}</p>}
         <QueueRows
           items={items}
-          arrive={opening > 0}
           render={(item, index) => {
             const itemPath = `${queuePath}/${encodeURIComponent(item.id)}`
+            const previous = items[index - 1]
+            const repeatedPause =
+              item.state === 'parked'
+              && !item.delivery
+              && previous?.state === 'parked'
+              && !previous.delivery
+              && previous.reason === item.reason
             const steerAttachmentsBlocked = !!item.attachmentCount && !steerAttachments
             const canSteer = canSteerRun && item.canSteer && !steerAttachmentsBlocked && !item.delivery && item.state !== 'dropped'
             const canResume = !running && index === 0 && item.state === 'parked' && item.delivery !== 'steer-unknown'
@@ -399,10 +431,25 @@ export function QueueDrawer({
                   hasMenu && <Menu label={COPY.actions} context={rowOf('.prompt-queue-row')} sections={sections} />
                 )}
                 <div className="prompt-queue-content">
-                  {item.text && <QueueText text={item.text} />}
-                  {!!item.attachmentCount && <QueueText text={COPY.attachments(item.attachmentCount)} reason={!!item.text} />}
+                  <div className="prompt-queue-line">
+                    {item.text && <QueueText text={item.text} />}
+                    {!!item.attachmentCount && (
+                      <span className={item.text ? 'prompt-queue-files' : 'prompt-queue-text'}>
+                        <Icon icon={ClipGlyph} size={12} />
+                        {COPY.attachments(item.attachmentCount)}
+                      </span>
+                    )}
+                  </div>
                   {item.state === 'dropped' && <QueueText reason text={COPY.notSent(item.reason ?? COPY.changed)} />}
-                  {(item.state === 'parked' || item.delivery === 'sending') && item.reason && <QueueText reason text={item.reason} />}
+                  {(item.state === 'parked' || item.delivery === 'sending')
+                    && item.reason
+                    && (repeatedPause ? (
+                      <span className="sr-only">
+                        <VisibleText text={item.reason} />
+                      </span>
+                    ) : (
+                      <QueueText reason text={item.reason} />
+                    ))}
                   {canSend && canSteerRun && !canSteer && item.state === 'waiting' && !item.delivery && (
                     <QueueText reason text={steerAttachmentsBlocked ? COPY.steerAttachmentsUnavailable : COPY.steerItemUnavailable} />
                   )}
@@ -460,8 +507,8 @@ export function QueueDrawer({
             )
           }}
         />
-        {error && <InlineNotice tone="warn">{error}</InlineNotice>}
-      </Drawer>
-    </Collapse>
+      </Collapse>
+      {error && <InlineNotice tone="warn">{error}</InlineNotice>}
+    </Drawer>
   )
 }

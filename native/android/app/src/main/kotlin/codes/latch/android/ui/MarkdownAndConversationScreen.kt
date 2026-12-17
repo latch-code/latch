@@ -24,17 +24,25 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -48,6 +56,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -64,8 +73,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -80,6 +91,8 @@ import codes.latch.android.model.ChangedFileItem
 import codes.latch.android.model.LatchUiState
 import codes.latch.android.model.ProjectFileEntry
 import codes.latch.android.model.QuestionCardItem
+import codes.latch.android.model.QueueStatus
+import codes.latch.android.model.QueuedPromptItem
 import codes.latch.android.model.SettledTurnItem
 import codes.latch.android.model.ToolStepItem
 import codes.latch.android.theme.LocalLatchColors
@@ -357,27 +370,9 @@ fun ConversationScreen(
       )
     }
 
-    // Queued prompts bar ("接下来")
     if (state.queuedPrompts.isNotEmpty()) {
-      Row(
-        modifier = Modifier
-          .fillMaxWidth()
-          .background(colors.sunken)
-          .padding(horizontal = 14.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-      ) {
-        Text(
-          text = if (isZh) "接下来排队 (${state.queuedPrompts.size})：" else "Queued (${state.queuedPrompts.size}): ",
-          style = MaterialTheme.typography.labelMedium,
-          color = colors.muted,
-        )
-        Text(
-          text = state.queuedPrompts.first().text,
-          style = MaterialTheme.typography.bodySmall,
-          color = colors.ink2,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-        )
+      key(state.activeHostId, sessionId, state.contentWindowExpiresAtMs) {
+        PromptQueue(state.queuedPrompts, isZh)
       }
     }
 
@@ -599,6 +594,106 @@ fun ConversationScreen(
           Text(if (isZh) "提问" else "Ask")
         }
         Spacer(Modifier.height(16.dp))
+      }
+    }
+  }
+}
+
+private fun QueueStatus.label(isZh: Boolean): String = when (this) {
+  QueueStatus.WAITING -> if (isZh) "等待发送" else "Waiting"
+  QueueStatus.SENDING -> if (isZh) "正在发送" else "Sending"
+  QueueStatus.PAUSED -> if (isZh) "已暂停" else "Paused"
+  QueueStatus.DROPPED -> if (isZh) "未发送" else "Not sent"
+  QueueStatus.UNCERTAIN -> if (isZh) "结果未确认" else "Unconfirmed"
+}
+
+@Composable
+private fun PromptQueue(rows: List<QueuedPromptItem>, isZh: Boolean) {
+  val colors = LocalLatchColors.current
+  var expanded by remember { mutableStateOf(false) }
+  val status = remember(rows) { rows.maxOf { it.status } }
+  val attention = status >= QueueStatus.PAUSED
+  val tint = when {
+    status == QueueStatus.DROPPED -> colors.red
+    attention -> colors.amber
+    else -> colors.ink2
+  }
+  val shape = RoundedCornerShape(14.dp)
+  val action = if (expanded) (if (isZh) "收起队列" else "Collapse queue") else (if (isZh) "展开队列" else "Expand queue")
+  Column(
+    modifier = Modifier
+      .fillMaxWidth()
+      .padding(horizontal = 12.dp, vertical = 4.dp)
+      .clip(shape)
+      .background(colors.raised)
+      .border(1.dp, if (attention) tint.copy(alpha = 0.45f) else colors.line, shape),
+  ) {
+    Row(
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+      modifier = Modifier
+        .fillMaxWidth()
+        .testTag("prompt_queue_toggle")
+        .clickable(role = Role.Button, onClickLabel = action) { expanded = !expanded }
+        .semantics {
+          stateDescription = if (expanded) (if (isZh) "已展开" else "Expanded") else (if (isZh) "已收起" else "Collapsed")
+        }
+        .heightIn(min = 48.dp)
+        .padding(horizontal = 12.dp),
+    ) {
+      Icon(if (attention) Icons.Outlined.ErrorOutline else Icons.Outlined.Schedule, null, Modifier.size(18.dp), tint)
+      Text(if (isZh) "接下来" else "Up next", style = MaterialTheme.typography.labelLarge, color = colors.ink, maxLines = 1)
+      Text(
+        text = rows.size.toString(),
+        color = tint,
+        style = MaterialTheme.typography.labelMedium,
+        modifier = Modifier.background(tint.copy(alpha = 0.09f), RoundedCornerShape(12.dp)).padding(horizontal = 7.dp, vertical = 2.dp),
+      )
+      Text(
+        text = if (status == QueueStatus.WAITING) "" else status.label(isZh),
+        style = MaterialTheme.typography.labelMedium,
+        color = tint,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier.weight(1f),
+      )
+      Icon(if (expanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown, null, Modifier.size(20.dp), colors.muted)
+    }
+    if (expanded) {
+      HorizontalDivider(color = colors.line)
+      LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 164.dp).testTag("prompt_queue_items")) {
+        itemsIndexed(rows, key = { _, item -> item.id }) { index, item ->
+          val previous = rows.getOrNull(index - 1)
+          val repeated = item.status == QueueStatus.PAUSED && previous?.status == item.status && previous.reason == item.reason
+          if (index > 0) HorizontalDivider(modifier = Modifier.padding(horizontal = 12.dp), color = colors.line)
+          Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp).semantics {
+              if (repeated) stateDescription = item.reason ?: item.status.label(isZh)
+            },
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+          ) {
+            Text((index + 1).toString(), style = MaterialTheme.typography.labelMedium, color = colors.muted)
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+              if (item.text.isNotBlank()) {
+                Text(item.text, style = MaterialTheme.typography.bodyMedium, color = colors.ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
+              }
+              if (item.attachmentCount > 0) {
+                val count = item.attachmentCount
+                val label = if (isZh) "$count 个附件" else if (count == 1) "1 attachment" else "$count attachments"
+                Text(label, style = MaterialTheme.typography.bodySmall, color = colors.muted)
+              }
+              if (item.status != QueueStatus.WAITING && !repeated) {
+                val reason = if (item.status == QueueStatus.SENDING) null else item.reason
+                val color = when (item.status) {
+                  QueueStatus.DROPPED -> colors.red
+                  QueueStatus.SENDING -> colors.muted
+                  else -> colors.amber
+                }
+                Text(reason ?: item.status.label(isZh), style = MaterialTheme.typography.bodySmall, color = color)
+              }
+            }
+          }
+        }
       }
     }
   }

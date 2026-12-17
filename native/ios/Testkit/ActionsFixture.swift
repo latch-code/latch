@@ -1,8 +1,30 @@
 import Foundation
 import LatchNativeCore
 
+/** The turn may change between choosing where a file goes and completing its upload. */
+private func checkAttachmentFollowUps() throws {
+    let original = NativeJSON.object(["status": .string("running"), "live": .object(["runId": .string("a")])])
+    let finished = NativeJSON.object(["status": .string("idle"), "runId": .string("a")])
+    let replacement = NativeJSON.object(["status": .string("running"), "runId": .string("b")])
+    let detail = NativeJSON.object(["summary": original, "steer": .bool(true), "steerAttachments": .bool(true)])
+    let run = PhoneFollowUp.attachmentSteerRun(summary: original, detail: detail)
+    func held(_ action: PhoneFollowUp, _ summary: NativeJSON, stopping: Bool = false, files: Bool = true, queue: Bool = true) -> Bool {
+        var updated = detail.object
+        updated["steerAttachments"] = .bool(files)
+        return action.attachmentIssue(steerRun: run, summary: summary, detail: .object(updated), stopping: stopping,
+            queueAttachments: queue) != nil
+    }
+    guard run == "a", !held(.steer, original), held(.steer, finished), held(.steer, replacement),
+          PhoneFollowUp.attachmentSteerRun(summary: original, detail: .object(["summary": replacement])) == nil,
+          held(.steer, original, stopping: true), held(.steer, original, files: false),
+          !held(.queue, finished, files: false), !held(.queue, replacement), held(.queue, original, queue: false),
+          !held(.send, finished), held(.send, replacement)
+    else { throw FixtureStage(name: "attachment follow-up after upload") }
+}
+
 /** The session actions as the App derives them from synthetic Host JSON, in plain values to compare. */
 func phoneActionsFixture(_ input: [String: Any]) throws -> [String: Any] {
+    try checkAttachmentFollowUps()
     let value = try NativeJSON.decode(JSONSerialization.data(withJSONObject: input))
     func json(_ value: NativeJSON) -> Any { (try? JSONSerialization.jsonObject(with: value.encoded(), options: .fragmentsAllowed)) ?? NSNull() }
     func write(_ make: () throws -> NativePendingWrite) -> Any {
@@ -347,6 +369,7 @@ func phoneActionsFixture(_ input: [String: Any]) throws -> [String: Any] {
         try check(steered["messages"].array.filter { $0["steered"].bool }.compactMap { $0["text"].string } == ["check the tests too"], "steered once")
 
         stage = "queued steering and order"
+        try checkQueueDelivery()
         let queuedSession = try await start("steerable")
         let active = try await poll(queuedSession) { $0["steer"].bool }
         guard let run = active["summary"]["runId"].string else { throw FixtureStage(name: "queue run") }
@@ -375,7 +398,7 @@ func phoneActionsFixture(_ input: [String: Any]) throws -> [String: Any] {
         let edited = "also check the fixtures"
         let save = try edit.save(edited)
         let remove = try NativePendingWrite(method: .delete, path: edit.path, fields: [:])
-        let send = try NativePendingWrite(method: .post, path: edit.path + "/send", fields: [:])
+        let send = try edit.send()
         try check(PhoneQueueControl(save) == .edit && PhoneQueueControl(remove) == .remove && PhoneQueueControl(send) == .send, "pending queue actions")
         try check(PhonePending.words(save) == "排队消息的修改结果待确认", "pending queue edit")
         _ = try await workspace.submit(save)
@@ -388,8 +411,11 @@ func phoneActionsFixture(_ input: [String: Any]) throws -> [String: Any] {
         var stale = false
         do { _ = try await workspace.submit(oldText) } catch NativeFailure.changedElsewhere { stale = true }
         try check(stale, "changed queued text")
-        guard let revision = revised["queue"].array.last?["contentRevision"].integer, revision > 0 else { throw FixtureStage(name: "queue content revision") }
-        let take = try PhoneQueueControl.steer(session: queuedSession, item: ids[queueIndex], run: run, contentRevision: revision)
+        guard let updated = revised["queue"].array.last,
+              let updatedRow = PhoneQueueEdit(session: queuedSession, item: updated), updatedRow.contentRevision > edit.contentRevision,
+              let action = PhoneQueueDelivery(item: updated, detail: revised, summary: revised["summary"], control: true, stopping: false),
+              action == .steer(run) else { throw FixtureStage(name: "queue content revision") }
+        let take = try action.request(session: queuedSession, row: updatedRow)
         try check(try await workspace.submit(take)["steered"].bool, "steer selected")
         try check(try await workspace.submit(take)["steered"].bool, "steer selected once")
         let drained = try await poll(queuedSession) { $0["summary"]["status"].string == "idle" && $0["messages"].array.last?["text"].string == "echo: echo queue first" }
@@ -397,6 +423,25 @@ func phoneActionsFixture(_ input: [String: Any]) throws -> [String: Any] {
             ["steerable", edited] + Array(inputs.dropLast().reversed()), "queue dispatch order")
         try check(drained["messages"].array.filter { $0["steered"].bool }.compactMap { $0["text"].string } == [edited], "one selected steer")
         _ = try await workspace.sessionAction(PhoneSessionWrite.remove(queuedSession))
+
+        // A new reading window does not change how the user steers an admitted item.
+        stage = "queue across verification windows"
+        let renewed = try await start("steerable")
+        _ = try await poll(renewed) { $0["steer"].bool }
+        _ = try await workspace.submit(NativePendingWrite(method: .post, path: "/link/api/tasks/\(renewed)/prompt",
+            fields: ["prompt": .string("check this once"), "queue": .bool(true)]))
+        guard let prior = await workspace.lease() else { throw FixtureStage(name: "previous window") }
+        await workspace.invalidateContentWindow(prior)
+        _ = try await workspace.verify()
+        let current = try await workspace.detail(renewed)
+        guard let row = current["queue"].array.first, row["canSteer"].bool, let id = row["id"].string,
+              let activeRun = current["summary"]["runId"].string else { throw FixtureStage(name: "queued after reopen") }
+        let reopenedSteer = try PhoneQueueControl.steer(session: renewed, item: id, run: activeRun, contentRevision: row["contentRevision"].integer ?? 0)
+        try check(try await workspace.submit(reopenedSteer)["steered"].bool, "steer after reopen")
+        try check(try await workspace.submit(reopenedSteer)["steered"].bool, "confirmed steer receipt")
+        let finished = try await settled(renewed)
+        try check(finished["queue"].array.isEmpty && finished["messages"].array.filter { $0["steered"].bool }.compactMap { $0["text"].string } == ["check this once"], "steered once after reopen")
+        _ = try await workspace.sessionAction(PhoneSessionWrite.remove(renewed))
         // 重试 sends the person's words again as a new turn; 复制 takes the turn's prose.
         stage = "retry"
         let turns = PhoneConversation.turns(steered["messages"].array)
@@ -533,4 +578,26 @@ func phoneAccountsFixture(_ input: [String: Any]) throws -> [String: Any] {
             return [fold.summary, fold.context, fold.rest]
         },
     ]
+}
+
+/** The direct queue action follows the run, the head and the Host's delivery state. */
+private func checkQueueDelivery() throws {
+    func action(running: Bool = false, first: Bool = true, stopping: Bool = false, approval: Bool = false,
+                delivery: NativeJSON = .null, attachments: Bool = true, listed: NativeJSON? = nil) -> PhoneQueueDelivery? {
+        let row: NativeJSON = .object(["id": .string("item"), "state": .string("parked"), "delivery": delivery,
+                                       "attachmentCount": .number(2), "canSteer": .bool(true)])
+        let summary: NativeJSON = .object(["status": .string(running ? "running" : "idle"), "runId": .string("run")])
+        let detail: NativeJSON = .object([
+            "summary": summary, "queue": .array(first ? [row] : [.object(["id": .string("other")]), row]),
+            "steer": .bool(running), "steerAttachments": .bool(attachments), "approvals": .array(approval ? [.object([:])] : []),
+        ])
+        return PhoneQueueDelivery(item: row, detail: detail, summary: listed ?? summary, control: true, stopping: stopping)
+    }
+    let nextRun = NativeJSON.object(["status": .string("running"), "runId": .string("next")])
+    guard action(running: true, first: false) == .steer("run"), action(running: true, attachments: false) == nil,
+          action(running: true, listed: nextRun) == nil, action(listed: nextRun) == nil,
+          action() == .send, action(first: false) == nil, action(approval: true) == nil, action(stopping: true) == nil,
+          action(delivery: .string("uncertain")) == .retry, action(delivery: .string("steer-unknown")) == nil,
+          action(running: true, delivery: .string("uncertain")) == nil, action(delivery: .string("sending")) == nil
+    else { throw FixtureStage(name: "queue primary action") }
 }

@@ -194,10 +194,13 @@ func phoneProjectionFixture(_ input: [String: Any]) throws -> [String: Any] {
     if case let .array(cases) = value["runStatusCases"], let now = PhoneTime.parse(value["hostNow"]) {
         return ["answers": cases.map { item -> [String: Any] in
             let detail = item["detail"], stopping = item["stopping"].bool
-            let status = PhoneConversation.runStatus(detail, stopping: stopping, engine: "Codex", hostNow: now)
-            let helper = PhoneHelperSpeech.status(detail, stopping: stopping, engine: "Codex", hostNow: now)
-            return ["text": status.text, "helper": helper.text, "tone": "\(status.tone)",
-                    "topic": PhoneAgentChat.topicWords(detail["summary"], frozen: false) ?? ""]
+            let waiting = PhoneConversation.turns(PhoneConversation.rendered(detail)).last.map(PhoneConversation.waitingForReply) ?? true
+            let status = PhoneConversation.runStatus(detail, stopping: stopping, engine: "Codex", hostNow: now, waitingForReply: waiting)
+            let helper = PhoneHelperSpeech.status(detail, stopping: stopping, engine: "Codex", hostNow: now, waitingForReply: waiting)
+            var row = ["text": status.text, "helper": helper.text, "tone": "\(status.tone)",
+                       "topic": PhoneAgentChat.topicWords(detail["summary"], frozen: false) ?? ""]
+            row["clock"] = status.clock
+            return row
         }]
     }
     if let readings = input["transcriptFrames"] as? [[String: Int]] {
@@ -338,7 +341,8 @@ func phoneProjectionFixture(_ input: [String: Any]) throws -> [String: Any] {
     }
     let choice = PhoneStart.defaults(catalog)
     func fieldValue(_ json: NativeJSON) throws -> Any { try JSONSerialization.jsonObject(with: json.encoded(), options: .fragmentsAllowed) }
-    let status = PhoneConversation.runStatus(detail, stopping: value["stopping"].bool, engine: "Codex", hostNow: hostNow)
+    let status = PhoneConversation.runStatus(detail, stopping: value["stopping"].bool, engine: "Codex", hostNow: hostNow,
+        waitingForReply: turns.last.map(PhoneConversation.waitingForReply) ?? true)
     let subtitle = PhoneConversation.subtitle(detail, engine: "Codex")
     let delivered = PhoneConversation.turns(value["delivered"]["messages"].array)
     func hours(_ count: Double) -> Date { hostNow.addingTimeInterval(count * -3600) }

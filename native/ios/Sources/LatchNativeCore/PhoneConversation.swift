@@ -86,12 +86,14 @@ public struct PhoneSubmittingPrompt: Sendable {
         guard let requestId, detail["summary"]["id"].string == session,
               let write = pending.first(where: { $0.requestId == requestId && $0.method == "POST" && PhoneHistory.promptSession($0.path) == session }),
               let fields = try? NativeJSON.decode(write.body), let text = fields["prompt"].string else { return nil }
-        self.requestId = requestId; self.text = text
-        attachmentCount = fields["attachmentIds"].array.count
         let queue = fields["queue"].bool, steer = fields["steer"].bool
-        newTurn = !queue && !steer
-        awaitingEcho = !PhonePending.delivered(write, detail: detail)
-        status = queue ? "正在排队…" : steer ? "正在追加…" : "正在发送…"
+        self.init(requestId: requestId, text: text, followUp: queue ? .queue : steer ? .steer : .send,
+                  attachmentCount: fields["attachmentIds"].array.count, awaitingEcho: !PhonePending.delivered(write, detail: detail))
+    }
+    init(requestId: String, text: String, followUp: PhoneFollowUp, attachmentCount: Int = 0, awaitingEcho: Bool = true) {
+        self.requestId = requestId; self.text = text; self.attachmentCount = attachmentCount; self.awaitingEcho = awaitingEcho
+        newTurn = followUp == .send
+        status = followUp == .queue ? "正在排队…" : followUp == .steer ? "正在追加…" : "正在发送…"
     }
     public var showsDraft: Bool { newTurn && awaitingEcho }
 }
@@ -197,6 +199,8 @@ public struct PhoneApprovalGate: Equatable, Sendable {
  */
 public struct PhoneTranscriptTurns: Sendable {
     public private(set) var turns: [PhoneTurn] = []
+    /** Host history including unloaded pages, plus at most one uncommitted reply. */
+    public private(set) var messageCount = 0
     public private(set) var switches: [String: String] = [:]
     /** Counts rebuilds of the settled turns; a streaming delta leaves it alone. */
     public private(set) var settledGeneration = 0
@@ -280,7 +284,9 @@ public struct PhoneTranscriptTurns: Sendable {
     }
 
     private mutating func renderLive(_ detail: NativeJSON) {
+        messageCount = PhoneConversation.messageWindow(detail)?.total ?? messages.count
         guard let live = PhoneConversation.liveMessage(detail, committed: messages) else { turns = settled; return }
+        messageCount += 1
         var result = settled
         if result.isEmpty { result.append(PhoneTurn(id: "lead:" + (live["id"].string ?? ""), user: nil, replies: [live], contentVersion: PhoneTurnVersion.next())) }
         else {
@@ -928,7 +934,7 @@ public enum PhoneConversation {
     }
     private static func minutes(_ seconds: TimeInterval) -> String { "\(max(1, Int(seconds / 60))) 分钟" }
     /** The line under a running turn: what is really happening, never only that time passes. */
-    public static func runStatus(_ detail: NativeJSON, stopping: Bool, engine: String, hostNow: Date) -> PhoneRunStatus {
+    public static func runStatus(_ detail: NativeJSON, stopping: Bool, engine: String, hostNow: Date, waitingForReply: Bool) -> PhoneRunStatus {
         let live = detail["summary"]["live"], activity = detail["activity"]["phase"].string
         if stopping || activity == "cancelling" || live["activity"].string == "cancelling" {
             return PhoneRunStatus(tone: .plain, text: "正在停止…", clock: nil)
@@ -941,7 +947,7 @@ public enum PhoneConversation {
         if live["silent"].bool {
             let quiet = hostNow.timeIntervalSince(PhoneTime.parse(live["lastEventAt"]) ?? hostNow)
             let commandLike = ["command", "tool"].contains(live["activity"].string ?? "")
-            let text = commandLike ? (live["commandName"].string ?? "命令") + " · \(minutes(quiet))没有输出" : "等模型回应 · \(minutes(quiet))没有新内容"
+            let text = commandLike ? "\(minutes(quiet))没有新输出" : "等模型回应 · \(minutes(quiet))没有新内容"
             return PhoneRunStatus(tone: .passive, text: text, clock: nil)
         }
         if activity == "starting" {
@@ -951,13 +957,13 @@ public enum PhoneConversation {
         if live == .null, let last = PhoneTime.parse(detail["lastOutputAt"]), hostNow.timeIntervalSince(last) > 120 {
             return PhoneRunStatus(tone: .passive, text: minutes(hostNow.timeIntervalSince(last)) + "没有新输出", clock: nil)
         }
+        // A visible reply or tool already owns its progress indicator.
+        let awaiting = live["awaitingSubagents"].integer ?? 0
+        guard waitingForReply || awaiting > 0 else { return PhoneRunStatus(tone: .quiet, text: "", clock: nil) }
         let elapsed = PhoneSessions.runElapsed(started: detail["runStartedAt"], waited: detail["runWaitMs"], waiting: detail["runWaitingSince"], hostNow: hostNow)
-        if let awaiting = live["awaitingSubagents"].integer, awaiting > 0 {
-            return PhoneRunStatus(tone: .plain, text: "等待 \(awaiting) 个子 Agent 返回结果…", clock: elapsed.map { PhoneTime.runClock(seconds: $0) })
-        }
-        let running = detail["messages"].array.last { $0["role"].string == "tool" && $0["state"].string == "running" && $0["subagent"] == .null }
-        let command = running.flatMap { toolKind($0) == "execute" ? toolLabel($0).object : nil } ?? (live["activity"].string == "command" ? live["commandName"].string : nil)
-        return PhoneRunStatus(tone: .plain, text: command.map { "命令运行中 · " + $0 } ?? "运行中", clock: elapsed.map { PhoneTime.runClock(seconds: $0) })
+        let phase = activity ?? live["activity"].string
+        let text = awaiting > 0 ? "等待 \(awaiting) 个子 Agent 返回结果…" : (phase == "model" ? "思考中" : "运行中")
+        return PhoneRunStatus(tone: .plain, text: text, clock: elapsed.map { PhoneTime.runClock(seconds: $0) })
     }
     public static func runEnd(_ summary: NativeJSON, engine: String) -> PhoneRunEnd? {
         let end = summary["runEnd"]

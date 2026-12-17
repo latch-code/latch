@@ -11,11 +11,36 @@ import LatchNativeCore
 @MainActor enum StreamBench {
     static let session = "ses_review"
     private static let settledTurns = 48
+    private static let closingWords = "本次核对已完成。"
+    private static weak var liveLayout: AnyObject?
+    private static var displayedBytes = 0
+
+    /** This fixture only appends. The old live leaf can update once as its overlay is cleared at commit. */
+    static func observeReply(session: String, message: String?, bytes: Int) {
+        guard RenderProbe.nonce != nil, session == self.session, message == "live-reply" else { return }
+        if bytes < displayedBytes { RenderProbe.note("reply.regressed") }
+        displayedBytes = bytes
+    }
+
+    /** Check that the committed suffix is drawn as rich text by the same view that was streaming. */
+    static func observeLayout(_ layout: AnyObject, text: String, blocks: [PhoneRichBlock], streaming: Bool) {
+        guard RenderProbe.nonce != nil, text.utf8.count > 12_000 else { return }
+        if streaming {
+            liveLayout = layout
+        } else if text.hasSuffix(closingWords) {
+            if liveLayout !== layout { RenderProbe.note("reply.remounted") }
+            if case .text(let first) = blocks.first, case .heading = first.kind,
+               case .text(let last) = blocks.last, String(last.content.characters) == closingWords {
+                RenderProbe.note("final.formatted")
+            }
+        }
+    }
     private static let stamp: ISO8601DateFormatter = {
         let value = ISO8601DateFormatter(); value.formatOptions = [.withInternetDateTime, .withFractionalSeconds]; return value
     }()
 
     static func stage(_ model: PhoneModel, long: Bool) {
+        displayedBytes = 0
         model.tab = .code
         model.sessionId = session
         let start = long ? 1_500 : 30
@@ -40,12 +65,81 @@ import LatchNativeCore
             let seconds = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
             RenderProbe.finish(seconds: seconds, ticks: counted, settledTurns: settledTurns, replyBytes: offset)
             // The run ends: the reply joins the messages under its streamed ID, as the Host commits it.
-            detail = committed(detail)
+            detail = committed(detail, addingSuffix: long)
             model.stagePublishedDetail(detail, session: session)
             try? await Task.sleep(for: .milliseconds(1500))
+            if long {
+                await measureSharedParse()
+                measureSummaryReads()
+            }
             RenderProbe.settled()
             reply = []
         }
+    }
+
+    private static weak var measuredModel: PhoneModel?
+    static func resolvedSummary(_ model: PhoneModel) {
+        if measuredModel === model { RenderProbe.note("summary.scans") }
+    }
+
+    /** Repeated composer reads at the end of a long list, followed by changes at the same revision. */
+    private static func measureSummaryReads() {
+        let model = PhoneModel()
+        let id = "summary_target"
+        let sync: [String: NativeJSON] = ["instanceId": .string("bench"), "revision": .number(10)]
+        let listed = NativeJSON.object(["id": .string(id), "title": .string("listed")])
+        var rows = (0..<511).map { NativeJSON.object(["id": .string("row_\($0)")]) }
+        rows.append(listed)
+        var list = sync
+        list["tasks"] = .array(rows)
+        model.sessionId = id
+        model.snapshot = .object(list)
+        measuredModel = model
+        for _ in 0..<100 {
+            if model.currentSummary == listed { RenderProbe.note("summary.reads") }
+        }
+        measuredModel = nil
+
+        var body: [String: NativeJSON] = ["id": .string(id), "title": .string("published")]
+        model.detail = .object(["sync": .object(sync), "summary": .object(body)])
+        guard model.currentSummary == .object(body) else { return }
+        body["title"] = .string("updated")
+        model.detail = .object(["sync": .object(sync), "summary": .object(body)])
+        guard model.currentSummary == .object(body) else { return }
+        model.detailCached = true
+        guard model.currentSummary == listed else { return }
+        model.detailCached = false
+        guard model.currentSummary == .object(body) else { return }
+        let joined = NativeJSON.object(["id": .string(id), "teamOf": .string("team")])
+        rows[rows.count - 1] = joined
+        list["tasks"] = .array(rows)
+        model.snapshot = .object(list)
+        guard model.currentSummary["teamOf"].string == "team" else { return }
+        model.sessionId = "row_0"
+        guard model.currentSummary == rows[0] else { return }
+        model.sessionId = id
+        guard model.currentSummary["title"].string == "updated" else { return }
+        model.detail = .null
+        guard model.currentSummary == joined else { return }
+        model.snapshot = .null
+        if model.currentSummary == .null { RenderProbe.note("summary.fresh") }
+    }
+
+    private static let concurrentSuffix = "并行核对文件引用。"
+    private static var parses = 0
+    static func startedParse(_ text: String) {
+        if text.hasSuffix(concurrentSuffix) { parses += 1 }
+    }
+
+    /** Settled Markdown and file discovery both ask for the same long reply before either parse can finish. */
+    private static func measureSharedParse() async {
+        let text = replyText + "\n\n" + concurrentSuffix
+        parses = 0
+        async let display = MarkdownCache.parse(text)
+        async let references = MarkdownCache.parse(text)
+        let (first, second) = await (display, references)
+        guard let a = first.blocks, !a.isEmpty, a == second.blocks else { return }
+        RenderProbe.note(parses == 1 ? "parse.shared" : "parse.duplicate")
     }
 
     /** A delta carries whole UTF-8 sequences: never cut a character in two. */
@@ -70,13 +164,19 @@ import LatchNativeCore
         return .object(detail)
     }
 
-    private static func committed(_ old: NativeJSON) -> NativeJSON {
+    private static func committed(_ old: NativeJSON, addingSuffix: Bool) -> NativeJSON {
         var detail = old.object, summary = old["summary"].object
         let now = NativeJSON.string(stamp.string(from: Date()))
         summary["status"] = .string("completed"); summary["live"] = nil; summary["updatedAt"] = now
         detail["summary"] = .object(summary)
+        // The terminal publication can contain bytes that were never published in a live delta.
+        var answer = old["liveText"].string ?? ""
+        if addingSuffix {
+            if answer.components(separatedBy: "```").count.isMultiple(of: 2) { answer += "\n```" }
+            answer += "\n\n" + closingWords
+        }
         detail["messages"] = .array(old["messages"].array + [.object(["id": .string("live-reply"), "role": .string("assistant"), "createdAt": now,
-                                                                      "text": old["liveText"]])])
+                                                                      "text": .string(answer)])])
         detail["liveText"] = nil; detail["liveMessageId"] = nil; detail["lastOutputAt"] = nil
         return .object(detail)
     }

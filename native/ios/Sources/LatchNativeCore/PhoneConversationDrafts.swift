@@ -4,6 +4,7 @@ import Foundation
 /** Session drafts belong to this unlocked opening. A view can disappear without writing its display back. */
 @MainActor public final class PhoneConversationDrafts: ObservableObject {
     @Published private var drafts: [String: String] = [:]
+    private var reservations: [String: (owner: UUID, text: String, followUp: PhoneFollowUp?)] = [:]
     public struct AddressedDraft {
         public let target: PhoneAgentEntry
         public let message: String
@@ -51,6 +52,41 @@ import Foundation
         return drafts.removeValue(forKey: id)
     }
 
+    /** A send owns the exact draft at the tap, even when the next draft has the same bytes. */
+    public func reserve(for id: String, owner: UUID, matching text: String, followUp: PhoneFollowUp? = nil) -> Bool {
+        guard reservations[id] == nil, (drafts[id] ?? "").utf8.elementsEqual(text.utf8) else { return false }
+        reservations[id] = (owner, text, followUp)
+        drafts[id] = nil
+        return true
+    }
+
+    /** Before verification finishes, show the same row as the subsequent write, without a retryable receipt. */
+    public func preparingPrompt(for id: String, requestId: String?) -> PhoneSubmittingPrompt? {
+        guard let requestId, let held = reservations[id], let followUp = held.followUp, held.owner.uuidString == requestId else { return nil }
+        return PhoneSubmittingPrompt(requestId: requestId, text: held.text, followUp: followUp)
+    }
+
+    public func reserved(for id: String, owner: UUID) -> String? {
+        guard let held = reservations[id], held.owner == owner else { return nil }
+        return held.text
+    }
+
+    /** Hand off to the pending write exactly once. Its receipt now controls recovery. */
+    public func claim(for id: String, owner: UUID) -> String? {
+        guard reservations[id]?.owner == owner else { return nil }
+        return reservations.removeValue(forKey: id)?.text
+    }
+
+    private func unsent(_ original: String, for id: String) -> String {
+        guard let next = drafts[id] else { return original }
+        return original + "\n\n" + next
+    }
+
+    public func restoreReservation(for id: String, owner: UUID) {
+        guard let original = claim(for: id, owner: owner), !original.isEmpty else { return }
+        drafts[id] = unsent(original, for: id)
+    }
+
     /**
      * 拒绝说明 by approval ID. Kept apart from the drafts and unpublished, so typing one does not redraw the composer; it
      * goes with the opening as the drafts do.
@@ -67,12 +103,16 @@ import Foundation
     }
 
     public func clear() {
-        opening = UUID(); addressed = [:]; notes = [:]
+        opening = UUID(); addressed = [:]; notes = [:]; reservations = [:]
         if !drafts.isEmpty { drafts = [:] }
     }
 
     /** Everything unsent, for this computer's vault; nil when there is nothing to keep. */
-    public func archive() -> Data? { PhoneDraftArchive(drafts: drafts, notes: notes).encoded() }
+    public func archive() -> Data? {
+        var pending = drafts
+        for (id, held) in reservations where !held.text.isEmpty { pending[id] = unsent(held.text, for: id) }
+        return PhoneDraftArchive(drafts: pending, notes: notes).encoded()
+    }
 
     /**
      * What an earlier opening saved comes back where this one has written nothing yet: a draft typed since is never
@@ -81,7 +121,7 @@ import Foundation
     public func adopt(_ data: Data, opening: UUID) {
         guard self.opening == opening, let saved = PhoneDraftArchive.decode(data) else { return }
         var next = drafts
-        for (id, text) in saved.drafts where next[id] == nil { next[id] = text }
+        for (id, text) in saved.drafts where next[id] == nil && reservations[id] == nil { next[id] = text }
         if next != drafts { drafts = next }
         for (id, text) in saved.notes where notes[id] == nil { notes[id] = text }
         adopted.send()

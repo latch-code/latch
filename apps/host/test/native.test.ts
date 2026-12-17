@@ -795,6 +795,7 @@ describe('native Host entry with existing authorization', () => {
       const frames: Array<{ id: string | undefined; type: string; value: Record<string, unknown> }> = []
       const decoder = new TextDecoder()
       let pending = ''
+      let replayEnd: number | undefined
       response.on('data', (chunk: Buffer) => {
         pending += decoder.decode(chunk, { stream: true })
         let end: number
@@ -802,6 +803,7 @@ describe('native Host entry with existing authorization', () => {
           const raw = pending.slice(0, end)
           pending = pending.slice(end + 2)
           const lines = raw.split('\n')
+          if (lines.includes(': resumed')) replayEnd ??= frames.length
           const data = lines.find(line => line.startsWith('data: '))?.slice(6)
           const eventType = lines.find(line => line.startsWith('event: '))?.slice(7) ?? ''
           if (data) {
@@ -816,7 +818,7 @@ describe('native Host entry with existing authorization', () => {
       const status = await new Promise<number>(resolve => response.once('response', headers => resolve(Number(headers[':status']))))
       response.end()
       expect(status).toBe(200)
-      return { response, frames }
+      return { response, frames, replayEnd: () => replayEnd }
     }
 
     const live = await openStream(`/link/api/events?sessionId=${firstTurn.sessionId}`, 'delta-v2')
@@ -879,16 +881,17 @@ describe('native Host entry with existing authorization', () => {
     }
     const [epoch, after] = anchorCursor.split(':')
     const replayed = await openStream(`/link/api/events?resumeEpoch=${epoch}&resumeAfter=${after}`)
-    await expect.poll(() => replayed.frames.length).toBeGreaterThan(0)
-    await new Promise(resolve => setTimeout(resolve, 60))
+    // Live invalidations can share a packet with the replay. Only the prefix before the resume marker is compacted.
+    await expect.poll(replayed.replayEnd).toBeGreaterThan(0)
+    const replay = replayed.frames.slice(0, replayed.replayEnd())
     let adjacentInvalidations = 0
-    for (let i = 1; i < replayed.frames.length; i++) {
-      if (replayed.frames[i - 1]!.type === 'tasks-invalidated' && replayed.frames[i]!.type === 'tasks-invalidated') {
+    for (let i = 1; i < replay.length; i++) {
+      if (replay[i - 1]!.type === 'tasks-invalidated' && replay[i]!.type === 'tasks-invalidated') {
         adjacentInvalidations++
       }
     }
     expect(adjacentInvalidations).toBe(0)
-    expect(replayed.frames.filter(frame => frame.type === 'tasks-invalidated').length).toBeLessThan(
+    expect(replay.filter(frame => frame.type === 'tasks-invalidated').length).toBeLessThan(
       observer.frames.filter(frame => frame.type === 'tasks-invalidated').length,
     )
   })
@@ -1547,7 +1550,7 @@ describe('native Host entry with existing authorization', () => {
     })
     await expect.poll(() => continued).toBe(1)
   })
-  it('parks original App window queues and hides bodies from unverified snapshots', async () => {
+  async function nativeQueue() {
     let time = Date.now(),
       calls = 0
     let release: (() => void) | undefined
@@ -1598,6 +1601,99 @@ describe('native Host entry with existing authorization', () => {
       201,
     )
     await expect.poll(() => calls).toBe(1)
+    const path = `/link/api/tasks/${sessionId}`
+    const detail = () => owner.json<TaskDetail>(`tasks/${sessionId}`)
+    const verify = () => verifyDevice(host, registered.client, registered.deviceId, registered.verification.privateKey)
+    const expire = () => {
+      time = Date.parse(receipt.verifiedUntil) + 1
+    }
+    return { host, owner, registered, sessionId, path, detail, verify, expire, calls: () => calls, release: () => release!() }
+  }
+
+  it.each(['expired', 'replaced'] as const)(
+    'drains three verified phone prompts once in order after the reading window is %s',
+    async change => {
+      const { owner, sessionId, registered, path, detail, verify, expire, calls, release } = await nativeQueue()
+      const prompts = ['Follow-up one', 'Follow-up two', 'Follow-up three']
+      const requests = prompts.map(prompt => ({ prompt, requestId: randomUUID(), queue: true }))
+      const enqueue = (request: (typeof requests)[number]) => registered.client.request('POST', path + '/prompt', request)
+      for (const request of requests) expect((await enqueue(request)).status).toBe(202)
+      const first = (await detail()).queue![0]!
+      expect(body(await enqueue(requests[0]!), 202)).toMatchObject({ queued: { id: first.id } })
+      if (change === 'expired') {
+        expire()
+        expect((await registered.client.request('GET', path)).status).toBe(403)
+        expect((await enqueue({ ...requests[0]!, requestId: randomUUID() })).status).toBe(403)
+      } else {
+        await verify()
+        registered.client.close()
+      }
+      const item = `tasks/${sessionId}/queue/${first.id}`
+      prompts[0] = 'Updated from the desktop'
+      expect((await owner.request(item, { method: 'PATCH', body: { text: prompts[0], contentRevision: 0 } })).status).toBe(200)
+      const before = await detail()
+      expect(before.queue?.[0]).toMatchObject({ id: first.id, state: 'waiting', contentRevision: 1, text: prompts[0] })
+      const attempt = await owner.request(`${item}/steer`, {
+        method: 'POST',
+        body: { runId: before.summary.runId, contentRevision: 0 },
+      })
+      expect(attempt.status).toBe(409)
+      expect(await attempt.json()).toMatchObject({ error: 'queue-content-changed' })
+      expect((await detail()).queue).toEqual(before.queue)
+      for (let i = 0; i < prompts.length; i++) {
+        release()
+        await expect
+          .poll(async () => {
+            const rows = (await detail()).queue!
+            return rows.some(row => row.state !== 'waiting') ? rows.map(row => row.reason ?? row.state) : calls()
+          })
+          .toBe(i + 2)
+      }
+      await expect.poll(async () => (await detail()).queue).toEqual([])
+      expect((await detail()).messages.filter(m => m.role === 'user').map(m => m.text)).toEqual(['First', ...prompts])
+      release()
+      await expect.poll(async () => (await detail()).summary.runOutcome).toBe('completed')
+      expect(calls()).toBe(4)
+    },
+  )
+
+  it.each(['revoked', 'narrowed', 'missing run'] as const)('blocks accepted phone prompts when the device is %s', async change => {
+    const { owner, registered, path, detail, expire, calls, release } = await nativeQueue()
+    for (const prompt of ['First queued', 'Second queued']) {
+      expect((await registered.client.request('POST', path + '/prompt', { prompt, requestId: randomUUID(), queue: true })).status).toBe(202)
+    }
+    expire()
+    const route = `devices/${registered.deviceId}`
+    const response =
+      change === 'revoked'
+        ? await owner.request(route, { method: 'DELETE' })
+        : await owner.request(route, { method: 'PATCH', body: change === 'narrowed' ? { dataScope: 'work' } : { scopes: ['view'] } })
+    expect(response.status).toBe(200)
+    release()
+    await expect.poll(async () => (await detail()).queue?.map(row => row.state)).toEqual(['dropped', 'parked'])
+    expect(calls()).toBe(1)
+  })
+
+  it('allows a desktop to steer an admitted phone item once after the window expires, including a PC edit', async () => {
+    const { owner, registered, path, sessionId, detail, expire, release, calls } = await nativeQueue()
+    const request = { prompt: 'From the phone', requestId: randomUUID(), queue: true }
+    const { queued } = body<{ queued: { id: string } }>(await registered.client.request('POST', path + '/prompt', request), 202)
+    expire()
+    const item = `tasks/${sessionId}/queue/${queued.id}`
+    const text = 'Latest desktop edit'
+    expect((await owner.request(item, { method: 'PATCH', body: { text, contentRevision: 0 } })).status).toBe(200)
+    const action = { runId: (await detail()).summary.runId, contentRevision: 1 }
+    expect((await registered.client.request('POST', `${path}/queue/${queued.id}/steer`, action)).status).toBe(403)
+    for (let i = 0; i < 2; i++) expect((await owner.request(`${item}/steer`, { method: 'POST', body: action })).status).toBe(200)
+    const after = await detail()
+    expect(after.messages.filter(message => message.steered).map(message => message.text)).toEqual([text])
+    expect(after.queue).toEqual([])
+    expect(calls()).toBe(1)
+    release()
+  })
+
+  it('resumes a stopped App queue directly with the latest desktop edit and hides bodies from unverified snapshots', async () => {
+    const { host, owner, registered, sessionId, path, expire, calls } = await nativeQueue()
     const nextText = 'A private queued follow-up'
     const queued = body<{ queued: { id: string } }>(
       await registered.client.request('POST', `/link/api/tasks/${sessionId}/prompt`, {
@@ -1613,18 +1709,50 @@ describe('native Host entry with existing authorization', () => {
     cleanup.push(() => unverified.close())
     expect(JSON.stringify(body(await unverified.request('GET', '/link/api/snapshot')))).not.toContain(nextText)
     expect((await unverified.request('GET', `/link/api/tasks/${sessionId}`)).status).toBe(403)
-    time = Date.parse(receipt.verifiedUntil) + 1
-    release!()
+    expect((await registered.client.request('POST', path + '/cancel', { requestId: randomUUID() })).status).toBe(200)
+    expire()
     await expect
       .poll(async () => (await owner.json<TaskDetail>(`tasks/${sessionId}`)).queue)
       .toMatchObject([{ id: queued.queued.id, text: nextText, state: 'parked' }])
-    expect(calls).toBe(1)
+    expect(calls()).toBe(1)
+    const item = `tasks/${sessionId}/queue/${queued.queued.id}`
+    const updated = 'Edited after stop'
+    expect((await owner.request(item, { method: 'PATCH', body: { text: updated, contentRevision: 0 } })).status).toBe(200)
+    const send = `${item}/send`
+    expect((await registered.client.request('POST', `/link/api/${send}`, {})).status).toBe(403)
     await verifyDevice(host, registered.client, registered.deviceId, registered.verification.privateKey)
-    expect((await registered.client.request('POST', `/link/api/tasks/${sessionId}/queue/${queued.queued.id}/send`, {})).status).toBe(200)
-    expect(calls).toBe(1)
+    const confirm = { confirmWindow: true, contentRevision: 0 }
+    expect(body(await registered.client.request('POST', `/link/api/${send}`, confirm), 409)).toMatchObject({
+      error: 'queue-content-changed',
+    })
+    expect(calls()).toBe(1)
     const detail = await owner.json<TaskDetail>(`tasks/${sessionId}`)
     expect(JSON.stringify(detail)).not.toContain('nativeWindowHash')
-    expect(detail.queue).toMatchObject([{ text: nextText, state: 'parked' }])
+    expect(detail.queue).toMatchObject([{ text: updated, state: 'parked', contentRevision: 1 }])
+    const revision = { contentRevision: 1 }
+    expect(body(await registered.client.request('POST', `/link/api/${send}`, revision))).toMatchObject({ accepted: true })
+    await expect.poll(calls).toBe(2)
+    expect(body(await registered.client.request('POST', `/link/api/${send}`, { ...confirm, ...revision }))).toMatchObject({
+      accepted: true,
+    })
+    expect((await owner.request(send, { method: 'POST', body: {} })).status).toBe(200)
+    expect((await owner.json<TaskDetail>(`tasks/${sessionId}`)).messages.filter(m => m.role === 'user').map(m => m.text)).toEqual([
+      'First',
+      updated,
+    ])
+    const pending = body<{ queued: { id: string } }>(
+      await registered.client.request('POST', `${path}/prompt`, { prompt: 'Into this turn', requestId: randomUUID(), queue: true }),
+      202,
+    )
+    const runId = (await owner.json<TaskDetail>(`tasks/${sessionId}`)).summary.runId
+    await verifyDevice(host, registered.client, registered.deviceId, registered.verification.privateKey)
+    const steer = `${path}/queue/${pending.queued.id}/steer`
+    for (let i = 0; i < 2; i++)
+      expect(body(await registered.client.request('POST', steer, { ...confirm, runId }))).toMatchObject({ steered: true })
+    const after = await owner.json<TaskDetail>(`tasks/${sessionId}`)
+    expect(after.messages.filter(message => message.steered && message.text === 'Into this turn')).toHaveLength(1)
+    expect(after.queue).toEqual([])
+    expect(calls()).toBe(2)
   })
 
   it('notifies another verified phone after a durable discovery rotation without changing epochs when books are issued', async () => {

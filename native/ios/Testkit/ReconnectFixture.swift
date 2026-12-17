@@ -59,6 +59,38 @@ actor ReconnectBox {
 
 private func fixtureFailure(_ name: String) -> FixtureStage { FixtureStage(name: name) }
 
+@MainActor private func routeWaitRules() async throws {
+    let probes = FixtureCounter()
+    let timeout = PhoneRouteWait { duration in
+        if duration == .seconds(30) { await probes.increment() }
+    }
+    try await timeout.beforeDial(offline: true, manual: true)
+    try await timeout.beforeDial(offline: false, manual: false)
+    guard await probes.value == 0 else { throw fixtureFailure("manual-or-online-paused") }
+    try await timeout.beforeDial(offline: true, manual: false)
+    guard await probes.value == 1, !timeout.routeAvailable() else { throw fixtureFailure("missing-route-callback") }
+
+    for cancelled in [false, true] {
+        let timer = FixtureGate()
+        let pause = PhoneRouteWait { _ in try await timer.wait() }
+        let attempt = Task { try await pause.beforeDial(offline: true, manual: false) }
+        defer { attempt.cancel() }
+        for _ in 0..<200 {
+            if await timer.waiting { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        guard await timer.waiting else { throw fixtureFailure("offline-retry-not-held") }
+        if cancelled {
+            attempt.cancel()
+            do { try await attempt.value; throw fixtureFailure("cancelled-retry-ran") } catch is CancellationError {}
+        } else {
+            guard pause.routeAvailable(), !pause.routeAvailable() else { throw fixtureFailure("route-wake-once") }
+            try await attempt.value
+        }
+        guard !pause.routeAvailable() else { throw fixtureFailure("stale-route-wait") }
+    }
+}
+
 /** Retry and relay timing, the path filter, last winners, the timeline ring, the background hold and PING liveness. */
 @MainActor func runReconnectRules() async throws -> [String: Any] {
     // A cold start owns the retry even while the workspace is being prepared. Only the most recent route wins.
@@ -185,6 +217,23 @@ private func fixtureFailure(_ name: String) -> FixtureStage { FixtureStage(name:
         filter.observe(NativeNetworkSignature(usable: false, interfaces: [], gateways: []))]
     filter.reset()
     guard changes == [.baseline, .unchanged, .changed, .unchanged, .changed], filter.observe(cellular) == .baseline else { throw fixtureFailure("filter") }
+    // Repeated callbacks may reorder the same secondary routes. Never discard an active dial or short hold for those.
+    let interfaces = ["wifi/en0", "other/utun1", "other/utun2"]
+    let gateways = ["192.0.2.1:0", "192.0.2.2:0", "192.0.2.3:0"]
+    filter.reset()
+    var resets = 0
+    for i in 0..<20 {
+        let links = i.isMultiple(of: 2) ? interfaces : [interfaces[0], interfaces[2], interfaces[1]]
+        let routes = i.isMultiple(of: 3) ? gateways : [gateways[0], gateways[2], gateways[1]]
+        if filter.observe(NativeNetworkSignature(usable: true, interfaces: links, gateways: routes)) == .changed { resets += 1 }
+    }
+    guard resets == 0 else { throw fixtureFailure("secondary-routes-\(resets)-false-changes") }
+    let otherPrimary = [interfaces[1], interfaces[0], interfaces[2]]
+    guard filter.observe(NativeNetworkSignature(usable: true, interfaces: otherPrimary, gateways: gateways)) == .changed,
+          filter.observe(NativeNetworkSignature(usable: true, interfaces: otherPrimary, gateways: Array(gateways.reversed()))) == .changed,
+          filter.observe(NativeNetworkSignature(usable: true, interfaces: otherPrimary, gateways: [])) == .changed
+    else { throw fixtureFailure("routing-changes") }
+    try await routeWaitRules()
     let ring = NativeConnectionTimeline()
     ring.begin()
     for _ in 0..<100 { ring.record(.connect, path: .direct, ordinal: 300) }
@@ -308,8 +357,79 @@ private func fixtureFailure(_ name: String) -> FixtureStage { FixtureStage(name:
           !editor(["agentPrivate": .bool(true)]), !editor(["agent": .object([:])]), !editor(["personal": .object([:])]),
           !editor(["generalChat": .bool(true)]), !editor(["automationId": .string("auto")]), !editor(["imported": .object([:])]),
           !editor(["permissionDrift": .bool(true)]), !editor(permission: .object(["drift": .object([:])])) else { throw fixtureFailure("draft-offline-editor") }
+    try attachmentDraftRules()
+    try preparingPromptRules()
     return ["windowHidesText": true, "recreatedFieldKeepsDraft": true, "editingCanClear": true, "resetRejectsOldWriter": true, "onlyPermittedCodeEditsOffline": true,
-        "archiveBoundToAccess": true]
+        "archiveBoundToAccess": true, "uploadKeepsNextDraft": true, "unsentUploadSurvivesLock": true]
+}
+
+@MainActor private func preparingPromptRules() throws {
+    let drafts = PhoneConversationDrafts(), opening = drafts.opening, owner = UUID()
+    let text = "下一条草稿", id = "first"
+    drafts.set(text, for: id, opening: opening, permitted: true)
+    guard drafts.reserve(for: id, owner: owner, matching: text, followUp: .send),
+          let visible = drafts.preparingPrompt(for: id, requestId: owner.uuidString), visible.showsDraft,
+          visible.text == text, drafts.preparingPrompt(for: "other", requestId: owner.uuidString) == nil,
+          drafts.preparingPrompt(for: id, requestId: UUID().uuidString) == nil else { throw fixtureFailure("draft-preparing") }
+    drafts.set(text, for: id, opening: opening, permitted: true)
+    let write = try NativePendingWrite(method: .post, path: "/link/api/tasks/first/prompt", fields: ["prompt": .string(text)], requestId: owner.uuidString)
+    let detail: NativeJSON = .object(["summary": .object(["id": .string(id)])])
+    guard drafts.claim(for: id, owner: owner) == text, drafts.preparingPrompt(for: id, requestId: owner.uuidString) == nil,
+          let pending = PhoneSubmittingPrompt(requestId: write.requestId, pending: [write], session: id, detail: detail),
+          pending.requestId == visible.requestId, pending.text == visible.text, pending.status == visible.status,
+          pending.showsDraft else { throw fixtureFailure("draft-preparing-handoff") }
+    drafts.restoreReservation(for: id, owner: owner)
+    guard drafts.text(for: id, visible: true) == text else { throw fixtureFailure("draft-preparing-next") }
+    let later = UUID()
+    guard drafts.reserve(for: id, owner: later, matching: text, followUp: .queue),
+          let queued = drafts.preparingPrompt(for: id, requestId: later.uuidString), !queued.newTurn,
+          queued.status == "正在排队…" else { throw fixtureFailure("draft-preparing-queue") }
+    drafts.set("再补一句", for: id, opening: opening, permitted: true)
+    drafts.restoreReservation(for: id, owner: later)
+    drafts.restoreReservation(for: id, owner: later)
+    guard drafts.text(for: id, visible: true) == text + "\n\n再补一句" else { throw fixtureFailure("draft-preparing-interrupted") }
+}
+
+@MainActor private func attachmentDraftRules() throws {
+    let drafts = PhoneConversationDrafts(), opening = drafts.opening, owner = UUID(), other = UUID()
+    let original = "e\u{301}"
+    drafts.set(original, for: "first", opening: opening, permitted: true)
+    guard !drafts.reserve(for: "first", owner: owner, matching: "é"),
+          drafts.reserve(for: "first", owner: owner, matching: original),
+          drafts.text(for: "first", visible: true).isEmpty,
+          !drafts.reserve(for: "first", owner: other, matching: ""),
+          drafts.reserved(for: "first", owner: other) == nil,
+          drafts.claim(for: "first", owner: other) == nil else { throw fixtureFailure("draft-reservation-owner") }
+    drafts.set(original, for: "first", opening: opening, permitted: true)
+    guard drafts.claim(for: "first", owner: owner)?.utf8.elementsEqual(original.utf8) == true,
+          drafts.claim(for: "first", owner: owner) == nil else { throw fixtureFailure("draft-reservation-claim") }
+    drafts.restoreReservation(for: "first", owner: owner)
+    guard drafts.text(for: "first", visible: true) == original,
+          drafts.reserve(for: "first", owner: other, matching: original),
+          drafts.reserve(for: "second", owner: owner, matching: ""),
+          drafts.reserved(for: "second", owner: owner) == "" else { throw fixtureFailure("draft-reservation-next") }
+
+    // A vault read can finish while an upload has left the visible field empty.
+    guard let saved = drafts.archive() else { throw fixtureFailure("draft-reservation-archive") }
+    drafts.adopt(saved, opening: opening)
+    drafts.restoreReservation(for: "first", owner: owner)
+    guard drafts.text(for: "first", visible: true).isEmpty else { throw fixtureFailure("draft-reservation-early-restore") }
+    drafts.set("next", for: "first", opening: opening, permitted: true)
+    drafts.set("other", for: "second", opening: opening, permitted: true)
+    let combined = original + "\n\nnext"
+    guard let sealed = drafts.archive(), PhoneDraftArchive.decode(sealed)?.drafts == ["first": combined, "second": "other"],
+          drafts.reserved(for: "first", owner: other) == original else { throw fixtureFailure("draft-reservation-sealed") }
+    drafts.restoreReservation(for: "first", owner: other)
+    drafts.restoreReservation(for: "first", owner: other)
+    guard drafts.text(for: "first", visible: true) == combined,
+          drafts.reserve(for: "first", owner: owner, matching: combined) else { throw fixtureFailure("draft-reservation-recover-once") }
+    drafts.clear()
+    drafts.restoreReservation(for: "first", owner: owner)
+    guard drafts.claim(for: "second", owner: owner) == nil, drafts.archive() == nil else { throw fixtureFailure("draft-reservation-expired") }
+    drafts.adopt(sealed, opening: drafts.opening)
+    guard drafts.text(for: "first", visible: true) == combined, drafts.text(for: "second", visible: true) == "other" else {
+        throw fixtureFailure("draft-reservation-lock")
+    }
 }
 
 private func reconnectPresentationRules() throws -> [String: Bool] {
@@ -600,6 +720,12 @@ func livenessRules() throws -> [String: Any] {
             let connection = try await paired.open(); await ready.keep(connection); return connection
         }
         let failed = try? await paths.migrate([failedDirect, failedRelay], relayDelay: .zero, workspace: workspace)
+        guard let relayWake = await paths.upgradeDeadline([failedDirect], preferredRelay: retryRelay),
+              let directWake = await paths.upgradeDeadline([failedDirect], preferredRelay: nil),
+              relayWake < directWake,
+              await paths.upgradeDeadline([failedDirect], preferredRelay: readyRelay) == nil else {
+            throw fixtureFailure("upgrade-waits-for-earliest-path")
+        }
         let ordinary = try? await paths.migrate([failedDirect, retryRelay], workspace: workspace)
         let skippedOnOrdinaryDial = await relay.starts == [1] && ordinary == nil && failed == nil
         _ = try await paths.migrate([failedDirect, retryRelay, readyRelay], recovering: true, workspace: workspace)
@@ -608,8 +734,30 @@ func livenessRules() throws -> [String: Any] {
         await readyConnection.close()
         _ = try await paths.migrate([failedDirect, retryRelay], recovering: true, workspace: workspace)
         let retriedOnlyRelay = await relay.starts == [1, 2]
+        let directStillCools = await direct.starts == [1]
+        // Successful recovery is stronger evidence than the failed dial from a moment ago.
+        let probe = try NativePathCandidate(id: retryRelay.id, kind: .relay) {
+            await relay.started(3); throw NativeFailure.unavailable
+        }
+        _ = try? await paths.migrate([probe], workspace: workspace)
+        let reused = await relay.starts == [1, 2, 3]
+        guard let wake = await paths.upgradeDeadline([], preferredRelay: probe), wake > .now else { throw fixtureFailure("relay-failed-again") }
+        let retryDirect = try NativePathCandidate(id: failedDirect.id, kind: .direct) {
+            await direct.started(2); return try await paired.open()
+        }
+        // With no relay, recovery backoff must eventually make a real attempt even inside the LAN cooldown.
+        let directOnly = try? await paths.migrate([retryDirect], recovering: true, workspace: workspace)
+        let secondDirect = try NativePathCandidate(id: "second-direct", kind: .direct) {
+            await direct.started(3); throw NativeFailure.unavailable
+        }
+        _ = try? await paths.migrate([failedDirect], workspace: workspace)
+        _ = try? await paths.migrate([secondDirect], workspace: workspace)
+        let late = NativeLateDirects { [secondDirect, retryDirect] }
+        let lateOnly = try? await paths.migrate([], later: late, recovering: true, workspace: workspace)
+        let retriedEarliest = await direct.starts == [1, 2, 1, 3, 2]
         result["relayCooldown"] = ["ordinaryDialSkipsCooling": skippedOnOrdinaryDial, "readyRelayPreferred": preferredReady,
-                                   "onlyRelayRetried": retriedOnlyRelay, "directStillCools": await direct.starts == [1]]
+                                   "onlyRelayRetried": retriedOnlyRelay, "directStillCools": directStillCools,
+                                   "recoveredRelayReady": reused, "directOnly": directOnly != nil, "lateOnly": lateOnly != nil && retriedEarliest]
         await workspace.closeOpening()
     }
     // Test the real workspace liveness settings with a proxy that drops traffic without sending FIN or changing the path.

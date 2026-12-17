@@ -3937,13 +3937,51 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
       ],
     })
   })
+  it('leaves progress with the visible tool or reply while retaining distinct phone run notices', async () => {
+    const command = 'xcodebuild -project native/ios/Latch.xcodeproj -scheme LatchScreens build'
+    const user = { id: 'u', role: 'user', text: '构建' }
+    const tool = { id: 't', role: 'tool', state: 'running', tool: { kind: 'execute', input: JSON.stringify({ command }) } }
+    const waiting = {
+      summary: { status: 'running', live: { activity: 'model' } },
+      messages: [user],
+      runStartedAt: '2026-11-01T10:28:00Z',
+      runWaitMs: 60_000,
+    }
+    const executing = {
+      summary: { status: 'running', live: { activity: 'command', commandName: command } },
+      messages: [user, tool, { id: 'r', role: 'tool', state: 'completed', toolName: 'read' }],
+      runStartedAt: '2026-11-01T10:00:00Z',
+    }
+    const subagents = { status: 'running', live: { activity: 'model', awaitingSubagents: 2 } }
+    expect(
+      await invoke({
+        operation: 'phoneProjection',
+        hostNow: '2026-11-01T10:30:00Z',
+        runStatusCases: [
+          { detail: waiting },
+          { detail: executing },
+          { detail: { ...waiting, liveText: '开始回答', liveMessageId: 'reply' } },
+          { detail: { ...executing, summary: subagents } },
+          { detail: executing, stopping: true },
+        ],
+      }),
+    ).toEqual({
+      answers: [
+        { text: '思考中', helper: '在想', tone: 'plain', topic: '运行中', clock: '1:00' },
+        { text: '', helper: '', tone: 'quiet', topic: '运行中' },
+        { text: '', helper: '', tone: 'quiet', topic: '运行中' },
+        { text: '等待 2 个子 Agent 返回结果…', helper: '等待 2 个子 Agent 返回结果…', tone: 'plain', topic: '运行中', clock: '30:00' },
+        { text: '正在停止…', helper: '在停下', tone: 'plain', topic: '运行中' },
+      ],
+    })
+  })
   it('lets quiet phone runs keep going without a decision, including on an older Host', async () => {
     const now = '2026-11-01T10:30:00Z'
     const lastEventAt = '2026-11-01T10:27:00Z'
     const live = { activity: 'model', lastEventAt, silent: true }
     const running = { status: 'running', live }
     const modelText = '等模型回应 · 3 分钟没有新内容'
-    const commandText = '检查构建 · 3 分钟没有输出'
+    const commandText = '3 分钟没有新输出'
     const oldHostText = '3 分钟没有新输出'
     const unsupported = 'Codex 发来不支持的请求'
     expect(
@@ -4338,7 +4376,7 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
       '7': '模型 small → other',
     })
     expect(result.cleared).toEqual([[], ['下一条消息开始新的上下文', '上下文已经清空，Codex 看不到之前的消息，记录仍留在这里。']])
-    expect(result.status).toEqual({ text: '命令运行中 · pnpm test', clock: '1:00', tone: 'plain' })
+    expect(result.status).toEqual({ text: '', clock: '', tone: 'quiet' })
     // The mode under Codex's own name for it; Latch's tier still decides that the row is amber.
     expect(result.subtitle).toEqual(['Codex', 'Yolo', 'main', '62%'])
     expect(result.neverAsks).toBe(true)
@@ -4959,6 +4997,8 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
         resetRejectsOldWriter: true,
         onlyPermittedCodeEditsOffline: true,
         archiveBoundToAccess: true,
+        uploadKeepsNextDraft: true,
+        unsentUploadSurvivesLock: true,
       },
       presentation: {
         boundedRelayRetry: true,
@@ -5860,6 +5900,7 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
     'cached-reader',
     'other-notices',
     'display-burst',
+    'replay-interrupted',
     'replay-repair',
     'detail-retry',
     'overflow',
@@ -5944,6 +5985,12 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
           ...(mode === 'metadata' ? { completingList: {} } : {}),
         }
         if (mode === 'opening') Object.assign(script, { delays: [300, 0] })
+        if (mode === 'replay-interrupted') {
+          // The screen accepted frame two, but that stream closed before its receipt reached the workspace.
+          // A reconnect replays the last state as the new stream's first full frame.
+          script.details = [{ ...base.detail, liveText: 'Parallel HTTP body', sync: { instanceId, revision: revision + 2 } }]
+          script.streams = [wire([full(1), full(2)]), wire([{ ...full(1), revision: revision + 2 }], 1)]
+        }
         if (mode === 'metadata-retry') Object.assign(script, { snapshotFailures: 1 })
         if (mode === 'detail-retry')
           Object.assign(script, {
@@ -5995,6 +6042,12 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
         } else if (mode === 'display-burst') {
           expect(result).toEqual({ publications: 8, cursor: 32 })
           expect(script.opened).toEqual([{ delta: 'delta-v1', resume: false }])
+        } else if (mode === 'replay-interrupted') {
+          expect(result).toEqual({ before: 1, staleRefused: true, after: 2, duplicateAssignments: 0 })
+          expect(script.opened).toEqual([
+            { delta: 'delta-v1', resume: false },
+            { delta: 'delta-v1', resume: true },
+          ])
         } else if (mode === 'replay-repair') {
           expect(result).toEqual({ before: 1, after: 21 })
           expect(script.opened).toEqual([
@@ -6081,7 +6134,7 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
             ? 0
             : mode === 'cached-reader'
               ? 3
-              : ['opening', 'overflow', 'repair', 'replay-repair'].includes(mode)
+              : ['opening', 'overflow', 'repair', 'replay-interrupted', 'replay-repair'].includes(mode)
                 ? 2
                 : 1
         await expect.poll(() => script.closed).toBe(streams)
@@ -7003,6 +7056,7 @@ S4 -->|是\n继续| End["保留\\n"]`
   })
   it('parses a streaming reply’s tail after its last closed block to the same blocks as the whole reply', async () => {
     const cases = [
+      '前文\n\n![截图](assets/view.png)\n\n> ![示例](img.png)\n\n末段 `image.png`',
       '# 标题\n\n第一段，**粗体** 与 `code`。\n\n## 二级\n\n- 一\n- 二\n  - 嵌套\n\n1. 第一\n2. 第二\n\n3. 松散的第三\n\n后文。',
       '前文\n\n```swift\nlet a = 1\n\nlet b = 2\n```\n\n中间\n\n~~~\n未关的波浪线\n\n还在代码里',
       '> 引用开头\n>\n> ```\n> 引用里的代码\n>\n> ```\n\n> 第二段引用\n懒续行\n\n正文',
@@ -7271,6 +7325,27 @@ S4 -->|是\n继续| End["保留\\n"]`
     })
     expect(matches).toEqual(Array(9).fill(true))
     expect(rebuilt).toEqual([true, false, false, true, true, true, false, false, false])
+  })
+  it('counts new transcript entries once across paging, streamed prefixes, finalization and a moving tail', async () => {
+    const user = { id: 'u', role: 'user', text: 'question' }
+    const reply = { id: 'a', role: 'assistant', text: 'answer' }
+    const window = { summary: { id: 's' }, messageWindow: { start: 58, total: 59 }, messages: [user] }
+    const live = { ...window, liveMessageId: 'a', liveText: 'an' }
+    const committed = { ...live, messageWindow: { start: 58, total: 60 }, messages: [user, reply] }
+    const { counts } = await invoke({
+      operation: 'phoneTranscriptTurns',
+      details: [
+        window,
+        { detail: window, earlier: [{ ...reply, id: 'previous' }] },
+        live,
+        { delta: 'ans' },
+        committed,
+        { ...committed, liveText: '' },
+        { ...window, messageWindow: { start: 60, total: 61 }, messages: [{ ...user, id: 'next' }] },
+        null,
+      ],
+    })
+    expect(counts).toEqual([59, 59, 60, 60, 60, 60, 61, 0])
   })
   it('incrementally updates tail tool and turn mutations while preserving earlier turn buffers and model switches', async () => {
     const user = (id: string, text: string, extra: Record<string, unknown> = {}) => ({ id, role: 'user', text, ...extra })
@@ -8914,80 +8989,87 @@ S4 -->|是\n继续| End["保留\\n"]`
       await host.close()
     }
   }, 90_000)
-  it('queues only a screenshot from the Swift phone and delivers the original image once after switching sessions', async () => {
-    const seen: Array<{ text: string; images: Buffer[] }> = []
-    let marker: string
-    const model = { providerId: 'screen-fixture', model: 'vision' }
-    const host = await startTestHost({
-      native: { host: '127.0.0.1', port: 0 },
-      demo: false,
-      plugins: [
-        {
-          id: 'screen-fixture',
-          name: 'Screenshot fixture',
-          description: '',
-          version: '1.0.0',
-          activate(context) {
-            context.registerProvider({
-              id: model.providerId,
-              name: 'Screenshot fixture',
-              model: model.model,
-              modelCapabilities: { vision: { vision: true } },
-              async *stream({ messages, signal }) {
-                const message = messages.findLast(item => item.role === 'user')!
-                seen.push({
-                  text: message.content,
-                  images: (message.attachments ?? []).flatMap(item => (item.type === 'image' ? [Buffer.from(item.data, 'base64')] : [])),
-                })
-                if (message.content === 'hold this turn')
-                  await vi.waitFor(() => expect(signal.aborted || existsSync(marker)).toBe(true), { timeout: 20_000 })
-                yield { type: 'text', text: 'Done.' }
-                yield { type: 'finish', reason: 'stop' }
-              },
-            })
+  it.each([false, true])(
+    'queues only a screenshot and automatically delivers it once (renew verification window %s)',
+    async renewWindow => {
+      const seen: Array<{ text: string; images: Buffer[] }> = []
+      let marker: string
+      const model = { providerId: 'screen-fixture', model: 'vision' }
+      const host = await startTestHost({
+        native: { host: '127.0.0.1', port: 0 },
+        demo: false,
+        plugins: [
+          {
+            id: 'screen-fixture',
+            name: 'Screenshot fixture',
+            description: '',
+            version: '1.0.0',
+            activate(context) {
+              context.registerProvider({
+                id: model.providerId,
+                name: 'Screenshot fixture',
+                model: model.model,
+                modelCapabilities: { vision: { vision: true } },
+                async *stream({ messages, signal }) {
+                  const message = messages.findLast(item => item.role === 'user')!
+                  seen.push({
+                    text: message.content,
+                    images: (message.attachments ?? []).flatMap(item => (item.type === 'image' ? [Buffer.from(item.data, 'base64')] : [])),
+                  })
+                  if (message.content === 'hold this turn')
+                    await vi.waitFor(() => expect(signal.aborted || existsSync(marker)).toBe(true), { timeout: 20_000 })
+                  yield { type: 'text', text: 'Done.' }
+                  yield { type: 'finish', reason: 'stop' }
+                },
+              })
+            },
           },
-        },
-      ],
-    })
-    try {
-      marker = join(host.root, 'phone-returned')
-      const start = (prompt: string) => host.host.bridge.createTask({ requestId: randomUUID(), prompt, mode: 'chat', model })
-      const other = await start('other session')
-      await vi.waitFor(async () => expect((await host.host.bridge.detail(other.sessionId)).summary.status).toBe('idle'))
-      const target = await start('hold this turn')
-      const owner = await host.enroll({ listener: 'unix' })
-      const { invitation } = await owner.json<{ invitation: { payload: string } }>('native/pairings', { method: 'POST', body: {} })
-      const result = await invoke(
-        {
-          operation: 'nativeWorkspace',
-          payload: invitation.payload,
-          port: host.host.nativePort,
-          queuedScreenshot: target.sessionId,
-          otherSession: other.sessionId,
-          returnedMarker: marker,
-        },
-        25_000,
-      )
-      expect(typeof result.original).toBe('string')
-      const original = Buffer.from(result.original as string, 'base64')
-      expect(original.subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a')
-      expect(seen).toEqual([
-        { text: 'other session', images: [] },
-        { text: 'hold this turn', images: [] },
-        { text: '', images: [original] },
-      ])
-      for (const [id, count] of [
-        [target.sessionId, 1],
-        [other.sessionId, 0],
-      ] as const) {
-        const detail = await owner.json<TaskDetail>(`tasks/${id}`)
-        expect(detail.queue ?? []).toEqual([])
-        expect(detail.messages.flatMap(message => message.attachments ?? []).map(ref => ref.id)).toEqual(count ? [result.id] : [])
+        ],
+      })
+      try {
+        marker = join(host.root, 'phone-returned')
+        const start = (prompt: string) => host.host.bridge.createTask({ requestId: randomUUID(), prompt, mode: 'chat', model })
+        const other = await start('other session')
+        await vi.waitFor(async () => expect((await host.host.bridge.detail(other.sessionId)).summary.status).toBe('idle'))
+        const target = await start('hold this turn')
+        const owner = await host.enroll({ listener: 'unix' })
+        const { invitation } = await owner.json<{ invitation: { payload: string } }>('native/pairings', { method: 'POST', body: {} })
+        const result = await invoke(
+          {
+            operation: 'nativeWorkspace',
+            payload: invitation.payload,
+            port: host.host.nativePort,
+            queuedScreenshot: target.sessionId,
+            renewWindow,
+            otherSession: other.sessionId,
+            returnedMarker: marker,
+          },
+          25_000,
+        )
+        expect(typeof result.original).toBe('string')
+        const original = Buffer.from(result.original as string, 'base64')
+        expect(original.subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a')
+        expect(seen).toEqual([
+          { text: 'other session', images: [] },
+          { text: 'hold this turn', images: [] },
+          { text: '', images: [original] },
+        ])
+        for (const [id, count] of [
+          [target.sessionId, 1],
+          [other.sessionId, 0],
+        ] as const) {
+          const detail = await owner.json<TaskDetail>(`tasks/${id}`)
+          expect(detail.queue ?? []).toEqual([])
+          const prompts = detail.messages.filter(message => message.role === 'user').map(message => message.text)
+          expect(prompts).toEqual(count ? ['hold this turn', ''] : ['other session'])
+          expect(detail.messages.flatMap(message => message.attachments ?? []).map(ref => ref.id)).toEqual(count ? [result.id] : [])
+        }
+      } finally {
+        await host.close()
       }
-    } finally {
-      await host.close()
-    }
-  }, 30_000)
+    },
+    30_000,
+  )
   it('runs the App’s stop and search flows: a refused stop clears, and no earlier query’s hits show under a new one', async () => {
     const result = await invoke({ operation: 'phoneFlows' })
     // Refused: cleared. Answered: kept until the Host settles it. Pressed again meanwhile: not sent. Another connection: untouched.

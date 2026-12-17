@@ -138,14 +138,10 @@ struct TurnView: View, Equatable {
                         VStack(alignment: .leading, spacing: 10) {
                             if let delivered, message["id"].string == deliveredAnchor {
                                 DeliveredLarkReply(target: delivered, original: message["text"].string).id(delivered)
-                            } else if running && message["state"].string == "streaming" {
-                                LiveProseMarkdown(session: session, messageId: message["id"].string,
-                                    initialText: message["text"].string ?? "", open: open)
-                                    .environment(\.replyCitation, citation(for: message))
-                                    .environment(\.codeSideTextSelection, messageSelection(message))
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                            } else if !(message["text"].string ?? "").isEmpty {
-                                ReplyMarkdown(session: session, text: message["text"].string ?? "", streaming: running, open: open)
+                            } else if let text = message["text"].string, !text.isEmpty {
+                                // Keep one SwiftUI identity across the final publication, including the code cards' folds.
+                                ReplyMarkdown(session: session, initialText: text, streaming: running,
+                                    liveMessageId: running && message["state"].string == "streaming" ? message["id"].string : nil, open: open)
                                     .environment(\.replyCitation, citation(for: message))
                                     .environment(\.codeSideTextSelection, messageSelection(message))
                                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -171,7 +167,7 @@ struct TurnView: View, Equatable {
                         }
                     }
                 }
-                .background(TurnAnchorMarker(turnId: "\(turn.id)#\(entry.id)"))
+                .background(TurnAnchorMarker(turnId: "\(turn.id)#\(entry.id)", ownerTurnId: turn.id))
             }
             if let delivered, deliveredAnchor == nil {
                 DeliveredLarkReply(target: delivered, original: nil).id(delivered)
@@ -237,30 +233,6 @@ struct TurnView: View, Equatable {
 }
 
 extension NativeJSON { var path: String { self["path"].string ?? "" } }
-
-/** Leaf view observing only `PhoneLiveStream.text` so streaming deltas redraw this reply without touching ConversationView. */
-private struct LiveProseMarkdown: View {
-    @Environment(\.phoneModel) private var phone
-    let session: String
-    let messageId: String?
-    let initialText: String
-    let open: (String, String?) -> Void
-
-    var body: some View {
-        let text: String = {
-            if let stream = phone.model?.liveStream,
-               stream.sessionId == session,
-               stream.messageId == messageId,
-               !stream.text.isEmpty {
-                return stream.text
-            }
-            return initialText
-        }()
-        if !text.isEmpty {
-            ReplyMarkdown(session: session, text: text, streaming: true, open: open)
-        }
-    }
-}
 
 struct UserBubble: View {
     @Environment(\.phoneContentWindow) private var window
@@ -1189,7 +1161,7 @@ private struct CommandRowView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityValue(expanded ? "已展开" : "已收起")
+            .accessibilityValue(running ? (expanded ? "运行中，已展开" : "运行中，已收起") : (expanded ? "已展开" : "已收起"))
 
             // Live 4-line terminal tail while running >= ~1 s even when collapsed (avoids sub-second pop-and-snap jumps).
             if running && runningLongEnough && !expanded && hasOutput {

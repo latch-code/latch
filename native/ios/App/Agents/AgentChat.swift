@@ -494,6 +494,8 @@ private struct NewTopicView: View {
     @State private var choice = PhoneStartChoice()
     @State private var prompt = ""
     @State private var sending = false
+    @State private var sendingPrompt = ""
+    @State private var sendingAttachments = 0
     @State private var focused = false
     @StateObject private var slash = SlashComposerState()
     @StateObject private var mentionState = MentionState()
@@ -526,7 +528,7 @@ private struct NewTopicView: View {
         return value
     }
     private var hasCodeQuote: Bool { PhoneSideQuestions.firstChatQuoteLine(prompt) != nil }
-    private var canAddress: Bool { PhoneAgentMentions.supports(model.snapshot, owner: frame.owner) && mine.isEmpty }
+    private var canAddress: Bool { PhoneAgentMentions.supports(model.snapshot, owner: frame.owner) && (mine.isEmpty || sendingAttachments > 0) }
     private var mentions: MentionComposer {
         let scope = attachSelection?["mode"].string == "agent" ? MentionComposer.project(choice) : nil
         return MentionComposer(model: model, state: mentionState, editor: slash, text: $prompt,
@@ -549,12 +551,12 @@ private struct NewTopicView: View {
     }
     private var canSend: Bool { sendHighlighted && !slash.composing }
     private var sendHighlighted: Bool {
-        guard dictation.phase == .idle, model.canSubmitAttachments(attachKey),
+        guard dictation.phase == .idle, model.canBeginAttachmentSend(attachKey),
               PhoneAgentChat.slot(model.snapshot, owner: frame.owner)["state"].string == "empty" else { return false }
         if PhoneSlash.actionOf(prompt) != nil {
             if case .open = PhoneSlash.action(prompt, context: slashContext) { return true }; return false
         }
-        return model.transportReady && blocker == nil && mine.isEmpty && !sending && !model.busy && (!phonePromptTrim(prompt).isEmpty || !model.tray(attachKey).isEmpty)
+        return model.transportReady && blocker == nil && mine.isEmpty && !sending && !model.busy && (!phonePromptTrim(prompt).isEmpty || model.hasAttachments(attachKey))
     }
     private var canDictate: Bool {
         slashContext.bodyOpen && model.canRun && readyChat == nil && mine.isEmpty && !sending
@@ -571,13 +573,16 @@ private struct NewTopicView: View {
     }
     private var canSendWithAutoTeam: Bool {
         supportsAutoTeam && canSend && !phonePromptTrim(prompt).isEmpty && PhoneSlash.actionOf(prompt) == nil
-            && model.tray(attachKey).isEmpty && mentions.references.isEmpty && !prompt.contains("[conversation-ref:") && !hasCodeQuote
+            && !model.hasAttachments(attachKey) && mentions.references.isEmpty && !prompt.contains("[conversation-ref:") && !hasCodeQuote
     }
     /** Cards of runs that settled while the Agent had no topic: here until the next topic keeps them. */
     private var waiting: [PhoneScheduleResult] { model.agentResults[frame.owner] ?? [] }
     var body: some View {
         ScrollView {
-            if waiting.isEmpty, PhoneResults.waiting(model.snapshot, owner: frame.owner),
+            if sendingAttachments > 0 {
+                SendingAttachmentMessage(key: attachKey, text: sendingPrompt, status: "正在开始聊天…", count: sendingAttachments)
+                    .frame(maxWidth: 760).padding(.horizontal, 16).padding(.vertical, 20).frame(maxWidth: .infinity)
+            } else if waiting.isEmpty, PhoneResults.waiting(model.snapshot, owner: frame.owner),
                model.agentResults[frame.owner] == nil, model.verifiedUntil != nil {
                 PhoneStateView.loading("正在加载…", fill: false)
                     .frame(maxWidth: 760).padding(.horizontal, 20).padding(.vertical, 28).frame(maxWidth: .infinity)
@@ -667,12 +672,17 @@ private struct NewTopicView: View {
         .onChange(of: prompt) { _, value in slash.changed(value) }
         .onChange(of: model.draftInserts[attachKey]) { _, _ in insertDraft() }
         .onChange(of: model.contentGeneration) { _, _ in dictation.cancel() }
-        .onChange(of: model.privateSnapshot.epoch) { _, _ in slash.clear(); modelPicker = false; dictation.cancel() }
+        .onChange(of: model.privateSnapshot.epoch) { _, _ in
+            slash.clear(); modelPicker = false; dictation.cancel()
+            sendingPrompt = ""; sendingAttachments = 0
+        }
         .onChange(of: mentions.context) { _, _ in mentionState.clearSearch() }
         .task(id: slashRead) { await slash.load(model, key: slashRead) }
         .onAppear {
             openedHost = model.generation; openedContent = model.privateSnapshot.epoch
-            if let held = model.takeDraft(for: attachKey) { prompt = held }
+            if model.attachLocked(attachKey) {
+                prompt = model.heldDrafts.text(for: attachKey, visible: model.hasContentWindow)
+            } else if let held = model.takeDraft(for: attachKey) { prompt = held }
             insertDraft()
             #if LATCH_SCREENS
             if ScreensStage.scene == "agent-mentions" {
@@ -681,14 +691,14 @@ private struct NewTopicView: View {
             #endif
         }
         // Not delivered, for certain: the text comes back into this input.
-        .onChange(of: model.returnedText[attachKey], initial: true) { _, value in if let value { prompt = PhonePending.joined(prompt, value); model.returnedText[attachKey] = nil } }
+        .onChange(of: model.returnedText[attachKey], initial: true) { _, value in if let value { delivered = false; prompt = PhonePending.joined(prompt, value); model.returnedText[attachKey] = nil } }
         // Keep unsent text and attachments when switching away from this Agent within the same host & content window.
         .onDisappear {
             dictation.cancel()
             slash.clear(); mentionState.clearSearch()
             let sameWindow = model.generation == openedHost && model.privateSnapshot.epoch == openedContent
                 && model.verifiedUntil.map({ $0 > Date() }) == true
-            if !delivered, sameWindow { model.holdDraft(prompt, for: attachKey) }
+            if !delivered, sendingAttachments == 0, sameWindow { model.holdDraft(prompt, for: attachKey) }
             if !sameWindow, PhoneAttachments.dropsOnClose(key: attachKey, pending: model.pending, starting: sending, verifying: model.verifying, covered: false) { model.dropAttachments(attachKey) }
         }
     }
@@ -699,7 +709,7 @@ private struct NewTopicView: View {
     }
     private var dock: some View {
         VStack(spacing: 8) {
-            ForEach(mine, id: \.requestId) { pending in
+            ForEach(sendingAttachments == 0 ? mine : [], id: \.requestId) { pending in
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 4) {
                         Label("第一条消息结果待确认", systemImage: "clock").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber)
@@ -707,23 +717,23 @@ private struct NewTopicView: View {
                     }
                     HStack(spacing: 8) {
                         Button("放弃这次提交", role: .destructive) {
-                            Task { if case let .text(back, _) = await model.abandonPrompt(pending) { prompt = PhonePending.joined(prompt, back) } }
+                            Task { if case let .text(back, _) = await model.abandonPrompt(pending) { delivered = false; prompt = PhonePending.joined(prompt, back) } }
                         }.buttonStyle(PhoneActionStyle(.quiet)).disabled(model.busy)
                         Button("重试同一请求") { retry(pending) }.buttonStyle(PhoneActionStyle(.secondary)).disabled(model.busy || !model.transportReady)
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16)
             }
-            if let readyChat, mine.isEmpty {
+            if let readyChat, mine.isEmpty, sendingAttachments == 0 {
                 Button(phonePromptTrim(prompt).isEmpty ? "打开聊天" : "带上草稿打开聊天") {
                     let prior = model.takeDraft(for: readyChat) ?? ""
                     model.holdDraft(PhonePending.joined(prior, prompt), for: readyChat)
                     prompt = ""
                     started(readyChat)
                 }.buttonStyle(PhoneActionStyle(.primary)).disabled(model.hasAttachments(attachKey))
-                if !model.tray(attachKey).isEmpty { Text("打开聊天前请先在此移除附件，再到聊天中添加。").font(PhoneTheme.caption) }
+                if model.hasAttachments(attachKey) { Text("打开聊天前请先在此移除附件，再到聊天中添加。").font(PhoneTheme.caption) }
             }
             if let blocker { Text(blocker).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber).lineLimit(2).padding(.horizontal, 16).frame(maxWidth: .infinity, alignment: .leading) }
-            AttachmentRows(key: attachKey, selection: attachSelection)
+            if sendingAttachments == 0 { AttachmentRows(key: attachKey, selection: attachSelection) }
             if let slashReason { Text(slashReason).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16) }
             if !dictation.isActive && !canAddress { MentionSuggestions(input: mentions, maximumHeight: slashSpace).padding(.horizontal, 12) }
             if !dictation.isActive, let menu = slashMenu {
@@ -731,10 +741,10 @@ private struct NewTopicView: View {
                     loading: slash.loading, failure: slash.failure, maximumHeight: slashSpace, retry: { slash.retry += 1 },
                     choose: { slash.complete(menu, option: $0, text: $prompt, enabled: slashContext.bodyOpen && slashContext.canRun && !slashContext.pending) }).padding(.horizontal, 12)
             }
-            if readyChat == nil || !prompt.isEmpty || model.hasAttachments(attachKey) || !mine.isEmpty {
+            if readyChat == nil || !prompt.isEmpty || model.hasAttachments(attachKey) || !mine.isEmpty || sendingAttachments > 0 {
                 if canAddress {
                     AgentMentionField(consultation: frame.mentions, editor: slash, owner: frame.owner, text: $prompt, focused: $focused,
-                        hasMaterial: model.hasAttachments(attachKey) || !mentions.references.isEmpty || hasCodeQuote, mentions: mentions, maximumHeight: slashSpace) { field }
+                        hasMaterial: sendingAttachments > 0 || model.hasAttachments(attachKey) || !mentions.references.isEmpty || hasCodeQuote, mentions: mentions, maximumHeight: slashSpace) { field }
                 } else { field }
             }
         }.padding(.bottom, 8).padding(.top, 4)
@@ -778,7 +788,7 @@ private struct NewTopicView: View {
             }
         } editor: {
             DictationEditor(state: dictation, empty: prompt.isEmpty, placeholder: placeholder) {
-                LocalTextEditor(text: $prompt, placeholder: placeholder, maximumLines: slashMenu == nil && !mentions.isOpen ? 6 : 3, focused: $focused,
+                LocalTextEditor(text: model.firstMessageEditor($prompt, key: attachKey), placeholder: placeholder, maximumLines: slashMenu == nil && !mentions.isOpen ? 6 : 3, focused: $focused,
                     selection: $slash.selection, composing: $slash.composing, selectionRequest: $slash.selectionRequest,
                     mentionMarkers: mentions.markers, commandKeys: slashKeys, onCommand: slashKey, suffixHint: slash.hint(prompt, commands: [], enabled: slashContext.bodyOpen && slashContext.canRun && !slashContext.pending))
             }
@@ -792,15 +802,15 @@ private struct NewTopicView: View {
                 }
             }
         } action: {
-            let highlighted = sendHighlighted
+            let highlighted = sendHighlighted, progress = sending && sendingAttachments == 0
             Button { send() } label: {
                 Group {
-                    if sending { ProgressView().controlSize(.small).tint(.white) }
+                    if progress { ProgressView().controlSize(.small).tint(.white) }
                     else { Image(systemName: "arrow.up").font(.system(size: 15, weight: .semibold)) }
                 }
-                .foregroundStyle(highlighted || sending ? Color.white : PhoneTheme.faint)
+                .foregroundStyle(highlighted || progress ? Color.white : PhoneTheme.faint)
                 .frame(width: 36, height: 36)
-                .background(highlighted || sending ? PhoneTheme.accent : PhoneTheme.bubble, in: Circle())
+                .background(highlighted || progress ? PhoneTheme.accent : PhoneTheme.bubble, in: Circle())
                 .padding(4)
                 .contentShape(.interaction, Rectangle())
                 .contentShape(.hoverEffect, Circle().inset(by: 4))
@@ -813,7 +823,7 @@ private struct NewTopicView: View {
                 if abs(next - slashSpace) >= 2 { slashSpace = next }
             }
         })
-        .disabled(!mine.isEmpty)
+        .disabled(!mine.isEmpty && sendingAttachments == 0)
         .onChange(of: autoTeamSpecialists.map(\.id)) { _, ids in autoTeamAgents.removeAll { !ids.contains($0) } }
         .onChange(of: model.privateSnapshot.epoch) { _, _ in autoTeamAgents = [] }
         .onDisappear { autoTeamAgents = [] }
@@ -832,32 +842,48 @@ private struct NewTopicView: View {
             guard action == .model else { return }
             modelQuery = argument; modelPicker = true; prompt = ""; slash.clear(); return
         }
-        sending = true
         let refs = mentions.references
         let text = phonePromptTrim(prompt)
         let host = model.generation, content = model.privateSnapshot.epoch, reading = model.contentGeneration
         let owner = frame.owner, chosenAgent = agent, chosen = choice, key = attachKey
         let specialists = autoTeam ? autoTeamAgents : []
+        let submission = UUID(), count = model.attachmentCount(key)
+        if count > 0 {
+            guard host == openedHost,
+                  model.beginFirstAttachments(key, owner: submission, prompt: prompt) else { return }
+            openedContent = content
+            sendingPrompt = text
+            sendingAttachments = count
+            prompt = ""
+        }
+        sending = true
         Task {
-            let submission = UUID()
+            var accepted = false
+            defer {
+                model.endAttachmentSend(key, owner: submission)
+                if count > 0, !accepted, model.generation == host, model.privateSnapshot.accepts(content), model.hasContentWindow {
+                    prompt = model.heldDrafts.text(for: key, visible: true)
+                }
+                sendingPrompt = ""
+                sendingAttachments = 0
+                sending = false
+            }
             var ids: [String] = []
-            if model.hasAttachments(key) {
-                // Waits for uploads still on their way; one that cannot go keeps the message here.
-                guard case let .success(value) = await model.attachmentsToSend(key, target: nil, owner: submission) else { model.endAttachmentSend(key, owner: submission); sending = false; return }
+            if count > 0 {
+                guard model.attachSending[key] == submission,
+                      case let .success(value) = await model.attachmentsToSend(key, target: nil, owner: submission, expected: count),
+                      model.tab == .agents, model.agentPath.first == owner else { return }
                 ids = value
             }
-            guard model.generation == host, model.privateSnapshot.epoch == content, model.contentGeneration == reading else {
-                model.endAttachmentSend(key, owner: submission); sending = false; return
-            }
+            guard model.generation == host, model.privateSnapshot.accepts(content), model.contentGeneration == reading else { return }
             let done = await model.startTopic(owner: owner, agent: chosenAgent, choice: chosen, prompt: text, attachments: ids, fileRefs: refs,
                                               autoTeam: autoTeam, autoTeamAgents: specialists, autoTeamEdits: autoTeamEdits)
-            model.endAttachmentSend(key, owner: submission)
-            guard model.generation == host, model.privateSnapshot.epoch == content else { sending = false; return }
+            guard model.generation == host, model.privateSnapshot.accepts(content) else { return }
             if done { mentionState.clear(); model.clearHeldMentions(for: frame.owner); autoTeamAgents = [] }
-            delivered = done
-            prompt = PhoneAgentChat.promptAfterStart(prompt, pending: model.pending, owner: frame.owner, started: done)
+            accepted = done || (count > 0 && !mine.isEmpty)
+            delivered = accepted
+            if count == 0 { prompt = PhoneAgentChat.promptAfterStart(prompt, pending: model.pending, owner: frame.owner, started: done) }
             if done, let id = model.sessionId { started(id) }
-            sending = false
         }
     }
     private var slashKeys: [String] {

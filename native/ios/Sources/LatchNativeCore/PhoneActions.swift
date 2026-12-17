@@ -382,7 +382,9 @@ public enum PhoneQueueControl {
     public static func steer(session: String, item: String, run: String, contentRevision: UInt64) throws -> NativePendingWrite {
         let path = "/link/api/tasks/\(session)/queue/\(item)/steer"
         guard action(.post, path) == .steer, contentRevision <= LinkBytes.maximumInteger, LinkBytes.matches(run, "[A-Za-z0-9_-]{1,128}") else { throw NativeFailure.invalidRecord }
-        return try NativePendingWrite(method: .post, path: path, fields: ["runId": .string(run), "contentRevision": .number(Double(contentRevision))])
+        return try NativePendingWrite(method: .post, path: path, fields: [
+            "runId": .string(run), "contentRevision": .number(Double(contentRevision)),
+        ])
     }
 
     /** Resolves the active run ID from the freshest summary or detail payload, including `live.runId`. */
@@ -416,6 +418,38 @@ public enum PhoneQueueControl {
     }
 }
 
+/** A tap follows the item across edits, never across turns or between steering and starting a turn. */
+public enum PhoneQueueDelivery: Sendable, Equatable {
+    case steer(String), send, retry
+
+    public init?(item: NativeJSON, detail: NativeJSON, summary: NativeJSON, control: Bool, stopping: Bool) {
+        guard !stopping, let id = item["id"].string, let state = item["state"].string,
+              state == "waiting" || state == "parked" else { return nil }
+        if PhoneSessionMenu.active(summary) || PhoneSessionMenu.active(detail["summary"]) {
+            guard item["delivery"] == .null, control, detail["steer"].bool, item["canSteer"].bool,
+                  (item["attachmentCount"].integer ?? 0) == 0 || detail["steerAttachments"].bool,
+                  let run = PhoneFollowUp.attachmentSteerRun(summary: summary, detail: detail) else { return nil }
+            self = .steer(run)
+        } else {
+            guard state == "parked", detail["queue"].array.first?["id"].string == id,
+                  detail["approvals"].array.isEmpty else { return nil }
+            switch item["delivery"] {
+            case .null: self = .send
+            case .string("uncertain"): self = .retry
+            default: return nil
+            }
+        }
+    }
+
+    public func request(session: String, row: PhoneQueueEdit) throws -> NativePendingWrite {
+        switch self {
+        case .steer(let run):
+            try PhoneQueueControl.steer(session: session, item: row.id, run: run, contentRevision: row.contentRevision)
+        case .send, .retry: try row.send()
+        }
+    }
+}
+
 /** A native transcript window may carry only a preview. Never put that preview into an editable field. */
 public struct PhoneQueueEdit: Identifiable, Sendable {
     public let id: String
@@ -445,6 +479,12 @@ public struct PhoneQueueEdit: Identifiable, Sendable {
         return text
     }
 
+    public func send() throws -> NativePendingWrite {
+        try NativePendingWrite(method: .post, path: path + "/send", fields: [
+            "contentRevision": .number(Double(contentRevision)),
+        ])
+    }
+
     public func save(_ text: String) throws -> NativePendingWrite {
         // Leaving out attachmentIds keeps the Host's originals, including uploads owned by another device.
         try NativePendingWrite(method: .patch, path: path, fields: ["text": .string(text), "contentRevision": .number(Double(contentRevision))])
@@ -459,6 +499,37 @@ public enum PhoneFollowUpDefault: String, Sendable {
 /** The keyboard and primary button use the preference when both actions can carry this draft. */
 public enum PhoneFollowUp: Equatable, Sendable {
     case send, steer, queue, none
+
+    /** A new list can arrive before the body that advertises attachment support for that turn. */
+    public static func attachmentSteerRun(summary: NativeJSON, detail: NativeJSON) -> String? {
+        let body = detail["summary"]
+        guard PhoneSessionMenu.active(summary), PhoneSessionMenu.active(body) else { return nil }
+        let listed = PhoneQueueControl.activeRunId(detail: .null, summary: summary)
+        let shown = PhoneQueueControl.activeRunId(detail: .null, summary: body)
+        if let listed, let shown, listed != shown { return nil }
+        return listed ?? shown
+    }
+
+    /** A queued upload can outlive a turn. A steer belongs only to the turn shown at the tap. */
+    public func attachmentIssue(steerRun: String?, summary: NativeJSON, detail: NativeJSON, stopping: Bool, queueAttachments: Bool) -> String? {
+        switch self {
+        case .queue:
+            return queueAttachments ? nil : "附件暂时不能排队。草稿已保留，请等本轮结束后发送。"
+        case .steer:
+            guard let steerRun, !stopping, Self.attachmentSteerRun(summary: summary, detail: detail) == steerRun else {
+                return "原来的轮次已结束或变化。草稿已保留，请核对后重新发送。"
+            }
+            guard detail["steer"].bool, detail["steerAttachments"].bool else {
+                return queueAttachments ? "本轮不再接收附件。请确认后排到下一轮。" : "本轮不再接收附件。请等本轮结束后发送。"
+            }
+            return nil
+        case .send:
+            return PhoneSessionMenu.active(summary) ? "已开始新一轮。草稿已保留，请确认发送方式。" : nil
+        case .none:
+            return "草稿已保留，请等本轮结束后发送。"
+        }
+    }
+
     public static func of(detail: NativeJSON, status: String?, queues: Bool, attached: Bool = false, nextTurnOnly: Bool = false) -> PhoneFollowUp {
         choices(detail: detail, status: status, queues: queues, attached: attached, nextTurnOnly: nextTurnOnly).primary
     }

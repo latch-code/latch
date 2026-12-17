@@ -44,22 +44,78 @@ const item: PromptQueueItem = {
   queuedAt: '2026-10-25T06:00:00.000Z',
   state: 'waiting',
 }
-const tray = (items: PromptQueueItem[], canSend: boolean, options: Partial<ComponentProps<typeof QueueDrawer>> = {}) =>
-  renderToStaticMarkup(
-    createElement(QueueDrawer, {
-      sessionId: 'task',
-      items,
-      canSend,
-      canRemove: true,
-      running: false,
-      queueControl: true,
-      onRemovedUnknown: noop,
-      onEdit: noop,
-      onChanged: async () => {},
-      ...options,
-    }),
-  )
+const drawer = (items: PromptQueueItem[], canSend: boolean, options: Partial<ComponentProps<typeof QueueDrawer>> = {}) =>
+  createElement(QueueDrawer, {
+    sessionId: 'task',
+    items,
+    canSend,
+    canRemove: true,
+    running: false,
+    queueControl: true,
+    onRemovedUnknown: noop,
+    onEdit: noop,
+    onChanged: async () => {},
+    ...options,
+  })
+function tray(...args: Parameters<typeof drawer>): string {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const host = document.createElement('div')
+  document.body.append(host)
+  const root = createRoot(host)
+  try {
+    act(() => root.render(drawer(...args)))
+    act(() => host.querySelector<HTMLButtonElement>('.prompt-queue-toggle')!.click())
+    return host.innerHTML
+  } finally {
+    act(() => root.unmount())
+    host.remove()
+    vi.unstubAllGlobals()
+  }
+}
 describe('queued follow-up presentation', () => {
+  it('starts compact, keeps the chosen view across updates and resets when the queue empties or changes sessions', () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    const render = (items: PromptQueueItem[], sessionId = 'a') => act(() => root.render(drawer(items, true, { sessionId })))
+    const toggle = () => host.querySelector<HTMLButtonElement>('.prompt-queue-toggle')!
+    const expanded = () => toggle().getAttribute('aria-expanded')
+    const other = { ...item, id: 'other', text: 'Do not reveal' }
+    try {
+      render([item])
+      expect(expanded()).toBe('false')
+      expect(host.textContent).not.toContain(item.text)
+      expect(host.querySelector('.prompt-queue-list')).toBeNull()
+      expect(document.getElementById(toggle().getAttribute('aria-controls')!)).not.toBeNull()
+      render([item, { ...other, state: 'parked' }])
+      expect(expanded()).toBe('false')
+      expect(toggle().textContent).toContain('接下来 · 2')
+      expect(toggle().textContent).toContain('已暂停')
+      expect(toggle().textContent).not.toContain(other.text)
+      act(() => toggle().click())
+      expect(expanded()).toBe('true')
+      expect(host.querySelectorAll('.prompt-queue-row')).toHaveLength(2)
+      render([other])
+      expect(expanded()).toBe('true')
+      act(() => toggle().click())
+      render([{ ...other, state: 'parked', delivery: 'uncertain' }])
+      expect(expanded()).toBe('false')
+      expect(toggle().textContent).toContain('发送结果未确认')
+      act(() => toggle().click())
+      render([other], 'b')
+      expect(expanded()).toBe('false')
+      act(() => toggle().click())
+      render([], 'b')
+      expect(host.textContent).toBe('')
+      render([item], 'b')
+      expect(expanded()).toBe('false')
+    } finally {
+      act(() => root.unmount())
+      host.remove()
+      vi.unstubAllGlobals()
+    }
+  })
   it('mounts long queues in batches and follows the Host order across removals and moves', () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
     const host = document.createElement('div')
@@ -86,6 +142,8 @@ describe('queued follow-up presentation', () => {
     try {
       render(queue)
       expect(host.querySelector('.prompt-queue-title')?.textContent).toBe('接下来 · 61')
+      expect(visible()).toEqual([])
+      act(() => host.querySelector<HTMLButtonElement>('.prompt-queue-toggle')!.click())
       expect(visible()).toEqual(queue.slice(0, 24).map(entry => entry.text))
       const list = host.querySelector<HTMLElement>('.prompt-queue-list')!
       Object.defineProperties(list, { scrollHeight: { value: 800 }, clientHeight: { value: 200 }, scrollTop: { value: 550 } })

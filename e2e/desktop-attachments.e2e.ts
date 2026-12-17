@@ -231,6 +231,10 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
         body: { requestId: randomUUID(), prompt: '再按手机截图检查按钮', queue: true, attachmentIds: [attachment.id] },
       })
       const queue = page.getByRole('region', { name: '排队发送', exact: true })
+      const expand = queue.getByRole('button', { name: '展开排队消息', exact: true, expanded: false })
+      await expand.waitFor()
+      expect(await queue.getByRole('listitem').count()).toBe(0)
+      await expand.click()
       await queue.getByRole('button', { name: '编辑', exact: true }).click()
       const editor = page.getByRole('form', { name: '正在编辑排队消息', exact: true })
       const tile = editor.getByRole('button', { name: /^phone\.png /u })

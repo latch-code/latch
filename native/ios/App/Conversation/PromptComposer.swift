@@ -62,7 +62,6 @@ struct PromptComposer: View {
     /** Held from the tap through upload and the Host's receipt; a second tap cannot create another request. */
     @State private var sendID: UUID?
     private var sending: Bool { sendID != nil }
-    @State private var pasteID: UUID?
     @StateObject private var slash = SlashComposerState()
     @StateObject private var mentionState = MentionState()
     @State private var slashSpace: CGFloat = 198
@@ -171,21 +170,23 @@ struct PromptComposer: View {
         let context = buildSlashContext(controls: controls)
         let mentionInput = mentions(context, rawText: draft.raw)
         let menu = slashMenu(context, display: draft.display)
-        let attachmentCount = attachments.items.count + (attachKey.map { model.attachPreparingCount($0) } ?? 0)
-        let attached = attachmentCount > 0 || pasteID != nil
+        let attachmentCount = attachKey.map { model.attachSending[$0] == nil ? model.attachmentCount($0) : 0 } ?? 0
+        let attached = attachmentCount > 0
         let hasDraft = !draft.trimmed.isEmpty || attached
         let fileRefs = mentionInput.references
         let hasRoundMaterials = attached || !fileRefs.isEmpty || draft.hasConversationRef || draft.hasCodeQuote
         let memberRound: PhoneMemberMentions.Round? = (gate == nil && !drawerOpen && !draft.hasCodeQuote && draft.slashAction == nil && draft.hasAt)
             ? mentionInput.team?.round(in: draft.raw, hasMaterials: hasRoundMaterials, fileRefs: fileRefs)
             : nil
+        let summary = model.currentSummary
+        let needsTurn = attached && (model.detailCached || PhoneFollowUp.attachmentSteerRun(summary: summary, detail: model.detail) == nil)
         let choices = PhoneFollowUp.choices(
             detail: model.detail,
-            status: model.currentSummary["status"].string,
+            status: summary["status"].string,
             queues: model.canQueueCurrent,
             attached: attached,
             queueAttachments: model.canQueueAttachments,
-            nextTurnOnly: model.stoppingCurrent || nextModel != nil || draft.hasConversationRef,
+            nextTurnOnly: model.stoppingCurrent || nextModel != nil || draft.hasConversationRef || needsTurn,
             preferred: followUpOverride ?? followUpDefault
         )
         let followUp = choices.primary
@@ -199,8 +200,8 @@ struct PromptComposer: View {
             return PhoneAttachments.heldBack(followUp, running: isRunning, count: attachmentCount)
         }()
         let sendHighlighted: Bool = {
-            guard model.transportReady, dictation.phase == .idle, !sending, pasteID == nil,
-                  attachKey.map({ model.canSubmitAttachments($0) }) ?? true else { return false }
+            guard model.transportReady, dictation.phase == .idle, !sending,
+                  attachKey.map({ model.canBeginAttachmentSend($0) }) ?? true else { return false }
             if draft.slashAction != nil {
                 if case .open = PhoneSlash.action(draft.display, context: context) { return true }
                 return false
@@ -238,7 +239,6 @@ struct PromptComposer: View {
 
     private var harness: NativeJSON { model.engineInfo(model.currentSummary["harnessId"].string) }
     private var attachKey: String? { draftId.flatMap { model.sessionId == $0 ? $0 : nil } }
-    private var attachments: PhoneAttachTray { attachKey.map { model.tray($0) } ?? PhoneAttachTray() }
     private var running: Bool { ["running", "waiting-approval"].contains(model.currentSummary["status"].string ?? "") }
     /** The drawer above already holds the answers, stop among them where it cannot be allowed. */
     private var drawerOpen: Bool { !model.detail["approvals"].array.isEmpty || !model.detail["questions"].array.isEmpty }
@@ -324,7 +324,7 @@ struct PromptComposer: View {
         // 加入对话 and 带入输入框 put text after what is written, never send it.
         .onChange(of: draftId.flatMap { model.draftInserts[$0] }) { _, value in if value != nil { insert() } }
         .onChange(of: drawerOpen) { _, open in if !open { insert() } }
-        .onDisappear { pasteID = nil; autoTeamAgents = []; draftMemo.clear(); controlsMemo.clear(); specialistsMemo.clear(); slash.clear(); mentionState.clearSearch(); dictation.cancel() }
+        .onDisappear { autoTeamAgents = []; draftMemo.clear(); controlsMemo.clear(); specialistsMemo.clear(); slash.clear(); mentionState.clearSearch(); dictation.cancel() }
         .onChange(of: focused) { _, now in
             if now, abs(slashSpaceBox.latest - slashSpace) >= 2 { slashSpace = slashSpaceBox.latest }
         }
@@ -334,7 +334,7 @@ struct PromptComposer: View {
             }
             slash.changed(value)
         }
-        .onChange(of: model.privateSnapshot.epoch) { _, _ in sendID = nil; pasteID = nil; autoTeamAgents = []; followUpOverride = nil; choosingReference = false; draftMemo.clear(); controlsMemo.clear(); specialistsMemo.clear(); slash.clear(); slashControl = nil; slashStart = nil; dictation.cancel() }
+        .onChange(of: model.privateSnapshot.epoch) { _, _ in sendID = nil; autoTeamAgents = []; followUpOverride = nil; choosingReference = false; draftMemo.clear(); controlsMemo.clear(); specialistsMemo.clear(); slash.clear(); slashControl = nil; slashStart = nil; dictation.cancel() }
         .onChange(of: model.contentGeneration) { _, _ in dictation.cancel() }
         .onChange(of: mentionContext) { _, _ in mentionState.clearSearch() }
         .onChange(of: autoTeamSpecialistIDs) { _, ids in
@@ -348,7 +348,7 @@ struct PromptComposer: View {
         .sheet(item: $slashStart) { NewSessionSheet(fork: $0.fork, initialChoice: $0.choice, initialPrompt: $0.prompt).presentationCornerRadius(28) }
         // An iPad keeps this composer while the session beside the list changes.
         .onChange(of: draftId) { _, _ in
-            sendID = nil; pasteID = nil; choosingReference = false; nextModel = nil; autoTeamAgents = []; followUpOverride = nil
+            sendID = nil; choosingReference = false; nextModel = nil; autoTeamAgents = []; followUpOverride = nil
             draftMemo.clear(); controlsMemo.clear(); specialistsMemo.clear(); slash.clear(); slashControl = nil; slashStart = nil; dictation.cancel()
         }
         .onChange(of: model.selectedHost?.id) { _, _ in nextModel = nil; followUpOverride = nil; dictation.cancel() }
@@ -369,10 +369,9 @@ struct PromptComposer: View {
                 Label(settled, systemImage: settled == "已送达" ? "checkmark" : "info.circle").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16)
                     .task { try? await Task.sleep(for: .seconds(4)); self.settled = nil }
             }
-            if let attachKey, gate == nil {
-                AttachmentRows(key: attachKey, selection: model.attachSelection(attachKey))
-                if pasteID != nil {
-                    ProgressView("正在添加附件…").font(PhoneTheme.caption).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16)
+            if let attachKey, gate == nil, model.attachSending[attachKey] == nil {
+                if model.hasAttachments(attachKey) || model.tray(attachKey).note != nil {
+                    AttachmentRows(key: attachKey, selection: model.attachSelection(attachKey))
                 }
                 if let heldBack = frame.heldBack {
                     Text(heldBack).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16)
@@ -417,7 +416,7 @@ struct PromptComposer: View {
             } else { field(frame) }
             if !dictation.isActive && showsChips(controls: frame.controls) { chips(controls: frame.controls) }
         }
-        .onChange(of: frame.showsStop) { _, empty in if empty && !sending { followUpOverride = nil } }
+        .onChange(of: frame.showsStop) { _, empty in if empty { followUpOverride = nil } }
     }
     private func insert() {
         guard let draftId, model.sessionId == draftId, model.hasContentWindow else { return }
@@ -508,7 +507,7 @@ struct PromptComposer: View {
         let host = model.generation, reading = model.contentGeneration, window = model.privateSnapshot.epoch
         return { providers in
             guard model.generation == host, model.contentGeneration == reading, model.privateSnapshot.accepts(window), model.sessionId == key else { return }
-            await pasteImages(providers)
+            model.pasteAttachments(providers, key: key, selection: model.attachSelection(key), harness: harness)
         }
     }
     private func editor(_ frame: RenderFrame) -> some View {
@@ -523,47 +522,10 @@ struct PromptComposer: View {
             input.id(draftId).id(model.privateSnapshot.epoch)
         }
     }
-    private func pasteImages(_ providers: [NSItemProvider]) async {
-        guard pasteID == nil, let key = attachKey, let selection = model.attachSelection(key),
-              gate == nil, model.canRun, model.hasContentWindow, model.transportReady else { return }
-        guard !model.attachLocked(key) else { model.attachTrays[key, default: PhoneAttachTray()].note = PhoneAttachments.lockedWords; return }
-        let id = UUID(), host = model.generation, reading = model.contentGeneration, window = model.privateSnapshot.epoch, driver = harness
-        pasteID = id
-        defer { if pasteID == id { pasteID = nil } }
-        let current = { pasteID == id && model.privateSnapshot.accepts(window) && model.acceptsAttachmentIntake(key, selection: selection, host: host, reading: reading) }
-        guard current() else { return }
-        if model.attachState(key).caps == nil { await model.loadAttachCaps(key, selection: selection, harness: driver, asked: true) }
-        guard current() else { return }
-        guard let caps = model.attachState(key).caps else {
-            model.attachTrays[key, default: PhoneAttachTray()].note = "没能读取这个会话能收的附件，请再粘贴一次。"
-            return
-        }
-        let count = model.tray(key).items.count
-        guard count < PhoneAttachments.perMessage else {
-            model.attachTrays[key, default: PhoneAttachTray()].note = PhoneAttachments.tooMany; return
-        }
-        guard caps.any else {
-            model.attachTrays[key, default: PhoneAttachTray()].note = caps.reason ?? "当前 Harness 不接收附件。"; return
-        }
-        let remaining = PhoneAttachments.perMessage - count
-        var picked: [PhonePicked] = []
-        for (index, provider) in providers.prefix(remaining).enumerated() {
-            guard current() else { break }
-            picked.append(await pickedMedia(provider, index: index, caps: caps, paste: true))
-        }
-        let before = model.tray(key).items.count
-        guard model.finishAttachmentIntake(key, selection: selection, host: host, reading: reading, window: window, pick: .files(picked.count),
-            picked: picked, active: pasteID == id) else { return }
-        if providers.count > remaining {
-            let tray = model.tray(key), added = max(0, tray.items.count - before)
-            let reason = tray.note ?? PhoneAttachments.tooMany
-            model.attachTrays[key, default: PhoneAttachTray()].note = "已添加 \(added) 个附件，\(providers.count - added) 个未添加。\(reason)"
-        }
-    }
-
     /** The mode label belongs above the editor so switching the running turn's action never moves the microphone. */
     private func action(_ frame: RenderFrame) -> some View {
         let stop = frame.showsStop
+        let showSpinner = sending && attachKey.flatMap { model.attachSending[$0] } == nil
         let roundTarget = frame.memberRound
         let followUp = frame.draft.slashAction == nil ? frame.followUp : .send
         let stopContext = stop ? model.currentStopContext : nil
@@ -572,7 +534,7 @@ struct PromptComposer: View {
             ? stopContext != nil && !sending && !stopping && model.connected && !model.offline
             : frame.canSend
         let ink = stop ? (drawerOpen ? PhoneTheme.ink2 : PhoneTheme.canvas)
-            : sending ? PhoneTheme.ink2 : frame.sendHighlighted ? Color.white : PhoneTheme.faint
+            : showSpinner ? PhoneTheme.ink2 : frame.sendHighlighted ? Color.white : PhoneTheme.faint
         let fill = stop ? (drawerOpen ? PhoneTheme.bubble : PhoneTheme.ink)
             : frame.sendHighlighted ? PhoneTheme.accent : PhoneTheme.bubble
         let spoken: String = {
@@ -592,7 +554,7 @@ struct PromptComposer: View {
             Group {
                 if roundTarget != nil {
                     HStack(spacing: 5) {
-                        if sending { ProgressView().controlSize(.small).tint(ink) }
+                        if showSpinner { ProgressView().controlSize(.small).tint(ink) }
                         else { Image(systemName: "paperplane").scaledFont(12.5, weight: .bold, relativeTo: .footnote) }
                         Text("派给成员").scaledFont(14, weight: .semibold, relativeTo: .subheadline).lineLimit(1)
                     }
@@ -603,7 +565,7 @@ struct PromptComposer: View {
                     .fixedSize(horizontal: true, vertical: false)
                 } else {
                     ZStack {
-                        if stop ? stopping : sending {
+                        if stop ? stopping : showSpinner {
                             ProgressView().controlSize(.small).tint(ink)
                         } else {
                             Image(systemName: stop ? "stop.fill" : followUp == .queue ? "text.badge.plus" : "arrow.up")
@@ -705,35 +667,64 @@ struct PromptComposer: View {
             return
         }
         let input = live.draft.raw, next = override ?? live.followUp
-        let queue = running && next == .queue, steer = running && next == .steer
         // The send's target is fixed now: after waiting for uploads it goes to this session or nowhere.
-        let chosen = nextModel, key = attachKey, refs = live.fileRefs
+        let chosen = nextModel, refs = live.fileRefs
         let specialists = autoTeam ? autoTeamAgents : []
         let host = model.generation, reading = model.contentGeneration, window = model.privateSnapshot.epoch
         let submission = UUID()
+        let count = model.attachmentCount(target)
+        let attached = count > 0
+        let steerRun = attached && next == .steer ? PhoneFollowUp.attachmentSteerRun(summary: model.currentSummary, detail: model.detail) : nil
+        if attached {
+            guard model.beginAttachmentSend(target, owner: submission, prompt: input) else { return }
+        } else {
+            guard drafts.reserve(for: target, owner: submission, matching: input, followUp: next) else { return }
+            model.submittingRequestId = submission.uuidString
+        }
+        let previousMode = followUpOverride
+        let previousRun = PhoneQueueControl.activeRunId(detail: model.detail, summary: model.currentSummary)
+        followUpOverride = nil
         sendID = submission
         Task {
-            var lockedTray: String?
+            var sent = false
             defer {
-                if let lockedTray { model.endAttachmentSend(lockedTray, owner: submission) }
-                if sendID == submission { sendID = nil }
+                if attached { model.endAttachmentSend(target, owner: submission) }
+                else {
+                    drafts.restoreReservation(for: target, owner: submission)
+                    if model.submittingRequestId == submission.uuidString { model.submittingRequestId = nil }
+                }
+                if sendID == submission {
+                    sendID = nil
+                    // A delayed receipt cannot change how the person chose to send the next draft.
+                    if !sent, let previousMode, followUpOverride == nil, model.generation == host,
+                       model.contentGeneration == reading, model.sessionId == target,
+                       model.privateSnapshot.accepts(window), running, model.pending.isEmpty,
+                       previousRun == PhoneQueueControl.activeRunId(detail: model.detail, summary: model.currentSummary),
+                       !rawDraft.wrappedValue.isEmpty || model.hasAttachments(target) {
+                        followUpOverride = previousMode
+                    }
+                }
             }
             guard sendID == submission, model.generation == host, model.contentGeneration == reading, model.sessionId == target else { return }
             let failures = model.writeFailures
             var ids: [String] = []
-            if let key, model.hasAttachments(key) {
-                lockedTray = key
-                let ready = await model.attachmentsToSend(key, target: target, owner: submission)
+            if attached {
+                guard model.attachSending[target] == submission, model.privateSnapshot.accepts(window) else { return }
+                let ready = await model.attachmentsToSend(target, target: target, owner: submission, expected: count)
                 guard sendID == submission, model.generation == host, model.contentGeneration == reading, model.privateSnapshot.accepts(window),
-                      model.sessionId == target, case let .success(value) = ready else { return }
+                      model.sessionId == target, case let .success(value) = ready, !value.isEmpty else { return }
                 ids = value
             }
-            let sent = await model.send(text: input, queue: queue, steer: steer, nextModel: chosen, attachments: ids, fileRefs: refs,
-                                        target: .some(target), takingDraft: true, autoTeam: autoTeam, autoTeamAgents: specialists,
-                                        autoTeamEdits: autoTeamEdits)
+            sent = await model.send(text: input, followUp: next, steerRun: steerRun, nextModel: chosen, attachments: ids, fileRefs: refs,
+                                    target: .some(target), draftOwner: submission, autoTeam: autoTeam, autoTeamAgents: specialists,
+                                    autoTeamEdits: autoTeamEdits)
             if !sent, model.writeFailures != failures { model.feel(.error) }
             if sent, sendID == submission {
-                mentionState.clear(); if let id = draftId { model.clearHeldMentions(for: id) }; autoTeamAgents = []; followUpOverride = nil
+                if rawDraft.wrappedValue.isEmpty {
+                    mentionState.clear()
+                    model.clearHeldMentions(for: target)
+                }
+                autoTeamAgents = []
             }
         }
     }

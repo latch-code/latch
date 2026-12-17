@@ -148,9 +148,9 @@ struct ComposerMenu<Options: View>: View {
     }
 
     @ViewBuilder private func attachments(_ key: String) -> some View {
-        let total = model.tray(key).items.count + model.attachPreparingCount(key)
+        let total = model.attachmentCount(key)
         if model.attachLocked(key) {
-            Button("添加附件", systemImage: "paperclip") { model.attachTrays[key, default: PhoneAttachTray()].note = PhoneAttachments.lockedWords }
+            Label("附件确认前不能添加", systemImage: "paperclip").disabled(true)
         } else if total >= PhoneAttachments.perMessage {
             Button("添加附件", systemImage: "paperclip") { model.attachTrays[key, default: PhoneAttachTray()].note = PhoneAttachments.tooMany }
         } else if let caps = model.effectiveAttachCaps(key, selection: selection, harness: harness), caps.any {
@@ -187,6 +187,39 @@ struct ComposerMenu<Options: View>: View {
     }
 }
 
+/** The same rows follow the prompt into the transcript until the Host supplies the message. */
+struct SendingAttachmentMessage: View {
+    @EnvironmentObject private var model: PhoneModel
+    let key: String
+    let text: String
+    let status: String
+    var count: Int = 0
+
+    var body: some View {
+        let tray = model.tray(key)
+        let preparing = model.attachPreparingCount(key) > 0
+        VStack(alignment: .trailing, spacing: 8) {
+            if !text.isEmpty { UserBubble(message: .object(["text": .string(text)]), delivery: nil) }
+            if preparing || !tray.isEmpty {
+                AttachmentRows(key: key, selection: nil, inset: 0, inMessage: true)
+            } else if count > 0 {
+                AttachmentCountPill(count: count)
+            }
+            HStack(spacing: 6) {
+                ProgressView().controlSize(.mini).tint(PhoneTheme.muted).accessibilityHidden(true)
+                Text(preparing ? "正在准备附件…" : tray.busy ? "正在上传附件…" : status)
+            }
+            .font(PhoneTheme.caption.weight(.medium)).foregroundStyle(PhoneTheme.muted)
+            if preparing || tray.busy {
+                Text(PhoneAttachments.stayWords)
+                    .font(.caption).foregroundStyle(PhoneTheme.muted).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .accessibilityIdentifier("conversation.sending-attachments")
+    }
+}
+
 /**
  * The attachments waiting to go with the message: compact 64×64 media tiles with circular upload rings
  * and quick remove badges, paired with sleek compact document/error cards for non-media files or recovery actions.
@@ -198,6 +231,7 @@ struct AttachmentRows: View {
     let selection: NativeJSON?
     /** Side inset: a full-width composer insets its rows; a sheet's padded column does not. */
     var inset: CGFloat = 12
+    var inMessage = false
     var body: some View {
         let tray = model.tray(key)
         let preparing = model.attachPreparingCount(key)
@@ -214,17 +248,18 @@ struct AttachmentRows: View {
                         }
                     }
                     .padding(.horizontal, inset)
-                    .padding(.top, 6)
+                    .padding(.top, inMessage ? 0 : 6)
                     .padding(.bottom, 2)
                 }
+                .defaultScrollAnchor(inMessage ? .trailing : .leading)
             }
-            if tray.busy || preparing > 0 {
+            if !inMessage && (tray.busy || preparing > 0) {
                 // iOS gives no moment to ask before the App leaves, so the warning stands while it is still true.
-                Text((preparing > 0 ? "附件准备中，完成后可发送。\n" : "") + PhoneAttachments.stayWords)
+                Text((preparing > 0 ? "附件准备中。\n" : "") + PhoneAttachments.stayWords)
                     .font(.caption).foregroundStyle(PhoneTheme.muted)
                     .fixedSize(horizontal: false, vertical: true).padding(.horizontal, inset + 4)
             }
-            if let note = tray.note {
+            if !inMessage, let note = tray.note {
                 HStack(spacing: 8) {
                     Text(note).font(.caption).foregroundStyle(PhoneTheme.amber).fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -245,7 +280,7 @@ struct AttachmentRows: View {
     }
 
     private func mediaTile(_ item: PhoneAttachDraft) -> some View {
-        let locked = model.attachLocked(key)
+        let locked = inMessage || model.attachLocked(key)
         return ZStack(alignment: .topTrailing) {
             ZStack {
                 if let preview = item.thumbnail, let image = PhonePictures.draftThumbnail(id: item.id, data: preview) {
@@ -385,7 +420,7 @@ struct AttachmentRows: View {
     /** Refused rows offer only 移除; 结果未知 and other failures offer 重试 with the same request. */
     @ViewBuilder private func trailing(_ item: PhoneAttachDraft) -> some View {
         // A row its message is being sent with, or an unconfirmed write carries, stays as it is: no retry, cancel or removal.
-        if !model.attachLocked(key) { controls(item) }
+        if !inMessage && !model.attachLocked(key) { controls(item) }
     }
     @ViewBuilder private func controls(_ item: PhoneAttachDraft) -> some View {
         HStack(spacing: 2) {
@@ -618,6 +653,60 @@ private final class ProviderProgressBox: @unchecked Sendable {
 private struct PickerItem: @unchecked Sendable {
     let index: Int
     let provider: NSItemProvider
+}
+
+extension PhoneModel {
+    /** The receipt can open the new conversation before onChange or onDisappear runs. */
+    func firstMessageEditor(_ field: Binding<String>, key: String) -> Binding<String> {
+        guard attachLocked(key) else { return field }
+        let host = generation, window = privateSnapshot.epoch, opening = heldDrafts.opening
+        return Binding(get: { field.wrappedValue }, set: { value in
+            guard self.generation == host, self.privateSnapshot.accepts(window), self.hasContentWindow,
+                  self.attachLocked(key), self.heldDrafts.opening == opening else { return }
+            field.wrappedValue = value
+            self.heldDrafts.set(value, for: key, opening: opening, permitted: true)
+        })
+    }
+
+    /** Pasted media and picker results reserve their slots before decoding starts. */
+    func pasteAttachments(_ providers: [NSItemProvider], key: String, selection: NativeJSON?, harness: NativeJSON) {
+        guard let selection, canRun, hasContentWindow, transportReady else { return }
+        guard !attachLocked(key) else { notify(PhoneAttachments.lockedWords); return }
+        let remaining = PhoneAttachments.perMessage - attachmentCount(key)
+        guard remaining > 0 else {
+            attachTrays[key, default: PhoneAttachTray()].note = PhoneAttachments.tooMany
+            return
+        }
+        let items = providers.prefix(remaining).enumerated().map { PickerItem(index: $0.offset, provider: $0.element) }
+        let count = providers.count
+        // Keep one excess slot until the overflow notice is visible. Never silently send a truncated paste.
+        beginAttachmentPrep(key: key, selection: selection, harness: harness, host: generation, reading: contentGeneration,
+                            window: privateSnapshot.epoch, count: min(count, remaining + 1)) { [weak self] emit in
+            await self?.preparePaste(items, count: count, key: key, emit: emit)
+        }
+    }
+
+    private func preparePaste(_ items: [PickerItem], count: Int, key: String, emit: @MainActor (PhonePicked) -> Void) async {
+        guard !Task.isCancelled else { return }
+        guard let caps = attachState(key).caps, caps.any else {
+            let caps = attachState(key).caps
+            attachTrays[key, default: PhoneAttachTray()].note = caps?.reason ?? (caps == nil
+                ? "没能读取这个会话能收的附件，请再粘贴一次。" : "当前 Harness 不接收附件。")
+            return
+        }
+        var added = 0
+        for item in items {
+            guard !Task.isCancelled else { return }
+            let picked = await pickedMedia(item.provider, index: item.index, caps: caps, paste: true)
+            let before = tray(key).items.count
+            emit(picked)
+            added += max(0, tray(key).items.count - before)
+        }
+        if !Task.isCancelled, count > items.count {
+            let reason = tray(key).note ?? PhoneAttachments.tooMany
+            attachTrays[key, default: PhoneAttachTray()].note = "已添加 \(added) 个附件，\(count - added) 个未添加。\(reason)"
+        }
+    }
 }
 
 /** Caps simultaneous picker item preparation to balance multi-core throughput against peak RAM/disk use. */

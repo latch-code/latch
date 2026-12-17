@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// The editor and the UIKit press target remain the same views when the controls move into the footer.
 struct DictationInputSurface<Menu: View, Editor: View, Microphone: View, Action: View>: View {
@@ -18,8 +19,9 @@ struct DictationInputSurface<Menu: View, Editor: View, Microphone: View, Action:
 
     var body: some View {
         let active = dictation.isActive
+        let showsDismissButton = focused && !active
         let shape = RoundedRectangle(cornerRadius: active ? 18 : inSheet ? 16 : 26, style: .continuous)
-        return DictationInputLayout(active: active, inSheet: inSheet) {
+        return DictationInputLayout(active: active, inSheet: inSheet, showsDismissButton: showsDismissButton) {
             ZStack { if !active { menu() } }.transaction { if !active { $0.animation = nil } }
             ZStack {
                 editor()
@@ -28,7 +30,10 @@ struct DictationInputSurface<Menu: View, Editor: View, Microphone: View, Action:
                             .onTapGesture { focused = true }.accessibilityHidden(true)
                     }
             }
-            ZStack { microphone() }.transaction { if !active { $0.animation = nil } }
+            HStack(spacing: 0) {
+                if showsDismissButton { DismissKeyboardButton(focused: $focused) }
+                microphone()
+            }.transaction { if !active { $0.animation = nil } }
             ZStack { if !active { action() } }.transaction { if !active { $0.animation = nil } }
             ZStack {
                 if active { DictationRecordingStatus(state: dictation).transition(arrival) }
@@ -49,6 +54,33 @@ struct DictationInputSurface<Menu: View, Editor: View, Microphone: View, Action:
     }
 }
 
+/** Keep the microphone and primary action anchored while the editor gains a keyboard control. */
+private struct DismissKeyboardButton: UIViewRepresentable {
+    @Binding var focused: Bool
+
+    func makeUIView(context: Context) -> UIButton {
+        let button = UIButton(type: .system)
+        button.setImage(UIImage(systemName: "keyboard.chevron.compact.down",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .medium)), for: .normal)
+        button.accessibilityIdentifier = "composer.dismiss-keyboard"
+        button.accessibilityLabel = "收起键盘"
+        button.accessibilityHint = "保留草稿，继续查看消息"
+        button.addAction(UIAction { [weak button] _ in
+            button?.window?.endEditing(true)
+            focused = false
+        }, for: .primaryActionTriggered)
+        return button
+    }
+
+    func updateUIView(_ button: UIButton, context: Context) {
+        button.tintColor = UIColor(PhoneTheme.ink2)
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UIButton, context: Context) -> CGSize? {
+        CGSize(width: 44, height: 44)
+    }
+}
+
 private struct DictationInputLayout: Layout {
     private enum Slot: Int, CaseIterable { case menu, editor, microphone, action, status, cancel }
     struct Cache {
@@ -59,9 +91,11 @@ private struct DictationInputLayout: Layout {
         let width: CGFloat
         let active: Bool
         let inSheet: Bool
+        let showsDismissButton: Bool
     }
     let active: Bool
     let inSheet: Bool
+    let showsDismissButton: Bool
 
     func makeCache(subviews: Subviews) -> Cache { Cache() }
 
@@ -83,7 +117,7 @@ private struct DictationInputLayout: Layout {
     }
 
     private func resolvedPositions(width: CGFloat, subviews: Subviews, cache: inout Cache) -> [CGRect] {
-        let key = Key(width: width, active: active, inSheet: inSheet)
+        let key = Key(width: width, active: active, inSheet: inSheet, showsDismissButton: showsDismissButton)
         if cache.key == key { return cache.frames }
         let computed = positions(width: width, subviews: subviews)
         cache.key = key

@@ -76,24 +76,17 @@ public actor NativePathOwner {
         if let upgrade { _ = await upgrade.result }
         guard generation == current, !Task.isCancelled else { throw NativeFailure.unavailable }
         round = nil; upgrading = nil
-        let directs = Array(candidates.filter { $0.kind == .direct && usable($0) }.prefix(2))
-        let relays = candidates.filter { $0.kind == .relay }
-        var selectedRelays = Array(relays.filter(usable).prefix(2))
-        if recovering, selectedRelays.isEmpty {
-            // The reconnect loop already backs off. Without a ready relay, retry the one whose cooldown ends first.
-            let now = ContinuousClock.now
-            if let earliest = relays.min(by: { (failures[$0.id] ?? now) < (failures[$1.id] ?? now) }) {
-                selectedRelays = [earliest]
-            }
-        }
-        var selected = directs
-        selected.append(contentsOf: selectedRelays)
+        let relays = pathsForRound(candidates.filter { $0.kind == .relay }, retryCooling: recovering)
+        let directOnlyRecovery = recovering && relays.isEmpty
+        let directs = pathsForRound(candidates.filter { $0.kind == .direct }, retryCooling: directOnlyRecovery)
+        let selected = directs + relays
         guard !selected.isEmpty || later != nil else { throw NativeFailure.unavailable }
         let allDirectsCooling = directs.isEmpty && later == nil && candidates.contains { $0.kind == .direct }
         let delay = allDirectsCooling ? .zero : relayDelay ?? NativeReconnectPolicy.relayDelay(directKnown: !directs.isEmpty, lastWinner: nil)
         timeline?.record(.candidates, ordinal: selected.count)
         let task = Task {
-            try await self.dial(selected, later: later, relayDelay: delay, directDelay: directDelay, upgrade: false, workspace: workspace, generation: current)
+            try await self.dial(selected, later: later, relayDelay: delay, directDelay: directDelay, upgrade: false,
+                retryLateDirect: directOnlyRecovery && directs.isEmpty, workspace: workspace, generation: current)
         }
         round = task
         do {
@@ -135,6 +128,21 @@ public actor NativePathOwner {
         if case .success = result { return true }
         return false
     }
+    /** A cooldown is not a dial attempt. Wake when any better path is eligible, then recheck the current book and network. */
+    public func upgradeDeadline(_ directs: [NativePathCandidate], preferredRelay: NativePathCandidate?) -> ContinuousClock.Instant? {
+        let targets = directs + (preferredRelay.map { [$0] } ?? [])
+        let now = ContinuousClock.now
+        guard let first = targets.map({ failures[$0.id] ?? now }).min(), first > now else { return nil }
+        return first
+    }
+    /** The reconnect loop already backs off. If nothing is ready, retry at most one path, preferring a relay. */
+    private func pathsForRound(_ candidates: [NativePathCandidate], retryCooling: Bool) -> [NativePathCandidate] {
+        let ready = Array(candidates.filter(usable).prefix(2))
+        guard retryCooling, ready.isEmpty else { return ready }
+        let now = ContinuousClock.now
+        guard let first = candidates.min(by: { (failures[$0.id] ?? now) < (failures[$1.id] ?? now) }) else { return [] }
+        return [first]
+    }
     private func usable(_ candidate: NativePathCandidate) -> Bool { failures[candidate.id].map { ContinuousClock.now >= $0 } ?? true }
     private func remember(_ candidate: NativePathCandidate) {
         let cooldown = candidate.kind == .relay ? Self.relayCooldown : Self.directCooldown
@@ -142,7 +150,7 @@ public actor NativePathOwner {
         if failures.count > 64 { failures.removeAll() }
     }
     private func dial(_ candidates: [NativePathCandidate], later: NativeLateDirects?, relayDelay: Duration, directDelay: Duration, upgrade: Bool,
-        workspace: NativeWorkspace, generation current: UUID) async throws -> NativeJSON {
+        retryLateDirect: Bool = false, workspace: NativeWorkspace, generation current: UUID) async throws -> NativeJSON {
         if await workspace.verifiedRevocation() != nil { throw NativeFailure.revoked }
         guard generation == current, !Task.isCancelled else { throw NativeFailure.unavailable }
         let ticket = await workspace.beginPathRound(cancelTransfers: !upgrade)
@@ -208,6 +216,7 @@ public actor NativePathOwner {
                         if installed == nil, !revoked, generation == current, !Task.isCancelled {
                             do {
                                 installed = try await workspace.installQualified(path)
+                                if generation == current { failures.removeValue(forKey: candidate.id) }
                                 timeline?.record(.install, path: candidate.kind)
                                 group.cancelAll()
                                 await candidate.didInstall?()
@@ -227,7 +236,7 @@ public actor NativePathOwner {
                 case let .relayDeadline(index): releaseRelay(index)
                 case let .late(found):
                     waitingForBrowse = false
-                    pendingDirects += found.filter { $0.kind == .direct && usable($0) }.prefix(2)
+                    pendingDirects += pathsForRound(found.filter { $0.kind == .direct }, retryCooling: retryLateDirect)
                     if directReady { releaseDirects() }
                     if activeDirects == 0 && pendingDirects.isEmpty { releaseRelay(0) }
                 case let .path(candidate, _):

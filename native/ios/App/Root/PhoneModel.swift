@@ -309,6 +309,7 @@ private struct HeldNavigationRoute {
     private(set) var snapshotVersion: UInt64 = 0
     @Published var snapshot = NativeJSON.null {
         didSet {
+            currentSummaryCache = nil
             snapshotVersion &+= 1
             deferredSummarySession = nil
             shelfCache = nil
@@ -425,8 +426,22 @@ private struct HeldNavigationRoute {
         if newest != detail { copy.update(newest, earlier: earlier?.messages ?? []) }
         return copy.turns
     }
+    // The composer, queue and transcript share one list scan. An equal revision can carry
+    // different visibility or team membership, so invalidate on assignment, not just revision.
+    private var currentSummaryCache: NativeJSON?
+    var currentSummary: NativeJSON {
+        if let hit = currentSummaryCache { return hit }
+        #if LATCH_SCREENS
+        StreamBench.resolvedSummary(self)
+        #endif
+        let value = PhoneSessions.currentSummary(snapshot: snapshot, detail: detail, sessionId: sessionId, cached: detailCached)
+        currentSummaryCache = value
+        return value
+    }
+
     @Published var detail = NativeJSON.null {
         didSet {
+            currentSummaryCache = nil
             if !preservingCachedFlag && detailCached { detailCached = false }
             if detail != .null && detailFailed != nil { detailFailed = nil }
             detailDerivedCache = nil
@@ -627,7 +642,9 @@ private struct HeldNavigationRoute {
     var transcriptTurns: PhoneTranscriptTurns { history.transcript }
     func projectSources() -> [String: PhoneProjectActivity.Sources] { projectSourceCache.sources(snapshot) }
     /** The conversation on screen is what this window read before the Mac went away. */
-    @Published var detailCached = false
+    @Published var detailCached = false {
+        didSet { currentSummaryCache = nil }
+    }
     /** The session whose content could not be read, with the Mac still in reach. */
     @Published var detailFailed: String? {
         didSet {
@@ -652,6 +669,7 @@ private struct HeldNavigationRoute {
     @Published var startingSessionPreview: PhoneStartingSessionPreview?
     @Published var sessionId: String? {
         didSet {
+            currentSummaryCache = nil
             if resumeAfterListing?.requiresRetainedLease == false { resumeAfterListing = nil }
             if sessionId != nil && newSessionDraft != nil { newSessionDraft = nil }
             if oldValue != sessionId {
@@ -1013,10 +1031,10 @@ private struct HeldNavigationRoute {
         return value
     }
     func hostNow() -> Date { Date().addingTimeInterval(hostClockOffset) }
-    /** Local attempt currently submitting a prompt. Only the window-scoped pending store holds its body. */
-    @Published var submittingPromptId: String?
+    /** A prompt or queue action still awaiting its first reply. Only the window-scoped pending store holds its body. */
+    @Published var submittingRequestId: String?
     var writesAwaitingConfirmation: [NativePendingWrite] {
-        pending.filter { $0.requestId != submittingPromptId }
+        pending.filter { $0.requestId != submittingRequestId }
     }
     @Published var busy = false
     @Published var verifying = false
@@ -1077,14 +1095,14 @@ private struct HeldNavigationRoute {
     private let discovery = NativeDiscovery()
     private var networkFilter = NativeNetworkChangeFilter()
     private var winners = NativeWinningPaths()
-    private var upgradeTask: (id: UUID, task: Task<Void, Never>)?
+    private var upgradeTask: (id: UUID, task: Task<Void, Never>, waitingForCooldown: Bool)?
     /** A short background that keeps the connection; see `enterBackground`. */
     private let hold = NativeBackgroundHold()
     private var holdTask = UIBackgroundTaskIdentifier.invalid
     private var transportWatch: Task<Void, Never>?
     private(set) var generation = UUID() {
         didSet {
-            submittingPromptId = nil
+            submittingRequestId = nil
             initialDial = nil
         }
     }
@@ -1102,6 +1120,7 @@ private struct HeldNavigationRoute {
     private var initialListTask: Task<Void, Never>?
     private var reconnectTask: (id: UUID, task: Task<Void, Never>)?
     private var reconnectDelay: Task<Void, Error>?
+    private let reconnectRoute = PhoneRouteWait()
     private var reconnectBookChanged = false
     private var offlineTask: Task<Void, Never>?
     var pairingTask: Task<Void, Never>?
@@ -2192,9 +2211,21 @@ private struct HeldNavigationRoute {
             await refreshControlPending()
             guard sameConnection(), privateSnapshot.accepts(reading) else { return false }
             if includeSelectedBody, !waitingForSessionList, let selected, lease?.valid == true {
-                let reading = contentGeneration
-                guard try await readSelectedBody(selected, workspace: workspace), sameConnection(),
-                      sessionId == selected, contentGeneration == reading, lease?.valid == true else { return false }
+                // Metadata just succeeded. Let an isolated body timeout recover on this same session and lease.
+                let body = contentGeneration
+                func stillSelected() -> Bool {
+                    sameConnection() && sessionId == selected && contentGeneration == body && lease?.valid == true
+                        && privateSnapshot.accepts(reading)
+                }
+                do {
+                    let applied = try await PhoneUnlock.retryBodyRead(current: stillSelected) {
+                        try await readSelectedBody(selected, workspace: workspace)
+                    }
+                    guard applied, stillSelected() else { return false }
+                } catch where !stillSelected() {
+                    // The old body may fail after the user opens a different session on the same connection.
+                    return false
+                }
             }
             return true
         } catch {
@@ -2533,6 +2564,9 @@ private struct HeldNavigationRoute {
                 _ = await waiting.result
                 guard current == generation, reconnectTask?.id == id, !Task.isCancelled, storageAvailable, !hold.holding else { return }
                 reconnectDelay = nil
+                do { try await reconnectRoute.beforeDial(offline: currentNetworkPath?.status == .unsatisfied, manual: manualRetry && attempt == 0) }
+                catch { return }
+                guard current == generation, reconnectTask?.id == id, !Task.isCancelled, storageAvailable, !hold.holding else { return }
                 reconnectBookChanged = false
                 let previous = installedTransport, interruption = reconnectPresentation.interruption
                 do {
@@ -2574,10 +2608,16 @@ private struct HeldNavigationRoute {
         monitorGeneration = UUID(); let current = monitorGeneration
         next.pathUpdateHandler = { [weak self] path in Task { @MainActor in
             guard let self, self.monitorGeneration == current else { return }
+            let previousStatus = self.currentNetworkPath?.status
             self.currentNetworkPath = path
             let change = self.networkFilter.observe(NativeNetworkSignature(path))
             if path.status == .satisfied, change != .unchanged { self.warmRelays() }
-            guard change == .changed else { return }
+            guard change == .changed else {
+                // Neither status is satisfied, but the latter needs a dial. A duplicate satisfied callback must
+                // leave the wake to the original callback, which may still be refreshing the network below.
+                if previousStatus == .unsatisfied, path.status == .requiresConnection { self.reconnectRoute.routeAvailable() }
+                return
+            }
 #if LATCH_SCREENS
             PhoneLive.connectionCheckpoint(.networkChanged, leaseValid: self.bodyLease?.valid == true, connected: self.connected)
 #endif
@@ -2593,7 +2633,9 @@ private struct HeldNavigationRoute {
                 // Abort any dial stuck on the previous network interface so reconnect starts fresh on the new path.
                 await self.paths.networkChanged()
             }
-            guard self.monitorGeneration == current, self.networkGeneration == network, path.status == .satisfied else { return }
+            guard self.monitorGeneration == current, self.networkGeneration == network else { return }
+            if path.status != .unsatisfied, self.reconnectRoute.routeAvailable() { return }
+            guard path.status == .satisfied else { return }
             if self.transportReady, let workspace = self.workspace {
                 self.scheduleProximity(workspace)
                 self.tryUpgrade()
@@ -2760,13 +2802,16 @@ private struct HeldNavigationRoute {
      * An upgrade waits for the installed path to become quiet. Only dial attempts count against its retry budget.
      */
     private func tryUpgrade(after delay: Duration = .zero) {
+        // Discovery or a network change can make an earlier candidate available while we sleep.
+        if upgradeTask?.waitingForCooldown == true { cancelUpgrade() }
         guard upgradeTask == nil, transportReady, !hold.holding, storageAvailable, let workspace,
               let transport = installedTransport, let host = selectedHost else { return }
         let current = generation, id = UUID()
         upgradeTask = (id, Task { [weak self] in
             defer { if self?.upgradeTask?.id == id { self?.upgradeTask = nil } }
             if delay > .zero { do { try await Task.sleep(for: delay) } catch { return } }
-            for _ in 0..<5 {
+            var attempts = 0
+            while attempts < 5 {
                 guard let self, !Task.isCancelled, self.generation == current, self.transportReady, !self.hold.holding, self.storageAvailable,
                       self.workspace === workspace, self.installedTransport === transport, await workspace.installedPathKind() == .relay else { return }
                 let latest = self.hosts.first { $0.id == host.id } ?? host
@@ -2786,6 +2831,14 @@ private struct HeldNavigationRoute {
                     return try? await workspace.relayCandidate(relayId: first.relayId)
                 }()
                 guard !directs.isEmpty || preferredRelay != nil else { return }
+                if let deadline = await self.paths.upgradeDeadline(directs, preferredRelay: preferredRelay) {
+                    guard self.upgradeTask?.id == id else { return }
+                    self.upgradeTask?.waitingForCooldown = true
+                    do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+                    guard self.upgradeTask?.id == id else { return }
+                    self.upgradeTask?.waitingForCooldown = false
+                    continue
+                }
                 do { try await workspace.waitUntilQuiet(on: transport) } catch { return }
                 // Wait for an active `openSession` to finish its vault/body-open gaps before swapping transports.
                 var openWait = 0
@@ -2795,6 +2848,7 @@ private struct HeldNavigationRoute {
                 }
                 guard !Task.isCancelled, self.generation == current, self.transportReady, !self.hold.holding, self.storageAvailable,
                       self.workspace === workspace, self.installedTransport === transport, self.openingSessionId == nil else { return }
+                attempts += 1
                 if await self.paths.upgrade(directs, preferredRelay: preferredRelay, workspace: workspace) {
                     guard self.generation == current, self.workspace === workspace else { return }
                     let kind = await workspace.installedPathKind() ?? .direct
@@ -2810,9 +2864,10 @@ private struct HeldNavigationRoute {
                     if kind == .direct { self.scheduleProximity(workspace) }
                     return
                 }
+                guard attempts < 5 else { return }
                 do { try await Task.sleep(for: .seconds(3)) } catch { return }
             }
-        })
+        }, false)
     }
     private func warmRelays() {
         guard let host = selectedHost ?? defaultHost else { return }
@@ -3187,7 +3242,7 @@ private struct HeldNavigationRoute {
         clearWorkContent()
         createdHelper = nil
         cancelPreview()
-        submittingPromptId = nil
+        submittingRequestId = nil
         startingSessionPreview = nil
         deferredSummarySession = nil
         lastVolatileSummaryProjectionAt = nil

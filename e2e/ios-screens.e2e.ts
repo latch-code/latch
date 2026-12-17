@@ -213,6 +213,9 @@ const SCENES = [
   'conversation-limited',
   'conversation-reading',
   'conversation-loading',
+  'conversation-reopen',
+  'conversation-reopen-history',
+  'conversation-reopen-updates',
   'conversation-fill',
   'conversation-fill-retry',
   'conversation-window',
@@ -234,6 +237,11 @@ const SCENES = [
   'long-user-message',
   'steer',
   'prompt-queue',
+  'prompt-queue-paused',
+  'prompt-queue-failed',
+  'prompt-queue-unknown',
+  'prompt-queue-updated',
+  'prompt-queue-finished',
   'checklist-long',
   'agent-batch-review',
   'agent-batch-active',
@@ -251,6 +259,13 @@ const SCENES = [
   'notice-undo',
   'conversation-pending-write',
   'attachments-tray',
+  'attach-upload-message',
+  'attach-upload-new',
+  'attach-upload-topic',
+  'attach-upload-prepare',
+  'attach-upload-queue',
+  'attach-keyboard-dismiss',
+  'prompt-inflight',
   'conversation-offline',
   'state-error',
   'state-empty',
@@ -538,7 +553,13 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
             const fillProbe = scene === 'conversation-fill' || scene === 'conversation-fill-retry' ? randomUUID() : undefined
             const renderProbe = scene.startsWith('stream-bench') ? randomUUID() : undefined
             const scrollProbe = scene === 'scroll-bench' ? randomUUID() : undefined
-            const composerProbe = scene === 'steer' || scene === 'attachments-tray' ? randomUUID() : undefined
+            const uploadProbe = scene.startsWith('attach-upload-')
+            const queueTransition = scene === 'prompt-queue-updated' || scene === 'prompt-queue-finished'
+            const queueProbe = scene === 'prompt-queue' || scene === 'prompt-queue-paused' || queueTransition
+            const composerProbe =
+              uploadProbe || queueProbe || ['steer', 'attachments-tray', 'attach-keyboard-dismiss', 'prompt-inflight'].includes(scene)
+                ? randomUUID()
+                : undefined
             const reviewProbe = scene === 'review-large' ? randomUUID() : undefined
             const windowProbe = scene === 'window-teardown' ? randomUUID() : undefined
             const started = performance.now()
@@ -563,6 +584,26 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
               ...(windowProbe ? ['-LatchWindowProbe', windowProbe] : []),
             )
             const shot = join(output, `${scene}--${theme}--${device.name}.png`)
+            // Vision can merge a short amber or red status with its two icons on the wider canvas.
+            const queueStatusRows = async (file: string, word: string): Promise<number[]> => {
+              const read = async (...flags: string[]) => {
+                const labels = JSON.parse((await run(textReader, [file, '--vertical', ...flags, word])).stdout) as Record<string, number[]>
+                return labels[word]!
+              }
+              const reversed = await read('--invert')
+              if (reversed.length || device.name !== 'ipad') return reversed
+              const cropped = await read('--queue-status')
+              return cropped.length ? cropped : read('--queue-status', '--invert')
+            }
+            const queueActionRows = async (file: string, word: string): Promise<number[]> => {
+              const crop = device.name === 'ipad' ? ['--queue-actions', '--tablet'] : ['--queue-actions']
+              const read = async (...flags: string[]) => {
+                const args = [file, '--settled', '--vertical', ...crop, ...flags, word]
+                return (JSON.parse((await run(textReader, args)).stdout) as Record<string, number[]>)[word]!
+              }
+              const rows = await read()
+              return rows.length ? rows : read('--invert')
+            }
             if (reviewProbe) {
               const container = (await simctl('get_app_container', udid, 'codes.latch.ios.screens', 'data')).stdout.trim()
               const proof = join(container, 'tmp', `review-${reviewProbe}.json`)
@@ -577,6 +618,27 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
             if (composerProbe) {
               const container = (await simctl('get_app_container', udid, 'codes.latch.ios.screens', 'data')).stdout.trim()
               const proof = join(container, 'tmp', `composer-${composerProbe}.json`)
+              if (queueProbe) {
+                await vi.waitFor(() => Promise.any([stat(proof + '.collapsed'), stat(proof)]), { timeout: 15_000 })
+                await simctl('io', udid, 'screenshot', shot.replace('.png', '-collapsed.png'))
+                await writeFile(proof + '.continue', '')
+                if (queueTransition) {
+                  await vi.waitFor(() => stat(proof + '.before'), { timeout: 15_000 })
+                  const before = shot.replace('.png', '-before.png')
+                  await simctl('io', udid, 'screenshot', before)
+                  await writeFile(proof + '.publish', '')
+                  const original = JSON.parse((await run(textReader, [before, '--vertical', '这个入口'])).stdout) as Record<
+                    string,
+                    number[]
+                  >
+                  expect(original['这个入口']).toHaveLength(1)
+                  expect(await queueActionRows(before, '引导')).toHaveLength(1)
+                }
+              } else if (scene === 'attach-keyboard-dismiss' || scene === 'prompt-inflight' || uploadProbe) {
+                await vi.waitFor(() => Promise.any([stat(proof + '.focused'), stat(proof)]), { timeout: 15_000 })
+                await simctl('io', udid, 'screenshot', shot.replace('.png', '-focused.png'))
+                await writeFile(proof + '.continue', '')
+              }
               await vi.waitFor(() => stat(proof), { timeout: 20_000 })
               const measured: unknown = JSON.parse(await readFile(proof, 'utf8'))
               if (scene === 'steer') {
@@ -587,7 +649,87 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
                 expect(positions[0]![4]).toBeGreaterThanOrEqual(44)
                 expect(positions[1], 'Queue mode keeps the microphone and send target in place').toEqual(positions[0])
                 expect(positions[2], 'Switching back to steering keeps both targets in place').toEqual(positions[0])
-              } else expect(measured).toEqual({ blockedWhilePreparing: true, ordered: true })
+              } else if (queueProbe) {
+                expect(measured).toEqual({
+                  submitting: true,
+                  unconfirmed: true,
+                  conflict: true,
+                  compact: true,
+                  wholeRow: true,
+                  expanded: true,
+                  keptExpanded: true,
+                  collapsed: true,
+                  keptCollapsed: true,
+                  empty: true,
+                  reset: true,
+                })
+                const expected = scene === 'prompt-queue-paused' || scene === 'prompt-queue-finished' ? ['接下来', '已暂停'] : ['接下来']
+                const hidden = ['检查粘贴', '这个入口', '核对', '引导', '上下滑动']
+                const collapsed = shot.replace('.png', '-collapsed.png')
+                const read = async (...flags: string[]) =>
+                  JSON.parse((await run(textReader, [collapsed, '--vertical', ...flags, ...expected, ...hidden])).stdout) as Record<
+                    string,
+                    number[]
+                  >
+                const labels = await read()
+                for (const word of expected) {
+                  if (!labels[word]!.length)
+                    labels[word] = word === '已暂停' ? await queueStatusRows(collapsed, word) : (await read('--invert'))[word]!
+                  expect(labels[word], word).toHaveLength(1)
+                }
+                for (const word of hidden) expect(labels[word], word).toHaveLength(0)
+              } else if (uploadProbe) {
+                expect(measured).toEqual({
+                  enabled: true,
+                  reserved: true,
+                  cleared: true,
+                  blockedDuplicate: true,
+                  editable: true,
+                  recovered: true,
+                  retryable: true,
+                })
+                const status = scene === 'attach-upload-prepare' ? '正在准备附件' : '正在上传附件'
+                const imageOnly = scene === 'attach-upload-queue'
+                const visible = imageOnly ? [status, '下一条草稿'] : ['请对照设计稿检查', status, '下一条草稿']
+                const invert = theme === 'dark' ? ['--invert'] : []
+                const rows = JSON.parse(
+                  (await run(textReader, [shot.replace('.png', '-focused.png'), '--vertical', ...invert, ...visible])).stdout,
+                ) as Record<string, number[]>
+                for (const words of visible) expect(rows[words], words).toHaveLength(1)
+                if (!imageOnly) expect(rows['请对照设计稿检查']![0]).toBeLessThan(rows[status]![0]!)
+                expect(rows[status]![0]).toBeLessThan(rows['下一条草稿']![0]!)
+              } else if (scene === 'prompt-inflight') {
+                expect(measured).toEqual({
+                  reserved: true,
+                  cleared: true,
+                  blockedDuplicate: true,
+                  editable: true,
+                  resetMode: true,
+                  retainedMode: true,
+                  keptNext: true,
+                  settled: true,
+                })
+                const focused = shot.replace('.png', '-focused.png')
+                const labels = ['正在排队', '下一条草稿']
+                const rows = JSON.parse((await run(textReader, [focused, '--vertical', ...labels])).stdout) as Record<string, number[]>
+                expect(rows['正在排队']).toHaveLength(1)
+                // The queued prompt stays out of the transcript until dispatched. Only the next draft has its text.
+                expect(rows['下一条草稿']).toHaveLength(1)
+                expect(rows['正在排队']![0]).toBeLessThan(rows['下一条草稿']![0]!)
+              } else if (scene === 'attach-keyboard-dismiss') {
+                expect(measured).toEqual({
+                  expandedWithKeyboard: true,
+                  collapsedWithKeyboard: true,
+                  transcriptRecognizesInput: true,
+                  hittable: true,
+                  separateControls: true,
+                  dismissed: true,
+                  refocused: true,
+                  dismissedAgain: true,
+                  keptDraft: true,
+                  keptAttachment: true,
+                })
+              } else expect(measured).toEqual({ blockedWhilePreparing: true, ordered: true, overflowBlocked: true, pastePrepared: true })
               await copyFile(proof, shot.replace('.png', '-composer.json'))
             }
             if (inboxProbe) {
@@ -602,25 +744,95 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
               const container = (await simctl('get_app_container', udid, 'codes.latch.ios.screens', 'data')).stdout.trim()
               const counts = join(container, 'tmp', `render-${renderProbe}.json`)
               await vi.waitFor(() => stat(counts), { timeout: 40_000, interval: 500 })
-              const result = JSON.parse(await readFile(counts, 'utf8')) as { perSecond: Record<string, number> }
+              const result = JSON.parse(await readFile(counts, 'utf8')) as {
+                perSecond: Record<string, number>
+                settle: Record<string, number>
+              }
               await writeFile(shot.replace('.png', '-renders.json'), JSON.stringify(result, null, 2))
               console.info(`${scene} ${theme} ${device.name} body evaluations per second`, result.perSecond)
+              if (scene === 'stream-bench-long') {
+                expect(result.settle['summary.reads']).toBe(100)
+                expect(result.settle['summary.scans']).toBe(1)
+                expect(result.settle['summary.fresh']).toBe(1)
+                expect(result.settle['final.formatted'] ?? 0).toBeGreaterThan(0)
+                expect(result.settle['plain.settled'] ?? 0).toBe(0)
+                expect(result.settle['reply.remounted'] ?? 0).toBe(0)
+                expect(result.settle['parse.shared'] ?? 0).toBe(1)
+                expect(result.settle['reply.regressed'] ?? 0).toBe(0)
+              }
             }
             if (scrollProbe) {
               const container = (await simctl('get_app_container', udid, 'codes.latch.ios.screens', 'data')).stdout.trim()
               const report = join(container, 'tmp', `scroll-bench-${scrollProbe}.json`)
-              await vi.waitFor(() => stat(report), { timeout: 90_000, interval: 500 })
+              await vi.waitFor(() => Promise.any([stat(report + '.focused'), stat(report)]), { timeout: 90_000, interval: 250 })
+              await simctl('io', udid, 'screenshot', shot.replace('.png', '-tail.png'))
+              await writeFile(report + '.continue', '')
+              await vi.waitFor(() => stat(report), { timeout: 15_000, interval: 250 })
               await copyFile(report, shot.replace('.png', '-scroll.json'))
               const result = JSON.parse(await readFile(report, 'utf8')) as {
+                initialText: boolean
+                read_mid_while_streaming: { maxAnchorDriftPt: number; anchorTracked: boolean; missingFrames: number }
+                prepend_while_scrolling: { anchorTracked: boolean; prependsDelta: number; finalDriftPt: number; jumpsOver4pt: number }
+                prepend_while_idle: { anchorTracked: boolean; prependsDelta: number; finalDriftPt: number; jumpsOver4pt: number }
+                reentry: {
+                  reveal: Record<string, boolean>
+                  movingPrepend: number[]
+                  foldedVisible: boolean
+                  restoredY: number
+                  partialGapPt: number
+                  recycledVisible: boolean
+                  cacheGapPt: number
+                  recycledDriftPt: number
+                }
                 initialContentHeight: number
                 viewportHeight: number
                 jump_to_latest_while_streaming: { wasAway: boolean; returnedToFollow: boolean }
-                stale_tail_offset: { overshootPt: number; visibleText: boolean; keptHistory: boolean }
+                late_tail: { requests: number; recovered: boolean; paddingRecovered: boolean; historyKept: boolean }
+                stale_tail_offset: {
+                  overshootPt: number
+                  visibleText: boolean
+                  queueResizedViewport: boolean
+                  queueExpanded: boolean
+                  keptHistory: boolean
+                  positions: {
+                    withQueue: { gapPt: number; following: boolean }
+                    readingHistory: { offsetPt: number }
+                    afterCollapse: { offsetPt: number }
+                    afterQueue: { offsetPt: number }
+                  }
+                }
               }
               expect(result.initialContentHeight).toBeGreaterThan(result.viewportHeight)
+              expect(result.initialText).toBe(true)
+              expect(result.read_mid_while_streaming).toMatchObject({ anchorTracked: true, missingFrames: 0 })
+              expect(result.read_mid_while_streaming.maxAnchorDriftPt).toBeLessThanOrEqual(0.5)
+              for (const prepend of [result.prepend_while_scrolling, result.prepend_while_idle]) {
+                expect(prepend.anchorTracked).toBe(true)
+                expect(prepend.jumpsOver4pt).toBe(0)
+                expect(prepend.prependsDelta).toBeGreaterThan(0)
+                expect(prepend.finalDriftPt).toBeLessThanOrEqual(0.5)
+              }
+              expect(result.reentry).toMatchObject({ foldedVisible: true, recycledVisible: true, historyRequests: 1, historyY: 48 })
+              expect(result.reentry.reveal).toEqual({ lastSelection: true, shortTail: true, longTail: true, gesture: true })
+              expect(result.reentry.movingPrepend).toEqual([984, 96])
+              expect(result.reentry.cacheGapPt).toBeLessThanOrEqual(0.5)
+              expect(result.reentry.recycledDriftPt).toBeLessThanOrEqual(0.5)
+              expect(Math.abs(result.reentry.restoredY - 35)).toBeLessThanOrEqual(0.5)
+              expect(Math.abs(result.reentry.partialGapPt)).toBeLessThanOrEqual(0.5)
               expect(result.jump_to_latest_while_streaming).toMatchObject({ wasAway: true, returnedToFollow: true })
+              expect(result.late_tail).toEqual({ requests: 3, recovered: true, paddingRecovered: true, historyKept: true })
+              const { withQueue, readingHistory, afterCollapse, afterQueue } = result.stale_tail_offset.positions
+              expect(withQueue.following).toBe(true)
+              expect(Math.abs(withQueue.gapPt)).toBeLessThanOrEqual(0.5)
+              expect(Math.abs(afterCollapse.offsetPt - readingHistory.offsetPt)).toBeLessThanOrEqual(0.5)
+              expect(Math.abs(afterQueue.offsetPt - readingHistory.offsetPt)).toBeLessThanOrEqual(0.5)
               expect(result.stale_tail_offset.overshootPt).toBeLessThanOrEqual(0.5)
-              expect(result.stale_tail_offset).toMatchObject({ visibleText: true, keptHistory: true })
+              expect(result.stale_tail_offset).toMatchObject({
+                visibleText: true,
+                queueResizedViewport: true,
+                queueExpanded: true,
+                keptHistory: true,
+              })
             }
             if (windowProbe) {
               // Rows read the content window from the environment, not the model: closing it must still reach them.
@@ -1408,7 +1620,8 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
               || scene === 'account-models'
               || scene === 'account-thinking'
               || scene === 'usage-empty'
-              || scene === 'prompt-queue'
+              || scene.startsWith('conversation-reopen')
+              || scene.startsWith('prompt-queue')
               || scene === 'steer'
               || scene === 'conversation-sending'
               || scene.startsWith('start-')
@@ -1453,13 +1666,80 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
                       (typeof words)[number],
                       number[]
                     >
+                    // Vision can miss the low-contrast mixed-script placeholder on a 3x light frame.
+                    if (!positions['回复 Codex'].length) {
+                      const reversed = JSON.parse((await run(textReader, [shot, '--vertical', '--invert', '回复 Codex'])).stdout) as Record<
+                        '回复 Codex',
+                        number[]
+                      >
+                      positions['回复 Codex'] = reversed['回复 Codex']
+                    }
                     for (const word of words.slice(0, 3)) expect(positions[word], word).toHaveLength(1)
                     expect(positions['再看一下发送回执'][0]).toBeLessThan(positions['正在发送'][0]!)
                     expect(positions['正在发送'][0]).toBeLessThan(positions['回复 Codex'][0]!)
                     expect(positions['重试这次提交']).toHaveLength(0)
                     return
                   }
+                  if (scene.startsWith('conversation-reopen')) {
+                    const history = scene !== 'conversation-reopen'
+                    const words = history ? ['上次阅读位置'] : ['检查最新进度', '最新回复已经显示']
+                    if (scene === 'conversation-reopen-updates') words.push('2 条新内容')
+                    const read = async (...labels: string[]) =>
+                      JSON.parse((await run(textReader, [shot, '--vertical', ...labels])).stdout) as Record<string, number[]>
+                    const positions = await read(...words)
+                    // Vision can miss the first character of the dark iPad bubble. Retry the same pixels at inverse contrast.
+                    const missing = words.filter(word => !positions[word]!.length)
+                    if (missing.length) Object.assign(positions, await read('--invert', ...missing))
+                    for (const word of words) expect(positions[word], word).toHaveLength(1)
+                    if (history) expect(positions['上次阅读位置']![0]).toBeLessThan(0.45)
+                    else expect(positions['检查最新进度']![0]).toBeLessThan(positions['最新回复已经显示']![0]!)
+                    if (scene === 'conversation-reopen-updates') expect(positions['2 条新内容']![0]).toBeGreaterThan(0.6)
+                    return
+                  }
+                  if (scene === 'prompt-queue-failed' || scene === 'prompt-queue-unknown') {
+                    const status = scene === 'prompt-queue-unknown' ? '发送结果待确认' : '未发送'
+                    const positions = JSON.parse(
+                      (await run(textReader, [shot, '--vertical', '接下来', status, '这个入口'])).stdout,
+                    ) as Record<string, number[]>
+                    expect(positions['接下来']).toHaveLength(1)
+                    if (!positions[status]!.length) positions[status] = await queueStatusRows(shot, status)
+                    expect(positions[status]).toHaveLength(1)
+                    expect(Math.abs(positions['接下来']![0]! - positions[status]![0]!)).toBeLessThan(0.01)
+                    expect(positions['这个入口']).toHaveLength(0)
+                    return
+                  }
+                  if (scene === 'prompt-queue-paused' || queueTransition) {
+                    const edited = scene === 'prompt-queue-updated'
+                    const finished = scene === 'prompt-queue-finished'
+                    const heading = edited ? '接下来' : '已暂停'
+                    const shown = ['回复 Codex', heading, ...(edited ? ['检查新版布局', '2 个附件'] : ['这个入口'])]
+                    if (!finished) shown.push('PairingView')
+                    const hidden = ['核对', ...(edited ? ['已暂停', '这个入口'] : []), ...(finished ? ['引导'] : [])]
+                    const read = async (...flags: string[]) =>
+                      JSON.parse((await run(textReader, [shot, '--vertical', ...flags, ...shown, ...hidden])).stdout) as Record<
+                        string,
+                        number[]
+                      >
+                    const positions = await read()
+                    for (const word of shown) {
+                      if (!positions[word]!.length)
+                        positions[word] = word === '已暂停' ? await queueStatusRows(shot, word) : (await read('--invert'))[word]!
+                      expect(positions[word], word).toHaveLength(1)
+                    }
+                    for (const word of hidden) expect(positions[word], word).toHaveLength(0)
+                    const top = positions[heading]![0]!
+                    if (!finished) expect(positions.PairingView![0]).toBeLessThan(top)
+                    const actions = await queueActionRows(shot, finished ? '发送' : '引导')
+                    expect(actions.some(y => y > top + 0.01 && y < positions['回复 Codex']![0]!)).toBe(true)
+                    return
+                  }
                   if (scene === 'prompt-queue') {
+                    const activity = JSON.parse(
+                      (await run(textReader, [shot, '--vertical', 'xcodebuild', '命令运行中', '接下来'])).stdout,
+                    ) as Record<string, number[]>
+                    expect(activity.xcodebuild, 'The long command belongs only in its tool row').toHaveLength(1)
+                    expect(activity['命令运行中']).toHaveLength(0)
+                    expect(activity.xcodebuild![0]).toBeLessThan(activity['接下来']![0]!)
                     const queueRows = async (...options: string[]): Promise<number[]> => {
                       const positions = JSON.parse(
                         (await run(textReader, [shot, '--settled', '--vertical', ...options, '引导'])).stdout,

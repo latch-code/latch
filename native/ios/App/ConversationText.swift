@@ -403,14 +403,7 @@ struct LocalTextEditor: UIViewRepresentable {
         if view.font != font { view.font = font }
         // A capped draft keeps its caret's scroll position across unrelated session updates.
         if maximumLines == nil { view.isScrollEnabled = true }
-        if let focused, focused.wrappedValue != view.isFirstResponder, view.window != nil {
-            // Changing the responder during a layout pass is refused, so it waits for the next turn.
-            let wanted = focused.wrappedValue
-            DispatchQueue.main.async { [weak view, weak coordinator = context.coordinator] in
-                guard let view, view.window != nil, coordinator?.parent.focused?.wrappedValue == wanted else { return }
-                if wanted { view.becomeFirstResponder() } else { view.resignFirstResponder() }
-            }
-        }
+        coordinator.syncFocus(view)
     }
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: LocalPromptView, context: Context) -> CGSize? {
         guard let maximumLines, let width = proposal.width, width > 0, width.isFinite else { return nil }
@@ -600,8 +593,29 @@ struct LocalTextEditor: UIViewRepresentable {
             let marked = textView.markedTextRange != nil
             if let composing = parent.composing, composing.wrappedValue != marked { composing.wrappedValue = marked }
         }
-        func textViewDidBeginEditing(_ textView: UITextView) { readSelection(textView); if parent.focused?.wrappedValue == false { parent.focused?.wrappedValue = true } }
-        func textViewDidEndEditing(_ textView: UITextView) { readSelection(textView); if parent.focused?.wrappedValue == true { parent.focused?.wrappedValue = false } }
+        private var focusRevision = 0
+        func syncFocus(_ view: LocalPromptView) {
+            guard let wanted = parent.focused?.wrappedValue, wanted != view.isFirstResponder, view.window != nil else { return }
+            // UIKit defers focus changes during layout. A later tap or dismissal always wins.
+            let revision = focusRevision
+            DispatchQueue.main.async { [weak view, weak self] in
+                guard let self, revision == focusRevision, let view, view.window != nil, view.delegate === self,
+                      parent.focused?.wrappedValue == wanted, view.isFirstResponder != wanted else { return }
+                if wanted { view.becomeFirstResponder() } else { view.resignFirstResponder() }
+            }
+        }
+        func textViewDidBeginEditing(_ textView: UITextView) {
+            PhoneKeyboard.editing(textView, active: true)
+            focusRevision &+= 1
+            readSelection(textView)
+            if parent.focused?.wrappedValue == false { parent.focused?.wrappedValue = true }
+        }
+        func textViewDidEndEditing(_ textView: UITextView) {
+            PhoneKeyboard.editing(textView, active: false)
+            focusRevision &+= 1
+            readSelection(textView)
+            if parent.focused?.wrappedValue == true { parent.focused?.wrappedValue = false }
+        }
     }
 }
 
@@ -1038,7 +1052,8 @@ struct LocalSearchInput: UIViewRepresentable {
             guard !value.utf8.elementsEqual(committed.utf8) else { return }
             committed = value; query.wrappedValue = value
         }
-        func textFieldDidEndEditing(_ field: UITextField) { changed(field) }
+        func textFieldDidBeginEditing(_ field: UITextField) { PhoneKeyboard.editing(field, active: true) }
+        func textFieldDidEndEditing(_ field: UITextField) { PhoneKeyboard.editing(field, active: false); changed(field) }
         func textFieldShouldReturn(_ field: UITextField) -> Bool {
             guard field.markedTextRange == nil else { return true }
             changed(field); field.resignFirstResponder(); return false

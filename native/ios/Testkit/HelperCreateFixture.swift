@@ -68,7 +68,7 @@ func phoneHelperCreateFixture(_ input: [String: Any]) throws -> [String: Any] {
     }
     let speech = value["speech"].array.map { item -> [String: Any] in
         let detail = item["detail"], note = PhoneHelperSpeech.permission(detail, harness: item["harness"])
-        let status = PhoneHelperSpeech.status(detail, stopping: item["stopping"].bool, engine: "Fixture CLI", hostNow: Date(timeIntervalSince1970: 1000))
+        let status = PhoneHelperSpeech.status(detail, stopping: item["stopping"].bool, engine: "Fixture CLI", hostNow: Date(timeIntervalSince1970: 1000), waitingForReply: true)
         return ["activity": PhoneHelperSpeech.activity(detail["summary"]) as Any? ?? NSNull(), "status": status.text,
             "permission": note?.words as Any? ?? NSNull(), "blocked": note?.blocked ?? false]
     }

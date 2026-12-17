@@ -873,7 +873,7 @@ func phoneAttachmentsFixture(_ input: [String: Any]) async throws -> [String: An
 }
 
 /** Only a picture, queued during a turn and still attached to that session after reading another. */
-@MainActor func queuedScreenshotFixture(_ workspace: NativeWorkspace, target: String, other: String, marker: URL) async throws -> [String: Any] {
+@MainActor func queuedScreenshotFixture(_ workspace: NativeWorkspace, target: String, other: String, marker: URL, renew: BodyLease?) async throws -> [String: Any] {
     defer { try? FileManager.default.removeItem(at: fixtureTemporary) }
     func open(_ id: String) async throws -> NativeJSON {
         let reading = try await workspace.beginBody(id)
@@ -903,24 +903,39 @@ func phoneAttachmentsFixture(_ input: [String: Any]) async throws -> [String: An
           ids.count == 1, ref["id"].string == ids.first else { throw FixtureStage(name: "screenshot upload") }
     let request = try NativePendingWrite(method: .post, path: "/link/api/tasks/" + target + "/prompt",
         fields: ["prompt": .string(""), "queue": .bool(true), "attachmentIds": .array(ids.map { .string($0) })])
-    _ = try await workspace.submit(request, explain: true)
+    guard let queueId = try await workspace.submit(request, explain: true)["queued"]["id"].string else {
+        throw FixtureStage(name: "screenshot queue receipt")
+    }
     tray.clear()
     let original = try await workspace.detail(target)
-    guard original["queue"].array.count == 1, let item = original["queue"].array.first, item["state"].string == "waiting",
+    guard original["queue"].array.count == 1, let item = original["queue"].array.first, item["id"].string == queueId, item["state"].string == "waiting",
           item["text"].string == "", item["attachmentCount"].integer == 1 else { throw FixtureStage(name: "screenshot waiting") }
     let elsewhere = try await open(other)
     guard elsewhere["queue"].array.isEmpty, elsewhere["messages"].array.allSatisfy({ $0["attachments"].array.isEmpty }),
           try await open(target)["queue"].array.first == item else { throw FixtureStage(name: "screenshot after switching") }
-    // The local test model may finish its first turn only after the phone saw the same waiting item on return.
+    if let renew {
+        await workspace.invalidateContentWindow(renew)
+        let renewed = try await workspace.verify()
+        guard !renew.valid, renewed.valid, !renewed.sameWindow(as: renew), try await workspace.detail(target)["queue"].array == [item] else {
+            throw FixtureStage(name: "screenshot after window renewal")
+        }
+    }
+    // No further write until the Host drains the queue on its own.
     try Data().write(to: marker, options: .atomic)
     for _ in 0..<200 {
         let detail = try await workspace.detail(target)
+        if detail["queue"].array.contains(where: { $0["state"].string == "parked" }) {
+            throw FixtureStage(name: "screenshot unexpectedly parked")
+        }
         let photos = detail["messages"].array.filter { $0["role"].string == "user" && !$0["attachments"].array.isEmpty }
         if detail["summary"]["status"].string == "idle", detail["queue"].array.isEmpty, let photo = photos.first {
-            guard photos.count == 1, photo["text"].string == "", photo["attachments"].array.map({ $0["id"] }) == [ref["id"]] else {
+            guard photos.count == 1, photo["requestId"].string == request.requestId, photo["text"].string == "",
+                  photo["attachments"].array.map({ $0["id"] }) == [ref["id"]] else {
                 throw FixtureStage(name: "screenshot transcript")
             }
-            _ = try await workspace.submit(request, explain: true)
+            guard try await workspace.submit(request, explain: true)["accepted"].bool else {
+                throw FixtureStage(name: "screenshot replay receipt")
+            }
             await workspace.closeOpening()
             return ["original": originalImage.base64EncodedString(), "id": ids[0]]
         }

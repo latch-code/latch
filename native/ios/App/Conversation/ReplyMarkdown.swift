@@ -64,10 +64,18 @@ struct ReplyMarkdown: View {
     @Environment(\.replyFileScope) private var scope
     @Environment(\.phoneModel) private var phone
     let session: String
-    let text: String
+    let initialText: String
     let streaming: Bool
+    let liveMessageId: String?
     let open: (String, String?) -> Void
     @State private var resolved: (lookup: Lookup, names: Set<Data>)?
+
+    /** Only the active reply observes body-only deltas. Historical rows read their own committed text. */
+    private var displayedText: String {
+        guard let liveMessageId, let stream = phone.model?.liveStream,
+              stream.sessionId == session, stream.messageId == liveMessageId, !stream.text.isEmpty else { return initialText }
+        return stream.text
+    }
 
     private struct Lookup: Equatable {
         let context: SessionFilesContext
@@ -93,8 +101,10 @@ struct ReplyMarkdown: View {
     }
 
     var body: some View {
+        let text = displayedText
         #if LATCH_SCREENS
         let _ = RenderProbe.note(streaming ? "reply.live" : "reply.settled")
+        let _ = StreamBench.observeReply(session: session, message: liveMessageId, bytes: text.utf8.count)
         #endif
         let key = Self.lookup(scope, session: session, text: text, streaming: streaming)
         let known = resolved?.lookup == key ? resolved?.names ?? [] : (Self.syncKnown(for: key, session: session) ?? [])

@@ -375,7 +375,12 @@ public struct NativeNetworkSignature: Sendable, Equatable {
     let interfaces: [String]
     let gateways: [String]
     public init(usable: Bool, interfaces: [String], gateways: [String]) {
-        self.usable = usable; self.interfaces = Array(interfaces.prefix(8)); self.gateways = Array(gateways.prefix(8))
+        // Preserve each preferred route. Enumerating the same secondary choices in a different order is not a handoff.
+        func routes(_ values: [String]) -> [String] {
+            guard let first = values.first else { return [] }
+            return [first] + values.dropFirst().prefix(7).sorted()
+        }
+        self.usable = usable; self.interfaces = routes(interfaces); self.gateways = routes(gateways)
     }
     public init(_ path: NWPath) {
         let used = path.availableInterfaces.filter { path.usesInterfaceType($0.type) }.prefix(8).map { "\($0.type)/\($0.name)" }
@@ -397,6 +402,36 @@ public struct NativeNetworkChangeFilter: Sendable {
         defer { last = signature }
         guard let last else { return .baseline }
         return last == signature ? .unchanged : .changed
+    }
+}
+
+/** A path monitor is a hint. Avoid repeated automatic dials while offline but probe if its recovery callback is lost. */
+@MainActor public final class PhoneRouteWait {
+    private let wait: @Sendable (Duration) async throws -> Void
+    private var pending: Task<Void, Error>?
+
+    public init() { wait = { try await Task.sleep(for: $0) } }
+    package init(wait: @escaping @Sendable (Duration) async throws -> Void) { self.wait = wait }
+
+    /** The ordinary backoff or an announced Host delay has already elapsed. */
+    public func beforeDial(offline: Bool, manual: Bool) async throws {
+        try Task.checkCancellation()
+        guard offline, !manual else { return }
+        let wait = wait
+        let timer = Task { try await wait(.seconds(30)) }
+        pending?.cancel()
+        pending = timer
+        _ = await withTaskCancellationHandler { await timer.result } onCancel: { timer.cancel() }
+        guard pending == timer else { throw CancellationError() }
+        pending = nil
+        try Task.checkCancellation()
+    }
+
+    /** Resume this round after refreshing discovery and cooldowns instead of also starting a second round. */
+    @discardableResult public func routeAvailable() -> Bool {
+        guard let pending, !pending.isCancelled else { return false }
+        pending.cancel()
+        return true
     }
 }
 

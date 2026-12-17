@@ -42,6 +42,30 @@ import UIKit
         }
     }
 
+    /** Enter a real multi-page conversation with a valid history anchor or one far below a now-folded last turn. */
+    static func reopen(_ model: PhoneModel, history: Bool, updates: Bool) {
+        model.tab = .code
+        model.sessionId = session
+        var detail = initialDetail().object
+        var messages = detail["messages"]!.array
+        let index = history ? 36 : messages.count - 1
+        var prompt = messages[index].object
+        prompt["text"] = .string(history ? "上次阅读位置" : "检查最新进度")
+        messages[index] = .object(prompt)
+        detail["messages"] = .array(messages)
+        detail["liveText"] = .string("最新回复已经显示。")
+        model.stagePublishedDetail(.object(detail), session: session)
+        guard let turn = model.transcriptTurns.turns.first(where: { $0.user?["id"].string == prompt["id"]?.string }) else {
+            preconditionFailure("Reopen fixture has no target turn")
+        }
+        if updates {
+            let runner = Runner(model: model, detail: .object(detail))
+            Task { await runner.revealWhileReceiving(turn.id) }
+        } else {
+            ConversationScrollMemory.shared.save(session: session, anchor: .init(turnId: turn.id, screenY: history ? 48 : -2400))
+        }
+    }
+
     private static func earlierRead() -> PhoneModel.EarlierRead {
         return { before, following in
             try await Task.sleep(for: .milliseconds(120))
@@ -209,6 +233,28 @@ import UIKit
             self.detail = detail
         }
 
+        // Navigate from the live tail, then commit its reply and open one more turn on another device.
+        func revealWhileReceiving(_ id: String) async {
+            for _ in 0..<100 {
+                try? await Task.sleep(for: .milliseconds(50))
+                guard let sv = findConversationScrollView(), let reader = findStabilizer(in: sv),
+                      reader.turnIndexOf?(id) != nil, !visibleTextViews(in: sv).isEmpty else { continue }
+                reader.revealTurn(id)
+                try? await Task.sleep(for: .milliseconds(650))
+                var next = detail.object
+                next["messages"] = .array(detail["messages"].array + [
+                    .object(["id": detail["liveMessageId"], "role": .string("assistant"), "text": detail["liveText"]]),
+                    .object(["id": .string("desktop-prompt"), "role": .string("user"), "text": .string("继续检查")]),
+                ])
+                next["messageWindow"] = .object(["start": .number(Double(windowStart)), "total": .number(Double(windowTotal + 2))])
+                next["liveMessageId"] = .string("next-reply")
+                next["liveText"] = .string("新一轮回复")
+                next["sync"] = .object(["instanceId": .string("screens"), "revision": .number(101)])
+                model.stagePublishedDetail(.object(next), session: session)
+                return
+            }
+        }
+
         func startStreaming() {
             stopStreaming()
             let bytes = Array(streamPayload.utf8)
@@ -291,6 +337,7 @@ import UIKit
             }
 
             var results: [String: Any] = [
+                "initialText": !visibleTextViews(in: sv).isEmpty,
                 "initialContentHeight": Double(sv.contentSize.height.rounded()),
                 "viewportHeight": Double(sv.bounds.height.rounded()),
             ]
@@ -320,7 +367,205 @@ import UIKit
             results["jump_to_latest_while_streaming"] = await measureJumpToLatestWhileStreaming(sv)
             stopStreaming()
 
+            results["stale_tail_offset"] = await measureStaleTailOffset(sv)
+            results["late_tail"] = measureLateTail(in: sv)
+            results["reentry"] = measureReentry(in: sv)
+
             return results
+        }
+
+        // Reopen after a long turn folded, or while lazy layout still overestimates the last turn.
+        // Use real UIKit coordinates without requiring a pan gesture to wake the reader.
+        private func measureReentry(in transcript: UIScrollView) -> [String: Any] {
+            let scroll = UIScrollView(frame: CGRect(x: 0, y: 0, width: 320, height: 320))
+            scroll.contentInsetAdjustmentBehavior = .never
+            scroll.contentSize = CGSize(width: 320, height: 1500)
+            let content = UIView(frame: CGRect(origin: .zero, size: scroll.contentSize))
+            scroll.addSubview(content)
+            transcript.window?.addSubview(scroll)
+            defer { scroll.removeFromSuperview() }
+            // The list grows before the old row is remounted. The next pan update can precede
+            // the run loop's beforeWaiting callback, especially when layout missed a frame.
+            func movingPrepend() -> [CGFloat] {
+                let reader = ConversationScrollStabilizer()
+                let marker = TurnAnchorMarker.MarkerView(frame: CGRect(x: 0, y: 480, width: 320, height: 200))
+                marker.turnId = "visible"
+                marker.stabilizer = reader
+                reader.attach(scrollView: scroll, contentView: content)
+                defer {
+                    reader.teardown()
+                    marker.removeFromSuperview()
+                    content.frame.size.height = 1500
+                    scroll.contentSize = content.bounds.size
+                }
+                content.addSubview(marker)
+                scroll.contentOffset.y = 400
+                reader.setAway(true)
+                reader.setInteracting(true)
+                reader.markPrependPending()
+                marker.removeFromSuperview()
+                content.frame.size.height += 600
+                scroll.contentSize = content.bounds.size
+                reader.contentDidLayout()
+                scroll.contentOffset.y -= 16
+                let first = scroll.contentOffset.y
+                marker.frame.origin.y += 608
+                content.addSubview(marker)
+                scroll.contentSize.height += 8
+                reader.reconcileBeforeRender(isPreCommit: true)
+                return [first, marker.frame.minY - scroll.contentOffset.y]
+            }
+            func probe(_ savedY: CGFloat?, end: CGFloat, hidden: Bool = false) -> (visible: Bool, gap: Double, y: Double) {
+                let reader = ConversationScrollStabilizer()
+                reader.tailTurnId = "last"
+                let marker = TurnAnchorMarker.MarkerView(frame: CGRect(x: 0, y: end - 300, width: 320, height: 300))
+                marker.turnId = "last"
+                marker.stabilizer = reader
+                let recycled = TurnAnchorMarker.MarkerView(frame: CGRect(x: 0, y: 1160, width: 320, height: 320))
+                recycled.turnId = "old"
+                recycled.stabilizer = reader
+                recycled.isHidden = true
+                defer { reader.teardown(); marker.removeFromSuperview(); recycled.removeFromSuperview() }
+                let saved = savedY.map { ConversationScrollMemory.Saved(turnId: "last", screenY: $0) }
+                reader.configure(restore: saved)
+                reader.attach(scrollView: scroll, contentView: content)
+                if hidden { content.addSubview(recycled) }
+                content.addSubview(marker)
+                for _ in 0..<8 { reader.reconcileBeforeRender(isPreCommit: true) }
+                let rect = marker.convert(marker.bounds, to: scroll)
+                return (rect.insetBy(dx: 0, dy: 24).intersects(scroll.bounds),
+                        Double(scroll.bounds.maxY - rect.maxY - 1), Double(rect.minY - scroll.bounds.minY))
+            }
+            // First accept the long cached row, then fold it after the saved position has already been consumed.
+            // A recycled (hidden) history anchor can also move without any visible row moving.
+            func afterRevalidation(recycle: Bool) -> CGFloat {
+                let reader = ConversationScrollStabilizer()
+                reader.tailTurnId = "current"
+                let marker = TurnAnchorMarker.MarkerView(frame: CGRect(x: 0, y: 480, width: 320, height: 980))
+                marker.turnId = "current"
+                marker.stabilizer = reader
+                reader.configure(restore: .init(turnId: "current", screenY: recycle ? 40 : -620))
+                reader.attach(scrollView: scroll, contentView: content)
+                content.addSubview(marker)
+                defer { reader.teardown(); marker.removeFromSuperview() }
+                func settle() { for _ in 0..<6 { reader.reconcileBeforeRender(isPreCommit: true) } }
+                settle()
+                let start = scroll.bounds.minY
+                if recycle {
+                    marker.isHidden = true
+                    marker.frame.origin.y += 200
+                } else {
+                    marker.frame.size.height = 300
+                }
+                settle()
+                if recycle { return abs(scroll.bounds.minY - start) }
+                return max(0, scroll.bounds.maxY - marker.frame.maxY - 1)
+            }
+            func lateHistory() -> (requests: Int, y: CGFloat) {
+                let reader = ConversationScrollStabilizer()
+                let marker = TurnAnchorMarker.MarkerView(frame: CGRect(x: 0, y: 460, width: 320, height: 280))
+                marker.turnId = "history"
+                marker.stabilizer = reader
+                var requests = 0
+                reader.tailTurnId = "last"
+                reader.turnIndexOf = { $0 == "history" ? 1 : 2 }
+                reader.onRequestHistory = { _ in requests += 1 }
+                scroll.contentInset.top = 100
+                defer { reader.teardown(); marker.removeFromSuperview(); scroll.contentInset.top = 0 }
+                reader.configure(restore: .init(turnId: "history", screenY: 48))
+                reader.attach(scrollView: scroll, contentView: content)
+                for _ in 0..<8 { reader.reconcileBeforeRender(isPreCommit: true) }
+                content.addSubview(marker)
+                for _ in 0..<3 { reader.reconcileBeforeRender(isPreCommit: true) }
+                return (requests, marker.frame.minY - scroll.bounds.minY - scroll.adjustedContentInset.top)
+            }
+            func reveal() -> [String: Bool] {
+                let reader = ConversationScrollStabilizer()
+                reader.tailTurnId = "tail"
+                reader.turnIndexOf = { ["old", "selected", "tail"].firstIndex(of: $0) }
+                reader.attach(scrollView: scroll, contentView: content)
+                func mount(_ id: String, _ y: CGFloat, _ height: CGFloat) -> UIView {
+                    let marker = TurnAnchorMarker.MarkerView(frame: CGRect(x: 0, y: y, width: 320, height: height))
+                    marker.turnId = id
+                    marker.stabilizer = reader
+                    content.addSubview(marker)
+                    return marker
+                }
+                func settle() { for _ in 0..<8 { reader.reconcileBeforeRender(isPreCommit: true) } }
+                reader.revealTurn("old")
+                settle()
+                reader.revealTurn("selected")
+                let old = mount("old", 60, 160)
+                let selected = mount("selected", 320, 220)
+                settle()
+                let selectedVisible = abs(scroll.bounds.minY - selected.frame.minY) <= 0.5
+                let tail = mount("tail", 630, 150)
+                defer { reader.teardown(); old.removeFromSuperview(); selected.removeFromSuperview(); tail.removeFromSuperview() }
+                reader.revealTurn("tail")
+                settle()
+                tail.frame.size.height += 270
+                settle()
+                let follows = !reader.isAway && abs(scroll.bounds.maxY - tail.frame.maxY - 1) <= 0.5
+                reader.revealTurn("tail")
+                settle()
+                let showsStart = reader.isAway && abs(scroll.bounds.minY - tail.frame.minY) <= 0.5
+                reader.revealTurn("old")
+                reader.setInteracting(true)
+                scroll.contentOffset.y = 410
+                reader.setInteracting(false)
+                settle()
+                return ["lastSelection": selectedVisible, "shortTail": follows, "longTail": showsStart,
+                        "gesture": abs(scroll.bounds.minY - 410) <= 0.5]
+            }
+            let moving = movingPrepend()
+            let late = lateHistory()
+            let folded = probe(-980, end: 780)
+            let stable = probe(35, end: 780)
+            let partial = probe(nil, end: 1260)
+            let recycled = probe(nil, end: 780, hidden: true)
+            return ["historyRequests": late.requests, "historyY": late.y, "reveal": reveal(), "movingPrepend": moving,
+                    "cacheGapPt": afterRevalidation(recycle: false), "recycledDriftPt": afterRevalidation(recycle: true),
+                    "foldedVisible": folded.visible, "restoredY": stable.y,
+                    "partialGapPt": partial.gap, "recycledVisible": recycled.visible]
+        }
+
+        // Keep the lazy height estimate fixed while the last row mounts. SwiftUI can otherwise
+        // fix its own estimate during the probe, masking an offset stranded below the transcript.
+        private func measureLateTail(in transcript: UIScrollView) -> [String: Any] {
+            let scroll = UIScrollView(frame: CGRect(x: 0, y: 0, width: 320, height: 320))
+            scroll.contentInsetAdjustmentBehavior = .never
+            scroll.contentSize = CGSize(width: 320, height: 1500)
+            let content = UIView(frame: CGRect(origin: .zero, size: scroll.contentSize))
+            scroll.addSubview(content)
+            transcript.window?.addSubview(scroll)
+            let reader = ConversationScrollStabilizer()
+            defer { reader.teardown(); scroll.removeFromSuperview() }
+            var requests = 0
+            reader.onRequestTail = { _ in requests += 1 }
+            reader.tailTurnId = "late"
+            reader.attach(scrollView: scroll, contentView: content)
+            func settle() {
+                for _ in 0..<8 { reader.reconcileBeforeRender(isPreCommit: true) }
+            }
+            func mount(_ id: String, end: CGFloat) -> Bool {
+                let marker = TurnAnchorMarker.MarkerView(frame: CGRect(x: 0, y: end - 300, width: 320, height: 300))
+                marker.turnId = id
+                marker.stabilizer = reader
+                content.addSubview(marker)
+                defer { marker.removeFromSuperview() }
+                settle()
+                return abs(scroll.bounds.maxY - (end + 1)) <= 0.5
+            }
+            settle()
+            let recovered = mount("late", end: 780)
+            reader.tailTurnId = "padding"
+            reader.jumpToBottom(animated: false)
+            let paddingRecovered = mount("padding", end: scroll.bounds.minY + 12)
+            reader.setAway(true)
+            scroll.contentOffset.y = 280
+            settle()
+            return ["requests": requests, "recovered": recovered, "paddingRecovered": paddingRecovered,
+                    "historyKept": reader.isAway && abs(scroll.contentOffset.y - 280) <= 0.5]
         }
 
         private func waitFrames(_ count: Int, onTick: @escaping (CFTimeInterval) -> Void = { _ in }) async {
@@ -400,6 +645,7 @@ import UIKit
             var prevY = anchorStartY
             var maxJump: CGFloat = 0
             var maxDrift: CGFloat = 0
+            var missingFrames = 0
             var frameTimes: [Double] = []
             var prevTS: CFTimeInterval?
 
@@ -411,12 +657,12 @@ import UIKit
                     if let p = prevY { maxJump = max(maxJump, abs(cur - p)) }
                     if let s = anchorStartY { maxDrift = max(maxDrift, abs(cur - s)) }
                     prevY = cur
-                }
+                } else { missingFrames += 1 }
             }
             RenderProbe.finish(seconds: 1.8, ticks: 20, settledTurns: 12, replyBytes: streamOffset)
 
             return summarizeFrames(frameTimes, extra: [
-                "anchorTracked": anchorKey != nil,
+                "anchorTracked": anchorKey != nil, "missingFrames": missingFrames,
                 "maxAnchorJumpPt": round1(maxJump),
                 "maxAnchorDriftPt": round1(maxDrift),
             ])
@@ -710,6 +956,106 @@ import UIKit
                 "returnedToFollow": stabilizer?.isAway == false,
                 "finalGapPt": round1(finalGap),
             ])
+        }
+
+        private func measureStaleTailOffset(_ sv: UIScrollView) async -> [String: Any] {
+            guard let stabilizer = findStabilizer(in: sv) else { return ["error": "no_stabilizer"] }
+            await waitFrames(10)
+            func bottom() -> CGFloat {
+                max(-sv.adjustedContentInset.top, sv.contentSize.height - sv.bounds.height + sv.adjustedContentInset.bottom)
+            }
+            func position() -> [String: Any] {
+                var mounted = 0, visible = 0, highestIndex = -1
+                let turns = model.transcriptTurns.turns
+                func collect(in view: UIView) {
+                    if let marker = view as? TurnAnchorMarker.MarkerView,
+                       let index = turns.firstIndex(where: { $0.id == marker.turnId }) {
+                        highestIndex = max(highestIndex, index)
+                        mounted += 1
+                        if marker.convert(marker.bounds, to: sv).intersects(sv.bounds) { visible += 1 }
+                    }
+                    for child in view.subviews { collect(in: child) }
+                }
+                collect(in: sv)
+                return [
+                    "inWindow": sv.window != nil, "activeReader": findStabilizer(in: sv) === stabilizer,
+                    "total": turns.count, "mounted": mounted, "visible": visible, "highestIndex": highestIndex,
+                    "textViews": visibleTextViews(in: sv).count, "following": !stabilizer.isAway,
+                    "heightPt": round1(sv.contentSize.height), "viewportPt": round1(sv.bounds.height),
+                    "offsetPt": round1(sv.contentOffset.y), "gapPt": round1(bottom() - sv.contentOffset.y),
+                ]
+            }
+            let beforeQueue = position()
+            let fullHeight = sv.bounds.height
+            var parked = detail.object
+            parked["queue"] = .array([.object([
+                "id": .string("queue-one"), "state": .string("parked"),
+                "text": .string("复查附件和排队内容"), "attachmentCount": .number(1),
+            ])])
+            model.stagePublishedDetail(.object(parked), session: ScrollBench.session)
+            try? await Task.sleep(for: .milliseconds(500))
+            let collapsedHeight = sv.bounds.height
+            ScreensStage.toggleQueue?()
+            try? await Task.sleep(for: .milliseconds(500))
+            let reducedHeight = sv.bounds.height
+            let withQueue = position()
+
+            // A late layout can restore the previous offset after the keyboard or a long live reply retracts.
+            // No further contentSize event is guaranteed before the frame is displayed.
+            sv.contentOffset.y = bottom() + sv.bounds.height + 40
+            stabilizer.reconcileBeforeRender(isPreCommit: true)
+            let overshoot = max(0, sv.contentOffset.y - bottom())
+            await waitFrames(8)
+            let visible = !visibleTextViews(in: sv).isEmpty
+            let followGap = bottom() - sv.contentOffset.y
+            let following = !stabilizer.isAway
+            func tailFrame(in view: UIView) -> CGRect? {
+                if let marker = view as? TurnAnchorMarker.MarkerView, marker.turnId == model.transcriptTurns.turns.last?.id {
+                    return marker.convert(marker.bounds, to: sv)
+                }
+                for child in view.subviews {
+                    if let frame = tailFrame(in: child) { return frame }
+                }
+                return nil
+            }
+            let tail = tailFrame(in: sv)
+            let spaceAfterTail = tail.map { sv.contentSize.height - $0.maxY }
+            let afterCorrection = position()
+            if let nonce = ScrollBench.nonce {
+                let proof = FileManager.default.temporaryDirectory.appendingPathComponent("scroll-bench-\(nonce).json")
+                try? Data().write(to: proof.appendingPathExtension("focused"))
+                for _ in 0..<100 {
+                    if FileManager.default.fileExists(atPath: proof.appendingPathExtension("continue").path) { break }
+                    try? await Task.sleep(for: .milliseconds(50))
+                }
+            }
+
+            // Dismissing the queue while reading history must not move the reader to the live tail.
+            stabilizer.setAway(true)
+            sv.contentOffset.y = bottom() - sv.bounds.height * 2
+            await waitFrames(8)
+            let readingHistory = position()
+            ScreensStage.toggleQueue?()
+            try? await Task.sleep(for: .milliseconds(500))
+            let afterCollapse = position()
+            model.stagePublishedDetail(detail, session: ScrollBench.session)
+            try? await Task.sleep(for: .milliseconds(500))
+            let keptHistory = stabilizer.isAway && bottom() - sv.contentOffset.y > 24
+            let afterQueue = position()
+            stabilizer.jumpToBottom(animated: false)
+            return [
+                "positions": ["beforeQueue": beforeQueue, "withQueue": withQueue, "afterCorrection": afterCorrection,
+                              "readingHistory": readingHistory, "afterCollapse": afterCollapse, "afterQueue": afterQueue],
+                "overshootPt": round1(overshoot),
+                "followGapPt": round1(followGap),
+                "following": following,
+                "tailMounted": tail != nil,
+                "spaceAfterTailPt": round1(spaceAfterTail ?? 0),
+                "visibleText": visible,
+                "queueResizedViewport": min(fullHeight, sv.bounds.height) - reducedHeight > 40,
+                "queueExpanded": collapsedHeight - reducedHeight > 40,
+                "keptHistory": keptHistory,
+            ]
         }
 
         private func summarizeFrames(_ times: [Double], extra: [String: Any]) -> [String: Any] {
