@@ -94,6 +94,7 @@ public struct NativeWorkspaceEvents: Sendable {
 struct QualifiedNativePath: Sendable {
     let connection: NativeHTTPConnection
     let snapshot: NativeJSON
+    let snapshotEtag: String?
     let snapshotRead: UInt64
     let window: PreparedWindowRestore
     let ticket: UUID
@@ -241,6 +242,8 @@ public actor NativeWorkspace {
     private typealias PrefetchedReaderDetail = (detail: NativeJSON, etag: String?, from304: Bool, storedBound: Int?)
     private var inflightPrefetches: [String: (id: UUID, epoch: UUID, scope: String, lease: BodyLease, task: Task<PrefetchedReaderDetail, Error>)] = [:]
     private static let memoryBodyLimit = 12
+    /** Strong ETag for the currently adopted snapshot, bound to instance and window state for conditional `304` reads. */
+    private var snapshotEtag: (etag: String, instance: String, windowOpen: Bool)?
 
     private var currentDataScope: String { metadata["device"]["dataScope"].string ?? "" }
 
@@ -325,7 +328,8 @@ public actor NativeWorkspace {
                 response = try await snapshot
             }
             guard attempt == id, !Task.isCancelled else { throw NativeFailure.unavailable }
-            var path = QualifiedNativePath(connection: next, snapshot: try parseCheckpoint(response), snapshotRead: read, window: window, ticket: id, reopen: reopen)
+            let tag = response.headers["etag"].flatMap { LinkBytes.matches($0, "\"[a-f0-9]{32}\"") ? $0 : nil }
+            var path = QualifiedNativePath(connection: next, snapshot: try parseCheckpoint(response), snapshotEtag: tag, snapshotRead: read, window: window, ticket: id, reopen: reopen)
             path.kind = kind; path.candidateId = candidateId; path.upgrade = upgrade
             return path
         } catch { await next.close(); throw error }
@@ -362,11 +366,16 @@ public actor NativeWorkspace {
             // Checked again in the same actor turn as the swap: a read that began meanwhile keeps its relay.
             if path.upgrade { guard idle() else { throw NativeFailure.unavailable } }
             let write = try acceptSnapshot(path.snapshot, read: path.snapshotRead, installing: true)
+            if let tag = path.snapshotEtag, let inst = path.snapshot["instanceId"].string, inst == instance {
+                snapshotEtag = (tag, inst, lease?.valid == true)
+            } else {
+                snapshotEtag = nil
+            }
             let old = connection, transport = NativeTransportEpoch()
             installedTransport?.withdraw()
             installedTransport = transport
             connection = path.connection; reopen = path.reopen; epoch = transport.id; installedKind = path.kind; installedCandidateId = path.candidateId
-            bodyState?.authority.replaceConnection(); bodyState?.resetStream(); bodyState?.offers.removeAll()
+            bodyState?.authority.replaceConnection(); bodyState?.resetStream(keepParkedShadow: lease != nil); bodyState?.offers.removeAll()
             if let old { Task { await old.close() } }
             if lease == nil, prefetchChallenge(), metadata["device"]["scopes"].array.contains(.string("view")) {
                 Task { [verification, connection = path.connection] in await verification.prefetchChallenge(on: connection) }
@@ -390,7 +399,9 @@ public actor NativeWorkspace {
         guard let connection else { throw NativeFailure.unavailable }
         let current = epoch
         let lease = try await verification.verify(on: connection) { [keys] text in try await keys.signVerification(text) }
-        guard epoch == current else { throw NativeFailure.unavailable }; return lease
+        guard epoch == current else { throw NativeFailure.unavailable }
+        snapshotEtag = nil
+        return lease
     }
     public func lease() async -> BodyLease? { await verification.currentLease() }
     /** The kind of the installed path, as the dial round that installed it named it. */
@@ -567,13 +578,49 @@ public actor NativeWorkspace {
     public func listCheckpoint() async throws -> NativeListCheckpoint {
         let (connection, current) = try transport()
         let read = beginSnapshotRead()
-        let response = try await connection.request(.get, path: "/link/api/snapshot")
+        let windowBefore = (await verification.currentLease())?.valid == true
+        var headers: [String: String] = [:]
+        let sentEtag: String? = {
+            guard let cached = snapshotEtag, cached.instance == instance, cached.windowOpen == windowBefore, metadata != .null else { return nil }
+            return cached.etag
+        }()
+        if let sentEtag { headers["if-none-match"] = sentEtag }
+        let response = try await connection.request(.get, path: "/link/api/snapshot", headers: headers)
         guard epoch == current, revocation == nil else { throw NativeFailure.unavailable }
         try Task.checkCancellation()
+        if response.status == 304 {
+            let windowAfter = (await verification.currentLease())?.valid == true
+            if let sentEtag, let currentInstance = instance, windowAfter == windowBefore,
+               response.headers["etag"] == sentEtag,
+               response.headers["x-latch-instance"] == currentInstance,
+               let revText = response.headers["x-latch-revision"], let rev = UInt64(revText),
+               rev <= LinkBytes.maximumInteger, rev >= self.revision, metadata != .null {
+                var updated = metadata.object
+                updated["revision"] = .number(Double(rev))
+                if let ht = response.headers["x-latch-host-time"], !ht.isEmpty { updated["hostTime"] = .string(ht) }
+                let write = try acceptSnapshot(.object(updated), read: read)
+                return try await persistCurrentSnapshot(write, epoch: current)
+            }
+            snapshotEtag = nil
+            let full = try await connection.request(.get, path: "/link/api/snapshot")
+            guard epoch == current, revocation == nil else { throw NativeFailure.unavailable }
+            try Task.checkCancellation()
+            let value = try parseCheckpoint(full)
+            guard value["instanceId"].string == instance else { throw NativeFailure.invalidRecord }
+            let fullTag = full.headers["etag"].flatMap { LinkBytes.matches($0, "\"[a-f0-9]{32}\"") ? $0 : nil }
+            let fullWindow = (await verification.currentLease())?.valid == true
+            let write = try acceptSnapshot(value, read: read)
+            if let fullTag, let inst = instance { snapshotEtag = (fullTag, inst, fullWindow) }
+            return try await persistCurrentSnapshot(write, epoch: current)
+        }
         let value = try parseCheckpoint(response)
         // A Host instance changes only when a newly qualified transport is installed.
         guard value["instanceId"].string == instance else { throw NativeFailure.invalidRecord }
+        let nextTag = response.headers["etag"].flatMap { LinkBytes.matches($0, "\"[a-f0-9]{32}\"") ? $0 : nil }
+        let windowAfter = (await verification.currentLease())?.valid == true
         let write = try acceptSnapshot(value, read: read)
+        if let nextTag, let inst = instance { snapshotEtag = (nextTag, inst, windowAfter) }
+        else { snapshotEtag = nil }
         return try await persistCurrentSnapshot(write, epoch: current)
     }
     /** Conditional GET for reader-v1 detail: sends If-None-Match when a same-instance, same-scope ETag is in memory, handling 304 with zero JSON body. */
@@ -2096,6 +2143,22 @@ public actor NativeWorkspace {
     public func events(for reading: NativeBodyReading, incremental: Bool = false, messages: Bool = false, resume: NativeBodyResume = .saved) async throws -> NativeWorkspaceEvents {
         let state = try body(reading), current = epoch
         let previous = state.stream, opening = state.opening
+        let useIncrementalBeforeReset = incremental && !state.repaired && resume != .repair
+        let useCursor = resume == .saved || (resume == .ifApplied && state.bodyRevision != nil)
+        let resumableShadow: NativeTaskStreamProjection? = {
+            guard useIncrementalBeforeReset, messages, useCursor else { return nil }
+            if state.shadow.currentResumeStamp != nil { return state.shadow }
+            if let parked = state.parkedShadow, parked.currentResumeStamp != nil { return parked }
+            return nil
+        }()
+        let verifiedSeed: (etag: String, detail: NativeJSON, storedBound: Int?)? = {
+            guard useIncrementalBeforeReset, messages, let appliedRev = state.bodyRevision,
+                  let cached = memoryBodies[reading.sessionId],
+                  cached.instance == state.instanceId, cached.dataScope == currentDataScope,
+                  let tag = cached.etag, LinkBytes.matches(tag, "\"[a-f0-9]{32}\""),
+                  cached.detail["sync"]["revision"].integer == appliedRev else { return nil }
+            return (tag, cached.detail, cached.storedBound)
+        }()
         state.resetStream()
         let intent = state.streamAttempt
         if let opening, let opened = try? await opening.value { await opened.cancel() }
@@ -2111,13 +2174,30 @@ public actor NativeWorkspace {
         let useIncremental = incremental && !state.repaired
         // An idle Host can answer an up-to-date cursor with only "resumed". A screen with only a cached
         // preview still needs the initial refresh, even if a previous reader persisted that exact cursor.
-        let useCursor = resume == .saved || (resume == .ifApplied && state.bodyRevision != nil)
+        let resumeStamp = useIncremental && messages ? resumableShadow?.currentResumeStamp : nil
+        let seedEtag = useIncremental && messages ? verifiedSeed?.etag : nil
         let operation = Task { try await self.openEvents(sessionId: reading.sessionId, expectedLease: state.lease,
-            incremental: useIncremental, messages: useIncremental && messages, reading: reading.id, useCursor: useCursor) }
+            incremental: useIncremental, messages: useIncremental && messages, reading: reading.id, useCursor: useCursor,
+            resumeSubscription: resumeStamp, baseEtag: seedEtag) }
         state.opening = operation
         defer { if state.streamAttempt == intent { state.opening = nil } }
         let stream = try await withTaskCancellationHandler { try await operation.value } onCancel: { operation.cancel() }
         guard bodyState === state, state.streamAttempt == intent, epoch == current, state.lease.valid else { await stream.cancel(); try bodyUnavailable(reading) }
+        if useIncremental && messages {
+            let hdrs = stream.stream.responseHeaders
+            if let confirmedSub = hdrs["x-latch-base-subscription"], let confirmedSeqText = hdrs["x-latch-base-seq"],
+               let confirmedSeq = UInt64(confirmedSeqText) {
+                if let confirmedEtag = hdrs["x-latch-base-etag"] {
+                    if let verifiedSeed, confirmedEtag == verifiedSeed.etag {
+                        _ = state.shadow.seed(detail: verifiedSeed.detail, storedBound: verifiedSeed.storedBound,
+                            subscriptionId: confirmedSub, stateSeq: confirmedSeq)
+                    }
+                } else if let resumableShadow, let stamp = resumableShadow.currentResumeStamp,
+                          stamp.id == confirmedSub, stamp.seq == confirmedSeq {
+                    state.shadow = resumableShadow
+                }
+            }
+        }
         state.origin = stream.stream.origin; state.authority.bindStream(stream.stream.origin); state.stream = stream
         return stream
     }
@@ -2362,20 +2442,23 @@ public actor NativeWorkspace {
         try await openEvents(sessionId: sessionId, expectedLease: expectedLease)
     }
     private func openEvents(sessionId: String?, expectedLease: BodyLease?, incremental: Bool = false, messages: Bool = false,
-        reading: UUID? = nil, useCursor: Bool = true) async throws -> NativeWorkspaceEvents {
+        reading: UUID? = nil, useCursor: Bool = true, resumeSubscription: (id: String, seq: UInt64)? = nil, baseEtag: String? = nil) async throws -> NativeWorkspaceEvents {
         let (connection, current) = try transport()
         if useCursor { try await loadCursors() }
         let selected = sessionId ?? ""
         let cursor = useCursor ? cursors.first { $0.selection == selected && $0.cursor.epoch == instance } : nil
         guard let lease = await verification.currentLease() else { throw NativeFailure.expired }
         if let expectedLease, !lease.sameWindow(as: expectedLease) { throw NativeFailure.expired }
-        let stream = try await connection.events(sessionId: sessionId, lease: lease, cursor: cursor?.cursor, incremental: incremental, messages: messages)
+        let stream = try await connection.events(sessionId: sessionId, lease: lease, cursor: cursor?.cursor,
+            incremental: incremental, messages: messages,
+            resumeSubscription: cursor != nil ? resumeSubscription : nil, baseEtag: baseEtag)
         guard epoch == current else { await stream.cancel(); throw NativeFailure.unavailable }
         return NativeWorkspaceEvents(events: stream.events, stream: stream, epoch: current, selection: selected, lease: lease, bodyReading: reading)
     }
     /** Closes only the matching body authorization; the authenticated transport and encrypted pending writes remain. */
     public func invalidateContentWindow(_ lease: BodyLease) async {
         guard await verification.invalidate(lease) else { return }
+        snapshotEtag = nil
         for (_, item) in inflightPrefetches { item.task.cancel() }
         inflightPrefetches.removeAll()
         memoryBodies.removeAll(); memoryBodyOrder.removeAll(); lastBodyDiskWrite.removeAll()
@@ -2622,6 +2705,7 @@ public actor NativeWorkspace {
         if instance == id, next < revision { throw NativeFailure.invalidRecord }
         let changedAccess = metadata != .null && ["status", "scopes", "dataScope"].contains { metadata["device"][$0] != value["device"][$0] }
         if instance != id || changedAccess {
+            snapshotEtag = nil
             accessEpoch = UUID()
             for (_, item) in inflightPrefetches { item.task.cancel() }
             inflightPrefetches.removeAll()

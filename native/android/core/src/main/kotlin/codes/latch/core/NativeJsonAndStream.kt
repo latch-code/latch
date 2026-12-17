@@ -339,6 +339,22 @@ private object TaskStreamCheck {
     }
     return if (bytes == offset) current.substring(0, charIdx) else null
   }
+  /** Upper bound on JSON-encoded byte growth for appending `text` to an existing JSON string. */
+  fun jsonStringGrowth(text: String): Int {
+    var bytes = 0
+    for (i in 0 until text.length) {
+      val c = text[i].code
+      bytes += when {
+        c == 0x22 || c == 0x5C || c == 0x08 || c == 0x0C || c == 0x0A || c == 0x0D || c == 0x09 -> 2
+        c < 0x20 -> 6
+        c < 0x80 -> 1
+        c < 0x800 -> 2
+        c in 0xD800..0xDFFF -> 2
+        else -> 3
+      }
+    }
+    return bytes
+  }
 }
 
 /**
@@ -353,12 +369,55 @@ class NativeTaskStreamProjection(
     val stamp: TaskStreamCheck.Stamp,
     val textBytes: Int,
     val reasoningBytes: Int?,
+    val encodedBytes: Int,
   )
 
   private var baseline: Baseline? = null
 
   fun reset() {
     baseline = null
+  }
+
+  /** Current `delta-v2` subscription identity and sequence for Host-verified cross-connection continuity. */
+  fun currentResumeStamp(): Pair<String, Long>? {
+    val prev = baseline ?: return null
+    if (prev.stamp.protocol != "delta-v2" || prev.stamp.stateSeq <= 0L || prev.stamp.stateSeq >= LinkBytes.MAX_SAFE_INTEGER) {
+      return null
+    }
+    return prev.stamp.subscriptionId to prev.stamp.stateSeq
+  }
+
+  /**
+   * Installs a Host-verified `delta-v2` baseline from a live `reader-v1` detail after the Host echoed both the
+   * matching ETag and the newly minted subscription identity in the SSE 200 response headers.
+   */
+  fun seed(detail: JsonObject, subscriptionId: String, stateSeq: Long): Boolean {
+    if (!TaskStreamCheck.isValidDetail(detail, sessionId)) return false
+    val sync = detail["sync"] as? JsonObject ?: return false
+    if (sync["instanceId"]?.strOrNull() != instanceId) return false
+    val rev = sync["revision"]?.safeNonNegLong() ?: return false
+    val stamp = TaskStreamCheck.parseStamp(
+      JsonObject(
+        mapOf(
+          "protocol" to JsonPrimitive("delta-v2"),
+          "subscriptionId" to JsonPrimitive(subscriptionId),
+          "stateSeq" to JsonPrimitive(stateSeq),
+        ),
+      ),
+    ) ?: return false
+    val textBytes = NativeJson.scalarUtf8Length(detail["liveText"]?.strOrNull() ?: return false) ?: return false
+    val reasoningBytes = detail["liveReasoning"]?.strOrNull()?.let {
+      NativeJson.scalarUtf8Length(it) ?: return false
+    }
+    val encoded = try {
+      NativeJson.encode(detail).size
+    } catch (_: Exception) {
+      return false
+    }
+    if (encoded > NativeJson.MAXIMUM_BYTES) return false
+    val candidate = NativeTaskCandidate(detail, instanceId, sessionId, rev)
+    baseline = Baseline(candidate, stamp, textBytes, reasoningBytes, encoded)
+    return true
   }
 
   fun receive(type: String, rawData: ByteArray): NativeTaskStreamResult {
@@ -372,14 +431,14 @@ class NativeTaskStreamProjection(
     } ?: return NativeTaskStreamResult.Repair
 
     return when (type) {
-      "task-state" -> applyFullState(parsed)
+      "task-state" -> applyFullState(parsed, rawData.size)
       "task-delta" -> applyDelta(parsed)
-      "task-messages" -> applyMessages(parsed)
+      "task-messages" -> applyMessages(parsed, rawData.size)
       else -> NativeTaskStreamResult.Ignore
     }
   }
 
-  private fun applyFullState(value: JsonObject): NativeTaskStreamResult {
+  private fun applyFullState(value: JsonObject, rawBytes: Int): NativeTaskStreamResult {
     if (value["type"]?.strOrNull() != "task-state") return NativeTaskStreamResult.Repair
     val inst = value["instanceId"]?.strOrNull() ?: return NativeTaskStreamResult.Repair
     val sess = value["sessionId"]?.strOrNull() ?: return NativeTaskStreamResult.Repair
@@ -396,8 +455,15 @@ class NativeTaskStreamProjection(
     val detailMap = LinkedHashMap(rawDetail)
     detailMap["sync"] = JsonObject(syncMap)
     val nextDetail = JsonObject(detailMap)
-    if (try { NativeJson.encode(nextDetail) } catch (_: Exception) { null } == null) {
-      return NativeTaskStreamResult.Repair
+    // The envelope outweighs the injected `sync` object; only re-encode when near the 1 MiB limit or key cap.
+    val encodedBytes = if (rawBytes <= NativeJson.MAXIMUM_BYTES - 4096 && nextDetail.size <= NativeJson.MAXIMUM_KEYS) {
+      rawBytes
+    } else {
+      try {
+        NativeJson.encode(nextDetail).size
+      } catch (_: Exception) {
+        return NativeTaskStreamResult.Repair
+      }
     }
     val candidate = NativeTaskCandidate(nextDetail, inst, sess, rev)
 
@@ -420,7 +486,7 @@ class NativeTaskStreamProjection(
     val reasoningBytes = nextDetail["liveReasoning"]?.strOrNull()?.let {
       NativeJson.scalarUtf8Length(it) ?: return NativeTaskStreamResult.Repair
     }
-    baseline = Baseline(candidate, stamp, textBytes, reasoningBytes)
+    baseline = Baseline(candidate, stamp, textBytes, reasoningBytes, encodedBytes)
     return NativeTaskStreamResult.Candidate(candidate)
   }
 
@@ -488,18 +554,15 @@ class NativeTaskStreamProjection(
       return NativeTaskStreamResult.Repair
     }
 
+    // `prev.textBytes == textAppend.offset` already proves the offset equals the full validated UTF-8 length of `oldText`.
     val oldText = old["liveText"]?.strOrNull() ?: return NativeTaskStreamResult.Repair
-    val textPrefix = TaskStreamCheck.sliceAtUtf8Boundary(oldText, textAppend.offset)
-      ?: return NativeTaskStreamResult.Repair
-    val nextLiveText = textPrefix + textAppend.append
+    val nextLiveText = oldText + textAppend.append
 
     val nextLiveReasoning: String?
     if (reasoningAppend != null) {
       val oldReas = old["liveReasoning"]?.strOrNull() ?: return NativeTaskStreamResult.Repair
       if (prev.reasoningBytes != reasoningAppend.offset) return NativeTaskStreamResult.Repair
-      val reasPrefix = TaskStreamCheck.sliceAtUtf8Boundary(oldReas, reasoningAppend.offset)
-        ?: return NativeTaskStreamResult.Repair
-      nextLiveReasoning = reasPrefix + reasoningAppend.append
+      nextLiveReasoning = oldReas + reasoningAppend.append
     } else {
       if (old.containsKey("liveReasoning")) return NativeTaskStreamResult.Repair
       nextLiveReasoning = null
@@ -538,20 +601,40 @@ class NativeTaskStreamProjection(
     nextDetailMap["sync"] = JsonObject(nextSyncMap)
 
     val nextDetail = JsonObject(nextDetailMap)
-    if (try { NativeJson.encode(nextDetail) } catch (_: Exception) { null } == null) {
-      return NativeTaskStreamResult.Repair
+    val nextTextBytes = prev.textBytes + textAppend.utf8Bytes
+    val nextReasoningBytes = reasoningAppend?.let { (prev.reasoningBytes ?: 0) + it.utf8Bytes }
+    val estimatedBytes = prev.encodedBytes +
+      TaskStreamCheck.jsonStringGrowth(textAppend.append) +
+      (reasoningAppend?.let { TaskStreamCheck.jsonStringGrowth(it.append) } ?: 0) +
+      192
+    val nextEncodedBytes = if (
+      nextDetailMap.size <= NativeJson.MAXIMUM_KEYS &&
+      nextSummaryMap.size <= NativeJson.MAXIMUM_KEYS &&
+      nextSyncMap.size <= NativeJson.MAXIMUM_KEYS &&
+      nextTextBytes <= NativeJson.MAXIMUM_STRING_BYTES &&
+      (nextReasoningBytes ?: 0) <= NativeJson.MAXIMUM_STRING_BYTES &&
+      estimatedBytes <= NativeJson.MAXIMUM_BYTES - 4096
+    ) {
+      estimatedBytes
+    } else {
+      try {
+        NativeJson.encode(nextDetail).size
+      } catch (_: Exception) {
+        return NativeTaskStreamResult.Repair
+      }
     }
     val candidate = NativeTaskCandidate(nextDetail, instanceId, sessionId, rev)
     baseline = Baseline(
       candidate = candidate,
       stamp = stamp,
-      textBytes = prev.textBytes + textAppend.utf8Bytes,
-      reasoningBytes = reasoningAppend?.let { (prev.reasoningBytes ?: 0) + it.utf8Bytes },
+      textBytes = nextTextBytes,
+      reasoningBytes = nextReasoningBytes,
+      encodedBytes = nextEncodedBytes,
     )
     return NativeTaskStreamResult.Candidate(candidate)
   }
 
-  private fun applyMessages(value: JsonObject): NativeTaskStreamResult {
+  private fun applyMessages(value: JsonObject, rawBytes: Int): NativeTaskStreamResult {
     val expectedKeys = setOf(
       "type", "instanceId", "sessionId", "revision", "hostTime", "stream", "baseSeq", "set", "unset", "messages",
     )
@@ -659,8 +742,15 @@ class NativeTaskStreamProjection(
     if (!TaskStreamCheck.isValidDetail(nextDetail, sessionId) || nextDetail.size > NativeJson.MAXIMUM_KEYS) {
       return NativeTaskStreamResult.Repair
     }
-    if (try { NativeJson.encode(nextDetail) } catch (_: Exception) { null } == null) {
-      return NativeTaskStreamResult.Repair
+    val estimatedBytes = prev.encodedBytes + rawBytes + 192
+    val nextEncodedBytes = if (estimatedBytes <= NativeJson.MAXIMUM_BYTES - 4096) {
+      estimatedBytes
+    } else {
+      try {
+        NativeJson.encode(nextDetail).size
+      } catch (_: Exception) {
+        return NativeTaskStreamResult.Repair
+      }
     }
 
     val nextTextBytes = if (setFields.containsKey("liveText") || unsetKeys.contains("liveText")) {
@@ -684,7 +774,7 @@ class NativeTaskStreamProjection(
     }
 
     val candidate = NativeTaskCandidate(nextDetail, instanceId, sessionId, rev)
-    baseline = Baseline(candidate, stamp, nextTextBytes, nextReasoningBytes)
+    baseline = Baseline(candidate, stamp, nextTextBytes, nextReasoningBytes, nextEncodedBytes)
     return NativeTaskStreamResult.Candidate(candidate)
   }
 }

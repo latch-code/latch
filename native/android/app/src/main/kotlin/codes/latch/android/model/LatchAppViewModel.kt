@@ -48,6 +48,9 @@ import codes.latch.core.TranscriptTurnProjector
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -571,7 +574,6 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
   private var prefetchSessionsJob: Job? = null
   private var currentHostInstanceId: String = ""
   private var publicationGate: NativeTaskPublicationGate? = null
-  private var latestStreamCandidate: NativeTaskCandidate? = null
   private var streamCoalescerJob: Job? = null
   private var queueExpiryJob: Job? = null
 
@@ -1009,7 +1011,29 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
             }
           },
         )
-        withContext(Dispatchers.IO) { client.checkRevocation() }
+        val hasRetainedLease = retainedLease != null && retainedLease.isActive()
+        val initialSnap: JsonObject?
+        val resumedLease: codes.latch.core.VerificationLease?
+        if (hasRetainedLease) {
+          // Pipeline revocation + window resume on the fresh HTTP/2 connection, always enforcing revocation first.
+          val (revokedOk, resumed) = coroutineScope {
+            val revDeferred = async(Dispatchers.IO) { client.checkRevocation() }
+            val resumeDeferred = async(Dispatchers.IO) { runCatching { client.resumeVerificationWindow(retainedLease!!) }.getOrNull() }
+            revDeferred.await()
+            true to resumeDeferred.await()
+          }
+          initialSnap = null
+          resumedLease = if (revokedOk) resumed else null
+        } else {
+          // Pipeline revocation + initial snapshot on the fresh HTTP/2 connection, always enforcing revocation first.
+          initialSnap = coroutineScope {
+            val revDeferred = async(Dispatchers.IO) { client.checkRevocation() }
+            val snapDeferred = async(Dispatchers.IO) { runCatching { client.getSnapshot() }.getOrNull() }
+            revDeferred.await()
+            snapDeferred.await()
+          }
+          resumedLease = null
+        }
         bannerTimer.cancel()
         disconnectCurrentWorkspace(clearWindow = false)
         workspaceClient = client
@@ -1021,20 +1045,16 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
           )
         }
 
-        val snap = withContext(Dispatchers.IO) { client.getSnapshot() }
-        vaultStore.cacheSnapshotMetadata(device.hostId, snap)
-        applySnapshotJson(snap)
+        if (initialSnap != null) {
+          vaultStore.cacheSnapshotMetadata(device.hostId, initialSnap)
+          applySnapshotJson(initialSnap)
+        }
 
-        if (retainedLease != null && retainedLease.isActive()) {
-          try {
-            val resumed = withContext(Dispatchers.IO) { client.resumeVerificationWindow(retainedLease) }
-            _uiState.update { it.copy(contentWindowOpen = true, contentWindowExpiresAtMs = resumed.expiresAtMs) }
-            restorePendingOutbox(device.hostId, resumed)
-            refreshSnapshotAndSelectedSession(client)
-            startEventStream(client, _uiState.value.selectedSessionId)
-          } catch (_: Exception) {
-            openWindowAndSync(client, activity)
-          }
+        if (resumedLease != null) {
+          _uiState.update { it.copy(contentWindowOpen = true, contentWindowExpiresAtMs = resumedLease.expiresAtMs) }
+          restorePendingOutbox(device.hostId, resumedLease)
+          refreshSnapshotAndSelectedSession(client)
+          startEventStream(client, _uiState.value.selectedSessionId)
         } else {
           openWindowAndSync(client, activity)
         }
@@ -1179,15 +1199,19 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
     val sig = discovery.currentNetworkSignature()
     val mode = _uiState.value.connectionModes[device.hostId] ?: NativeConnectionMode.AUTO
     val book = AddressBookCodecSafe.parseOrNull(device)
-    val mdns = if (mode != NativeConnectionMode.RELAY_ONLY && sig.onLocalNetwork && book?.discoveryKey != null) {
-      runCatching { discovery.discoverMdnsEndpoint(book.discoveryKey, timeoutMs = 450L) }.getOrNull()
-        ?.let { listOf(it.host to it.port) }.orEmpty()
-    } else emptyList()
+    val mdnsDiscover: (suspend () -> List<Pair<String, Int>>)? =
+      if (mode != NativeConnectionMode.RELAY_ONLY && sig.onLocalNetwork && book?.discoveryKey != null) {
+        val discoveryKey = book.discoveryKey
+        suspend {
+          runCatching { discovery.discoverMdnsEndpoint(discoveryKey, timeoutMs = 450L) }.getOrNull()
+            ?.let { listOf(it.host to it.port) }.orEmpty()
+        }
+      } else null
 
     return pathDialer.race(
       device = device,
       identity = identity,
-      discoveredLan = mdns,
+      mdnsDiscover = mdnsDiscover,
       mode = mode,
       onLocalNetwork = sig.onLocalNetwork,
       gatewayHashHex = sig.gatewayHashHex,
@@ -1220,25 +1244,29 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
       memoryDetails.clear()
       _uiState.update { it.copy(contentWindowOpen = false, queuedPrompts = emptyList()) }
     }
-    try {
-      val refreshedBook = withContext(Dispatchers.IO) { client.refreshAddressBook() }
-      if (refreshedBook.generation > 0) {
-        vaultStore.upsertDevice(client.profile)
-      }
-    } catch (_: Exception) {
-    }
-    runCatching {
-      val tplObj = withContext(Dispatchers.IO) { client.listPromptTemplates() }
-      val tpls = (tplObj["prompts"] as? JsonArray)?.mapNotNull { el ->
-        val o = el as? JsonObject ?: return@mapNotNull null
-        val name = o["name"]?.str() ?: return@mapNotNull null
-        val desc = o["description"]?.str() ?: o["content"]?.str()?.take(48) ?: "提示词模板"
-        name to desc
-      }.orEmpty()
-      if (tpls.isNotEmpty()) _uiState.update { it.copy(promptTemplates = tpls) }
-    }
     refreshSnapshotAndSelectedSession(client)
     startEventStream(client, _uiState.value.selectedSessionId)
+    // Defer non-critical metadata refreshes off the cold-open critical path so conversation and SSE start immediately.
+    viewModelScope.launch(Dispatchers.IO) {
+      runCatching {
+        val refreshedBook = client.refreshAddressBook()
+        if (refreshedBook.generation > 0) {
+          vaultStore.upsertDevice(client.profile)
+        }
+      }
+      runCatching {
+        val tplObj = client.listPromptTemplates()
+        val tpls = (tplObj["prompts"] as? JsonArray)?.mapNotNull { el ->
+          val o = el as? JsonObject ?: return@mapNotNull null
+          val name = o["name"]?.str() ?: return@mapNotNull null
+          val desc = o["description"]?.str() ?: o["content"]?.str()?.take(48) ?: "提示词模板"
+          name to desc
+        }.orEmpty()
+        if (tpls.isNotEmpty()) {
+          withContext(Dispatchers.Main) { _uiState.update { it.copy(promptTemplates = tpls) } }
+        }
+      }
+    }
   }
 
   private fun restorePendingOutbox(hostId: String, lease: codes.latch.core.VerificationLease?) {
@@ -1294,21 +1322,24 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
     // Resume SSE ONLY when we have an applied cursor matching the current Host instanceId!
     val savedCursor = appliedCursors[cursorKey]?.takeIf { it.epoch == instanceId }
 
-    if (sessionId != null) {
+    val candidateChannel = if (sessionId != null) Channel<NativeTaskCandidate>(Channel.CONFLATED) else null
+    if (sessionId != null && candidateChannel != null) {
       val gate = publicationGate?.also { it.bind(instanceId, sessionId) }
         ?: NativeTaskPublicationGate(instanceId, sessionId).also { publicationGate = it }
       val ticket = gate.capture()
-      // 24 ms frame coalescer so bursty SSE deltas never flood Compose state!
+      // Event-driven 0 ms leading-edge + 24 ms trailing cooldown coalescer: zero idle wakeups and zero first-token delay.
       streamCoalescerJob = viewModelScope.launch {
-        while (isActive) {
-          delay(24L)
-          val cand = latestStreamCandidate
-          if (cand != null) {
-            latestStreamCandidate = null
-            val accepted = gate.acceptStream(cand, ticket)
-            if (accepted != null) {
-              applyTaskDetailOffThread(accepted)
-            }
+        var lastDispatchedAtMs = 0L
+        for (cand in candidateChannel) {
+          val elapsed = System.currentTimeMillis() - lastDispatchedAtMs
+          if (elapsed in 0 until 24L) {
+            delay(24L - elapsed)
+          }
+          val newest = candidateChannel.tryReceive().getOrNull() ?: cand
+          lastDispatchedAtMs = System.currentTimeMillis()
+          val accepted = gate.acceptStream(newest, ticket)
+          if (accepted != null) {
+            applyTaskDetailOffThread(accepted)
           }
         }
       }
@@ -1324,7 +1355,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
             recordCursor(cursorKey, ep, seq)
           },
           onTaskCandidate = { cand ->
-            latestStreamCandidate = cand
+            candidateChannel?.trySend(cand)
           },
           onRefreshOrInvalidate = { _, payload ->
             // Skip unnecessary full /tasks/:id GET if invalidation explicitly names a different session!
@@ -1690,7 +1721,21 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
         updateDraft(sessionId, "")
         clearComposerAttachments(sessionId)
         _uiState.update { it.copy(pendingWrite = null) }
-        loadSessionDetail(sessionId)
+        // Let the live SSE stream deliver the prompt turn and first tokens without redundant GET /tasks/:id contention.
+        if (sseJob?.isActive == true && _uiState.value.selectedSessionId == sessionId) {
+          val beforeRev = ((synchronized(memoryDetails) { memoryDetails[sessionId] }?.get("sync") as? JsonObject)
+            ?.get("revision") as? JsonPrimitive)?.longOrNull ?: 0L
+          viewModelScope.launch {
+            delay(1800L)
+            val afterRev = ((synchronized(memoryDetails) { memoryDetails[sessionId] }?.get("sync") as? JsonObject)
+              ?.get("revision") as? JsonPrimitive)?.longOrNull ?: 0L
+            if (_uiState.value.selectedSessionId == sessionId && afterRev <= beforeRev) {
+              loadSessionDetail(sessionId)
+            }
+          }
+        } else {
+          loadSessionDetail(sessionId)
+        }
       } catch (e: NativeException) {
         if (e.code == NativeFailureCode.RESULT_UNKNOWN) {
           _uiState.update {
@@ -3288,7 +3333,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
       )
     }
 
-    // Asynchronously resolve up to 32 inline code file candidates via backgroundGate (`ReplyFileCache`)
+    // Batch up to 24 inline code file candidates into one single POST /files/resolve instead of 24 serial requests.
     val client = workspaceClient
     if (client != null && !isRunning) {
       val candidates = projected.takeLast(4).flatMap { it.assistantFileCandidates }.distinct().take(24)
@@ -3297,11 +3342,15 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch(Dispatchers.IO) {
           backgroundGate.withPermit {
             val confirmed = HashSet<String>()
-            for (path in candidates) {
-              runCatching {
-                val res = client.resolveTaskFile(sid, path)
-                val ok = res["files"]?.jsonArray?.firstOrNull()?.jsonObject?.get("file") != null
-                if (ok) confirmed.add(path)
+            runCatching {
+              val res = client.resolveTaskFiles(sid, candidates)
+              val files = res["files"] as? JsonArray ?: JsonArray(emptyList())
+              for (el in files) {
+                val entry = el as? JsonObject ?: continue
+                val inputPath = entry["input"]?.str() ?: continue
+                if (entry["file"] != null && entry["file"] != JsonNull) {
+                  confirmed.add(inputPath)
+                }
               }
             }
             if (confirmed.isNotEmpty() && _uiState.value.selectedSessionId == sid) {

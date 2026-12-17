@@ -112,4 +112,33 @@ describe('bounded binary link records', () => {
     expect(log.currentSequence()).toBe(2)
     expect(() => new ResumeLog('invalid', 1, { maxBytes: 0, measure: () => 0 })).toThrow()
   })
+  it('coalesces superseded keyed entries without advancing the eviction floor', () => {
+    const log = new ResumeLog<string>('boot-a', 4, { maxBytes: 10, measure: value => value.length })
+    log.append('aaaa', { key: 's1', supersede: 's1' }) // seq 1, 4 B
+    log.append('b') // seq 2, 1 B (unkeyed sibling notice)
+    for (let i = 0; i < 20; i++) {
+      log.append(`s1:${String(i).padStart(2, '0')}`, { key: 's1', supersede: 's1' }) // replaces prior s1, 5 B each
+    }
+    expect(log.currentSequence()).toBe(22)
+    // Even after 20 keyed replacements exceeding capacity*5 and maxBytes*10, seq 0 still replays seq 2 + latest s1.
+    expect(log.resume('boot-a', 0, () => 'snapshot')).toEqual({
+      kind: 'events',
+      epoch: 'boot-a',
+      events: [
+        { sequence: 2, value: 'b' },
+        { sequence: 22, value: 's1:19' },
+      ],
+    })
+    // A non-keyed entry superseding 's1' reclaims s1's bytes while itself staying non-replaceable.
+    log.append('mark', { supersede: 's1' }) // seq 23
+    log.append('next', { key: 's1', supersede: 's1' }) // seq 24
+    expect(log.resume('boot-a', 2, () => 'snapshot')).toEqual({
+      kind: 'events',
+      epoch: 'boot-a',
+      events: [
+        { sequence: 23, value: 'mark' },
+        { sequence: 24, value: 'next' },
+      ],
+    })
+  })
 })

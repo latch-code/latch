@@ -501,8 +501,10 @@ function tailWindowParts(shown: TaskDetail, sync: { instanceId: string; revision
 function tailWindowEntity(
   shown: TaskDetail,
   sync: { instanceId: string; revision: number; hostTime?: string },
-): { body: string; etag: string } {
-  return appendSyncWithEtag(tailWindowParts(shown, sync), sync)
+): { body: string; etag: string; detail: TaskDetail } {
+  const parts = tailWindowParts(shown, sync)
+  const entity = appendSyncWithEtag(parts, sync)
+  return { body: entity.body, etag: entity.etag, detail: { ...parts, sync } as unknown as TaskDetail }
 }
 
 const FROZEN_MESSAGE_JSON = new WeakMap<object, string>()
@@ -720,7 +722,7 @@ export function transcriptResponseEntity(
   query: URLSearchParams,
   match: string | undefined,
   selected?: { index: number; count: number },
-): { body: string; etag?: string } {
+): { body: string; etag?: string; detail?: TaskDetail } {
   const row = query.get('row')
   const fields = query.get('fields') ?? 'text'
   const part = pageNumber(query.get('part') ?? '0')
@@ -743,13 +745,13 @@ export function transcriptResponseEntity(
     if (tail === null && count <= NATIVE_JSON.items && !taskTextExceeds(shown, NATIVE_JSON.body - SLACK_BYTES)) {
       const { sync: _ignoredSync, ...withoutSync } = shown
       const entity = appendSyncWithEtag(withoutSync, sync)
+      const whole = { ...withoutSync, sync }
       let fits = entity.cachedEntry?.nativeWholeFits
       if (fits === undefined) {
-        const whole = { ...withoutSync, sync }
         fits = Buffer.byteLength(entity.body) + nativeJsonGrowth(whole) <= NATIVE_JSON.body - SLACK_BYTES && nativeJsonFits(whole)
         if (entity.cachedEntry) entity.cachedEntry.nativeWholeFits = fits
       }
-      if (fits) return { body: entity.body, etag: entity.etag }
+      if (fits) return { body: entity.body, etag: entity.etag, detail: whole as TaskDetail }
     }
     return tailWindowEntity(shown, sync)
   }

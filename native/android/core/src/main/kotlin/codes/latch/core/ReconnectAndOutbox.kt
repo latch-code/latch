@@ -283,6 +283,7 @@ class NativePathDialer {
     device: PreparedNativeDevice,
     identity: NativeIdentityProvider,
     discoveredLan: List<Pair<String, Int>> = emptyList(),
+    mdnsDiscover: (suspend () -> List<Pair<String, Int>>)? = null,
     mode: NativeConnectionMode = NativeConnectionMode.AUTO,
     onLocalNetwork: Boolean = true,
     gatewayHashHex: String? = null,
@@ -320,13 +321,14 @@ class NativePathDialer {
       .ifEmpty { if (manualRetry || orderedRelays.isEmpty()) allDirect else emptyList() }
     val eligibleRelays = orderedRelays.filterNot { r -> isCooledDown("relay:${LinkBytes.hex(r.relayId)}", nowMs) }
       .ifEmpty { orderedRelays }
+    val hasMdnsTask = mdnsDiscover != null && effectiveMode != NativeConnectionMode.RELAY_ONLY && onLocalNetwork
 
-    if (eligibleDirect.isEmpty() && eligibleRelays.isEmpty()) {
+    if (eligibleDirect.isEmpty() && eligibleRelays.isEmpty() && !hasMdnsTask) {
       throw NativeException(NativeFailureCode.UNAVAILABLE)
     }
 
     val relayRelease = CompletableDeferred<Unit>()
-    if (eligibleDirect.isEmpty()) relayRelease.complete(Unit)
+    if (eligibleDirect.isEmpty() && !hasMdnsTask) relayRelease.complete(Unit)
     val backupRelayRelease = CompletableDeferred<Unit>()
     val directRelease = CompletableDeferred<Unit>()
 
@@ -335,7 +337,7 @@ class NativePathDialer {
       recovering = recovering,
       manualRetry = manualRetry,
       onLocalNetwork = onLocalNetwork,
-      directKnown = eligibleDirect.isNotEmpty(),
+      directKnown = eligibleDirect.isNotEmpty() || hasMdnsTask,
       lastWinner = winningPaths.winner(gatewayHashHex),
     )
     val directDelayMs = NativeReconnectPolicy.directDelayMs(effectiveMode, eligibleRelays.isNotEmpty())
@@ -343,10 +345,10 @@ class NativePathDialer {
 
     val outcomes = Channel<Result<DialWinner>>(Channel.UNLIMITED)
     val won = AtomicBoolean(false)
-    val remainingDirect = AtomicInteger(eligibleDirect.size)
+    val remainingDirect = AtomicInteger(eligibleDirect.size + if (hasMdnsTask) 1 else 0)
     val relayCount = eligibleRelays.take(2).size
     val remainingRelays = AtomicInteger(relayCount)
-    val totalCandidates = eligibleDirect.size + relayCount
+    val totalCandidates = eligibleDirect.size + relayCount + if (hasMdnsTask) 1 else 0
     val directSem = Semaphore(2)
     val jobs = ArrayList<Job>(totalCandidates + 2)
 
@@ -360,11 +362,57 @@ class NativePathDialer {
         },
       )
     }
-    if (directDelayMs > 0L && eligibleDirect.isNotEmpty()) {
+    if (directDelayMs > 0L && (eligibleDirect.isNotEmpty() || hasMdnsTask)) {
       jobs.add(
         launch {
           delay(directDelayMs)
           directRelease.complete(Unit)
+        },
+      )
+    }
+
+    if (hasMdnsTask) {
+      val knownSet = eligibleDirect.toSet()
+      jobs.add(
+        launch(Dispatchers.IO) {
+          try {
+            if (directDelayMs > 0L) directRelease.await()
+            val discovered = runCatching { mdnsDiscover!!.invoke() }.getOrDefault(emptyList())
+              .firstOrNull { ep -> ep !in knownSet && !isCooledDown("direct:${ep.first}:${ep.second}", System.currentTimeMillis()) }
+            if (discovered == null || won.get()) {
+              if (remainingDirect.decrementAndGet() <= 0) relayRelease.complete(Unit)
+              outcomes.trySend(Result.failure(NativeException(NativeFailureCode.UNAVAILABLE)))
+              return@launch
+            }
+            val (host, port) = discovered
+            directSem.withPermit {
+              if (won.get()) {
+                outcomes.trySend(Result.failure(NativeException(NativeFailureCode.UNAVAILABLE)))
+                return@withPermit
+              }
+              val t = NativeTransport.connectDirect(
+                host = host,
+                port = port,
+                rootSpki = device.rootSpki,
+                knockKey = device.knockKey,
+                identity = identity,
+                connectTimeoutMs = directConnectTimeoutMs,
+              )
+              if (won.compareAndSet(false, true)) {
+                cooldownUntilMs.remove("direct:$host:$port")
+                winningPaths.record(NativePathKind.DIRECT, gatewayHashHex)
+                outcomes.trySend(Result.success(DialWinner(t, NativePathKind.DIRECT, "direct")))
+              } else {
+                t.close()
+                outcomes.trySend(Result.failure(NativeException(NativeFailureCode.UNAVAILABLE)))
+              }
+            }
+          } catch (e: CancellationException) {
+            throw e
+          } catch (e: Throwable) {
+            if (remainingDirect.decrementAndGet() <= 0) relayRelease.complete(Unit)
+            outcomes.trySend(Result.failure(e))
+          }
         },
       )
     }
@@ -453,7 +501,7 @@ class NativePathDialer {
 
     var failures = 0
     var lastError: Throwable? = null
-    val expectedOutcomes = eligibleDirect.size + eligibleRelays.take(2).size
+    val expectedOutcomes = totalCandidates
     try {
       while (failures < expectedOutcomes) {
         val next = outcomes.receive()

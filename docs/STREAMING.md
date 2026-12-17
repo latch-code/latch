@@ -81,7 +81,9 @@ Provider.stream             Standard Runtime             Host                   
 
 **订阅。** `GET /link/api/events?sessionId=<当前会话>`，凭据与其他 API 相同，需要 `view`。不传 `sessionId` 时只收整体与列表变化。只推选中会话的正文是带宽策略，不是会话级权限；私有会话另按设备的数据范围过滤。流打开后 Host 先发一个 `refresh`。
 
-**合并。** `Bridge.subscribe` 的通知进入待处理集合，自第一个待发通知起约 40ms 后一起读取。一轮读取未完成时不并发下一轮，期间的通知排到下一轮。这不是帧率，也不保证每个中间状态都发出。
+**合并。** `Bridge.subscribe` 的通知进入待处理集合；当上一轮刷新已空闲超过 40ms、本机无积压且上一轮耗时较轻时，首个通知在约 2ms 内即刻发出（leading-edge），其余持续高频变化仍按约 40ms 合并。一轮读取未完成时不并发下一轮，期间的通知排到下一轮。这不是帧率，也不保证每个中间状态都发出。
+
+**快照条件读取。** `GET /link/api/snapshot` 为响应计算排除易变时间戳（`revision`、`hostTime`、`tasksAsOf`、`device.renewAfter`、`device.lastSeenAt`）后的强内容 `ETag`（绑定实例、查询部分与正文窗口开闭状态）。客户端带 `If-None-Match` 且内容未变时返回 `304 Not Modified`，附带 `etag`、`x-latch-instance`、`x-latch-revision` 与 `x-latch-host-time`，避免重复传输未变快照。
 
 | SSE 事件 | 发送条件 | 客户端动作 |
 | --- | --- | --- |
@@ -123,7 +125,12 @@ Provider.stream             Standard Runtime             Host                   
 
 **协商。** 选中会话的请求带固定头 `x-latch-state`，值为 `delta-v1` 或 `delta-v2`；Host 只在有 `sessionId` 且值精确匹配时接受。Swift App、浏览器与本机 Electron 页面的选中会话发 `delta-v2`（见[协商后的消息变化](#协商后的消息变化)），它包含这里的全部规则；显式传 `delta-v1` 的原生读者仍收 `delta-v1`；列表流、Node 原生客户端与其他电脑的 Electron 页面不发，只收完整帧。未识别的值按未协商处理，回执的 `protocol` 是协商到的值。
 
-**基线。** 新连接的第一个正文帧是完整 `task-state`，带 `stream: { protocol: 'delta-v1', subscriptionId, stateSeq }`。`subscriptionId` 每个网络连接随机生成；`stateSeq` 从 1 开始，只数这条连接实际发出的正文帧，与 revision、cursor、原生重放序号互相独立。不带这个回执的完整帧按原协议显示，客户端不能用 HTTP 响应当追加基线。
+**基线与原生续接。** 新连接的第一个正文帧默认是完整 `task-state`，带 `stream: { protocol: 'delta-v1', subscriptionId, stateSeq }`。`subscriptionId` 每个网络连接随机生成；`stateSeq` 从 1 开始，只数这条连接实际发出的正文帧，与 revision、cursor、原生重放序号互相独立。不带这个回执的完整帧按原协议显示，客户端不能自行把未经 Host 确认的缓存当追加基线。对于协商 `delta-v2` 的原生流，支持两项由 Host 核验并经 SSE `200` 响应头确认的基线延续（严格绑定同一设备、`instanceId`、`sessionId`、权限范围、`queuePreview` 与 `windowHash`，设备撤销、范围变化或越界即立即失效并回退完整帧）：
+
+- **跨连接暂存基线（`x-latch-resume-subscription` + `x-latch-resume-seq`）：** 仍合法的原生 `delta-v2` 流断开后，Host 在内存里暂存其最近基线至多 90 秒（受总条目与总字节上限约束，一次性认领）。同一设备在同一正文窗口内按游标重放时带上原 `subscriptionId` 与序号，Host 核对通过后在响应头回显 `x-latch-base-subscription` 与 `x-latch-base-seq`，重放帧可直接以 `task-delta` / `task-messages` 送达。
+- **实时 HTTP 响应建基（`x-latch-base-etag`）：** 原生 `GET /link/api/tasks/:id`（`reader-v1`）生成强 `ETag` 时，Host 在同设备、同窗口内缓存其不可变投影摘要。当前阅读已应用该实时响应后打开 `delta-v2` 流并附带 `x-latch-base-etag`，Host 核对一致并在响应头回显 `x-latch-base-subscription`、`x-latch-base-seq` 与 `x-latch-base-etag` 后，首条变化即可直接发增量帧；离线缓存永不参与建基。
+
+**原生重放环形缓冲的同会话合并。** `ResumeLog` 与 `NativeReplay` 在保留严格单调序列号与驱逐下界的前提下，对同一会话超出单会话重放预算（7 帧 / 256 KiB）或在环形缓冲面临 256 帧 / 2 MiB 驱逐压力时的旧 `task-state` 原地回收，避免单个高频流式长会话在数秒内驱逐自身或其他会话的重放历史；`bodyRefresh` 屏障永不被后续 `task-state` 覆盖。
 
 **何时追加。** 只在 `running`、`runId` 与 `liveMessageId` 不变、正文与思考都只是前缀变长时。历史、工具、审批、队列、问题、计划、配置、权限、用量、活动阶段、终态或任何未知字段变化，都发完整状态。
 

@@ -1111,6 +1111,8 @@ private struct HeldNavigationRoute {
     private(set) var networkGeneration = UUID()
     private var directHints: [String: NativeDirectHints] = [:]
     var eventTask: Task<Void, Never>?
+    /** True when the active session already holds a live body reading and event stream on the current connection. */
+    func hasLiveBodyStream(for session: String) -> Bool { bodyRead?.session == session && eventTask != nil && connected }
     private var refreshTask: Task<Void, Never>?
     private var streamGeneration = UUID()
     private var eventRetryAttempt = 0
@@ -1319,6 +1321,10 @@ private struct HeldNavigationRoute {
             // Avoid opening a throwaway list-only SSE stream when restoreListedSession is about to open the session stream.
             if !resumingConversation {
                 startEvents(listOnly: false)
+            }
+            // Pipeline reader-v1 conditional GET alongside snapshot 304 check so warm resume drops a full serial RTT.
+            if resumingConversation, let resumeId = resume, PhoneSessions.mayReadBody(snapshot: snapshot, sessionId: resumeId) {
+                Task { [workspace] in _ = try? await workspace.prefetchDetail(resumeId) }
             }
             _ = await refresh(includeSelectedBody: false)
             guard generation == current, storageAvailable, !hold.holding, connected else { return }

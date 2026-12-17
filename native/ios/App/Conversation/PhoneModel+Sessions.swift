@@ -474,7 +474,24 @@ extension PhoneModel {
                 error = "排队项已移除。先前的发送结果仍待确认，请核对会话记录。"
             }
             noteWriteReceipt()
-            await refresh()
+            // When sending a follow-up prompt on a session that already has a live SSE stream, let SSE deliver the
+            // immediate delta without competing with a redundant full snapshot/detail GET on the first-token path.
+            if let targetSession = promptSession,
+               request.method == "POST",
+               request.path == "/link/api/tasks/\(targetSession)/prompt",
+               hasLiveBodyStream(for: targetSession) {
+                let beforeRev = detail["sync"]["revision"].integer ?? 0
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .milliseconds(1800))
+                    guard let self, self.generation == current, self.contentGeneration == reading,
+                          self.sessionId == targetSession, self.connected else { return }
+                    if (self.detail["sync"]["revision"].integer ?? 0) <= beforeRev {
+                        await self.refresh()
+                    }
+                }
+            } else {
+                await refresh()
+            }
             // A new topic keeps its original editor mounted until finishTopic returns.
             if attached, PhonePending.topicOwner(request) != nil { moveNextDraft() }
             return true

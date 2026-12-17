@@ -590,7 +590,7 @@ import type { HostInfo } from './host-state.ts'
 import { HostLifecycle, hostStateInputSchema, launchIgnoredSchema } from './lifecycle.ts'
 import { HostComputer, KEEP_AWAKE_HOLD_MS, desktopReportSchema } from './computer.ts'
 import { TrafficMeter, type FrameKind, type StreamMeter } from './traffic.ts'
-import { type TaskDeltaBatch, TaskDeltaCache, TaskDeltaStream } from './task-delta.ts'
+import { type TaskDeltaBaseline, type TaskDeltaBatch, TaskDeltaCache, TaskDeltaStream } from './task-delta.ts'
 import { historyPage, historyTail, type HistoryWatch } from './task-history.ts'
 import { queuePreviewDetail, shapeNativeTaskDetail, taskDetailEntity, transcriptResponseEntity, transcriptRow } from './transcript-page.ts'
 import { NATIVE_JSON, nativeJsonFits, nativeJsonGrowth } from './native-json.ts'
@@ -4333,6 +4333,156 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     let revision = 0
     const streams = new Map<ServerResponse, EventStream>()
     const deltaCache = new TaskDeltaCache()
+    const DELTA_HOLD_MAX_ENTRIES = 32
+    const DELTA_HOLD_MAX_BYTES = 8_388_608
+    interface ParkedDeltaEntry {
+      subscriptionId: string
+      baseline: TaskDeltaBaseline
+      deviceId: string
+      sessionId: string
+      scope: string
+      queuePreview: boolean
+      windowHash: string | undefined
+      parkedAt: number
+    }
+    interface TaskDeltaSeedEntry {
+      key: string
+      baseline: TaskDeltaBaseline
+      deviceId: string
+      sessionId: string
+      scope: string
+      queuePreview: boolean
+      windowHash: string | undefined
+      storedAt: number
+    }
+    const parkedDeltaBaselines = new Map<string, ParkedDeltaEntry>()
+    let parkedDeltaBytes = 0
+    const taskDeltaSeeds = new Map<string, TaskDeltaSeedEntry>()
+    let taskDeltaSeedBytes = 0
+    const pruneParkedDeltas = (at = now()): void => {
+      for (const [id, entry] of parkedDeltaBaselines) {
+        if (at - entry.parkedAt <= NATIVE_BODY_HOLD_MS) continue
+        parkedDeltaBaselines.delete(id)
+        parkedDeltaBytes -= entry.baseline.bytes
+      }
+    }
+    const parkDeltaBaseline = (entry: ParkedDeltaEntry): void => {
+      if (entry.baseline.bytes > DELTA_HOLD_MAX_BYTES) return
+      pruneParkedDeltas(entry.parkedAt)
+      const existing = parkedDeltaBaselines.get(entry.subscriptionId)
+      if (existing) {
+        parkedDeltaBaselines.delete(entry.subscriptionId)
+        parkedDeltaBytes -= existing.baseline.bytes
+      }
+      parkedDeltaBaselines.set(entry.subscriptionId, entry)
+      parkedDeltaBytes += entry.baseline.bytes
+      while (parkedDeltaBaselines.size > DELTA_HOLD_MAX_ENTRIES || parkedDeltaBytes > DELTA_HOLD_MAX_BYTES) {
+        const oldest = parkedDeltaBaselines.keys().next().value
+        if (oldest === undefined) break
+        const dropped = parkedDeltaBaselines.get(oldest)!
+        parkedDeltaBaselines.delete(oldest)
+        parkedDeltaBytes -= dropped.baseline.bytes
+      }
+    }
+    const claimParkedDelta = (
+      subscriptionId: string,
+      match: {
+        deviceId: string
+        sessionId: string
+        scope: string
+        queuePreview: boolean
+        windowHash: string | undefined
+        expectedSeq: number
+        maxRevision: number
+      },
+    ): TaskDeltaBaseline | undefined => {
+      pruneParkedDeltas()
+      const entry = parkedDeltaBaselines.get(subscriptionId)
+      if (!entry) return undefined
+      if (
+        entry.deviceId !== match.deviceId
+        || entry.sessionId !== match.sessionId
+        || entry.scope !== match.scope
+        || entry.queuePreview !== match.queuePreview
+        || entry.windowHash !== match.windowHash
+        || entry.baseline.stateSeq !== match.expectedSeq
+        || entry.baseline.revision > match.maxRevision
+      )
+        return undefined
+      parkedDeltaBaselines.delete(subscriptionId)
+      parkedDeltaBytes -= entry.baseline.bytes
+      return entry.baseline
+    }
+    const pruneTaskDeltaSeeds = (at = now()): void => {
+      for (const [key, entry] of taskDeltaSeeds) {
+        if (at - entry.storedAt <= NATIVE_BODY_HOLD_MS) continue
+        taskDeltaSeeds.delete(key)
+        taskDeltaSeedBytes -= entry.baseline.bytes
+      }
+    }
+    const rememberTaskDeltaSeed = (entry: TaskDeltaSeedEntry): void => {
+      if (entry.baseline.bytes > DELTA_HOLD_MAX_BYTES) return
+      pruneTaskDeltaSeeds(entry.storedAt)
+      const existing = taskDeltaSeeds.get(entry.key)
+      if (existing) {
+        taskDeltaSeeds.delete(entry.key)
+        taskDeltaSeedBytes -= existing.baseline.bytes
+      }
+      taskDeltaSeeds.set(entry.key, entry)
+      taskDeltaSeedBytes += entry.baseline.bytes
+      while (taskDeltaSeeds.size > DELTA_HOLD_MAX_ENTRIES || taskDeltaSeedBytes > DELTA_HOLD_MAX_BYTES) {
+        const oldest = taskDeltaSeeds.keys().next().value
+        if (oldest === undefined) break
+        const dropped = taskDeltaSeeds.get(oldest)!
+        taskDeltaSeeds.delete(oldest)
+        taskDeltaSeedBytes -= dropped.baseline.bytes
+      }
+    }
+    const lookupTaskDeltaSeed = (
+      deviceId: string,
+      etag: string,
+      match: {
+        sessionId: string
+        scope: string
+        queuePreview: boolean
+        windowHash: string | undefined
+        maxRevision: number
+      },
+    ): TaskDeltaBaseline | undefined => {
+      pruneTaskDeltaSeeds()
+      const entry = taskDeltaSeeds.get(`${deviceId}\0${etag}`)
+      if (!entry) return undefined
+      if (
+        entry.deviceId !== deviceId
+        || entry.sessionId !== match.sessionId
+        || entry.scope !== match.scope
+        || entry.queuePreview !== match.queuePreview
+        || entry.windowHash !== match.windowHash
+        || entry.baseline.revision > match.maxRevision
+      )
+        return undefined
+      return entry.baseline
+    }
+    const purgeDeltaStateForDevice = (deviceId: string): void => {
+      for (const [id, entry] of parkedDeltaBaselines) {
+        if (entry.deviceId !== deviceId) continue
+        parkedDeltaBaselines.delete(id)
+        parkedDeltaBytes -= entry.baseline.bytes
+      }
+      for (const [key, entry] of taskDeltaSeeds) {
+        if (entry.deviceId !== deviceId) continue
+        taskDeltaSeeds.delete(key)
+        taskDeltaSeedBytes -= entry.baseline.bytes
+      }
+    }
+    const purgeParkedDeltasForSession = (sessionId: string): void => {
+      for (const [id, entry] of parkedDeltaBaselines) {
+        if (entry.sessionId !== sessionId) continue
+        parkedDeltaBaselines.delete(id)
+        parkedDeltaBytes -= entry.baseline.bytes
+      }
+    }
+    devices.onRevoked(purgeDeltaStateForDevice)
     /**
      * Sessions a native stream has read on this Host run. The replay log keeps a session's states while a native stream
      * reads it and for a while after the last one closes, so a phone back from the background resumes from its cursor.
@@ -4413,6 +4563,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
      * is held: a mark then would stand in for states left out after the hold, which a cursor from in between would miss.
      */
     const nativeBodyLeftOut = (sessionId: string, at: number, isPrivate: boolean): void => {
+      purgeParkedDeltasForSession(sessionId)
       const body = nativeBodies.get(sessionId)
       if (!body || body.marker !== undefined) return
       const marker = nativeReplay.bodyRefresh(instanceId, at, sessionId)
@@ -14958,6 +15109,21 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     function forgetStream(res: ServerResponse): void {
       const stream = streams.get(res)
       if (!stream) return
+      if (stream.nativeOpening && stream.sessionId && stream.delta?.protocol === TASK_MESSAGES_PROTOCOL && streamAllowed(stream)) {
+        const baseline = stream.delta.peek()
+        if (baseline) {
+          parkDeltaBaseline({
+            subscriptionId: stream.delta.subscriptionId,
+            baseline,
+            deviceId: stream.deviceId,
+            sessionId: stream.sessionId,
+            scope: stream.scope,
+            queuePreview: !!stream.queuePreview,
+            windowHash: stream.nativeOpening.windowHash,
+            parkedAt: now(),
+          })
+        }
+      }
       stream.delta?.clear()
       streams.delete(res)
       traffic.close(stream.meter)
@@ -14965,7 +15131,13 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       if (body && body.open > 0 && --body.open === 0) body.closedAt = now()
     }
 
-    function send(res: ServerResponse, event: ChangeEvent | TaskStateEvent, batch?: TaskBroadcast, nativeCursorOverride?: string): void {
+    function send(
+      res: ServerResponse,
+      event: ChangeEvent | TaskStateEvent,
+      batch?: TaskBroadcast,
+      nativeCursorOverride?: string,
+      preserveSeededDelta = false,
+    ): void {
       const stream = streams.get(res)
       if (!stream || !streamAllowed(stream)) {
         res.end()
@@ -15064,8 +15236,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       if (stream.historyTail && event.type === 'task-state') event = tailEventOf(event, batch)
       let frame = frames.get(event)
       if (stream.nativeOpening) {
-        // An unretained checkpoint cannot become an acknowledged per-reader baseline.
-        if (nativeCursor === undefined) stream.delta?.clear()
+        // An unretained checkpoint cannot become an acknowledged per-reader baseline, except the opening
+        // epoch-carrying refresh on a stream whose baseline was just seeded from a verified HTTP ETag.
+        if (nativeCursor === undefined && !preserveSeededDelta) stream.delta?.clear()
         frame =
           (event === canonical && nativeCursorOverride === undefined
             ? nativeReplay.frame(canonical)
@@ -15191,12 +15364,29 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       )
     }
 
+    const EVENT_FLUSH_INTERVAL_MS = 40
+    const EVENT_LEADING_DELAY_MS = 2
+    let lastEventFlushAt = -Infinity
+    let lastEventFlushDurationMs = 0
+    function streamBackpressured(): boolean {
+      for (const res of streams.keys()) if (res.writableLength > 65_536) return true
+      return false
+    }
     function scheduleEvents(): void {
       if (eventTimer || flushing || closing) return
+      const elapsed = performance.now() - lastEventFlushAt
+      // Leading-edge flush after an idle gap cuts ~38 ms off first-token TTFT when sockets are clear and the
+      // prior flush was light; fall back to 40 ms coalescing under backpressure or heavy multi-megabyte flushes.
+      const fastLeading = (elapsed < 0 || elapsed >= EVENT_FLUSH_INTERVAL_MS) && lastEventFlushDurationMs < 10 && !streamBackpressured()
+      const delay = fastLeading
+        ? EVENT_LEADING_DELAY_MS
+        : elapsed < 0 || elapsed >= EVENT_FLUSH_INTERVAL_MS
+          ? EVENT_FLUSH_INTERVAL_MS
+          : Math.max(EVENT_LEADING_DELAY_MS, Math.ceil(EVENT_FLUSH_INTERVAL_MS - elapsed))
       eventTimer = setTimeout(() => {
         eventTimer = undefined
         void flushEvents()
-      }, 40)
+      }, delay)
       eventTimer.unref()
     }
 
@@ -15244,6 +15434,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     }
 
     async function flushEvents(): Promise<void> {
+      const flushStartedAt = performance.now()
       flushing = true
       const global = pendingGlobal
       const privateOnly = pendingPrivate && !global
@@ -15468,6 +15659,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       } catch (error) {
         log(`事件流刷新失败：${errorText(error)}`)
       } finally {
+        const finishedAt = performance.now()
+        lastEventFlushAt = finishedAt
+        lastEventFlushDurationMs = Math.max(0, finishedAt - flushStartedAt)
         flushing = false
         if (pendingGlobal || pendingPrivate || pendingTasks.size) scheduleEvents()
       }
@@ -18430,7 +18624,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           const selected =
             record && record.count > 0 ? { count: record.count, index: row === 'latest' ? record.count - 1 : row! } : undefined
           const preview = req.headers['x-latch-queue'] === 'preview-v1' && !query.has('row') && !query.has('before')
-          const { body, etag } = transcriptResponseEntity(
+          const {
+            body,
+            etag,
+            detail: shapedDetail,
+          } = transcriptResponseEntity(
             detail,
             source => {
               const shown = shownDetail(caller, source)
@@ -18443,6 +18641,31 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             selected,
           )
           recheck(caller, 'view')
+          if (caller.nativeOpening && etag && shapedDetail) {
+            const seedKey = `${caller.device.id}\0${etag}`
+            const existing = taskDeltaSeeds.get(seedKey)
+            if (existing && existing.sessionId === id && existing.windowHash === caller.nativeOpening.windowHash) {
+              existing.baseline = { ...existing.baseline, revision: Math.max(existing.baseline.revision, detailRevision) }
+              existing.storedAt = now()
+            } else {
+              const baseline = TaskDeltaStream.captureBaseline(
+                { type: 'task-state', instanceId, sessionId: id, revision: detailRevision, detail: shapedDetail },
+                TASK_MESSAGES_PROTOCOL,
+              )
+              if (baseline) {
+                rememberTaskDeltaSeed({
+                  key: seedKey,
+                  baseline,
+                  deviceId: caller.device.id,
+                  sessionId: id,
+                  scope: JSON.stringify([caller.device.dataScope, caller.device.scopes.toSorted()]),
+                  queuePreview: preview,
+                  windowHash: caller.nativeOpening.windowHash,
+                  storedAt: now(),
+                })
+              }
+            }
+          }
           if (etag && req.headers['if-none-match'] === etag) {
             res.writeHead(304, {
               etag,
@@ -21165,9 +21388,28 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           nativeWithoutWindow: !hasBodyWindow(),
           attentionOnly,
         })
+        const snapshotPayload = attentionOnly ? attentionSnapshot(snapshot, shortCatalog) : snapshot
+        const { revision: _snapRev, hostTime: _snapTime, tasksAsOf: _snapAsOf, device: snapDevice, ...stablePayload } = snapshotPayload
+        const { renewAfter: _snapRenew, lastSeenAt: _snapSeen, ...stableDevice } = snapDevice
+        const snapshotEtag = `"${sha256Hex(
+          `${instanceId}\0${attentionOnly ? 'attention' : 'full'}\0${hasBodyWindow() ? '1' : '0'}\0${JSON.stringify({ ...stablePayload, device: stableDevice })}`,
+        ).slice(0, 32)}"`
+        if (req.headers['if-none-match'] === snapshotEtag) {
+          res.writeHead(304, {
+            etag: snapshotEtag,
+            'x-latch-instance': instanceId,
+            'x-latch-revision': String(snapshotRevision),
+            'x-latch-host-time': snapshot.hostTime,
+            'cache-control': 'no-store',
+          })
+          res.end()
+          traffic.response('snapshot', 0)
+          return
+        }
+        res.setHeader('etag', snapshotEtag)
         traffic.response(
           'snapshot',
-          await jsonTextAsync(res, JSON.stringify(attentionOnly ? attentionSnapshot(snapshot, shortCatalog) : snapshot), 200, {
+          await jsonTextAsync(res, JSON.stringify(snapshotPayload), 200, {
             skipCompression: isLocalListener(listener.listener) || listener.listener === 'loopback-tcp',
           }),
         )
@@ -21205,18 +21447,118 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         }
         if (!caller.credentialHash) throw authFailure('unauthorized')
         if (req.destroyed || res.destroyed || res.writableEnded) return
+        if (nativeOpening && sessionId) {
+          const existingBody = nativeBodies.get(sessionId)
+          const after = Number(query.get('resumeAfter'))
+          if (
+            resume?.kind === 'events'
+            && (!existingBody || existingBody.since > after || (existingBody.marker !== undefined && after >= existingBody.marker))
+          )
+            resume = { kind: 'checkpoint' }
+        }
+        const scopeKey = JSON.stringify([caller.device.dataScope, caller.device.scopes.toSorted()])
+        const queuePreview = nativeOpening !== undefined && req.headers['x-latch-queue'] === 'preview-v1'
+        let compactReplay: ReturnType<NativeReplay['compact']>
+        if (resume?.kind === 'events') {
+          const replayScope = devices.get(caller.device.id)?.dataScope ?? caller.device.dataScope
+          const replayNarrow = replayScope !== 'all'
+          let floorRevision = 0
+          const visibleReplay = resume.events.filter(event => {
+            if (event.revision < floorRevision) return false
+            if (replayNarrow) {
+              if (event.type === 'task-state' && (privateSession(event.detail.summary) || hub!.agentPrivate(event.sessionId))) return false
+              if (
+                event.type === 'tasks-invalidated'
+                && event.sessionId !== undefined
+                && (privateHints.has(event) || hub!.agentPrivate(event.sessionId))
+              )
+                return false
+              if (event.type === 'refresh') {
+                const body = nativeReplay.bodyRefreshSession(event)
+                if (privateHints.has(event) || (body !== undefined && hub!.agentPrivate(body))) return false
+              }
+            }
+            floorRevision = event.revision
+            return true
+          })
+          compactReplay = nativeReplay.compact(visibleReplay, sessionId)
+        }
+        let deltaStream: TaskDeltaStream | undefined
+        const seedHeaders: Record<string, string> = {}
+        if (sessionId && req.headers[TASK_DELTA_HEADER] === TASK_DELTA_PROTOCOL) {
+          deltaStream = new TaskDeltaStream(randomUUID(), deltaCache)
+        } else if (sessionId && req.headers[TASK_DELTA_HEADER] === TASK_MESSAGES_PROTOCOL) {
+          const replaySafe =
+            resume?.kind === 'events'
+            && compactReplay !== undefined
+            && !compactReplay.some(event => event.type === 'refresh' && nativeReplay.bodyRefreshSession(event) === sessionId)
+          const minReplayTaskRevision = compactReplay
+            ? compactReplay.reduce((min, event) => (event.type === 'task-state' && event.revision < min ? event.revision : min), Infinity)
+            : Infinity
+          if (nativeOpening && replaySafe) {
+            const resumeSubHeader = req.headers['x-latch-resume-subscription']
+            const resumeSeqHeader = req.headers['x-latch-resume-seq']
+            if (
+              typeof resumeSubHeader === 'string'
+              && /^[A-Za-z0-9_-]{8,128}$/u.test(resumeSubHeader)
+              && typeof resumeSeqHeader === 'string'
+              && /^[1-9][0-9]{0,15}$/u.test(resumeSeqHeader)
+            ) {
+              const expectedSeq = Number(resumeSeqHeader)
+              if (Number.isSafeInteger(expectedSeq)) {
+                const parked = claimParkedDelta(resumeSubHeader, {
+                  deviceId: caller.device.id,
+                  sessionId,
+                  scope: scopeKey,
+                  queuePreview,
+                  windowHash: nativeOpening.windowHash,
+                  expectedSeq,
+                  maxRevision: minReplayTaskRevision,
+                })
+                if (parked) {
+                  const candidate = new TaskDeltaStream(resumeSubHeader, deltaCache, TASK_MESSAGES_PROTOCOL)
+                  if (candidate.restore(parked)) {
+                    deltaStream = candidate
+                    seedHeaders['x-latch-base-subscription'] = resumeSubHeader
+                    seedHeaders['x-latch-base-seq'] = String(expectedSeq)
+                  }
+                }
+              }
+            }
+          }
+          if (!deltaStream && nativeOpening && (resume === undefined || replaySafe)) {
+            const baseEtagHeader = req.headers['x-latch-base-etag']
+            if (typeof baseEtagHeader === 'string' && /^"[a-f0-9]{32}"$/u.test(baseEtagHeader)) {
+              const seeded = lookupTaskDeltaSeed(caller.device.id, baseEtagHeader, {
+                sessionId,
+                scope: scopeKey,
+                queuePreview,
+                windowHash: nativeOpening.windowHash,
+                maxRevision: minReplayTaskRevision,
+              })
+              if (seeded) {
+                const candidate = new TaskDeltaStream(randomUUID(), deltaCache, TASK_MESSAGES_PROTOCOL)
+                if (candidate.restore(seeded)) {
+                  deltaStream = candidate
+                  seedHeaders['x-latch-base-subscription'] = candidate.subscriptionId
+                  seedHeaders['x-latch-base-seq'] = String(seeded.stateSeq)
+                  seedHeaders['x-latch-base-etag'] = baseEtagHeader
+                }
+              }
+            }
+          }
+          deltaStream ??= new TaskDeltaStream(randomUUID(), deltaCache, TASK_MESSAGES_PROTOCOL)
+        }
         res.writeHead(200, {
           'content-type': 'text/event-stream',
           'cache-control': 'no-store, no-transform',
           ...(!isNativeListener(listener.listener) ? { connection: 'keep-alive' } : {}),
           'x-accel-buffering': 'no',
+          ...seedHeaders,
         })
         const meter = traffic.stream(caller.connection.listener)
         if (nativeOpening && sessionId) {
           let body = nativeBodies.get(sessionId)
-          const after = Number(query.get('resumeAfter'))
-          if (resume?.kind === 'events' && (!body || body.since > after || (body.marker !== undefined && after >= body.marker)))
-            resume = { kind: 'checkpoint' }
           if (body) nativeBodies.delete(sessionId)
           body ??= { open: 0, since: nativeReplay.sequence() }
           body.open++
@@ -21247,17 +21589,13 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           ...(sessionId ? { sessionId } : {}),
           lastSentRevision: nativeOpening && resume?.kind === 'events' ? 0 : revision,
           meter,
-          scope: JSON.stringify([caller.device.dataScope, caller.device.scopes.toSorted()]),
+          scope: scopeKey,
           ...(!nativeOpening && !isNativeListener(listener.listener) && query.get('activity') === '1'
             ? { activityUpdates: true as const }
             : {}),
           ...(sessionId && !nativeOpening && query.get(TASK_HISTORY_QUERY) === TASK_HISTORY_TAIL ? { historyTail: true as const } : {}),
-          ...(nativeOpening && req.headers['x-latch-queue'] === 'preview-v1' ? { queuePreview: true as const } : {}),
-          ...(sessionId && req.headers[TASK_DELTA_HEADER] === TASK_DELTA_PROTOCOL
-            ? { delta: new TaskDeltaStream(randomUUID(), deltaCache) }
-            : sessionId && req.headers[TASK_DELTA_HEADER] === TASK_MESSAGES_PROTOCOL
-              ? { delta: new TaskDeltaStream(randomUUID(), deltaCache, TASK_MESSAGES_PROTOCOL) }
-              : {}),
+          ...(queuePreview ? { queuePreview: true as const } : {}),
+          ...(deltaStream ? { delta: deltaStream } : {}),
         })
         const cleanupStream = () => {
           forgetStream(res)
@@ -21265,46 +21603,28 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         req.once('close', cleanupStream)
         res.once('close', cleanupStream)
         res.once('error', cleanupStream)
-        const sendCheckpoint = () =>
-          send(res, {
-            type: 'refresh',
-            instanceId,
-            revision,
-            discoveryEpoch: discoveryEpoch(),
-            directoryEpoch: relayDirectory.epoch(),
-            relayEpoch: relayEpoch(),
-          })
+        const sendCheckpoint = (preserveSeededDelta = false) =>
+          send(
+            res,
+            {
+              type: 'refresh',
+              instanceId,
+              revision,
+              discoveryEpoch: discoveryEpoch(),
+              directoryEpoch: relayDirectory.epoch(),
+              relayEpoch: relayEpoch(),
+            },
+            undefined,
+            undefined,
+            preserveSeededDelta,
+          )
         if (resume?.kind === 'events') {
-          // Filter out private events hidden from narrow-scope readers first so coalescing never replaces a visible
-          // invalidation with a hidden private one, then coalesce burst task-states and contiguous metadata invalidations.
           const stream = streams.get(res)
-          const replayScope = stream ? devices.get(stream.deviceId)?.dataScope : caller.device.dataScope
-          const replayNarrow = replayScope !== 'all'
-          let floorRevision = 0
-          const visibleReplay = resume.events.filter(event => {
-            if (event.revision < floorRevision) return false
-            if (replayNarrow) {
-              if (event.type === 'task-state' && (privateSession(event.detail.summary) || hub!.agentPrivate(event.sessionId))) return false
-              if (
-                event.type === 'tasks-invalidated'
-                && event.sessionId !== undefined
-                && (privateHints.has(event) || hub!.agentPrivate(event.sessionId))
-              )
-                return false
-              if (event.type === 'refresh') {
-                const body = nativeReplay.bodyRefreshSession(event)
-                if (privateHints.has(event) || (body !== undefined && hub!.agentPrivate(body))) return false
-              }
-            }
-            floorRevision = event.revision
-            return true
-          })
-          const compact = nativeReplay.compact(visibleReplay, sessionId)
-          if (!compact) {
+          if (!compactReplay) {
             sendCheckpoint()
             return
           }
-          for (const event of compact) {
+          for (const event of compactReplay) {
             if (stream?.nativeOpening && stream.delta && event.type === 'task-state' && (nativeReplay.frameBytes(event) ?? 0) > 400_000) {
               const cursor = nativeReplay.cursorOf(event)
               const deviceScope = devices.get(stream.deviceId)?.dataScope
@@ -21329,7 +21649,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             send(res, event)
           }
           if (stream && streamAllowed(stream)) write(res, stream, 'heartbeat', `id: ${nativeReplay.cursor()}\n: resumed\n\n`)
-        } else sendCheckpoint()
+        } else sendCheckpoint(seedHeaders['x-latch-base-etag'] !== undefined)
         return
       }
       if (path === '/link/api/traffic' && method === 'GET') {

@@ -1,6 +1,7 @@
 package codes.latch.core
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -303,7 +304,10 @@ class NativeTransport private constructor(
   fun streamEvents(
     path: String,
     negotiateDeltaV2: Boolean,
+    resumeSubscription: Pair<String, Long>? = null,
+    baseEtag: String? = null,
     onOpen: (Int) -> Unit = {},
+    onOpenHeaders: (Int, Map<String, String>) -> Unit = { _, _ -> },
     onFrame: (SseFrame) -> Boolean,
   ) {
     if (!path.startsWith("/link/api/events") || path.length > 4096) {
@@ -316,13 +320,25 @@ class NativeTransport private constructor(
       .header("x-latch-queue", "preview-v1")
     if (negotiateDeltaV2) {
       reqBuilder.header("x-latch-state", "delta-v2")
+      if (resumeSubscription != null && resumeSubscription.second > 0L && resumeSubscription.second < LinkBytes.MAX_SAFE_INTEGER) {
+        reqBuilder.header("x-latch-resume-subscription", resumeSubscription.first)
+        reqBuilder.header("x-latch-resume-seq", resumeSubscription.second.toString())
+      }
+      if (baseEtag != null && baseEtag.length == 34 && baseEtag.startsWith("\"") && baseEtag.endsWith("\"")) {
+        reqBuilder.header("x-latch-base-etag", baseEtag)
+      }
     }
     val sseClient = httpClient.newBuilder()
       .callTimeout(0, TimeUnit.MILLISECONDS)
       .readTimeout(45_000L, TimeUnit.MILLISECONDS)
       .build()
     sseClient.newCall(reqBuilder.build()).execute().use { response ->
+      val seedHeaders = HashMap<String, String>(3)
+      response.header("x-latch-base-subscription")?.let { seedHeaders["x-latch-base-subscription"] = it }
+      response.header("x-latch-base-seq")?.let { seedHeaders["x-latch-base-seq"] = it }
+      response.header("x-latch-base-etag")?.let { seedHeaders["x-latch-base-etag"] = it }
       onOpen(response.code)
+      onOpenHeaders(response.code, seedHeaders)
       if (response.code !in 200..299) {
         val errBytes = response.body?.byteStream()?.let {
           readBoundedDecompressed(it, response.header("content-encoding")?.lowercase(), 65_536)
@@ -848,6 +864,8 @@ class LatchWorkspaceClient(
   private var recoveryReceipt: Pair<String, String>? = null // appOpenId to lnp1...
   private val detailEtags = LinkedHashMap<String, Pair<String, JsonObject>>()
   private val diffEtags = LinkedHashMap<String, Pair<String, JsonObject>>()
+  private var snapshotCache: Triple<String, String, Boolean>? = null // etag, instanceId, windowOpen
+  private var cachedSnapshotJson: JsonObject? = null
   private var activeBulkDownload: Triple<String, String, NativeTransport>? = null // handle, etag, companion
   private val activeUploads = java.util.concurrent.atomic.AtomicInteger(0)
   private var pendingCoverDeadlineNs: Long = 0L
@@ -1004,6 +1022,8 @@ class LatchWorkspaceClient(
       expiresAtMs = verifiedUntilMs,
     )
     currentLease = lease
+    snapshotCache = null
+    cachedSnapshotJson = null
     return lease
   }
 
@@ -1021,6 +1041,8 @@ class LatchWorkspaceClient(
     val untilIso = res.json!!.jsonObject["verifiedUntil"]?.strOrNull() ?: throw NativeException(NativeFailureCode.INVALID_RECORD)
     val updated = lease.copy(expiresAtMs = parseIsoToMs(untilIso))
     currentLease = updated
+    snapshotCache = null
+    cachedSnapshotJson = null
     return updated
   }
 
@@ -1042,6 +1064,8 @@ class LatchWorkspaceClient(
     val untilIso = obj["verifiedUntil"]?.strOrNull() ?: throw NativeException(NativeFailureCode.INVALID_RECORD)
     val lease = VerificationLease(profile.hostId, profile.deviceId, appOpenId, windowToken, parseIsoToMs(untilIso))
     currentLease = lease
+    snapshotCache = null
+    cachedSnapshotJson = null
     return lease
   }
 
@@ -1063,14 +1087,62 @@ class LatchWorkspaceClient(
   }
 
   suspend fun getSnapshot(): JsonObject {
-    val res = transport.requestJson("GET", "/link/api/snapshot")
+    val windowOpen = currentLease?.isActive() == true
+    val cachedMeta = snapshotCache
+    val cachedJson = cachedSnapshotJson
+    val sentEtag = if (cachedMeta != null && cachedJson != null && cachedMeta.third == windowOpen) cachedMeta.first else null
+    val headers = if (sentEtag != null) mapOf("if-none-match" to sentEtag) else emptyMap()
+    val res = transport.requestJson("GET", "/link/api/snapshot", extraHeaders = headers)
+    if (res.status == 304 && sentEtag != null && cachedMeta != null && cachedJson != null) {
+      val rev = res.headers["x-latch-revision"]?.toLongOrNull()
+      val inst = res.headers["x-latch-instance"]
+      val windowAfter = currentLease?.isActive() == true
+      if (
+        res.headers["etag"] == sentEtag &&
+        inst != null &&
+        inst == cachedMeta.second &&
+        rev != null &&
+        windowAfter == windowOpen
+      ) {
+        val updatedMap = LinkedHashMap(cachedJson)
+        updatedMap["revision"] = JsonPrimitive(rev)
+        res.headers["x-latch-host-time"]?.takeIf { it.isNotEmpty() }?.let { updatedMap["hostTime"] = JsonPrimitive(it) }
+        val updated = JsonObject(updatedMap)
+        cachedSnapshotJson = updated
+        return updated
+      }
+      snapshotCache = null
+      cachedSnapshotJson = null
+      val full = transport.requestJson("GET", "/link/api/snapshot")
+      requireOk(full)
+      val snap = full.json!!.jsonObject
+      val fullInst = snap["instanceId"]?.strOrNull()
+      val fullTag = full.headers["etag"]
+      if (fullInst != null && fullTag != null) {
+        snapshotCache = Triple(fullTag, fullInst, currentLease?.isActive() == true)
+        cachedSnapshotJson = snap
+      }
+      return snap
+    }
     requireOk(res)
-    return res.json!!.jsonObject
+    val snap = res.json!!.jsonObject
+    val inst = snap["instanceId"]?.strOrNull()
+    val etag = res.headers["etag"]
+    if (inst != null && etag != null) {
+      snapshotCache = Triple(etag, inst, currentLease?.isActive() == true)
+      cachedSnapshotJson = snap
+    } else {
+      snapshotCache = null
+      cachedSnapshotJson = null
+    }
+    return snap
   }
 
   fun clearDetailCache() {
     detailEtags.clear()
     diffEtags.clear()
+    snapshotCache = null
+    cachedSnapshotJson = null
   }
 
   suspend fun getTaskDetail(sessionId: String, useConditionalEtag: Boolean = true): Pair<JsonObject, Boolean> {
@@ -1554,11 +1626,16 @@ class LatchWorkspaceClient(
   }
 
   suspend fun resolveTaskFile(sessionId: String, reference: String, rootId: String? = null): JsonObject {
+    return resolveTaskFiles(sessionId, listOf(reference), rootId)
+  }
+
+  suspend fun resolveTaskFiles(sessionId: String, references: List<String>, rootId: String? = null): JsonObject {
+    val bounded = references.distinct().take(64)
     val res = transport.requestJson(
       "POST",
       "/link/api/tasks/$sessionId/files/resolve",
       buildJsonObject {
-        put("paths", buildJsonArray { add(JsonPrimitive(reference)) })
+        put("paths", buildJsonArray { bounded.forEach { add(JsonPrimitive(it)) } })
         rootId?.let { put("rootId", it) }
       },
     )
@@ -2125,95 +2202,144 @@ class LatchWorkspaceClient(
     var currentEpoch = resumeEpoch
     var currentAfter = resumeAfter
 
-    while (isActive) {
-      val boundTransport = transport
-      if (boundTransport.isClosed) break
-      val queryParts = ArrayList<String>()
-      if (sessionId != null) queryParts.add("sessionId=${java.net.URLEncoder.encode(sessionId, Charsets.UTF_8)}")
-      if (currentEpoch != null && currentAfter != null) {
-        queryParts.add("resumeEpoch=${java.net.URLEncoder.encode(currentEpoch, Charsets.UTF_8)}")
-        queryParts.add("resumeAfter=$currentAfter")
+    // Decouple refresh/invalidation HTTP calls off the SSE reader thread with latest-wins conflation
+    // so slow Relay snapshots never stall incoming task-delta frames or trigger Host drainGraceMs kills.
+    val refreshSignals = Channel<Pair<String, JsonObject?>>(Channel.CONFLATED)
+    coroutineScope {
+      val refreshWorker = launch(Dispatchers.IO) {
+        for ((evType, evPayload) in refreshSignals) {
+          runCatching { onRefreshOrInvalidate(evType, evPayload) }
+        }
       }
-      val path = if (queryParts.isEmpty()) "/link/api/events" else "/link/api/events?${queryParts.joinToString("&")}"
-      var needsRepairReopen = false
-      var upgradedMidStream = false
-
       try {
-        boundTransport.streamEvents(
-          path = path,
-          negotiateDeltaV2 = sessionId != null && !repaired,
-        ) { frame ->
-        val parsedCursor = frame.id?.split(":", limit = 2)?.takeIf { it.size == 2 }?.let { parts ->
-          val seq = parts[1].toLongOrNull()
-          if (parts[0].isNotEmpty() && seq != null) parts[0] to seq else null
-        }
-        if (frame.data.isEmpty()) {
-          if (parsedCursor != null) {
-            currentEpoch = parsedCursor.first
-            currentAfter = parsedCursor.second
-            onCursor(parsedCursor.first, parsedCursor.second)
+        while (isActive) {
+          val boundTransport = transport
+          if (boundTransport.isClosed) break
+          val queryParts = ArrayList<String>()
+          if (sessionId != null) queryParts.add("sessionId=${java.net.URLEncoder.encode(sessionId, Charsets.UTF_8)}")
+          val hasCursor = currentEpoch != null && currentAfter != null
+          if (hasCursor) {
+            queryParts.add("resumeEpoch=${java.net.URLEncoder.encode(currentEpoch, Charsets.UTF_8)}")
+            queryParts.add("resumeAfter=$currentAfter")
           }
-          return@streamEvents isActive
-        }
+          val path = if (queryParts.isEmpty()) "/link/api/events" else "/link/api/events?${queryParts.joinToString("&")}"
+          var needsRepairReopen = false
+          var upgradedMidStream = false
 
-        val eventName = if (frame.event == "message") {
-          val obj = try { NativeJson.decodeString(frame.data) as? JsonObject } catch (_: Exception) { null }
-          obj?.get("type")?.strOrNull() ?: frame.event
-        } else frame.event
+          val negotiateV2 = sessionId != null && !repaired
+          val resumeStamp = if (negotiateV2 && hasCursor) projection?.currentResumeStamp() else null
+          val cachedDetailEntry = if (negotiateV2 && sessionId != null) detailEtags[sessionId] else null
+          val sentBaseEtag = cachedDetailEntry?.first
 
-        when (eventName) {
-          "task-state", "task-delta", "task-messages" -> {
-            if (projection != null) {
-              when (val res = projection.receive(eventName, frame.data.encodeToByteArray())) {
-                is NativeTaskStreamResult.Candidate -> {
-                  kotlinx.coroutines.runBlocking { onTaskCandidate(res.candidate) }
+          try {
+            boundTransport.streamEvents(
+              path = path,
+              negotiateDeltaV2 = negotiateV2,
+              resumeSubscription = resumeStamp,
+              baseEtag = sentBaseEtag,
+              onOpenHeaders = { status, seedHeaders ->
+                if (status == 200 && projection != null && negotiateV2) {
+                  val subId = seedHeaders["x-latch-base-subscription"]
+                  val seq = seedHeaders["x-latch-base-seq"]?.toLongOrNull()
+                  val confirmedEtag = seedHeaders["x-latch-base-etag"]
+                  if (subId != null && seq != null) {
+                    if (confirmedEtag != null) {
+                      if (confirmedEtag == sentBaseEtag && cachedDetailEntry != null) {
+                        if (!projection.seed(cachedDetailEntry.second, subId, seq)) projection.reset()
+                      } else {
+                        projection.reset()
+                      }
+                    } else if (resumeStamp == null || resumeStamp.first != subId || resumeStamp.second != seq) {
+                      projection.reset()
+                    }
+                  } else {
+                    projection.reset()
+                  }
+                } else {
+                  projection?.reset()
+                }
+              },
+            ) { frame ->
+              val parsedCursor = frame.id?.split(":", limit = 2)?.takeIf { it.size == 2 }?.let { parts ->
+                val seq = parts[1].toLongOrNull()
+                if (parts[0].isNotEmpty() && seq != null) parts[0] to seq else null
+              }
+              if (frame.data.isEmpty()) {
+                if (parsedCursor != null) {
+                  currentEpoch = parsedCursor.first
+                  currentAfter = parsedCursor.second
+                  onCursor(parsedCursor.first, parsedCursor.second)
+                }
+                return@streamEvents isActive
+              }
+
+              val eventName = if (frame.event == "message") {
+                val obj = try { NativeJson.decodeString(frame.data) as? JsonObject } catch (_: Exception) { null }
+                obj?.get("type")?.strOrNull() ?: frame.event
+              } else frame.event
+
+              when (eventName) {
+                "task-state", "task-delta", "task-messages" -> {
+                  if (projection != null) {
+                    when (val res = projection.receive(eventName, frame.data.encodeToByteArray())) {
+                      is NativeTaskStreamResult.Candidate -> {
+                        kotlinx.coroutines.runBlocking { onTaskCandidate(res.candidate) }
+                        if (parsedCursor != null) {
+                          currentEpoch = parsedCursor.first
+                          currentAfter = parsedCursor.second
+                          onCursor(parsedCursor.first, parsedCursor.second)
+                        }
+                      }
+                      NativeTaskStreamResult.Ignore -> {
+                        if (parsedCursor != null) onCursor(parsedCursor.first, parsedCursor.second)
+                      }
+                      NativeTaskStreamResult.Repair -> {
+                        if (repaired) {
+                          throw NativeException(NativeFailureCode.EVENT_OVERFLOW, message = "Stream repair limit exceeded")
+                        }
+                        repaired = true
+                        projection.reset()
+                        needsRepairReopen = true
+                        return@streamEvents false
+                      }
+                    }
+                  }
+                }
+                "refresh", "tasks-invalidated" -> {
+                  val payload = try { NativeJson.decodeString(frame.data) as? JsonObject } catch (_: Exception) { null }
+                  refreshSignals.trySend(eventName to payload)
                   if (parsedCursor != null) {
                     currentEpoch = parsedCursor.first
                     currentAfter = parsedCursor.second
                     onCursor(parsedCursor.first, parsedCursor.second)
                   }
                 }
-                NativeTaskStreamResult.Ignore -> {
-                  if (parsedCursor != null) onCursor(parsedCursor.first, parsedCursor.second)
-                }
-                NativeTaskStreamResult.Repair -> {
-                  if (repaired) {
-                    throw NativeException(NativeFailureCode.EVENT_OVERFLOW, message = "Stream repair limit exceeded")
-                  }
-                  repaired = true
-                  projection.reset()
-                  needsRepairReopen = true
-                  return@streamEvents false
+                "host-state" -> {
+                  val payload = try { NativeJson.decodeString(frame.data) as? JsonObject } catch (_: Exception) { null }
+                  if (payload != null) kotlinx.coroutines.runBlocking { onHostState(payload) }
                 }
               }
+              isActive && transport === boundTransport
+            }
+          } catch (e: Throwable) {
+            if (transport !== boundTransport && !transport.isClosed) {
+              // Transport was seamlessly upgraded from Relay -> Direct LAN! Re-open SSE immediately with current cursor!
+              upgradedMidStream = true
+            } else {
+              throw e
             }
           }
-          "refresh", "tasks-invalidated" -> {
-            val payload = try { NativeJson.decodeString(frame.data) as? JsonObject } catch (_: Exception) { null }
-            kotlinx.coroutines.runBlocking { onRefreshOrInvalidate(eventName, payload) }
-            if (parsedCursor != null) {
-              currentEpoch = parsedCursor.first
-              currentAfter = parsedCursor.second
-              onCursor(parsedCursor.first, parsedCursor.second)
-            }
-          }
-          "host-state" -> {
-            val payload = try { NativeJson.decodeString(frame.data) as? JsonObject } catch (_: Exception) { null }
-            if (payload != null) kotlinx.coroutines.runBlocking { onHostState(payload) }
-          }
-        }
-          isActive && transport === boundTransport
-        }
-      } catch (e: Throwable) {
-        if (transport !== boundTransport && !transport.isClosed) {
-          // Transport was seamlessly upgraded from Relay -> Direct LAN! Re-open SSE immediately with current cursor!
-          upgradedMidStream = true
-        } else {
-          throw e
-        }
-      }
 
-      if (!needsRepairReopen && !upgradedMidStream && transport === boundTransport) break
+          if (!needsRepairReopen && !upgradedMidStream && transport === boundTransport) break
+          if (needsRepairReopen) {
+            currentEpoch = null
+            currentAfter = null
+          }
+        }
+      } finally {
+        refreshSignals.close()
+        refreshWorker.cancel()
+      }
     }
   }
 
@@ -2254,6 +2380,8 @@ class LatchWorkspaceClient(
   override fun close() {
     closeBulkCompanion()
     currentLease = null
+    snapshotCache = null
+    cachedSnapshotJson = null
     transport.close()
   }
 }

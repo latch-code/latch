@@ -61,24 +61,39 @@ export class NativeReplay {
     }
     // Keep an immutable copy, so a driver cannot mutate retained history after the size check.
     value ??= event.type === 'task-state' ? (retainedCopy(event) as Event) : (JSON.parse(payload) as Event)
-    this.append(value, payload, bytes)
+    const supersede = event.type === 'task-state' ? `state:${event.sessionId}` : undefined
+    this.append(
+      value,
+      payload,
+      bytes,
+      value.type === 'task-state'
+        ? { key: supersede, supersede, keepKeyed: { maxCount: BODY_REPLAY_FRAMES, maxBytes: BODY_REPLAY_BYTES } }
+        : supersede
+          ? { supersede }
+          : undefined,
+    )
     if (event.type === 'task-state' && value.type === 'refresh') this.bodyRefreshes.set(value, event.sessionId)
     return value
   }
   /** Marks that a state of `sessionId` is not kept: a reader of that session replays it as a refresh and reads again. */
   bodyRefresh(instanceId: string, revision: number, sessionId: string): Event {
     const value: Event = { type: 'refresh', instanceId, revision }
-    this.append(value, JSON.stringify(value))
+    this.append(value, JSON.stringify(value), undefined, { supersede: `state:${sessionId}` })
     this.bodyRefreshes.set(value, sessionId)
     return value
   }
-  private append(value: Event, payload: string, payloadBytes = Buffer.byteLength(payload)): void {
+  private append(
+    value: Event,
+    payload: string,
+    payloadBytes = Buffer.byteLength(payload),
+    options?: { key?: string; supersede?: string; keepKeyed?: { maxCount: number; maxBytes: number } },
+  ): void {
     const sequence = this.log.currentSequence() + 1,
       prefix = `id: ${this.epoch}:${sequence}\nevent: ${value.type}\ndata: `,
       frame = `${prefix}${payload}\n\n`,
       // Measuring the assembled frame would scan and flatten the full payload again.
       bytes = Buffer.byteLength(prefix) + payloadBytes + 2
-    const entry = this.log.append({ event: value, frame, bytes })
+    const entry = this.log.append({ event: value, frame, bytes }, options)
     this.entries.set(value, { sequence: entry.sequence, frame, bytes })
   }
   /** The sequence of the last retained event: a reader at or past it has every later one this log keeps. */

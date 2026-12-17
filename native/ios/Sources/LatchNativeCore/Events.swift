@@ -33,6 +33,10 @@ public struct NativeEventStream: Sendable {
     public let events: AsyncThrowingStream<NativeEvent, Error>
     let channel: any Channel
     let origin: NativeEventOrigin
+    let responseHeaders: [String: String]
+    init(events: AsyncThrowingStream<NativeEvent, Error>, channel: any Channel, origin: NativeEventOrigin, responseHeaders: [String: String] = [:]) {
+        self.events = events; self.channel = channel; self.origin = origin; self.responseHeaders = responseHeaders
+    }
     public func cancel() async { try? await channel.close().get() }
 }
 
@@ -155,7 +159,8 @@ public struct NativeEventParser: Sendable {
 
 final class NativeEventCollector: ChannelInboundHandler, @unchecked Sendable {
     typealias InboundIn = HTTPClientResponsePart
-    private let ready: EventLoopPromise<Void>
+    private static let allowedSeedHeaders: Set<String> = ["x-latch-base-subscription", "x-latch-base-seq", "x-latch-base-etag"]
+    private let ready: EventLoopPromise<[String: String]>
     private let continuation: AsyncThrowingStream<NativeEvent, Error>.Continuation
     private let lease: BodyLease?
     private let origin: NativeEventOrigin
@@ -165,7 +170,7 @@ final class NativeEventCollector: ChannelInboundHandler, @unchecked Sendable {
     private var finished = false
     private var timer: Scheduled<Void>?
     private weak var context: ChannelHandlerContext?
-    init(ready: EventLoopPromise<Void>, continuation: AsyncThrowingStream<NativeEvent, Error>.Continuation, lease: BodyLease?, origin: NativeEventOrigin) {
+    init(ready: EventLoopPromise<[String: String]>, continuation: AsyncThrowingStream<NativeEvent, Error>.Continuation, lease: BodyLease?, origin: NativeEventOrigin) {
         self.ready = ready; self.continuation = continuation; self.lease = lease; self.origin = origin
     }
     func handlerAdded(context: ChannelHandlerContext) { self.context = context; arm(context) }
@@ -185,7 +190,12 @@ final class NativeEventCollector: ChannelInboundHandler, @unchecked Sendable {
                 guard !opened, head.headers.count <= 64,
                       head.headers["content-type"].count == 1,
                       head.headers["content-type"].first?.lowercased().hasPrefix("text/event-stream") == true else { throw NativeFailure.invalidRecord }
-                opened = true; ready.succeed(())
+                var seedHeaders: [String: String] = [:]
+                for (name, value) in head.headers {
+                    let lower = name.lowercased()
+                    if Self.allowedSeedHeaders.contains(lower), value.utf8.count <= 256 { seedHeaders[lower] = value }
+                }
+                opened = true; ready.succeed(seedHeaders)
             case let .body(buffer):
                 guard opened else { throw NativeFailure.invalidRecord }
                 let chunk = buffer.withUnsafeReadableBytes { Data($0) }
