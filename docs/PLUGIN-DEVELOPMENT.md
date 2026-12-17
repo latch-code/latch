@@ -635,6 +635,16 @@ Host 报告 `conversationReplyTiming: true` 时，连接器可以在 `reply.rece
 
 用户批准单条草稿或该轮具备有效的会话授权后，Host 调用 `handler({ target, text, operationId, signal, authorize })`。插件必须核对原路由仍启用及实际发送账号，在完成异步检查后、向平台写入之前调用 `authorize()`。使用 `operationId` 作为平台支持的幂等标识。获得具体平台回执返回 `{ status: 'sent', receipt }`，可附 `format: 'text' | 'markdown'` 指明实际采用的正文格式。旧回执缺少这个字段时按原文显示。确认从未提交返回 `{ status: 'unavailable' }`，可能已提交但没有确证返回 `{ status: 'unknown' }`。处理器不自行重发。旧 Host 没有该注册方法，插件应保留常规路由，对显式选择原消息回复的路由显示需要更新 Host。
 
+**主人的名单与 `held`。** 主人可以在 Latch 里把某个 Agent 设为「只有名单里的人」能找（「谁能找它」）。这时 `trigger()` 按 `reply.sender` 核对：发送者在名单里就照常开始；不在名单里，或者事件没带 `reply.sender`，Host 不开始任何一轮，把这次触发留给主人决定，并返回 `{ sessionId: '', created: false, replayed, status: 'held' }`。`status` 只在这种情况下出现，其余返回值不变。收到 `held` 时：
+
+- 不要在原对话里说任何话，不要提示对方「已转交」或「没有权限」，Host 自己也不会向原对话发送任何内容；
+- 不要重试，也不要换一个 `requestId` 再送。同一 `requestId` 再来得到的仍是 `held`（`replayed: true`）；主人接受之后，同一 `requestId` 回答的是它开始的会话（`replayed: true` 与真实的 `sessionId`），主人不接则一直是 `held`；
+- 不要把 `sessionId` 为空当作出错。不认识 `status` 的旧插件会拿到一个空的 `sessionId` 和 `created: false`，只要不拿它去做别的事就不受影响。
+
+主人之后的决定不会回调插件。接受的那一轮与放行的触发完全一样：有回复目标时照常经 `registerReplyHandler` 回到原消息。等主人决定的事件有上限（每个 Agent 20 条，同一发送者 5 条），超出时 `trigger()` 抛 429 `agent-reach-full`，同样不要重试；留下一条占用每分钟 12 次里的一次。想让主人能用「接并加入名单」，事件必须带下文「可选的对话内决定」第 1 步所说的 `reply.sender`，没有发送者的事件每次都要主人单独决定。名单按 `(插件安装身份, account, sender.key)` 的摘要识别人，`key` 的导出方式变了，名单里的人就要重新加入。
+
+这份名单是 Host 一侧的第二道筛选，不替代连接器自己的筛选：路由是否启用、机器人身份、允许的群和发送者，仍应由连接器先行核对，只把它本来就愿意放行的事件交给 `trigger()`。
+
 **可选的对话内决定。** `context.agents.conversationDecisions === true` 的 Host 允许主人在 Latch 里指定：某个已核验对话里的某一位已核验发送者，可以在原对话里替主人回答这个 Agent 的单选提问。没有这项许可时下面的一切都不发生，插件不会收到任何调用。接入分三步，三者都是可选的，旧 Host 上这些成员不存在：
 
 1. **报告发送者。** 在 `reply` 里与 `conversation` 一起附带 `sender: { key, name? }`。`key` 是从已核验事件元数据（平台账号、租户、发送者的平台身份）导出的 SHA-256 小写十六进制摘要，同一个人在同一账号下稳定，绝不取自消息正文；`name` 是最多 80 个字符的单行显示名，只用于展示。Host 只保存 `(插件安装身份, account, key)` 的摘要和脱敏后的显示名，`key` 本身不落盘。同一 `requestId` 重放时发送者不同按冲突拒绝，显示名不同不算。
@@ -674,7 +684,7 @@ Host 的边界：只转交「向你提问」的单选题，且题面、选项里
 
 
 - **`context.service(id)`**：只返回**同一插件包当前已发布且启用代**的托管服务本机回环连接 `{ state, baseURL?, token? }`（未声明服务返回 `undefined`，未就绪时无 `baseURL`，未使用 `{tokenFile}` 时无 `token`）。供同一包的 Host 模块拉取本包服务队列或转发内部调用，不跨插件共享，也不把端口与 `lst1.` 令牌交给客户端页面。
-- **`context.agents`**：`list()` 返回当前我的 Agent 摘要与在当前 `unattended.maxLevel` 下是否可触发（`canTrigger`）；新数据目录里一个都没有，列表可以是空的，`general` 只在旧版本留下的「通用」还在时有效（它被删掉后和别的已删 Agent 一样，触发答 404 `agent-not-found`，绝不改投别的 Agent）；`trigger({ requestId, agentId, prompt, title?, threadKey?, projectId? })` 把已验签的外部事件送入指定 Agent 的独立无人值守话题会话（绝不改写人的唯一聊天）。同一 `(pluginId, ownerKey, requestId)` 幂等重放，同一 `(pluginId, ownerKey, agentId, threadKey)` 续聊同一话题会话：会话有一轮正在运行或等审批时，这次调用一直挂起到那一轮结束再送入，不另开会话；至多等 30 分钟，超过答 409 `plugin-trigger-busy`；同一话题至多 5 个在等，再来的答 429 `plugin-trigger-queue-full`。话题会话已删、已归档、不再属于这个 Agent，或空闲却有待答的提问或排队内容时，新开一个。调用须满足：插件当前代已发布且启用、Host 上有一台仍可用（原生接入的凭据仍在有效期内）、带 `run` 与数据范围 `all`、在 `unattended.pauseAfterIdleDays` 内用过的已登记设备（任何接入方式，不限本机）、目标 Agent 的 Harness 等级不超过 `policy.json` 的 `unattended.maxLevel`、每插件每分钟不超过 12 次（被拒绝的触发不计入）；正文经 `redactKnownSecrets` 并标为外部事件内容，启动或续聊前写 `plugin.agent.triggered`；触发的一轮遇到审批时与定时一样按 `approvalTtlHours` 到期取消。
+- **`context.agents`**：`list()` 返回当前我的 Agent 摘要与在当前 `unattended.maxLevel` 下是否可触发（`canTrigger`）；新数据目录里一个都没有，列表可以是空的，`general` 只在旧版本留下的「通用」还在时有效（它被删掉后和别的已删 Agent 一样，触发答 404 `agent-not-found`，绝不改投别的 Agent）；`trigger({ requestId, agentId, prompt, title?, threadKey?, projectId? })` 把已验签的外部事件送入指定 Agent 的独立无人值守话题会话（绝不改写人的唯一聊天）。同一 `(pluginId, ownerKey, requestId)` 幂等重放，同一 `(pluginId, ownerKey, agentId, threadKey)` 续聊同一话题会话：会话有一轮正在运行或等审批时，这次调用一直挂起到那一轮结束再送入，不另开会话；至多等 30 分钟，超过答 409 `plugin-trigger-busy`；同一话题至多 5 个在等，再来的答 429 `plugin-trigger-queue-full`。话题会话已删、已归档、不再属于这个 Agent，或空闲却有待答的提问或排队内容时，新开一个。调用须满足：插件当前代已发布且启用、Host 上有一台仍可用（原生接入的凭据仍在有效期内）、带 `run` 与数据范围 `all`、在 `unattended.pauseAfterIdleDays` 内用过的已登记设备（任何接入方式，不限本机）、目标 Agent 的 Harness 等级不超过 `policy.json` 的 `unattended.maxLevel`、每插件每分钟不超过 12 次（被拒绝的触发不计入）；正文经 `redactKnownSecrets` 并标为外部事件内容，启动或续聊前写 `plugin.agent.triggered`；触发的一轮遇到审批时与定时一样按 `approvalTtlHours` 到期取消。Agent 设了名单而发送者不在其中时不开始任何一轮，返回 `status: 'held'`（见上文「主人的名单与 `held`」）。
 
 ## 提供 Harness
 

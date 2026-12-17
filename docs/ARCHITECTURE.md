@@ -217,7 +217,7 @@ Latch 的安全边界是「谁能让 Host 做什么」，不是对执行代码�
 ### 我的 Agent 与定时
 
 - **Latch 不内置 Agent。** 新数据目录里没有任何 Agent，「我的 Agent」是空的，人自己创建第一个。旧版本留下的「通用」有内容（指令、记忆、提议、改动、聊天或家），或仍被别的记录引用（定时、插件话题）时，Host 启动时把它升级成 ID 为 `general` 的普通 Agent：保留名称（默认「通用」）、头像、创建时间与明确的 Harness，v3 省略 `skills` 按当时已启用的技能展开，此后与别的 Agent 一样改、一样删（先审计）。整个记录都空的「通用」不留痕迹。升级不回退到任何替身：没有这个 Agent 时，交互路由答 404 `agent-not-found`（合适处 409，如旁问的 `side-question-target-unavailable`），无人值守的路径照自己原来的方式失败并留记录，插件触发与旁问都到不了别的 Agent。没有指定 Agent 的会话不带任何 Agent 的指令与记忆，本身也不是私有会话（从某个 Agent 的聊天分叉出来的会话仍按来源私有，但不属于任何 Agent）。`agents/custom.json` v3 升到 v4：`MAX_AGENTS` 仍是 64，「通用」在 `agents` 之外、不占这个上限；没有 Agent 的旧定时在升级时记上 `customAgentId: 'general'` 并重算基准（不会因此暂停），新建定时必须指定 Agent（400 `automation-agent-required`）。升级幂等，文件读不出来时原样保留（500 `agent-journal-invalid`）。客户端（网页、桌面、iPhone 与 iPad）只列 Host 给的 `customAgents` 与 `generalAgent`：不补造「通用」那一行，不预选、不代发 `general`，选 Agent 的地方（问助手、`@` 提及、定时、待办发言、项目会话的收件人）在名单为空时只给「新建 Agent」或不出现。`agent-migration-pending`（503）在 Host 记下这一轮之前给出，归入 `NOT_ACCEPTED_5XX`；`agent-deleted` 不给重试。
-- **权限。** `/custom-agents…` 与 `/automations…` 读要 `view`、写要 `run`，都要数据范围 `all`（403 `agent-scope-required`）。Agent 会话的内容只给 `all`；只有 `all` 设备发出的一轮带上这个 Agent 与「认识你」的事实，`agentPrivate` 在模型收到这一轮之前设好，分叉与定时运行同样私有。快照的 `customAgents` 只有摘要（没有说明、技能与工具内容），`agentProposals`、`agentChats`、`agentResults` 与 `automations` 只给 `all`，不带正文与 `prompt`。原生连接不能导入或预览导入（403 `agent-import-device`）。
+- **权限。** `/custom-agents…` 与 `/automations…` 读要 `view`、写要 `run`，都要数据范围 `all`（403 `agent-scope-required`）。Agent 会话的内容只给 `all`；只有 `all` 设备发出的一轮带上这个 Agent 与「认识你」的事实，`agentPrivate` 在模型收到这一轮之前设好，分叉与定时运行同样私有。快照的 `customAgents` 只有摘要（没有说明、技能与工具内容），`agentProposals`、`agentChats`、`agentResults`、`agentReach` 与 `automations` 只给 `all`，不带正文与 `prompt`。原生连接不能导入或预览导入（403 `agent-import-device`）。
 - **审计。** Agent 的写入审计写不进就拒绝；删除 Agent、删除记忆、「不要」「清除」与定时提议的已保存标记照常完成。建家（`agent.home.assigned`）、导出、导入、预热与换下聊天（`agent.chat.retired`）都先审计；退回 `agent.chat.restored` 写不进也照常退回。**永久删除家先写 `agent.folder.removing`，写不进就留下它**：这是「删除从不因审计失败受阻」的唯一例外；导出家同样先写 `agent.folder.exporting`。
 - **密钥。** 像密钥的记忆、提议、导出与导入在审计之前拒绝（422 `agent-memory-secret`、`agent-export-secret`、`agent-import-secret`），什么都不存。
 - **外部内容。** ACP 的判断从宽：`fetch`、`search`、`execute`、`think`、`other`、没有 `kind` 的调用、子 Agent 与会话文件夹之外的读写（先解析 `..` 与链接）都算外部；技能服务的工具只按带前缀的精确名字豁免，ACP 也只把带这个前缀的 `propose_*` 认作 Latch 的。插件 Harness 说的 `external: false` 不采信；带 `automationId` 的会话一律外部；人自己的「记住…」从不标外部。导入的记忆与读过外部内容之后存的记忆不放在用户的记忆下，归为资料（不是用户的话，也不是指令）。近况摘要只用 Host 的记录，不抄模型的输出，每行标外部内容，名字经净化，不能伪造新的一行或字段。外部 Harness 不能自报 `generalChat`。
@@ -245,7 +245,7 @@ Latch 的安全边界是「谁能让 Host 做什么」，不是对执行代码�
 - **创建时能力授权。** `POST /custom-agents` 与 `PATCH` 共用同一套能力开关与 `githubRepos` 校验，沿用同一份联系范围互斥与同意检查（400 `agent-consultation-consent`）、工作电脑禁止开启本机能力（400 `agent-work-computer-local`）、稀疏只存 `true` 规则以及写入前审计（审计失败不落盘）。
 - **交付草稿。** GitHub 与「允许派出代码会话」都打开、Agent 在这台电脑上时，Standard 的回合与 ACP 工具网关提供 `draft_delivery`（R0，交回的结果与 PR 消息那一轮也有，每轮最多 10 次）：参数只有 `session` 与提交信息、PR 标题、PR 正文，长度按提交与创建 PR 路由的上限（按字节），去首尾空白，提交信息与标题不能为空，标题一行，除换行与制表符外不收控制字符，像密钥的文字拒绝（`containsSecret`）。`session` 必须是这个 Agent 自己派出、仍在 `started` 或 `returned` 的交接的目标，否则一律同一个拒绝。先写审计（交接、Agent、两个会话与草稿哈希，不含文字），写不成就不存；草稿存在 `handoffs.json` 该交接的 `deliveryDraft`（文字、`at`、`hash`），新的替换旧的，交接关闭或会话删除时去掉。交接视图与快照摘要（`hasDeliveryDraft`）都只给能读目标会话内容的设备带上它。它不提交、不推送、不开 PR：卡片先按顺序列出按下后要做的事（提交 N 个文件、推送到哪个分支、向基础分支开 PR 或更新已绑定的 PR），「查看文件」展开要提交的已暂存文件；不能按时，按钮的悬停写第一个原因（不在线、正在读取、上一步结果未知、另一个 Git 操作在进行、缺提交信息或 PR 标题、没有可交付的内容）。「交付」由人按一下，在这台设备上按顺序调用已有的提交（有暂存的改动时）、推送与创建 PR 路由，用的是按下时卡上改过的文字（新的草稿只替换没人改过的文字；改过时卡上一行「有新草稿」，由人选「换成新草稿」或「保留我的」），各用自己的请求 ID，遇到第一个拒绝或失败就停；结果未知的那一步只能用原请求 ID 重试，确认后再接着走后面的步骤。有改动但没有暂存时按钮停用，卡上给出「暂存全部」，由人先按。PR 建好后卡上是它的编号链接，跟进仍由人自己打开（[DeliveryDraft.tsx](../apps/web/src/handoffs/DeliveryDraft.tsx)）。
 - **插件话题的可见性。** 普通私有快照的 `pluginTopics` 只含当前设备可见、未归档的 Agent 话题 ID 与最近一次接收时间。Host 从现有的插件触发回执和话题映射读取时间；旧记录只留下会话 ID 时使用创建时间。客户端据此打开原会话读取来信，索引本身不含正文或外部账号。
-- **插件触发。** 已发布且启用的插件经 `context.agents` 把外部事件投递到指定 Agent 的独立话题会话（`agents/plugin-triggers.json` 保存请求幂等回执与 `(pluginId, ownerKey, agentId, threadKey)` 连续话题映射），绝不触碰唯一聊天；须有一台仍可用（原生接入的凭据仍在有效期内）、带 `run` 与数据范围 `all`、在 `unattended.pauseAfterIdleDays` 内用过的已登记设备（任何接入方式，不限本机），遵守 `unattended.maxLevel` 与每插件每分钟 12 次限速（先核对授权，被拒的不占名额），正文经 `redactKnownSecrets` 并标明外部事件内容，执行前写 `plugin.agent.triggered`。话题会话有一轮在运行或等审批时，事件在 Host 里排在这一轮之后（每个话题至多 5 个，满了 429 `plugin-trigger-queue-full`；至多等 30 分钟，否则 409 `plugin-trigger-busy`），不另开会话、不改映射；审批与定时一样按 `approvalTtlHours` 到期取消（`UnattendedRuns`）。
+- **插件触发。** 已发布且启用的插件经 `context.agents` 把外部事件投递到指定 Agent 的独立话题会话（`agents/plugin-triggers.json` 保存请求幂等回执与 `(pluginId, ownerKey, agentId, threadKey)` 连续话题映射），绝不触碰唯一聊天；须有一台仍可用（原生接入的凭据仍在有效期内）、带 `run` 与数据范围 `all`、在 `unattended.pauseAfterIdleDays` 内用过的已登记设备（任何接入方式，不限本机），遵守 `unattended.maxLevel` 与每插件每分钟 12 次限速（先核对授权，被拒的不占名额），正文经 `redactKnownSecrets` 并标明外部事件内容，执行前写 `plugin.agent.triggered`。话题会话有一轮在运行或等审批时，事件在 Host 里排在这一轮之后（每个话题至多 5 个，满了 429 `plugin-trigger-queue-full`；至多等 30 分钟，否则 409 `plugin-trigger-busy`），不另开会话、不改映射；审批与定时一样按 `approvalTtlHours` 到期取消（`UnattendedRuns`）。Agent 设了名单时，名单外的事件不开始任何一轮，先留给所有者决定（见「谁能找它」）。
 - **结果卡**不是消息，Harness 收不到；运行的会话删除时，卡上取自它的内容随之抹去。
 
 ### 设备与浏览器
@@ -446,6 +446,18 @@ Agent 以完整的 `latch-reply` Markdown 围栏作为本轮最终回答时，Ho
 **结束。** 已展示的决定不再等待时，Host 调用一次插件的 `settled`：在对话里答了、在 Latch 里答了、这一轮结束或被停止、许可或时限先到。Host 重启后内存里的决定全部消失，旧卡片上的选择得到 `expired`。
 
 **永不转交。** 工具审批与命令审批、权限档位变更、代码派发确认、团队配置、`rule` 权限的任何确认，以及含凭据的提问，无论有没有许可都只在 Latch 里处理；多题、多选和需要填写文字的提问同样留在 Latch。拿不准的不转交。这项许可不改变无人值守轮次的工具集：插件触发的轮次仍然没有代码派发工具，仍受 `policy.unattended.maxLevel` 约束。[插件接口](PLUGIN-DEVELOPMENT.md#连接本包托管服务与触发我的-agent)
+
+### 谁能找它
+
+所有者决定谁能从外面的对话找自己的 Agent。默认不设名单，这时插件触发的路径只多读 Agent 记录上的一个属性，不建文件、不起定时器、网页不多发请求，行为与没有这项功能时相同。`HostFeatures.agentReach` 表示 Host 支持。
+
+**名单。** 记在 Agent 记录上：`reach?: { mode: 'listed', people }`，至多 64 人；没有 `reach` 就是「插件放进来的人都能找」。每个人只存已核验发送者的摘要（与上一节相同：`sha256(插件 ID, 安装身份, account, key)`）、脱敏后的显示名、加入时所在对话的名字和加入时间，发送者的 `key` 不落盘。名单不进导出的定义，也不进 `definitionHash`，所以改名单不会让定时任务重新确认。`PATCH /custom-agents/:id` 的 `reach` 只能选择模式和拿掉人（给出要保留的 ID，出现名单外的 ID 即 400 `agent-reach-person`）；往名单里加人只有下面的「接并加入名单」一条路。更换连接器的安装身份或账号后摘要随之改变，原来的人会被再问一次。
+
+**留下。** Agent 设了名单时，`trigger()` 先核对事件的已核验发送者：在名单里就走原来的路径，一步不差；不在名单里，或者事件没有已核验发送者，Host 不开始任何一轮，也不向原对话发任何内容，只把这次触发留下并返回 `{ status: 'held', sessionId: '' }`。留下之前照常核对无人值守授权，本来就会被拒的触发仍按原样拒绝；留下一条占用插件每分钟 12 次里的一次。留下的事件写在 `agents/plugin-triggers.json` 的 `held`（键是请求回执的摘要；正文与标题经 `redactKnownSecrets`，回复来源不含发送者 `key`），随决定或到期删除，Host 重启后仍在。界限固定：每个 Agent 至多 20 条，其中同一发送者至多 5 条（同一插件没有发送者的事件算同一个人），整台 Host 至多 240 条、正文合计一百万字符；超出的不留，429 `agent-reach-full`，只在内存里按 Agent 计数。每条保留到这条事件自己的回复时限或 24 小时，先到为准；到期不靠定时器，在读取列表或下一次留下时顺手清掉。同一 `requestId` 再来是同一条：仍在等待或已被拒绝的回答 `held`，已被接受的回答原来的会话。等在运行中一轮后面的事件在送入前再核对一次名单，名单这时改了就 409 `agent-reach-changed`。写 `agent.reach.held`（Agent、插件、发送者摘要，不含正文）。
+
+**决定。** 快照的 `agentReach` 按 Agent 给出条数、没留下的条数和最近一条的时间，只给读得到 Agent 私有资料的设备，不含发送者和正文。`GET /custom-agents/:id/reach`（`view` 与数据范围 `all`）列出这个 Agent 留下的事件：显示名、来源对话、截断并再次脱敏的一行原文、时限，以及上一次没接成的原因。`POST /custom-agents/:id/reach/:requestId` 接受 `{ requestId, decision: 'once' | 'add' | 'decline', baseRevision? }`，要求与修改这个 Agent 相同（`run` 与数据范围 `all`），每一步之前和结束时重新核对。`once` 与 `add` 把留下的触发交给与放行触发相同的 `deliver`：同一台作保设备、同样的级别上限与限速、同样的回复绑定（回复时限仍从事件到达时算起）。`add` 先按 `baseRevision` 把发送者写进名单（这一步自己写 `agent.changed`，带 `reach` 与 `reachPeople`），再开始；没有已核验发送者的事件不能 `add`（400 `agent-reach-no-sender`）。开始被拒时这一条留在原处并带上原因，已经加入名单的人不撤回；话题正有一轮在运行时不排队，直接 409 `plugin-trigger-busy`，等它结束再接。`decline` 删除这一条并记下它的请求标识 24 小时，连接器重试时仍回答 `held`，不再问所有者；Host 不维护任何自动拒绝名单。决定之前写 `agent.reach.decided`（决定、Agent、插件、发送者摘要、操作设备）。删除 Agent 时一并清掉它留下的事件；改回「插件放进来的人都能找」时名单清空，已经留下的事件仍等所有者决定。
+
+留下的原文始终是外部内容：只作为数据显示，接受之后也只以标明外部事件的正文进入 Agent 的一轮。这项功能不改变无人值守轮次的工具集和 `policy.unattended.maxLevel`。[插件接口](PLUGIN-DEVELOPMENT.md#连接本包托管服务与触发我的-agent)
 
 ### 插件设置
 
@@ -963,7 +975,7 @@ iOS 遇到首次发言失去回执时保留原请求。用户点核对后，App 
 | `harnesses/<id>/`、`harnesses/quota-resets.json` | 外部 Harness 的私有数据与重置卡幂等回执；ACP 为 `acp-store/`（同样是 `index.json` 加每会话一个文件，核对、清理与迁移同上；旧 `acp.json` 迁移核对后删除）、`acp.lock`、命令目录缓存与每会话的 `skills/`；`harnesses/quota-resets.json`（0600，strict）按 `requestId` 持久化 `pending`/`done` 回执（最多 512 条） |
 | `queues.json`、`questions.json`、`prompt-templates.json` | 排队输入、Agent 提问、提示模板（见本文同名各节） |
 | `history-imports.json` | [接入已有会话](HARNESSES.md#接入已有会话)的回执。Host 结合 `sessions-meta.json` 与 Driver 已保存的会话恢复未结算的请求。挂载时复用 Driver 的任务列表，剔除只写了元数据、没有实际会话的接入索引，保留暂时无法读取的会话 |
-| `agents/custom.json`、`agents/computer.json`、`agents/plugin-triggers.json`、`agents/avatars/` | 我的 Agent 与「通用」的定义与记忆、电脑的睡眠与停止时段、插件触发的话题会话与回执、图片头像 |
+| `agents/custom.json`、`agents/computer.json`、`agents/plugin-triggers.json`、`agents/avatars/` | 我的 Agent 与「通用」的定义与记忆、电脑的睡眠与停止时段、插件触发的话题会话与回执（含名单外留给所有者决定的事件）、图片头像 |
 | `agents/github-wakes.json` | 事件叫醒的基线、话题映射与每位 Agent 最近的开始时间；第一次有事件打开时才创建（见「事件叫醒」） |
 | `automations.json` | 保存的任务、运行与回执 |
 | `handoffs/handoffs.json` | 交接记录与回执 |
