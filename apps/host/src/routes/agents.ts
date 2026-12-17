@@ -7,6 +7,8 @@ import type {
   AgentImportPreview,
   AgentImportResult,
   AgentMention,
+  AgentReachDecided,
+  AgentReachRequests,
   ChangedFile,
   CustomAgent,
   CustomAgentDetail,
@@ -27,6 +29,7 @@ import type { AgentMentions } from '../agent-mentions.ts'
 import type { AgentFolders } from '../agent-folders.ts'
 import type { AgentPlans } from '../agent-plans.ts'
 import type { Automations } from '../automations.ts'
+import type { PluginTriggers } from '../plugin-triggers.ts'
 import type { HostComputer } from '../computer.ts'
 import { activityPage, libraryPage, sessionOwner } from '../agent-activity.ts'
 import { AvatarImages } from '../avatar-image.ts'
@@ -61,6 +64,8 @@ export interface AgentRouteDeps {
   signedBody: (req: Parameters<NonNullable<RouteModule['route']>>[0]['req'], caller: DeviceCaller) => Promise<Record<string, unknown>>
   /** The archive's name for an Agent: its own name, made safe for a file name. */
   archiveLabel: (owner: string) => string
+  /** 「谁能找它」: the outside requests held for an Agent's owner; undefined until the Host has opened them. */
+  reach?: () => Pick<PluginTriggers, 'heldFor' | 'decideHeld'> | undefined
 }
 
 // A definition can include both the Agent's instructions and its own Markdown skills.
@@ -101,6 +106,15 @@ const FOLDER_EXPORT = /^\/link\/api\/custom-agents\/(agt_[a-f0-9-]{36})\/folder-
 const FOLDER_EXPORT_STATE = /^\/link\/api\/custom-agents\/folder-exports\/([A-Za-z0-9_-]{8,128})(\/cancel)?$/u
 const AGENT = /^\/link\/api\/custom-agents\/(agt_[a-f0-9-]{36}|general)(?:\/memories(?:\/(mem_[a-f0-9-]{36})(\/undo|\/own)?)?)?$/u
 const PROPOSALS = /^\/link\/api\/custom-agents\/(agt_[a-f0-9-]{36}|general)\/proposals(?:\/(prp_[a-f0-9-]{36})\/(save|dismiss))?$/u
+/** 「谁能找它」: the outside requests an Agent holds for its owner, and the owner's decision on one of them. */
+const REACH = /^\/link\/api\/custom-agents\/(agt_[a-f0-9-]{36}|general)\/reach(?:\/([a-f0-9]{64}))?$/u
+const reachDecision = z
+  .strictObject({
+    requestId: z.string().regex(/^[A-Za-z0-9_-]{8,128}$/u),
+    decision: z.enum(['once', 'add', 'decline']),
+    baseRevision: z.number().int().positive().safe().optional(),
+  })
+  .refine(body => body.decision !== 'add' || body.baseRevision !== undefined, { message: 'add needs baseRevision' })
 /** Read-only views of an owner's own records: result cards waiting for a topic, 动态, 资料库 and 电脑. */
 const VIEWS = /^\/link\/api\/custom-agents\/(agt_[a-f0-9-]{36}|general)\/(results|activity|library|computer|home|folders)$/u
 
@@ -198,8 +212,11 @@ export function createAgentRoutes(context: RouteContext, deps: AgentRouteDeps): 
         agentBatches: true,
         agentMentionLookup: true,
         agentDelivery: true,
+        agentWakes: true,
         sourceReplies: true,
         larkConversations: true,
+        pluginDecisions: true,
+        agentReach: true,
       }) satisfies HostFeatures,
     async route({ req, res, caller, path, method }) {
       const delivery = path === DELIVERIES || path.startsWith(DELIVERIES + '/')
@@ -583,6 +600,50 @@ export function createAgentRoutes(context: RouteContext, deps: AgentRouteDeps): 
               })
         actor.authorize()
         json(res, page)
+        return true
+      }
+      const reach = REACH.exec(path)
+      if (reach) {
+        const owner = reach[1]!,
+          heldId = reach[2]
+        res.setHeader('cache-control', 'no-store')
+        const held = deps.reach?.()
+        if (!held) throw new AppError(503, 'host-starting', 'Latch 正在启动。')
+        if (method === 'GET' && !heldId) {
+          agents.record(owner)
+          const list: AgentReachRequests = held.heldFor(owner)
+          actor.authorize()
+          json(res, list)
+        } else if (method === 'POST' && heldId) {
+          // The same gate as changing the Agent or sending it a message: `run` and its private data, rechecked at each step.
+          const { requestId, decision, baseRevision } = reachDecision.parse(await jsonBody(req, CONFIG_BODY_LIMIT))
+          let added: AgentMutation<CustomAgent> | undefined
+          const result = await held
+            .decideHeld(owner, heldId, decision, {
+              authorize: () => actor.authorize(),
+              // Declining only takes away, so it goes through when the record cannot be written.
+              audit: detail =>
+                context
+                  .audited(
+                    { action: 'agent.reach.decided', actor: actor.actor, target: owner, detail },
+                    decision === 'decline' ? res : undefined,
+                  )
+                  .then(() => {}),
+              add: async person => {
+                added = await agents.addReachPerson(owner, { requestId, baseRevision: baseRevision!, person }, actor)
+              },
+            })
+            .catch((error: unknown) => {
+              // The person is on the list even when the start was refused: clients see the Agent's new revision.
+              if (added) context.refresh()
+              throw error
+            })
+          actor.authorize()
+          if (added && !added.audited) res.setHeader('x-latch-audit', 'failed')
+          context.refresh()
+          const decided: AgentReachDecided = { ...result, ...(added ? { agent: added.value } : {}) }
+          json(res, decided)
+        } else throw new AppError(404, 'not-found', '接口不存在。')
         return true
       }
       const proposal = PROPOSALS.exec(path)

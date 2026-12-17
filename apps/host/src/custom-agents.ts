@@ -8,6 +8,7 @@ import {
   AGENT_FILE_SCHEDULES,
   AGENT_FILE_VERSION,
   AGENT_HUES,
+  AGENT_REACH_PEOPLE_MAX,
   builtinMode,
   LADDER_MODE,
   type BuiltinMode,
@@ -28,6 +29,7 @@ import {
   type AgentMemoryCreate,
   type AgentMemoryPatch,
   type AgentNote,
+  type AgentReach,
   type AgentSkillBody,
   type CustomAgent,
   type CustomAgentCreate,
@@ -42,10 +44,13 @@ import {
   type TaskSummary,
   MEMORY_UNDO_DAYS,
   outsideMemory,
+  GITHUB_LABEL_MAX,
   GITHUB_REPOS_MAX,
+  githubLabelName,
   githubRepoKey,
   normalizeGitHubRepos,
   parseGitHubRepo,
+  type AgentWakeOn,
 } from '@latch-code/protocol'
 import { MODE_CONFIG_ID } from '@latch-code/core'
 import { AppError, type MemoryRecallResult, type RecalledMemory } from '@latch-code/sdk'
@@ -141,6 +146,24 @@ const ownSkills = z
   .refine(items => items.reduce((total, item) => total + item.content.length, 0) <= PERSONAL_SKILL_LIMITS.total)
 const tools = z.array(pluginId).max(64).refine(unique)
 const workComputer = z.strictObject({ hostId: z.string().regex(/^[a-z2-7]{52}$/u), agentId })
+/** One line a connector reported, already masked: no control characters or direction overrides. */
+const reachLine = (min: number) =>
+  z
+    .string()
+    .min(min)
+    .max(80)
+    .refine(value => !/[\p{Cc}\p{Surrogate}\u202a-\u202e\u2066-\u2069]/u.test(value))
+/** 「谁能找它」 as stored: a person is the Host's hash of a verified sender, never the sender's key. */
+const reachPerson = z.strictObject({ id: hash, name: reachLine(0), from: reachLine(1).optional(), addedAt: stamp })
+const storedReach = z.strictObject({
+  mode: z.literal('listed'),
+  people: z
+    .array(reachPerson)
+    .max(AGENT_REACH_PEOPLE_MAX)
+    .refine(people => unique(people.map(person => person.id))),
+})
+/** As a client sends it: the people to keep, by ID. It can only remove. */
+const reachPatch = z.strictObject({ mode: z.literal('listed'), people: z.array(hash).max(AGENT_REACH_PEOPLE_MAX).refine(unique) })
 /** As stored: each one a repository in its stored form, no repeats, at least one (none is stored as absent). */
 const storedGitHubRepos = z
   .array(
@@ -164,6 +187,23 @@ const githubRepos = z
     }
     return normalized
   })
+/** 「什么时候叫醒它」 as stored: only what is on, the label already in its stored form; never an empty object. */
+const storedWakeOn = z
+  .strictObject({
+    reviewRequested: z.literal(true).optional(),
+    ciFailed: z.literal(true).optional(),
+    issueLabel: z
+      .string()
+      .refine(value => githubLabelName(value) === value)
+      .optional(),
+  })
+  .refine(value => Object.keys(value).length > 0)
+/** As a client sends it: the whole setting. The label is checked in the write, so a bad one gets its own refusal. */
+const wakeOnInput = z.strictObject({
+  reviewRequested: z.literal(true).optional(),
+  ciFailed: z.literal(true).optional(),
+  issueLabel: z.string().max(400).optional(),
+})
 const config = z.strictObject({
   workComputer: workComputer.optional(),
   name,
@@ -209,6 +249,7 @@ const createSchema = config.extend({
   avatar: faceAvatar.optional(),
   ...consultationSettings,
   githubRepos: githubRepos.optional(),
+  wakeOn: wakeOnInput.optional(),
 })
 const patchSchema = z.strictObject({
   workComputer: workComputer.nullable().optional(),
@@ -232,8 +273,10 @@ const patchSchema = z.strictObject({
   notifications: notifications.nullable().optional(),
   ...consultationSettings,
   githubRepos: githubRepos.optional(),
+  wakeOn: wakeOnInput.nullable().optional(),
   keepAwakeForSchedules: z.boolean().optional(),
   generalFacts: z.boolean().optional(),
+  reach: reachPatch.nullable().optional(),
   requestId,
   baseRevision: revision,
 })
@@ -261,6 +304,29 @@ export interface ConsultationChange {
   githubOff?: boolean
 }
 
+/** The setting a write asks for, as stored; undefined when it turns every event off. */
+function wakeOnOf(input: z.infer<typeof wakeOnInput>): AgentWakeOn | undefined {
+  const label = input.issueLabel === undefined ? undefined : githubLabelName(input.issueLabel)
+  if (input.issueLabel !== undefined && label === undefined)
+    throw new AppError(400, 'agent-wake-label', `标签名为 1 到 ${GITHUB_LABEL_MAX} 个字符，不能有逗号或控制字符。`)
+  const next: AgentWakeOn = {
+    ...(input.reviewRequested ? { reviewRequested: true as const } : {}),
+    ...(input.ciFailed ? { ciFailed: true as const } : {}),
+    ...(label !== undefined ? { issueLabel: label } : {}),
+  }
+  return Object.keys(next).length ? next : undefined
+}
+function wakeNeedsGitHub(): AppError {
+  return new AppError(400, 'agent-wake-needs-github', '先开启 GitHub 并至少列出一个仓库，GitHub 上的事件才能叫醒它。')
+}
+/** What the wake poller follows of every Agent; empty while no Agent has an event on, so nothing is compared then. */
+function wakeBasis(state: Readonly<State>): string {
+  const on = [...(state.general ? [state.general] : []), ...state.agents].filter(agent => agent.wakeOn)
+  return on.length
+    ? canonicalJson(on.map(agent => [agent.id, agent.wakeOn, agent.githubRepos ?? [], !!agent.canUseGitHub, !!agent.workComputer]))
+    : ''
+}
+
 function removesConsultationOnly(patch: ConsultationPatch): boolean {
   const changes = Object.entries(patch).filter(([key]) => key !== 'requestId' && key !== 'baseRevision')
   return changes.length > 0 && changes.every(([key, value]) => Object.hasOwn(consultationSettings, key) && value === false)
@@ -269,8 +335,13 @@ function removesConsultationOnly(patch: ConsultationPatch): boolean {
  * A patch that only takes grants away: switches turned off and, when `reposOnlyRemoved` says so of the list it sends,
  * watched repositories removed. Its audit may fail without stopping it.
  */
-function lowersOnly(patch: ConsultationPatch & { githubRepos?: unknown }, reposOnlyRemoved: boolean | undefined): boolean {
-  const { githubRepos: _repos, ...rest } = patch
+function lowersOnly(
+  patch: ConsultationPatch & { githubRepos?: unknown; wakeOn?: unknown },
+  reposOnlyRemoved: boolean | undefined,
+): boolean {
+  const { githubRepos: _repos, wakeOn: wake, ...rest } = patch
+  // Turning every wake event off takes something away, like a switch turned off; any other wake setting is a grant.
+  if (wake !== undefined && wake !== null) return false
   if (reposOnlyRemoved === undefined) return removesConsultationOnly(rest)
   if (!reposOnlyRemoved) return false
   const others = Object.keys(rest).filter(key => key !== 'requestId' && key !== 'baseRevision')
@@ -338,8 +409,10 @@ const agentSchema = config.extend({
   notifications: notifications.optional(),
   ...storedConsultationSettings,
   githubRepos: storedGitHubRepos.optional(),
+  wakeOn: storedWakeOn.optional(),
   keepAwakeForSchedules: z.literal(true).optional(),
   generalFactsOff: z.literal(true).optional(),
+  reach: storedReach.optional(),
   revision,
   createdAt: stamp,
   updatedAt: stamp,
@@ -625,6 +698,8 @@ interface Options {
   audit: Pick<AuditLog, 'append'>
   now?: () => number
   consultationChanged?: (owner: string, change: ConsultationChange) => void
+  /** Some Agent's wake events, or what they depend on (GitHub, its repositories, its computer), changed. */
+  wakesChanged?: () => void
   atomicFs?: AtomicWriteFs
 }
 
@@ -1148,8 +1223,11 @@ export class CustomAgents {
         canSearchWeb,
         canUseGitHub,
         githubRepos: nextRepos,
+        wakeOn: nextWake,
         ...definition
       } = parsed
+      const wakeOn = nextWake && wakeOnOf(nextWake)
+      if (wakeOn && (canUseGitHub !== true || !nextRepos?.length)) throw wakeNeedsGitHub()
       const grants: StoredConsultation = {}
       applyConsultationPatch(grants, {
         canConsultAgents,
@@ -1166,6 +1244,7 @@ export class CustomAgents {
         ...definition,
         ...grants,
         ...(nextRepos?.length ? { githubRepos: nextRepos } : {}),
+        ...(wakeOn ? { wakeOn } : {}),
         id,
         avatar: chosen ?? avatarFor(state.agents),
         revision: 1,
@@ -1215,11 +1294,21 @@ export class CustomAgents {
         canSearchWeb: searchWeb,
         canUseGitHub: useGitHub,
         githubRepos: nextRepos,
+        wakeOn: nextWake,
         keepAwakeForSchedules: wake,
         generalFacts: knows,
+        reach: nextReach,
         ...rest
       } = parsed
       Object.assign(found, stripUndefined(rest), { revision: found.revision + 1, updatedAt: this.at() })
+      if (nextReach === null) delete found.reach
+      else if (nextReach) {
+        // A form can take people off the list. Only the owner's own decision on a held request puts one on.
+        const listed = found.reach?.people ?? []
+        if (nextReach.people.some(person => !listed.some(item => item.id === person)))
+          throw new AppError(400, 'agent-reach-person', '名单里的人只能在有人找它时由你加入。')
+        found.reach = { mode: 'listed', people: listed.filter(person => nextReach.people.includes(person.id)) }
+      }
       assign(found, 'notifications', nextNotifications)
       // Off is the default, so it is stored only as on.
       const consultation = applyConsultationPatch(found, {
@@ -1239,6 +1328,14 @@ export class CustomAgents {
       const reposRemoved = [...earlier].some(key => !kept.has(key))
       const reposAdded = [...kept].some(key => !earlier.has(key))
       if (reposRemoved) consultation.githubOff = true
+      const asked = nextWake ? wakeOnOf(nextWake) : undefined
+      if (nextWake !== undefined) assign(found, 'wakeOn', asked ?? null)
+      if (found.wakeOn && (!found.canUseGitHub || !found.githubRepos?.length)) {
+        if (asked) throw wakeNeedsGitHub()
+        // Left from before: dropped with the switch or the last repository, so turning GitHub on again later does not
+        // resume starts nobody chose again.
+        delete found.wakeOn
+      }
       assign(found, 'keepAwakeForSchedules', wake === undefined ? undefined : wake ? true : null)
       // On is the default, so it is stored only as off.
       assign(found, 'generalFactsOff', knows === undefined ? undefined : knows ? null : true)
@@ -1261,8 +1358,42 @@ export class CustomAgents {
           ? { outgoing: 'all', receiverChanged: true, codeDispatchOff: true, webSearchOff: true, githubOff: true }
           : consultation,
         ...(moves && pauseSchedules ? { beforeCommit: pauseSchedules } : {}),
+        ...(nextReach !== undefined ? { reach: reachAudit(found.reach) } : {}),
         lowering: lowersOnly(parsed, nextRepos === undefined ? undefined : !reposAdded),
       }
+    }).then(result => ({ ...result, value: this.record(id) }))
+  }
+
+  /** 「谁能找它」 of one Agent: undefined while everyone a plugin lets through may reach it, and for an Agent that is gone. */
+  reachOf(id: string): AgentReach | undefined {
+    return this.journal.read(state => recordOf(state, id)?.reach) as AgentReach | undefined
+  }
+
+  /**
+   * 「接并加入名单」: the owner's decision on a held request puts its verified sender on the list. Only while the Agent
+   * uses its list; audited and answered by its receipt like any change to the Agent.
+   */
+  addReachPerson(
+    id: string,
+    input: { requestId: string; baseRevision: number; person: { id: string; name: string; from?: string } },
+    actor: AgentActor,
+  ): Promise<AgentMutation<CustomAgent>> {
+    memoryOwner.parse(id)
+    const parsed = z.strictObject({ requestId, baseRevision: revision, person: reachPerson.omit({ addedAt: true }) }).parse(input)
+    return this.mutate('update', 'agent', `${id}/reach`, parsed, actor, state => {
+      const found = recordOf(state, id)
+      if (!found) throw missing()
+      if (found.revision !== parsed.baseRevision) throw changed()
+      if (!found.reach) throw new AppError(409, 'agent-reach-open', '这个 Agent 现在不看名单，先改成「只有名单里的人」再加入。')
+      if (!found.reach.people.some(person => person.id === parsed.person.id)) {
+        if (found.reach.people.length >= AGENT_REACH_PEOPLE_MAX)
+          throw new AppError(409, 'agent-reach-limit', `名单最多 ${AGENT_REACH_PEOPLE_MAX} 人，请先移除不再需要的人。`)
+        const at = this.at()
+        found.reach.people.push({ ...parsed.person, addedAt: at })
+        found.revision += 1
+        found.updatedAt = at
+      }
+      return { target: id, customAgentId: id, reach: reachAudit(found.reach) }
     }).then(result => ({ ...result, value: this.record(id) }))
   }
 
@@ -2011,6 +2142,8 @@ export class CustomAgents {
       record?: { action: 'agent.imported'; detail: { customAgentId: string; memories: number; schedules: number; fileHash: string } }
       /** Only takes something away: it goes through when the audit cannot be written. */
       lowering?: boolean
+      /** 「谁能找它」 after this change, when the change touched it. */
+      reach?: { reach: 'open' | 'listed'; reachPeople: number }
     },
     lowering = false,
   ): Promise<AgentMutation<string>> {
@@ -2034,8 +2167,10 @@ export class CustomAgents {
         }
         this.prune(state)
         const before = digest([state.general ?? null, state.agents, state.memories, state.proposals]),
+          wakesBefore = wakeBasis(state),
           result = apply(state),
           after = digest([state.general ?? null, state.agents, state.memories, state.proposals])
+        const wakesMoved = wakeBasis(state) !== wakesBefore
         permission = result.permission
         dispatchPermission = result.dispatchPermission
         authorize()
@@ -2054,6 +2189,7 @@ export class CustomAgents {
                 after,
                 ...(result.customAgentId ? { customAgentId: result.customAgentId } : {}),
                 ...(result.via ? { via: result.via } : {}),
+                ...result.reach,
               },
             })
         } catch (error) {
@@ -2068,10 +2204,17 @@ export class CustomAgents {
         state.receipts[key] = stored
         keep(state.receipts)
         const change = result.consultationChange
+        const told =
+          change && (change.outgoing || change.receiverChanged || change.codeDispatchOff || change.webSearchOff || change.githubOff)
         return {
           value: stored,
-          ...(change && (change.outgoing || change.receiverChanged || change.codeDispatchOff || change.webSearchOff || change.githubOff)
-            ? { afterPublish: () => this.options.consultationChanged?.(result.target, change) }
+          ...(told || wakesMoved
+            ? {
+                afterPublish: () => {
+                  if (change && told) this.options.consultationChanged?.(result.target, change)
+                  if (wakesMoved) this.options.wakesChanged?.()
+                },
+              }
             : {}),
         }
       },
@@ -2103,6 +2246,9 @@ export function rememberRequest(prompt: string): string | undefined {
 
 function ownerDetail(owner: string): { customAgentId?: string } {
   return owner === GENERAL_AGENT_ID ? {} : { customAgentId: owner }
+}
+function reachAudit(reach: { people: readonly unknown[] } | undefined): { reach: 'open' | 'listed'; reachPeople: number } {
+  return { reach: reach ? 'listed' : 'open', reachPeople: reach?.people.length ?? 0 }
 }
 function stripUndefined<T extends object>(value: T): Partial<T> {
   return Object.fromEntries(Object.entries(value).filter(([, item]) => item !== undefined)) as Partial<T>

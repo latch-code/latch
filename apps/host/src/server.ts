@@ -62,14 +62,17 @@ import {
 import { DataInventoryService } from './data-inventory.ts'
 import { Automations, automationSummary, type AutomationStartInput } from './automations.ts'
 import { PluginReplies, type PluginReplyDelivery } from './plugin-replies.ts'
+import { PluginDecisions } from './plugin-decisions.ts'
 import {
   collectSourceReplyDrafts,
   recoverSourceReplyBindings,
+  sourceReplyDeciderSchema,
   sourceReplyDecisionSchema,
   sourceReplyPolicySchema,
   sourceReplyDraftSchema,
 } from './source-reply-turn.ts'
-import { PluginTriggers } from './plugin-triggers.ts'
+import { PluginTriggers, type PluginTriggersOptions } from './plugin-triggers.ts'
+import { GitHubWakes } from './github-wakes.ts'
 import { Handoffs, type HandoffPrNews } from './handoffs.ts'
 import { prFollowLive, type PrFollowNews } from './pr-follow.ts'
 import {
@@ -86,6 +89,7 @@ import { UnattendedRuns } from './unattended-runs.ts'
 import { HistoryImports, HistoryReceipts } from './history-import.ts'
 import { QuotaResetReceipts, quotaResetIdempotencyKey, type QuotaResetRecord } from './quota-resets.ts'
 import { ReviewNotes } from './review-notes.ts'
+import { SessionReviews } from './session-reviews.ts'
 import { AgentPlans, canPropose } from './agent-plans.ts'
 import { workProposalInputSchema, workProposalKey } from './routes/work-proposals.ts'
 import { agentDigest } from './agent-digest.ts'
@@ -125,7 +129,9 @@ import {
   type ModelChoice,
   type QuotaResetReceipt,
   githubRepoKey,
+  parseGitHubRepo,
   type GitHubItemRef,
+  type GitHubWakeStatus,
 } from '@latch-code/protocol'
 import { readPreviewFrame, WORKER_CSP } from './preview-frames.ts'
 import { readAppFrame } from './app-frame.ts'
@@ -145,6 +151,7 @@ import { checkSelection, DispatchConfirmations, initialSelection, staleDispatch 
 import { createPlanPlugin } from './plugins/tools/plan/index.ts'
 import { createQuestionsPlugin } from './plugins/tools/questions/index.ts'
 import { forkSeed, relaySeed } from './forks.ts'
+import { isMutatingReviewApproval } from './routes/session-reviews.ts'
 import { createFileTrackingService } from './files/output-tracker.ts'
 import { checkedFileMentions, fileMentionsSchema } from './file-mentions.ts'
 import { AttachmentStore, ATTACHMENT_FILE_LIMIT, ATTACHMENT_IMAGE_LIMIT } from './attachments.ts'
@@ -902,6 +909,15 @@ type SessionStart = z.infer<typeof createTaskSchema> & {
    * Harness's own CLI is configured for (docs/HARNESSES.md#起始档). Every other path leaves it unset.
    */
   byHand?: true
+  /** Host-managed child session for a cross-agent session review (`TaskSummary.reviewOf`). */
+  reviewStart?: {
+    reviewId: string
+    sourceSessionId: string
+    agentReviewerId?: string
+    sharedWorktree?: { path: string; branch: string; unfiltered?: number; sharedFrom: string }
+    sharedSessionFolder?: { cwd: string; name: string }
+    explicitCwd?: string
+  }
   /** Host-pinned receiver permissions for this one delegated turn. */
   agentConsultation?: AgentConsultationMode
   authorizeMention?: () => void
@@ -2164,12 +2180,17 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     // The same lookup as for Harness and service login commands, so a plugin sees a program where the Host does.
     registry.useCommands(name => resolveCommand(name))
     let pluginTriggers: PluginTriggers | undefined
+    let githubWakes: GitHubWakes | undefined
+    let pluginDecisions: PluginDecisions | undefined
     let recoveringTriggerReceipts = false
     registry.useAgents(id =>
       pluginSettingsOwner(id)
         ? {
             conversationReplies: true,
             conversationReplyTiming: true,
+            conversationDecisions: true,
+            decide: input =>
+              pluginDecisions ? pluginDecisions.decide(id, input) : Promise.reject(new AppError(503, 'host-starting', 'Latch 正在启动。')),
             list: () =>
               pluginTriggers ? pluginTriggers.bridgeFor(id).list() : Promise.reject(new AppError(503, 'host-starting', 'Latch 正在启动。')),
             trigger: input =>
@@ -3024,6 +3045,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         if (change.codeDispatchOff) revokeAgentTeamVerification?.(owner)
         consultationTurns.changed(owner, change)
       },
+      // The wake timer runs only while some Agent has an event on: every change to that is told here.
+      wakesChanged: () => githubWakes?.reconsider(),
     })
     // An Agent with GitHub on finds `gh`'s login already read on its first turn.
     if (!customAgents.hasPending() && [customAgents.general(), ...customAgents.list()].some(agent => agent?.canUseGitHub))
@@ -3043,7 +3066,16 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     })
     startupCleanup.push(() => computer.close())
     const dispatchConfirmations = new DispatchConfirmations()
-    const questions = await Questions.open({ dataDir, changed: id => refresh(id), detail: id => hub!.detail(id), log })
+    const questions = await Questions.open({
+      dataDir,
+      changed: id => {
+        refresh(id)
+        // Asleep unless someone was let to answer in an outside conversation (plugin-decisions.ts).
+        pluginDecisions?.touch(id)
+      },
+      detail: id => hub!.detail(id),
+      log,
+    })
     startupCleanup.push(() => questions.close())
     registry.register(createQuestionsPlugin(questions), { managed: 'core', revision: executionBuildRevision('user-questions') })
     await registry.enable('user-questions')
@@ -3348,16 +3380,19 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     function agentSummaries(
       caller: Caller,
       tasks: readonly TaskSummary[],
-    ): Pick<AppSnapshot, 'customAgents' | 'generalAgent' | 'automations' | 'agentProposals' | 'agentResults' | 'computer'> {
+    ): Pick<AppSnapshot, 'customAgents' | 'generalAgent' | 'automations' | 'agentProposals' | 'agentReach' | 'agentResults' | 'computer'> {
       if (!privateAgentView(caller)) return {}
       // Absent, as on a Host without them, while a write is being confirmed: the rest of the app has nothing to wait for.
       if (customAgents.hasPending() || automations.hasPending()) return {}
       const generalSummary = agentPlans.generalSummary(tasks)
+      // Counts only. Undefined, and nothing more read, while no Agent holds an outside request.
+      const reach = pluginTriggers?.reachStates()
       return {
         customAgents: customAgents.list().map(agent => agentPlans.summary(agent, tasks)),
         ...(generalSummary ? { generalAgent: generalSummary } : {}),
         automations: automations.list().map(automationSummary),
         agentProposals: customAgents.proposalStates(),
+        ...(reach ? { agentReach: reach } : {}),
         agentResults: automations.resultStates(),
         computer: computer.view(),
       }
@@ -3611,7 +3646,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       const current = hub
       if (!current) return undefined
       const task = await current.summary(sessionId).catch(() => undefined)
-      if (!task || task.archived || task.personal || task.agent || task.generalChat || ACTIVE_STATUSES.has(task.status)) return undefined
+      if (!task || task.reviewOf || task.archived || task.personal || task.agent || task.generalChat || ACTIVE_STATUSES.has(task.status))
+        return undefined
       const roots = await sessionRoots(sessionId).catch(() => undefined)
       if (!roots || roots === 'removed' || !roots[0]) return undefined
       // In a folder of its own, or with a pull request bound, the work is its own; in a shared folder only a session the
@@ -3632,6 +3668,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     startupCleanup.push(() => workItems.flush())
     const teams = await TeamStore.open(dataDir, { now })
     startupCleanup.push(() => teams.flush())
+    const sessionReviews = await SessionReviews.open({ dataDir, now, log })
+    startupCleanup.push(() => sessionReviews.close())
     const teamPresets = await TeamPresetStore.open(dataDir, { now })
     startupCleanup.push(() => teamPresets.flush())
     const workThreads = await WorkThreadStore.open(dataDir, { now })
@@ -3709,6 +3747,12 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         // A member that is not private, of a team whose lead is, would name the lead to devices that may not read it.
         if ((team.private || hub.agentPrivate(team.leadSessionId)) && !hub.agentPrivate(sessionId)) return undefined
         return { teamId: team.id, leadSessionId: team.leadSessionId }
+      },
+      reviewOf: sessionId => {
+        const m = sessionReviews.memberOf(sessionId)
+        if (!m || !hub) return undefined
+        if (hub.agentPrivate(m.sourceSessionId) && !hub.agentPrivate(sessionId)) return undefined
+        return m
       },
       // A private session leaving by deletion must leave its 待办 private: written before the session goes.
       beforeRemove: async (sessionId, isPrivate) => {
@@ -4249,7 +4293,14 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         fileRoutes.forgetSession(id)
         await attachmentStore.removeTask(id).catch(() => logNoted('cleanup-failed', {}, '未能清理已删除会话的附件'))
         await fileReferences.remove(id).catch(() => logNoted('cleanup-failed', {}, '未能清理已删除会话的文件引用记录'))
+        const reviewChildren = sessionReviews.childSessionsOf(id)
+        await sessionReviews.deleteSession(id).catch(() => logNoted('cleanup-failed', {}, '未能清理已删除会话的审查记录'))
         sessionObservations.forget(id)
+        for (const childId of reviewChildren) {
+          if (!removingSessions.has(childId)) {
+            await removeSessionRecords(childId).catch(() => {})
+          }
+        }
         refresh()
       } finally {
         removingSessions.delete(id)
@@ -4932,7 +4983,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           await sideQuestions.forget('agent', id).catch(() => log('未能清理已删除 Agent 的旁支问题。'))
           await agentMentions.forget('agent', id).catch(error => log(`清理已删除 Agent 的提及失败：${errorText(error)}`))
           await modelSpend.forget('agent', id).catch(error => log(`清除预算失败：${errorText(error)}`))
+          await pluginTriggers?.forgetAgent(id).catch(error => log(`清理已删除 Agent 留着的外部消息失败：${errorText(error)}`))
         },
+        reach: () => pluginTriggers,
         plans: () => agentPlans,
         automations: () => automations,
         access: agentAccess,
@@ -5198,6 +5251,245 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         queueItem: (id, by) => promptQueues.lookup(id, by),
         // `${session}:${device}:${requestId}`: any device's prompt with this request ID on its way or accepted.
         promptHeld: (id, requestId) => turnRequests.some(key => key.startsWith(`${id}:`) && key.endsWith(`:${requestId}`)),
+      },
+      sessionReviews: {
+        store: () => sessionReviews,
+        assertReadable: (caller, id) => assertSessionAccess(caller, id),
+        isPrivate: (id, summary) => privateSession(summary) || harnessHub.agentPrivate(id),
+        notifyChanged: (sourceSessionId, summary) => {
+          if (privateSession(summary) || harnessHub.agentPrivate(sourceSessionId)) refreshPrivate()
+          else refresh()
+          refresh(sourceSessionId)
+        },
+        sourceAgentName: source => {
+          if (source.agent?.customAgentId) {
+            const found = customAgents.find(source.agent.customAgentId)
+            if (found) return found.name
+          }
+          if (source.generalChat) return customAgents.general()?.name ?? '通用'
+          return hub?.info(source.harnessId)?.capabilities.display.label ?? source.harnessId
+        },
+        auditFailed,
+        async sendApply(caller, id, input) {
+          const answer = await sendPrompt(caller, id, queuedPromptSchema.parse(input), false, true)
+          return typeof answer === 'object' && 'queued' in answer.queued ? { queueId: answer.queued.queued.id } : {}
+        },
+        promptHeld: (id, requestId) => turnRequests.some(key => key.startsWith(`${id}:`) && key.endsWith(`:${requestId}`)),
+        async cancelChild(caller, reviewSessionId, res) {
+          await cancelTask(caller, reviewSessionId, {}, res)
+        },
+        resolveReviewer(caller, source, requested) {
+          const sourcePrivate = privateSession(source) || harnessHub.agentPrivate(source.id)
+          const project = source.workspaceId && source.workspaceId !== 'default' ? savedProject(source.workspaceId) : undefined
+          const folderCount = project?.folders.length ?? 1
+          if (requested?.kind === 'agent') {
+            agentAccess(caller, true)
+            const isGeneral = requested.agentId === GENERAL_AGENT_ID
+            const saved = isGeneral ? customAgents.general() : customAgents.find(requested.agentId)
+            if (!saved) throw new AppError(404, 'agent-not-found', '找不到所选审查 Agent。')
+            const { defaultProjectId: _defaultProj, ...forReview } = saved
+            const reason = agentPlans.unavailable(forReview)
+            if (reason) throw new AppError(409, 'agent-unavailable', reason)
+            const harness = hub!.info(saved.harnessId)
+            if (!harness || !hub!.has(saved.harnessId) || harness.status !== 'ready')
+              throw new AppError(409, 'harness-unavailable', harness?.statusMessage ?? '所选 Agent 的 Harness 当前不可用。')
+            const mode = source.mode === 'chat' && harness.modes.includes('chat') ? 'chat' : 'agent'
+            const choice = agentPlans.selection(saved, { mode })
+            const safeConfig = (choice.config ?? []).filter(
+              entry =>
+                entry.configId !== MODE_CONFIG_ID
+                && entry.configId !== LADDER_MODE
+                && !harness.catalogue?.options.some(opt => opt.id === entry.configId && opt.category === 'mode'),
+            )
+            const model =
+              choice.model
+              ?? projectDefaultModel(source.workspaceId, choice.harnessId)
+              ?? (harness.capabilities.models.owner === 'latch' ? defaultModelRef() : undefined)
+            const sameHarness =
+              saved.id === source.agent?.customAgentId
+              || (isGeneral && source.generalChat === true)
+              || (!source.agent?.customAgentId && !source.generalChat && choice.harnessId === source.harnessId)
+            return {
+              info: {
+                kind: 'agent',
+                id: isGeneral ? GENERAL_AGENT_ID : saved.id,
+                harnessId: choice.harnessId,
+                name: saved.name,
+                ...(model ? { model: model.model } : {}),
+                ...(sameHarness ? { sameHarness: true as const } : {}),
+              },
+              harnessId: choice.harnessId,
+              ...(model ? { model } : {}),
+              ...(safeConfig.length ? { config: safeConfig } : {}),
+              agentReviewerId: isGeneral ? GENERAL_AGENT_ID : saved.id,
+              isPrivate: true,
+            }
+          }
+          if (requested?.kind === 'harness') {
+            const harness = hub!.info(requested.harnessId)
+            if (!harness || !hub!.has(requested.harnessId) || harness.status !== 'ready') {
+              refuseOutdated(requested.harnessId)
+              throw new AppError(409, 'harness-unavailable', harness?.statusMessage ?? '所选审查 Harness 当前不可用。')
+            }
+            if (requested.model) assertModel(requested.model)
+            const model =
+              requested.model
+              ?? projectDefaultModel(source.workspaceId, harness.id)
+              ?? (harness.capabilities.models.owner === 'latch' ? defaultModelRef() : undefined)
+            if (harness.capabilities.models.owner === 'latch' && (!model || !modelAvailable(model))) {
+              throw new AppError(409, 'provider-unavailable', '请先配置可用的模型服务，或换一个审查方。')
+            }
+            const sameHarness =
+              harness.id === source.harnessId
+              && (!model || !source.model || (model.providerId === source.providerId && model.model === source.model))
+            return {
+              info: {
+                kind: 'harness',
+                id: harness.id,
+                harnessId: harness.id,
+                name: harness.capabilities.display.label,
+                ...(model ? { model: model.model } : {}),
+                ...(sameHarness ? { sameHarness: true as const } : {}),
+              },
+              harnessId: harness.id,
+              ...(model ? { model } : {}),
+              isPrivate: sourcePrivate,
+            }
+          }
+          const local = isLocalListener(caller.connection.listener)
+          const agentsById = new Map(config.settings().agents.map(record => [record.id, record]))
+          const canAutoUse = (harness: HarnessInfo, requireConfirmed: boolean): boolean => {
+            if (!hub!.has(harness.id) || harness.status !== 'ready') return false
+            if ((source.workspaceId ?? 'default') === 'default' && defaultAcpDataOverlap && hub!.levelOf(harness.id) !== 'L1') return false
+            const limit = harness.projectFolders?.access === 'all' ? harness.projectFolders.max : undefined
+            if (limit !== undefined && folderCount > limit) return false
+            const agentRecord = agentsById.get(harness.id)
+            if (agentRecord && agentRecord.confirmedCommand === undefined && (requireConfirmed || !local)) return false
+            if (harness.capabilities.models.owner === 'latch') {
+              const m = projectDefaultModel(source.workspaceId, harness.id) ?? defaultModelRef()
+              if (!m || !modelAvailable(m)) return false
+            }
+            return true
+          }
+          const drivers = hub!.drivers()
+          const preferredDefault = config.settings().defaults.harnessId
+          const pickFrom = (requireConfirmed: boolean): HarnessInfo | undefined => {
+            const candidates = drivers.filter(driver => canAutoUse(driver, requireConfirmed))
+            const others = candidates.filter(driver => driver.id !== source.harnessId)
+            if (others.length) {
+              return (
+                others.find(driver => driver.id === preferredDefault)
+                ?? others.find(driver => driver.capabilities.models.owner !== 'latch')
+                ?? others[0]
+              )
+            }
+            return candidates.find(driver => driver.id === source.harnessId)
+          }
+          const picked = pickFrom(true) ?? pickFrom(false)
+          if (!picked) {
+            throw new AppError(409, 'reviewer-unavailable', '当前没有就绪的审查 Harness，请先在设置中启用模型或 Harness。')
+          }
+          let model =
+            projectDefaultModel(source.workspaceId, picked.id)
+            ?? (picked.capabilities.models.owner === 'latch' ? defaultModelRef() : undefined)
+          if (picked.id === source.harnessId && picked.capabilities.models.owner === 'latch') {
+            for (const provider of usableProviders()) {
+              const alt = (provider.models ?? []).find(m => provider.id !== source.providerId || m !== source.model)
+              if (alt && modelAvailable({ providerId: provider.id, model: alt })) {
+                model = { providerId: provider.id, model: alt }
+                break
+              }
+            }
+          }
+          const sameHarness =
+            picked.id === source.harnessId
+            && (!model || !source.model || (model.providerId === source.providerId && model.model === source.model))
+          return {
+            info: {
+              kind: 'harness',
+              id: picked.id,
+              harnessId: picked.id,
+              name: picked.capabilities.display.label,
+              ...(model ? { model: model.model } : {}),
+              ...(sameHarness ? { sameHarness: true as const } : {}),
+            },
+            harnessId: picked.id,
+            ...(model ? { model } : {}),
+            isPrivate: sourcePrivate,
+          }
+        },
+        async startChild(req, res, caller, childInput) {
+          const { source } = childInput
+          const harness = hub!.info(childInput.harnessId)
+          const mode =
+            source.mode === 'chat' && harness?.modes.includes('chat')
+              ? 'chat'
+              : harness?.modes.includes('agent')
+                ? 'agent'
+                : (harness?.modes[0] ?? 'agent')
+          const workspaceId = source.workspaceId ?? 'default'
+          const sourceWorktree = mode === 'agent' ? hub!.worktreeOf(source.id) : undefined
+          let sharedWorktree: { path: string; branch: string; unfiltered?: number; sharedFrom: string } | undefined
+          if (sourceWorktree && !sourceWorktree.removed) {
+            const ownerId = sourceWorktree.sharedFrom ?? source.id
+            if (worktrees.busy(sourceWorktree.path) === 'removing' || (await worktrees.sessionOf(sourceWorktree.path)) !== ownerId) {
+              throw workspaceChanged()
+            }
+            sharedWorktree = {
+              path: sourceWorktree.path,
+              branch: sourceWorktree.branch,
+              ...(sourceWorktree.unfiltered ? { unfiltered: sourceWorktree.unfiltered } : {}),
+              sharedFrom: ownerId,
+            }
+          }
+          const recordedFolder = mode === 'agent' ? hub!.sessionFolderOf(source.id) : undefined
+          const sharedSessionFolder =
+            !sharedWorktree && workspaceId === 'default' && recordedFolder && source.cwd
+              ? { cwd: source.cwd, name: recordedFolder }
+              : undefined
+          if (sharedSessionFolder) {
+            const valid = managedGeneralPath(sharedSessionFolder.cwd)
+              ? await verifyHelperHome(sharedSessionFolder.cwd)
+              : await ownFolders.verify(sharedSessionFolder.cwd)
+            if (!valid) throw workspaceChanged()
+          }
+          const explicitCwd =
+            !sharedWorktree && !sharedSessionFolder && workspaceId === 'default' && mode === 'agent'
+              ? source.cwd && (await canonicalSet(usablePrimaries())).has(await canonicalPath(source.cwd).catch(() => ''))
+                ? source.cwd
+                : workspaceRoot
+              : undefined
+          const childRequestId = derivedUuid(['session-review-start', childInput.reviewId, childInput.requestId])
+          return startPersonSession(
+            req,
+            caller,
+            createTaskSchema.parse({
+              requestId: childRequestId,
+              prompt: childInput.prompt,
+              harnessId: childInput.harnessId,
+              workspaceId,
+              mode,
+              ...(childInput.model ? { model: childInput.model } : {}),
+              ...(childInput.config?.length ? { config: childInput.config } : {}),
+            }),
+            res,
+            caller.device.dataScope !== 'all',
+            {
+              ...(childInput.isPrivate ? { privateFrom: source.id } : {}),
+              outsideStart: true,
+              withoutDeviceGrant: true,
+              title: `审查 · ${source.title || '会话'}`,
+              reviewStart: {
+                reviewId: childInput.reviewId,
+                sourceSessionId: source.id,
+                ...(childInput.agentReviewerId ? { agentReviewerId: childInput.agentReviewerId } : {}),
+                ...(sharedWorktree ? { sharedWorktree } : {}),
+                ...(sharedSessionFolder ? { sharedSessionFolder } : {}),
+                ...(explicitCwd ? { explicitCwd } : {}),
+              },
+            },
+          )
+        },
       },
       ...(options.gitDelivery ? { git: options.gitDelivery } : {}),
       branches: {
@@ -5770,16 +6062,20 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       runId: string | undefined,
       item: GitHubItemRef,
       runOutside = false,
-    ): 'named' | 'watched' | undefined {
+    ): 'named' | 'woken' | 'watched' | undefined {
       const owner = sessionOwner(sessionId) ?? hub?.startingAgentId()
       const agent = owner ? customAgents.find(owner) : undefined
       if (!owner || !agent) return undefined
       const person = runId ? consultationTurns.personForRun(sessionId, runId) : undefined
+      // The pull request or issue the Host itself woke this session for; a CI wake names none.
+      const wake = hub!.wakeOf(sessionId)
+      const wokenRepo = wake?.number === undefined ? undefined : parseGitHubRepo(wake.repo)
       return githubReadGrant({
         item,
         watched: agent.githubRepos ?? [],
         outside: runOutside || githubRuns.holdsOutside(sessionId, runId),
         named: person?.owner === owner ? (person.githubItems ?? []) : [],
+        ...(wake?.number !== undefined && wokenRepo ? { woken: { ...wokenRepo, number: wake.number } } : {}),
       })
     }
 
@@ -6429,6 +6725,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     /** An assistant's or a group's session only opens to be read: nothing runs its private context any more. */
     function assertWritable(id: string): void {
       if (hub!.personalOf(id)) throw new AppError(409, 'session-read-only', '这个会话来自已移除的 Agent，只能查看。')
+      if (hub!.reviewOf(id)) throw new AppError(409, 'session-read-only', '审查子会话只能查看，不能继续发送消息或修改配置。')
       hub!.assertNotRebuilt(id)
     }
     /**
@@ -6643,11 +6940,13 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       generalChat,
       outsideStart,
       pluginTopic,
+      wake,
     }: Omit<AutomationStartInput, 'automationId'> & {
       automationId?: string
       generalChat?: true
       outsideStart?: true
       pluginTopic?: true
+      wake?: HubCreateInput['wake']
     }) {
       return withProjectLock(projectId ?? 'default', 'shared', async () => {
         authorize()
@@ -6671,6 +6970,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           ...(generalChat ? { generalChat: true as const } : {}),
           ...(outsideStart ? { outsideStart: true as const } : {}),
           ...(pluginTopic ? { pluginTopic: true as const } : {}),
+          ...(wake ? { wake } : {}),
           initialTitle: title,
           ...(plan.agentContext ? { agentContext: plan.agentContext } : {}),
           // Only where memory and schedule proposals are already allowed (an Agent's schedule): all it proposes is external.
@@ -6787,8 +7087,10 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           return undefined
         return { ...grant, since: larkActiveSince }
       },
+      decisionsOffered: binding => registry.offersDecisions(binding.pluginId, binding.pluginRevision),
       changed: () => {
         sourceReplyRevision = randomUUID()
+        pluginDecisions?.sweep()
         if (!starting && !closing) refreshPrivate()
       },
     })
@@ -6839,11 +7141,77 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     const onReplySettled = (sessionId: string) => {
       void reconcileReplyDrafts(sessionId).catch(() => log('外部消息的回复草稿暂未同步。'))
     }
-    pluginTriggers = await PluginTriggers.open({
+    const decisionRelay = new PluginDecisions({
+      now,
+      anyDecider: () => pluginReplies.hasDeciders(),
+      ownerKey: replyOwner,
+      questions: id => questions.view(id),
+      questionState: id => questions.stateOf(id),
+      turn: async id => (await hub!.detail(id)).messages.findLast(row => row.role === 'user' && !row.steered)?.requestId,
+      event: id => pluginReplies.latestOpen(id),
+      decider: (sessionId, eventId) => pluginReplies.decider(sessionId, eventId),
+      senderOf: (event, key) => pluginReplies.senderOf(event, key),
+      verify: (sessionId, event, deviceId) => {
+        verifyReplySource(sessionId, event)
+        // Once a person has spoken in the topic from Latch, what it asks is theirs to answer there.
+        if (!hub!.pluginContextOf(sessionId)) throw new AppError(409, 'plugin-decider-topic-taken', '这个话题已在 Latch 里接着聊。')
+        authorizeAutomation(deviceId, { customAgentId: event.agentId }, 'schedule')
+      },
+      agentName: id => customAgents.find(id)?.name ?? '',
+      acquire: (id, revision) => registry.acquireDecisionHandler(id, revision),
+      answer: async ({ sessionId, questionId, innerId, optionId, deviceId, requestId, authorize, audit, accepted }) => {
+        const device = devices.get(deviceId)
+        if (!device) throw new AppError(403, 'plugin-decider-inactive', '这项许可已失效。')
+        // The device that gave the permission answers: every check a person's own answer passes is made for it.
+        const caller = queuedCaller({ deviceId, listener: device.listener, dataScope: 'all' })
+        const check = async () => {
+          authorize()
+          recheck(caller, 'run')
+          if (devices.get(deviceId)?.dataScope !== caller.device.dataScope) throw scopeRequired('run')
+          await assertSessionAccess(caller, sessionId)
+          assertWritable(sessionId)
+          await assertSessionWorkspace(sessionId)
+          const detail = await hub!.detail(sessionId)
+          if (detail.permission?.drift || detail.summary.permissionDrift) throw new AppError(409, 'permission-drift', '会话权限已变化')
+          recheck(caller, 'run')
+          authorize()
+        }
+        await check()
+        await questions.answer(
+          sessionId,
+          questionId,
+          deviceId,
+          { requestId, answers: [{ questionId: innerId, optionIds: [optionId] }] },
+          check,
+          async () => {
+            try {
+              await audit()
+            } catch {
+              throw new AppError(503, 'audit-unavailable', '审计记录暂时无法保存，本次回答尚未接收，请重试')
+            }
+          },
+          // An answer from outside steers the turn: it keeps no device-input grant.
+          () => {
+            accepted()
+            removeSimulatorRun(sessionId)
+          },
+          caller,
+        )
+      },
+      audit: (event, tolerant) => audited(event, tolerant),
+      record: (sessionId, eventId, decisionId, choice) => pluginReplies.recordDecision(sessionId, eventId, decisionId, choice),
+      log,
+    })
+    pluginDecisions = decisionRelay
+    startupCleanup.push(() => decisionRelay.close())
+    const triggerOptions: PluginTriggersOptions = {
       dataDir,
       audit,
       now,
       ownerKey: replyOwner,
+      // 「谁能找它」: one property of the Agent's record. Absent for every Agent, a trigger goes on exactly as before.
+      reach: agentId => customAgents.reachOf(agentId)?.people.map(person => person.id),
+      reachChanged: () => refresh(),
       replies: {
         store: pluginReplies,
         settingsRevision: replySettingsRevision,
@@ -6857,7 +7225,10 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           const kind = customAgents.record(agentId).harnessId === STANDARD ? 'standard' : 'acp'
           return new Date(now() + policy.get().unattended.approvalTtlHours[kind] * 3_600_000).toISOString()
         },
-        attached: onReplySettled,
+        attached: sessionId => {
+          onReplySettled(sessionId)
+          decisionRelay.touch(sessionId)
+        },
       },
       targets: () => {
         const maxLevel = policy.get().unattended.maxLevel
@@ -6980,8 +7351,50 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         if (pluginId === 'lark') sourceReplyRevision = randomUUID()
         refresh()
       },
-    })
+    }
+    pluginTriggers = await PluginTriggers.open(triggerOptions)
     startupCleanup.push(() => pluginTriggers?.close())
+    /**
+     * 「什么时候叫醒它」: GitHub events that start an Agent's turn (docs/ARCHITECTURE.md#事件叫醒). The same authority check,
+     * topic state and continuation a plugin trigger uses, and the same unattended start; only the session's `wake` mark
+     * is its own. No timer and no `gh` run while no Agent has an event on.
+     */
+    githubWakes = await GitHubWakes.open({
+      dataDir,
+      audit,
+      cli: githubCli,
+      now,
+      log,
+      agents: () => {
+        const general = customAgents.general()
+        return [...(general ? [general] : []), ...customAgents.list()]
+      },
+      authorize: triggerOptions.authorize,
+      threadState: triggerOptions.threadState,
+      continueSession: triggerOptions.continueSession,
+      startSession: async ({ requestId, agentId, title, prompt, projectId, authorize, wake }) => {
+        authorize()
+        refuseWhileUpdating('session')
+        const plan = agentPlans.automation({ customAgentId: agentId, ...(projectId ? { projectId } : {}) }, 'schedule')
+        const started = await tracked(startRequests, `github-wake:${requestId}`, () =>
+          unattendedAgentStart({
+            requestId,
+            title,
+            prompt,
+            ...(projectId ? { projectId } : {}),
+            plan,
+            authorize,
+            ...(agentId === GENERAL_AGENT_ID ? { generalChat: true as const } : {}),
+            outsideStart: true,
+            pluginTopic: true,
+            wake,
+          }),
+        )
+        await watchUnattendedRun(started.sessionId, requestId)
+        return started
+      },
+    })
+    startupCleanup.push(() => githubWakes?.close())
     /**
      * Latch has no built-in Agent any more. A 通用 an earlier version wrote is kept here as an ordinary Agent with the
      * same ID, or dropped where nothing was ever in it; its schedules are written down as its own in the same step
@@ -11113,7 +11526,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           valid,
           preferredHarness,
         )
-        if (!decision.ask && !peers && !appendTo) return { selection: initial, offers, check: current }
+        // The one start no card stands behind: a grant from 允许追加 above was given on a card.
+        if (!decision.ask && !peers && !appendTo) return { selection: initial, offers, check: current, unasked: true as const }
         const resume = waitForUser?.()
         const answer = await questions.reviewDispatch(sessionId, signal, { plan, validate }).finally(() => resume?.())
         const selection = answer.selection
@@ -11225,7 +11639,12 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
               returnScope: approved.selection.tasks[0]!.returnScope,
             },
             undefined,
-            { withoutDeviceGrant: true, agentId: owner, authorize: approved.check },
+            {
+              withoutDeviceGrant: true,
+              agentId: owner,
+              authorize: approved.check,
+              ...('unasked' in approved ? { unasked: true } : {}),
+            },
           ),
         )
         return JSON.stringify({
@@ -11474,6 +11893,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
               agentId: owner,
               authorize: verify,
               ...(batchId ? { batchId } : {}),
+              ...('unasked' in approved ? { unasked: true } : {}),
               execution: { ...execution, ...(profile.permission === 'rule' ? { edits: true as const } : {}) },
             },
           ),
@@ -12875,13 +13295,28 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     async function worktreeOwner(sessionId: string): Promise<{ state: LatchWorktree['state']; private: boolean; reason?: string }> {
       const kept = hub!.sessionRecord(sessionId)
       const task = await sessionTask(sessionId)
-      if (!kept && !task) return { state: 'leftover', private: false }
-      const secret = (kept?.private ?? false) || privateSession(task)
-      const archived = kept?.archived ?? task?.archived === true
-      const state = archived ? 'archived' : 'session'
-      if (!task) return { state, private: secret, reason: '这个工作树的会话现在没有列出（它的 Harness 未启用），不能沿用。' }
-      if (ACTIVE_STATUSES.has(task.status)) return { state, private: secret, reason: '这个工作树的会话正在运行，没有开始会话。' }
-      if (!archived) return { state, private: secret, reason: '这个工作树属于一个未归档的会话。归档那个会话后，才能在新会话里沿用它。' }
+      const borrowers = hub!.worktrees().filter(entry => !entry.removed && entry.sharedFrom === sessionId)
+      if (!kept && !task && !borrowers.length) return { state: 'leftover', private: false }
+      let secret = (kept?.private ?? false) || privateSession(task)
+      let anyUnarchived = Boolean((kept && !kept.archived) || (task && !task.archived))
+      let anyActive = Boolean(task && ACTIVE_STATUSES.has(task.status))
+      let anyUnlisted = Boolean(kept && !task)
+      let anyBorrowerRecord = false
+      for (const borrower of borrowers) {
+        const bKept = hub!.sessionRecord(borrower.sessionId)
+        const bTask = await sessionTask(borrower.sessionId)
+        if (!bKept && !bTask) continue
+        anyBorrowerRecord = true
+        if (bKept?.private || privateSession(bTask)) secret = true
+        if (!(bKept?.archived ?? bTask?.archived === true)) anyUnarchived = true
+        if (bTask && ACTIVE_STATUSES.has(bTask.status)) anyActive = true
+        if (bKept && !bTask) anyUnlisted = true
+      }
+      if (!kept && !task && !anyBorrowerRecord) return { state: 'leftover', private: secret }
+      const state: LatchWorktree['state'] = anyUnarchived ? 'session' : 'archived'
+      if (anyUnlisted) return { state, private: secret, reason: '这个工作树的会话现在没有列出（它的 Harness 未启用），不能沿用。' }
+      if (anyActive) return { state, private: secret, reason: '这个工作树的会话正在运行，没有开始会话。' }
+      if (anyUnarchived) return { state, private: secret, reason: '这个工作树属于一个未归档的会话。归档那个会话后，才能在新会话里沿用它。' }
       return { state, private: secret }
     }
 
@@ -12892,7 +13327,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     async function keepWorktreePrivacy(sessionId: string): Promise<void> {
       const worktree = harnessHub.worktreeOf(sessionId)
       if (!worktree || worktree.removed || !harnessHub.sessionRecord(sessionId)?.private) return
-      await worktrees.markPrivate(worktree.path, sessionId).catch(() => {
+      await worktrees.markPrivate(worktree.path, worktree.sharedFrom ?? sessionId).catch(() => {
         throw new AppError(500, 'worktree-mark-failed', '没有记下这个会话的工作树是私有的，会话没有删除。请稍后再试。')
       })
     }
@@ -13334,14 +13769,19 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         for (const root of branchSwitching)
           if (await sessionOverlaps(task, root)) throw new AppError(409, 'branch-switching', '正在切换这个项目文件夹的分支，结束后再试。')
       if (task && helperSession(task)) await assertAgentHomeOf(task, options.absentHome)
-      else if (task?.sessionFolder && !(await ownFolders.verify(task.cwd))) throw workspaceChanged()
-      // A worktree session needs its project, and the worktree still Latch's and this session's, where it started.
+      else if (
+        task?.sessionFolder
+        && !(managedGeneralPath(task.cwd ?? '') ? await verifyHelperHome(task.cwd!) : await ownFolders.verify(task.cwd))
+      )
+        throw workspaceChanged()
+      // A worktree session needs its project, and the worktree still Latch's and this session's (or its shared owner's), where it started.
       const worktree = task && hub!.worktreeOf(task.id)
       if (task && worktree) {
         if (worktree.removed) throw new AppError(409, 'worktree-removed', '这个会话的工作树已经移除，会话只能查看。')
         if (worktrees.busy(worktree.path) === 'removing') throw new AppError(409, 'worktree-removing', '正在移除这个会话的工作树。')
         const record = savedProject(task.workspaceId)
-        if (!record || task.cwd !== worktree.path || (await worktrees.sessionOf(worktree.path)) !== task.id) throw workspaceChanged()
+        const expectedOwner = worktree.sharedFrom ?? task.id
+        if (!record || task.cwd !== worktree.path || (await worktrees.sessionOf(worktree.path)) !== expectedOwner) throw workspaceChanged()
         const state = await projectState(record, options)
         if (state.failure) throw workspaceDisabled(record, state)
         return
@@ -14435,6 +14875,80 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         json(res, { requestId: input.requestId, reply })
         return
       }
+      if (action === 'decider') {
+        const input = { ...key, ...sourceReplyDeciderSchema.parse(body) }
+        const deviceEpoch = devices.replyEpoch(caller.device.id)
+        const authorize = () => {
+          access.authorize()
+          recheck(caller, 'admin')
+          if (input.mode === 'on') {
+            requireLocal(caller)
+            if (devices.replyEpoch(caller.device.id) !== deviceEpoch)
+              throw new AppError(409, 'device-scope-changed', '授权设备的权限已变化。')
+            recheck(caller, 'approve:elevated')
+            recheck(caller, 'run')
+          }
+        }
+        authorize()
+        const plan = pluginReplies.deciderPlan(input)
+        if (!plan.changed) {
+          // A no-op must never become a permission if another device loses authority while a write waits.
+          json(res, { requestId: input.requestId, reply: pluginReplies.get(sessionId, id) })
+          return
+        }
+        const check = () => {
+          authorize()
+          if (input.mode !== 'on') return
+          verifyReplySource(sessionId, plan.binding)
+          if (!registry.offersDecisions(plan.binding.pluginId, plan.binding.pluginRevision))
+            throw new AppError(409, 'plugin-decision-unavailable', '来源插件现在不能把提问发到对话里。')
+          if (!hub!.pluginContextOf(sessionId))
+            throw new AppError(409, 'plugin-decider-topic-taken', '这个话题已在 Latch 里接着聊，新消息会进新的话题，请到那里开启。')
+          // What the Agent asks there is its own wording: the conversation must already take its replies unreviewed.
+          if (!plan.direct) throw new AppError(409, 'plugin-decider-needs-direct', '请先把这个会话的回复方式改为直接回复。')
+          try {
+            authorizeAutomation(caller.device.id, { customAgentId: plan.binding.agentId }, 'schedule')
+          } catch {
+            throw new AppError(403, 'plugin-decider-device', '这台设备现在不能为这个 Agent 的后台运行作保，请换一台常用设备开启。')
+          }
+        }
+        check()
+        const person = plan.senderName ?? '这条消息的发送者'
+        const stepup =
+          input.mode === 'on'
+            ? await confirm(
+                req,
+                caller,
+                'policy.change',
+                { ...input, kind: 'decider', scopeHash: plan.key, senderHash: plan.senderHash, deviceEpoch: deviceEpoch ?? null },
+                { form: 'policy.several', slots: { count: '1' } },
+                [
+                  { label: 'Agent', value: redactKnownSecrets(customAgents.record(plan.binding.agentId).name) },
+                  { label: '对话', value: redactKnownSecrets(plan.binding.source.destination) },
+                  { label: '可以替你回答的人', value: redactKnownSecrets(person) },
+                ],
+                ['这个人在这个对话里作出的选择，会当作你对这个 Agent 提问的回答。工具审批、放宽权限和派发代码任务仍只能在 Latch 里确认。'],
+                redactKnownSecrets(plan.binding.source.destination),
+              )
+            : 'none'
+        const reply = await pluginReplies.setDecider(
+          input,
+          check,
+          async (scopeHash, senderHash) => {
+            const detail = { sessionId, pluginId: plan.binding.pluginId, scopeHash }
+            await audited(
+              input.mode === 'on'
+                ? { action: 'plugin.decider.granted', actor: actorOf(caller), target: id, stepup, detail: { ...detail, senderHash } }
+                : { action: 'plugin.decider.revoked', actor: actorOf(caller), target: id, detail },
+              input.mode === 'off' ? res : undefined,
+            )
+          },
+          deviceEpoch,
+        )
+        access.authorize()
+        json(res, { requestId: input.requestId, reply })
+        return
+      }
       const decision = sourceReplyDecisionSchema.parse(body)
       const authorize = () => {
         access.authorize()
@@ -14534,6 +15048,14 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       if (input.decision === 'reject') limits.classC.take(caller.device.id)
       checkDecisionAccess()
       if (input.decision === 'allow') {
+        if (hub!.reviewOf(approval.sessionId)) {
+          if (isMutatingReviewApproval(approval)) {
+            throw new AppError(409, 'review-read-only', '只读审查会话不允许修改、创建或删除文件。')
+          }
+          if (optionKind === 'allow_always') {
+            throw new AppError(403, 'approval-always-unavailable', '审查子会话不提供“始终允许”。')
+          }
+        }
         // Allowing a call acts in the session's folders, so they must still be folders of its project, as for new input.
         await assertSessionWorkspace(approval.sessionId)
       }
@@ -15380,8 +15902,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         }
         const approvals = await decorateAll(rawApprovals, [...listedTasks])
         const proposalRows = new Map(workItems.proposals().map(row => [row.id, row]))
+        const teamSummaries = teamRoutes.summaries('all')
         const prNotices = harnessHub.followedPrs().flatMap(sessionId => prNoticeOf(sessionId) ?? [])
-        const excerptIds = notifications.pendingExcerptSessions(listedTasks, hasQueuedNext)
+        const excerptIds = notifications.pendingExcerptSessions(listedTasks, hasQueuedNext, teamSummaries)
         const replyExcerpts = new Map<string, string>()
         if (excerptIds.length > 0) {
           await Promise.all(
@@ -15406,7 +15929,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             const row = proposalRows.get(id)
             return row ? workProposalRoutes.isPrivate(row) : false
           },
-          teams: teamRoutes.summaries('all'),
+          teams: teamSummaries,
           isTeamPrivate: id => {
             const record = teams.get(id)
             return record ? teamRoutes.isPrivate(record) : false
@@ -16157,6 +16680,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
        */
       from: {
         privateFrom?: string
+        title?: string
         outsideStart?: boolean
         turnGuide?: string
         teamLeadWait?: true
@@ -16165,6 +16689,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         withoutDeviceGrant?: true
         /** `POST /tasks` itself: the person typed this start in a composer of their own device (`SessionStart.byHand`). */
         byHand?: true
+        reviewStart?: SessionStart['reviewStart']
       } = {},
     ): Promise<{ sessionId: string }> {
       if (input.customAgentId) throw new AppError(400, 'invalid-input', '这里只开始代码会话。')
@@ -16180,6 +16705,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           ...input,
           ...(withoutPrivateContext ? { withoutPrivateContext: true as const } : {}),
           ...(from.privateFrom ? { privateFrom: from.privateFrom } : {}),
+          ...(from.title ? { title: from.title } : {}),
           ...(from.outsideStart ? { outsideStart: true as const } : {}),
           ...(from.turnGuide ? { turnGuide: from.turnGuide } : {}),
           ...(from.teamLeadWait ? { teamLeadWait: true as const } : {}),
@@ -16187,6 +16713,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           ...(from.teamFileEdits ? { teamFileEdits: from.teamFileEdits } : {}),
           ...(from.withoutDeviceGrant ? { withoutDeviceGrant: true as const } : {}),
           ...(from.byHand ? { byHand: true as const } : {}),
+          ...(from.reviewStart ? { reviewStart: from.reviewStart } : {}),
         },
         res,
       )
@@ -16200,7 +16727,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
 
     async function historicalChat(caller: DeviceCaller, id: string): Promise<boolean> {
       const owner = hub!.agentOf(id)?.customAgentId ?? (hub!.generalChatOf(id) ? GENERAL_AGENT_ID : undefined)
-      if (!owner || pluginTriggers?.ownsSession(id)) return false
+      // A topic a plugin event or a GitHub event opened is its own conversation: the person may answer in it.
+      if (!owner || pluginTriggers?.ownsSession(id) || hub!.wakeOf(id)) return false
       await migrateAgentChats(caller)
       const chat = customAgents.chats()[owner]
       if (!chat && customAgents.find(owner)) throw new AppError(503, 'agent-chat-history-unknown', '旧会话尚未核对完成，请稍后再试。')
@@ -16541,6 +17069,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         outsideStart,
         withoutDeviceGrant: _grant,
         byHand: handStart,
+        reviewStart,
         agentConsultation,
         authorizeMention,
         recordConsultationGuard,
@@ -16727,8 +17256,22 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         const prompt = fork ? fork.text + (input.prompt || '请接着这个会话继续。') : input.prompt
         const startScope = withoutPrivateContext ? undefined : devices.get(caller.device.id)?.dataScope
         // A session that names no Agent carries no Agent's instructions or memories at all.
+        const reviewAgentContext: AgentExecutionContext | undefined = reviewStart?.agentReviewerId
+          ? (() => {
+              if (reviewStart.agentReviewerId === GENERAL_AGENT_ID) {
+                const generalCtx = agentPlans.generalChatContext(harnessId, startScope)
+                if (!generalCtx) return undefined
+                const { proposals: _p, generalChat: _g, ...rest } = generalCtx
+                return rest
+              }
+              const ctx = agentPlans.agentContext(reviewStart.agentReviewerId, harnessId, startScope, false)
+              const { proposals: _p, ...rest } = ctx
+              return rest
+            })()
+          : undefined
         const baseContext: AgentExecutionContext | undefined =
-          (generalChat
+          reviewAgentContext
+          ?? (generalChat
             ? agentPlans.generalChatContext(harnessId, startScope)
             : customAgentId
               ? agentPlans.agentContext(customAgentId, harnessId, startScope, agentConsultation === 'text-only')
@@ -16798,8 +17341,12 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             ? fork.source.cwd
             : undefined
         if (forkFolder && !(await ownFolders.verify(forkFolder))) throw workspaceChanged()
+        const sharedWorktree = reviewStart?.sharedWorktree
+        const sharedSessionFolder =
+          reviewStart?.sharedSessionFolder
+          ?? (forkFolder ? { cwd: forkFolder, name: hub!.sessionFolderOf(fork!.source.id) ?? basename(forkFolder) } : undefined)
         const helperHome = !chosen && customAgentId ? await prepareHelperHome(customAgentId, agentAccess(caller, true)) : undefined
-        const ownFolder = makeOwnFolders && !chosen && mode === 'agent' && !forkFolder && !helperHome
+        const ownFolder = makeOwnFolders && !chosen && mode === 'agent' && !sharedSessionFolder && !helperHome && !reviewStart
         if (input.pluginCreation && !harness.pluginCreation) throw new AppError(409, 'mode-unsupported', '当前 Harness 不支持创造模式。')
         if (input.appDraft || input.pluginCreation) {
           // The page pipeline is this Mac's: the desktop's admin device with all data, as for the plugin assets.
@@ -16823,11 +17370,13 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           throw new AppError(415, 'file-references-unavailable', '当前会话尚不能引用项目文件，请先选择项目与 Agent 模式。')
         if (input.fileRefs?.length && !readsProjectFiles(caller.device.dataScope))
           throw new AppError(403, 'file-scope', '此设备不能浏览项目文件。')
-        const mentionRoots = chosen
-          ? harness.projectFolders?.access === 'all'
-            ? chosen.folders
-            : [{ id: 'default', path: chosen.folders[0].path }]
-          : [{ id: 'default', path: helperHome?.path ?? forkFolder ?? workspaceRoot }]
+        const mentionRoots = sharedWorktree
+          ? [{ id: 'default', path: sharedWorktree.path }]
+          : chosen
+            ? harness.projectFolders?.access === 'all'
+              ? chosen.folders
+              : [{ id: 'default', path: chosen.folders[0].path }]
+            : [{ id: 'default', path: helperHome?.path ?? sharedSessionFolder?.cwd ?? reviewStart?.explicitCwd ?? workspaceRoot }]
         const managedStart =
           helperHome && managedGeneralPath(helperHome.path) && harnessId === STANDARD
             ? { root: helperHome.path, protectedAncestor: generalProtection }
@@ -16955,6 +17504,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             : {}),
           // A Host-written start (a handoff) names itself; the driver would title it after the first message.
           ...(!fork && title ? { initialTitle: title } : {}),
+          ...(reviewStart ? { reviewOf: { reviewId: reviewStart.reviewId, sourceSessionId: reviewStart.sourceSessionId } } : {}),
           // A harness that forks its own record does so only for its own sessions; the text record stays in the prompt
           // for when it cannot.
           ...(fork?.resume
@@ -16978,8 +17528,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           ...(input.pluginCreation ? { pluginCreation: true as const } : {}),
           ...(agentContext ? { agentContext } : {}),
           ...(generalChat ? { generalChat: true as const } : {}),
-          // Its agent may propose for the board, where the Harness takes the tools; never a plugin page's session.
-          ...(!pageStart && canPropose(harness)
+          // Its agent may propose for the board, where the Harness takes the tools; never a plugin page's or review child's session.
+          ...(!pageStart && !reviewStart && canPropose(harness)
             ? { workProposals: true as const, ...(teamMember ? { teamMember: true as const } : {}) }
             : {}),
           // A fork's first message holds the source's record: outside content when that record carries any tool output,
@@ -17013,15 +17563,22 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                 cwd: made.path,
                 worktree: { path: made.path, branch: made.branch, ...(made.unfiltered ? { unfiltered: made.unfiltered } : {}) },
               }
-            : chosen
-              ? { cwd: chosen.folders[0].path }
-              : helperHome
-                ? { cwd: helperHome.path, sessionFolder: helperHome.name }
-                : forkFolder
-                  ? { cwd: forkFolder, sessionFolder: hub!.sessionFolderOf(fork!.source.id) ?? basename(forkFolder) }
-                  : input.workspaceId === 'default'
-                    ? { cwd: workspaceRoot }
-                    : {}),
+            : sharedWorktree
+              ? {
+                  cwd: sharedWorktree.path,
+                  worktree: sharedWorktree,
+                }
+              : chosen
+                ? { cwd: chosen.folders[0].path }
+                : helperHome
+                  ? { cwd: helperHome.path, sessionFolder: helperHome.name }
+                  : sharedSessionFolder
+                    ? { cwd: sharedSessionFolder.cwd, sessionFolder: sharedSessionFolder.name }
+                    : reviewStart?.explicitCwd
+                      ? { cwd: reviewStart.explicitCwd }
+                      : input.workspaceId === 'default'
+                        ? { cwd: workspaceRoot }
+                        : {}),
         }
         const checkStart = () => {
           authorizeMention?.()
@@ -17041,7 +17598,14 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             if (devices.get(caller.device.id)?.dataScope !== 'all')
               throw new AppError(403, 'plugin-package-scope', '本机管理设备的数据范围已变化。')
           }
-          if (customAgentId) {
+          if (reviewStart?.agentReviewerId) {
+            agentAccess(caller, true)
+            if (
+              reviewStart.agentReviewerId !== GENERAL_AGENT_ID
+              && customAgents.definitionHash(reviewStart.agentReviewerId) !== agentContext?.revision
+            )
+              throw new AppError(409, 'agent-changed', '这个 Agent 的设置或记忆已改变，请重新开始。')
+          } else if (customAgentId) {
             agentAccess(caller, true)
             if (customAgents.definitionHash(customAgentId) !== agentContext?.revision)
               throw new AppError(409, 'agent-changed', '这个 Agent 的设置或记忆已改变，请重新开始。')
@@ -17077,7 +17641,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             )
           }
           const folders =
-            task.cwd === undefined || helperHome || forkFolder || made
+            task.cwd === undefined || helperHome || sharedSessionFolder || made || sharedWorktree || reviewStart?.explicitCwd
               ? undefined
               : chosen
                 ? chosen.folders
@@ -17112,10 +17676,19 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           : undefined
         if (own && input.appDraft) await writeAppDraft(own.path, own.name)
         // A worktree's project configuration is read there, now that it exists: it is what the session will run with.
-        const cwd = await realpath(made?.path ?? helperHome?.path ?? own?.path ?? forkFolder ?? chosen?.folders[0].path ?? workspaceRoot)
+        const cwd = await realpath(
+          made?.path
+            ?? sharedWorktree?.path
+            ?? helperHome?.path
+            ?? own?.path
+            ?? sharedSessionFolder?.cwd
+            ?? reviewStart?.explicitCwd
+            ?? chosen?.folders[0].path
+            ?? workspaceRoot,
+        )
         // As for L1; the audit below counts the ones the driver says it passes to the agent.
         const folders =
-          task.cwd === undefined || helperHome || own || forkFolder || made
+          task.cwd === undefined || helperHome || own || sharedSessionFolder || made || sharedWorktree || reviewStart?.explicitCwd
             ? undefined
             : chosen
               ? chosen.folders.map(({ id, path }) => ({ id, path }))
@@ -17147,6 +17720,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         // its first words are their own as well: every other start uses explicit settings (docs/HARNESSES.md#起始档).
         const byHand =
           handStart === true
+          && !reviewStart
           && !pageStart
           && !outsideStart
           && !withoutPrivateContext
@@ -19441,6 +20015,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         json(res, status)
         return true
       }
+      if (path === '/link/api/github/wakes' && method === 'GET') {
+        agentAccess(caller)
+        json(res, (githubWakes?.status() ?? { failing: [], skipped: [] }) satisfies GitHubWakeStatus)
+        return true
+      }
       if (path === '/link/api/web-search' && method === 'GET') {
         requireScope(caller, 'view')
         json(res, { webSearch: webSearchStore.view(policy.get().confirmedAddresses ?? []) })
@@ -20916,7 +21495,10 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         if (teamSummaries.length) snapshot.teams = teamSummaries
         const savedTeamPresets = hasBodyWindow() && !attentionOnly ? teamPresets.list() : []
         if (savedTeamPresets.length) snapshot.teamPresets = savedTeamPresets
-        if (!hasBodyWindow()) snapshot.tasks = snapshot.tasks.map(({ teamOf: _team, ...task }) => task)
+        const reviewSummaries =
+          hasBodyWindow() && !attentionOnly ? sessionReviews.summaries(new Set(snapshot.tasks.map(task => task.id))) : []
+        if (reviewSummaries.length) snapshot.sessionReviews = reviewSummaries
+        if (!hasBodyWindow()) snapshot.tasks = snapshot.tasks.map(({ teamOf: _team, reviewOf: _review, ...task }) => task)
         if (await reconcileNotifications(listing.tasks.map(questionSummary))) nativePush?.schedule()
         recheck(caller, 'view')
         const current = currentDevice(caller)
@@ -21180,7 +21762,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         json(res, { conversations })
         return
       }
-      const sourceReply = /^\/link\/api\/tasks\/([^/]+)\/source-replies(?:\/([a-f0-9-]{36})(?:\/(draft|decision|policy))?)?$/u.exec(path)
+      const replyRoute = /^\/link\/api\/tasks\/([^/]+)\/source-replies(?:\/([a-f0-9-]{36})(?:\/(draft|decision|policy|decider))?)?$/u
+      const sourceReply = replyRoute.exec(path)
       if (sourceReply) {
         requireScope(caller, 'view')
         await sourceReplyRoute(req, res, caller, method, safeDecode(sourceReply[1]!), sourceReply[2], sourceReply[3])
@@ -21419,7 +22002,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         checkPrivateSession(caller, sessionId)
         const task = await sessionTask(sessionId)
         const worktree = task && hub!.worktreeOf(sessionId)
-        if (!task || !worktree) throw new AppError(404, 'worktree-not-found', '这个会话不在 Latch 新建的工作树里。')
+        if (!task || !worktree || worktree.sharedFrom) throw new AppError(404, 'worktree-not-found', '这个会话不在 Latch 新建的工作树里。')
         const body = method === 'POST' && sessionWorktreeMatch[2] ? removeWorktreeSchema.parse(await jsonBody(req)) : undefined
         // A retry of a removal this Host answered gets the same answer.
         const known = body && caller.device && removals.get(`${caller.device.id}:${body.requestId}`)
@@ -21792,10 +22375,12 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             { run: () => agentMentions.close(), timeoutMs: 5_000 },
             // A trigger waiting behind a running turn ends here, before the turn is ended for the stop.
             { run: () => pluginTriggers?.close(), timeoutMs: 5_000 },
+            { run: () => githubWakes?.close(), timeoutMs: 5_000 },
             { run: () => pluginReplies.close(), timeoutMs: 5_000 },
             { run: () => agentCodeReturns.close(), timeoutMs: 5_000 },
             { run: () => handoffs.close(), timeoutMs: 5_000 },
             { run: () => reviewNotes.close(), timeoutMs: 5_000 },
+            { run: () => sessionReviews.close(), timeoutMs: 5_000 },
             { run: () => sessionLifecycle.hostStopping(), timeoutMs: 5_000 },
             // A clone under way ends and its folder goes: a half-made folder never becomes a project.
             { run: () => clones.close(), timeoutMs: 5_000 },

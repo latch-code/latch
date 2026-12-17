@@ -134,6 +134,33 @@ export const HOST_ACTIONS = {
   'plugin.reply.approved': replySend,
   'plugin.reply.direct': replySend,
   'plugin.reply.policy': z.strictObject({ sessionId: opaqueId, pluginId: pageId, scopeHash: hex64, mode: z.enum(['review', 'direct']) }),
+  /** A person let one verified sender of one conversation answer this Agent's questions there. Before it takes effect. */
+  'plugin.decider.granted': z.strictObject({ sessionId: opaqueId, pluginId: pageId, scopeHash: hex64, senderHash: hex64 }),
+  'plugin.decider.revoked': z.strictObject({ sessionId: opaqueId, pluginId: pageId, scopeHash: hex64 }),
+  /** Before an Agent's question is shown in the conversation its turn came from, under that permission. */
+  'plugin.decision.offered': z.strictObject({
+    sessionId: opaqueId,
+    pluginId: pageId,
+    questionId: opaqueId,
+    scopeHash: hex64,
+    textHash: hex64,
+  }),
+  /** Before a choice made in that conversation answers the question: which permission allowed it, given on which device. */
+  'plugin.decision.accepted': z.strictObject({
+    sessionId: opaqueId,
+    pluginId: pageId,
+    questionId: opaqueId,
+    scopeHash: hex64,
+    grantRevision: count,
+    deviceId: opaqueId,
+  }),
+  /** A choice a plugin reported was not taken. Without a session: the decision was unknown to this Host. */
+  'plugin.decision.refused': z.strictObject({
+    pluginId: pageId,
+    reason: z.enum(['already-answered', 'expired', 'not-allowed', 'confirm-in-latch', 'unknown-option', 'rate-limited', 'unavailable']),
+    sessionId: opaqueId.optional(),
+    questionId: opaqueId.optional(),
+  }),
   /** Written before an external event starts or continues its Agent topic. */
   'plugin.agent.triggered': z.strictObject({
     pluginId: pageId,
@@ -141,6 +168,18 @@ export const HOST_ACTIONS = {
     hasThread: z.boolean(),
     requestHash: hex64,
     promptHash: hex64,
+  }),
+  /**
+   * 「谁能找它」: an outside event whose sender is not on the Agent's list was held for the owner instead of starting a
+   * turn. Never its text. `senderHash` is absent when the event named no verified sender.
+   */
+  'agent.reach.held': z.strictObject({ agentId: opaqueId, pluginId: pageId, senderHash: hex64.optional() }),
+  /** Before the owner's decision on a held event takes effect; the actor is the device that decided. */
+  'agent.reach.decided': z.strictObject({
+    agentId: opaqueId,
+    pluginId: pageId,
+    decision: z.enum(['once', 'add', 'decline']),
+    senderHash: hex64.optional(),
   }),
   /** A page draft built with the Host's fixed tools: the result and the bundles' hashes, never the source. */
   'plugin.package.build': z.strictObject({

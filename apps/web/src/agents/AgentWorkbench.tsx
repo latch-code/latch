@@ -32,6 +32,7 @@ import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
 import { relativeTime } from '../format.ts'
 import { ConnectionBanners } from '../shell/ConnectionBanners.tsx'
 import { WorkbenchDecision } from '../shell/WorkbenchDecision.tsx'
+import { topicSourceChip } from './TopicSourceChip.tsx'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import { AgentAvatar } from './AgentAvatar.tsx'
 import { AgentBatches } from './AgentBatches.tsx'
@@ -50,18 +51,23 @@ import { ProfileSlot } from './AgentProfile.tsx'
 import { RosterMark } from './AgentsSpaceList.tsx'
 import { WriteNotice } from './AgentForm.tsx'
 import { ProposalRow } from './ProposalRow.tsx'
+import { reachDroppedLine } from './reach.ts'
+import { ReachRequestRow } from './ReachRequestRow.tsx'
 import { ScheduleProposalRow } from './ScheduleProposalRow.tsx'
 import { TopicFrame } from './TopicFrame.tsx'
+import { UnaskedStop, UnaskedWord } from './UnaskedMark.tsx'
 import { proposalDraft } from './activity.ts'
 import { personalChat, topicWords } from './chat.ts'
 import { askDelegateFocus } from './delegateFocus.ts'
 import { AGENT_DELIVERY_COPY, agentDeliveryWords, findAgent, readsAgents, RUN_WORDS, scheduleWords, worksIn } from './model.ts'
 import { LockedAgents } from './parts.tsx'
 import { effectWords } from './proposals.ts'
+import { wakeChip } from './wakes.ts'
 import { topicState } from './roster.ts'
 import { scheduleBlock, whenWords } from './scheduleModel.ts'
 import { AGENT_SPACE_COPY } from './spaceCopy.ts'
-import { useProposals } from './useAgentData.ts'
+import { TermText } from './Term.tsx'
+import { useProposals, useReachRequests } from './useAgentData.ts'
 import { useAgentWrites, writeFor } from './useAgentWrites.ts'
 import { agentWork, agentWorkbenchData, workbenchApprovalTasks, workbenchDraftState, type DelegatedWorkItem } from './workbench.ts'
 import { unreachableWords } from './connection.ts'
@@ -111,6 +117,7 @@ const COPY = defineCopy(
     threadExternal: '话题',
     firstStepTitle: '还没开始工作',
     firstStepHint: '点一个任务直接带入输入框，或打开对话说出你的目标。',
+    firstStepCode: '它派出的代码会话做完会交回这里；项目支持时默认在工作树里做，不动你手上的文件。',
     openResult: '查看结果',
     showMore: (count: number) => `还有 ${formatNumber(count)} 项`,
     collapse: '收起',
@@ -170,6 +177,8 @@ const COPY = defineCopy(
     threadExternal: 'Thread',
     firstStepTitle: 'Ready for its first task',
     firstStepHint: 'Pick a quick step to prefill the input, or open chat and describe your goal.',
+    firstStepCode:
+      'A code session it dispatches will return here when done. By default it works in a worktree when the project supports one.',
     openResult: 'View result',
     showMore: (count: number) => plural(count, { one: '{n} more', other: '{n} more' }),
     collapse: 'Collapse',
@@ -254,6 +263,7 @@ function DelegatedRow({
             <VisibleText text={title} />
           </span>
           <span className="agent-wb-row-meta">
+            <UnaskedWord handoff={handoff} target={target} />
             {target?.worktree?.branch && <span className="is-mono">{target.worktree.branch}</span>}
             <time dateTime={handoff.updatedAt}>{whenWords(handoff.updatedAt, shell.now)}</time>
             {delivery?.reason && <span>{delivery.reason}</span>}
@@ -270,6 +280,7 @@ function DelegatedRow({
           {COPY.openCode}
         </Button>
       )}
+      {!deliver && <UnaskedStop shell={shell} handoff={handoff} target={target} />}
       {handNow && (
         <Button size="xs" variant="ghost" onClick={() => shell.fillAgentDraft(owner, AGENT_DELIVERY_COPY.handNowDraft)}>
           {AGENT_DELIVERY_COPY.handNow}
@@ -292,6 +303,8 @@ function TopicItemRow({
 }) {
   const state = topicState(task, asking)
   const words = topicWords(task, frozen)
+  // What woke it, in words only: the row is one button, so the link out is on the topic's own header.
+  const woken = wakeChip(task.wake)
   return (
     <button type="button" className="agent-wb-row agent-wb-row-main" data-workbench-topic={task.id} onClick={() => shell.choose(task.id)}>
       <span className="agent-wb-row-icon">
@@ -302,7 +315,7 @@ function TopicItemRow({
           <VisibleText text={task.title || COPY.untitled} />
         </span>
         <span className="agent-wb-row-meta">
-          <span>{task.automationId ? COPY.threadScheduled : COPY.threadExternal}</span>
+          <span>{woken ? woken.line : task.automationId ? COPY.threadScheduled : COPY.threadExternal}</span>
           <time dateTime={task.updatedAt}>{relativeTime(task.updatedAt, new Date(shell.now))}</time>
         </span>
       </span>
@@ -356,12 +369,16 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
   const incomingIds = new Set(incoming.map(({ task }) => task.id))
   const otherTopics = data.otherTopics.filter(task => !incomingIds.has(task.id))
   const { read: proposalRead, reload: reloadProposals } = useProposals(snapshot, !overview || locked || missing ? null : owner)
+  // 「谁能找它」: asked for only while the snapshot says this Agent holds an outside request for its owner.
+  const reach = useReachRequests(snapshot, !overview || locked || missing ? null : owner)
+  const reloadReach = reach.reload
   const refreshShell = shell.refresh
   const writes = useAgentWrites(
     useCallback(() => {
       reloadProposals()
+      reloadReach()
       void refreshShell()
-    }, [reloadProposals, refreshShell]),
+    }, [reloadProposals, reloadReach, refreshShell]),
   )
   const [opened, setOpened] = useState<string>()
   const [replyTarget, setReplyTarget] = useState<SourceReplyTarget & { owner: string }>()
@@ -559,6 +576,7 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
                     || data.attentionDelegated.length > 0
                     || data.readyDeliveries.length > 0
                     || data.replyDrafts.length > 0
+                    || reach.requests.length > 0
                     || pendingProposals.length > 0) && (
                     <section
                       className="work-overview work-overview-group agents-home-waiting"
@@ -574,6 +592,7 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
                             + data.attentionDelegated.length
                             + data.readyDeliveries.length
                             + data.replyDrafts.length
+                            + reach.requests.length
                             + pendingProposals.length
                           }
                         />
@@ -587,6 +606,7 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
                                 task={task}
                                 shell={shell}
                                 person={{ name, avatar: agent?.avatar ?? 'unknown' }}
+                                origin={topicSourceChip(shell, task.id)}
                                 emphasis={task.id === activeDecision}
                                 expanded={task.id === activeDecision}
                                 onExpand={() => setOpened(task.id)}
@@ -618,6 +638,7 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
                                 <span className="agent-wb-row-text">
                                   <span className="agent-wb-row-title">{COPY.replyDraft}</span>
                                   <span className="agent-wb-row-meta">
+                                    {topicSourceChip(shell, item.sessionId)}
                                     <VisibleText text={snapshot.tasks.find(task => task.id === item.sessionId)?.title ?? COPY.untitled} />
                                   </span>
                                 </span>
@@ -626,6 +647,22 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
                             </li>
                           ))}
                         </ul>
+                      )}
+                      {reach.requests.length > 0 && agent && (
+                        <div className="agent-wb-reach">
+                          {reach.requests.map(request => (
+                            <ReachRequestRow
+                              key={request.id}
+                              owner={owner}
+                              request={request}
+                              revision={agent.revision}
+                              listed={agent.reach !== undefined}
+                              writes={writes}
+                              disabled={!canRun}
+                            />
+                          ))}
+                          {reach.dropped > 0 && <p className="agent-wb-reach-dropped">{reachDroppedLine(reach.dropped)}</p>}
+                        </div>
                       )}
                       {data.attentionDelegated.length > 0 && (
                         <ul className="work-overview-list">
@@ -743,6 +780,11 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
                     <AgentAvatar avatar={agent?.avatar ?? 'unknown'} size={40} />
                     <h3>{COPY.firstStepTitle}</h3>
                     <p className="agent-profile-quiet">{COPY.firstStepHint}</p>
+                    {agent?.canDispatchCode && !agent.workComputer && (
+                      <p className="agent-profile-quiet">
+                        <TermText text={COPY.firstStepCode} />
+                      </p>
+                    )}
                     {starters.length > 0 && (
                       <div className="agents-first-starters" role="group" aria-label={AGENT_SPACE_COPY.starters}>
                         {starters.map(action => (

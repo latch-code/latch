@@ -221,11 +221,17 @@ function attentionTitle(value, limit = TITLE_LIMIT) {
 function attentionOf(snapshot, { limit = ATTENTION_LIMIT, now = Date.now() } = {}) {
   // A Host's snapshot is data: entries that are not objects with a session ID of the accepted shape are left out.
   const listed = value => value !== null && typeof value === 'object' && !Array.isArray(value)
-  const tasks = (Array.isArray(snapshot?.tasks) ? snapshot.tasks : []).filter(
-    task => listed(task) && typeof task.id === 'string' && SESSION_ID.test(task.id),
+  const rawTasks = Array.isArray(snapshot?.tasks) ? snapshot.tasks : []
+  const reviewIds = new Set(
+    rawTasks.filter(task => listed(task) && typeof task.id === 'string' && listed(task.reviewOf)).map(task => task.id),
   )
+  const tasks = rawTasks.filter(task => listed(task) && typeof task.id === 'string' && SESSION_ID.test(task.id) && !reviewIds.has(task.id))
   const approvals = (Array.isArray(snapshot?.approvals) ? snapshot.approvals : []).filter(
-    approval => listed(approval) && typeof approval.sessionId === 'string' && SESSION_ID.test(approval.sessionId),
+    approval =>
+      listed(approval)
+      && typeof approval.sessionId === 'string'
+      && SESSION_ID.test(approval.sessionId)
+      && !reviewIds.has(approval.sessionId),
   )
   const stopping = task => (task.status === 'running' || task.status === 'waiting-approval') && task.live?.activity === 'cancelling'
   const stopped = new Set(tasks.filter(stopping).map(task => task.id))
@@ -278,7 +284,7 @@ function sessionsOf(snapshot, { limit = SESSION_LIMIT } = {}) {
   const items = []
   for (const task of Array.isArray(snapshot?.tasks) ? snapshot.tasks : []) {
     if (!listed(task) || typeof task.id !== 'string' || !SESSION_ID.test(task.id)) continue
-    if (task.archived === true || task.agent || task.generalChat === true) continue
+    if (task.archived === true || task.agent || task.generalChat === true || listed(task.reviewOf)) continue
     const updated = stamp(task.updatedAt)
     if (updated === undefined) continue
     const status =
@@ -342,7 +348,7 @@ function dockBadgeCount(snapshot) {
   let extra = 0
   for (const task of Array.isArray(snapshot?.tasks) ? snapshot.tasks : []) {
     if (!task || typeof task !== 'object' || typeof task.id !== 'string' || !SESSION_ID.test(task.id)) continue
-    if (task.archived === true || seen.has(task.id)) continue
+    if (task.archived === true || Boolean(task.reviewOf) || seen.has(task.id)) continue
     if (task.board?.group === 'attention' && (task.board.reason === 'failed' || task.board.reason === 'unknown')) {
       seen.add(task.id)
       extra += 1
@@ -498,11 +504,14 @@ function createNotifications(options) {
       if (first !== undefined) activeHandles.delete(first)
     }
   }
+  const ACTIVE_TRACKED_READY = /^(?:rdy|prf|rwd):/u
   const retractMissing = (sourceKey, keepIds) => {
     const prefix = `${sourceKey}\u0000`
     for (const [key, entry] of activeHandles) {
-      if (!key.startsWith(prefix) || !entry.stateful) continue
-      if (!keepIds.has(key.slice(prefix.length))) {
+      if (!key.startsWith(prefix)) continue
+      const eventId = key.slice(prefix.length)
+      if (!entry.stateful && !ACTIVE_TRACKED_READY.test(eventId) && !eventId.startsWith('end:')) continue
+      if (!keepIds.has(eventId)) {
         activeHandles.delete(key)
         try {
           entry.handle.close()
@@ -599,6 +608,29 @@ function createNotifications(options) {
       return
     }
     watermarks.set(source.key, Math.max(prevWatermark, feed.sequence))
+    const liveTaskIds = new Set(
+      (Array.isArray(snapshot?.tasks) ? snapshot.tasks : [])
+        .filter(
+          task =>
+            task
+            && typeof task === 'object'
+            && typeof task.id === 'string'
+            && !task.archived
+            && (task.status === 'running' || task.status === 'waiting-approval'),
+        )
+        .map(task => task.id),
+    )
+    const openTeamLeads = new Set(
+      (Array.isArray(snapshot?.teams) ? snapshot.teams : [])
+        .filter(
+          team =>
+            team
+            && typeof team === 'object'
+            && typeof team.leadSessionId === 'string'
+            && (team.state === 'running' || team.state === 'returning'),
+        )
+        .map(team => team.leadSessionId),
+    )
     const eligible = []
     for (const item of feed.items) {
       if (
@@ -612,7 +644,16 @@ function createNotifications(options) {
       )
         continue
       const stateful = STATEFUL_FEED_KINDS.has(item.kind)
-      if (!item.active && stateful) continue
+      const activeTracked = stateful || ACTIVE_TRACKED_READY.test(item.eventId)
+      if (!item.active && activeTracked) continue
+      if (
+        !activeTracked
+        && item.category !== 'decision'
+        && item.kind !== 'schedule-paused'
+        && typeof item.sessionId === 'string'
+        && (liveTaskIds.has(item.sessionId) || openTeamLeads.has(item.sessionId))
+      )
+        continue
       await ensureOptIn(source.key)
       const setting = item.category === 'decision' ? 'approval' : item.category === 'problem' ? 'failure' : 'completion'
       const burstKey = `${source.key}\u0000${item.sessionId ?? item.eventId}\u0000${item.category}`
@@ -675,18 +716,21 @@ function createNotifications(options) {
       await observeFeed(source, snapshot)
       return
     }
-    const current = new Map(snapshot.tasks.map(task => [task.id, { ...task }]))
+    const visibleTasks = snapshot.tasks.filter(task => !task.reviewOf)
+    const visibleIds = new Set(visibleTasks.map(task => task.id))
+    const visibleApprovals = snapshot.approvals.filter(approval => visibleIds.has(approval.sessionId))
+    const current = new Map(visibleTasks.map(task => [task.id, { ...task }]))
     const before = previous.get(source.key)
     const silenced = agentSilenced(snapshot)
     const keepLegacyIds = new Set()
-    for (const approval of snapshot.approvals) if (typeof approval.id === 'string') keepLegacyIds.add(`apr:${approval.id}`)
-    for (const task of snapshot.tasks) {
+    for (const approval of visibleApprovals) if (typeof approval.id === 'string') keepLegacyIds.add(`apr:${approval.id}`)
+    for (const task of visibleTasks) {
       if ((Number.isSafeInteger(task.pendingQuestions) ? task.pendingQuestions : 0) > 0) keepLegacyIds.add(`qst:${task.id}`)
       if (task.status === 'idle' || task.status === 'failed') keepLegacyIds.add(`end:${task.id}`)
     }
     retractMissing(source.key, keepLegacyIds)
     if (before) {
-      for (const task of snapshot.tasks) {
+      for (const task of visibleTasks) {
         const earlier = before.tasks.get(task.id)
         if (!earlier || !['running', 'waiting-approval'].includes(earlier.status)) continue
         const outcome =
@@ -699,7 +743,7 @@ function createNotifications(options) {
         await ensureOptIn(source.key)
         notifyLegacy(source, task, outcome, silenced, `end:${task.id}`)
       }
-      for (const approval of snapshot.approvals)
+      for (const approval of visibleApprovals)
         if (!before.approvals.has(approval.id)) {
           const task = current.get(approval.sessionId)
           if (task && !silenced(task, 'approval')) {
@@ -708,7 +752,7 @@ function createNotifications(options) {
           }
         }
       // A new question from the agent waits for the person as a request does; the list says only how many there are.
-      for (const task of snapshot.tasks) {
+      for (const task of visibleTasks) {
         const asked = Number.isSafeInteger(task.pendingQuestions) ? task.pendingQuestions : 0
         const earlier = before.tasks.get(task.id)?.pendingQuestions
         if (asked > (Number.isSafeInteger(earlier) ? earlier : 0) && !silenced(task, 'question')) {
@@ -717,7 +761,7 @@ function createNotifications(options) {
         }
       }
     }
-    previous.set(source.key, { tasks: current, approvals: new Set(snapshot.approvals.map(item => item.id)) })
+    previous.set(source.key, { tasks: current, approvals: new Set(visibleApprovals.map(item => item.id)) })
     const prefix = `${source.key}\u0000`
     for (const key of last.keys()) {
       if (!key.startsWith(prefix)) continue

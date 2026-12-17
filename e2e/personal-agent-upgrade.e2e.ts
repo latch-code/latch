@@ -580,7 +580,7 @@ it('renders delegated worktree Code tasks, Code-space jump, L3 interval schedule
           await dispatchSwitch.scrollIntoViewIfNeeded()
           expect(await dispatchSwitch.getAttribute('aria-checked')).toBe('true')
           const options = profile.locator('.agent-dispatch-settings')
-          await expect.poll(() => options.getByLabel('派发确认', { exact: true }).inputValue()).toBe('defaults')
+          await expect.poll(() => options.getByRole('radio', { name: '放手做', exact: true }).getAttribute('aria-checked')).toBe('true')
           const execution = options.getByLabel('执行配置', { exact: true })
           await execution.selectOption('custom')
           await reachable(options.getByLabel('Harness', { exact: true }))

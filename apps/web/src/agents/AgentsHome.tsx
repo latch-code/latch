@@ -27,10 +27,13 @@ import { harnessName } from '../composerChoice.ts'
 import { defineCopy, formatNumber, plural, useLocale } from '../core/i18n.ts'
 import { ConnectionBanners } from '../shell/ConnectionBanners.tsx'
 import { WorkbenchDecision } from '../shell/WorkbenchDecision.tsx'
+import { topicSourceChip } from './TopicSourceChip.tsx'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import { DelegatedAttention, delegatedAttention } from './DelegatedAttention.tsx'
+import { UnaskedWord } from './UnaskedMark.tsx'
 import { BatchApprovalAction } from './BatchApprovalAction.tsx'
 import { AgentAvatar } from './AgentAvatar.tsx'
+import { BotWords } from './BotWords.tsx'
 import { ExternalMessages, externalTopics } from './ExternalMessages.tsx'
 import { agentOpening } from './AgentChat.tsx'
 import { AgentsSpaceList, shellRoster } from './AgentsSpaceList.tsx'
@@ -55,6 +58,7 @@ const HOME_COPY = defineCopy(
     openHome: '主页',
     pendingProposals: (count: number) => `${formatNumber(count)} 条待确认提议`,
     pendingReplies: (count: number) => `${formatNumber(count)} 条待审回复`,
+    pendingReach: (count: number) => `${formatNumber(count)} 条外面来的消息等你决定接不接`,
     reviewInHome: '去主页处理',
     deliveryReady: '交付草稿就绪',
     goDeliver: '去交付',
@@ -78,6 +82,7 @@ const HOME_COPY = defineCopy(
     openHome: 'Home',
     pendingProposals: (count: number) => plural(count, { one: '{n} pending proposal', other: '{n} pending proposals' }),
     pendingReplies: (count: number) => plural(count, { one: '{n} reply to review', other: '{n} replies to review' }),
+    pendingReach: (count: number) => plural(count, { one: '{n} outside request to decide', other: '{n} outside requests to decide' }),
     reviewInHome: 'Review in Home',
     deliveryReady: 'Delivery draft ready',
     goDeliver: 'Deliver',
@@ -173,13 +178,16 @@ export function agentsHomeData({ snapshot, stopping }: Pick<ShellState, 'snapsho
   return { attention, delegated, running, results, upcoming, recent }
 }
 
+/** The empty state offers the first few roles as pills; the creation page's gallery has every template. */
+const ONBOARD_PILLS = 5
+
 /** A Host with no Agents: clear onboarding with quick-start role templates and explicit creation. */
 export function NoAgents({ shell }: { shell: Pick<ShellState, 'access' | 'connection' | 'openMyAgent' | 'snapshot'> }) {
   const canCreate = shell.access.scopes.has('run')
   const unreachable = unreachableWords(shell.connection, shell.snapshot.hostName)
   const offline = unreachable !== undefined
   const title = useId()
-  const templates = agentTemplates()
+  const templates = agentTemplates().slice(0, ONBOARD_PILLS)
   return (
     <section className="agents-first-task agents-no-agents" aria-labelledby={title} data-empty="agents">
       <AgentAvatar avatar="unknown" size={40} />
@@ -329,6 +337,7 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
       return [
         ...(bench.pendingProposals ? [{ row, kind: 'proposal', title: HOME_COPY.pendingProposals(bench.pendingProposals) }] : []),
         ...(bench.replyDrafts.length ? [{ row, kind: 'reply', title: HOME_COPY.pendingReplies(bench.replyDrafts.length) }] : []),
+        ...(bench.heldRequests ? [{ row, kind: 'reach', title: HOME_COPY.pendingReach(bench.heldRequests) }] : []),
       ]
     })
     const deliveries = liveAgents.flatMap(row => (workbenches.get(row.id)?.readyDeliveries ?? []).map(item => ({ row, item })))
@@ -395,6 +404,7 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
                         task={task}
                         shell={shell}
                         person={personOf(rows, task)}
+                        origin={topicSourceChip(shell, task.id)}
                         emphasis={task.id === activeDecision}
                         expanded={task.id === activeDecision}
                         onExpand={() => setOpened(task.id)}
@@ -503,10 +513,13 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
                     now={now}
                     action={() => shell.choose(item.handoff.targetSessionId ?? item.handoff.sourceSessionId)}
                     status={
-                      <span className="agents-home-code-tag">
-                        <Icon icon={item.handoff.hasDeliveryDraft ? CommitGlyph : CodeGlyph} size={12} />
-                        {item.target?.worktree?.branch ?? HOME_COPY.runningCode}
-                      </span>
+                      <>
+                        <UnaskedWord handoff={item.handoff} target={item.target} />
+                        <span className="agents-home-code-tag">
+                          <Icon icon={item.handoff.hasDeliveryDraft ? CommitGlyph : CodeGlyph} size={12} />
+                          {item.target?.worktree?.branch ?? HOME_COPY.runningCode}
+                        </span>
+                      </>
                     }
                   />
                 </li>
@@ -669,8 +682,12 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
                 )
               : !incoming.length
                 && !results.length
-                && !upcoming.length
-                && (first ? <FirstTask shell={shell} row={first} /> : <NoAgents shell={shell} />))}
+                && !upcoming.length && (
+                  <>
+                    {first ? <FirstTask shell={shell} row={first} /> : <NoAgents shell={shell} />}
+                    <BotWords />
+                  </>
+                ))}
         {upcoming.length > 0 && (
           <section aria-label={COPY.nextRun}>
             <header className="work-overview-group-heading">

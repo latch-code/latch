@@ -45,7 +45,16 @@ export type ProjectSessionsResult = { source: typeof PROJECT_SESSIONS_RESULT_SOU
 
 type ProjectMembership = Pick<
   TaskSummary,
-  'workspaceId' | 'personal' | 'agent' | 'agentPrivate' | 'generalChat' | 'origin' | 'automationId' | 'pluginCreation' | 'imported'
+  | 'workspaceId'
+  | 'personal'
+  | 'agent'
+  | 'agentPrivate'
+  | 'generalChat'
+  | 'origin'
+  | 'automationId'
+  | 'pluginCreation'
+  | 'imported'
+  | 'reviewOf'
 >
 
 /** Match by saved ownership, including legacy sessions in the start directory. */
@@ -60,6 +69,7 @@ export function projectSessionEligible(task: ProjectMembership, projectId: strin
     && !task.automationId
     && !task.pluginCreation
     && !task.imported
+    && !task.reviewOf
   )
 }
 

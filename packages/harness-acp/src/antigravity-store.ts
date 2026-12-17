@@ -426,6 +426,57 @@ export async function readAntigravityParentSubagents(
   return refs
 }
 
+export interface AntigravityParentTurnState {
+  entryCount: number
+  /** True while the parent's latest recorded step is a wakeup input, an in-flight/tool-calling step, or a tool result awaiting the next model step. */
+  midTurn: boolean
+}
+
+/**
+ * Inspects a parent Antigravity conversation's `transcript.jsonl` to determine whether an unsolicited reactive-wakeup
+ * continuation is currently mid-turn on disk (for example, while the model thinks silently before or between tool calls).
+ */
+export async function readAntigravityParentTurnState(
+  place: AntigravityStorePlace,
+  parentConversationId: string,
+): Promise<AntigravityParentTurnState | undefined> {
+  if (!AGY_CONVERSATION_UUID.test(parentConversationId)) return undefined
+  const normalizedParent = parentConversationId.toLowerCase()
+  const appDataDir = resolveAntigravityAppDataDir(place.home, place.args)
+  if (!appDataDir) return undefined
+  if (appDataDir.startsWith(`${place.home}${sep}`)) {
+    const relParts = relative(place.home, appDataDir).split(sep).filter(Boolean)
+    if (!(await verifyOwnedChain(place.home, relParts, place.uid))) return undefined
+  } else if (!(await ownDirectory(appDataDir, place.uid))) {
+    return undefined
+  }
+  const logsDir = await verifyOwnedChain(appDataDir, ['brain', normalizedParent, '.system_generated', 'logs'], place.uid)
+  if (!logsDir) return undefined
+  const opened = await openOwnFile(join(logsDir, 'transcript.jsonl'), place.uid, FILE_BYTES)
+  if (!opened) return undefined
+  let entries: Record<string, unknown>[] | undefined
+  try {
+    entries = await readJsonLines(opened.handle, opened.info.size)
+  } finally {
+    await opened.handle.close().catch(() => {})
+  }
+  if (!entries) return undefined
+  let midTurn = false
+  for (const entry of entries) {
+    const type = typeof entry.type === 'string' ? entry.type : ''
+    if (type === 'USER_INPUT' || type === 'GENERIC') {
+      midTurn = true
+      continue
+    }
+    if (type === 'PLANNER_RESPONSE') {
+      const hasCalls = Array.isArray(entry.tool_calls) && entry.tool_calls.some(isRecord)
+      const status = typeof entry.status === 'string' ? entry.status : ''
+      midTurn = hasCalls || (status !== 'DONE' && status !== 'ERROR' && status !== 'FAILED')
+    }
+  }
+  return { entryCount: entries.length, midTurn }
+}
+
 function workspaceModeOf(value: unknown): SubagentWorkspaceMode | undefined {
   return value === 'inherit' || value === 'branch' || value === 'share' || value === 'worktree' ? value : undefined
 }

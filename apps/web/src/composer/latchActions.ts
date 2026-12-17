@@ -14,6 +14,8 @@ const COPY = defineCopy(
     permissions: '选择权限',
     changes: '打开改动',
     team: '团队分工',
+    review: '请其他 Agent 审查',
+    reviewHint: '关注点或 @审查方（可选）',
   },
   {
     clear: 'Clear context',
@@ -28,6 +30,8 @@ const COPY = defineCopy(
     permissions: 'Choose permissions',
     changes: 'Open changes',
     team: 'Split work with a team',
+    review: 'Ask another Agent to review',
+    reviewHint: 'Focus or @reviewer (optional)',
   },
 )
 
@@ -97,6 +101,15 @@ export const LATCH_ACTIONS = [
     name: 'team',
     get label() {
       return COPY.team
+    },
+  },
+  {
+    name: 'review',
+    get label() {
+      return COPY.review
+    },
+    get inputHint() {
+      return COPY.reviewHint
     },
   },
 ] as const

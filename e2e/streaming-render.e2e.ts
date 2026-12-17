@@ -2040,4 +2040,150 @@ describe('streaming render', () => {
     await expect.poll(() => unknown.locator('.tool-output').textContent()).toContain('已开始运行')
     expect(await ordinary.getAttribute('aria-expanded')).toBe('false')
   })
+
+  it('collapses long tool outputs and code blocks smoothly without one-frame scroll or scrollbar flicker', async () => {
+    await open(1005, 748)
+    await page.emulateMedia({ reducedMotion: 'no-preference' })
+    const codeLines = Array.from({ length: 120 }, (_, i) => `const value_${i} = ${i} * 2`).join('\n')
+    const toolLines = [
+      'Showing lines 1980-2070 of 2857',
+      ...Array.from({ length: 91 }, (_, i) => `${1980 + i}: const line_${1980 + i} = Promise.resolve(${i})`),
+    ].join('\n')
+    await show(
+      detail(
+        [
+          { id: 'u0', role: 'user', text: '检查代码块和工具输出折叠' },
+          { id: 'a0', role: 'assistant', text: `示例代码：\n\n\`\`\`ts\n${codeLines}\n\`\`\`` },
+          { id: 'u1', role: 'user', text: '继续检查读取输出' },
+          ...Array.from({ length: 12 }, (_, idx) => {
+            const i = idx + 1
+            return {
+              id: i === 8 ? 'target-read' : `step-${i}`,
+              role: 'tool' as const,
+              state: 'completed' as const,
+              toolName: 'read_file',
+              text: i === 8 ? toolLines : 'const ok = true\n',
+              tool: {
+                kind: 'read' as const,
+                input: JSON.stringify({ Path: `/repo/file-${i}.ts` }),
+                output: i === 8 ? toolLines : 'const ok = true\n',
+              },
+            }
+          }),
+        ],
+        { running: true },
+      ),
+    )
+
+    const tracePaintedFrames = (buttonSelector: string, anchorSelector: string, boxSelector: string) =>
+      page.evaluate(
+        async ({ buttonSelector, anchorSelector, boxSelector }) => {
+          const transcript = document.querySelector<HTMLElement>('.transcript')!
+          const button = document.querySelector<HTMLElement>(buttonSelector)!
+          const anchor = document.querySelector<HTMLElement>(anchorSelector)!
+          const box = document.querySelector<HTMLElement>(boxSelector)!
+          const frames: Array<{ top: number; anchorY: number; btnY: number; overflowY: string }> = []
+          const sample = () => {
+            const tr = transcript.getBoundingClientRect()
+            const ar = anchor.getBoundingClientRect()
+            const br = button.getBoundingClientRect()
+            frames.push({
+              top: Math.round(transcript.scrollTop * 10) / 10,
+              anchorY: Math.round((ar.top - tr.top) * 10) / 10,
+              btnY: Math.round((br.top - tr.top) * 10) / 10,
+              overflowY: getComputedStyle(box).overflowY,
+            })
+          }
+          sample()
+          button.click()
+          await new Promise<void>(done => {
+            let count = 0
+            const step = () => {
+              requestAnimationFrame(() => {
+                const channel = new MessageChannel()
+                channel.port1.onmessage = () => {
+                  sample()
+                  if (++count < 16) step()
+                  else done()
+                }
+                channel.port2.postMessage(null)
+              })
+            }
+            step()
+          })
+          return frames
+        },
+        { buttonSelector, anchorSelector, boxSelector },
+      )
+
+    const countReversals = (values: number[]) => {
+      let reversals = 0
+      let direction = 0
+      for (let i = 1; i < values.length; i++) {
+        const delta = values[i]! - values[i - 1]!
+        if (Math.abs(delta) <= 1) continue
+        const sign = Math.sign(delta)
+        if (direction !== 0 && sign !== direction) reversals++
+        direction = sign
+      }
+      return reversals
+    }
+
+    // 1. Expand and collapse a tall CodeBlock whose top is scrolled above the viewport in read mode.
+    await page.evaluate(() => window.revealMessage('a0'))
+    await page.locator('.message-code-expand').click()
+    await expect.poll(() => page.locator('.message-code-expand').getAttribute('aria-expanded')).toBe('true')
+    await page.waitForTimeout(260)
+    await page.evaluate(() => {
+      const transcript = document.querySelector<HTMLElement>('.transcript')!
+      const button = document.querySelector<HTMLElement>('.message-code-expand')!
+      const next = transcript.scrollTop + button.getBoundingClientRect().bottom - transcript.getBoundingClientRect().bottom + 40
+      transcript.dispatchEvent(new WheelEvent('wheel', { deltaY: -10, bubbles: true }))
+      transcript.scrollTop = next
+    })
+    await page.waitForTimeout(50)
+    const codeFrames = await tracePaintedFrames('.message-code-expand', '.message-code', '.message-code pre')
+    expect(countReversals(codeFrames.map(frame => frame.anchorY))).toBe(0)
+    expect(countReversals(codeFrames.map(frame => frame.top))).toBe(0)
+
+    // 2. Open the trailing read ToolCard, expand its 92-line output, scroll to the bottom and inside the output, then collapse.
+    await page.locator('.steps-row > .process-row[aria-expanded="false"]').click()
+    const target = page.locator('[data-message-id="target-read"]')
+    await target.locator('.tool-card-header').click()
+    await target.locator('.tool-output-more').waitFor()
+    await page.waitForTimeout(260)
+
+    await page.evaluate(() => {
+      const transcript = document.querySelector<HTMLElement>('.transcript')!
+      transcript.dispatchEvent(new WheelEvent('wheel', { deltaY: 2000, bubbles: true }))
+      transcript.scrollTop = transcript.scrollHeight
+      transcript.dispatchEvent(new Event('scroll'))
+    })
+    const expandFrames = await tracePaintedFrames(
+      '[data-message-id="target-read"] .tool-output-more',
+      '[data-message-id="target-read"] .tool-card-header',
+      '[data-message-id="target-read"] .tool-output-scroll',
+    )
+    expect(countReversals(expandFrames.map(frame => frame.anchorY))).toBe(0)
+    expect(expandFrames.every(frame => frame.overflowY === 'auto')).toBe(true)
+
+    await page.evaluate(() => {
+      const transcript = document.querySelector<HTMLElement>('.transcript')!
+      const inner = document.querySelector<HTMLElement>('[data-message-id="target-read"] .tool-output-scroll')!
+      transcript.dispatchEvent(new WheelEvent('wheel', { deltaY: 2000, bubbles: true }))
+      transcript.scrollTop = transcript.scrollHeight
+      transcript.dispatchEvent(new Event('scroll'))
+      inner.scrollTop = 250
+    })
+    await page.waitForTimeout(50)
+    const collapseFrames = await tracePaintedFrames(
+      '[data-message-id="target-read"] .tool-output-more',
+      '[data-message-id="target-read"] .tool-card-header',
+      '[data-message-id="target-read"] .tool-output-scroll',
+    )
+    expect(countReversals(collapseFrames.map(frame => frame.anchorY))).toBe(0)
+    expect(countReversals(collapseFrames.map(frame => frame.top))).toBe(0)
+    // Both capped and expanded states overflow vertically, so overflowY stays auto without hiding/re-showing the scrollbar.
+    expect(collapseFrames.every(frame => frame.overflowY === 'auto')).toBe(true)
+  })
 })

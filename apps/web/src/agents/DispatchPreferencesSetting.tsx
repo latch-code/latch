@@ -1,20 +1,15 @@
 import { useEffect, useState } from 'react'
 import type { DispatchCatalog, DispatchPreferences } from '@latch-code/protocol'
-import { Button, InlineNotice, Loading } from '@latch-code/ui'
+import { Button, ChoiceList, Hint, InlineNotice, Loading } from '@latch-code/ui'
 import { DispatchPick, DispatchProfileFields, isDispatchProfileValid } from '../composer/DispatchProfileFields.tsx'
 import { api } from '../core/api.ts'
 import { defineCopy } from '../core/i18n.ts'
 import type { DeviceAccess } from '../core/permissions.ts'
+import { DISPATCH_LEVELS, LEVEL_COPY, dispatchActions, type DispatchLevel } from './dispatchLevels.ts'
+import { TermText } from './Term.tsx'
 
 const COPY = defineCopy(
   {
-    mode: '派发确认',
-    modes: { smart: '智能确认', always: '每次确认', defaults: '使用默认配置' },
-    details: {
-      smart: '首次派发、更换项目或配置时先确认。同项目、同配置的独立工作树任务可一起执行。团队分工或同时咨询其他 Agent 时仍需确认。',
-      always: '每次派发前都由你确认，可以修改或取消。',
-      defaults: '单项任务和同项目、同配置的多项独立工作树任务可直接派发。其他组合、团队分工、扩大权限或配置不可用时仍需确认。',
-    },
     execution: '执行配置',
     profiles: { code: '跟随 Code 默认', custom: '自定义' },
     worktree: '工作树',
@@ -31,15 +26,6 @@ const COPY = defineCopy(
     retry: '重试',
   },
   {
-    mode: 'Confirm dispatch',
-    modes: { smart: 'Smart', always: 'Every time', defaults: 'Use defaults' },
-    details: {
-      smart:
-        'Confirm the first dispatch and changes to the project or settings. Tasks with the same project and settings can run together in separate worktrees. Teams and plans with consultations still require review.',
-      always: 'Review, change or cancel each dispatch before it starts.',
-      defaults:
-        'Single tasks and tasks with the same project and settings in separate worktrees can start directly. Other combinations, teams, broader permissions and unavailable settings still require review.',
-    },
     execution: 'Execution settings',
     profiles: { code: 'Use Code defaults', custom: 'Customize' },
     worktree: 'Worktree',
@@ -56,6 +42,9 @@ const COPY = defineCopy(
     retry: 'Retry',
   },
 )
+
+/** The hint explains 工作树 where it first names it; a field's label stays plain words. */
+const HINT_TERMS = ['worktree'] as const
 
 /** A permission change can narrow the options even while the Agent settings stay open. */
 export function useDispatchOptions(enabled: boolean, { device, scopes }: DeviceAccess) {
@@ -129,16 +118,43 @@ export function DispatchPreferencesSetting({
   const { catalog, retry } = options
   const { profile, ...rest } = value
   const invalid = catalog && dispatchPreferenceProblem(catalog, value)
+  const notes = [
+    profile?.permission === 'rule' && COPY.rule,
+    profile && COPY.team,
+    value.worktree === undefined ? COPY.automatic : value.worktree === false && COPY.current,
+  ].filter(Boolean)
   return (
     <div className="agent-dispatch-settings">
-      <div className="dispatch-profile-fields">
-        <Preference
-          label={COPY.mode}
-          options={COPY.modes}
+      {/* The radiogroup carries the name; the visible label is only its caption. */}
+      <fieldset className="agent-dispatch-level" disabled={disabled}>
+        <span className="ui-field-label" aria-hidden="true">
+          {LEVEL_COPY.group}
+        </span>
+        <ChoiceList<DispatchLevel>
+          label={LEVEL_COPY.group}
           value={value.mode}
-          disabled={disabled}
-          onChange={mode => onChange({ ...value, mode })}
+          options={DISPATCH_LEVELS.map(level => ({
+            value: level,
+            title: LEVEL_COPY.levels[level].title,
+            description: LEVEL_COPY.levels[level].description,
+            risk: level === 'defaults',
+          }))}
+          onValueChange={mode => onChange({ ...value, mode })}
         />
+        <table className="agent-dispatch-actions" aria-label={LEVEL_COPY.table}>
+          <tbody>
+            {dispatchActions(value).map(row => (
+              <tr key={row.id}>
+                <th scope="row">{row.action}</th>
+                <td data-outcome={row.outcome}>{row.words}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <div className="ui-field-hint">{LEVEL_COPY.verified}</div>
+        <Hint label={LEVEL_COPY.details}>{LEVEL_COPY.levels[value.mode].more}</Hint>
+      </fieldset>
+      <div className="dispatch-profile-fields agent-dispatch-picks">
         <Preference
           label={COPY.execution}
           options={COPY.profiles}
@@ -175,10 +191,11 @@ export function DispatchPreferencesSetting({
           onChange={next => onChange({ ...rest, profile: next })}
         />
       )}
-      <div className="ui-field-hint">
-        {profile?.permission === 'rule' ? COPY.rule : COPY.details[value.mode]} {profile && COPY.team}{' '}
-        {value.worktree === undefined ? COPY.automatic : value.worktree === false ? COPY.current : ''}
-      </div>
+      {notes.length > 0 && (
+        <div className="ui-field-hint">
+          <TermText text={notes.join(' ')} terms={HINT_TERMS} />
+        </div>
+      )}
       {catalog === undefined && profile && <Loading label={COPY.loading} />}
       {(catalog === null || invalid) && (
         <InlineNotice

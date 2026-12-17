@@ -6,6 +6,8 @@ import {
   type AppSnapshot,
   type DesktopNotificationConsent,
   type HostNotificationItem,
+  type TaskSummary,
+  type TeamSummary,
 } from '@latch-code/protocol'
 import { defineCopy } from './i18n.ts'
 import { remoteWorkItemOf } from './notificationCenter.ts'
@@ -385,11 +387,34 @@ export function createBrowserNotifications(storageKey: string, env: BrowserNotif
         itemListeners.delete(listener)
       }
     },
-    observe(snapshot: Pick<AppSnapshot, 'notifications'>, context: { appFocused: boolean; visibleSessionId?: string | null }): void {
+    observe(
+      snapshot: Pick<AppSnapshot, 'notifications'> & {
+        tasks?: readonly Pick<TaskSummary, 'id' | 'status' | 'archived'>[]
+        teams?: readonly Pick<TeamSummary, 'leadSessionId' | 'state'>[]
+      },
+      context: { appFocused: boolean; visibleSessionId?: string | null },
+    ): void {
       const step = advanceNotificationFeed(watermark, snapshot.notifications)
       watermark = step.watermark
+      const liveIds = new Set(
+        (snapshot.tasks ?? [])
+          .filter(task => !task.archived && (task.status === 'running' || task.status === 'waiting-approval'))
+          .map(task => task.id),
+      )
+      const openLeadIds = new Set(
+        (snapshot.teams ?? []).filter(team => team.state === 'running' || team.state === 'returning').map(team => team.leadSessionId),
+      )
       if (step.activeIds) {
-        retractWhere((id, entry) => entry.stateful && !step.activeIds!.has(id))
+        retractWhere(
+          (id, entry) =>
+            ((entry.stateful || /^(?:rdy|prf|rwd):/u.test(id)) && !step.activeIds!.has(id))
+            || (!entry.stateful && entry.sessionId !== undefined && (liveIds.has(entry.sessionId) || openLeadIds.has(entry.sessionId))),
+        )
+      } else if (liveIds.size > 0 || openLeadIds.size > 0) {
+        retractWhere(
+          (_id, entry) =>
+            !entry.stateful && entry.sessionId !== undefined && (liveIds.has(entry.sessionId) || openLeadIds.has(entry.sessionId)),
+        )
       }
       if (context.appFocused && context.visibleSessionId) {
         retractWhere((_id, entry) => entry.sessionId === context.visibleSessionId)
@@ -409,6 +434,14 @@ export function createBrowserNotifications(storageKey: string, env: BrowserNotif
       if (!env.supported() || env.permission() !== 'granted') return
       for (const item of step.fresh) {
         if (context.appFocused) continue
+        if (
+          item.category !== 'decision'
+          && item.kind !== 'schedule-paused'
+          && item.sessionId
+          && (liveIds.has(item.sessionId) || openLeadIds.has(item.sessionId))
+        ) {
+          continue
+        }
         if (state.consent === 'unasked') {
           persistAndPublish({
             version: 1,

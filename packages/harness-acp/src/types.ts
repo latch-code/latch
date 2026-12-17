@@ -68,7 +68,7 @@ export interface AcpAgentOptions {
   turnUsageReadMs?: number
   /** Polling interval while reading active background subagent transcripts (`cliStore`). Default 400 ms. */
   subagentPollMs?: number
-  /** Quiet window after a reactive background-subagent wakeup stream before settling the continuation. Default 800 ms. */
+  /** Quiet window after a reactive background-subagent wakeup stream before settling the continuation. Default 12 s. */
   subagentWakeupIdleMs?: number
   /**
    * Claude's direct wire may read Claude Code's own store (`claude-store.ts`): its settings, its sessions to list and
@@ -174,7 +174,7 @@ export function resolveOptions(options: AcpAgentOptions = {}): ResolvedOptions {
     stopGraceMs: pick(options.stopGraceMs, 5_000),
     turnUsageReadMs: pick(options.turnUsageReadMs, 10_000),
     subagentPollMs: Math.max(20, pick(options.subagentPollMs, 400)),
-    subagentWakeupIdleMs: Math.max(40, pick(options.subagentWakeupIdleMs, 800)),
+    subagentWakeupIdleMs: Math.max(40, pick(options.subagentWakeupIdleMs, 12_000)),
     maxLineBytes: pick(options.maxLineBytes, 64 * 1024 * 1024),
     restartDelayMs: pick(options.restartDelayMs, 250),
     maxProcesses: (() => {

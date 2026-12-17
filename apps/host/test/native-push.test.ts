@@ -886,3 +886,49 @@ it('keeps pushing the decisions a partial list has, and ends only what that list
   await s.push.flush()
   expect(s.messages[3]).toMatchObject({ kind: 'end', token: updateB, ticket: second!.ticket })
 })
+
+it('skips pushing settlements whose session already resumed running and deduplicates APNs badge counts across multi-turn sessions', async () => {
+  const s = scenario()
+  await s.register(undefined, true, true, 'all')
+  s.pending.length = 0
+
+  // Session A settled turn 1, then immediately resumed running (`active: false`) before flush -> must NOT push a stale completion alert!
+  s.addSettlement({
+    eventId: 'rdy:sess-a:r1',
+    sessionId: 'sess-a',
+    kind: 'completed',
+    active: false,
+    private: false,
+    scope: 'view',
+  })
+  await s.push.flush()
+  expect(s.messages).toHaveLength(0)
+
+  // Session B completes turn 1 (`active: true`) -> pushed with badge 1.
+  s.addSettlement({
+    eventId: 'rdy:sess-b:r1',
+    sessionId: 'sess-b',
+    kind: 'completed',
+    active: true,
+    private: false,
+    scope: 'view',
+  })
+  await s.push.flush()
+  expect(s.messages).toHaveLength(1)
+  expect(applePayload(s.messages[0]!, 100).aps).toMatchObject({ badge: 1 })
+
+  // Session B runs turn 2 (`rdy:sess-b:r1` becomes `active: false`) and settles turn 2 (`rdy:sess-b:r2`, `active: true`).
+  // Badge stays 1 (one unread finished session, never 2 for two turns of the same session!).
+  s.settlements[1]!.active = false
+  s.addSettlement({
+    eventId: 'rdy:sess-b:r2',
+    sessionId: 'sess-b',
+    kind: 'completed',
+    active: true,
+    private: false,
+    scope: 'view',
+  })
+  await s.push.flush()
+  expect(s.messages).toHaveLength(2)
+  expect(applePayload(s.messages[1]!, 100).aps).toMatchObject({ badge: 1 })
+})

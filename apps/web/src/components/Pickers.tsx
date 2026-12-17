@@ -432,6 +432,7 @@ export function ProjectPicker({
       variant={variant}
       label={COPY.project}
       frosted={inline}
+      lazy
       className={inline ? 'project-inline' : variant === 'row' ? 'new-sheet-row' : undefined}
       menuChevron={variant !== 'row'}
       openRequest={openRequest}

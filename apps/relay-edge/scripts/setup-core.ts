@@ -41,8 +41,8 @@ export interface SetupInput {
   next?: string
 }
 export interface SetupDeps {
-  /** Runs wrangler with these arguments in `cwd`, writing `input` to its standard input. Resolves its exit code and stdout. */
-  wrangler(args: string[], options: { cwd: string; input?: string }): Promise<{ code: number; stdout: string }>
+  /** Runs wrangler with these arguments in `cwd`, writing `input` to its standard input. Resolves its exit code and output. */
+  wrangler(args: string[], options: { cwd: string; input?: string }): Promise<{ code: number; stdout: string; stderr?: string }>
   /** The HTTP status of a GET, or 0 when it failed. */
   status(url: string): Promise<number>
   publicKey(seed: Uint8Array): Promise<Uint8Array>
@@ -50,6 +50,47 @@ export interface SetupDeps {
   wait(ms: number): Promise<void>
 }
 export class SetupError extends Error {}
+
+const ANSI_ESCAPE = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))/gu
+const CONTROL_OR_BIDI = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2060\u2066-\u2069\ufeff]/gu
+const DIAGNOSTIC_SECRET =
+  /\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}|\b(?:lrt1|lmg1|lbt1|lst1|cfat|cfut)[._][A-Za-z0-9._-]{8,}|\b[A-Fa-f0-9]{32,}\b|\b[A-Za-z0-9_-]{40,}\b/gu
+
+/** Bounded, sanitized summary from a failed non-secret wrangler call; never used for secret commands. */
+function sanitizeWranglerOutput(text: string): string {
+  const lines = text
+    .replace(ANSI_ESCAPE, '')
+    .replace(/\r/gu, '\n')
+    .split('\n')
+    .map(line =>
+      line
+        .replace(CONTROL_OR_BIDI, '')
+        .replace(/https?:\/\/[^\s"'<>]+/gu, url => url.split(/[?#]/u)[0]!)
+        .replace(DIAGNOSTIC_SECRET, '[已隐藏]')
+        .replace(/\s+/gu, ' ')
+        .trim(),
+    )
+    .filter(line => line && !/^[─━═\-─⛅️\s]+$/u.test(line) && !/^⛅️?\s*wrangler\s+\d/iu.test(line))
+  const prioritized = lines.filter(line => /^(?:✘|\[ERROR\]|▲|Error:|API error)/iu.test(line))
+  const chosen = (prioritized.length > 0 ? prioritized : lines).slice(0, 2).join('；')
+  return chosen.length > 240 ? `${chosen.slice(0, 239)}…` : chosen
+}
+
+function explainWranglerFailure(label: string, result: { code: number; stdout: string; stderr?: string }): string {
+  const combined = `${result.stderr ?? ''}\n${result.stdout}`
+  if (
+    /not authenticated|wrangler login|authentication error|invalid access token|unable to authenticate|oauth.*expired|code:\s*(?:10000|9109)\b/iu.test(
+      combined,
+    )
+  )
+    return `${label}失败：尚未登录 Cloudflare 或登录已过期。请先运行 wrangler login，再重试。`
+  if (/workers\.dev.*subdomain|register a.*subdomain|need to register a workers\.dev/iu.test(combined))
+    return `${label}失败：当前 Cloudflare 账户尚未开通 workers.dev 子域。请先在 Cloudflare 控制台（Workers & Pages）开通 workers.dev 子域后重试。`
+  if (/more than one account|multiple accounts|choose an account|CLOUDFLARE_ACCOUNT_ID/iu.test(combined))
+    return `${label}失败：当前登录关联了多个 Cloudflare 账户，无法自动选择。请在终端确认默认账户后再重试。`
+  const excerpt = sanitizeWranglerOutput(combined)
+  return excerpt ? `${label}失败（wrangler 退出码 ${result.code}）：${excerpt}` : `${label}失败（wrangler 退出码 ${result.code}）`
+}
 
 /**
  * Where a setup run writes, by default all under `~/.latch/relays`: the relay file `<name>.json` beside its
@@ -179,7 +220,7 @@ export async function runSetup(input: SetupInput, deps: SetupDeps): Promise<{ ur
     if (error instanceof SetupError) throw error
     return { code: -1 }
   })
-  if (version.code !== 0) throw new SetupError('没有找到 wrangler。请先安装 Cloudflare 的 wrangler 并运行 wrangler login，再重试。')
+  if (version.code !== 0) throw new SetupError('运行 wrangler --version 失败，请确认已正确安装 wrangler。')
 
   const name = `latch-relay-${input.name}`
   await copyFile(input.workerBundle, join(dir, 'worker.js'))
@@ -189,7 +230,9 @@ export async function runSetup(input: SetupInput, deps: SetupDeps): Promise<{ ur
   const run = async (label: string, args: string[], stdin?: string) => {
     deps.progress(label)
     const result = await deps.wrangler(args, { cwd: dir, ...(stdin === undefined ? {} : { input: stdin }) })
-    if (result.code !== 0) throw new SetupError(`${label}失败（wrangler 退出码 ${result.code}）`)
+    if (result.code !== 0) {
+      throw new SetupError(stdin === undefined ? explainWranglerFailure(label, result) : `${label}失败（wrangler 退出码 ${result.code}）`)
+    }
     return result.stdout
   }
   await run('部署校验 Worker', ['deploy', '-c', 'work.wrangler.jsonc'])

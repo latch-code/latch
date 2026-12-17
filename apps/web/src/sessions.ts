@@ -91,9 +91,13 @@ export type Space = 'code' | 'agents'
 
 export const spaceOf = (task: Pick<TaskSummary, 'agent' | 'generalChat'>): Space => (task.agent || task.generalChat ? 'agents' : 'code')
 
-/** The sessions of one place; every session when no place is given. */
-export function inSpace<T extends Pick<TaskSummary, 'agent' | 'generalChat'>>(tasks: readonly T[], space: Space | undefined): T[] {
-  return space === undefined ? [...tasks] : tasks.filter(task => spaceOf(task) === space)
+/** The sessions of one place; every session when no place is given. Ephemeral review child sessions stay out of the sidebar. */
+export function inSpace<T extends Pick<TaskSummary, 'agent' | 'generalChat' | 'reviewOf'>>(
+  tasks: readonly T[],
+  space: Space | undefined,
+): T[] {
+  const visible = tasks.filter(task => task.reviewOf === undefined)
+  return space === undefined ? visible : visible.filter(task => spaceOf(task) === space)
 }
 
 /**
@@ -144,10 +148,11 @@ export function boardCounts(
  * always has a row to point at. The desktop app's Dock badge counts only live waits (`attentionOf`).
  */
 export function waitingCount(snapshot: Pick<AppSnapshot, 'tasks' | 'approvals'>, space?: Space): number {
+  const reviewIds = new Set(snapshot.tasks.filter(task => task.reviewOf !== undefined).map(task => task.id))
   const stopping = new Set(snapshot.tasks.filter(task => liveNow(task)?.activity === 'cancelling').map(task => task.id))
-  const placed = new Map(snapshot.tasks.map(task => [task.id, spaceOf(task)]))
+  const placed = new Map(snapshot.tasks.filter(task => !reviewIds.has(task.id)).map(task => [task.id, spaceOf(task)]))
   // A place counts only what its own lists can show: an approval of a session no list holds counts in the total alone.
-  const here = (id: string) => space === undefined || placed.get(id) === space
+  const here = (id: string) => !reviewIds.has(id) && (space === undefined || placed.get(id) === space)
   const asking = snapshot.approvals.map(approval => approval.sessionId).filter(id => !stopping.has(id) && here(id))
   return new Set([...asking, ...snapshot.tasks.filter(task => inAttention(task) && here(task.id)).map(task => task.id)]).size
 }
@@ -342,6 +347,7 @@ export function filterSessions(
   const needle = query.trim().toLocaleLowerCase()
   const left = movedFrom(tasks)
   return tasks.filter(task => {
+    if (task.reviewOf) return false
     if (left.has(task.id)) return false
     if (filter === 'archived' ? !task.archived : task.archived) return false
     if (space !== undefined && spaceOf(task) !== space) return false

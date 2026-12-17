@@ -245,6 +245,12 @@ export interface PluginReplySource {
   receivedAt?: string
   /** Stable identity of an eligible conversation, derived from verified event metadata, never the message body. */
   conversation?: { key: string; kind: 'private' | 'group-mention' }
+  /**
+   * The verified author of this event, for Hosts with `conversationDecisions`. `key` is a stable opaque identity of 64
+   * lowercase hex characters, derived from verified event metadata and never from the message text. The Host keeps only
+   * a hash of it and a masked `name` (at most 80 characters), which is presentation and never part of the identity.
+   */
+  sender?: { key: string; name?: string }
 }
 export type PluginReplyResult = { status: 'sent'; receipt: string; format?: PluginReplyFormat } | { status: 'unavailable' | 'unknown' }
 export interface PluginReplyDispatch {
@@ -256,6 +262,75 @@ export interface PluginReplyDispatch {
   authorize(): void
 }
 export type PluginReplyHandler = (input: PluginReplyDispatch) => Promise<PluginReplyResult>
+
+export interface PluginDecisionOption {
+  /** Opaque: hand it back unchanged in `decide()`. */
+  id: string
+  /** Written by the Agent, at most 80 characters on one line. Show it as untrusted text. */
+  label: string
+}
+/** One pending decision the Host offers to the conversation it belongs to. The person can always answer it in Latch too. */
+export interface PluginDecisionOffer {
+  /** Opaque and valid only on this running Host; never reused for another decision. */
+  decisionId: string
+  /** This Host only offers an Agent's single-choice question. Ignore an offer of a kind you do not know. */
+  kind: 'question'
+  /** The reply target of the event that started this turn, exactly as the plugin supplied it. */
+  target: Readonly<Record<string, string>>
+  /** Written by the Host, at most 80 characters. */
+  title: string
+  /** One or two single lines written by the Agent, each at most 200 characters. A question that holds a secret is never offered. */
+  lines: readonly string[]
+  /** Two to six choices. */
+  options: readonly PluginDecisionOption[]
+  /** UTC ISO 8601; the Host refuses a later choice. */
+  expiresAt: string
+  /** Aborts after 30 seconds. Do not post once it has aborted. */
+  signal: AbortSignal
+  /** Check again immediately before the platform write. */
+  authorize(): void
+}
+/** `receipt`: one visible line naming what was shown (a card or message ID). It is handed back when the decision settles. */
+export type PluginDecisionOfferResult = { status: 'shown'; receipt: string } | { status: 'unavailable' | 'unknown' }
+export type PluginDecisionHandler = (offer: PluginDecisionOffer) => Promise<PluginDecisionOfferResult>
+/** Told once per shown decision, for whatever reason it stopped waiting. It may be told before the `decide()` that settled it returns. */
+export interface PluginDecisionSettlement {
+  decisionId: string
+  target: Readonly<Record<string, string>>
+  receipt: string
+  /**
+   * `answered-here`: a choice reported through `decide()` was accepted. `answered-in-latch`: a person answered in Latch.
+   * `closed`: the turn ended, was stopped or the question was withdrawn. `expired`: the grant, the plugin generation or
+   * the time limit ended first.
+   */
+  outcome: 'answered-here' | 'answered-in-latch' | 'closed' | 'expired'
+  /** The accepted choice, only for `answered-here`. */
+  option?: PluginDecisionOption
+  /** Aborts after 30 seconds. */
+  signal: AbortSignal
+}
+export type PluginDecisionSettledHandler = (settlement: PluginDecisionSettlement) => void | Promise<void>
+/** A choice made in the conversation. Every value must come from verified event metadata, never from message text. */
+export interface PluginDecisionInput {
+  decisionId: string
+  optionId: string
+  /** The verified person who chose: the same derivation as `PluginReplySource.sender.key`. */
+  sender: { key: string }
+  /** The verified conversation the choice was made in: the same derivation as `PluginReplySource.conversation.key`. */
+  conversation: { key: string }
+}
+/**
+ * `already-answered`: someone answered first. `expired`: the decision is over or unknown to this Host. `not-allowed`:
+ * this person or conversation holds no permission for it. `confirm-in-latch`: it can only be confirmed in Latch now.
+ * `unknown-option`: not one of the offered choices. `rate-limited`: too many choices from this conversation in a
+ * minute. `unavailable`: the Host could not record it; nothing was answered.
+ */
+export type PluginDecisionResult =
+  | { status: 'accepted' }
+  | {
+      status: 'refused'
+      reason: 'already-answered' | 'expired' | 'not-allowed' | 'confirm-in-latch' | 'unknown-option' | 'rate-limited' | 'unavailable'
+    }
 
 export interface PluginAgentTriggerInput {
   /** Caller-chosen idempotency key (`^[A-Za-z0-9_.:-]{8,128}$`). */
@@ -277,9 +352,16 @@ export interface PluginAgentTriggerInput {
   projectId?: string
 }
 export interface PluginAgentTriggerResult {
+  /** The topic session the event started or continued; empty when `status` is `'held'`. */
   sessionId: string
   created: boolean
   replayed: boolean
+  /**
+   * `'held'`: the Agent takes outside events only from people its owner listed and this sender is not one of them. No
+   * turn started and none may ever start; the owner decides in Latch. Say nothing in the conversation about it, and do
+   * not retry: the same `requestId` answers `'held'` again. Absent: the event was accepted as before.
+   */
+  status?: 'held'
 }
 export interface PluginAgentBridge {
   /** Hosts supporting a person's standing permission for replies to one verified conversation. */
@@ -288,8 +370,23 @@ export interface PluginAgentBridge {
   readonly conversationReplyTiming?: true
   /** The Host verified this installation of the Lark connector and supports direct conversation replies by default. */
   readonly larkConversationDefaults?: true
+  /**
+   * Hosts where the owner may let one verified sender of one verified conversation answer an Agent's questions there:
+   * `PluginReplySource.sender`, `registerDecisionHandler` and `decide` are understood.
+   */
+  readonly conversationDecisions?: true
   /** Available on Hosts with source-bound replies. Register during plugin activation. */
   registerReplyHandler?(handler: PluginReplyHandler, options: { outboundTools: readonly string[] }): void
+  /**
+   * Available with `conversationDecisions`. Register once, during plugin activation, after `registerReplyHandler`.
+   * `handler` shows one pending decision in its conversation; `settled` is told once when a shown decision stops waiting.
+   */
+  registerDecisionHandler?(handler: PluginDecisionHandler, options?: { settled?: PluginDecisionSettledHandler }): void
+  /**
+   * Available with `conversationDecisions`. Reports a choice made in the conversation. Resolves with the Host's verdict;
+   * rejects only for a malformed input (400) or a plugin that is no longer active (409).
+   */
+  decide?(input: PluginDecisionInput): Promise<PluginDecisionResult>
   list(): Promise<PluginAgentTarget[]>
   trigger(input: PluginAgentTriggerInput): Promise<PluginAgentTriggerResult>
 }

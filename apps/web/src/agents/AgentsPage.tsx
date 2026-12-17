@@ -12,6 +12,7 @@ import { WorkbenchComputer } from '../shell/WorkbenchNav.tsx'
 import { AgentsSpaceList } from './AgentsSpaceList.tsx'
 import { askDelegateFocus } from './delegateFocus.ts'
 import { AgentWorkComputerField } from './AgentWorkComputer.tsx'
+import { BotWords } from './BotWords.tsx'
 import { useAgentList } from './useAgentData.ts'
 import { HelperCreate } from './HelperCreate.tsx'
 import { AgentImport } from './AgentTransfer.tsx'
@@ -265,6 +266,7 @@ export function AgentsPage({ shell }: { shell: ShellState }) {
                           {COPY.importFile}
                         </Button>
                       </div>
+                      <BotWords fold />
                       {snapshot.catalog.features?.agentWorkComputer && shell.access.local && canCreate && (
                         <AgentWorkComputerField
                           target={workComputer}

@@ -31,7 +31,8 @@ export const RELAY_USAGE = `  relay list [--json]                      列出自
   relay remove <节点标识>                    移除自己的中继（Host 已停止）
   relay setup [linux | cloudflare]         交互引导部署中继并自动生成 ~/.latch/relays/<名称>.json（交互终端）
   relay setup cloudflare --name <名称> [--location <位置>] [--out <绝对路径>]
-                                           在你自己的 Cloudflare 账户部署一个中继并验收（需要已登录的 wrangler）；
+                                           使用已安装的 wrangler 在你自己的 Cloudflare 账户部署并验收。
+                                           首次使用请先运行 wrangler login；已登录可跳过。
                                            写出 ~/.latch/relays/<名称>.json，不打印任何秘密。位置不给时由 Cloudflare 就近放置。
                                            安装版尚未附带 Workers 部署包：尚未实现，在 Latch 源码目录运行
   relay setup linux [--server <user@host>] [--domain <域名> | --ip <公网IP>] [--name <名称>] [--port <端口>]

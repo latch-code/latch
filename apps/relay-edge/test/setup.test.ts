@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import { nodeCrypto } from '@latch-code/link-client/crypto'
 import { execFile } from 'node:child_process'
@@ -92,17 +92,103 @@ it('deploys, puts every secret through standard input only, and writes a 0600 re
 
 it('stops before deploying anything when wrangler is missing or the relay file exists', async () => {
   const missing = await fixture()
-  missing.deps.wrangler = async (_args, options) => {
-    await promisify(execFile)(join(missing.root, 'missing-wrangler'), [], { cwd: options.cwd })
-    return { code: 0, stdout: '' }
-  }
-  await expect(runSetup(missing.input, missing.deps)).rejects.toThrow(/没有找到 wrangler/u)
+  missing.deps.wrangler = wranglerRunner(join(missing.root, 'missing-wrangler'))
+  await expect(runSetup(missing.input, missing.deps)).rejects.toThrow(/没有找到指定的 wrangler 程序/u)
+  const missingOnPath = await fixture()
+  vi.stubEnv('PATH', missingOnPath.root)
+  missingOnPath.deps.wrangler = wranglerRunner('wrangler')
+  await expect(runSetup(missingOnPath.input, missingOnPath.deps)).rejects.toThrow(/没有找到 wrangler.*wrangler login/u)
   const existing = await fixture()
   await writeFile(existing.input.out, 'x')
   await expect(runSetup(existing.input, existing.deps)).rejects.toBeInstanceOf(SetupError)
   expect(existing.calls).toEqual([])
   const relative = await fixture()
   await expect(runSetup({ ...relative.input, out: 'relay.json' }, relative.deps)).rejects.toThrow(/绝对路径/u)
+})
+
+it('accepts any working wrangler version without pinning and surfaces actionable redacted deploy failures', async () => {
+  const { root } = await fixture()
+  const tool = join(root, 'wrangler')
+  await writeFile(
+    tool,
+    String.raw`#!/bin/sh
+case "$1" in
+  --version) printf '5.9.1\n' ;;
+  deploy)
+    printf 'You are not authenticated. Please run wrangler login.\n' >&2
+    exit 1 ;;
+  *) exit 9 ;;
+esac
+`,
+    { mode: 0o700 },
+  )
+  const setup = (...args: string[]) =>
+    promisify(execFile)(
+      process.execPath,
+      [
+        '--disable-sigusr1',
+        '--import',
+        'tsx',
+        resolve('apps/relay-edge/scripts/setup.ts'),
+        '--name',
+        'home',
+        '--location',
+        'apac-ne',
+        '--check',
+        ...args,
+      ],
+      { env: { HOME: root, PATH: root } },
+    )
+  await expect(setup()).rejects.toMatchObject({
+    code: 1,
+    stderr: expect.stringContaining('尚未登录 Cloudflare 或登录已过期。请先运行 wrangler login'),
+  })
+
+  // Missing workers.dev subdomain gives an actionable hint.
+  const subdomain = await fixture({
+    wrangler: async args =>
+      args[0] === '--version'
+        ? { code: 0, stdout: '5.9.1\n' }
+        : { code: 1, stdout: '', stderr: 'You need to register a workers.dev subdomain before deploying.' },
+  })
+  await expect(runSetup(subdomain.input, subdomain.deps)).rejects.toThrow(/尚未开通 workers\.dev 子域/u)
+
+  // Multiple accounts gives an actionable hint.
+  const accounts = await fixture({
+    wrangler: async args =>
+      args[0] === '--version'
+        ? { code: 0, stdout: '5.9.1\n' }
+        : { code: 1, stdout: '', stderr: 'More than one account available. Please set CLOUDFLARE_ACCOUNT_ID.' },
+  })
+  await expect(runSetup(accounts.input, accounts.deps)).rejects.toThrow(/多个 Cloudflare 账户/u)
+
+  // Generic non-secret deploy failure shows a sanitized, redacted excerpt without secrets or query tokens.
+  const generic = await fixture({
+    wrangler: async args =>
+      args[0] === '--version'
+        ? { code: 0, stdout: '5.9.1\n' }
+        : {
+            code: 1,
+            stdout: '',
+            stderr:
+              '\x1b[31m✘ [ERROR]\x1b[0m API error with Bearer secretToken1234567890 and https://api.cloudflare.com/x?token=topsecret\u202e\n',
+          },
+  })
+  const failure = runSetup(generic.input, generic.deps)
+  await expect(failure).rejects.toThrow(/API error with \[已隐藏\] and https:\/\/api\.cloudflare\.com\/x/u)
+  await expect(failure).rejects.not.toThrow(/secretToken1234567890|topsecret|\x1b|\u202e/u)
+})
+
+it('rejects a failing wrangler --version check before deployment without replaying raw output', async () => {
+  const t = await fixture()
+  const tool = join(t.root, 'wrangler')
+  await writeFile(tool, '#!/bin/sh\necho synthetic-error\necho synthetic-stderr >&2\nexit 7\n', { mode: 0o700 })
+  const wrangler = wranglerRunner(tool)
+  const result = runSetup(t.input, { ...t.deps, wrangler })
+  await expect(result).rejects.toThrow('运行 wrangler --version 失败')
+  await expect(result).rejects.not.toThrow(/synthetic/u)
+  await expect(wrangler(['deploy'], { cwd: t.input.workDir })).rejects.toThrow(/请先确认 wrangler 可用/u)
+  expect(t.lines).toEqual([])
 })
 
 it('creates the working directory before starting the version check in a real child process', async () => {
@@ -211,22 +297,29 @@ it('writes no relay file when the node never answers /healthz', async () => {
   await expect(stat(t.input.out)).rejects.toThrow()
 })
 
-it('runs an executable with a clean diagnostics environment and discards all secret command output', async () => {
-  const t = await fixture()
-  const diagnostics = join(t.root, 'inherited.log')
-  vi.stubEnv('NODE_DEBUG', 'http,https')
-  vi.stubEnv('WRANGLER_LOG', 'debug')
-  vi.stubEnv('WRANGLER_LOG_SANITIZE', 'false')
-  vi.stubEnv('WRANGLER_LOG_PATH', diagnostics)
-  vi.stubEnv('WRANGLER_OUTPUT_FILE_PATH', diagnostics)
-  vi.stubEnv('WRANGLER_OUTPUT_FILE_DIRECTORY', t.root)
-  const tool = join(t.root, 'wrangler')
-  await writeFile(
-    tool,
-    String.raw`#!/bin/sh
+it.each(['4.164.0', '4.175.0', '5.3.0'])(
+  'disables diagnostics and discards all secret command output for any Wrangler version (%s)',
+  async version => {
+    const t = await fixture()
+    const diagnostics = join(t.root, 'inherited.log')
+    vi.stubEnv('HOME', t.root)
+    vi.stubEnv('NODE_DEBUG', 'http,https')
+    vi.stubEnv('WRANGLER_SEND_ERROR_REPORTS', 'true')
+    vi.stubEnv('WRANGLER_WRITE_LOGS', 'true')
+    vi.stubEnv('WRANGLER_LOG', 'debug')
+    vi.stubEnv('WRANGLER_LOG_SANITIZE', 'false')
+    vi.stubEnv('WRANGLER_LOG_PATH', diagnostics)
+    vi.stubEnv('WRANGLER_OUTPUT_FILE_PATH', diagnostics)
+    vi.stubEnv('WRANGLER_OUTPUT_FILE_DIRECTORY', t.root)
+    const tool = join(t.root, 'wrangler')
+    await writeFile(
+      tool,
+      String.raw`#!/bin/sh
 set -eu
 case "$1" in
-  --version) printf '4.164.0\n' ;;
+  --version)
+    test "$#" = 1
+    printf '${version}\n' ;;
   deploy) printf 'https://latch-relay-ne.fixture.workers.dev\n' ;;
   secret)
     test "$5" = 'wrangler.jsonc'
@@ -234,7 +327,10 @@ case "$1" in
     test "$7" = '/dev/null'
     test "$WRANGLER_LOG" = 'none'
     test "$WRANGLER_LOG_SANITIZE" = 'true'
+    test "$WRANGLER_HIDE_BANNER" = 'true'
     test "$WRANGLER_SEND_METRICS" = 'false'
+    test "$WRANGLER_SEND_ERROR_REPORTS" = 'false'
+    test "$WRANGLER_WRITE_LOGS" = 'false'
     test "$NODE_OPTIONS" = '--disable-sigusr1'
     test -z "$(printenv NODE_DEBUG || true)"
     test -z "$(printenv WRANGLER_OUTPUT_FILE_DIRECTORY || true)"
@@ -250,14 +346,38 @@ case "$1" in
   *) exit 9 ;;
 esac
 `,
+      { mode: 0o700 },
+    )
+    const wrangler = wranglerRunner(tool)
+    await runSetup(t.input, { ...t.deps, wrangler })
+    const cwd = t.input.workDir
+    expect(await readFile(join(cwd, 'verified.calls'), 'utf8')).toBe('RELAY_SIGNING_SEED\nREGISTRATION_TOKEN\nADMIN_TOKEN\n')
+    const failed = await wrangler(['secret', 'put', 'REGISTRATION_TOKEN', '-c', 'wrangler.jsonc'], {
+      cwd,
+      input: 'synthetic-failure-marker',
+    })
+    expect(failed).toEqual({ code: 23, stdout: '', stderr: '' })
+    expect(t.lines.join('\n')).not.toContain('synthetic-failure-marker')
+    await expect(stat(diagnostics)).rejects.toMatchObject({ code: 'ENOENT' })
+  },
+)
+
+it('handles large deploy stdout without turning exit 0 into a failure', async () => {
+  const t = await fixture()
+  const tool = join(t.root, 'wrangler')
+  await writeFile(
+    tool,
+    String.raw`#!/bin/sh
+case "$1" in
+  --version) printf '5.0.0\n' ;;
+  deploy)
+    printf 'https://latch-relay-ne.fixture.workers.dev\n'
+    head -c 90000 /dev/zero | tr '\0' 'a' ;;
+  secret) cat >/dev/null ;;
+esac
+`,
     { mode: 0o700 },
   )
-  const wrangler = wranglerRunner(tool)
-  await runSetup(t.input, { ...t.deps, wrangler })
-  const cwd = t.input.workDir
-  expect(await readFile(join(cwd, 'verified.calls'), 'utf8')).toBe('RELAY_SIGNING_SEED\nREGISTRATION_TOKEN\nADMIN_TOKEN\n')
-  const failed = await wrangler(['secret', 'put', 'REGISTRATION_TOKEN', '-c', 'wrangler.jsonc'], { cwd, input: 'synthetic-failure-marker' })
-  expect(failed).toEqual({ code: 23, stdout: '' })
-  expect(t.lines.join('\n')).not.toContain('synthetic-failure-marker')
-  await expect(stat(diagnostics)).rejects.toMatchObject({ code: 'ENOENT' })
+  const result = await runSetup(t.input, { ...t.deps, wrangler: wranglerRunner(tool) })
+  expect(result.url).toBe('https://latch-relay-ne.fixture.workers.dev/')
 })

@@ -232,4 +232,128 @@ describe('the composer control row at every width of its own', () => {
       await context.close()
     }
   })
+
+  it('shows the full Harness list when room allows, and scrolls only the list with pinned header and footer when constrained', async () => {
+    // Register enough agents to match a full multi-harness setup (~12 entries including Latch 内置).
+    for (let index = 1; index <= 10; index++) {
+      const saved = await owner.confirmed('agents', {
+        method: 'POST',
+        body: {
+          name: `Harness Agent ${String(index).padStart(2, '0')}`,
+          command: process.execPath,
+          args: [FAKE_ACP_AGENT],
+          env: { FAKE_ACP_CONFIG: 'options', FAKE_ACP_MODELS: LONG_MODEL },
+        },
+      })
+      expect(saved.status).toBe(201)
+    }
+
+    const page = await open()
+    const home = page.locator('.workbench-home')
+    const trigger = home.locator('.composer .harness-picker')
+    await trigger.waitFor()
+    // Closed lazy picker leaves no Harness menu rows mounted in the DOM.
+    expect(await home.locator('[data-composer-control="harness"] [role="menuitemradio"]').count()).toBe(0)
+
+    // Constrained desktop viewport in dark mode: reproduces the overflow case and pins header + footer.
+    await page.emulateMedia({ colorScheme: 'dark' })
+    await page.setViewportSize({ width: 1280, height: 740 })
+    await trigger.click()
+    const menu = page.getByRole('menu', { name: 'Harness', exact: true })
+    await menu.waitFor()
+    await expect.poll(() => menu.getAttribute('data-scrollable')).toBe('')
+    const geometry = await menu.evaluate(element => {
+      const layer = element.closest<HTMLElement>('.ui-popover')!
+      const header = element.querySelector<HTMLElement>('.ui-menu-header')!
+      const list = element.querySelector<HTMLElement>('.ui-menu-list')!
+      const footer = element.querySelector<HTMLElement>('.ui-menu-footer')!
+      return {
+        layer: layer.getBoundingClientRect().toJSON(),
+        header: header.getBoundingClientRect().toJSON(),
+        list: list.getBoundingClientRect().toJSON(),
+        footer: footer.getBoundingClientRect().toJSON(),
+        listScrollHeight: list.scrollHeight,
+        listClientHeight: list.clientHeight,
+        innerHeight: window.innerHeight,
+      }
+    })
+    expect(geometry.layer.top).toBeGreaterThanOrEqual(7.5)
+    expect(geometry.layer.bottom).toBeLessThanOrEqual(geometry.innerHeight - 7.5)
+    expect(geometry.listScrollHeight).toBeGreaterThan(geometry.listClientHeight)
+    expect(geometry.header.top).toBeGreaterThanOrEqual(geometry.layer.top)
+    expect(geometry.footer.bottom).toBeLessThanOrEqual(geometry.layer.bottom + 0.5)
+    expect(geometry.list.bottom).toBeLessThanOrEqual(geometry.footer.top + 0.5)
+    await page.screenshot({ path: `${OUTPUT}/harness-menu-constrained-dark.png`, animations: 'disabled' })
+
+    // Scroll the list to the end, pick Latch 内置, and verify it stays revealed on reopen.
+    await menu.locator('.ui-menu-list').evaluate(list => {
+      list.scrollTop = list.scrollHeight
+    })
+    await expect.poll(() => menu.getAttribute('data-scroll-top')).toBe('')
+    await expect.poll(() => menu.getAttribute('data-scroll-bottom')).toBeNull()
+    await page.screenshot({ path: `${OUTPUT}/harness-menu-scrolled-dark.png`, animations: 'disabled' })
+    await menu.getByRole('menuitemradio', { name: 'Latch 内置', exact: true }).click()
+    await expect.poll(() => trigger.innerText()).toContain('Latch 内置')
+
+    await page.emulateMedia({ colorScheme: 'light' })
+    await trigger.click()
+    await menu.waitFor()
+    await expect.poll(() => menu.getAttribute('data-scrollable')).toBe('')
+    const revealed = await menu.evaluate(element => {
+      const list = element.querySelector<HTMLElement>('.ui-menu-list')!
+      const checked = element.querySelector<HTMLElement>('[aria-checked="true"]')!
+      return {
+        scrollTop: list.scrollTop,
+        listBottom: list.getBoundingClientRect().bottom,
+        checkedBottom: checked.getBoundingClientRect().bottom,
+        checkedTop: checked.getBoundingClientRect().top,
+        listTop: list.getBoundingClientRect().top,
+      }
+    })
+    expect(revealed.checkedTop).toBeGreaterThanOrEqual(revealed.listTop - 0.5)
+    expect(revealed.checkedBottom).toBeLessThanOrEqual(revealed.listBottom + 0.5)
+    await page.screenshot({ path: `${OUTPUT}/harness-menu-constrained-light.png`, animations: 'disabled' })
+    await page.keyboard.press('Escape')
+
+    // Tall desktop viewport: enough room to show every Harness whole without scrolling.
+    await page.emulateMedia({ colorScheme: 'dark' })
+    await page.setViewportSize({ width: 1440, height: 1200 })
+    await trigger.click()
+    await menu.waitFor()
+    await expect.poll(() => menu.getAttribute('data-scrollable')).toBeNull()
+    const full = await menu.locator('.ui-menu-list').evaluate(list => ({
+      scrollHeight: list.scrollHeight,
+      clientHeight: list.clientHeight,
+    }))
+    expect(full.scrollHeight).toBeLessThanOrEqual(full.clientHeight + 1)
+    await page.screenshot({ path: `${OUTPUT}/harness-menu-full-dark.png`, animations: 'disabled' })
+    await page.keyboard.press('Escape')
+
+    // Tablet constrained viewport.
+    await page.setViewportSize({ width: 820, height: 700 })
+    await trigger.click()
+    await menu.waitFor()
+    await expect.poll(() => menu.getAttribute('data-scrollable')).toBe('')
+    await page.screenshot({ path: `${OUTPUT}/harness-menu-tablet-dark.png`, animations: 'disabled' })
+    await page.keyboard.press('Escape')
+    await page.context().close()
+
+    // Phone viewport opens as a bottom sheet with all items reachable.
+    const phoneContext = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+      isMobile: true,
+      hasTouch: true,
+      locale: 'zh-CN',
+      colorScheme: 'dark',
+    })
+    const phonePage = await phoneContext.newPage()
+    phonePage.setDefaultTimeout(15_000)
+    await enrollBrowser(phonePage, host, { scopes: ['view', 'run', 'admin'] })
+    await phonePage.locator('.phone-list-head').getByRole('button', { name: '新建会话', exact: true }).click()
+    await phonePage.locator('.workbench-home .composer .harness-picker').click()
+    const sheet = phonePage.getByRole('dialog', { name: 'Harness', exact: true })
+    await sheet.waitFor()
+    await phonePage.screenshot({ path: `${OUTPUT}/harness-menu-phone-dark.png`, animations: 'disabled' })
+    await phoneContext.close()
+  })
 })

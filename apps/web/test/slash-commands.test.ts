@@ -12,23 +12,23 @@ import { scopedTemplates } from '../src/hooks/usePromptTemplates.ts'
 describe('advertised slash commands', () => {
   it('groups only declared skills, preserves native invocations and removes duplicate legacy skill commands', () => {
     const skills = [
-      { name: 'review', invocation: '$review', description: '检查改动', scope: 'project' as const },
+      { name: 'audit', invocation: '$audit', description: '检查改动', scope: 'project' as const },
       { name: 'notes', invocation: '/skill:notes', scope: 'user' as const },
     ]
-    const result = slashOptions('/', [{ name: 'review' }, { name: 'skill:notes' }, { name: 'skill:legacy' }], [], [], { skills })
+    const result = slashOptions('/', [{ name: 'audit' }, { name: 'skill:notes' }, { name: 'skill:legacy' }], [], [], { skills })
     expect(result.map(option => [option.kind, option.label])).toEqual([
-      ['command', '/review'],
+      ['command', '/audit'],
       ['command', '/skill:legacy'],
-      ['skill', '$review'],
+      ['skill', '$audit'],
       ['skill', '/skill:notes'],
     ])
-    expect(result[2]).toMatchObject({ text: '$review ', source: '项目' })
+    expect(result[2]).toMatchObject({ text: '$audit ', source: '项目' })
     expect(result[3]).toMatchObject({ text: '/skill:notes ', source: '个人' })
-    expect(slashOptions('请 /review', [{ name: 'review' }], [], [], { skills, firstTurn: true, running: true })).toMatchObject([
-      { kind: 'skill', label: '$review', text: '$review ' },
+    expect(slashOptions('请 /audit', [{ name: 'audit' }], [], [], { skills, firstTurn: true, running: true })).toMatchObject([
+      { kind: 'skill', label: '$audit', text: '$audit ' },
     ])
-    expect(slashOptions('/tmp/review', [], [], [], { skills })).toEqual([])
-    expect(slashOptions('/检', [], [], [], { skills })[0]?.label).toBe('$review')
+    expect(slashOptions('/tmp/audit', [], [], [], { skills })).toEqual([])
+    expect(slashOptions('/检', [], [], [], { skills })[0]?.label).toBe('$audit')
     expect(slashOptions('请 /notes', [], [], [], { skills })).toEqual([])
     expect(slashOptions('/公开', [{ name: 'skill:notes', description: '读取公开说明' }], [], [], { skills })).toMatchObject([
       { kind: 'skill', label: '/skill:notes', description: '读取公开说明' },
@@ -36,23 +36,23 @@ describe('advertised slash commands', () => {
   })
   it('narrows a catalogue before ranking, keeping skills and reserved actions out of native commands', () => {
     const commands = [
-      { name: 'review', description: 'Review' },
+      { name: 'audit', description: 'Audit' },
       { name: 'model' },
       { name: 'skill:notes', description: 'Read notes' },
       { name: 'idle', idleOnly: true as const },
     ]
     const skills = [{ name: 'notes', invocation: '/skill:notes' }]
-    const templates = [{ id: 'review', name: '代码审查', content: '审查改动。', scope: { kind: 'all' as const } }]
+    const templates = [{ id: 'audit', name: '代码审查', content: '审查改动。', scope: { kind: 'all' as const } }]
     const actions = [{ name: 'model', description: '选择模型' }]
     const context = { skills, session: true, running: true }
     expect(slashOptions('/', commands, templates, actions, context, 'command')).toMatchObject([
-      { label: '/review' },
+      { label: '/audit' },
       { label: '/idle', unavailable: true },
     ])
     expect(slashOptions('/read', commands, templates, actions, context, 'skill')).toMatchObject([
       { label: '/skill:notes', description: 'Read notes' },
     ])
-    expect(slashOptions('/review', commands, templates, actions, context, 'template')).toMatchObject([{ text: '审查改动。' }])
+    expect(slashOptions('/audit', commands, templates, actions, context, 'template')).toMatchObject([{ text: '审查改动。' }])
     expect(slashOptions('/compact', commands, templates, actions, context, 'template')).toEqual([])
     expect(slashOptions('/mo', commands, templates, actions, context, 'action')).toMatchObject([{ id: 'action:model' }])
     expect(slashOptions('请 /', commands, templates, actions, context, 'skill')).toEqual([])
@@ -91,21 +91,24 @@ describe('advertised slash commands', () => {
     expect(result.every(option => option.run === undefined && option.unavailable === undefined)).toBe(true)
     expect(slashOptions('/proof-199', [], [], [], { skills })[0]?.label).toBe('$proof-199')
   })
-  it('reserves all eight Latch actions even when not offered here, without intercepting paths or inline text', () => {
-    expect(slashOptions('/', [{ name: 'clear' }, { name: 'MODEL' }, { name: 'init' }], [])).toMatchObject([{ label: '/init' }])
+  it('reserves all Latch actions even when not offered here, without intercepting paths or inline text', () => {
+    expect(
+      slashOptions('/', [{ name: 'clear' }, { name: 'MODEL' }, { name: 'team' }, { name: 'review' }, { name: 'init' }], []),
+    ).toMatchObject([{ label: '/init' }])
     expect(latchActionOf('／MODEL deepseek')).toEqual({ name: 'model', argument: 'deepseek' })
     expect(latchActionOf('/new 第一条\n第二行')).toEqual({ name: 'new', argument: '第一条\n第二行' })
+    expect(latchActionOf('/review @claude 重点检查')).toEqual({ name: 'review', argument: '@claude 重点检查' })
     expect(latchActionOf('看看 /model')).toBeUndefined()
     expect(latchActionOf('/model/file')).toBeUndefined()
     expect(latchActionOf('/models')).toBeUndefined()
     expect(slashOptions('/qksxw', [], [], [{ name: 'clear', description: '清空上下文' }])[0]?.label).toBe('/clear')
   })
-  const commands = [{ name: 'init', description: 'Prepare' }, { name: 'review' }]
+  const commands = [{ name: 'init', description: 'Prepare' }, { name: 'audit' }]
   it('suggests only an initial slash token, filters case-insensitively, and never treats prose or arguments as commands', () => {
     expect(slashMatches('/', commands)).toEqual(commands)
     expect(slashMatches('/INIT', commands)).toEqual([commands[0]])
     expect(slashMatches('/init arguments', commands)).toEqual([])
-    expect(slashMatches('explain /review', commands)).toEqual([])
+    expect(slashMatches('explain /audit', commands)).toEqual([])
     expect(
       slashMatches(
         '/',
@@ -127,12 +130,12 @@ describe('advertised slash commands', () => {
   })
 
   it('finds a translated template by slash ID or display name and keeps it editable', () => {
-    const templates = [{ id: 'review', name: '检查改动', content: '先检查改动，再给出建议。', scope: { kind: 'all' as const } }]
-    const result = slashOptions('/review', commands, templates)
+    const templates = [{ id: 'audit', name: '检查改动', content: '先检查改动，再给出建议。', scope: { kind: 'all' as const } }]
+    const result = slashOptions('/audit', commands, templates)
     expect(result.map(option => option.kind)).toEqual(['command', 'template'])
     expect(result[1]?.text).toBe(templates[0]?.content)
-    expect(slashOptions('/检查', commands, templates)[0]?.id).toBe('template:review')
-    expect(slashOptions('/review arguments', commands, templates)).toEqual([])
+    expect(slashOptions('/检查', commands, templates)[0]?.id).toBe('template:audit')
+    expect(slashOptions('/audit arguments', commands, templates)).toEqual([])
     expect(slashOptions('/missing', commands, templates)).toEqual([])
   })
   it('reserves Latch names and keeps client actions after Harness commands', () => {
@@ -151,9 +154,9 @@ describe('advertised slash commands', () => {
     expect(running.map(option => option.label)).toEqual(['/status', '/compact'])
     expect(running[1]).toMatchObject({ unavailable: true, description: '这一轮结束后可用' })
     expect(slashOptions('/compact', [], [], [], { session: true })[0]?.unavailable).toBe(true)
-    const template = { id: 'review', name: '检查', content: '检查 $ARGUMENTS', scope: { kind: 'all' as const } }
-    expect(slashOptions('请 /rev', commands, [template]).map(option => option.kind)).toEqual(['template'])
-    expect(slashOptions('/review', commands, [], [], { firstTurn: true })[0]?.description).toBe('第一条消息之后可用')
+    const template = { id: 'audit', name: '检查', content: '检查 $ARGUMENTS', scope: { kind: 'all' as const } }
+    expect(slashOptions('请 /aud', commands, [template]).map(option => option.kind)).toEqual(['template'])
+    expect(slashOptions('/audit', commands, [], [], { firstTurn: true })[0]?.description).toBe('第一条消息之后可用')
   })
 
   it('tells an absent report from an empty one and a report with only reserved or grouped names', () => {
@@ -176,7 +179,7 @@ describe('advertised slash commands', () => {
     const skills = [{ name: 'notes', invocation: '/skill:notes' }]
     expect(slashOptions('/', reported, [], [], { session: true, skills }).map(option => option.kind)).toEqual(['skill'])
     expect(slashOptions('/', [], [], [], { session: true })).toEqual([])
-    expect(slashOptions('/', commands, [], [], { session: true }).map(option => option.label)).toEqual(['/init', '/review'])
+    expect(slashOptions('/', commands, [], [], { session: true }).map(option => option.label)).toEqual(['/init', '/audit'])
   })
 
   it('holds Enter back only for a command whose argument is required', () => {

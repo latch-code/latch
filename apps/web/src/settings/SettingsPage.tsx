@@ -687,6 +687,7 @@ export function SettingsPage({
                           hostId={snapshot.host.hostId}
                           access={access}
                           active={active === 'relays'}
+                          terminal={snapshot.catalog?.features?.terminal === true}
                         />
                       )}
                       {panel === 'data' && <DataSettings />}

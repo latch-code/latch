@@ -32,7 +32,7 @@ import {
   type ValuePickerProps,
 } from '../src/index.ts'
 import { keepsNativeMenu } from '../src/menu.tsx'
-import { PHONE_QUERY } from '../src/internal.ts'
+import { layerSide, PHONE_QUERY } from '../src/internal.ts'
 
 /** Ordered permission levels as a value picker, the way a page lists them: a consequence a line, 默认 on the default. */
 interface PermissionLevel<T extends string> {
@@ -1638,5 +1638,177 @@ describe("a row's context menu", () => {
     target.click()
     await expect.element(page.getByRole('menuitem', { name: '重命名' })).toBeVisible()
     expect(opened).not.toHaveBeenCalled()
+  })
+})
+
+const HARNESS_OPTIONS = Array.from({ length: 11 }, (_, index) => ({
+  value: `harness-${index}`,
+  label: index === 10 ? 'Latch 内置' : `Harness ${index + 1}`,
+}))
+
+function HarnessMenu({
+  value = 'harness-10',
+  maxHeight,
+  top = 24,
+  pinned = false,
+  onTogglePin,
+}: {
+  value?: string
+  maxHeight?: number
+  top?: number
+  pinned?: boolean
+  onTogglePin?: () => void
+}) {
+  return (
+    <div style={{ position: 'fixed', left: 40, top }}>
+      <ValuePicker
+        label="Harness"
+        lazy
+        value={value}
+        options={HARNESS_OPTIONS}
+        header={{ title: 'Harness' }}
+        maxHeight={maxHeight}
+        onValueChange={() => {}}
+        footer={
+          <>
+            <MenuFooterLink chevron={false} onClick={() => onTogglePin?.()}>
+              {pinned ? '取消新会话默认' : '设为新会话默认'}
+            </MenuFooterLink>
+            <MenuFooterLink icon={PlusGlyph} chevron={false} onClick={() => {}}>
+              添加 Harness…
+            </MenuFooterLink>
+            <MenuFooterLink chevron={false} onClick={() => {}}>
+              管理 Harness…
+            </MenuFooterLink>
+          </>
+        }
+      />
+    </div>
+  )
+}
+
+describe('scrollable menu list and lazy picker', () => {
+  it('picks the roomier side on initial open when neither side fits whole, and stays sticky once settled', () => {
+    expect(layerSide(500, 460, 390, 'bottom', false)).toBe('top')
+    expect(layerSide(500, 390, 460, 'bottom', false)).toBe('bottom')
+    expect(layerSide(350, 460, 390, 'bottom', false)).toBe('bottom')
+    expect(layerSide(420, 460, 390, 'bottom', false)).toBe('top')
+    expect(layerSide(600, 466, 278, 'bottom', true)).toBe('bottom')
+    expect(layerSide(600, 466, 180, 'bottom', true)).toBe('top')
+  })
+
+  it('shows the full list without scrolling when room is enough, and pins header and footer while scrolling only the list when constrained', async () => {
+    // Lazy picker mounts no menu items or footer while closed.
+    const screen = await render(<HarnessMenu top={24} />)
+    expect(document.querySelector('[role="menuitemradio"]')).toBeNull()
+    expect(document.querySelector('.ui-menu-footer-link')).toBeNull()
+
+    // Enough room: shows all 11 items + header + footer without scrolling.
+    const trigger = screen.getByRole('button', { name: 'Harness：Latch 内置' })
+    await trigger.click()
+    const menu = screen.getByRole('menu', { name: 'Harness' }).element()
+    const list = menu.querySelector<HTMLElement>('.ui-menu-list')!
+    const layer = menu.closest<HTMLElement>('.ui-popover')!
+    await expect.poll(() => layer.matches(':popover-open')).toBe(true)
+    expect(menu.hasAttribute('data-scrollable')).toBe(false)
+    expect(menu.hasAttribute('data-tight')).toBe(false)
+    expect(list.scrollHeight).toBeLessThanOrEqual(list.clientHeight + 1)
+    expect(rect(menu.querySelector('.ui-menu-footer')).bottom).toBeLessThanOrEqual(rect(layer).bottom + 0.5)
+
+    // Dismiss and confirm lazy unmount after exit transition.
+    await userEvent.keyboard('{Escape}')
+    await expect.poll(() => document.querySelector('[role="menuitemradio"]')).toBeNull()
+
+    // Constrained height: header & footer stay completely visible while only the list scrolls,
+    // and the checked last item is automatically scrolled into view on open.
+    let pinned = false
+    const onTogglePin = () => {
+      pinned = !pinned
+      void screen.rerender(<HarnessMenu top={420} maxHeight={340} pinned={pinned} onTogglePin={onTogglePin} />)
+    }
+    await screen.rerender(<HarnessMenu top={420} maxHeight={340} pinned={pinned} onTogglePin={onTogglePin} />)
+    await trigger.click()
+    const clampedMenu = screen.getByRole('menu', { name: 'Harness' }).element()
+    const clampedList = clampedMenu.querySelector<HTMLElement>('.ui-menu-list')!
+    const clampedLayer = clampedMenu.closest<HTMLElement>('.ui-popover')!
+    const header = clampedMenu.querySelector<HTMLElement>('.ui-menu-header')!
+    const footer = clampedMenu.querySelector<HTMLElement>('.ui-menu-footer')!
+    const checked = screen.getByRole('menuitemradio', { name: 'Latch 内置' }).element()
+
+    // Initial open chooses the roomier side above the trigger (406 > 338) when neither fits whole.
+    await expect.poll(() => clampedMenu.hasAttribute('data-scrollable')).toBe(true)
+    expect(clampedLayer.dataset.side).toBe('top')
+    expect(rect(clampedLayer).height).toBeLessThanOrEqual(340 + 0.5)
+    expect(clampedList.scrollHeight).toBeGreaterThan(clampedList.clientHeight)
+    // Header and footer remain fully inside the popover box, never sliced off.
+    expect(rect(header).top).toBeGreaterThanOrEqual(rect(clampedLayer).top)
+    expect(rect(footer).bottom).toBeLessThanOrEqual(rect(clampedLayer).bottom + 0.5)
+    expect(rect(clampedList).bottom).toBeLessThanOrEqual(rect(footer).top + 0.5)
+    // Checked item at the end of the list was revealed inside the scroll viewport.
+    expect(clampedList.scrollTop).toBeGreaterThan(0)
+    expect(rect(checked).bottom).toBeLessThanOrEqual(rect(clampedList).bottom + 0.5)
+    expect(clampedMenu.hasAttribute('data-scroll-top')).toBe(true)
+    expect(clampedMenu.hasAttribute('data-scroll-bottom')).toBe(false)
+
+    // Updating the footer while scrolled down preserves list scroll position.
+    const savedScrollTop = clampedList.scrollTop
+    await screen.getByRole('menuitem', { name: '设为新会话默认' }).click()
+    await expect.element(screen.getByRole('menuitem', { name: '取消新会话默认' })).toBeVisible()
+    await frames(2)
+    expect(Math.abs(clampedList.scrollTop - savedScrollTop)).toBeLessThanOrEqual(1)
+
+    // Keyboard navigation returns to the top cleanly and updates scroll edge cues.
+    await userEvent.keyboard('{Home}')
+    const first = screen.getByRole('menuitemradio', { name: 'Harness 1' })
+    await expect.element(first).toHaveFocus()
+    expect(clampedList.scrollTop).toBe(0)
+    expect(clampedMenu.hasAttribute('data-scroll-top')).toBe(false)
+    expect(clampedMenu.hasAttribute('data-scroll-bottom')).toBe(true)
+    expect(rect(first.element()).top).toBeGreaterThanOrEqual(rect(clampedList).top - 0.5)
+
+    // Expanding room back clears scrollable mode cleanly.
+    await screen.rerender(<HarnessMenu top={24} pinned={pinned} onTogglePin={onTogglePin} />)
+    await expect.poll(() => clampedMenu.hasAttribute('data-scrollable')).toBe(false)
+    await userEvent.keyboard('{Escape}')
+  })
+
+  it('falls back to popover scrolling on ultra-short heights and stays inside a tiny viewport', async () => {
+    await page.viewport(1280, 220)
+    try {
+      const screen = await render(
+        <div style={{ position: 'fixed', left: 40, top: 96 }}>
+          <ValuePicker
+            label="Harness"
+            value="harness-0"
+            options={HARNESS_OPTIONS}
+            header={{ title: 'Harness' }}
+            onValueChange={() => {}}
+            footer={
+              <>
+                <MenuFooterLink chevron={false} onClick={() => {}}>
+                  设为新会话默认
+                </MenuFooterLink>
+                <MenuFooterLink chevron={false} onClick={() => {}}>
+                  添加 Harness…
+                </MenuFooterLink>
+                <MenuFooterLink chevron={false} onClick={() => {}}>
+                  管理 Harness…
+                </MenuFooterLink>
+              </>
+            }
+          />
+        </div>,
+      )
+      await screen.getByRole('button', { name: 'Harness：Harness 1' }).click()
+      const menu = screen.getByRole('menu', { name: 'Harness' }).element()
+      const layer = menu.closest<HTMLElement>('.ui-popover')!
+      await expect.poll(() => menu.hasAttribute('data-tight')).toBe(true)
+      const box = rect(layer)
+      expect(box.top).toBeGreaterThanOrEqual(8 - 0.5)
+      expect(box.bottom).toBeLessThanOrEqual(innerHeight - 8 + 0.5)
+      expect(layer.scrollHeight).toBeGreaterThan(layer.clientHeight)
+    } finally {
+      await page.viewport(1280, 800)
+    }
   })
 })

@@ -317,7 +317,12 @@ import {
   type Capture,
 } from './history.ts'
 import { listPiSessions, piProjectTrust, readPiHeader, readPiSession, type PiPlace } from './pi-store.ts'
-import { readAntigravityParentSubagents, readAntigravitySubagent, type AntigravityStorePlace } from './antigravity-store.ts'
+import {
+  readAntigravityParentSubagents,
+  readAntigravityParentTurnState,
+  readAntigravitySubagent,
+  type AntigravityStorePlace,
+} from './antigravity-store.ts'
 import {
   createAcpStore,
   emptyAcpState,
@@ -539,6 +544,8 @@ interface Run {
   reactivePhase?: boolean
   wakeupEventAt?: number
   wakeupWave?: number
+  lastWakeupKind?: 'thought' | 'tool' | 'text'
+  wakeupTurnEnded?: boolean
   wakeReactiveWait?: () => void
   /** In-flight or accepted additions sent since the last visible output. A definite refusal removes only its own ID. */
   steersSinceOutput?: Set<string>
@@ -7871,9 +7878,14 @@ export class AgentRuntime implements Bridge {
     if (run.segment) this.settleSegment(run, task, 'completed')
   }
 
-  private reactiveOutput(run: Run): void {
+  private reactiveOutput(run: Run, kind: 'thought' | 'tool' | 'text'): void {
     if (run.wakeupEventAt === undefined) run.wakeupWave = (run.wakeupWave ?? 0) + 1
     run.wakeupEventAt = this.clock()
+    run.lastWakeupKind = kind
+    delete run.wakeupTurnEnded
+    if (kind !== 'tool' && !this.hasOpenInteraction(run) && !this.hasRunningParentTool(run)) {
+      this.phase(run, 'model')
+    }
     run.wakeReactiveWait?.()
   }
 
@@ -7972,6 +7984,11 @@ export class AgentRuntime implements Bridge {
   private async awaitReactiveSubagents(run: Run, notes: string[], place?: AntigravityStorePlace): Promise<TaskStatus> {
     if (place) place.leaves = new Map()
     let allSettledSince: number | undefined
+    const initialTask = this.state.tasks[run.taskId]
+    let baselineParentEntries =
+      place && initialTask?.acp.acpSessionId
+        ? ((await readAntigravityParentTurnState(place, initialTask.acp.acpSessionId))?.entryCount ?? 0)
+        : 0
     try {
       for (;;) {
         if (this.closed || run.hostStopped) {
@@ -7991,6 +8008,8 @@ export class AgentRuntime implements Bridge {
         const currentTask = this.state.tasks[run.taskId]
         if (!currentTask) return 'idle'
         const unavailable = place && (await this.syncAntigravitySubagents(currentTask, live, run, place))
+        const parentTurn =
+          place && currentTask.acp.acpSessionId ? await readAntigravityParentTurnState(place, currentTask.acp.acpSessionId) : undefined
         if (this.closed || run.cancelRequested || this.lives.get(run.taskId) !== live || live.wire.stopping) continue
 
         const active = this.activeAsyncChildren(currentTask, live)
@@ -8003,14 +8022,20 @@ export class AgentRuntime implements Bridge {
           this.notify(run.taskId)
         }
 
-        const parentBusy = this.hasOpenInteraction(run) || this.hasRunningParentTool(run)
+        const parentTranscriptBusy = Boolean(parentTurn && parentTurn.entryCount > baselineParentEntries && parentTurn.midTurn)
+        const parentBusy = this.hasOpenInteraction(run) || this.hasRunningParentTool(run) || parentTranscriptBusy
         const now = this.clock()
 
         if (run.wakeupEventAt !== undefined) {
           allSettledSince = undefined
-          // Time spent waiting for a tool or a person is not silence at the end of a reply.
+          const quietNeededMs = run.wakeupTurnEnded
+            ? Math.min(this.limits.subagentWakeupIdleMs, 400)
+            : run.lastWakeupKind === 'tool' || run.lastWakeupKind === 'thought'
+              ? this.limits.subagentWakeupIdleMs * 4
+              : this.limits.subagentWakeupIdleMs
+          // Time spent waiting for a tool, a person, or an unfinished parent wakeup step on disk is not end-of-turn silence.
           if (parentBusy) run.wakeupEventAt = now
-          else if (now - run.wakeupEventAt >= this.limits.subagentWakeupIdleMs) {
+          else if (now - run.wakeupEventAt >= quietNeededMs) {
             if (run.segment) this.settleSegment(run, currentTask, 'completed')
             let changed = false
             for (const child of active) {
@@ -8044,14 +8069,17 @@ export class AgentRuntime implements Bridge {
               }
               return 'idle'
             }
+            if (parentTurn) baselineParentEntries = parentTurn.entryCount
             run.wakeupEventAt = undefined
+            delete run.lastWakeupKind
+            delete run.wakeupTurnEnded
             run.awaitingSubagents = remaining.length
             this.phase(run, 'tool', 'subagent')
             this.notify(run.taskId)
           }
         } else if (active.length === 0 && !parentBusy) {
           allSettledSince ??= now
-          if (now - allSettledSince >= this.limits.subagentWakeupIdleMs * 2) return 'idle'
+          if (now - allSettledSince >= this.limits.subagentWakeupIdleMs * 3) return 'idle'
         } else {
           allSettledSince = undefined
         }
@@ -8059,7 +8087,7 @@ export class AgentRuntime implements Bridge {
         // Without a local transcript only a wire event, a stop or an exit can advance a waiting child.
         const waitMs =
           run.wakeupEventAt !== undefined
-            ? Math.max(20, Math.ceil(this.limits.subagentWakeupIdleMs / 3))
+            ? Math.max(20, Math.min(250, Math.ceil(this.limits.subagentWakeupIdleMs / 3)))
             : active.length && !place
               ? undefined
               : this.limits.subagentPollMs
@@ -8078,6 +8106,8 @@ export class AgentRuntime implements Bridge {
       delete run.awaitingSubagents
       delete run.wakeupEventAt
       delete run.wakeupWave
+      delete run.lastWakeupKind
+      delete run.wakeupTurnEnded
       delete run.wakeReactiveWait
     }
   }
@@ -10786,7 +10816,7 @@ export class AgentRuntime implements Bridge {
         }
         if (parsed.data.content.type === 'image' && update.sessionUpdate === 'agent_message_chunk') {
           if (!run || !this.options.saveAttachment) return
-          if (run.reactivePhase) this.reactiveOutput(run)
+          if (run.reactivePhase) this.reactiveOutput(run, 'text')
           const data = parsed.data.content.data,
             mime = parsed.data.content.mimeType
           if (!data || !mime) {
@@ -10818,8 +10848,8 @@ export class AgentRuntime implements Bridge {
         }
         const piece = blockText(parsed.data.content)
         if (!piece) return
-        if (run?.reactivePhase) this.reactiveOutput(run)
         const kind = update.sessionUpdate === 'agent_message_chunk' ? 'text' : 'reasoning'
+        if (run?.reactivePhase) this.reactiveOutput(run, kind === 'text' ? 'text' : 'thought')
         const acpMessageId = parsed.data.messageId && parsed.data.messageId.length <= 200 ? parsed.data.messageId : undefined
         if (run) this.appendLive(run, task, kind, piece, acpMessageId)
         else this.appendStray(task, kind, piece, acpMessageId)
@@ -10827,7 +10857,7 @@ export class AgentRuntime implements Bridge {
       }
       case 'tool_call':
       case 'tool_call_update': {
-        if (run?.reactivePhase) this.reactiveOutput(run)
+        if (run?.reactivePhase) this.reactiveOutput(run, 'tool')
         const parsed = toolFields.safeParse(update)
         if (parsed.success && this.imageTool(update) && this.applyImageTool(task, run, parsed.data, update.sessionUpdate === 'tool_call'))
           return
@@ -10893,6 +10923,10 @@ export class AgentRuntime implements Bridge {
       case 'usage_update': {
         // A report about the session, not output: it does not move lastOutputAt.
         if (!task.acp.route) this.noteQuota(live, this.selection.profile?.quota?.update?.(update, this.clock()))
+        if (run?.reactivePhase && run.wakeupEventAt !== undefined && !this.hasOpenInteraction(run) && !this.hasRunningParentTool(run)) {
+          run.wakeupTurnEnded = true
+          run.wakeReactiveWait?.()
+        }
         const parsed = usageUpdate.safeParse(update)
         if (!parsed.success) return
         const { used, size, cost } = parsed.data

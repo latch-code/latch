@@ -537,7 +537,7 @@ export const privateSession = (task: Pick<TaskSummary, 'agent' | 'agentPrivate'>
 export function sessionTargets(tasks: readonly TaskSummary[], source: TaskSummary): TaskSummary[] {
   const isPrivate = privateSession(source)
   return tasks
-    .filter(task => task.id !== source.id && !task.archived && !task.personal && (!isPrivate || privateSession(task)))
+    .filter(task => task.id !== source.id && !task.archived && !task.personal && !task.reviewOf && (!isPrivate || privateSession(task)))
     .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt))
 }
 

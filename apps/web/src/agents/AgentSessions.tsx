@@ -18,6 +18,7 @@ import { agentSessionPage, INITIAL_SESSION_VIEW, sessionActions, type AgentSessi
 import { agentDeliveryWords, findAgent } from './model.ts'
 import { whenWords } from './scheduleModel.ts'
 import { AGENT_SPACE_COPY } from './spaceCopy.ts'
+import { UnaskedStop, UnaskedWord } from './UnaskedMark.tsx'
 import { workbenchDraftState, type AgentCodeSession, type agentWork } from './workbench.ts'
 
 const COPY = defineCopy(
@@ -111,13 +112,24 @@ function codeState(shell: ShellState, { task, handoff, team }: AgentCodeSession,
   return <StatusWord>{COPY.idle}</StatusWord>
 }
 
-function SessionMeta({ shell, item, project }: { shell: ShellState; item: AgentCodeSession; project: string | undefined }) {
-  const { task, dispatches } = item
+function SessionMeta({
+  shell,
+  item,
+  project,
+  frozen,
+}: {
+  shell: ShellState
+  item: AgentCodeSession
+  project: string | undefined
+  frozen: boolean
+}) {
+  const { task, handoff, dispatches } = item
   const harness = runningHarness(shell.catalog ?? undefined, task)
   const branch = sessionBranch(task)
   const updatedAt = codeTime(item)
   return (
     <span className="agent-wb-row-meta">
+      <UnaskedWord handoff={handoff} target={task} frozen={frozen} />
       {project && (
         <span>
           <VisibleText text={project} />
@@ -234,10 +246,11 @@ export function AgentSessions({ shell, owner, work, frozen, onDispatch }: Props)
                     <span className="agent-wb-row-title">
                       <VisibleText text={task.title || AGENT_SPACE_COPY.untitled} />
                     </span>
-                    <SessionMeta shell={shell} item={item} project={projects.get(task.workspaceId ?? 'default')} />
+                    <SessionMeta shell={shell} item={item} project={projects.get(task.workspaceId ?? 'default')} frozen={frozen} />
                   </span>
                   {codeState(shell, item, frozen, decision)}
                 </button>
+                <UnaskedStop shell={shell} handoff={handoff} target={task} />
                 {result && (
                   <Button
                     size="xs"

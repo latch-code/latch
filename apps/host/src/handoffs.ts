@@ -245,6 +245,8 @@ const record = z.strictObject({
    */
   agentId: z.string().min(1).max(128).optional(),
   batchId: z.string().uuid().optional(),
+  /** With `agentId` only: the dispatch started under the Agent's saved level, with no review card. */
+  unasked: z.literal(true).optional(),
   /** `turn`: the request ID of the person's turn that claimed it while `carry` (`CarryStep`). */
   delivery: z.strictObject({ state: deliveryState, at, reason: deliveryReason.optional(), turn: rid.optional() }).optional(),
   /**
@@ -346,6 +348,10 @@ function mergedNews(older: PrNews, newer: PrNews): PrNews {
 }
 function isAgentDispatch(item: HandoffRecord): boolean {
   return item.agentId !== undefined && !item.contentRemoved && (item.status === 'started' || item.status === 'returned')
+}
+/** How it started says something of the source's Agent, so only a reader of the source is told. */
+function startedUnasked(item: Pick<HandoffRecord, 'agentId' | 'unasked' | 'contentRemoved'>): boolean {
+  return item.unasked === true && item.agentId !== undefined && !item.contentRemoved
 }
 /** An Agent handoff that expects a result: the Host returns it itself. */
 function returnsItself(item: Pick<HandoffRecord, 'agentId' | 'returnScope'>): boolean {
@@ -627,6 +633,7 @@ export class Handoffs {
         returnScope: item.returnScope,
         ...(isAgentDispatch(item) && visible.has(item.sourceSessionId) ? { agentDispatched: true as const } : {}),
         ...(returnsItself(item) ? { autoReturn: true as const } : {}),
+        ...(startedUnasked(item) && visible.has(item.sourceSessionId) ? { unasked: true as const } : {}),
         ...(item.deliveryDraft
         && !item.contentRemoved
         && (item.status === 'started' || item.status === 'returned')
@@ -682,10 +689,19 @@ export class Handoffs {
     caller: DeviceCaller,
     body: unknown,
     res?: ServerResponse,
-    options?: { withoutDeviceGrant?: boolean; agentId?: string; batchId?: string; execution?: DispatchExecution; authorize?: () => void },
+    options?: {
+      withoutDeviceGrant?: boolean
+      agentId?: string
+      batchId?: string
+      /** The Agent's dispatch started with no review card. Kept only with `agentId`. */
+      unasked?: boolean
+      execution?: DispatchExecution
+      authorize?: () => void
+    },
   ): Promise<{ value: Handoff; created: boolean }> {
     const input = createSchema.parse(body)
     const execution = options?.execution && executionSchema.parse(options.execution)
+    const unasked = options?.unasked === true && !!options.agentId
     const authorize = () => {
       this.options.recheck(caller, 'run')
       options?.authorize?.()
@@ -759,6 +775,7 @@ export class Handoffs {
             decisions: input.decisions.length,
             returnScope: input.returnScope,
             promptHash: sha256Hex(prompt),
+            ...(unasked ? { unasked: true as const } : {}),
           },
         })
         draft.handoffs.push({
@@ -784,6 +801,7 @@ export class Handoffs {
           returnScope: input.returnScope,
           ...(options?.agentId ? { agentId: options.agentId } : {}),
           ...(options?.batchId && options.agentId ? { batchId: options.batchId } : {}),
+          ...(unasked ? { unasked: true as const } : {}),
           locale: language,
           status: 'starting',
           pending: {
@@ -1659,6 +1677,7 @@ export class Handoffs {
         : {}),
       returnScope: item.returnScope,
       ...(returnsItself(item) ? { autoReturn: true as const } : {}),
+      ...(source && startedUnasked(item) ? { unasked: true as const } : {}),
       locale: item.locale,
       status: item.status,
       ...(item.contentRemoved ? { contentRemoved: true as const } : {}),

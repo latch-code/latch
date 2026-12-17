@@ -5,9 +5,9 @@
 | `src/{server,task-delta,task-content}.ts`、`routes/` | HTTP/SSE、认证、投影、限速 |
 | `src/native*.ts`、`relay/` | 连接、发现、地址目录与撤销通知（RELAY.md） |
 | `src/{auth,presence*,agent-probes,audit,policy,egress,model-*,risk,paths}.ts`、`model-gateway/` | 登记、确认、审计、策略、网关、风险、路径 |
-| `src/{host-state,crypto,identity,hub,session-meta,history-import,prompt-queues,questions,config,providers,agent-*}.ts` | 状态/锁/加密/回执 |
+| `src/{host-state,crypto,identity,hub,session-meta,session-reviews,history-import,prompt-queues,questions,config,providers,agent-*}.ts` | 状态/锁/回执/审查 |
 | `src/plugins/` | `providers/`、`tools/`、`standard`、`workspace/marketplace` |
-| `scripts/` | 启停、CLI、桌面启动与构建 |
+| `scripts/` | 启停、CLI、桌面与构建 |
 
 不变量：
 - [账号目录](../../docs/HARNESSES.md#同一个-harness-的多个账号)仅 Host 可见，本机确认，解绑仍私有。
@@ -32,7 +32,7 @@
 - `work` 隐藏差异，重放先判限，核权再合并。扩展报告限普通来源 `admin`。投影保参数/回执/终态。
 - `src/paths.ts`、`host-state.ts`、`env.ts` 只用可擦除语法（`tsconfig.strip.json`，Vite、Vitest 直读）。
 - [附件](../../docs/ARCHITECTURE.md#附件)逐块核权，下载绑设备，排队绑上传者，本机看图。已入队按修订派发，核权免旧窗。
-- 树/搜索限 files/all，Mac 限 `latch-files` 描述符。快照跳过构建缓存。索引无权，逐页核权。外部引用满查原文。预览绑 Harness/根身份/版本，晚回复核设备/正文窗口。
+- 树/搜索限 files/all，Mac 限 `latch-files`。快照跳过构建缓存。索引无权，逐页核权。外部引用满查原文。预览绑 Harness/根身份/版本，晚回复核设备/正文窗口。
 - 创作绑 Host 目录。查源、暂存限本机 `admin`、`all`，Git 暂存绑提交。市场随插件启停。
 - [外观](../../docs/CUSTOMIZATION.md#host)写入需基版与回执，替换前复核权限。
 - 插件连接仅随原生入口启用。

@@ -38,6 +38,8 @@ export const SESSION_ACTIONS = {
     decisions: count,
     returnScope: z.enum(['none', 'summary', 'summary-and-evidence']),
     promptHash: hex64,
+    /** An Agent's dispatch that started under its saved level, with no review card. */
+    unasked: z.literal(true).optional(),
   }),
   /** By a person, or (`by: 'host'`) by the Host when the target of an Agent's `start_code_session` settled. */
   'handoff.returned': z.strictObject({
@@ -327,5 +329,29 @@ export const SESSION_ACTIONS = {
     kind: z.enum(['read', 'edit', 'delete', 'move', 'search', 'execute', 'think', 'fetch', 'other']),
     outcome: z.enum(['approved', 'denied', 'timed-out', 'aborted', 'unknown', 'ran-unasked', 'referred']),
     source: z.enum(['agent-report', 'no-ask-seen', 'latch-model', 'mode']),
+  }),
+  /** Cross-agent session review started, applied back to the source session, or stopped. */
+  'session.review.started': z.strictObject({
+    reviewId: prefixed('rev'),
+    sourceSessionId: opaqueId,
+    scope: z.enum(['session', 'turn']),
+    reviewerKind: z.enum(['harness', 'agent']),
+    harnessId: opaqueId,
+    customAgentId: opaqueId.optional(),
+    sameHarness: z.boolean(),
+    hasFocus: z.boolean(),
+    promptHash: hex64,
+  }),
+  'session.review.applied': z.strictObject({
+    reviewId: prefixed('rev'),
+    sourceSessionId: opaqueId,
+    findings: count,
+    skipped: count,
+    queued: z.boolean(),
+    promptHash: hex64,
+  }),
+  'session.review.stopped': z.strictObject({
+    reviewId: prefixed('rev'),
+    sourceSessionId: opaqueId,
   }),
 } as const

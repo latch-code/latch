@@ -172,6 +172,11 @@ export class Questions {
       }))
   }
 
+  /** Where one question stands, also after it left `view`; undefined once its session was forgotten. */
+  stateOf(questionId: string): Record['state'] | undefined {
+    return this.items.get(questionId)?.state
+  }
+
   async ask(args: unknown, context: { sessionId: string; callId: string; signal: AbortSignal }): Promise<{ text: string }> {
     return this.publish(args, context)
   }

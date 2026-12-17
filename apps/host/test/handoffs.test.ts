@@ -785,6 +785,38 @@ describe("the Host's own return of an Agent's code task", () => {
     await service.sessionDeleted(second.value.targetSessionId!)
     expect(markers()).toEqual([undefined, undefined])
   })
+
+  it('says a start with no review card only of an Agent, to a reader of the source, and in the audit', async () => {
+    const state = await fake()
+    const service = await state.open()
+    const owner = callerOf('dev_owner')
+    const asked = await service.create(owner, agentBody(), res, { agentId: 'agt_1' })
+    const unasked = await service.create(owner, agentBody({ requestId: 'handoff-request-0074' }), res, { agentId: 'agt_1', unasked: true })
+    // A person's own handoff has no level it could have started under.
+    const person = await service.create(owner, agentBody({ requestId: 'handoff-request-0075' }), res, { unasked: true })
+    expect(unasked.value.unasked).toBe(true)
+    expect(asked.value).not.toHaveProperty('unasked')
+    expect(person.value).not.toHaveProperty('unasked')
+    const summary = (visible: string, id: string) => service.summaries(new Set([visible]))?.find(item => item.id === id)
+    expect(summary('source', unasked.value.id)).toMatchObject({ unasked: true })
+    expect(summary('source', asked.value.id)).not.toHaveProperty('unasked')
+    expect(summary('source', person.value.id)).not.toHaveProperty('unasked')
+    const target = summary(unasked.value.targetSessionId!, unasked.value.id)
+    expect(target).toMatchObject({ id: unasked.value.id })
+    expect(target).not.toHaveProperty('unasked')
+    const audited = state.events.filter(event => event.action === 'handoff.created').map(event => event.detail)
+    expect(audited).toMatchObject([
+      { handoffId: asked.value.id },
+      { handoffId: unasked.value.id, unasked: true },
+      { handoffId: person.value.id },
+    ])
+    expect(audited[0]).not.toHaveProperty('unasked')
+    expect(audited[2]).not.toHaveProperty('unasked')
+    const reopened = await state.open()
+    expect((await reopened.get(owner, unasked.value.id)).unasked).toBe(true)
+    await reopened.sessionDeleted(unasked.value.targetSessionId!)
+    expect(reopened.summaries(new Set(['source']))?.find(item => item.id === unasked.value.id)).not.toHaveProperty('unasked')
+  })
 })
 
 describe("an Agent's code result on its way back to the Agent", () => {

@@ -588,4 +588,177 @@ describe('notification center model', () => {
     expect(afterRead.entries.map(e => e.eventId)).toEqual(['apr:ap-1', 'err:t-fail:r-fail'])
     expect(afterRead.entries[1]?.unread).toBe(false)
   })
+
+  it('hides prior completions when a session resumes running, collapses multi-turn completions to one row, ignores unstarted adopted sessions, and retracts browser completion banners', async () => {
+    const summary = buildNotificationCenter(
+      {
+        tasks: [
+          makeTask({ id: 't-running', title: 'Latch Cross-Agent Review', status: 'running', updatedAt: '2026-12-01T12:10:00.000Z' }),
+          makeTask({
+            id: 't-multi',
+            title: 'Clicking Causes Page Jump',
+            status: 'idle',
+            runId: 'r3',
+            runOutcome: 'completed',
+            updatedAt: '2026-12-01T12:09:00.000Z',
+          }),
+          makeTask({
+            id: 't-lead',
+            title: 'Team Lead',
+            status: 'idle',
+            runId: 'r-lead-1',
+            runOutcome: 'completed',
+            updatedAt: '2026-12-01T12:08:00.000Z',
+          }),
+          makeTask({
+            id: 't-adopted',
+            title: 'Adopted external session',
+            status: 'idle',
+            runId: undefined,
+            runOutcome: undefined,
+            imported: { from: 'antigravity', mode: 'native' },
+            updatedAt: '2026-12-01T12:07:00.000Z',
+          }),
+        ],
+        approvals: [],
+        teams: [
+          {
+            id: 'tem_1',
+            leadSessionId: 't-lead',
+            state: 'running',
+            members: [],
+            createdAt: '2026-12-01T12:00:00.000Z',
+            updatedAt: '2026-12-01T12:08:00.000Z',
+          },
+        ],
+        notifications: {
+          sequence: 5,
+          activeIds: ['rdy:t-multi:r3'],
+          items: [
+            {
+              seq: 1,
+              eventId: 'rdy:t-running:r1',
+              category: 'ready',
+              kind: 'completed',
+              at: '2026-12-01T12:00:00.000Z',
+              active: false,
+              sessionId: 't-running',
+              sessionTitle: 'Latch Cross-Agent Review',
+            },
+            {
+              seq: 2,
+              eventId: 'err:t-multi:r1',
+              category: 'problem',
+              kind: 'failed',
+              at: '2026-12-01T12:01:00.000Z',
+              active: false,
+              sessionId: 't-multi',
+              sessionTitle: 'Clicking Causes Page Jump',
+            },
+            {
+              seq: 3,
+              eventId: 'rdy:t-multi:r2',
+              category: 'ready',
+              kind: 'completed',
+              at: '2026-12-01T12:05:00.000Z',
+              active: false,
+              sessionId: 't-multi',
+              sessionTitle: 'Clicking Causes Page Jump',
+            },
+            {
+              seq: 4,
+              eventId: 'rdy:t-multi:r3',
+              category: 'ready',
+              kind: 'completed',
+              at: '2026-12-01T12:09:00.000Z',
+              active: true,
+              sessionId: 't-multi',
+              sessionTitle: 'Clicking Causes Page Jump',
+            },
+            {
+              seq: 5,
+              eventId: 'rdy:t-lead:r-lead-1',
+              category: 'ready',
+              kind: 'completed',
+              at: '2026-12-01T12:08:00.000Z',
+              active: false,
+              sessionId: 't-lead',
+              sessionTitle: 'Team Lead',
+            },
+          ],
+        },
+      },
+      {
+        ledger: emptyNotificationLedger(),
+        isSessionUnread: () => true,
+      },
+    )
+
+    // Only t-multi's latest active settlement (`rdy:t-multi:r3`) appears!
+    expect(summary.entries.map(entry => entry.eventId)).toEqual(['rdy:t-multi:r3'])
+    expect(summary.readyUnreadCount).toBe(1)
+    expect(summary.problemCount).toBe(0)
+    expect(summary.badgeCount).toBe(1)
+
+    // Browser OS notifications retract open completion banners when the session starts running again.
+    const harness = createHarness('granted')
+    const controller = createBrowserNotifications('notif-gov-key', harness.env)
+    await controller.set({ completion: true, failure: true, approval: true, title: true, sound: true })
+    controller.observe(
+      {
+        tasks: [{ id: 't-multi', status: 'running' }],
+        notifications: { sequence: 3, activeIds: [], items: [] },
+      },
+      { appFocused: false, visibleSessionId: null },
+    )
+    controller.observe(
+      {
+        tasks: [{ id: 't-multi', status: 'idle' }],
+        notifications: {
+          sequence: 4,
+          activeIds: ['rdy:t-multi:r3'],
+          items: [
+            {
+              seq: 4,
+              eventId: 'rdy:t-multi:r3',
+              category: 'ready',
+              kind: 'completed',
+              at: '2026-12-01T12:09:00.000Z',
+              active: true,
+              sessionId: 't-multi',
+              sessionTitle: 'Clicking Causes Page Jump',
+            },
+          ],
+        },
+      },
+      { appFocused: false, visibleSessionId: null },
+    )
+    expect(harness.shown).toHaveLength(1)
+    expect(harness.shown[0]?.closed).toBe(false)
+
+    // Next turn begins -> browser completion notification closes immediately.
+    controller.observe(
+      {
+        tasks: [{ id: 't-multi', status: 'running' }],
+        notifications: {
+          sequence: 4,
+          activeIds: [],
+          items: [
+            {
+              seq: 4,
+              eventId: 'rdy:t-multi:r3',
+              category: 'ready',
+              kind: 'completed',
+              at: '2026-12-01T12:09:00.000Z',
+              active: false,
+              sessionId: 't-multi',
+              sessionTitle: 'Clicking Causes Page Jump',
+            },
+          ],
+        },
+      },
+      { appFocused: false, visibleSessionId: null },
+    )
+    expect(harness.shown[0]?.closed).toBe(true)
+  })
 })

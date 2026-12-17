@@ -534,11 +534,92 @@ button.agent-memory-topic:hover {
   gap: var(--sp-10);
   padding-block: var(--sp-12);
 }
+/* 放手程度: the three levels, then what the chosen one means action by action. The caption names the radiogroup. */
+.agent-dispatch-level {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--sp-8);
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+/* While a save is out, the levels stay readable but take no pointer. */
+.agent-dispatch-level:disabled .ui-choice {
+  pointer-events: none;
+}
+.agent-dispatch-actions {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+}
+.agent-dispatch-actions :is(th, td) {
+  padding: var(--sp-6) 0;
+  border-bottom: 1px solid var(--line);
+  font-weight: 400;
+  text-align: start;
+  vertical-align: top;
+}
+.agent-dispatch-actions tr:last-child > * {
+  border-bottom: 0;
+}
+.agent-dispatch-actions th {
+  padding-inline-end: var(--sp-12);
+  color: var(--ink-2);
+}
+.agent-dispatch-actions td {
+  color: var(--muted);
+  text-align: end;
+  white-space: nowrap;
+}
+/* The only outcome nobody is asked about reads in ink; no colour, the words say it. */
+.agent-dispatch-actions td[data-outcome='free'] {
+  color: var(--ink);
+  font-weight: 500;
+}
+/* Three picks in the four-column grid: the first takes the spare column, or a row of its own when two fit a row. */
+@container (min-width: 500.01px) {
+  .agent-dispatch-picks > .ui-field:first-child {
+    grid-column: span 2;
+  }
+}
+@container (max-width: 500px) {
+  .agent-dispatch-picks > .ui-field:first-child {
+    grid-column: 1 / -1;
+  }
+}
 .agent-switch-card > .agent-github {
   padding-bottom: var(--sp-8);
 }
 .agent-switch-card > .agent-github:not(:has(.agent-github-repos, .agent-github-command)) {
   padding-bottom: 0;
+}
+/* 「什么时候叫醒它」: a lead, the reason it is unavailable (if any), the switches, and one state line. */
+.agent-wakes {
+  display: grid;
+  gap: var(--sp-8);
+  min-width: 0;
+}
+.agent-wakes-lead,
+.agent-wakes-reason,
+.agent-wakes-state {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-4) var(--sp-8);
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+}
+.agent-wakes-issue {
+  display: grid;
+  min-width: 0;
+}
+.agent-wakes-issue > .ui-field {
+  max-width: 360px;
+  padding-bottom: var(--sp-12);
 }
 .agent-form-section {
   display: grid;
@@ -1352,6 +1433,113 @@ button.agent-library-file:focus-visible {
   max-width: 100%;
 }
 
+/* The first day only: where its news lands and the steps that get it going, in caption size so the input stays in view. */
+.agent-opening-reach,
+.agent-opening-steps {
+  display: grid;
+  gap: var(--sp-4);
+  min-width: 0;
+  max-width: 640px;
+}
+.agent-opening-reach > .ui-fold-header {
+  justify-self: start;
+  width: auto;
+  padding: var(--sp-2) 0;
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+}
+.agent-opening-reach-rows {
+  display: grid;
+  gap: var(--sp-4);
+  margin: 0;
+  padding-block-end: var(--sp-4);
+}
+.agent-opening-reach-row {
+  display: grid;
+  grid-template-columns: minmax(0, 9em) minmax(0, 1fr);
+  align-items: baseline;
+  gap: var(--sp-12);
+  min-width: 0;
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption-para);
+}
+.agent-opening-reach-row > dt {
+  color: var(--muted);
+}
+.agent-opening-reach-row > dd {
+  min-width: 0;
+  margin: 0;
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+.agent-opening-steps-head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-8);
+  min-width: 0;
+}
+.agent-opening-steps-head > h3 {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+  font-weight: 500;
+}
+.agent-opening-steps-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-4) var(--sp-8);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.agent-opening-steps-list > li {
+  min-width: 0;
+  max-width: 100%;
+}
+.agent-opening-step.ui-button {
+  justify-content: flex-start;
+  max-width: 100%;
+  color: var(--ink-2);
+  font-weight: 400;
+}
+.agent-opening-step-mark {
+  display: inline-grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 16px;
+  height: 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-full);
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+  font-variant-numeric: tabular-nums;
+}
+.agent-opening-step[data-done] .agent-opening-step-mark {
+  border-color: transparent;
+  color: var(--accent);
+}
+.agent-opening-step-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.agent-opening-step-state {
+  flex-shrink: 0;
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+}
+@media (max-width: 767.98px) {
+  .agent-opening-reach-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+}
+
 /* 动态 and 资料库 in the profile. */
 .agent-activity-bucket {
   display: grid;
@@ -1821,6 +2009,27 @@ button.helper-card:focus-visible {
   font-size: var(--fs-ui);
   line-height: var(--lh-ui);
 }
+/* The dispatch mark's popover: what the level does in a few lines, then the way to its setting. */
+.agent-dispatch-note-detail {
+  display: grid;
+  gap: var(--sp-8);
+  justify-items: start;
+}
+.agent-dispatch-note-detail > p {
+  margin: 0;
+}
+/*
+ * A phone's frame has no room for the neutral words: the glyph stays, the words are its title and its popover. The
+ * amber mark keeps its words on every width.
+ */
+@media (max-width: 767px) {
+  .agent-dispatch-note.is-neutral > .agent-dispatch-note-words {
+    display: none;
+  }
+  .agent-dispatch-note.is-neutral.ui-button {
+    padding-inline: var(--sp-4);
+  }
+}
 @media (max-width: 767px) {
   .helper-create-question {
     font-size: var(--fs-hero);
@@ -2202,6 +2411,34 @@ button.helper-card:focus-visible {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* What woke the open topic: quiet words and the thing, never amber. The thing gives way first; a phone shows it alone. */
+.agent-wake-chip {
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: var(--sp-4);
+  min-width: 0;
+  max-width: 280px;
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+}
+.agent-wake-words {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.agent-wake-thing {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.agent-frame[data-phone] .agent-wake-chip {
+  max-width: 132px;
+}
+.agent-frame[data-phone] .agent-wake-words {
+  display: none;
+}
 /*
  * A tablet's header is narrow: when the state (不可用 with 去修复, or a long word), the schedule chip and the topic do not
  * fit beside the face and name, they take a second row whole instead of being squeezed or running under the session's
@@ -2516,7 +2753,8 @@ button.helper-card:focus-visible {
   color: var(--muted);
 }
 .agent-live-wait,
-.agent-live-detail [data-state='waiting'] {
+.agent-live-detail [data-state='waiting'],
+.agent-live-detail [data-unasked='open'] {
   color: var(--amber);
 }
 .agent-live-detail [data-state='failed'] {
@@ -2926,10 +3164,19 @@ button.helper-card:focus-visible {
   grid-template-columns: 204px minmax(0, 1fr);
   min-width: 0;
 }
+.helper-tpl-filter {
+  grid-column: 1 / -1;
+  padding: var(--sp-8);
+  border-bottom: 1px solid var(--line);
+}
+/* Nine templates: the list scrolls by itself, so the preview and its one action stay in view beside it. */
 .helper-tpl-nav {
   display: grid;
   align-content: start;
   gap: var(--sp-2);
+  max-height: 408px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   margin: 0;
   padding: var(--sp-8);
   border-inline-end: 1px solid var(--line);
@@ -2992,9 +3239,6 @@ button.helper-card:focus-visible {
   font-size: var(--fs-caption);
   line-height: var(--lh-caption);
 }
-.helper-tpl-mobile-tags {
-  display: none;
-}
 .helper-tpl-item-check {
   display: inline-flex;
   align-self: center;
@@ -3033,6 +3277,35 @@ button.helper-card:focus-visible {
   font-size: var(--fs-caption);
   line-height: var(--lh-caption-para);
   overflow-wrap: anywhere;
+}
+.helper-tpl-rows {
+  display: grid;
+  gap: var(--sp-8);
+  min-width: 0;
+  margin: 0;
+}
+.helper-tpl-row {
+  display: grid;
+  grid-template-columns: minmax(0, 9em) minmax(0, 1fr);
+  align-items: baseline;
+  gap: var(--sp-8);
+  min-width: 0;
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption-para);
+}
+.helper-tpl-row > dt {
+  color: var(--muted);
+}
+.helper-tpl-row > dd {
+  display: grid;
+  gap: var(--sp-2);
+  min-width: 0;
+  margin: 0;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.helper-tpl-row-note {
+  color: var(--muted);
 }
 .helper-tpl-preview-block {
   display: grid;
@@ -3091,30 +3364,99 @@ button.helper-card:focus-visible {
   .helper-tpl-gallery {
     grid-template-columns: minmax(0, 1fr);
   }
+  .helper-tpl-filter {
+    padding: 0 0 var(--sp-8);
+  }
+  /* The sheet scrolls as one: the list stacks and the preview follows it. */
   .helper-tpl-nav {
     gap: var(--sp-4);
+    max-height: none;
+    overflow-y: visible;
     border-inline-end: 0;
-    padding: 0;
+    padding: var(--sp-8) 0;
   }
   .helper-tpl-detail {
-    display: none;
+    padding: var(--sp-12) 0 0;
+    border-top: 1px solid var(--line);
   }
   .helper-tpl-item {
     min-height: max(44px, var(--touch));
     padding: var(--sp-10) var(--sp-12);
   }
-  .helper-tpl-item[data-preview]:not([aria-pressed='true']) {
-    background: transparent;
-  }
-  .helper-tpl-item-sub {
-    white-space: normal;
-  }
-  .helper-tpl-mobile-tags {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--sp-4);
-    margin-top: var(--sp-4);
-  }
+}
+
+/* A product word with its meaning as a tooltip: looked at, never pressed. */
+.agent-term {
+  border-radius: var(--r-4);
+  text-decoration: underline dotted;
+  text-decoration-color: var(--muted);
+  text-underline-offset: 3px;
+  cursor: help;
+}
+.agent-term:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* The words a newcomer from chat bots brings, each next to the one used here. */
+.bot-words {
+  display: grid;
+  gap: var(--sp-8);
+  width: 100%;
+  min-width: 0;
+  max-width: 640px;
+  padding: var(--sp-10) var(--sp-12);
+  border: 1px solid var(--line);
+  border-radius: var(--r-12);
+  background: var(--raised);
+}
+.bot-words-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-8);
+  min-width: 0;
+}
+.bot-words-head > h3 {
+  min-width: 0;
+  margin: 0;
+  color: var(--ink);
+  font-size: var(--fs-ui);
+  line-height: var(--lh-ui);
+  font-weight: 500;
+}
+.bot-words-head > .ui-fold-header {
+  flex: 1;
+  width: auto;
+  padding: 0;
+}
+.bot-words-head > .ui-button {
+  flex-shrink: 0;
+}
+.bot-words-rows {
+  display: grid;
+  gap: var(--sp-4);
+  min-width: 0;
+  margin: 0;
+}
+.bot-words-row {
+  display: grid;
+  grid-template-columns: minmax(0, 10em) minmax(0, 1fr);
+  align-items: baseline;
+  gap: var(--sp-12);
+  min-width: 0;
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption-para);
+}
+.bot-words-row > dt {
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.bot-words-row > dd {
+  min-width: 0;
+  margin: 0;
+  color: var(--ink);
+  overflow-wrap: anywhere;
 }
 
 .agents-no-agents {
@@ -3713,6 +4055,139 @@ button.helper-card:focus-visible {
 .source-reply-policy p {
   color: var(--muted);
   font-size: var(--fs-ui);
+}
+.source-reply-decider-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-8);
+}
+/* 「在飞书里选了…」: one quiet line of its own, above the delivery state. */
+.source-chat-decided {
+  flex: 1 0 100%;
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  overflow-wrap: anywhere;
+}
+/* 「谁能找它」 in an Agent's settings: two choices, and under the second the people on the list. */
+.agent-reach {
+  display: grid;
+  gap: var(--sp-8);
+  min-width: 0;
+}
+.agent-reach-lead,
+.agent-reach-note {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+}
+.agent-reach-people {
+  display: grid;
+  gap: var(--sp-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.agent-reach-person {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-8);
+  min-width: 0;
+  padding: var(--sp-4) var(--sp-4) var(--sp-4) var(--sp-12);
+  border: 1px solid var(--line);
+  border-radius: var(--r-12);
+}
+.agent-reach-person-text {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--sp-2) var(--sp-8);
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: var(--fs-ui);
+}
+.agent-reach-person-from {
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+}
+/* 「周敏 想找它」 on an Agent's home: a held outside request. The three decisions wrap under the text when narrow. */
+.agent-wb-reach {
+  display: grid;
+  gap: var(--sp-8);
+  margin-top: var(--sp-8);
+}
+.agent-wb-reach-dropped {
+  margin: 0;
+  padding: 0 var(--sp-4);
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+}
+.reach-request {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-8) var(--sp-12);
+  min-width: 0;
+  padding: var(--sp-12) var(--sp-16);
+  border: 1px solid var(--line);
+  border-radius: var(--r-12);
+  background: var(--raised);
+}
+.reach-request-text {
+  display: grid;
+  flex: 1 1 18em;
+  gap: var(--sp-4);
+  min-width: 0;
+}
+.reach-request-title {
+  overflow-wrap: anywhere;
+  font-size: var(--fs-ui);
+  font-weight: 500;
+}
+.reach-request-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-4) var(--sp-8);
+  min-width: 0;
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+}
+.reach-request-line,
+.reach-request-refused {
+  margin: 0;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+}
+.reach-request-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-8);
+}
+.reach-request > .ui-notice {
+  flex: 1 1 100%;
+}
+/* 「飞书 · 对话名」 beside a needs-you row: where its topic came from. */
+.source-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-4);
+  min-width: 0;
+  max-width: 100%;
+  padding: 0 var(--sp-6);
+  border: 1px solid var(--line);
+  border-radius: var(--r-full);
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+  overflow-wrap: anywhere;
 }
 
 .agent-personal-skills,

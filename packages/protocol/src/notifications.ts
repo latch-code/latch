@@ -223,8 +223,10 @@ export function advanceNotificationFeed(
   for (const item of view.items) {
     if (!item || typeof item !== 'object' || !Number.isSafeInteger(item.seq) || item.seq <= previousWatermark) continue
     if (typeof item.eventId !== 'string' || !NOTIFICATION_KINDS.includes(item.kind)) continue
-    // A stateful decision that was already answered before this client read the snapshot should not flash and vanish.
-    if (!item.active && isStatefulNotificationKind(item.kind)) continue
+    // Stateful items and modern active-tracked ready items (`rdy:`, `prf:`, `rwd:`) that were already resolved or
+    // superseded (e.g. session resumed running) before this client read the snapshot must not flash a stale popup.
+    // Older Hosts emitted legacy `cmp:` ready items with `active: false`.
+    if (!item.active && (isStatefulNotificationKind(item.kind) || /^(?:rdy|prf|rwd):/u.test(item.eventId))) continue
     fresh.push(item)
   }
   return { watermark: Math.max(previousWatermark, view.sequence), fresh, activeIds }

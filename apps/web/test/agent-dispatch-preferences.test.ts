@@ -39,6 +39,18 @@ it('customizes future dispatches and lets the owner recover from a missing Harne
     [...container.querySelectorAll('label')]
       .find(item => item.querySelector('.ui-field-label')?.textContent === label)
       ?.querySelector('select')
+  const level = () => container.querySelector('[role="radiogroup"] [role="radio"][aria-checked="true"] .ui-choice-title')?.textContent
+  const pickLevel = (title: string) => {
+    const radio = [...container.querySelectorAll<HTMLElement>('[role="radio"]')].find(
+      item => item.querySelector('.ui-choice-title')?.textContent === title,
+    )!
+    act(() => radio.click())
+    render()
+  }
+  const outcome = (action: string) =>
+    [...container.querySelectorAll('.agent-dispatch-actions tr')]
+      .find(row => row.querySelector('th')?.textContent === action)
+      ?.querySelector('td')?.textContent
   const change = (label: string, option: string) => {
     const select = find(label)!
     expect(select.disabled).toBe(false)
@@ -50,11 +62,17 @@ it('customizes future dispatches and lets the owner recover from a missing Harne
   }
   try {
     render()
-    expect(find('派发确认')?.value).toBe('smart')
+    expect(container.querySelector('[role="radiogroup"]')?.getAttribute('aria-label')).toBe('放手程度')
+    expect(level()).toBe('熟活直接做')
+    expect(outcome('派出新的活（默认配置）')).toBe('先问你')
+    expect(outcome('合并 PR')).toBe('永远要你来')
     expect(find('执行配置')?.value).toBe('code')
     expect(find('自动交回')?.value).toBe('summary-and-evidence')
     expect(find('Harness')).toBeUndefined()
-    change('派发确认', 'defaults')
+    pickLevel('放手做')
+    expect(level()).toBe('放手做')
+    expect(outcome('派出新的活（默认配置）')).toBe('直接做')
+    expect(outcome('合并 PR')).toBe('永远要你来')
     change('执行配置', 'custom')
     change('模型', 'model')
     change('思考强度', 'high')
