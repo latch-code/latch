@@ -353,6 +353,7 @@ Agent 详情页的「测试启动」：`POST /link/api/agents/:id/probe { reques
 
 - **每会话一个进程。** 首次需要时启动，工作目录是会话的主文件夹，在独立进程组中运行。默认以同一定义 8 个进程作为预热和回收目标。达到目标时优先回收最久未用、可恢复的空闲进程。还有未结算子 Agent 的进程不参与这种回收。其余进程都在忙或无法恢复时，照常为新会话启动进程，超出目标的进程在可恢复且空闲后回收。仅显式设置 `AcpAgentOptions.maxProcesses` 时，达到上限且无可回收进程才拒绝新会话（503 `agent-busy`）。
 - **空闲。** 空闲 10 分钟且 Agent 支持恢复会话时优雅停止，下次需要时再启动。我的 Agent 的会话放宽到 30 分钟（`agentIdleMs`，不短于 `idleMs`）；后台定时运行（`acp.unattended`，无论能否提议都记下）仍是 10 分钟。OpenCode 直连仍报告有后台执行时，空闲检查延后，不中断子会话。
+- **在内置终端续开（`Bridge.prepareTerminalResume`）。** 非隔离默认配置且支持官方 CLI 续开命令（`claude --resume`、`codex resume`、`opencode -s`）的原生会话，在空闲、无待处理审批、无未结算子 Agent 且未走 Latch 模型网关时，可从会话的 Harness 菜单选择「在终端中续开」：驱动先优雅结束当前空闲进程，再把续开命令填进内置终端提示符，由人运行，结束后回到对话发消息会重新恢复同一原生会话。
 - **预热（`Bridge.warm`）。** 打开某个 Agent 的唯一聊天时，Host 可以让驱动先启动这个会话的进程并恢复会话，与下一轮的绑定相同，但不发提示、不调模型。只在同一定义的进程数低于预热目标（默认 8，显式配置时用 `maxProcesses`）时做。达到目标就放弃，从不为它停掉别的会话的进程；会话在运行、等你处理或另有操作时不做；先做一轮会做的检查（`assertUsable`、`assertWorkspace`、`assertLaunch`），不通过就不启动。失败只是没有预热，下一轮照常启动并说明原因；预热的进程在第一轮用到它之前崩溃不计入连续崩溃暂停。只有 `run` 加数据范围 `all` 的设备能触发，先审计 `agent.warm.requested`，写不进就不预热；Host 只用自己记录的聊天槽，不接受客户端给的会话 ID。
 - **崩溃。** 会话转为 `failed`，`runEnd` 为 `process-exited` 并列出结果未知的调用，`runOutcome` 仍是 `interrupted`（见 [STREAMING.md](./STREAMING.md#运行的真实状态)）。重启从 250 ms 起按最近崩溃次数加倍（最多 5 秒）；同一定义一分钟内崩溃 3 次，暂停自动重启一分钟（503 `agent-paused`）。
 - **stderr。** 持续读入 64 KiB 环形缓冲，只在启动失败或崩溃时以脱敏的短摘要写进 Host 日志，不进会话记录。

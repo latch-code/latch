@@ -358,6 +358,11 @@ export interface HarnessInfo {
    */
   history?: { list?: true; rebuild?: true; deleteOriginal?: true }
   /**
+   * 在终端中续开: this Mac's desktop can detach an idle native session from Latch and paste the Harness's own CLI resume
+   * command into the session's built-in terminal for the person to run.
+   */
+  terminalResume?: true
+  /**
    * A preset whose commands are on this computer and that has no saved definition yet: it can be chosen like any other,
    * and the first session saves the definition. Only a device that may save one receives these.
    */

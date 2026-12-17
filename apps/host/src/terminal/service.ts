@@ -32,7 +32,7 @@ import {
   type TerminalProcess,
   type TerminalSignal,
 } from './helper.ts'
-import { LocalServiceDetector } from './localhost.ts'
+import { LocalServiceDetector, probeLoopbackService } from './localhost.ts'
 import { PasteMode } from './paste-mode.ts'
 import { Scrollback } from './scrollback.ts'
 import { ATTACH_LINE_LIMIT, attachmentText, fromFirstWholeLine } from './text.ts'
@@ -60,6 +60,8 @@ const STREAM_CHUNK_BYTES = 64 * 1024
 const OUTPUT_WINDOW_MS = 250
 const OUTPUT_WINDOW_BYTES = 2 * 1024 * 1024
 const START_DEADLINE_MS = 10_000
+const SERVICE_CHECK_MS = 3_000
+const SERVICE_INITIAL_CHECK_MS = 250
 const SIGNALS: ReadonlySet<TerminalSignal> = new Set(['SIGHUP', 'SIGINT', 'SIGTERM', 'SIGKILL'])
 
 /** Who asks. The service applies the input rule itself rather than trusting each route to. */
@@ -130,6 +132,8 @@ export interface TerminalServiceOptions {
   /** Test seams; the Host never sets them. */
   launch?: LaunchTerminal
   shell?: ShellCommand
+  probeService?: (service: LocalService) => Promise<boolean>
+  serviceCheckMs?: number
 }
 
 interface StreamState {
@@ -169,6 +173,9 @@ interface Terminal {
   window: { start: number; bytes: number }
   outputPaused: boolean
   resumeTimer?: NodeJS.Timeout
+  serviceTimer?: NodeJS.Timeout
+  serviceChecking?: boolean
+  serviceCheckAgain?: boolean
   run?: TerminalRun
 }
 
@@ -229,6 +236,8 @@ export class TerminalService {
   /** The Host is about to stop for an update (its install window is committed): nothing new reaches a shell. */
   private held = false
   private readonly now: () => number
+  private readonly probeService: ((service: LocalService) => Promise<boolean>) | undefined
+  private readonly serviceCheckMs: number
 
   private constructor(
     /** Why there is no terminal here: not macOS, or the helper is missing. */
@@ -237,6 +246,8 @@ export class TerminalService {
     private readonly options: TerminalServiceOptions,
   ) {
     this.now = options.now ?? Date.now
+    this.probeService = options.probeService ?? (options.launch ? undefined : probeLoopbackService)
+    this.serviceCheckMs = options.serviceCheckMs ?? SERVICE_CHECK_MS
   }
 
   static async open(options: TerminalServiceOptions, binary = join(latchCodeRoot(), 'dist/native/latch-pty')): Promise<TerminalService> {
@@ -659,10 +670,12 @@ export class TerminalService {
         return
       case 'foreground': {
         const foreground = event.busy ? programName(event.name) : undefined
+        const wasBusy = terminal.busy
         if (terminal.busy === event.busy && terminal.foreground === foreground) return
         terminal.busy = event.busy
         terminal.foreground = foreground
         this.changed(terminal)
+        if (wasBusy && !event.busy && terminal.services.length > 0) void this.verifyServices(terminal)
         return
       }
       case 'exit':
@@ -701,6 +714,7 @@ export class TerminalService {
 
   private ended(terminal: Terminal): void {
     this.runEnded(terminal)
+    this.stopServiceChecks(terminal)
     terminal.busy = false
     terminal.foreground = undefined
     terminal.detector.clear()
@@ -713,10 +727,70 @@ export class TerminalService {
     terminal.scrollback.append(data)
     const pasteChanged = terminal.paste.push(data)
     const servicesChanged = terminal.detector.push(data)
-    if (servicesChanged) terminal.services = terminal.detector.services()
+    if (servicesChanged) {
+      terminal.services = terminal.detector.services()
+      this.scheduleServiceCheck(terminal, Math.min(SERVICE_INITIAL_CHECK_MS, this.serviceCheckMs))
+    }
     if (pasteChanged || servicesChanged) this.changed(terminal)
     this.meter(terminal, data.length)
     for (const state of terminal.streams) this.pump(terminal, state)
+  }
+
+  private stopServiceChecks(terminal: Terminal): void {
+    if (terminal.serviceTimer) {
+      clearTimeout(terminal.serviceTimer)
+      terminal.serviceTimer = undefined
+    }
+    terminal.serviceCheckAgain = false
+  }
+
+  private scheduleServiceCheck(terminal: Terminal, delayMs = this.serviceCheckMs): void {
+    if (!this.probeService || terminal.status !== 'running' || terminal.ending || terminal.services.length === 0) {
+      this.stopServiceChecks(terminal)
+      return
+    }
+    if (terminal.serviceTimer) clearTimeout(terminal.serviceTimer)
+    terminal.serviceTimer = setTimeout(
+      () => {
+        terminal.serviceTimer = undefined
+        void this.verifyServices(terminal)
+      },
+      Math.max(1, delayMs),
+    )
+    terminal.serviceTimer.unref?.()
+  }
+
+  private async verifyServices(terminal: Terminal): Promise<void> {
+    const probe = this.probeService
+    if (!probe || terminal.status !== 'running' || terminal.ending || terminal.services.length === 0) {
+      this.stopServiceChecks(terminal)
+      return
+    }
+    if (terminal.serviceChecking) {
+      terminal.serviceCheckAgain = true
+      return
+    }
+    terminal.serviceChecking = true
+    try {
+      const checked = terminal.detector.services()
+      const entries = await Promise.all(checked.map(async service => [service.origin, await probe(service).catch(() => false)] as const))
+      if (terminal.status !== 'running' || terminal.ending) return
+      const alive = new Map(entries)
+      const pruned = terminal.detector.retain(service => alive.get(service.origin) !== false)
+      if (pruned) {
+        terminal.services = terminal.detector.services()
+        this.changed(terminal)
+      }
+    } finally {
+      terminal.serviceChecking = false
+      if (terminal.status === 'running' && !terminal.ending && terminal.services.length > 0) {
+        const nextDelay = terminal.serviceCheckAgain ? Math.min(SERVICE_INITIAL_CHECK_MS, this.serviceCheckMs) : this.serviceCheckMs
+        terminal.serviceCheckAgain = false
+        this.scheduleServiceCheck(terminal, nextDelay)
+      } else {
+        this.stopServiceChecks(terminal)
+      }
+    }
   }
 
   private meter(terminal: Terminal, bytes: number): void {
@@ -767,6 +841,7 @@ export class TerminalService {
       this.terminals.delete(terminal.id)
       this.ending.add(terminal)
       clearTimeout(terminal.resumeTimer)
+      this.stopServiceChecks(terminal)
       terminal.starting?.reject(new AppError(409, 'terminal-closed', '终端已关闭'))
       terminal.starting = undefined
       const streams = [...terminal.streams]

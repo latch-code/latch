@@ -3,6 +3,10 @@ import { FileCode, TextSearch } from 'lucide-react'
 import type { ContextFileOpenTarget, FileContext, SearchHit } from '@latch-code/protocol'
 import { Hint, Icon, Kbd, Modal, SearchField, Tooltip } from '@latch-code/ui'
 import { BranchName, useCutText } from '../components/MiddleEllipsis.tsx'
+import { pickCaps, pickIndex } from '../composer/ModelPanel.tsx'
+import { defineCopy, useLocale } from '../core/i18n.ts'
+import { currentShell } from '../core/shell.ts'
+import { useShortcutBindings } from '../core/shortcutBindings.ts'
 import { overlayDismissed } from '../escapeGrace.ts'
 import { useFileSearch } from '../hooks/useFileSearch.ts'
 import { useSessionSearch } from '../hooks/useSessionSearch.ts'
@@ -17,7 +21,6 @@ import {
   type PaletteRow,
   type PaletteSearchState,
 } from './model.ts'
-import { defineCopy, useLocale } from '../core/i18n.ts'
 
 const COPY = defineCopy(
   {
@@ -91,6 +94,38 @@ function Marked({ text, mark }: { text: string; mark: PaletteRow['mark'] }) {
 
 const NO_ENTRIES: readonly PaletteEntry[] = []
 
+/**
+ * Preserves the initial relative ordering of palette entries captured when the palette opened so background snapshot
+ * updates do not shuffle rows under the pointer or `⌘1–9` keys, while still reflecting live callbacks and status glyphs.
+ */
+export function freezePaletteEntries(entries: readonly PaletteEntry[], frozenIds: readonly string[]): readonly PaletteEntry[] {
+  if (entries.length <= 1 || frozenIds.length === 0) return entries
+  let samePrefix = entries.length === frozenIds.length
+  if (samePrefix) {
+    for (let i = 0; i < entries.length; i++) {
+      if (entries[i]!.id !== frozenIds[i]) {
+        samePrefix = false
+        break
+      }
+    }
+    if (samePrefix) return entries
+  }
+  const byId = new Map(entries.map(entry => [entry.id, entry]))
+  const ordered: PaletteEntry[] = []
+  const placed = new Set<string>()
+  for (const id of frozenIds) {
+    const found = byId.get(id)
+    if (found) {
+      ordered.push(found)
+      placed.add(id)
+    }
+  }
+  for (const entry of entries) {
+    if (!placed.has(entry.id)) ordered.push(entry)
+  }
+  return ordered
+}
+
 /** Search and commands in one place. Esc steps back (what was typed, then a level) before it closes. */
 export function CommandPalette({
   level: firstLevel,
@@ -132,7 +167,18 @@ export function CommandPalette({
   const list = useRef<HTMLDivElement>(null)
   const moved = useRef(false)
   const seat = useRef<{ id: string | undefined; at: number }>({ id: undefined, at: -1 })
+  const frozenOrder = useRef<{ recent: readonly string[]; sessions: readonly string[] } | null>(null)
+  if (frozenOrder.current === null) {
+    frozenOrder.current = {
+      recent: recent.map(entry => entry.id),
+      sessions: sessions.map(entry => entry.id),
+    }
+  }
+  const stableRecent = useMemo(() => freezePaletteEntries(recent, frozenOrder.current!.recent), [recent])
+  const stableSessions = useMemo(() => freezePaletteEntries(sessions, frozenOrder.current!.sessions), [sessions])
 
+  useShortcutBindings()
+  const desktop = currentShell() !== null
   const locale = useLocale()
   const groups = useMemo(() => {
     const manyRoots = new Set(file.files.map(item => item.root)).size > 1
@@ -176,13 +222,24 @@ export function CommandPalette({
           truncated: message.truncated,
         }
       : undefined
-    return paletteGroups({ level, query, recent, sessions, files, agents, myAgents, settings, commands, messages })
+    return paletteGroups({
+      level,
+      query,
+      recent: stableRecent,
+      sessions: stableSessions,
+      files,
+      agents,
+      myAgents,
+      settings,
+      commands,
+      messages,
+    })
   }, [
     locale,
     level,
     query,
-    recent,
-    sessions,
+    stableRecent,
+    stableSessions,
     agents,
     myAgents,
     settings,
@@ -240,8 +297,17 @@ export function CommandPalette({
       event.stopPropagation()
       setLevels(previous => previous.slice(0, -1))
       setActiveId(null)
+    } else {
+      const index = pickIndex(event, desktop)
+      const target = index === undefined ? undefined : rows[index]
+      if (target) {
+        event.preventDefault()
+        event.stopPropagation()
+        choose(target)
+      }
     }
   }
+  const rowIndices = useMemo(() => new Map(rows.map((row, index) => [row, index])), [rows])
   const files = level === 'files'
   const name = files ? COPY.searchFiles : COPY.palette
   return (
@@ -300,8 +366,24 @@ export function CommandPalette({
                 </span>
                 {row.sub && <RowSub sub={row.sub} path={row.subIsPath === true} />}
                 {row.branch && <BranchName branch={row.branch} title className="palette-row-branch" />}
-                {row.shortcut && <span className="palette-row-keys">{row.shortcut}</span>}
-                {!row.shortcut && row.trail && <span className="palette-row-trail">{row.trail}</span>}
+                {row.shortcut ? (
+                  <span className="palette-row-keys">{row.shortcut}</span>
+                ) : (
+                  (() => {
+                    const index = rowIndices.get(row) ?? -1
+                    const caps = index >= 0 ? pickCaps(index, desktop) : undefined
+                    return (
+                      <>
+                        {row.trail && <span className="palette-row-trail">{row.trail}</span>}
+                        {caps && (
+                          <span className="palette-row-keys">
+                            <Kbd>{caps}</Kbd>
+                          </span>
+                        )}
+                      </>
+                    )
+                  })()
+                )}
               </button>
             ))}
             {group.notes?.map(note => (

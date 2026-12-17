@@ -63,10 +63,17 @@
 .notif-row {
   position: relative;
   display: flex;
-  align-items: stretch;
-  gap: var(--sp-4);
+  flex-direction: column;
   border-radius: var(--r-8);
   transition: background var(--m-micro) var(--e-micro);
+}
+
+.notif-row-top-wrap {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  gap: var(--sp-4);
+  min-width: 0;
 }
 
 .notif-row:hover {
@@ -205,6 +212,38 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   max-width: 180px;
+}
+
+.notif-row-excerpt {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink-2);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+}
+
+.notif-row-excerpt[data-mono] {
+  font-family: var(--mono);
+  font-size: var(--fs-code);
+  line-height: var(--lh-caption);
+}
+
+.notif-row-inline-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--sp-6);
+  padding: 0 var(--sp-8) var(--sp-8) calc(var(--sp-8) + 24px + var(--sp-8));
+}
+
+.notif-row-uncertain {
+  margin-inline-end: auto;
+  color: var(--amber);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
 }
 
 .notif-row-dismiss {

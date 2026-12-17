@@ -1621,16 +1621,22 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
   }
 
   /**
-   * 新会话 on a computer: brings its own window forward and has it show its start screen. Nothing typed goes along: each
-   * window keeps its own draft, and only that window's page reads its Host's projects, Harnesses and models.
+   * 新会话 on a computer: brings its own window forward and has it show its start screen, optionally carrying plain-text
+   * `draftText` (never attachments or Host state); only that window's page reads its Host's projects, Harnesses and models.
+   * @param {string} hostId
+   * @param {string | undefined} [agentId]
+   * @param {string | undefined} [draftText]
    */
-  async function startOn(hostId, agentId = undefined) {
+  async function startOn(hostId, agentId, draftText) {
     const opened = await openComputer(hostId, undefined)
     if (!opened.ok) return opened
     const window = hostId === localHostId ? mainWindow : remoteWindows.get(hostId)
     if (window && !window.isDestroyed()) {
       const send = () => {
-        if (!window.isDestroyed()) window.webContents.send(COMPUTER_CHANNELS.startHere, agentId)
+        if (window.isDestroyed()) return
+        if (agentId === undefined && typeof draftText === 'string' && draftText.length > 0)
+          window.webContents.send(COMPUTER_CHANNELS.startHere, undefined, draftText)
+        else window.webContents.send(COMPUTER_CHANNELS.startHere, agentId)
       }
       whenLoaded(window.webContents, send)
     }
@@ -1786,9 +1792,9 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
     )
   })
   const startHandler = createStartHandler({ senderOf: senderCheck, gestureOf, has: hostId => computers.has(hostId), localHostId, startOn })
-  ipcMain.handle(COMPUTER_CHANNELS.start, async (event, hostId) => {
+  ipcMain.handle(COMPUTER_CHANNELS.start, async (event, hostId, draftText) => {
     if (!senderCheck(event)) return refused
-    return (await listedFor(event, hostId)) ? startHandler(event, hostId) : noGesture
+    return (await listedFor(event, hostId)) ? startHandler(event, hostId, draftText) : noGesture
   })
   const workComputer = createWorkComputerHandler({
     senderOf: event => (isDisplayedPage(event.sender) ? senderCheck(event) : undefined),

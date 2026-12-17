@@ -571,6 +571,8 @@ export interface HarnessDriver {
   seededStart?: true
   /** `CreateTaskInput.teamLeadWait` is honoured: a team's lead session can be recorded idle with its first user message, waiting for results. */
   teamLeadWait?: true
+  /** This Mac's desktop may hand an idle session over to the Harness's own CLI resume command in the built-in terminal. */
+  terminalResume?: true
   /** Creates an unstarted instance; asynchronous initialization belongs to Bridge.start(). */
   create(options: HarnessHostOptions): Bridge
 }

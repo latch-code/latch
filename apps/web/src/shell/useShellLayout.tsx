@@ -1701,8 +1701,9 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   const consumeAgentDraftSeed = useStableCallback((owner: string) => {
     if (agentDraftSeed?.owner === owner) setAgentDraftSeed(undefined)
   })
-  const showComputerDestination = useStableCallback((agentId?: string) => {
+  const showComputerDestination = useStableCallback((agentId?: string, draftText?: string) => {
     if (!agentId) {
+      if (draftText) session.receiveStartDraft(draftText)
       showHome()
       return
     }

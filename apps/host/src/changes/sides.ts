@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { isSecretLookingPath } from '../files/ignore.ts'
 import type { FileRoot } from '../files/resolve.ts'
 import { hasSecretContent, isSecretPath } from '../files/secrets.ts'
-import { SNIFF_BYTES } from '../files/sniff.ts'
+import { SNIFF_BYTES, matchesFamily } from '../files/sniff.ts'
 import { commandLines } from './attribution.ts'
 import {
   EMPTY_TEXT,
@@ -24,7 +24,7 @@ import {
 } from './diff.ts'
 import type { ObjectStore } from './objects.ts'
 import type { Change, FileState } from './records.ts'
-import type { ChangedFile, ChangeHunk } from '@latch-code/protocol'
+import type { ChangedFile, ChangedImageMime, ChangedImageSide, ChangeHunk, FileChangeDetail } from '@latch-code/protocol'
 
 const NOFOLLOW = constants.O_NOFOLLOW ?? 0
 
@@ -168,6 +168,40 @@ export function describe(pair: Pair, compared: Compared): ChangedFile {
     ...(hidden === 'not-retained' ? { notRetained: true as const } : {}),
     ...(pair.before && pair.after && executable(pair.before) !== executable(pair.after) ? { modeChanged: true as const } : {}),
     ...(pair.conflicted ? { conflicted: true as const } : {}),
+  }
+}
+
+const IMAGE_EXTENSIONS: ReadonlyArray<{ pattern: RegExp; family: 'png' | 'jpeg' | 'gif' | 'webp'; mime: ChangedImageMime }> = [
+  { pattern: /\.png$/iu, family: 'png', mime: 'image/png' },
+  { pattern: /\.jpe?g$/iu, family: 'jpeg', mime: 'image/jpeg' },
+  { pattern: /\.gif$/iu, family: 'gif', mime: 'image/gif' },
+  { pattern: /\.webp$/iu, family: 'webp', mime: 'image/webp' },
+]
+
+function verifiedImageSide(bytes: Uint8Array | undefined, path: string): ChangedImageSide | undefined {
+  if (!bytes || bytes.length === 0) return undefined
+  const match = IMAGE_EXTENSIONS.find(entry => entry.pattern.test(path))
+  if (!match || !matchesFamily(match.family, bytes)) return undefined
+  return {
+    mime: match.mime,
+    base64: Buffer.from(bytes).toString('base64'),
+    bytes: bytes.length,
+  }
+}
+
+/**
+ * Verified before/after raster image payloads for visual comparison in ChangesPanel, only when neither side is hidden
+ * for secrets, size or missing retention.
+ */
+export function imagesOf(pair: Pair, compared: Compared): FileChangeDetail['images'] {
+  if (compared.hidden && compared.hidden !== 'binary') return undefined
+  const before = pair.before ? verifiedImageSide(compared.before.bytes, pair.oldPath ?? pair.path) : undefined
+  const after = pair.after ? verifiedImageSide(compared.after.bytes, pair.path) : undefined
+  if (!before && !after) return undefined
+  if ((pair.before && !before) || (pair.after && !after)) return undefined
+  return {
+    ...(before ? { before } : {}),
+    ...(after ? { after } : {}),
   }
 }
 

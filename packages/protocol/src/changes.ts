@@ -131,6 +131,13 @@ export interface ChangeHunk {
   lines: ChangeLine[]
 }
 
+export type ChangedImageMime = 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp'
+export interface ChangedImageSide {
+  mime: ChangedImageMime
+  base64: string
+  bytes: number
+}
+
 export interface FileChangeDetail {
   scope: ChangeScope
   turnId?: string
@@ -139,6 +146,8 @@ export interface FileChangeDetail {
   revision?: string
   /** Absent when the content is not shown: binary, large, secret or not retained. */
   hunks?: ChangeHunk[]
+  /** Verified raster image bytes (<= 1 MiB, non-secret) for visual side-by-side and swipe comparison. */
+  images?: { before?: ChangedImageSide; after?: ChangedImageSide }
 }
 
 export interface ChangePatch {

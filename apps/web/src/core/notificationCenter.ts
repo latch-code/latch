@@ -1,4 +1,5 @@
 import {
+  cleanNotificationExcerpt,
   cleanNotificationTitle,
   waitKindOf,
   type AppSnapshot,
@@ -35,6 +36,8 @@ export interface NotificationCenterEntry {
   endReason?: RunEnd['reason']
   unknownCount?: number
   questionCount?: number
+  /** Sanitized one-line latest assistant reply excerpt when supplied by this Host. */
+  excerpt?: string
   /** Whether the target session is a My Agents chat/topic (for accurate wording). */
   isAgentSpace?: boolean
 }
@@ -301,6 +304,7 @@ export function buildNotificationCenter(
     if (dismissedSet.has(item.eventId) && !(item.category === 'decision' && active)) continue
     const ctx = resolveContext(task)
     const sessionTitle = item.sessionTitle || (task ? cleanNotificationTitle(task.title, 80) || undefined : undefined)
+    const excerpt = item.excerpt ? cleanNotificationExcerpt(item.excerpt, 120) || undefined : undefined
     const unread =
       item.category === 'decision'
         ? active
@@ -326,6 +330,7 @@ export function buildNotificationCenter(
       ...(item.endReason ? { endReason: item.endReason } : {}),
       ...(item.unknownCount !== undefined ? { unknownCount: item.unknownCount } : {}),
       ...(item.questionCount !== undefined ? { questionCount: item.questionCount } : {}),
+      ...(excerpt ? { excerpt } : {}),
       ...(isAgentTask(task) ? { isAgentSpace: true } : {}),
     })
   }
@@ -339,6 +344,7 @@ export function buildNotificationCenter(
     const kind: NotificationKind = approval.plan || approval.tool?.plan ? 'plan-approval' : 'approval'
     const ctx = resolveContext(task)
     const sessionTitle = cleanNotificationTitle(task.title, 80) || undefined
+    coveredSessionCategories.add(`${task.id}\u0000decision`)
     byEventId.set(eventId, {
       eventId,
       category: 'decision',
@@ -356,12 +362,10 @@ export function buildNotificationCenter(
   }
 
   // 3. Hydrate live questions, stuck runs, unhandled failures/unknown outcomes, and unread finished sessions.
-  const hasEntryForSessionCategory = (sessionId: string, category: NotificationCategory) => {
-    if (coveredSessionCategories.has(`${sessionId}\u0000${category}`)) return true
-    for (const entry of byEventId.values()) {
-      if (entry.sessionId === sessionId && entry.category === category) return true
-    }
-    return false
+  const hasEntryForSessionCategory = (sessionId: string, category: NotificationCategory) =>
+    coveredSessionCategories.has(`${sessionId}\u0000${category}`)
+  const markCovered = (sessionId: string, category: NotificationCategory) => {
+    coveredSessionCategories.add(`${sessionId}\u0000${category}`)
   }
 
   for (const task of snapshot.tasks) {
@@ -372,6 +376,7 @@ export function buildNotificationCenter(
 
     if (wait === 'question' && !hasEntryForSessionCategory(task.id, 'decision')) {
       const eventId = `qst:live:${task.id}`
+      markCovered(task.id, 'decision')
       byEventId.set(eventId, {
         eventId,
         category: 'decision',
@@ -392,6 +397,7 @@ export function buildNotificationCenter(
       const askedAt = task.live?.unrecognized?.at ?? task.updatedAt
       const eventId = `stk:${task.id}:${askedAt}`
       if (!byEventId.has(eventId)) {
+        markCovered(task.id, 'decision')
         byEventId.set(eventId, {
           eventId,
           category: 'decision',
@@ -415,6 +421,7 @@ export function buildNotificationCenter(
       const settle = task.board.settle ?? task.runId ?? task.updatedAt
       const eventId = `unk:${task.id}:${settle}`
       if (!dismissedSet.has(eventId)) {
+        markCovered(task.id, 'problem')
         byEventId.set(eventId, {
           eventId,
           category: 'problem',
@@ -438,6 +445,7 @@ export function buildNotificationCenter(
       const settle = task.board.settle ?? task.runId ?? task.updatedAt
       const eventId = `err:${task.id}:${settle}`
       if (!dismissedSet.has(eventId)) {
+        markCovered(task.id, 'problem')
         byEventId.set(eventId, {
           eventId,
           category: 'problem',
@@ -464,6 +472,7 @@ export function buildNotificationCenter(
       const settle = task.board?.settle ?? task.runId ?? task.updatedAt
       const eventId = `rdy:${task.id}:${settle}`
       if (!dismissedSet.has(eventId) && !readSet.has(eventId)) {
+        markCovered(task.id, 'ready')
         byEventId.set(eventId, {
           eventId,
           category: 'ready',

@@ -16,6 +16,7 @@ import { AgentRuntime, CLIENT_VERSION } from './runtime.ts'
 import { cachedResolveCommand, clearCommandLookupCache, commandMoved, RETIRED_HARNESS_NOTE, resolveCommand } from './command.ts'
 import { clearLoginLocateCache, harnessLogin, presetRecord, readOwnVersion } from './login.ts'
 import { commandName, knownModes, selectProfile, validateAgentDefinition } from './permission.ts'
+import { terminalResumeSupported } from './terminal-resume.ts'
 import type { HarnessProfile } from './profiles/index.ts'
 import type { ReleaseLookup } from './update-command.ts'
 import {
@@ -370,6 +371,7 @@ export function presetOffer(preset: AgentPreset): HarnessInfo {
     ...permissionDeclaration(profile),
     ...(login ? { login } : {}),
     catalogueRead: catalogueReadOf(profile),
+    ...(terminalResumeSupported(record) ? { terminalResume: true as const } : {}),
     offer: { presetId: preset.id },
   }
 }
@@ -446,6 +448,7 @@ export function createAcpAgentPlugin(agent: AgentRecord, options: AcpAgentOption
           : {}),
         seededStart: true,
         teamLeadWait: true,
+        ...(terminalResumeSupported(record) ? { terminalResume: true as const } : {}),
         login: () => (retired ? undefined : harnessLogin(record)),
         status() {
           if (retired) return { status: 'unavailable', statusMessage: `${record.name} ${RETIRED_HARNESS_NOTE}` }

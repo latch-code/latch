@@ -4908,6 +4908,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       },
       terminals,
       terminalWorkspaceOperation: (workspaceId, caller, operation) => projectShared(workspaceId, caller, 'run', operation),
+      terminalResume: async (caller, sessionId) => {
+        checkPrivateSession(caller, sessionId, true)
+        recheck(caller, 'run')
+        return hub!.prepareTerminalResume(sessionId)
+      },
       agents: {
         agents: customAgents,
         mentions: () => agentMentions,
@@ -15376,6 +15381,21 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         const approvals = await decorateAll(rawApprovals, [...listedTasks])
         const proposalRows = new Map(workItems.proposals().map(row => [row.id, row]))
         const prNotices = harnessHub.followedPrs().flatMap(sessionId => prNoticeOf(sessionId) ?? [])
+        const excerptIds = notifications.pendingExcerptSessions(listedTasks)
+        const replyExcerpts = new Map<string, string>()
+        if (excerptIds.length > 0) {
+          await Promise.all(
+            excerptIds.map(async sessionId => {
+              try {
+                const detail = await harnessHub.detail(sessionId)
+                const reply = detail.messages.findLast(message => message.role === 'assistant' && message.text.trim().length > 0)
+                if (reply) replyExcerpts.set(sessionId, reply.text)
+              } catch {
+                /* Unreadable session omits its reply excerpt without delaying notifications. */
+              }
+            }),
+          )
+        }
         return notifications.reconcile({
           tasks: listedTasks,
           approvals,
@@ -15397,6 +15417,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           harnesses: harnessHub.drivers().map(item => ({ id: item.id, name: item.capabilities.display.label })),
           prNotices,
           remoteWork: remoteWorkNotices(),
+          ...(replyExcerpts.size > 0 ? { replyExcerpts } : {}),
           isPrivateSession: task => privateSession(task) || harnessHub.agentPrivate(task.id),
           settledApproval: id => harnessHub.receipts.approval(id) !== undefined,
           nowIso: hostTime,
@@ -20905,7 +20926,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           || current.scopes.some(scope => !caller.device.scopes.includes(scope))
         )
           throw new AppError(403, 'device-scope-changed', '设备权限已变化，请重新读取。')
-        snapshot.notifications = notifications.viewFor({ dataScope: scope, nativeWithoutWindow: !hasBodyWindow() })
+        snapshot.notifications = notifications.viewFor({
+          dataScope: scope,
+          nativeWithoutWindow: !hasBodyWindow(),
+          attentionOnly,
+        })
         traffic.response(
           'snapshot',
           await jsonTextAsync(res, JSON.stringify(attentionOnly ? attentionSnapshot(snapshot, shortCatalog) : snapshot), 200, {

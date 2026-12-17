@@ -137,6 +137,11 @@ export interface HostNotificationItem {
   unknownCount?: number
   /** Number of pending questions when notifying on `question`. */
   questionCount?: number
+  /**
+   * Sanitized, secret-redacted one-line latest assistant reply excerpt (at most 120 code points); omitted on
+   * windowless native reads and attention-only cross-computer snapshots.
+   */
+  excerpt?: string
 }
 
 /** Bounded notification feed included in an authenticated `AppSnapshot`. */
@@ -155,6 +160,32 @@ const INVISIBLE_TITLE_CHARS = /[\p{C}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point
 export function cleanNotificationTitle(value: unknown, limit = 80): string {
   if (typeof value !== 'string') return ''
   return [...value.replace(INVISIBLE_TITLE_CHARS, '')].slice(0, limit).join('').trim()
+}
+
+/**
+ * Strips Markdown code fences, links and heading markers from an assistant reply and collapses it into one clean
+ * visible line of at most `limit` code points without control or bidi characters.
+ */
+export function cleanNotificationExcerpt(value: unknown, limit = 120): string {
+  if (typeof value !== 'string') return ''
+  const plain = value
+    .replace(/```[\s\S]*?```/gu, ' ')
+    .replace(/`([^`\n]+)`/gu, '$1')
+    .replace(/!\[([^\]]*)\]\([^)]*\)/gu, '$1')
+    .replace(/\[([^\]]+)\]\([^)]*\)/gu, '$1')
+    .replace(/^\s{0,3}(?:#{1,6}|>|[-*+]|\d+\.)\s+/gmu, '')
+    .replace(/\*\*([^*]+)\*\*/gu, '$1')
+    .replace(/[\r\n\t]+/gu, ' ')
+    .replace(INVISIBLE_TITLE_CHARS, '')
+    .replace(/\s{2,}/gu, ' ')
+    .trim()
+  if (!plain) return ''
+  const chars = [...plain]
+  if (chars.length <= limit) return plain
+  return `${chars
+    .slice(0, Math.max(1, limit - 1))
+    .join('')
+    .trimEnd()}…`
 }
 
 export interface NotificationFeedStep {

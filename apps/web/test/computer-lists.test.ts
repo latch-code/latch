@@ -76,11 +76,14 @@ describe('the unified list across computers', () => {
     expect(lists[1]).toMatchObject({ live: false, count: 0, projects: [] })
   })
 
-  it('offers the computer choice only while more than one computer answers', () => {
+  it('offers the computer choice always on this Mac when adding is available, and on other windows once more than one answers', () => {
     expect(startComputers(undefined)).toEqual([])
+    expect(startComputers(undefined, true)).toEqual([])
     expect(startComputers({ computers: [here] })).toEqual([])
-    // Shown only while another computer answers; one that does not stays listed, not choosable.
+    expect(startComputers({ computers: [here] }, true)).toEqual([here])
+    // Without `canAdd`, shown only while another computer answers; with `canAdd`, offline entries stay listed (disabled).
     expect(startComputers({ computers: [here, { hostId: B, name: 'b', local: false, state: 'offline' }] })).toEqual([])
+    expect(startComputers({ computers: [here, { hostId: B, name: 'b', local: false, state: 'offline' }] }, true)).toHaveLength(2)
     expect(
       startComputers({
         computers: [

@@ -758,4 +758,9 @@ export interface Bridge {
   historyStore?(): string
   /** The harness sessions this driver's own sessions use or used, adopted ones aside: never offered for import. */
   agentSessionIds?(): string[]
+  /**
+   * Optional, with `HarnessDriver.terminalResume`. Stops any warm idle process holding the session and returns the
+   * one-line CLI resume command for the person to run in the session's built-in terminal.
+   */
+  prepareTerminalResume?(sessionId: string): Promise<{ command: string }>
 }

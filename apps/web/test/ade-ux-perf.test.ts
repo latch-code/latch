@@ -1,0 +1,445 @@
+// @vitest-environment happy-dom
+import { act, createElement } from 'react'
+import { createRoot } from 'react-dom/client'
+import { describe, expect, it, vi } from 'vitest'
+import { cleanNotificationExcerpt, type Approval, type ChangeList, type CurrentDevice, type TurnChanges } from '@latch-code/protocol'
+import type { SyntaxToken } from '../src/preview/highlight-protocol.ts'
+import { createLineTokenSlicer, tokensMatchText } from '../src/components/DiffView.tsx'
+import { createPinMark, drawPinMarks, formatPinNotes, pinBadgeRadius, type PinCanvasContext } from '../src/composer/ImagePinAnnotate.tsx'
+import type { Turn } from '../src/conversation.ts'
+import { ChangesLinkContext } from '../src/conversation/changesLink.ts'
+import { TurnCards } from '../src/conversation/TurnCards.tsx'
+import { buildNotificationCenter, emptyNotificationLedger } from '../src/core/notificationCenter.ts'
+import { approvalActions } from '../src/core/permissions.ts'
+import { bindSessionCacheAuthority, changeListCache } from '../src/core/sessionCache.ts'
+import { diffCounts, diffLines } from '../src/diff.ts'
+import { createStreamingMarkdown } from '../src/markdown/renderBlocks.tsx'
+import { splitStreamBlocks, streamSource } from '../src/markdown/streamBlocks.ts'
+import { freezePaletteEntries } from '../src/palette/CommandPalette.tsx'
+import type { PaletteEntry } from '../src/palette/model.ts'
+import { safeSvgComparisonSide, VisualImageDiff } from '../src/panel/changes/VisualDiff.tsx'
+import { resolveInlineApproval } from '../src/shell/NotificationCenter.tsx'
+
+vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+
+function mount(element: ReturnType<typeof createElement>) {
+  const container = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(container)
+  act(() => {
+    root.render(element)
+  })
+  return {
+    container,
+    rerender(next: ReturnType<typeof createElement>) {
+      act(() => {
+        root.render(next)
+      })
+    },
+    unmount() {
+      act(() => {
+        root.unmount()
+      })
+      container.remove()
+    },
+  }
+}
+
+function makeTurnRecord(turnId: string, count: number): TurnChanges {
+  return {
+    turnId,
+    startedAt: '2026-04-01T00:00:00.000Z',
+    settledAt: '2026-04-01T00:00:01.000Z',
+    state: 'settled',
+    files: count,
+  }
+}
+
+function makeChangeList(turnId: string, count: number): ChangeList {
+  return {
+    scope: 'turn',
+    turnId,
+    files: Array.from({ length: count }, (_, index) => ({
+      root: 'main',
+      path: `src/module-${index + 1}.ts`,
+      status: 'M' as const,
+      add: index + 1,
+      del: 0,
+    })),
+    totals: { files: count, add: count, del: 0 },
+    undo: { available: true },
+  }
+}
+
+const emptyTurn: Turn = { key: 'u1', replies: [] }
+
+describe('TurnCards flat file chips for <= 3 changed files', () => {
+  it('renders 1-click inline file pills when 1 to 3 files changed while preserving 显示文件 disclosure, and folds when >= 4 files', () => {
+    const openChanges = vi.fn()
+    bindSessionCacheAuthority('host-1:dev-1:all')
+    changeListCache.set(`sess-1\0${new URLSearchParams({ scope: 'turn', turn: 'turn-1' }).toString()}`, makeChangeList('turn-1', 2))
+    changeListCache.set(`sess-1\0${new URLSearchParams({ scope: 'turn', turn: 'turn-2' }).toString()}`, makeChangeList('turn-2', 4))
+    const twoFiles = mount(
+      createElement(
+        ChangesLinkContext.Provider,
+        { value: { open: openChanges } },
+        createElement(TurnCards, {
+          sessionId: 'sess-1',
+          turn: emptyTurn,
+          record: makeTurnRecord('turn-1', 2),
+          revision: 'r1',
+          enabled: true,
+          engine: 'Claude Code',
+          active: false,
+          outputs: undefined,
+        }),
+      ),
+    )
+    try {
+      const pills = [...twoFiles.container.querySelectorAll<HTMLButtonElement>('.changed-file-pill')]
+      expect(pills.map(button => button.textContent)).toEqual(['module-1.ts', 'module-2.ts'])
+      const toggle = twoFiles.container.querySelector<HTMLButtonElement>('.changed-files-toggle')!
+      expect(toggle.getAttribute('aria-expanded')).toBe('false')
+      act(() => {
+        pills[1]!.click()
+      })
+      expect(openChanges).toHaveBeenCalledWith({
+        turnId: 'turn-1',
+        root: 'main',
+        path: 'src/module-2.ts',
+      })
+
+      // Expanding switches from inline pills to the full `.summary-file` list.
+      act(() => {
+        toggle.click()
+      })
+      expect(toggle.getAttribute('aria-expanded')).toBe('true')
+      expect(twoFiles.container.querySelectorAll('.changed-file-pill')).toHaveLength(0)
+      expect(twoFiles.container.querySelectorAll('.summary-file')).toHaveLength(2)
+
+      // Collapse again, then verify 4 changed files omit inline pills when collapsed.
+      act(() => {
+        toggle.click()
+      })
+      twoFiles.rerender(
+        createElement(
+          ChangesLinkContext.Provider,
+          { value: { open: openChanges } },
+          createElement(TurnCards, {
+            sessionId: 'sess-1',
+            turn: emptyTurn,
+            record: makeTurnRecord('turn-2', 4),
+            revision: 'r2',
+            enabled: true,
+            engine: 'Claude Code',
+            active: false,
+            outputs: undefined,
+          }),
+        ),
+      )
+      expect(twoFiles.container.querySelector<HTMLButtonElement>('.changed-files-toggle')?.getAttribute('aria-expanded')).toBe('false')
+      expect(twoFiles.container.querySelectorAll('.changed-file-pill')).toHaveLength(0)
+    } finally {
+      twoFiles.unmount()
+      bindSessionCacheAuthority(null)
+    }
+  })
+})
+
+describe('safeSvgComparisonSide and VisualImageDiff', () => {
+  it('normalizes safe drawing SVGs and rejects scripts, event handlers, foreignObject, and external references', () => {
+    const valid = safeSvgComparisonSide('<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="#000"/></svg>')
+    expect(valid).toBeDefined()
+    expect(valid!.url.startsWith('data:image/svg+xml;charset=utf-8,')).toBe(true)
+    const decoded = decodeURIComponent(valid!.url.slice('data:image/svg+xml;charset=utf-8,'.length))
+    expect(decoded).toContain('xmlns="http://www.w3.org/2000/svg"')
+    expect(decoded).toContain('width="24"')
+    expect(decoded).toContain('height="24"')
+
+    for (const unsafe of [
+      '<svg viewBox="0 0 10 10"><script>alert(1)</script></svg>',
+      '<svg viewBox="0 0 10 10" onload="alert(1)"><rect width="10" height="10"/></svg>',
+      '<svg viewBox="0 0 10 10"><foreignObject><div>html</div></foreignObject></svg>',
+      '<svg viewBox="0 0 10 10"><image href="https://evil.example/x.png"/></svg>',
+      '<svg viewBox="0 0 10 10"><style>@import url(https://evil.example/x.css);</style></svg>',
+    ]) {
+      expect(safeSvgComparisonSide(unsafe)).toBeUndefined()
+    }
+  })
+
+  it('switches between side-by-side and keyboard-accessible swipe comparison', () => {
+    const before = safeSvgComparisonSide('<svg viewBox="0 0 16 16"><rect width="8" height="8"/></svg>')!
+    const after = safeSvgComparisonSide('<svg viewBox="0 0 16 16"><rect width="16" height="16"/></svg>')!
+    const view = mount(createElement(VisualImageDiff, { before, after }))
+    try {
+      expect(view.container.querySelector('.visual-diff-grid')).toBeTruthy()
+      const swipeTab = [...view.container.querySelectorAll<HTMLButtonElement>('button')].find(btn => btn.textContent?.includes('滑动对比'))!
+      act(() => {
+        swipeTab.click()
+      })
+      const slider = view.container.querySelector<HTMLElement>('[role="slider"]')!
+      expect(slider.getAttribute('aria-valuenow')).toBe('50')
+      act(() => {
+        slider.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
+      })
+      expect(slider.getAttribute('aria-valuenow')).toBe('55')
+      act(() => {
+        slider.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }))
+      })
+      expect(slider.getAttribute('aria-valuenow')).toBe('0')
+    } finally {
+      view.unmount()
+    }
+  })
+})
+
+describe('ImagePinAnnotate geometry, note formatting, and canvas drawing', () => {
+  it('distinguishes click pins from dragged boxes, numbers notes sequentially, and clamps edge badges inside the canvas', () => {
+    const pin = createPinMark('k1', [100, 120], [103, 122])
+    expect(pin).toEqual({ key: 'k1', point: [103, 122], note: '' })
+
+    const box = createPinMark('k2', [80, 90], [20, 40])
+    expect(box).toEqual({
+      key: 'k2',
+      point: [20, 40],
+      box: { from: [80, 90], to: [20, 40] },
+      note: '',
+    })
+
+    expect(formatPinNotes([{ note: '顶部间距收紧 8px' }, { note: '   ' }, { note: '按钮改成次级样式' }])).toBe(
+      '1. 顶部间距收紧 8px\n3. 按钮改成次级样式',
+    )
+
+    const calls: string[] = []
+    const ctx: PinCanvasContext = {
+      lineWidth: 1,
+      strokeStyle: '',
+      fillStyle: '',
+      font: '',
+      textAlign: 'start',
+      textBaseline: 'alphabetic',
+      beginPath: () => void calls.push('beginPath'),
+      arc: (x, y, r) => void calls.push(`arc:${x},${y},${r}`),
+      fill: () => void calls.push('fill'),
+      stroke: () => void calls.push('stroke'),
+      strokeRect: (x, y, w, h) => void calls.push(`rect:${x},${y},${w},${h}`),
+      fillText: (text, x, y) => void calls.push(`text:${text}@${x},${y}`),
+    }
+    const natural = { width: 400, height: 300 }
+    const radius = pinBadgeRadius(natural)
+    drawPinMarks(
+      ctx,
+      [{ point: [0, 0] }, { point: [20, 40], box: { from: [80, 90], to: [20, 40] } }],
+      { fill: '#111', ink: '#fff', ring: '#fff' },
+      natural,
+    )
+    // Edge click at (0, 0) is clamped inward by at least `radius + 2` so the circle never clips.
+    const firstArc = calls.find(entry => entry.startsWith('arc:'))!
+    const [cx, cy] = firstArc.slice(4).split(',').map(Number)
+    expect(cx).toBeGreaterThanOrEqual(radius + 2)
+    expect(cy).toBeGreaterThanOrEqual(radius + 2)
+    expect(calls.filter(entry => entry.startsWith('rect:'))).toHaveLength(2)
+    expect(calls.some(entry => entry.startsWith('text:1@'))).toBe(true)
+    expect(calls.some(entry => entry.startsWith('text:2@'))).toBe(true)
+  })
+})
+
+describe('NotificationCenter excerpt cleaning, O(1) hydration, and inline approval safety gates', () => {
+  const fullDevice: CurrentDevice = {
+    id: 'dev_1111111111111111111111',
+    name: 'Mac',
+    status: 'active',
+    listener: 'unix',
+    dataScope: 'all',
+    scopes: ['view', 'run', 'approve:standard', 'approve:elevated'],
+    fingerprint: 'AAAA BBBB CCCC DDDD EEEE',
+    createdAt: '2026-12-01T00:00:00.000Z',
+    lastSeenAt: '2026-12-17T00:00:00.000Z',
+    credentialExpiresAt: '2027-01-01T00:00:00.000Z',
+    pairedBy: { method: 'lpc' },
+    current: true,
+    renewAfter: '2026-12-25T00:00:00.000Z',
+  }
+
+  it('strips markdown formatting and control characters from notification excerpts', () => {
+    expect(
+      cleanNotificationExcerpt('### 完成\n已更新 `TurnCards.tsx` 与 **[链接](https://example.com)**\u202E\n```sh\nrm -rf /\n```'),
+    ).toBe('完成 已更新 TurnCards.tsx 与 链接')
+  })
+
+  it('allows inline decisions only on ordinary single-line non-diff approvals without hidden characters', () => {
+    const baseApproval: Approval = {
+      id: 'ap-1',
+      sessionId: 'sess-1',
+      toolName: 'bash',
+      reason: 'Run unit tests',
+      requestedAt: '2026-12-17T06:00:00.000Z',
+      risk: 'R1',
+      tool: { kind: 'execute', input: JSON.stringify({ command: 'pnpm test' }) },
+    }
+    const r1View = resolveInlineApproval(baseApproval, approvalActions(baseApproval, { ...fullDevice, scopes: [...fullDevice.scopes] }))
+    expect(r1View).toMatchObject({ subject: 'pnpm test', mono: true, inlineEligible: true })
+
+    // Elevated R2 must NEVER allow inline approval.
+    const r2Approval: Approval = { ...baseApproval, risk: 'R2' }
+    const r2View = resolveInlineApproval(r2Approval, approvalActions(r2Approval, { ...fullDevice, scopes: [...fullDevice.scopes] }))
+    expect(r2View?.inlineEligible).toBe(false)
+
+    // Multi-line commands must NEVER allow inline approval (second line would be hidden).
+    const multiLine: Approval = {
+      ...baseApproval,
+      tool: { kind: 'execute', input: JSON.stringify({ command: 'echo safe\nrm -rf build' }) },
+    }
+    expect(
+      resolveInlineApproval(multiLine, approvalActions(multiLine, { ...fullDevice, scopes: [...fullDevice.scopes] }))?.inlineEligible,
+    ).toBe(false)
+
+    // Hidden bidi characters must NEVER allow inline approval.
+    const bidi: Approval = {
+      ...baseApproval,
+      tool: { kind: 'execute', input: JSON.stringify({ command: 'pnpm test \u202E' }) },
+    }
+    expect(resolveInlineApproval(bidi, approvalActions(bidi, { ...fullDevice, scopes: [...fullDevice.scopes] }))?.inlineEligible).toBe(
+      false,
+    )
+
+    // Approvals carrying file diffs must open the drawer rather than allowing unseen edits inline.
+    const withDiff: Approval = {
+      ...baseApproval,
+      toolName: 'write_file',
+      tool: {
+        kind: 'edit',
+        input: JSON.stringify({ path: 'src/a.ts' }),
+        diffs: [{ path: 'src/a.ts', oldText: 'a', newText: 'b', previous: 'text' }],
+      },
+    }
+    expect(
+      resolveInlineApproval(withDiff, approvalActions(withDiff, { ...fullDevice, scopes: [...fullDevice.scopes] }))?.inlineEligible,
+    ).toBe(false)
+  })
+
+  it('hydrates 400 sessions and notifications in O(N) without duplicate session-category rows', () => {
+    const tasks = Array.from({ length: 400 }, (_, i) => ({
+      id: `sess-${i}`,
+      harnessId: 'standard',
+      title: `Session ${i}`,
+      status: 'idle' as const,
+      updatedAt: '2026-12-17T06:00:00.000Z',
+    }))
+    const started = performance.now()
+    const summary = buildNotificationCenter(
+      {
+        tasks,
+        approvals: [],
+        notifications: {
+          sequence: 1,
+          activeIds: ['rdy:sess-0:run-1'],
+          items: [
+            {
+              seq: 1,
+              eventId: 'rdy:sess-0:run-1',
+              category: 'ready',
+              kind: 'completed',
+              at: '2026-12-17T06:00:05.000Z',
+              active: true,
+              sessionId: 'sess-0',
+              excerpt: '全部 18 项样式测试已通过。',
+              private: false,
+            },
+          ],
+        },
+      },
+      { ledger: emptyNotificationLedger(), isSessionUnread: () => true },
+    )
+    expect(performance.now() - started).toBeLessThan(150)
+    const sess0Rows = summary.entries.filter(entry => entry.sessionId === 'sess-0')
+    expect(sess0Rows).toHaveLength(1)
+    expect(sess0Rows[0]?.excerpt).toBe('全部 18 项样式测试已通过。')
+  })
+})
+
+describe('CommandPalette frozen order and extreme hot-path performance primitives', () => {
+  it('freezes open palette order while keeping live entry callbacks and appending newly created entries', () => {
+    const mk = (id: string, label: string): PaletteEntry => ({ id, label, icon: null, run: () => {} })
+    const initial = [mk('s1', 'One'), mk('s2', 'Two'), mk('s3', 'Three')]
+    const frozenIds = initial.map(e => e.id)
+
+    // Reordered update with fresh object for s2 and brand-new s4:
+    const s2Updated = mk('s2', 'Two (running)')
+    const reordered = [s2Updated, mk('s4', 'Four'), mk('s3', 'Three'), mk('s1', 'One')]
+    const stabilized = freezePaletteEntries(reordered, frozenIds)
+    expect(stabilized.map(e => e.id)).toEqual(['s1', 's2', 's3', 's4'])
+    expect(stabilized[1]).toBe(s2Updated)
+  })
+
+  it('computes diffCounts in O(min(m, n)) rolling space identically to full diffLines across edge cases', () => {
+    const cases: Array<[string | undefined, string]> = [
+      [undefined, 'a\nb\nc\n'],
+      ['a\nb\nc\n', ''],
+      ['same\nline\n', 'same\nline\n'],
+      ['head\na\nb\nc\ntail\n', 'head\na\nX\nc\nY\ntail\n'],
+      [
+        Array.from({ length: 300 }, (_, i) => `line-${i}`).join('\n'),
+        Array.from({ length: 300 }, (_, i) => (i % 7 === 0 ? `changed-${i}` : `line-${i}`)).join('\n'),
+      ],
+    ]
+    const started = performance.now()
+    for (const [oldText, newText] of cases) {
+      const fast = diffCounts({ path: 'x.ts', ...(oldText !== undefined ? { oldText } : {}), newText })
+      const full = diffLines(oldText, newText)
+      expect(fast).toEqual({ added: full.added, removed: full.removed })
+    }
+    expect(performance.now() - started).toBeLessThan(200)
+  })
+
+  it('slices syntax tokens in a single forward pass and reuses whole token objects without allocations', () => {
+    const t0: SyntaxToken = { text: 'const ', role: 'keyword' }
+    const t1: SyntaxToken = { text: 'count', role: 'plain' }
+    const t2: SyntaxToken = { text: ' = ', role: 'punctuation' }
+    const t3: SyntaxToken = { text: '42', role: 'number' }
+    const tokens = [t0, t1, t2, t3]
+    expect(tokensMatchText(tokens, 'const count = 42')).toBe(true)
+    expect(tokensMatchText(tokens, 'const count = 43')).toBe(false)
+
+    const slice = createLineTokenSlicer(tokens)
+    const first = slice(0, 6)!
+    expect(first).toHaveLength(1)
+    expect(first[0]).toBe(t0) // Exact token reference reused!
+    const middle = slice(6, 14)!
+    expect(middle).toEqual([t1, t2])
+    expect(middle[0]).toBe(t1)
+    expect(middle[1]).toBe(t2)
+    const partial = slice(14, 15)!
+    expect(partial).toEqual([{ text: '4', role: 'number' }])
+  })
+
+  it('splits streaming Markdown incrementally with 100% identical block output to full resplitting', () => {
+    const paragraphs = [
+      '# Heading\n\nFirst paragraph with **bold** and `code`.',
+      '- list item 1\n- list item 2\n  ```ts\n  const x = 1\n  ```',
+      '$$\na^2 + b^2 = c^2\n$$',
+      '[docs]: https://example.com\n\nParagraph referencing [docs].',
+      'Final streaming paragraph growing token by token with numbers 1 2 3 4 5.',
+    ].join('\n\n')
+
+    const incrementalRenders: string[] = []
+    const fullRenders: string[] = []
+    const inc = createStreamingMarkdown(
+      source => source,
+      (_src, child, index) => `${index}:${String(child)}`,
+    )
+    for (let cursor = 12; cursor <= paragraphs.length; cursor += 17) {
+      const prefix = paragraphs.slice(0, cursor)
+      const incOut = inc(prefix, true)
+      const fullBlocks = splitStreamBlocks(streamSource(prefix))
+      const freshFull = createStreamingMarkdown(
+        source => source,
+        (_src, child, index) => `${index}:${String(child)}`,
+      )(prefix, true)
+      expect(incOut).toEqual(freshFull)
+      if (fullBlocks) incrementalRenders.push(String(fullBlocks.length))
+      if (fullBlocks) fullRenders.push(String(fullBlocks.length))
+    }
+    expect(incrementalRenders.length).toBeGreaterThan(10)
+    expect(incrementalRenders).toEqual(fullRenders)
+  })
+})

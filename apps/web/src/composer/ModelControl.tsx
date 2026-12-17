@@ -34,6 +34,8 @@ import {
   UnpinGlyph,
   PlusGlyph,
   HarnessGlyph,
+  TerminalGlyph,
+  ICON_STROKE,
 } from '@latch-code/ui'
 import { api, errorMessage } from '../core/api.ts'
 import type { DeviceAccess } from '../core/permissions.ts'
@@ -73,6 +75,9 @@ const COPY = defineCopy(
     fixedHarness: '开始后不能换 Harness',
     newSession: '新会话',
     fork: '分叉',
+    terminalResume: '在终端中续开',
+    terminalResumeBusy: '这一轮结束后才能在终端中续开',
+    terminalResumeRouted: '经 Latch 网关的会话不能在终端中续开',
     moveTo: (name: string) => `换到 ${name} 继续`,
     unsupported: '不再支持',
     offerStopped: '提供它的插件没有在运行',
@@ -125,6 +130,9 @@ const COPY = defineCopy(
     fixedHarness: 'Harness is fixed once started',
     newSession: 'New session',
     fork: 'Fork',
+    terminalResume: 'Continue in terminal',
+    terminalResumeBusy: 'Wait for this turn to finish before continuing in the terminal',
+    terminalResumeRouted: 'Sessions routed through the Latch gateway cannot continue in the terminal',
     moveTo: (name: string) => `Continue with ${name}`,
     unsupported: 'No longer supported',
     offerStopped: 'The plugin that provides it is not running',
@@ -425,6 +433,14 @@ export function DraftHarnessControl({
 
 /** Why 分叉 is off while the latest turn runs: the Host refuses a fork from a turn that has not ended. */
 export const forkBusy = () => CONTROL_COPY.forkBusy
+export const terminalResumeBusy = () => COPY.terminalResumeBusy
+export const terminalResumeRouted = () => COPY.terminalResumeRouted
+
+/** 在终端中续开 in the session's Harness popover: stops any idle driver process and pastes the CLI resume command into the built-in terminal. */
+export interface SessionTerminalResume {
+  onResume: () => void
+  blocked?: string | undefined
+}
 
 /** 分叉 in the session's Harness popover: the latest turn into a new session, which may pick another Harness. */
 export interface SessionFork {
@@ -437,18 +453,20 @@ export interface SessionFork {
 
 /**
  * The Harness of a running session: its mark and name, locked (the chip's tooltip says so). It opens to a fork of the
- * latest turn, where the Host can make one, and a new session.
+ * latest turn, where the Host can make one, continuing in the built-in terminal where supported, and a new session.
  */
 export function SessionHarnessControl({
   harness,
   admin,
   onNewSession,
   fork,
+  terminalResume,
 }: {
   harness: HarnessInfo
   admin: boolean
   onNewSession: () => void
   fork?: SessionFork | undefined
+  terminalResume?: SessionTerminalResume | undefined
 }) {
   const name = harnessName(harness)
   const boundary = isolationTip(harness)
@@ -482,6 +500,7 @@ export function SessionHarnessControl({
           <MoveRow key={move.harness.id} move={move} blocked={fork.blocked} />
         ))}
         {fork && <ForkRow fork={fork} />}
+        {terminalResume && <TerminalResumeRow resume={terminalResume} />}
         <MenuFooterLink icon={PlusGlyph} chevron={false} closes onClick={onNewSession}>
           {COPY.newSession}
         </MenuFooterLink>
@@ -534,6 +553,29 @@ function ForkRow({ fork }: { fork: SessionFork }) {
           <Icon icon={GitFork} size={14} />
         </span>
         <span className="harness-fork-text">{COPY.fork}</span>
+      </button>
+    </Tooltip>
+  )
+}
+
+function TerminalResumeRow({ resume }: { resume: SessionTerminalResume }) {
+  const close = useLayerClose()
+  const off = resume.blocked !== undefined
+  return (
+    <Tooltip content={resume.blocked}>
+      <button
+        type="button"
+        className="ui-menu-footer-link harness-fork harness-terminal-resume"
+        aria-disabled={off || undefined}
+        onClick={() => {
+          if (off) return
+          close()
+          resume.onResume()
+        }}>
+        <span className="ui-menu-item-lead">
+          <TerminalGlyph size={14} nonScalingStroke strokeWidth={ICON_STROKE[14]} />
+        </span>
+        <span className="harness-fork-text">{COPY.terminalResume}</span>
       </button>
     </Tooltip>
   )

@@ -1313,6 +1313,45 @@
 .changed-files-head > .process-stat {
   margin-left: 0;
 }
+.changed-files-inline {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-4);
+  min-width: 0;
+}
+.changed-file-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-4);
+  max-width: 220px;
+  height: 24px;
+  padding: 0 var(--sp-8);
+  border: 1px solid var(--line);
+  border-radius: var(--r-6);
+  background: var(--card);
+  color: var(--ink-2);
+  font-family: var(--mono);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+}
+button.changed-file-pill {
+  cursor: pointer;
+}
+button.changed-file-pill:hover {
+  border-color: var(--line-strong);
+  background: var(--hover);
+  color: var(--ink);
+}
+.changed-file-pill[data-deleted] {
+  color: var(--muted);
+}
+.changed-file-pill-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .changed-files-toggle {
   display: inline-flex;
   align-items: center;

@@ -561,6 +561,22 @@ describe('terminal routes', () => {
     await mkdir(cwd!, { recursive: true })
   })
 
+  it('guards terminal resume to this Mac with full data scope, and refuses Harnesses without CLI resume', async () => {
+    const { t, desktop } = await hostWithTerminals()
+    const sessionId = await startSession(desktop)
+    const remotePhone = await t.enroll({ listener: 'tls', name: 'Phone', scopes: ['view', 'run', 'admin'] })
+    const narrowDesktop = await t.enroll({ listener: 'unix', name: 'Narrow' })
+    expect((await desktop.request(`devices/${narrowDesktop.id}`, { method: 'PATCH', body: { dataScope: 'work' } })).status).toBe(200)
+
+    expect(await refusal(await remotePhone.request(`tasks/${sessionId}/terminals/resume`, { body: {} }))).toEqual([403, 'local-only'])
+    expect(await refusal(await narrowDesktop.request(`tasks/${sessionId}/terminals/resume`, { body: {} }))).toEqual([403, 'terminal-scope'])
+    // Built-in standard harness does not expose a native CLI resume command.
+    expect(await refusal(await desktop.request(`tasks/${sessionId}/terminals/resume`, { body: {} }))).toEqual([
+      409,
+      'terminal-resume-unsupported',
+    ])
+  })
+
   it.runIf(process.platform === 'darwin')(
     'runs the real component: typed input comes back on the stream, and close leaves nothing',
     async () => {

@@ -307,10 +307,10 @@ export interface ShellComputers {
   open(hostId: string, taskId?: string): Promise<ComputerResult>
   /** Another computer's page: a session of its own Host that main was asked to open. */
   subscribeSession?(callback: (sessionId: string, messageId?: string) => void): () => void
-  /** 新会话 on that computer: its own window comes forward on its start screen; nothing typed goes along. */
-  start?(hostId: string): Promise<ComputerResult>
-  /** Another window asked this page to show its start screen. */
-  subscribeStart?(callback: (agentId?: string) => void): () => void
+  /** 新会话 on that computer: its own window comes forward on its start screen, carrying an optional plain-text draft. */
+  start?(hostId: string, draftText?: string): Promise<ComputerResult>
+  /** Another window asked this page to show its start screen (with optional carried plain-text `draftText`) or an Agent page. */
+  subscribeStart?(callback: (agentId?: string, draftText?: string) => void): () => void
   /** Native picker on this Mac. The rest of the target's roster never enters this page. */
   pickWorkAgent?(hostId: string): Promise<ComputerResult & { agentId?: string }>
   openWorkAgent?(hostId: string, agentId: string, owner: string): Promise<ComputerResult>

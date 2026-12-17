@@ -334,20 +334,24 @@ const FORBIDDEN = Object.freeze({ ok: false, error: 'forbidden', message: '只�
 const NO_GESTURE = Object.freeze({ ok: false, error: 'gesture-required', message: '请在 Latch 页面上点按后再试。' })
 const NOT_FOUND = Object.freeze({ ok: false, error: 'computer-not-found', message: '找不到这台电脑。' })
 
+const START_DRAFT_LIMIT = 64_000
+
 /**
  * `latch:computers:start` (新会话 on a computer): only from a Latch page, only after a real click or key on it, only for a
- * listed computer; a remote computer's page only for itself or this Mac.
- * @param {{ senderOf: (event: any) => ({ kind: string, hostId?: string } | undefined), gestureOf: (event: any) => boolean, has: (hostId: string) => boolean, localHostId: string, startOn: (hostId: string) => any }} options
+ * listed computer; a remote computer's page only for itself or this Mac. Carries at most 64,000 characters of plain-text draft.
+ * @param {{ senderOf: (event: any) => ({ kind: string, hostId?: string } | undefined), gestureOf: (event: any) => boolean, has: (hostId: string) => boolean, localHostId: string, startOn: (hostId: string, agentId?: string, draftText?: string) => any }} options
  */
 function createStartHandler({ senderOf, gestureOf, has, localHostId, startOn }) {
-  return (event, hostId) => {
+  return (event, hostId, draftText) => {
     const sender = senderOf(event)
     if (!sender) return FORBIDDEN
     // Everything that refuses without a gesture is checked first, so a refused call never uses one up.
     if (typeof hostId !== 'string' || !has(hostId)) return NOT_FOUND
     if (sender.kind === 'remote' && hostId !== sender.hostId && hostId !== localHostId) return FORBIDDEN
+    if (draftText !== undefined && typeof draftText !== 'string') return FORBIDDEN
     if (!gestureOf(event)) return NO_GESTURE
-    return startOn(hostId)
+    const draft = typeof draftText === 'string' && draftText.trim().length > 0 ? draftText.slice(0, START_DRAFT_LIMIT) : undefined
+    return draft !== undefined ? startOn(hostId, undefined, draft) : startOn(hostId)
   }
 }
 

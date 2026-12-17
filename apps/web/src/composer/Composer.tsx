@@ -1052,6 +1052,17 @@ export function Composer({
             })
             return true
           }}
+          onAppendNotes={notesText => {
+            const input = textareaRef.current
+            if (!input || input.disabled) return
+            const current = input.value
+            const separator = current.length > 0 && !current.endsWith('\n') ? '\n' : ''
+            const next = `${current}${separator}${notesText}`
+            input.edit(next, { start: next.length, end: next.length })
+            requestAnimationFrame(() => {
+              if (textareaRef.current === input && !input.disabled) input.focus({ preventScroll: true })
+            })
+          }}
         />
       )}
       <SlashCommands menu={slash} anchorRef={commandAnchor} />

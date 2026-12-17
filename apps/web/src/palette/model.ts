@@ -98,20 +98,61 @@ export interface PaletteSearchState {
   unchecked?: { label: string; detail: string } | undefined
 }
 
+interface LoweredEntry {
+  label: string
+  lowerLabel: string
+  keywords: string | undefined
+  lowerKeywords: string
+}
+
+const loweredEntries = new WeakMap<PaletteEntry, LoweredEntry>()
+
+function readLoweredEntry(entry: PaletteEntry): LoweredEntry {
+  const cached = loweredEntries.get(entry)
+  if (cached && cached.label === entry.label && cached.keywords === entry.keywords) return cached
+  const next: LoweredEntry = {
+    label: entry.label,
+    lowerLabel: entry.label.toLocaleLowerCase(),
+    keywords: entry.keywords,
+    lowerKeywords: entry.keywords ? entry.keywords.toLocaleLowerCase() : '',
+  }
+  loweredEntries.set(entry, next)
+  return next
+}
+
 /** Exact labels, then prefixes and other label matches, then keywords. Keep the given order within each rank. */
 export function matchEntries(entries: readonly PaletteEntry[], query: string): PaletteRow[] {
-  const needle = query.trim()
-  if (!needle) return [...entries]
+  const trimmed = query.trim()
+  if (!trimmed) return [...entries]
+  const lowerNeedle = trimmed.toLocaleLowerCase()
+  if (!lowerNeedle) return [...entries]
+  const sameLength = trimmed.length === lowerNeedle.length
   const exact: PaletteRow[] = []
   const prefix: PaletteRow[] = []
   const contains: PaletteRow[] = []
   const keywords: PaletteRow[] = []
   for (const entry of entries) {
-    const mark = textMatches(entry.label, needle, 1)[0]
-    if (mark) {
-      const ranked = mark.start > 0 ? contains : mark.end < entry.label.length ? prefix : exact
-      ranked.push({ ...entry, mark })
-    } else if (textMatches(entry.keywords ?? '', needle, 1).length) keywords.push(entry)
+    const lowered = readLoweredEntry(entry)
+    // Fast path when lowercasing preserves UTF-16 length; fallback to `textMatches` for locale length expansions (e.g. ß/İ).
+    if (sameLength && lowered.lowerLabel.length === entry.label.length) {
+      const start = lowered.lowerLabel.indexOf(lowerNeedle)
+      if (start >= 0) {
+        const end = start + lowerNeedle.length
+        const ranked = start > 0 ? contains : end < entry.label.length ? prefix : exact
+        ranked.push({ ...entry, mark: { start, end } })
+        continue
+      }
+    } else {
+      const mark = textMatches(entry.label, trimmed, 1)[0]
+      if (mark) {
+        const ranked = mark.start > 0 ? contains : mark.end < entry.label.length ? prefix : exact
+        ranked.push({ ...entry, mark })
+        continue
+      }
+    }
+    if (lowered.lowerKeywords && lowered.lowerKeywords.includes(lowerNeedle)) {
+      keywords.push(entry)
+    }
   }
   return [...exact, ...prefix, ...contains, ...keywords]
 }
@@ -124,10 +165,25 @@ export function fileFolder(path: string, name: string, root: string | undefined)
 
 /** The latest sessions, leaving out the one already in front of you (`open`): choosing it would go nowhere. */
 export function recentSessions(tasks: readonly TaskSummary[], limit = 4, open: string | null = null): TaskSummary[] {
-  return tasks
-    .filter(task => !task.archived && task.id !== open)
-    .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt))
-    .slice(0, limit)
+  if (limit <= 0) return []
+  if (limit > 16) {
+    return tasks
+      .filter(task => !task.archived && task.id !== open)
+      .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+      .slice(0, limit)
+  }
+  const top: TaskSummary[] = []
+  for (const task of tasks) {
+    if (task.archived || task.id === open) continue
+    if (top.length === limit && top[limit - 1]!.updatedAt.localeCompare(task.updatedAt) >= 0) continue
+    let pos = top.length
+    while (pos > 0 && top[pos - 1]!.updatedAt.localeCompare(task.updatedAt) < 0) pos--
+    if (pos < limit) {
+      top.splice(pos, 0, task)
+      if (top.length > limit) top.pop()
+    }
+  }
+  return top
 }
 
 /** A row is one line: the snippet starts just before its match, so the match is never cut off at the row's end. */

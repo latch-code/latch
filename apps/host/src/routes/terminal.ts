@@ -66,11 +66,13 @@ export interface TerminalRoutes extends RouteModule {
 }
 
 export type TerminalWorkspaceOperation = <T>(workspaceId: string, caller: DeviceCaller, operation: () => Promise<T>) => Promise<T>
+export type TerminalSessionResume = (caller: DeviceCaller, sessionId: string) => Promise<{ command: string }>
 
 export function createTerminalRoutes(
   context: RouteContext,
   service: TerminalService,
   inWorkspace: TerminalWorkspaceOperation,
+  prepareResume?: TerminalSessionResume,
 ): TerminalRoutes {
   const { devices, lifecycle } = context
   /** Each open stream and whether it may stay open. */
@@ -190,6 +192,19 @@ export function createTerminalRoutes(
         const terminal = target.workspaceId === undefined ? await open() : await inWorkspace(target.workspaceId, caller, open)
         authorize(caller)
         json(res, { terminal }, 201)
+        return true
+      }
+      if (match[3] === 'resume' && match[4] === undefined) {
+        if (method !== 'POST' || target.sessionId === undefined || !prepareResume) return false
+        if (!service.available) throw new AppError(503, 'terminal-unavailable', '这台电脑当前不能使用内置终端')
+        await optionalJsonBody(req)
+        const sessionId = target.sessionId
+        const result = await context.serial(caller, 'run', async () => {
+          authorize(caller)
+          return prepareResume(caller, sessionId)
+        })
+        authorize(caller)
+        json(res, result)
         return true
       }
       const ref: TerminalRef = { ...target, terminalId: pathPart(match[3]) }
