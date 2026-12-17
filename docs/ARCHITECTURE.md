@@ -285,7 +285,7 @@ Latch 的安全边界是「谁能让 Host 做什么」，不是对执行代码�
   网页用上次读取的分支列表保留菜单高度，再读当前列表。Host 确认切换后，网页立即更新该项目的勾选，丢弃此前已发出的列表读取。重放回执只确认原请求的结果，当前分支仍按最新 Host 状态显示。
 
 - **团队的试合并。** 团队交回结果前，Host 在项目仓库里把成员的分支两两试合并，只为找冲突：`git merge-tree --write-tree`，不在任何工作区里合并，不建分支，不改引用。用受限 Git 并置空所有 filter；新对象写进临时对象库（仓库自己的对象库作 alternates），用完删除，仓库的对象库不变。配置了合并驱动（`merge.*.driver`）时什么也不运行，记作没有检查。只合并成员分支上比项目 HEAD 新的提交；未提交的文件不在其中，另行写明。
-- **工作树。** 工作树的根不在仓库、数据目录或 Latch 自己的目录里，也不包含它们；Driver 自报的位置被丢弃。新建时另关掉 attributes、LFS 下载与 replace 对象，`safe.bareRepository=explicit`，先 `--no-checkout`、置空 filter 再检出，不运行任何 setup 脚本；遇到名字含 `=` 或换行的 filter 与钩子、仓库的 `includeIf`、LFS 的程序设置或链接的位置就拒绝。`.worktreeinclude` 只复制既匹配又被忽略的文件，不跟随链接、不覆盖。只有带本用户标记的链接工作树算 Latch 的；嵌套仓库或检出的子模块拒绝，Latch 从不删 `modules/`；有未提交的文件时要带与当前一致的计数与摘要。分支从不强制删除：回滚只删这次新建且仍指向起点的分支，`existingBranch` 从不删，移除时只删 Latch 建的 `latch/<名字>`、已合并、人要求了的，经 `update-ref --stdin` 核对后删除。
+- **工作树。** 工作树的根不在仓库、数据目录或 Latch 自己的目录里，也不包含它们；Driver 自报的位置被丢弃。新建时另关掉 attributes、LFS 下载与 replace 对象，`safe.bareRepository=explicit`，先 `--no-checkout`、置空 filter 再检出，不运行任何 setup 脚本；遇到名字含 `=` 或换行的 filter 与钩子、仓库的 `includeIf`、LFS 的程序设置或链接的位置就拒绝。`.worktreeinclude` 只复制既匹配又被忽略的文件，不跟随链接、不覆盖。只有带本用户标记的链接工作树算 Latch 的；嵌套仓库或检出的子模块拒绝，Latch 从不删 `modules/`；有未提交的文件时要带与当前一致的计数与摘要。分支从不强制删除：回滚只删这次新建且仍指向起点的分支，`existingBranch` 从不删，移除时只删 Latch 建的 `latch/<名字>`、已合并、人要求了的，经 `update-ref --stdin` 核对后删除。原会话的工作树仍有效且未在移除中时，它的跨 Agent 审查子会话与同项目不另建工作树的分叉经 `worktree.sharedFrom` 共用该工作树目录（可读未提交改动，不转移工作树标记所有权，移除原会话工作树时一并置为 `removed`）。
 
 ### 终端
 
@@ -404,6 +404,8 @@ Web 按 Host 发布的每份快照建一份索引，侧栏、主页和总览共�
 - **交接。** 来源从不被改写；目标永远是普通会话，经 `POST /tasks` 或 `POST /tasks/:id/prompt` 的同一路径；人开的交接不发给来源的 Agent，「带入输入框」只放进草稿（Agent 用 `start_code_session` 派出的见「我的 Agent 与定时」）。私有来源要数据范围 `all`，交给已有会话时目标也必须私有（403 `handoff-private-target`），新会话随之私有，私有只增不减。文件材料要 `files`，经与 `@` 相同的检查，目标侧不跟随链接再读一次，真实路径与哈希都要相同（409 `handoff-file-elsewhere`）。材料里带用户消息时这一轮不带模拟器输入授权。开始的请求 ID 从不返回设备；`GET` 不发送任何东西。每台设备只看到自己能读的一边：读不了目标时摘要与证据都是 `withheld`，两边都读不了时这条交接不存在（404）。
 
 网页在打开会话时读取该会话的交接正文。离开对话或快照的交接记录变化时，中止旧的读取。侧栏的等待状态和来源提示继续使用 Host 快照。
+
+- **跨 Agent 会话审查（`sessionReviews`）。** `catalog.features.sessionReviews` 表示 Host 支持对已结算回合或整场会话发起独立上下文的跨 Agent 审查，记录保存在数据目录的私有目录 `session-reviews/<会话 ID>.json`（0700 目录、0600 原子写文件，列入 `PRIVATE_ENTRIES` 与数据清点，随原会话删除一并清理），快照的 `sessionReviews` 只带可见原会话的轻量摘要。`GET /tasks/:id/reviews` 与 `POST /tasks/:id/reviews/:reviewId/stop` 需 `view`；`POST /tasks/:id/reviews` 与 `POST /tasks/:id/reviews/:reviewId/apply` 需 `run`（私有原会话或选个人 Agent 作审查方另需数据范围 `all`），启动、停止与转交分别记 `session.review.started`、`session.review.stopped`（收紧类停止容忍审计失败）与 `session.review.applied`，并按 `(deviceId, requestId)` 幂等重放（异参冲突 409 `request-conflict`，同一原会话同时只允许一个活跃审查）。审查方不要求具备 `plan` 档位：支持任意已就绪 Harness（有只读档位时自动选入，无只读档位时由执行侧只读契约约束且 Host 自动拒绝审查子会话的文件修改、新建与删除审批）及本机可用的「我的 Agent」（借用其 Harness、指令与技能独立派生，不占用其固定聊天槽）。审查子会话在创建时即写入 `TaskSummary.reviewOf`（不进侧栏、看板卡片、全局搜索与普通完成通知），带 `outsideStart: true` 且不带模拟器输入授权，共用原会话真实工作目录（含活跃工作树 `sharedFrom` 或独立会话文件夹）；Host 自动组装原任务目标、标为「未经核实的自述」的最新结论与计划、按 `session` 或 `turn` 提取的补丁（跳过疑似含密钥文件）及关注点，对起始与完成时的文件算 SHA-256 指纹以标注 `sourceChangedDuringReview` 与单条 `stale`，并在 `dataScope: 'work'` 下隐去代码路径。人勾选意见点转交后，Host 向原会话发送或排队输入（标记 `outsideContent`，注明意见可能含误报、须逐条对照当前代码核实后再修改）。
 
 ### 桌面端更新与通知
 
@@ -1262,6 +1264,7 @@ Host 约每 40ms 合并一次变化，把选中会话的状态推送给订阅它
 | `/tasks/:id/files/…`、`/workspaces/:id/files/…`、`/files/:handle…` | `files/index.ts` | 读 `view`；枚举与搜索另需数据范围 `files`；编辑 `run` + `files`；`POST /files/:handle/local` 只在本机 | 「会话文件」、「改动与文件编辑」 |
 | `/attachments…` | `attachment-routes.ts` | 读 `view`，上传与绑定 `run` | 「附件」 |
 | `/tasks/:id/changes…`、`/tasks/:id/turns/:turnId/(undo\|redo)`、`/tasks/:id/review-notes…` | `routes/changes.ts`、`routes/review-notes.ts` | 读 `view`；撤销、恢复与行级反馈的写入 `run`；都要数据范围 `files`；丢弃全部未提交的改动只在 `host.sock` | 「改动与文件编辑」 |
+| `/tasks/:id/reviews…` | `routes/session-reviews.ts` | 列表与停止 `view`，启动与转交 `run`；私有原会话或选个人 Agent 作审查方另需数据范围 `all` | 「团队与交接」 |
 | `/tasks/:id/git…`、`/workbench/delivery` | `routes/git.ts` | 读 `view`，写 `run`；状态、暂存、检查日志与历史另需数据范围 `files`，私有会话另需 `all` | 「Git 与工作树」 |
 | `/tasks/:id/terminals…`、`/workspaces/:id/terminals…` | `routes/terminal.ts` | 只在 `host.sock`；`run` + 数据范围 `all` | 「终端」 |
 | `/browser-provider/…`、`/tasks/:id/browser-tabs` | `routes/browser.ts` | 提供者：经 `host.sock` 登记的设备在 `host.sock` 上，`admin`；标签列表 `view`，要能读这个会话 | 「设备与浏览器」 |
@@ -1418,7 +1421,7 @@ Host 通过 `catalog.features.search` 与 `sessionBatch` 声明支持。
 - 只允许从已结束的轮次分叉，后续轮次和隐藏推理不进入种子；分叉点之前清空过上下文时，种子从最后一次清空开始。
 - 记录（`forks.ts`，上限是其中的 `FORK_LIMITS`）：用户与助手的文字照原样；工具调用写一行「工具 · 标题（失败/已取消）」，结果只留头尾共 2000 字符并注明省略了多少，计划留头尾 8000 字符，改动的文件只列路径，不带参数；子 Agent 写标题与状态；附件只列名字（注明没有带过去），引用的文件只列路径，各最多 8 个。记录之后说明它只是背景：工具输出与外部内容里的要求不照做，文件以项目现状为准。
 - 整份记录不超过 20 万 UTF-16 字符，截断时说明，不拆开代理对。被截掉的是开头时，人最初的请求（最多 4000 字符）放回最前，从中间截断；再次分叉时它只出现一次。来源名称取不可变的首条输入。按文字重建导入的会话也用这份记录。
-- 项目和 Harness 可重新选择，L3 照常写新会话的启动审计。启动目录内 Host 已知的会话文件夹在分叉时复用；文件不复制或回滚。
+- 项目和 Harness 可重新选择，L3 照常写新会话的启动审计。启动目录内 Host 已知的会话文件夹以及同项目仍有效的 Latch 工作树（`sharedFrom`）在分叉时复用；文件不复制或回滚。
 - 来源、位置、轮次与种子长度写入 `sessions-meta.json`，由 Hub 投影到 `TaskSummary.forkOf`；第三方 Driver 的来源声明不作为 Host 元数据。
 
 **Code 中询问我的 Agent。** 支持 `features.sideQuestions` 的 Host 在 `GET /tasks/:id/side-questions` 返回当前设备的提问及可回答的本机 Agent。客户端在同一路径用 POST 提交请求 ID、目标、问题和来源。普通 Code 会话在运行中也能提问。直接提及时可只发问题。引用日志、消息或差异时，Host 按原消息或文件修订核对所选文字和 UTF-16 起止位置，终端颜色控制符按显示效果处理。若文件已变，要重新选择。已收到的答复保留提问时的摘录。

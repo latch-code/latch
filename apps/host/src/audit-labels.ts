@@ -118,6 +118,9 @@ export const AUDIT_LABELS: Readonly<Record<AuditAction, readonly [AuditKind, str
   'team.acceptance.changed': ['sessions', '修改团队验收要求'],
   'team.preset.saved': ['sessions', '保存团队编制'],
   'team.preset.deleted': ['sessions', '删除团队编制'],
+  'session.review.started': ['sessions', '开始跨 Agent 审查'],
+  'session.review.applied': ['sessions', '将审查意见交给原会话处理'],
+  'session.review.stopped': ['sessions', '停止跨 Agent 审查'],
   'app.task.start': ['sessions', '确认：插件页面开始会话'],
   // Agent
   'agent.home.assigned': ['agents', '分配 Agent 的家'],

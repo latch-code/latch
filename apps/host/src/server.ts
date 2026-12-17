@@ -89,6 +89,7 @@ import { UnattendedRuns } from './unattended-runs.ts'
 import { HistoryImports, HistoryReceipts } from './history-import.ts'
 import { QuotaResetReceipts, quotaResetIdempotencyKey, type QuotaResetRecord } from './quota-resets.ts'
 import { ReviewNotes } from './review-notes.ts'
+import { SessionReviews } from './session-reviews.ts'
 import { AgentPlans, canPropose } from './agent-plans.ts'
 import { workProposalInputSchema, workProposalKey } from './routes/work-proposals.ts'
 import { agentDigest } from './agent-digest.ts'
@@ -907,6 +908,15 @@ type SessionStart = z.infer<typeof createTaskSchema> & {
    * Harness's own CLI is configured for (docs/HARNESSES.md#起始档). Every other path leaves it unset.
    */
   byHand?: true
+  /** Host-managed child session for a cross-agent session review (`TaskSummary.reviewOf`). */
+  reviewStart?: {
+    reviewId: string
+    sourceSessionId: string
+    agentReviewerId?: string
+    sharedWorktree?: { path: string; branch: string; unfiltered?: number; sharedFrom: string }
+    sharedSessionFolder?: { cwd: string; name: string }
+    explicitCwd?: string
+  }
   /** Host-pinned receiver permissions for this one delegated turn. */
   agentConsultation?: AgentConsultationMode
   authorizeMention?: () => void
@@ -3635,7 +3645,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       const current = hub
       if (!current) return undefined
       const task = await current.summary(sessionId).catch(() => undefined)
-      if (!task || task.archived || task.personal || task.agent || task.generalChat || ACTIVE_STATUSES.has(task.status)) return undefined
+      if (!task || task.reviewOf || task.archived || task.personal || task.agent || task.generalChat || ACTIVE_STATUSES.has(task.status))
+        return undefined
       const roots = await sessionRoots(sessionId).catch(() => undefined)
       if (!roots || roots === 'removed' || !roots[0]) return undefined
       // In a folder of its own, or with a pull request bound, the work is its own; in a shared folder only a session the
@@ -3656,6 +3667,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     startupCleanup.push(() => workItems.flush())
     const teams = await TeamStore.open(dataDir, { now })
     startupCleanup.push(() => teams.flush())
+    const sessionReviews = await SessionReviews.open({ dataDir, now, log })
     const teamPresets = await TeamPresetStore.open(dataDir, { now })
     startupCleanup.push(() => teamPresets.flush())
     const workThreads = await WorkThreadStore.open(dataDir, { now })
@@ -3733,6 +3745,12 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         // A member that is not private, of a team whose lead is, would name the lead to devices that may not read it.
         if ((team.private || hub.agentPrivate(team.leadSessionId)) && !hub.agentPrivate(sessionId)) return undefined
         return { teamId: team.id, leadSessionId: team.leadSessionId }
+      },
+      reviewOf: sessionId => {
+        const m = sessionReviews.memberOf(sessionId)
+        if (!m || !hub) return undefined
+        if (hub.agentPrivate(m.sourceSessionId) && !hub.agentPrivate(sessionId)) return undefined
+        return m
       },
       // A private session leaving by deletion must leave its 待办 private: written before the session goes.
       beforeRemove: async (sessionId, isPrivate) => {
@@ -4273,7 +4291,14 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         fileRoutes.forgetSession(id)
         await attachmentStore.removeTask(id).catch(() => logNoted('cleanup-failed', {}, '未能清理已删除会话的附件'))
         await fileReferences.remove(id).catch(() => logNoted('cleanup-failed', {}, '未能清理已删除会话的文件引用记录'))
+        const reviewChildren = sessionReviews.childSessionsOf(id)
+        await sessionReviews.deleteSession(id).catch(() => logNoted('cleanup-failed', {}, '未能清理已删除会话的审查记录'))
         sessionObservations.forget(id)
+        for (const childId of reviewChildren) {
+          if (!removingSessions.has(childId)) {
+            await removeSessionRecords(childId).catch(() => {})
+          }
+        }
         refresh()
       } finally {
         removingSessions.delete(id)
@@ -5224,6 +5249,245 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         queueItem: (id, by) => promptQueues.lookup(id, by),
         // `${session}:${device}:${requestId}`: any device's prompt with this request ID on its way or accepted.
         promptHeld: (id, requestId) => turnRequests.some(key => key.startsWith(`${id}:`) && key.endsWith(`:${requestId}`)),
+      },
+      sessionReviews: {
+        store: () => sessionReviews,
+        assertReadable: (caller, id) => assertSessionAccess(caller, id),
+        isPrivate: (id, summary) => privateSession(summary) || harnessHub.agentPrivate(id),
+        notifyChanged: (sourceSessionId, summary) => {
+          if (privateSession(summary) || harnessHub.agentPrivate(sourceSessionId)) refreshPrivate()
+          else refresh()
+          refresh(sourceSessionId)
+        },
+        sourceAgentName: source => {
+          if (source.agent?.customAgentId) {
+            const found = customAgents.find(source.agent.customAgentId)
+            if (found) return found.name
+          }
+          if (source.generalChat) return customAgents.general()?.name ?? '通用'
+          return hub?.info(source.harnessId)?.capabilities.display.label ?? source.harnessId
+        },
+        auditFailed,
+        async sendApply(caller, id, input) {
+          const answer = await sendPrompt(caller, id, queuedPromptSchema.parse(input), false, true)
+          return typeof answer === 'object' && 'queued' in answer.queued ? { queueId: answer.queued.queued.id } : {}
+        },
+        promptHeld: (id, requestId) => turnRequests.some(key => key.startsWith(`${id}:`) && key.endsWith(`:${requestId}`)),
+        async cancelChild(caller, reviewSessionId, res) {
+          await cancelTask(caller, reviewSessionId, {}, res)
+        },
+        resolveReviewer(caller, source, requested) {
+          const sourcePrivate = privateSession(source) || harnessHub.agentPrivate(source.id)
+          const project = source.workspaceId && source.workspaceId !== 'default' ? savedProject(source.workspaceId) : undefined
+          const folderCount = project?.folders.length ?? 1
+          if (requested?.kind === 'agent') {
+            agentAccess(caller, true)
+            const isGeneral = requested.agentId === GENERAL_AGENT_ID
+            const saved = isGeneral ? customAgents.general() : customAgents.find(requested.agentId)
+            if (!saved) throw new AppError(404, 'agent-not-found', '找不到所选审查 Agent。')
+            const { defaultProjectId: _defaultProj, ...forReview } = saved
+            const reason = agentPlans.unavailable(forReview)
+            if (reason) throw new AppError(409, 'agent-unavailable', reason)
+            const harness = hub!.info(saved.harnessId)
+            if (!harness || !hub!.has(saved.harnessId) || harness.status !== 'ready')
+              throw new AppError(409, 'harness-unavailable', harness?.statusMessage ?? '所选 Agent 的 Harness 当前不可用。')
+            const mode = source.mode === 'chat' && harness.modes.includes('chat') ? 'chat' : 'agent'
+            const choice = agentPlans.selection(saved, { mode })
+            const safeConfig = (choice.config ?? []).filter(
+              entry =>
+                entry.configId !== MODE_CONFIG_ID
+                && entry.configId !== LADDER_MODE
+                && !harness.catalogue?.options.some(opt => opt.id === entry.configId && opt.category === 'mode'),
+            )
+            const model =
+              choice.model
+              ?? projectDefaultModel(source.workspaceId, choice.harnessId)
+              ?? (harness.capabilities.models.owner === 'latch' ? defaultModelRef() : undefined)
+            const sameHarness =
+              saved.id === source.agent?.customAgentId
+              || (isGeneral && source.generalChat === true)
+              || (!source.agent?.customAgentId && !source.generalChat && choice.harnessId === source.harnessId)
+            return {
+              info: {
+                kind: 'agent',
+                id: isGeneral ? GENERAL_AGENT_ID : saved.id,
+                harnessId: choice.harnessId,
+                name: saved.name,
+                ...(model ? { model: model.model } : {}),
+                ...(sameHarness ? { sameHarness: true as const } : {}),
+              },
+              harnessId: choice.harnessId,
+              ...(model ? { model } : {}),
+              ...(safeConfig.length ? { config: safeConfig } : {}),
+              agentReviewerId: isGeneral ? GENERAL_AGENT_ID : saved.id,
+              isPrivate: true,
+            }
+          }
+          if (requested?.kind === 'harness') {
+            const harness = hub!.info(requested.harnessId)
+            if (!harness || !hub!.has(requested.harnessId) || harness.status !== 'ready') {
+              refuseOutdated(requested.harnessId)
+              throw new AppError(409, 'harness-unavailable', harness?.statusMessage ?? '所选审查 Harness 当前不可用。')
+            }
+            if (requested.model) assertModel(requested.model)
+            const model =
+              requested.model
+              ?? projectDefaultModel(source.workspaceId, harness.id)
+              ?? (harness.capabilities.models.owner === 'latch' ? defaultModelRef() : undefined)
+            if (harness.capabilities.models.owner === 'latch' && (!model || !modelAvailable(model))) {
+              throw new AppError(409, 'provider-unavailable', '请先配置可用的模型服务，或换一个审查方。')
+            }
+            const sameHarness =
+              harness.id === source.harnessId
+              && (!model || !source.model || (model.providerId === source.providerId && model.model === source.model))
+            return {
+              info: {
+                kind: 'harness',
+                id: harness.id,
+                harnessId: harness.id,
+                name: harness.capabilities.display.label,
+                ...(model ? { model: model.model } : {}),
+                ...(sameHarness ? { sameHarness: true as const } : {}),
+              },
+              harnessId: harness.id,
+              ...(model ? { model } : {}),
+              isPrivate: sourcePrivate,
+            }
+          }
+          const local = isLocalListener(caller.connection.listener)
+          const agentsById = new Map(config.settings().agents.map(record => [record.id, record]))
+          const canAutoUse = (harness: HarnessInfo, requireConfirmed: boolean): boolean => {
+            if (!hub!.has(harness.id) || harness.status !== 'ready') return false
+            if ((source.workspaceId ?? 'default') === 'default' && defaultAcpDataOverlap && hub!.levelOf(harness.id) !== 'L1') return false
+            const limit = harness.projectFolders?.access === 'all' ? harness.projectFolders.max : undefined
+            if (limit !== undefined && folderCount > limit) return false
+            const agentRecord = agentsById.get(harness.id)
+            if (agentRecord && agentRecord.confirmedCommand === undefined && (requireConfirmed || !local)) return false
+            if (harness.capabilities.models.owner === 'latch') {
+              const m = projectDefaultModel(source.workspaceId, harness.id) ?? defaultModelRef()
+              if (!m || !modelAvailable(m)) return false
+            }
+            return true
+          }
+          const drivers = hub!.drivers()
+          const preferredDefault = config.settings().defaults.harnessId
+          const pickFrom = (requireConfirmed: boolean): HarnessInfo | undefined => {
+            const candidates = drivers.filter(driver => canAutoUse(driver, requireConfirmed))
+            const others = candidates.filter(driver => driver.id !== source.harnessId)
+            if (others.length) {
+              return (
+                others.find(driver => driver.id === preferredDefault)
+                ?? others.find(driver => driver.capabilities.models.owner !== 'latch')
+                ?? others[0]
+              )
+            }
+            return candidates.find(driver => driver.id === source.harnessId)
+          }
+          const picked = pickFrom(true) ?? pickFrom(false)
+          if (!picked) {
+            throw new AppError(409, 'reviewer-unavailable', '当前没有就绪的审查 Harness，请先在设置中启用模型或 Harness。')
+          }
+          let model =
+            projectDefaultModel(source.workspaceId, picked.id)
+            ?? (picked.capabilities.models.owner === 'latch' ? defaultModelRef() : undefined)
+          if (picked.id === source.harnessId && picked.capabilities.models.owner === 'latch') {
+            for (const provider of usableProviders()) {
+              const alt = (provider.models ?? []).find(m => provider.id !== source.providerId || m !== source.model)
+              if (alt && modelAvailable({ providerId: provider.id, model: alt })) {
+                model = { providerId: provider.id, model: alt }
+                break
+              }
+            }
+          }
+          const sameHarness =
+            picked.id === source.harnessId
+            && (!model || !source.model || (model.providerId === source.providerId && model.model === source.model))
+          return {
+            info: {
+              kind: 'harness',
+              id: picked.id,
+              harnessId: picked.id,
+              name: picked.capabilities.display.label,
+              ...(model ? { model: model.model } : {}),
+              ...(sameHarness ? { sameHarness: true as const } : {}),
+            },
+            harnessId: picked.id,
+            ...(model ? { model } : {}),
+            isPrivate: sourcePrivate,
+          }
+        },
+        async startChild(req, res, caller, childInput) {
+          const { source } = childInput
+          const harness = hub!.info(childInput.harnessId)
+          const mode =
+            source.mode === 'chat' && harness?.modes.includes('chat')
+              ? 'chat'
+              : harness?.modes.includes('agent')
+                ? 'agent'
+                : (harness?.modes[0] ?? 'agent')
+          const workspaceId = source.workspaceId ?? 'default'
+          const sourceWorktree = mode === 'agent' ? hub!.worktreeOf(source.id) : undefined
+          let sharedWorktree: { path: string; branch: string; unfiltered?: number; sharedFrom: string } | undefined
+          if (sourceWorktree && !sourceWorktree.removed) {
+            const ownerId = sourceWorktree.sharedFrom ?? source.id
+            if (worktrees.busy(sourceWorktree.path) === 'removing' || (await worktrees.sessionOf(sourceWorktree.path)) !== ownerId) {
+              throw workspaceChanged()
+            }
+            sharedWorktree = {
+              path: sourceWorktree.path,
+              branch: sourceWorktree.branch,
+              ...(sourceWorktree.unfiltered ? { unfiltered: sourceWorktree.unfiltered } : {}),
+              sharedFrom: ownerId,
+            }
+          }
+          const recordedFolder = mode === 'agent' ? hub!.sessionFolderOf(source.id) : undefined
+          const sharedSessionFolder =
+            !sharedWorktree && workspaceId === 'default' && recordedFolder && source.cwd
+              ? { cwd: source.cwd, name: recordedFolder }
+              : undefined
+          if (sharedSessionFolder) {
+            const valid = managedGeneralPath(sharedSessionFolder.cwd)
+              ? await verifyHelperHome(sharedSessionFolder.cwd)
+              : await ownFolders.verify(sharedSessionFolder.cwd)
+            if (!valid) throw workspaceChanged()
+          }
+          const explicitCwd =
+            !sharedWorktree && !sharedSessionFolder && workspaceId === 'default' && mode === 'agent'
+              ? source.cwd && (await canonicalSet(usablePrimaries())).has(await canonicalPath(source.cwd).catch(() => ''))
+                ? source.cwd
+                : workspaceRoot
+              : undefined
+          const childRequestId = derivedUuid(['session-review-start', childInput.reviewId, childInput.requestId])
+          return startPersonSession(
+            req,
+            caller,
+            createTaskSchema.parse({
+              requestId: childRequestId,
+              prompt: childInput.prompt,
+              harnessId: childInput.harnessId,
+              workspaceId,
+              mode,
+              ...(childInput.model ? { model: childInput.model } : {}),
+              ...(childInput.config?.length ? { config: childInput.config } : {}),
+            }),
+            res,
+            caller.device.dataScope !== 'all',
+            {
+              ...(childInput.isPrivate ? { privateFrom: source.id } : {}),
+              outsideStart: true,
+              withoutDeviceGrant: true,
+              title: `审查 · ${source.title || '会话'}`,
+              reviewStart: {
+                reviewId: childInput.reviewId,
+                sourceSessionId: source.id,
+                ...(childInput.agentReviewerId ? { agentReviewerId: childInput.agentReviewerId } : {}),
+                ...(sharedWorktree ? { sharedWorktree } : {}),
+                ...(sharedSessionFolder ? { sharedSessionFolder } : {}),
+                ...(explicitCwd ? { explicitCwd } : {}),
+              },
+            },
+          )
+        },
       },
       ...(options.gitDelivery ? { git: options.gitDelivery } : {}),
       branches: {
@@ -13028,13 +13292,28 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     async function worktreeOwner(sessionId: string): Promise<{ state: LatchWorktree['state']; private: boolean; reason?: string }> {
       const kept = hub!.sessionRecord(sessionId)
       const task = await sessionTask(sessionId)
-      if (!kept && !task) return { state: 'leftover', private: false }
-      const secret = (kept?.private ?? false) || privateSession(task)
-      const archived = kept?.archived ?? task?.archived === true
-      const state = archived ? 'archived' : 'session'
-      if (!task) return { state, private: secret, reason: '这个工作树的会话现在没有列出（它的 Harness 未启用），不能沿用。' }
-      if (ACTIVE_STATUSES.has(task.status)) return { state, private: secret, reason: '这个工作树的会话正在运行，没有开始会话。' }
-      if (!archived) return { state, private: secret, reason: '这个工作树属于一个未归档的会话。归档那个会话后，才能在新会话里沿用它。' }
+      const borrowers = hub!.worktrees().filter(entry => !entry.removed && entry.sharedFrom === sessionId)
+      if (!kept && !task && !borrowers.length) return { state: 'leftover', private: false }
+      let secret = (kept?.private ?? false) || privateSession(task)
+      let anyUnarchived = Boolean((kept && !kept.archived) || (task && !task.archived))
+      let anyActive = Boolean(task && ACTIVE_STATUSES.has(task.status))
+      let anyUnlisted = Boolean(kept && !task)
+      let anyBorrowerRecord = false
+      for (const borrower of borrowers) {
+        const bKept = hub!.sessionRecord(borrower.sessionId)
+        const bTask = await sessionTask(borrower.sessionId)
+        if (!bKept && !bTask) continue
+        anyBorrowerRecord = true
+        if (bKept?.private || privateSession(bTask)) secret = true
+        if (!(bKept?.archived ?? bTask?.archived === true)) anyUnarchived = true
+        if (bTask && ACTIVE_STATUSES.has(bTask.status)) anyActive = true
+        if (bKept && !bTask) anyUnlisted = true
+      }
+      if (!kept && !task && !anyBorrowerRecord) return { state: 'leftover', private: secret }
+      const state: LatchWorktree['state'] = anyUnarchived ? 'session' : 'archived'
+      if (anyUnlisted) return { state, private: secret, reason: '这个工作树的会话现在没有列出（它的 Harness 未启用），不能沿用。' }
+      if (anyActive) return { state, private: secret, reason: '这个工作树的会话正在运行，没有开始会话。' }
+      if (anyUnarchived) return { state, private: secret, reason: '这个工作树属于一个未归档的会话。归档那个会话后，才能在新会话里沿用它。' }
       return { state, private: secret }
     }
 
@@ -13045,7 +13324,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     async function keepWorktreePrivacy(sessionId: string): Promise<void> {
       const worktree = harnessHub.worktreeOf(sessionId)
       if (!worktree || worktree.removed || !harnessHub.sessionRecord(sessionId)?.private) return
-      await worktrees.markPrivate(worktree.path, sessionId).catch(() => {
+      await worktrees.markPrivate(worktree.path, worktree.sharedFrom ?? sessionId).catch(() => {
         throw new AppError(500, 'worktree-mark-failed', '没有记下这个会话的工作树是私有的，会话没有删除。请稍后再试。')
       })
     }
@@ -13487,14 +13766,19 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         for (const root of branchSwitching)
           if (await sessionOverlaps(task, root)) throw new AppError(409, 'branch-switching', '正在切换这个项目文件夹的分支，结束后再试。')
       if (task && helperSession(task)) await assertAgentHomeOf(task, options.absentHome)
-      else if (task?.sessionFolder && !(await ownFolders.verify(task.cwd))) throw workspaceChanged()
-      // A worktree session needs its project, and the worktree still Latch's and this session's, where it started.
+      else if (
+        task?.sessionFolder
+        && !(managedGeneralPath(task.cwd ?? '') ? await verifyHelperHome(task.cwd!) : await ownFolders.verify(task.cwd))
+      )
+        throw workspaceChanged()
+      // A worktree session needs its project, and the worktree still Latch's and this session's (or its shared owner's), where it started.
       const worktree = task && hub!.worktreeOf(task.id)
       if (task && worktree) {
         if (worktree.removed) throw new AppError(409, 'worktree-removed', '这个会话的工作树已经移除，会话只能查看。')
         if (worktrees.busy(worktree.path) === 'removing') throw new AppError(409, 'worktree-removing', '正在移除这个会话的工作树。')
         const record = savedProject(task.workspaceId)
-        if (!record || task.cwd !== worktree.path || (await worktrees.sessionOf(worktree.path)) !== task.id) throw workspaceChanged()
+        const expectedOwner = worktree.sharedFrom ?? task.id
+        if (!record || task.cwd !== worktree.path || (await worktrees.sessionOf(worktree.path)) !== expectedOwner) throw workspaceChanged()
         const state = await projectState(record, options)
         if (state.failure) throw workspaceDisabled(record, state)
         return
@@ -16385,6 +16669,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
        */
       from: {
         privateFrom?: string
+        title?: string
         outsideStart?: boolean
         turnGuide?: string
         teamLeadWait?: true
@@ -16393,6 +16678,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         withoutDeviceGrant?: true
         /** `POST /tasks` itself: the person typed this start in a composer of their own device (`SessionStart.byHand`). */
         byHand?: true
+        reviewStart?: SessionStart['reviewStart']
       } = {},
     ): Promise<{ sessionId: string }> {
       if (input.customAgentId) throw new AppError(400, 'invalid-input', '这里只开始代码会话。')
@@ -16408,6 +16694,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           ...input,
           ...(withoutPrivateContext ? { withoutPrivateContext: true as const } : {}),
           ...(from.privateFrom ? { privateFrom: from.privateFrom } : {}),
+          ...(from.title ? { title: from.title } : {}),
           ...(from.outsideStart ? { outsideStart: true as const } : {}),
           ...(from.turnGuide ? { turnGuide: from.turnGuide } : {}),
           ...(from.teamLeadWait ? { teamLeadWait: true as const } : {}),
@@ -16415,6 +16702,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           ...(from.teamFileEdits ? { teamFileEdits: from.teamFileEdits } : {}),
           ...(from.withoutDeviceGrant ? { withoutDeviceGrant: true as const } : {}),
           ...(from.byHand ? { byHand: true as const } : {}),
+          ...(from.reviewStart ? { reviewStart: from.reviewStart } : {}),
         },
         res,
       )
@@ -16770,6 +17058,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         outsideStart,
         withoutDeviceGrant: _grant,
         byHand: handStart,
+        reviewStart,
         agentConsultation,
         authorizeMention,
         recordConsultationGuard,
@@ -16956,8 +17245,22 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         const prompt = fork ? fork.text + (input.prompt || '请接着这个会话继续。') : input.prompt
         const startScope = withoutPrivateContext ? undefined : devices.get(caller.device.id)?.dataScope
         // A session that names no Agent carries no Agent's instructions or memories at all.
+        const reviewAgentContext: AgentExecutionContext | undefined = reviewStart?.agentReviewerId
+          ? (() => {
+              if (reviewStart.agentReviewerId === GENERAL_AGENT_ID) {
+                const generalCtx = agentPlans.generalChatContext(harnessId, startScope)
+                if (!generalCtx) return undefined
+                const { proposals: _p, generalChat: _g, ...rest } = generalCtx
+                return rest
+              }
+              const ctx = agentPlans.agentContext(reviewStart.agentReviewerId, harnessId, startScope, false)
+              const { proposals: _p, ...rest } = ctx
+              return rest
+            })()
+          : undefined
         const baseContext: AgentExecutionContext | undefined =
-          (generalChat
+          reviewAgentContext
+          ?? (generalChat
             ? agentPlans.generalChatContext(harnessId, startScope)
             : customAgentId
               ? agentPlans.agentContext(customAgentId, harnessId, startScope, agentConsultation === 'text-only')
@@ -17027,8 +17330,28 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             ? fork.source.cwd
             : undefined
         if (forkFolder && !(await ownFolders.verify(forkFolder))) throw workspaceChanged()
+        const forkSourceWorktree =
+          chosen && !input.worktree && !customAgentId && !reviewStart && fork && fork.source.workspaceId === workspaceId && mode === 'agent'
+            ? hub!.worktreeOf(fork.source.id)
+            : undefined
+        const sharedWorktree =
+          reviewStart?.sharedWorktree
+          ?? (forkSourceWorktree
+          && !forkSourceWorktree.removed
+          && worktrees.busy(forkSourceWorktree.path) !== 'removing'
+          && (await worktrees.sessionOf(forkSourceWorktree.path)) === (forkSourceWorktree.sharedFrom ?? fork!.source.id)
+            ? {
+                path: forkSourceWorktree.path,
+                branch: forkSourceWorktree.branch,
+                ...(forkSourceWorktree.unfiltered ? { unfiltered: forkSourceWorktree.unfiltered } : {}),
+                sharedFrom: forkSourceWorktree.sharedFrom ?? fork!.source.id,
+              }
+            : undefined)
+        const sharedSessionFolder =
+          reviewStart?.sharedSessionFolder
+          ?? (forkFolder ? { cwd: forkFolder, name: hub!.sessionFolderOf(fork!.source.id) ?? basename(forkFolder) } : undefined)
         const helperHome = !chosen && customAgentId ? await prepareHelperHome(customAgentId, agentAccess(caller, true)) : undefined
-        const ownFolder = makeOwnFolders && !chosen && mode === 'agent' && !forkFolder && !helperHome
+        const ownFolder = makeOwnFolders && !chosen && mode === 'agent' && !sharedSessionFolder && !helperHome && !reviewStart
         if (input.pluginCreation && !harness.pluginCreation) throw new AppError(409, 'mode-unsupported', '当前 Harness 不支持创造模式。')
         if (input.appDraft || input.pluginCreation) {
           // The page pipeline is this Mac's: the desktop's admin device with all data, as for the plugin assets.
@@ -17052,11 +17375,13 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           throw new AppError(415, 'file-references-unavailable', '当前会话尚不能引用项目文件，请先选择项目与 Agent 模式。')
         if (input.fileRefs?.length && !readsProjectFiles(caller.device.dataScope))
           throw new AppError(403, 'file-scope', '此设备不能浏览项目文件。')
-        const mentionRoots = chosen
-          ? harness.projectFolders?.access === 'all'
-            ? chosen.folders
-            : [{ id: 'default', path: chosen.folders[0].path }]
-          : [{ id: 'default', path: helperHome?.path ?? forkFolder ?? workspaceRoot }]
+        const mentionRoots = sharedWorktree
+          ? [{ id: 'default', path: sharedWorktree.path }]
+          : chosen
+            ? harness.projectFolders?.access === 'all'
+              ? chosen.folders
+              : [{ id: 'default', path: chosen.folders[0].path }]
+            : [{ id: 'default', path: helperHome?.path ?? sharedSessionFolder?.cwd ?? reviewStart?.explicitCwd ?? workspaceRoot }]
         const managedStart =
           helperHome && managedGeneralPath(helperHome.path) && harnessId === STANDARD
             ? { root: helperHome.path, protectedAncestor: generalProtection }
@@ -17184,6 +17509,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             : {}),
           // A Host-written start (a handoff) names itself; the driver would title it after the first message.
           ...(!fork && title ? { initialTitle: title } : {}),
+          ...(reviewStart ? { reviewOf: { reviewId: reviewStart.reviewId, sourceSessionId: reviewStart.sourceSessionId } } : {}),
           // A harness that forks its own record does so only for its own sessions; the text record stays in the prompt
           // for when it cannot.
           ...(fork?.resume
@@ -17207,8 +17533,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           ...(input.pluginCreation ? { pluginCreation: true as const } : {}),
           ...(agentContext ? { agentContext } : {}),
           ...(generalChat ? { generalChat: true as const } : {}),
-          // Its agent may propose for the board, where the Harness takes the tools; never a plugin page's session.
-          ...(!pageStart && canPropose(harness)
+          // Its agent may propose for the board, where the Harness takes the tools; never a plugin page's or review child's session.
+          ...(!pageStart && !reviewStart && canPropose(harness)
             ? { workProposals: true as const, ...(teamMember ? { teamMember: true as const } : {}) }
             : {}),
           // A fork's first message holds the source's record: outside content when that record carries any tool output,
@@ -17242,15 +17568,22 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                 cwd: made.path,
                 worktree: { path: made.path, branch: made.branch, ...(made.unfiltered ? { unfiltered: made.unfiltered } : {}) },
               }
-            : chosen
-              ? { cwd: chosen.folders[0].path }
-              : helperHome
-                ? { cwd: helperHome.path, sessionFolder: helperHome.name }
-                : forkFolder
-                  ? { cwd: forkFolder, sessionFolder: hub!.sessionFolderOf(fork!.source.id) ?? basename(forkFolder) }
-                  : input.workspaceId === 'default'
-                    ? { cwd: workspaceRoot }
-                    : {}),
+            : sharedWorktree
+              ? {
+                  cwd: sharedWorktree.path,
+                  worktree: sharedWorktree,
+                }
+              : chosen
+                ? { cwd: chosen.folders[0].path }
+                : helperHome
+                  ? { cwd: helperHome.path, sessionFolder: helperHome.name }
+                  : sharedSessionFolder
+                    ? { cwd: sharedSessionFolder.cwd, sessionFolder: sharedSessionFolder.name }
+                    : reviewStart?.explicitCwd
+                      ? { cwd: reviewStart.explicitCwd }
+                      : input.workspaceId === 'default'
+                        ? { cwd: workspaceRoot }
+                        : {}),
         }
         const checkStart = () => {
           authorizeMention?.()
@@ -17270,7 +17603,14 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             if (devices.get(caller.device.id)?.dataScope !== 'all')
               throw new AppError(403, 'plugin-package-scope', '本机管理设备的数据范围已变化。')
           }
-          if (customAgentId) {
+          if (reviewStart?.agentReviewerId) {
+            agentAccess(caller, true)
+            if (
+              reviewStart.agentReviewerId !== GENERAL_AGENT_ID
+              && customAgents.definitionHash(reviewStart.agentReviewerId) !== agentContext?.revision
+            )
+              throw new AppError(409, 'agent-changed', '这个 Agent 的设置或记忆已改变，请重新开始。')
+          } else if (customAgentId) {
             agentAccess(caller, true)
             if (customAgents.definitionHash(customAgentId) !== agentContext?.revision)
               throw new AppError(409, 'agent-changed', '这个 Agent 的设置或记忆已改变，请重新开始。')
@@ -17306,7 +17646,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             )
           }
           const folders =
-            task.cwd === undefined || helperHome || forkFolder || made
+            task.cwd === undefined || helperHome || sharedSessionFolder || made || sharedWorktree || reviewStart?.explicitCwd
               ? undefined
               : chosen
                 ? chosen.folders
@@ -17341,10 +17681,19 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           : undefined
         if (own && input.appDraft) await writeAppDraft(own.path, own.name)
         // A worktree's project configuration is read there, now that it exists: it is what the session will run with.
-        const cwd = await realpath(made?.path ?? helperHome?.path ?? own?.path ?? forkFolder ?? chosen?.folders[0].path ?? workspaceRoot)
+        const cwd = await realpath(
+          made?.path
+            ?? sharedWorktree?.path
+            ?? helperHome?.path
+            ?? own?.path
+            ?? sharedSessionFolder?.cwd
+            ?? reviewStart?.explicitCwd
+            ?? chosen?.folders[0].path
+            ?? workspaceRoot,
+        )
         // As for L1; the audit below counts the ones the driver says it passes to the agent.
         const folders =
-          task.cwd === undefined || helperHome || own || forkFolder || made
+          task.cwd === undefined || helperHome || own || sharedSessionFolder || made || sharedWorktree || reviewStart?.explicitCwd
             ? undefined
             : chosen
               ? chosen.folders.map(({ id, path }) => ({ id, path }))
@@ -17376,6 +17725,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         // its first words are their own as well: every other start uses explicit settings (docs/HARNESSES.md#起始档).
         const byHand =
           handStart === true
+          && !reviewStart
           && !pageStart
           && !outsideStart
           && !withoutPrivateContext
@@ -21150,7 +21500,10 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         if (teamSummaries.length) snapshot.teams = teamSummaries
         const savedTeamPresets = hasBodyWindow() && !attentionOnly ? teamPresets.list() : []
         if (savedTeamPresets.length) snapshot.teamPresets = savedTeamPresets
-        if (!hasBodyWindow()) snapshot.tasks = snapshot.tasks.map(({ teamOf: _team, ...task }) => task)
+        const reviewSummaries =
+          hasBodyWindow() && !attentionOnly ? sessionReviews.summaries(new Set(snapshot.tasks.map(task => task.id))) : []
+        if (reviewSummaries.length) snapshot.sessionReviews = reviewSummaries
+        if (!hasBodyWindow()) snapshot.tasks = snapshot.tasks.map(({ teamOf: _team, reviewOf: _review, ...task }) => task)
         if (await reconcileNotifications(listing.tasks.map(questionSummary))) nativePush?.schedule()
         recheck(caller, 'view')
         const current = currentDevice(caller)
@@ -21654,7 +22007,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         checkPrivateSession(caller, sessionId)
         const task = await sessionTask(sessionId)
         const worktree = task && hub!.worktreeOf(sessionId)
-        if (!task || !worktree) throw new AppError(404, 'worktree-not-found', '这个会话不在 Latch 新建的工作树里。')
+        if (!task || !worktree || worktree.sharedFrom) throw new AppError(404, 'worktree-not-found', '这个会话不在 Latch 新建的工作树里。')
         const body = method === 'POST' && sessionWorktreeMatch[2] ? removeWorktreeSchema.parse(await jsonBody(req)) : undefined
         // A retry of a removal this Host answered gets the same answer.
         const known = body && caller.device && removals.get(`${caller.device.id}:${body.requestId}`)

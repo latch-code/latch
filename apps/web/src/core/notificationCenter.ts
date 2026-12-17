@@ -394,7 +394,7 @@ export function buildNotificationCenter(
   }
 
   for (const task of snapshot.tasks) {
-    if (task.archived || task.teamOf !== undefined) continue
+    if (task.archived || task.teamOf !== undefined || task.reviewOf !== undefined) continue
     const ctx = resolveContext(task)
     const sessionTitle = cleanNotificationTitle(task.title, 80) || undefined
     const wait = waitKindOf(task)

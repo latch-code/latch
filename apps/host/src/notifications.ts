@@ -650,8 +650,8 @@ export class HostNotificationHub {
           && !this.byEventId.has(readyEventId)
         ) {
           // Suppress intermediate turns when a queued prompt is about to dispatch automatically or the session's team
-          // is still running/returning, and suppress individual team-member completions in favor of the lead summary.
-          if (!hasPendingContinuation && task.teamOf === undefined) {
+          // is still running/returning, and suppress individual team-member or review-child completions.
+          if (!hasPendingContinuation && task.teamOf === undefined && task.reviewOf === undefined) {
             nextObserved.completedSettle = settle
             const automation = task.automationId ? automationsById.get(task.automationId) : undefined
             const allowAutomation = automation === undefined || automation.notify === true

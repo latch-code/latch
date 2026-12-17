@@ -24,6 +24,7 @@ import type {
   DriverTaskSummary,
   GitPrBinding,
   RunLive,
+  SessionReviewMembership,
   TaskSummary,
   TeamMembership,
 } from '@latch-code/protocol'
@@ -94,10 +95,12 @@ export interface HubCreateInput extends CreateTaskInput {
   /** The name of the folder the Host made for this session alone in its start directory (`cwd`); never sent to the driver. */
   sessionFolder?: string
   /** The worktree the Host made for this session (`cwd`), its branch and its unfiltered count; never sent to the driver. */
-  worktree?: { path: string; branch: string; unfiltered?: number }
+  worktree?: { path: string; branch: string; unfiltered?: number; sharedFrom?: string }
   /** Kept in the Host's session metadata; never sent to the driver. */
   firstStart?: true
   forkOf?: TaskSummary['forkOf']
+  /** Kept in the Host's session metadata so a review child session is marked before its first SSE event leaves the hub. */
+  reviewOf?: SessionReviewMembership
   /** Host-only provenance, written with the seeded session's first metadata. */
   historyImport?: ImportedMeta
   initialTitle?: string
@@ -180,6 +183,8 @@ export interface HubOptions {
   itemOf?: (sessionId: string) => string | undefined
   /** The team a session is a member of, as `TaskSummary.teamOf` shows it; read from memory, never waited on. */
   teamOf?: (sessionId: string) => TeamMembership | undefined
+  /** The cross-agent review a session runs for, as `TaskSummary.reviewOf` shows it; read from memory, never waited on. */
+  reviewOf?: (sessionId: string) => SessionReviewMembership | undefined
   /** Before a session is removed, with whether it is private now: what holds it may need to remember that. A throw keeps it. */
   beforeRemove?: (sessionId: string, isPrivate: boolean) => Promise<void>
   /**
@@ -298,7 +303,9 @@ export class HarnessHub implements Bridge {
     workspaceId: string | undefined
     agentId: string | undefined
     automation: boolean
+    reviewOf: SessionReviewMembership | undefined
   }>()
+  private readonly reviewMembers = new Map<string, SessionReviewMembership>()
   /** Sessions with a turn nobody pressed on its way (`holdUnattended`), by how many holds are open. */
   private readonly unattendedTurns = new Map<string, number>()
   private readonly personalOwners = new Map<string, NonNullable<TaskSummary['personal']>>()
@@ -1022,6 +1029,7 @@ export class HarnessHub implements Bridge {
       worktree,
       firstStart,
       forkOf,
+      reviewOf,
       historyImport,
       initialTitle,
       automationId,
@@ -1043,6 +1051,7 @@ export class HarnessHub implements Bridge {
       && !input.agentContext
       && !automationId
       && !generalChat
+      && !reviewOf
       && !input.seed
       && !input.teamLeadWait
     let settleReportSource: (() => void) | undefined
@@ -1072,7 +1081,7 @@ export class HarnessHub implements Bridge {
     const result = await this.accept(entry as Member, bridge =>
       withHarnessPromptSource({ method: 'create', requestId: input.requestId, text: input.prompt }, () =>
         this.creatingTask.run(
-          { workspaceId, agentId: input.agentContext?.agent?.customAgentId, automation: automationId !== undefined },
+          { workspaceId, agentId: input.agentContext?.agent?.customAgentId, automation: automationId !== undefined, reviewOf },
           () => {
             this.options.assertAgentWorksHere?.(input.agentContext?.agent?.customAgentId)
             authorizeMention?.()
@@ -1089,6 +1098,7 @@ export class HarnessHub implements Bridge {
       settleReportSource?.()
       throw new AppError(502, 'session-id-collision', `Harness ${id} 返回的会话标识已属于另一个 Harness`)
     }
+    if (reviewOf) this.reviewMembers.set(result.sessionId, structuredClone(reviewOf))
     if (historyImport && reserved === result.sessionId) this.rememberImport(result.sessionId, historyImport)
     if (!input.seed && !input.teamLeadWait) this.options.onSessionActive?.(result.sessionId)
     // Mark security-relevant flags in memory before any disk write so a failed write or early turn never widens visibility.
@@ -1151,6 +1161,7 @@ export class HarnessHub implements Bridge {
       || Boolean(initialTitle && !automationId && !forkOf)
       || needsWorkspaceWrite
       || Boolean(forkOf)
+      || Boolean(reviewOf)
       || Boolean(historyImport)
     if (needsMetaWrite) {
       // Coalesce all create-time session metadata into one atomic write so starting a session does not stack fsyncs.
@@ -1190,6 +1201,7 @@ export class HarnessHub implements Bridge {
                           path: worktree.path,
                           branch: worktree.branch,
                           ...(worktree.unfiltered ? { unfiltered: worktree.unfiltered } : {}),
+                          ...(worktree.sharedFrom ? { sharedFrom: worktree.sharedFrom } : {}),
                         },
                       }
                     : {}),
@@ -1197,6 +1209,7 @@ export class HarnessHub implements Bridge {
                 }
               : {}),
             ...(forkOf && !current.forkOf ? { forkOf, ...(trimmedTitle ? { title: trimmedTitle } : {}) } : {}),
+            ...(reviewOf && !current.reviewOf ? { reviewOf: structuredClone(reviewOf) } : {}),
             ...(historyImport && !current.imported ? { imported: historyImport } : {}),
           }
         })
@@ -1491,14 +1504,22 @@ export class HarnessHub implements Bridge {
   }
 
   /** The worktrees the Host made for sessions, from the session metadata. */
-  worktrees(): Array<{ sessionId: string; path: string; workspaceId?: string; removed?: true }> {
+  worktrees(): Array<{ sessionId: string; path: string; workspaceId?: string; removed?: true; sharedFrom?: string }> {
     return this.meta.worktrees()
   }
 
   /** The worktree the Host made for this session, from its own records; never from the driver. */
-  worktreeOf(sessionId: string): { path: string; branch: string; removed?: true } | undefined {
+  worktreeOf(sessionId: string): { path: string; branch: string; unfiltered?: number; removed?: true; sharedFrom?: string } | undefined {
     const worktree = this.meta.get(sessionId)?.worktree
-    return worktree && { path: worktree.path, branch: worktree.branch, ...(worktree.removed ? { removed: true as const } : {}) }
+    return (
+      worktree && {
+        path: worktree.path,
+        branch: worktree.branch,
+        ...(worktree.unfiltered ? { unfiltered: worktree.unfiltered } : {}),
+        ...(worktree.removed ? { removed: true as const } : {}),
+        ...(worktree.sharedFrom ? { sharedFrom: worktree.sharedFrom } : {}),
+      }
+    )
   }
 
   /**
@@ -1514,12 +1535,19 @@ export class HarnessHub implements Bridge {
     }
   }
 
-  /** The session's worktree was removed: it stays, read-only for files, and says so. */
+  /** The session's worktree was removed: it stays, read-only for files, and says so (along with any session sharing it). */
   async worktreeRemoved(sessionId: string): Promise<void> {
-    await this.meta.update(sessionId, current =>
-      current.worktree ? { ...current, worktree: { ...current.worktree, removed: true } } : current,
-    )
-    this.emit(sessionId)
+    const affected = [
+      sessionId,
+      ...this.meta
+        .worktrees()
+        .filter(entry => !entry.removed && entry.sharedFrom === sessionId)
+        .map(entry => entry.sessionId),
+    ]
+    for (const id of affected) {
+      await this.meta.update(id, current => (current.worktree ? { ...current, worktree: { ...current.worktree, removed: true } } : current))
+      this.emit(id)
+    }
   }
 
   /** The person's markers on the session's latest marked settlement (`attend`). */
@@ -1892,6 +1920,7 @@ export class HarnessHub implements Bridge {
     await options.beforeDelete?.()
     await member.bridge.remove(sessionId, options.original ? { original: true } : undefined)
     this.routes.delete(sessionId)
+    this.reviewMembers.delete(sessionId)
     this.dropImport(sessionId)
     // The session is already gone; a stale overlay entry is harmless, a reported failure would mislead.
     if (this.meta.has(sessionId)) await this.meta.remove(sessionId).catch(error => this.log(`会话设置清理失败：${message(error)}`))
@@ -2155,6 +2184,7 @@ export class HarnessHub implements Bridge {
       board: _board,
       itemId: _itemId,
       teamOf: _teamOf,
+      reviewOf: _reviewOf,
       runId,
       live,
       modelRoute,
@@ -2208,7 +2238,7 @@ export class HarnessHub implements Bridge {
       ...(meta?.origin ? { origin: { app: meta.origin.app, requestId: meta.origin.requestId } } : {}),
       ...(meta?.sessionFolder && SESSION_FOLDER_NAME.test(meta.sessionFolder) ? { sessionFolder: true as const } : {}),
       ...(meta?.pluginCreation ? { pluginCreation: true as const } : {}),
-      ...(meta?.worktree
+      ...(meta?.worktree && !meta.worktree.sharedFrom
         ? {
             worktree: {
               branch: meta.worktree.branch,
@@ -2224,6 +2254,12 @@ export class HarnessHub implements Bridge {
     if (itemId) presented.itemId = itemId
     const teamOf = this.options.teamOf?.(summary.id)
     if (teamOf) presented.teamOf = teamOf
+    const creating = this.creatingTask.getStore()
+    if (creating?.reviewOf && !this.reviewMembers.has(summary.id) && !meta && !this.routes.has(summary.id)) {
+      this.reviewMembers.set(summary.id, structuredClone(creating.reviewOf))
+    }
+    const reviewOf = this.reviewMembers.get(summary.id) ?? meta?.reviewOf ?? this.options.reviewOf?.(summary.id)
+    if (reviewOf) presented.reviewOf = reviewOf
     const board = this.options.board?.(presented, {
       ...(meta?.attended ? { attended: { ...meta.attended } } : {}),
       pr: meta?.pr !== undefined,

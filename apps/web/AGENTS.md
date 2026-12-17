@@ -5,12 +5,12 @@
 | 路径 | 职责 |
 | --- | --- |
 | `src/core/` | API、流同步、阅读位置、身份权限、确认、桌面桥 |
-| `src/shell/` | 路由、共用侧栏、成员会话、只读子 Agent |
+| `src/shell/` | 路由、侧栏、成员与子 Agent |
 | `src/agents/` | 聊天、派发与协作 |
-| `src/handoffs/` | 交接 |
+| `src/{handoffs,conversation}/` | 交接与会话审查 |
 | `src/markdown/` | 流式 Markdown |
 | `src/` | `main.tsx` → `App.tsx` → `shell/AppShell.tsx` |
-| `index.html`、`public/`、`vite.config.ts` | 入口、恢复页、开发代理 |
+| `index.html`、`public/`、`vite.config.ts` | 入口与恢复页 |
 | `test/` | `@latch-code/web` 单测 |
 
 禁 Node。Host、core、testkit 仅测试。

@@ -71,8 +71,8 @@ const COPY = defineCopy(
     chooseHarness: '选择 Harness',
     addHarnessMenu: '添加 Harness…',
     manageHarnesses: '管理 Harness…',
-    fixedHarnessDetail: (value1: string) => `${value1}开始后不能换 Harness。`,
-    fixedHarness: '开始后不能换 Harness',
+    fixedHarnessDetail: (value1: string) => `${value1}开始后不能换 Harness；点开可换到其他 Harness 继续或分叉。`,
+    fixedHarness: '开始后不能换 Harness；点开可换到其他 Harness 继续或分叉',
     newSession: '新会话',
     fork: '分叉',
     terminalResume: '在终端中续开',
@@ -127,8 +127,9 @@ const COPY = defineCopy(
     chooseHarness: 'Choose Harness',
     addHarnessMenu: 'Add Harness…',
     manageHarnesses: 'Manage Harnesses…',
-    fixedHarnessDetail: (value1: string) => `${value1} The Harness stays fixed after the session starts.`,
-    fixedHarness: 'Harness is fixed once started',
+    fixedHarnessDetail: (value1: string) =>
+      `${value1} The Harness stays fixed after the session starts; open to continue on another Harness or fork.`,
+    fixedHarness: 'Harness is fixed once started; open to continue on another Harness or fork',
     newSession: 'New session',
     fork: 'Fork',
     terminalResume: 'Continue in terminal',
@@ -533,7 +534,7 @@ function MoveRow({ move, blocked }: { move: NonNullable<SessionFork['moves']>[nu
         <span className="ui-menu-item-lead">
           <HarnessTile harness={move.harness} size={16} />
         </span>
-        <span className="harness-fork-text">{harnessName(move.harness)}</span>
+        <span className="harness-fork-text">{COPY.moveTo(harnessName(move.harness))}</span>
       </button>
     </Tooltip>
   )

@@ -359,6 +359,28 @@ const SAMPLES: Record<AuditAction, Record<string, unknown>> = {
   'agent.defined': { agentId: 'codex', definitionHash: hex, created: true, sharedSessions: true },
   'agent.deleted': { agentId: 'codex', directoryRemoval: true },
   'session.account.changed': { sessionId, from: 'codex', to: 'codex-work', sameStore: true },
+  'session.review.started': {
+    reviewId: `rev_${'R'.repeat(22)}`,
+    sourceSessionId: sessionId,
+    scope: 'session',
+    reviewerKind: 'harness',
+    harnessId: 'claude',
+    sameHarness: false,
+    hasFocus: false,
+    promptHash: hex,
+  },
+  'session.review.applied': {
+    reviewId: `rev_${'R'.repeat(22)}`,
+    sourceSessionId: sessionId,
+    findings: 2,
+    skipped: 1,
+    queued: false,
+    promptHash: hex,
+  },
+  'session.review.stopped': {
+    reviewId: `rev_${'R'.repeat(22)}`,
+    sourceSessionId: sessionId,
+  },
   'agent.changed': {
     kind: 'agent',
     operation: 'update',
