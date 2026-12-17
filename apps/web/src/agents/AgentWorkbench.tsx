@@ -32,6 +32,7 @@ import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
 import { relativeTime } from '../format.ts'
 import { ConnectionBanners } from '../shell/ConnectionBanners.tsx'
 import { WorkbenchDecision } from '../shell/WorkbenchDecision.tsx'
+import { topicSourceChip } from './TopicSourceChip.tsx'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import { AgentAvatar } from './AgentAvatar.tsx'
 import { AgentBatches } from './AgentBatches.tsx'
@@ -597,6 +598,7 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
                                 task={task}
                                 shell={shell}
                                 person={{ name, avatar: agent?.avatar ?? 'unknown' }}
+                                origin={topicSourceChip(shell, task.id)}
                                 emphasis={task.id === activeDecision}
                                 expanded={task.id === activeDecision}
                                 onExpand={() => setOpened(task.id)}
@@ -628,6 +630,7 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
                                 <span className="agent-wb-row-text">
                                   <span className="agent-wb-row-title">{COPY.replyDraft}</span>
                                   <span className="agent-wb-row-meta">
+                                    {topicSourceChip(shell, item.sessionId)}
                                     <VisibleText text={snapshot.tasks.find(task => task.id === item.sessionId)?.title ?? COPY.untitled} />
                                   </span>
                                 </span>
