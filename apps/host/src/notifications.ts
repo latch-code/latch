@@ -107,6 +107,12 @@ function sanitizedExcerpt(raw: string | undefined, limit = 120): string | undefi
   return cleaned || undefined
 }
 
+/** The `excerpt` field of a notification, absent when nothing readable is left; redacts and trims once. */
+function excerptOf(raw: string | undefined): { excerpt?: string } {
+  const excerpt = sanitizedExcerpt(raw)
+  return excerpt ? { excerpt } : {}
+}
+
 function approvalScope(approval: Pick<Approval, 'advisory' | 'risk'>): DeviceScope {
   if (approval.advisory) return 'run'
   return approval.risk === 'R2' ? 'approve:elevated' : 'approve:standard'
@@ -143,9 +149,10 @@ export class HostNotificationHub {
 
   /**
    * Lists session IDs whose newly settled run may emit a ready or problem notification on the upcoming `reconcile`
-   * pass, so callers only load message details for those newly finished sessions.
+   * pass, so callers only load message details for those newly finished sessions. A turn that settles with a prompt
+   * queued behind it gets no ready notification, so its reply is not asked for.
    */
-  pendingExcerptSessions(tasks: readonly TaskSummary[]): string[] {
+  pendingExcerptSessions(tasks: readonly TaskSummary[], hasQueuedNext: (sessionId: string) => boolean = () => false): string[] {
     if (!this.seeded && this.startedInInstance.size === 0) return []
     const candidates: string[] = []
     for (const task of tasks) {
@@ -181,6 +188,7 @@ export class HostNotificationHub {
         && previous?.completedSettle !== settle
         && task.teamOf === undefined
         && !this.byEventId.has(readyNotificationId(task.id, settle))
+        && !hasQueuedNext(task.id)
       ) {
         candidates.push(task.id)
       }
@@ -386,9 +394,7 @@ export class HostNotificationHub {
                 sessionId: team.leadSessionId,
                 teamId: team.id,
                 ...(sanitizedTitle(lead?.title ?? team.goal) ? { sessionTitle: sanitizedTitle(lead?.title ?? team.goal)! } : {}),
-                ...(sanitizedExcerpt(input.replyExcerpts?.get(team.leadSessionId))
-                  ? { excerpt: sanitizedExcerpt(input.replyExcerpts?.get(team.leadSessionId))! }
-                  : {}),
+                ...excerptOf(input.replyExcerpts?.get(team.leadSessionId)),
                 ...contextOf(lead),
                 private: isPrivate,
                 requiredScope: 'view',
@@ -572,9 +578,7 @@ export class HostNotificationHub {
                 ...(task.teamOf ? { teamId: task.teamOf.teamId } : {}),
                 ...(task.automationId ? { automationId: task.automationId } : {}),
                 ...(sanitizedTitle(task.title) ? { sessionTitle: sanitizedTitle(task.title)! } : {}),
-                ...(sanitizedExcerpt(input.replyExcerpts?.get(task.id))
-                  ? { excerpt: sanitizedExcerpt(input.replyExcerpts?.get(task.id))! }
-                  : {}),
+                ...excerptOf(input.replyExcerpts?.get(task.id)),
                 ...contextOf(task, task.automationId),
                 ...(task.runEnd?.reason ? { endReason: task.runEnd.reason } : {}),
                 unknownCount,
@@ -602,9 +606,7 @@ export class HostNotificationHub {
                 ...(task.teamOf ? { teamId: task.teamOf.teamId } : {}),
                 ...(task.automationId ? { automationId: task.automationId } : {}),
                 ...(sanitizedTitle(task.title) ? { sessionTitle: sanitizedTitle(task.title)! } : {}),
-                ...(sanitizedExcerpt(input.replyExcerpts?.get(task.id))
-                  ? { excerpt: sanitizedExcerpt(input.replyExcerpts?.get(task.id))! }
-                  : {}),
+                ...excerptOf(input.replyExcerpts?.get(task.id)),
                 ...contextOf(task, task.automationId),
                 ...(task.runEnd?.reason ? { endReason: task.runEnd.reason } : {}),
                 private: input.isPrivateSession(task),
@@ -644,9 +646,7 @@ export class HostNotificationHub {
                 ...(task.itemId ? { itemId: task.itemId } : {}),
                 ...(task.automationId ? { automationId: task.automationId } : {}),
                 ...(title ? { sessionTitle: title } : {}),
-                ...(sanitizedExcerpt(input.replyExcerpts?.get(task.id))
-                  ? { excerpt: sanitizedExcerpt(input.replyExcerpts?.get(task.id))! }
-                  : {}),
+                ...excerptOf(input.replyExcerpts?.get(task.id)),
                 ...contextOf(task, task.automationId),
                 private: input.isPrivateSession(task),
                 requiredScope: 'view',

@@ -15373,7 +15373,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         const approvals = await decorateAll(rawApprovals, [...listedTasks])
         const proposalRows = new Map(workItems.proposals().map(row => [row.id, row]))
         const prNotices = harnessHub.followedPrs().flatMap(sessionId => prNoticeOf(sessionId) ?? [])
-        const excerptIds = notifications.pendingExcerptSessions(listedTasks)
+        const excerptIds = notifications.pendingExcerptSessions(listedTasks, hasQueuedNext)
         const replyExcerpts = new Map<string, string>()
         if (excerptIds.length > 0) {
           await Promise.all(
