@@ -759,6 +759,75 @@ test('GitHub: turning it on or adding a repository is audited first; turning it 
   expect(restored.get(agent.id)).toMatchObject({ canUseGitHub: true, githubRepos: ['octo-org/example'], revision: on2.value.revision })
 })
 
+test('GitHub events wake an Agent only with GitHub on and a repository listed, and go when either goes', async () => {
+  const wakesChanged = vi.fn()
+  const { store, open: reopen } = await fixture({ wakesChanged })
+  const agent = (await store.create(definition(), actor)).value
+  const request = (baseRevision: number, body: Record<string, unknown>) => ({ requestId: randomUUID(), baseRevision, ...body })
+  // Off by default, and refused while the Agent has no GitHub access or no repository.
+  expect(agent).not.toHaveProperty('wakeOn')
+  await expect(async () => store.patch(agent.id, request(agent.revision, { wakeOn: { ciFailed: true } }), actor)).rejects.toMatchObject({
+    code: 'agent-wake-needs-github',
+  })
+  await expect(async () =>
+    store.patch(agent.id, request(agent.revision, { canUseGitHub: true, wakeOn: { reviewRequested: true } }), actor),
+  ).rejects.toMatchObject({ code: 'agent-wake-needs-github' })
+  await expect(async () =>
+    store.create({ ...definition(), requestId: randomUUID(), name: '事件', wakeOn: { ciFailed: true } }, actor),
+  ).rejects.toMatchObject({ code: 'agent-wake-needs-github' })
+  expect(wakesChanged).not.toHaveBeenCalled()
+
+  const on = await store.patch(
+    agent.id,
+    request(agent.revision, {
+      canUseGitHub: true,
+      githubRepos: ['octo-org/example'],
+      wakeOn: { reviewRequested: true, issueLabel: '  agent ' },
+    }),
+    actor,
+  )
+  expect(on.value.wakeOn).toEqual({ reviewRequested: true, issueLabel: 'agent' })
+  expect(wakesChanged).toHaveBeenCalledTimes(1)
+
+  // A label is one line of at most 50 characters, and never a list.
+  for (const issueLabel of ['', '   ', 'a'.repeat(51), 'bug,agent', 'two\nlines'])
+    await expect(async () => store.patch(agent.id, request(on.value.revision, { wakeOn: { issueLabel } }), actor)).rejects.toMatchObject({
+      code: 'agent-wake-label',
+    })
+  await expect(async () =>
+    store.patch(agent.id, request(on.value.revision, { wakeOn: { reviewRequested: false } }), actor),
+  ).rejects.toMatchObject({ name: 'ZodError' })
+
+  // A change that is about something else leaves the poller alone.
+  const renamed = await store.patch(agent.id, request(on.value.revision, { description: '看 PR' }), actor)
+  expect(renamed.value.wakeOn).toEqual(on.value.wakeOn)
+  expect(wakesChanged).toHaveBeenCalledTimes(1)
+
+  // Kept across a restart.
+  await store.close()
+  const restored = await reopen()
+  stores.push(restored)
+  expect(restored.get(agent.id).wakeOn).toEqual({ reviewRequested: true, issueLabel: 'agent' })
+
+  // An empty setting and null both switch every event off.
+  const none = await restored.patch(agent.id, request(renamed.value.revision, { wakeOn: {} }), actor)
+  expect(none.value).not.toHaveProperty('wakeOn')
+  const again = await restored.patch(agent.id, request(none.value.revision, { wakeOn: { ciFailed: true } }), actor)
+  expect(again.value.wakeOn).toEqual({ ciFailed: true })
+
+  // Removing the last repository, or switching GitHub off, takes the events with it: they do not come back by themselves.
+  const bare = await restored.patch(agent.id, request(again.value.revision, { githubRepos: [] }), actor)
+  expect(bare.value).not.toHaveProperty('wakeOn')
+  const back = await restored.patch(agent.id, request(bare.value.revision, { githubRepos: ['octo-org/example'] }), actor)
+  expect(back.value).not.toHaveProperty('wakeOn')
+  const armed = await restored.patch(agent.id, request(back.value.revision, { wakeOn: { ciFailed: true } }), actor)
+  const off = await restored.patch(agent.id, request(armed.value.revision, { canUseGitHub: false }), actor)
+  expect(off.value).not.toHaveProperty('wakeOn')
+  expect(off.value.githubRepos).toEqual(['octo-org/example'])
+  // Not carried in an exported file.
+  expect(JSON.stringify(restored.exportFile(agent.id, []).file)).not.toContain('wakeOn')
+})
+
 test('the GitHub guidance joins an Agent’s private instructions and first brief only when it is on', () => {
   const base = { instructions: '', memories: [] }
   expect(privateInstructions(base)).not.toContain('github_read')

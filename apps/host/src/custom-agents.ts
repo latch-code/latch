@@ -42,10 +42,13 @@ import {
   type TaskSummary,
   MEMORY_UNDO_DAYS,
   outsideMemory,
+  GITHUB_LABEL_MAX,
   GITHUB_REPOS_MAX,
+  githubLabelName,
   githubRepoKey,
   normalizeGitHubRepos,
   parseGitHubRepo,
+  type AgentWakeOn,
 } from '@latch-code/protocol'
 import { MODE_CONFIG_ID } from '@latch-code/core'
 import { AppError, type MemoryRecallResult, type RecalledMemory } from '@latch-code/sdk'
@@ -164,6 +167,23 @@ const githubRepos = z
     }
     return normalized
   })
+/** 「什么时候叫醒它」 as stored: only what is on, the label already in its stored form; never an empty object. */
+const storedWakeOn = z
+  .strictObject({
+    reviewRequested: z.literal(true).optional(),
+    ciFailed: z.literal(true).optional(),
+    issueLabel: z
+      .string()
+      .refine(value => githubLabelName(value) === value)
+      .optional(),
+  })
+  .refine(value => Object.keys(value).length > 0)
+/** As a client sends it: the whole setting. The label is checked in the write, so a bad one gets its own refusal. */
+const wakeOnInput = z.strictObject({
+  reviewRequested: z.literal(true).optional(),
+  ciFailed: z.literal(true).optional(),
+  issueLabel: z.string().max(400).optional(),
+})
 const config = z.strictObject({
   workComputer: workComputer.optional(),
   name,
@@ -209,6 +229,7 @@ const createSchema = config.extend({
   avatar: faceAvatar.optional(),
   ...consultationSettings,
   githubRepos: githubRepos.optional(),
+  wakeOn: wakeOnInput.optional(),
 })
 const patchSchema = z.strictObject({
   workComputer: workComputer.nullable().optional(),
@@ -232,6 +253,7 @@ const patchSchema = z.strictObject({
   notifications: notifications.nullable().optional(),
   ...consultationSettings,
   githubRepos: githubRepos.optional(),
+  wakeOn: wakeOnInput.nullable().optional(),
   keepAwakeForSchedules: z.boolean().optional(),
   generalFacts: z.boolean().optional(),
   requestId,
@@ -261,6 +283,29 @@ export interface ConsultationChange {
   githubOff?: boolean
 }
 
+/** The setting a write asks for, as stored; undefined when it turns every event off. */
+function wakeOnOf(input: z.infer<typeof wakeOnInput>): AgentWakeOn | undefined {
+  const label = input.issueLabel === undefined ? undefined : githubLabelName(input.issueLabel)
+  if (input.issueLabel !== undefined && label === undefined)
+    throw new AppError(400, 'agent-wake-label', `标签名为 1 到 ${GITHUB_LABEL_MAX} 个字符，不能有逗号或控制字符。`)
+  const next: AgentWakeOn = {
+    ...(input.reviewRequested ? { reviewRequested: true as const } : {}),
+    ...(input.ciFailed ? { ciFailed: true as const } : {}),
+    ...(label !== undefined ? { issueLabel: label } : {}),
+  }
+  return Object.keys(next).length ? next : undefined
+}
+function wakeNeedsGitHub(): AppError {
+  return new AppError(400, 'agent-wake-needs-github', '先开启 GitHub 并至少列出一个仓库，GitHub 上的事件才能叫醒它。')
+}
+/** What the wake poller follows of every Agent; empty while no Agent has an event on, so nothing is compared then. */
+function wakeBasis(state: Readonly<State>): string {
+  const on = [...(state.general ? [state.general] : []), ...state.agents].filter(agent => agent.wakeOn)
+  return on.length
+    ? canonicalJson(on.map(agent => [agent.id, agent.wakeOn, agent.githubRepos ?? [], !!agent.canUseGitHub, !!agent.workComputer]))
+    : ''
+}
+
 function removesConsultationOnly(patch: ConsultationPatch): boolean {
   const changes = Object.entries(patch).filter(([key]) => key !== 'requestId' && key !== 'baseRevision')
   return changes.length > 0 && changes.every(([key, value]) => Object.hasOwn(consultationSettings, key) && value === false)
@@ -269,8 +314,13 @@ function removesConsultationOnly(patch: ConsultationPatch): boolean {
  * A patch that only takes grants away: switches turned off and, when `reposOnlyRemoved` says so of the list it sends,
  * watched repositories removed. Its audit may fail without stopping it.
  */
-function lowersOnly(patch: ConsultationPatch & { githubRepos?: unknown }, reposOnlyRemoved: boolean | undefined): boolean {
-  const { githubRepos: _repos, ...rest } = patch
+function lowersOnly(
+  patch: ConsultationPatch & { githubRepos?: unknown; wakeOn?: unknown },
+  reposOnlyRemoved: boolean | undefined,
+): boolean {
+  const { githubRepos: _repos, wakeOn: wake, ...rest } = patch
+  // Turning every wake event off takes something away, like a switch turned off; any other wake setting is a grant.
+  if (wake !== undefined && wake !== null) return false
   if (reposOnlyRemoved === undefined) return removesConsultationOnly(rest)
   if (!reposOnlyRemoved) return false
   const others = Object.keys(rest).filter(key => key !== 'requestId' && key !== 'baseRevision')
@@ -338,6 +388,7 @@ const agentSchema = config.extend({
   notifications: notifications.optional(),
   ...storedConsultationSettings,
   githubRepos: storedGitHubRepos.optional(),
+  wakeOn: storedWakeOn.optional(),
   keepAwakeForSchedules: z.literal(true).optional(),
   generalFactsOff: z.literal(true).optional(),
   revision,
@@ -625,6 +676,8 @@ interface Options {
   audit: Pick<AuditLog, 'append'>
   now?: () => number
   consultationChanged?: (owner: string, change: ConsultationChange) => void
+  /** Some Agent's wake events, or what they depend on (GitHub, its repositories, its computer), changed. */
+  wakesChanged?: () => void
   atomicFs?: AtomicWriteFs
 }
 
@@ -1148,8 +1201,11 @@ export class CustomAgents {
         canSearchWeb,
         canUseGitHub,
         githubRepos: nextRepos,
+        wakeOn: nextWake,
         ...definition
       } = parsed
+      const wakeOn = nextWake && wakeOnOf(nextWake)
+      if (wakeOn && (canUseGitHub !== true || !nextRepos?.length)) throw wakeNeedsGitHub()
       const grants: StoredConsultation = {}
       applyConsultationPatch(grants, {
         canConsultAgents,
@@ -1166,6 +1222,7 @@ export class CustomAgents {
         ...definition,
         ...grants,
         ...(nextRepos?.length ? { githubRepos: nextRepos } : {}),
+        ...(wakeOn ? { wakeOn } : {}),
         id,
         avatar: chosen ?? avatarFor(state.agents),
         revision: 1,
@@ -1215,6 +1272,7 @@ export class CustomAgents {
         canSearchWeb: searchWeb,
         canUseGitHub: useGitHub,
         githubRepos: nextRepos,
+        wakeOn: nextWake,
         keepAwakeForSchedules: wake,
         generalFacts: knows,
         ...rest
@@ -1239,6 +1297,14 @@ export class CustomAgents {
       const reposRemoved = [...earlier].some(key => !kept.has(key))
       const reposAdded = [...kept].some(key => !earlier.has(key))
       if (reposRemoved) consultation.githubOff = true
+      const asked = nextWake ? wakeOnOf(nextWake) : undefined
+      if (nextWake !== undefined) assign(found, 'wakeOn', asked ?? null)
+      if (found.wakeOn && (!found.canUseGitHub || !found.githubRepos?.length)) {
+        if (asked) throw wakeNeedsGitHub()
+        // Left from before: dropped with the switch or the last repository, so turning GitHub on again later does not
+        // resume starts nobody chose again.
+        delete found.wakeOn
+      }
       assign(found, 'keepAwakeForSchedules', wake === undefined ? undefined : wake ? true : null)
       // On is the default, so it is stored only as off.
       assign(found, 'generalFactsOff', knows === undefined ? undefined : knows ? null : true)
@@ -2034,8 +2100,10 @@ export class CustomAgents {
         }
         this.prune(state)
         const before = digest([state.general ?? null, state.agents, state.memories, state.proposals]),
+          wakesBefore = wakeBasis(state),
           result = apply(state),
           after = digest([state.general ?? null, state.agents, state.memories, state.proposals])
+        const wakesMoved = wakeBasis(state) !== wakesBefore
         permission = result.permission
         dispatchPermission = result.dispatchPermission
         authorize()
@@ -2068,10 +2136,17 @@ export class CustomAgents {
         state.receipts[key] = stored
         keep(state.receipts)
         const change = result.consultationChange
+        const told =
+          change && (change.outgoing || change.receiverChanged || change.codeDispatchOff || change.webSearchOff || change.githubOff)
         return {
           value: stored,
-          ...(change && (change.outgoing || change.receiverChanged || change.codeDispatchOff || change.webSearchOff || change.githubOff)
-            ? { afterPublish: () => this.options.consultationChanged?.(result.target, change) }
+          ...(told || wakesMoved
+            ? {
+                afterPublish: () => {
+                  if (change && told) this.options.consultationChanged?.(result.target, change)
+                  if (wakesMoved) this.options.wakesChanged?.()
+                },
+              }
             : {}),
         }
       },

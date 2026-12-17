@@ -98,6 +98,8 @@ export interface HostFeatures {
   /** `/simulators`: this Mac's iOS simulators in the 设备 panel; only on host.sock, for `run` with all data. */
   simulators?: true
   customAgents?: true
+  /** `wakeOn` on an Agent, `TaskSummary.wake`, `GET /github/wakes`: GitHub events start a turn (docs/ARCHITECTURE.md#事件叫醒). */
+  agentWakes?: true
   /** The Host stores and enforces each assistant’s explicitly selected work computer. */
   agentWorkComputer?: true
   /** The Host owns the stable interactive conversation for each Personal Agent. */

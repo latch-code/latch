@@ -193,6 +193,15 @@ describe('github_read risk', () => {
     expect(namedGitHubItems(undefined)).toEqual([])
   })
 
+  it('is free for the very item a GitHub event woke the Agent for, while its repository is still watched', () => {
+    const woken = { ...item }
+    const watched = ['octo-org/example']
+    expect(githubReadGrant({ item, watched, outside: true, named: [], woken })).toBe('woken')
+    expect(githubReadGrant({ item: { ...item, number: 13 }, watched, outside: true, named: [], woken })).toBeUndefined()
+    // The repository was taken off the Agent's list after the wake-up: back to asking.
+    expect(githubReadGrant({ item, watched: [], outside: true, named: [], woken })).toBeUndefined()
+  })
+
   it('tracks outside content and reads per run', () => {
     const runs = new GitHubRuns()
     expect(runs.holdsOutside('s1', 'r1')).toBe(true)

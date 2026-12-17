@@ -90,24 +90,25 @@ function repoArgument(item: Pick<GitHubItemRef, 'host' | 'owner' | 'name'>): str
 
 /**
  * Why a read needs nobody's answer, or undefined when it asks: the person's own message of this turn named this very
- * issue or pull request (`named`), or the repository is one this Agent watches and nothing from outside has entered the
- * run yet (`watched`).
+ * issue or pull request (`named`), the session was woken for this very one in a repository the Agent still watches
+ * (`woken`: the Host named it, so it stays free although the session started from outside content), or the repository
+ * is one this Agent watches and nothing from outside has entered the run yet (`watched`).
  */
 export function githubReadGrant(input: {
   item: GitHubItemRef
   watched: readonly string[]
   outside: boolean
   named: readonly GitHubItemRef[]
-}): 'named' | 'watched' | undefined {
+  woken?: GitHubItemRef
+}): 'named' | 'woken' | 'watched' | undefined {
   if (input.named.some(item => sameGitHubRepo(item, input.item) && item.number === input.item.number)) return 'named'
-  if (input.outside) return undefined
   const key = githubRepoKey(input.item)
-  return input.watched.some(text => {
+  const watched = input.watched.some(text => {
     const repo = parseGitHubRepo(text)
     return repo !== undefined && githubRepoKey(repo) === key
   })
-    ? 'watched'
-    : undefined
+  if (watched && input.woken && sameGitHubRepo(input.woken, input.item) && input.woken.number === input.item.number) return 'woken'
+  return watched && !input.outside ? 'watched' : undefined
 }
 
 /** The issue and pull request URLs in a person's message, as `githubReadGrant` compares them. */

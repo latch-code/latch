@@ -133,6 +133,9 @@ const view = (pr, fields) => {
   return Object.fromEntries(fields.split(',').map(field => [field, all[field] ?? null]))
 }
 
+/** The list calls a wake-up look makes: review requests, labelled issues, the default branch's check runs. */
+const WAKE_LIST = /^(?:search\/issues\?|repos\/[^/]+\/[^/]+\/(?:issues\?|commits\/HEAD\/check-runs))/u
+
 if (command === 'repo' && sub === 'view') {
   if (positional[2] !== state.repo) fail(`GraphQL: Could not resolve to a Repository with the name '${positional[2]}'. (repository)`)
   out(JSON.stringify({ defaultBranchRef: { name: state.defaultBranch } }))
@@ -191,6 +194,43 @@ if (command === 'repo' && sub === 'view') {
       JSON.stringify({ reviews: pr.reviews.slice(-100), comments: pr.comments.slice(-100), total: pr.reviews.length + pr.comments.length }),
     )
   else out(JSON.stringify(view(pr, option('json'))))
+} else if (command === 'api' && WAKE_LIST.test(positional[1] ?? '')) {
+  // The lists a wake-up look reads. The fake does not run jq: it prints what the Host's `--jq` makes of GitHub's answer,
+  // and refuses a call that is not the read-only template (host named, GET, this repository).
+  const [path, search = ''] = positional[1].split('?')
+  const query = new URLSearchParams(search)
+  const [owner, name] = state.repo.split('/').slice(1)
+  const jq = option('jq') ?? ''
+  if (option('method') !== 'GET' || !jq) fail('fake gh: unexpected api call')
+  if (option('hostname') !== state.repo.split('/')[0]) fail('HTTP 404: Not Found')
+  if (state.apiFails) fail(state.apiFails)
+  const perPage = Number(query.get('per_page') ?? 30)
+  const cut = Number(/\(\.title \/\/ ""\)\[:(\d+)\]/u.exec(jq)?.[1] ?? Infinity)
+  const row = item => ({ number: item.number, title: (item.title ?? '').slice(0, cut) })
+  const newest = list => [...list].sort((a, b) => b.number - a.number)
+  if (path === 'search/issues') {
+    if (query.get('q') !== `repo:${owner}/${name} is:pr is:open review-requested:@me -author:@me`) fail('gh: Validation Failed (HTTP 422)')
+    const me = state.login ?? 'tester'
+    const asked = newest(state.prs.filter(pr => pr.state === 'OPEN' && pr.reviewRequested && pr.author?.login !== me))
+    out(JSON.stringify({ total: asked.length, items: asked.slice(0, perPage).map(row) }))
+  } else if (path === `repos/${owner}/${name}/issues`) {
+    const label = query.get('labels') ?? ''
+    if (query.get('state') !== 'open' || !label) fail('fake gh: unexpected api call')
+    const has = item => item.state === 'OPEN' && (item.labels ?? []).some(entry => entry.name === label)
+    // GitHub's issue list holds pull requests too; the Host's --jq leaves them out after counting the page.
+    const pulls = state.prs.filter(has).map(pr => ({ ...pr, pull: true }))
+    const page = newest([...(state.issues ?? []).filter(has), ...pulls]).slice(0, perPage)
+    out(JSON.stringify({ total: page.length, items: page.filter(item => !item.pull).map(row) }))
+  } else if (path === `repos/${owner}/${name}/commits/HEAD/check-runs`) {
+    const head = state.headChecks
+    const failed = (head?.runs ?? []).filter(run => run.conclusion === 'failure' || run.conclusion === 'timed_out')
+    out(
+      JSON.stringify({
+        sha: head?.runs.length ? head.sha : null,
+        failed: failed.map(run => (run.name ?? '').slice(0, 100)).slice(0, 50),
+      }),
+    )
+  } else fail('HTTP 404: Not Found')
 } else if (command === 'api') {
   const match = /^repos\/([^/]+)\/([^/]+)\/pulls\/(\d+)\/comments(?:\?.*)?$/u.exec(positional[1] ?? '')
   if (!match || `${option('hostname')}/${match[1]}/${match[2]}` !== state.repo || option('method') !== 'GET')

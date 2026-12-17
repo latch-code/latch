@@ -11,6 +11,7 @@ import type { GatewayLoss } from './gateway-translations.ts'
 import type { TurnSpend } from './model-usage.ts'
 import type { BoardPlace, BoardPriority } from './board.ts'
 import type { TeamMembership } from './teams.ts'
+import type { SessionWake } from './github.ts'
 
 /** The Host measures a trimmed session prompt in UTF-16 code units, including inline reference source text. */
 export const SESSION_PROMPT_CHARS = 16_000
@@ -227,6 +228,8 @@ export interface DriverTaskSummary {
    * belongs to 我的 Agent rather than Code. Host metadata; a driver's claim is dropped.
    */
   generalChat?: true
+  /** GitHub started this session for an Agent (docs/ARCHITECTURE.md#事件叫醒). Host metadata; a driver's claim is dropped. */
+  wake?: SessionWake
   /** The plugin page that started this session (Host metadata; a driver's claim is dropped). */
   origin?: SessionOrigin
   /** Host-derived count only; question bodies remain in gated detail. Absent on older Hosts. */

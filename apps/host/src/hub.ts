@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomUUID } from 'node:crypto'
 import { withHarnessPromptSource } from '@latch-code/harness-acp'
-import { pairRoute, PROVIDER_WIRES, readSessionSkills } from '@latch-code/protocol'
+import { githubWakeUrl, pairRoute, PROVIDER_WIRES, readSessionSkills } from '@latch-code/protocol'
 import { setTimeout as delay } from 'node:timers/promises'
 import { z } from 'zod'
 import type {
@@ -51,7 +51,15 @@ import {
 } from '@latch-code/sdk'
 import { notSentConfig } from './config-requests.ts'
 import { harnessFacts, trustOf, type HarnessKind, type HarnessTrust } from './harness-trust.ts'
-import { RUN_ID, SessionMetaStore, type ImportedMeta, type PageOrigin, type SessionReceipts, type StoredPrFollow } from './session-meta.ts'
+import {
+  RUN_ID,
+  SessionMetaStore,
+  type ImportedMeta,
+  type PageOrigin,
+  type SessionReceipts,
+  type StoredPrFollow,
+  type StoredWake,
+} from './session-meta.ts'
 import { SESSION_FOLDER_NAME } from './session-folders.ts'
 import { BranchReader } from './branch-reader.ts'
 import type { BoardAttended } from './board.ts'
@@ -99,8 +107,10 @@ export interface HubCreateInput extends CreateTaskInput {
   generalChat?: true
   /** Started from a 待办 whose 要求 came from outside content; kept in the Host's metadata, never sent to the driver. */
   outsideStart?: true
-  /** Only the plugin trigger service may start a reusable external conversation. */
+  /** Only the plugin trigger service and a GitHub wake may start a reusable external conversation. */
   pluginTopic?: true
+  /** The GitHub event that starts this session (`TaskSummary.wake`); kept in the Host's metadata, never sent to the driver. */
+  wake?: StoredWake
 }
 
 /** Host-level session metadata; it applies to every harness. `title: null` removes an override. */
@@ -1018,6 +1028,7 @@ export class HarnessHub implements Bridge {
       generalChat,
       outsideStart,
       pluginTopic,
+      wake,
       authorizeMention,
       extensionReportReady: _extensionReportReady,
       ...rest
@@ -1133,6 +1144,7 @@ export class HarnessHub implements Bridge {
       || needsPrivateWrite
       || Boolean(automationId)
       || Boolean(outsideStart)
+      || Boolean(wake)
       || Boolean(input.workProposals)
       || proposals
       || needsGeneralWrite
@@ -1158,6 +1170,8 @@ export class HarnessHub implements Bridge {
             ...(automationId ? { automationId, ...(trimmedTitle ? { title: trimmedTitle } : {}) } : {}),
             ...(outsideStart ? { outsideStart: true as const } : {}),
             ...(isolatedStart && !Object.keys(current).length ? { pluginContext: 'external' as const } : {}),
+            // Only with the first metadata of a session this start made: a retried create never relabels an older one.
+            ...(wake && !existing ? { wake: { ...wake } } : {}),
             ...(input.workProposals ? { workProposals: true as const } : {}),
             ...(proposals ? { proposals: true as const } : {}),
             ...(needsGeneralWrite ? { generalChat: true as const } : {}),
@@ -1250,6 +1264,10 @@ export class HarnessHub implements Bridge {
   /** The schedule a session is a run of, once its record is written. */
   automationOf(sessionId: string): string | undefined {
     return this.meta.get(sessionId)?.automationId
+  }
+  /** The GitHub event that started the session, once its record is written. */
+  wakeOf(sessionId: string): StoredWake | undefined {
+    return this.meta.get(sessionId)?.wake
   }
 
   /** A fork or a scheduled run cannot be the chat opened by a first mention. */
@@ -2129,6 +2147,7 @@ export class HarnessHub implements Bridge {
       imported: _imported,
       automationId: _automationId,
       generalChat: _generalChat,
+      wake: _wake,
       origin: _origin,
       tags: _tags,
       priority: _priority,
@@ -2145,6 +2164,9 @@ export class HarnessHub implements Bridge {
     const meta = this.meta.get(summary.id)
     const personal = this.personalOf(summary.id)
     const agent = this.agentOf(summary.id)
+    // The address is built here from the validated repository and number; nothing GitHub returned is in it.
+    const wakeUrl = meta?.wake && githubWakeUrl(meta.wake.kind, meta.wake.repo, meta.wake.number)
+    const wake = meta?.wake && wakeUrl ? { source: 'github' as const, ...meta.wake, url: wakeUrl } : undefined
     const authorized: TaskSummary = {
       ...rest,
       // A run ID a cancel could not carry is left out, so the page sends a plain stop rather than one the Host refuses.
@@ -2182,6 +2204,7 @@ export class HarnessHub implements Bridge {
       ...(this.agentPrivate(summary.id) && !agent ? { agentPrivate: true as const } : {}),
       ...(meta?.automationId ? { automationId: meta.automationId } : {}),
       ...(this.generalChatOf(summary.id) && !agent ? { generalChat: true as const } : {}),
+      ...(wake ? { wake } : {}),
       ...(meta?.origin ? { origin: { app: meta.origin.app, requestId: meta.origin.requestId } } : {}),
       ...(meta?.sessionFolder && SESSION_FOLDER_NAME.test(meta.sessionFolder) ? { sessionFolder: true as const } : {}),
       ...(meta?.pluginCreation ? { pluginCreation: true as const } : {}),

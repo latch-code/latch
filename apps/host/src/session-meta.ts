@@ -9,6 +9,7 @@ import {
   BOARD_TAG_LIMIT,
   projectSessionEligible,
   type BoardPriority,
+  type GitHubWakeKind,
   type GitPrBinding,
   type TaskSummary,
 } from '@latch-code/protocol'
@@ -224,6 +225,14 @@ const sessionEntrySchema = z.object({
   /** Started from a 待办 whose 要求 came from outside content: what it proposes is external. */
   outsideStart: z.literal(true).optional(),
   pluginContext: z.enum(['external', 'closed']).optional(),
+  /** A GitHub event started it for an Agent (`TaskSummary.wake`); the address shown is built from these, never stored. */
+  wake: z
+    .strictObject({
+      kind: z.enum(['review', 'ci', 'issue']),
+      repo: z.string().min(3).max(400),
+      number: z.number().int().min(1).max(999_999_999).optional(),
+    })
+    .optional(),
   origin: z
     .strictObject({
       app: z.string().regex(APP_REF),
@@ -314,6 +323,12 @@ export interface PageOrigin {
   /** A person asked to change the session's permission mode after the page started it. */
   changed?: true
 }
+/** What woke a session GitHub started: the repository in its stored form, and the pull request or issue. */
+export interface StoredWake {
+  kind: GitHubWakeKind
+  repo: string
+  number?: number
+}
 /** Host-level session metadata (title, pin, archive, tags, priority, board markers); receipts are kept beside it. */
 export interface StoredMeta {
   personal?: TaskSummary['personal']
@@ -330,6 +345,7 @@ export interface StoredMeta {
   /** Host-recorded outside provenance from the start, or a delegated turn whose plugin lacks its own marker. */
   outsideStart?: true
   pluginContext?: 'external' | 'closed'
+  wake?: StoredWake
   /** The plugin page that started the session, with the page's own request ID. */
   origin?: PageOrigin
   agentPrivate?: true
