@@ -1,12 +1,23 @@
 import { existsSync } from 'node:fs'
+import { rm, writeFile } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { randomBytes } from 'node:crypto'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { z } from 'zod'
-import type { Device, HostFeatures, NativePairingStatus } from '@latch-code/protocol'
+import {
+  RELAY_LOCATIONS,
+  RELAY_SETUP_SESSION,
+  type Device,
+  type HostFeatures,
+  type NativePairingStatus,
+  type RelayLocation,
+  type RelaySetupTerminalResponse,
+} from '@latch-code/protocol'
 import { AppError } from '@latch-code/sdk'
 import { sha256Hex } from '@latch-code/core/node-kit'
 import {
+  EDGE_RELAY_AVAILABLE,
   nativeRecoverySecret,
   nativeRevocationInput,
   nativeVerificationText,
@@ -14,6 +25,7 @@ import {
   type NativeLanAddress,
 } from '@latch-code/link-wire'
 import { nodeCrypto } from '@latch-code/link-client'
+import { RELAY_NAME } from '@latch-code/link-client/relay-files'
 import { authFailure } from '../access.ts'
 import { parseP256Spki, randomNonce, verifyP256 } from '../crypto.ts'
 import { createRelayEgress, type LookupFunction } from '../egress.ts'
@@ -32,8 +44,65 @@ import type { HostRelayDirectory } from '../relay/directory.ts'
 import { OFFICIAL_RELAYS, type OfficialRelay } from '../relay/official.ts'
 import { relayKeyHash, relayNodeFields, relayProfileInput, relayUsable, type RelayProfiles } from '../relay/profiles.ts'
 import { listRelayFiles, relayFileByName, relayFileIdentity } from '../relay/relay-files.ts'
+import type { TerminalService } from '../terminal/service.ts'
 import { signatureSchema } from './devices.ts'
 import { type Caller, type CallerRequest, type RouteContext, type RouteModule, type RouteRequest } from './registry.ts'
+
+/** A path every shell reads as one word, unquoted. */
+const PLAIN_PATH = /^\/[\w./-]+$/u
+const quote = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`
+
+const relaySetupTerminalBody = z
+  .strictObject({
+    provider: z.literal('cloudflare'),
+    action: z.enum(['login', 'deploy']),
+    name: z.string().regex(RELAY_NAME).max(40).optional(),
+    location: z.enum(RELAY_LOCATIONS).optional(),
+    cols: z.number().int().min(1).max(1000),
+    rows: z.number().int().min(1).max(1000),
+  })
+  .refine(value => (value.action === 'login' ? value.name === undefined && value.location === undefined : value.name !== undefined))
+
+/**
+ * Self-deleting `/bin/sh` script for a Host-managed Cloudflare Workers setup step: reattaches `/dev/tty` after quiet
+ * login-shell startup and execs either `wrangler login` or the checkout's `setup.ts --check` entry with `--disable-sigusr1`.
+ */
+export function relaySetupTerminalScript(
+  input: { action: 'login' } | { action: 'deploy'; node: string; setupEntry: string; name: string; location?: RelayLocation },
+): string {
+  const lines = ['#!/bin/sh', 'rm -f -- "$0"', 'if ( : </dev/tty >/dev/tty ) 2>/dev/null; then', '  exec </dev/tty >/dev/tty 2>&1', 'fi']
+  if (input.action === 'login') {
+    lines.push(
+      `printf '%s\\n' ${quote('$ wrangler login')}`,
+      'if ! command -v wrangler >/dev/null 2>&1; then',
+      `  printf '%s\\n' ${quote('没有找到 wrangler。请先安装（例如 npm install -g wrangler），再重试。')} >&2`,
+      '  exit 127',
+      'fi',
+      'exec wrangler login',
+    )
+    return `${lines.join('\n')}\n`
+  }
+  const display = `pnpm latch relay setup cloudflare --name ${input.name}${input.location ? ` --location ${input.location}` : ''}`
+  const argv = [
+    input.node,
+    '--disable-sigusr1',
+    '--import',
+    'tsx',
+    input.setupEntry,
+    '--name',
+    input.name,
+    ...(input.location ? ['--location', input.location] : []),
+    '--check',
+  ]
+  lines.push(`printf '%s\\n' ${quote(`$ ${display}`)}`, `exec ${argv.map(quote).join(' ')}`)
+  return `${lines.join('\n')}\n`
+}
+
+async function writeRelaySetupScript(script: string, directory = tmpdir()): Promise<string> {
+  const file = join(directory, `latch-relay-setup-${randomBytes(8).toString('hex')}.command`)
+  await writeFile(file, script, { mode: 0o700, flag: 'wx' })
+  return file
+}
 
 /** What the native routes need from the Host beyond the route context. */
 export interface NativeRouteDeps {
@@ -60,6 +129,8 @@ export interface NativeRouteDeps {
   authorizeBulk: (caller: Caller, handle: string, etag: string) => Promise<{ size: number }>
   /** This device's own unfinished chunked upload under that request, before a relay connection is narrowed to it. */
   authorizeBulkUpload: (caller: Caller, uploadId: string, requestId: string) => void
+  /** Latch's own terminals, where guided Cloudflare Workers login and deployment run on this Mac. */
+  terminals?: TerminalService
 }
 
 /** What server.ts hands the native entry once its listeners are up. */
@@ -518,6 +589,75 @@ export function createNativeRoutes(context: RouteContext, deps: NativeRouteDeps)
       nativeNetwork?.reconcile()
       refresh()
       json(res, { removed: true })
+      return true
+    }
+    if (path === '/link/api/native/relay-setup-terminal' && method === 'POST') {
+      requireLocal(caller)
+      requireScope(caller, 'admin')
+      requireScope(caller, 'run')
+      const mayUseTerminal = () => {
+        recheck(caller, 'admin')
+        recheck(caller, 'run')
+        if (devices.get(caller.device.id)?.dataScope !== 'all') throw new AppError(403, 'terminal-scope', '这台设备的数据范围不包括终端')
+      }
+      mayUseTerminal()
+      const input = relaySetupTerminalBody.parse(await jsonBody(req, 4 * KIB))
+      mayUseTerminal()
+      if (!EDGE_RELAY_AVAILABLE) throw new AppError(501, 'relay-edge-unavailable', '这个版本关闭了 Cloudflare Workers 中继。')
+      const terminals = deps.terminals
+      if (!terminals?.available) throw new AppError(503, 'terminal-unavailable', '这台电脑当前不能使用内置终端')
+      const setupEntry = join(codeRoot, 'apps/relay-edge/scripts/setup.ts')
+      if (input.action === 'deploy' && !existsSync(setupEntry))
+        throw new AppError(
+          501,
+          'relay-setup-unavailable',
+          '尚未实现：安装版不带 Workers 部署包。请在 Latch 源码目录运行 pnpm latch relay setup cloudflare。',
+        )
+      const script =
+        input.action === 'login'
+          ? relaySetupTerminalScript({ action: 'login' })
+          : relaySetupTerminalScript({
+              action: 'deploy',
+              node: process.execPath,
+              setupEntry,
+              name: input.name!,
+              ...(input.location ? { location: input.location } : {}),
+            })
+      await audit.append({
+        action: 'native.relay.setup.opened',
+        actor: actorOf(caller),
+        stepup: 'none',
+        detail: {
+          provider: input.provider,
+          action: input.action,
+          ...(input.name ? { nameHash: sha256Hex(input.name) } : {}),
+          ...(input.location ? { location: input.location } : {}),
+        },
+      })
+      mayUseTerminal()
+      const file = await writeRelaySetupScript(script, PLAIN_PATH.test(tmpdir()) ? tmpdir() : '/tmp')
+      const discard = () => {
+        void rm(file, { force: true })
+      }
+      const requester = { listener: caller.connection.listener, deviceId: caller.device.id }
+      const opened = await terminals
+        .create(RELAY_SETUP_SESSION, requester, { cols: input.cols, rows: input.rows }, mayUseTerminal, {
+          command: `exec /bin/sh ${file}`,
+          quietStartup: true,
+          relaySetup: { cwd: input.action === 'login' ? homedir() : codeRoot },
+          onEnd: discard,
+        })
+        .catch((error: unknown) => {
+          discard()
+          throw error
+        })
+      try {
+        mayUseTerminal()
+      } catch (error) {
+        await terminals.close({ sessionId: RELAY_SETUP_SESSION, terminalId: opened.id }, requester, { force: true }).catch(() => undefined)
+        throw error
+      }
+      json(res, { terminal: opened } satisfies RelaySetupTerminalResponse, 201)
       return true
     }
     if (path === '/link/api/native/relay-files' && method === 'GET') {

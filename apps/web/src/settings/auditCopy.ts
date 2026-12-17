@@ -53,6 +53,7 @@ const actionLabels: Readonly<Record<string, string>> = {
   'native.relay.add.requested': 'Requested relay addition',
   'native.relay.add.abandoned': 'Discarded relay addition',
   'native.relay.test': 'Tested relay',
+  'native.relay.setup.opened': 'Opened relay setup',
   'native.network.remembered': 'Remembered network',
   'native.config.changed': 'Changed phone connection',
   'native.inputs.paused': 'Paused phone input',

@@ -332,6 +332,7 @@ const SAMPLES: Record<AuditAction, Record<string, unknown>> = {
   'native.relay.conflict': { relayHash: hex },
   'native.relay.add.requested': { base: hex, profile: hex },
   'native.relay.test': { relayHash: hex, profile: hex },
+  'native.relay.setup.opened': { provider: 'cloudflare', action: 'deploy', nameHash: hex, location: 'apac-ne' },
   'native.relay.add.abandoned': { profile: hex },
   'native.push.changed': { enabled: true },
   'native.network.remembered': { networkHash: hex },

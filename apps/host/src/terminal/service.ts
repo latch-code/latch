@@ -9,6 +9,7 @@ import { constants, homedir } from 'node:os'
 import { basename, isAbsolute, join } from 'node:path'
 import {
   HARNESS_LOGIN_SESSION,
+  RELAY_SETUP_SESSION,
   TERMINALS_PER_SESSION,
   isLocalListener,
   type ListenerClass,
@@ -82,8 +83,10 @@ export type TerminalRef = TerminalTarget & { terminalId: string }
 export interface TerminalRun {
   /** One command line of plain words for the person's shell (`shellRunning`); the terminal ends when it does. */
   command: string
-  /** Which Harness's login this is, and the name its tab carries. Absent for non-login Host runs (updates). */
+  /** Which Harness's login this is, and the name its tab carries. Absent for non-login Host runs (updates, relay setup). */
   login?: { harnessId: string; name: string }
+  /** A Host-managed relay setup run (`RELAY_SETUP_SESSION`), with the Host-chosen working directory. */
+  relaySetup?: { cwd: string }
   /**
    * Detaches stdio from the PTY while the shell reads its profile and rc files so interactive startup prompts cannot
    * block a command that runs out of view; the script itself reattaches `/dev/tty`.
@@ -401,7 +404,11 @@ export class TerminalService {
             ? run?.login
               ? { path: homedir() }
               : undefined
-            : await this.options.sessionFolder(owner.sessionId)
+            : owner.sessionId === RELAY_SETUP_SESSION
+              ? run?.relaySetup
+                ? { path: run.relaySetup.cwd }
+                : undefined
+              : await this.options.sessionFolder(owner.sessionId)
       if (resolved === undefined) {
         if (owner.workspaceId !== undefined) throw new AppError(404, 'workspace-not-found', '找不到该项目')
         throw new AppError(404, 'task-not-found', '找不到该会话')
@@ -590,8 +597,9 @@ export class TerminalService {
   ): TerminalText {
     this.admit(requester)
     const terminal = this.find(ref)
-    // A login prints device codes and links that carry them, which the best-effort redaction would not know.
+    // A login or relay setup prints OAuth links and deployment output that should never be attached to a conversation.
     if (terminal.run?.login) throw new AppError(409, 'terminal-login-output', '登录的输出不加入对话')
+    if (terminal.run?.relaySetup) throw new AppError(409, 'terminal-login-output', '中继设置的输出不加入对话')
     const lines = options.lines ?? ATTACH_LINE_LIMIT
     if (!Number.isInteger(lines) || lines < 1 || lines > ATTACH_LINE_LIMIT)
       throw new AppError(400, 'terminal-lines-invalid', `一次最多加入 ${ATTACH_LINE_LIMIT} 行`)

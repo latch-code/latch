@@ -57,7 +57,8 @@ export interface AcceptanceOptions {
   /** Tests only: a private CA and a fixed dial address for the local fixture. */
   ca?: string
   address?: string
-  progress?(name: string): void
+  start?(name: string): void
+  progress?(name: string, item?: AcceptanceItem): void
 }
 export interface AcceptanceItem {
   name: string
@@ -294,10 +295,12 @@ class RawClient {
 export async function runAcceptance(input: AcceptanceInput, options: AcceptanceOptions = {}): Promise<AcceptanceItem[]> {
   const items: AcceptanceItem[] = []
   const record = (name: string, result: AcceptanceItem['result'], detail: string) => {
-    items.push({ name, result, detail })
-    options.progress?.(name)
+    const item: AcceptanceItem = { name, result, detail }
+    items.push(item)
+    options.progress?.(name, item)
   }
   const attempt = async (name: string, run: () => Promise<void>) => {
+    options.start?.(name)
     try {
       await run()
     } catch (error) {

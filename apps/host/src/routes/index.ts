@@ -94,7 +94,7 @@ export function createRoutes(
     ...context,
     serial: (caller, scope, operation) => context.serialIn(domain, caller, scope, operation),
   })
-  const native = createNativeRoutes(context, deps.native)
+  const native = createNativeRoutes(context, { ...deps.native, terminals: deps.terminals })
   const terminal = createTerminalRoutes(context, deps.terminals, deps.terminalWorkspaceOperation, deps.terminalResume)
   const agentLogin = createAgentLoginRoutes(context, { ...deps.agentLogin, terminals: deps.terminals })
   const agentUpdate = createAgentUpdateRoutes(context, {

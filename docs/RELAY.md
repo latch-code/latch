@@ -173,11 +173,13 @@ pnpm relay profile --data-dir /srv/latch-relay --url https://relay.example.com -
 
 适合自己和少数受邀者共用。默认只有持有注册令牌的 Mac 能登记。Latch 未实现按人限额。开放登记只在你明确把 `OPEN_REGISTRATION` 设为 `true` 且不设注册令牌时才有，部署命令不提供。
 
-在 Latch 的源码目录依次运行（设置里的「Cloudflare Workers」给出同样的两条命令，名称与位置在页面上填）：
+在这台 Mac 的桌面端打开「设置 › 连接转发 › 添加转发服务 › Cloudflare Workers」，可以直接点「登录 Cloudflare」与「开始部署并验收」：Host 会通过 `POST /link/api/native/relay-setup-terminal` 在内置终端里分别于 `$HOME` 和 Latch 源码根目录直接执行，无需手动切目录或再按回车，输出实时显示在向导内，验收通过后自动刷新配置列表。也可以复制生成的命令在自己的终端于 Latch 源码根目录手动运行。
 
-1. **登录**：`wrangler login`，在自己的终端由你本人完成。Free 计划可以运行：节点对象从不休眠，一个节点一天约用 10,800 GB-s，Free 每天 13,000 GB-s 与 100,000 次对象请求（收到的消息按 20 条计 1 次），超出后到 UTC 0 点前连接失败；长期使用选 Workers Paid（[价格](https://developers.cloudflare.com/durable-objects/platform/pricing/)）。Free 计划上，陌生人只要知道地址、每秒约 1.2 次升级请求就能用完当天的请求额度（被拒绝的升级同样计数）。Latch 不替你登录，也不读、不存 Cloudflare 的令牌。部署命令要求 wrangler 4.164.0，不在 PATH 上就停下，不代装。
-2. **部署并验收**：`pnpm latch relay setup cloudflare --name home`。名称自己起（小写字母、数字与连字符，至多 40 个字符），它决定中继文件名、部署目录与 Worker 名（`latch-relay-home`）。`--location <位置>` 是 Cloudflare 的位置提示（`apac`、`apac-ne`、`apac-se`、`wnam`、`enam`、`sam`、`weur`、`eeur`、`oc`、`afr`、`me`），只是偏好；不给时不设提示，Cloudflare 把节点放在离第一次请求最近的地方。命令构建两个 Worker，部署注册挑战校验 Worker 与节点，生成中继密钥、注册令牌与管理令牌，经同一个加固的 wrangler 调用器从标准输入写进 secret（不进命令行参数、屏幕或日志），填好地址与节点标识后再部署一次，检查 `/healthz`，写出中继文件 `~/.latch/relays/home.json` 与旁边的 `home.json.admin-header`（都是新建的 0600 文件，已存在时在部署前停下，不覆盖；`--out <绝对路径>` 把中继文件写到别处），然后对刚部署的节点运行验收，逐项打印通过、失败或跳过，不打印令牌或地址。有失败项时退出码为 1，不要添加这个中继。各项见下文「Workers 的界限与验收」。
-3. **添加**：打开这台 Mac 的「设置 › 连接转发」，找到标有「未添加」的 Worker，点「核对并连接」。对照配置文件、系统确认窗口与部署时的密钥短哈希。对于本机发现的文件，页面只提交文件选择和节点标识，由 Host 读取注册令牌。其他位置的文件可从「添加转发服务 › 已有配置文件」选择。
+部署不固定 Wrangler 版本，直接使用本机已安装的 `wrangler`（未安装时先运行 `npm install -g wrangler`）。秘密仍只经 `scripts/wrangler.ts` 的加固调用器从标准输入写入（净化环境、关闭日志与遥测、丢弃秘密命令的输出）；非秘密部署失败时会识别未登录、未开通 `workers.dev` 子域、多账户等常见原因，或显示经脱敏截断的错误摘要。
+
+1. **登录**。已登录可跳过。首次使用时点「登录 Cloudflare」或在自己的终端运行 `wrangler login`，由你本人完成授权。Free 计划可以运行：节点对象从不休眠，一个节点一天约用 10,800 GB-s，Free 每天 13,000 GB-s 与 100,000 次对象请求（收到的消息按 20 条计 1 次），超出后到 UTC 0 点前连接失败；长期使用选 Workers Paid（[价格](https://developers.cloudflare.com/durable-objects/platform/pricing/)）。Free 计划上，陌生人只要知道地址、每秒约 1.2 次升级请求就能用完当天的请求额度（被拒绝的升级同样计数）。Latch 不替你登录，也不读、不存 Cloudflare 的令牌。
+2. **部署并验收**：点「开始部署并验收」或运行 `pnpm latch relay setup cloudflare --name home`。名称自己起（小写字母、数字与连字符，至多 40 个字符），它决定中继文件名、部署目录与 Worker 名（`latch-relay-home`）。`--location <位置>` 是 Cloudflare 的位置提示（`apac`、`apac-ne`、`apac-se`、`wnam`、`enam`、`sam`、`weur`、`eeur`、`oc`、`afr`、`me`），只是偏好；不给时不设提示，Cloudflare 把节点放在离第一次请求最近的地方。命令构建两个 Worker，部署注册挑战校验 Worker 与节点，生成中继密钥、注册令牌与管理令牌，经同一个加固的 wrangler 调用器从标准输入写进 secret（不进命令行参数、屏幕或日志），填好地址与节点标识后再部署一次，检查 `/healthz`，写出中继文件 `~/.latch/relays/home.json` 与旁边的 `home.json.admin-header`（都是新建的 0600 文件，已存在时在部署前停下，不覆盖；`--out <绝对路径>` 把中继文件写到别处），然后对刚部署的节点运行验收，逐项实时打印进度与通过、失败或跳过，不打印令牌或地址。有失败项时退出码为 1，不要添加这个中继。各项见下文「Workers 的界限与验收」。
+3. **添加**。配置文件可能在验收完成前出现。验收进行中时向导会阻止提前连接；等验收通过后，在步骤 3 或「设置 › 连接转发」找到这个 Worker，点「核对并连接」。对照配置文件、系统确认窗口与部署时的密钥短哈希。对于本机发现的文件，页面只提交文件选择和节点标识，由 Host 读取注册令牌。其他位置的文件可从「添加转发服务 › 已有配置文件」选择。
 
 `pnpm relay-edge:setup --name home [--location <位置>]` 与 `pnpm relay-edge:accept --name home` 是这一流程的两步，可分开运行；早先的 `--region ne|se` 仍可用，等同 `--name ne --location apac-ne` 与 `--name se --location apac-se`，沿用原来的部署目录。安装版的 `latch relay setup cloudflare` 尚未实现：安装包不带 Workers 部署包。
 

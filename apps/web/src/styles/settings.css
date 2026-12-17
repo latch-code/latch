@@ -3162,6 +3162,85 @@
 .relay-way:hover {
   background: var(--hover);
 }
+.relay-workers {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--sp-16);
+  min-width: 0;
+}
+.relay-step-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-4) var(--sp-8);
+}
+.relay-step-actions {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: start;
+  gap: var(--sp-8);
+  min-width: 0;
+}
+.relay-step-actions > .relay-command {
+  width: 100%;
+}
+.relay-setup-slot {
+  display: grid;
+  gap: var(--sp-8);
+  min-width: 0;
+}
+.relay-setup-terminal {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  border: 1px solid var(--line);
+  border-radius: var(--r-8);
+  background: var(--canvas);
+  overflow: hidden;
+  min-width: 0;
+}
+.relay-setup-terminal-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-6) var(--sp-8);
+  min-height: 36px;
+  padding: var(--sp-4) var(--sp-12);
+  border-bottom: 1px solid var(--line);
+  background: var(--sidebar);
+}
+.relay-setup-terminal-title {
+  color: var(--ink);
+  font-size: var(--fs-caption);
+  font-weight: 500;
+  line-height: var(--lh-caption);
+  border-radius: var(--r-4);
+}
+.relay-setup-terminal-title:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.relay-setup-terminal-status {
+  display: inline-flex;
+  align-items: center;
+  margin-inline-end: auto;
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+}
+.relay-setup-terminal-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-6);
+}
+.relay-setup-terminal-notice {
+  margin: var(--sp-8) var(--sp-12) 0;
+}
+.relay-setup-terminal-screen {
+  position: relative;
+  height: min(280px, 38vh);
+  background: var(--canvas);
+  color: var(--ink);
+  overflow: hidden;
+}
 .relay-steps-list {
   display: grid;
   gap: var(--sp-16);
@@ -3202,6 +3281,33 @@
   font-family: var(--mono);
   font-size: var(--fs-caption);
   white-space: nowrap;
+}
+.relay-workers .relay-command code {
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+}
+.relay-workers .relay-found > b {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+@media (width < 640px) {
+  .relay-workers .relay-fields {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+  .relay-workers .relay-found {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+  }
+  .relay-workers .relay-found > span {
+    grid-row: 2;
+    grid-column: 1 / -1;
+  }
+  .relay-workers .relay-found > code {
+    grid-column: 1 / 3;
+  }
+  .relay-setup-terminal-screen {
+    height: min(220px, 34vh);
+  }
 }
 .relay-command-preview code {
   border: 1px dashed var(--line);

@@ -299,6 +299,7 @@ Latch 的安全边界是「谁能让 Host 做什么」，不是对执行代码�
 - **登录终端。** 命令只由 Host 从定义得出，正文 strict；权限同其他终端。脚本是随机名的 0700 临时文件，shell 只拿到路径；`harness-login` 之下只能开登录命令。设备码不进日志、审计、会话或发给其他设备的事件，「加入对话」拒绝（409 `terminal-login-output`）。
 - **填入命令**只填不执行，从不带换行：多行、结尾的 `\`、控制、不可见与双向字符都拒绝；只填在提示符上空闲、不是登录终端的那一个。
 - **运行 Harness 更新。** 客户端从不向终端发送回车。只有「检查更新」的「更新」与「全部更新」通过 `POST /link/api/harnesses/update-terminal` 让 Host 运行更新：客户端只传 Harness ID 列表与窗口尺寸（strict 校验），Host 限 `host.sock`、`admin`、`run` 与数据范围 `all`，先写 `agent.update.opened` 与 `terminal.open` 审计，再按预设与安装布局自行得出命令（[HARNESSES](HARNESSES.md#新版本提示)）并逐词单引号写入 0700 自删脚本，以分离标准输入输出的登录交互 shell 载入用户环境后重新接回 `/dev/tty` 顺序执行，避免 `.zshrc`（如 oh-my-zsh 更新提示）或缺少括号粘贴的 shell 阻塞无界面终端。回复与代码块的命令只填不执行。
+- **运行中继设置终端。** 桌面端设置里的 Cloudflare Workers 登录与部署验收经 `POST /link/api/native/relay-setup-terminal` 启动：客户端只传 `provider`、`action`（`login` / `deploy`）、经校验的名称与位置及窗口尺寸（strict 校验），从不传命令或路径；Host 限 `host.sock`、`admin`、`run` 与数据范围 `all`，先写 `native.relay.setup.opened`（只记名称哈希，不记原文）与 `terminal.open` 审计，再在保留会话 `relay-setup` 下用 0700 自删脚本与静默启动的登录交互 shell 分别在 `$HOME` 执行 `wrangler login` 或在源码根目录执行 `--disable-sigusr1` 的 `setup.ts --check`。直接向 `relay-setup` 开普通终端返回 404，「加入对话」拒绝（409 `terminal-login-output`）。
 
 ### 附件
 
@@ -1227,7 +1228,7 @@ Host 约每 40ms 合并一次变化，把选中会话的状态推送给订阅它
 | `PATCH /devices/:id/name`、`GET /enrollments` | 本机 `admin` | 重命名任一设备；仍在等待的登记 |
 | `POST /pairings` | 本机 `admin` 或匿名 | 配对邀请 `{ scopes?, target?, publicKey? }`；`target: 'tls'` 未配置 HTTPS 入口时 409 `tls-not-configured`，`target: 'ssh'` 同时签发回环与（如已配置）HTTPS 邀请并可绑定 `publicKey` 预批准（L3 活跃时 409 `presence-blocked`）。桌面端只由主进程调用 |
 | `GET /presence/pending`、`POST /presence/decide` | 仅 `host.sock` 匿名命令行（带设备凭据的请求 403 `cli-only`，其他入口 404） | Linux 命令行本机确认（`latch confirm`）读取当前待确认预览与按 `nonce` + `previewHash` 提交批准或拒绝 |
-| `GET /native/info`、`/native/pairings…`、`/native/relays…`（含 `PATCH /native/relays/:id` 停用与启用、`POST /native/relays/:id/test` 测试）、`/native/relay-requests/:id`、`PUT /native/official-relay`、`DELETE /native/directory` | 本机 `admin`（`GET /native/info`：任何 `admin` 设备，或本机匿名；测试：本机 `admin` 或本机匿名）；添加中继需本机确认 | 手机配对二维码、设置 › 连接转发（[RELAY.md](RELAY.md)）。签发二维码要先打开局域网入口：没有网络时 409 `native-no-lan`；入口在 iPhone 的数据线热点上时回执带 `cable: true`（[RELAY.md](RELAY.md#同一网络怎样判断)）；桌面端配对在完全访问会话运行期间可继续并在系统确认单附带 L3 警告，匿名/未受邀登记仍返回 409 `presence-blocked` |
+| `GET /native/info`、`/native/pairings…`、`/native/relays…`（含 `PATCH /native/relays/:id` 停用与启用、`POST /native/relays/:id/test` 测试）、`/native/relay-requests/:id`、`POST /native/relay-setup-terminal`、`PUT /native/official-relay`、`DELETE /native/directory` | 本机 `admin`（`GET /native/info`：任何 `admin` 设备，或本机匿名；测试：本机 `admin` 或本机匿名；`relay-setup-terminal`：另需 `run` 与数据范围 `all`）；添加中继需本机确认 | 手机配对二维码、设置 › 连接转发（[RELAY.md](RELAY.md)）。签发二维码要先打开局域网入口：没有网络时 409 `native-no-lan`；入口在 iPhone 的数据线热点上时回执带 `cable: true`（[RELAY.md](RELAY.md#同一网络怎样判断)）；桌面端配对在完全访问会话运行期间可继续并在系统确认单附带 L3 警告，匿名/未受邀登记仍返回 409 `presence-blocked` |
 | `/native/pairing`、`/native/verification…`、`/native/revocation…`、`/native/address-book`、`/native/proximity`、`/native/bulk`、`/native/bulk-upload` | 原生连接上的设备 | 手机 App 的验证窗口、撤销通知、地址簿、文件传输与附件上传 |
 | `GET`/`DELETE /confirmations/:id` | 发起确认的设备 | 查询或取消本机确认 |
 | `GET /audit/head`、`GET /audit/hash?seq=` | `view` | 审计检查点 |
