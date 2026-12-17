@@ -584,4 +584,17 @@ describe('HostNotificationHub and notification protocol helpers', () => {
     expect(hub.viewFor({ dataScope: 'all', nativeWithoutWindow: true }).items[0]?.excerpt).toBeUndefined()
     expect(hub.viewFor({ dataScope: 'all', attentionOnly: true }).items[0]?.excerpt).toBeUndefined()
   })
+
+  it('asks for no excerpt while a queued prompt holds the ready notification back', () => {
+    const hub = new HostNotificationHub(() => false)
+    const running = makeTask({ id: 'sess-queue', status: 'running', runId: 'run-1' })
+    hub.reconcile(makeInput({ tasks: [running] }))
+    const settled: TaskSummary = { ...running, status: 'idle', runOutcome: 'completed', updatedAt: '2026-12-01T12:05:00.000Z' }
+    const queued = (id: string) => id === 'sess-queue'
+    // The turn between two queued prompts never notifies, so its reply is not read for it.
+    expect(hub.pendingExcerptSessions([settled])).toEqual(['sess-queue'])
+    expect(hub.pendingExcerptSessions([settled], queued)).toEqual([])
+    expect(hub.reconcile(makeInput({ tasks: [settled], hasQueuedNext: queued }))).toBe(false)
+    expect(hub.viewFor({ dataScope: 'all' }).items).toEqual([])
+  })
 })
