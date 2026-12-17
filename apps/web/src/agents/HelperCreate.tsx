@@ -64,6 +64,7 @@ import { agentDefaultChoice, usesHostModels, withAgentDefaultChoice, type AgentD
 import { DraftModelControl } from '../composer/ModelPanel.tsx'
 import { BeforeActing } from './parts.tsx'
 import { AGENT_SPACE_COPY } from './spaceCopy.ts'
+import { TermText } from './Term.tsx'
 import {
   TEMPLATE_FILTERS,
   agentTemplates,
@@ -483,7 +484,7 @@ export function TemplateGalleryPanel({
               <div key={row.id} className="helper-tpl-row" data-row={row.id}>
                 <dt>{row.label}</dt>
                 <dd>
-                  <span>{row.value}</span>
+                  <span>{row.id === 'can' ? <TermText text={row.value} /> : row.value}</span>
                   {row.note && <span className="helper-tpl-row-note">{row.note}</span>}
                 </dd>
               </div>

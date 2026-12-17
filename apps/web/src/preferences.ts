@@ -145,6 +145,8 @@ export interface Preferences {
   sessionLayout: SessionLayout
   /** 聊天排序方式: what orders the sidebar's sessions after the pinned ones, on this device. */
   sessionSort: SessionSort
+  /** The card of words for people who come from chat bots was dismissed on this device; absent until then. */
+  botWordsDismissed?: boolean
 }
 
 const KEY = 'latch.preferences'
@@ -237,6 +239,7 @@ export function parsePreferences(raw: string | null): Preferences {
         : [],
       sessionLayout: item.sessionLayout === 'computer' || item.sessionLayout === 'merged' ? item.sessionLayout : 'project',
       sessionSort: item.sessionSort === 'created' ? 'created' : 'updated',
+      ...(item.botWordsDismissed === true ? { botWordsDismissed: true } : {}),
     }
   } catch {
     return { ...defaults }

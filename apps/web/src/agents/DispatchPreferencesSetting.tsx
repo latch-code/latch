@@ -5,6 +5,7 @@ import { DispatchPick, DispatchProfileFields, isDispatchProfileValid } from '../
 import { api } from '../core/api.ts'
 import { defineCopy } from '../core/i18n.ts'
 import type { DeviceAccess } from '../core/permissions.ts'
+import { TermText } from './Term.tsx'
 
 const COPY = defineCopy(
   {
@@ -56,6 +57,9 @@ const COPY = defineCopy(
     retry: 'Retry',
   },
 )
+
+/** The hint explains 工作树 where it first names it; a field's label stays plain words. */
+const HINT_TERMS = ['worktree'] as const
 
 /** A permission change can narrow the options even while the Agent settings stay open. */
 export function useDispatchOptions(enabled: boolean, { device, scopes }: DeviceAccess) {
@@ -129,6 +133,8 @@ export function DispatchPreferencesSetting({
   const { catalog, retry } = options
   const { profile, ...rest } = value
   const invalid = catalog && dispatchPreferenceProblem(catalog, value)
+  const lead = profile?.permission === 'rule' ? COPY.rule : COPY.details[value.mode]
+  const tree = value.worktree === undefined ? COPY.automatic : value.worktree === false ? COPY.current : ''
   return (
     <div className="agent-dispatch-settings">
       <div className="dispatch-profile-fields">
@@ -176,8 +182,7 @@ export function DispatchPreferencesSetting({
         />
       )}
       <div className="ui-field-hint">
-        {profile?.permission === 'rule' ? COPY.rule : COPY.details[value.mode]} {profile && COPY.team}{' '}
-        {value.worktree === undefined ? COPY.automatic : value.worktree === false ? COPY.current : ''}
+        <TermText text={`${lead} ${profile ? COPY.team : ''} ${tree}`} terms={HINT_TERMS} />
       </div>
       {catalog === undefined && profile && <Loading label={COPY.loading} />}
       {(catalog === null || invalid) && (

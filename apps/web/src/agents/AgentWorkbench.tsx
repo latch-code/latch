@@ -61,6 +61,7 @@ import { effectWords } from './proposals.ts'
 import { topicState } from './roster.ts'
 import { scheduleBlock, whenWords } from './scheduleModel.ts'
 import { AGENT_SPACE_COPY } from './spaceCopy.ts'
+import { TermText } from './Term.tsx'
 import { useProposals } from './useAgentData.ts'
 import { useAgentWrites, writeFor } from './useAgentWrites.ts'
 import { agentWork, agentWorkbenchData, workbenchApprovalTasks, workbenchDraftState, type DelegatedWorkItem } from './workbench.ts'
@@ -111,6 +112,7 @@ const COPY = defineCopy(
     threadExternal: '话题',
     firstStepTitle: '还没开始工作',
     firstStepHint: '点一个任务直接带入输入框，或打开对话说出你的目标。',
+    firstStepCode: '它派出的代码会话做完会交回这里；项目支持时默认在工作树里做，不动你手上的文件。',
     openResult: '查看结果',
     showMore: (count: number) => `还有 ${formatNumber(count)} 项`,
     collapse: '收起',
@@ -170,6 +172,8 @@ const COPY = defineCopy(
     threadExternal: 'Thread',
     firstStepTitle: 'Ready for its first task',
     firstStepHint: 'Pick a quick step to prefill the input, or open chat and describe your goal.',
+    firstStepCode:
+      'A code session it dispatches will return here when done. By default it works in a worktree when the project supports one.',
     openResult: 'View result',
     showMore: (count: number) => plural(count, { one: '{n} more', other: '{n} more' }),
     collapse: 'Collapse',
@@ -743,6 +747,11 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
                     <AgentAvatar avatar={agent?.avatar ?? 'unknown'} size={40} />
                     <h3>{COPY.firstStepTitle}</h3>
                     <p className="agent-profile-quiet">{COPY.firstStepHint}</p>
+                    {agent?.canDispatchCode && !agent.workComputer && (
+                      <p className="agent-profile-quiet">
+                        <TermText text={COPY.firstStepCode} />
+                      </p>
+                    )}
                     {starters.length > 0 && (
                       <div className="agents-first-starters" role="group" aria-label={AGENT_SPACE_COPY.starters}>
                         {starters.map(action => (
