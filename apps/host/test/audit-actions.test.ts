@@ -359,7 +359,17 @@ const SAMPLES: Record<AuditAction, Record<string, unknown>> = {
   'agent.defined': { agentId: 'codex', definitionHash: hex, created: true, sharedSessions: true },
   'agent.deleted': { agentId: 'codex', directoryRemoval: true },
   'session.account.changed': { sessionId, from: 'codex', to: 'codex-work', sameStore: true },
-  'agent.changed': { kind: 'agent', operation: 'update', before: hex, after: hex, customAgentId: 'agt_1' },
+  'agent.changed': {
+    kind: 'agent',
+    operation: 'update',
+    before: hex,
+    after: hex,
+    customAgentId: 'agt_1',
+    reach: 'listed',
+    reachPeople: 2,
+  },
+  'agent.reach.held': { agentId: 'agt_1', pluginId: 'lark', senderHash: hex },
+  'agent.reach.decided': { agentId: 'agt_1', pluginId: 'lark', decision: 'add', senderHash: hex },
   'github.read': { customAgentId: 'agt_1', sessionId, repoHash: hex, number: 12, kind: 'pull', grant: 'watched' },
   'agent.wake.started': {
     customAgentId: 'agt_1',

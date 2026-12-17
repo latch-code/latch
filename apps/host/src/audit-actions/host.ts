@@ -169,6 +169,18 @@ export const HOST_ACTIONS = {
     requestHash: hex64,
     promptHash: hex64,
   }),
+  /**
+   * 「谁能找它」: an outside event whose sender is not on the Agent's list was held for the owner instead of starting a
+   * turn. Never its text. `senderHash` is absent when the event named no verified sender.
+   */
+  'agent.reach.held': z.strictObject({ agentId: opaqueId, pluginId: pageId, senderHash: hex64.optional() }),
+  /** Before the owner's decision on a held event takes effect; the actor is the device that decided. */
+  'agent.reach.decided': z.strictObject({
+    agentId: opaqueId,
+    pluginId: pageId,
+    decision: z.enum(['once', 'add', 'decline']),
+    senderHash: hex64.optional(),
+  }),
   /** A page draft built with the Host's fixed tools: the result and the bundles' hashes, never the source. */
   'plugin.package.build': z.strictObject({
     revision: hex64,

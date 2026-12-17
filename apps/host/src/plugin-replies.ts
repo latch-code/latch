@@ -45,6 +45,8 @@ const senderName = z
   .max(80)
   .refine(text => visible(text) && !/[\n\t]/u.test(text))
   .transform(displayText)
+/** A reply source as a record keeps it: no sender key, and no check that depends on the secrets known right now. */
+export const storedReplySourceSchema = source
 /** What a plugin hands in. The sender's key is hashed before anything is stored; only `source` reaches a row. */
 export const pluginReplySourceSchema = source
   .extend({ sender: z.strictObject({ key: requestHash, name: senderName.optional() }).optional() })
@@ -359,18 +361,22 @@ export class PluginReplies {
   }
 
   /** Keep the chosen thread across a crash between dispatch, attachment and the inbound receipt. */
+  /** `heldSender`: the verified sender of an event that was held first, already hashed by `senderOf` when it arrived. */
   async bind(
     input: Binding,
     continuedSessionId?: string,
     receipt?: z.infer<typeof triggerReceipt>,
     ticket?: ReplyGrantTicket,
+    heldSender?: { hash: string; name?: string },
   ): Promise<{ continueId?: string; attachedId?: string }> {
     const { expiresAt, ...identity } = structuredClone(input)
     const parsed = pluginReplySourceSchema.safeParse(identity.source)
     if (!parsed.success) throw new AppError(400, 'plugin-reply-source', '原消息来源无效。')
     const { sender: from, ...stored } = parsed.data
     identity.source = stored
-    const sender = from ? { hash: senderHash(identity, from.key), ...(from.name ? { name: from.name } : {}) } : undefined
+    const sender = from
+      ? { hash: senderHash(identity, from.key), ...(from.name ? { name: from.name } : {}) }
+      : heldSender && { hash: heldSender.hash, ...(heldSender.name ? { name: heldSender.name } : {}) }
     await this.recover()
     return this.journal.change<{ continueId?: string; attachedId?: string }>(
       `bind:${identity.turnRequestId}`,
