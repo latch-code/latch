@@ -134,8 +134,11 @@ export interface ChangeHunk {
 export type ChangedImageMime = 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp'
 export interface ChangedImageSide {
   mime: ChangedImageMime
-  base64: string
   bytes: number
+  /** SHA-256 of the image's bytes, in hex. */
+  digest?: string
+  /** Absent only when the request named `digest` as an image the client already holds. */
+  base64?: string
 }
 
 export interface FileChangeDetail {

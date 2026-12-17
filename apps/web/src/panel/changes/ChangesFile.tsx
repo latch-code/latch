@@ -39,7 +39,15 @@ import {
   type LineSelection,
 } from './notes.ts'
 import { NoteCard, NoteEditor, type NoteWriting } from './ReviewNotes.tsx'
-import { rasterComparisonSides, safeSvgComparisonSide, SvgReviewToggle, VisualImageDiff, type SvgReviewTab } from './VisualDiff.tsx'
+import {
+  carriedImages,
+  heldImageDigests,
+  rasterComparisonSides,
+  safeSvgComparisonSide,
+  SvgReviewToggle,
+  VisualImageDiff,
+  type SvgReviewTab,
+} from './VisualDiff.tsx'
 import { rowOf } from '../../components/overlays.tsx'
 import { defineCopy, formatNumber, plural } from '../../core/i18n.ts'
 
@@ -138,7 +146,8 @@ export interface FileRowProps {
   /** 文件历史: the commits that changed this file. */
   onHistory?: () => void
   notes?: FileNotes
-  read: (file: Pick<ChangedFile, 'root' | 'path'>, signal: AbortSignal) => Promise<FileChangeDetail>
+  /** `heldImages`: digests of image sides the row already shows, which the Host then answers without their bytes. */
+  read: (file: Pick<ChangedFile, 'root' | 'path'>, signal: AbortSignal, heldImages?: readonly string[]) => Promise<FileChangeDetail>
   /** The phone's rows: the name over its folder, with the note. */
   twoLines: boolean
 }
@@ -274,12 +283,27 @@ export function FileBody({
   const [answer, setAnswer] = useState<{ detail: FileChangeDetail; revision: number; attempt: number; read: FileRowProps['read'] }>()
   const [error, setError] = useState<string>()
   const [attempt, setAttempt] = useState(0)
+  // The image sides on screen, for the next read of the same file to leave their bytes out.
+  const shownImages = useRef<{ file: string; read: FileRowProps['read']; images: FileChangeDetail['images'] }>(undefined)
   useEffect(() => {
     const controller = new AbortController()
     setError(undefined)
-    read(file, controller.signal).then(
-      detail => {
-        if (!controller.signal.aborted) setAnswer({ detail, revision, attempt, read })
+    const id = `${file.root}\n${file.path}`
+    const held = shownImages.current?.file === id && shownImages.current.read === read ? shownImages.current.images : undefined
+    read(file, controller.signal, heldImageDigests(held)).then(
+      answered => {
+        if (controller.signal.aborted) return
+        const images = carriedImages(answered.images, held)
+        // A side the Host left out that is no longer held here: read once more, asking for everything.
+        if (images === 'missing') {
+          shownImages.current = undefined
+          setAttempt(value => value + 1)
+          return
+        }
+        const { images: _sent, ...rest } = answered
+        const detail: FileChangeDetail = images === answered.images ? answered : { ...rest, ...(images ? { images } : {}) }
+        shownImages.current = { file: id, read, images: detail.images }
+        setAnswer({ detail, revision, attempt, read })
       },
       (cause: unknown) => {
         if (!controller.signal.aborted) setError(errorMessage(cause))
@@ -315,15 +339,20 @@ export function FileBody({
         {notes?.notes.map(note => (
           <NoteCard key={note.id} note={note} quote {...(notes.writing ? { writing: notes.writing } : {})} />
         ))}
-        {detail.images ? (
-          <VisualImageDiff {...rasterComparisonSides(detail.images)} />
-        ) : (
-          <p className="changes-body-note">{whyEmpty(detail.file)}</p>
-        )}
+        {detail.images ? <RasterDiff images={detail.images} /> : <p className="changes-body-note">{whyEmpty(detail.file)}</p>}
       </>
     )
   return <FileReview file={file} detail={detail} fresh={fresh} layout={layout} notes={notes} onStale={onStale} />
 }
+
+/** The comparison of an image file. Its megabyte data URLs are built once per pair of sides, not on every render. */
+function RasterDiff({ images }: { images: NonNullable<FileChangeDetail['images']> }) {
+  const sides = useMemo(() => rasterComparisonSides(images), [images])
+  return <VisualImageDiff {...sides} />
+}
+
+/** The tab an SVG file's review last showed on this page. */
+let lastSvgTab: SvgReviewTab = 'code'
 
 const HOVERLESS_NOW = () => typeof matchMedia === 'function' && matchMedia('(hover: none)').matches
 
@@ -374,7 +403,12 @@ function FileReview({
     const after = file.status === 'D' ? undefined : safeSvgComparisonSide(newText)
     return before || after ? { before, after } : undefined
   }, [isSvg, file.status, oldText, newText])
-  const [svgTab, setSvgTab] = useState<SvgReviewTab>(() => (kept.length > 0 ? 'code' : 'visual'))
+  // The code comes first: its lines are what a review reads and notes. A person who chose the drawing keeps getting it.
+  const [svgTab, showSvgTab] = useState<SvgReviewTab>(() => (kept.length > 0 ? 'code' : lastSvgTab))
+  const setSvgTab = (next: SvgReviewTab) => {
+    lastSvgTab = next
+    showSvgTab(next)
+  }
   const diff: DiffViewFile = {
     path: file.path,
     newText,
