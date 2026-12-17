@@ -206,6 +206,18 @@ const SAMPLES: Record<AuditAction, Record<string, unknown>> = {
   'plugin.reply.edited': { sessionId, textHash: hex },
   'plugin.reply.rejected': { sessionId },
   'plugin.reply.policy': { sessionId, pluginId: 'lark', scopeHash: hex, mode: 'direct' },
+  'plugin.decider.granted': { sessionId, pluginId: 'lark', scopeHash: hex, senderHash: hex },
+  'plugin.decider.revoked': { sessionId, pluginId: 'lark', scopeHash: hex },
+  'plugin.decision.offered': { sessionId, pluginId: 'lark', questionId: 'question-1', scopeHash: hex, textHash: hex },
+  'plugin.decision.accepted': {
+    sessionId,
+    pluginId: 'lark',
+    questionId: 'question-1',
+    scopeHash: hex,
+    grantRevision: 1,
+    deviceId: 'dev_1',
+  },
+  'plugin.decision.refused': { pluginId: 'lark', reason: 'not-allowed', sessionId, questionId: 'question-1' },
   'plugin.reply.direct': {
     sessionId,
     pluginId: 'lark',

@@ -48,6 +48,13 @@ export interface PluginReplyView {
   automatic?: true
   /** Current setting for future messages. An existing draft still needs its own decision. */
   policy?: { mode: 'review' | 'direct'; revision: number; audience: 'private' | 'group-mention' }
+  /**
+   * Present when this event named a verified sender and its connector can show an Agent's question in the conversation.
+   * `granted`: this person may answer such questions there for the owner, for messages that arrive from now on.
+   */
+  decider?: { name?: string; granted: boolean; revision: number }
+  /** Choices made in the original conversation during this turn, oldest first. `by` is that person's masked name. */
+  decided?: { at: string; choice: string; by?: string }[]
 }
 
 /** A whole topic can be listed inside a native content window without reading every private draft. */

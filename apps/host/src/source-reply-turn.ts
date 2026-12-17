@@ -12,6 +12,7 @@ const mutation = z.strictObject({
 export const sourceReplyDraftSchema = mutation.extend({ text: z.string().min(1).max(4000) })
 export const sourceReplyDecisionSchema = mutation.extend({ decision: z.enum(['allow', 'reject']) })
 export const sourceReplyPolicySchema = mutation.extend({ mode: z.enum(['review', 'direct']) })
+export const sourceReplyDeciderSchema = mutation.extend({ mode: z.enum(['on', 'off']) })
 
 /** Only a whole, explicitly marked final answer is offered for review. Ordinary assistant prose stays in Latch. */
 export async function collectSourceReplyDrafts(

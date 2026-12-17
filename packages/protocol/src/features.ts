@@ -20,6 +20,8 @@ export const PLUGIN_MARKETPLACE_PAGE = {
 export interface HostFeatures {
   larkConversations?: true
   sourceReplies?: true
+  /** A verified sender of one conversation may be allowed to answer an Agent's questions there (`…/source-replies/:id/decider`). */
+  pluginDecisions?: true
   /** 设置 › MCP: Latch's own MCP servers (`/mcp/servers`). */
   mcp?: true
   /** 设置 › 扩展: `GET /extensions`, each Harness's reported commands and skills (docs/HARNESSES.md#扩展). */
