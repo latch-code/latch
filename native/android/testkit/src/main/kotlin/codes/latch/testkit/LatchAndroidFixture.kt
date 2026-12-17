@@ -148,6 +148,10 @@ fun main() {
           stage = "nativeRevocation"
           handleNativeRevocation(input)
         }
+        "nativeRenewal" -> {
+          stage = "nativeRenewal"
+          handleNativeRenewal(input)
+        }
         "nativeCadence" -> {
           stage = "nativeCadence"
           handleNativeCadence(input)
@@ -574,6 +578,85 @@ private suspend fun handleNativeRevocation(input: JsonObject): JsonObject {
     return buildJsonObject {
       put("deviceId", paired.deviceId)
       put("revoked", caughtRevoked)
+    }
+  }
+}
+
+/** Blocks until the test, which owns the Host's clock, writes `path`. */
+private suspend fun awaitMarker(path: String) {
+  val file = java.io.File(path)
+  var waited = 0
+  while (!file.exists() && waited++ < 400) {
+    delay(25L)
+  }
+  check(file.exists()) { "marker $path never appeared" }
+}
+
+/**
+ * Opens a content window, asks to renew it too early, then renews it once the test has moved the Host's clock
+ * to within five minutes of its end, and reads a body after the original deadline has passed on that clock.
+ */
+private suspend fun handleNativeRenewal(input: JsonObject): JsonObject {
+  val payload = input["payload"]!!.jsonPrimitive.content
+  val openedMarker = input["openedMarker"]!!.jsonPrimitive.content
+  val nearEndMarker = input["nearEndMarker"]!!.jsonPrimitive.content
+  val renewedMarker = input["renewedMarker"]!!.jsonPrimitive.content
+  val pastOriginalMarker = input["pastOriginalMarker"]!!.jsonPrimitive.content
+  val keys = TestSoftwareIdentityProvider()
+  val paired = NativeEnrollmentClient.pairWithQrPayload(
+    payloadText = payload,
+    deviceName = "Android Renewal Fixture",
+    keyAliasPrefix = "renew-test",
+    identity = keys,
+    gatewayHashHex = "0".repeat(64),
+    allowLoopback = true,
+    pollIntervalMs = 30L,
+  )
+  val book = AddressBookCodec.verifySignedAddressBook(
+    token = paired.signedAddressBook,
+    rootSpki = paired.rootSpki,
+    expectedHostId = paired.hostId,
+    expectedDeviceId = paired.deviceId,
+  )
+  val directHost = book.lan.firstOrNull()?.address ?: paired.fallbackDirectHost ?: "127.0.0.1"
+  val directPort = book.lan.firstOrNull()?.port ?: paired.fallbackDirectPort!!
+  NativeTransport.connectDirect(
+    host = directHost,
+    port = directPort,
+    rootSpki = paired.rootSpki,
+    knockKey = paired.knockKey,
+    identity = keys,
+  ).use { transport ->
+    val ws = LatchWorkspaceClient(paired, keys, transport)
+    val opened = ws.openVerificationWindow()
+    val signsAfterOpen = keys.verificationSignCalls.get()
+    val early = ws.renewVerificationWindow(opened)
+    val signsAfterEarly = keys.verificationSignCalls.get()
+    java.io.File(openedMarker).writeText(paired.deviceId)
+
+    awaitMarker(nearEndMarker)
+    val renewed = ws.renewVerificationWindow(opened)
+    java.io.File(renewedMarker).writeText("ok")
+
+    awaitMarker(pastOriginalMarker)
+    // A body route answers "expired" before it looks the task up, so any other code means the window still stands.
+    var probeCode: String? = null
+    try {
+      ws.getTaskDetail("tsk_renewal_probe", useConditionalEtag = false)
+    } catch (e: NativeException) {
+      probeCode = e.code.name
+    }
+    return buildJsonObject {
+      put("deviceId", paired.deviceId)
+      put("earlyReturnedNull", early == null)
+      put("signedForEarlyAttempt", signsAfterEarly - signsAfterOpen)
+      put("signedForRenewal", keys.verificationSignCalls.get() - signsAfterEarly)
+      put("openedExpiresAtMs", opened.expiresAtMs)
+      put("renewedExpiresAtMs", renewed?.expiresAtMs ?: -1L)
+      put("sameWindowToken", renewed?.windowToken == opened.windowToken)
+      put("sameAppOpenId", renewed?.appOpenId == opened.appOpenId)
+      put("clientLeaseExpiresAtMs", ws.currentLease?.expiresAtMs ?: -1L)
+      put("probeCodeAfterOriginalDeadline", probeCode ?: "none")
     }
   }
 }
