@@ -3369,16 +3369,19 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     function agentSummaries(
       caller: Caller,
       tasks: readonly TaskSummary[],
-    ): Pick<AppSnapshot, 'customAgents' | 'generalAgent' | 'automations' | 'agentProposals' | 'agentResults' | 'computer'> {
+    ): Pick<AppSnapshot, 'customAgents' | 'generalAgent' | 'automations' | 'agentProposals' | 'agentReach' | 'agentResults' | 'computer'> {
       if (!privateAgentView(caller)) return {}
       // Absent, as on a Host without them, while a write is being confirmed: the rest of the app has nothing to wait for.
       if (customAgents.hasPending() || automations.hasPending()) return {}
       const generalSummary = agentPlans.generalSummary(tasks)
+      // Counts only. Undefined, and nothing more read, while no Agent holds an outside request.
+      const reach = pluginTriggers?.reachStates()
       return {
         customAgents: customAgents.list().map(agent => agentPlans.summary(agent, tasks)),
         ...(generalSummary ? { generalAgent: generalSummary } : {}),
         automations: automations.list().map(automationSummary),
         agentProposals: customAgents.proposalStates(),
+        ...(reach ? { agentReach: reach } : {}),
         agentResults: automations.resultStates(),
         computer: computer.view(),
       }
@@ -4953,7 +4956,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           await sideQuestions.forget('agent', id).catch(() => log('未能清理已删除 Agent 的旁支问题。'))
           await agentMentions.forget('agent', id).catch(error => log(`清理已删除 Agent 的提及失败：${errorText(error)}`))
           await modelSpend.forget('agent', id).catch(error => log(`清除预算失败：${errorText(error)}`))
+          await pluginTriggers?.forgetAgent(id).catch(error => log(`清理已删除 Agent 留着的外部消息失败：${errorText(error)}`))
         },
+        reach: () => pluginTriggers,
         plans: () => agentPlans,
         automations: () => automations,
         access: agentAccess,
@@ -6937,6 +6942,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       audit,
       now,
       ownerKey: replyOwner,
+      // 「谁能找它」: one property of the Agent's record. Absent for every Agent, a trigger goes on exactly as before.
+      reach: agentId => customAgents.reachOf(agentId)?.people.map(person => person.id),
+      reachChanged: () => refresh(),
       replies: {
         store: pluginReplies,
         settingsRevision: replySettingsRevision,

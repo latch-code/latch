@@ -251,6 +251,8 @@ export const AUDIT_LABELS: Readonly<Record<AuditAction, readonly [AuditKind, str
   'plugin.decision.accepted': ['plugins', '接受在原对话里作出的选择'],
   'plugin.decision.refused': ['plugins', '拒绝在原对话里作出的选择'],
   'plugin.agent.triggered': ['plugins', '插件触发 Agent 会话'],
+  'agent.reach.held': ['plugins', '名单外的人找 Agent，先留给所有者决定'],
+  'agent.reach.decided': ['plugins', '所有者决定是否接名单外的人'],
   'app.data.migrate': ['plugins', '迁移应用数据'],
   'app.data.removed': ['plugins', '删除应用数据'],
   'web.search.configured': ['models', '配置联网搜索服务'],

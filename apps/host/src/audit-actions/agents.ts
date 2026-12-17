@@ -87,6 +87,9 @@ export const AGENT_ACTIONS = {
     customAgentId: opaqueId.optional(),
     /** A memory saved from a proposal, put back by 撤销, or confirmed as the person's own (设为我说的). */
     via: z.enum(['proposal', 'undo', 'own']).optional(),
+    /** 「谁能找它」 after a change that touched it: everyone a plugin lets through, or the list and how many are on it. */
+    reach: z.enum(['open', 'listed']).optional(),
+    reachPeople: count.optional(),
   }),
   /** An Agent written to a file for the person, and one created from such a file: IDs and counts only. */
   'agent.exported': z.strictObject({ customAgentId: opaqueId, memories: count, schedules: count }),

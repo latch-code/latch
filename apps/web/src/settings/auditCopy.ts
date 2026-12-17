@@ -239,6 +239,8 @@ const actionLabels: Readonly<Record<string, string>> = {
   'plugin.decision.accepted': 'Accepted a choice made in the original conversation',
   'plugin.decision.refused': 'Refused a choice made in the original conversation',
   'plugin.agent.triggered': 'Plugin triggered an Agent session',
+  'agent.reach.held': "Held a request from someone not on an Agent's list",
+  'agent.reach.decided': 'Owner decided on a held request to an Agent',
   'app.data.migrate': 'Migrated app data',
   'app.data.removed': 'Deleted app data',
   'web.search.configured': 'Configured web search service',
