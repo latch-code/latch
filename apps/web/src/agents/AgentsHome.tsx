@@ -31,6 +31,7 @@ import type { ShellState } from '../shell/useShellLayout.tsx'
 import { DelegatedAttention, delegatedAttention } from './DelegatedAttention.tsx'
 import { BatchApprovalAction } from './BatchApprovalAction.tsx'
 import { AgentAvatar } from './AgentAvatar.tsx'
+import { BotWords } from './BotWords.tsx'
 import { ExternalMessages, externalTopics } from './ExternalMessages.tsx'
 import { agentOpening } from './AgentChat.tsx'
 import { AgentsSpaceList, shellRoster } from './AgentsSpaceList.tsx'
@@ -672,8 +673,12 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
                 )
               : !incoming.length
                 && !results.length
-                && !upcoming.length
-                && (first ? <FirstTask shell={shell} row={first} /> : <NoAgents shell={shell} />))}
+                && !upcoming.length && (
+                  <>
+                    {first ? <FirstTask shell={shell} row={first} /> : <NoAgents shell={shell} />}
+                    <BotWords />
+                  </>
+                ))}
         {upcoming.length > 0 && (
           <section aria-label={COPY.nextRun}>
             <header className="work-overview-group-heading">
