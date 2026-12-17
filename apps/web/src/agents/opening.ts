@@ -41,7 +41,7 @@ const COPY = defineCopy(
       schedule: { when: '到点自己开始时', where: '结果出现在主页的「最近完成与交回」，带着那个定时的名字。' },
       returned: { when: '派出的活做完时', where: '默认交回这个对话，也列在主页的「最近完成与交回」。' },
     } satisfies Record<ReachId, ReachCopy>,
-    steps: {
+    firstSteps: {
       connect: '连上飞书或别的聊天工具',
       schedule: '选好它什么时候自己开始',
       'first-task': '交给它第一件事',
@@ -87,7 +87,7 @@ const COPY = defineCopy(
         where: 'By default it returns to this chat, and it is listed under “Recently completed” on its home.',
       },
     },
-    steps: {
+    firstSteps: {
       connect: 'Connect Feishu or another chat tool',
       schedule: 'Choose when it starts by itself',
       'first-task': 'Give it its first task',
@@ -226,9 +226,9 @@ export interface FirstStepsInput {
  */
 export function firstSteps(input: FirstStepsInput): FirstStep[] {
   const steps: FirstStep[] = []
-  if (input.canConnect) steps.push({ id: 'connect', label: COPY.steps.connect })
-  if (input.canSchedule) steps.push({ id: 'schedule', label: COPY.steps.schedule, done: input.scheduled })
-  steps.push({ id: 'first-task', label: COPY.steps['first-task'], done: false })
+  if (input.canConnect) steps.push({ id: 'connect', label: COPY.firstSteps.connect })
+  if (input.canSchedule) steps.push({ id: 'schedule', label: COPY.firstSteps.schedule, done: input.scheduled })
+  steps.push({ id: 'first-task', label: COPY.firstSteps['first-task'], done: false })
   return steps
 }
 
