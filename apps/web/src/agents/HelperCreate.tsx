@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 
 import type {
   AgentAvatar as AvatarValue,
   CustomAgent,
   CustomAgentSummary,
   CustomAgentList,
+  DispatchPreferences,
   HarnessInfo,
   HostCatalog,
   ModelRef,
@@ -15,6 +16,7 @@ import {
   ChevronDownGlyph,
   ConfirmDialog,
   Collapse,
+  FilterPills,
   FoldHeader,
   Hint,
   InlineNotice,
@@ -25,6 +27,7 @@ import {
   TextAreaField,
   TextField,
   Tooltip,
+  motionAllowed,
   useLayerClose,
   FileGlyph,
   HistoryGlyph,
@@ -61,7 +64,18 @@ import { agentDefaultChoice, usesHostModels, withAgentDefaultChoice, type AgentD
 import { DraftModelControl } from '../composer/ModelPanel.tsx'
 import { BeforeActing } from './parts.tsx'
 import { AGENT_SPACE_COPY } from './spaceCopy.ts'
-import { agentTemplates, findAgentTemplate, templateBadges, type AgentTemplate } from './templates.ts'
+import {
+  TEMPLATE_FILTERS,
+  agentTemplates,
+  dispatchLevelLabel,
+  findAgentTemplate,
+  templateBadges,
+  templateFilterLabel,
+  templatePreviewRows,
+  templatesIn,
+  type AgentTemplate,
+  type TemplateFilter,
+} from './templates.ts'
 import { writeFor, type AgentWrites } from './useAgentWrites.ts'
 import type { HelperAbility } from '@latch-code/protocol'
 
@@ -110,7 +124,8 @@ const COPY = defineCopy(
     templatesBrowse: '选择模板',
     templatesSwitch: '换模板',
     templatesApplied: (name: string) => `已套用：${name}`,
-    templatesApply: '套用此模板',
+    templatesUse: '用这个模板',
+    templatesFilter: '模板类别',
     templatesPreviewInstructions: '指令预览',
     templatesClear: '改用空白',
     powerSection: '核心能力',
@@ -124,7 +139,8 @@ const COPY = defineCopy(
     webSearch: '允许联网搜索与读取网页',
     webSearchBrief: '结果标为外部资料',
     webSearchDetail: '可使用「设置 › 模型服务」中配置的搜索服务并读取公开网页正文。',
-    scheduleHint: (name: string) => `创建后可在主页一键添加「${name}」（默认关闭，由你确认后才运行）。`,
+    scheduleHint: (name: string) => `定时建议「${name}」不会自动排上；创建后可在它的主页「新建定时」里添加。`,
+    dispatchLevel: (level: string) => `派活：${level}（创建后可在设置里改）`,
   },
   {
     abilities: 'Capabilities',
@@ -170,7 +186,8 @@ const COPY = defineCopy(
     templatesBrowse: 'Choose template',
     templatesSwitch: 'Switch',
     templatesApplied: (name: string) => `Template: ${name}`,
-    templatesApply: 'Apply template',
+    templatesUse: 'Use this template',
+    templatesFilter: 'Template category',
     templatesPreviewInstructions: 'Instructions preview',
     templatesClear: 'Start blank',
     powerSection: 'Core capabilities',
@@ -184,7 +201,9 @@ const COPY = defineCopy(
     webSearch: 'Allow web search and page reading',
     webSearchBrief: 'Marked as external material',
     webSearchDetail: 'Uses the search service configured in Settings › Model services and reads public web pages.',
-    scheduleHint: (name: string) => `After creating, you can add “${name}” from Home in one click (created paused until you turn it on).`,
+    scheduleHint: (name: string) =>
+      `The suggested schedule “${name}” is not set up for you. Add it from the Agent’s home under “New schedule” after creating.`,
+    dispatchLevel: (level: string) => `Dispatch: ${level} (change it in settings after creating)`,
   },
 )
 
@@ -322,6 +341,8 @@ interface HelperDraft {
   canSearchWeb?: boolean
   canUseGitHub?: boolean
   githubRepos?: string[]
+  /** A template's dispatch-confirmation mode; absent, the Agent keeps the built-in default. */
+  dispatchMode?: DispatchPreferences['mode']
 }
 
 /** Out-of-the-box human-turn capabilities for a newly created Agent; incoming tool delegation stays off by default. */
@@ -356,6 +377,7 @@ export function helperRequest(
     ...(draft.engineOptions && Object.keys(draft.engineOptions).length ? { engineOptions: draft.engineOptions } : {}),
     ...(draft.defaultProjectId ? { defaultProjectId: draft.defaultProjectId } : {}),
     ...(canDelegateTools && draft.canDispatchCode ? { canDispatchCode: true } : {}),
+    ...(canDelegateTools && draft.canDispatchCode && draft.dispatchMode ? { dispatchPreferences: { mode: draft.dispatchMode } } : {}),
     ...(canDelegateTools && draft.canConsultLocal ? { canConsultAgents: true, canConsultLocalAgents: true } : {}),
     ...(canDelegateTools && draft.canSearchWeb ? { canSearchWeb: true } : {}),
     ...(!workComputer && draft.canUseGitHub ? { canUseGitHub: true } : {}),
@@ -363,7 +385,12 @@ export function helperRequest(
   }
 }
 
-function TemplateGalleryPanel({
+/**
+ * The gallery: a category filter, the templates of that category, and what the chosen one gives. Pointing at or moving to
+ * a template only previews it; 「用这个模板」 is the one action that fills the form. The list is one tab stop (↑/↓ move), so
+ * Tab reaches that button without changing the preview.
+ */
+export function TemplateGalleryPanel({
   templates,
   selected,
   disabled,
@@ -377,43 +404,60 @@ function TemplateGalleryPanel({
   onClear: () => void
 }) {
   const closeLayer = useLayerClose()
+  const [filter, setFilter] = useState<TemplateFilter>('all')
   const [previewId, setPreviewId] = useState<string>(() => selected ?? templates[0]?.id ?? '')
-  const preview = templates.find(item => item.id === previewId) ?? templates[0]
+  const items = useRef(new Map<string, HTMLButtonElement>())
+  const detail = useRef<HTMLDivElement>(null)
+  const visible = templatesIn(filter, templates)
+  const preview = visible.find(item => item.id === previewId) ?? visible[0]
+  const move = (event: KeyboardEvent<HTMLUListElement>) => {
+    const index = visible.findIndex(item => item.id === preview?.id)
+    const steps: Partial<Record<string, number>> = { ArrowDown: index + 1, ArrowUp: index - 1, Home: 0, End: visible.length - 1 }
+    const next = steps[event.key]
+    const target = next === undefined ? undefined : visible[next]
+    if (!target) return
+    event.preventDefault()
+    setPreviewId(target.id)
+    items.current.get(target.id)?.focus()
+  }
   return (
     <div className="helper-tpl-gallery">
-      <ul className="helper-tpl-nav" aria-label={COPY.templatesTitle}>
-        {templates.map(template => {
+      <FilterPills
+        className="helper-tpl-filter"
+        label={COPY.templatesFilter}
+        value={filter}
+        options={TEMPLATE_FILTERS.map(value => ({ value, label: templateFilterLabel(value) }))}
+        onValueChange={setFilter}
+      />
+      <ul className="helper-tpl-nav" aria-label={COPY.templatesTitle} onKeyDown={move}>
+        {visible.map(template => {
           const active = template.id === selected
           const focused = template.id === preview?.id
-          const badges = templateBadges(template)
           return (
             <li key={template.id}>
               <button
+                ref={element => {
+                  if (element) items.current.set(template.id, element)
+                  else items.current.delete(template.id)
+                }}
                 type="button"
                 className="helper-tpl-item"
                 data-template-id={template.id}
                 data-preview={focused ? '' : undefined}
                 aria-pressed={active}
+                tabIndex={focused ? 0 : -1}
                 disabled={disabled}
                 onMouseEnter={() => setPreviewId(template.id)}
                 onFocus={() => setPreviewId(template.id)}
                 onClick={() => {
-                  onPick(template)
-                  closeLayer?.()
+                  setPreviewId(template.id)
+                  // On a phone the preview sits below the list: bring it into view. Beside the list this moves nothing.
+                  detail.current?.scrollIntoView({ block: 'nearest', behavior: motionAllowed() ? 'smooth' : 'auto' })
                 }}>
                 <AgentAvatar avatar={{ kind: 'face', ...template.face }} size={24} />
                 <span className="helper-tpl-item-text">
                   <span className="helper-tpl-item-name">{template.name}</span>
                   <span className="helper-tpl-item-sub">{template.tagline}</span>
-                  {badges.length > 0 && (
-                    <span className="helper-tpl-mobile-tags">
-                      {badges.map(badge => (
-                        <span key={badge} className="helper-template-tag">
-                          {badge}
-                        </span>
-                      ))}
-                    </span>
-                  )}
                 </span>
                 {active && (
                   <span className="helper-tpl-item-check" aria-hidden="true">
@@ -426,28 +470,29 @@ function TemplateGalleryPanel({
         })}
       </ul>
       {preview && (
-        <div className="helper-tpl-detail">
+        <div ref={detail} className="helper-tpl-detail" data-template-preview={preview.id}>
           <div className="helper-tpl-detail-head">
             <AgentAvatar avatar={{ kind: 'face', ...preview.face }} size={32} />
             <div className="helper-tpl-detail-title">
               <h4>{preview.name}</h4>
-              <p>{preview.description}</p>
+              <p>{preview.tagline}</p>
             </div>
           </div>
-          {templateBadges(preview).length > 0 && (
-            <div className="helper-template-tags">
-              {templateBadges(preview).map(badge => (
-                <span key={badge} className="helper-template-tag">
-                  {badge}
-                </span>
-              ))}
-            </div>
-          )}
+          <dl className="helper-tpl-rows">
+            {templatePreviewRows(preview).map(row => (
+              <div key={row.id} className="helper-tpl-row" data-row={row.id}>
+                <dt>{row.label}</dt>
+                <dd>
+                  <span>{row.value}</span>
+                  {row.note && <span className="helper-tpl-row-note">{row.note}</span>}
+                </dd>
+              </div>
+            ))}
+          </dl>
           <div className="helper-tpl-preview-block">
             <span className="helper-tpl-preview-label">{COPY.templatesPreviewInstructions}</span>
             <pre className="helper-tpl-instructions">{preview.instructions}</pre>
           </div>
-          {preview.suggestedSchedule && <p className="agent-profile-quiet">{COPY.scheduleHint(preview.suggestedSchedule.name)}</p>}
           <div className="helper-tpl-detail-foot">
             {preview.id === selected ? (
               <Button
@@ -465,11 +510,12 @@ function TemplateGalleryPanel({
                 size="xs"
                 variant="primary"
                 disabled={disabled}
+                data-template-use={preview.id}
                 onClick={() => {
                   onPick(preview)
                   closeLayer?.()
                 }}>
-                {COPY.templatesApply}
+                {COPY.templatesUse}
               </Button>
             )}
           </div>
@@ -575,17 +621,29 @@ function makeInitialDraft(
   if (!candidate) return null
   return {
     harnessId: candidate.harness.id,
-    avatar: starting ? { kind: 'face', ...starting.face } : firstFace(candidate.card, agents),
-    instructions: starting?.instructions ?? '',
     ...DEFAULT_OPEN_POWERS,
-    ...(starting
-      ? {
-          canDispatchCode: starting.capabilities.canDispatchCode ?? true,
-          canSearchWeb: starting.capabilities.canSearchWeb ?? true,
-          canUseGitHub: starting.capabilities.canUseGitHub ?? true,
-        }
-      : {}),
+    ...(starting ? templateFill(starting) : { avatar: firstFace(candidate.card, agents), instructions: '' }),
   }
+}
+
+/** What a template fills in besides the name and duty. Its dispatch mode is there only when the template names one. */
+export function templateFill(template: AgentTemplate) {
+  const avatar: AvatarValue = { kind: 'face', ...template.face }
+  return {
+    avatar,
+    instructions: template.instructions,
+    canConsultLocal: true,
+    canDispatchCode: template.capabilities.canDispatchCode ?? true,
+    canSearchWeb: template.capabilities.canSearchWeb ?? true,
+    canUseGitHub: template.capabilities.canUseGitHub ?? true,
+    ...(template.dispatchMode ? { dispatchMode: template.dispatchMode } : {}),
+  }
+}
+
+/** The draft without a template's dispatch mode: `undefined` may not stand in for an absent key. */
+function withoutDispatchMode<T extends { dispatchMode?: DispatchPreferences['mode'] }>(draft: T): Omit<T, 'dispatchMode'> {
+  const { dispatchMode: _dropped, ...rest } = draft
+  return rest
 }
 
 /**
@@ -661,19 +719,8 @@ export function HelperCreate({
     setTemplateId(template.id)
     setName(template.name)
     setDescription(template.description)
-    const avatar: AvatarValue = { kind: 'face', ...template.face }
     setDraft(previous =>
-      previous
-        ? {
-            ...previous,
-            avatar,
-            instructions: template.instructions,
-            canConsultLocal: true,
-            canDispatchCode: template.capabilities.canDispatchCode ?? true,
-            canSearchWeb: template.capabilities.canSearchWeb ?? true,
-            canUseGitHub: template.capabilities.canUseGitHub ?? true,
-          }
-        : makeInitialDraft(ready[0], agents, template),
+      previous ? { ...withoutDispatchMode(previous), ...templateFill(template) } : makeInitialDraft(ready[0], agents, template),
     )
   }
 
@@ -684,7 +731,7 @@ export function HelperCreate({
     setDraft(previous =>
       previous
         ? {
-            ...previous,
+            ...withoutDispatchMode(previous),
             instructions: '',
             ...DEFAULT_OPEN_POWERS,
             githubRepos: [],
@@ -718,6 +765,7 @@ export function HelperCreate({
       canSearchWeb: previous?.canSearchWeb ?? true,
       canUseGitHub: previous?.canUseGitHub ?? true,
       ...(previous?.githubRepos ? { githubRepos: previous.githubRepos } : {}),
+      ...(previous?.dispatchMode ? { dispatchMode: previous.dispatchMode } : {}),
     }))
   }
 
@@ -962,6 +1010,11 @@ export function HelperCreate({
               </span>
             ))}
           </div>
+          {canDelegateTools && effectiveDraft.canDispatchCode && effectiveDraft.dispatchMode && (
+            <span className="agent-profile-quiet" data-dispatch-level={effectiveDraft.dispatchMode}>
+              {COPY.dispatchLevel(dispatchLevelLabel(effectiveDraft.dispatchMode))}
+            </span>
+          )}
           {activeTemplate?.suggestedSchedule && (
             <span className="agent-profile-quiet">{COPY.scheduleHint(activeTemplate.suggestedSchedule.name)}</span>
           )}

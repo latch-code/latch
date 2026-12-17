@@ -2926,10 +2926,19 @@ button.helper-card:focus-visible {
   grid-template-columns: 204px minmax(0, 1fr);
   min-width: 0;
 }
+.helper-tpl-filter {
+  grid-column: 1 / -1;
+  padding: var(--sp-8);
+  border-bottom: 1px solid var(--line);
+}
+/* Nine templates: the list scrolls by itself, so the preview and its one action stay in view beside it. */
 .helper-tpl-nav {
   display: grid;
   align-content: start;
   gap: var(--sp-2);
+  max-height: 408px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   margin: 0;
   padding: var(--sp-8);
   border-inline-end: 1px solid var(--line);
@@ -2992,9 +3001,6 @@ button.helper-card:focus-visible {
   font-size: var(--fs-caption);
   line-height: var(--lh-caption);
 }
-.helper-tpl-mobile-tags {
-  display: none;
-}
 .helper-tpl-item-check {
   display: inline-flex;
   align-self: center;
@@ -3033,6 +3039,35 @@ button.helper-card:focus-visible {
   font-size: var(--fs-caption);
   line-height: var(--lh-caption-para);
   overflow-wrap: anywhere;
+}
+.helper-tpl-rows {
+  display: grid;
+  gap: var(--sp-8);
+  min-width: 0;
+  margin: 0;
+}
+.helper-tpl-row {
+  display: grid;
+  grid-template-columns: minmax(0, 9em) minmax(0, 1fr);
+  align-items: baseline;
+  gap: var(--sp-8);
+  min-width: 0;
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption-para);
+}
+.helper-tpl-row > dt {
+  color: var(--muted);
+}
+.helper-tpl-row > dd {
+  display: grid;
+  gap: var(--sp-2);
+  min-width: 0;
+  margin: 0;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.helper-tpl-row-note {
+  color: var(--muted);
 }
 .helper-tpl-preview-block {
   display: grid;
@@ -3091,29 +3126,24 @@ button.helper-card:focus-visible {
   .helper-tpl-gallery {
     grid-template-columns: minmax(0, 1fr);
   }
+  .helper-tpl-filter {
+    padding: 0 0 var(--sp-8);
+  }
+  /* The sheet scrolls as one: the list stacks and the preview follows it. */
   .helper-tpl-nav {
     gap: var(--sp-4);
+    max-height: none;
+    overflow-y: visible;
     border-inline-end: 0;
-    padding: 0;
+    padding: var(--sp-8) 0;
   }
   .helper-tpl-detail {
-    display: none;
+    padding: var(--sp-12) 0 0;
+    border-top: 1px solid var(--line);
   }
   .helper-tpl-item {
     min-height: max(44px, var(--touch));
     padding: var(--sp-10) var(--sp-12);
-  }
-  .helper-tpl-item[data-preview]:not([aria-pressed='true']) {
-    background: transparent;
-  }
-  .helper-tpl-item-sub {
-    white-space: normal;
-  }
-  .helper-tpl-mobile-tags {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--sp-4);
-    margin-top: var(--sp-4);
   }
 }
 
