@@ -14,8 +14,15 @@ import UserNotifications
             PhoneRootView().modifier(PhoneContentScope()).environmentObject(model).tint(.blue)
                 .task { await model.open() }
                 .onChange(of: phase) { _, next in
+                    model.scenePhaseChanged(active: next == .active)
                     if next == .background { model.enterBackground() }
                     if next == .active { Task { await model.open() } }
+                }
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
+                    model.scenePhaseChanged(active: false)
+                }
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+                    model.scenePhaseChanged(active: true)
                 }
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)) { _ in
                     model.protectedDataChanged(available: false)

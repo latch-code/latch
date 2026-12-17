@@ -66,11 +66,13 @@ public enum SecureDeviceKeys {
         guard LinkBytes.equal(try publicSpki(key), reference.connectionSpki) else { throw NativeFailure.identityMismatch }
         return try P256.Signing.ECDSASignature(derRepresentation: signDER(key, statement)).rawRepresentation
     }
-    public static func signVerification(_ reference: DeviceKeyReference, statement: Data, askOwner: Bool = false) async throws -> Data {
-        try await Task.detached(priority: .userInitiated) {
+    public static func signVerification(_ reference: DeviceKeyReference, statement: Data, askOwner: Bool = false, allowInteraction: Bool = true) async throws -> Data {
+        if !allowInteraction && askOwner { throw NativeFailure.declined }
+        return try await Task.detached(priority: .userInitiated) {
             let context = LAContext()
             context.localizedReason = "查看这台 Mac 上的会话"
             context.touchIDAuthenticationAllowableReuseDuration = 0
+            if !allowInteraction { context.interactionNotAllowed = true }
             defer { context.invalidate() }
             if askOwner {
                 do { try await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "查看这台 Mac 上的会话") }

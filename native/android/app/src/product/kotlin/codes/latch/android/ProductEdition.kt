@@ -90,6 +90,16 @@ private class AndroidKeystoreIdentityManager(private val appContext: Context) : 
         sig.update(input)
         return P256Crypto.derToP1363(sig.sign())
       }
+
+      override suspend fun signVerificationSilent(input: ByteArray): ByteArray {
+        if (requireBiometricForVerification) {
+          throw NativeException(NativeFailureCode.DECLINED, message = "自动续期不触发本机生物识别验证")
+        }
+        val sig = Signature.getInstance("SHA256withECDSA")
+        sig.initSign(verPriv)
+        sig.update(input)
+        return P256Crypto.derToP1363(sig.sign())
+      }
     }
   }
 
