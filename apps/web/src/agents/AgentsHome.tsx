@@ -58,6 +58,7 @@ const HOME_COPY = defineCopy(
     openHome: '主页',
     pendingProposals: (count: number) => `${formatNumber(count)} 条待确认提议`,
     pendingReplies: (count: number) => `${formatNumber(count)} 条待审回复`,
+    pendingReach: (count: number) => `${formatNumber(count)} 条外面来的消息等你决定接不接`,
     reviewInHome: '去主页处理',
     deliveryReady: '交付草稿就绪',
     goDeliver: '去交付',
@@ -81,6 +82,7 @@ const HOME_COPY = defineCopy(
     openHome: 'Home',
     pendingProposals: (count: number) => plural(count, { one: '{n} pending proposal', other: '{n} pending proposals' }),
     pendingReplies: (count: number) => plural(count, { one: '{n} reply to review', other: '{n} replies to review' }),
+    pendingReach: (count: number) => plural(count, { one: '{n} outside request to decide', other: '{n} outside requests to decide' }),
     reviewInHome: 'Review in Home',
     deliveryReady: 'Delivery draft ready',
     goDeliver: 'Deliver',
@@ -335,6 +337,7 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
       return [
         ...(bench.pendingProposals ? [{ row, kind: 'proposal', title: HOME_COPY.pendingProposals(bench.pendingProposals) }] : []),
         ...(bench.replyDrafts.length ? [{ row, kind: 'reply', title: HOME_COPY.pendingReplies(bench.replyDrafts.length) }] : []),
+        ...(bench.heldRequests ? [{ row, kind: 'reach', title: HOME_COPY.pendingReach(bench.heldRequests) }] : []),
       ]
     })
     const deliveries = liveAgents.flatMap(row => (workbenches.get(row.id)?.readyDeliveries ?? []).map(item => ({ row, item })))

@@ -6,6 +6,7 @@ import { teamOpen } from '../teams/model.ts'
 import { agentIndex, isLive, newestCodeFirst, type AgentCodeSession, type TeamDecision } from './agentIndex.ts'
 import { isPersonalChat, personalChat, topicOwner } from './chat.ts'
 import { agentDelegatedHandoffs, findAgent } from './model.ts'
+import { reachState } from './reach.ts'
 
 /** Opening a draft must not redirect a message to a selected peer or overwrite a pending answer. */
 export function workbenchDraftState(shell: ShellState, owner: string) {
@@ -33,6 +34,8 @@ export type { AgentCodeSession, TeamDecision } from './agentIndex.ts'
 
 type WorkSnapshot = Pick<AppSnapshot, 'device' | 'tasks' | 'handoffs' | 'teams'> & Partial<Pick<AppSnapshot, 'approvals'>>
 type TeamSnapshot = Omit<WorkSnapshot, 'device'> & Partial<Pick<AppSnapshot, 'device'>>
+type WorkbenchSnapshot = TeamSnapshot
+  & Pick<AppSnapshot, 'automations' | 'agentChats' | 'agentProposals' | 'agentReach' | 'sourceReplyAttention' | 'catalog'>
 
 const NO_ACTIVE_CODE: readonly AgentCodeSession[] = []
 
@@ -81,6 +84,8 @@ export interface AgentWorkbenchData {
   /** Pending memory and schedule proposals reported by the Host snapshot. */
   pendingProposals: number
   replyDrafts: NonNullable<AppSnapshot['sourceReplyAttention']>
+  /** Outside requests held for the owner because their sender is not on this Agent's list (「谁能找它」): a count only. */
+  heldRequests: number
   /** Total items currently needing user attention for this Agent. */
   needsYouCount: number
   /** Running topics of this Agent. */
@@ -133,7 +138,7 @@ function classifyHandoff(
  * Every active topic and delegated handoff of `owner` is partitioned cleanly with zero duplication.
  */
 export function agentWorkbenchData(
-  snapshot: TeamSnapshot & Pick<AppSnapshot, 'automations' | 'agentChats' | 'agentProposals' | 'sourceReplyAttention' | 'catalog'>,
+  snapshot: WorkbenchSnapshot,
   owner: string,
   stopping: ReadonlySet<string> = new Set(),
 ): AgentWorkbenchData {
@@ -175,6 +180,7 @@ export function agentWorkbenchData(
 
   const pendingProposals = snapshot.agentProposals?.[owner]?.pending ?? 0
   const replyDrafts = index.replies.get(owner) ?? []
+  const heldRequests = reachState(snapshot, owner)?.held ?? 0
   const needsYouCount =
     replyDrafts.length
     + attentionSessions.length
@@ -182,6 +188,7 @@ export function agentWorkbenchData(
     + attentionDelegated.length
     + readyDeliveries.length
     + pendingProposals
+    + heldRequests
 
   return {
     attentionSessions,
@@ -190,6 +197,7 @@ export function agentWorkbenchData(
     readyDeliveries,
     pendingProposals,
     replyDrafts,
+    heldRequests,
     needsYouCount,
     runningSessions,
     runningDelegated,
@@ -202,10 +210,6 @@ export function agentWorkbenchData(
 }
 
 /** Number of waiting items across an Agent's chat, topics, delegated Code handoffs, delivery drafts, and proposals. */
-export function agentNeedsYouCount(
-  snapshot: TeamSnapshot & Pick<AppSnapshot, 'automations' | 'agentChats' | 'agentProposals' | 'sourceReplyAttention' | 'catalog'>,
-  owner: string,
-  stopping: ReadonlySet<string> = new Set(),
-): number {
+export function agentNeedsYouCount(snapshot: WorkbenchSnapshot, owner: string, stopping: ReadonlySet<string> = new Set()): number {
   return agentWorkbenchData(snapshot, owner, stopping).needsYouCount
 }

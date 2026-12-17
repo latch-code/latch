@@ -230,6 +230,8 @@ export interface AgentDraft {
   wakeOn?: AgentWakeOn
   /** Absent: every enabled plugin (no extra limit). */
   tools?: string[]
+  /** 「谁能找它」: the IDs kept on the list. Absent: everyone a plugin lets through. The form only takes people off. */
+  reach?: string[]
 }
 
 export function draftOf(agent: CustomAgentDetail['agent']): AgentDraft {
@@ -254,6 +256,7 @@ export function draftOf(agent: CustomAgentDetail['agent']): AgentDraft {
     githubRepos: agent.githubRepos ?? [],
     ...(wakeOn ? { wakeOn } : {}),
     ...(agent.tools ? { tools: agent.tools } : {}),
+    ...(agent.reach ? { reach: agent.reach.people.map(person => person.id) } : {}),
   }
 }
 
@@ -355,6 +358,7 @@ export function patchOf(base: AgentDraft, next: AgentDraft): Omit<CustomAgentPat
   if (!same(base.skills, next.skills)) patch.skills = next.skills
   if (!same(base.ownSkills ?? [], next.ownSkills ?? [])) patch.ownSkills = next.ownSkills ?? []
   if (!same(base.tools, next.tools)) patch.tools = next.tools ?? null
+  if (!same(base.reach, next.reach)) patch.reach = next.reach ? { mode: 'listed', people: next.reach } : null
   return patch
 }
 
@@ -377,6 +381,7 @@ const DRAFT_FIELDS = [
   'wakeOn',
   'skills',
   'tools',
+  'reach',
 ] as const
 
 /**

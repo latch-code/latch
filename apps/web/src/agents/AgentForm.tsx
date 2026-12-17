@@ -28,6 +28,8 @@ import { PersonalSkills, personalSkillProblem, type SkillChatSource } from './Pe
 import { AgentDefaults } from './AgentDefaults.tsx'
 import { DispatchPreferencesSetting, dispatchPreferenceProblem, useDispatchOptions } from './DispatchPreferencesSetting.tsx'
 import { GitHubSetting } from './GitHubSetting.tsx'
+import { REACH_COPY, reachSectionShown } from './reach.ts'
+import { ReachSetting } from './ReachSetting.tsx'
 import { WakeSetting } from './WakeSetting.tsx'
 import { WAKE_COPY, wakeLabelProblem } from './wakes.ts'
 import { BudgetControl, useModelSpend } from '../settings/ModelSpend.tsx'
@@ -685,6 +687,18 @@ export function AgentForm({
             disabled={locked}
             onChange={wakeOn => update({ wakeOn })}
             onTurnOnGitHub={() => update({ canUseGitHub: true })}
+          />
+        </Section>
+      )}
+
+      {reachSectionShown(catalog.features, agent) && (
+        <Section title={REACH_COPY.title}>
+          <ReachSetting
+            agentId={agent.id}
+            saved={agent.reach?.people}
+            value={draft.reach}
+            disabled={locked}
+            onChange={reach => setDraft(({ reach: _reach, ...rest }) => (reach ? { ...rest, reach } : rest))}
           />
         </Section>
       )}
