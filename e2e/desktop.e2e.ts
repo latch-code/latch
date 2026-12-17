@@ -256,6 +256,33 @@ function shellEnvironment(): Record<string, string> {
   )
 }
 
+/**
+ * Quits an Electron test shell and bounds teardown so a macOS WindowServer full-screen transition stall during cleanup
+ * cannot hold `appClosePromise` past Vitest's timeout.
+ */
+async function closeApplication(application: ElectronApplication | undefined, timeoutMs = 15_000) {
+  if (!application) return
+  const child = application.process()
+  const closed = application.close().catch(() => {})
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const settled = await Promise.race([
+    closed.then(() => true),
+    new Promise<false>(done => {
+      timer = setTimeout(() => done(false), timeoutMs)
+    }),
+  ]).finally(() => {
+    if (timer !== undefined) clearTimeout(timer)
+  })
+  if (!settled) {
+    try {
+      child.kill('SIGKILL')
+    } catch {
+      // Process already exited between the timeout and SIGKILL.
+    }
+    await closed
+  }
+}
+
 async function waitFor(check: () => boolean | Promise<boolean>, timeoutMs = 20_000) {
   const deadline = Date.now() + timeoutMs
   while (!(await check())) {
@@ -365,7 +392,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
       await banner.waitFor({ state: 'detached' })
       expect(page.url()).toBe(beforeMenu)
     } finally {
-      await application?.close()
+      await closeApplication(application)
       await testHost.close()
       await rm(root, { recursive: true, force: true })
     }
@@ -539,7 +566,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
       await shot(page, 'start-digits')
       expect(page.url()).toBe('latch://app/link/')
     } finally {
-      await application?.close()
+      await closeApplication(application)
       await testHost.close()
       await rm(root, { recursive: true, force: true })
     }
@@ -1757,7 +1784,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
       await host.bridge.cancel(lateTask)
       expect((await host.bridge.detail(lateTask)).summary.status).toBe('cancelled')
     } finally {
-      await application?.close()
+      await closeApplication(application)
       await counter.close()
       await testHost.close()
       await rm(root, { recursive: true, force: true })
@@ -1942,8 +1969,9 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
         const contents = window.webContents
         const settle = (expr: string, ms = 1500) =>
           `Promise.race([(${expr}).then(() => 'granted', error => error?.name ?? 'rejected'), new Promise(done => setTimeout(() => done('unanswered'), ${ms}))])`
-        const onceWindow = (event: 'enter-full-screen' | 'leave-full-screen') =>
-          new Promise<void>(resolve => {
+        const onceWindow = (event: 'enter-full-screen' | 'leave-full-screen', ms = 15_000) => {
+          if (event === 'enter-full-screen' && window.isFullScreen()) return Promise.resolve()
+          return new Promise<void>(resolve => {
             const done = () => {
               clearTimeout(timer)
               resolve()
@@ -1952,10 +1980,11 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
               if (event === 'enter-full-screen') window.removeListener('enter-full-screen', done)
               else window.removeListener('leave-full-screen', done)
               resolve()
-            }, 3000)
+            }, ms)
             if (event === 'enter-full-screen') window.once('enter-full-screen', done)
             else window.once('leave-full-screen', done)
           })
+        }
         const enteredNative = onceWindow('enter-full-screen')
         const entered = (await contents.executeJavaScript(
           `(async () => {
@@ -1980,12 +2009,17 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
         const leftNative = window.isFullScreen() ? onceWindow('leave-full-screen') : Promise.resolve()
         const exited = (await contents.executeJavaScript(
           `(async () => {
-            const result = document.fullscreenElement ? await ${settle('document.exitFullscreen()', 3000)} : 'none'
+            const result = document.fullscreenElement ? await ${settle('document.exitFullscreen()', 5000)} : 'none'
             return { result, afterEl: document.fullscreenElement?.id ?? null }
           })()`,
           false,
         )) as { result: string; afterEl: string | null }
         await leftNative
+        if (window.isFullScreen()) {
+          const forcedLeave = onceWindow('leave-full-screen', 10_000)
+          window.setFullScreen(false)
+          await forcedLeave
+        }
         // requestFullscreen above consumed transient user activation; a second call without a gesture asks for
         // automatic-fullscreen, which main refuses.
         const withoutGesture = (await contents.executeJavaScript(
@@ -2032,7 +2066,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
       expect(fullscreen.subframe.result).not.toBe('granted')
       expect(fullscreen.subframe.active).toBe(false)
     } finally {
-      await application?.close()
+      await closeApplication(application)
       await testHost.close()
       await rm(root, { recursive: true, force: true })
     }
@@ -2211,7 +2245,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
       await captureThemes(page, 'agent-probe-failed-desktop')
       expect(await host.bridge.listTasks()).toHaveLength(0)
     } finally {
-      await application?.close()
+      await closeApplication(application)
       await testHost.close()
       await rm(root, { recursive: true, force: true })
     }
@@ -2276,7 +2310,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
       expect(testHost.presence.requests).toHaveLength(0)
       expect(host.security.devices.list()).toMatchObject([{ name: '离线连接的桌面端', status: 'active', listener: 'unix' }])
     } finally {
-      await application?.close()
+      await closeApplication(application)
       await testHost.close()
       await rm(root, { recursive: true, force: true })
     }
@@ -2845,7 +2879,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
       await waitFor(async () => (await guests()).length === 0)
       expect(hostTls.connections()).toBe(0)
     } finally {
-      await application?.close()
+      await closeApplication(application)
       await secure.close()
       await site.close()
       await devProxy.close()

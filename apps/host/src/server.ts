@@ -3669,6 +3669,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     const teams = await TeamStore.open(dataDir, { now })
     startupCleanup.push(() => teams.flush())
     const sessionReviews = await SessionReviews.open({ dataDir, now, log })
+    startupCleanup.push(() => sessionReviews.close())
     const teamPresets = await TeamPresetStore.open(dataDir, { now })
     startupCleanup.push(() => teamPresets.flush())
     const workThreads = await WorkThreadStore.open(dataDir, { now })
@@ -22379,6 +22380,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             { run: () => agentCodeReturns.close(), timeoutMs: 5_000 },
             { run: () => handoffs.close(), timeoutMs: 5_000 },
             { run: () => reviewNotes.close(), timeoutMs: 5_000 },
+            { run: () => sessionReviews.close(), timeoutMs: 5_000 },
             { run: () => sessionLifecycle.hostStopping(), timeoutMs: 5_000 },
             // A clone under way ends and its folder goes: a half-made folder never becomes a project.
             { run: () => clones.close(), timeoutMs: 5_000 },
