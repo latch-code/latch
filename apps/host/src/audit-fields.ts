@@ -220,6 +220,7 @@ export const AUDIT_FIELDS: AuditFieldTable = {
     decisions: 'show',
     returnScope: 'show',
     promptHash: 'short',
+    unasked: 'show',
   },
   'handoff.returned': {
     handoffId: 'short',

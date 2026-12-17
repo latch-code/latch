@@ -387,6 +387,7 @@ const SAMPLES: Record<AuditAction, Record<string, unknown>> = {
     decisions: 0,
     returnScope: 'summary',
     promptHash: hex,
+    unasked: true,
   },
   'handoff.returned': { handoffId: 'hof_1', sourceSessionId: sessionId, targetSessionId: 'session-2', evidence: 1, summaryHash: hex },
   'handoff.withdrawn': { handoffId: 'hof_1', from: 'started' },
