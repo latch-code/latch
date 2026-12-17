@@ -123,8 +123,10 @@ export function orderedWake(wakeOn: AgentWakeOn | undefined): AgentWakeOn | unde
 export function toggleWake(wakeOn: AgentWakeOn | undefined, event: WakeEvent, on: boolean): AgentWakeOn | undefined {
   const next: AgentWakeOn = { ...wakeOn }
   delete next[event]
-  if (on && event === 'issueLabel') next.issueLabel = GITHUB_WAKE_LABEL_DEFAULT
-  else if (on) next[event] = true
+  if (on) {
+    if (event === 'issueLabel') next.issueLabel = GITHUB_WAKE_LABEL_DEFAULT
+    else next[event] = true
+  }
   return orderedWake(next)
 }
 
