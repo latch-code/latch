@@ -198,6 +198,7 @@ export function createAgentRoutes(context: RouteContext, deps: AgentRouteDeps): 
         agentBatches: true,
         agentMentionLookup: true,
         agentDelivery: true,
+        agentWakes: true,
         sourceReplies: true,
         larkConversations: true,
       }) satisfies HostFeatures,

@@ -69,7 +69,8 @@ import {
   sourceReplyPolicySchema,
   sourceReplyDraftSchema,
 } from './source-reply-turn.ts'
-import { PluginTriggers } from './plugin-triggers.ts'
+import { PluginTriggers, type PluginTriggersOptions } from './plugin-triggers.ts'
+import { GitHubWakes } from './github-wakes.ts'
 import { Handoffs, type HandoffPrNews } from './handoffs.ts'
 import { prFollowLive, type PrFollowNews } from './pr-follow.ts'
 import {
@@ -125,7 +126,9 @@ import {
   type ModelChoice,
   type QuotaResetReceipt,
   githubRepoKey,
+  parseGitHubRepo,
   type GitHubItemRef,
+  type GitHubWakeStatus,
 } from '@latch-code/protocol'
 import { readPreviewFrame, WORKER_CSP } from './preview-frames.ts'
 import { readAppFrame } from './app-frame.ts'
@@ -2164,6 +2167,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     // The same lookup as for Harness and service login commands, so a plugin sees a program where the Host does.
     registry.useCommands(name => resolveCommand(name))
     let pluginTriggers: PluginTriggers | undefined
+    let githubWakes: GitHubWakes | undefined
     let recoveringTriggerReceipts = false
     registry.useAgents(id =>
       pluginSettingsOwner(id)
@@ -3024,6 +3028,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         if (change.codeDispatchOff) revokeAgentTeamVerification?.(owner)
         consultationTurns.changed(owner, change)
       },
+      // The wake timer runs only while some Agent has an event on: every change to that is told here.
+      wakesChanged: () => githubWakes?.reconsider(),
     })
     // An Agent with GitHub on finds `gh`'s login already read on its first turn.
     if (!customAgents.hasPending() && [customAgents.general(), ...customAgents.list()].some(agent => agent?.canUseGitHub))
@@ -5770,16 +5776,20 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       runId: string | undefined,
       item: GitHubItemRef,
       runOutside = false,
-    ): 'named' | 'watched' | undefined {
+    ): 'named' | 'woken' | 'watched' | undefined {
       const owner = sessionOwner(sessionId) ?? hub?.startingAgentId()
       const agent = owner ? customAgents.find(owner) : undefined
       if (!owner || !agent) return undefined
       const person = runId ? consultationTurns.personForRun(sessionId, runId) : undefined
+      // The pull request or issue the Host itself woke this session for; a CI wake names none.
+      const wake = hub!.wakeOf(sessionId)
+      const wokenRepo = wake?.number === undefined ? undefined : parseGitHubRepo(wake.repo)
       return githubReadGrant({
         item,
         watched: agent.githubRepos ?? [],
         outside: runOutside || githubRuns.holdsOutside(sessionId, runId),
         named: person?.owner === owner ? (person.githubItems ?? []) : [],
+        ...(wake?.number !== undefined && wokenRepo ? { woken: { ...wokenRepo, number: wake.number } } : {}),
       })
     }
 
@@ -6643,11 +6653,13 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       generalChat,
       outsideStart,
       pluginTopic,
+      wake,
     }: Omit<AutomationStartInput, 'automationId'> & {
       automationId?: string
       generalChat?: true
       outsideStart?: true
       pluginTopic?: true
+      wake?: HubCreateInput['wake']
     }) {
       return withProjectLock(projectId ?? 'default', 'shared', async () => {
         authorize()
@@ -6671,6 +6683,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           ...(generalChat ? { generalChat: true as const } : {}),
           ...(outsideStart ? { outsideStart: true as const } : {}),
           ...(pluginTopic ? { pluginTopic: true as const } : {}),
+          ...(wake ? { wake } : {}),
           initialTitle: title,
           ...(plan.agentContext ? { agentContext: plan.agentContext } : {}),
           // Only where memory and schedule proposals are already allowed (an Agent's schedule): all it proposes is external.
@@ -6839,7 +6852,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     const onReplySettled = (sessionId: string) => {
       void reconcileReplyDrafts(sessionId).catch(() => log('外部消息的回复草稿暂未同步。'))
     }
-    pluginTriggers = await PluginTriggers.open({
+    const triggerOptions: PluginTriggersOptions = {
       dataDir,
       audit,
       now,
@@ -6980,8 +6993,50 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         if (pluginId === 'lark') sourceReplyRevision = randomUUID()
         refresh()
       },
-    })
+    }
+    pluginTriggers = await PluginTriggers.open(triggerOptions)
     startupCleanup.push(() => pluginTriggers?.close())
+    /**
+     * 「什么时候叫醒它」: GitHub events that start an Agent's turn (docs/ARCHITECTURE.md#事件叫醒). The same authority check,
+     * topic state and continuation a plugin trigger uses, and the same unattended start; only the session's `wake` mark
+     * is its own. No timer and no `gh` run while no Agent has an event on.
+     */
+    githubWakes = await GitHubWakes.open({
+      dataDir,
+      audit,
+      cli: githubCli,
+      now,
+      log,
+      agents: () => {
+        const general = customAgents.general()
+        return [...(general ? [general] : []), ...customAgents.list()]
+      },
+      authorize: triggerOptions.authorize,
+      threadState: triggerOptions.threadState,
+      continueSession: triggerOptions.continueSession,
+      startSession: async ({ requestId, agentId, title, prompt, projectId, authorize, wake }) => {
+        authorize()
+        refuseWhileUpdating('session')
+        const plan = agentPlans.automation({ customAgentId: agentId, ...(projectId ? { projectId } : {}) }, 'schedule')
+        const started = await tracked(startRequests, `github-wake:${requestId}`, () =>
+          unattendedAgentStart({
+            requestId,
+            title,
+            prompt,
+            ...(projectId ? { projectId } : {}),
+            plan,
+            authorize,
+            ...(agentId === GENERAL_AGENT_ID ? { generalChat: true as const } : {}),
+            outsideStart: true,
+            pluginTopic: true,
+            wake,
+          }),
+        )
+        await watchUnattendedRun(started.sessionId, requestId)
+        return started
+      },
+    })
+    startupCleanup.push(() => githubWakes?.close())
     /**
      * Latch has no built-in Agent any more. A 通用 an earlier version wrote is kept here as an ordinary Agent with the
      * same ID, or dropped where nothing was ever in it; its schedules are written down as its own in the same step
@@ -16208,7 +16263,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
 
     async function historicalChat(caller: DeviceCaller, id: string): Promise<boolean> {
       const owner = hub!.agentOf(id)?.customAgentId ?? (hub!.generalChatOf(id) ? GENERAL_AGENT_ID : undefined)
-      if (!owner || pluginTriggers?.ownsSession(id)) return false
+      // A topic a plugin event or a GitHub event opened is its own conversation: the person may answer in it.
+      if (!owner || pluginTriggers?.ownsSession(id) || hub!.wakeOf(id)) return false
       await migrateAgentChats(caller)
       const chat = customAgents.chats()[owner]
       if (!chat && customAgents.find(owner)) throw new AppError(503, 'agent-chat-history-unknown', '旧会话尚未核对完成，请稍后再试。')
@@ -19449,6 +19505,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         json(res, status)
         return true
       }
+      if (path === '/link/api/github/wakes' && method === 'GET') {
+        agentAccess(caller)
+        json(res, (githubWakes?.status() ?? { failing: [], skipped: [] }) satisfies GitHubWakeStatus)
+        return true
+      }
       if (path === '/link/api/web-search' && method === 'GET') {
         requireScope(caller, 'view')
         json(res, { webSearch: webSearchStore.view(policy.get().confirmedAddresses ?? []) })
@@ -21800,6 +21861,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             { run: () => agentMentions.close(), timeoutMs: 5_000 },
             // A trigger waiting behind a running turn ends here, before the turn is ended for the stop.
             { run: () => pluginTriggers?.close(), timeoutMs: 5_000 },
+            { run: () => githubWakes?.close(), timeoutMs: 5_000 },
             { run: () => pluginReplies.close(), timeoutMs: 5_000 },
             { run: () => agentCodeReturns.close(), timeoutMs: 5_000 },
             { run: () => handoffs.close(), timeoutMs: 5_000 },

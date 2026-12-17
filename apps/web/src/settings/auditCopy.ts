@@ -130,6 +130,7 @@ const actionLabels: Readonly<Record<string, string>> = {
   'agent.folder.exported': 'Agent folder export result',
   'agent.changed': 'Changed Agent or memory',
   'github.read': 'Agent read GitHub',
+  'agent.wake.started': 'GitHub event woke an Agent',
   'agent.exported': 'Exported Agent',
   'agent.imported': 'Imported Agent',
   'agent.memory.proposed': 'Proposed memory',

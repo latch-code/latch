@@ -92,7 +92,8 @@ export const AGENT_ACTIONS = {
   'agent.exported': z.strictObject({ customAgentId: opaqueId, memories: count, schedules: count }),
   /**
    * `github_read`, before `gh` runs: which repository (`repoHash`, of its lower-case `host/owner/name`), which number,
-   * and whether it needed nobody's answer (`watched`, `named`) or was approved. Never what it read.
+   * and whether it needed nobody's answer (`watched`, `named`, or `woken`: the very item the session was woken for) or
+   * was approved. Never what it read.
    */
   'github.read': z.strictObject({
     customAgentId: opaqueId,
@@ -100,7 +101,21 @@ export const AGENT_ACTIONS = {
     repoHash: hex64,
     number: count,
     kind: z.enum(['issue', 'pull', 'either']),
-    grant: z.enum(['watched', 'named', 'approved']),
+    grant: z.enum(['watched', 'named', 'woken', 'approved']),
+  }),
+  /**
+   * A GitHub event about to start a turn nobody pressed for (`wakeOn`), written before the turn: which Agent, what kind
+   * of event, the repository (`repoHash`, as `github.read`) and the pull request or issue number (none for CI).
+   * `continued`: the turn goes to the topic session an earlier event of the same thing opened. Never a title.
+   */
+  'agent.wake.started': z.strictObject({
+    customAgentId: opaqueId,
+    kind: z.enum(['review', 'ci', 'issue']),
+    repoHash: hex64,
+    number: count.optional(),
+    continued: z.boolean(),
+    requestHash: hex64,
+    promptHash: hex64,
   }),
   'agent.imported': z.strictObject({ customAgentId: opaqueId, memories: count, schedules: count, fileHash: hex64 }),
   /** A memory proposal kept pending for the person; never its text. */

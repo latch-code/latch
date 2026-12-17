@@ -2,6 +2,7 @@ import type { ModelRef, PluginInfo, TaskMode, TaskSummary } from './types.ts'
 import type { AttachmentRef } from './attachments.ts'
 import type { AutomationRunState, AutomationSchedule, ScheduleResultOutcome } from './automations.ts'
 import type { DispatchPreferences } from './agent-dispatch.ts'
+import type { AgentWakeOn } from './github.ts'
 
 /** The Host's one interactive conversation for an Agent. Absent from the projection until it can verify old history. */
 export type PersonalAgentChat = { state: 'empty' | 'starting' } | { state: 'ready'; sessionId: string }
@@ -204,6 +205,11 @@ export interface CustomAgent extends CustomAgentConfig, AgentConsultationSetting
    * github.com, `host/owner/name` elsewhere (`GITHUB_REPOS_MAX`). Absent: none.
    */
   githubRepos?: string[]
+  /**
+   * 「什么时候叫醒它」: GitHub events that start a turn by themselves. Absent: none. The Host drops it when GitHub goes off
+   * or the last repository is removed.
+   */
+  wakeOn?: AgentWakeOn
   /** Host-allocated path relative to its start directory. Clients cannot choose or change it. */
   home?: string
   avatar: AgentAvatar
@@ -245,6 +251,8 @@ export type CustomAgentCreate = CustomAgentConfig
     avatar?: AgentAvatar
     /** Watched repositories `github_read` may read without asking (`GITHUB_REPOS_MAX`). */
     githubRepos?: string[]
+    /** Refused with 400 `agent-wake-needs-github` unless GitHub is on and a repository is listed. */
+    wakeOn?: AgentWakeOn
   }
 /** `harnessId` may only repeat the Agent's own: another one is refused with 409 `agent-harness-fixed`. */
 export type CustomAgentPatch = Partial<
@@ -269,6 +277,8 @@ export type CustomAgentPatch = Partial<
     workComputer?: AgentWorkComputer | null
     /** The whole list; an empty one removes them all. */
     githubRepos?: string[]
+    /** The whole setting; null turns every event off. 400 `agent-wake-needs-github` without GitHub and a repository. */
+    wakeOn?: AgentWakeOn | null
   }
 
 /**
