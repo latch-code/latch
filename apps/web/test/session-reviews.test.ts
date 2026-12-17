@@ -1,7 +1,14 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import type { AppSnapshot, HarnessInfo, HostCatalog, SessionReview, TaskSummary } from '@latch-code/protocol'
+import {
+  projectSessionEligible,
+  type AppSnapshot,
+  type HarnessInfo,
+  type HostCatalog,
+  type SessionReview,
+  type TaskSummary,
+} from '@latch-code/protocol'
 import { latchActionOf } from '../src/composer/latchActions.ts'
 import { SessionReviewCard } from '../src/conversation/SessionReviewCard.tsx'
 import {
@@ -12,6 +19,9 @@ import {
   parseReviewCommandArgument,
   stripReviewWireBlock,
 } from '../src/conversation/sessionReviewModel.ts'
+import { buildNotificationCenter, emptyNotificationLedger } from '../src/core/notificationCenter.ts'
+import { sessionTargets } from '../src/handoffs/model.ts'
+import { projectSessionCount } from '../src/projects.tsx'
 import { filterSessions, inSpace, waitingCount } from '../src/sessions.ts'
 
 function makeHarness(id: string, label: string, owner: 'latch' | 'harness' = 'harness'): HarnessInfo {
@@ -198,6 +208,55 @@ describe('session review selection and slash command model', () => {
     expect(inSpace([source, reviewChild], 'code').map(t => t.id)).toEqual(['s_main'])
     expect(filterSessions([source, reviewChild], 'all', '').map(t => t.id)).toEqual(['s_main'])
     expect(waitingCount({ tasks: [source, reviewChild], approvals: [] }, 'code')).toBe(0)
+    expect(
+      waitingCount(
+        {
+          tasks: [source, reviewChild],
+          approvals: [
+            { id: 'apr_child', sessionId: 's_child', toolName: 'run_command', reason: 'run', requestedAt: '2026-12-17T01:01:00.000Z' },
+          ],
+        },
+        'code',
+      ),
+    ).toBe(0)
+    expect(projectSessionEligible(reviewChild, 'default')).toBe(false)
+    expect(sessionTargets([source, reviewChild], source)).toEqual([])
+    expect(
+      projectSessionCount({ id: 'proj_1', name: 'Proj', path: '/tmp/p', folders: [{ id: 'default', path: '/tmp/p' }] }, [
+        { ...source, workspaceId: 'proj_1' },
+        { ...reviewChild, workspaceId: 'proj_1' },
+      ]),
+    ).toBe(1)
+
+    // Approvals or notification items on a hidden `reviewOf` child session never surface in Notification Center.
+    const center = buildNotificationCenter(
+      {
+        tasks: [source, { ...reviewChild, status: 'waiting-approval' }],
+        approvals: [
+          { id: 'apr_child', sessionId: 's_child', toolName: 'run_command', reason: 'run', requestedAt: '2026-12-17T01:01:00.000Z' },
+        ],
+        notifications: {
+          sequence: 1,
+          activeIds: ['apr:apr_child'],
+          items: [
+            {
+              seq: 1,
+              eventId: 'apr:apr_child',
+              category: 'decision',
+              kind: 'approval',
+              at: '2026-12-17T01:01:00.000Z',
+              active: true,
+              sessionId: 's_child',
+              targetId: 'apr_child',
+              private: false,
+            },
+          ],
+        },
+      },
+      { ledger: emptyNotificationLedger(), isSessionUnread: () => false },
+    )
+    expect(center.entries).toEqual([])
+    expect(center.badgeCount).toBe(0)
     expect(
       hasActiveSessionReview(
         [

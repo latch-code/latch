@@ -205,11 +205,27 @@ it('drives 1-click cross-agent review, live progress, multi-viewport light/dark 
     await logModal.getByRole('button', { name: '关闭', exact: true }).click()
     await logModal.waitFor({ state: 'hidden' })
 
-    // Return to Desktop width, uncheck the secondary suggestion finding, and click `交给 Codex 处理`.
+    // Return to Desktop width, uncheck the secondary suggestion finding, verify Command Palette excludes hidden review sessions,
+    // and ensure background snapshot/review refreshes do NOT reset the unchecked box back to selected!
     await page.setViewportSize({ width: 1440, height: 900 })
     await settleShell(page)
     const suggestionCheckbox = card.getByRole('checkbox', { name: '结论表述未经边界验证', exact: true })
     await suggestionCheckbox.uncheck()
+    await card.getByText('已选 1/2 条', { exact: true }).waitFor()
+
+    // Open Command Palette (`⌘K`) and verify the hidden review child session (`审查 · ...`) never appears in palette entries.
+    await page.keyboard.press('Meta+k')
+    const paletteDialog = page.getByRole('dialog', { name: '命令面板', exact: true })
+    await paletteDialog.waitFor({ state: 'visible' })
+    expect(await paletteDialog.innerText()).not.toContain('审查 ·')
+    await page.keyboard.press('Escape')
+    await paletteDialog.waitFor({ state: 'hidden' })
+
+    // Force a Host session metadata update + reviews refetch (`GET /reviews` returns a fresh `findings` array reference)
+    // and verify the unchecked finding stays unchecked (`已选 1/2 条`) rather than resetting to `2/2`!
+    expect((await owner.request(`tasks/${sessionId}`, { method: 'PATCH', body: { priority: 'high' } })).status).toBe(200)
+    await page.waitForTimeout(250)
+    expect(await suggestionCheckbox.isChecked()).toBe(false)
     await card.getByText('已选 1/2 条', { exact: true }).waitFor()
 
     const applyBtn = card.getByRole('button', { name: '交给 Codex 处理', exact: true })

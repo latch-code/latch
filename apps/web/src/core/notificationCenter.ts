@@ -301,8 +301,8 @@ export function buildNotificationCenter(
   // 1. Ingest authoritative Host notification items (decisions, problems, completions, schedules, teams, PRs).
   for (const item of snapshot.notifications?.items ?? []) {
     const task = item.sessionId ? tasksById.get(item.sessionId) : undefined
-    // Skip items belonging to sessions that have been archived or deleted.
-    if (item.sessionId && task?.archived) continue
+    // Skip items belonging to sessions that have been archived, deleted, or run as hidden review child sessions.
+    if (item.sessionId && (task?.archived || task?.reviewOf !== undefined)) continue
     const active = activeFeedIds ? activeFeedIds.has(item.eventId) : item.active
     const readyTracked = item.category !== 'ready' || ACTIVE_TRACKED_READY.test(item.eventId)
     if (item.sessionId && !task && !active && readyTracked && !REMOTE_WORK_EVENT.test(item.eventId) && item.kind !== 'schedule-paused')
@@ -365,7 +365,7 @@ export function buildNotificationCenter(
     const eventId = `apr:${approval.id}`
     if (byEventId.has(eventId)) continue
     const task = tasksById.get(approval.sessionId)
-    if (!task || task.archived || task.live?.activity === 'cancelling') continue
+    if (!task || task.archived || task.reviewOf !== undefined || task.live?.activity === 'cancelling') continue
     const kind: NotificationKind = approval.plan || approval.tool?.plan ? 'plan-approval' : 'approval'
     const ctx = resolveContext(task)
     const sessionTitle = cleanNotificationTitle(task.title, 80) || undefined

@@ -1231,6 +1231,12 @@ export class HarnessHub implements Bridge {
     return result
   }
 
+  /** Cross-agent review child membership, known synchronously from the moment creation starts. */
+  reviewOf(sessionId: string): SessionReviewMembership | undefined {
+    const found = this.reviewMembers.get(sessionId) ?? this.meta.get(sessionId)?.reviewOf ?? this.options.reviewOf?.(sessionId)
+    return found ? structuredClone(found) : undefined
+  }
+
   /** An assistant's or a group's session; available even when the driver cannot list its tasks. */
   personalOf(sessionId: string): TaskSummary['personal'] {
     return this.personalOwners.get(sessionId) ?? this.meta.get(sessionId)?.personal
@@ -2258,7 +2264,7 @@ export class HarnessHub implements Bridge {
     if (creating?.reviewOf && !this.reviewMembers.has(summary.id) && !meta && !this.routes.has(summary.id)) {
       this.reviewMembers.set(summary.id, structuredClone(creating.reviewOf))
     }
-    const reviewOf = this.reviewMembers.get(summary.id) ?? meta?.reviewOf ?? this.options.reviewOf?.(summary.id)
+    const reviewOf = this.reviewOf(summary.id)
     if (reviewOf) presented.reviewOf = reviewOf
     const board = this.options.board?.(presented, {
       ...(meta?.attended ? { attended: { ...meta.attended } } : {}),

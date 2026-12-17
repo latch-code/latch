@@ -411,15 +411,17 @@ export function SessionReviewCard({
   const isEndedWithoutResult = review.status === 'failed' || review.status === 'cancelled'
 
   const allFindingIds = useMemo(() => review.findings.map(item => item.id), [review.findings])
+  const findingsIdentity = `${review.id}\0${allFindingIds.join(',')}`
+  const [trackedIdentity, setTrackedIdentity] = useState(findingsIdentity)
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(() => new Set(allFindingIds))
+  if (trackedIdentity !== findingsIdentity) {
+    setTrackedIdentity(findingsIdentity)
+    setSelectedIds(new Set(allFindingIds))
+  }
   const [noteOpen, setNoteOpen] = useState(false)
   const [note, setNote] = useState('')
   const [appliedExpanded, setAppliedExpanded] = useState(false)
   const [inspectOpen, setInspectOpen] = useState(false)
-
-  useEffect(() => {
-    setSelectedIds(new Set(review.findings.map(item => item.id)))
-  }, [review.id, review.revision, review.findings])
 
   const childApprovals = useMemo(
     () => (review.reviewSessionId ? approvals.filter(item => item.sessionId === review.reviewSessionId) : []),

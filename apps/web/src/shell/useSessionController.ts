@@ -1353,7 +1353,9 @@ export function useSessionController({
     ],
   )
   const hasUnreadReady = useMemo(
-    () => notificationCenter.readyUnreadCount > 0 || snapshot.tasks.some(task => !task.archived && task.status === 'idle' && unread(task)),
+    () =>
+      notificationCenter.readyUnreadCount > 0
+      || snapshot.tasks.some(task => !task.archived && !task.reviewOf && task.status === 'idle' && unread(task)),
     [notificationCenter.readyUnreadCount, snapshot.tasks, unread],
   )
   const title = windowTitle(
@@ -1557,7 +1559,7 @@ export function useSessionController({
     setSeen(previous => {
       let next = previous
       for (const task of snapshot.tasks) {
-        if (!task.archived && task.status === 'idle' && isUnread(task, next)) {
+        if (!task.archived && !task.reviewOf && task.status === 'idle' && isUnread(task, next)) {
           next = markSeen(next, task.id, task.updatedAt)
         }
       }
@@ -1575,6 +1577,10 @@ export function useSessionController({
   const dismissApprovalToast = useStableCallback((eventId?: string) => {
     setAttentionQueue(previous => (eventId ? previous.filter(item => item.eventId !== eventId) : previous.slice(1)))
   })
+  const reviewSessionIds = useMemo(
+    () => new Set(snapshot.tasks.filter(task => task.reviewOf !== undefined).map(task => task.id)),
+    [snapshot.tasks],
+  )
   useEffect(() => {
     const isVisible = typeof document === 'undefined' || document.visibilityState === 'visible'
     if (snapshot.notifications) {
@@ -1587,7 +1593,7 @@ export function useSessionController({
         (snapshot.teams ?? []).filter(team => team.state === 'running' || team.state === 'returning').map(team => team.leadSessionId),
       )
       const candidates = step.fresh.filter(item => {
-        if (!item.sessionId || item.sessionId === visibleSessionId) return false
+        if (!item.sessionId || item.sessionId === visibleSessionId || reviewSessionIds.has(item.sessionId)) return false
         if (item.category !== 'decision' && (liveIds.has(item.sessionId) || openLeadIds.has(item.sessionId))) return false
         return true
       })
@@ -1596,7 +1602,9 @@ export function useSessionController({
       }
       return
     }
-    const other = snapshot.approvals.find(item => !previousApprovals.current.has(item.id) && item.sessionId !== visibleSessionId)
+    const other = snapshot.approvals.find(
+      item => !previousApprovals.current.has(item.id) && item.sessionId !== visibleSessionId && !reviewSessionIds.has(item.sessionId),
+    )
     previousApprovals.current = new Set(snapshot.approvals.map(item => item.id))
     if (other && isVisible) {
       const task = snapshot.tasks.find(item => item.id === other.sessionId)
@@ -1613,7 +1621,7 @@ export function useSessionController({
         return [fallbackToast, ...filtered].slice(0, MAX_ATTENTION_QUEUE)
       })
     }
-  }, [snapshot.notifications, snapshot.approvals, snapshot.tasks, visibleSessionId])
+  }, [snapshot.notifications, snapshot.approvals, snapshot.tasks, snapshot.teams, visibleSessionId, reviewSessionIds])
   // Opened by any way, or decided anywhere: retract resolved/opened items from the floating queue immediately.
   const activeFeedIds = useMemo(
     () => (snapshot.notifications ? new Set(snapshot.notifications.activeIds) : undefined),
@@ -1627,8 +1635,8 @@ export function useSessionController({
     setAttentionQueue(previous => {
       if (!previous.length) return previous
       const next = previous.filter(item => {
-        if (item.sessionId === visibleSessionId) return false
-        if (!snapshot.tasks.some(task => task.id === item.sessionId && !task.archived)) return false
+        if (item.sessionId === visibleSessionId || reviewSessionIds.has(item.sessionId)) return false
+        if (!snapshot.tasks.some(task => task.id === item.sessionId && !task.archived && !task.reviewOf)) return false
         if (item.approvalId !== undefined && !snapshot.approvals.some(approval => approval.id === item.approvalId)) return false
         if (item.category !== 'decision' && (liveIds.has(item.sessionId) || openLeadIds.has(item.sessionId))) return false
         if (
@@ -1642,7 +1650,7 @@ export function useSessionController({
       })
       return next.length === previous.length ? previous : next
     })
-  }, [visibleSessionId, snapshot.tasks, snapshot.teams, snapshot.approvals, activeFeedIds])
+  }, [visibleSessionId, snapshot.tasks, snapshot.teams, snapshot.approvals, activeFeedIds, reviewSessionIds])
   const approvalCursor = useRef<string | null>(null)
   const [approvalFocus, setApprovalFocus] = useState<string | null>(null)
   const [approvalTarget, setApprovalTarget] = useState<{ sessionId: string; approvalId: string }>()
@@ -1658,7 +1666,9 @@ export function useSessionController({
     })
   })
   const nextApproval = useStableCallback(() => {
-    const ordered = snapshot.approvals.toSorted((a, b) => a.requestedAt.localeCompare(b.requestedAt))
+    const ordered = snapshot.approvals
+      .filter(item => !reviewSessionIds.has(item.sessionId))
+      .toSorted((a, b) => a.requestedAt.localeCompare(b.requestedAt))
     if (!ordered.length) return
     const currentIndex = ordered.findIndex(item => item.id === approvalCursor.current)
     const target = ordered[(currentIndex + 1) % ordered.length]!
