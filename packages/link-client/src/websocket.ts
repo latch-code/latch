@@ -17,11 +17,27 @@ import {
 } from '@latch-code/link-wire'
 import { RelayOuterPadding } from './relay-outer-padding.ts'
 
+const SAFE_ERROR_CODE = /^[A-Za-z0-9_.-]{1,64}$/u
+
+function safeErrorCode(error: unknown): string | undefined {
+  const code = (error as { code?: unknown } | null)?.code
+  return typeof code === 'string' && SAFE_ERROR_CODE.test(code) ? code : undefined
+}
+
+function codedError(message: string, code?: string): Error {
+  const error = new Error(message) as Error & { code?: string }
+  if (code && SAFE_ERROR_CODE.test(code)) error.code = code
+  return error
+}
+
 export class RelayClosed extends Error {
   readonly closeCode: number
-  constructor(code: number) {
+  readonly code?: string
+  constructor(code: number, reasonCode?: string) {
     super('Relay transport closed')
     this.closeCode = code
+    const resolved = reasonCode ?? (code === 1000 ? undefined : `RELAY_CLOSE_${code}`)
+    if (resolved && SAFE_ERROR_CODE.test(resolved)) this.code = resolved
   }
 }
 
@@ -105,7 +121,7 @@ export class RelaySocket {
     }
     this.scheduleHeartbeat()
     stream.on('data', (chunk: Buffer) => this.feed(chunk))
-    stream.on('error', () => this.finish(new Error('Relay transport failed')))
+    stream.on('error', error => this.finish(codedError('Relay transport failed', safeErrorCode(error) ?? 'RELAY_TRANSPORT_ERROR')))
     stream.on('close', () => this.finish(new Error('Relay transport closed')))
     if (head?.length) this.feed(head)
   }
@@ -289,23 +305,23 @@ export class RelaySocket {
     if (this.failure) return Promise.reject(this.failure)
     const limit = this.policy.sendHighWaterMark?.() ?? 131_072
     if (this.queuedSendBytes + frame.length > limit + 32 || this.stream.writableLength > limit) {
-      this.close(4302)
-      return Promise.reject(new Error('Relay send limit'))
+      this.close(4302, 'RELAY_SEND_LIMIT')
+      return Promise.reject(codedError('Relay send limit', 'RELAY_SEND_LIMIT'))
     }
     this.queuedSendBytes += frame.length
     const work = this.sends
       .then(async () => {
         if (this.failure || !this.canWrite()) {
-          this.close(4302)
-          throw this.failure ?? new Error('Relay write unavailable')
+          this.close(4302, 'RELAY_WRITE_GUARD')
+          throw this.failure ?? codedError('Relay write unavailable', 'RELAY_WRITE_GUARD')
         }
         if (this.policy.beforeWrite && !(await this.policy.beforeWrite(frame.length))) {
-          this.close(4302)
-          throw new Error('Relay traffic unavailable')
+          this.close(4302, 'RELAY_TRAFFIC_LIMIT')
+          throw codedError('Relay traffic unavailable', 'RELAY_TRAFFIC_LIMIT')
         }
         if (this.failure || !this.canWrite()) {
-          this.close(4302)
-          throw this.failure ?? new Error('Relay write unavailable')
+          this.close(4302, 'RELAY_WRITE_GUARD')
+          throw this.failure ?? codedError('Relay write unavailable', 'RELAY_WRITE_GUARD')
         }
         await new Promise<void>((resolve, reject) => {
           let completed!: () => void
@@ -319,13 +335,13 @@ export class RelaySocket {
             this.actualWriteBytes -= frame.length
           })
           const timer = setTimeout(() => {
-            this.close(4302)
-            reject(new Error('Relay send stalled'))
+            this.close(4302, 'RELAY_SEND_STALLED')
+            reject(codedError('Relay send stalled', 'RELAY_SEND_STALLED'))
           }, this.policy.sendTimeoutMs ?? 3000)
           this.stream.write(frame, error => {
             clearTimeout(timer)
             completed()
-            if (error) reject(new Error('Relay send failed'))
+            if (error) reject(codedError('Relay send failed', safeErrorCode(error) ?? 'RELAY_SEND_FAILED'))
             else {
               this.writtenBytes += frame.length
               resolve()
@@ -457,9 +473,12 @@ export class RelaySocket {
     this.queue.length = 0
     this.bytes = 0
   }
-  close(code = 1000): void {
+  closeError(): Error | undefined {
+    return this.failure
+  }
+  close(code = 1000, reasonCode?: string): void {
     if (this.failure) return
-    this.finish(new RelayClosed(code))
+    this.finish(new RelayClosed(code, reasonCode))
     if (this.policy.permitted?.() === false) {
       this.stream.destroy()
       return

@@ -18,6 +18,20 @@ import { nodeCrypto } from './crypto.ts'
 import { connectRelay, type RelayDialLease, type RelaySocket } from './websocket.ts'
 import { solveRegistrationWork } from './registration-work.ts'
 
+const SAFE_TUNNEL_CODE = /^[A-Za-z0-9_.-]{1,64}$/u
+
+function tunnelCode(error: unknown): string | undefined {
+  const code = (error as { code?: unknown } | null)?.code
+  return typeof code === 'string' && SAFE_TUNNEL_CODE.test(code) ? code : undefined
+}
+
+function tunnelError(message: string, primary: unknown, fallback?: unknown): Error {
+  const error = new Error(message) as Error & { code?: string }
+  const code = tunnelCode(primary) ?? tunnelCode(fallback)
+  if (code) error.code = code
+  return error
+}
+
 export class RelayTunnel extends Duplex {
   readonly transportClosed: Promise<void>
   private readonly peer: RelaySocket
@@ -26,7 +40,10 @@ export class RelayTunnel extends Duplex {
     super({ highWaterMark: 16_384 })
     this.peer = peer
     this.transportClosed = peer.closed
-    void this.transportClosed.then(() => this.destroy())
+    void this.transportClosed.then(() => {
+      const code = tunnelCode(peer.closeError())
+      this.destroy(code ? tunnelError('Relay tunnel closed', peer.closeError()) : undefined)
+    })
     peer.markSpliced()
   }
   override _read(): void {
@@ -36,14 +53,15 @@ export class RelayTunnel extends Duplex {
       try {
         for (;;) {
           const message = await this.peer.receive(0)
-          if (message.type !== 'data') throw new Error('Unexpected tunnel message')
+          if (message.type !== 'data') throw Object.assign(new Error('Unexpected tunnel message'), { code: 'RELAY_PROTOCOL_ERROR' })
           if (!this.push(message.data)) {
             this.reading = false
             return
           }
         }
-      } catch {
-        this.destroy(new Error('Relay tunnel closed'))
+      } catch (error) {
+        const code = tunnelCode(error) ?? tunnelCode(this.peer.closeError())
+        this.destroy(code ? tunnelError('Relay tunnel closed', error, this.peer.closeError()) : undefined)
       }
     })()
   }
@@ -52,8 +70,8 @@ export class RelayTunnel extends Duplex {
       try {
         for (let at = 0; at < chunk.length; at += 16_384) await this.peer.send({ type: 'data', data: chunk.subarray(at, at + 16_384) })
         callback()
-      } catch {
-        callback(new Error('Relay tunnel write failed'))
+      } catch (error) {
+        callback(tunnelError('Relay tunnel write failed', error, this.peer.closeError()))
       }
     })()
   }

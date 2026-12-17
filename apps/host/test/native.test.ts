@@ -9,6 +9,8 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import {
   connectNative,
   PaddedStream,
+  RelaySocket,
+  RelayTunnel,
   createTransportCertificate,
   renewDeviceCertificate,
   NativeWorkspace,
@@ -2552,7 +2554,16 @@ describe('native Host entry with existing authorization', () => {
     }, 60_000)
   })
   describe('how each phone connection ended, for 诊断导出', () => {
-    type Ending = { at: string; path: string; role: string; reason: string; openSeconds: number; idleSeconds: number; handshakeMs?: number }
+    type Ending = {
+      at: string
+      path: string
+      role: string
+      reason: string
+      openSeconds: number
+      idleSeconds: number
+      handshakeMs?: number
+      code?: string
+    }
     async function fixture() {
       let now = Date.now()
       const host = await startTestHost({ native: { host: '127.0.0.1', port: 0 }, now: () => now })
@@ -2583,6 +2594,8 @@ describe('native Host entry with existing authorization', () => {
       }
       return {
         host,
+        native,
+        binding,
         registered,
         viaRelay,
         exported,
@@ -2653,6 +2666,62 @@ describe('native Host entry with existing authorization', () => {
       stranger.end(Buffer.alloc(32, 1))
       await vi.waitFor(async () => expect((await exported()).closed).toMatchObject({ 'direct/unauthenticated/handshake-failed': 1 }))
       expect((await exported()).recent.every(ending => ending.role !== 'unauthenticated')).toBe(true)
+    }, 30_000)
+    it('distinguishes RelayTunnel transport errors and relay close codes from a clean phone disconnect', async () => {
+      const { host, native, binding, registered, exported } = await fixture()
+      const openTunnelPair = async () => {
+        let hostOuter!: import('node:net').Socket
+        const pipe = createServer(socket => {
+          socket.on('error', () => {})
+          hostOuter = socket
+          const hostPeer = new RelaySocket(socket, true)
+          void native.acceptRelay(new RelayTunnel(hostPeer), binding as never).catch(() => {})
+        })
+        pipe.listen(0, '127.0.0.1')
+        await new Promise(done => pipe.once('listening', done))
+        cleanup.push(() => new Promise<void>(done => pipe.close(() => done())))
+        const clientOuter = connect((pipe.address() as AddressInfo).port, '127.0.0.1')
+        clientOuter.on('error', () => {})
+        const clientPeer = new RelaySocket(clientOuter, false)
+        const client = new NativeHttpClient(await connectNative(new RelayTunnel(clientPeer), binding, registered.clientOptions))
+        cleanup.push(() => client.close())
+        expect((await client.request('GET', '/link/api/snapshot')).status).toBe(200)
+        return { client, clientPeer, hostOuter }
+      }
+      // 1. An underlying socket reset on the Host's relay leg must surface as transport-error with ECONNRESET, not peer-closed.
+      const reset = await openTunnelPair()
+      reset.hostOuter.destroy(Object.assign(new Error('reset by peer'), { code: 'ECONNRESET' }))
+      await vi.waitFor(() => expect(reset.client.isClosed()).toBe(true), { timeout: 10_000, interval: 50 })
+      // 2. An abnormal relay close code (4302) must surface as transport-error with RELAY_CLOSE_4302.
+      const kicked = await openTunnelPair()
+      kicked.clientPeer.close(4302)
+      await vi.waitFor(() => expect(kicked.client.isClosed()).toBe(true), { timeout: 10_000, interval: 50 })
+      // 3. A normal WebSocket close (1000) stays peer-closed without an error code.
+      const clean = await openTunnelPair()
+      clean.clientPeer.close(1000)
+      await vi.waitFor(() => expect(clean.client.isClosed()).toBe(true), { timeout: 10_000, interval: 50 })
+      await vi.waitFor(async () =>
+        expect((await exported()).closed).toMatchObject({
+          'relay/session/transport-error': 2,
+          'relay/session/peer-closed': 1,
+        }),
+      )
+      const relayEndings = (await exported()).recent.filter(ending => ending.path === 'relay')
+      expect(relayEndings.map(ending => [ending.reason, ending.code])).toEqual([
+        ['transport-error', 'ECONNRESET'],
+        ['transport-error', 'RELAY_CLOSE_4302'],
+        ['peer-closed', undefined],
+      ])
+    }, 30_000)
+    it('records bulk-failed when bulk activation is refused on a relay connection', async () => {
+      const { viaRelay, exported } = await fixture()
+      const bulk = await viaRelay()
+      await bulk
+        .request('POST', '/link/api/native/bulk', { handle: 'a'.repeat(22), etag: `"${'0'.repeat(32)}"`, requestId: randomUUID() })
+        .catch(() => {})
+      await vi.waitFor(() => expect(bulk.isClosed()).toBe(true), { timeout: 10_000, interval: 50 })
+      await vi.waitFor(async () => expect((await exported()).closed).toMatchObject({ 'relay/session/bulk-failed': 1 }))
+      expect((await exported()).closed['relay/session/host-closed']).toBeUndefined()
     }, 30_000)
   })
   it('reclaims the oldest pending handshake and bounds the authenticated connection pool per device', async () => {
