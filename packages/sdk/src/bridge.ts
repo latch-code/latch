@@ -760,7 +760,8 @@ export interface Bridge {
   agentSessionIds?(): string[]
   /**
    * Optional, with `HarnessDriver.terminalResume`. Stops any warm idle process holding the session and returns the
-   * one-line CLI resume command for the person to run in the session's built-in terminal.
+   * one-line CLI resume command for the person to run in the session's built-in terminal. The driver starts no process
+   * for the session again, `warm` included, until a turn is sent to it.
    */
   prepareTerminalResume?(sessionId: string): Promise<{ command: string }>
 }
