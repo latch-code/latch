@@ -111,8 +111,7 @@ describe('a held outside request on the Agent’s home', () => {
   it('says who wants to reach the Agent, and stays plain when nobody is named', () => {
     expect(reachRequestTitle(request())).toBe('周敏 想找它')
     expect(reachRequestTitle(request({ name: '  ' }))).toBe('有人想找它')
-    const { name: _name, ...unnamed } = request()
-    expect(reachRequestTitle(unnamed)).toBe('有人想找它')
+    expect(reachRequestTitle({})).toBe('有人想找它')
   })
 
   it('carries the same chip a topic from that conversation would', () => {
