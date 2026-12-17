@@ -1267,7 +1267,7 @@ export function useSessionController({
     if (!toast) return
     const timer = setTimeout(() => {
       setToast(null)
-    }, 3500)
+    }, 1800)
     return () => {
       clearTimeout(timer)
     }

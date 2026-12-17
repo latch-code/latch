@@ -240,7 +240,7 @@ describe('Group and Row', () => {
 })
 
 describe('Toast', () => {
-  it('stands at the bottom centre and goes after 2.2 seconds', async () => {
+  it('stands at the bottom centre and goes after 1.8 seconds', async () => {
     const dismissed = vi.fn()
     const screen = await render(
       <Toast placement="bottom" duration={null} onDismiss={dismissed}>
@@ -258,7 +258,7 @@ describe('Toast', () => {
           已处理
         </Toast>,
       )
-      await vi.advanceTimersByTimeAsync(2199)
+      await vi.advanceTimersByTimeAsync(1799)
       expect(dismissed).not.toHaveBeenCalled()
       await vi.advanceTimersByTimeAsync(1)
       expect(dismissed).toHaveBeenCalledOnce()

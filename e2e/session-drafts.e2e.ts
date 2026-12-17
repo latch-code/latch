@@ -89,6 +89,7 @@ it.each([false, true])('clears the active draft when another device deletes its 
         .toEqual([''])
       expect(submissions).toEqual([])
       expect(modelCalls).toBe(callsBefore)
+      await expect.poll(() => page.getByText('会话已被删除', { exact: true }).isVisible(), { timeout: 4_000 }).toBe(false)
     } finally {
       await context.close()
     }

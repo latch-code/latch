@@ -161,12 +161,14 @@ function useVisibleDecision(id: string | undefined) {
  */
 function useShownToast<T extends object>(toast: T | null): [{ message: T; key: number } | null, () => void] {
   const [seen, setSeen] = useState(toast)
-  const [shown, setShown] = useState<{ message: T; key: number } | null>(toast ? { message: toast, key: 0 } : null)
+  const [state, setState] = useState<{ shown: { message: T; key: number } | null; nextKey: number }>(() =>
+    toast ? { shown: { message: toast, key: 0 }, nextKey: 1 } : { shown: null, nextKey: 0 },
+  )
   if (toast !== seen) {
     setSeen(toast)
-    if (toast) setShown(previous => ({ message: toast, key: (previous?.key ?? 0) + 1 }))
+    if (toast) setState(previous => ({ shown: { message: toast, key: previous.nextKey }, nextKey: previous.nextKey + 1 }))
   }
-  return [shown, () => setShown(null)]
+  return [state.shown, () => setState(previous => (previous.shown === null ? previous : { ...previous, shown: null }))]
 }
 
 /**
@@ -414,7 +416,6 @@ export function Overlays({ shell }: { shell: ShellState }) {
           key={ordinary.toast.key}
           className="toast"
           tone={ordinary.toast.message.tone === 'error' ? 'error' : 'neutral'}
-          {...(ordinary.toast.message.tone === 'error' ? {} : { duration: 3500 })}
           leaving={ordinary.leaving}
           onDismiss={dropToast}>
           {ordinary.toast.message.text}

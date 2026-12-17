@@ -411,7 +411,7 @@ function Feedback() {
         </Cell>
       </Row>
       <Row label="底部提示">
-        <Cell caption="2.2 秒后消失">
+        <Cell caption="1.8 秒后消失">
           <div className="gallery-toast">
             <Toast duration={null} placement="bottom">
               已由「iPhone」处理

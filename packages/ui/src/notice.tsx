@@ -127,11 +127,11 @@ export function Hint({
 export type ToastTone = 'neutral' | 'error'
 const TOAST_GLYPH = { neutral: InfoGlyph, error: CircleX } as const
 /** How long a toast stays unless told otherwise; a failure stays until it is closed. */
-const TOAST_MS = { neutral: 2200, error: null } as const
+const TOAST_MS = { neutral: 1800, error: null } as const
 
 /**
  * A toast: a 36px floating pill, 13/18 text after a 14px glyph in its tone. Only for what happened elsewhere (「已由
- * 「iPhone」处理」) or failed; a local action that succeeded shows its result in place instead. It goes after 2.2 seconds
+ * 「iPhone」处理」) or failed; a local action that succeeded shows its result in place instead. It goes after 1.8 seconds
  * unless `duration` says otherwise (null: never by itself); the time stops while a mouse is over it or focus is inside,
  * and starts again in full when both have left. A failure stays until it is closed: with `onDismiss` it has 关闭, and
  * Escape with focus inside closes it too. `placement="bottom"` puts it at the bottom centre of the window; otherwise the
