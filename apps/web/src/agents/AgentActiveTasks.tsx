@@ -11,6 +11,7 @@ import { rowStatus, type RowStatus } from '../sessions.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import { INITIAL_SESSION_VIEW } from './agentSessionList.ts'
 import { agentIndex } from './agentIndex.ts'
+import { LEVEL_COPY, unaskedState } from './dispatchLevels.ts'
 import { AGENT_SPACE_COPY } from './spaceCopy.ts'
 import type { AgentCodeSession } from './workbench.ts'
 
@@ -99,6 +100,8 @@ export function AgentActiveTasks({ shell, owner, items, frozen, storageKey }: Pr
             const workspace = shell.catalog?.workspaces.find(project => project.id === (task.workspaceId ?? 'default'))
             const title = task.title || AGENT_SPACE_COPY.untitled
             const project = workspace && projectName(workspace)
+            // The row opens the session, where its stop is; here the word only says how it began.
+            const unasked = unaskedState(item.handoff, task)
             return (
               <button
                 type="button"
@@ -106,7 +109,7 @@ export function AgentActiveTasks({ shell, owner, items, frozen, storageKey }: Pr
                 key={task.id}
                 data-agent-active-session={task.id}
                 data-prefetch-task-id={task.id}
-                title={escapeHiddenCharacters([title, project, word].filter(Boolean).join(' · '))}
+                title={escapeHiddenCharacters([title, project, word, unasked && LEVEL_COPY.unasked].filter(Boolean).join(' · '))}
                 onClick={event =>
                   shell.openAgentSession(task.id, event.currentTarget, item.handoff.status === 'started' ? 'request' : 'session')
                 }>
@@ -122,6 +125,7 @@ export function AgentActiveTasks({ shell, owner, items, frozen, storageKey }: Pr
                       </span>
                     )}
                     <span data-state={status.kind}>{word}</span>
+                    {unasked && <span data-unasked={frozen ? 'past' : unasked}>{LEVEL_COPY.unasked}</span>}
                   </span>
                 </span>
               </button>

@@ -12,6 +12,7 @@ import { AgentMentionHistory, MENTION_COPY, readMention } from './AgentMentions.
 import { AgentSessionResult } from './AgentSessionResult.tsx'
 import { batchProgress, batchSettled } from './agentBatches.ts'
 import { agentIndex } from './agentIndex.ts'
+import { LEVEL_COPY } from './dispatchLevels.ts'
 import { sessionActions } from './agentSessionList.ts'
 import { findAgent } from './model.ts'
 import { whenWords } from './scheduleModel.ts'
@@ -390,6 +391,8 @@ function BatchCard({ batch, view }: { batch: AgentBatch; view: Context }) {
   const selected = opened && progress.byId.get(opened)
   if (selected && !shown.includes(selected)) shown.push(selected)
   const active = progress.unsettled > 0
+  // Said once for the card, beside 停止本次: amber while the batch still runs, then only how it began.
+  const unasked = batch.items.some(item => item.handoffId !== undefined && view.handoffs.get(item.handoffId)?.unasked)
   return (
     <section className="agent-wb-card agent-batch-card" aria-label={COPY.title} data-agent-batch-id={batch.id}>
       <header className="agent-wb-card-head">
@@ -401,6 +404,7 @@ function BatchCard({ batch, view }: { batch: AgentBatch; view: Context }) {
         </div>
         <div className="agent-batch-counts" aria-live="polite">
           <span>{COPY.done(progress.finished, batch.items.length)}</span>
+          {unasked && <StatusWord tone={active && agentBatches.online ? 'warn' : 'neutral'}>{LEVEL_COPY.unasked}</StatusWord>}
           {progress.attention > 0 && <StatusWord tone="warn">{COPY.needs(progress.attention)}</StatusWord>}
           {progress.issues > 0 && <StatusWord tone="failed">{COPY.issues(progress.issues)}</StatusWord>}
           {!agentBatches.online || agentBatches.error ? (

@@ -534,6 +534,61 @@ button.agent-memory-topic:hover {
   gap: var(--sp-10);
   padding-block: var(--sp-12);
 }
+/* 放手程度: the three levels, then what the chosen one means action by action. The caption names the radiogroup. */
+.agent-dispatch-level {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--sp-8);
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+/* While a save is out, the levels stay readable but take no pointer. */
+.agent-dispatch-level:disabled .ui-choice {
+  pointer-events: none;
+}
+.agent-dispatch-actions {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+}
+.agent-dispatch-actions :is(th, td) {
+  padding: var(--sp-6) 0;
+  border-bottom: 1px solid var(--line);
+  font-weight: 400;
+  text-align: start;
+  vertical-align: top;
+}
+.agent-dispatch-actions tr:last-child > * {
+  border-bottom: 0;
+}
+.agent-dispatch-actions th {
+  padding-inline-end: var(--sp-12);
+  color: var(--ink-2);
+}
+.agent-dispatch-actions td {
+  color: var(--muted);
+  text-align: end;
+  white-space: nowrap;
+}
+/* The only outcome nobody is asked about reads in ink; no colour, the words say it. */
+.agent-dispatch-actions td[data-outcome='free'] {
+  color: var(--ink);
+  font-weight: 500;
+}
+/* Three picks in the four-column grid: the first takes the spare column, or a row of its own when two fit a row. */
+@container (min-width: 500.01px) {
+  .agent-dispatch-picks > .ui-field:first-child {
+    grid-column: span 2;
+  }
+}
+@container (max-width: 500px) {
+  .agent-dispatch-picks > .ui-field:first-child {
+    grid-column: 1 / -1;
+  }
+}
 .agent-switch-card > .agent-github {
   padding-bottom: var(--sp-8);
 }
@@ -1928,6 +1983,27 @@ button.helper-card:focus-visible {
   font-size: var(--fs-ui);
   line-height: var(--lh-ui);
 }
+/* The dispatch mark's popover: what the level does in a few lines, then the way to its setting. */
+.agent-dispatch-note-detail {
+  display: grid;
+  gap: var(--sp-8);
+  justify-items: start;
+}
+.agent-dispatch-note-detail > p {
+  margin: 0;
+}
+/*
+ * A phone's frame has no room for the neutral words: the glyph stays, the words are its title and its popover. The
+ * amber mark keeps its words on every width.
+ */
+@media (max-width: 767px) {
+  .agent-dispatch-note.is-neutral > .agent-dispatch-note-words {
+    display: none;
+  }
+  .agent-dispatch-note.is-neutral.ui-button {
+    padding-inline: var(--sp-4);
+  }
+}
 @media (max-width: 767px) {
   .helper-create-question {
     font-size: var(--fs-hero);
@@ -2623,7 +2699,8 @@ button.helper-card:focus-visible {
   color: var(--muted);
 }
 .agent-live-wait,
-.agent-live-detail [data-state='waiting'] {
+.agent-live-detail [data-state='waiting'],
+.agent-live-detail [data-unasked='open'] {
   color: var(--amber);
 }
 .agent-live-detail [data-state='failed'] {

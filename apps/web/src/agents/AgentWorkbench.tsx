@@ -52,6 +52,7 @@ import { WriteNotice } from './AgentForm.tsx'
 import { ProposalRow } from './ProposalRow.tsx'
 import { ScheduleProposalRow } from './ScheduleProposalRow.tsx'
 import { TopicFrame } from './TopicFrame.tsx'
+import { UnaskedStop, UnaskedWord } from './UnaskedMark.tsx'
 import { proposalDraft } from './activity.ts'
 import { personalChat, topicWords } from './chat.ts'
 import { askDelegateFocus } from './delegateFocus.ts'
@@ -258,6 +259,7 @@ function DelegatedRow({
             <VisibleText text={title} />
           </span>
           <span className="agent-wb-row-meta">
+            <UnaskedWord handoff={handoff} target={target} />
             {target?.worktree?.branch && <span className="is-mono">{target.worktree.branch}</span>}
             <time dateTime={handoff.updatedAt}>{whenWords(handoff.updatedAt, shell.now)}</time>
             {delivery?.reason && <span>{delivery.reason}</span>}
@@ -274,6 +276,7 @@ function DelegatedRow({
           {COPY.openCode}
         </Button>
       )}
+      {!deliver && <UnaskedStop shell={shell} handoff={handoff} target={target} />}
       {handNow && (
         <Button size="xs" variant="ghost" onClick={() => shell.fillAgentDraft(owner, AGENT_DELIVERY_COPY.handNowDraft)}>
           {AGENT_DELIVERY_COPY.handNow}
