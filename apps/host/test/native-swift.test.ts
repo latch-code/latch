@@ -13373,6 +13373,98 @@ S4 -->|是\n继续| End["保留\\n"]`
     }
   }, 45_000)
 
+  it('renews the iOS reading window in place, aborts mid-flight when backgrounded, adopts lost replies and never resurrects expired leases', async () => {
+    let offset = 0
+    const host = await startTestHost({ native: { host: '127.0.0.1', port: 0 }, now: () => Date.now() + offset })
+    try {
+      const owner = await host.enroll({ listener: 'unix' })
+      const created = await owner.json<{ sessionId: string }>('tasks', {
+        method: 'POST',
+        body: {
+          requestId: randomUUID(),
+          prompt: 'Swift renewal body check',
+          harnessId: 'standard',
+          mode: 'agent',
+          workspaceId: 'default',
+        },
+      })
+      const { invitation } = await owner.json<{ invitation: { payload: string } }>('native/pairings', { method: 'POST', body: {} })
+      const marker = (name: string) => join(host.root, `swift-renewal-${name}`)
+      const driveClock = async () => {
+        await vi.waitFor(() => expect(existsSync(marker('opened'))).toBe(true), { timeout: 10_000 })
+        offset = 6 * 60_000
+        await writeFile(marker('near-end'), 'ok')
+        await vi.waitFor(() => expect(existsSync(marker('renewed'))).toBe(true), { timeout: 10_000 })
+        offset = 11 * 60_000
+        await writeFile(marker('past-original'), 'ok')
+        await vi.waitFor(() => expect(existsSync(marker('ready-lost'))).toBe(true), { timeout: 10_000 })
+        offset = 12 * 60_000
+        nativeMalformedSuccess.add('POST /link/api/native/verification/renew')
+        await writeFile(marker('lost-armed'), 'ok')
+        await vi.waitFor(() => expect(existsSync(marker('ready-late-lost'))).toBe(true), { timeout: 10_000 })
+        offset = 18 * 60_000
+        nativeMalformedSuccess.add('POST /link/api/native/verification/renew')
+        nativeDelays.set('POST /link/api/native/verification/resume', async () => {
+          await writeFile(marker('resume-started'), 'ok')
+          await vi.waitFor(() => expect(existsSync(marker('release-resume'))).toBe(true), { timeout: 10_000 })
+        })
+        await writeFile(marker('late-lost-armed'), 'ok')
+      }
+
+      const [output] = await Promise.all([
+        invoke(
+          {
+            operation: 'nativeWorkspace',
+            renewalCheck: true,
+            payload: invitation.payload,
+            sessionId: created.sessionId,
+            port: host.host.nativePort,
+            openedMarker: marker('opened'),
+            nearEndMarker: marker('near-end'),
+            renewedMarker: marker('renewed'),
+            pastOriginalMarker: marker('past-original'),
+            readyLostMarker: marker('ready-lost'),
+            lostArmedMarker: marker('lost-armed'),
+            readyLateLostMarker: marker('ready-late-lost'),
+            lateLostArmedMarker: marker('late-lost-armed'),
+            resumeStartedMarker: marker('resume-started'),
+            releaseResumeMarker: marker('release-resume'),
+          },
+          30_000,
+        ),
+        driveClock(),
+      ])
+
+      expect(output).toMatchObject({
+        earlyResult: true,
+        signsForEarly: 0,
+        deferredResult: true,
+        deferredGateCalls: 2,
+        signsForDeferred: 0,
+        renewedResult: true,
+        signsForRenew: 1,
+        copyMatchesAfterRenew: true,
+        validPastOriginal: true,
+        bodyReadPastOriginal: true,
+        lostResult: true,
+        signsForLost: 1,
+        recheckedAfterLost: true,
+        lateLostResult: true,
+        expiredBeforeResumeReply: true,
+        lateResumeOutcome: 'expired',
+        stayedExpiredAfterResume: true,
+      })
+      expect(Number(output.renewedDeltaMs)).toBeGreaterThanOrEqual(6 * 60_000 - 5000)
+      expect(Number(output.renewedDeltaMs)).toBeLessThanOrEqual(6 * 60_000 + 15_000)
+      expect(Number(output.adoptedDeltaMs)).toBeGreaterThanOrEqual(6 * 60_000 - 5000)
+      expect(Number(output.adoptedDeltaMs)).toBeLessThanOrEqual(6 * 60_000 + 15_000)
+    } finally {
+      nativeMalformedSuccess.delete('POST /link/api/native/verification/renew')
+      nativeDelays.delete('POST /link/api/native/verification/resume')
+      await host.close()
+    }
+  }, 45_000)
+
   it('verifies iOS RFC3339 parser, vault index preservation, O(1) turn versions, long-message chunking, subagent metadata and queue runId', async () => {
     expect(await invoke({ operation: 'phoneOptimizations' })).toEqual({
       rfcParity: true,

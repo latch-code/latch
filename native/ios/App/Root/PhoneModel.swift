@@ -1088,6 +1088,7 @@ private struct HeldNavigationRoute {
     private(set) var workspace: NativeWorkspace?
     private let storageOpening = NativeStorageOpening()
     private var protectedDataLocked = false
+    private var sceneActive = true
     private var offlineCacheBlocked: Set<String> = []
     @Published private(set) var installedTransport: NativeTransportEpoch?
     /** Connection phases of the last rounds, in memory: phase, path kind and milliseconds only. */
@@ -1154,6 +1155,15 @@ private struct HeldNavigationRoute {
         protectedDataLocked = !available
         if available { Task { await open() } }
         else { lock() }
+    }
+    func scenePhaseChanged(active: Bool) {
+        sceneActive = active
+        if !active {
+            renewalTask?.cancel(); renewalTask = nil
+        } else if let lease = bodyLease, lease.valid, renewalTask == nil, !hold.holding, storageAvailable {
+            let current = generation
+            renewalTask = Task { await renewBeforeExpiry(lease, current: current) }
+        }
     }
     func open() async {
         if hold.holding { await returnFromHold(); return }
@@ -1261,7 +1271,7 @@ private struct HeldNavigationRoute {
             heldReadyAttachments = nil
         }
         eventTask?.cancel(); eventTask = nil
-        refreshTask?.cancel(); expiryTask?.cancel(); initialListTask?.cancel(); cancelReconnect()
+        refreshTask?.cancel(); expiryTask?.cancel(); renewalTask?.cancel(); renewalTask = nil; initialListTask?.cancel(); cancelReconnect()
         // The process may not come back from the background: flush dirty session bodies and stream cursors now.
         if let workspace { Task { await workspace.flushDirtyBodies(); await workspace.flushCursors() } }
         proximityTask?.cancel(); proximityTask = nil; cancelUpgrade()
@@ -1413,7 +1423,7 @@ private struct HeldNavigationRoute {
         hold.release(); transportWatch?.cancel(); transportWatch = nil; cancelUpgrade()
         if let sessionId, !workPath.contains(where: { $0.openedSession == sessionId }) { resumeSession = sessionId }
         if let selectedHost { lastHostId = selectedHost.id }
-        generation = UUID(); eventTask?.cancel(); refreshTask?.cancel(); expiryTask?.cancel(); initialListTask?.cancel(); cancelReconnect(); pairingTask?.cancel(); pairingTask = nil
+        generation = UUID(); eventTask?.cancel(); refreshTask?.cancel(); expiryTask?.cancel(); renewalTask?.cancel(); renewalTask = nil; initialListTask?.cancel(); cancelReconnect(); pairingTask?.cancel(); pairingTask = nil
         monitorGeneration = UUID(); monitor?.cancel(); monitor = nil
         currentNetworkPath = nil; proximityTask?.cancel(); proximityTask = nil
         resetBookRefresh(); stopWatching(forget: true)
@@ -1451,7 +1461,7 @@ private struct HeldNavigationRoute {
             if generation == current { busy = false }
         }
         eventRetryAttempt = 0
-        eventTask?.cancel(); expiryTask?.cancel(); initialListTask?.cancel(); cancelReconnect()
+        eventTask?.cancel(); expiryTask?.cancel(); renewalTask?.cancel(); renewalTask = nil; initialListTask?.cancel(); cancelReconnect()
         resetBookRefresh()
         let previous = workspace, previousHost = selectedHost?.id
         // The drafts of the computer being left stay in its own vault; they never follow to another computer.
@@ -1525,7 +1535,7 @@ private struct HeldNavigationRoute {
             let restored = path.lease.map { (try? bindBodyLease($0, current: current)) != nil } ?? false
             if !restored {
                 if verifiedUntil != nil { clearPrivateContent() }
-                verifiedUntil = nil; expiryTask?.cancel()
+                verifiedUntil = nil; expiryTask?.cancel(); renewalTask?.cancel(); renewalTask = nil
             }
             installedTransport = path.epoch
             if let selectedHost { offlineCacheBlocked.remove(selectedHost.id) }
@@ -1703,8 +1713,10 @@ private struct HeldNavigationRoute {
             guard !Task.isCancelled, current == generation else { return }
             closeBodyWindow(lease, current: current)
         }
-        renewalTask?.cancel()
-        renewalTask = Task { await renewBeforeExpiry(lease, current: current) }
+        renewalTask?.cancel(); renewalTask = nil
+        if sceneActive, !hold.holding {
+            renewalTask = Task { await renewBeforeExpiry(lease, current: current) }
+        }
         restoreArchivedDrafts(current)
         // Back from the short hold, its own merge of the kept attachments says this afterwards.
         if !resumingHold { noteInterruptedUploads() }
@@ -1773,8 +1785,24 @@ private struct HeldNavigationRoute {
     /**
      * With Face ID off, the window is renewed in place shortly before it ends, so what is on screen, its streams and a
      * relay connection carry on instead of closing and opening again. With Face ID on nothing is renewed, since the
-     * signature would ask the person: the window ends as before.
+     * signature would ask the person: the window ends as before. Nothing signs when inactive, backgrounded, locked, or
+     * behind the privacy curtain.
      */
+    private func canSignAutomaticRenewal(_ lease: BodyLease, current: UUID) -> Bool {
+        !Task.isCancelled
+            && current == generation
+            && sceneActive
+            && !hold.holding
+            && !protectedDataLocked
+            && UIApplication.shared.isProtectedDataAvailable
+            && UIApplication.shared.applicationState == .active
+            && connected
+            && !verifying
+            && !restoringTransport
+            && PhoneUnlock.reopensAtExpiry(faceID: PhoneFaceID.isOn)
+            && bodyLease?.sameWindow(as: lease) == true
+            && lease.valid
+    }
     private func renewBeforeExpiry(_ lease: BodyLease, current: UUID) async {
         var attempts = 0
         while !Task.isCancelled, current == generation, bodyLease?.sameWindow(as: lease) == true, lease.valid {
@@ -1784,13 +1812,15 @@ private struct HeldNavigationRoute {
                 continue
             }
             guard attempts < 3, PhoneUnlock.reopensAtExpiry(faceID: PhoneFaceID.isOn), let workspace else { return }
-            // In the background, mid-verification or between paths nothing signs; the loop looks again while the window lasts.
-            if hold.holding || !connected || verifying || restoringTransport {
+            // In the background, behind the privacy curtain, mid-verification or between paths nothing signs.
+            if !canSignAutomaticRenewal(lease, current: current) {
                 do { try await Task.sleep(for: .seconds(5)) } catch { return }
                 continue
             }
             attempts += 1
-            let result = await workspace.renewWindow()
+            let result = await workspace.renewWindow { @MainActor [weak self] in
+                self?.canSignAutomaticRenewal(lease, current: current) ?? false
+            }
             guard !Task.isCancelled, current == generation, bodyLease?.sameWindow(as: lease) == true else { return }
             switch result {
             case .renewed:
@@ -1799,6 +1829,9 @@ private struct HeldNavigationRoute {
             case .early:
                 attempts -= 1
                 do { try await Task.sleep(for: .seconds(10)) } catch { return }
+            case .deferred:
+                attempts -= 1
+                do { try await Task.sleep(for: .seconds(5)) } catch { return }
             case .unknown:
                 // The Host may have renewed: a recheck on this path reads its deadline for the window.
                 _ = try? await workspace.recheckWindow()
@@ -1819,7 +1852,7 @@ private struct HeldNavigationRoute {
             && (lastReopen.map { $0.duration(to: .now) >= .seconds(60) } ?? true)
             && (sessionId != nil || tab == .agents || workItemsShown)
         if willReopen { reopeningContent = true }
-        bodyLease = nil; pendingLoadedLease = nil; expiryTask?.cancel(); renewalTask?.cancel(); clearPrivateContent(); verifiedUntil = nil
+        bodyLease = nil; pendingLoadedLease = nil; expiryTask?.cancel(); renewalTask?.cancel(); renewalTask = nil; clearPrivateContent(); verifiedUntil = nil
         eventTask?.cancel()
         if willReopen {
             Task { await reopenContent(current) }
@@ -3137,7 +3170,7 @@ private struct HeldNavigationRoute {
         directHints.removeValue(forKey: host.id)
         if pendingOther?.computer == host.id { pendingOther = nil }
         if isCurrent {
-            generation = UUID(); cancelReconnect(); initialListTask?.cancel(); eventTask?.cancel(); expiryTask?.cancel(); refreshTask?.cancel()
+            generation = UUID(); cancelReconnect(); initialListTask?.cancel(); eventTask?.cancel(); expiryTask?.cancel(); renewalTask?.cancel(); renewalTask = nil; refreshTask?.cancel()
             resetBookRefresh(); proximityTask?.cancel(); proximityTask = nil
             hold.release(); transportWatch?.cancel(); transportWatch = nil; cancelUpgrade()
             heldRoute = nil; pendingLoadedLease = nil; usageWarmupLease = nil

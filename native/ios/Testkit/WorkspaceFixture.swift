@@ -3,6 +3,7 @@ import LatchNativeCore
 
 /** A phone's workspace against a real Host: bodies behind a window, retries keep their request, and a stop survives a lost answer. */
 @MainActor func runNativeWorkspace(_ input: [String: Any]) async throws -> [String: Any] {
+    if input["renewalCheck"] as? Bool == true { return try await runNativeRenewal(input) }
     let invitation = try PairingInvitation.parse(input["payload"] as? String ?? "", privateOnly: false), port = try fixturePort(input), keys = try FixtureKeys()
     let pairing = try NativePairing(invitation: invitation, keys: keys)
     let temporary = try await NativeHTTPConnection.open(host: "127.0.0.1", port: port, rootSpki: invitation.rootSpki, knockKey: invitation.knockKey)

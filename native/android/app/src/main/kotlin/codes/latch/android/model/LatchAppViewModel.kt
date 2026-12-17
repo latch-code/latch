@@ -566,7 +566,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
   private val _liveStreamState = MutableStateFlow(LiveStreamSnapshot())
   val liveStreamState: StateFlow<LiveStreamSnapshot> = _liveStreamState.asStateFlow()
 
-  private var workspaceClient: LatchWorkspaceClient? = null
+  @Volatile private var workspaceClient: LatchWorkspaceClient? = null
   private var sseJob: Job? = null
   private var reconnectJob: Job? = null
   private var idleLanUpgradeJob: Job? = null
@@ -579,7 +579,8 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
   private var publicationGate: NativeTaskPublicationGate? = null
   private var latestStreamCandidate: NativeTaskCandidate? = null
   private var streamCoalescerJob: Job? = null
-  private var queueExpiryJob: Job? = null
+  private var windowExpiryJob: Job? = null
+  private var windowRenewalJob: Job? = null
 
   // In-memory LRU of recently read session details & earlier history pages (cleared on background/window expiry!)
   private val memoryDetails = LinkedHashMap<String, JsonObject>(12, 0.75f, true)
@@ -640,12 +641,6 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
 
   fun onAppBackgrounded() {
     // Immediate withdrawal of all private conversation body, queue, diff & previews on backgrounding (`native/android/AGENTS.md`)
-    flushCursorsNow()
-    memoryDetails.clear()
-    earlierHistoryBySession.clear()
-    prefetchedEarlierPage.clear()
-    lastDetailFingerprint = ""
-    _liveStreamState.value = LiveStreamSnapshot()
     _uiState.update {
       it.copy(
         privacyCurtainVisible = true,
@@ -660,6 +655,14 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
         selectedDiffLines = emptyList(),
       )
     }
+    windowRenewalJob?.cancel()
+    windowRenewalJob = null
+    flushCursorsNow()
+    memoryDetails.clear()
+    earlierHistoryBySession.clear()
+    prefetchedEarlierPage.clear()
+    lastDetailFingerprint = ""
+    _liveStreamState.value = LiveStreamSnapshot()
     backgroundGraceJob?.cancel()
     backgroundGraceJob = viewModelScope.launch {
       delay(30_000L)
@@ -681,6 +684,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
           if (lease != null && lease.isActive()) {
             val updatedLease = withContext(Dispatchers.IO) { client.resumeVerificationWindow(lease) }
             _uiState.update { it.copy(contentWindowOpen = true, contentWindowExpiresAtMs = updatedLease.expiresAtMs) }
+            armWindowLifecycle(updatedLease)
             refreshSnapshotAndSelectedSession(client)
             startEventStream(client, _uiState.value.selectedSessionId)
           } else {
@@ -823,6 +827,15 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
       )
     }
     persistPreferences()
+    if (biometric) {
+      windowRenewalJob?.cancel()
+      windowRenewalJob = null
+    } else if (!_uiState.value.privacyCurtainVisible) {
+      val lease = workspaceClient?.currentLease?.takeIf { it.isActive() }
+      if (lease != null && windowRenewalJob?.isActive != true) {
+        armWindowRenewal(lease)
+      }
+    }
   }
 
   private fun persistPreferences() {
@@ -977,6 +990,15 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
       )
     }
     persistPreferences()
+    if (biometric) {
+      windowRenewalJob?.cancel()
+      windowRenewalJob = null
+    } else if (!_uiState.value.privacyCurtainVisible) {
+      val lease = workspaceClient?.currentLease?.takeIf { it.isActive() }
+      if (lease != null && windowRenewalJob?.isActive != true) {
+        armWindowRenewal(lease)
+      }
+    }
   }
 
   fun connectToActiveComputer(activity: FragmentActivity?, manualRetry: Boolean = false) {
@@ -1035,6 +1057,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
           try {
             val resumed = withContext(Dispatchers.IO) { client.resumeVerificationWindow(retainedLease) }
             _uiState.update { it.copy(contentWindowOpen = true, contentWindowExpiresAtMs = resumed.expiresAtMs) }
+            armWindowLifecycle(resumed)
             restorePendingOutbox(device.hostId, resumed)
             refreshSnapshotAndSelectedSession(client)
             startEventStream(client, _uiState.value.selectedSessionId)
@@ -1112,6 +1135,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
             runCatching {
               val resumed = withContext(Dispatchers.IO) { client.resumeVerificationWindow(retainedLease) }
               _uiState.update { it.copy(contentWindowOpen = true, contentWindowExpiresAtMs = resumed.expiresAtMs) }
+              armWindowLifecycle(resumed)
             }
           }
           refreshSnapshotAndSelectedSession(client)
@@ -1167,7 +1191,15 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
         if (upgraded) {
           publicationGate?.replaceConnection()
           withContext(Dispatchers.Main) {
-            _uiState.update { it.copy(connectionState = "direct", reconnectingBannerVisible = false) }
+            val lease = client.currentLease?.takeIf { it.isActive() }
+            _uiState.update {
+              it.copy(
+                connectionState = "direct",
+                reconnectingBannerVisible = false,
+                contentWindowExpiresAtMs = lease?.expiresAtMs ?: it.contentWindowExpiresAtMs,
+              )
+            }
+            if (lease != null) armWindowLifecycle(lease)
           }
         }
       } catch (_: Throwable) {
@@ -1215,56 +1247,122 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
   }
 
   /**
-   * Ends the content window at its deadline. With the biometric lock off, the window is first renewed in place about
-   * ninety seconds before the end, so the connection, the event stream and queued prompts carry on; a renewal signs
-   * with the verification key, so with the lock on nothing is renewed and the window ends as before.
+   * Arms two independent coroutines for an open content window:
+   * - `windowExpiryJob` enforces the hard deadline without ever waiting on network I/O.
+   * - `windowRenewalJob` silently renews the window ~90 seconds before expiry while in the foreground with biometric
+   *   lock off, and cancels immediately on backgrounding, privacy curtain, biometric lock, or disconnect.
    */
+  private fun armWindowLifecycle(opened: codes.latch.core.VerificationLease) {
+    armWindowExpiry(opened)
+    armWindowRenewal(opened)
+  }
+
   private fun armWindowExpiry(opened: codes.latch.core.VerificationLease) {
-    queueExpiryJob?.cancel()
-    queueExpiryJob = viewModelScope.launch {
+    windowExpiryJob?.cancel()
+    windowExpiryJob = viewModelScope.launch {
+      while (isActive) {
+        val live = workspaceClient?.currentLease
+        if (live != null && live.windowToken != opened.windowToken) return@launch
+        val current = live ?: opened
+        val remaining = current.expiresAtMs - System.currentTimeMillis()
+        if (remaining <= 0L) break
+        delay(remaining)
+      }
+      if (!isActive) return@launch
+      val latest = workspaceClient?.currentLease
+      if (latest != null && latest.windowToken != opened.windowToken) return@launch
+      windowRenewalJob?.cancel()
+      windowRenewalJob = null
+      memoryDetails.clear()
+      _uiState.update { it.copy(contentWindowOpen = false, contentWindowExpiresAtMs = 0L, queuedPrompts = emptyList()) }
+    }
+  }
+
+  private fun canSignAutomaticRenewal(client: LatchWorkspaceClient, token: String): Boolean {
+    val state = _uiState.value
+    if (state.privacyCurtainVisible || state.biometricLockEnabled || !state.contentWindowOpen) return false
+    if (workspaceClient !== client || client.transport.isClosed) return false
+    val held = client.currentLease ?: return false
+    return held.windowToken == token && held.isActive()
+  }
+
+  private fun armWindowRenewal(opened: codes.latch.core.VerificationLease) {
+    windowRenewalJob?.cancel()
+    if (_uiState.value.biometricLockEnabled || _uiState.value.privacyCurtainVisible) {
+      windowRenewalJob = null
+      return
+    }
+    windowRenewalJob = viewModelScope.launch {
       var lease = opened
       var attempts = 0
-      while (isActive) {
+      while (isActive && attempts < WINDOW_RENEWAL_ATTEMPTS) {
+        val live = workspaceClient?.currentLease
+        if (live != null && live.windowToken == lease.windowToken && live.expiresAtMs > lease.expiresAtMs) {
+          lease = live
+          attempts = 0
+          armWindowExpiry(lease)
+          _uiState.update { if (it.contentWindowOpen) it.copy(contentWindowExpiresAtMs = lease.expiresAtMs) else it }
+        }
         val remaining = lease.expiresAtMs - System.currentTimeMillis()
         if (remaining <= 0L) break
-        val renewable = attempts < WINDOW_RENEWAL_ATTEMPTS && !_uiState.value.biometricLockEnabled
-        if (!renewable) {
-          delay(remaining)
-          continue
-        }
+        if (_uiState.value.biometricLockEnabled || _uiState.value.privacyCurtainVisible) return@launch
         if (remaining > WINDOW_RENEWAL_LEAD_MS) {
-          delay(remaining - WINDOW_RENEWAL_LEAD_MS)
+          delay(minOf(remaining - WINDOW_RENEWAL_LEAD_MS, 30_000L))
           continue
         }
         val client = workspaceClient
         val held = client?.currentLease
-        // Behind the privacy curtain, between paths or under a newer window nothing signs; look again while this one lasts.
-        if (client == null || held == null || held.windowToken != lease.windowToken || _uiState.value.privacyCurtainVisible) {
+        if (client == null || held == null || held.windowToken != lease.windowToken || !canSignAutomaticRenewal(client, lease.windowToken)) {
           delay(minOf(remaining, 5_000L))
           continue
         }
         attempts++
         val renewed = try {
-          withContext(Dispatchers.IO) { client.renewVerificationWindow(held) }
+          withContext(Dispatchers.IO) {
+            client.renewVerificationWindow(held) {
+              canSignAutomaticRenewal(client, held.windowToken)
+            }
+          }
         } catch (e: CancellationException) {
           throw e
         } catch (e: NativeException) {
-          // The Host no longer holds this window: stop asking and let it end at its deadline.
-          if (e.code == NativeFailureCode.EXPIRED || e.code == NativeFailureCode.REVOKED) attempts = WINDOW_RENEWAL_ATTEMPTS
+          // The Host rejected this window or silent signing is disallowed: stop asking.
+          if (
+            e.code == NativeFailureCode.EXPIRED ||
+            e.code == NativeFailureCode.REVOKED ||
+            e.code == NativeFailureCode.DECLINED
+          ) {
+            if ((e.code == NativeFailureCode.EXPIRED || e.code == NativeFailureCode.REVOKED) && workspaceClient?.currentLease == null) {
+              windowExpiryJob?.cancel()
+              windowExpiryJob = null
+              memoryDetails.clear()
+              _uiState.update { it.copy(contentWindowOpen = false, contentWindowExpiresAtMs = 0L, queuedPrompts = emptyList()) }
+            }
+            return@launch
+          }
           null
         } catch (_: Exception) {
           null
         }
         if (renewed == null) {
+          if (!isActive || _uiState.value.biometricLockEnabled || _uiState.value.privacyCurtainVisible) return@launch
+          val latest = workspaceClient?.currentLease
+          if (latest != null && latest.windowToken == lease.windowToken && latest.expiresAtMs > lease.expiresAtMs) {
+            lease = latest
+            attempts = 0
+            armWindowExpiry(lease)
+            _uiState.update { if (it.contentWindowOpen) it.copy(contentWindowExpiresAtMs = lease.expiresAtMs) else it }
+            continue
+          }
+          if (lease.expiresAtMs - System.currentTimeMillis() > 5 * 60_000L) attempts = (attempts - 1).coerceAtLeast(0)
           delay(minOf((lease.expiresAtMs - System.currentTimeMillis()).coerceAtLeast(0L), 10_000L))
           continue
         }
         lease = renewed
         attempts = 0
+        armWindowExpiry(renewed)
         _uiState.update { if (it.contentWindowOpen) it.copy(contentWindowExpiresAtMs = renewed.expiresAtMs) else it }
       }
-      memoryDetails.clear()
-      _uiState.update { it.copy(contentWindowOpen = false, queuedPrompts = emptyList()) }
     }
   }
 
@@ -1274,7 +1372,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
       it.copy(contentWindowOpen = true, contentWindowExpiresAtMs = lease.expiresAtMs, queuedPrompts = emptyList())
     }
     restorePendingOutbox(client.profile.hostId, lease)
-    armWindowExpiry(lease)
+    armWindowLifecycle(lease)
     try {
       val refreshedBook = withContext(Dispatchers.IO) { client.refreshAddressBook() }
       if (refreshedBook.generation > 0) {
@@ -1427,8 +1525,11 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
     } catch (_: Exception) {
     }
     workspaceClient = null
+    windowRenewalJob?.cancel()
+    windowRenewalJob = null
     if (clearWindow) {
-      queueExpiryJob?.cancel()
+      windowExpiryJob?.cancel()
+      windowExpiryJob = null
       memoryDetails.clear()
       _uiState.value.activeHostId?.let { vaultStore.purgeBodyCaches(it) }
       _uiState.update {

@@ -278,14 +278,15 @@ public actor NativeWorkspace {
     public init(device: PreparedNativeDevice, keys: any NativeIdentityProvider, vault: EncryptedVault,
         onRevoked: (@Sendable (VerifiedNativeRevocation) -> Void)? = nil,
         onTransportInstalled: (@MainActor @Sendable (NativeInstalledTransport) -> Void)? = nil,
-        prefetchChallenge: @escaping @Sendable () -> Bool = { false }) throws {
+        prefetchChallenge: @escaping @Sendable () -> Bool = { false },
+        now: @escaping @Sendable () -> Date = Date.init) throws {
         guard LinkBytes.base32(LinkBytes.hash(device.rootSpki)) == device.hostId,
               LinkBytes.matches(device.deviceId, "dev_[A-Za-z0-9_-]{22}"), device.knockKey.count == 32 else { throw NativeFailure.identityMismatch }
         self.device = device; self.keys = keys; self.vault = vault
         directoryResolver = NativeDirectoryResolver(vault: vault)
         bookDevice = device
         self.onRevoked = onRevoked; self.onTransportInstalled = onTransportInstalled; self.prefetchChallenge = prefetchChallenge
-        verification = NativeVerification(hostId: device.hostId, deviceId: device.deviceId)
+        verification = NativeVerification(hostId: device.hostId, deviceId: device.deviceId, now: now)
     }
     public func install(_ candidate: @escaping @Sendable () async throws -> NativeHTTPConnection) async throws -> NativeJSON {
         let id = await beginPathRound()
@@ -394,14 +395,18 @@ public actor NativeWorkspace {
     }
     public func lease() async -> BodyLease? { await verification.currentLease() }
     /**
-     * Renews the held window in place on the installed path during its last five minutes, signing without asking the
-     * person. Every copy of the lease reads the later deadline once this returns `.renewed`.
+     * Renews the held window in place on the installed path during its last five minutes, signing silently without asking
+     * the person. `canSign` is rechecked right before touching the verification key and before sending the signature. Every
+     * copy of the lease reads the later deadline once this returns `.renewed`.
      */
-    public func renewWindow() async -> NativeWindowRenewal {
+    public func renewWindow(canSign: @escaping @Sendable () async -> Bool = { true }) async -> NativeWindowRenewal {
         guard let connection else { return .expired }
         let current = epoch
-        let result = await verification.renew(on: connection) { [keys] text in try await keys.signVerification(text) }
-        guard epoch == current else { return result == .renewed ? .unknown : result }
+        let result = await verification.renew(on: connection, canSign: canSign) { [keys] text in try await keys.signVerificationSilent(text) }
+        guard epoch == current else {
+            if result == .renewed, await verification.currentLease() != nil { return .renewed }
+            return result == .renewed ? .unknown : result
+        }
         return result
     }
     /** The kind of the installed path, as the dial round that installed it named it. */
