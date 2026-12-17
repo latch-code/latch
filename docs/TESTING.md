@@ -383,7 +383,7 @@ pnpm exec vitest run --config e2e/vitest.config.ts e2e/harness-acceptance.e2e.ts
 
 Agent 自行组队用 `e2e/team-auto.e2e.ts` 在临时 Host、本地模型与假 ACP 进程上运行，覆盖 Code、个人固定聊天、外部 ACP 引擎入口与常规编辑勾选项边界、借用助手指令、重复使用同一聊天以及人工审核名单；ACP 带队自行组队与首轮自动核验、个人 Agent 按团队编制派队及已派出代码会话续发闭环由 `apps/host/test/agent-dispatch-loop.test.ts` 覆盖。权限收窄、团队停止与结果回传由 `apps/host/test/teams.test.ts` 覆盖。
 
-派发确认用 `apps/host/test/agent-dispatch-loop.test.ts` 核对确认前未启动、只改一名成员的 Harness 和团队交回。`agent-dispatch-review.test.ts` 检查批量选择、跨设备竞争、幂等重试和宽松权限下的追问。`simulator-live.test.ts` 用假模拟器检查即时与排队成员均不继承设备输入授权。`dispatch-profiles.test.ts` 检查配置解析和权限边界，`custom-agents.test.ts` 与 `agent-routes.test.ts` 检查偏好持久化、设备权限及保留的通用 Agent。网页的 `agent-dispatch-preferences.test.ts`、`my-agents.test.ts` 与 `components-composer.test.ts` 覆盖设置失效、并发编辑和确认卡。
+派发确认用 `apps/host/test/agent-dispatch-loop.test.ts` 核对确认前未启动、只改一名成员的 Harness 和团队交回。`agent-dispatch-review.test.ts` 检查批量选择、跨设备竞争、幂等重试、宽松权限下的追问，以及没先问就开始的派发在交接、快照和审计里带 `unasked` 而确认过的不带；`handoffs.test.ts` 检查该标记只随 Agent 派发保存、只发给看得到来源的设备。`simulator-live.test.ts` 用假模拟器检查即时与排队成员均不继承设备输入授权。`dispatch-profiles.test.ts` 检查配置解析和权限边界，`custom-agents.test.ts` 与 `agent-routes.test.ts` 检查偏好持久化、设备权限及保留的通用 Agent。网页的 `agent-dispatch-preferences.test.ts`、`my-agents.test.ts` 与 `components-composer.test.ts` 覆盖设置失效、并发编辑和确认卡，`dispatch-levels.test.ts` 逐档核对放手程度的表格、页头标记和「没先问你」的状态。
 
 `e2e/personal-agent-upgrade.e2e.ts` 用临时 Host 和本地假模型，在分别登记的浏览器中打开同一张派发卡。发送前还会验证草稿卡的修改、取消、删除与撤销、前后文和跨页面恢复。首聊核对 Host 收到的完整原文和已发送的卡片。桌面、平板、手机宽度均检查深浅色和误触防护。手机宽度另模拟配置过期与提交结果未知，核对取消、原请求重试和记住配置。这些是浏览器用例，未覆盖真机、原生 iOS 应用或真实模型表现。
 
