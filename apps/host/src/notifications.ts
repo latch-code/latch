@@ -163,7 +163,7 @@ export class HostNotificationHub {
     )
     const candidates: string[] = []
     for (const task of tasks) {
-      if (task.archived || isLive(task)) continue
+      if (task.archived || task.reviewOf !== undefined || isLive(task)) continue
       const settle = boardSettleOf(task)
       if (!settle) continue
       const previous = this.tasks.get(task.id)
@@ -295,7 +295,7 @@ export class HostNotificationHub {
     for (const approval of input.approvals) {
       if (input.settledApproval(approval.id)) continue
       const task = tasksById.get(approval.sessionId)
-      if (!task || task.archived || !isLive(task) || task.live?.activity === 'cancelling') continue
+      if (!task || task.archived || task.reviewOf !== undefined || !isLive(task) || task.live?.activity === 'cancelling') continue
       const eventId = `apr:${approval.id}`
       const kind: NotificationKind = approval.plan || approval.tool?.plan ? 'plan-approval' : 'approval'
       if (silenced(task, task.automationId, 'decision')) continue
@@ -317,7 +317,7 @@ export class HostNotificationHub {
 
     // 2. Pending Agent questions.
     for (const task of input.tasks) {
-      if (task.archived || !isLive(task) || task.live?.activity === 'cancelling') continue
+      if (task.archived || task.reviewOf !== undefined || !isLive(task) || task.live?.activity === 'cancelling') continue
       const pendingQuestions = input.questions(task.id).filter(question => question.state === 'pending')
       for (const question of pendingQuestions) {
         const eventId = `qst:${question.id}`
@@ -341,7 +341,7 @@ export class HostNotificationHub {
 
     // 3. Stuck on unrecognized request.
     for (const task of input.tasks) {
-      if (task.archived) continue
+      if (task.archived || task.reviewOf !== undefined) continue
       const questionsCount = input.questions(task.id).filter(q => q.state === 'pending').length
       const hasApproval = input.approvals.some(a => a.sessionId === task.id && !input.settledApproval(a.id))
       if (waitKindOf(task, { questions: questionsCount, approval: hasApproval }) === 'unrecognized') {
@@ -517,6 +517,11 @@ export class HostNotificationHub {
 
     // 8. Session run settlements: Session Ready (`completed` / `team-ready` / `schedule-result`) and Problems (`unknown-outcome` / `failed`).
     for (const task of input.tasks) {
+      if (task.reviewOf !== undefined) {
+        this.startedInInstance.delete(task.id)
+        this.tasks.delete(task.id)
+        continue
+      }
       const previous = this.tasks.get(task.id)
       const hadPendingStart = this.startedInInstance.delete(task.id)
       const settle = boardSettleOf(task)
@@ -788,6 +793,7 @@ export class HostNotificationHub {
     this.seeded = true
     this.seededAtMs = seededAtMs
     for (const task of input.tasks) {
+      if (task.reviewOf !== undefined) continue
       if (this.startedInInstance.has(task.id)) {
         this.tasks.set(task.id, {
           status: 'running',
@@ -812,10 +818,12 @@ export class HostNotificationHub {
       }
     }
     for (const approval of input.approvals) {
+      if (tasksById.get(approval.sessionId)?.reviewOf !== undefined) continue
       if (this.startedInInstance.has(approval.sessionId)) continue
       if (!input.settledApproval(approval.id)) this.baselineApprovals.add(`apr:${approval.id}`)
     }
     for (const task of input.tasks) {
+      if (task.reviewOf !== undefined) continue
       if (this.startedInInstance.has(task.id)) continue
       for (const question of input.questions(task.id)) {
         if (question.state === 'pending') this.baselineQuestions.add(`qst:${question.id}`)

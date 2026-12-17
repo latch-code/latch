@@ -151,6 +151,7 @@ import { checkSelection, DispatchConfirmations, initialSelection, staleDispatch 
 import { createPlanPlugin } from './plugins/tools/plan/index.ts'
 import { createQuestionsPlugin } from './plugins/tools/questions/index.ts'
 import { forkSeed, relaySeed } from './forks.ts'
+import { isMutatingReviewApproval } from './routes/session-reviews.ts'
 import { createFileTrackingService } from './files/output-tracker.ts'
 import { checkedFileMentions, fileMentionsSchema } from './file-mentions.ts'
 import { AttachmentStore, ATTACHMENT_FILE_LIMIT, ATTACHMENT_IMAGE_LIMIT } from './attachments.ts'
@@ -6723,6 +6724,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     /** An assistant's or a group's session only opens to be read: nothing runs its private context any more. */
     function assertWritable(id: string): void {
       if (hub!.personalOf(id)) throw new AppError(409, 'session-read-only', '这个会话来自已移除的 Agent，只能查看。')
+      if (hub!.reviewOf(id)) throw new AppError(409, 'session-read-only', '审查子会话只能查看，不能继续发送消息或修改配置。')
       hub!.assertNotRebuilt(id)
     }
     /**
@@ -15045,6 +15047,14 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       if (input.decision === 'reject') limits.classC.take(caller.device.id)
       checkDecisionAccess()
       if (input.decision === 'allow') {
+        if (hub!.reviewOf(approval.sessionId)) {
+          if (isMutatingReviewApproval(approval)) {
+            throw new AppError(409, 'review-read-only', '只读审查会话不允许修改、创建或删除文件。')
+          }
+          if (optionKind === 'allow_always') {
+            throw new AppError(403, 'approval-always-unavailable', '审查子会话不提供“始终允许”。')
+          }
+        }
         // Allowing a call acts in the session's folders, so they must still be folders of its project, as for new input.
         await assertSessionWorkspace(approval.sessionId)
       }
@@ -17330,23 +17340,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             ? fork.source.cwd
             : undefined
         if (forkFolder && !(await ownFolders.verify(forkFolder))) throw workspaceChanged()
-        const forkSourceWorktree =
-          chosen && !input.worktree && !customAgentId && !reviewStart && fork && fork.source.workspaceId === workspaceId && mode === 'agent'
-            ? hub!.worktreeOf(fork.source.id)
-            : undefined
-        const sharedWorktree =
-          reviewStart?.sharedWorktree
-          ?? (forkSourceWorktree
-          && !forkSourceWorktree.removed
-          && worktrees.busy(forkSourceWorktree.path) !== 'removing'
-          && (await worktrees.sessionOf(forkSourceWorktree.path)) === (forkSourceWorktree.sharedFrom ?? fork!.source.id)
-            ? {
-                path: forkSourceWorktree.path,
-                branch: forkSourceWorktree.branch,
-                ...(forkSourceWorktree.unfiltered ? { unfiltered: forkSourceWorktree.unfiltered } : {}),
-                sharedFrom: forkSourceWorktree.sharedFrom ?? fork!.source.id,
-              }
-            : undefined)
+        const sharedWorktree = reviewStart?.sharedWorktree
         const sharedSessionFolder =
           reviewStart?.sharedSessionFolder
           ?? (forkFolder ? { cwd: forkFolder, name: hub!.sessionFolderOf(fork!.source.id) ?? basename(forkFolder) } : undefined)

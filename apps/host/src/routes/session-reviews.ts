@@ -74,7 +74,8 @@ export interface SessionReviewRouteDeps {
 const PATH = /^\/link\/api\/tasks\/([^/]+)\/reviews(?:\/(rev_[A-Za-z0-9_-]{22})\/(stop|apply))?$/u
 const BODY_LIMIT = 64 * KIB
 const ACTIVE_STATUSES = new Set(['running', 'waiting-approval'])
-const MUTATING_TOOL_NAMES = /^(?:write_file|edit_file|delete_file|remove_file|create_file|apply_patch|str_replace_editor|multi_edit)$/iu
+const MUTATING_TOOL_NAMES =
+  /^(?:write_file|edit_file|delete_file|remove_file|create_file|move_file|rename_file|apply_patch|str_replace_editor|multi_edit|notebook_edit)$/iu
 
 const requestIdSchema = z.string().regex(/^[A-Za-z0-9_-]{8,128}$/u)
 
@@ -120,7 +121,7 @@ const applyReviewSchema = z.strictObject({
 const refusedBeforeAccepting = (cause: unknown) =>
   cause instanceof AppError && cause.status >= 400 && cause.status < 500 && cause.status !== 408
 
-function isMutatingApproval(approval: Approval): boolean {
+export function isMutatingReviewApproval(approval: Approval): boolean {
   const kind = approval.tool?.kind
   if (kind === 'edit' || kind === 'delete' || kind === 'move') return true
   if (approval.tool?.diffs?.length) return true
@@ -136,6 +137,7 @@ export function createSessionReviewRoutes(
   const requireScope: RouteContext['requireScope'] = context.requireScope
   const settlingChildren = new Set<string>()
   const declinedApprovals = new Set<string>()
+  const inFlightStarts = new Map<string, { cancelled: boolean }>()
 
   async function assertReadable(caller: DeviceCaller, sessionId: string): Promise<void> {
     recheck(caller, 'view')
@@ -143,42 +145,94 @@ export function createSessionReviewRoutes(
     recheck(caller, 'view')
   }
 
+  /**
+   * Auto-reject any file-mutating approval on a review child session regardless of whether the review is starting,
+   * running, or already cancelled/settled, so a late or stopped child run can never mutate files.
+   */
+  async function declineMutatingApprovals(reviewSessionId: string, loadedApprovals?: readonly Approval[]): Promise<boolean> {
+    const approvals = loadedApprovals ?? hub.approvals().filter(item => item.sessionId === reviewSessionId)
+    let declinedAny = false
+    for (const approval of approvals) {
+      if (approval.sessionId !== reviewSessionId || !isMutatingReviewApproval(approval) || declinedApprovals.has(approval.id)) continue
+      declinedApprovals.add(approval.id)
+      while (declinedApprovals.size > 512) declinedApprovals.delete(declinedApprovals.values().next().value!)
+      declinedAny = true
+      await hub
+        .decide(approval.id, 'reject', {
+          via: 'this-mac',
+          note: '当前为只读审查会话，请勿修改、创建或删除项目文件，直接在审查意见中给出修改建议。',
+        })
+        .catch(() => false)
+    }
+    return declinedAny
+  }
+
   async function settleChildReview(reviewSessionId: string): Promise<boolean> {
     const store = deps.store()
-    const membership = store.memberOf(reviewSessionId)
+    const membership = store.memberOf(reviewSessionId) ?? hub.reviewOf(reviewSessionId)
     if (!membership || settlingChildren.has(reviewSessionId)) return false
+
+    if (inFlightStarts.get(membership.reviewId)?.cancelled) {
+      await declineMutatingApprovals(reviewSessionId)
+      await hub.cancel(reviewSessionId).catch(() => {})
+      return false
+    }
+
     const record = store.getStored(membership.sourceSessionId, membership.reviewId)
-    if (!record || (record.status !== 'starting' && record.status !== 'running')) return false
+    if (!record || (record.status !== 'starting' && record.status !== 'running')) {
+      await declineMutatingApprovals(reviewSessionId)
+      return false
+    }
 
     settlingChildren.add(reviewSessionId)
     try {
       const detail = await hub.detail(reviewSessionId).catch(() => undefined)
       if (!detail) return false
 
-      for (const approval of detail.approvals) {
-        if (approval.sessionId !== reviewSessionId || !isMutatingApproval(approval) || declinedApprovals.has(approval.id)) continue
-        declinedApprovals.add(approval.id)
-        while (declinedApprovals.size > 512) declinedApprovals.delete(declinedApprovals.values().next().value!)
-        await hub
-          .decide(approval.id, 'reject', {
-            via: 'this-mac',
-            note: '当前为只读审查会话，请勿修改、创建或删除项目文件，直接在审查意见中给出修改建议。',
-          })
-          .catch(() => false)
+      if (await declineMutatingApprovals(reviewSessionId, detail.approvals)) {
         return false
       }
 
       if (ACTIVE_STATUSES.has(detail.summary.status)) return false
       if (!detail.messages.some(msg => msg.role === 'user') && detail.summary.status === 'idle') return false
 
-      const assistantReplies = detail.messages.filter(msg => msg.role === 'assistant' && msg.text.trim())
-      const replyText = assistantReplies.map(msg => msg.text.trim()).join('\n\n')
-
-      if (detail.summary.status === 'cancelled') {
+      const { status, runOutcome, runEnd } = detail.summary
+      if (status === 'cancelled' || (status === 'idle' && runOutcome === 'cancelled')) {
         await store.completeReview(record.sourceSessionId, record.id, { status: 'cancelled' })
         deps.notifyChanged(record.sourceSessionId)
         return true
       }
+
+      const hasUnknownResults = (runEnd?.unknownResultCount ?? runEnd?.unknownResults?.length ?? 0) > 0
+      const hasFailedTurnMessage = detail.messages.some(
+        msg =>
+          (msg.role === 'assistant' && (msg.state === 'failed' || msg.state === 'cancelled'))
+          || (msg.role === 'system' && msg.state === 'failed'),
+      )
+      const isRunFailed =
+        status === 'failed'
+        || status === 'interrupted'
+        || (status === 'idle' && (runOutcome === 'failed' || runOutcome === 'interrupted'))
+        || hasUnknownResults
+        || hasFailedTurnMessage
+
+      if (isRunFailed) {
+        const failureMsg =
+          detail.messages.findLast(msg => msg.state === 'failed' || msg.role === 'system')?.text.trim()
+          || (runEnd?.reason === 'login-required'
+            ? '审查方需要重新登录后才能运行。'
+            : runEnd?.reason === 'process-exited'
+              ? '审查方进程意外退出，审查未完成。'
+              : status === 'interrupted' || runOutcome === 'interrupted' || hasUnknownResults
+                ? '审查运行中途中断，未能完成完整核查。'
+                : '审查执行过程中出错，审查未完成。')
+        await store.completeReview(record.sourceSessionId, record.id, { status: 'failed', error: failureMsg })
+        deps.notifyChanged(record.sourceSessionId)
+        return true
+      }
+
+      const assistantReplies = detail.messages.filter(msg => msg.role === 'assistant' && msg.text.trim())
+      const replyText = assistantReplies.map(msg => msg.text.trim()).join('\n\n')
 
       if (!replyText) {
         const systemNote = detail.messages.findLast(msg => msg.role === 'system' || msg.state === 'failed')?.text.trim()
@@ -250,18 +304,21 @@ export function createSessionReviewRoutes(
   // Observe every child review session event so write approvals are declined immediately and completion settles right away.
   hub.subscribe(sessionId => {
     if (!sessionId || context.closing()) return
-    if (!deps.store().memberOf(sessionId)) return
+    if (!deps.store().memberOf(sessionId) && !hub.reviewOf(sessionId)) return
     void settleChildReview(sessionId).catch(() => {})
   })
 
   lifecycle.on('runSettled', ({ sessionId }) => {
-    if (context.closing() || !deps.store().memberOf(sessionId)) return
+    if (context.closing() || (!deps.store().memberOf(sessionId) && !hub.reviewOf(sessionId))) return
     void settleChildReview(sessionId).catch(() => {})
   })
 
   lifecycle.on('sessionArchived', ({ sessionId }) => {
     const active = deps.store().activeOf(sessionId)
     if (!active) return
+    const inFlight = inFlightStarts.get(active.id)
+    if (inFlight) inFlight.cancelled = true
+    if (active.reviewSessionId) void hub.cancel(active.reviewSessionId).catch(() => {})
     void deps
       .store()
       .completeReview(sessionId, active.id, { status: 'cancelled' })
@@ -387,6 +444,8 @@ export function createSessionReviewRoutes(
         }
 
         deps.notifyChanged(sessionId, detail.summary)
+        const inFlight = { cancelled: false }
+        inFlightStarts.set(createdRecord.id, inFlight)
         let child: { sessionId: string }
         try {
           child = await deps.startChild(req, res, caller, {
@@ -401,6 +460,13 @@ export function createSessionReviewRoutes(
             requestId: input.requestId,
           })
         } catch (error) {
+          inFlightStarts.delete(createdRecord.id)
+          if (inFlight.cancelled || store.getStored(sessionId, createdRecord.id)?.status === 'cancelled') {
+            deps.notifyChanged(sessionId, detail.summary)
+            const stoppedRecord = store.getStored(sessionId, createdRecord.id) ?? createdRecord
+            json(res, { review: projectSessionReview(stoppedRecord, devices.get(caller.device.id)?.dataScope) }, 201)
+            return true
+          }
           if (refusedBeforeAccepting(error)) {
             await store.rollbackStarting(sessionId, createdRecord.id, caller.device.id, input.requestId)
             deps.auditFailed(seq, caller)
@@ -412,10 +478,25 @@ export function createSessionReviewRoutes(
           throw error
         }
 
-        await store.attachChildSession(sessionId, createdRecord.id, child.sessionId)
+        let attached
+        try {
+          attached = await store.attachChildSession(sessionId, createdRecord.id, child.sessionId)
+        } finally {
+          inFlightStarts.delete(createdRecord.id)
+        }
         deps.notifyChanged(child.sessionId)
+        if (inFlight.cancelled || attached?.status === 'cancelled') {
+          await declineMutatingApprovals(child.sessionId)
+          await deps.cancelChild(caller, child.sessionId, res).catch(async () => {
+            await hub.cancel(child.sessionId).catch(() => {})
+          })
+          const finalCancelled = store.getStored(sessionId, createdRecord.id) ?? attached ?? createdRecord
+          deps.notifyChanged(sessionId, detail.summary)
+          json(res, { review: projectSessionReview(finalCancelled, devices.get(caller.device.id)?.dataScope) }, 201)
+          return true
+        }
         await settleChildReview(child.sessionId)
-        const finalRecord = store.getStored(sessionId, createdRecord.id) ?? createdRecord
+        const finalRecord = store.getStored(sessionId, createdRecord.id) ?? attached ?? createdRecord
         deps.notifyChanged(sessionId, detail.summary)
         json(res, { review: projectSessionReview(finalRecord, devices.get(caller.device.id)?.dataScope) }, 201)
         return true
@@ -432,6 +513,8 @@ export function createSessionReviewRoutes(
           json(res, { review: projectSessionReview(stored, devices.get(caller.device.id)?.dataScope) })
           return true
         }
+        const inFlight = inFlightStarts.get(targetReviewId)
+        if (inFlight) inFlight.cancelled = true
         await audited(
           {
             action: 'session.review.stopped',
@@ -441,10 +524,14 @@ export function createSessionReviewRoutes(
           },
           res,
         )
-        if (stored.reviewSessionId) {
-          await deps.cancelChild(caller, stored.reviewSessionId, res).catch(() => {})
-        }
         const stopped = (await store.completeReview(sessionId, targetReviewId, { status: 'cancelled' })) ?? stored
+        const childId = stopped.reviewSessionId ?? store.getStored(sessionId, targetReviewId)?.reviewSessionId
+        if (childId) {
+          await declineMutatingApprovals(childId)
+          await deps.cancelChild(caller, childId, res).catch(async () => {
+            await hub.cancel(childId).catch(() => {})
+          })
+        }
         deps.notifyChanged(sessionId)
         json(res, { review: projectSessionReview(stopped, devices.get(caller.device.id)?.dataScope) })
         return true

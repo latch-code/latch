@@ -249,11 +249,19 @@ export function ShellPalette({ shell }: { shell: ShellState }) {
       }
     }
   }, [catalog?.workspaces, catalog?.harnesses, customAgents, choose, spaces, locale, selectedId, unread, stopping, frozen, now])
-  // A session its conversation left for another Harness is found as the one it went on in.
+  // A session its conversation left for another Harness is found as the one it went on in; hidden review child sessions stay out.
   const listed = useMemo(() => {
     const left = movedFrom(snapshot.tasks)
-    return snapshot.tasks.filter(task => !left.has(task.id))
+    return snapshot.tasks.filter(task => !left.has(task.id) && !task.reviewOf)
   }, [snapshot.tasks])
+  const reviewSessionIds = useMemo(
+    () => new Set(snapshot.tasks.filter(task => task.reviewOf !== undefined).map(task => task.id)),
+    [snapshot.tasks],
+  )
+  const hasVisibleApprovals = useMemo(
+    () => snapshot.approvals.some(approval => !reviewSessionIds.has(approval.sessionId)),
+    [snapshot.approvals, reviewSessionIds],
+  )
   // The session already in front of you is not a way anywhere; one under 看板, a page or the start screen still is.
   const open = route.entry === 'sessions' && !route.start && !shell.board ? selectedId : null
   const recent = useMemo(() => recentSessions(listed, 4, open).map(sessionEntry), [listed, sessionEntry, open])
@@ -286,7 +294,7 @@ export function ShellPalette({ shell }: { shell: ShellState }) {
   }))
 
   const commands: PaletteEntry[] = [
-    ...(snapshot.approvals.length
+    ...(hasVisibleApprovals
       ? [
           {
             id: 'approval',
