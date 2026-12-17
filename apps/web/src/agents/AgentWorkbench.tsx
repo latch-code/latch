@@ -59,6 +59,7 @@ import { askDelegateFocus } from './delegateFocus.ts'
 import { AGENT_DELIVERY_COPY, agentDeliveryWords, findAgent, readsAgents, RUN_WORDS, scheduleWords, worksIn } from './model.ts'
 import { LockedAgents } from './parts.tsx'
 import { effectWords } from './proposals.ts'
+import { wakeChip } from './wakes.ts'
 import { topicState } from './roster.ts'
 import { scheduleBlock, whenWords } from './scheduleModel.ts'
 import { AGENT_SPACE_COPY } from './spaceCopy.ts'
@@ -299,6 +300,8 @@ function TopicItemRow({
 }) {
   const state = topicState(task, asking)
   const words = topicWords(task, frozen)
+  // What woke it, in words only: the row is one button, so the link out is on the topic's own header.
+  const woken = wakeChip(task.wake)
   return (
     <button type="button" className="agent-wb-row agent-wb-row-main" data-workbench-topic={task.id} onClick={() => shell.choose(task.id)}>
       <span className="agent-wb-row-icon">
@@ -309,7 +312,7 @@ function TopicItemRow({
           <VisibleText text={task.title || COPY.untitled} />
         </span>
         <span className="agent-wb-row-meta">
-          <span>{task.automationId ? COPY.threadScheduled : COPY.threadExternal}</span>
+          <span>{woken ? woken.line : task.automationId ? COPY.threadScheduled : COPY.threadExternal}</span>
           <time dateTime={task.updatedAt}>{relativeTime(task.updatedAt, new Date(shell.now))}</time>
         </span>
       </span>
