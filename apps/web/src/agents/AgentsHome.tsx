@@ -29,6 +29,7 @@ import { ConnectionBanners } from '../shell/ConnectionBanners.tsx'
 import { WorkbenchDecision } from '../shell/WorkbenchDecision.tsx'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import { DelegatedAttention, delegatedAttention } from './DelegatedAttention.tsx'
+import { UnaskedWord } from './UnaskedMark.tsx'
 import { BatchApprovalAction } from './BatchApprovalAction.tsx'
 import { AgentAvatar } from './AgentAvatar.tsx'
 import { BotWords } from './BotWords.tsx'
@@ -507,10 +508,13 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
                     now={now}
                     action={() => shell.choose(item.handoff.targetSessionId ?? item.handoff.sourceSessionId)}
                     status={
-                      <span className="agents-home-code-tag">
-                        <Icon icon={item.handoff.hasDeliveryDraft ? CommitGlyph : CodeGlyph} size={12} />
-                        {item.target?.worktree?.branch ?? HOME_COPY.runningCode}
-                      </span>
+                      <>
+                        <UnaskedWord handoff={item.handoff} target={item.target} />
+                        <span className="agents-home-code-tag">
+                          <Icon icon={item.handoff.hasDeliveryDraft ? CommitGlyph : CodeGlyph} size={12} />
+                          {item.target?.worktree?.branch ?? HOME_COPY.runningCode}
+                        </span>
+                      </>
                     }
                   />
                 </li>

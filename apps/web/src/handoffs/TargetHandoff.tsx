@@ -21,6 +21,8 @@ import { CONNECTION_COPY } from '../core/hostState.ts'
 import { defineCopy, formatList } from '../core/i18n.ts'
 import { useWholeHistory } from '../core/sessionHistory.ts'
 import { computerName } from '../core/securityCopy.ts'
+import { UnaskedWord } from '../agents/UnaskedMark.tsx'
+import { unaskedState } from '../agents/dispatchLevels.ts'
 
 const COPY = defineCopy(
   {
@@ -82,7 +84,8 @@ const COPY = defineCopy(
  * 交回结果 opens a small card. The Host returns an Agent's handoff itself when this session settles, so no status word
  * asks the person to; the button stays for returning it first. The summary starts as the last reply; evidence is ticked
  * from this session's files and messages where the agreed scope keeps it. A return without an answer keeps its request
- * for 重试同一请求.
+ * for 重试同一请求. A session an Agent started with no task card says so here, above the composer that holds its stop,
+ * also when no result is due.
  */
 export function TargetHandoffDock({ shell, handoffs }: { shell: ShellState; handoffs: SessionHandoffs }) {
   const { current, snapshot, access, connection, catalog } = shell
@@ -107,12 +110,15 @@ export function TargetHandoffDock({ shell, handoffs }: { shell: ShellState; hand
   const choices = evidenceChoices(current.messages, snapshot.device.dataScope)
   const withEvidence = incoming.returnScope === 'summary-and-evidence'
   const canRun = access.scopes.has('run')
+  const began = incoming.contentRemoved ? undefined : unaskedState(incoming, current.summary)
+  const unasked = began && <UnaskedWord handoff={incoming} target={current.summary} />
 
   if (incoming.status === 'returned')
     return (
       <p className="handoff-status-line handoff-quiet">
         <EnterGlyph size={14} nonScalingStroke strokeWidth={ICON_STROKE[14]} aria-hidden="true" />
         <StatusWord tone="done">{COPY.returned}</StatusWord>
+        {unasked}
         {source && (
           <Button size="xs" variant="ghost" onClick={() => shell.choose(source.id)}>
             <VisibleText text={COPY.openSession(source.title || COPY.untitled)} />
@@ -120,7 +126,13 @@ export function TargetHandoffDock({ shell, handoffs }: { shell: ShellState; hand
         )}
       </p>
     )
-  if (incoming.status !== 'started' || incoming.returnScope === 'none' || incoming.contentRemoved) return null
+  if (incoming.status !== 'started' || incoming.returnScope === 'none' || incoming.contentRemoved)
+    return unasked ? (
+      <p className="handoff-status-line handoff-quiet">
+        <EnterGlyph size={14} nonScalingStroke strokeWidth={ICON_STROKE[14]} aria-hidden="true" />
+        {unasked}
+      </p>
+    ) : null
 
   const begin = () => {
     setSummary(defaultSummary(current.messages))
@@ -194,6 +206,7 @@ export function TargetHandoffDock({ shell, handoffs }: { shell: ShellState; hand
               {COPY.returnHeader}
               {scopeWords(incoming.returnScope)}
             </span>
+            {unasked}
             {incoming.autoReturn ? null : ready ? (
               <StatusWord tone="waiting">{COPY.ready}</StatusWord>
             ) : (
