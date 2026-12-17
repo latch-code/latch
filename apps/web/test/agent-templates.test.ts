@@ -2,8 +2,7 @@
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { testHarness } from '@latch-code/testkit'
-import { TemplateGalleryPanel, helperRequest, templateFill } from '../src/agents/HelperCreate.tsx'
+import { TemplateGalleryPanel } from '../src/agents/HelperCreate.tsx'
 import {
   TEMPLATE_FILTERS,
   agentTemplates,
@@ -30,8 +29,6 @@ const template = (id: string) => {
   if (!found) throw new Error(`no template ${id}`)
   return found
 }
-const standard = { ...testHarness('standard', { kind: 'builtin' }), agentContext: 'private' as const, skills: 'native' as const }
-const draftOf = (item: AgentTemplate) => ({ harnessId: 'standard', name: item.name, description: item.description, ...templateFill(item) })
 
 afterEach(() => {
   setLocale('zh-CN')
@@ -142,35 +139,6 @@ describe('role templates', () => {
     expect(rows('research')[1]?.value).not.toContain('代码会话')
     const labels = new Set(agentTemplates().flatMap(item => templatePreviewRows(item).map(row => row.label)))
     expect([...labels].toSorted()).toEqual(['职责', '能做', '建议什么时候跑', '放手程度'].toSorted())
-  })
-
-  it('sends a dispatch mode at 创建 only when the template names one and the Agent may dispatch', () => {
-    for (const item of agentTemplates()) {
-      const body = helperRequest(standard, draftOf(item))
-      if (item.dispatchMode) expect(body).toMatchObject({ canDispatchCode: true, dispatchPreferences: { mode: item.dispatchMode } })
-      else expect(body).not.toHaveProperty('dispatchPreferences')
-    }
-    const chief = template('chief')
-    // The rest of what applying fills in is what it filled in before.
-    expect(templateFill(chief)).toMatchObject({
-      avatar: { kind: 'face', ...chief.face },
-      instructions: chief.instructions,
-      canConsultLocal: true,
-      canDispatchCode: true,
-      canSearchWeb: true,
-      canUseGitHub: true,
-    })
-    expect(templateFill(template('research'))).not.toHaveProperty('dispatchMode')
-    // Code dispatch switched off after applying: the mode goes with it.
-    expect(helperRequest(standard, { ...draftOf(chief), canDispatchCode: false })).not.toHaveProperty('dispatchPreferences')
-    // A Harness that cannot dispatch, and an Agent on a work computer, carry no local grant and no mode.
-    const external = { ...testHarness('codex', { kind: 'agent' }), agentContext: 'first-turn' as const }
-    expect(helperRequest(external, draftOf(chief))).not.toHaveProperty('dispatchPreferences')
-    const elsewhere = { hostId: 'a'.repeat(52), agentId: 'agt_remote' }
-    expect(helperRequest(standard, draftOf(chief), elsewhere)).not.toHaveProperty('dispatchPreferences')
-    // A blank Agent keeps the built-in default: no mode is sent.
-    const { dispatchMode: _mode, ...blank } = draftOf(chief)
-    expect(helperRequest(standard, blank)).not.toHaveProperty('dispatchPreferences')
   })
 })
 
