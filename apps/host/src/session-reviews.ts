@@ -1118,6 +1118,10 @@ export class SessionReviews {
       await rm(this.pathOf(sourceSessionId), { force: true }).catch(() => {})
     })
   }
+
+  async close(): Promise<void> {
+    await Promise.allSettled([...this.queues.values()])
+  }
 }
 
 export async function renderSessionReviewList(

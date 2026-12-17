@@ -645,7 +645,7 @@ describe('Host cross-agent session reviews integration', () => {
     })
     expect(provRes.status).toBeLessThan(300)
 
-    // Source ACP Harness + slow-setup ACP Reviewer Harness (`FAKE_ACP_SLOW_SETUP=700` delays `session/new` so we can stop during `starting`).
+    // Source ACP Harness + slow-setup ACP Reviewer Harness (`FAKE_ACP_SLOW_SETUP=4000` delays `session/new` so we can stop during `starting`).
     const slowStateFile = join(host.root, 'slow-acp-state.json')
     await writeFile(slowStateFile, JSON.stringify({ seeded: {} }))
     const slowReplyGate = join(host.root, 'slow-reply.done')
@@ -678,7 +678,7 @@ describe('Host cross-agent session reviews integration', () => {
             args: [FAKE_ACP_AGENT],
             env: {
               FAKE_ACP_STATE: slowStateFile,
-              FAKE_ACP_SLOW_SETUP: '700',
+              FAKE_ACP_SLOW_SETUP: '4000',
               FAKE_ACP_MODES: 'build',
               FAKE_ACP_REPLY_QUEUE: slowReplies,
             },
@@ -712,12 +712,15 @@ describe('Host cross-agent session reviews integration', () => {
 
     let startingReviewId = ''
     await expect
-      .poll(async () => {
-        const list = await owner.json<SessionReviewList>(`tasks/${sessionId}/reviews`)
-        const first = list.reviews[0]
-        if (first?.status === 'starting') startingReviewId = first.id
-        return first?.status
-      }, SLOW)
+      .poll(
+        async () => {
+          const list = await owner.json<SessionReviewList>(`tasks/${sessionId}/reviews`)
+          const first = list.reviews[0]
+          if (first?.status === 'starting') startingReviewId = first.id
+          return first?.status
+        },
+        { ...SLOW, interval: 15 },
+      )
       .toBe('starting')
 
     const stopDuringStartRes = await owner.request(`tasks/${sessionId}/reviews/${startingReviewId}/stop`, {

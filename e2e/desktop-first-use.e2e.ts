@@ -713,10 +713,10 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
         await expect.poll(async () => (await owner.json<TaskDetail>('tasks/' + sessionId)).summary.status).toBe('idle')
         expect((await owner.json<TaskDetail>('tasks/' + sessionId)).commands).toEqual([{ name: 'init', description: 'init' }])
         const templates = [
-          ['review', '检查改动', '阅读改动，并解释结果。'],
-          ['review-notes', '整理评审笔记', '整理这些笔记。'],
-          ['code-review', '代码核对', '核对代码。'],
-          ['prereview', '准备审阅', '准备审阅材料。'],
+          ['audit', '检查改动', '阅读改动，并解释结果。'],
+          ['audit-notes', '整理评审笔记', '整理这些笔记。'],
+          ['code-audit', '代码核对', '核对代码。'],
+          ['preaudit', '准备审阅', '准备审阅材料。'],
         ] as const
         for (const [id, name, content] of templates)
           await owner.json('prompts/' + id, { method: 'PUT', body: { id, name, content, scope: { kind: 'all' } } })
@@ -750,7 +750,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
           await input.press('Tab')
           expect(await promptValue(input)).toBe('/init ')
           await expect.poll(() => input.evaluate(element => element === document.activeElement)).toBe(true)
-          await input.fill('/review')
+          await input.fill('/audit')
           await expect.poll(() => list.getByRole('option').count()).toBe(4)
           expect(await list.getByRole('option').locator('.ui-suggest-label').allTextContents()).toEqual(
             templates.map(([id, name]) => '/' + id + ' · ' + name),
@@ -762,7 +762,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
           await input.press('Enter')
           expect(await promptValue(input)).toBe(templates[0][2])
           await input.fill('/检查')
-          await list.getByRole('option').filter({ hasText: '/review · 检查改动' }).waitFor()
+          await list.getByRole('option').filter({ hasText: '/audit · 检查改动' }).waitFor()
           await input.press('Tab')
           expect(await promptValue(input)).toBe(templates[0][2])
           await input.fill('/')
@@ -774,7 +774,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
           // Native commands, templates and Latch actions retain their own sources; recent insertions come first.
           const actions = list.getByRole('group', { name: 'Latch', exact: true }).getByRole('option')
           expect((await actions.locator('.ui-suggest-label').allTextContents()).toSorted()).toEqual(
-            ['/clear', '/btw', '/fork', '/new', '/model', '/think', '/permissions', '/changes'].toSorted(),
+            ['/clear', '/btw', '/fork', '/new', '/model', '/think', '/permissions', '/changes', '/team', '/review'].toSorted(),
           )
           const disabled = await actions.evaluateAll(rows => rows.map(row => row.getAttribute('aria-disabled') === 'true'))
           expect(disabled).toEqual(disabled.toSorted((a, b) => Number(a) - Number(b)))
