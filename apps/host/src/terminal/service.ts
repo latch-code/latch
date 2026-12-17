@@ -132,7 +132,8 @@ export interface TerminalServiceOptions {
   /** Test seams; the Host never sets them. */
   launch?: LaunchTerminal
   shell?: ShellCommand
-  probeService?: (service: LocalService) => Promise<boolean>
+  /** True is listening, false refused, undefined could not tell. */
+  probeService?: (service: LocalService) => Promise<boolean | undefined>
   serviceCheckMs?: number
 }
 
@@ -236,7 +237,7 @@ export class TerminalService {
   /** The Host is about to stop for an update (its install window is committed): nothing new reaches a shell. */
   private held = false
   private readonly now: () => number
-  private readonly probeService: ((service: LocalService) => Promise<boolean>) | undefined
+  private readonly probeService: ((service: LocalService) => Promise<boolean | undefined>) | undefined
   private readonly serviceCheckMs: number
 
   private constructor(
@@ -771,22 +772,26 @@ export class TerminalService {
       return
     }
     terminal.serviceChecking = true
+    let doubtful = false
     try {
       const checked = terminal.detector.services()
-      const entries = await Promise.all(checked.map(async service => [service.origin, await probe(service).catch(() => false)] as const))
+      // A probe that throws says nothing about the service, so it is kept.
+      const entries = await Promise.all(
+        checked.map(async service => [service.origin, await probe(service).catch(() => undefined)] as const),
+      )
       if (terminal.status !== 'running' || terminal.ending) return
-      const alive = new Map(entries)
-      const pruned = terminal.detector.retain(service => alive.get(service.origin) !== false)
-      if (pruned) {
+      const verdict = terminal.detector.check(new Map(entries))
+      doubtful = verdict.doubtful
+      if (verdict.dropped) {
         terminal.services = terminal.detector.services()
         this.changed(terminal)
       }
     } finally {
       terminal.serviceChecking = false
       if (terminal.status === 'running' && !terminal.ending && terminal.services.length > 0) {
-        const nextDelay = terminal.serviceCheckAgain ? Math.min(SERVICE_INITIAL_CHECK_MS, this.serviceCheckMs) : this.serviceCheckMs
+        const soon = terminal.serviceCheckAgain || doubtful
         terminal.serviceCheckAgain = false
-        this.scheduleServiceCheck(terminal, nextDelay)
+        this.scheduleServiceCheck(terminal, soon ? Math.min(SERVICE_INITIAL_CHECK_MS, this.serviceCheckMs) : this.serviceCheckMs)
       } else {
         this.stopServiceChecks(terminal)
       }
