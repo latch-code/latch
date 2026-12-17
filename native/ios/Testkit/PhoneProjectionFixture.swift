@@ -311,10 +311,67 @@ func phoneProjectionFixture(_ input: [String: Any]) throws -> [String: Any] {
         var disclosure = PhoneShelfDisclosure()
         let collapsed = steps.map { step in
             let shelf = step["shelf"].string ?? "", computer = step["computer"].string ?? ""
-            if step["toggle"].bool { disclosure.toggle(shelf, computer: computer) }
+            if case let .bool(forced) = step["setCollapsed"] {
+                disclosure.setCollapsed(shelf, computer: computer, collapsed: forced)
+            } else if step["toggle"].bool {
+                disclosure.toggle(shelf, computer: computer)
+            }
             return disclosure.isCollapsed(shelf, computer: computer, filtering: step["filtering"].bool)
         }
         return ["collapsed": collapsed, "shelves": shelves.map { ["id": $0.id, "tasks": $0.tasks.compactMap { $0["id"].string }] }]
+    }
+    if case let .array(cases) = value["turnFilesCases"] {
+        return ["results": cases.map { item -> [String: Any] in
+            let detail = item["detail"]
+            let scope = PhoneFileScope(detail["summary"])
+            let turns = PhoneConversation.turns(PhoneConversation.rendered(detail))
+            let perTurn = turns.map { turn -> [String: Any] in
+                let files = PhoneConversation.turnFiles(turn, scope: scope)
+                return [
+                    "summary": files.summary.files.map { ["id": $0.id, "path": $0.path, "deleted": $0.deleted, "add": $0.add ?? -1, "del": $0.del ?? -1] as [String: Any] },
+                    "produced": files.produced.map { ["id": $0.id, "path": $0.path, "fileName": $0.fileName, "folderPath": $0.folderPath ?? "", "kind": $0.kind ?? "", "size": $0.size.map { Int($0) } ?? -1, "gitIgnored": $0.gitIgnored] as [String: Any] },
+                    "onlyProduced": files.onlyProduced,
+                    "partial": files.partial,
+                    "ignoredCount": files.ignoredProducedCount,
+                    "isEmpty": files.isEmpty,
+                ]
+            }
+            let sessionFiles = PhoneConversation.sessionFiles(turns: turns, scope: scope).map(\.path)
+            let formattedSizes = item["sizes"].array.compactMap { $0.integer }.map(PhoneConversation.formatByteSize)
+            return ["turns": perTurn, "sessionFiles": sessionFiles, "sizes": formattedSizes]
+        }]
+    }
+    if case let .array(cases) = value["foldSummaryCases"] {
+        return [
+            "collapsible": value["shelfIds"].array.compactMap { $0.string }.map(PhoneSessions.isCollapsibleShelf),
+            "summaries": cases.map { item -> Any in
+                let approvals = Set(item["approvals"].array.compactMap { $0.string })
+                let unreadIds = Set(item["unread"].array.compactMap { $0.string })
+                guard let summary = PhoneSessions.foldSummary(
+                    tasks: item["tasks"].array,
+                    frozen: item["frozen"].bool,
+                    listedApprovals: approvals,
+                    unread: { unreadIds.contains($0["id"].string ?? "") }
+                ) else { return NSNull() }
+                return ["mark": "\(summary.mark)", "words": summary.words]
+            },
+        ]
+    }
+    if case let .array(cases) = value["stableOrderCases"] {
+        return [
+            "shelves": cases.map { item -> [[String: Any]] in
+                let shelves = PhoneSessions.shelves(
+                    tasks: item["tasks"].array,
+                    workspaces: item["workspaces"].array,
+                    query: item["query"].string ?? "",
+                    approvals: Set(item["approvals"].array.compactMap { $0.string })
+                )
+                return shelves.map { ["id": $0.id, "ids": $0.tasks.compactMap { $0["id"].string }] }
+            },
+            "sameRow": value["sameRowPairs"].array.map { pair -> Bool in
+                PhoneSessions.sameVisibleRow(pair["left"], pair["right"])
+            },
+        ]
     }
     let hostNow = PhoneTime.parse(value["hostNow"]) ?? Date()
     func words(_ status: PhoneRowStatus) -> String {

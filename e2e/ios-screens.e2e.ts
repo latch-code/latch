@@ -169,6 +169,7 @@ const SCENES = [
   'inbox-notifications-urgent',
   'notification-center',
   'inbox-pinned',
+  'inbox-pinned-collapsed',
   'inbox-reconnecting',
   'inbox-offline-paths',
   'workspace',
@@ -186,6 +187,8 @@ const SCENES = [
   'conversation',
   'conversation-steps',
   'conversation-steps-open',
+  'conversation-outputs',
+  'conversation-outputs-open',
   'conversation-patch',
   'dictation-listening',
   'dictation-draft',
@@ -1578,6 +1581,66 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
                     expect(positions[title], title).toHaveLength(2)
                     expect(positions[title]![0]!).toBeGreaterThan(positions['置顶']![0]!)
                   }
+                },
+                { timeout: 20_000, interval: 500 },
+              )
+            } else if (scene === 'inbox-pinned-collapsed') {
+              await vi.waitFor(
+                async () => {
+                  await simctl('io', udid, 'screenshot', shot)
+                  const words = ['等你处理', '置顶', '换新截图', '让relay'] as const
+                  const positions = JSON.parse((await run(textReader, [shot, '--settled', '--vertical', ...words])).stdout) as Record<
+                    string,
+                    number[]
+                  >
+                  // Collapsed 置顶 keeps its heading after 等你处理 and hides its duplicate rows while project copies remain.
+                  expect(positions['等你处理'], '等你处理').toHaveLength(1)
+                  expect(positions['置顶'], '置顶').toHaveLength(1)
+                  expect(positions['等你处理']![0]!).toBeLessThan(positions['置顶']![0]!)
+                  for (const title of words.slice(2)) {
+                    expect(positions[title], title).toHaveLength(1)
+                    expect(positions[title]![0]!).toBeGreaterThan(positions['置顶']![0]!)
+                  }
+                },
+                { timeout: 20_000, interval: 500 },
+              )
+            } else if (scene === 'conversation-outputs') {
+              await vi.waitFor(
+                async () => {
+                  await simctl('io', udid, 'screenshot', shot)
+                  const ink = JSON.parse((await run(textReader, [shot, '--settled', '--vertical', '改动了', '生成了'])).stdout) as Record<
+                    string,
+                    number[]
+                  >
+                  expect(ink['改动了'], '改动了').toHaveLength(1)
+                  expect(ink['生成了'], '生成了').toHaveLength(1)
+                  // Amber/muted captions have low red-channel delta on sunken light cards, so read them after ink has settled.
+                  // Vision sometimes drops 的 in small amber captions; match the stable prefix.
+                  const words = ['临时产物', '可能还有没列出', 'attach-keyboard-dismiss', '打开'] as const
+                  const positions = JSON.parse((await run(textReader, [shot, '--vertical', ...words])).stdout) as Record<string, number[]>
+                  expect(positions['临时产物'], '临时产物').toHaveLength(1)
+                  expect(positions['可能还有没列出'], '可能还有没列出').toHaveLength(1)
+                  expect(positions['attach-keyboard-dismiss'], 'collapsed outputs hidden').toHaveLength(0)
+                  expect(positions['打开'], 'collapsed open labels hidden').toHaveLength(0)
+                },
+                { timeout: 20_000, interval: 500 },
+              )
+            } else if (scene === 'conversation-outputs-open') {
+              await vi.waitFor(
+                async () => {
+                  await simctl('io', udid, 'screenshot', shot)
+                  const ink = JSON.parse((await run(textReader, [shot, '--settled', '--vertical', '生成了'])).stdout) as Record<
+                    string,
+                    number[]
+                  >
+                  expect(ink['生成了'], '生成了').toHaveLength(1)
+                  const positions = JSON.parse(
+                    (await run(textReader, [shot, '--vertical', '显示更多文件', '收起', '打开', '.png'])).stdout,
+                  ) as Record<string, number[]>
+                  expect(positions['显示更多文件'], 'paginated more row').toHaveLength(1)
+                  expect(positions['收起'], 'bottom collapse action').toHaveLength(1)
+                  expect(positions['打开']!.length, 'open labels visible').toBeGreaterThanOrEqual(4)
+                  expect(positions['.png']!.length, 'middle-truncated extensions visible').toBeGreaterThanOrEqual(4)
                 },
                 { timeout: 20_000, interval: 500 },
               )

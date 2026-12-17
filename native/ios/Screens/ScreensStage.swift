@@ -312,6 +312,8 @@ import UIKit
         default: nil
         }
     }
+    static var producedFilesDefaultOpen: Bool { scene == "conversation-outputs-open" }
+    static var pinnedShelfCollapsed: Bool { scene == "inbox-pinned-collapsed" }
     /** The 额度与用量 scenes: the sheet opened from 设置 on this tab. */
     static var usageTab: UsageTab?
     private static var locked = false
@@ -814,6 +816,57 @@ import UIKit
                 .replacingOccurrences(of: "\"clearContext\":true", with: "\"runStartedAt\":\"{{-80}}\""))
         case "conversation-steps", "conversation-steps-open":
             model.tab = .code; model.sessionId = "ses_run"; model.detail = json(stepsText)
+        case "conversation-outputs", "conversation-outputs-open":
+            model.tab = .code; model.sessionId = "ses_review"
+            model.detail = patched(findConversation()) { detail in
+                let names = [
+                    "attach-keyboard-dismiss--dark--iphone-focused.png",
+                    "attach-keyboard-dismiss--dark--iphone.png",
+                    "attach-keyboard-dismiss--light--iphone-focused.png",
+                    "attach-keyboard-dismiss--light--iphone.png",
+                    "attach-upload-message--dark--iphone-focused.png",
+                    "attach-upload-message--dark--iphone.png",
+                    "attach-upload-message--light--iphone-focused.png",
+                    "attach-upload-message--light--iphone.png",
+                    "attach-upload-queue--dark--iphone-focused.png",
+                    "attach-upload-queue--dark--iphone.png",
+                    "attach-upload-queue--light--iphone-focused.png",
+                    "attach-upload-queue--light--iphone.png",
+                    "inbox-pinned--dark--iphone.png",
+                    "inbox-pinned--light--iphone.png",
+                    "inbox-pinned-collapsed--dark--iphone.png",
+                    "inbox-pinned-collapsed--light--iphone.png",
+                    "conversation-outputs--dark--iphone.png",
+                    "conversation-outputs--light--iphone.png",
+                ]
+                let outputs: [NativeJSON] = names.enumerated().map { index, name in
+                    .object([
+                        "root": .string("default"),
+                        "path": .string("test-results/ios-screens/" + name),
+                        "change": .string("created"),
+                        "kind": .string("image"),
+                        "size": .number(Double(36_000 + index * 2_400)),
+                        "gitIgnored": .bool(true),
+                    ])
+                }
+                detail["summary"] = patched(detail["summary"]!) {
+                    $0["title"] = .string("ADE UI 和 能力调研")
+                    $0["cwd"] = .string("/work/latch")
+                }
+                detail["messages"] = .array([
+                    .object(["id": .string("outputs-user"), "role": .string("user"), "text": .string("生成这一轮验收截图。")]),
+                    .object(["id": .string("outputs-tool"), "role": .string("tool"), "state": .string("completed"),
+                             "tool": .object(["kind": .string("edit"), "title": .string("编辑 TurnView.swift"),
+                                              "diffs": .array([.object(["path": .string("/work/latch/native/ios/App/Conversation/TurnView.swift"),
+                                                                        "oldText": .string("FileCard(file: file, open: open)\n"),
+                                                                        "newText": .string("ProducedFilesCard(files: files, open: open)\n")])])])]),
+                    .object(["id": .string("outputs-reply"), "role": .string("assistant"),
+                             "text": .string("已输出 18 张验收截图。"),
+                             "outputs": .array(outputs),
+                             "outputsTruncated": .bool(true)]),
+                ])
+                detail["messageWindow"] = .object(["start": .number(0), "total": .number(3)])
+            }
         case "conversation-patch":
             model.tab = .code; model.sessionId = "ses_run"; model.detail = json(patchText)
         case "prompt-inflight":
@@ -1327,7 +1380,7 @@ import UIKit
             model.snapshot = patched(value) { $0["customAgents"] = .array([]); $0["agentChats"] = .array([]) }
         case "conversation-find-start", "conversation-find-none":
             model.tab = .code; model.sessionId = "ses_review"; model.detail = findConversation()
-        case "inbox-pinned":
+        case "inbox-pinned", "inbox-pinned-collapsed":
             model.tab = .code
             model.snapshot = patched(value) { root in
                 root["tasks"] = .array(value["tasks"].array.map { task in

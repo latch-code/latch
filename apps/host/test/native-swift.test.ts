@@ -3746,6 +3746,361 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
       { id: 'other', tasks: ['chat-pin'] },
     ])
   })
+  it('supports collapsing the 置顶 shelf per computer, keeps waiting/running open, and computes collapsed status summaries', async () => {
+    const disclosure = await invoke({
+      operation: 'phoneProjection',
+      tasks: [],
+      workspaces: [],
+      query: '',
+      shelfDisclosure: [
+        { shelf: 'pinned', computer: 'mac-a' },
+        { shelf: 'pinned', computer: 'mac-a', toggle: true },
+        { shelf: 'pinned', computer: 'mac-a', filtering: true },
+        { shelf: 'pinned', computer: 'mac-b' },
+        { shelf: 'pinned', computer: 'mac-b', setCollapsed: true },
+        { shelf: 'pinned', computer: 'mac-a', setCollapsed: false },
+        { shelf: 'pinned', computer: 'mac-b' },
+      ],
+    })
+    expect((disclosure as { collapsed: boolean[] }).collapsed).toEqual([false, true, false, false, true, false, true])
+
+    const row = (id: string, facts = {}) => ({ id, title: id, updatedAt: '2026-11-01T10:00:00Z', ...facts })
+    const summaryResult = await invoke({
+      operation: 'phoneProjection',
+      shelfIds: ['waiting', 'pinned', 'running', 'project:latch', 'other', 'archived'],
+      foldSummaryCases: [
+        {
+          tasks: [
+            row('a', { status: 'idle', board: { group: 'done' } }),
+            row('b', { status: 'running', board: { group: 'running' } }),
+            row('c', { status: 'idle', runOutcome: 'failed', board: { group: 'attention', reason: 'failed' } }),
+            row('d', { status: 'waiting-approval', board: { group: 'attention', reason: 'approval' } }),
+          ],
+          unread: ['a'],
+        },
+        {
+          tasks: [
+            row('a', { status: 'idle', runOutcome: 'failed', board: { group: 'attention', reason: 'failed' } }),
+            row('b', { status: 'running', board: { group: 'running' } }),
+          ],
+        },
+        {
+          tasks: [row('a', { status: 'running', board: { group: 'running' } })],
+        },
+        {
+          tasks: [row('a', { status: 'idle', board: { group: 'done' } })],
+          unread: ['a'],
+        },
+        {
+          tasks: [row('a', { status: 'waiting-approval', board: { group: 'attention', reason: 'approval' } })],
+          frozen: true,
+        },
+      ],
+    })
+    expect(summaryResult).toEqual({
+      collapsible: [false, true, false, true, true, false],
+      summaries: [
+        { mark: 'waiting', words: '1 个等你处理 · 1 个失败 · 1 个运行中 · 1 个有新内容' },
+        { mark: 'failed', words: '1 个失败 · 1 个运行中' },
+        { mark: 'running', words: '1 个运行中' },
+        { mark: 'unread', words: '1 个有新内容' },
+        null,
+      ],
+    })
+  })
+  it('folds turn produced outputs by scoped identity, separates gitIgnored artifacts, and suppresses redundant changed-files card', async () => {
+    const result = await invoke({
+      operation: 'phoneProjection',
+      turnFilesCases: [
+        {
+          detail: {
+            summary: { cwd: '/work' },
+            messages: [
+              { id: 'u1', role: 'user', text: '截图并改样式' },
+              {
+                id: 't1',
+                role: 'tool',
+                state: 'completed',
+                tool: { kind: 'edit', diffs: [{ path: '/work/src/app.ts', oldText: 'a\n', newText: 'a\nb\n' }] },
+              },
+              {
+                id: 'a1',
+                role: 'assistant',
+                text: '已完成。',
+                outputsTruncated: true,
+                outputs: [
+                  { root: 'default', path: 'test-results/shot-1.png', change: 'created', kind: 'image', size: 42000, gitIgnored: true },
+                  { root: 'default', path: 'test-results/shot-1.png', change: 'created', kind: 'image', size: 48000, gitIgnored: true },
+                  { root: 'default', path: 'docs/report.pdf', change: 'created', kind: 'pdf', size: 1572864 },
+                  { root: 'default', path: 'src/helper.ts', change: 'created', kind: 'code' },
+                  { root: 'default', path: 'old.png', change: 'modified', kind: 'image' },
+                  { root: 'default', path: 'fresh.wav', change: 'modified', fresh: true, kind: 'audio', size: 800 },
+                ],
+              },
+              { id: 'u2', role: 'user', text: '再导出一张图' },
+              {
+                id: 'a2',
+                role: 'assistant',
+                text: '导出了。',
+                outputs: [
+                  { root: 'default', path: 'exports/slide.pptx', change: 'created', kind: 'pptx', size: 2048 },
+                  { root: 'other', path: 'exports/slide.pptx', change: 'created', kind: 'pptx', size: 4096 },
+                ],
+              },
+            ],
+          },
+          sizes: [0, 512, 1024, 1025, 1_572_864, 2_147_483_648],
+        },
+      ],
+    })
+    const entry = (result as { results: Array<Record<string, unknown>> }).results[0]!
+    expect(entry.sizes).toEqual(['0 B', '512 B', '1 KB', '2 KB', '1.5 MB', '2.0 GB'])
+    expect(entry.sessionFiles).toEqual([
+      'exports/slide.pptx',
+      'exports/slide.pptx',
+      'src/app.ts',
+      'docs/report.pdf',
+      'src/helper.ts',
+      'old.png',
+      'fresh.wav',
+      'test-results/shot-1.png',
+    ])
+    const turns = entry.turns as Array<Record<string, unknown>>
+    // Turn 1: gitIgnored shot-1.png is excluded from summary (改动了) and included in produced (生成了), deduplicated to latest size.
+    expect(turns[0]).toMatchObject({
+      onlyProduced: false,
+      partial: true,
+      ignoredCount: 1,
+      isEmpty: false,
+    })
+    expect((turns[0]!.summary as Array<{ path: string }>).map(f => f.path)).toEqual([
+      'src/app.ts',
+      'docs/report.pdf',
+      'src/helper.ts',
+      'old.png',
+      'fresh.wav',
+    ])
+    expect(turns[0]!.produced).toMatchObject([
+      { path: 'test-results/shot-1.png', fileName: 'shot-1.png', folderPath: 'test-results', kind: 'image', size: 48000, gitIgnored: true },
+      { path: 'docs/report.pdf', fileName: 'report.pdf', folderPath: 'docs', kind: 'pdf', size: 1572864, gitIgnored: false },
+      { path: 'fresh.wav', fileName: 'fresh.wav', folderPath: '', kind: 'audio', size: 800, gitIgnored: false },
+    ])
+    // Turn 2: only produced files across two distinct roots -> onlyProduced suppresses redundant ChangedFilesCard.
+    expect(turns[1]).toMatchObject({
+      onlyProduced: true,
+      partial: false,
+      ignoredCount: 0,
+      isEmpty: false,
+    })
+    const turn2Ids = (turns[1]!.produced as Array<{ id: string }>).map(f => f.id)
+    expect(turn2Ids).toHaveLength(2)
+    expect(new Set(turn2Ids).size).toBe(2)
+  })
+  it('anchors running rows by runStartedAt, keeps saved project order while browsing, and ignores volatile running heartbeats in InboxRow equality', async () => {
+    const workspaces = [
+      { id: 'default', name: '默认' },
+      { id: 'proj-alpha', name: 'Alpha' },
+      { id: 'proj-beta', name: 'Beta' },
+    ]
+    const baseTasks = [
+      {
+        id: 'run-older',
+        title: 'Older run',
+        status: 'running',
+        pinned: true,
+        workspaceId: 'proj-beta',
+        updatedAt: '2026-11-01T10:01:00Z',
+        live: { runStartedAt: '2026-11-01T10:00:00Z', activity: 'model', lastEventAt: '2026-11-01T10:01:00Z' },
+        board: { group: 'running' },
+      },
+      {
+        id: 'run-newer',
+        title: 'Newer run',
+        status: 'running',
+        pinned: true,
+        workspaceId: 'proj-alpha',
+        updatedAt: '2026-11-01T10:05:00Z',
+        live: { runStartedAt: '2026-11-01T10:05:00Z', activity: 'model', lastEventAt: '2026-11-01T10:05:00Z' },
+        board: { group: 'running' },
+      },
+      {
+        id: 'run-tie-b',
+        title: 'Tie B',
+        status: 'running',
+        workspaceId: 'proj-alpha',
+        updatedAt: '2026-11-01T10:03:00Z',
+        live: { runStartedAt: '2026-11-01T10:03:00Z', activity: 'tool' },
+        board: { group: 'running' },
+      },
+      {
+        id: 'run-tie-a',
+        title: 'Tie A',
+        status: 'running',
+        workspaceId: 'proj-beta',
+        updatedAt: '2026-11-01T10:04:00Z',
+        live: { runStartedAt: '2026-11-01T10:03:00Z', activity: 'tool' },
+        board: { group: 'running' },
+      },
+      {
+        id: 'run-legacy',
+        title: 'Legacy running',
+        status: 'running',
+        workspaceId: 'proj-alpha',
+        updatedAt: '2026-11-01T10:02:00Z',
+        board: { group: 'running' },
+      },
+      {
+        id: 'wait-1',
+        title: 'Wait 1',
+        status: 'waiting-approval',
+        workspaceId: 'proj-alpha',
+        updatedAt: '2026-11-01T10:00:30Z',
+        board: { group: 'attention', reason: 'approval' },
+      },
+      {
+        id: 'wait-2',
+        title: 'Wait 2',
+        status: 'waiting-approval',
+        workspaceId: 'proj-beta',
+        updatedAt: '2026-11-01T10:06:00Z',
+        board: { group: 'attention', reason: 'approval' },
+      },
+      {
+        id: 'idle-alpha',
+        title: 'Idle alpha',
+        status: 'idle',
+        workspaceId: 'proj-alpha',
+        updatedAt: '2026-11-01T09:00:00Z',
+        board: { group: 'done' },
+      },
+      {
+        id: 'idle-beta',
+        title: 'Idle beta',
+        status: 'idle',
+        workspaceId: 'proj-beta',
+        updatedAt: '2026-11-01T10:09:00Z',
+        board: { group: 'done' },
+      },
+    ]
+    const afterHeartbeat = baseTasks.map(task => {
+      if (task.id === 'run-older') {
+        return {
+          ...task,
+          updatedAt: '2026-11-01T10:15:00Z',
+          live: { ...task.live, activity: 'tool', lastEventAt: '2026-11-01T10:15:00Z', lastOutputAt: '2026-11-01T10:15:00Z' },
+        }
+      }
+      if (task.id === 'run-tie-b') return { ...task, updatedAt: '2026-11-01T10:16:00Z' }
+      if (task.id === 'wait-1') return { ...task, updatedAt: '2026-11-01T10:17:00Z' }
+      return task
+    })
+    const afterSettle = afterHeartbeat.map(task =>
+      task.id === 'run-older'
+        ? {
+            id: task.id,
+            title: task.title,
+            status: 'idle',
+            pinned: true,
+            workspaceId: task.workspaceId,
+            updatedAt: '2026-11-01T10:15:00Z',
+            board: { group: 'done' },
+          }
+        : task,
+    )
+    const runningBase = {
+      id: 'r1',
+      title: 'Work',
+      status: 'running',
+      pinned: false,
+      updatedAt: '2026-11-01T10:01:00Z',
+      live: {
+        runStartedAt: '2026-11-01T10:00:00Z',
+        activity: 'model',
+        lastEventAt: '2026-11-01T10:01:00Z',
+        lastOutputAt: '2026-11-01T10:01:00Z',
+      },
+    }
+    const result = (await invoke({
+      operation: 'phoneProjection',
+      stableOrderCases: [
+        { workspaces, tasks: baseTasks },
+        { workspaces, tasks: afterHeartbeat },
+        { workspaces, tasks: afterSettle },
+        { workspaces, tasks: baseTasks, query: 'idle' },
+      ],
+      sameRowPairs: [
+        // Volatile timestamps on a normal running row do not affect rendered output.
+        {
+          left: runningBase,
+          right: {
+            ...runningBase,
+            updatedAt: '2026-11-01T10:01:30Z',
+            live: { ...runningBase.live, lastEventAt: '2026-11-01T10:01:30Z', lastOutputAt: '2026-11-01T10:01:30Z' },
+          },
+        },
+        // Activity change updates the second line.
+        { left: runningBase, right: { ...runningBase, live: { ...runningBase.live, activity: 'tool' } } },
+        // Silence flag changes status from running to silent.
+        { left: runningBase, right: { ...runningBase, live: { ...runningBase.live, silent: true } } },
+        // Silent rows compute elapsed silence from lastEventAt.
+        {
+          left: { ...runningBase, live: { ...runningBase.live, silent: true } },
+          right: { ...runningBase, live: { ...runningBase.live, silent: true, lastEventAt: '2026-11-01T10:05:00Z' } },
+        },
+        // Unrecognized request state compares unrecognized.at against lastEventAt.
+        {
+          left: { ...runningBase, live: { ...runningBase.live, unrecognized: { at: '2026-11-01T10:01:00Z' } } },
+          right: {
+            ...runningBase,
+            live: { ...runningBase.live, unrecognized: { at: '2026-11-01T10:01:00Z' }, lastEventAt: '2026-11-01T10:02:00Z' },
+          },
+        },
+        // Title, pinned, and runStartedAt changes must redraw.
+        { left: runningBase, right: { ...runningBase, title: 'Renamed' } },
+        { left: runningBase, right: { ...runningBase, pinned: true } },
+        { left: runningBase, right: { ...runningBase, live: { ...runningBase.live, runStartedAt: '2026-11-01T10:00:30Z' } } },
+        // Settled and waiting-approval rows remain sensitive to updatedAt.
+        {
+          left: { id: 'i1', title: 'Done', status: 'idle', updatedAt: '2026-11-01T10:00:00Z' },
+          right: { id: 'i1', title: 'Done', status: 'idle', updatedAt: '2026-11-01T10:01:00Z' },
+        },
+        {
+          left: { id: 'w1', title: 'Wait', status: 'waiting-approval', updatedAt: '2026-11-01T10:00:00Z' },
+          right: { id: 'w1', title: 'Wait', status: 'waiting-approval', updatedAt: '2026-11-01T10:01:00Z' },
+        },
+      ],
+    })) as { shelves: Array<Array<{ id: string; ids: string[] }>>; sameRow: boolean[] }
+
+    expect(result.shelves[0]).toEqual([
+      { id: 'waiting', ids: ['wait-2', 'wait-1'] },
+      { id: 'pinned', ids: ['run-newer', 'run-older'] },
+      { id: 'running', ids: ['run-newer', 'run-tie-a', 'run-tie-b', 'run-legacy', 'run-older'] },
+      { id: 'project:proj-alpha', ids: ['idle-alpha'] },
+      { id: 'project:proj-beta', ids: ['idle-beta'] },
+    ])
+    // Heartbeats and newer updatedAt on run-older / run-tie-b leave pinned, running and project order intact; waiting still sorts by updatedAt.
+    expect(result.shelves[1]).toEqual([
+      { id: 'waiting', ids: ['wait-1', 'wait-2'] },
+      { id: 'pinned', ids: ['run-newer', 'run-older'] },
+      { id: 'running', ids: ['run-newer', 'run-tie-a', 'run-tie-b', 'run-legacy', 'run-older'] },
+      { id: 'project:proj-alpha', ids: ['idle-alpha'] },
+      { id: 'project:proj-beta', ids: ['idle-beta'] },
+    ])
+    // Once settled, run-older sorts by updatedAt again in pinned and proj-beta, while proj-alpha stays ahead of proj-beta by saved workspace order.
+    expect(result.shelves[2]).toEqual([
+      { id: 'waiting', ids: ['wait-1', 'wait-2'] },
+      { id: 'pinned', ids: ['run-older', 'run-newer'] },
+      { id: 'running', ids: ['run-newer', 'run-tie-a', 'run-tie-b', 'run-legacy'] },
+      { id: 'project:proj-alpha', ids: ['idle-alpha'] },
+      { id: 'project:proj-beta', ids: ['run-older', 'idle-beta'] },
+    ])
+    // Searching orders matching projects by recency.
+    expect(result.shelves[3]).toEqual([
+      { id: 'project:proj-beta', ids: ['idle-beta'] },
+      { id: 'project:proj-alpha', ids: ['idle-alpha'] },
+    ])
+    expect(result.sameRow).toEqual([true, false, false, false, false, false, false, false, false, false])
+  })
   it('uses Host attention for the native Code shelf and dot, with live waits as the fallback for old summaries', async () => {
     const row = (id: string, minute: number, facts = {}) => ({
       id,

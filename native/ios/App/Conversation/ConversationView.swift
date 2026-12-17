@@ -735,13 +735,7 @@ struct ConversationView: View {
         let turns = model.detail["summary"]["id"].string == id && !model.transcriptTurns.turns.isEmpty
             ? model.transcriptTurns.turns
             : PhoneConversation.turns(model.detail["messages"].array)
-        var seen = Set<String>(), result: [PhoneChangedFile] = []
-        for turn in turns.reversed() {
-            let outputs = turn.replies.flatMap { $0["outputs"].array }
-            for file in PhoneConversation.summary(turn, outputs: outputs, scope: PhoneFileScope(model.detail["summary"])).files
-                where !file.deleted && seen.insert(file.id).inserted { result.append(file) }
-        }
-        return result
+        return PhoneConversation.sessionFiles(turns: turns, scope: PhoneFileScope(model.detail["summary"]))
     }
     private func cancelFile() {
         previewTask?.cancel(); previewTask = nil; previewRequest = nil; readingPanel = nil; model.cancelPreview()
@@ -1143,8 +1137,19 @@ struct FileRowLabel: View {
         let parts = file.path.split(separator: "/").map(String.init)
         HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 1) {
-                Text(parts.last ?? file.path).foregroundStyle(file.deleted ? PhoneTheme.muted : PhoneTheme.ink).strikethrough(file.deleted).scaledFont(14).lineLimit(1)
-                if parts.count > 1 { Text(parts.dropLast().joined(separator: "/")).font(.caption).foregroundStyle(PhoneTheme.muted).lineLimit(1).truncationMode(.head) }
+                Text(PhoneConversation.visible(parts.last ?? file.path))
+                    .foregroundStyle(file.deleted ? PhoneTheme.muted : PhoneTheme.ink)
+                    .strikethrough(file.deleted)
+                    .scaledFont(14)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                if parts.count > 1 {
+                    Text(PhoneConversation.visible(parts.dropLast().joined(separator: "/")))
+                        .font(.caption)
+                        .foregroundStyle(PhoneTheme.muted)
+                        .lineLimit(1)
+                        .truncationMode(.head)
+                }
             }
             Spacer(minLength: 6)
             DiffStatText(add: file.add, del: file.del)

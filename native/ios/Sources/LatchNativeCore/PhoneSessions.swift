@@ -89,8 +89,8 @@ struct PhoneTeamOrder {
     }
 }
 
-/** Presentation state stays in this window. Searching reveals matches without changing the reader's chosen folds. */
-public struct PhoneShelfDisclosure {
+/** Presentation state stays in this window (fixed shelf preferences such as `pinned` can also be hydrated per computer). Searching reveals matches without changing the reader's chosen folds. */
+public struct PhoneShelfDisclosure: Equatable, Sendable {
     private var collapsed: [String: Set<String>] = [:]
     public init() {}
 
@@ -98,9 +98,29 @@ public struct PhoneShelfDisclosure {
         !filtering && collapsed[computer]?.contains(shelf) == true
     }
 
-    public mutating func toggle(_ shelf: String, computer: String) {
-        if !collapsed[computer, default: []].insert(shelf).inserted { collapsed[computer]?.remove(shelf) }
+    public mutating func setCollapsed(_ shelf: String, computer: String, collapsed isCollapsed: Bool) {
+        if isCollapsed {
+            collapsed[computer, default: []].insert(shelf)
+        } else {
+            collapsed[computer]?.remove(shelf)
+        }
     }
+
+    @discardableResult
+    public mutating func toggle(_ shelf: String, computer: String) -> Bool {
+        if collapsed[computer, default: []].insert(shelf).inserted {
+            return true
+        }
+        collapsed[computer]?.remove(shelf)
+        return false
+    }
+}
+
+/** Condensed status badge for a collapsed shelf: waiting/unknown > failed > running > unread, mirroring the web's `foldSummary`. */
+public struct PhoneFoldSummary: Equatable, Sendable {
+    public enum Mark: Equatable, Sendable { case waiting, failed, running, unread }
+    public let mark: Mark
+    public let words: String
 }
 
 public enum PhoneTime {
@@ -542,19 +562,114 @@ public enum PhoneSessions {
             return cwd == root || cwd.hasPrefix(root + "/")
         }.max { (trim($0["path"].string ?? "").count) < (trim($1["path"].string ?? "").count) }
     }
+    /** Shelves whose header can fold away: 置顶, every saved project and 对话; 等你处理 and 运行中 stay visible. */
+    public static func isCollapsibleShelf(_ id: String) -> Bool {
+        id == "pinned" || id.hasPrefix("project:") || id == "other"
+    }
+    /** Highest-priority status indicator and VoiceOver summary for rows hidden inside a collapsed shelf. */
+    public static func foldSummary(
+        tasks: [NativeJSON],
+        frozen: Bool = false,
+        listedApprovals: Set<String> = [],
+        unread: (NativeJSON) -> Bool = { _ in false }
+    ) -> PhoneFoldSummary? {
+        var waiting = 0, failed = 0, running = 0, unreadCount = 0
+        for task in tasks {
+            let id = task["id"].string ?? ""
+            let status = rowStatus(task, frozen: frozen, listedApproval: listedApprovals.contains(id))
+            guard let rowMark = mark(status, unread: unread(task), unknownChecked: unknownResultsChecked(task)) else { continue }
+            switch rowMark {
+            case .waiting, .unknown: waiting += 1
+            case .failed: failed += 1
+            case .running, .silent: running += 1
+            case .unread: unreadCount += 1
+            }
+        }
+        let dominant: PhoneFoldSummary.Mark? =
+            waiting > 0 ? .waiting :
+            failed > 0 ? .failed :
+            running > 0 ? .running :
+            unreadCount > 0 ? .unread : nil
+        guard let dominant else { return nil }
+        var parts: [String] = []
+        if waiting > 0 { parts.append("\(waiting) 个等你处理") }
+        if failed > 0 { parts.append("\(failed) 个失败") }
+        if running > 0 { parts.append("\(running) 个运行中") }
+        if unreadCount > 0 { parts.append("\(unreadCount) 个有新内容") }
+        return PhoneFoldSummary(mark: dominant, words: parts.joined(separator: " · "))
+    }
     /**
-     * 等你处理 while something waits, 置顶 (as the web: every pinned session, newest first), 运行中, then saved projects by their
-     * latest session, then conversations outside a project. A pinned session also stays at the head of its own shelf.
-     * Archived sessions stay out; a search keeps every row in its own place.
+     * True when two task summaries render identically in an Inbox row. For actively running rows (neither silent nor
+     * holding an unrecognized request), volatile heartbeat timestamps (`updatedAt`, `live.lastEventAt`, `live.lastOutputAt`)
+     * do not change any displayed text or timer, so SwiftUI can skip rebuilding the row and its `TimelineView` clock.
+     */
+    public static func sameVisibleRow(_ left: NativeJSON, _ right: NativeJSON) -> Bool {
+        if left == right { return true }
+        guard case let .object(a) = left, case let .object(b) = right,
+              a["status"]?.string == "running", b["status"]?.string == "running" else { return false }
+        for (key, lhs) in a where key != "updatedAt" && key != "live" {
+            if b[key] != lhs { return false }
+        }
+        for key in b.keys where key != "updatedAt" && key != "live" && a[key] == nil { return false }
+        let laValue = a["live"] ?? .null, lbValue = b["live"] ?? .null
+        if laValue == lbValue { return true }
+        guard case let .object(la) = laValue, case let .object(lb) = lbValue else { return false }
+        let needsLastEventAt = la["silent"] == .bool(true) || lb["silent"] == .bool(true)
+            || (la["unrecognized"] != nil && la["unrecognized"] != .null)
+            || (lb["unrecognized"] != nil && lb["unrecognized"] != .null)
+        for (key, lhs) in la where key != "lastOutputAt" && (needsLastEventAt || key != "lastEventAt") {
+            if lb[key] != lhs { return false }
+        }
+        for key in lb.keys where key != "lastOutputAt" && (needsLastEventAt || key != "lastEventAt") && la[key] == nil {
+            return false
+        }
+        return true
+    }
+    /**
+     * Anchors a live run by `live.runStartedAt` (mirroring the web's `bySidebarRecency`) so background tool calls,
+     * streaming deltas and heartbeat `updatedAt` updates never shuffle running rows. Falls back to `updatedAt` when
+     * settled or when no valid `runStartedAt` is present.
+     */
+    private static func stableSortKey(_ task: NativeJSON) -> (at: Date, hasRunStart: Bool, id: String) {
+        let id = task["id"].string ?? ""
+        if let started = PhoneTime.parse(live(task)["runStartedAt"]) {
+            return (started, true, id)
+        }
+        return (PhoneTime.parse(task["updatedAt"]) ?? .distantPast, false, id)
+    }
+    private static func isOrderedBefore(_ lhs: (at: Date, hasRunStart: Bool, id: String), _ rhs: (at: Date, hasRunStart: Bool, id: String)) -> Bool {
+        if lhs.at != rhs.at { return lhs.at > rhs.at }
+        if lhs.hasRunStart != rhs.hasRunStart { return lhs.hasRunStart }
+        // Only live runs need an ID tie-breaker because the Host list can reorder them on updatedAt within the same millisecond.
+        return lhs.hasRunStart ? lhs.id < rhs.id : false
+    }
+    /**
+     * 等你处理 while something waits (ordered by `updatedAt`), 置顶 (every pinned session, anchored by `runStartedAt` while
+     * running), 运行中 (anchored by `runStartedAt` so live activity never reorders rows), then saved projects in the Host's
+     * saved workspace order while browsing (recency when searching), then conversations outside a project. A pinned session
+     * also stays at the head of its own shelf. Archived sessions stay out; a search keeps every row in its own place.
      */
     public static func shelves(tasks: [NativeJSON], workspaces: [NativeJSON], teams: [NativeJSON]? = [], query: String = "",
                                approvals: Set<String> = []) -> [PhoneShelf] {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let listed = tasks.filter { !$0["archived"].bool }
-            .map { (task: $0, at: PhoneTime.parse($0["updatedAt"]) ?? .distantPast) }.sorted { $0.at > $1.at }.map(\.task)
-        let waiting = needle.isEmpty ? listed.filter { inAttention($0, listedApproval: approvals.contains($0["id"].string ?? "")) } : []
+        let active = tasks.filter { !$0["archived"].bool }
+        let listed: [NativeJSON] = active
+            .map { (task: $0, key: stableSortKey($0)) }
+            .sorted { isOrderedBefore($0.key, $1.key) }
+            .map(\.task)
+        let waiting: [NativeJSON]
+        if needle.isEmpty {
+            let candidates: [(task: NativeJSON, at: Date, id: String)] = active.compactMap { task in
+                let id = task["id"].string ?? ""
+                guard inAttention(task, listedApproval: approvals.contains(id)) else { return nil }
+                return (task, PhoneTime.parse(task["updatedAt"]) ?? .distantPast, id)
+            }
+            waiting = candidates.sorted { $0.at > $1.at }.map(\.task)
+        } else {
+            waiting = []
+        }
         let waitingIds = Set(waiting.compactMap { $0["id"].string })
-        // What is at work comes next, across projects, as the leading agent apps put it: the newest run first.
+        // What is at work comes next, across projects, anchored by each run's start time so live updates never shuffle rows.
         let working = needle.isEmpty ? listed.filter { task in
             guard !waitingIds.contains(task["id"].string ?? "") else { return false }
             if let group = task["board"]["group"].string { return group == "running" }
@@ -562,14 +677,29 @@ public enum PhoneSessions {
         } : []
         let pinned = needle.isEmpty ? listed.filter { $0["pinned"].bool } : []
         let shelved = waitingIds.union(working.compactMap { $0["id"].string })
-        var order: [String] = [], grouped: [String: [NativeJSON]] = [:], labels: [String: String] = [:], other: [NativeJSON] = []
+        var recencyOrder: [String] = [], grouped: [String: [NativeJSON]] = [:], labels: [String: String] = [:], other: [NativeJSON] = []
         for task in listed where !shelved.contains(task["id"].string ?? "") {
             let project = project(of: task, workspaces: workspaces)
             let label = project?["name"].string ?? project?["id"].string ?? "对话"
             if !needle.isEmpty, !(task["title"].string ?? "").lowercased().contains(needle), !label.lowercased().contains(needle) { continue }
             guard let id = project?["id"].string else { other.append(task); continue }
-            if grouped[id] == nil { order.append(id); labels[id] = label }
+            if grouped[id] == nil { recencyOrder.append(id); labels[id] = label }
             grouped[id, default: []].append(task)
+        }
+        let order: [String]
+        if needle.isEmpty {
+            var seenProjects = Set<String>()
+            var stableOrder: [String] = []
+            for ws in workspaces {
+                guard let id = ws["id"].string, id != "default", grouped[id] != nil, seenProjects.insert(id).inserted else { continue }
+                stableOrder.append(id)
+            }
+            for id in recencyOrder where seenProjects.insert(id).inserted {
+                stableOrder.append(id)
+            }
+            order = stableOrder
+        } else {
+            order = recencyOrder
         }
         func pinnedFirst(_ tasks: [NativeJSON]) -> [NativeJSON] { tasks.filter { $0["pinned"].bool } + tasks.filter { !$0["pinned"].bool } }
         let memberOrder = teams.map(PhoneTeamOrder.init)

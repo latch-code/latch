@@ -140,6 +140,7 @@ struct InboxView: View {
             if creatingWorkItem != updated { creatingWorkItem = nil }
         }
         .onChange(of: computer) { _, _ in query = ""; sideQuestionRecipient = nil; selectedShelf = nil; selectionCoordinator.reset() }
+        .onChange(of: computer, initial: true) { _, hostId in hydratePinnedDisclosure(for: hostId) }
         .onChange(of: model.sessionId) { _, next in
             if next == nil {
                 if selectedShelf != nil { selectedShelf = nil }
@@ -435,10 +436,16 @@ struct InboxView: View {
                 Section { workWaitingLink(count: waitingItems).plainRow() } header: { ShelfHeader(label: "等你处理", count: nil) }
             }
             ForEach(shelves, id: \.id) { shelf in
-                let collapsible = shelf.id.hasPrefix("project:") || shelf.id == "other"
-                let collapsed = disclosure.isCollapsed(shelf.id, computer: computer, filtering: filtering)
+                let collapsible = PhoneSessions.isCollapsibleShelf(shelf.id)
+                let collapsed = collapsible && disclosure.isCollapsed(shelf.id, computer: computer, filtering: filtering)
                 let acrossProjects = ["waiting", "pinned", "running"].contains(shelf.id)
                 let showPinMark = shelf.id != "pinned"
+                let collapsedSummary: PhoneFoldSummary? = collapsed
+                    ? PhoneSessions.foldSummary(tasks: shelf.tasks, frozen: frozen, listedApprovals: approvals) { task in
+                        guard let id = task["id"].string else { return false }
+                        return model.sessionId != id && model.unread(task)
+                    }
+                    : nil
                 Section {
                     // Every group's title is a row of the same height, so the groups stand evenly apart.
                     if !collapsible && !shelf.label.isEmpty {
@@ -448,10 +455,17 @@ struct InboxView: View {
                             .accessibilityAddTraits(.isHeader)
                     }
                     if collapsible {
-                        FoldableListHeading(title: PhoneConversation.visible(shelf.label), count: shelf.rows.count, noun: "会话",
-                            collapsed: collapsed, filtering: filtering, identifier: "inbox.project." + shelf.id,
-                            symbol: shelf.id == "other" ? "bubble.left.and.bubble.right" : "folder") {
-                            disclosure.toggle(shelf.id, computer: computer)
+                        FoldableListHeading(
+                            title: PhoneConversation.visible(shelf.label),
+                            count: shelf.rows.count,
+                            noun: "会话",
+                            collapsed: collapsed,
+                            filtering: filtering,
+                            identifier: shelf.id == "pinned" ? "inbox.shelf.pinned" : "inbox.project." + shelf.id,
+                            symbol: shelfSymbol(shelf.id),
+                            collapsedSummary: collapsedSummary
+                        ) {
+                            toggleShelf(shelf.id)
                         }
                     }
                     if waitingItems > 0 && shelf.id == "waiting" { workWaitingLink(count: waitingItems).plainRow() }
@@ -560,6 +574,36 @@ struct InboxView: View {
         disclosure.isCollapsed("team:" + lead, computer: computer, filtering: filtering)
     }
 
+    private func shelfSymbol(_ shelfId: String) -> String {
+        switch shelfId {
+        case "pinned": "pin"
+        case "other": "bubble.left.and.bubble.right"
+        default: "folder"
+        }
+    }
+
+    private func hydratePinnedDisclosure(for hostId: String) {
+        #if LATCH_SCREENS
+        if model.staged {
+            disclosure.setCollapsed("pinned", computer: hostId, collapsed: ScreensStage.pinnedShelfCollapsed)
+            return
+        }
+        #endif
+        guard !hostId.isEmpty else { return }
+        let saved = UserDefaults.standard.bool(forKey: PhoneModel.pinnedShelfCollapsedKey(hostId))
+        disclosure.setCollapsed("pinned", computer: hostId, collapsed: saved)
+    }
+
+    private func toggleShelf(_ shelfId: String) {
+        let next = disclosure.toggle(shelfId, computer: computer)
+        if shelfId == "pinned", !computer.isEmpty {
+            #if LATCH_SCREENS
+            if model.staged { return }
+            #endif
+            UserDefaults.standard.set(next, forKey: PhoneModel.pinnedShelfCollapsedKey(computer))
+        }
+    }
+
     private func sessionRow(
         _ row: PhoneShelf.Row,
         acrossProjects: Bool,
@@ -581,7 +625,12 @@ struct InboxView: View {
         let meta = ([engine.name] + [projectOrBranch, originLabel].compactMap { $0.map(PhoneConversation.visible) }).joined(separator: " · ")
         let isSessionOpen = model.sessionId == rowId
         let unread = !isSessionOpen && model.unread(task)
-        let relativeTime = PhoneTime.parse(task["updatedAt"]).map { PhoneTime.relative($0, now: now) } ?? ""
+        // Running/stopping/silent/frozen rows draw the live clock or nothing, so skip relative-time formatting on every tick.
+        let showsClock: Bool = switch PhoneSessions.rowStatus(task, frozen: frozen, listedApproval: listedApproval) {
+        case .running, .stopping, .silent, .frozen: true
+        default: false
+        }
+        let relativeTime = showsClock ? "" : (PhoneTime.parse(task["updatedAt"]).map { PhoneTime.relative($0, now: now) } ?? "")
         let reviewLabel = model.reviewShortcuts[rowId]
         let inFlightAction = model.sessionActionsInFlight[rowId]
         return HStack(spacing: 4) {
@@ -662,14 +711,17 @@ struct InboxView: View {
     }
 }
 
-/** Tracks currently visible Inbox row IDs without triggering SwiftUI redraws, guiding background session prefetch. */
+/** Tracks currently visible Inbox row IDs (refcounted across 置顶 and project shelves) without triggering SwiftUI redraws. */
 @MainActor private final class InboxVisibleTracker {
-    private var visible = Set<String>()
-    func appeared(_ id: String) { visible.insert(id) }
-    func disappeared(_ id: String) { visible.remove(id) }
+    private var visibleCounts: [String: Int] = [:]
+    func appeared(_ id: String) { visibleCounts[id, default: 0] += 1 }
+    func disappeared(_ id: String) {
+        guard let count = visibleCounts[id] else { return }
+        if count <= 1 { visibleCounts.removeValue(forKey: id) } else { visibleCounts[id] = count - 1 }
+    }
     func orderedCandidates(from orderedIds: [String]) -> [String] {
-        if visible.isEmpty { return Array(orderedIds.prefix(4)) }
-        let onScreen = orderedIds.filter { visible.contains($0) }
+        if visibleCounts.isEmpty { return Array(orderedIds.prefix(4)) }
+        let onScreen = orderedIds.filter { visibleCounts[$0] != nil }
         return onScreen.isEmpty ? Array(orderedIds.prefix(4)) : onScreen
     }
 }
@@ -765,13 +817,19 @@ struct FoldableListHeading: View {
     let identifier: String
     var symbol: String? = nil
     var titleColor = PhoneTheme.ink
+    var collapsedSummary: PhoneFoldSummary? = nil
     let toggle: () -> Void
 
     var body: some View {
         // A group's title is a quiet line, not a card: the rows are what is read.
+        let summaryPart = collapsed ? collapsedSummary.map { "，\($0.words)" } ?? "" : ""
         let label = HStack(spacing: 7) {
             if let symbol { Image(systemName: symbol).font(.footnote.weight(.medium)).foregroundStyle(PhoneTheme.muted) }
             Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(titleColor).lineLimit(2)
+            if collapsed, let summary = collapsedSummary {
+                collapsedMarkView(summary.mark)
+                    .accessibilityHidden(true)
+            }
             Text(count, format: .number).font(.caption.monospacedDigit()).foregroundStyle(PhoneTheme.faint)
             Spacer(minLength: 4)
             if !filtering {
@@ -792,13 +850,30 @@ struct FoldableListHeading: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel(title)
                     .accessibilityAddTraits(.isHeader)
-                    .accessibilityValue("\(count) 个\(noun)，" + (collapsed ? "已折叠" : "已展开"))
+                    .accessibilityValue("\(count) 个\(noun)\(summaryPart)，" + (collapsed ? "已折叠" : "已展开"))
                     .accessibilityHint((collapsed ? "展开" : "折叠") + noun)
                     .accessibilityIdentifier(identifier)
             }
         }
         .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 0, trailing: 16))
         .listRowSeparator(.hidden).listRowBackground(PhoneTheme.canvas)
+    }
+
+    @ViewBuilder private func collapsedMarkView(_ mark: PhoneFoldSummary.Mark) -> some View {
+        switch mark {
+        case .waiting:
+            Circle().fill(PhoneTheme.amberIcon).frame(width: 7, height: 7)
+        case .failed:
+            Circle().fill(PhoneTheme.red).frame(width: 7, height: 7)
+        case .running:
+            if reduceMotion {
+                Circle().fill(PhoneTheme.accent).frame(width: 7, height: 7)
+            } else {
+                ProgressView().controlSize(.mini).tint(PhoneTheme.accent).scaleEffect(0.75).frame(width: 12, height: 12)
+            }
+        case .unread:
+            Circle().fill(PhoneTheme.accent).frame(width: 7, height: 7)
+        }
     }
 }
 
@@ -1124,7 +1199,7 @@ struct InboxRow: View, Equatable {
             && lhs.inFlightAction == rhs.inFlightAction
             && lhs.frozenWords == rhs.frozenWords
             && abs(lhs.hostClockOffset - rhs.hostClockOffset) < 0.5
-            && lhs.task == rhs.task
+            && PhoneSessions.sameVisibleRow(lhs.task, rhs.task)
     }
 
     var body: some View {

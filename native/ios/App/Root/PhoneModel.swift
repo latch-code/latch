@@ -737,6 +737,8 @@ private struct HeldNavigationRoute {
     /** Per-computer transport preference persisted by host ID (enum rawValue only; no addresses or secrets). */
     @Published private var connectionModeOverrides: [String: NativeConnectionMode] = [:]
     private static func connectionModeKey(_ hostId: String) -> String { "LatchConnectionMode." + hostId }
+    /** Per-computer collapsed preference for the fixed 置顶 shelf (boolean UI state only; no session or project IDs). */
+    static func pinnedShelfCollapsedKey(_ hostId: String) -> String { "LatchPinnedShelfCollapsed." + hostId }
     func connectionMode(for hostId: String) -> NativeConnectionMode {
         if let cached = connectionModeOverrides[hostId] { return cached }
         return UserDefaults.standard.string(forKey: Self.connectionModeKey(hostId))
@@ -3127,6 +3129,7 @@ private struct HeldNavigationRoute {
             hosts.removeAll { $0.id == host.id }
             connectionModeOverrides.removeValue(forKey: host.id)
             UserDefaults.standard.removeObject(forKey: Self.connectionModeKey(host.id))
+            UserDefaults.standard.removeObject(forKey: Self.pinnedShelfCollapsedKey(host.id))
             PhonePush.shared.forget(host)
             if hosts.isEmpty { ApprovalSessionPreview.removeCompanionKey() }
             QuotaWidgetWriter.forget()

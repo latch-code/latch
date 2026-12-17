@@ -208,14 +208,7 @@ struct TurnView: View, Equatable {
         }
     }
     @ViewBuilder private func footer(copyInActionBar: Bool) -> some View {
-        let outputs = turn.replies.flatMap { $0["outputs"].array }
-        let summary = PhoneConversation.summary(turn, outputs: outputs, scope: fileScope)
-        if !summary.files.isEmpty {
-            ChangedFilesCard(summary: summary, partial: turn.replies.contains { $0["outputsTruncated"].bool || $0["outputsUnavailable"].bool }, open: open)
-        }
-        ForEach(outputs.filter { $0["change"].string == "created" && ["pptx", "pdf", "docx", "xlsx", "csv", "html", "image", "svg"].contains($0["kind"].string ?? "") }, id: \.path) { file in
-            FileCard(file: file, open: open)
-        }
+        TurnFileCards(session: session, turn: turn, scope: fileScope, open: open).equatable()
         switch endSaid ? "completed" : outcome {
         case "failed": Text("失败").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.red)
         case "stopped": Text(PhoneConversation.turnText(turn).isEmpty ? "已停止" : "已停止 · 保留了部分回复").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
@@ -231,8 +224,6 @@ struct TurnView: View, Equatable {
         }
     }
 }
-
-extension NativeJSON { var path: String { self["path"].string ?? "" } }
 
 struct UserBubble: View {
     @Environment(\.phoneContentWindow) private var window
@@ -1523,39 +1514,382 @@ private struct DiffLinesPage: View {
     }
 }
 
+/** Isolates turn file projection and disclosure cards from unrelated `TurnView` state changes (work fold, action bar, flags). */
+private struct TurnFileCards: View, Equatable {
+    let session: String
+    let turn: PhoneTurn
+    let scope: PhoneFileScope
+    let open: (String, String?) -> Void
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.session == rhs.session && lhs.turn == rhs.turn && lhs.scope == rhs.scope
+    }
+
+    var body: some View {
+        let files = PhoneConversation.turnFiles(turn, scope: scope)
+        if !files.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                if !files.onlyProduced && !files.summary.files.isEmpty {
+                    ChangedFilesCard(summary: files.summary, partial: files.partial, open: open)
+                }
+                if !files.produced.isEmpty {
+                    ProducedFilesCard(
+                        files: files.produced,
+                        ignoredCount: files.ignoredProducedCount,
+                        partial: files.onlyProduced && files.partial,
+                        open: open
+                    )
+                } else if files.partial && files.summary.files.isEmpty {
+                    Text("可能还有没列出的文件")
+                        .font(.caption)
+                        .foregroundStyle(PhoneTheme.amber)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 12))
+                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(PhoneTheme.line))
+                }
+            }
+        }
+    }
+}
+
 private struct ChangedFilesCard: View {
+    private static let initialLimit = 6
+    private static let pageStep = 24
     let summary: PhoneTurnSummary
     let partial: Bool
     let open: (String, String?) -> Void
     @Environment(\.scrollStabilizer) private var scrollStabilizer
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var expanded = false
+    @State private var visibleLimit = Self.initialLimit
     var body: some View {
+        let shownCount = min(visibleLimit, summary.files.count)
+        let remaining = summary.files.count - shownCount
+        let collapse: () -> Void = {
+            scrollStabilizer?.noteDisclosure(expanding: false)
+            withAnimation(PhoneMotion.moving(.panel, reduce: reduceMotion)) {
+                expanded = false
+                visibleLimit = Self.initialLimit
+            }
+        }
         VStack(alignment: .leading, spacing: 0) {
             Button {
-                scrollStabilizer?.noteDisclosure(expanding: !expanded)
-                withAnimation(PhoneMotion.moving(.panel, reduce: reduceMotion)) { expanded.toggle() }
+                if expanded {
+                    collapse()
+                } else {
+                    scrollStabilizer?.noteDisclosure(expanding: true)
+                    withAnimation(PhoneMotion.moving(.panel, reduce: reduceMotion)) {
+                        expanded = true
+                    }
+                }
             } label: {
                 HStack(spacing: 8) {
-                    Text("改动了 \(summary.files.count) 个文件").scaledFont(14, weight: .medium).foregroundStyle(PhoneTheme.ink)
-                    DiffStatText(add: summary.add, del: summary.del)
-                    Image(systemName: expanded ? "chevron.up" : "chevron.down").scaledFont(10, weight: .semibold).foregroundStyle(PhoneTheme.muted).frame(width: 12)
+                    if typeSize.isAccessibilitySize {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("改动了 \(summary.files.count) 个文件").scaledFont(14, weight: .medium).foregroundStyle(PhoneTheme.ink)
+                            DiffStatText(add: summary.add, del: summary.del)
+                        }
+                    } else {
+                        Text("改动了 \(summary.files.count) 个文件").scaledFont(14, weight: .medium).foregroundStyle(PhoneTheme.ink)
+                        DiffStatText(add: summary.add, del: summary.del)
+                    }
                     Spacer(minLength: 4)
-                }.padding(.horizontal, 12).frame(minHeight: 44).contentShape(Rectangle())
-            }.buttonStyle(PhonePressStyle())
-            if partial { Text("可能还有没列出的文件").font(.caption).foregroundStyle(PhoneTheme.amber).padding(.horizontal, 12).padding(.bottom, 8) }
+                    Image(systemName: "chevron.down")
+                        .scaledFont(10, weight: .semibold)
+                        .foregroundStyle(PhoneTheme.muted)
+                        .frame(width: 12)
+                        .rotationEffect(.degrees(expanded ? 180 : 0))
+                        .accessibilityHidden(true)
+                }.padding(.horizontal, 12).padding(.vertical, typeSize.isAccessibilitySize ? 8 : 0).frame(minHeight: 44).contentShape(Rectangle())
+            }
+            .buttonStyle(PhonePressStyle())
+            .accessibilityLabel("改动了 \(summary.files.count) 个文件")
+            .accessibilityValue(expanded ? "已展开" : "已折叠")
+            .accessibilityHint(expanded ? "收起改动的文件列表" : "展开查看改动的文件")
+            .accessibilityIdentifier("turn.changed-files")
+            if partial {
+                Text("可能还有没列出的文件").font(.caption).foregroundStyle(PhoneTheme.amber).padding(.horizontal, 12).padding(.bottom, 8)
+            }
             if expanded {
                 Divider().overlay(PhoneTheme.line)
-                ForEach(summary.files) { file in
-                    Button { if !file.deleted { open(file.path, file.root) } } label: {
-                        FileRowLabel(file: file).padding(.horizontal, 12).padding(.vertical, 6).frame(minHeight: WorkRow.pitch).contentShape(Rectangle())
+                let visibleFiles = Array(summary.files.prefix(shownCount))
+                ForEach(Array(visibleFiles.enumerated()), id: \.element.id) { index, file in
+                    if index > 0 {
+                        Divider().overlay(PhoneTheme.line.opacity(0.6)).padding(.leading, 12)
                     }
-                        .buttonStyle(.plain).disabled(file.deleted)
+                    Button { if !file.deleted { open(file.path, file.root) } } label: {
+                        FileRowLabel(file: file)
+                            .padding(.horizontal, 12).padding(.vertical, 8)
+                            .frame(minHeight: 44).contentShape(Rectangle())
+                    }
+                    .buttonStyle(PhonePressStyle())
+                    .disabled(file.deleted)
+                }
+                if summary.files.count > Self.initialLimit {
+                    Divider().overlay(PhoneTheme.line)
+                    FileCardFooterControls(
+                        remaining: remaining,
+                        moreIdentifier: "turn.changed-files.more",
+                        loadMore: {
+                            scrollStabilizer?.noteDisclosure(expanding: true)
+                            withAnimation(PhoneMotion.moving(.panel, reduce: reduceMotion)) {
+                                visibleLimit += Self.pageStep
+                            }
+                        },
+                        collapse: collapse
+                    )
                 }
             }
         }
         .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(PhoneTheme.line))
+    }
+}
+
+/**
+ * Collapsible summary card for files produced in a turn (documents, media, and ignored temporary outputs).
+ * Collapsed by default and paginated when expanded so turns with dozens of artifacts stay compact and smooth.
+ */
+private struct ProducedFilesCard: View {
+    private static let initialLimit = 6
+    private static let pageStep = 24
+    let files: [PhoneProducedFile]
+    let ignoredCount: Int
+    let partial: Bool
+    let open: (String, String?) -> Void
+    @Environment(\.scrollStabilizer) private var scrollStabilizer
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var expanded: Bool
+    @State private var visibleLimit = Self.initialLimit
+
+    init(files: [PhoneProducedFile], ignoredCount: Int, partial: Bool, open: @escaping (String, String?) -> Void) {
+        self.files = files
+        self.ignoredCount = ignoredCount
+        self.partial = partial
+        self.open = open
+        #if LATCH_SCREENS
+        self._expanded = State(initialValue: ScreensStage.producedFilesDefaultOpen)
+        #else
+        self._expanded = State(initialValue: false)
+        #endif
+    }
+
+    private var ignoredNote: String? {
+        guard ignoredCount > 0 else { return nil }
+        return ignoredCount == files.count ? "临时产物" : "含 \(ignoredCount) 个忽略文件"
+    }
+
+    var body: some View {
+        let shownCount = min(visibleLimit, files.count)
+        let remaining = files.count - shownCount
+        let collapse: () -> Void = {
+            scrollStabilizer?.noteDisclosure(expanding: false)
+            withAnimation(PhoneMotion.moving(.panel, reduce: reduceMotion)) {
+                expanded = false
+                visibleLimit = Self.initialLimit
+            }
+        }
+        VStack(alignment: .leading, spacing: 0) {
+            Button {
+                if expanded {
+                    collapse()
+                } else {
+                    scrollStabilizer?.noteDisclosure(expanding: true)
+                    withAnimation(PhoneMotion.moving(.panel, reduce: reduceMotion)) {
+                        expanded = true
+                    }
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    if typeSize.isAccessibilitySize {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("生成了 \(files.count) 个文件").scaledFont(14, weight: .medium).foregroundStyle(PhoneTheme.ink)
+                            if let ignoredNote {
+                                Text(ignoredNote).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+                            }
+                        }
+                    } else {
+                        Text("生成了 \(files.count) 个文件").scaledFont(14, weight: .medium).foregroundStyle(PhoneTheme.ink)
+                        if let ignoredNote {
+                            Text(ignoredNote).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).lineLimit(1)
+                        }
+                    }
+                    Spacer(minLength: 4)
+                    Image(systemName: "chevron.down")
+                        .scaledFont(10, weight: .semibold)
+                        .foregroundStyle(PhoneTheme.muted)
+                        .frame(width: 12)
+                        .rotationEffect(.degrees(expanded ? 180 : 0))
+                        .accessibilityHidden(true)
+                }.padding(.horizontal, 12).padding(.vertical, typeSize.isAccessibilitySize ? 8 : 0).frame(minHeight: 44).contentShape(Rectangle())
+            }
+            .buttonStyle(PhonePressStyle())
+            .accessibilityLabel(ignoredNote.map { "生成了 \(files.count) 个文件，\($0)" } ?? "生成了 \(files.count) 个文件")
+            .accessibilityValue(expanded ? "已展开" : "已折叠")
+            .accessibilityHint(expanded ? "收起生成的文件列表" : "展开查看生成的文件")
+            .accessibilityIdentifier("turn.produced-files")
+            if partial {
+                Text("可能还有没列出的文件").font(.caption).foregroundStyle(PhoneTheme.amber).padding(.horizontal, 12).padding(.bottom, 8)
+            }
+            if expanded {
+                Divider().overlay(PhoneTheme.line)
+                let visibleFiles = Array(files.prefix(shownCount))
+                let markRowIgnored = ignoredCount < files.count
+                ForEach(Array(visibleFiles.enumerated()), id: \.element.id) { index, file in
+                    if index > 0 {
+                        Divider().overlay(PhoneTheme.line.opacity(0.6)).padding(.leading, 40)
+                    }
+                    Button { open(file.path, file.root) } label: {
+                        ProducedFileRow(file: file, showIgnoredTag: markRowIgnored && file.gitIgnored)
+                    }
+                    .buttonStyle(PhonePressStyle())
+                }
+                if files.count > Self.initialLimit {
+                    Divider().overlay(PhoneTheme.line)
+                    FileCardFooterControls(
+                        remaining: remaining,
+                        moreIdentifier: "turn.produced-files.more",
+                        loadMore: {
+                            scrollStabilizer?.noteDisclosure(expanding: true)
+                            withAnimation(PhoneMotion.moving(.panel, reduce: reduceMotion)) {
+                                visibleLimit += Self.pageStep
+                            }
+                        },
+                        collapse: collapse
+                    )
+                }
+            }
+        }
+        .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(PhoneTheme.line))
+    }
+}
+
+private struct FileCardFooterControls: View {
+    let remaining: Int
+    let moreIdentifier: String
+    let loadMore: () -> Void
+    let collapse: () -> Void
+
+    var body: some View {
+        HStack(spacing: 0) {
+            if remaining > 0 {
+                Button(action: loadMore) {
+                    HStack(spacing: 6) {
+                        Text("显示更多文件（还有 \(remaining) 个）").font(PhoneTheme.caption.weight(.medium))
+                        Image(systemName: "chevron.down").scaledFont(10, weight: .semibold)
+                    }
+                    .foregroundStyle(PhoneTheme.muted)
+                    .padding(.horizontal, 12)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(PhonePressStyle())
+                .accessibilityIdentifier(moreIdentifier)
+                Button(action: collapse) {
+                    Text("收起")
+                        .font(PhoneTheme.caption.weight(.medium))
+                        .foregroundStyle(PhoneTheme.muted)
+                        .padding(.horizontal, 12)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(PhonePressStyle())
+            } else {
+                Button(action: collapse) {
+                    HStack(spacing: 6) {
+                        Text("收起列表").font(PhoneTheme.caption.weight(.medium))
+                        Image(systemName: "chevron.up").scaledFont(10, weight: .semibold)
+                    }
+                    .foregroundStyle(PhoneTheme.muted)
+                    .padding(.horizontal, 12)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(PhonePressStyle())
+            }
+        }
+    }
+}
+
+private struct ProducedFileRow: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    let file: PhoneProducedFile
+    let showIgnoredTag: Bool
+
+    private static func symbol(for kind: String?) -> String {
+        switch kind {
+        case "image", "svg": "photo"
+        case "video": "film"
+        case "audio": "waveform"
+        case "xlsx", "csv": "tablecells"
+        case "pptx": "rectangle.on.rectangle"
+        case "pdf": "doc.richtext"
+        case "html": "globe"
+        default: "doc.text"
+        }
+    }
+
+    var body: some View {
+        let name = PhoneConversation.visible(file.fileName)
+        let folder = file.folderPath.map(PhoneConversation.visible)
+        let sizeText = file.size.map(PhoneConversation.formatByteSize)
+        HStack(spacing: 10) {
+            Image(systemName: Self.symbol(for: file.kind))
+                .font(.subheadline)
+                .foregroundStyle(PhoneTheme.muted)
+                .frame(width: 18)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(name)
+                    .scaledFont(14)
+                    .foregroundStyle(PhoneTheme.ink)
+                    .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+                    .truncationMode(.middle)
+                if folder != nil || showIgnoredTag || (typeSize.isAccessibilitySize && sizeText != nil) {
+                    HStack(spacing: 4) {
+                        if let folder {
+                            Text(folder)
+                                .lineLimit(1)
+                                .truncationMode(.head)
+                        }
+                        if showIgnoredTag {
+                            if folder != nil { Text("·") }
+                            Text("临时产物").fixedSize()
+                        }
+                        if typeSize.isAccessibilitySize, let sizeText {
+                            if folder != nil || showIgnoredTag { Text("·") }
+                            Text(sizeText).monospacedDigit().fixedSize()
+                        }
+                    }
+                    .font(.caption)
+                    .foregroundStyle(PhoneTheme.muted)
+                }
+            }
+            Spacer(minLength: 6)
+            if !typeSize.isAccessibilitySize {
+                if let sizeText {
+                    Text(sizeText)
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(PhoneTheme.faint)
+                        .fixedSize()
+                }
+                Text("打开")
+                    .font(PhoneTheme.caption)
+                    .foregroundStyle(PhoneTheme.muted)
+                    .fixedSize()
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .frame(minHeight: 44)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+        .accessibilityHint("打开文件")
     }
 }
 
@@ -1571,20 +1905,5 @@ private struct TimelineDivider: View {
             }.font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).fixedSize()
             Rectangle().fill(PhoneTheme.line).frame(height: 1)
         }.accessibilityElement(children: .combine)
-    }
-}
-
-private struct FileCard: View {
-    let file: NativeJSON
-    let open: (String, String?) -> Void
-    var body: some View {
-        Button { open(file.path, file["root"].string) } label: {
-            HStack(spacing: 10) {
-                Image(systemName: "doc").foregroundStyle(PhoneTheme.muted)
-                Text(file.path.split(separator: "/").last.map(String.init) ?? file.path).scaledFont(14).foregroundStyle(PhoneTheme.ink).lineLimit(1)
-                Spacer()
-                Text("打开").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
-            }.padding(12).background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 12)).overlay(RoundedRectangle(cornerRadius: 12).stroke(PhoneTheme.line))
-        }.buttonStyle(.plain)
     }
 }

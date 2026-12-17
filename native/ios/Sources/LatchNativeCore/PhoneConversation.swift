@@ -147,10 +147,31 @@ public struct PhoneChangedFile: Equatable, Sendable, Identifiable {
     public let del: Int?
     public let deleted: Bool
 }
+public struct PhoneProducedFile: Equatable, Sendable, Identifiable {
+    public let id: String
+    public let path: String
+    public let root: String?
+    public let kind: String?
+    public let size: UInt64?
+    public let gitIgnored: Bool
+    public var fileName: String { path.split(separator: "/").last.map(String.init) ?? path }
+    public var folderPath: String? {
+        guard let slash = path.lastIndex(of: "/"), slash > path.startIndex else { return nil }
+        return String(path[..<slash])
+    }
+}
 public struct PhoneTurnSummary: Equatable, Sendable {
     public let files: [PhoneChangedFile]
     public let add: Int?
     public let del: Int?
+}
+public struct PhoneTurnFiles: Equatable, Sendable {
+    public let summary: PhoneTurnSummary
+    public let produced: [PhoneProducedFile]
+    public let onlyProduced: Bool
+    public let partial: Bool
+    public var isEmpty: Bool { summary.files.isEmpty && produced.isEmpty && !partial }
+    public var ignoredProducedCount: Int { produced.reduce(0) { $0 + ($1.gitIgnored ? 1 : 0) } }
 }
 public struct PhoneRunStatus: Equatable, Sendable {
     public enum Tone: Sendable { case plain, passive, amber, quiet }
@@ -918,13 +939,78 @@ public enum PhoneConversation {
         }
         var seen = Set(order)
         for file in outputs {
-            guard let path = file["path"].string else { continue }
+            guard !file["gitIgnored"].bool, let path = file["path"].string, !path.isEmpty else { continue }
             let reference = scope.reference(path: path, root: file["root"].string)
             guard seen.insert(reference.id).inserted else { continue }
             files.append(PhoneChangedFile(id: reference.id, path: reference.path, root: reference.root, add: nil, del: nil, deleted: file["change"].string == "deleted"))
         }
         let counted = !files.isEmpty && files.allSatisfy { $0.add != nil }
         return PhoneTurnSummary(files: files, add: counted ? files.reduce(0) { $0 + ($1.add ?? 0) } : nil, del: counted ? files.reduce(0) { $0 + ($1.del ?? 0) } : nil)
+    }
+    private static let producedDocumentKinds: Set<String> = ["pptx", "pdf", "docx", "xlsx", "csv", "html", "image", "svg", "audio", "video"]
+    /**
+     * Deliverables, media and `.gitignore`-ignored temporary outputs created in a turn, deduplicated by scoped file identity,
+     * mirroring the web's `producedFiles`.
+     */
+    public static func producedFiles(_ outputs: [NativeJSON], scope: PhoneFileScope = PhoneFileScope()) -> [PhoneProducedFile] {
+        var order: [String] = []
+        var byId: [String: PhoneProducedFile] = [:]
+        for file in outputs {
+            guard let path = file["path"].string, !path.isEmpty else { continue }
+            let created = file["change"].string == "created" || file["fresh"].bool
+            guard created else { continue }
+            let ignored = file["gitIgnored"].bool
+            let kind = file["kind"].string
+            guard ignored || (kind.map { producedDocumentKinds.contains($0) } ?? false) else { continue }
+            let reference = scope.reference(path: path, root: file["root"].string)
+            let entry = PhoneProducedFile(
+                id: reference.id,
+                path: reference.path,
+                root: reference.root,
+                kind: kind,
+                size: file["size"].integer,
+                gitIgnored: ignored
+            )
+            if byId[reference.id] == nil { order.append(reference.id) }
+            byId[reference.id] = entry
+        }
+        return order.compactMap { byId[$0] }
+    }
+    /** Single-pass footer file projection for a settled turn: edited/changed files, created deliverables, and partial warning. */
+    public static func turnFiles(_ turn: PhoneTurn, scope: PhoneFileScope = PhoneFileScope()) -> PhoneTurnFiles {
+        var outputs: [NativeJSON] = []
+        var partial = false
+        for reply in turn.replies {
+            if reply["outputsTruncated"].bool || reply["outputsUnavailable"].bool { partial = true }
+            let items = reply["outputs"].array
+            if !items.isEmpty { outputs.append(contentsOf: items) }
+        }
+        let summary = summary(turn, outputs: outputs, scope: scope)
+        let produced = producedFiles(outputs, scope: scope)
+        let producedIds = Set(produced.map(\.id))
+        let onlyProduced = !produced.isEmpty && summary.files.allSatisfy { producedIds.contains($0.id) }
+        return PhoneTurnFiles(summary: summary, produced: produced, onlyProduced: onlyProduced, partial: partial)
+    }
+    /** All non-deleted changed and produced files across turns, newest turn first, deduplicated by scoped identity. */
+    public static func sessionFiles(turns: [PhoneTurn], scope: PhoneFileScope = PhoneFileScope()) -> [PhoneChangedFile] {
+        var seen = Set<String>(), result: [PhoneChangedFile] = []
+        for turn in turns.reversed() {
+            let files = turnFiles(turn, scope: scope)
+            for file in files.summary.files where !file.deleted && seen.insert(file.id).inserted {
+                result.append(file)
+            }
+            for file in files.produced where seen.insert(file.id).inserted {
+                result.append(PhoneChangedFile(id: file.id, path: file.path, root: file.root, add: nil, del: nil, deleted: false))
+            }
+        }
+        return result
+    }
+    /** Compact file size string matching web's `outputSize`. */
+    public static func formatByteSize(_ bytes: UInt64) -> String {
+        if bytes < 1024 { return "\(bytes) B" }
+        if bytes < 1_048_576 { return "\((bytes + 1023) / 1024) KB" }
+        if bytes < 1_073_741_824 { return String(format: "%.1f MB", Double(bytes) / 1_048_576.0) }
+        return String(format: "%.1f GB", Double(bytes) / 1_073_741_824.0)
     }
     /** Under the person's latest bubble, until the agent starts answering. */
     public static func delivery(_ detail: NativeJSON, turn: PhoneTurn) -> String? {
