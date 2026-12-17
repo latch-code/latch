@@ -7,6 +7,9 @@
 // (IDs, the first line of a Harness's status) passes through `redactKnownSecrets` again, with the home folder written as `~`
 // and any other absolute path as a placeholder. Never prompts, transcripts, file contents,
 // memories, device names or anything from auth/ or providers.json: the bundle is built from an explicit list of fields.
+// How each phone connection ended is kept beside the events as enumerations and durations only (`NativeCloseEvent`): which
+// path, which role, the site that closed it or what the transport showed, how long it lived and how long it had been
+// silent. No device ID, address or request path.
 import { arch, platform, release } from 'node:os'
 import { redactKnownSecrets } from '@latch-code/core/node-kit'
 import { AGENT_PRESETS, type HarnessInfo, type ListenerClass, type PluginInfo } from '@latch-code/protocol'
@@ -45,6 +48,69 @@ export const DIAGNOSTIC_CATEGORIES = {
   'request-failed': 'error',
 } as const
 export type DiagnosticCategory = keyof typeof DIAGNOSTIC_CATEGORIES
+
+/** Phone connection endings kept for the bundle. */
+export const NATIVE_CLOSES = 200
+export const NATIVE_CLOSE_PATHS = ['direct', 'relay', 'carrier'] as const
+/** What a phone connection was when it ended; `unauthenticated` never finished its handshake. */
+export const NATIVE_CLOSE_ROLES = ['session', 'bulk', 'pairing', 'unauthenticated'] as const
+/**
+ * Why the Host saw a phone connection end. All but the last two name the Host's own site that closed it; `transport-error`
+ * and `peer-closed` mean the Host closed nothing: the phone, the relay or the network in between did.
+ */
+export const NATIVE_CLOSE_REASONS = [
+  'window-expired',
+  'window-replaced',
+  'bulk-expired',
+  'bulk-stalled',
+  'bulk-failed',
+  'idle-timeout',
+  'superseded',
+  'evicted',
+  'connection-limit',
+  'device-limit',
+  'revoked',
+  'handshake-failed',
+  'http2-error',
+  'protocol-error',
+  'request-failed',
+  'address-changed',
+  'relay-removed',
+  'host-stopping',
+  'host-closed',
+  'transport-error',
+  'peer-closed',
+] as const
+export type NativeClosePath = (typeof NATIVE_CLOSE_PATHS)[number]
+export type NativeCloseRole = (typeof NATIVE_CLOSE_ROLES)[number]
+export type NativeCloseReason = (typeof NATIVE_CLOSE_REASONS)[number]
+
+/** One ending as the native entry reports it. */
+export interface NativeClose {
+  path: NativeClosePath
+  role: NativeCloseRole
+  reason: NativeCloseReason
+  /** From the accepted socket to its end. */
+  openMs: number
+  /** Since the last request or HTTP/2 PING the Host saw on it. */
+  idleMs: number
+  /** From the accepted socket to the authenticated HTTP/2 session; absent when the handshake never finished. */
+  handshakeMs?: number
+  /** The transport's or HTTP/2's error; only its code is kept. */
+  error?: unknown
+}
+
+export interface NativeCloseEvent {
+  at: string
+  path: NativeClosePath
+  role: NativeCloseRole
+  reason: NativeCloseReason
+  openSeconds: number
+  idleSeconds: number
+  handshakeMs?: number
+  /** An error's code (`ECONNRESET`), never its message. */
+  code?: string
+}
 
 const EVENT_ID = /^[A-Za-z0-9][A-Za-z0-9_.:@+-]{0,63}$/u
 const ERROR_CODE = /^[A-Za-z0-9_.-]{1,64}$/u
@@ -93,6 +159,48 @@ export class DiagnosticLog {
   }
 }
 
+const duration = (ms: number, unit: number, most: number) => (Number.isFinite(ms) ? Math.min(most, Math.max(0, Math.round(ms / unit))) : 0)
+
+/**
+ * How the Host's phone connections ended, in memory only: a count per path, role and reason since the Host started, and
+ * the last `NATIVE_CLOSES` endings of authenticated connections. One that never authenticated is only counted, so
+ * anything on the network that opens and drops sockets cannot push a phone's endings out.
+ */
+export class NativeCloseLog {
+  private readonly closes: NativeCloseEvent[] = []
+  private readonly counts = new Map<string, number>()
+  constructor(private readonly now: () => number = Date.now) {}
+
+  /** Notes an ending; a path, role or reason outside the fixed lists is dropped. */
+  note(close: NativeClose): void {
+    if (
+      !NATIVE_CLOSE_PATHS.includes(close.path)
+      || !NATIVE_CLOSE_ROLES.includes(close.role)
+      || !NATIVE_CLOSE_REASONS.includes(close.reason)
+    )
+      return
+    const key = `${close.path}/${close.role}/${close.reason}`
+    this.counts.set(key, (this.counts.get(key) ?? 0) + 1)
+    if (close.role === 'unauthenticated') return
+    const code = errorCode(close.error)
+    this.closes.push({
+      at: new Date(this.now()).toISOString(),
+      path: close.path,
+      role: close.role,
+      reason: close.reason,
+      openSeconds: duration(close.openMs, 1000, 31_536_000),
+      idleSeconds: duration(close.idleMs, 1000, 31_536_000),
+      ...(close.handshakeMs !== undefined ? { handshakeMs: duration(close.handshakeMs, 1, 600_000) } : {}),
+      ...(code && redactKnownSecrets(code) === code ? { code } : {}),
+    })
+    if (this.closes.length > NATIVE_CLOSES) this.closes.shift()
+  }
+
+  recent(): { counts: Record<string, number>; closes: NativeCloseEvent[] } {
+    return { counts: Object.fromEntries([...this.counts].toSorted(([a], [b]) => a.localeCompare(b))), closes: [...this.closes] }
+  }
+}
+
 export interface DiagnosticsInput {
   version: string
   startedAt: string
@@ -111,6 +219,8 @@ export interface DiagnosticsInput {
   /** Open event streams by listener class. */
   streams: Partial<Record<ListenerClass, number>>
   log: DiagnosticLog
+  /** How phone connections ended; absent where the native entry is off. */
+  nativeCloses?: NativeCloseLog
   /**
    * Words that must not appear in the bundle even inside a log line (device names, project and session titles): each is
    * replaced with `‹已隐去›`.
@@ -135,7 +245,12 @@ export interface DiagnosticsBundle {
     keyBackend: string
     unattended: Policy['unattended']
   }
-  connections: { devices: { active: number; revoked: number }; streams: Partial<Record<ListenerClass, number>> }
+  connections: {
+    devices: { active: number; revoked: number }
+    streams: Partial<Record<ListenerClass, number>>
+    /** Phone connection endings: `closed` counts each `path/role/reason` since the Host started, `recent` lists the last ones. */
+    native: { closed: Record<string, number>; recent: NativeCloseEvent[] }
+  }
   events: DiagnosticEvent[]
   errors: DiagnosticEvent[]
 }
@@ -164,6 +279,7 @@ const firstLine = (text: string) => [...(text.split(/\r?\n/u)[0] ?? '')].slice(0
 export function diagnosticsBundle(input: DiagnosticsInput): DiagnosticsBundle {
   const versions = new Map(input.plugins.map(plugin => [plugin.id, plugin.version]))
   const { events, errors } = input.log.recent()
+  const native = input.nativeCloses?.recent() ?? { counts: {}, closes: [] }
   // The person's own Harness definitions, mounted or not (turned off, or failed to load): an ordinal label each, and their
   // IDs and names hidden in any text.
   const defined =
@@ -220,7 +336,7 @@ export function diagnosticsBundle(input: DiagnosticsInput): DiagnosticsBundle {
       keyBackend: policy.keyBackend,
       unattended: structuredClone(policy.unattended),
     },
-    connections: { devices: { ...input.devices }, streams: { ...input.streams } },
+    connections: { devices: { ...input.devices }, streams: { ...input.streams }, native: { closed: native.counts, recent: native.closes } },
     events: events.map(ids),
     errors: errors.map(ids),
   }

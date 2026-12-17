@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { FAKE_ACP_AGENT } from '@latch-code/testkit'
 import { describe, expect, it } from 'vitest'
 import type { HarnessInfo, PluginInfo } from '@latch-code/protocol'
-import { DiagnosticLog, diagnosticText, diagnosticsBundle } from '../src/diagnostics.ts'
+import { DiagnosticLog, NATIVE_CLOSES, NativeCloseLog, diagnosticText, diagnosticsBundle } from '../src/diagnostics.ts'
 import { defaultPolicy } from '../src/policy.ts'
 import { startTestHost } from './helpers/host.ts'
 
@@ -182,6 +182,71 @@ describe('诊断导出', () => {
     expect(events).toHaveLength(400)
     expect(events.at(-1)!.id).toBe('p999')
     expect(errors.map(event => event.id)).toEqual(['p10'])
+  })
+
+  it('keeps how phone connections ended as fixed words, durations and an error code, and only counts unauthenticated ones', () => {
+    const closes = new NativeCloseLog(() => 0)
+    for (let index = 0; index < NATIVE_CLOSES + 50; index++)
+      closes.note({ path: 'relay', role: 'session', reason: 'window-expired', openMs: 600_000 + index, idleMs: 1499, handshakeMs: 212.6 })
+    // Anything on the network can open and drop sockets: counted, never listed.
+    for (let index = 0; index < 1000; index++)
+      closes.note({ path: 'direct', role: 'unauthenticated', reason: 'handshake-failed', openMs: 3000, idleMs: 3000 })
+    closes.note({
+      path: 'direct',
+      role: 'session',
+      reason: 'transport-error',
+      openMs: 61_400,
+      idleMs: Number.NaN,
+      error: Object.assign(new Error(leaky('read')), { code: 'ECONNRESET' }),
+    })
+    // A code that is not shaped like one is dropped, and a word outside the lists drops the whole note.
+    closes.note({ path: 'direct', role: 'bulk', reason: 'http2-error', openMs: -5, idleMs: 0, error: { code: SECRETS[5] } })
+    closes.note({ path: 'direct', role: 'session', reason: leaky('请帮我') as never, openMs: 0, idleMs: 0 })
+    closes.note({ path: leaky('192.168.1.8') as never, role: 'session', reason: 'peer-closed', openMs: 0, idleMs: 0 })
+    const { counts, closes: recent } = closes.recent()
+    expect(counts).toEqual({
+      'direct/bulk/http2-error': 1,
+      'direct/session/transport-error': 1,
+      'direct/unauthenticated/handshake-failed': 1000,
+      'relay/session/window-expired': NATIVE_CLOSES + 50,
+    })
+    expect(recent).toHaveLength(NATIVE_CLOSES)
+    expect(recent[0]).toEqual({
+      at: '1970-01-01T00:00:00.000Z',
+      path: 'relay',
+      role: 'session',
+      reason: 'window-expired',
+      openSeconds: 600,
+      idleSeconds: 1,
+      handshakeMs: 213,
+    })
+    expect(recent.slice(-2)).toEqual([
+      {
+        at: '1970-01-01T00:00:00.000Z',
+        path: 'direct',
+        role: 'session',
+        reason: 'transport-error',
+        openSeconds: 61,
+        idleSeconds: 0,
+        code: 'ECONNRESET',
+      },
+      { at: '1970-01-01T00:00:00.000Z', path: 'direct', role: 'bulk', reason: 'http2-error', openSeconds: 0, idleSeconds: 0 },
+    ])
+    const bundle = diagnosticsBundle({
+      version: '0.1.0',
+      startedAt: '2026-11-13T00:00:00.000Z',
+      now: () => 0,
+      home: HOME,
+      harnesses: [],
+      plugins: [],
+      policy: defaultPolicy('darwin'),
+      devices: { active: 1, revoked: 0 },
+      streams: {},
+      log: new DiagnosticLog(() => 0),
+      nativeCloses: closes,
+    })
+    expect(bundle.connections.native).toEqual({ closed: counts, recent })
+    assertClean(JSON.stringify(bundle))
   })
 
   it('answers only this computer, audits counts, and keeps device names and folders out', async () => {

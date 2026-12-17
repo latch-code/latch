@@ -28,6 +28,7 @@ import { nodeCrypto } from '@latch-code/link-client'
 import { RELAY_NAME } from '@latch-code/link-client/relay-files'
 import { authFailure } from '../access.ts'
 import { parseP256Spki, randomNonce, verifyP256 } from '../crypto.ts'
+import type { NativeCloseLog } from '../diagnostics.ts'
 import { createRelayEgress, type LookupFunction } from '../egress.ts'
 import { json, jsonBody, KIB, optionalJsonBody, safeDecode } from '../http-util.ts'
 import type { HostIdentity } from '../identity.ts'
@@ -129,6 +130,8 @@ export interface NativeRouteDeps {
   authorizeBulk: (caller: Caller, handle: string, etag: string) => Promise<{ size: number }>
   /** This device's own unfinished chunked upload under that request, before a relay connection is narrowed to it. */
   authorizeBulkUpload: (caller: Caller, uploadId: string, requestId: string) => void
+  /** Where each phone connection's ending is noted for 诊断导出. */
+  nativeCloses: NativeCloseLog
   /** Latch's own terminals, where guided Cloudflare Workers login and deployment run on this Mac. */
   terminals?: TerminalService
 }
@@ -197,6 +200,8 @@ export function createNativeRoutes(context: RouteContext, deps: NativeRouteDeps)
   let relayController: HostRelayController | undefined
   let nativeSettings: NativeSettings | undefined
   const nativeRequests = new WeakMap<IncomingMessage, NativeOpening>()
+  /** The window deadline each connection's write guard last saw, to tell an expired window from a replaced one. */
+  const nativeWindowEnds = new WeakMap<NativeOpening, number>()
   const nativeChallenges = new WeakMap<NativeOpening, { nonce: string; appOpenId: string; expiresAt: number; generation: number }>()
   const nativeGenerations = new Map<string, number>()
   const nativeWindows = new Map<
@@ -892,6 +897,7 @@ export function createNativeRoutes(context: RouteContext, deps: NativeRouteDeps)
       devices,
       enrollments,
       ...(options.native ? { bind: options.native } : {}),
+      closed: close => deps.nativeCloses.note(close),
       relayAvailable: () => {
         const state = relayProfiles.snapshot()
         return state.profiles.some(
@@ -899,17 +905,32 @@ export function createNativeRoutes(context: RouteContext, deps: NativeRouteDeps)
         )
       },
       handler(req, res, opening) {
-        const permitted = () =>
-          (!opening.windowHash || nativeVerifiedUntil(opening) > now())
-          && (!opening.bulk || opening.bulk.expiresAt > now())
-          && (!opening.bulkUpload || opening.bulkUpload.expiresAt > now())
+        // The transport ends a connection whose guard says no, so the guard names why before it answers.
+        const permitted = () => {
+          if (opening.windowHash) {
+            const until = nativeVerifiedUntil(opening)
+            if (until <= now()) {
+              // Refused before the deadline this connection last saw: a newer App open of the device replaced its window.
+              opening.closing?.(now() < (nativeWindowEnds.get(opening) ?? 0) ? 'window-replaced' : 'window-expired')
+              return false
+            }
+            nativeWindowEnds.set(opening, until)
+          }
+          if ((opening.bulk && opening.bulk.expiresAt <= now()) || (opening.bulkUpload && opening.bulkUpload.expiresAt <= now())) {
+            opening.closing?.('bulk-expired')
+            return false
+          }
+          return true
+        }
         opening.padding?.guard(permitted)
         opening.guardTransportWrites?.(permitted)
         nativeRequests.set(req, opening)
         return handle(req, res, opening.listener).catch(async error => {
           // A bulk upload's parts are answered (order, conflict, quota, expiry), so the phone knows what to send.
-          if (opening.bulk || (opening.bulkAttempted && !opening.bulkUpload)) await opening.close?.()
-          else fail(res, error, opening.listener)
+          if (opening.bulk || (opening.bulkAttempted && !opening.bulkUpload)) {
+            opening.closing?.('bulk-failed')
+            await opening.close?.()
+          } else fail(res, error, opening.listener)
         })
       },
     })
