@@ -1,6 +1,8 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { fillDraft, openingActions, type OpeningInput } from '../src/agents/opening.ts'
+import { fillDraft, firstSteps, firstStepsTitle, openingActions, reachRows, type OpeningInput } from '../src/agents/opening.ts'
 import { helperLine } from '../src/agents/AgentsSpaceList.tsx'
+import { findAgentTemplate, templateForDuty } from '../src/agents/templates.ts'
 import { currentLocale, setLocale } from '../src/core/i18n.ts'
 
 const base: OpeningInput = {
@@ -74,6 +76,99 @@ describe('an Agent speaks first', () => {
     expect(fillDraft('', '记住：')).toBe('记住：')
     expect(fillDraft('先写了一半  ', '记住：')).toBe('先写了一半\n记住：')
     expect(fillDraft('记住：', '记住：')).toBe('记住：')
+  })
+})
+
+describe('a new Agent’s first day', () => {
+  const source = (path: string) => readFileSync(new URL(`../src/${path}`, import.meta.url), 'utf8')
+  const ids = (input: OpeningInput) => openingActions(input).map(action => action.id)
+
+  it('leads with the first step of the template its duty line still names, and still only fills the input', () => {
+    const template = findAgentTemplate('pr-review')!
+    expect(templateForDuty(template.description)?.id).toBe('pr-review')
+    expect(templateForDuty(`  ${template.description} `)?.id).toBe('pr-review')
+    // An edited duty, or none, names no template.
+    for (const duty of [undefined, '', base.description, `${template.description}，再加一句`]) expect(templateForDuty(duty)).toBeUndefined()
+
+    const firstStep = { label: template.firstStepLabel, text: template.firstStepPrompt }
+    const made = { ...base, description: template.description, firstStep }
+    const actions = openingActions({ ...made, canDispatchCode: true, canUseGitHub: true })
+    expect(actions.map(action => action.id)).toEqual(['first-step', 'dispatch-code', 'github-read'])
+    expect(actions[0]).toEqual({
+      id: 'first-step',
+      label: '审阅一个 PR 并列出高优先级问题',
+      text: '帮我审阅这个 PR，先给结论，再按优先级列出必须修的问题和可延后的建议：',
+    })
+    // It stands for the duty line, which is not offered a second time.
+    expect(ids(made)).toEqual(['first-step', 'remember', 'steps'])
+    // What the Agent already has going still comes first.
+    expect(ids({ ...made, schedules: [{ name: '晨报', enabled: true }] })).toEqual(['schedule-next', 'first-step', 'remember'])
+    // Without a template the three are what they were.
+    expect(ids(base)).toEqual(['duty', 'remember', 'steps'])
+
+    // An example is text for the input: it joins what is written and sends nothing.
+    expect(fillDraft('', actions[0]!.text)).toBe(template.firstStepPrompt)
+    expect(fillDraft('先写了一半', actions[0]!.text)).toBe(`先写了一半\n${template.firstStepPrompt}`)
+  })
+
+  it('matches a template in the language on screen only', () => {
+    const zh = findAgentTemplate('research')!.description
+    const previous = currentLocale()
+    try {
+      setLocale('en')
+      expect(templateForDuty(zh)).toBeUndefined()
+      const template = templateForDuty(findAgentTemplate('research')!.description)
+      expect(template?.firstStepLabel).toBe('Research a topic with trade-offs')
+    } finally {
+      setLocale(previous)
+    }
+  })
+
+  it('says where its news lands, in the names its home and the notification centre really use', () => {
+    expect(reachRows({ canAutomate: true, canDispatchCode: true })).toEqual([
+      { id: 'decide', when: '要你拍板时', where: '出现在它主页的「需要你」；审批和提问还会进通知中心。' },
+      { id: 'schedule', when: '到点自己开始时', where: '结果出现在主页的「最近完成与交回」，带着那个定时的名字。' },
+      { id: 'returned', when: '派出的活做完时', where: '默认交回这个对话，也列在主页的「最近完成与交回」。' },
+    ])
+    // No row for what this Agent cannot do.
+    expect(reachRows({ canAutomate: false, canDispatchCode: false }).map(row => row.id)).toEqual(['decide'])
+    expect(reachRows({ canAutomate: true, canDispatchCode: false }).map(row => row.id)).toEqual(['decide', 'schedule'])
+    expect(reachRows({ canAutomate: false, canDispatchCode: true }).map(row => row.id)).toEqual(['decide', 'returned'])
+
+    const home = source('agents/AgentWorkbench.tsx')
+    const centre = source('shell/NotificationCenter.tsx')
+    const lanes = (quoted: RegExp) =>
+      reachRows({ canAutomate: true, canDispatchCode: true }).flatMap(row => [...row.where.matchAll(quoted)].map(match => match[1]))
+    expect(lanes(/「([^」]+)」/gu)).toEqual(['需要你', '最近完成与交回', '最近完成与交回'])
+    for (const lane of ['需要你', '最近完成与交回']) expect(home).toContain(`'${lane}'`)
+    expect(centre).toContain("notifications: '通知中心'")
+    const previous = currentLocale()
+    try {
+      setLocale('en')
+      expect(lanes(/“([^”]+)”/gu)).toEqual(['Needs you', 'Recently completed', 'Recently completed'])
+      for (const lane of ['Needs you', 'Recently completed']) expect(home).toContain(`'${lane}'`)
+      expect(reachRows({ canAutomate: false, canDispatchCode: false })[0]?.where).toContain('notification center')
+      expect(centre).toContain("notifications: 'Notification center'")
+    } finally {
+      setLocale(previous)
+    }
+  })
+
+  it('lists the steps this device can take, each done only where the snapshot says so', () => {
+    expect(firstSteps({ canConnect: true, canSchedule: true, scheduled: false })).toEqual([
+      // Whether a chat tool is connected is not in the snapshot: a way in, with no state.
+      { id: 'connect', label: '连上飞书或别的聊天工具' },
+      { id: 'schedule', label: '选好它什么时候自己开始', done: false },
+      { id: 'first-task', label: '交给它第一件事', done: false },
+    ])
+    const scheduled = firstSteps({ canConnect: true, canSchedule: true, scheduled: true })
+    expect(scheduled.map(step => step.done)).toEqual([undefined, true, false])
+    expect(scheduled[0]).not.toHaveProperty('done')
+    // A device that can reach neither place keeps the one step every Agent has.
+    expect(firstSteps({ canConnect: false, canSchedule: false, scheduled: true })).toEqual([
+      { id: 'first-task', label: '交给它第一件事', done: false },
+    ])
+    expect([1, 2, 3].map(count => firstStepsTitle(count))).toEqual(['上手第一步', '上手两步', '上手三步'])
   })
 })
 

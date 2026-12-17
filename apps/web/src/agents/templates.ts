@@ -498,6 +498,18 @@ export function findAgentTemplate(id: string | undefined): AgentTemplate | undef
   return spec ? buildTemplate(spec) : undefined
 }
 
+/**
+ * The template an Agent was made from, as far as its duty line still says: applying a template fills the duty, and no
+ * template id is saved with the Agent. An edited duty, or one written in the other language, names none.
+ */
+export function templateForDuty(description: string | undefined): AgentTemplate | undefined {
+  const duty = description?.trim()
+  if (!duty) return undefined
+  // Compared before anything is built: this runs wherever an Agent's opening is worked out.
+  const spec = TEMPLATE_SPECS.find(item => (COPY.items[item.id] as TemplateCopyEntry).description === duty)
+  return spec && buildTemplate(spec)
+}
+
 export function templateBadges(template: Pick<AgentTemplate, 'capabilities' | 'suggestedSchedule'>): string[] {
   const badges: string[] = []
   if (template.capabilities.canDispatchCode) badges.push(COPY.capabilityBadge.code)

@@ -1352,6 +1352,113 @@ button.agent-library-file:focus-visible {
   max-width: 100%;
 }
 
+/* The first day only: where its news lands and the steps that get it going, in caption size so the input stays in view. */
+.agent-opening-reach,
+.agent-opening-steps {
+  display: grid;
+  gap: var(--sp-4);
+  min-width: 0;
+  max-width: 640px;
+}
+.agent-opening-reach > .ui-fold-header {
+  justify-self: start;
+  width: auto;
+  padding: var(--sp-2) 0;
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+}
+.agent-opening-reach-rows {
+  display: grid;
+  gap: var(--sp-4);
+  margin: 0;
+  padding-block-end: var(--sp-4);
+}
+.agent-opening-reach-row {
+  display: grid;
+  grid-template-columns: minmax(0, 9em) minmax(0, 1fr);
+  align-items: baseline;
+  gap: var(--sp-12);
+  min-width: 0;
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption-para);
+}
+.agent-opening-reach-row > dt {
+  color: var(--muted);
+}
+.agent-opening-reach-row > dd {
+  min-width: 0;
+  margin: 0;
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+.agent-opening-steps-head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-8);
+  min-width: 0;
+}
+.agent-opening-steps-head > h3 {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+  font-weight: 500;
+}
+.agent-opening-steps-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-4) var(--sp-8);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.agent-opening-steps-list > li {
+  min-width: 0;
+  max-width: 100%;
+}
+.agent-opening-step.ui-button {
+  justify-content: flex-start;
+  max-width: 100%;
+  color: var(--ink-2);
+  font-weight: 400;
+}
+.agent-opening-step-mark {
+  display: inline-grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 16px;
+  height: 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-full);
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+  font-variant-numeric: tabular-nums;
+}
+.agent-opening-step[data-done] .agent-opening-step-mark {
+  border-color: transparent;
+  color: var(--accent);
+}
+.agent-opening-step-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.agent-opening-step-state {
+  flex-shrink: 0;
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+}
+@media (max-width: 767.98px) {
+  .agent-opening-reach-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+}
+
 /* 动态 and 资料库 in the profile. */
 .agent-activity-bucket {
   display: grid;
