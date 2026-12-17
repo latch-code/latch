@@ -265,6 +265,7 @@ export function createNativeRoutes(context: RouteContext, deps: NativeRouteDeps)
                 && Number(range[2]) - Number(range[1]) < 1_048_576))
           )
         ) {
+          nativeOpening.closing?.('bulk-failed')
           await nativeOpening.close?.()
           return true
         }
@@ -272,6 +273,13 @@ export function createNativeRoutes(context: RouteContext, deps: NativeRouteDeps)
           !revocation
           && (bulk.windowHash !== nativeOpening.windowHash || bulk.expiresAt <= now() || nativeVerifiedUntil(nativeOpening) <= now())
         ) {
+          nativeOpening.closing?.(
+            bulk.expiresAt <= now()
+              ? 'bulk-expired'
+              : now() < (nativeWindowEnds.get(nativeOpening) ?? 0)
+                ? 'window-replaced'
+                : 'window-expired',
+          )
           await nativeOpening.close?.()
           return true
         }
@@ -279,11 +287,22 @@ export function createNativeRoutes(context: RouteContext, deps: NativeRouteDeps)
         const upload = nativeOpening.bulkUpload,
           base = `/link/api/attachments/uploads/${upload.uploadId}`
         const allowed = (/^\/parts\/\d{1,3}$/u.test(path.slice(base.length)) && method === 'PUT') || (path === base && method === 'GET')
+        if (!revocation && !resume && !(path.startsWith(base) && allowed)) {
+          nativeOpening.closing?.('bulk-failed')
+          await nativeOpening.close?.()
+          return true
+        }
         if (
-          (!revocation && !resume && !(path.startsWith(base) && allowed))
-          || (!revocation
-            && (upload.windowHash !== nativeOpening.windowHash || upload.expiresAt <= now() || nativeVerifiedUntil(nativeOpening) <= now()))
+          !revocation
+          && (upload.windowHash !== nativeOpening.windowHash || upload.expiresAt <= now() || nativeVerifiedUntil(nativeOpening) <= now())
         ) {
+          nativeOpening.closing?.(
+            upload.expiresAt <= now()
+              ? 'bulk-expired'
+              : now() < (nativeWindowEnds.get(nativeOpening) ?? 0)
+                ? 'window-replaced'
+                : 'window-expired',
+          )
           await nativeOpening.close?.()
           return true
         }
@@ -382,6 +401,7 @@ export function createNativeRoutes(context: RouteContext, deps: NativeRouteDeps)
         json(res, { size, expiresAt: new Date(expiresAt).toISOString() })
         return true
       } catch {
+        nativeOpening.closing?.('bulk-failed')
         await nativeOpening.close?.()
         return true
       }
@@ -411,6 +431,7 @@ export function createNativeRoutes(context: RouteContext, deps: NativeRouteDeps)
         json(res, { expiresAt: new Date(expiresAt).toISOString() })
         return true
       } catch {
+        nativeOpening.closing?.('bulk-failed')
         await nativeOpening.close?.()
         return true
       }
