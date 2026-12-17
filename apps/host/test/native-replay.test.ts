@@ -2,14 +2,14 @@ import { expect, it } from 'vitest'
 import type { TaskStateEvent } from '@latch-code/protocol'
 import { NativeReplay } from '../src/native-replay.ts'
 
-function event(revision = 1, liveText = ''): TaskStateEvent {
+function event(revision = 1, liveText = '', sessionId = 'selected'): TaskStateEvent {
   return {
     type: 'task-state',
     instanceId: 'boot-a',
     revision,
-    sessionId: 'selected',
+    sessionId,
     detail: {
-      summary: { harnessId: 'standard', id: 'selected', title: 'Fixture', status: 'running', updatedAt: '2026-10-25' },
+      summary: { harnessId: 'standard', id: sessionId, title: 'Fixture', status: 'running', updatedAt: '2026-10-25' },
       liveText,
       cursor: revision,
       messages: [],
@@ -124,8 +124,8 @@ it('requires a checkpoint after count or byte compaction and records an explicit
   for (let revision = 1; revision <= 257; revision++) log.publish({ type: 'refresh', instanceId: 'boot-a', revision })
   expect(log.resume('boot-a', 0, undefined)).toEqual({ kind: 'checkpoint' })
   const bytes = new NativeReplay('boot-a')
-  for (let revision = 1; revision <= 3; revision++) bytes.publish(event(revision, 'x'.repeat(900000)))
-  expect(bytes.resume('boot-a', 0, 'selected')).toEqual({ kind: 'checkpoint' })
+  for (let revision = 1; revision <= 3; revision++) bytes.publish(event(revision, 'x'.repeat(900000), `s${revision}`))
+  expect(bytes.resume('boot-a', 0, 's1')).toEqual({ kind: 'checkpoint' })
   const refresh = bytes.publish(event(4, 'x'.repeat(1100000)))
   expect(refresh).toEqual({ type: 'refresh', instanceId: 'boot-a', revision: 4 })
   expect(bytes.resume('boot-a', 3, 'selected')).toEqual({ kind: 'events', events: [refresh] })
@@ -134,6 +134,19 @@ it('requires a checkpoint after count or byte compaction and records an explicit
   const global = bytes.publish({ type: 'refresh', instanceId: 'boot-a', revision: 5 })
   expect(bytes.resume('boot-a', 3, 'other')).toEqual({ kind: 'events', events: [global] })
   expect(bytes.cursor()).toBe('boot-a:5')
+})
+it('coalesces superseded same-session task-states so 500 large streaming updates stay replayable without evicting siblings', () => {
+  const replay = new NativeReplay('boot-a')
+  const sibling = replay.publish({ type: 'tasks-invalidated', instanceId: 'boot-a', revision: 1, sessionId: 'other' })
+  const baseText = 'a'.repeat(300_000)
+  let latest: ReturnType<NativeReplay['publish']> | undefined
+  for (let rev = 2; rev <= 501; rev++) {
+    latest = replay.publish(event(rev, `${baseText}${rev}`, 'selected'))
+  }
+  expect(replay.sequence()).toBe(501)
+  expect(replay.resume('boot-a', 0, 'selected')).toEqual({ kind: 'events', events: [sibling, latest] })
+  expect(replay.resume('boot-a', 0, 'other')).toEqual({ kind: 'events', events: [] })
+  expect(replay.resume('boot-a', 0, undefined)).toEqual({ kind: 'events', events: [sibling] })
 })
 it('writes a kept state with the given writer, once, so the caller can reuse the same text', () => {
   const source = event(1, 'shared')

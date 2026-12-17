@@ -217,6 +217,40 @@ public struct NativeTaskStreamProjection: Sendable {
     private var baseline: Baseline?
     public init(instanceId: String, sessionId: String) { self.instanceId = instanceId; self.sessionId = sessionId }
     public mutating func reset() { baseline = nil }
+    /** Current `delta-v2` subscription identity and sequence, for Host-verified cross-connection continuity. */
+    var currentResumeStamp: (id: String, seq: UInt64)? {
+        guard let baseline, baseline.stamp.proto == "delta-v2",
+              baseline.stamp.sequence > 0, baseline.stamp.sequence < LinkBytes.maximumInteger else { return nil }
+        return (baseline.stamp.subscriptionId, baseline.stamp.sequence)
+    }
+    /**
+     * Installs a Host-verified `delta-v2` baseline from a live `reader-v1` detail after the Host echoed both the
+     * matching ETag and the newly minted subscription identity in the SSE 200 response headers.
+     */
+    @discardableResult
+    mutating func seed(detail: NativeJSON, storedBound: Int?, subscriptionId: String, stateSeq: UInt64) -> Bool {
+        guard TaskStreamCheck.detail(detail, sessionId: sessionId),
+              let inst = detail["sync"]["instanceId"].string, TaskStreamCheck.same(inst, instanceId),
+              let revision = detail["sync"]["revision"].integer,
+              LinkBytes.matches(subscriptionId, "[A-Za-z0-9_-]{8,128}"),
+              stateSeq > 0, stateSeq < LinkBytes.maximumInteger,
+              let stamp = TaskStreamStamp(.object([
+                  "protocol": .string("delta-v2"),
+                  "subscriptionId": .string(subscriptionId),
+                  "stateSeq": .number(Double(stateSeq)),
+              ])) else { return false }
+        let encodedBytes: Int
+        if let storedBound, storedBound <= NativeJSON.maximumBytes, detail.object.count <= NativeJSON.maximumKeys {
+            encodedBytes = storedBound
+        } else {
+            guard let exact = TaskStreamCheck.boundedData(detail) else { return false }
+            encodedBytes = exact.count
+        }
+        let candidate = NativeTaskCandidate(detail: detail, instanceId: instanceId, sessionId: sessionId, revision: revision)
+        baseline = Baseline(candidate: candidate, stamp: stamp, textBytes: detail["liveText"].string!.utf8.count,
+            reasoningBytes: detail["liveReasoning"].string.map { $0.utf8.count }, encodedBytes: encodedBytes)
+        return true
+    }
 
     public mutating func receive(type: String, data: Data) -> NativeTaskStreamResult {
         guard type == "task-state" || type == "task-delta" || type == "task-messages" else { return .ignore }

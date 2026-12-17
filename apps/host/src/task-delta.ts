@@ -91,13 +91,14 @@ interface Capture {
   text?: Projection | undefined
   body?: BodyCapture
 }
-interface Baseline {
+export interface TaskDeltaBaseline {
   stateSeq: number
   revision: number
   text: Projection | undefined
   body: Body | undefined
   bytes: number
 }
+type Baseline = TaskDeltaBaseline
 /** Local to one synchronous broadcast, keyed by the already-authorized projection. */
 export type TaskDeltaBatch = Map<TaskStateEvent, Capture>
 
@@ -273,6 +274,30 @@ export class TaskDeltaStream {
     private readonly cache: TaskDeltaCache,
     readonly protocol: TaskStreamProtocol = TASK_DELTA_PROTOCOL,
   ) {}
+  /** Captures an immutable baseline snapshot (no live references to mutable detail fields) for seeding a new subscription. */
+  static captureBaseline(event: TaskStateEvent, protocol: TaskStreamProtocol = TASK_MESSAGES_PROTOCOL): TaskDeltaBaseline | undefined {
+    const nextBody = protocol === TASK_MESSAGES_PROTOCOL ? body(event.detail, undefined).body : undefined
+    const nextText = capture(event, nextBody?.rows)
+    if (!nextText && !nextBody) return undefined
+    const bytes = (nextText?.bytes ?? 0) + (nextBody?.bytes ?? 0)
+    return { stateSeq: 1, revision: event.revision, text: nextText, body: nextBody, bytes }
+  }
+  /** Reads the retained baseline without detaching it so callers can park it right before `clear()`. */
+  peek(): TaskDeltaBaseline | undefined {
+    return this.cache.get(this.subscriptionId)
+  }
+  /** Installs a previously captured or parked baseline onto this stream; returns false if the cache budget rejects it. */
+  restore(baseline: TaskDeltaBaseline): boolean {
+    if (!Number.isSafeInteger(baseline.stateSeq) || baseline.stateSeq < 1 || baseline.stateSeq >= Number.MAX_SAFE_INTEGER) return false
+    this.cache.put(this.subscriptionId, baseline)
+    const installed = this.cache.get(this.subscriptionId)
+    if (!installed) {
+      this.stateSeq = 0
+      return false
+    }
+    this.stateSeq = installed.stateSeq
+    return true
+  }
   clear(): void {
     this.cache.clear(this.subscriptionId)
   }

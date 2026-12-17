@@ -278,7 +278,8 @@ public actor NativeHTTPConnection {
             throw NativeFailure.resultUnknown
         }
     }
-    public func events(sessionId: String? = nil, lease: BodyLease? = nil, cursor: NativeEventCursor? = nil, incremental: Bool = false, messages: Bool = false) async throws -> NativeEventStream {
+    public func events(sessionId: String? = nil, lease: BodyLease? = nil, cursor: NativeEventCursor? = nil, incremental: Bool = false, messages: Bool = false,
+        resumeSubscription: (id: String, seq: UInt64)? = nil, baseEtag: String? = nil) async throws -> NativeEventStream {
         guard !closed, channel.isActive, eventCount < 2 else { throw NativeFailure.unavailable }
         guard (!incremental && !messages) || sessionId != nil else { throw NativeFailure.invalidRecord }
         if let sessionId {
@@ -290,7 +291,7 @@ public actor NativeHTTPConnection {
         let pair = AsyncThrowingStream<NativeEvent, Error>.makeStream(bufferingPolicy: .bufferingOldest(64))
         var installed = false
         let cancellation = NativeConnectionCancellation()
-        let opening = openNativeHTTP2Stream(on: channel.eventLoop, using: streams, response: Void.self) { stream, ready in
+        let opening = openNativeHTTP2Stream(on: channel.eventLoop, using: streams, response: [String: String].self) { stream, ready in
             stream.eventLoop.makeCompletedFuture {
                 try stream.pipeline.syncOperations.addHandlers(HTTP2FramePayloadToHTTP1ClientCodec(httpProtocol: .https),
                     NativeEventCollector(ready: ready, continuation: pair.continuation, lease: lease, origin: origin))
@@ -310,12 +311,24 @@ public actor NativeHTTPConnection {
             }
             let path = "/link/api/events" + (query.isEmpty ? "" : "?" + query.joined(separator: "&"))
             var fields = HTTPHeaders([("host", "native.latch.invalid"), ("accept", "text/event-stream"), ("x-latch-queue", "preview-v1")])
-            if incremental { fields.add(name: "x-latch-state", value: messages ? "delta-v2" : "delta-v1") }
+            if incremental {
+                fields.add(name: "x-latch-state", value: messages ? "delta-v2" : "delta-v1")
+                if messages {
+                    if let resumeSubscription, LinkBytes.matches(resumeSubscription.id, "[A-Za-z0-9_-]{8,128}"),
+                       resumeSubscription.seq > 0, resumeSubscription.seq < LinkBytes.maximumInteger {
+                        fields.add(name: "x-latch-resume-subscription", value: resumeSubscription.id)
+                        fields.add(name: "x-latch-resume-seq", value: String(resumeSubscription.seq))
+                    }
+                    if let baseEtag, LinkBytes.matches(baseEtag, "\"[a-f0-9]{32}\"") {
+                        fields.add(name: "x-latch-base-etag", value: baseEtag)
+                    }
+                }
+            }
             stream.write(HTTPClientRequestPart.head(HTTPRequestHead(version: .http2, method: .GET, uri: path, headers: fields)), promise: nil)
             try await stream.writeAndFlush(HTTPClientRequestPart.end(nil)).get()
-            try await opening.response.get()
+            let responseHeaders = try await opening.response.get()
             try Task.checkCancellation()
-            return NativeEventStream(events: pair.stream, channel: stream, origin: origin)
+            return NativeEventStream(events: pair.stream, channel: stream, origin: origin, responseHeaders: responseHeaders)
         } onCancel: { cancellation.cancel() }
         } catch {
             cancellation.cancel()

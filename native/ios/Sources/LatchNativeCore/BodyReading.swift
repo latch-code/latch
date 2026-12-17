@@ -85,6 +85,7 @@ final class NativeBodyState {
     let lease: BodyLease
     var expiry: Task<Void, Never>?
     var shadow: NativeTaskStreamProjection
+    var parkedShadow: NativeTaskStreamProjection?
     var stream: NativeWorkspaceEvents?
     var opening: Task<NativeWorkspaceEvents, Error>?
     var streamAttempt = UUID()
@@ -104,13 +105,19 @@ final class NativeBodyState {
         self.shadow = NativeTaskStreamProjection(instanceId: instanceId, sessionId: reading.sessionId)
     }
 
-    func resetStream() {
+    func resetStream(keepParkedShadow: Bool = false) {
+        if keepParkedShadow && !repaired && shadow.currentResumeStamp != nil {
+            parkedShadow = shadow
+        } else if !keepParkedShadow {
+            parkedShadow = nil
+        }
         streamAttempt = UUID(); opening?.cancel(); opening = nil
         authority.bindStream(nil); shadow.reset(); stream = nil; origin = nil; ordinal = 0; cursor = 0
         pending.removeAll(); offers = offers.filter { $0.value.evidence.origin == nil }; latest = nil
     }
 
     func withdraw(accessChanged: Bool = false) {
+        parkedShadow = nil
         authority.invalidate(accessChanged: accessChanged); expiry?.cancel(); expiry = nil; resetStream(); offers.removeAll()
     }
 

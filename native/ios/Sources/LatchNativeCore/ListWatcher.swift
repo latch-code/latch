@@ -51,6 +51,7 @@ public actor NativeListWatcher {
         var lastSeen: Date?
         var instance: String?
         var revision: UInt64 = 0
+        var etag: String?
         var revocation: VerifiedNativeRevocation?
         /** The watch token the removal was last handed over under: once per watch. */
         var reported: UUID?
@@ -199,9 +200,26 @@ public actor NativeListWatcher {
         if known[target.id] == nil { known[target.id] = Known(state: .connecting); emit(target.id, value) }
         do {
             let connection = try await connection(target, value)
-            let response = try await get(connection, "/link/api/snapshot", target.id, value)
+            let prior = known[target.id]
+            let sentEtag = (prior?.instance != nil && prior?.list != .null) ? prior?.etag : nil
+            let response = try await get(connection, "/link/api/snapshot", target.id, value, headers: sentEtag.map { ["if-none-match": $0] } ?? [:])
             // Removed while connected: the same connection still reads the removal, so it is known without dialling again.
             if [401, 403].contains(response.status) { try await readRevocation(connection, target, value) }
+            if response.status == 304, let sentEtag, let prior, let priorInstance = prior.instance,
+               response.headers["etag"] == sentEtag,
+               response.headers["x-latch-instance"] == priorInstance,
+               let revText = response.headers["x-latch-revision"], let rev = UInt64(revText),
+               rev <= LinkBytes.maximumInteger, rev >= prior.revision {
+                guard current(target.id, value), connections[target.id] === connection else { return }
+                var entry = prior
+                entry.failures = 0; entry.due = .now; entry.state = .online; entry.lastSeen = Date(); entry.revision = rev
+                var listObj = entry.list.object
+                listObj["revision"] = .number(Double(rev))
+                if let hostTime = response.headers["x-latch-host-time"], !hostTime.isEmpty { listObj["hostTime"] = .string(hostTime) }
+                entry.list = .object(listObj)
+                known[target.id] = entry; emit(target.id, value)
+                return
+            }
             guard response.status == 200 else { throw NativeFailure.unavailable }
             let snapshot = try NativeJSON.decode(response.body)
             guard current(target.id, value), connections[target.id] === connection else { return }
@@ -212,7 +230,8 @@ public actor NativeListWatcher {
             var entry = known[target.id] ?? Known(state: .online)
             entry.failures = 0; entry.due = .now
             if entry.instance == instance, revision < entry.revision { known[target.id] = entry; return }
-            entry.state = .online; entry.list = Self.rows(snapshot); entry.lastSeen = Date(); entry.instance = instance; entry.revision = revision
+            let nextEtag = response.headers["etag"].flatMap { LinkBytes.matches($0, "\"[a-f0-9]{32}\"") ? $0 : nil }
+            entry.state = .online; entry.list = Self.rows(snapshot); entry.lastSeen = Date(); entry.instance = instance; entry.revision = revision; entry.etag = nextEtag
             known[target.id] = entry; emit(target.id, value)
         } catch {
             guard current(target.id, value) else { return }
@@ -231,10 +250,10 @@ public actor NativeListWatcher {
         }
     }
     private struct Revoked: Error { let proof: VerifiedNativeRevocation }
-    private func get(_ connection: NativeHTTPConnection, _ path: String, _ id: String, _ value: UUID) async throws -> NativeHTTPResponse {
+    private func get(_ connection: NativeHTTPConnection, _ path: String, _ id: String, _ value: UUID, headers: [String: String] = [:]) async throws -> NativeHTTPResponse {
         guard Self.paths.contains(path) else { throw NativeFailure.invalidRecord }
         sent.append("GET " + path); if sent.count > 64 { sent.removeFirst(sent.count - 64) }
-        let response = try await connection.request(.get, path: path, timeoutSeconds: requestTimeout)
+        let response = try await connection.request(.get, path: path, headers: headers, timeoutSeconds: requestTimeout)
         guard current(id, value) else { throw CancellationError() }
         return response
     }
