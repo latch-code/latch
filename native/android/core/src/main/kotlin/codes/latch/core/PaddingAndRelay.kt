@@ -1,5 +1,6 @@
 package codes.latch.core
 
+import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.EOFException
 import java.io.IOException
@@ -10,12 +11,16 @@ import java.net.Socket
 import java.net.URI
 import java.security.cert.X509Certificate
 import java.util.Base64
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 import javax.net.ssl.SNIHostName
@@ -425,22 +430,43 @@ object RelayWebSocketWire {
 
   fun encodeClientFrame(opcode: Int, payload: ByteArray, mask: ByteArray = LinkBytes.random(4)): ByteArray {
     LinkBytes.fixed(mask, 4)
-    if (payload.size > 65_536 || (opcode >= 8 && payload.size > 125)) {
+    val len = payload.size
+    if (len > 65_536 || (opcode >= 8 && len > 125)) {
       throw NativeException(NativeFailureCode.INVALID_RECORD, message = "WebSocket frame too large")
     }
-    val header = when {
-      payload.size < 126 -> byteArrayOf((0x80 or opcode).toByte(), (0x80 or payload.size).toByte())
-      else -> byteArrayOf(
-        (0x80 or opcode).toByte(),
-        (0x80 or 126).toByte(),
-        ((payload.size ushr 8) and 0xFF).toByte(),
-        (payload.size and 0xFF).toByte(),
-      )
+    val headerLen = if (len < 126) 2 else 4
+    val payloadStart = headerLen + 4
+    val out = ByteArray(payloadStart + len)
+    out[0] = (0x80 or opcode).toByte()
+    if (len < 126) {
+      out[1] = (0x80 or len).toByte()
+    } else {
+      out[1] = (0x80 or 126).toByte()
+      out[2] = ((len ushr 8) and 0xFF).toByte()
+      out[3] = (len and 0xFF).toByte()
     }
-    val masked = ByteArray(payload.size) { idx ->
-      ((payload[idx].toInt() and 0xFF) xor (mask[idx and 3].toInt() and 0xFF)).toByte()
+    val m0 = mask[0].toInt() and 0xFF
+    val m1 = mask[1].toInt() and 0xFF
+    val m2 = mask[2].toInt() and 0xFF
+    val m3 = mask[3].toInt() and 0xFF
+    out[headerLen] = mask[0]
+    out[headerLen + 1] = mask[1]
+    out[headerLen + 2] = mask[2]
+    out[headerLen + 3] = mask[3]
+    var i = 0
+    val end4 = len and 3.inv()
+    while (i < end4) {
+      out[payloadStart + i] = ((payload[i].toInt() and 0xFF) xor m0).toByte()
+      out[payloadStart + i + 1] = ((payload[i + 1].toInt() and 0xFF) xor m1).toByte()
+      out[payloadStart + i + 2] = ((payload[i + 2].toInt() and 0xFF) xor m2).toByte()
+      out[payloadStart + i + 3] = ((payload[i + 3].toInt() and 0xFF) xor m3).toByte()
+      i += 4
     }
-    return LinkBytes.concat(header, mask, masked)
+    while (i < len) {
+      out[payloadStart + i] = ((payload[i].toInt() and 0xFF) xor (mask[i and 3].toInt() and 0xFF)).toByte()
+      i++
+    }
+    return out
   }
 
   data class Frame(val opcode: Int, val payload: ByteArray)
@@ -531,12 +557,56 @@ class PaddedSocket(
   private val clockLock = ReentrantLock()
   private val bufferSpaceAvailable = clockLock.newCondition()
   private val clock = PaddingClock(role = role, nowMs = monotonicMs(), phonePacer = phonePacer)
-  private val outboundBuffer = ByteArrayOutputStream(Padding.QUEUE)
+  private var ringBuf = ByteArray(Padding.QUEUE)
+  private var ringHead = 0
+  private var ringSize = 0
   private val scheduler: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { r ->
     Thread(r, "latch-pad-pacer").apply { isDaemon = true }
   }
   private var scheduled: ScheduledFuture<*>? = null
+  private var scheduledAtNs = Long.MAX_VALUE
   private val writeLock = Any()
+
+  private fun ringWriteLocked(src: ByteArray, off: Int, len: Int) {
+    val cap = ringBuf.size
+    val tail = (ringHead + ringSize) % cap
+    val first = minOf(len, cap - tail)
+    src.copyInto(ringBuf, tail, off, off + first)
+    if (first < len) {
+      src.copyInto(ringBuf, 0, off + first, off + len)
+    }
+    ringSize += len
+  }
+
+  private fun ringReadLocked(len: Int): ByteArray {
+    if (len == 0) return ByteArray(0)
+    val cap = ringBuf.size
+    val out = ByteArray(len)
+    val first = minOf(len, cap - ringHead)
+    ringBuf.copyInto(out, 0, ringHead, ringHead + first)
+    if (first < len) {
+      ringBuf.copyInto(out, first, 0, len - first)
+    }
+    ringHead = (ringHead + len) % cap
+    ringSize -= len
+    if (ringSize == 0) ringHead = 0
+    return out
+  }
+
+  private fun ringGrowLocked(newCap: Int) {
+    if (newCap <= ringBuf.size) return
+    val next = ByteArray(newCap)
+    if (ringSize > 0) {
+      val first = minOf(ringSize, ringBuf.size - ringHead)
+      ringBuf.copyInto(next, 0, ringHead, ringHead + first)
+      if (first < ringSize) {
+        ringBuf.copyInto(next, first, 0, ringSize - first)
+      }
+    }
+    ringBuf.fill(0.toByte())
+    ringBuf = next
+    ringHead = 0
+  }
 
   private val inboundStream = object : InputStream() {
     private val decoder = PaddingDecoder()
@@ -594,13 +664,13 @@ class PaddedSocket(
       val end = off + len
       while (pos < end) {
         clockLock.withLock {
-          while (outboundBuffer.size() >= Padding.QUEUE && !closed.get()) {
+          while (ringSize >= ringBuf.size && !closed.get()) {
             bufferSpaceAvailable.await(10L, TimeUnit.MILLISECONDS)
           }
           if (closed.get()) throw IOException("PaddedSocket closed")
-          val room = Padding.QUEUE - outboundBuffer.size()
+          val room = ringBuf.size - ringSize
           val take = minOf(room, end - pos)
-          outboundBuffer.write(b, pos, take)
+          ringWriteLocked(b, pos, take)
           pos += take
           scheduleTickLocked(0L)
         }
@@ -609,7 +679,7 @@ class PaddedSocket(
 
     override fun flush() {
       clockLock.withLock {
-        scheduleTickLocked(0L)
+        if (ringSize > 0) scheduleTickLocked(0L)
       }
     }
 
@@ -633,6 +703,7 @@ class PaddedSocket(
 
   fun enableBulk() {
     clockLock.withLock {
+      ringGrowLocked(1_048_576)
       clock.enableBulk(monotonicMs())
       scheduleTickLocked(0L)
     }
@@ -640,8 +711,13 @@ class PaddedSocket(
 
   private fun scheduleTickLocked(delayMs: Long) {
     if (closed.get()) return
-    scheduled?.cancel(false)
-    scheduled = scheduler.schedule(::pumpTick, maxOf(0L, delayMs), TimeUnit.MILLISECONDS)
+    val clamped = maxOf(0L, delayMs)
+    val targetNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(clamped)
+    val current = scheduled
+    if (current != null && !current.isDone && targetNs >= scheduledAtNs) return
+    current?.cancel(false)
+    scheduledAtNs = targetNs
+    scheduled = scheduler.schedule(::pumpTick, clamped, TimeUnit.MILLISECONDS)
   }
 
   private fun pumpTick() {
@@ -651,18 +727,14 @@ class PaddedSocket(
         val cellToWrite: ByteArray?
         val waitMs: Long
         clockLock.withLock {
+          scheduledAtNs = Long.MAX_VALUE
           val now = monotonicMs()
-          val step = clock.next(now, outboundBuffer.size())
+          val step = clock.next(now, ringSize)
           if (step.size > 0) {
             val large = step.size == Padding.LARGE
             val maxPayload = step.size - 3
-            val current = outboundBuffer.toByteArray()
-            val take = minOf(current.size, maxPayload)
-            val payload = if (take > 0) current.copyOfRange(0, take) else ByteArray(0)
-            outboundBuffer.reset()
-            if (current.size > take) {
-              outboundBuffer.write(current, take, current.size - take)
-            }
+            val take = minOf(ringSize, maxPayload)
+            val payload = ringReadLocked(take)
             bufferSpaceAvailable.signalAll()
             clock.record(step.size, now)
             cellToWrite = Padding.encodeCell(payload, large = large)
@@ -678,7 +750,7 @@ class PaddedSocket(
             underlying.outputStream.flush()
           }
           val loopAgain = clockLock.withLock {
-            clock.unclocked(monotonicMs()) && outboundBuffer.size() > 0
+            clock.unclocked(monotonicMs()) && ringSize > 0
           }
           if (loopAgain) continue
         }
@@ -701,6 +773,10 @@ class PaddedSocket(
     if (!closed.compareAndSet(false, true)) return
     clockLock.withLock {
       scheduled?.cancel(false)
+      scheduledAtNs = Long.MAX_VALUE
+      ringBuf.fill(0.toByte())
+      ringSize = 0
+      ringHead = 0
       bufferSpaceAvailable.signalAll()
     }
     scheduler.shutdownNow()
@@ -716,6 +792,8 @@ class PaddedSocket(
  * completes challenge + admission + `spliced`, and exposes the `0x00 DATA` byte stream as a `Socket`.
  */
 object RelayDialer {
+  private val lastGoodOrigin = ConcurrentHashMap<String, String>()
+
   fun dial(
     relay: NativeRelayAddress,
     bookExpiresAtMs: Long,
@@ -727,31 +805,103 @@ object RelayDialer {
       ?: throw NativeException(NativeFailureCode.EXPIRED, message = "No valid relay admission pass")
     val routeId = RelayPassCodec.routeId(decodedPass.routePub)
     val wireVersion = if (relay.profile == RelayTransportProfile.OUTER_PAD_V2) 2 else 1
+    val relayKey = LinkBytes.hex(relay.relayId)
 
-    val candidates = relay.allUrls
-    var lastError: Throwable? = null
-    for (rawUrl in candidates) {
-      try {
-        val socket = dialSingleOrigin(
-          rawUrl = rawUrl,
-          relay = relay,
-          passEntry = passEntry,
-          decodedPass = decodedPass,
-          wireVersion = wireVersion,
-          trustAnchorCert = trustAnchorCert,
-          overridePort = overridePort,
-        )
-        return socket to LinkBinding.Relay(
-          relayId = relay.relayId,
-          routeId = routeId,
-          profile = relay.profile,
-        )
-      } catch (e: Throwable) {
-        lastError = e
-      }
+    val rawCandidates = relay.allUrls
+    val preferred = lastGoodOrigin[relayKey]
+    val candidates = if (preferred != null && preferred in rawCandidates) {
+      listOf(preferred) + rawCandidates.filterNot { it == preferred }
+    } else {
+      rawCandidates
     }
-    throw (lastError as? NativeException)
-      ?: NativeException(NativeFailureCode.UNAVAILABLE, message = "Relay connection failed", cause = lastError)
+
+    val binding = LinkBinding.Relay(
+      relayId = relay.relayId,
+      routeId = routeId,
+      profile = relay.profile,
+    )
+    if (candidates.isEmpty()) {
+      throw NativeException(NativeFailureCode.UNAVAILABLE, message = "Relay connection failed")
+    }
+    if (candidates.size == 1) {
+      val socket = dialSingleOrigin(
+        rawUrl = candidates[0],
+        relay = relay,
+        passEntry = passEntry,
+        decodedPass = decodedPass,
+        wireVersion = wireVersion,
+        trustAnchorCert = trustAnchorCert,
+        overridePort = overridePort,
+      )
+      rememberGoodOrigin(relayKey, candidates[0])
+      return socket to binding
+    }
+
+    // Stagger parallel dials across multiple Edge origins (250 ms apart) so a blocked primary never stalls for 8 s.
+    val winner = AtomicReference<Pair<String, Socket>?>(null)
+    val lastError = AtomicReference<Throwable?>(null)
+    val remaining = AtomicInteger(candidates.size)
+    val done = CountDownLatch(1)
+    val firstFailed = CountDownLatch(1)
+    val threads = candidates.mapIndexed { idx, rawUrl ->
+      Thread({
+        try {
+          if (idx > 0) {
+            val deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(250L * idx)
+            while (winner.get() == null) {
+              val leftMs = TimeUnit.NANOSECONDS.toMillis(deadlineNs - System.nanoTime())
+              if (leftMs <= 0L) break
+              if (firstFailed.await(leftMs, TimeUnit.MILLISECONDS)) break
+            }
+          }
+          if (winner.get() == null) {
+            val socket = dialSingleOrigin(
+              rawUrl = rawUrl,
+              relay = relay,
+              passEntry = passEntry,
+              decodedPass = decodedPass,
+              wireVersion = wireVersion,
+              trustAnchorCert = trustAnchorCert,
+              overridePort = overridePort,
+            )
+            if (winner.compareAndSet(null, rawUrl to socket)) {
+              done.countDown()
+            } else {
+              try { socket.close() } catch (_: Exception) {}
+            }
+          }
+        } catch (e: Throwable) {
+          lastError.set(e)
+          if (idx == 0) firstFailed.countDown()
+        } finally {
+          if (remaining.decrementAndGet() <= 0) done.countDown()
+        }
+      }, "latch-relay-origin-$idx").apply { isDaemon = true }
+    }
+    threads.forEach { it.start() }
+    try {
+      done.await()
+    } catch (e: InterruptedException) {
+      Thread.currentThread().interrupt()
+      threads.forEach { it.interrupt() }
+      winner.get()?.second?.let { try { it.close() } catch (_: Exception) {} }
+      throw NativeException(NativeFailureCode.UNAVAILABLE, message = "Relay dial interrupted", cause = e)
+    }
+    val chosen = winner.get()
+    if (chosen != null) {
+      rememberGoodOrigin(relayKey, chosen.first)
+      return chosen.second to binding
+    }
+    val err = lastError.get()
+    throw (err as? NativeException)
+      ?: NativeException(NativeFailureCode.UNAVAILABLE, message = "Relay connection failed", cause = err)
+  }
+
+  private fun rememberGoodOrigin(relayKey: String, url: String) {
+    if (lastGoodOrigin.size >= 16 && !lastGoodOrigin.containsKey(relayKey)) {
+      lastGoodOrigin.keys.firstOrNull()?.let { lastGoodOrigin.remove(it) }
+    }
+    lastGoodOrigin[relayKey] = url
   }
 
   private fun dialSingleOrigin(
@@ -791,8 +941,9 @@ object RelayDialer {
       sslSocket.outputStream.write(upgradeReq.encodeToByteArray())
       sslSocket.outputStream.flush()
 
-      readWebSocketUpgradeResponse(sslSocket.inputStream, expectedAccept, subprotocol)
-      val tunnel = RelayTunnelSocket(sslSocket, outerPadV2 = relay.profile == RelayTransportProfile.OUTER_PAD_V2)
+      val bufferedIn = BufferedInputStream(sslSocket.inputStream, 32_768)
+      readWebSocketUpgradeResponse(bufferedIn, expectedAccept, subprotocol)
+      val tunnel = RelayTunnelSocket(sslSocket, outerPadV2 = relay.profile == RelayTransportProfile.OUTER_PAD_V2, bufferedInput = bufferedIn)
 
       // Perform HELLO -> CHALLENGE -> ADMIT -> ADMITTED -> SPLICED handshake
       val edge = relay.edge
@@ -936,8 +1087,11 @@ object RelayDialer {
 
     val raw = Socket()
     raw.tcpNoDelay = true
+    raw.keepAlive = true
+    raw.soTimeout = 8000
     raw.connect(InetSocketAddress(host, port), 8000)
     val ssl = sslContext.socketFactory.createSocket(raw, host, port, true) as SSLSocket
+    ssl.soTimeout = 8000
     ssl.enabledProtocols = arrayOf("TLSv1.3")
     val params: SSLParameters = ssl.sslParameters
     if (!host.contains(":") && !Regex("^[0-9.]+$").matches(host)) {
@@ -1000,6 +1154,7 @@ private fun LinkBytes.sha1(text: String): ByteArray =
 class RelayTunnelSocket(
   private val wsSocket: SSLSocket,
   private val outerPadV2: Boolean,
+  private val bufferedInput: InputStream = BufferedInputStream(wsSocket.inputStream, 32_768),
 ) : Socket() {
   private val closed = AtomicBoolean(false)
   private val startedNs = System.nanoTime()
@@ -1021,7 +1176,8 @@ class RelayTunnelSocket(
 
   init {
     if (outerPadV2) {
-      coverScheduler!!.scheduleAtFixedRate(::onCoverTick, 0L, 40L, TimeUnit.MILLISECONDS)
+      // Wait one 40 ms grid slot before the first tick so the initial HELLO frame batches into tick #1.
+      coverScheduler!!.scheduleAtFixedRate(::onCoverTick, 40L, 40L, TimeUnit.MILLISECONDS)
     }
   }
 
@@ -1030,25 +1186,26 @@ class RelayTunnelSocket(
     val nowNs = System.nanoTime()
     try {
       if (nowNs >= coverEndNs) {
-        val remaining: List<ByteArray>
-        synchronized(queueLock) {
-          if (!coverActive) return
-          coverActive = false
-          remaining = ArrayList(coverQueue)
-          coverQueue.clear()
-        }
+        var shutdown = false
+        // Always lock rawWriteLock -> queueLock so coverQueue drains strictly before any post-cover frame writes.
         synchronized(rawWriteLock) {
+          val remaining = synchronized(queueLock) {
+            if (!coverActive) return
+            coverActive = false
+            shutdown = true
+            ArrayList(coverQueue).also { coverQueue.clear() }
+          }
           for (frame in remaining) wsSocket.outputStream.write(frame)
           if (remaining.isNotEmpty()) wsSocket.outputStream.flush()
         }
-        coverScheduler?.shutdown()
+        if (shutdown) coverScheduler?.shutdown()
         return
       }
-      val tickBytes = synchronized(queueLock) {
-        if (!coverActive) return
-        RelayWebSocketWire.packOuterCoverTick(coverQueue)
-      }
       synchronized(rawWriteLock) {
+        val tickBytes = synchronized(queueLock) {
+          if (!coverActive) return
+          RelayWebSocketWire.packOuterCoverTick(coverQueue)
+        }
         wsSocket.outputStream.write(tickBytes)
         wsSocket.outputStream.flush()
       }
@@ -1072,17 +1229,29 @@ class RelayTunnelSocket(
       }
     }
     if (!queued) {
+      var endedCover = false
       synchronized(rawWriteLock) {
+        val drained = synchronized(queueLock) {
+          if (coverActive) {
+            coverActive = false
+            endedCover = true
+            ArrayList(coverQueue).also { coverQueue.clear() }
+          } else {
+            emptyList()
+          }
+        }
+        for (pending in drained) wsSocket.outputStream.write(pending)
         wsSocket.outputStream.write(frame)
         wsSocket.outputStream.flush()
       }
+      if (endedCover) coverScheduler?.shutdown()
     }
   }
 
   fun readNextControlMessage(wireVersion: Int, timeoutMs: Int): RelayMessage {
     wsSocket.soTimeout = timeoutMs
     while (true) {
-      val frame = RelayWebSocketWire.readServerFrame(wsSocket.inputStream)
+      val frame = RelayWebSocketWire.readServerFrame(bufferedInput)
       when (frame.opcode) {
         RelayWebSocketWire.OPCODE_PING -> {
           val pong = RelayWebSocketWire.encodeClientFrame(RelayWebSocketWire.OPCODE_PONG, frame.payload)
@@ -1110,7 +1279,7 @@ class RelayTunnelSocket(
     val t = Thread({
       try {
         while (!closed.get()) {
-          val frame = RelayWebSocketWire.readServerFrame(wsSocket.inputStream)
+          val frame = RelayWebSocketWire.readServerFrame(bufferedInput)
           when (frame.opcode) {
             RelayWebSocketWire.OPCODE_PING -> {
               val pong = RelayWebSocketWire.encodeClientFrame(RelayWebSocketWire.OPCODE_PONG, frame.payload)

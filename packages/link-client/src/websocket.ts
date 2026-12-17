@@ -76,6 +76,7 @@ export class RelaySocket {
   private readonly outer?: RelayOuterPadding
   private outerDone = false
   private readonly receivedBytes = new WeakMap<RelayMessage, number>()
+  private readonly queuedPayloadBytes = new WeakMap<RelayMessage, number>()
   private receiving = false
   private validWrite: () => boolean = () => true
   constructor(stream: Duplex, client: boolean, head?: Uint8Array, policy: RelaySocketPolicy = {}) {
@@ -202,6 +203,7 @@ export class RelaySocket {
           this.bytes += frame.payload.length
           const maxBytes = Math.max(131_072, this.policy.receiveHighWaterMark?.() ?? 262_144)
           if (this.queue.length >= 16 || this.bytes > maxBytes) throw new RangeError('Relay receive limit')
+          this.queuedPayloadBytes.set(message, frame.payload.length)
           this.queue.push(message)
           if (this.queue.length >= 8 || this.bytes >= (this.policy.receiveHighWaterMark?.() ?? 131_072)) this.stream.pause()
         }
@@ -241,7 +243,7 @@ export class RelaySocket {
     if (this.waiter) throw new Error('Relay receive already pending')
     const message = this.queue.shift()
     if (message) {
-      this.bytes -= encodeMessage(message, this.policy.version).length
+      this.bytes -= this.queuedPayloadBytes.get(message) ?? encodeMessage(message, this.policy.version).length
       if (this.queue.length <= 4 && this.bytes < (this.policy.receiveHighWaterMark?.() ?? 131_072)) this.stream.resume()
       return message
     }

@@ -291,7 +291,8 @@ export async function startNativeHost(options: NativeHostOptions) {
       const direct = binding.path === 'direct' && !accepted.pairing
       const h2 = createHttp2Server(
         {
-          maxSessionMemory: direct ? NATIVE_DIRECT.sessionMemoryMb : 1,
+          // Paired relay connections may promote to a 4 MiB bulk window; only unauthenticated pairing stays at 1 MiB.
+          maxSessionMemory: accepted.pairing ? 1 : NATIVE_DIRECT.sessionMemoryMb,
           settings: {
             headerTableSize: 0,
             maxConcurrentStreams: accepted.pairing ? 8 : direct ? 32 : 16,
