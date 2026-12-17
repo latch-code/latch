@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type {
   AgentComputer,
+  AgentReachRequests,
   LarkConversationPreview,
   AgentHome,
   AppSnapshot,
@@ -16,6 +17,7 @@ import { hostNow } from '../core/hostClock.ts'
 import { api, ApiError, errorMessage } from '../core/api.ts'
 import { topicOwner } from './chat.ts'
 import { findAgent, listedAgents, lockedRead, readsAgents } from './model.ts'
+import { reachState } from './reach.ts'
 
 /** A read of the Agent routes: loading, what the Host returned, locked to this device, refused for now, or failed. */
 export type AgentRead<T> =
@@ -142,6 +144,24 @@ export function useProposals(snapshot: Pick<AppSnapshot, 'device' | 'customAgent
   const state = owner === null ? undefined : snapshot.agentProposals?.[owner]
   const version = `${state?.pending ?? 0}:${state?.at ?? ''}:${snapshot.customAgents === undefined ? 'absent' : 'present'}`
   return useAgentRead<MemoryProposalList>(snapshot, owner === null ? null : `custom-agents/${encodeURIComponent(owner)}/proposals`, version)
+}
+
+/**
+ * 「谁能找它」: the outside requests an Agent holds for its owner. Asked for only while the snapshot says it holds any,
+ * and again when that changes; an Agent that holds none costs no request. Never cached: the lines are outside content.
+ */
+export function useReachRequests(snapshot: Pick<AppSnapshot, 'device' | 'agentReach' | 'catalog'>, owner: string | null) {
+  const state = owner === null ? undefined : reachState(snapshot, owner)
+  const path = state && owner !== null ? `custom-agents/${encodeURIComponent(owner)}/reach` : null
+  const { read, reload } = useAgentRead<AgentReachRequests>(
+    snapshot,
+    path,
+    `${state?.held ?? 0}:${state?.at ?? ''}:${state?.dropped ?? 0}`,
+    false,
+  )
+  // What was read stays in the hook after the last request is gone; the snapshot says when to stop showing it.
+  const value = path !== null && 'value' in read ? read.value : undefined
+  return { requests: value?.requests ?? [], dropped: value?.dropped ?? 0, reload }
 }
 
 /** Private previews belong only to the currently connected Host and are never cached on disk. */

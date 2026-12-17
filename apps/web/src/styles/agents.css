@@ -4069,6 +4069,111 @@ button.helper-card:focus-visible {
   font-size: var(--fs-caption);
   overflow-wrap: anywhere;
 }
+/* 「谁能找它」 in an Agent's settings: two choices, and under the second the people on the list. */
+.agent-reach {
+  display: grid;
+  gap: var(--sp-8);
+  min-width: 0;
+}
+.agent-reach-lead,
+.agent-reach-note {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+}
+.agent-reach-people {
+  display: grid;
+  gap: var(--sp-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.agent-reach-person {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-8);
+  min-width: 0;
+  padding: var(--sp-4) var(--sp-4) var(--sp-4) var(--sp-12);
+  border: 1px solid var(--line);
+  border-radius: var(--r-12);
+}
+.agent-reach-person-text {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--sp-2) var(--sp-8);
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: var(--fs-ui);
+}
+.agent-reach-person-from {
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+}
+/* 「周敏 想找它」 on an Agent's home: a held outside request. The three decisions wrap under the text when narrow. */
+.agent-wb-reach {
+  display: grid;
+  gap: var(--sp-8);
+  margin-top: var(--sp-8);
+}
+.agent-wb-reach-dropped {
+  margin: 0;
+  padding: 0 var(--sp-4);
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+}
+.reach-request {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-8) var(--sp-12);
+  min-width: 0;
+  padding: var(--sp-12) var(--sp-16);
+  border: 1px solid var(--line);
+  border-radius: var(--r-12);
+  background: var(--raised);
+}
+.reach-request-text {
+  display: grid;
+  flex: 1 1 18em;
+  gap: var(--sp-4);
+  min-width: 0;
+}
+.reach-request-title {
+  overflow-wrap: anywhere;
+  font-size: var(--fs-ui);
+  font-weight: 500;
+}
+.reach-request-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-4) var(--sp-8);
+  min-width: 0;
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+}
+.reach-request-line,
+.reach-request-refused {
+  margin: 0;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+}
+.reach-request-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-8);
+}
+.reach-request > .ui-notice {
+  flex: 1 1 100%;
+}
 /* 「飞书 · 对话名」 beside a needs-you row: where its topic came from. */
 .source-chip {
   display: inline-flex;

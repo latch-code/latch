@@ -51,6 +51,8 @@ import { ProfileSlot } from './AgentProfile.tsx'
 import { RosterMark } from './AgentsSpaceList.tsx'
 import { WriteNotice } from './AgentForm.tsx'
 import { ProposalRow } from './ProposalRow.tsx'
+import { reachDroppedLine } from './reach.ts'
+import { ReachRequestRow } from './ReachRequestRow.tsx'
 import { ScheduleProposalRow } from './ScheduleProposalRow.tsx'
 import { TopicFrame } from './TopicFrame.tsx'
 import { UnaskedStop, UnaskedWord } from './UnaskedMark.tsx'
@@ -65,7 +67,7 @@ import { topicState } from './roster.ts'
 import { scheduleBlock, whenWords } from './scheduleModel.ts'
 import { AGENT_SPACE_COPY } from './spaceCopy.ts'
 import { TermText } from './Term.tsx'
-import { useProposals } from './useAgentData.ts'
+import { useProposals, useReachRequests } from './useAgentData.ts'
 import { useAgentWrites, writeFor } from './useAgentWrites.ts'
 import { agentWork, agentWorkbenchData, workbenchApprovalTasks, workbenchDraftState, type DelegatedWorkItem } from './workbench.ts'
 import { unreachableWords } from './connection.ts'
@@ -367,12 +369,16 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
   const incomingIds = new Set(incoming.map(({ task }) => task.id))
   const otherTopics = data.otherTopics.filter(task => !incomingIds.has(task.id))
   const { read: proposalRead, reload: reloadProposals } = useProposals(snapshot, !overview || locked || missing ? null : owner)
+  // 「谁能找它」: asked for only while the snapshot says this Agent holds an outside request for its owner.
+  const reach = useReachRequests(snapshot, !overview || locked || missing ? null : owner)
+  const reloadReach = reach.reload
   const refreshShell = shell.refresh
   const writes = useAgentWrites(
     useCallback(() => {
       reloadProposals()
+      reloadReach()
       void refreshShell()
-    }, [reloadProposals, refreshShell]),
+    }, [reloadProposals, reloadReach, refreshShell]),
   )
   const [opened, setOpened] = useState<string>()
   const [replyTarget, setReplyTarget] = useState<SourceReplyTarget & { owner: string }>()
@@ -570,6 +576,7 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
                     || data.attentionDelegated.length > 0
                     || data.readyDeliveries.length > 0
                     || data.replyDrafts.length > 0
+                    || reach.requests.length > 0
                     || pendingProposals.length > 0) && (
                     <section
                       className="work-overview work-overview-group agents-home-waiting"
@@ -585,6 +592,7 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
                             + data.attentionDelegated.length
                             + data.readyDeliveries.length
                             + data.replyDrafts.length
+                            + reach.requests.length
                             + pendingProposals.length
                           }
                         />
@@ -639,6 +647,22 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
                             </li>
                           ))}
                         </ul>
+                      )}
+                      {reach.requests.length > 0 && agent && (
+                        <div className="agent-wb-reach">
+                          {reach.requests.map(request => (
+                            <ReachRequestRow
+                              key={request.id}
+                              owner={owner}
+                              request={request}
+                              revision={agent.revision}
+                              listed={agent.reach !== undefined}
+                              writes={writes}
+                              disabled={!canRun}
+                            />
+                          ))}
+                          {reach.dropped > 0 && <p className="agent-wb-reach-dropped">{reachDroppedLine(reach.dropped)}</p>}
+                        </div>
                       )}
                       {data.attentionDelegated.length > 0 && (
                         <ul className="work-overview-list">
