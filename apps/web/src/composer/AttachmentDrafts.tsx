@@ -30,6 +30,8 @@ import {
   PlusGlyph,
   CloseGlyph,
 } from '@latch-code/ui'
+import { PenLine } from 'lucide-react'
+import { ImagePinAnnotateModal } from './ImagePinAnnotate.tsx'
 import { deliveryHint, draftSize, type AttachmentDraftController, type DraftAttachment } from '../hooks/useAttachments.ts'
 import { AttachmentTile, draftDocumentKind, extOf, isMarkdownFile, tileType } from '../components/AttachmentTile.tsx'
 import { FileSession } from '../components/FileChip.tsx'
@@ -72,6 +74,8 @@ const COPY = defineCopy(
     review: '确认内容…',
     retry: '重试上传',
     remove: (name: string) => `移除附件 ${name}`,
+    annotate: (name: string) => `标注图片 ${name}`,
+    annotateShort: '标注',
     dismissError: '关闭附件提示',
     attachments: '消息附件',
     possibleSecret: '这个附件可能包含密钥',
@@ -105,6 +109,8 @@ const COPY = defineCopy(
     review: 'Review content…',
     retry: 'Retry upload',
     remove: (name: string) => `Remove attachment ${name}`,
+    annotate: (name: string) => `Annotate image ${name}`,
+    annotateShort: 'Annotate',
     dismissError: 'Dismiss attachment notice',
     attachments: 'Message attachments',
     possibleSecret: 'This attachment may contain secrets',
@@ -507,12 +513,14 @@ function DraftAttachmentCard({
   locked,
   onPreview,
   onConfirm,
+  onAnnotate,
 }: {
   item: DraftAttachment
   controller: AttachmentDraftController
   locked: boolean
   onPreview(): void
   onConfirm(): void
+  onAnnotate?(): void
 }) {
   const name = item.pastedText === undefined ? item.file.name : COPY.pastedCount(item.pastedText.length)
   const mime = item.ref?.mime || item.file.type
@@ -590,7 +598,28 @@ function DraftAttachmentCard({
         label={name}
         disabled={locked}
         {...(opens ? { onOpen: type === 'image' && previewUrl ? picture.open : onPreview } : {})}
-        corner={<RemoveAttachment name={item.file.name} locked={locked} onRemove={() => controller.remove(item.key)} />}
+        corner={
+          <>
+            <RemoveAttachment name={item.file.name} locked={locked} onRemove={() => controller.remove(item.key)} />
+            {type === 'image'
+              && item.status === 'ready'
+              && !item.secretAcknowledged
+              && previewUrl
+              && item.file.size > 0
+              && /^(?:image\/(?:png|jpe?g|webp))$/iu.test(mime || '')
+              && onAnnotate && (
+                <button
+                  type="button"
+                  className="attachment-annotate"
+                  aria-label={COPY.annotate(item.file.name)}
+                  title={COPY.annotateShort}
+                  disabled={locked}
+                  onClick={onAnnotate}>
+                  <Icon icon={PenLine} size={12} />
+                </button>
+              )}
+          </>
+        }
       />
       {state}
       {picture.viewer}
@@ -612,16 +641,21 @@ export function AttachmentDrafts({
   controller,
   locked,
   onRestore,
+  onAppendNotes,
   queued,
 }: {
   controller: AttachmentDraftController
   locked: boolean
   onRestore(text: string): boolean
+  onAppendNotes?(notesText: string): void
   queued?: { sessionId: string; refs: AttachmentRef[]; remove(id: string): void }
 }) {
   const [preview, setPreview] = useState<string>(),
-    [confirm, setConfirm] = useState<string>()
+    [confirm, setConfirm] = useState<string>(),
+    [annotating, setAnnotating] = useState<string>()
   const item = controller.items.find(item => item.key === preview)
+  const annotatingItem = controller.items.find(entry => entry.key === annotating)
+  const annotatingUrl = annotatingItem && annotatingItem.file.size > 0 ? acquireDraftFilePreview(annotatingItem.file) : undefined
   // Register the tray actually mounted in this column, including during a queue edit.
   const target = useContext(AttachmentDropTarget)
   useImperativeHandle(locked || !controller.canAdd ? undefined : target, () => ({ controller, queued: !!queued }), [controller, queued])
@@ -665,6 +699,7 @@ export function AttachmentDrafts({
                 locked={locked}
                 onPreview={() => setPreview(item.key)}
                 onConfirm={() => setConfirm(item.key)}
+                onAnnotate={() => setAnnotating(item.key)}
               />
             ))}
           </PictureGroup>
@@ -685,6 +720,23 @@ export function AttachmentDrafts({
             if (!onRestore(text)) return
             controller.remove(item.key)
             setPreview(undefined)
+          }}
+        />
+      )}
+      {annotatingItem && annotatingUrl && (
+        <ImagePinAnnotateModal
+          key={annotatingItem.key}
+          file={annotatingItem.file}
+          previewUrl={annotatingUrl}
+          onClose={() => setAnnotating(undefined)}
+          onApply={(annotatedFile, notesText) => {
+            controller.remove(annotatingItem.key)
+            controller.add([annotatedFile])
+            setAnnotating(undefined)
+            if (notesText) {
+              if (onAppendNotes) onAppendNotes(notesText)
+              else onRestore(notesText)
+            }
           }}
         />
       )}

@@ -963,6 +963,21 @@ export function useSessionController({
     // so its chip, back. Only those still in the text count (`mentionChoice.refs`).
     submission.setDraft(text)
   }
+  const receiveStartDraft = useStableCallback((incoming: string) => {
+    if (!incoming.trim()) return
+    const targetKey = newDraftKey
+    const secret = targetKey === PLUGIN_CREATION_DRAFT
+    if (draftSessionId.current === targetKey && inputKey === targetKey) {
+      const existing = draftStore.get()
+      const merged = existing.trim() && existing.trim() !== incoming.trim() ? `${existing.trimEnd()}\n${incoming}` : incoming
+      sessionDrafts.current.save(targetKey, merged, secret)
+      setSubmissionDraft(merged)
+      return
+    }
+    const existing = sessionDrafts.current.peek(targetKey, privateVisible)
+    const merged = existing.trim() && existing.trim() !== incoming.trim() ? `${existing.trimEnd()}\n${incoming}` : incoming
+    sessionDrafts.current.save(targetKey, merged, secret)
+  })
   const mentionHarness = inputId === null ? findHarness(catalog, choice.harnessId) : harnessInfo
   const mentionable =
     !creating
@@ -2652,6 +2667,7 @@ export function useSessionController({
     quoteSnapshots,
     mentionScope,
     setSubmissionDraft,
+    receiveStartDraft,
     mentionChoice,
     sendDraft,
     preparingSend,

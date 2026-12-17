@@ -41,12 +41,15 @@ const holdEarlyRemoteSession = (_event, sessionId, messageId) => {
 }
 // 新会话 on this computer, asked from another window before this page subscribed: waits for the first subscriber.
 // true is the session start screen; an ID or "new" opens the Agent page on this computer.
+const START_DRAFT_LIMIT = 64_000
 let earlyStart
 const validWorkAgent = value => typeof value === 'string' && value !== 'general' && AGENT_ID.test(value)
 const startTarget = value => (value === undefined ? true : value === 'new' || validWorkAgent(value) ? value : undefined)
-const holdEarlyStart = (_event, value) => {
+const validStartDraft = value =>
+  typeof value === 'string' && value.trim().length > 0 && value.length <= START_DRAFT_LIMIT ? value : undefined
+const holdEarlyStart = (_event, value, draftValue) => {
   const target = startTarget(value)
-  if (target !== undefined) earlyStart = target
+  if (target !== undefined) earlyStart = { target, draft: target === true ? validStartDraft(draftValue) : undefined }
 }
 ipcRenderer.on('latch:computers:start-here', holdEarlyStart)
 const INVALID = Object.freeze({ status: 'failed', code: 'invalid' })
@@ -661,25 +664,34 @@ function computersApi(full) {
     },
   }
   if (!full && process.argv.includes('--latch-switch-in-main-window')) api.switchesInMainWindow = true
-  /** 新会话 on that computer: its own window comes forward on its start screen; nothing typed goes along. */
-  api.start = hostId =>
-    typeof hostId === 'string' && HOST_ID.test(hostId)
-      ? ipcRenderer.invoke('latch:computers:start', hostId).then(computerResult)
-      : Promise.resolve(computerResult(undefined))
+  /** 新会话 on that computer: its own window comes forward on its start screen, carrying optional plain-text draft. */
+  api.start = (hostId, draftText) => {
+    if (typeof hostId !== 'string' || !HOST_ID.test(hostId) || (draftText !== undefined && typeof draftText !== 'string'))
+      return Promise.resolve(computerResult(undefined))
+    const draft = typeof draftText === 'string' && draftText.trim().length > 0 ? draftText.slice(0, START_DRAFT_LIMIT) : undefined
+    return (
+      draft !== undefined ? ipcRenderer.invoke('latch:computers:start', hostId, draft) : ipcRenderer.invoke('latch:computers:start', hostId)
+    ).then(computerResult)
+  }
   /** Another window asked this one to show its start screen. */
   api.subscribeStart = callback => {
     if (typeof callback !== 'function') return () => {}
-    const deliver = target => (target === true ? callback() : callback(target))
-    const listener = (_event, value) => {
+    const deliver = (target, draft) => {
+      if (target === true) {
+        if (draft !== undefined) callback(undefined, draft)
+        else callback()
+      } else callback(target)
+    }
+    const listener = (_event, value, draftValue) => {
       const target = startTarget(value)
-      if (target !== undefined) deliver(target)
+      if (target !== undefined) deliver(target, target === true ? validStartDraft(draftValue) : undefined)
     }
     ipcRenderer.removeListener('latch:computers:start-here', holdEarlyStart)
     ipcRenderer.on('latch:computers:start-here', listener)
     if (earlyStart !== undefined) {
-      const target = earlyStart
+      const held = earlyStart
       earlyStart = undefined
-      deliver(target)
+      deliver(held.target, held.draft)
     }
     return () => ipcRenderer.removeListener('latch:computers:start-here', listener)
   }

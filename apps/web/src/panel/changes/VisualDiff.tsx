@@ -1,0 +1,267 @@
+import { useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react'
+import { MoveHorizontal } from 'lucide-react'
+import type { ChangedImageSide } from '@latch-code/protocol'
+import { Icon, SegmentedControl } from '@latch-code/ui'
+import { isSafeDrawingSvg, validDrawingSource, viewBoxOf } from '../../preview/diagram-svg.ts'
+import { formatSize } from '../../format.ts'
+import { defineCopy } from '../../core/i18n.ts'
+
+const COPY = defineCopy(
+  {
+    compareMode: '图片对比方式',
+    sideBySide: '并排对比',
+    swipe: '滑动对比',
+    before: '修改前',
+    after: '修改后',
+    slider: '滑动调整修改前后显示比例',
+    viewMode: 'SVG 查看方式',
+    visual: '视觉对比',
+    code: '代码差异',
+  },
+  {
+    compareMode: 'Image comparison mode',
+    sideBySide: 'Side by side',
+    swipe: 'Swipe',
+    before: 'Before',
+    after: 'After',
+    slider: 'Drag to compare before and after',
+    viewMode: 'SVG review mode',
+    visual: 'Visual',
+    code: 'Code diff',
+  },
+)
+
+export interface VisualSide {
+  url: string
+  bytes: number
+}
+
+export type SvgReviewTab = 'visual' | 'code'
+
+const SVG_PROLOG = /^\uFEFF?(?:\s|<\?xml[^>]*\?>|<!--(?:(?!-->)[\s\S])*-->)*/u
+
+/**
+ * Normalizes a repository `.svg` root tag (supplying `xmlns` or matching `width`/`height` <-> `viewBox` when one pair
+ * is present) and validates the whole document through Latch's strict `isSafeDrawingSvg` lexer before creating an
+ * isolated `<img>` data URL. Anything outside the drawing subset returns undefined so the caller shows code instead.
+ */
+export function safeSvgComparisonSide(source: string): VisualSide | undefined {
+  const trimmed = source.trim()
+  if (!trimmed || !validDrawingSource(trimmed)) return undefined
+  const bytes = new TextEncoder().encode(trimmed).length
+  const withoutComments = trimmed
+    .replace(SVG_PROLOG, '')
+    .replace(/<!--(?:(?!-->)[\s\S])*-->/gu, '')
+    .trim()
+  const openMatch = /^<svg(?=[\s>/])([^>]*?)(\/?)>/u.exec(withoutComments)
+  if (!openMatch) return undefined
+  let attrs = openMatch[1] ?? ''
+  const selfClosing = openMatch[2] ?? ''
+  const readAttr = (name: string) =>
+    new RegExp(`(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'u')
+      .exec(attrs)
+      ?.slice(1)
+      .find(v => v !== undefined)
+  if (readAttr('xmlns') === undefined) attrs += ' xmlns="http://www.w3.org/2000/svg"'
+  const box = viewBoxOf(readAttr('viewBox'))
+  const numAttr = (name: string) => {
+    const raw = readAttr(name)
+    const parsed = raw ? /^(\d+(?:\.\d+)?)(?:px)?$/u.exec(raw.trim()) : null
+    return parsed ? Number(parsed[1]) : undefined
+  }
+  const width = numAttr('width')
+  const height = numAttr('height')
+  if (box && (width === undefined || height === undefined)) {
+    if (readAttr('width') === undefined) attrs += ` width="${box.width}"`
+    if (readAttr('height') === undefined) attrs += ` height="${box.height}"`
+  } else if (!box && width !== undefined && height !== undefined && width > 0 && height > 0) {
+    attrs += ` viewBox="0 0 ${width} ${height}"`
+  }
+  const candidate = `<svg${attrs}${selfClosing}>${withoutComments.slice(openMatch[0].length)}`
+  if (!isSafeDrawingSvg(candidate)) return undefined
+  return {
+    url: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(candidate)}`,
+    bytes,
+  }
+}
+
+export function rasterComparisonSides(images: { before?: ChangedImageSide; after?: ChangedImageSide }): {
+  before?: VisualSide
+  after?: VisualSide
+} {
+  return {
+    ...(images.before ? { before: { url: `data:${images.before.mime};base64,${images.before.base64}`, bytes: images.before.bytes } } : {}),
+    ...(images.after ? { after: { url: `data:${images.after.mime};base64,${images.after.base64}`, bytes: images.after.bytes } } : {}),
+  }
+}
+
+export function SvgReviewToggle({ value, onChange }: { value: SvgReviewTab; onChange: (next: SvgReviewTab) => void }) {
+  return (
+    <SegmentedControl<SvgReviewTab>
+      label={COPY.viewMode}
+      size="xs"
+      value={value}
+      options={[
+        { value: 'visual', label: COPY.visual },
+        { value: 'code', label: COPY.code },
+      ]}
+      onValueChange={onChange}
+    />
+  )
+}
+
+function sideFacts(bytes: number, dims: { w: number; h: number } | undefined): string {
+  const size = formatSize(bytes)
+  return dims && dims.w > 0 && dims.h > 0 ? `${dims.w} × ${dims.h} · ${size}` : size
+}
+
+export function VisualImageDiff({
+  before,
+  after,
+  extraControls,
+}: {
+  before?: VisualSide | undefined
+  after?: VisualSide | undefined
+  extraControls?: ReactNode
+}) {
+  const both = Boolean(before && after)
+  const [mode, setMode] = useState<'side' | 'swipe'>('side')
+  const [split, setSplit] = useState(50)
+  const [beforeDims, setBeforeDims] = useState<{ w: number; h: number }>()
+  const [afterDims, setAfterDims] = useState<{ w: number; h: number }>()
+  const stageRef = useRef<HTMLDivElement>(null)
+  const activeMode = both ? mode : 'side'
+
+  const updateFromClientX = (clientX: number) => {
+    const rect = stageRef.current?.getBoundingClientRect()
+    if (!rect || rect.width <= 0) return
+    const pct = Math.round(Math.min(100, Math.max(0, ((clientX - rect.left) / rect.width) * 100)))
+    setSplit(pct)
+  }
+
+  const onSliderKey = (event: KeyboardEvent<HTMLDivElement>) => {
+    const step = event.shiftKey ? 15 : 5
+    if (event.key === 'ArrowLeft') {
+      event.preventDefault()
+      setSplit(current => Math.max(0, current - step))
+    } else if (event.key === 'ArrowRight') {
+      event.preventDefault()
+      setSplit(current => Math.min(100, current + step))
+    } else if (event.key === 'Home') {
+      event.preventDefault()
+      setSplit(0)
+    } else if (event.key === 'End') {
+      event.preventDefault()
+      setSplit(100)
+    }
+  }
+
+  return (
+    <div className="visual-diff" data-testid="visual-image-diff">
+      {(both || extraControls) && (
+        <div className="visual-diff-bar">
+          {extraControls}
+          {both && (
+            <SegmentedControl<'side' | 'swipe'>
+              label={COPY.compareMode}
+              size="xs"
+              value={activeMode}
+              options={[
+                { value: 'side', label: COPY.sideBySide },
+                { value: 'swipe', label: COPY.swipe },
+              ]}
+              onValueChange={setMode}
+            />
+          )}
+          {both && before && after && (
+            <span className="visual-diff-delta">
+              {sideFacts(before.bytes, beforeDims)} → {sideFacts(after.bytes, afterDims)}
+            </span>
+          )}
+        </div>
+      )}
+
+      {activeMode === 'swipe' && before && after ? (
+        <div
+          ref={stageRef}
+          className="visual-diff-swipe"
+          onPointerDown={(event: PointerEvent<HTMLDivElement>) => {
+            if (event.button !== 0) return
+            event.currentTarget.setPointerCapture(event.pointerId)
+            updateFromClientX(event.clientX)
+          }}
+          onPointerMove={event => {
+            if (event.currentTarget.hasPointerCapture(event.pointerId)) updateFromClientX(event.clientX)
+          }}>
+          <div className="visual-diff-swipe-layer">
+            <img
+              src={after.url}
+              alt={COPY.after}
+              onLoad={event => setAfterDims({ w: event.currentTarget.naturalWidth, h: event.currentTarget.naturalHeight })}
+            />
+          </div>
+          <div className="visual-diff-swipe-layer visual-diff-swipe-before" style={{ clipPath: `inset(0 ${100 - split}% 0 0)` }}>
+            <img
+              src={before.url}
+              alt={COPY.before}
+              onLoad={event => setBeforeDims({ w: event.currentTarget.naturalWidth, h: event.currentTarget.naturalHeight })}
+            />
+          </div>
+          <span className="visual-diff-corner" data-side="before">
+            {COPY.before}
+          </span>
+          <span className="visual-diff-corner" data-side="after">
+            {COPY.after}
+          </span>
+          <div
+            className="visual-diff-divider"
+            style={{ insetInlineStart: `${split}%` }}
+            role="slider"
+            tabIndex={0}
+            aria-label={COPY.slider}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={split}
+            onKeyDown={onSliderKey}>
+            <span className="visual-diff-handle" aria-hidden="true">
+              <Icon icon={MoveHorizontal} size={12} />
+            </span>
+          </div>
+        </div>
+      ) : (
+        <div className="visual-diff-grid" data-single={!both ? '' : undefined}>
+          {before && (
+            <figure className="visual-diff-card">
+              <div className="visual-diff-frame">
+                <img
+                  src={before.url}
+                  alt={COPY.before}
+                  onLoad={event => setBeforeDims({ w: event.currentTarget.naturalWidth, h: event.currentTarget.naturalHeight })}
+                />
+              </div>
+              <figcaption className="visual-diff-caption">
+                <span>{COPY.before}</span>
+                <span className="visual-diff-meta">{sideFacts(before.bytes, beforeDims)}</span>
+              </figcaption>
+            </figure>
+          )}
+          {after && (
+            <figure className="visual-diff-card">
+              <div className="visual-diff-frame">
+                <img
+                  src={after.url}
+                  alt={COPY.after}
+                  onLoad={event => setAfterDims({ w: event.currentTarget.naturalWidth, h: event.currentTarget.naturalHeight })}
+                />
+              </div>
+              <figcaption className="visual-diff-caption">
+                <span>{COPY.after}</span>
+                <span className="visual-diff-meta">{sideFacts(after.bytes, afterDims)}</span>
+              </figcaption>
+            </figure>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}

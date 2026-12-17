@@ -2280,23 +2280,32 @@ describe('the computers preload', () => {
     expect((await remote.shell.computers.list())!.computers.every(computer => computer.sessions === undefined)).toBe(true)
   })
 
-  it('starts a new session on a computer from any window, and holds a start asked before the page listens', async () => {
+  it('starts a new session on a computer from any window, carries optional plain-text drafts, and holds a start asked before the page listens', async () => {
     const { shell, invoke, listeners } = await load(`latch://h-${HOST_B}/link/`)
     const computers = shell.computers as Shell['computers'] & {
-      start(hostId: string): Promise<unknown>
-      subscribeStart(callback: () => void): () => void
+      start(hostId: string, draftText?: string): Promise<unknown>
+      subscribeStart(callback: (agentId?: string, draftText?: string) => void): () => void
     }
     await computers.start(HOST_A)
+    expect(invoke).toHaveBeenLastCalledWith('latch:computers:start', HOST_A)
+    await computers.start(HOST_A, '带走的纯文字草稿')
+    expect(invoke).toHaveBeenLastCalledWith('latch:computers:start', HOST_A, '带走的纯文字草稿')
+    invoke.mockClear()
+    await computers.start(HOST_A, '   ')
     expect(invoke).toHaveBeenLastCalledWith('latch:computers:start', HOST_A)
     invoke.mockClear()
     await computers.start('not a host')
     expect(invoke).not.toHaveBeenCalled()
-    listeners.get('latch:computers:start-here')!({}, undefined)
+    await computers.start(HOST_A, { bad: true } as unknown as string)
+    expect(invoke).not.toHaveBeenCalled()
+    listeners.get('latch:computers:start-here')!({}, undefined, '早期到达的草稿')
     const started = vi.fn()
     const stop = computers.subscribeStart(started)
     expect(started).toHaveBeenCalledTimes(1)
+    expect(started).toHaveBeenLastCalledWith(undefined, '早期到达的草稿')
     listeners.get('latch:computers:start-here')!({}, undefined)
     expect(started).toHaveBeenCalledTimes(2)
+    expect(started).toHaveBeenLastCalledWith()
     stop()
     expect(listeners.has('latch:computers:start-here')).toBe(false)
   })

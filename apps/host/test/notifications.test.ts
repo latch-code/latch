@@ -549,4 +549,39 @@ describe('HostNotificationHub and notification protocol helpers', () => {
     ).toBe(true)
     expect(hub.viewFor({ dataScope: 'all' }).items.map(i => `${i.kind}:${i.sessionId}`)).toEqual(['failed:chat-1'])
   })
+
+  it('attaches sanitized one-line reply excerpts once on settlement and strips them from windowless and attention-only views', () => {
+    const hub = new HostNotificationHub(() => false)
+    const running = makeTask({ id: 'sess-ex', status: 'running', runId: 'run-ex' })
+    hub.reconcile(makeInput({ tasks: [running] }))
+    expect(hub.pendingExcerptSessions([running])).toEqual([])
+
+    const settled: TaskSummary = {
+      ...running,
+      status: 'idle',
+      runOutcome: 'completed',
+      updatedAt: '2026-12-01T12:05:00.000Z',
+    }
+    expect(hub.pendingExcerptSessions([settled])).toEqual(['sess-ex'])
+    const secret = ['sk', 'proj', 'a1B2'.repeat(8)].join('-')
+    const rawReply = `## Done\n\nUpdated [TurnCards.tsx](file:///tmp/TurnCards.tsx) with key ${secret}\n\`\`\`ts\nconst x = 1\n\`\`\``
+    expect(
+      hub.reconcile(
+        makeInput({
+          tasks: [settled],
+          replyExcerpts: new Map([['sess-ex', rawReply]]),
+        }),
+      ),
+    ).toBe(true)
+    // Subsequent reconciles never re-request the excerpt for an already-settled run.
+    expect(hub.pendingExcerptSessions([settled])).toEqual([])
+
+    const full = hub.viewFor({ dataScope: 'all' })
+    expect(full.items[0]?.excerpt).toContain('Updated TurnCards.tsx')
+    expect(full.items[0]?.excerpt).not.toContain(secret)
+    expect(full.items[0]?.excerpt).not.toContain('const x = 1')
+
+    expect(hub.viewFor({ dataScope: 'all', nativeWithoutWindow: true }).items[0]?.excerpt).toBeUndefined()
+    expect(hub.viewFor({ dataScope: 'all', attentionOnly: true }).items[0]?.excerpt).toBeUndefined()
+  })
 })

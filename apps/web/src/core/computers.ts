@@ -329,7 +329,12 @@ export function otherComputerLists(view: ComputersView | undefined, hostId: stri
   })
 }
 
-/** The computer choice on the start screen: shown only while more than one computer answers. */
-export function startComputers(view: ComputersView | undefined): ComputerSummary[] {
-  return view && view.computers.filter(computer => computer.local || computer.state === 'online').length > 1 ? view.computers : []
+/**
+ * The computer choice on the start screen: always shown on this Mac's admin desktop page (`canAdd`, where its menu
+ * also leads to 添加电脑…), and on other windows whenever more than one computer answers.
+ */
+export function startComputers(view: ComputersView | undefined, canAdd = false): ComputerSummary[] {
+  if (!view || view.computers.length === 0) return []
+  if (canAdd) return view.computers
+  return view.computers.filter(computer => computer.local || computer.state === 'online').length > 1 ? view.computers : []
 }

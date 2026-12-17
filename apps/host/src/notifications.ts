@@ -1,6 +1,7 @@
 import { redactKnownSecrets } from '@latch-code/core/node-kit'
 import {
   boardSettleOf,
+  cleanNotificationExcerpt,
   cleanNotificationTitle,
   notificationCategoryOf,
   waitKindOf,
@@ -71,6 +72,8 @@ export interface HostNotificationInput {
   prNotices: readonly PrFollowNoticeInput[]
   /** Delegations to a work computer's Agent; absent where the Host has none to say. */
   remoteWork?: readonly RemoteWorkNoticeInput[]
+  /** Latest assistant reply excerpts keyed by session ID for runs settling in this pass. */
+  replyExcerpts?: ReadonlyMap<string, string>
   isPrivateSession: (task: TaskSummary) => boolean
   settledApproval: (approvalId: string) => boolean
   nowIso: () => string
@@ -95,6 +98,12 @@ const isLive = (task: Pick<TaskSummary, 'status'>): boolean => task.status === '
 function sanitizedTitle(raw: string | undefined, limit = 80): string | undefined {
   if (!raw) return undefined
   const cleaned = cleanNotificationTitle(redactKnownSecrets(raw), limit)
+  return cleaned || undefined
+}
+
+function sanitizedExcerpt(raw: string | undefined, limit = 120): string | undefined {
+  if (!raw) return undefined
+  const cleaned = cleanNotificationExcerpt(redactKnownSecrets(raw), limit)
   return cleaned || undefined
 }
 
@@ -130,6 +139,53 @@ export class HostNotificationHub {
 
   isSeeded(): boolean {
     return this.seeded
+  }
+
+  /**
+   * Lists session IDs whose newly settled run may emit a ready or problem notification on the upcoming `reconcile`
+   * pass, so callers only load message details for those newly finished sessions.
+   */
+  pendingExcerptSessions(tasks: readonly TaskSummary[]): string[] {
+    if (!this.seeded && this.startedInInstance.size === 0) return []
+    const candidates: string[] = []
+    for (const task of tasks) {
+      if (task.archived || isLive(task)) continue
+      const settle = boardSettleOf(task)
+      if (!settle) continue
+      const previous = this.tasks.get(task.id)
+      const createdMs = Date.parse(task.createdAt ?? '')
+      const startedSinceSeed =
+        previous?.wasLive === true
+        || (previous !== undefined && task.runId !== undefined && task.runId !== previous.runId)
+        || (previous !== undefined && this.startedInInstance.has(task.id) && settle !== previous.settle)
+        || (previous === undefined && (this.startedInInstance.has(task.id) || (Number.isFinite(createdMs) && createdMs >= this.seededAtMs)))
+      if (!startedSinceSeed) continue
+      const unknownCount = task.runEnd?.unknownResultCount ?? task.runEnd?.unknownResults?.length ?? 0
+      if (unknownCount > 0 && task.board?.reason === 'unknown') {
+        if (previous?.problemKey !== `unk:${settle}` && !this.byEventId.has(`unk:${task.id}:${settle}`)) candidates.push(task.id)
+        continue
+      }
+      const isFailed = task.status === 'failed' || (task.status === 'idle' && task.runOutcome === 'failed')
+      const isAbnormalInterrupted =
+        !isFailed
+        && (task.status === 'interrupted' || (task.status === 'idle' && task.runOutcome === 'interrupted'))
+        && task.runEnd?.reason !== undefined
+        && ABNORMAL_END_REASONS.has(task.runEnd.reason)
+      if (isFailed || isAbnormalInterrupted) {
+        if (previous?.problemKey !== `err:${settle}` && !this.byEventId.has(`err:${task.id}:${settle}`)) candidates.push(task.id)
+        continue
+      }
+      if (
+        task.status === 'idle'
+        && (task.runOutcome === undefined || task.runOutcome === 'completed')
+        && previous?.completedSettle !== settle
+        && task.teamOf === undefined
+        && !this.byEventId.has(readyNotificationId(task.id, settle))
+      ) {
+        candidates.push(task.id)
+      }
+    }
+    return candidates
   }
 
   /** Records that a session began a run in this Host instance, even before the first lazy reconciliation pass. */
@@ -330,6 +386,9 @@ export class HostNotificationHub {
                 sessionId: team.leadSessionId,
                 teamId: team.id,
                 ...(sanitizedTitle(lead?.title ?? team.goal) ? { sessionTitle: sanitizedTitle(lead?.title ?? team.goal)! } : {}),
+                ...(sanitizedExcerpt(input.replyExcerpts?.get(team.leadSessionId))
+                  ? { excerpt: sanitizedExcerpt(input.replyExcerpts?.get(team.leadSessionId))! }
+                  : {}),
                 ...contextOf(lead),
                 private: isPrivate,
                 requiredScope: 'view',
@@ -513,6 +572,9 @@ export class HostNotificationHub {
                 ...(task.teamOf ? { teamId: task.teamOf.teamId } : {}),
                 ...(task.automationId ? { automationId: task.automationId } : {}),
                 ...(sanitizedTitle(task.title) ? { sessionTitle: sanitizedTitle(task.title)! } : {}),
+                ...(sanitizedExcerpt(input.replyExcerpts?.get(task.id))
+                  ? { excerpt: sanitizedExcerpt(input.replyExcerpts?.get(task.id))! }
+                  : {}),
                 ...contextOf(task, task.automationId),
                 ...(task.runEnd?.reason ? { endReason: task.runEnd.reason } : {}),
                 unknownCount,
@@ -540,6 +602,9 @@ export class HostNotificationHub {
                 ...(task.teamOf ? { teamId: task.teamOf.teamId } : {}),
                 ...(task.automationId ? { automationId: task.automationId } : {}),
                 ...(sanitizedTitle(task.title) ? { sessionTitle: sanitizedTitle(task.title)! } : {}),
+                ...(sanitizedExcerpt(input.replyExcerpts?.get(task.id))
+                  ? { excerpt: sanitizedExcerpt(input.replyExcerpts?.get(task.id))! }
+                  : {}),
                 ...contextOf(task, task.automationId),
                 ...(task.runEnd?.reason ? { endReason: task.runEnd.reason } : {}),
                 private: input.isPrivateSession(task),
@@ -579,6 +644,9 @@ export class HostNotificationHub {
                 ...(task.itemId ? { itemId: task.itemId } : {}),
                 ...(task.automationId ? { automationId: task.automationId } : {}),
                 ...(title ? { sessionTitle: title } : {}),
+                ...(sanitizedExcerpt(input.replyExcerpts?.get(task.id))
+                  ? { excerpt: sanitizedExcerpt(input.replyExcerpts?.get(task.id))! }
+                  : {}),
                 ...contextOf(task, task.automationId),
                 private: input.isPrivateSession(task),
                 requiredScope: 'view',
@@ -622,7 +690,7 @@ export class HostNotificationHub {
   }
 
   /** Projects the notification feed for one caller, hiding private items from narrower data scopes and windowless native reads. */
-  viewFor(options: { dataScope: DataScope; nativeWithoutWindow?: boolean }): HostNotificationsView {
+  viewFor(options: { dataScope: DataScope; nativeWithoutWindow?: boolean; attentionOnly?: boolean }): HostNotificationsView {
     const privateItem = (item: StoredNotification): boolean =>
       item.private || (item.sessionId !== undefined && this.isPrivateNow(item.sessionId))
     const canSee = (item: StoredNotification): boolean => {
@@ -641,10 +709,11 @@ export class HostNotificationHub {
       if (activeIds.length >= MAX_ACTIVE_ITEMS) break
     }
 
+    const stripBody = options.nativeWithoutWindow === true || options.attentionOnly === true
     const items = this.history
       .filter(canSee)
       .slice(-MAX_RETAINED_ITEMS)
-      .map(item => toPublicItem(item, options.nativeWithoutWindow === true, privateItem(item)))
+      .map(item => toPublicItem(item, options.nativeWithoutWindow === true, privateItem(item), stripBody))
     return {
       sequence: this.seq,
       activeIds,
@@ -771,7 +840,7 @@ export class HostNotificationHub {
   }
 }
 
-function toPublicItem(item: StoredNotification, nativeWithoutWindow = false, isPrivate = false): HostNotificationItem {
+function toPublicItem(item: StoredNotification, nativeWithoutWindow = false, isPrivate = false, stripBody = false): HostNotificationItem {
   return {
     seq: item.seq,
     eventId: item.eventId,
@@ -788,6 +857,7 @@ function toPublicItem(item: StoredNotification, nativeWithoutWindow = false, isP
     ...(item.sessionTitle ? { sessionTitle: item.sessionTitle } : {}),
     ...(!nativeWithoutWindow && item.projectName ? { projectName: item.projectName } : {}),
     ...(!nativeWithoutWindow && item.agentName ? { agentName: item.agentName } : {}),
+    ...(!nativeWithoutWindow && !stripBody && item.excerpt ? { excerpt: item.excerpt } : {}),
     // Always explicit: a client treats a missing marker (an older Host) as private.
     private: isPrivate,
     ...(item.endReason ? { endReason: item.endReason } : {}),

@@ -715,3 +715,34 @@ describe('asking for a note', () => {
     expect(await f.engine.noteFor({ session: f.session, requestId: 'message-3' })).toContain('用户撤销了 1 轮改动')
   })
 })
+
+describe('visual image comparison payloads on file details', () => {
+  const PNG_1X1_A = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+    'base64',
+  )
+  const PNG_1X1_B = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+    'base64',
+  )
+
+  it('attaches verified raster image sides on file detail reads and rejects mismatched magic bytes', async () => {
+    const f = await fixture()
+    await writeFile(f.file('icon.png'), PNG_1X1_A)
+    await f.engine.beginTurn({ session: f.session, turnId: 'run-img' })
+    await writeFile(f.file('icon.png'), PNG_1X1_B)
+    await writeFile(f.file('spoof.png'), Buffer.from([0x00, 0x01, 0x02, 0x03, 0x04]))
+    await f.engine.settleTurn({ session: f.session, turnId: 'run-img', outcome: 'completed' })
+
+    const detail = await f.engine.file({ session: f.session, scope: 'turn', file: { root: 'main', path: 'icon.png' } })
+    expect(detail.file.binary).toBe(true)
+    expect(detail.images).toEqual({
+      before: { mime: 'image/png', base64: PNG_1X1_A.toString('base64'), bytes: PNG_1X1_A.byteLength },
+      after: { mime: 'image/png', base64: PNG_1X1_B.toString('base64'), bytes: PNG_1X1_B.byteLength },
+    })
+
+    const spoof = await f.engine.file({ session: f.session, scope: 'turn', file: { root: 'main', path: 'spoof.png' } })
+    expect(spoof.file.binary).toBe(true)
+    expect(spoof.images).toBeUndefined()
+  })
+})

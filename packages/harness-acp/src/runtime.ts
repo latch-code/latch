@@ -54,6 +54,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 import { CommandCache, commandDirectory, commandDirectoryNow, commandScope, type CommandCacheEntry } from './command-cache.ts'
 import { harnessPromptSource } from './prompt-source.ts'
+import { terminalResumeCommand, terminalResumeSupported } from './terminal-resume.ts'
 import { lstat, mkdir, mkdtemp, open, realpath, rm } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
@@ -9973,6 +9974,35 @@ export class AgentRuntime implements Bridge {
   private idleFor(key: string): number {
     const task = this.state.tasks[key]
     return task?.summary.agent && !task.acp.unattended ? this.limits.agentIdleMs : this.limits.idleMs
+  }
+
+  /**
+   * Stops any warm idle process holding `sessionId` and returns the one-line CLI resume command for the built-in
+   * terminal, ensuring Latch's ACP driver and the person's terminal CLI never drive the same native session at once.
+   */
+  async prepareTerminalResume(sessionId: string): Promise<{ command: string }> {
+    if (this.closed) throw new AppError(503, 'agent-closed', `${this.agent.name} 已停止`)
+    const task = this.task(sessionId)
+    if (!terminalResumeSupported(this.agent))
+      throw new AppError(409, 'terminal-resume-unsupported', `${this.agent.name} 不支持在终端中续开`)
+    if (task.acp.route || task.summary.modelRoute) throw new AppError(409, 'terminal-resume-routed', '经 Latch 网关的会话不能在终端中续开')
+    if (
+      this.busy(sessionId)
+      || task.summary.status === 'running'
+      || task.summary.status === 'waiting-approval'
+      || this.openApprovals(sessionId).length > 0
+    )
+      throw new AppError(409, 'task-running', '这一轮结束后才能在终端中续开')
+    const live = this.lives.get(sessionId)
+    if (live && (live.wire.hasRunningExecution || hasUnsettledChildren(live, sessionId)))
+      throw new AppError(409, 'task-running', '这一轮结束后才能在终端中续开')
+    const command = terminalResumeCommand(this.agent, task.acp.acpSessionId)
+    if (!command) throw new AppError(409, 'terminal-resume-unstarted', '发送第一轮后再在终端中续开')
+    if (live && !live.wire.stopping) {
+      this.holdIdle(live)
+      await live.wire.stop('stop', this.limits.stopGraceMs)
+    }
+    return { command }
   }
 
   /**

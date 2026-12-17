@@ -181,3 +181,59 @@ it('shows a failed switch beside the start page’s computer until the list open
     container.remove()
   }
 })
+
+it('shows the computer picker when only this Mac is configured, opens 添加电脑…, and carries plain-text drafts across switches', async () => {
+  const singleView: ComputersView = {
+    computers: [computer({ hostId: localId, local: true, name: 'studio' })],
+  }
+  const add = vi.fn().mockResolvedValue({ ok: true })
+  const onAddComputer = vi.fn()
+  const onTransferredDraft = vi.fn()
+  const start = vi.fn<(hostId: string, draftText?: string) => Promise<ComputerResult>>().mockResolvedValue({ ok: true })
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.stubGlobal('matchMedia', (query: string) => ({
+    matches: query.startsWith('(max-width:'),
+    addEventListener() {},
+    removeEventListener() {},
+  }))
+  window.latchShell = shellWith({ start, add }, singleView)
+  const container = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(container)
+  try {
+    await act(async () => {
+      root.render(createElement(StartComputer, { hostId: localId, onAddComputer }))
+    })
+    const trigger = container.querySelector<HTMLButtonElement>('[data-start-computer] button[aria-haspopup]')!
+    expect(trigger).toBeTruthy()
+    act(() => trigger.click())
+    const addLink = [...document.querySelectorAll<HTMLButtonElement>('button')].find(btn => btn.textContent?.includes('添加电脑…'))!
+    expect(addLink).toBeTruthy()
+    act(() => addLink.click())
+    expect(onAddComputer).toHaveBeenCalledTimes(1)
+
+    // Now test carrying a plain-text draft to another computer.
+    const multiView: ComputersView = {
+      computers: [computer({ hostId: localId, local: true, name: 'studio' }), computer({})],
+    }
+    window.latchShell = shellWith({ start, add }, multiView)
+    await act(async () => {
+      root.render(
+        createElement(StartComputer, {
+          hostId: localId,
+          draftText: '切电脑带走的草稿',
+          onTransferredDraft,
+          onAddComputer,
+        }),
+      )
+    })
+    const trigger2 = container.querySelector<HTMLButtonElement>('[data-start-computer] button[aria-haspopup]')!
+    act(() => trigger2.click())
+    const row = [...document.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(item => item.textContent?.includes('build-mini'))!
+    await act(async () => row.click())
+    expect(start).toHaveBeenCalledExactlyOnceWith(remoteId, '切电脑带走的草稿')
+    expect(onTransferredDraft).toHaveBeenCalledTimes(1)
+  } finally {
+    act(() => root.unmount())
+    container.remove()
+  }
+})

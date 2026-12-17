@@ -1,3 +1,4 @@
+import { createServer } from 'node:net'
 import { mkdtemp, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -5,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { LISTENER_CLASSES, TERMINALS_PER_SESSION } from '@latch-code/protocol'
 import { AppError } from '@latch-code/sdk'
 import type { HelperEvent, LaunchTerminal, TerminalLaunch, TerminalProcess, TerminalSignal } from '../src/terminal/helper.ts'
+import { probeLoopbackService } from '../src/terminal/localhost.ts'
 import {
   SCROLLBACK_BYTES,
   SCROLLBACK_TOTAL_BYTES,
@@ -590,5 +592,34 @@ describe('terminal service', () => {
     expect([error.status, error.code]).toEqual(
       process.platform === 'darwin' ? [503, 'terminal-unavailable'] : [501, 'terminal-unsupported'],
     )
+  })
+
+  it('probes announced loopback services and prunes stopped servers when the foreground process exits', async () => {
+    const server = createServer()
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', () => resolve()))
+    const address = server.address()
+    const port = typeof address === 'object' && address ? address.port : 0
+    try {
+      expect(await probeLoopbackService({ origin: `http://127.0.0.1:${port}`, port }, 400)).toBe(true)
+      const terminals = await service({ probeService: svc => probeLoopbackService(svc, 250) })
+      const { id } = await terminals.create('s1', mac, { cols: 80, rows: 24 })
+      const sink = recorder()
+      const handle = terminals.stream({ sessionId: 's1', terminalId: id }, mac, sink)
+      helperAt(0).emit({ type: 'foreground', busy: true, name: 'node' })
+      helperAt(0).print(`  Local: http://127.0.0.1:${port}/\r\n`)
+      expect(terminals.list('s1', mac)[0]?.services).toEqual([{ origin: `http://127.0.0.1:${port}`, port }])
+
+      // Stop the server and return the foreground job to the shell (as on Ctrl+C).
+      await new Promise<void>(resolve => server.close(() => resolve()))
+      expect(await probeLoopbackService({ origin: `http://127.0.0.1:${port}`, port }, 250)).toBe(false)
+      helperAt(0).emit({ type: 'foreground', busy: false, name: 'zsh' })
+      await vi.waitFor(() => expect(terminals.list('s1', mac)[0]?.services).toEqual([]), { timeout: 3_000 })
+      expect(sink.last()).toMatchObject({ type: 'terminal', terminal: { id } })
+      expect((sink.last() as Extract<TerminalStreamEvent, { type: 'terminal' }>).terminal.services).toEqual([])
+      handle.close()
+      await terminals.shutdown()
+    } finally {
+      if (server.listening) await new Promise<void>(resolve => server.close(() => resolve()))
+    }
   })
 })

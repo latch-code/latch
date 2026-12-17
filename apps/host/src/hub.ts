@@ -1904,6 +1904,15 @@ export class HarnessHub implements Bridge {
     )
   }
 
+  /** Stops any idle ACP process holding `sessionId` and returns the CLI resume command for the built-in terminal. */
+  async prepareTerminalResume(sessionId: string): Promise<{ command: string }> {
+    const member = await this.route(sessionId)
+    return this.accept(member, bridge => {
+      if (!bridge.prepareTerminalResume) throw new AppError(409, 'terminal-resume-unsupported', `${member.driver.name} 不支持在终端中续开`)
+      return bridge.prepareTerminalResume(sessionId)
+    })
+  }
+
   /**
    * Records a person's marker on one settlement of the session: a failed run opened, unknown results checked. A marker
    * on another settlement replaces it; on the same one the flags add up. The summary's `updatedAt` does not move.
@@ -2309,6 +2318,7 @@ export class HarnessHub implements Bridge {
             },
           }
         : {}),
+      ...(driver.terminalResume ? { terminalResume: true as const } : {}),
     }
   }
 

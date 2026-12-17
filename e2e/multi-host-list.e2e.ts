@@ -281,7 +281,7 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
       expect(await snapshot(inWindowB)).toEqual({
         hostId: b.host.hostId,
         listener: 'lan-tls',
-        dataScope: 'files',
+        dataScope: 'all',
         scopes: [...COMPUTER_SCOPES].sort(),
       })
       expect(await inWindowB.locator(`[data-task-id="${aSession.sessionId}"], [data-other-computer]`).count()).toBe(0)
@@ -331,11 +331,11 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
       // B's own window gets no other computer's sessions.
       expect(await bPage.locator('[data-other-computer]').count()).toBe(0)
 
-      // The start screen: 电脑 beside 项目; this Mac's draft stays here, B's start screen reads B's projects.
+      // The start screen: 电脑 beside 项目; plain-text draft moves across when switching computers, B's start screen reads B's projects.
       await focusLocalWorkbench()
       await page.getByRole('button', { name: '新建会话', exact: true }).first().click()
       const aInput = page.locator('.workbench-home').getByRole('textbox', { name: '新会话消息', exact: true })
-      await aInput.fill('只在这台 Mac 的草稿')
+      await aInput.fill('跨电脑带走的草稿')
       const picker = page.locator('[data-start-computer]').getByRole('button').first()
       await picker.waitFor()
       for (const [width, look] of [
@@ -373,10 +373,10 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
       )
       const bInput = bPage.locator('.workbench-home').getByRole('textbox', { name: '新会话消息', exact: true })
       await bInput.waitFor()
-      expect(await promptValue(bInput)).toBe('')
-      expect(await promptValue(page.locator('.workbench-home').getByRole('textbox', { name: '新会话消息', exact: true }))).toBe(
-        '只在这台 Mac 的草稿',
-      )
+      await expect.poll(async () => promptValue(bInput)).toBe('跨电脑带走的草稿')
+      await expect
+        .poll(async () => promptValue(page.locator('.workbench-home').getByRole('textbox', { name: '新会话消息', exact: true })))
+        .toBe('')
       await bPage.locator('.home-headline').getByText('乙方项目').or(bPage.locator('.home-headline')).first().waitFor()
       await bPage.screenshot({ path: join(SHOTS, 'start-on-b--light--1440.png'), animations: 'disabled' })
       const before = { a: (await a.host.bridge.listTasks()).length, b: (await b.host.bridge.listTasks()).length }
@@ -411,7 +411,7 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
         aProject.id,
         '甲方项目',
         aDevice,
-        '只在这台 Mac 的草稿',
+        '跨电脑带走的草稿',
       ]
       const bMarks = [
         b.host.hostId,
@@ -538,10 +538,12 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
       await computersMenu.waitFor({ state: 'hidden' })
       await expect.poll(() => pick.evaluate(button => button === document.activeElement)).toBe(true)
 
+      await focusLocalWorkbench()
       await pick.click()
       await cloudComputer.click()
       await expect.poll(() => pick.getAttribute('aria-busy')).not.toBe('true')
       expect((await aOwner.json<CustomAgentList>('custom-agents')).agents.find(item => item.id === chief.id)?.workComputer).toBeUndefined()
+      await focusLocalWorkbench()
       await pick.click()
       await cloudComputer.click()
       await expect

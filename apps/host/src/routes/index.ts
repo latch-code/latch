@@ -28,7 +28,7 @@ import { createWorkThreadRoutes, type WorkThreadRouteDeps, type WorkThreadRoutes
 import { createWorkProposalRoutes, type WorkProposalRouteDeps, type WorkProposalRoutes } from './work-proposals.ts'
 import { createTeamPresetRoutes, type TeamPresetRouteDeps } from './team-presets.ts'
 import { createTeamRoutes, type TeamRouteDeps, type TeamRoutes } from './teams.ts'
-import { createTerminalRoutes, type TerminalRoutes, type TerminalWorkspaceOperation } from './terminal.ts'
+import { createTerminalRoutes, type TerminalRoutes, type TerminalSessionResume, type TerminalWorkspaceOperation } from './terminal.ts'
 import type { TerminalService } from '../terminal/service.ts'
 
 export interface RouteDeps {
@@ -36,6 +36,7 @@ export interface RouteDeps {
   devices: Omit<DeviceRouteDeps, 'deviceView'>
   terminals: TerminalService
   terminalWorkspaceOperation: TerminalWorkspaceOperation
+  terminalResume?: TerminalSessionResume
   agents: AgentRouteDeps
   agentLogin: AgentLoginDeps
   agentUpdate: Pick<AgentUpdateDeps, 'updateCommand'>
@@ -92,7 +93,7 @@ export function createRoutes(
     serial: (caller, scope, operation) => context.serialIn(domain, caller, scope, operation),
   })
   const native = createNativeRoutes(context, deps.native)
-  const terminal = createTerminalRoutes(context, deps.terminals, deps.terminalWorkspaceOperation)
+  const terminal = createTerminalRoutes(context, deps.terminals, deps.terminalWorkspaceOperation, deps.terminalResume)
   const agentLogin = createAgentLoginRoutes(context, { ...deps.agentLogin, terminals: deps.terminals })
   const agentUpdate = createAgentUpdateRoutes(context, {
     updateCommand: deps.agentUpdate.updateCommand,

@@ -108,6 +108,41 @@ function compareMiddle(a: string[], b: string[]) {
   return { start, midA, midB, table }
 }
 
+/** Computes LCS length in O(min(m, n)) space using two rolling rows when the full backtrack table is not needed. */
+function commonMiddleCount(a: string[], b: string[]): { removed: number; added: number } {
+  let start = 0
+  while (start < a.length && start < b.length && a[start] === b[start]) start++
+  let endA = a.length
+  let endB = b.length
+  while (endA > start && endB > start && a[endA - 1] === b[endB - 1]) {
+    endA--
+    endB--
+  }
+  const m = endA - start
+  const n = endB - start
+  if (!m || !n || m * n > MAX_CELLS) return { removed: m, added: n }
+  const swapped = m < n
+  const longArr = swapped ? b : a
+  const shortArr = swapped ? a : b
+  const longStart = start
+  const shortStart = start
+  const longLen = swapped ? n : m
+  const shortLen = swapped ? m : n
+  let prev = new Uint32Array(shortLen + 1)
+  let curr = new Uint32Array(shortLen + 1)
+  for (let i = longLen - 1; i >= 0; i--) {
+    const target = longArr[longStart + i]
+    for (let j = shortLen - 1; j >= 0; j--) {
+      curr[j] = target === shortArr[shortStart + j] ? prev[j + 1]! + 1 : Math.max(prev[j]!, curr[j + 1]!)
+    }
+    const swap = prev
+    prev = curr
+    curr = swap
+  }
+  const common = prev[0]!
+  return { removed: m - common, added: n - common }
+}
+
 type DiffCounts = Pick<LineDiff, 'added' | 'removed'>
 const countsByEdit = new WeakMap<FileDiff, DiffCounts>()
 
@@ -115,9 +150,8 @@ const countsByEdit = new WeakMap<FileDiff, DiffCounts>()
 export function diffCounts(diff: FileDiff): DiffCounts {
   const known = countsByEdit.get(diff)
   if (known) return known
-  const { midA, midB, table } = compareMiddle(splitLines(diff.oldText ?? ''), splitLines(diff.newText))
-  const common = table?.[0] ?? 0
-  const counts = { added: midB.length - common, removed: midA.length - common }
+  const { added, removed } = commonMiddleCount(splitLines(diff.oldText ?? ''), splitLines(diff.newText))
+  const counts = { added, removed }
   countsByEdit.set(diff, counts)
   return counts
 }

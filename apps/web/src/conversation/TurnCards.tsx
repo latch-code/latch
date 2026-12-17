@@ -121,6 +121,33 @@ function Stat({ add, del }: { add: number | undefined; del: number | undefined }
   )
 }
 
+const INLINE_FILE_LIMIT = 3
+
+/** Compact 1-click file chip shown directly on the card when at most 3 files changed, saving an expand click. */
+function InlineFilePill({ file, onOpen }: { file: SummaryFile; onOpen: (() => void) | undefined }) {
+  const base = file.path.slice(file.path.lastIndexOf('/') + 1)
+  const content = (
+    <>
+      <span className="changed-file-pill-name">
+        <VisibleText text={base} />
+      </span>
+      {file.deleted && <span className="summary-file-note">{COPY.deleted}</span>}
+    </>
+  )
+  if (file.deleted || !onOpen) {
+    return (
+      <span className="changed-file-pill" data-deleted={file.deleted ? '' : undefined} title={file.path}>
+        {content}
+      </span>
+    )
+  }
+  return (
+    <button type="button" className="changed-file-pill" onClick={onOpen} title={file.path}>
+      {content}
+    </button>
+  )
+}
+
 /** A row of the card: the file's folder quietly, its name, who changed it when that is not the agent, and its lines. */
 function FileRow({ file, onOpen }: { file: SummaryFile; onOpen: () => void }) {
   const cut = file.path.lastIndexOf('/')
@@ -433,12 +460,30 @@ export function TurnCards({
       </div>
     )
   }
+  const inlineFiles = !open && summary.files.length > 0 && summary.files.length <= INLINE_FILE_LIMIT ? summary.files : undefined
   return (
     <div className="turn-cards">
       <section ref={cardRef} className="changed-files" aria-label={COPY.changedFiles} data-open={open ? '' : undefined}>
         <div className="changed-files-head">
           <span className="changed-files-title">{COPY.changed(count)}</span>
           <Stat add={summary.add} del={summary.del} />
+          {inlineFiles && (
+            <span className="changed-files-inline">
+              {inlineFiles.map(file => (
+                <InlineFilePill
+                  key={`${file.root ?? ''}\n${file.path}`}
+                  file={file}
+                  onOpen={
+                    link && !file.deleted
+                      ? () => {
+                          link.open(target(file))
+                        }
+                      : undefined
+                  }
+                />
+              ))}
+            </span>
+          )}
           <FileListToggle expanded={open} onToggle={() => setOpen(!open)} />
           <span className="process-fill" />
           {undoControl}

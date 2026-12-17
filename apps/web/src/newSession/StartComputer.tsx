@@ -1,12 +1,15 @@
 import { useState } from 'react'
-import { LaptopGlyph, StatusWord, Tooltip, ValuePicker } from '@latch-code/ui'
+import { LaptopGlyph, MenuFooterLink, StatusWord, Tooltip, ValuePicker } from '@latch-code/ui'
 import type { ComputerSummary } from '@latch-code/protocol'
 import { computerState, startComputers, useComputers } from '../core/computers.ts'
 import { defineCopy } from '../core/i18n.ts'
 import { computerLabel, describeFailure } from '../core/securityCopy.ts'
 import { shellComputers } from '../core/shell.ts'
 
-const COPY = defineCopy({ computer: '电脑', failed: '未切换' }, { computer: 'Computer', failed: 'Not switched' })
+const COPY = defineCopy(
+  { computer: '电脑', failed: '未切换', addComputer: '添加电脑…' },
+  { computer: 'Computer', failed: 'Not switched', addComputer: 'Add computer…' },
+)
 
 /** Main names this Mac 「这台 Mac」 until its Host reports a name (apps/desktop/src/computers.cjs). */
 const UNNAMED_LOCAL = '这台 Mac'
@@ -30,16 +33,28 @@ export function startComputerOption(computer: ComputerSummary) {
 }
 
 /**
- * 电脑 on the start screen, before 项目, once the desktop app holds more than one computer. This window's own computer is
- * the value; choosing another brings that computer's window forward on its own start screen, where its projects,
- * Harnesses and models are read from it. Nothing typed here goes along: each window keeps its own draft. A switch
- * that fails says so beside the control, its reason on hover, until the list is opened again.
+ * 电脑 on the start screen, before 项目: always present on this Mac's desktop page (with 添加电脑… at the foot of the list),
+ * and on other windows once more than one computer answers. Choosing another brings that computer's window forward on its
+ * own start screen, carrying plain-text `draftText` across (attachments live on this Host and stay behind).
  */
-export function StartComputer({ hostId, disabled = false }: { hostId: string | undefined; disabled?: boolean }) {
+export function StartComputer({
+  hostId,
+  disabled = false,
+  draftText,
+  onTransferredDraft,
+  onAddComputer,
+}: {
+  hostId: string | undefined
+  disabled?: boolean
+  draftText?: string | undefined
+  onTransferredDraft?: (() => void) | undefined
+  onAddComputer?: (() => void) | undefined
+}) {
   const view = useComputers()
   const api = shellComputers()
   const [failed, setFailed] = useState('')
-  const computers = startComputers(view)
+  const canAdd = Boolean(api?.add && onAddComputer)
+  const computers = startComputers(view, canAdd)
   if (!api?.start || !hostId || computers.length === 0) return null
   const fail = (code: string) => {
     setFailed(code || 'computer-switch-failed')
@@ -56,15 +71,25 @@ export function StartComputer({ hostId, disabled = false }: { hostId: string | u
         disabled={disabled}
         valueText={computers.find(computer => computer.hostId === hostId)?.local ? computerLabel(true) : undefined}
         options={computers.map(startComputerOption)}
+        footer={
+          canAdd && onAddComputer ? (
+            <MenuFooterLink closes onClick={onAddComputer}>
+              {COPY.addComputer}
+            </MenuFooterLink>
+          ) : undefined
+        }
         onOpenChange={open => {
           if (open) setFailed('')
         }}
         onValueChange={next => {
           if (next === hostId) return
           setFailed('')
-          void api.start?.(next).then(
+          const carried = draftText && draftText.trim().length > 0 ? draftText : undefined
+          const request = carried !== undefined ? api.start?.(next, carried) : api.start?.(next)
+          void request?.then(
             result => {
               if (!result.ok) fail(result.error)
+              else if (carried !== undefined) onTransferredDraft?.()
             },
             () => {
               fail('computer-switch-failed')

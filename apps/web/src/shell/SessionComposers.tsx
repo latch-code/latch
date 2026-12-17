@@ -80,7 +80,18 @@ import { canSwitchBranch } from '../composer/BranchSwitch.tsx'
 import { FolderControl, ProjectBranch } from '../composer/FolderControl.tsx'
 import { ComposerStatus, FolderSegment, statusRoute } from '../composer/ComposerStatus.tsx'
 import { SessionVitalsLine } from '../composer/VitalsStrip.tsx'
-import { defaultModelOf, DraftHarnessControl, forkBusy, SessionHarnessControl, type SessionFork } from '../composer/ModelControl.tsx'
+import {
+  defaultModelOf,
+  DraftHarnessControl,
+  forkBusy,
+  SessionHarnessControl,
+  terminalResumeBusy,
+  terminalResumeRouted,
+  type SessionFork,
+  type SessionTerminalResume,
+} from '../composer/ModelControl.tsx'
+import { api, errorMessage } from '../core/api.ts'
+import { terminalFills } from '../panel/terminal/fills.ts'
 import { DraftModelControl, SessionModelControl } from '../composer/ModelPanel.tsx'
 import { ComposerPermission, type ComposerPermissionState } from '../composer/ComposerPermission.tsx'
 import { ConfigFeedback, useSlowWrite } from '../composer/ThinkingControl.tsx'
@@ -597,6 +608,30 @@ export function SessionComposer({
             })),
         }
       : undefined
+  const terminalResume: SessionTerminalResume | undefined =
+    current
+    && lastMessage
+    && !seedService
+    && catalog?.features?.terminal === true
+    && runningInfo?.terminalResume === true
+    && access.local
+    && access.scopes.has('run')
+      ? {
+          ...(current.summary.modelRoute
+            ? { blocked: terminalResumeRouted() }
+            : shell.active || current.summary.status === 'waiting-approval' || (current.questions?.length ?? 0) > 0
+              ? { blocked: terminalResumeBusy() }
+              : {}),
+          onResume: () => {
+            const sessionId = current.summary.id
+            void api<{ command: string }>(`tasks/${encodeURIComponent(sessionId)}/terminals/resume`, { method: 'POST' })
+              .then(answer => terminalFills.request(sessionId, answer.command))
+              .catch((cause: unknown) => {
+                setToast({ text: errorMessage(cause), tone: 'error' })
+              })
+          },
+        }
+      : undefined
   const question = current?.questions?.[0]
   const dispatchOffline = !!question?.dispatch && shell.connection !== 'connected'
   const questionActions = {
@@ -1059,9 +1094,18 @@ export function SessionComposer({
   // Where in the project the new session starts, one quiet line under the input: the computer, then the project folder
   // or a new worktree, then the branch. The project itself is the headline's.
   const teamAvailable = Boolean(catalog?.features?.teams && access.scopes.has('run'))
+  const canAddComputer = Boolean(base.entries.includes('settings') && access.admin)
   const homePlace = showHomeChrome ? (
     <div className="home-place" role="group" aria-label={COMPOSER_COPY.place}>
-      <StartComputer hostId={hostView(base.snapshot)?.hostId} disabled={newChoicesLocked} />
+      <StartComputer
+        hostId={hostView(base.snapshot)?.hostId}
+        disabled={newChoicesLocked}
+        draftText={draftText}
+        onTransferredDraft={() => {
+          if (!attachmentDraft.items.length) setSubmissionDraft('')
+        }}
+        onAddComputer={canAddComputer ? () => openSettings('computers') : undefined}
+      />
       {(teamAvailable || base.creatorAvailable || base.creator || base.teamMode) && !submission.fork && !base.board && (
         <span>
           <ValuePicker
@@ -1618,7 +1662,13 @@ export function SessionComposer({
                 </ComposerControl>
               ) : !personalAgentChat && runningInfo ? (
                 <ComposerControl name="harness">
-                  <SessionHarnessControl harness={runningInfo} admin={access.admin} onNewSession={startNew} fork={fork} />
+                  <SessionHarnessControl
+                    harness={runningInfo}
+                    admin={access.admin}
+                    onNewSession={startNew}
+                    fork={fork}
+                    terminalResume={terminalResume}
+                  />
                 </ComposerControl>
               ) : null}
               <ComposerControl name="permission">

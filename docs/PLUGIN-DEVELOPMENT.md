@@ -749,7 +749,7 @@ Driver 上的其他声明：
 
 - `projectFolders: 'all'`：Driver 能用项目的全部文件夹。Host 新建会话时传 `workspaceId` 与 `folders`（有序，`[0]` 即 `cwd`），并在 `options.projects()` 列出可用项目。Driver 据此核对 `folders`、随会话保存，并在每次输入前确认它们仍属于该项目。没有声明的只收到主文件夹作为 `cwd`。
 - `folderAccess`：告诉客户端它怎样对待其他文件夹。声明了 `projectFolders: 'all'` 时写 `{ access: 'all', max? }`，项目文件夹数超过 `max` 时 Host 返回 409 `harness-folder-limit`；否则写 `primary`（默认）、`primary-asks` 或 `primary-unbounded`。没有声明 `projectFolders: 'all'` 的写 `all` 被忽略。
-- `agentContext`：见「Agent 上下文」。`historyImport`、`historyDelete`：见 [HARNESSES.md](HARNESSES.md#接入已有会话) 与 [持久化与恢复](HARNESSES.md#持久化与恢复)。
+- `agentContext`：见「Agent 上下文」。`historyImport`、`historyDelete`：见 [HARNESSES.md](HARNESSES.md#接入已有会话) 与 [持久化与恢复](HARNESSES.md#持久化与恢复)。`terminalResume`（配 `Bridge.prepareTerminalResume`）：声明空闲原生会话支持先停后台进程再把官方 CLI 续开命令填入这台 Mac 的内置终端。
 
 ### Host 给 Driver 的选项
 
