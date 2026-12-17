@@ -355,7 +355,7 @@ describe.skipIf(!hasJdk)('Kotlin Android native wire, streaming projection, and 
       expect(renewed - opened).toBeGreaterThanOrEqual(6 * 60_000 - 5000)
       expect(renewed - opened).toBeLessThanOrEqual(6 * 60_000 + 15_000)
       expect(result.clientLeaseExpiresAtMs).toBe(renewed)
-      expect(result.probeCodeAfterOriginalDeadline).not.toBe('EXPIRED')
+      expect(result.probeHttpStatusAfterOriginalDeadline).toBe(404)
       expect(host.host.security.devices.get(String(result.deviceId))).toMatchObject({ status: 'active' })
     } finally {
       await host.close()

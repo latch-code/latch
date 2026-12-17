@@ -639,12 +639,14 @@ private suspend fun handleNativeRenewal(input: JsonObject): JsonObject {
     java.io.File(renewedMarker).writeText("ok")
 
     awaitMarker(pastOriginalMarker)
-    // A body route answers "expired" before it looks the task up, so any other code means the window still stands.
+    // A body route checks the window (403) before looking the task up (404), so HTTP 404 proves the renewed window stood.
     var probeCode: String? = null
+    var probeHttpStatus: Int? = null
     try {
       ws.getTaskDetail("tsk_renewal_probe", useConditionalEtag = false)
     } catch (e: NativeException) {
       probeCode = e.code.name
+      probeHttpStatus = e.httpStatus
     }
     return buildJsonObject {
       put("deviceId", paired.deviceId)
@@ -657,6 +659,7 @@ private suspend fun handleNativeRenewal(input: JsonObject): JsonObject {
       put("sameAppOpenId", renewed?.appOpenId == opened.appOpenId)
       put("clientLeaseExpiresAtMs", ws.currentLease?.expiresAtMs ?: -1L)
       put("probeCodeAfterOriginalDeadline", probeCode ?: "none")
+      put("probeHttpStatusAfterOriginalDeadline", probeHttpStatus ?: -1)
     }
   }
 }

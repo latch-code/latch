@@ -206,8 +206,13 @@ export function createNativeRoutes(context: RouteContext, deps: NativeRouteDeps)
   /** The window deadline each connection's write guard last saw, to tell an expired window from a replaced one. */
   const nativeWindowEnds = new WeakMap<NativeOpening, number>()
   const nativeChallenges = new WeakMap<NativeOpening, { nonce: string; appOpenId: string; expiresAt: number; generation: number }>()
-  /** Renewal challenges never supersede: each is bound to the window its opening already holds. */
-  const nativeRenewals = new WeakMap<NativeOpening, { nonce: string; appOpenId: string; expiresAt: number; windowHash: string }>()
+  /** Renewal challenges never supersede: each is bound to the window and deadline its opening held when issued. */
+  const nativeRenewals = new WeakMap<
+    NativeOpening,
+    { nonce: string; appOpenId: string; expiresAt: number; windowHash: string; windowExpiresAt: number }
+  >()
+  /** Serializes renewal settlement per window so concurrent challenges on sibling sockets write at most one audit entry. */
+  const nativeRenewalLocks = new Map<string, Promise<void>>()
   const nativeGenerations = new Map<string, number>()
   const nativeWindows = new Map<
     string,
@@ -579,7 +584,7 @@ export function createNativeRoutes(context: RouteContext, deps: NativeRouteDeps)
           throw new AppError(403, 'native-verification-invalid', '验证窗口已失效，请重新验证')
         if (window.expiresAt - now() > NATIVE_RENEWAL_LEAD_MS) throw new AppError(409, 'native-renewal-early', '验证窗口尚未临近到期')
         const challenge = { nonce: randomNonce(), appOpenId: input.appOpenId, expiresAt: now() + 60_000 }
-        nativeRenewals.set(nativeOpening, { ...challenge, windowHash: hash })
+        nativeRenewals.set(nativeOpening, { ...challenge, windowHash: hash, windowExpiresAt: window.expiresAt })
         json(res, challenge)
         return true
       }
@@ -606,19 +611,43 @@ export function createNativeRoutes(context: RouteContext, deps: NativeRouteDeps)
           )
         )
           throw new AppError(403, 'native-verification-invalid', '手机身份验证已过期或签名无效')
-        const verifiedUntil = await devices.markNativeVerified(nativeOpening.deviceId, listener.listener)
-        // The audit write yields; never extend a window that expired, was superseded, revoked or left this opening meanwhile.
-        if (!devices.authenticateNative(nativeOpening.deviceId).ok) throw authFailure('device-revoked')
-        if (
-          nativeOpening.windowHash !== hash
-          || nativeWindows.get(hash) !== window
-          || window.generation !== nativeGenerations.get(window.deviceId)
-        )
-          throw new AppError(409, 'native-verification-superseded', '此验证已被更新的 App 打开代次替换')
-        if (window.expiresAt <= now()) throw new AppError(403, 'native-verification-invalid', '验证窗口已失效，请重新验证')
-        window.expiresAt = Math.max(window.expiresAt, verifiedUntil)
-        json(res, { verifiedUntil: new Date(window.expiresAt).toISOString() })
-        return true
+        // Serialize per window so concurrent challenges on sibling sockets cannot both write audit entries or bypass the lead.
+        const previous = nativeRenewalLocks.get(hash) ?? Promise.resolve()
+        let release!: () => void
+        const current = new Promise<void>(resolve => {
+          release = resolve
+        })
+        const tail = previous.then(() => current)
+        nativeRenewalLocks.set(hash, tail)
+        try {
+          await previous
+          if (!devices.authenticateNative(nativeOpening.deviceId).ok) throw authFailure('device-revoked')
+          if (
+            nativeOpening.windowHash !== hash
+            || nativeWindows.get(hash) !== window
+            || window.generation !== nativeGenerations.get(window.deviceId)
+          )
+            throw new AppError(403, 'native-verification-invalid', '验证窗口已失效，请重新验证')
+          if (window.expiresAt <= now()) throw new AppError(403, 'native-verification-invalid', '验证窗口已失效，请重新验证')
+          if (window.expiresAt !== challenge.windowExpiresAt || window.expiresAt - now() > NATIVE_RENEWAL_LEAD_MS)
+            throw new AppError(409, 'native-renewal-early', '验证窗口尚未临近到期')
+          const verifiedUntil = await devices.markNativeVerified(nativeOpening.deviceId, listener.listener)
+          // The audit write yields; never extend a window that expired, was superseded, revoked or left this opening meanwhile.
+          if (!devices.authenticateNative(nativeOpening.deviceId).ok) throw authFailure('device-revoked')
+          if (
+            nativeOpening.windowHash !== hash
+            || nativeWindows.get(hash) !== window
+            || window.generation !== nativeGenerations.get(window.deviceId)
+          )
+            throw new AppError(409, 'native-verification-superseded', '此验证已被更新的 App 打开代次替换')
+          if (window.expiresAt <= now()) throw new AppError(403, 'native-verification-invalid', '验证窗口已失效，请重新验证')
+          window.expiresAt = Math.max(window.expiresAt, verifiedUntil)
+          json(res, { verifiedUntil: new Date(window.expiresAt).toISOString() })
+          return true
+        } finally {
+          release()
+          if (nativeRenewalLocks.get(hash) === tail) nativeRenewalLocks.delete(hash)
+        }
       }
       const cancel = method === 'POST' && /^\/link\/api\/tasks\/[^/]+\/cancel$/u.test(path)
       const reject = method === 'POST' && /^\/link\/api\/approvals\/[^/]+$/u.test(path)
