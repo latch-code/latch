@@ -1423,7 +1423,7 @@ Host 用所选 Standard Agent 的模型、名称和工作指令单独回答。�
 
 回答沿用提问路由，`confirm` 同时提交 `dispatch`，`cancel` 不带配置。Host 在回答、写入与启动阶段复核授权，按所选项目重新解析，常规编辑同时要求原设备与答题设备的 `approve:standard`。回答回执只确认 Host 接受了决定，启动结果以交接记录为准。批量启动按顺序执行，已启动的任务不会因后续失败回滚。会话交接的待执行记录只保留 Host 解析的启动参数，公共交接接口不接收这些参数。未回答的计划仅在内存，重启后不自动重做。
 
-**没先问就开始的派发。** `start_code_session` 与 `continue_code_session` 的核对结果是不询问、且不含咨询和追加时，Host 直接启动，并在交接记录写 `unasked: true`（[handoffs.ts](../apps/host/src/handoffs.ts)，仅与 `agentId` 同存）。经确认卡启动的、凭本轮追加授权启动的和 `start_team_preset`（始终询问）都不带。该字段随 `Handoff` 与 `HandoffSummary` 下发给看得到来源会话的设备，审计 `handoff.created` 的 `unasked` 可见。它只陈述这次启动的方式，不改变权限：哪一档都不让 Agent 提交、推送或开 PR，这些仍由人在交回卡片上按下；合并 PR 不提供给 Agent；交回的结果照常经 Host 核对。旧客户端与原生端忽略这个未知字段。
+**没先问就开始的派发。** `start_code_session` 与 `continue_code_session` 的核对结果是不询问、且不含咨询和追加时，Host 直接启动，并在交接记录写 `unasked: true`（[handoffs.ts](../apps/host/src/handoffs.ts)，仅与 `agentId` 同存）。经确认卡启动的、凭本轮追加授权启动的和 `start_team_preset`（始终询问）都不带。该字段随交接详情与快照里的 `HandoffSummary` 下发给看得到来源会话的设备，创建交接的审计记录里 `unasked` 可见。它只陈述这次启动的方式，不改变权限：哪一档都不让 Agent 提交、推送或开 PR，这些仍由人在交回卡片上按下；合并 PR 不提供给 Agent；交回的结果照常经 Host 核对。旧客户端与原生端忽略这个未知字段。
 
 **我的 Agent 分工。** `agentBatches` 标识 Host 支持按项选择和管理分工。审阅时 `excluded` 列出不执行的项，混合清单另需按顺序提交已选咨询的 `consulted`，两者必须与原清单一致。旧客户端漏交收件人、空选择、跳过前置任务后仍选下游都拒绝。每次投递核对原会话和接收权限。追加仅对本轮、同一项目、原配置与独立工作树生效，不能借用团队或常规编辑权限。授权只在内存，收回、停止、配置变化或本轮结束后均失效。`appendTo` 绑定原分工，超出授权须重新确认。
 
