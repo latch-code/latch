@@ -393,6 +393,17 @@ public actor NativeWorkspace {
         guard epoch == current else { throw NativeFailure.unavailable }; return lease
     }
     public func lease() async -> BodyLease? { await verification.currentLease() }
+    /**
+     * Renews the held window in place on the installed path during its last five minutes, signing without asking the
+     * person. Every copy of the lease reads the later deadline once this returns `.renewed`.
+     */
+    public func renewWindow() async -> NativeWindowRenewal {
+        guard let connection else { return .expired }
+        let current = epoch
+        let result = await verification.renew(on: connection) { [keys] text in try await keys.signVerification(text) }
+        guard epoch == current else { return result == .renewed ? .unknown : result }
+        return result
+    }
     /** The kind of the installed path, as the dial round that installed it named it. */
     public func installedPathKind() -> NativePathCandidate.Kind? { connection == nil ? nil : installedKind }
     /** The candidate ID of the installed path (for example the hex relayId of an installed relay). */
