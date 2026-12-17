@@ -14,26 +14,23 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -52,9 +49,11 @@ import codes.latch.android.theme.LocalLatchColors
 import codes.latch.android.ui.AppsCatalogScreen
 import codes.latch.android.ui.ConversationScreen
 import codes.latch.android.ui.InboxAndBoardScreen
+import codes.latch.android.ui.LatchFloatingToast
 import codes.latch.android.ui.PairingScreen
 import codes.latch.android.ui.PersonalAgentsScreen
 import codes.latch.android.ui.SettingsScreen
+import codes.latch.core.NativeConnectionMode
 import codes.latch.core.PairingCodec
 
 class MainActivity : FragmentActivity() {
@@ -149,24 +148,25 @@ fun LatchAdaptiveRoot(
   activity: FragmentActivity?,
 ) {
   var addComputerModalOpen by rememberSaveable { mutableStateOf(false) }
-  val snackbarHostState = remember { SnackbarHostState() }
-
-  LaunchedEffect(state.toastMessage) {
-    val msg = state.toastMessage ?: return@LaunchedEffect
-    snackbarHostState.showSnackbar(msg)
-    viewModel.clearToast()
-  }
 
   if (state.pairedDevices.isEmpty() || addComputerModalOpen) {
-    PairingScreen(
-      pairingState = state.pairing,
-      isZh = state.isZh,
-      onSubmitPayload = { payload, devName ->
-        addComputerModalOpen = false
-        viewModel.pairWithQrPayload(payload, devName, activity)
-      },
-      onCancelModal = if (state.pairedDevices.isNotEmpty()) ({ addComputerModalOpen = false }) else null,
-    )
+    Box(modifier = Modifier.fillMaxSize()) {
+      PairingScreen(
+        pairingState = state.pairing,
+        isZh = state.isZh,
+        onSubmitPayload = { payload, devName ->
+          addComputerModalOpen = false
+          viewModel.pairWithQrPayload(payload, devName, activity)
+        },
+        onCancelModal = if (state.pairedDevices.isNotEmpty()) ({ addComputerModalOpen = false }) else null,
+      )
+      LatchFloatingToast(
+        message = state.toastMessage,
+        isError = state.toastIsError,
+        onDismiss = viewModel::clearToast,
+        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 24.dp),
+      )
+    }
     return
   }
 
@@ -183,167 +183,285 @@ fun LatchAdaptiveRoot(
     val isTabletWide = maxWidth >= 600.dp
 
     if (!isTabletWide && state.topTab == TopTab.CODE && state.selectedSessionId != null) {
-      BackHandler { viewModel.openSession(null) }
+      BackHandler {
+        val ret = state.returnToAgentId
+        if (ret != null) viewModel.returnToOriginAgent(ret) else viewModel.openSession(null)
+      }
     }
 
-    Scaffold(
-      containerColor = colors.canvas,
-      snackbarHost = { SnackbarHost(snackbarHostState) },
-      bottomBar = {
-        if (!isTabletWide && !(state.topTab == TopTab.CODE && state.selectedSessionId != null)) {
-          NavigationBar(containerColor = colors.raised) {
-            tabs.forEach { (tab, label) ->
-              NavigationBarItem(
-                selected = state.topTab == tab,
-                onClick = { viewModel.selectTopTab(tab) },
-                icon = { Text(tabGlyph(tab)) },
-                label = { Text(label) },
-                modifier = Modifier.testTag("nav_tab_${tab.name.lowercase()}"),
-              )
-            }
-          }
-        }
-      },
-    ) { innerPadding ->
-      Row(
-        modifier = Modifier
-          .fillMaxSize()
-          .padding(innerPadding),
-      ) {
-        if (isTabletWide) {
-          NavigationRail(containerColor = colors.sidebar) {
-            tabs.forEach { (tab, label) ->
-              NavigationRailItem(
-                selected = state.topTab == tab,
-                onClick = { viewModel.selectTopTab(tab) },
-                icon = { Text(tabGlyph(tab)) },
-                label = { Text(label) },
-                modifier = Modifier.testTag("rail_tab_${tab.name.lowercase()}"),
-              )
-            }
-          }
-          VerticalDivider(color = colors.line)
-        }
+    val hideBottomNav = !isTabletWide && (
+      (state.topTab == TopTab.CODE && state.selectedSessionId != null) ||
+        (state.topTab == TopTab.AGENTS && state.selectedAgentId != null)
+      )
 
-        when (state.topTab) {
-          TopTab.CODE -> {
-            if (isTabletWide) {
-              // Two-pane split master-detail layout for Tablet & Foldable >= 600dp
-              InboxAndBoardScreen(
-                state = state,
-                onSelectSession = viewModel::openSession,
-                onSelectSubView = viewModel::selectCodeSubView,
-                onSearchChange = viewModel::setSearchQuery,
-                onToggleBoardLayout = viewModel::toggleBoardLayout,
-                onSwitchComputer = { viewModel.switchComputer(it, activity) },
-                onReconnect = { viewModel.connectToActiveComputer(activity) },
-                onOpenAddComputer = { addComputerModalOpen = true },
-                onCreateSession = viewModel::createNewSession,
-                onTogglePin = viewModel::togglePinSession,
-                onToggleArchive = viewModel::archiveSession,
-                onUndo = viewModel::performUndo,
-                onCreateTodo = viewModel::createTodoItem,
-                onToggleTodoDone = viewModel::toggleWorkItemClosed,
-                onResolveProposal = viewModel::actOnWorkProposal,
-                modifier = Modifier.width(340.dp).fillMaxHeight(),
-              )
-              VerticalDivider(color = colors.line)
-              if (state.selectedSessionId != null) {
-                ConversationPane(
+    Box(modifier = Modifier.fillMaxSize()) {
+      Scaffold(
+        containerColor = colors.canvas,
+        bottomBar = {
+          if (!hideBottomNav && !isTabletWide) {
+            NavigationBar(containerColor = colors.raised) {
+              tabs.forEach { (tab, label) ->
+                NavigationBarItem(
+                  selected = state.topTab == tab,
+                  onClick = { viewModel.selectTopTab(tab) },
+                  icon = { Text(tabGlyph(tab)) },
+                  label = { Text(label) },
+                  colors = NavigationBarItemDefaults.colors(
+                    selectedIconColor = colors.ink,
+                    selectedTextColor = colors.ink,
+                    indicatorColor = colors.rowSelectedSurface,
+                    unselectedIconColor = colors.muted,
+                    unselectedTextColor = colors.muted,
+                  ),
+                  modifier = Modifier.testTag("nav_tab_${tab.name.lowercase()}"),
+                )
+              }
+            }
+          }
+        },
+      ) { innerPadding ->
+        Row(
+          modifier = Modifier
+            .fillMaxSize()
+            .padding(innerPadding),
+        ) {
+          if (isTabletWide) {
+            NavigationRail(containerColor = colors.sidebar) {
+              tabs.forEach { (tab, label) ->
+                NavigationRailItem(
+                  selected = state.topTab == tab,
+                  onClick = { viewModel.selectTopTab(tab) },
+                  icon = { Text(tabGlyph(tab)) },
+                  label = { Text(label) },
+                  colors = NavigationRailItemDefaults.colors(
+                    selectedIconColor = colors.ink,
+                    selectedTextColor = colors.ink,
+                    indicatorColor = colors.rowSelectedSurface,
+                    unselectedIconColor = colors.muted,
+                    unselectedTextColor = colors.muted,
+                  ),
+                  modifier = Modifier.testTag("rail_tab_${tab.name.lowercase()}"),
+                )
+              }
+            }
+            VerticalDivider(color = colors.line)
+          }
+
+          when (state.topTab) {
+            TopTab.CODE -> {
+              if (isTabletWide) {
+                WiredInboxPane(
                   state = state,
                   viewModel = viewModel,
-                  showBackButton = false,
-                  modifier = Modifier.weight(1f).fillMaxHeight(),
+                  activity = activity,
+                  onOpenAddComputer = { addComputerModalOpen = true },
+                  modifier = Modifier.width(340.dp).fillMaxHeight(),
                 )
+                VerticalDivider(color = colors.line)
+                val sid = state.selectedSessionId
+                if (sid != null) {
+                  ConversationPane(
+                    sessionId = sid,
+                    state = state,
+                    viewModel = viewModel,
+                    showBackButton = false,
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                  )
+                } else {
+                  Box(
+                    modifier = Modifier.weight(1f).fillMaxHeight().background(colors.canvas),
+                    contentAlignment = Alignment.Center,
+                  ) {
+                    Text(
+                      text = if (isZh) "从左侧选择一条会话，或新建会话开始编码" else "Select or start a session",
+                      color = colors.muted,
+                    )
+                  }
+                }
               } else {
-                Box(
-                  modifier = Modifier.weight(1f).fillMaxHeight().background(colors.canvas),
-                  contentAlignment = Alignment.Center,
-                ) {
-                  Text(
-                    text = if (isZh) "从左侧选择一条会话，或新建会话开始编码" else "Select or start a session",
-                    color = colors.muted,
+                val sid = state.selectedSessionId
+                if (sid != null) {
+                  ConversationPane(
+                    sessionId = sid,
+                    state = state,
+                    viewModel = viewModel,
+                    showBackButton = true,
+                    modifier = Modifier.fillMaxSize(),
+                  )
+                } else {
+                  WiredInboxPane(
+                    state = state,
+                    viewModel = viewModel,
+                    activity = activity,
+                    onOpenAddComputer = { addComputerModalOpen = true },
+                    modifier = Modifier.fillMaxSize(),
                   )
                 }
               }
-            } else {
-              if (state.selectedSessionId != null) {
-                ConversationPane(
-                  state = state,
-                  viewModel = viewModel,
-                  showBackButton = true,
-                  modifier = Modifier.fillMaxSize(),
-                )
-              } else {
-                InboxAndBoardScreen(
-                  state = state,
-                  onSelectSession = viewModel::openSession,
-                  onSelectSubView = viewModel::selectCodeSubView,
-                  onSearchChange = viewModel::setSearchQuery,
-                  onToggleBoardLayout = viewModel::toggleBoardLayout,
-                  onSwitchComputer = { viewModel.switchComputer(it, activity) },
-                  onReconnect = { viewModel.connectToActiveComputer(activity) },
-                  onOpenAddComputer = { addComputerModalOpen = true },
-                  onCreateSession = viewModel::createNewSession,
-                  onTogglePin = viewModel::togglePinSession,
-                  onToggleArchive = viewModel::archiveSession,
-                  onUndo = viewModel::performUndo,
-                  onCreateTodo = viewModel::createTodoItem,
-                  onToggleTodoDone = viewModel::toggleWorkItemClosed,
-                  onResolveProposal = viewModel::actOnWorkProposal,
-                  modifier = Modifier.fillMaxSize(),
-                )
-              }
             }
+
+            TopTab.AGENTS -> PersonalAgentsScreen(
+              state = state,
+              onSelectAgent = viewModel::selectPersonalAgent,
+              onSetDetailTab = viewModel::setAgentDetailTab,
+              onCreateAgent = viewModel::createPersonalAgent,
+              onSendAgentPrompt = viewModel::sendPersonalAgentPrompt,
+              onUpdateDraft = viewModel::updateDraft,
+              onOpenDelegatedSession = viewModel::openDelegatedSessionFromAgent,
+              onAddMemory = viewModel::addAgentMemory,
+              onRemoveMemory = viewModel::removeAgentMemory,
+              onDecideMemoryProposal = viewModel::actOnAgentMemoryProposal,
+              onControlBatch = viewModel::controlBatch,
+              onToggleAutomation = viewModel::toggleAutomation,
+              onTriggerAutomationNow = viewModel::triggerAutomationNow,
+              agentChatContent = { agent ->
+                val chatSid = agent.chatSessionId
+                if (chatSid != null) {
+                  ConversationPane(
+                    sessionId = chatSid,
+                    state = if (state.selectedSessionId == chatSid) state else state.copy(selectedSessionId = chatSid),
+                    viewModel = viewModel,
+                    showBackButton = false,
+                    modifier = Modifier.fillMaxSize(),
+                  )
+                }
+              },
+              modifier = Modifier.weight(1f).fillMaxHeight(),
+            )
+
+            TopTab.APPS -> AppsCatalogScreen(
+              state = state,
+              onInspectApp = viewModel::openAppInspector,
+              onOpenOriginatedSession = { sid ->
+                viewModel.selectTopTab(TopTab.CODE)
+                viewModel.openSession(sid)
+              },
+            )
+
+            TopTab.SETTINGS -> SettingsScreen(
+              state = state,
+              onSelectUsageRange = viewModel::refreshUsage,
+              onSetConnectionMode = { hid, mode -> viewModel.setConnectionMode(hid, mode, activity) },
+              onOpenAddComputer = { addComputerModalOpen = true },
+              onReconnectComputer = { viewModel.connectToActiveComputer(activity, manualRetry = true) },
+              onRemoveComputer = viewModel::removePairedComputerLocally,
+              onUpdateAppearance = viewModel::updateAppearance,
+            )
           }
-          TopTab.AGENTS -> PersonalAgentsScreen(
-            state = state,
-            onCreateAgent = viewModel::createPersonalAgent,
-            onStartAgentChat = viewModel::openAgentConversation,
-          )
-          TopTab.APPS -> AppsCatalogScreen(state = state)
-          TopTab.SETTINGS -> SettingsScreen(
-            state = state,
-            onSelectUsageRange = viewModel::refreshUsage,
-            onOpenAddComputer = { addComputerModalOpen = true },
-            onReconnectComputer = { viewModel.connectToActiveComputer(activity) },
-            onRemoveComputer = viewModel::removePairedComputerLocally,
-            onUpdateAppearance = viewModel::updateAppearance,
-          )
         }
       }
+
+      // Calm 1.8s floating capsule toast replacing Material's heavy 4s Snackbar
+      LatchFloatingToast(
+        message = state.toastMessage,
+        isError = state.toastIsError,
+        onDismiss = viewModel::clearToast,
+        modifier = Modifier
+          .align(Alignment.BottomCenter)
+          .padding(bottom = if (hideBottomNav || isTabletWide) 24.dp else 88.dp),
+      )
     }
   }
 }
 
 @Composable
+private fun WiredInboxPane(
+  state: LatchUiState,
+  viewModel: LatchAppViewModel,
+  activity: FragmentActivity?,
+  onOpenAddComputer: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  InboxAndBoardScreen(
+    state = state,
+    onSelectSession = { sid, shelfId -> viewModel.openSession(sid, shelfId) },
+    onSelectSubView = viewModel::selectCodeSubView,
+    onSearchChange = viewModel::setSearchQuery,
+    onToggleBoardLayout = viewModel::toggleBoardLayout,
+    onSwitchComputer = { viewModel.switchComputer(it, activity) },
+    onReconnect = { viewModel.connectToActiveComputer(activity, manualRetry = true) },
+    onSwitchToRelayPreferred = {
+      state.activeHostId?.let { hid ->
+        viewModel.setConnectionMode(hid, NativeConnectionMode.RELAY_PREFERRED, activity)
+      }
+    },
+    onOpenAddComputer = onOpenAddComputer,
+    onCreateSession = viewModel::createNewSession,
+    onTogglePin = viewModel::togglePinSession,
+    onToggleArchive = viewModel::archiveSession,
+    onRenameSession = viewModel::renameSession,
+    onDeleteSession = viewModel::deleteSessionPermanently,
+    onMarkUnread = { sid -> viewModel.markSessionSeen(sid, markUnreadInstead = true) },
+    onToggleShowArchived = viewModel::toggleShowArchived,
+    onToggleShelfCollapsed = viewModel::toggleShelfCollapsed,
+    onToggleTeamCollapsed = viewModel::toggleTeamCollapsed,
+    onPrefetchSessions = viewModel::prefetchVisibleSessions,
+    onRetryPendingControl = viewModel::retryPendingControl,
+    onDismissPendingControl = viewModel::dismissPendingControl,
+    onOpenAgentFromNotification = { aid ->
+      viewModel.selectTopTab(TopTab.AGENTS)
+      viewModel.selectPersonalAgent(aid)
+    },
+    onUndo = viewModel::performUndo,
+    onCreateTodo = viewModel::createTodoItem,
+    onUpdateTodo = viewModel::updateWorkItemDetails,
+    onToggleTodoDone = viewModel::toggleWorkItemClosed,
+    onResolveProposal = viewModel::actOnWorkProposal,
+    modifier = modifier,
+  )
+}
+
+@Composable
 private fun ConversationPane(
+  sessionId: String,
   state: LatchUiState,
   viewModel: LatchAppViewModel,
   showBackButton: Boolean,
   modifier: Modifier = Modifier,
 ) {
-  val sid = state.selectedSessionId ?: return
+  val returnAgentId = state.returnToAgentId
   ConversationScreen(
     state = state,
+    liveStreamFlow = viewModel.liveStreamState,
     showBackButton = showBackButton,
-    onBack = { viewModel.openSession(null) },
-    onDraftChange = { viewModel.updateDraft(sid, it) },
-    onSendPrompt = { text, queue, steer -> viewModel.sendSessionPrompt(sid, text, queue, steer) },
-    onCancelRun = { viewModel.cancelActiveRun(sid) },
+    backLabelOverride = if (returnAgentId != null) (if (state.isZh) "← 返回 Agent" else "← Agent") else null,
+    onBack = {
+      if (returnAgentId != null) viewModel.returnToOriginAgent(returnAgentId)
+      else viewModel.openSession(null)
+    },
+    onDraftChange = { viewModel.updateDraft(sessionId, it) },
+    onSendPrompt = { text, queue, steer -> viewModel.sendSessionPrompt(sessionId, text, queue, steer) },
+    onCancelRun = { viewModel.cancelActiveRun(sessionId) },
+    onToggleFollowUpMode = viewModel::toggleFollowUpSteerMode,
+    onUploadAttachmentUri = { uri -> viewModel.uploadComposerAttachmentUri(sessionId, uri) },
+    onRemoveAttachment = { lid -> viewModel.removeComposerAttachment(sessionId, lid) },
+    onSteerQueuedPrompt = { item -> viewModel.steerQueuedPrompt(sessionId, item) },
+    onMoveQueuedPrompt = { itemId, delta -> viewModel.moveQueuedPrompt(sessionId, itemId, delta) },
+    onEditQueuedPrompt = { itemId, txt, rev -> viewModel.editQueuedPrompt(sessionId, itemId, txt, rev) },
+    onDeleteQueuedPrompt = { itemId -> viewModel.deleteQueuedPrompt(sessionId, itemId) },
+    onLoadEarlierHistory = { viewModel.loadEarlierHistory(sessionId) },
+    onPrefetchEarlierHistory = { viewModel.prefetchEarlierHistory(sessionId) },
     onRetryPendingWrite = viewModel::retryPendingWrite,
     onAbandonPendingWrite = viewModel::abandonPendingWrite,
     onDecideApproval = viewModel::decideApproval,
-    onAnswerQuestion = { qid, sel, notes -> viewModel.submitQuestionAnswers(sid, qid, sel, notes) },
-    onAskSideQuestion = { q -> viewModel.askSideQuestion(sid, q) },
-    onOpenChanges = { viewModel.loadChangesForSession(sid) },
-    onSelectDiffFile = { path -> viewModel.loadFileDiff(sid, path) },
-    onOpenFiles = { viewModel.loadProjectFiles(sid) },
-    onSelectProjectFile = { entry ->
-      if (entry.isDirectory) viewModel.loadProjectFiles(sid, entry.path)
-      else viewModel.openProjectFilePreview(sid, entry.path)
+    onAnswerQuestion = { qid, sel, notes -> viewModel.submitQuestionAnswers(sessionId, qid, sel, notes) },
+    onSubmitDispatchReview = { qid, ok, cIds, tIds, hOv, wOv ->
+      viewModel.submitDispatchReview(sessionId, qid, ok, cIds, tIds, hOv, wOv)
     },
-    onOpenSubagentSession = viewModel::openSession,
+    onAskSideQuestion = { q -> viewModel.askSideQuestion(sessionId, q) },
+    onForkFromTurn = { seed -> viewModel.forkFromTurn(sessionId, seed) },
+    onOpenChanges = { viewModel.loadChangesForSession(sessionId) },
+    onSelectChangesScope = { scope, turnId -> viewModel.loadChangesForSession(sessionId, scope = scope, turnId = turnId) },
+    onUndoOrRedoTurn = { turnId, undo -> viewModel.undoOrRedoTurn(sessionId, turnId, undo) },
+    onSelectDiffFile = { path -> viewModel.loadFileDiff(sessionId, path) },
+    onOpenFiles = { viewModel.loadProjectFiles(sessionId) },
+    onSelectProjectFile = { entry ->
+      if (entry.isDirectory) viewModel.loadProjectFiles(sessionId, entry.path)
+      else viewModel.openProjectFilePreview(sessionId, entry.path)
+    },
+    onOpenInlineFilePreview = { path -> viewModel.openProjectFilePreview(sessionId, path) },
+    onCloseFilePreview = viewModel::closeFilePreview,
+    onOpenSubagentSession = { childSid -> viewModel.openSession(childSid) },
     modifier = modifier,
   )
 }

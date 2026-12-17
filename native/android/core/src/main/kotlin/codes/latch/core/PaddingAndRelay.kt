@@ -16,6 +16,8 @@ import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 import javax.net.ssl.SNIHostName
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLParameters
@@ -526,7 +528,8 @@ class PaddedSocket(
   phonePacer: Boolean = true,
 ) : Socket() {
   private val closed = AtomicBoolean(false)
-  private val clockLock = Any()
+  private val clockLock = ReentrantLock()
+  private val bufferSpaceAvailable = clockLock.newCondition()
   private val clock = PaddingClock(role = role, nowMs = monotonicMs(), phonePacer = phonePacer)
   private val outboundBuffer = ByteArrayOutputStream(Padding.QUEUE)
   private val scheduler: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { r ->
@@ -590,9 +593,9 @@ class PaddedSocket(
       var pos = off
       val end = off + len
       while (pos < end) {
-        synchronized(clockLock) {
+        clockLock.withLock {
           while (outboundBuffer.size() >= Padding.QUEUE && !closed.get()) {
-            (clockLock as Object).wait(10L)
+            bufferSpaceAvailable.await(10L, TimeUnit.MILLISECONDS)
           }
           if (closed.get()) throw IOException("PaddedSocket closed")
           val room = Padding.QUEUE - outboundBuffer.size()
@@ -605,7 +608,7 @@ class PaddedSocket(
     }
 
     override fun flush() {
-      synchronized(clockLock) {
+      clockLock.withLock {
         scheduleTickLocked(0L)
       }
     }
@@ -614,7 +617,7 @@ class PaddedSocket(
   }
 
   init {
-    synchronized(clockLock) {
+    clockLock.withLock {
       scheduleTickLocked(0L)
     }
   }
@@ -622,14 +625,14 @@ class PaddedSocket(
   private fun monotonicMs(): Long = TimeUnit.NANOSECONDS.toMillis(System.nanoTime())
 
   fun protect() {
-    synchronized(clockLock) {
+    clockLock.withLock {
       clock.protect(monotonicMs())
       scheduleTickLocked(0L)
     }
   }
 
   fun enableBulk() {
-    synchronized(clockLock) {
+    clockLock.withLock {
       clock.enableBulk(monotonicMs())
       scheduleTickLocked(0L)
     }
@@ -647,7 +650,7 @@ class PaddedSocket(
       while (!closed.get()) {
         val cellToWrite: ByteArray?
         val waitMs: Long
-        synchronized(clockLock) {
+        clockLock.withLock {
           val now = monotonicMs()
           val step = clock.next(now, outboundBuffer.size())
           if (step.size > 0) {
@@ -660,7 +663,7 @@ class PaddedSocket(
             if (current.size > take) {
               outboundBuffer.write(current, take, current.size - take)
             }
-            (clockLock as Object).notifyAll()
+            bufferSpaceAvailable.signalAll()
             clock.record(step.size, now)
             cellToWrite = Padding.encodeCell(payload, large = large)
             waitMs = step.waitMs
@@ -674,12 +677,12 @@ class PaddedSocket(
             underlying.outputStream.write(cellToWrite)
             underlying.outputStream.flush()
           }
-          val loopAgain = synchronized(clockLock) {
+          val loopAgain = clockLock.withLock {
             clock.unclocked(monotonicMs()) && outboundBuffer.size() > 0
           }
           if (loopAgain) continue
         }
-        synchronized(clockLock) {
+        clockLock.withLock {
           scheduleTickLocked(waitMs)
         }
         return
@@ -696,9 +699,9 @@ class PaddedSocket(
 
   override fun close() {
     if (!closed.compareAndSet(false, true)) return
-    synchronized(clockLock) {
+    clockLock.withLock {
       scheduled?.cancel(false)
-      (clockLock as Object).notifyAll()
+      bufferSpaceAvailable.signalAll()
     }
     scheduler.shutdownNow()
     try {

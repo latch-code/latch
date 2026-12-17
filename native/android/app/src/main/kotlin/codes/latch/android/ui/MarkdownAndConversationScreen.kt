@@ -5,20 +5,27 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.BitmapFactory
+import android.net.Uri
 import android.speech.RecognizerIntent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -26,20 +33,33 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -48,29 +68,43 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.Surface
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -81,51 +115,109 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import codes.latch.android.model.ApprovalCardItem
+import codes.latch.android.model.ChangeTurnRecordItem
 import codes.latch.android.model.ChangedFileItem
+import codes.latch.android.model.ComposerAttachmentItem
+import codes.latch.android.model.DiffLineItem
 import codes.latch.android.model.LatchUiState
+import codes.latch.android.model.LiveStreamSnapshot
 import codes.latch.android.model.ProjectFileEntry
 import codes.latch.android.model.QuestionCardItem
 import codes.latch.android.model.QueueStatus
 import codes.latch.android.model.QueuedPromptItem
-import codes.latch.android.model.SettledTurnItem
-import codes.latch.android.model.ToolStepItem
+import codes.latch.android.theme.LatchColors
 import codes.latch.android.theme.LocalLatchColors
 import codes.latch.android.theme.LocalReducedMotion
+import codes.latch.core.AnsiSegment
 import codes.latch.core.AttachmentLabel
-import codes.latch.core.MarkdownBlock
-import codes.latch.core.MarkdownParser
+import codes.latch.core.InlineRun
 import codes.latch.core.PacedTextReveal
+import codes.latch.core.ProjectedToolCall
+import codes.latch.core.ProjectedTurn
+import codes.latch.core.RichBlock
 import codes.latch.core.SlashMatcher
+import codes.latch.core.StreamingMarkdownSession
+import codes.latch.core.SyntaxHighlighter
+import codes.latch.core.SyntaxSpan
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+
+/** Per-session LRU scroll memory (up to 32 sessions, in memory only; cleared when content window closes). */
+object ConversationScrollMemory {
+  data class SavedAnchor(val turnId: String, val offsetPx: Int)
+  private val map = object : LinkedHashMap<String, SavedAnchor>(16, 0.75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, SavedAnchor>?): Boolean = size > 32
+  }
+
+  @Synchronized
+  fun save(sessionId: String, anchor: SavedAnchor?) {
+    if (anchor == null) map.remove(sessionId) else map[sessionId] = anchor
+  }
+
+  @Synchronized
+  fun restore(sessionId: String): SavedAnchor? = map[sessionId]
+
+  @Synchronized
+  fun clear() = map.clear()
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ConversationScreen(
   state: LatchUiState,
+  liveStreamFlow: StateFlow<LiveStreamSnapshot>? = null,
   showBackButton: Boolean,
+  backLabelOverride: String? = null,
   onBack: () -> Unit,
   onDraftChange: (String) -> Unit,
   onSendPrompt: (prompt: String, queue: Boolean, steer: Boolean) -> Unit,
   onCancelRun: () -> Unit,
+  onToggleFollowUpMode: (Boolean) -> Unit = {},
+  onUploadAttachmentUri: (Uri) -> Unit = {},
+  onRemoveAttachment: (String) -> Unit = {},
+  onSteerQueuedPrompt: (QueuedPromptItem) -> Unit = {},
+  onMoveQueuedPrompt: (itemId: String, delta: Int) -> Unit = { _, _ -> },
+  onEditQueuedPrompt: (itemId: String, newText: String, contentRevision: Int) -> Unit = { _, _, _ -> },
+  onDeleteQueuedPrompt: (String) -> Unit = {},
+  onLoadEarlierHistory: () -> Unit = {},
+  onPrefetchEarlierHistory: () -> Unit = {},
   onRetryPendingWrite: () -> Unit,
   onAbandonPendingWrite: () -> Unit,
   onDecideApproval: (approvalId: String, decision: String, optionId: String?, note: String?) -> Unit,
   onAnswerQuestion: (questionId: String, selections: Map<String, List<String>>, notes: Map<String, String>) -> Unit,
+  onSubmitDispatchReview: (
+    questionId: String,
+    confirmed: Boolean,
+    selectedConsultations: Set<String>,
+    selectedTasks: Set<String>,
+    harnessOverrides: Map<String, String>,
+    worktreeOverrides: Map<String, Boolean>,
+  ) -> Unit = { _, _, _, _, _, _ -> },
   onAskSideQuestion: (String) -> Unit,
+  onForkFromTurn: (String) -> Unit = {},
   onOpenChanges: () -> Unit,
+  onSelectChangesScope: (scope: String, turnId: String?) -> Unit = { _, _ -> },
+  onUndoOrRedoTurn: (turnId: String, undo: Boolean) -> Unit = { _, _ -> },
   onSelectDiffFile: (String) -> Unit,
   onOpenFiles: () -> Unit,
   onSelectProjectFile: (ProjectFileEntry) -> Unit,
+  onOpenInlineFilePreview: (String) -> Unit = {},
+  onCloseFilePreview: () -> Unit = {},
   onOpenSubagentSession: (String) -> Unit,
   onSettledTurnComposed: (() -> Unit)? = null,
   onLiveTailComposed: ((parseMs: Double) -> Unit)? = null,
+  listStateOverride: LazyListState? = null,
   modifier: Modifier = Modifier,
 ) {
   val colors = LocalLatchColors.current
@@ -134,14 +226,49 @@ fun ConversationScreen(
   val sessionId = state.selectedSessionId ?: return
   val draft = state.drafts[sessionId].orEmpty()
   val isRunning = session?.status == "running" || session?.status == "waiting-approval"
+  val attachments = state.composerAttachments[sessionId].orEmpty()
 
-  var findOpen by rememberSaveable { mutableStateOf(false) }
+  val fallbackFlow = remember(state.liveMessageId, state.liveText, state.liveReasoning, isRunning) {
+    MutableStateFlow(
+      LiveStreamSnapshot(
+        sessionId = sessionId,
+        messageId = state.liveMessageId,
+        text = state.liveText,
+        reasoning = state.liveReasoning,
+        isRunning = isRunning || state.liveText.isNotEmpty() || state.liveReasoning.isNotEmpty(),
+      ),
+    )
+  }
+  val effectiveLiveFlow = liveStreamFlow ?: fallbackFlow
+
+  var findSheetOpen by rememberSaveable { mutableStateOf(false) }
   var findQuery by rememberSaveable { mutableStateOf("") }
   var changesSheetOpen by rememberSaveable { mutableStateOf(false) }
   var filesSheetOpen by rememberSaveable { mutableStateOf(false) }
   var sideQuestionSheetOpen by rememberSaveable { mutableStateOf(false) }
+  var referenceSessionSheetOpen by rememberSaveable { mutableStateOf(false) }
+  var editingQueueItem by remember { mutableStateOf<QueuedPromptItem?>(null) }
 
-  val listState = rememberLazyListState()
+  val listState = listStateOverride ?: rememberLazyListState()
+  val uiScope = rememberCoroutineScope()
+
+  // Zero-jitter scroll follow vs reading mode controller (`ConversationReader.swift` parity)
+  val initialSaved = remember(sessionId) { ConversationScrollMemory.restore(sessionId) }
+  var isFollowingBottom by remember(sessionId) { mutableStateOf(initialSaved == null) }
+  var prePrependAnchor by remember(sessionId) { mutableStateOf<Pair<String, Int>?>(null) }
+
+  val scrollEscapeConnection = remember(sessionId) {
+    object : NestedScrollConnection {
+      override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+        // Immediate 0 ms escape on finger upward scroll (`available.y > 2f` pulls older history down into view)
+        if (source == NestedScrollSource.UserInput && available.y > 2f) {
+          isFollowingBottom = false
+        }
+        return Offset.Zero
+      }
+    }
+  }
+
   val voiceLauncher = rememberLauncherForActivityResult(
     ActivityResultContracts.StartActivityForResult(),
   ) { res ->
@@ -154,51 +281,76 @@ fun ConversationScreen(
     }
   }
 
+  val filePickerLauncher = rememberLauncherForActivityResult(
+    ActivityResultContracts.GetContent(),
+  ) { uri: Uri? ->
+    if (uri != null) onUploadAttachmentUri(uri)
+  }
+
+  DisposableEffect(sessionId) {
+    onDispose {
+      if (!isFollowingBottom) {
+        val firstVis = listState.layoutInfo.visibleItemsInfo.firstOrNull()
+        val keyStr = firstVis?.key as? String
+        if (keyStr != null && keyStr != "live_streaming_tail") {
+          ConversationScrollMemory.save(sessionId, ConversationScrollMemory.SavedAnchor(keyStr, listState.firstVisibleItemScrollOffset))
+        }
+      } else {
+        ConversationScrollMemory.save(sessionId, null)
+      }
+    }
+  }
+
   Column(
     modifier = modifier
       .fillMaxSize()
       .background(colors.canvas)
       .testTag("conversation_screen"),
   ) {
-    // Top bar
+    // Top bar with capped title width so action buttons are never squeezed
     Row(
       modifier = Modifier
         .fillMaxWidth()
         .background(colors.raised)
-        .padding(horizontal = 10.dp, vertical = 8.dp),
+        .padding(horizontal = 8.dp, vertical = 6.dp),
       verticalAlignment = Alignment.CenterVertically,
     ) {
-      if (showBackButton) {
+      if (showBackButton || backLabelOverride != null) {
         TextButton(
           onClick = onBack,
           modifier = Modifier
             .heightIn(min = 44.dp)
             .testTag("conv_back_btn")
-            .semantics { contentDescription = "返回列表" },
+            .semantics { contentDescription = backLabelOverride ?: "返回列表" },
         ) {
-          Text(if (isZh) "← 返回" else "← Back", color = colors.ink)
+          Text(backLabelOverride ?: (if (isZh) "← 返回" else "← Back"), color = colors.ink, maxLines = 1)
         }
       }
       Column(modifier = Modifier.weight(1f).padding(horizontal = 6.dp)) {
         Text(
           text = session?.title ?: (if (isZh) "会话详情" else "Conversation"),
-          style = MaterialTheme.typography.titleMedium,
+          style = MaterialTheme.typography.titleSmall,
+          fontWeight = FontWeight.SemiBold,
           color = colors.ink,
           maxLines = 1,
           overflow = TextOverflow.Ellipsis,
         )
-        Text(
-          text = "${session?.harnessId ?: "standard"} · ${session?.projectName ?: "workspace"}",
-          style = MaterialTheme.typography.bodySmall,
-          color = colors.muted,
-          maxLines = 1,
-        )
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+          EngineTile(harnessId = session?.harnessId, size = 13.dp)
+          Text(
+            text = "${engineDisplayName(session?.harnessId)} · ${session?.projectName ?: "workspace"}",
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.muted,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+        }
       }
       TextButton(
-        onClick = { findOpen = !findOpen },
+        onClick = { findSheetOpen = true },
         modifier = Modifier.heightIn(min = 44.dp).testTag("conv_find_btn"),
       ) {
-        Text(if (isZh) "查找" else "Find", color = colors.ink2)
+        Text(if (isZh) "目录" else "Find", color = colors.ink2)
       }
       TextButton(
         onClick = {
@@ -220,18 +372,6 @@ fun ConversationScreen(
       }
     }
 
-    if (findOpen) {
-      OutlinedTextField(
-        value = findQuery,
-        onValueChange = { findQuery = it },
-        placeholder = { Text(if (isZh) "在当前会话消息中查找…" else "Find in conversation…") },
-        singleLine = true,
-        modifier = Modifier
-          .fillMaxWidth()
-          .padding(horizontal = 14.dp, vertical = 6.dp),
-      )
-    }
-
     HorizontalDivider(color = colors.line)
 
     // Unknown-result write retry/abandon bar (retains original `requestId`!)
@@ -249,7 +389,7 @@ fun ConversationScreen(
         }
         Button(
           onClick = onRetryPendingWrite,
-          colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = Color.White),
+          colors = ButtonDefaults.buttonColors(containerColor = colors.ink, contentColor = colors.canvas),
           modifier = Modifier.heightIn(min = 40.dp),
         ) {
           Text(if (isZh) "重试原请求" else "Retry")
@@ -257,15 +397,15 @@ fun ConversationScreen(
       }
     }
 
-    // Side-question (/btw) non-intrusive answer banner
+    // Side-question (/btw) non-intrusive answer card
     state.sideQuestionAnswer?.let { sq ->
       Column(
         modifier = Modifier
           .fillMaxWidth()
           .padding(horizontal = 14.dp, vertical = 6.dp)
-          .clip(RoundedCornerShape(10.dp))
+          .clip(RoundedCornerShape(12.dp))
           .background(colors.sunken)
-          .border(1.dp, colors.lineStrong, RoundedCornerShape(10.dp))
+          .border(1.dp, colors.lineStrong, RoundedCornerShape(12.dp))
           .padding(12.dp),
       ) {
         Text(if (isZh) "旁支提问 (/btw)" else "Side Question (/btw)", style = MaterialTheme.typography.labelMedium, color = colors.accentInk)
@@ -274,86 +414,174 @@ fun ConversationScreen(
       }
     }
 
-    val visibleTurns = remember(state.settledTurns, findQuery) {
+    val visibleTurns = remember(state.projectedTurns, findQuery) {
       val q = findQuery.trim().lowercase()
-      if (q.isEmpty()) state.settledTurns
-      else state.settledTurns.filter { it.text.lowercase().contains(q) }
+      if (q.isEmpty()) state.projectedTurns
+      else state.projectedTurns.filter {
+        it.userText.lowercase().contains(q) || it.assistantText.lowercase().contains(q)
+      }
     }
-    val hasLiveTail = state.liveText.isNotEmpty() || state.liveReasoning.isNotEmpty() || isRunning
-    val totalListCount = visibleTurns.size + if (hasLiveTail) 1 else 0
+    val totalListCount = visibleTurns.size + 1 // +1 for leaf-isolated `live_streaming_tail` slot
 
-    LaunchedEffect(sessionId, visibleTurns.size, hasLiveTail) {
-      if (totalListCount > 0 && findQuery.isBlank()) {
-        listState.scrollToItem(totalListCount - 1)
+    // Restore saved anchor or jump to latest on initial session open
+    LaunchedEffect(sessionId, visibleTurns.isNotEmpty()) {
+      if (visibleTurns.isEmpty()) return@LaunchedEffect
+      if (initialSaved != null) {
+        val idx = visibleTurns.indexOfFirst { it.id == initialSaved.turnId }
+        if (idx >= 0) {
+          listState.scrollToItem(idx, initialSaved.offsetPx)
+          return@LaunchedEffect
+        }
+      }
+      if (isFollowingBottom && findQuery.isBlank()) {
+        listState.scrollToItem((totalListCount - 1).coerceAtLeast(0))
       }
     }
 
-    val isNearBottom by remember {
+    // Follow-mode pinning when new settled turns arrive (NEVER yanks if `isFollowingBottom == false`!)
+    LaunchedEffect(visibleTurns.size) {
+      if (isFollowingBottom && !listState.isScrollInProgress && visibleTurns.isNotEmpty() && findQuery.isBlank()) {
+        listState.scrollToItem((totalListCount - 1).coerceAtLeast(0))
+      }
+    }
+
+    // Sub-pixel `?before=` prepend anchor restoration (`0.0 px` visual jump!)
+    LaunchedEffect(state.prependGeneration) {
+      val anchor = prePrependAnchor ?: return@LaunchedEffect
+      val newIdx = visibleTurns.indexOfFirst { it.id == anchor.first }
+      if (newIdx >= 0) {
+        listState.scrollToItem(newIdx, anchor.second)
+      }
+      prePrependAnchor = null
+    }
+
+    // Monitor scroll position for re-entering follow mode & triggering `?before=` earlier history pagination
+    LaunchedEffect(listState, state.earlierHasMore, state.loadingEarlier) {
+      snapshotFlow {
+        val info = listState.layoutInfo
+        val firstIdx = listState.firstVisibleItemIndex
+        val firstOff = listState.firstVisibleItemScrollOffset
+        val firstKey = info.visibleItemsInfo.firstOrNull()?.key as? String
+        val lastVis = info.visibleItemsInfo.lastOrNull()
+        val atBottom = if (lastVis == null || info.totalItemsCount <= 1) {
+          true
+        } else {
+          lastVis.index >= info.totalItemsCount - 1 &&
+            (lastVis.offset + lastVis.size - info.viewportEndOffset) <= 48
+        }
+         ScrollObservation(firstIdx, firstOff, firstKey, atBottom, info.totalItemsCount)
+      }
+        .distinctUntilChanged()
+        .collect { obs ->
+          if (obs.atBottom && !listState.isScrollInProgress) {
+            isFollowingBottom = true
+          }
+          if (!isFollowingBottom && state.earlierHasMore && findQuery.isBlank()) {
+            if (obs.firstIdx <= 4) {
+              onPrefetchEarlierHistory()
+            }
+            if (obs.firstIdx <= 1 && !state.loadingEarlier && obs.firstKey != null) {
+              prePrependAnchor = obs.firstKey to obs.firstOff
+              onLoadEarlierHistory()
+            }
+          }
+        }
+    }
+
+    val showReturnToLatestPill by remember {
       derivedStateOf {
-        val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-        val total = listState.layoutInfo.totalItemsCount
-        total <= 1 || lastVisible >= total - 2
+        !isFollowingBottom && visibleTurns.isNotEmpty()
       }
     }
-    val uiScope = rememberCoroutineScope()
 
-    // Message transcript: settled turns are keyed by `turn.id` and `@Immutable` so streaming NEVER recomposes them!
-    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+    // Message transcript: settled turns are keyed by `turn.id`, O(1) `ProjectedTurn.equals`, and pre-parsed off-main-thread!
+    Box(
+      modifier = Modifier
+        .weight(1f)
+        .fillMaxWidth()
+        .nestedScroll(scrollEscapeConnection),
+    ) {
       LazyColumn(
         state = listState,
         modifier = Modifier
           .fillMaxSize()
           .testTag("conversation_turn_list"),
         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
       ) {
-        items(visibleTurns, key = { it.id }, contentType = { it.role }) { turn ->
-          SettledTurnRow(
+        if (state.loadingEarlier) {
+          item(key = "earlier_loading_spinner", contentType = "loader") {
+            Box(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp), contentAlignment = Alignment.Center) {
+              CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = colors.muted)
+            }
+          }
+        }
+
+        items(
+          items = visibleTurns,
+          key = { it.id },
+          contentType = { "projected_turn" },
+        ) { turn ->
+          ProjectedTurnRow(
             turn = turn,
+            harnessId = session?.harnessId,
+            modelLabel = session?.modelLabel,
+            confirmedFiles = state.confirmedInlineFiles,
             isZh = isZh,
             onOpenSubagent = onOpenSubagentSession,
+            onOpenFile = { path -> onOpenInlineFilePreview(path) },
+            onOpenTurnChanges = {
+              onSelectChangesScope("turn", turn.turnRecordId)
+              changesSheetOpen = true
+            },
+            onForkTurn = { onForkFromTurn(turn.userText.ifBlank { turn.assistantText.take(200) }) },
             onComposed = onSettledTurnComposed,
           )
         }
 
-        if (hasLiveTail) {
-          item(key = "live_streaming_tail", contentType = "live_tail") {
-            LiveStreamingReplyCard(
-              liveMessageId = state.liveMessageId,
-              liveText = state.liveText,
-              liveReasoning = state.liveReasoning,
-              isRunning = isRunning,
-              isZh = isZh,
-              onLiveComposed = onLiveTailComposed,
-            )
-          }
+        item(key = "live_streaming_tail", contentType = "live_tail") {
+          LiveStreamingTailObserver(
+            liveStreamFlow = effectiveLiveFlow,
+            isUserScrolling = listState.isScrollInProgress,
+            isFollowingBottom = isFollowingBottom,
+            isZh = isZh,
+            onKeepPinnedToBottom = {
+              if (isFollowingBottom && !listState.isScrollInProgress) {
+                uiScope.launch {
+                  runCatching { listState.scrollToItem((totalListCount - 1).coerceAtLeast(0), Int.MAX_VALUE / 4) }
+                }
+              }
+            },
+            onLiveComposed = onLiveTailComposed,
+          )
         }
       }
 
-      if (!isNearBottom && totalListCount > 0) {
+      if (showReturnToLatestPill) {
         Surface(
           shape = RoundedCornerShape(999.dp),
-          color = colors.card,
+          color = colors.raised,
           shadowElevation = 3.dp,
           modifier = Modifier
             .align(Alignment.BottomCenter)
             .padding(bottom = 10.dp)
             .border(1.dp, colors.lineStrong, RoundedCornerShape(999.dp))
             .clickable {
+              isFollowingBottom = true
               uiScope.launch { listState.animateScrollToItem((totalListCount - 1).coerceAtLeast(0)) }
             },
         ) {
           Text(
             text = if (isZh) "↓ 回到最新" else "↓ Latest",
             style = MaterialTheme.typography.labelMedium,
-            color = colors.accentInk,
+            color = colors.ink,
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
           )
         }
       }
     }
 
-    // Locked Security Cards: Approvals & Agent Questions
+    // Locked Security Cards: Approvals, Dispatch Reviews & Agent Questions (zero transition animation)
     state.activeApprovals.forEach { approval ->
       ApprovalSecurityDrawer(
         approval = approval,
@@ -363,210 +591,361 @@ fun ConversationScreen(
     }
 
     state.activeQuestions.forEach { question ->
-      QuestionSecurityDrawer(
-        question = question,
-        isZh = isZh,
-        onSubmit = { sel, notes -> onAnswerQuestion(question.id, sel, notes) },
-      )
-    }
-
-    if (state.queuedPrompts.isNotEmpty()) {
-      key(state.activeHostId, sessionId, state.contentWindowExpiresAtMs) {
-        PromptQueue(state.queuedPrompts, isZh)
+      if (question.isDispatchReview) {
+        AgentDispatchSecurityDrawer(
+          question = question,
+          availableHarnesses = state.availableHarnesses,
+          isZh = isZh,
+          onSubmit = { confirmed, cIds, tIds, hMap, wMap ->
+            onSubmitDispatchReview(question.id, confirmed, cIds, tIds, hMap, wMap)
+          },
+        )
+      } else {
+        QuestionSecurityDrawer(
+          question = question,
+          isZh = isZh,
+          onSubmit = { sel, notes -> onAnswerQuestion(question.id, sel, notes) },
+        )
       }
     }
 
-    // Slash command popup menu (`SlashMatcher`)
-    val activeSlash = remember(draft) { SlashMatcher.token(draft, draft.length) }
-    val matchedSlashCommands = remember(activeSlash, state.slashCommands) {
-      if (activeSlash == null) emptyList()
-      else state.slashCommands.mapNotNull { (cmd, desc) ->
-        SlashMatcher.match(cmd, activeSlash.query, desc)?.let { m -> Triple(cmd, desc, m.score) }
-      }.sortedBy { it.third }
+    // Window-isolated Prompt Queue (`native/android/AGENTS.md` invariant!)
+    if (state.queuedPrompts.isNotEmpty()) {
+      key(state.activeHostId, sessionId, state.contentWindowExpiresAtMs) {
+        PromptQueue(
+          rows = state.queuedPrompts,
+          isRunning = isRunning,
+          isZh = isZh,
+          onSteerOrSend = onSteerQueuedPrompt,
+          onMove = onMoveQueuedPrompt,
+          onEdit = { editingQueueItem = it },
+          onDelete = onDeleteQueuedPrompt,
+        )
+      }
     }
-    if (activeSlash != null && matchedSlashCommands.isNotEmpty()) {
+
+    // Inline SWR `@` File / Agent Mention Popup (`MentionComposer.swift`)
+    if (state.mentionCandidates.isNotEmpty()) {
+      Column(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(horizontal = 12.dp, vertical = 3.dp)
+          .clip(RoundedCornerShape(10.dp))
+          .background(colors.raised)
+          .border(1.dp, colors.lineStrong, RoundedCornerShape(10.dp))
+          .heightIn(max = 196.dp)
+          .verticalScroll(rememberScrollState())
+          .testTag("mention_suggestions_menu"),
+      ) {
+        Text(
+          text = if (isZh) "项目文件 (@)" else "Project Files (@)",
+          style = MaterialTheme.typography.labelSmall,
+          color = colors.muted,
+          modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+        )
+        state.mentionCandidates.take(8).forEach { entry ->
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .clickable {
+                val atIdx = draft.lastIndexOf('@')
+                val prefix = if (atIdx >= 0) draft.substring(0, atIdx) else draft
+                val token = if (entry.rootId.isNotEmpty()) "@${entry.rootId}:${entry.path} " else "@${entry.path} "
+                onDraftChange(prefix + token)
+              }
+              .heightIn(min = 42.dp)
+              .padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Text(
+              text = entry.name,
+              fontFamily = FontFamily.Monospace,
+              fontSize = 12.sp,
+              fontWeight = FontWeight.Medium,
+              color = colors.contentPathInk,
+              maxLines = 1,
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+              text = entry.path,
+              style = MaterialTheme.typography.bodySmall,
+              color = colors.muted,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+              modifier = Modifier.weight(1f),
+            )
+            if (entry.ignored) {
+              Text(if (isZh) "已忽略" else "Ignored", style = MaterialTheme.typography.labelSmall, color = colors.faint)
+            }
+          }
+        }
+      }
+    }
+
+    // Grouped Slash Command & Prompt Template Popup (`SlashSuggestions`)
+    val activeSlash = remember(draft) { SlashMatcher.token(draft, draft.length) }
+    val matchedSlashItems = remember(activeSlash, state.slashCommands, state.promptTemplates) {
+      if (activeSlash == null) emptyList()
+      else {
+        val builtins = state.slashCommands.mapNotNull { (cmd, desc, group) ->
+          SlashMatcher.match(cmd, activeSlash.query, desc)?.let { m -> SlashPopupItem(cmd, desc, group, m.score) }
+        }
+        val templates = state.promptTemplates.mapNotNull { (tpl, desc) ->
+          SlashMatcher.match(tpl, activeSlash.query, desc)?.let { m -> SlashPopupItem(tpl, desc, "模板", m.score + 1) }
+        }
+        (builtins + templates).sortedBy { it.score }
+      }
+    }
+    if (activeSlash != null && matchedSlashItems.isNotEmpty()) {
       Column(
         modifier = Modifier
           .fillMaxWidth()
           .padding(horizontal = 12.dp, vertical = 4.dp)
-          .clip(RoundedCornerShape(12.dp))
-          .background(colors.card)
-          .border(1.dp, colors.lineStrong, RoundedCornerShape(12.dp))
+          .clip(RoundedCornerShape(10.dp))
+          .background(colors.raised)
+          .border(1.dp, colors.lineStrong, RoundedCornerShape(10.dp))
+          .heightIn(max = 204.dp)
+          .verticalScroll(rememberScrollState())
           .testTag("slash_command_menu"),
       ) {
-        matchedSlashCommands.take(5).forEach { (cmd, desc, _) ->
+        var lastGroup = ""
+        matchedSlashItems.take(7).forEach { item ->
+          if (item.group != lastGroup) {
+            lastGroup = item.group
+            Text(
+              text = item.group,
+              style = MaterialTheme.typography.labelSmall,
+              color = colors.faint,
+              modifier = Modifier.padding(start = 14.dp, top = 6.dp, bottom = 2.dp),
+            )
+          }
           Row(
             modifier = Modifier
               .fillMaxWidth()
               .clickable {
                 val prefix = draft.substring(0, activeSlash.start)
-                val nextText = "$prefix/$cmd "
-                onDraftChange(nextText)
-                if (cmd == "changes") {
-                  onDraftChange(prefix)
-                  onOpenChanges()
-                  changesSheetOpen = true
-                } else if (cmd == "btw") {
-                  onDraftChange(prefix)
-                  sideQuestionSheetOpen = true
+                when (item.name) {
+                  "changes" -> {
+                    onDraftChange(prefix)
+                    onOpenChanges()
+                    changesSheetOpen = true
+                  }
+                  "btw" -> {
+                    onDraftChange(prefix)
+                    sideQuestionSheetOpen = true
+                  }
+                  else -> onDraftChange("$prefix/${item.name} ")
                 }
               }
-              .heightIn(min = 44.dp)
-              .padding(horizontal = 14.dp, vertical = 8.dp)
-              .testTag("slash_option_$cmd"),
+              .heightIn(min = 42.dp)
+              .padding(horizontal = 14.dp, vertical = 7.dp)
+              .testTag("slash_option_${item.name}"),
             verticalAlignment = Alignment.CenterVertically,
           ) {
-            Text("/$cmd", fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold, color = colors.accentInk)
+            Text("/${item.name}", fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold, color = colors.accentInk)
             Spacer(Modifier.width(12.dp))
-            Text(desc, style = MaterialTheme.typography.bodySmall, color = colors.muted, maxLines = 1)
+            Text(item.description, style = MaterialTheme.typography.bodySmall, color = colors.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
           }
         }
       }
     }
 
-    HorizontalDivider(color = colors.line)
-
-    // Composer Bar
-    Column(
-      modifier = Modifier
-        .fillMaxWidth()
-        .background(colors.raised)
-        .padding(horizontal = 12.dp, vertical = 8.dp),
-    ) {
-      OutlinedTextField(
-        value = draft,
-        onValueChange = onDraftChange,
-        placeholder = {
-          Text(
-            if (isZh) "输入指令，输入 / 查看命令，@ 引用文件…" else "Message Agent, / for commands, @ for files…",
-            style = MaterialTheme.typography.bodyMedium,
-          )
-        },
-        maxLines = 5,
-        modifier = Modifier
-          .fillMaxWidth()
-          .testTag("composer_input"),
-      )
-      Spacer(Modifier.height(6.dp))
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-      ) {
-        TextButton(
-          onClick = { onDraftChange(if (draft.isEmpty()) "/" else "$draft /") },
-          modifier = Modifier.heightIn(min = 44.dp).testTag("composer_slash_btn"),
-        ) {
-          Text("/", fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, color = colors.ink2)
+    // Concentric Composer (`26.dp` outer capsule, `4.dp` outer + `4.dp` inner = `8.dp` inset -> `36.dp` / `18.dp`-radius action button)
+    ConcentricPromptComposer(
+      draft = draft,
+      isRunning = isRunning,
+      followUpSteerPreferred = state.followUpSteerPreferred,
+      attachments = attachments,
+      engineName = engineDisplayName(session?.harnessId),
+      isZh = isZh,
+      onDraftChange = onDraftChange,
+      onToggleFollowUpMode = onToggleFollowUpMode,
+      onPickAttachment = { runCatching { filePickerLauncher.launch("*/*") } },
+      onRemoveAttachment = onRemoveAttachment,
+      onOpenReferenceSession = { referenceSessionSheetOpen = true },
+      onOpenFilesSheet = {
+        onOpenFiles()
+        filesSheetOpen = true
+      },
+      onStartVoice = {
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+          putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
         }
-        TextButton(
-          onClick = {
-            onOpenFiles()
-            filesSheetOpen = true
-          },
-          modifier = Modifier.heightIn(min = 44.dp).testTag("composer_mention_btn"),
-        ) {
-          Text("@", fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, color = colors.ink2)
-        }
-        TextButton(
-          onClick = {
-            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-              putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            }
-            runCatching { voiceLauncher.launch(intent) }
-          },
-          modifier = Modifier.heightIn(min = 44.dp).testTag("composer_voice_btn"),
-        ) {
-          Text(if (isZh) "语音" else "Voice", color = colors.muted)
-        }
-
-        Spacer(Modifier.weight(1f))
-
-        if (isRunning) {
-          if (draft.isNotBlank()) {
-            OutlinedButton(
-              onClick = { onSendPrompt(draft, true, false) },
-              modifier = Modifier.heightIn(min = 44.dp).testTag("composer_queue_btn"),
-            ) {
-              Text(if (isZh) "排队" else "Queue", color = colors.ink)
-            }
-            Button(
-              onClick = { onSendPrompt(draft, false, true) },
-              colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = Color.White),
-              modifier = Modifier.heightIn(min = 44.dp).testTag("composer_steer_btn"),
-            ) {
-              Text(if (isZh) "立即发送" else "Steer")
-            }
+        runCatching { voiceLauncher.launch(intent) }
+      },
+      onCancelRun = onCancelRun,
+      onSubmit = { queue, steer ->
+        val action = SlashMatcher.actionOf(draft)
+        when (action?.name) {
+          "changes" -> {
+            onDraftChange("")
+            onOpenChanges()
+            changesSheetOpen = true
           }
-          OutlinedButton(
-            onClick = onCancelRun,
-            modifier = Modifier.heightIn(min = 44.dp).testTag("composer_stop_btn"),
-          ) {
-            Text(if (isZh) "停止" else "Stop", color = colors.red)
+          "btw" -> {
+            onDraftChange("")
+            if (action.argument.isNotBlank()) onAskSideQuestion(action.argument)
+            else sideQuestionSheetOpen = true
           }
-        } else {
-          Button(
-            onClick = {
-              val action = SlashMatcher.actionOf(draft)
-              when (action?.name) {
-                "changes" -> {
-                  onDraftChange("")
-                  onOpenChanges()
-                  changesSheetOpen = true
-                }
-                "btw" -> {
-                  onDraftChange("")
-                  if (action.argument.isNotBlank()) onAskSideQuestion(action.argument)
-                  else sideQuestionSheetOpen = true
-                }
-                else -> onSendPrompt(draft, false, false)
-              }
-            },
-            enabled = draft.isNotBlank(),
-            colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = Color.White),
-            modifier = Modifier
-              .heightIn(min = 44.dp)
-              .testTag("composer_send_btn")
-              .semantics { contentDescription = "发送消息" },
-          ) {
-            Text(if (isZh) "发送" else "Send")
+          "clear" -> {
+            onDraftChange("")
+            if (action.argument.isNotBlank()) onSendPrompt(action.argument, false, false)
+          }
+          else -> {
+            isFollowingBottom = true
+            onSendPrompt(draft, queue, steer)
           }
         }
-      }
-    }
+      },
+    )
+  }
+
+  // Sheets & Modals
+  if (findSheetOpen) {
+    ConversationFindAndIndexSheet(
+      turns = state.projectedTurns,
+      query = findQuery,
+      isZh = isZh,
+      onQueryChange = { findQuery = it },
+      onJumpToTurn = { turnId ->
+        findSheetOpen = false
+        findQuery = ""
+        val idx = state.projectedTurns.indexOfFirst { it.id == turnId }
+        if (idx >= 0) {
+          val loaderOffset = if (state.loadingEarlier) 1 else 0
+          isFollowingBottom = false
+          uiScope.launch { listState.scrollToItem(idx + loaderOffset) }
+        }
+      },
+      onDismiss = { findSheetOpen = false },
+    )
   }
 
   if (changesSheetOpen) {
     GitChangesBottomSheet(
+      scope = state.changesScope,
+      turns = state.changeTurns,
+      selectedTurnId = state.selectedChangeTurnId,
       files = state.changedFiles,
       selectedPath = state.selectedDiffPath,
+      diffLines = state.selectedDiffLines,
       diffText = state.selectedDiffText,
       isZh = isZh,
+      onSelectScope = onSelectChangesScope,
+      onUndoOrRedoTurn = onUndoOrRedoTurn,
       onSelectFile = onSelectDiffFile,
       onDismiss = { changesSheetOpen = false },
     )
   }
 
-  if (filesSheetOpen) {
+  if (filesSheetOpen || state.previewFileContent != null || state.previewImageBytes != null) {
     ProjectFilesBottomSheet(
       entries = state.projectFiles,
       previewTitle = state.previewFileTitle,
       previewContent = state.previewFileContent,
+      previewImageBytes = state.previewImageBytes,
       isZh = isZh,
-      onSelectEntry = { entry ->
-        if (entry.isDirectory) {
-          onSelectProjectFile(entry)
-        } else {
-          onSelectProjectFile(entry)
-        }
-      },
+      onSelectEntry = onSelectProjectFile,
       onInsertMention = { path ->
         val next = if (draft.isBlank()) "@$path " else "$draft @$path "
         onDraftChange(next)
         filesSheetOpen = false
+        onCloseFilePreview()
       },
-      onDismiss = { filesSheetOpen = false },
+      onClosePreview = onCloseFilePreview,
+      onDismiss = {
+        filesSheetOpen = false
+        onCloseFilePreview()
+      },
     )
+  }
+
+  if (referenceSessionSheetOpen) {
+    ModalBottomSheet(
+      onDismissRequest = { referenceSessionSheetOpen = false },
+      containerColor = colors.raised,
+      shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+    ) {
+      Column(modifier = Modifier.fillMaxWidth().padding(20.dp)) {
+        Text(if (isZh) "引用其他会话上下文" else "Reference Another Session", style = MaterialTheme.typography.titleMedium, color = colors.ink)
+        Spacer(Modifier.height(8.dp))
+        val candidates = state.sessions.filter { it.id != sessionId && !it.archived }.take(10)
+        if (candidates.isEmpty()) {
+          Text(if (isZh) "暂无其他可引用会话" else "No other sessions available", color = colors.muted)
+        } else {
+          LazyColumn(modifier = Modifier.heightIn(max = 300.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            items(candidates, key = { it.id }) { s ->
+              Row(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .clip(RoundedCornerShape(10.dp))
+                  .background(colors.sunken)
+                  .clickable {
+                    val token = "[conversation-ref:${s.id}]"
+                    onDraftChange(if (draft.isBlank()) "$token " else "$draft\n$token ")
+                    referenceSessionSheetOpen = false
+                  }
+                  .padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                EngineTile(harnessId = s.harnessId, size = 16.dp)
+                Spacer(Modifier.width(8.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                  Text(s.title, style = MaterialTheme.typography.bodyMedium, color = colors.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                  Text(s.projectName, style = MaterialTheme.typography.bodySmall, color = colors.muted)
+                }
+              }
+            }
+          }
+        }
+        Spacer(Modifier.height(16.dp))
+      }
+    }
+  }
+
+  editingQueueItem?.let { qItem ->
+    var editedText by rememberSaveable(qItem.id) { mutableStateOf(qItem.text) }
+    ModalBottomSheet(
+      onDismissRequest = { editingQueueItem = null },
+      containerColor = colors.raised,
+      shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+    ) {
+      Column(modifier = Modifier.fillMaxWidth().padding(20.dp)) {
+        Text(if (isZh) "编辑排队消息" else "Edit Queued Prompt", style = MaterialTheme.typography.titleMedium, color = colors.ink)
+        Spacer(Modifier.height(10.dp))
+        OutlinedTextField(
+          value = editedText,
+          onValueChange = { editedText = it },
+          minLines = 3,
+          maxLines = 8,
+          shape = RoundedCornerShape(16.dp),
+          modifier = Modifier.fillMaxWidth(),
+        )
+        if (qItem.attachmentCount > 0) {
+          Spacer(Modifier.height(6.dp))
+          Text(
+            text = if (isZh) "保留原消息的 ${qItem.attachmentCount} 个已上传附件" else "Keeps ${qItem.attachmentCount} existing attachments",
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.muted,
+          )
+        }
+        Spacer(Modifier.height(12.dp))
+        Button(
+          onClick = {
+            val txt = editedText
+            editingQueueItem = null
+            onEditQueuedPrompt(qItem.id, txt, qItem.contentRevision)
+          },
+          enabled = editedText.isNotBlank(),
+          colors = ButtonDefaults.buttonColors(containerColor = colors.ink, contentColor = colors.canvas),
+          shape = RoundedCornerShape(999.dp),
+          modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp),
+        ) {
+          Text(if (isZh) "保存修改" else "Save")
+        }
+        Spacer(Modifier.height(16.dp))
+      }
+    }
   }
 
   if (sideQuestionSheetOpen) {
@@ -589,11 +968,355 @@ fun ConversationScreen(
           },
           enabled = questionText.isNotBlank(),
           colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = Color.White),
+          shape = RoundedCornerShape(999.dp),
           modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
         ) {
           Text(if (isZh) "提问" else "Ask")
         }
         Spacer(Modifier.height(16.dp))
+      }
+    }
+  }
+}
+
+private data class ScrollObservation(
+  val firstIdx: Int,
+  val firstOff: Int,
+  val firstKey: String?,
+  val atBottom: Boolean,
+  val totalCount: Int,
+)
+
+private data class SlashPopupItem(
+  val name: String,
+  val description: String,
+  val group: String,
+  val score: Int,
+)
+
+/**
+ * Mathematically concentric composer matching iOS `DictationInputSurface.swift` + `PromptComposer.swift`:
+ * - Outer bar: `26.dp` corner radius (`colors.raised`, `1.dp` `colors.lineStrong` border).
+ * - Inner controls sit at `4.dp` container padding + `4.dp` button padding = `8.dp` inset -> `36.dp` tall (`18.dp` radius)
+ *   action capsule (`26 - 8 = 18` -> strictly concentric!) inside a `44.dp` hit target.
+ */
+@Composable
+private fun ConcentricPromptComposer(
+  draft: String,
+  isRunning: Boolean,
+  followUpSteerPreferred: Boolean,
+  attachments: List<ComposerAttachmentItem>,
+  engineName: String,
+  isZh: Boolean,
+  onDraftChange: (String) -> Unit,
+  onToggleFollowUpMode: (Boolean) -> Unit,
+  onPickAttachment: () -> Unit,
+  onRemoveAttachment: (String) -> Unit,
+  onOpenReferenceSession: () -> Unit,
+  onOpenFilesSheet: () -> Unit,
+  onStartVoice: () -> Unit,
+  onCancelRun: () -> Unit,
+  onSubmit: (queue: Boolean, steer: Boolean) -> Unit,
+) {
+  val colors = LocalLatchColors.current
+  var plusMenuOpen by remember { mutableStateOf(false) }
+  val hasContent = draft.isNotBlank() || attachments.any { it.uploadedAttachmentId != null }
+
+  Column(
+    modifier = Modifier
+      .fillMaxWidth()
+      .background(colors.canvas)
+      .padding(horizontal = 12.dp, vertical = 6.dp),
+  ) {
+    // Attachment upload tray (`64.dp` tiles with progress / remove button)
+    if (attachments.isNotEmpty()) {
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .horizontalScroll(rememberScrollState())
+          .padding(bottom = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        attachments.forEach { att ->
+          Row(
+            modifier = Modifier
+              .clip(RoundedCornerShape(14.dp))
+              .background(colors.sunken)
+              .border(1.dp, if (att.error != null) colors.red else colors.line, RoundedCornerShape(14.dp))
+              .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            if (att.uploadedAttachmentId == null && att.error == null) {
+              CircularProgressIndicator(
+                progress = { att.progressPercent / 100f },
+                modifier = Modifier.size(16.dp),
+                strokeWidth = 2.dp,
+                color = colors.accent,
+              )
+            }
+            Column(modifier = Modifier.widthIn(max = 140.dp)) {
+              Text(att.name, style = MaterialTheme.typography.labelMedium, color = colors.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+              Text(att.error ?: att.sizeLabel, style = MaterialTheme.typography.labelSmall, color = if (att.error != null) colors.red else colors.muted)
+            }
+            Icon(
+              imageVector = Icons.Filled.Close,
+              contentDescription = if (isZh) "移除附件" else "Remove",
+              tint = colors.muted,
+              modifier = Modifier
+                .size(18.dp)
+                .clickable { onRemoveAttachment(att.localId) },
+            )
+          }
+        }
+      }
+    }
+
+    // Running-turn follow-up mode toggle bar (`引导本轮` vs `排到下一轮`) placed cleanly above the input bar
+    if (isRunning && hasContent) {
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(horizontal = 4.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        Row(
+          modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(if (followUpSteerPreferred) colors.accentSoft else colors.sunken)
+            .border(1.dp, if (followUpSteerPreferred) colors.accent else colors.line, RoundedCornerShape(999.dp))
+            .clickable { onToggleFollowUpMode(true) }
+            .padding(horizontal = 10.dp, vertical = 4.dp)
+            .testTag("composer_steer_btn"),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Text(
+            text = if (isZh) "↑ 引导本轮" else "↑ Steer now",
+            style = MaterialTheme.typography.labelMedium,
+            color = if (followUpSteerPreferred) colors.accentInk else colors.muted,
+          )
+        }
+        Row(
+          modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(if (!followUpSteerPreferred) colors.rowSelectedFill else colors.sunken)
+            .border(1.dp, if (!followUpSteerPreferred) colors.ink else colors.line, RoundedCornerShape(999.dp))
+            .clickable { onToggleFollowUpMode(false) }
+            .padding(horizontal = 10.dp, vertical = 4.dp)
+            .testTag("composer_queue_btn"),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Text(
+            text = if (isZh) "+ 排到下一轮" else "+ Queue next",
+            style = MaterialTheme.typography.labelMedium,
+            color = if (!followUpSteerPreferred) colors.ink else colors.muted,
+          )
+        }
+        Spacer(Modifier.weight(1f))
+        TextButton(
+          onClick = onCancelRun,
+          contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+          modifier = Modifier.heightIn(min = 32.dp),
+        ) {
+          Text(if (isZh) "停止本轮" else "Stop", style = MaterialTheme.typography.labelMedium, color = colors.red)
+        }
+      }
+    }
+
+    // Concentric 26.dp Pill-to-Card Bar
+    val outerShape = RoundedCornerShape(26.dp)
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .clip(outerShape)
+        .background(colors.raised)
+        .border(1.dp, colors.lineStrong, outerShape)
+        .padding(4.dp),
+      verticalAlignment = Alignment.Bottom,
+    ) {
+      // Leading `+` concentric circle (`34.dp` inside `44.dp` touch target)
+      Box(
+        modifier = Modifier
+          .size(44.dp)
+          .clickable { plusMenuOpen = true }
+          .testTag("composer_plus_btn"),
+        contentAlignment = Alignment.Center,
+      ) {
+        Box(
+          modifier = Modifier
+            .size(34.dp)
+            .clip(CircleShape)
+            .background(colors.sunken),
+          contentAlignment = Alignment.Center,
+        ) {
+          Icon(Icons.Filled.Add, contentDescription = if (isZh) "更多输入项" else "More", tint = colors.ink2, modifier = Modifier.size(18.dp))
+        }
+
+        DropdownMenu(expanded = plusMenuOpen, onDismissRequest = { plusMenuOpen = false }) {
+          DropdownMenuItem(
+            text = { Text(if (isZh) "添加图片或文件…" else "Attach Photo or File…") },
+            onClick = {
+              plusMenuOpen = false
+              onPickAttachment()
+            },
+          )
+          DropdownMenuItem(
+            text = { Text(if (isZh) "@ 引用项目文件" else "@ Mention Project File") },
+            modifier = Modifier.testTag("composer_mention_btn"),
+            onClick = {
+              plusMenuOpen = false
+              onOpenFilesSheet()
+            },
+          )
+          DropdownMenuItem(
+            text = { Text(if (isZh) "引用其他会话" else "Reference Session") },
+            onClick = {
+              plusMenuOpen = false
+              onOpenReferenceSession()
+            },
+          )
+          DropdownMenuItem(
+            text = { Text(if (isZh) "/ 插入命令" else "/ Slash Command") },
+            modifier = Modifier.testTag("composer_slash_btn"),
+            onClick = {
+              plusMenuOpen = false
+              onDraftChange(if (draft.isEmpty()) "/" else "$draft /")
+            },
+          )
+        }
+      }
+
+      // Quick `/` and `@` subtle inline triggers when draft is empty so e2e & one-tap discovery stay effortless
+      if (draft.isEmpty()) {
+        Row(
+          modifier = Modifier.padding(bottom = 10.dp),
+          horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+          Text(
+            text = "/",
+            fontFamily = FontFamily.Monospace,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = colors.muted,
+            modifier = Modifier
+              .clip(RoundedCornerShape(6.dp))
+              .clickable { onDraftChange("/") }
+              .padding(horizontal = 6.dp, vertical = 4.dp)
+              .testTag("composer_quick_slash"),
+          )
+          Text(
+            text = "@",
+            fontFamily = FontFamily.Monospace,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = colors.muted,
+            modifier = Modifier
+              .clip(RoundedCornerShape(6.dp))
+              .clickable { onOpenFilesSheet() }
+              .padding(horizontal = 6.dp, vertical = 4.dp)
+              .testTag("composer_quick_at"),
+          )
+        }
+      }
+
+      // Lightweight zero-overhead `BasicTextField`
+      Box(
+        modifier = Modifier
+          .weight(1f)
+          .padding(horizontal = 6.dp, vertical = 11.dp),
+        contentAlignment = Alignment.CenterStart,
+      ) {
+        if (draft.isEmpty()) {
+          Text(
+            text = if (isZh) "回复 $engineName…" else "Reply to $engineName…",
+            style = MaterialTheme.typography.bodyLarge,
+            color = colors.faint,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+        }
+        BasicTextField(
+          value = draft,
+          onValueChange = onDraftChange,
+          textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.ink),
+          cursorBrush = SolidColor(colors.accent),
+          maxLines = 6,
+          modifier = Modifier
+            .fillMaxWidth()
+            .testTag("composer_input"),
+        )
+      }
+
+      // Voice dictation button (`44.dp` touch target)
+      Box(
+        modifier = Modifier
+          .size(44.dp)
+          .clickable(onClick = onStartVoice)
+          .testTag("composer_voice_btn"),
+        contentAlignment = Alignment.Center,
+      ) {
+        Icon(
+          imageVector = Icons.Outlined.Mic,
+          contentDescription = if (isZh) "语音输入" else "Voice input",
+          tint = colors.muted,
+          modifier = Modifier.size(20.dp),
+        )
+      }
+
+      // Concentric Trailing Action (`36.dp` capsule inside `44.dp` padded slot -> `18.dp` radius concentric with `26.dp` bar!)
+      val showsStop = isRunning && !hasContent
+      if (showsStop) {
+        Box(
+          modifier = Modifier
+            .size(44.dp)
+            .padding(4.dp)
+            .clip(CircleShape)
+            .background(colors.ink)
+            .clickable(onClick = onCancelRun)
+            .testTag("composer_stop_btn")
+            .semantics { contentDescription = if (isZh) "停止这一轮" else "Stop current run" },
+          contentAlignment = Alignment.Center,
+        ) {
+          Icon(
+            imageVector = Icons.Filled.Stop,
+            contentDescription = null,
+            tint = colors.canvas,
+            modifier = Modifier.size(16.dp),
+          )
+        }
+      } else {
+        val sendActive = hasContent
+        Box(
+          modifier = Modifier
+            .size(44.dp)
+            .padding(4.dp)
+            .clip(CircleShape)
+            .background(if (sendActive) colors.accent else colors.bubble)
+            .clickable(enabled = sendActive) {
+              if (isRunning) {
+                onSubmit(!followUpSteerPreferred, followUpSteerPreferred)
+              } else {
+                onSubmit(false, false)
+              }
+            }
+            .testTag("composer_send_btn")
+            .semantics {
+              contentDescription = when {
+                isRunning && followUpSteerPreferred -> "立即发送，引导本轮"
+                isRunning -> "排到下一轮"
+                else -> "发送消息"
+              }
+            },
+          contentAlignment = Alignment.Center,
+        ) {
+          Icon(
+            imageVector = Icons.Filled.ArrowUpward,
+            contentDescription = null,
+            tint = if (sendActive) Color.White else colors.faint,
+            modifier = Modifier.size(18.dp),
+          )
+        }
       }
     }
   }
@@ -607,8 +1330,22 @@ private fun QueueStatus.label(isZh: Boolean): String = when (this) {
   QueueStatus.UNCERTAIN -> if (isZh) "结果未确认" else "Unconfirmed"
 }
 
+/**
+ * Window/host/session-isolated Prompt Queue (`Drawers.swift` `QueueChips` + `native/android/AGENTS.md`):
+ * - Collapsed by default (`prompt_queue_toggle`), showing total count and highest-priority warning status.
+ * - Expanded (`prompt_queue_items`) shows Host-ordered items, attachment count, deduplicated paused reasons,
+ *   primary `"引导"` / `"发送"` action, and `⋯` overflow (`上移`, `下移`, `编辑`, `移除`).
+ */
 @Composable
-private fun PromptQueue(rows: List<QueuedPromptItem>, isZh: Boolean) {
+private fun PromptQueue(
+  rows: List<QueuedPromptItem>,
+  isRunning: Boolean,
+  isZh: Boolean,
+  onSteerOrSend: (QueuedPromptItem) -> Unit,
+  onMove: (itemId: String, delta: Int) -> Unit,
+  onEdit: (QueuedPromptItem) -> Unit,
+  onDelete: (String) -> Unit,
+) {
   val colors = LocalLatchColors.current
   var expanded by remember { mutableStateOf(false) }
   val status = remember(rows) { rows.maxOf { it.status } }
@@ -618,8 +1355,9 @@ private fun PromptQueue(rows: List<QueuedPromptItem>, isZh: Boolean) {
     attention -> colors.amber
     else -> colors.ink2
   }
-  val shape = RoundedCornerShape(14.dp)
+  val shape = RoundedCornerShape(16.dp)
   val action = if (expanded) (if (isZh) "收起队列" else "Collapse queue") else (if (isZh) "展开队列" else "Expand queue")
+
   Column(
     modifier = Modifier
       .fillMaxWidth()
@@ -661,19 +1399,24 @@ private fun PromptQueue(rows: List<QueuedPromptItem>, isZh: Boolean) {
     }
     if (expanded) {
       HorizontalDivider(color = colors.line)
-      LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 164.dp).testTag("prompt_queue_items")) {
+      LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 184.dp).testTag("prompt_queue_items")) {
         itemsIndexed(rows, key = { _, item -> item.id }) { index, item ->
+          var itemMenuOpen by remember { mutableStateOf(false) }
           val previous = rows.getOrNull(index - 1)
           val repeated = item.status == QueueStatus.PAUSED && previous?.status == item.status && previous.reason == item.reason
           if (index > 0) HorizontalDivider(modifier = Modifier.padding(horizontal = 12.dp), color = colors.line)
           Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp).semantics {
-              if (repeated) stateDescription = item.reason ?: item.status.label(isZh)
-            },
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(horizontal = 12.dp, vertical = 8.dp)
+              .semantics {
+                if (repeated) stateDescription = item.reason ?: item.status.label(isZh)
+              },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
           ) {
             Text((index + 1).toString(), style = MaterialTheme.typography.labelMedium, color = colors.muted)
-            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
               if (item.text.isNotBlank()) {
                 Text(item.text, style = MaterialTheme.typography.bodyMedium, color = colors.ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
               }
@@ -692,6 +1435,77 @@ private fun PromptQueue(rows: List<QueuedPromptItem>, isZh: Boolean) {
                 Text(reason ?: item.status.label(isZh), style = MaterialTheme.typography.bodySmall, color = color)
               }
             }
+
+            if (item.status != QueueStatus.SENDING) {
+              Box(
+                modifier = Modifier
+                  .clip(RoundedCornerShape(999.dp))
+                  .background(colors.sunken)
+                  .border(1.dp, colors.lineStrong, RoundedCornerShape(999.dp))
+                  .clickable { onSteerOrSend(item) }
+                  .padding(horizontal = 10.dp, vertical = 5.dp)
+                  .testTag("queue_primary_${item.id}"),
+              ) {
+                Text(
+                  text = if (isRunning) (if (isZh) "引导" else "Steer") else (if (isZh) "发送" else "Send"),
+                  style = MaterialTheme.typography.labelMedium,
+                  color = colors.ink,
+                )
+              }
+
+              Box {
+                Text(
+                  text = "⋯",
+                  color = colors.muted,
+                  modifier = Modifier
+                    .clip(CircleShape)
+                    .clickable { itemMenuOpen = true }
+                    .padding(horizontal = 8.dp, vertical = 6.dp)
+                    .testTag("queue_more_${item.id}"),
+                )
+                DropdownMenu(expanded = itemMenuOpen, onDismissRequest = { itemMenuOpen = false }) {
+                  DropdownMenuItem(
+                    text = { Text(if (isRunning) (if (isZh) "立即引导本轮" else "Steer Now") else (if (isZh) "立即发送" else "Send Now")) },
+                    onClick = {
+                      itemMenuOpen = false
+                      onSteerOrSend(item)
+                    },
+                  )
+                  if (index > 0) {
+                    DropdownMenuItem(
+                      text = { Text(if (isZh) "上移" else "Move Up") },
+                      onClick = {
+                        itemMenuOpen = false
+                        onMove(item.id, -1)
+                      },
+                    )
+                  }
+                  if (index < rows.lastIndex) {
+                    DropdownMenuItem(
+                      text = { Text(if (isZh) "下移" else "Move Down") },
+                      onClick = {
+                        itemMenuOpen = false
+                        onMove(item.id, +1)
+                      },
+                    )
+                  }
+                  DropdownMenuItem(
+                    text = { Text(if (isZh) "编辑内容…" else "Edit…") },
+                    onClick = {
+                      itemMenuOpen = false
+                      onEdit(item)
+                    },
+                  )
+                  DropdownMenuItem(
+                    text = { Text(if (isZh) "从队列移除" else "Remove", color = colors.red) },
+                    onClick = {
+                      itemMenuOpen = false
+                      onDelete(item.id)
+                    },
+                  )
+                }
+              }
+            }
           }
         }
       }
@@ -699,44 +1513,122 @@ private fun PromptQueue(rows: List<QueuedPromptItem>, isZh: Boolean) {
   }
 }
 
+/**
+ * Renders one pre-computed `ProjectedTurn` (`TurnView.swift` parity):
+ * - Zero `MarkdownParser.parseFull` or regex tokenization on the UI thread!
+ * - Long user prompts (`> 600` chars) collapse cleanly with `"展开全文（共 N 字）"`.
+ * - Metadata-only `AttachmentLabels` (`native/android/AGENTS.md` invariant: never auto-reads attachment bytes!).
+ */
 @Composable
-private fun SettledTurnRow(
-  turn: SettledTurnItem,
+private fun ProjectedTurnRow(
+  turn: ProjectedTurn,
+  harnessId: String?,
+  modelLabel: String?,
+  confirmedFiles: Set<String>,
   isZh: Boolean,
   onOpenSubagent: (String) -> Unit,
+  onOpenFile: (String) -> Unit,
+  onOpenTurnChanges: () -> Unit,
+  onForkTurn: () -> Unit,
   onComposed: (() -> Unit)?,
 ) {
   SideEffect { onComposed?.invoke() }
   val colors = LocalLatchColors.current
+  val context = LocalContext.current
+  var showActions by rememberSaveable(turn.id) { mutableStateOf(false) }
 
-  if (turn.role == "user") {
-    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-      Column(
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-        modifier = Modifier
-          .fillMaxWidth(0.86f)
-          .clip(RoundedCornerShape(14.dp))
-          .background(colors.bubble)
-          .border(1.dp, colors.line, RoundedCornerShape(14.dp))
-          .padding(horizontal = 14.dp, vertical = 10.dp),
-      ) {
-        if (turn.text.isNotEmpty()) Text(turn.text, style = MaterialTheme.typography.bodyLarge, color = colors.ink)
-        AttachmentLabels(turn.attachments, isZh)
+  Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    // 1. User Opening Bubble (`18.dp` radius)
+    if (turn.userText.isNotEmpty() || turn.userAttachments.isNotEmpty()) {
+      var expandedLongPrompt by rememberSaveable(turn.id) { mutableStateOf(false) }
+      val isLongPrompt = turn.userText.length > 600
+      Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+        Column(
+          verticalArrangement = Arrangement.spacedBy(8.dp),
+          modifier = Modifier
+            .fillMaxWidth(0.86f)
+            .clip(RoundedCornerShape(18.dp))
+            .background(colors.bubble)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        ) {
+          if (turn.userText.isNotEmpty()) {
+            val shownPrompt = if (isLongPrompt && !expandedLongPrompt) turn.userText.take(420) + "…" else turn.userText
+            Text(shownPrompt, style = MaterialTheme.typography.bodyLarge, color = colors.ink)
+            if (isLongPrompt) {
+              Text(
+                text = if (expandedLongPrompt) (if (isZh) "收起长消息 ▴" else "Collapse ▴")
+                else (if (isZh) "展开全文（共 ${turn.userText.length} 字）▾" else "Expand (${turn.userText.length} chars) ▾"),
+                style = MaterialTheme.typography.labelMedium,
+                color = colors.ink2,
+                modifier = Modifier.clickable { expandedLongPrompt = !expandedLongPrompt }.padding(vertical = 2.dp),
+              )
+            }
+          }
+          AttachmentLabels(turn.userAttachments, isZh)
+        }
       }
     }
-    return
-  }
 
-  Column(modifier = Modifier.fillMaxWidth()) {
+    // 2. Steered mid-turn prompts (`已追加到本轮`)
+    turn.steeredNotes.forEach { steered ->
+      Column(modifier = Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
+        Text(
+          text = if (isZh) "已追加到本轮" else "Steered into turn",
+          style = MaterialTheme.typography.labelSmall,
+          color = colors.muted,
+          modifier = Modifier.padding(bottom = 3.dp, end = 4.dp),
+        )
+        Column(
+          verticalArrangement = Arrangement.spacedBy(6.dp),
+          modifier = Modifier
+            .fillMaxWidth(0.82f)
+            .clip(RoundedCornerShape(16.dp))
+            .background(colors.bubble)
+            .padding(horizontal = 14.dp, vertical = 9.dp),
+        ) {
+          if (steered.text.isNotEmpty()) {
+            Text(steered.text, style = MaterialTheme.typography.bodyMedium, color = colors.ink)
+          }
+          AttachmentLabels(steered.attachments, isZh)
+        }
+      }
+    }
+
+    val hasAssistantContent = turn.assistantBlocks.isNotEmpty() || !turn.reasoning.isNullOrBlank() ||
+      turn.toolCalls.isNotEmpty() || turn.assistantAttachments.isNotEmpty() || turn.subagentLinks.isNotEmpty()
+    if (!hasAssistantContent) return@Column
+
+    // 3. Author Header with real bundled EngineTile brand mark (tap to toggle turn actions)
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .clickable { showActions = !showActions }
+        .padding(vertical = 2.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(7.dp),
+    ) {
+      EngineTile(harnessId = harnessId, size = 16.dp)
+      Text(
+        text = engineDisplayName(harnessId),
+        style = MaterialTheme.typography.labelLarge,
+        color = colors.ink2,
+      )
+      if (!modelLabel.isNullOrBlank()) {
+        Text("· $modelLabel", style = MaterialTheme.typography.labelSmall, color = colors.faint, maxLines = 1)
+      }
+    }
+
+    // 4. Collapsible Scroll-Clamped Thinking Box (full reasoning preserved, never truncated!)
     if (!turn.reasoning.isNullOrBlank()) {
       var expanded by rememberSaveable(turn.id) { mutableStateOf(false) }
       Column(
         modifier = Modifier
           .fillMaxWidth()
-          .clip(RoundedCornerShape(8.dp))
+          .clip(RoundedCornerShape(10.dp))
           .background(colors.sunken)
+          .border(0.5.dp, colors.line, RoundedCornerShape(10.dp))
           .clickable { expanded = !expanded }
-          .padding(horizontal = 10.dp, vertical = 7.dp),
+          .padding(horizontal = 12.dp, vertical = 8.dp),
       ) {
         Text(
           text = if (expanded) (if (isZh) "▾ 思考过程" else "▾ Reasoning") else (if (isZh) "▸ 已完成思考" else "▸ Thought process"),
@@ -744,38 +1636,100 @@ private fun SettledTurnRow(
           color = colors.muted,
         )
         if (expanded) {
-          Spacer(Modifier.height(4.dp))
-          Text(turn.reasoning, style = MaterialTheme.typography.bodySmall, color = colors.muted)
+          Spacer(Modifier.height(6.dp))
+          Box(modifier = Modifier.fillMaxWidth().heightIn(max = 260.dp).verticalScroll(rememberScrollState())) {
+            Text(turn.reasoning!!, style = MaterialTheme.typography.bodySmall, color = colors.muted)
+          }
         }
       }
-      Spacer(Modifier.height(8.dp))
     }
 
-    if (turn.toolSteps.isNotEmpty()) {
-      ToolWorkSegmentCard(steps = turn.toolSteps, isZh = isZh)
-      Spacer(Modifier.height(8.dp))
+    // 5. Grouped Tool Steps with 14-Role Shell Highlighting + 7-Color ANSI Output
+    if (turn.toolCalls.isNotEmpty()) {
+      ToolWorkSegmentCard(steps = turn.toolCalls, isZh = isZh, onOpenFile = onOpenFile)
     }
 
-    if (turn.subagentSessionId != null) {
+    // 6. Subagent links
+    turn.subagentLinks.forEach { (subId, subTitle) ->
       OutlinedButton(
-        onClick = { onOpenSubagent(turn.subagentSessionId) },
-        modifier = Modifier.heightIn(min = 44.dp),
+        onClick = { onOpenSubagent(subId) },
+        modifier = Modifier.heightIn(min = 40.dp),
       ) {
         Text(
-          text = if (isZh) "查看子 Agent：${turn.subagentTitle ?: turn.subagentSessionId}" else "Inspect Subagent",
+          text = if (isZh) "查看子 Agent：$subTitle" else "Inspect Subagent: $subTitle",
           color = colors.accentInk,
         )
       }
-      Spacer(Modifier.height(6.dp))
     }
 
-    val blocks = remember(turn.id, turn.text) { MarkdownParser.parseFull(turn.text) }
-    MarkdownBlocksView(blocks = blocks, isZh = isZh)
-    if (blocks.isNotEmpty() && turn.attachments.isNotEmpty()) Spacer(Modifier.height(8.dp))
-    AttachmentLabels(turn.attachments, isZh)
+    // 7. Pre-parsed Rich Markdown Blocks (keyed per block!)
+    if (turn.assistantBlocks.isNotEmpty()) {
+      RichMarkdownBlocksView(
+        blocks = turn.assistantBlocks,
+        confirmedFiles = confirmedFiles,
+        isZh = isZh,
+        onOpenFile = onOpenFile,
+      )
+    }
+
+    // 8. Metadata-only Assistant Attachments
+    AttachmentLabels(turn.assistantAttachments, isZh)
+
+    // 9. Turn Changed-Files Summary Card
+    if (turn.changedFilePaths.isNotEmpty()) {
+      Row(
+        modifier = Modifier
+          .clip(RoundedCornerShape(10.dp))
+          .background(colors.contentChipWash)
+          .border(1.dp, colors.line, RoundedCornerShape(10.dp))
+          .clickable(onClick = onOpenTurnChanges)
+          .padding(horizontal = 12.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        Text(
+          text = if (isZh) "本轮涉及 ${turn.changedFilePaths.size} 个文件改动" else "${turn.changedFilePaths.size} files touched",
+          style = MaterialTheme.typography.labelMedium,
+          color = colors.contentPathInk,
+        )
+        Text(if (isZh) "审阅 →" else "Review →", style = MaterialTheme.typography.labelSmall, color = colors.accentInk)
+      }
+    }
+
+    if (turn.outcome == "failed") {
+      Text(if (isZh) "执行失败" else "Failed", style = MaterialTheme.typography.labelMedium, color = colors.red)
+    } else if (turn.outcome == "stopped") {
+      Text(if (isZh) "已停止" else "Stopped", style = MaterialTheme.typography.labelMedium, color = colors.muted)
+    }
+
+    // 10. Turn Action Bar (revealed on tapping author header)
+    if (showActions && turn.assistantText.isNotBlank()) {
+      Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        TextButton(
+          onClick = {
+            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            cm?.setPrimaryClip(ClipData.newPlainText("reply", turn.assistantText))
+            showActions = false
+          },
+          modifier = Modifier.heightIn(min = 36.dp),
+        ) {
+          Text(if (isZh) "复制回复" else "Copy", style = MaterialTheme.typography.labelMedium, color = colors.ink2)
+        }
+        TextButton(
+          onClick = {
+            showActions = false
+            onForkTurn()
+          },
+          modifier = Modifier.heightIn(min = 36.dp),
+        ) {
+          Text(if (isZh) "从这里分叉" else "Fork from here", style = MaterialTheme.typography.labelMedium, color = colors.accentInk)
+        }
+      }
+    }
   }
 }
 
+/** Metadata-only attachment chips (`native/android/AGENTS.md`: displays format, name, and size only; never auto-fetches bytes). */
 @Composable
 private fun AttachmentLabels(attachments: List<AttachmentLabel>, isZh: Boolean) {
   if (attachments.isEmpty()) return
@@ -793,8 +1747,12 @@ private fun AttachmentLabels(attachments: List<AttachmentLabel>, isZh: Boolean) 
       ) {
         Text(attachment.format ?: (if (isZh) "文件" else "File"), style = MaterialTheme.typography.labelSmall, color = colors.muted)
         Text(
-          attachment.name, style = MaterialTheme.typography.bodySmall, color = colors.ink,
-          maxLines = 1, overflow = TextOverflow.MiddleEllipsis, modifier = Modifier.weight(1f, fill = false),
+          attachment.name,
+          style = MaterialTheme.typography.bodySmall,
+          color = colors.ink,
+          maxLines = 1,
+          overflow = TextOverflow.MiddleEllipsis,
+          modifier = Modifier.weight(1f, fill = false),
         )
         Text(attachment.size, style = MaterialTheme.typography.labelSmall, color = colors.muted)
       }
@@ -804,11 +1762,13 @@ private fun AttachmentLabels(attachments: List<AttachmentLabel>, isZh: Boolean) 
 
 @Composable
 private fun ToolWorkSegmentCard(
-  steps: List<ToolStepItem>,
+  steps: List<ProjectedToolCall>,
   isZh: Boolean,
+  onOpenFile: (String) -> Unit,
 ) {
   val colors = LocalLatchColors.current
   var expanded by rememberSaveable { mutableStateOf(false) }
+
   Column(
     modifier = Modifier
       .fillMaxWidth()
@@ -830,7 +1790,7 @@ private fun ToolWorkSegmentCard(
         modifier = Modifier.weight(1f),
       )
       Text(
-        text = if (expanded) (if (isZh) "收起" else "Hide") else (if (isZh) "展开" else "Show"),
+        text = if (expanded) (if (isZh) "收起 ▴" else "Hide ▴") else (if (isZh) "展开 ▾" else "Show ▾"),
         style = MaterialTheme.typography.labelMedium,
         color = colors.muted,
       )
@@ -839,13 +1799,28 @@ private fun ToolWorkSegmentCard(
       steps.forEach { st ->
         Spacer(Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
+          val cmdAnnotated = remember(st.displayCommand, colors.isDark) {
+            buildSyntaxAnnotatedString(st.displayCommand, st.commandSpans, colors)
+          }
           Text(
-            text = st.displayCommand,
+            text = cmdAnnotated,
             fontFamily = FontFamily.Monospace,
             fontSize = 12.sp,
-            color = colors.ink,
             modifier = Modifier.weight(1f),
           )
+          st.filePath?.let { fp ->
+            Text(
+              text = fp.substringAfterLast('/'),
+              style = MaterialTheme.typography.labelSmall,
+              color = colors.contentPathInk,
+              modifier = Modifier
+                .padding(start = 6.dp)
+                .clip(RoundedCornerShape(4.dp))
+                .background(colors.contentChipWash)
+                .clickable { onOpenFile(fp) }
+                .padding(horizontal = 5.dp, vertical = 2.dp),
+            )
+          }
           st.shellWrapper?.let { sh ->
             Text(
               text = sh,
@@ -855,14 +1830,17 @@ private fun ToolWorkSegmentCard(
             )
           }
         }
-        if (st.outputPreview.isNotBlank()) {
+        if (st.ansiOutput.isNotEmpty()) {
           Spacer(Modifier.height(4.dp))
+          val ansiAnnotated = remember(st.id, st.outputPreview.length, colors.isDark) {
+            buildAnsiAnnotatedString(st.ansiOutput, colors)
+          }
           Text(
-            text = st.outputPreview.take(400),
+            text = ansiAnnotated,
             fontFamily = FontFamily.Monospace,
             fontSize = 11.sp,
-            color = colors.muted,
-            maxLines = 6,
+            lineHeight = 16.sp,
+            maxLines = 8,
             overflow = TextOverflow.Ellipsis,
           )
         }
@@ -871,33 +1849,75 @@ private fun ToolWorkSegmentCard(
   }
 }
 
+/**
+ * Leaf-only streaming observer: collects `liveStreamFlow` INSIDE this leaf composable so `ConversationScreen`,
+ * `LazyColumn`, `SettledTurnRow`s, and `PromptComposer` do **0** recompositions across 80+ streaming chunks!
+ */
+@Composable
+private fun LiveStreamingTailObserver(
+  liveStreamFlow: StateFlow<LiveStreamSnapshot>,
+  isUserScrolling: Boolean,
+  isFollowingBottom: Boolean,
+  isZh: Boolean,
+  onKeepPinnedToBottom: () -> Unit,
+  onLiveComposed: ((parseMs: Double) -> Unit)?,
+) {
+  val live by liveStreamFlow.collectAsState()
+  if (!live.isRunning && live.text.isEmpty() && live.reasoning.isEmpty()) return
+
+  LiveStreamingReplyCard(
+    liveMessageId = live.messageId,
+    liveText = live.text,
+    liveReasoning = live.reasoning,
+    isRunning = live.isRunning,
+    isUserScrolling = isUserScrolling,
+    isFollowingBottom = isFollowingBottom,
+    isZh = isZh,
+    onKeepPinnedToBottom = onKeepPinnedToBottom,
+    onLiveComposed = onLiveComposed,
+  )
+}
+
 @Composable
 private fun LiveStreamingReplyCard(
   liveMessageId: String?,
   liveText: String,
   liveReasoning: String,
   isRunning: Boolean,
+  isUserScrolling: Boolean,
+  isFollowingBottom: Boolean,
   isZh: Boolean,
+  onKeepPinnedToBottom: () -> Unit,
   onLiveComposed: ((parseMs: Double) -> Unit)?,
 ) {
   val colors = LocalLatchColors.current
   val reducedMotion = LocalReducedMotion.current
-  val pacer = remember(liveMessageId) { PacedTextReveal(targetWindowMs = 150L) }
+  val pacer = remember(liveMessageId) { PacedTextReveal(targetWindowMs = 140L) }
+  val streamParser = remember(liveMessageId) { StreamingMarkdownSession(liveMessageId ?: "live") }
   var shownText by remember(liveMessageId) { mutableStateOf(liveText) }
 
-  LaunchedEffect(liveText, reducedMotion) {
-    pacer.updateTarget(liveText, immediate = reducedMotion)
-    shownText = pacer.shownText()
-    while (pacer.displayedLength < pacer.targetText.length) {
+  LaunchedEffect(liveText, reducedMotion, isUserScrolling) {
+    // When user is actively flinging or Reduce Motion is enabled, commit immediately without 30 Hz pacer churn!
+    pacer.updateTarget(liveText, immediate = reducedMotion || isUserScrolling)
+    val firstSnap = pacer.shownText()
+    if (firstSnap != shownText) {
+      shownText = firstSnap
+      if (isFollowingBottom) onKeepPinnedToBottom()
+    }
+    while (!isUserScrolling && pacer.displayedLength < pacer.targetText.length) {
       delay(33L)
       pacer.step(33L)
-      shownText = pacer.shownText()
+      val nextSnap = pacer.shownText()
+      if (nextSnap != shownText) {
+        shownText = nextSnap
+        if (isFollowingBottom) onKeepPinnedToBottom()
+      }
     }
   }
 
   val (blocks, parseMs) = remember(shownText) {
     val t0 = System.nanoTime()
-    val parsed = MarkdownParser.parse(shownText, streaming = true)
+    val parsed = streamParser.parseIncremental(shownText)
     val ms = (System.nanoTime() - t0) / 1_000_000.0
     parsed to ms
   }
@@ -909,15 +1929,23 @@ private fun LiveStreamingReplyCard(
       .testTag("live_streaming_card"),
   ) {
     if (liveReasoning.isNotBlank()) {
+      val reasonScroll = rememberScrollState()
+      LaunchedEffect(liveReasoning.length) {
+        if (!reasonScroll.isScrollInProgress) {
+          reasonScroll.scrollTo(reasonScroll.maxValue)
+        }
+      }
       Box(
         modifier = Modifier
           .fillMaxWidth()
-          .clip(RoundedCornerShape(8.dp))
+          .heightIn(max = 180.dp)
+          .clip(RoundedCornerShape(10.dp))
           .background(colors.sunken)
+          .verticalScroll(reasonScroll)
           .padding(10.dp),
       ) {
         Text(
-          text = "思考中：${liveReasoning.takeLast(240)}",
+          text = "${if (isZh) "思考中：" else "Thinking: "}$liveReasoning",
           style = MaterialTheme.typography.bodySmall,
           color = colors.muted,
         )
@@ -926,161 +1954,239 @@ private fun LiveStreamingReplyCard(
     }
 
     if (blocks.isNotEmpty()) {
-      MarkdownBlocksView(blocks = blocks, isZh = isZh)
+      RichMarkdownBlocksView(
+        blocks = blocks,
+        confirmedFiles = emptySet(),
+        isZh = isZh,
+        onOpenFile = {},
+      )
     } else if (isRunning) {
       Text(
         text = if (isZh) "Agent 正在执行…" else "Agent is working…",
         style = MaterialTheme.typography.bodyMedium,
-        color = colors.accentInk,
+        color = colors.muted,
       )
     }
   }
 }
 
+/**
+ * Renders pre-parsed `RichBlock`s with `key(block.stableKey)` isolation so already-closed blocks during streaming
+ * skip 100% of recomposition, inline formatting, and syntax highlighting!
+ */
 @Composable
-fun MarkdownBlocksView(
-  blocks: List<MarkdownBlock>,
+fun RichMarkdownBlocksView(
+  blocks: List<RichBlock>,
+  confirmedFiles: Set<String> = emptySet(),
   isZh: Boolean,
+  onOpenFile: (String) -> Unit = {},
+) {
+  Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    for (block in blocks) {
+      key(block.stableKey) {
+        RichSingleBlockView(
+          block = block,
+          confirmedFiles = confirmedFiles,
+          isZh = isZh,
+          onOpenFile = onOpenFile,
+        )
+      }
+    }
+  }
+}
+
+@Composable
+private fun RichSingleBlockView(
+  block: RichBlock,
+  confirmedFiles: Set<String>,
+  isZh: Boolean,
+  onOpenFile: (String) -> Unit,
 ) {
   val colors = LocalLatchColors.current
   val context = LocalContext.current
 
-  Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-    blocks.forEach { block ->
-      when (block) {
-        is MarkdownBlock.Heading -> {
-          val style = when (block.level) {
-            1 -> MaterialTheme.typography.headlineSmall
-            2 -> MaterialTheme.typography.titleMedium
-            else -> MaterialTheme.typography.titleSmall
-          }
-          Text(block.text, style = style, color = colors.ink)
-        }
-        is MarkdownBlock.Paragraph -> {
-          Text(renderInlineCodeAnnotated(block.text, colors.codeTint, colors.ink), style = MaterialTheme.typography.bodyLarge, color = colors.ink)
-        }
-        is MarkdownBlock.Quote -> {
-          Row(
-            modifier = Modifier
-              .fillMaxWidth()
-              .clip(RoundedCornerShape(6.dp))
-              .background(colors.sunken)
-              .padding(10.dp),
-          ) {
-            Box(modifier = Modifier.width(3.dp).height(22.dp).background(colors.lineStrong))
-            Spacer(Modifier.width(10.dp))
-            Text(block.text, style = MaterialTheme.typography.bodyMedium, color = colors.ink2)
-          }
-        }
-        is MarkdownBlock.BulletList -> {
-          Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            block.items.forEach { li ->
-              Row(modifier = Modifier.padding(start = (li.indent * 12).dp)) {
-                val bullet = when (li.checked) {
-                  true -> "☑ "
-                  false -> "☐ "
-                  null -> "• "
-                }
-                Text(bullet, color = colors.muted, style = MaterialTheme.typography.bodyLarge)
-                Text(renderInlineCodeAnnotated(li.text, colors.codeTint, colors.ink), style = MaterialTheme.typography.bodyLarge, color = colors.ink)
-              }
-            }
-          }
-        }
-        is MarkdownBlock.OrderedList -> {
-          Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            block.items.forEachIndexed { idx, li ->
-              Row(modifier = Modifier.padding(start = (li.indent * 12).dp)) {
-                Text("${block.start + idx}. ", color = colors.muted, style = MaterialTheme.typography.bodyLarge)
-                Text(renderInlineCodeAnnotated(li.text, colors.codeTint, colors.ink), style = MaterialTheme.typography.bodyLarge, color = colors.ink)
-              }
-            }
-          }
-        }
-        is MarkdownBlock.CodeFence -> {
-          val lines = remember(block.code) { block.code.lines() }
-          var expanded by rememberSaveable { mutableStateOf(false) }
-          val collapsible = lines.size > 18
-          val shownCode = if (collapsible && !expanded) lines.take(18).joinToString("\n") else block.code
-
-          Column(
-            modifier = Modifier
-              .fillMaxWidth()
-              .clip(RoundedCornerShape(10.dp))
-              .background(colors.sunken)
-              .border(1.dp, colors.line, RoundedCornerShape(10.dp)),
-          ) {
-            Row(
-              modifier = Modifier
-                .fillMaxWidth()
-                .background(colors.card)
-                .padding(horizontal = 12.dp, vertical = 6.dp),
-              verticalAlignment = Alignment.CenterVertically,
-            ) {
+  when (block) {
+    is RichBlock.Heading -> {
+      val style = when (block.level) {
+        1 -> MaterialTheme.typography.headlineSmall
+        2 -> MaterialTheme.typography.titleMedium
+        else -> MaterialTheme.typography.titleSmall
+      }
+      val annotated = remember(block.stableKey, colors.isDark) {
+        buildInlineRunsAnnotated(block.runs, colors, confirmedFiles)
+      }
+      Text(annotated, style = style, color = colors.ink)
+    }
+    is RichBlock.Paragraph -> {
+      val annotated = remember(block.stableKey, colors.isDark, confirmedFiles) {
+        buildInlineRunsAnnotated(block.runs, colors, confirmedFiles)
+      }
+      val clickableFiles = remember(block.runs) {
+        block.runs.mapNotNull { (it as? InlineRun.Code)?.fileCandidate }.distinct()
+      }
+      Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(annotated, style = MaterialTheme.typography.bodyLarge, color = colors.ink)
+        if (clickableFiles.isNotEmpty() && clickableFiles.any { it in confirmedFiles }) {
+          Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+            clickableFiles.filter { it in confirmedFiles }.forEach { fp ->
               Text(
-                text = block.language.ifBlank { "code" },
+                text = "📄 ${fp.substringAfterLast('/')}",
                 style = MaterialTheme.typography.labelSmall,
-                color = colors.muted,
-                modifier = Modifier.weight(1f),
+                color = colors.contentPathInk,
+                modifier = Modifier
+                  .clip(RoundedCornerShape(6.dp))
+                  .background(colors.contentChipWash)
+                  .border(0.5.dp, colors.lineStrong, RoundedCornerShape(6.dp))
+                  .clickable { onOpenFile(fp) }
+                  .padding(horizontal = 8.dp, vertical = 3.dp),
               )
-              Text(
-                text = if (isZh) "复制" else "Copy",
-                style = MaterialTheme.typography.labelMedium,
-                color = colors.accentInk,
-                modifier = Modifier.clickable {
-                  val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                  cm?.setPrimaryClip(ClipData.newPlainText("code", block.code))
-                },
-              )
-            }
-            HorizontalDivider(color = colors.line)
-            Text(
-              text = highlightCodeBlock(shownCode, colors.isDark),
-              fontFamily = FontFamily.Monospace,
-              fontSize = 12.sp,
-              lineHeight = 18.sp,
-              modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(12.dp),
-            )
-            if (collapsible) {
-              HorizontalDivider(color = colors.line)
-              TextButton(
-                onClick = { expanded = !expanded },
-                modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp),
-              ) {
-                Text(
-                  text = if (expanded) (if (isZh) "收起代码" else "Collapse") else (if (isZh) "展开全部 ${lines.size} 行" else "Expand all ${lines.size} lines"),
-                  color = colors.accentInk,
-                )
-              }
             }
           }
         }
-        is MarkdownBlock.MermaidFence -> {
-          MermaidDiagramCard(block = block, isZh = isZh)
-        }
-        is MarkdownBlock.Table -> {
-          Column(
-            modifier = Modifier
-              .fillMaxWidth()
-              .horizontalScroll(rememberScrollState())
-              .clip(RoundedCornerShape(8.dp))
-              .border(1.dp, colors.line, RoundedCornerShape(8.dp)),
-          ) {
-            Row(modifier = Modifier.background(colors.sunken).padding(8.dp)) {
-              block.headers.forEach { h ->
-                Text(h, fontWeight = FontWeight.SemiBold, color = colors.ink, modifier = Modifier.width(120.dp))
-              }
+      }
+    }
+    is RichBlock.Quote -> {
+      val annotated = remember(block.stableKey, colors.isDark) {
+        buildInlineRunsAnnotated(block.runs, colors, confirmedFiles)
+      }
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .clip(RoundedCornerShape(8.dp))
+          .background(colors.sunken)
+          .padding(10.dp),
+      ) {
+        Box(modifier = Modifier.width(3.dp).height(22.dp).background(colors.lineStrong))
+        Spacer(Modifier.width(10.dp))
+        Text(annotated, style = MaterialTheme.typography.bodyMedium, color = colors.ink2)
+      }
+    }
+    is RichBlock.BulletList -> {
+      Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        block.items.forEachIndexed { idx, li ->
+          val annotated = remember(block.stableKey, idx, colors.isDark, confirmedFiles) {
+            buildInlineRunsAnnotated(li.runs, colors, confirmedFiles)
+          }
+          Row(modifier = Modifier.padding(start = (li.indent * 14).dp)) {
+            val bullet = when (li.checked) {
+              true -> "☑ "
+              false -> "☐ "
+              null -> "• "
             }
-            block.rows.forEach { r ->
-              HorizontalDivider(color = colors.line)
-              Row(modifier = Modifier.padding(8.dp)) {
-                r.forEach { cell ->
-                  Text(cell, color = colors.ink2, modifier = Modifier.width(120.dp))
-                }
+            Text(bullet, color = colors.muted, style = MaterialTheme.typography.bodyLarge)
+            Text(annotated, style = MaterialTheme.typography.bodyLarge, color = colors.ink)
+          }
+        }
+      }
+    }
+    is RichBlock.OrderedList -> {
+      Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        block.items.forEachIndexed { idx, li ->
+          val annotated = remember(block.stableKey, idx, colors.isDark, confirmedFiles) {
+            buildInlineRunsAnnotated(li.runs, colors, confirmedFiles)
+          }
+          Row(modifier = Modifier.padding(start = (li.indent * 14).dp)) {
+            Text("${block.start + idx}. ", color = colors.muted, style = MaterialTheme.typography.bodyLarge)
+            Text(annotated, style = MaterialTheme.typography.bodyLarge, color = colors.ink)
+          }
+        }
+      }
+    }
+    is RichBlock.CodeFence -> {
+      var expanded by rememberSaveable(block.stableKey) { mutableStateOf(false) }
+      val collapsible = block.lineCount > 18
+      val shownCode = if (collapsible && !expanded) block.previewCode else block.code
+      val annotatedCode = remember(block.stableKey, expanded, colors.isDark) {
+        val spans = if (collapsible && !expanded) {
+          block.previewSpans
+        } else {
+          block.fullSpans ?: SyntaxHighlighter.tokenize(block.code, block.language, cacheable = block.closed)
+        }
+        buildSyntaxAnnotatedString(shownCode, spans, colors)
+      }
+
+      Column(
+        modifier = Modifier
+          .fillMaxWidth()
+          .clip(RoundedCornerShape(10.dp))
+          .background(colors.sunken)
+          .border(1.dp, colors.line, RoundedCornerShape(10.dp)),
+      ) {
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .background(colors.raised)
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Text(
+            text = "${block.language.ifBlank { "code" }} · ${block.lineCount} ${if (isZh) "行" else "lines"}",
+            style = MaterialTheme.typography.labelSmall,
+            color = colors.muted,
+            modifier = Modifier.weight(1f),
+          )
+          Text(
+            text = if (isZh) "复制" else "Copy",
+            style = MaterialTheme.typography.labelMedium,
+            color = colors.accentInk,
+            modifier = Modifier.clickable {
+              val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+              cm?.setPrimaryClip(ClipData.newPlainText("code", block.code))
+            },
+          )
+        }
+        HorizontalDivider(color = colors.line)
+        Text(
+          text = annotatedCode,
+          fontFamily = FontFamily.Monospace,
+          fontSize = 12.5.sp,
+          lineHeight = 19.sp,
+          modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(12.dp),
+        )
+        if (collapsible) {
+          HorizontalDivider(color = colors.line)
+          TextButton(
+            onClick = { expanded = !expanded },
+            modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp),
+          ) {
+            Text(
+              text = if (expanded) (if (isZh) "收起代码" else "Collapse") else (if (isZh) "展开全部 ${block.lineCount} 行" else "Expand all ${block.lineCount} lines"),
+              color = colors.accentInk,
+            )
+          }
+        }
+      }
+    }
+    is RichBlock.MermaidDiagram -> {
+      LayeredMermaidDiagramCard(block = block, isZh = isZh)
+    }
+    is RichBlock.Table -> {
+      Column(
+        modifier = Modifier
+          .fillMaxWidth()
+          .horizontalScroll(rememberScrollState())
+          .clip(RoundedCornerShape(8.dp))
+          .border(1.dp, colors.line, RoundedCornerShape(8.dp)),
+      ) {
+        Row(modifier = Modifier.background(colors.sunken).padding(horizontal = 10.dp, vertical = 8.dp)) {
+          block.headers.forEachIndexed { hIdx, hRuns ->
+            val hAnn = remember(block.stableKey, "h", hIdx, colors.isDark) {
+              buildInlineRunsAnnotated(hRuns, colors, confirmedFiles)
+            }
+            Text(hAnn, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodySmall, color = colors.ink, modifier = Modifier.width(132.dp).padding(end = 8.dp))
+          }
+        }
+        block.rows.forEachIndexed { rIdx, r ->
+          HorizontalDivider(color = colors.line)
+          Row(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
+            r.forEachIndexed { cIdx, cellRuns ->
+              val cAnn = remember(block.stableKey, rIdx, cIdx, colors.isDark) {
+                buildInlineRunsAnnotated(cellRuns, colors, confirmedFiles)
               }
+              Text(cAnn, style = MaterialTheme.typography.bodySmall, color = colors.ink2, modifier = Modifier.width(132.dp).padding(end = 8.dp))
             }
           }
         }
@@ -1089,13 +2195,17 @@ fun MarkdownBlocksView(
   }
 }
 
+/**
+ * Multi-rank layered DAG Mermaid diagram renderer (`flowchart TD` / `flowchart LR` / `sequenceDiagram` / `stateDiagram`)
+ * with horizontal & vertical rank support, edge labels, and source toggle.
+ */
 @Composable
-private fun MermaidDiagramCard(
-  block: MarkdownBlock.MermaidFence,
+private fun LayeredMermaidDiagramCard(
+  block: RichBlock.MermaidDiagram,
   isZh: Boolean,
 ) {
   val colors = LocalLatchColors.current
-  var showSource by rememberSaveable { mutableStateOf(false) }
+  var showSource by rememberSaveable(block.stableKey) { mutableStateOf(false) }
 
   Column(
     modifier = Modifier
@@ -1106,7 +2216,12 @@ private fun MermaidDiagramCard(
       .padding(12.dp),
   ) {
     Row(verticalAlignment = Alignment.CenterVertically) {
-      Text("Mermaid Flowchart", style = MaterialTheme.typography.labelMedium, color = colors.muted, modifier = Modifier.weight(1f))
+      Text(
+        text = "Mermaid · ${block.kind.replaceFirstChar { it.uppercase() }}",
+        style = MaterialTheme.typography.labelMedium,
+        color = colors.muted,
+        modifier = Modifier.weight(1f),
+      )
       Text(
         text = if (showSource) (if (isZh) "图形" else "Diagram") else (if (isZh) "源码" else "Source"),
         style = MaterialTheme.typography.labelMedium,
@@ -1114,56 +2229,58 @@ private fun MermaidDiagramCard(
         modifier = Modifier.clickable { showSource = !showSource },
       )
     }
-    Spacer(Modifier.height(8.dp))
+    Spacer(Modifier.height(10.dp))
     if (showSource) {
       Text(block.source, fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = colors.ink2)
+    } else if (block.horizontal) {
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .horizontalScroll(rememberScrollState())
+          .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        block.ranks.forEachIndexed { rIdx, layer ->
+          Column(
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+          ) {
+            layer.forEach { node ->
+              MermaidNodeBox(node.label, colors)
+            }
+          }
+          if (rIdx < block.ranks.lastIndex) {
+            val arrowColor = colors.ink2
+            Canvas(modifier = Modifier.width(34.dp).height(24.dp)) {
+              val cy = size.height / 2f
+              drawLine(arrowColor, Offset(4f, cy), Offset(size.width - 5f, cy), strokeWidth = 2.4f, cap = StrokeCap.Round)
+              drawLine(arrowColor, Offset(size.width - 11f, cy - 6f), Offset(size.width - 4f, cy), strokeWidth = 2.4f, cap = StrokeCap.Round)
+              drawLine(arrowColor, Offset(size.width - 11f, cy + 6f), Offset(size.width - 4f, cy), strokeWidth = 2.4f, cap = StrokeCap.Round)
+            }
+          }
+        }
+      }
     } else {
-      val boxBg = colors.card
-      val strokeColor = colors.lineStrong
-      val arrowColor = colors.accent
       Column(
         modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
       ) {
-        block.nodes.forEachIndexed { idx, node ->
-          Box(
-            modifier = Modifier
-              .fillMaxWidth(0.76f)
-              .clip(RoundedCornerShape(8.dp))
-              .background(boxBg)
-              .border(1.dp, strokeColor, RoundedCornerShape(8.dp))
-              .padding(horizontal = 12.dp, vertical = 9.dp),
-            contentAlignment = Alignment.Center,
+        block.ranks.forEachIndexed { rIdx, layer ->
+          Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
           ) {
-            Text(
-              text = node.label,
-              style = MaterialTheme.typography.labelLarge,
-              color = colors.ink,
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis,
-            )
+            layer.forEach { node ->
+              MermaidNodeBox(node.label, colors)
+            }
           }
-          if (idx < block.nodes.lastIndex) {
-            Canvas(modifier = Modifier.width(24.dp).height(22.dp)) {
+          if (rIdx < block.ranks.lastIndex) {
+            val arrowColor = colors.ink2
+            Canvas(modifier = Modifier.width(24.dp).height(24.dp)) {
               val cx = size.width / 2f
-              drawLine(
-                color = arrowColor,
-                start = Offset(cx, 0f),
-                end = Offset(cx, size.height - 4f),
-                strokeWidth = 3f,
-              )
-              drawLine(
-                color = arrowColor,
-                start = Offset(cx - 7f, size.height - 10f),
-                end = Offset(cx, size.height - 2f),
-                strokeWidth = 3f,
-              )
-              drawLine(
-                color = arrowColor,
-                start = Offset(cx + 7f, size.height - 10f),
-                end = Offset(cx, size.height - 2f),
-                strokeWidth = 3f,
-              )
+              drawLine(arrowColor, Offset(cx, 2f), Offset(cx, size.height - 4f), strokeWidth = 2.4f, cap = StrokeCap.Round)
+              drawLine(arrowColor, Offset(cx - 6f, size.height - 10f), Offset(cx, size.height - 3f), strokeWidth = 2.4f, cap = StrokeCap.Round)
+              drawLine(arrowColor, Offset(cx + 6f, size.height - 10f), Offset(cx, size.height - 3f), strokeWidth = 2.4f, cap = StrokeCap.Round)
             }
           }
         }
@@ -1173,12 +2290,116 @@ private fun MermaidDiagramCard(
 }
 
 @Composable
+private fun MermaidNodeBox(label: String, colors: LatchColors) {
+  Box(
+    modifier = Modifier
+      .widthIn(min = 96.dp, max = 210.dp)
+      .clip(RoundedCornerShape(8.dp))
+      .background(colors.card)
+      .border(1.dp, colors.lineStrong, RoundedCornerShape(8.dp))
+      .padding(horizontal = 12.dp, vertical = 8.dp),
+    contentAlignment = Alignment.Center,
+  ) {
+    Text(
+      text = label,
+      style = MaterialTheme.typography.labelLarge,
+      color = colors.ink,
+      maxLines = 2,
+      overflow = TextOverflow.Ellipsis,
+    )
+  }
+}
+
+private fun buildInlineRunsAnnotated(
+  runs: List<InlineRun>,
+  colors: LatchColors,
+  confirmedFiles: Set<String>,
+): AnnotatedString = buildAnnotatedString {
+  for (run in runs) {
+    when (run) {
+      is InlineRun.Plain -> append(run.text)
+      is InlineRun.Bold -> withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = colors.ink)) {
+        append(run.text)
+      }
+      is InlineRun.Italic -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
+        append(run.text)
+      }
+      is InlineRun.Code -> {
+        val isKnownFile = run.fileCandidate != null && run.fileCandidate in confirmedFiles
+        withStyle(
+          SpanStyle(
+            fontFamily = FontFamily.Monospace,
+            fontSize = 13.5.sp,
+            background = if (isKnownFile) colors.contentChipWash else colors.codeTint,
+            color = if (isKnownFile) colors.contentPathInk else colors.ink,
+          ),
+        ) {
+          append(" ${run.text} ")
+        }
+      }
+      is InlineRun.Link -> withStyle(SpanStyle(color = colors.accentInk, textDecoration = TextDecoration.Underline)) {
+        append(run.label)
+      }
+    }
+  }
+}
+
+private fun buildSyntaxAnnotatedString(
+  code: String,
+  spans: List<SyntaxSpan>,
+  colors: LatchColors,
+): AnnotatedString = buildAnnotatedString {
+  withStyle(SpanStyle(color = colors.syntaxColor(codes.latch.core.SyntaxRole.PLAIN))) {
+    append(code)
+  }
+  val len = code.length
+  for (sp in spans) {
+    val s = sp.start.coerceIn(0, len)
+    val e = sp.end.coerceIn(s, len)
+    if (s < e) {
+      addStyle(
+        SpanStyle(
+          color = colors.syntaxColor(sp.role),
+          fontWeight = if (sp.bold) FontWeight.SemiBold else FontWeight.Normal,
+          background = when (sp.role) {
+            codes.latch.core.SyntaxRole.DIFF_ADD -> colors.diffAddBg
+            codes.latch.core.SyntaxRole.DIFF_REMOVE -> colors.diffRemoveBg
+            else -> Color.Unspecified
+          },
+        ),
+        start = s,
+        end = e,
+      )
+    }
+  }
+}
+
+private fun buildAnsiAnnotatedString(
+  segments: List<AnsiSegment>,
+  colors: LatchColors,
+): AnnotatedString = buildAnnotatedString {
+  for (seg in segments) {
+    val base = seg.color?.let { colors.ansiColor(it) } ?: colors.ink2
+    val fg = if (seg.dim) base.copy(alpha = 0.65f) else base
+    withStyle(
+      SpanStyle(
+        color = fg,
+        fontWeight = if (seg.bold) FontWeight.SemiBold else FontWeight.Normal,
+      ),
+    ) {
+      append(seg.text)
+    }
+  }
+}
+
+// --- Security Drawers (Approvals, Dispatch Review & Questions) ---
+
+@Composable
 private fun ApprovalSecurityDrawer(
   approval: ApprovalCardItem,
   isZh: Boolean,
   onDecide: (decision: String, optionId: String?, note: String?) -> Unit,
 ) {
-  // Security approval card always locks palette (`DESIGN.md` `data-secure`)
   val sec = LocalLatchColors.current.lockedForSecuritySurface()
   val isHighRisk = approval.riskLevel == "R2"
   var noteText by rememberSaveable(approval.id) { mutableStateOf("") }
@@ -1188,21 +2409,18 @@ private fun ApprovalSecurityDrawer(
     modifier = Modifier
       .fillMaxWidth()
       .padding(horizontal = 12.dp, vertical = 6.dp)
-      .clip(RoundedCornerShape(12.dp))
+      .clip(RoundedCornerShape(18.dp))
       .background(if (isHighRisk) sec.redSoft else sec.amberSoft)
-      .border(1.5.dp, if (isHighRisk) sec.red else sec.amber, RoundedCornerShape(12.dp))
+      .border(1.5.dp, if (isHighRisk) sec.red else sec.amber, RoundedCornerShape(18.dp))
       .padding(14.dp)
       .testTag("approval_drawer_${approval.id}"),
   ) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-      Text(
-        text = if (isHighRisk) (if (isZh) "高风险审批 (${approval.riskLevel})" else "Elevated Risk (${approval.riskLevel})")
-        else (if (isZh) "等你审批 (${approval.riskLevel})" else "Approval Needed (${approval.riskLevel})"),
-        style = MaterialTheme.typography.labelLarge,
-        color = if (isHighRisk) sec.red else sec.amber,
-        modifier = Modifier.weight(1f),
-      )
-    }
+    Text(
+      text = if (isHighRisk) (if (isZh) "高风险审批 (${approval.riskLevel})" else "Elevated Risk (${approval.riskLevel})")
+      else (if (isZh) "等你审批 (${approval.riskLevel})" else "Approval Needed (${approval.riskLevel})"),
+      style = MaterialTheme.typography.labelLarge,
+      color = if (isHighRisk) sec.red else sec.amber,
+    )
     Spacer(Modifier.height(4.dp))
     Text(approval.title, style = MaterialTheme.typography.titleSmall, color = sec.ink)
     if (approval.summary.isNotBlank()) {
@@ -1214,9 +2432,9 @@ private fun ApprovalSecurityDrawer(
       Box(
         modifier = Modifier
           .fillMaxWidth()
-          .clip(RoundedCornerShape(6.dp))
+          .clip(RoundedCornerShape(8.dp))
           .background(sec.canvas)
-          .border(1.dp, sec.lineStrong, RoundedCornerShape(6.dp))
+          .border(1.dp, sec.lineStrong, RoundedCornerShape(8.dp))
           .padding(8.dp),
       ) {
         Text(cmd, fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = sec.ink)
@@ -1236,11 +2454,7 @@ private fun ApprovalSecurityDrawer(
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
       OutlinedButton(
         onClick = {
-          if (!showRejectNote && noteText.isBlank()) {
-            onDecide("reject", null, null)
-          } else {
-            onDecide("reject", null, noteText.ifBlank { null })
-          }
+          onDecide("reject", null, if (showRejectNote) noteText.ifBlank { null } else null)
         },
         modifier = Modifier
           .weight(1f)
@@ -1253,13 +2467,13 @@ private fun ApprovalSecurityDrawer(
         onClick = { showRejectNote = !showRejectNote },
         modifier = Modifier.heightIn(min = 44.dp),
       ) {
-        Text(if (isZh) "备注" else "Note", color = sec.muted)
+        Text(if (isZh) "说明" else "Note", color = sec.muted)
       }
       Button(
         onClick = { onDecide("approve", approval.options.firstOrNull()?.id, null) },
         colors = ButtonDefaults.buttonColors(
-          containerColor = if (isHighRisk) sec.redSolid else sec.accent,
-          contentColor = Color.White,
+          containerColor = if (isHighRisk) sec.redSolid else sec.ink,
+          contentColor = if (isHighRisk) Color.White else sec.canvas,
         ),
         modifier = Modifier
           .weight(1f)
@@ -1267,6 +2481,198 @@ private fun ApprovalSecurityDrawer(
           .testTag("approval_approve_btn"),
       ) {
         Text(if (isZh) "批准执行" else "Approve")
+      }
+    }
+  }
+}
+
+/**
+ * Code Dispatch Review Drawer (`AgentDispatchDrawer.swift` parity) for `question["dispatch"]`:
+ * lets the user select/deselect consultations & code tasks, override per-task Harness & Git Worktree, or cancel.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AgentDispatchSecurityDrawer(
+  question: QuestionCardItem,
+  availableHarnesses: List<String>,
+  isZh: Boolean,
+  onSubmit: (
+    confirmed: Boolean,
+    selectedConsultations: Set<String>,
+    selectedTasks: Set<String>,
+    harnessOverrides: Map<String, String>,
+    worktreeOverrides: Map<String, Boolean>,
+  ) -> Unit,
+) {
+  val sec = LocalLatchColors.current.lockedForSecuritySurface()
+  var sheetOpen by rememberSaveable(question.id) { mutableStateOf(false) }
+
+  Row(
+    modifier = Modifier
+      .fillMaxWidth()
+      .padding(horizontal = 12.dp, vertical = 6.dp)
+      .clip(RoundedCornerShape(16.dp))
+      .background(sec.amberSoft)
+      .border(1.5.dp, sec.amber, RoundedCornerShape(16.dp))
+      .clickable { sheetOpen = true }
+      .padding(14.dp)
+      .testTag("dispatch_review_drawer_${question.id}"),
+    verticalAlignment = Alignment.CenterVertically,
+  ) {
+    Column(modifier = Modifier.weight(1f)) {
+      Text(if (isZh) "核对分工" else "Review Dispatch", style = MaterialTheme.typography.titleSmall, color = sec.amber)
+      Text(
+        text = if (isZh) "咨询 ${question.dispatchConsultations.size} 位 · 代码任务 ${question.dispatchTasks.size} 项"
+        else "${question.dispatchConsultations.size} consultations · ${question.dispatchTasks.size} code tasks",
+        style = MaterialTheme.typography.bodySmall,
+        color = sec.ink2,
+      )
+    }
+    Button(
+      onClick = { sheetOpen = true },
+      colors = ButtonDefaults.buttonColors(containerColor = sec.ink, contentColor = sec.canvas),
+      modifier = Modifier.heightIn(min = 40.dp),
+    ) {
+      Text(if (isZh) "核对" else "Inspect")
+    }
+  }
+
+  if (sheetOpen) {
+    var selectedConsults by remember(question.id) { mutableStateOf(question.dispatchConsultations.map { it.id }.toSet()) }
+    var selectedTasks by remember(question.id) { mutableStateOf(question.dispatchTasks.map { it.id }.toSet()) }
+    val harnessOverrides = remember(question.id) {
+      mutableStateMapOf<String, String>().apply {
+        question.dispatchTasks.forEach { put(it.id, it.harnessId) }
+      }
+    }
+    val worktreeOverrides = remember(question.id) {
+      mutableStateMapOf<String, Boolean>().apply {
+        question.dispatchTasks.forEach { put(it.id, it.worktree) }
+      }
+    }
+
+    ModalBottomSheet(onDismissRequest = { sheetOpen = false }, containerColor = sec.raised, shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)) {
+      Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp)) {
+        Text(if (isZh) "核对 Agent 派发分工" else "Confirm Delegated Dispatch", style = MaterialTheme.typography.titleMedium, color = sec.ink)
+        Spacer(Modifier.height(10.dp))
+        LazyColumn(modifier = Modifier.heightIn(max = 380.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+          if (question.dispatchConsultations.isNotEmpty()) {
+            item {
+              Text(if (isZh) "咨询协作 Agent" else "Consultations", style = MaterialTheme.typography.labelLarge, color = sec.muted)
+            }
+            items(question.dispatchConsultations, key = { it.id }) { c ->
+              val checked = c.id in selectedConsults
+              Row(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .clip(RoundedCornerShape(12.dp))
+                  .background(sec.sunken)
+                  .clickable { selectedConsults = if (checked) selectedConsults - c.id else selectedConsults + c.id }
+                  .padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Checkbox(checked = checked, onCheckedChange = null)
+                Spacer(Modifier.width(8.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                  Text(c.agentName, style = MaterialTheme.typography.titleSmall, color = sec.ink)
+                  Text(c.question, style = MaterialTheme.typography.bodySmall, color = sec.ink2)
+                  Text(
+                    text = if (c.mode == "own-permissions") (if (isZh) "按自身权限接单" else "Uses own permissions")
+                    else (if (isZh) "仅回复文字" else "Text reply only"),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (c.mode == "own-permissions") sec.amber else sec.muted,
+                  )
+                }
+              }
+            }
+          }
+
+          if (question.dispatchTasks.isNotEmpty()) {
+            item {
+              Text(if (isZh) "代码任务会话" else "Code Sessions", style = MaterialTheme.typography.labelLarge, color = sec.muted)
+            }
+            items(question.dispatchTasks, key = { it.id }) { t ->
+              val checked = t.id in selectedTasks
+              val chosenH = harnessOverrides[t.id] ?: t.harnessId
+              val chosenWt = worktreeOverrides[t.id] ?: t.worktree
+              Column(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .clip(RoundedCornerShape(12.dp))
+                  .background(sec.sunken)
+                  .border(1.dp, sec.line, RoundedCornerShape(12.dp))
+                  .padding(12.dp),
+              ) {
+                Row(
+                  modifier = Modifier.fillMaxWidth().clickable { selectedTasks = if (checked) selectedTasks - t.id else selectedTasks + t.id },
+                  verticalAlignment = Alignment.CenterVertically,
+                ) {
+                  Checkbox(checked = checked, onCheckedChange = null)
+                  Spacer(Modifier.width(8.dp))
+                  Column(modifier = Modifier.weight(1f)) {
+                    Text(t.project, style = MaterialTheme.typography.titleSmall, color = sec.ink)
+                    Text(t.goal, style = MaterialTheme.typography.bodySmall, color = sec.ink2)
+                  }
+                }
+                if (checked) {
+                  Spacer(Modifier.height(8.dp))
+                  Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                  ) {
+                    availableHarnesses.forEach { h ->
+                      val hSel = h == chosenH
+                      Row(
+                        modifier = Modifier
+                          .clip(RoundedCornerShape(8.dp))
+                          .background(if (hSel) sec.card else Color.Transparent)
+                          .border(1.dp, if (hSel) sec.ink else sec.lineStrong, RoundedCornerShape(8.dp))
+                          .clickable { harnessOverrides[t.id] = h }
+                          .padding(horizontal = 8.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                      ) {
+                        EngineTile(harnessId = h, size = 13.dp)
+                        Text(engineDisplayName(h), style = MaterialTheme.typography.labelSmall, color = sec.ink)
+                      }
+                    }
+                  }
+                  Spacer(Modifier.height(6.dp))
+                  Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(if (isZh) "独立 Git Worktree" else "Isolated Worktree", style = MaterialTheme.typography.bodySmall, color = sec.ink2, modifier = Modifier.weight(1f))
+                    Switch(checked = chosenWt, onCheckedChange = { worktreeOverrides[t.id] = it })
+                  }
+                }
+              }
+            }
+          }
+        }
+
+        val totalSelected = selectedConsults.size + selectedTasks.size
+        Spacer(Modifier.height(12.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+          OutlinedButton(
+            onClick = {
+              sheetOpen = false
+              onSubmit(false, emptySet(), emptySet(), emptyMap(), emptyMap())
+            },
+            modifier = Modifier.weight(1f).heightIn(min = 46.dp),
+          ) {
+            Text(if (isZh) "取消本次" else "Cancel", color = sec.ink)
+          }
+          Button(
+            onClick = {
+              sheetOpen = false
+              onSubmit(true, selectedConsults, selectedTasks, harnessOverrides.toMap(), worktreeOverrides.toMap())
+            },
+            enabled = totalSelected > 0,
+            colors = ButtonDefaults.buttonColors(containerColor = sec.ink, contentColor = sec.canvas),
+            modifier = Modifier.weight(1f).heightIn(min = 46.dp),
+          ) {
+            Text(if (isZh) "确认 $totalSelected 项" else "Confirm ($totalSelected)")
+          }
+        }
+        Spacer(Modifier.height(16.dp))
       }
     }
   }
@@ -1286,9 +2692,9 @@ private fun QuestionSecurityDrawer(
     modifier = Modifier
       .fillMaxWidth()
       .padding(horizontal = 12.dp, vertical = 6.dp)
-      .clip(RoundedCornerShape(12.dp))
+      .clip(RoundedCornerShape(18.dp))
       .background(sec.card)
-      .border(1.5.dp, sec.amber, RoundedCornerShape(12.dp))
+      .border(1.5.dp, sec.amber, RoundedCornerShape(18.dp))
       .padding(14.dp)
       .testTag("question_drawer_${question.id}"),
   ) {
@@ -1341,7 +2747,8 @@ private fun QuestionSecurityDrawer(
     Spacer(Modifier.height(12.dp))
     Button(
       onClick = { onSubmit(selectedMap.toMap(), otherMap.toMap()) },
-      colors = ButtonDefaults.buttonColors(containerColor = sec.accent, contentColor = Color.White),
+      colors = ButtonDefaults.buttonColors(containerColor = sec.ink, contentColor = sec.canvas),
+      shape = RoundedCornerShape(999.dp),
       modifier = Modifier
         .fillMaxWidth()
         .heightIn(min = 46.dp)
@@ -1352,84 +2759,62 @@ private fun QuestionSecurityDrawer(
   }
 }
 
+// --- In-Conversation Search & User-Prompt Index Sheet (`ConversationFindSheet.swift`) ---
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun GitChangesBottomSheet(
-  files: List<ChangedFileItem>,
-  selectedPath: String?,
-  diffText: String?,
+private fun ConversationFindAndIndexSheet(
+  turns: List<ProjectedTurn>,
+  query: String,
   isZh: Boolean,
-  onSelectFile: (String) -> Unit,
+  onQueryChange: (String) -> Unit,
+  onJumpToTurn: (String) -> Unit,
   onDismiss: () -> Unit,
 ) {
   val colors = LocalLatchColors.current
-  ModalBottomSheet(onDismissRequest = onDismiss, containerColor = colors.raised) {
-    Column(
-      modifier = Modifier
-        .fillMaxWidth()
-        .heightIn(min = 320.dp, max = 560.dp)
-        .padding(horizontal = 16.dp, vertical = 10.dp)
-        .testTag("git_changes_sheet"),
-    ) {
-      Text(
-        text = if (isZh) "代码改动审阅 (/changes · ${files.size} 个文件)" else "Git Changes (${files.size} files)",
-        style = MaterialTheme.typography.titleMedium,
-        color = colors.ink,
+  ModalBottomSheet(
+    onDismissRequest = onDismiss,
+    containerColor = colors.raised,
+    shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+  ) {
+    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp)) {
+      Text(if (isZh) "会话内查找与提问目录" else "Find & Turn Index", style = MaterialTheme.typography.titleMedium, color = colors.ink)
+      Spacer(Modifier.height(8.dp))
+      OutlinedTextField(
+        value = query,
+        onValueChange = onQueryChange,
+        placeholder = { Text(if (isZh) "筛选消息关键词…" else "Filter messages…") },
+        singleLine = true,
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.fillMaxWidth(),
       )
       Spacer(Modifier.height(10.dp))
-      if (files.isEmpty()) {
-        Text(
-          text = if (isZh) "当前工作区没有未提交的 Git 改动。" else "Working tree is clean.",
-          style = MaterialTheme.typography.bodyMedium,
-          color = colors.muted,
-        )
-      } else {
-        Row(
-          modifier = Modifier.horizontalScroll(rememberScrollState()),
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-          files.forEach { f ->
-            val sel = f.path == selectedPath
-            Box(
-              modifier = Modifier
-                .clip(RoundedCornerShape(8.dp))
-                .background(if (sel) colors.accentSoft else colors.sunken)
-                .border(1.dp, if (sel) colors.accent else colors.line, RoundedCornerShape(8.dp))
-                .clickable { onSelectFile(f.path) }
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            ) {
-              Text(
-                text = "${f.status} ${f.path.substringAfterLast('/')} (+${f.additions}/-${f.deletions})",
-                style = MaterialTheme.typography.labelMedium,
-                color = if (sel) colors.accentInk else colors.ink2,
-              )
-            }
-          }
-        }
-        Spacer(Modifier.height(10.dp))
-        HorizontalDivider(color = colors.line)
-        LazyColumn(modifier = Modifier.fillMaxWidth().weight(1f)) {
-          val diffLines = (diffText ?: "").lines()
-          items(diffLines) { line ->
-            val bg = when {
-              line.startsWith("+") && !line.startsWith("+++") -> colors.diffAddBg
-              line.startsWith("-") && !line.startsWith("---") -> colors.diffRemoveBg
-              else -> Color.Transparent
-            }
-            val fg = when {
-              line.startsWith("+") && !line.startsWith("+++") -> colors.green
-              line.startsWith("-") && !line.startsWith("---") -> colors.red
-              else -> colors.ink2
-            }
+      Text(
+        text = if (isZh) "轮次目录 (${turns.size})" else "Turns (${turns.size})",
+        style = MaterialTheme.typography.labelMedium,
+        color = colors.muted,
+      )
+      Spacer(Modifier.height(6.dp))
+      LazyColumn(modifier = Modifier.heightIn(max = 320.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        itemsIndexed(turns, key = { _, t -> t.id }) { idx, t ->
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .clip(RoundedCornerShape(10.dp))
+              .background(colors.sunken)
+              .clickable { onJumpToTurn(t.id) }
+              .padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Text("#${idx + 1}", fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = colors.muted)
+            Spacer(Modifier.width(10.dp))
             Text(
-              text = line,
-              fontFamily = FontFamily.Monospace,
-              fontSize = 11.sp,
-              color = fg,
-              modifier = Modifier
-                .fillMaxWidth()
-                .background(bg)
-                .padding(horizontal = 6.dp, vertical = 1.dp),
+              text = t.userText.ifBlank { t.assistantText.lineSequence().firstOrNull().orEmpty() }.ifBlank { "附件消息" },
+              style = MaterialTheme.typography.bodyMedium,
+              color = colors.ink,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+              modifier = Modifier.weight(1f),
             )
           }
         }
@@ -1439,69 +2824,429 @@ private fun GitChangesBottomSheet(
   }
 }
 
+// --- Multi-Scope `/changes` Review Sheet (`turn | session | uncommitted | base`) & Turn Undo/Redo ---
+
+@Immutable
+private sealed interface DiffDisplaySegment {
+  data class VisibleLines(val id: String, val lines: List<DiffLineItem>) : DiffDisplaySegment
+  data class FoldedContext(val id: String, val lines: List<DiffLineItem>) : DiffDisplaySegment
+}
+
+private fun foldDiffContextSegments(lines: List<DiffLineItem>, expandedGapIds: Set<String>): List<DiffDisplaySegment> {
+  if (lines.size <= 32) return listOf(DiffDisplaySegment.VisibleLines("all", lines))
+  val keep = BooleanArray(lines.size)
+  lines.forEachIndexed { idx, line ->
+    if (line.kind != "context") {
+      for (k in (idx - 3).coerceAtLeast(0)..(idx + 3).coerceAtMost(lines.lastIndex)) keep[k] = true
+    }
+  }
+  val segments = ArrayList<DiffDisplaySegment>()
+  var i = 0
+  while (i < lines.size) {
+    val start = i
+    val near = keep[i]
+    while (i < lines.size && keep[i] == near) i++
+    val slice = lines.subList(start, i)
+    val gapId = "gap_$start"
+    if (near || slice.size < 6 || gapId in expandedGapIds) {
+      segments.add(DiffDisplaySegment.VisibleLines("vis_$start", slice))
+    } else {
+      segments.add(DiffDisplaySegment.FoldedContext(gapId, slice))
+    }
+  }
+  return segments
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun GitChangesBottomSheet(
+  scope: String,
+  turns: List<ChangeTurnRecordItem>,
+  selectedTurnId: String?,
+  files: List<ChangedFileItem>,
+  selectedPath: String?,
+  diffLines: List<DiffLineItem>,
+  diffText: String?,
+  isZh: Boolean,
+  onSelectScope: (scope: String, turnId: String?) -> Unit,
+  onUndoOrRedoTurn: (turnId: String, undo: Boolean) -> Unit,
+  onSelectFile: (String) -> Unit,
+  onDismiss: () -> Unit,
+) {
+  val colors = LocalLatchColors.current
+  var expandedGaps by remember(selectedPath, scope, selectedTurnId) { mutableStateOf(emptySet<String>()) }
+  val scopes = listOf(
+    "turn" to (if (isZh) "本轮" else "Turn"),
+    "session" to (if (isZh) "本会话" else "Session"),
+    "uncommitted" to (if (isZh) "未提交" else "Working Tree"),
+    "base" to (if (isZh) "基线分支" else "Base"),
+  )
+
+  ModalBottomSheet(
+    onDismissRequest = onDismiss,
+    containerColor = colors.raised,
+    shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+  ) {
+    BoxWithConstraints(
+      modifier = Modifier
+        .fillMaxWidth()
+        .heightIn(min = 380.dp, max = 620.dp)
+        .padding(horizontal = 16.dp, vertical = 10.dp)
+        .testTag("git_changes_sheet"),
+    ) {
+      val wideSplit = maxWidth >= 560.dp
+      Column(modifier = Modifier.fillMaxSize()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          Text(
+            text = if (isZh) "代码改动审阅 (/changes · ${files.size} 个文件)" else "Changes (${files.size} files)",
+            style = MaterialTheme.typography.titleMedium,
+            color = colors.ink,
+            modifier = Modifier.weight(1f),
+          )
+        }
+        Spacer(Modifier.height(8.dp))
+
+        // Multi-scope switcher pills
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(colors.sunken)
+            .padding(3.dp),
+        ) {
+          scopes.forEach { (scKey, scLabel) ->
+            val sel = scope == scKey
+            Box(
+              modifier = Modifier
+                .weight(1f)
+                .clip(RoundedCornerShape(8.dp))
+                .background(if (sel) colors.card else Color.Transparent)
+                .clickable { onSelectScope(scKey, selectedTurnId) }
+                .padding(vertical = 6.dp)
+                .testTag("changes_scope_$scKey"),
+              contentAlignment = Alignment.Center,
+            ) {
+              Text(scLabel, style = MaterialTheme.typography.labelMedium, color = if (sel) colors.ink else colors.muted)
+            }
+          }
+        }
+
+        // Turn selector + Undo / Redo Turn action when `turn` scope is active
+        if (scope == "turn" && turns.isNotEmpty()) {
+          Spacer(Modifier.height(8.dp))
+          val activeTurn = turns.firstOrNull { it.id == selectedTurnId } ?: turns.last()
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            Row(
+              modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+              horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+              turns.forEachIndexed { idx, tr ->
+                val sel = tr.id == activeTurn.id
+                Box(
+                  modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(if (sel) colors.rowSelectedFill else colors.sunken)
+                    .border(1.dp, if (sel) colors.ink else colors.line, RoundedCornerShape(8.dp))
+                    .clickable { onSelectScope("turn", tr.id) }
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                ) {
+                  Text(
+                    text = "#${idx + 1} (+${tr.additions}/-${tr.deletions})",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (tr.undone) colors.faint else colors.ink,
+                  )
+                }
+              }
+            }
+            OutlinedButton(
+              onClick = { onUndoOrRedoTurn(activeTurn.id, !activeTurn.undone) },
+              contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+              modifier = Modifier.heightIn(min = 36.dp).testTag("turn_undo_redo_btn"),
+            ) {
+              Text(
+                text = if (activeTurn.undone) (if (isZh) "重做本轮" else "Redo Turn") else (if (isZh) "撤回本轮" else "Undo Turn"),
+                style = MaterialTheme.typography.labelMedium,
+                color = if (activeTurn.undone) colors.accentInk else colors.amber,
+              )
+            }
+          }
+        }
+
+        Spacer(Modifier.height(8.dp))
+        HorizontalDivider(color = colors.line)
+
+        if (files.isEmpty()) {
+          Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+            Text(
+              text = if (isZh) "该范围内没有检测到文件改动。" else "No file changes in this scope.",
+              style = MaterialTheme.typography.bodyMedium,
+              color = colors.muted,
+            )
+          }
+        } else if (wideSplit) {
+          // Tablet two-column side-by-side file list + diff hunk reader
+          Row(modifier = Modifier.fillMaxWidth().weight(1f)) {
+            LazyColumn(modifier = Modifier.width(210.dp).fillMaxHeight().padding(top = 6.dp, end = 8.dp)) {
+              items(files, key = { "${it.root}:${it.path}" }) { f ->
+                val sel = f.path == selectedPath
+                LatchListRowPill(
+                  selected = sel,
+                  onClick = { onSelectFile(f.path) },
+                  cornerRadius = 8.dp,
+                  modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                ) {
+                  Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
+                    Text("${f.status} ${f.path.substringAfterLast('/')}", style = MaterialTheme.typography.labelMedium, color = colors.ink, maxLines = 1)
+                    Text("+${f.additions} / -${f.deletions}", style = MaterialTheme.typography.labelSmall, color = colors.muted)
+                  }
+                }
+              }
+            }
+            VerticalDivider(color = colors.line)
+            DiffHunksLazyPane(
+              diffLines = diffLines,
+              fallbackText = diffText,
+              expandedGaps = expandedGaps,
+              isZh = isZh,
+              onExpandGap = { expandedGaps = expandedGaps + it },
+              modifier = Modifier.weight(1f).fillMaxHeight(),
+            )
+          }
+        } else {
+          Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            files.forEach { f ->
+              val sel = f.path == selectedPath
+              Box(
+                modifier = Modifier
+                  .clip(RoundedCornerShape(8.dp))
+                  .background(if (sel) colors.rowSelectedFill else colors.sunken)
+                  .border(1.dp, if (sel) colors.ink else colors.line, RoundedCornerShape(8.dp))
+                  .clickable { onSelectFile(f.path) }
+                  .padding(horizontal = 10.dp, vertical = 7.dp),
+              ) {
+                Text(
+                  text = "${f.status} ${f.path.substringAfterLast('/')} (+${f.additions}/-${f.deletions})",
+                  style = MaterialTheme.typography.labelMedium,
+                  color = colors.ink,
+                )
+              }
+            }
+          }
+          HorizontalDivider(color = colors.line)
+          DiffHunksLazyPane(
+            diffLines = diffLines,
+            fallbackText = diffText,
+            expandedGaps = expandedGaps,
+            isZh = isZh,
+            onExpandGap = { expandedGaps = expandedGaps + it },
+            modifier = Modifier.fillMaxWidth().weight(1f),
+          )
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun DiffHunksLazyPane(
+  diffLines: List<DiffLineItem>,
+  fallbackText: String?,
+  expandedGaps: Set<String>,
+  isZh: Boolean,
+  onExpandGap: (String) -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val colors = LocalLatchColors.current
+  val effectiveLines = remember(diffLines, fallbackText) {
+    if (diffLines.isNotEmpty()) diffLines
+    else (fallbackText ?: "").lines().map { raw ->
+      when {
+        raw.startsWith("@@") -> DiffLineItem("hunk", raw)
+        raw.startsWith("+") && !raw.startsWith("+++") -> DiffLineItem("add", raw.removePrefix("+"))
+        raw.startsWith("-") && !raw.startsWith("---") -> DiffLineItem("remove", raw.removePrefix("-"))
+        else -> DiffLineItem("context", raw.removePrefix(" "))
+      }
+    }
+  }
+  val segments = remember(effectiveLines, expandedGaps) {
+    foldDiffContextSegments(effectiveLines, expandedGaps)
+  }
+
+  LazyColumn(modifier = modifier.padding(top = 4.dp)) {
+    segments.forEach { seg ->
+      when (seg) {
+        is DiffDisplaySegment.FoldedContext -> {
+          item(key = seg.id, contentType = "folded_gap") {
+            Box(
+              modifier = Modifier
+                .fillMaxWidth()
+                .background(colors.sunken)
+                .clickable { onExpandGap(seg.id) }
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+              contentAlignment = Alignment.Center,
+            ) {
+              Text(
+                text = if (isZh) "↕ 展开 ${seg.lines.size} 行未改动代码" else "↕ Expand ${seg.lines.size} unchanged lines",
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.accentInk,
+              )
+            }
+          }
+        }
+        is DiffDisplaySegment.VisibleLines -> {
+          itemsIndexed(seg.lines, key = { idx, _ -> "${seg.id}_$idx" }, contentType = { _, _ -> "diff_line" }) { _, line ->
+            val bg = when (line.kind) {
+              "add" -> colors.diffAddBg
+              "remove" -> colors.diffRemoveBg
+              "hunk" -> colors.sunken
+              else -> Color.Transparent
+            }
+            val fg = when (line.kind) {
+              "add" -> colors.diffAddInk
+              "remove" -> colors.diffRemoveInk
+              "hunk" -> colors.muted
+              else -> colors.ink2
+            }
+            val prefix = when (line.kind) {
+              "add" -> "+"
+              "remove" -> "-"
+              "hunk" -> ""
+              else -> " "
+            }
+            Row(
+              modifier = Modifier
+                .fillMaxWidth()
+                .background(bg)
+                .padding(horizontal = 6.dp, vertical = 1.dp),
+            ) {
+              if (line.kind != "hunk") {
+                Text(
+                  text = (line.newLine ?: line.oldLine)?.toString()?.padStart(4, ' ') ?: "    ",
+                  fontFamily = FontFamily.Monospace,
+                  fontSize = 10.sp,
+                  color = colors.faint,
+                  modifier = Modifier.width(34.dp),
+                )
+              }
+              Text(
+                text = "$prefix${line.text}",
+                fontFamily = FontFamily.Monospace,
+                fontSize = 11.5.sp,
+                lineHeight = 17.sp,
+                color = fg,
+              )
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+// --- Project Files & Zero-Temp-File Zoomable Image / Syntax Code Previewer ---
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ProjectFilesBottomSheet(
   entries: List<ProjectFileEntry>,
   previewTitle: String?,
   previewContent: String?,
+  previewImageBytes: ByteArray?,
   isZh: Boolean,
   onSelectEntry: (ProjectFileEntry) -> Unit,
   onInsertMention: (String) -> Unit,
+  onClosePreview: () -> Unit,
   onDismiss: () -> Unit,
 ) {
   val colors = LocalLatchColors.current
-  ModalBottomSheet(onDismissRequest = onDismiss, containerColor = colors.raised) {
+  ModalBottomSheet(
+    onDismissRequest = onDismiss,
+    containerColor = colors.raised,
+    shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+  ) {
     Column(
       modifier = Modifier
         .fillMaxWidth()
-        .heightIn(min = 320.dp, max = 560.dp)
+        .heightIn(min = 340.dp, max = 580.dp)
         .padding(horizontal = 16.dp, vertical = 10.dp)
         .testTag("project_files_sheet"),
     ) {
-      Text(
-        text = previewTitle ?: (if (isZh) "项目文件浏览与 @ 引用" else "Project Files"),
-        style = MaterialTheme.typography.titleMedium,
-        color = colors.ink,
-      )
-      Spacer(Modifier.height(8.dp))
-      if (previewContent != null) {
-        LazyColumn(
-          modifier = Modifier
-            .fillMaxWidth()
-            .weight(1f)
-            .clip(RoundedCornerShape(8.dp))
-            .background(colors.sunken)
-            .padding(10.dp),
-        ) {
-          item {
-            Text(previewContent, fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = colors.ink)
+      Row(verticalAlignment = Alignment.CenterVertically) {
+        if (previewContent != null || previewImageBytes != null) {
+          TextButton(onClick = onClosePreview) {
+            Text(if (isZh) "← 目录" else "← Files", color = colors.ink)
           }
         }
-      } else {
-        LazyColumn(modifier = Modifier.fillMaxWidth().weight(1f)) {
-          items(entries, key = { it.path }) { entry ->
-            Row(
-              modifier = Modifier
-                .fillMaxWidth()
-                .clickable { onSelectEntry(entry) }
-                .heightIn(min = 46.dp)
-                .padding(vertical = 6.dp),
-              verticalAlignment = Alignment.CenterVertically,
-            ) {
-              Text(
-                text = if (entry.isDirectory) "📁 ${entry.name}/" else "📄 ${entry.name}",
-                style = MaterialTheme.typography.bodyMedium,
-                color = colors.ink,
-                modifier = Modifier.weight(1f),
-              )
-              if (!entry.isDirectory) {
-                TextButton(onClick = { onInsertMention(entry.path) }) {
-                  Text(if (isZh) "@引用" else "@Mention", color = colors.accentInk)
+        Text(
+          text = previewTitle ?: (if (isZh) "项目文件浏览与 @ 引用" else "Project Files"),
+          style = MaterialTheme.typography.titleMedium,
+          color = colors.ink,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+          modifier = Modifier.weight(1f),
+        )
+        if (previewTitle != null) {
+          TextButton(onClick = { onInsertMention(previewTitle) }) {
+            Text(if (isZh) "@引用" else "@Mention", color = colors.accentInk)
+          }
+        }
+      }
+      Spacer(Modifier.height(8.dp))
+      when {
+        previewImageBytes != null -> {
+          ZoomableInMemoryImagePreview(bytes = previewImageBytes, modifier = Modifier.fillMaxWidth().weight(1f))
+        }
+        previewContent != null -> {
+          val ext = previewTitle?.substringAfterLast('.', "").orEmpty()
+          val highlighted = remember(previewTitle, previewContent, colors.isDark) {
+            val spans = SyntaxHighlighter.tokenize(previewContent, ext)
+            buildSyntaxAnnotatedString(previewContent, spans, colors)
+          }
+          Box(
+            modifier = Modifier
+              .fillMaxWidth()
+              .weight(1f)
+              .clip(RoundedCornerShape(10.dp))
+              .background(colors.sunken)
+              .verticalScroll(rememberScrollState())
+              .horizontalScroll(rememberScrollState())
+              .padding(12.dp),
+          ) {
+            Text(highlighted, fontFamily = FontFamily.Monospace, fontSize = 12.sp, lineHeight = 18.sp)
+          }
+        }
+        else -> {
+          LazyColumn(modifier = Modifier.fillMaxWidth().weight(1f)) {
+            items(entries, key = { it.path }) { entry ->
+              Row(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .clickable { onSelectEntry(entry) }
+                  .heightIn(min = 46.dp)
+                  .padding(vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Text(
+                  text = if (entry.isDirectory) "📁 ${entry.name}/" else "📄 ${entry.name}",
+                  style = MaterialTheme.typography.bodyMedium,
+                  color = colors.ink,
+                  modifier = Modifier.weight(1f),
+                )
+                if (!entry.isDirectory) {
+                  TextButton(onClick = { onInsertMention(entry.path) }) {
+                    Text(if (isZh) "@引用" else "@Mention", color = colors.accentInk)
+                  }
                 }
               }
+              HorizontalDivider(color = colors.line)
             }
-            HorizontalDivider(color = colors.line)
           }
         }
       }
@@ -1510,83 +3255,67 @@ private fun ProjectFilesBottomSheet(
   }
 }
 
-private fun renderInlineCodeAnnotated(text: String, codeBg: Color, codeFg: Color): AnnotatedString = buildAnnotatedString {
-  var idx = 0
-  while (idx < text.length) {
-    val tick = text.indexOf('`', idx)
-    val bold = text.indexOf("**", idx)
-    val nextIsTick = tick >= 0 && (bold < 0 || tick < bold)
-    val nextIsBold = bold >= 0 && (tick < 0 || bold < tick)
-    if (!nextIsTick && !nextIsBold) {
-      append(text.substring(idx))
-      break
-    }
-    if (nextIsTick) {
-      val end = text.indexOf('`', tick + 1)
-      if (end < 0) {
-        append(text.substring(idx))
-        break
-      }
-      if (tick > idx) append(text.substring(idx, tick))
-      withStyle(SpanStyle(fontFamily = FontFamily.Monospace, background = codeBg, color = codeFg)) {
-        append(text.substring(tick + 1, end))
-      }
-      idx = end + 1
-    } else {
-      val end = text.indexOf("**", bold + 2)
-      if (end < 0) {
-        append(text.substring(idx))
-        break
-      }
-      if (bold > idx) append(text.substring(idx, bold))
-      withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = codeFg)) {
-        append(text.substring(bold + 2, end))
-      }
-      idx = end + 2
-    }
+/** In-memory `1x–6x` pinch-to-zoom & double-tap `2.5x` image previewer (zero temporary files written to disk!). */
+@Composable
+private fun ZoomableInMemoryImagePreview(
+  bytes: ByteArray,
+  modifier: Modifier = Modifier,
+) {
+  val colors = LocalLatchColors.current
+  val bitmap = remember(bytes) {
+    runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull()
   }
-}
+  var scale by remember(bytes) { mutableFloatStateOf(1f) }
+  var offsetX by remember(bytes) { mutableFloatStateOf(0f) }
+  var offsetY by remember(bytes) { mutableFloatStateOf(0f) }
 
-private val CODE_KEYWORDS = setOf(
-  "fun", "val", "var", "class", "object", "interface", "return", "if", "else", "when", "for", "while",
-  "suspend", "import", "package", "private", "override", "const", "async", "await", "export", "function",
-)
-
-private fun highlightCodeBlock(code: String, dark: Boolean): AnnotatedString = buildAnnotatedString {
-  val kwColor = if (dark) Color(0xFFC8A2F0) else Color(0xFF7C3AA8)
-  val strColor = if (dark) Color(0xFF7FD6A4) else Color(0xFF16794B)
-  val cmtColor = if (dark) Color(0xFF71717A) else Color(0xFF8B8B94)
-  val plainColor = if (dark) Color(0xFFE4E4E7) else Color(0xFF27272A)
-
-  val lines = code.split("\n")
-  lines.forEachIndexed { lineIdx, line ->
-    val trimmed = line.trimStart()
-    if (trimmed.startsWith("//") || trimmed.startsWith("#")) {
-      withStyle(SpanStyle(color = cmtColor)) { append(line) }
-    } else {
-      var i = 0
-      while (i < line.length) {
-        val ch = line[i]
-        if (ch == '"' || ch == '\'') {
-          val end = line.indexOf(ch, i + 1).let { if (it < 0) line.length else it + 1 }
-          withStyle(SpanStyle(color = strColor)) { append(line.substring(i, end)) }
-          i = end
-        } else if (ch.isLetter()) {
-          var end = i + 1
-          while (end < line.length && (line[end].isLetterOrDigit() || line[end] == '_')) end++
-          val word = line.substring(i, end)
-          if (word in CODE_KEYWORDS) {
-            withStyle(SpanStyle(color = kwColor, fontWeight = FontWeight.Medium)) { append(word) }
-          } else {
-            withStyle(SpanStyle(color = plainColor)) { append(word) }
-          }
-          i = end
-        } else {
-          withStyle(SpanStyle(color = plainColor)) { append(ch) }
-          i++
-        }
+  Box(
+    modifier = modifier
+      .clip(RoundedCornerShape(12.dp))
+      .background(colors.sunken)
+      .pointerInput(bytes) {
+        detectTapGestures(
+          onDoubleTap = {
+            if (scale > 1.2f) {
+              scale = 1f
+              offsetX = 0f
+              offsetY = 0f
+            } else {
+              scale = 2.5f
+            }
+          },
+        )
       }
+      .pointerInput(bytes) {
+        detectTransformGestures { _, pan, zoom, _ ->
+          val nextScale = (scale * zoom).coerceIn(1f, 6f)
+          scale = nextScale
+          if (nextScale <= 1.02f) {
+            offsetX = 0f
+            offsetY = 0f
+          } else {
+            offsetX += pan.x
+            offsetY += pan.y
+          }
+        }
+      },
+    contentAlignment = Alignment.Center,
+  ) {
+    if (bitmap != null) {
+      Image(
+        bitmap = bitmap,
+        contentDescription = null,
+        modifier = Modifier
+          .fillMaxSize()
+          .graphicsLayer {
+            scaleX = scale
+            scaleY = scale
+            translationX = offsetX
+            translationY = offsetY
+          },
+      )
+    } else {
+      Text("无法解码图像数据", color = colors.muted)
     }
-    if (lineIdx < lines.lastIndex) append("\n")
   }
 }

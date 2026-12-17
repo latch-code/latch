@@ -163,10 +163,12 @@ class NativeTransport private constructor(
   private val httpClient: OkHttpClient,
 ) : AutoCloseable {
   private val closed = AtomicBoolean(false)
+  val requestGauge = NativeRequestGauge()
   val relayCoverMs: Double
     get() = (rawTunnel as? RelayTunnelSocket)?.coverMs ?: 0.0
 
   val isClosed: Boolean get() = closed.get() || rawTunnel.isClosed
+  val isIdle: Boolean get() = requestGauge.isIdle
 
   fun protectPadding() {
     paddedSocket?.protect()
@@ -262,35 +264,37 @@ class NativeTransport private constructor(
       .writeTimeout(timeoutMs, TimeUnit.MILLISECONDS)
       .build()
 
-    return try {
-      callClient.newCall(req).execute().use { response ->
-        val retained = LinkedHashMap<String, String>()
-        for (name in listOf(
-          "content-type", "content-length", "content-range", "content-encoding",
-          "etag", "x-latch-audit", "x-latch-instance", "x-latch-revision", "retry-after",
-        )) {
-          response.header(name)?.let { retained[name] = it }
+    return requestGauge.track {
+      try {
+        callClient.newCall(req).execute().use { response ->
+          val retained = LinkedHashMap<String, String>()
+          for (name in listOf(
+            "content-type", "content-length", "content-range", "content-encoding",
+            "etag", "x-latch-audit", "x-latch-instance", "x-latch-revision", "retry-after",
+          )) {
+            response.header(name)?.let { retained[name] = it }
+          }
+          val encoding = response.header("content-encoding")?.lowercase()
+          val bodyStream = response.body?.byteStream()
+          val rawBytes = if (bodyStream == null || response.code == 304) {
+            ByteArray(0)
+          } else {
+            readBoundedDecompressed(bodyStream, encoding, maxResponseBytes)
+          }
+          HttpResult(status = response.code, headers = retained, rawBytes = rawBytes)
         }
-        val encoding = response.header("content-encoding")?.lowercase()
-        val bodyStream = response.body?.byteStream()
-        val rawBytes = if (bodyStream == null || response.code == 304) {
-          ByteArray(0)
-        } else {
-          readBoundedDecompressed(bodyStream, encoding, maxResponseBytes)
-        }
-        HttpResult(status = response.code, headers = retained, rawBytes = rawBytes)
+      } catch (e: NativeException) {
+        throw e
+      } catch (e: java.net.UnknownServiceException) {
+        throw NativeException(NativeFailureCode.UNAVAILABLE, message = NativeFailureCode.UNAVAILABLE.messageZh, cause = e)
+      } catch (e: IOException) {
+        val code = if (method == "GET" || method == "HEAD") NativeFailureCode.UNAVAILABLE else NativeFailureCode.RESULT_UNKNOWN
+        throw NativeException(
+          code = code,
+          message = code.messageZh,
+          cause = e,
+        )
       }
-    } catch (e: NativeException) {
-      throw e
-    } catch (e: java.net.UnknownServiceException) {
-      throw NativeException(NativeFailureCode.UNAVAILABLE, message = NativeFailureCode.UNAVAILABLE.messageZh, cause = e)
-    } catch (e: IOException) {
-      val code = if (method == "GET" || method == "HEAD") NativeFailureCode.UNAVAILABLE else NativeFailureCode.RESULT_UNKNOWN
-      throw NativeException(
-        code = code,
-        message = code.messageZh,
-        cause = e,
-      )
     }
   }
 
@@ -308,6 +312,7 @@ class NativeTransport private constructor(
       .url("http://native.latch.invalid$path")
       .get()
       .header("accept", "text/event-stream")
+      .header("x-latch-queue", "preview-v1")
     if (negotiateDeltaV2) {
       reqBuilder.header("x-latch-state", "delta-v2")
     }
@@ -813,15 +818,82 @@ object NativeEnrollmentClient {
 class LatchWorkspaceClient(
   var profile: PreparedNativeDevice,
   private val identity: NativeIdentityProvider,
-  val transport: NativeTransport,
+  @Volatile var transport: NativeTransport,
   private val companionDialer: (() -> NativeTransport)? = null,
 ) : AutoCloseable {
+  @Volatile var epoch: NativeTransportEpoch = NativeTransportEpoch()
+    private set
   var currentLease: VerificationLease? = null
     private set
   private var recoveryReceipt: Pair<String, String>? = null // appOpenId to lnp1...
   private val detailEtags = LinkedHashMap<String, Pair<String, JsonObject>>()
+  private val diffEtags = LinkedHashMap<String, Pair<String, JsonObject>>()
   private var activeBulkDownload: Triple<String, String, NativeTransport>? = null // handle, etag, companion
+  private val activeUploads = java.util.concurrent.atomic.AtomicInteger(0)
   private var pendingCoverDeadlineNs: Long = 0L
+
+  val isQuiet: Boolean
+    get() = transport.isIdle && activeBulkDownload == null && activeUploads.get() == 0
+
+  /**
+   * Seamlessly upgrades an active Relay connection back to a qualified Direct LAN `NativeTransport` while idle
+   * (`Workspace.swift:350-417`). If any user request or bulk upload starts during qualification, closes `directCandidate`
+   * and leaves the active Relay connection untouched!
+   */
+  suspend fun trySeamlessUpgradeToDirect(directCandidate: NativeTransport): Boolean = withContext(Dispatchers.IO) {
+    val previous = transport
+    if (previous.binding is LinkBinding.Direct || !isQuiet) {
+      directCandidate.close()
+      return@withContext false
+    }
+    var swapped = false
+    try {
+      // 1. Check revocation on the direct socket before trusting or installing it.
+      val revRes = directCandidate.requestJson("GET", "/link/api/native/revocation")
+      if (revRes.status !in 200..299) {
+        return@withContext false
+      }
+      val revObj = (revRes.json as? JsonObject)?.get("revocation")
+      if (revObj != null && revObj != JsonNull) {
+        return@withContext false
+      }
+      // 2. Resume active 10-min verification window without prompting biometrics.
+      val lease = currentLease
+      if (lease != null && lease.isActive()) {
+        val resumeRes = directCandidate.requestJson(
+          "POST",
+          "/link/api/native/verification/resume",
+          buildJsonObject {
+            put("appOpenId", lease.appOpenId)
+            put("windowToken", lease.windowToken)
+          },
+        )
+        if (resumeRes.status !in 200..299) return@withContext false
+        resumeRes.json?.jsonObject?.get("verifiedUntil")?.strOrNull()?.let { untilIso ->
+          currentLease = lease.copy(expiresAtMs = parseIsoToMs(untilIso))
+        }
+      }
+      // 3. Re-verify quietness synchronously right before atomic swap.
+      synchronized(this@LatchWorkspaceClient) {
+        if (transport !== previous || !isQuiet) return@withContext false
+        transport = directCandidate
+        epoch = NativeTransportEpoch()
+        swapped = true
+      }
+      // Close replaced relay transport (causes active SSE reader on `previous` to exit so caller re-opens on direct!).
+      try {
+        previous.close()
+      } catch (_: Exception) {
+      }
+      return@withContext true
+    } catch (_: Throwable) {
+      return@withContext false
+    } finally {
+      if (!swapped) {
+        try { directCandidate.close() } catch (_: Exception) {}
+      }
+    }
+  }
 
   val addressBook: NativeAddressBook
     get() = AddressBookCodec.verifySignedAddressBook(
@@ -978,12 +1050,14 @@ class LatchWorkspaceClient(
 
   fun clearDetailCache() {
     detailEtags.clear()
+    diffEtags.clear()
   }
 
   suspend fun getTaskDetail(sessionId: String, useConditionalEtag: Boolean = true): Pair<JsonObject, Boolean> {
     val cached = if (useConditionalEtag) detailEtags[sessionId] else null
     val headers = buildMap {
       put("x-latch-body", "reader-v1")
+      put("x-latch-queue", "preview-v1")
       if (cached != null) put("if-none-match", cached.first)
     }
     val res = transport.requestJson("GET", "/link/api/tasks/$sessionId?format=reader-v1", extraHeaders = headers)
@@ -1012,7 +1086,11 @@ class LatchWorkspaceClient(
   }
 
   suspend fun getEarlierMessages(sessionId: String, beforeIndex: Int): JsonObject {
-    val res = transport.requestJson("GET", "/link/api/tasks/$sessionId?format=reader-v1&before=$beforeIndex")
+    val res = transport.requestJson(
+      "GET",
+      "/link/api/tasks/$sessionId?format=reader-v1&before=$beforeIndex",
+      extraHeaders = mapOf("x-latch-body" to "reader-v1"),
+    )
     requireOk(res)
     return res.json!!.jsonObject
   }
@@ -1258,8 +1336,39 @@ class LatchWorkspaceClient(
     return res.json!!.jsonObject
   }
 
-  suspend fun sendQueueItem(sessionId: String, itemId: String): JsonObject {
-    val res = transport.requestJson("POST", "/link/api/tasks/$sessionId/queue/$itemId/send", buildJsonObject {})
+  suspend fun getQueueItemContent(sessionId: String, itemId: String): JsonObject {
+    val res = transport.requestJson("GET", "/link/api/tasks/$sessionId/queue/$itemId")
+    requireOk(res)
+    return res.json!!.jsonObject
+  }
+
+  suspend fun editQueueItem(
+    sessionId: String,
+    itemId: String,
+    text: String,
+    contentRevision: Int? = null,
+    attachmentIds: List<String>? = null,
+  ): JsonObject {
+    val res = transport.requestJson(
+      "PATCH",
+      "/link/api/tasks/$sessionId/queue/$itemId",
+      buildJsonObject {
+        put("text", text)
+        contentRevision?.let { put("contentRevision", it) }
+        if (!attachmentIds.isNullOrEmpty()) {
+          put("attachmentIds", buildJsonArray { attachmentIds.forEach { add(JsonPrimitive(it)) } })
+        }
+      },
+    )
+    requireOk(res)
+    return res.json!!.jsonObject
+  }
+
+  suspend fun sendQueueItem(sessionId: String, itemId: String, contentRevision: Int? = null): JsonObject {
+    val body = if (contentRevision != null) {
+      buildJsonObject { put("contentRevision", contentRevision) }
+    } else buildJsonObject {}
+    val res = transport.requestJson("POST", "/link/api/tasks/$sessionId/queue/$itemId/send", body)
     requireOk(res)
     return res.json!!.jsonObject
   }
@@ -1541,7 +1650,9 @@ class LatchWorkspaceClient(
     requestId: String = UUID.randomUUID().toString(),
     onProgress: (doneBytes: Int, totalBytes: Int) -> Unit = { _, _ -> },
   ): JsonObject = withContext(Dispatchers.IO) {
-    val shaHex = LinkBytes.sha256Hex(bytes)
+    activeUploads.incrementAndGet()
+    try {
+      val shaHex = LinkBytes.sha256Hex(bytes)
     val selection = buildJsonObject {
       put("harnessId", harnessId)
       if (workspaceId != null) put("workspaceId", workspaceId)
@@ -1655,12 +1766,27 @@ class LatchWorkspaceClient(
     requireOk(completeRes)
     val attachment = (completeRes.json!!.jsonObject["attachment"] as? JsonObject) ?: completeRes.json.jsonObject
     return@withContext attachment
+    } finally {
+      activeUploads.decrementAndGet()
+    }
   }
 
   private fun existingAttachmentOrNull(obj: JsonObject): JsonObject? =
     obj["attachment"] as? JsonObject
 
-  suspend fun getTaskChanges(sessionId: String): JsonObject {
+  suspend fun getTaskChanges(
+    sessionId: String,
+    scope: String? = null,
+    turnId: String? = null,
+  ): JsonObject {
+    if (scope != null) {
+      val q = ArrayList<String>()
+      q.add("scope=${java.net.URLEncoder.encode(scope, Charsets.UTF_8)}")
+      if (!turnId.isNullOrBlank()) q.add("turn=${java.net.URLEncoder.encode(turnId, Charsets.UTF_8)}")
+      val res = transport.requestJson("GET", "/link/api/tasks/$sessionId/changes?${q.joinToString("&")}")
+      requireOk(res)
+      return res.json!!.jsonObject
+    }
     val uncommitted = transport.requestJson("GET", "/link/api/tasks/$sessionId/changes?scope=uncommitted")
     if (uncommitted.status in 200..299) {
       val obj = uncommitted.json!!.jsonObject
@@ -1678,9 +1804,263 @@ class LatchWorkspaceClient(
     return fallback.json!!.jsonObject
   }
 
-  suspend fun getFileDiff(sessionId: String, filePath: String, scope: String = "uncommitted"): JsonObject {
-    val encoded = java.net.URLEncoder.encode(filePath, Charsets.UTF_8)
-    val res = transport.requestJson("GET", "/link/api/tasks/$sessionId/changes/file?scope=$scope&path=$encoded")
+  suspend fun getChangeTurns(sessionId: String): JsonObject {
+    val res = transport.requestJson("GET", "/link/api/tasks/$sessionId/changes/turns")
+    requireOk(res)
+    return res.json!!.jsonObject
+  }
+
+  suspend fun undoTurn(
+    sessionId: String,
+    turnId: String,
+    requestId: String = UUID.randomUUID().toString(),
+  ): JsonObject {
+    val res = transport.requestJson(
+      "POST",
+      "/link/api/tasks/$sessionId/turns/$turnId/undo",
+      buildJsonObject { put("requestId", requestId) },
+    )
+    requireOk(res)
+    diffEtags.clear()
+    return res.json!!.jsonObject
+  }
+
+  suspend fun redoTurn(
+    sessionId: String,
+    turnId: String,
+    requestId: String = UUID.randomUUID().toString(),
+  ): JsonObject {
+    val res = transport.requestJson(
+      "POST",
+      "/link/api/tasks/$sessionId/turns/$turnId/redo",
+      buildJsonObject { put("requestId", requestId) },
+    )
+    requireOk(res)
+    diffEtags.clear()
+    return res.json!!.jsonObject
+  }
+
+  suspend fun getFileDiff(
+    sessionId: String,
+    filePath: String,
+    scope: String = "uncommitted",
+    turnId: String? = null,
+    root: String? = null,
+  ): JsonObject {
+    val cacheKey = "$sessionId|$scope|${turnId.orEmpty()}|${root.orEmpty()}|$filePath"
+    val cached = diffEtags[cacheKey]
+    fun buildDiffUrl(contextLines: Int? = null): String {
+      val q = ArrayList<String>()
+      q.add("scope=${java.net.URLEncoder.encode(scope, Charsets.UTF_8)}")
+      if (!turnId.isNullOrBlank()) q.add("turn=${java.net.URLEncoder.encode(turnId, Charsets.UTF_8)}")
+      if (!root.isNullOrBlank()) q.add("root=${java.net.URLEncoder.encode(root, Charsets.UTF_8)}")
+      q.add("path=${java.net.URLEncoder.encode(filePath, Charsets.UTF_8)}")
+      if (contextLines != null) q.add("context=$contextLines")
+      return "/link/api/tasks/$sessionId/changes/file?${q.joinToString("&")}"
+    }
+    val headers = if (cached != null) mapOf("if-none-match" to cached.first) else emptyMap()
+    val res = try {
+      transport.requestJson("GET", buildDiffUrl(), extraHeaders = headers)
+    } catch (e: NativeException) {
+      if (e.code == NativeFailureCode.TOO_LARGE || e.code == NativeFailureCode.INVALID_RECORD) {
+        val compact = transport.requestJson("GET", buildDiffUrl(contextLines = 8))
+        requireOk(compact)
+        return compact.json!!.jsonObject
+      }
+      throw e
+    }
+    if (res.status == 304 && cached != null) return cached.second
+    requireOk(res)
+    val detail = res.json!!.jsonObject
+    res.headers["etag"]?.let { etag ->
+      if (diffEtags.size >= 24 && !diffEtags.containsKey(cacheKey)) {
+        diffEtags.remove(diffEtags.keys.first())
+      }
+      diffEtags[cacheKey] = etag to detail
+    }
+    return detail
+  }
+
+  // Personal Agent Details, Memories, Delegated Batches, Automations & Apps Inspector
+  suspend fun getPersonalAgentDetail(agentId: String): JsonObject {
+    val res = transport.requestJson("GET", "/link/api/custom-agents/$agentId")
+    requireOk(res)
+    return res.json!!.jsonObject
+  }
+
+  suspend fun patchPersonalAgent(
+    agentId: String,
+    name: String? = null,
+    description: String? = null,
+    instructions: String? = null,
+  ): JsonObject {
+    val res = transport.requestJson(
+      "PATCH",
+      "/link/api/custom-agents/$agentId",
+      buildJsonObject {
+        name?.let { put("name", it) }
+        description?.let { put("description", it) }
+        instructions?.let { put("instructions", it) }
+      },
+    )
+    requireOk(res)
+    return res.json!!.jsonObject
+  }
+
+  suspend fun listAgentBatches(agentId: String): JsonObject {
+    val res = transport.requestJson("GET", "/link/api/custom-agents/$agentId/batches")
+    requireOk(res)
+    return res.json!!.jsonObject
+  }
+
+  suspend fun controlAgentBatch(
+    agentId: String,
+    batchId: String,
+    action: String, // "pause" | "resume" | "stop" | "revoke-additions"
+    requestId: String = UUID.randomUUID().toString(),
+  ): JsonObject {
+    val res = transport.requestJson(
+      "POST",
+      "/link/api/custom-agents/$agentId/batches/$batchId",
+      buildJsonObject {
+        put("requestId", requestId)
+        put("action", action)
+      },
+    )
+    requireOk(res)
+    return res.json!!.jsonObject
+  }
+
+  suspend fun createAgentMemory(
+    agentId: String,
+    text: String,
+    requestId: String = UUID.randomUUID().toString(),
+  ): JsonObject {
+    val res = transport.requestJson(
+      "POST",
+      "/link/api/custom-agents/$agentId/memories",
+      buildJsonObject {
+        put("requestId", requestId)
+        put("text", text)
+      },
+    )
+    requireOk(res)
+    return res.json!!.jsonObject
+  }
+
+  suspend fun patchAgentMemory(
+    agentId: String,
+    memoryId: String,
+    text: String,
+    requestId: String = UUID.randomUUID().toString(),
+  ): JsonObject {
+    val res = transport.requestJson(
+      "PATCH",
+      "/link/api/custom-agents/$agentId/memories/$memoryId",
+      buildJsonObject {
+        put("requestId", requestId)
+        put("text", text)
+      },
+    )
+    requireOk(res)
+    return res.json!!.jsonObject
+  }
+
+  suspend fun deleteAgentMemory(
+    agentId: String,
+    memoryId: String,
+    requestId: String = UUID.randomUUID().toString(),
+  ): JsonObject {
+    val res = transport.requestJson(
+      "DELETE",
+      "/link/api/custom-agents/$agentId/memories/$memoryId",
+      buildJsonObject { put("requestId", requestId) },
+    )
+    requireOk(res)
+    return res.json!!.jsonObject
+  }
+
+  suspend fun decideMemoryProposal(
+    agentId: String,
+    proposalId: String,
+    save: Boolean,
+    requestId: String = UUID.randomUUID().toString(),
+  ): JsonObject {
+    val verb = if (save) "save" else "dismiss"
+    val res = transport.requestJson(
+      "POST",
+      "/link/api/custom-agents/$agentId/proposals/$proposalId/$verb",
+      buildJsonObject { put("requestId", requestId) },
+    )
+    requireOk(res)
+    return res.json!!.jsonObject
+  }
+
+  suspend fun listAutomations(): JsonObject {
+    val res = transport.requestJson("GET", "/link/api/automations")
+    requireOk(res)
+    return res.json!!.jsonObject
+  }
+
+  suspend fun setAutomationEnabled(
+    automationId: String,
+    enabled: Boolean,
+    requestId: String = UUID.randomUUID().toString(),
+  ): JsonObject {
+    val res = transport.requestJson(
+      "POST",
+      "/link/api/automations/$automationId/enabled",
+      buildJsonObject {
+        put("requestId", requestId)
+        put("enabled", enabled)
+      },
+    )
+    requireOk(res)
+    return res.json!!.jsonObject
+  }
+
+  suspend fun runAutomationNow(
+    automationId: String,
+    requestId: String = UUID.randomUUID().toString(),
+  ): JsonObject {
+    val res = transport.requestJson(
+      "POST",
+      "/link/api/automations/$automationId/run",
+      buildJsonObject { put("requestId", requestId) },
+    )
+    requireOk(res)
+    return res.json!!.jsonObject
+  }
+
+  suspend fun listPromptTemplates(): JsonObject {
+    val res = transport.requestJson("GET", "/link/api/prompts")
+    requireOk(res)
+    return res.json!!.jsonObject
+  }
+
+  suspend fun searchContent(query: String, limit: Int = 20): JsonObject {
+    val res = transport.requestJson(
+      "POST",
+      "/link/api/search",
+      buildJsonObject {
+        put("q", query)
+        put("limit", limit)
+      },
+    )
+    requireOk(res)
+    return res.json!!.jsonObject
+  }
+
+  suspend fun getAppDataStatus(pluginId: String, appId: String, revision: Int = 0): JsonObject {
+    val q = "app=${java.net.URLEncoder.encode(appId, Charsets.UTF_8)}&revision=$revision"
+    val res = transport.requestJson("GET", "/link/api/apps/$pluginId/data/status?$q")
+    requireOk(res)
+    return res.json!!.jsonObject
+  }
+
+  suspend fun getAppDiagnostics(pluginId: String, appId: String, revision: Int = 0): JsonObject {
+    val q = "app=${java.net.URLEncoder.encode(appId, Charsets.UTF_8)}&revision=$revision"
+    val res = transport.requestJson("GET", "/link/api/apps/$pluginId/diagnostics?$q")
     requireOk(res)
     return res.json!!.jsonObject
   }
@@ -1725,20 +2105,24 @@ class LatchWorkspaceClient(
     var currentEpoch = resumeEpoch
     var currentAfter = resumeAfter
 
-    while (isActive && !transport.isClosed) {
+    while (isActive) {
+      val boundTransport = transport
+      if (boundTransport.isClosed) break
       val queryParts = ArrayList<String>()
       if (sessionId != null) queryParts.add("sessionId=${java.net.URLEncoder.encode(sessionId, Charsets.UTF_8)}")
-                if (currentEpoch != null && currentAfter != null) {
-                  queryParts.add("resumeEpoch=${java.net.URLEncoder.encode(currentEpoch, Charsets.UTF_8)}")
-                  queryParts.add("resumeAfter=$currentAfter")
-                }
+      if (currentEpoch != null && currentAfter != null) {
+        queryParts.add("resumeEpoch=${java.net.URLEncoder.encode(currentEpoch, Charsets.UTF_8)}")
+        queryParts.add("resumeAfter=$currentAfter")
+      }
       val path = if (queryParts.isEmpty()) "/link/api/events" else "/link/api/events?${queryParts.joinToString("&")}"
       var needsRepairReopen = false
+      var upgradedMidStream = false
 
-      transport.streamEvents(
-        path = path,
-        negotiateDeltaV2 = sessionId != null && !repaired,
-      ) { frame ->
+      try {
+        boundTransport.streamEvents(
+          path = path,
+          negotiateDeltaV2 = sessionId != null && !repaired,
+        ) { frame ->
         val parsedCursor = frame.id?.split(":", limit = 2)?.takeIf { it.size == 2 }?.let { parts ->
           val seq = parts[1].toLongOrNull()
           if (parts[0].isNotEmpty() && seq != null) parts[0] to seq else null
@@ -1798,10 +2182,18 @@ class LatchWorkspaceClient(
             if (payload != null) kotlinx.coroutines.runBlocking { onHostState(payload) }
           }
         }
-        isActive
+          isActive && transport === boundTransport
+        }
+      } catch (e: Throwable) {
+        if (transport !== boundTransport && !transport.isClosed) {
+          // Transport was seamlessly upgraded from Relay -> Direct LAN! Re-open SSE immediately with current cursor!
+          upgradedMidStream = true
+        } else {
+          throw e
+        }
       }
 
-      if (!needsRepairReopen) break
+      if (!needsRepairReopen && !upgradedMidStream && transport === boundTransport) break
     }
   }
 

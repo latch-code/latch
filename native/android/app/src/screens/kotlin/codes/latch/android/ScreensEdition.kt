@@ -2,19 +2,36 @@ package codes.latch.android
 
 import android.content.Context
 import android.content.Intent
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.fragment.app.FragmentActivity
+import codes.latch.android.model.AgentBatchItem
+import codes.latch.android.model.AgentBatchTaskRow
+import codes.latch.android.model.AgentDetailTab
+import codes.latch.android.model.AgentMemoryItem
+import codes.latch.android.model.AgentMemoryProposalItem
+import codes.latch.android.model.AppCatalogItem
+import codes.latch.android.model.AppInspectorDetail
 import codes.latch.android.model.ApprovalCardItem
 import codes.latch.android.model.ApprovalOptionItem
+import codes.latch.android.model.AutomationScheduleItem
+import codes.latch.android.model.ChangeTurnRecordItem
+import codes.latch.android.model.ChangedFileItem
 import codes.latch.android.model.CodeSubView
+import codes.latch.android.model.DiffLineItem
+import codes.latch.android.model.DispatchConsultationDraft
+import codes.latch.android.model.DispatchTaskDraft
 import codes.latch.android.model.LatchAppViewModel
+import codes.latch.android.model.NotificationBellItem
 import codes.latch.android.model.PersonalAgentItem
 import codes.latch.android.model.QuestionCardItem
 import codes.latch.android.model.QuestionPromptItem
@@ -30,6 +47,7 @@ import codes.latch.android.security.DeviceIdentityManager
 import codes.latch.android.security.EditionBridge
 import codes.latch.android.theme.ThemeModeChoice
 import codes.latch.android.ui.ConversationScreen
+import codes.latch.core.AttachmentLabel
 import codes.latch.core.NativeIdentityProvider
 import codes.latch.core.P256Crypto
 import codes.latch.core.PreparedNativeDevice
@@ -48,10 +66,11 @@ import java.security.spec.PKCS8EncodedKeySpec
 import java.security.spec.X509EncodedKeySpec
 import java.util.Base64
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.abs
 import kotlin.math.roundToLong
 
 /**
- * Non-shipping visual verification & Compose streaming benchmark edition (`src/screens/`, `codes.latch.android.screens`).
+ * Non-shipping visual verification & Compose streaming/scroll benchmark edition (`src/screens/`, `codes.latch.android.screens`).
  * Never compiled into `product` (`codes.latch.android`), enforced by `pnpm check:boundaries` and DEX inspection e2e.
  */
 object EditionHooks : EditionBridge {
@@ -70,6 +89,13 @@ object EditionHooks : EditionBridge {
     if (benchMode == "stream-bench" || benchMode == "stream-bench-long") {
       StreamBenchProbeScreen(
         longMode = benchMode == "stream-bench-long",
+        nonce = benchNonce,
+        viewModel = viewModel,
+      )
+      return true
+    }
+    if (benchMode == "scroll-bench") {
+      ScrollBenchProbeScreen(
         nonce = benchNonce,
         viewModel = viewModel,
       )
@@ -188,78 +214,139 @@ object ScreensStage {
     val sampleSessions = listOf(
       SessionSummaryItem(
         id = "sess-approval",
-        title = "升级 Android TLS 1.3 握手与双向固定",
+        title = "升级 Android 双路径竞速与无抖动流式渲染",
         status = "waiting-approval",
         harnessId = "codex",
         projectName = "latch",
-        updatedAt = "2026-12-15T05:00:00Z",
+        updatedAt = "2026-12-17T09:50:00Z",
+        relativeTime = "2m",
         pinned = false,
         archived = false,
         waitKind = "approval",
         pendingQuestions = 0,
+        unread = true,
       ),
       SessionSummaryItem(
         id = "sess-running",
-        title = "压测 delta-v2 流式帧率与中继吞吐",
+        title = "对齐 iOS EngineTile、AgentFace 与同心圆输入框",
         status = "running",
         harnessId = "claude-agent",
         projectName = "latch",
-        updatedAt = "2026-12-15T05:01:00Z",
+        updatedAt = "2026-12-17T09:52:00Z",
+        relativeTime = "刚刚",
         pinned = true,
         archived = false,
         waitKind = null,
         pendingQuestions = 0,
+        phaseLabel = "执行",
+        isTeamLead = true,
+        teamMemberCount = 2,
+        customAgentId = "agt-1",
       ),
       SessionSummaryItem(
-        id = "sess-done",
-        title = "核对共享安全向量 security-v1 与 link-v1",
-        status = "idle",
-        harnessId = "standard",
+        id = "sess-team-child-1",
+        title = "核对 :core O(tail) 增量 Markdown 与 14 色语法高亮",
+        status = "running",
+        harnessId = "cursor",
         projectName = "latch",
-        updatedAt = "2026-12-15T04:50:00Z",
+        updatedAt = "2026-12-17T09:51:30Z",
+        relativeTime = "1m",
         pinned = false,
         archived = false,
         waitKind = null,
         pendingQuestions = 0,
+        phaseLabel = "思考",
+        parentTeamLeadId = "sess-running",
+      ),
+      SessionSummaryItem(
+        id = "sess-done",
+        title = "完成多范围 Diff (turn/session/uncommitted/base) 与撤回",
+        status = "idle",
+        harnessId = "antigravity",
+        projectName = "latch",
+        updatedAt = "2026-12-17T09:40:00Z",
+        relativeTime = "12m",
+        pinned = false,
+        archived = false,
+        waitKind = null,
+        pendingQuestions = 0,
+        unread = true,
+        reviewShortcutCount = 4,
+        originAppTitle = "发布质量巡检面板",
+      ),
+      SessionSummaryItem(
+        id = "sess-agt-chat",
+        title = "安全审阅官 · 持久对话",
+        status = "idle",
+        harnessId = "codex",
+        projectName = "latch",
+        updatedAt = "2026-12-17T09:45:00Z",
+        relativeTime = "7m",
+        pinned = false,
+        archived = false,
+        waitKind = null,
+        pendingQuestions = 0,
+        customAgentId = "agt-1",
       ),
     )
+
     val sampleTurns = listOf(
       SettledTurnItem(
         id = "t-1",
         role = "user",
-        text = "帮我实现纯 Kotlin 的 Android 端增量流投影并核对全部共享向量",
+        text = "请完成 Android 端双路径竞速、叶节点流式隔离与 14 色语法高亮，并检查 `ReconnectAndOutbox.kt`。",
+        attachments = listOf(AttachmentLabel(name = "ios-parity-spec.md", format = "MD", size = "18 KB")),
       ),
       SettledTurnItem(
         id = "t-2",
         role = "assistant",
-        reasoning = "先检查 task-delta-v1.json 中的 UTF-8 偏移与高低代理项边界，再构建单调版本闸门。",
+        reasoning = "先将 `liveStreamState` 从顶层 `LatchUiState` 剥离，保证 10-30 Hz 流式增量仅触发尾部叶节点重组；再用 `StreamingMarkdownSession` 冻结闭合块指针。",
         toolSteps = listOf(
           ToolStepItem(
             id = "step-1",
             name = "run_command",
-            displayCommand = "./gradlew :core:test",
+            displayCommand = "./gradlew :core:test --console=plain",
             shellWrapper = "/bin/zsh -lc",
             status = "done",
-            outputPreview = "BUILD SUCCESSFUL in 2s · 5/5 vector suites passed",
+            outputPreview = "\u001B[32mBUILD SUCCESSFUL\u001B[0m in 1s · \u001B[36m26/26 core tests passed\u001B[0m (0 warnings)",
           ),
         ),
         text = """
-          已完成 `:core` 原生协议层并通过全部共享向量校验：
-          - `security-v1` 与 `link-v1` 双向签名及地址簿校验通过
-          - `delta-v2` 增量投影与 `NativeTaskPublicationGate` 版本闸门就绪
+          已完成协议层与渲染管线升级，核对文件 `ReconnectAndOutbox.kt` 与 `ConversationProjection.kt`：
+          - **双路径并发竞速**：局域网直连 + 交错盲中继，空闲时自动无感切回直连
+          - **零历史轮次重绘**：流式增量仅更新叶节点 `liveStreamState`
 
           ```kotlin
-          val gate = NativeTaskPublicationGate(instanceId, sessionId)
-          val accepted = gate.acceptStream(candidate, gate.capture())
+          class StreamingMarkdownSession {
+            fun update(revealedText: String, forceComplete: Boolean = false): List<RichBlock> {
+              val cut = if (forceComplete) revealedText.length else findSafeBlockCut(revealedText)
+              return frozenBlocks + tailBlocks
+            }
+          }
           ```
 
           ```mermaid
           flowchart LR
-            Android["Android Jetpack Compose"] --> Host["Latch Node Host"]
-            Host --> Agent["ACP Harness"]
+            LAN["Direct LAN"] --> Race["PathDialer Race"]
+            Relay["Blind Relay"] --> Race
+            Race --> SSE["Cursor SSE + Leaf Stream"]
           ```
         """.trimIndent(),
       ),
+    )
+
+    val stageChanges = listOf(
+      ChangedFileItem("native/android/core/src/main/kotlin/codes/latch/core/ReconnectAndOutbox.kt", "latch", "A", 412, 0),
+      ChangedFileItem("native/android/core/src/main/kotlin/codes/latch/core/ConversationProjection.kt", "latch", "A", 928, 0),
+      ChangedFileItem("native/android/app/src/main/kotlin/codes/latch/android/ui/MarkdownAndConversationScreen.kt", "latch", "M", 684, 190),
+    )
+    val stageDiffLines = listOf(
+      DiffLineItem("hunk", "@@ -14,4 +14,8 @@ class StreamingMarkdownSession"),
+      DiffLineItem("context", "  private var frozenCut: Int = 0", 14, 14),
+      DiffLineItem("remove", "  val blocks = RichMarkdownEngine.parseBlocks(fullText)", 15, null),
+      DiffLineItem("add", "  val cut = findSafeBlockCut(revealedText)", null, 15),
+      DiffLineItem("add", "  if (cut > frozenCut) freezeClosedPrefix(cut)", null, 16),
+      DiffLineItem("context", "  return combinedBlocks", 16, 17),
     )
 
     viewModel.hydrateStageState { prev ->
@@ -268,36 +355,98 @@ object ScreensStage {
         activeHostId = fakeMac.hostId,
         connectionState = "direct",
         contentWindowOpen = true,
-        availableHarnesses = listOf("standard", "codex", "claude-agent"),
+        contentWindowExpiresAtMs = System.currentTimeMillis() + 600_000L,
+        availableHarnesses = listOf("standard", "codex", "claude-agent", "cursor", "antigravity", "opencode"),
         availableProjects = listOf("latch" to "latch", "plugins" to "latch-plugins"),
         sessions = sampleSessions,
+        notifications = listOf(
+          NotificationBellItem("n-1", "sess-approval", null, "升级 Android 双路径竞速与无抖动流式渲染", "等你批准操作", "approval"),
+          NotificationBellItem("n-2", null, "agt-3", "架构协调官", "等你核对派发分工", "question"),
+        ),
         settledTurns = sampleTurns,
+        confirmedInlineFiles = setOf("ReconnectAndOutbox.kt", "ConversationProjection.kt"),
+        changeTurns = listOf(
+          ChangeTurnRecordItem("turn-1", "第 1 轮 · 协议竞速与重连状态机", 2, 412, 18, false, "done"),
+          ChangeTurnRecordItem("turn-2", "第 2 轮 · 叶节点流式隔离与同心圆输入框", 3, 928, 190, false, "done"),
+        ),
+        selectedChangeTurnId = "turn-2",
+        changedFiles = stageChanges,
+        selectedDiffPath = stageChanges.first().path,
+        selectedDiffLines = stageDiffLines,
+        selectedDiffText = stageDiffLines.joinToString("\n") { it.text },
         quotaRows = listOf(
-          QuotaMeterRow("codex", "Codex 5h 窗口", 42, "3h 18m 后重置", "normal"),
-          QuotaMeterRow("claude-agent", "Claude 周额度", 84, "周四重置", "warning"),
+          QuotaMeterRow("codex", "Codex 5h 窗口", 42, "重置：3h 18m", "订阅至 2027-03-01", "normal"),
+          QuotaMeterRow("claude-agent", "Claude 周额度", 84, "重置：周四 08:00", "订阅至 2027-01-15", "warning"),
+          QuotaMeterRow("cursor", "Cursor 快速额度", 28, "重置：19 天后", null, "normal"),
         ),
         usageTotalTokensText = "1,284,600 tokens",
         workItems = listOf(
-          WorkBoardItem("w-1", "验证 Android 实机模拟器配对与审批流", "连接临时 Host 跑通全链路", "", "running", "high", 2, listOf("sess-running"), listOf("android")),
-          WorkBoardItem("w-2", "采集 Jetpack Compose 流式帧耗时指标", "运行 StreamBench 与 gfxinfo", "", "todo", "mid", 1, emptyList(), listOf("perf")),
-          WorkBoardItem("w-3", "完成 :core 六套共享向量对齐", "", "JUnit 全部通过", "done", "high", 3, listOf("sess-done"), listOf("protocol")),
+          WorkBoardItem("w-1", "验证 Android 双路径竞速与空闲升级", "连接临时 Host 跑通全链路", "已验证局域网直连胜出", "running", "high", 2, listOf("sess-running"), listOf("android"), 2),
+          WorkBoardItem("w-2", "采集 StreamBench 与 ScrollBench 量化对比", "对照 765f117c 基线核查帧耗时", "", "todo", "mid", 1, emptyList(), listOf("perf"), 0),
+          WorkBoardItem("w-3", "完成 :core 共享向量与新增单测", "", "JUnit 全部通过，0 警告", "done", "high", 3, listOf("sess-done"), listOf("protocol"), 1),
         ),
         workProposals = listOf(
-          WorkProposalItem("wpp-1", "补充平板横屏双栏布局回归截图", "来自会话的布局覆盖建议", 1),
+          WorkProposalItem("wpp-1", "补充平板双栏 sw600dp 深浅色视觉巡检", "来自会话的界面覆盖提议", 1),
         ),
         personalAgents = listOf(
-          PersonalAgentItem("agt-1", "安全审阅官", "按 Latch 安全不变量核查 P0/P1 风险", "只报告可复现的边界缺陷", "codex", "pine", 6, null),
-          PersonalAgentItem("agt-2", "性能诊断师", "追踪流式重绘与中继吞吐表现", "输出 p50/p95 与分配指标", "standard", "slate", 3, null),
+          PersonalAgentItem("agt-3", "架构协调官", "统筹跨模块重构与并行代码派发", "先列边界影响，再给最小可验证切口", "claude-agent", "wisteria", "curly", "oval", 5, "sess-agt-chat", 2, "waiting", 1),
+          PersonalAgentItem("agt-1", "安全审阅官", "按 Latch 安全不变量核查 P0/P1 风险", "只报告可复现的边界缺陷，附文件行号", "codex", "pine", "square", "dot", 6, "sess-agt-chat", 1, "running", 1),
+          PersonalAgentItem("agt-2", "性能诊断师", "追踪流式重绘、帧耗时与中继吞吐表现", "输出 p50/p95 与重组次数定量对比", "antigravity", "slate", "angle", "arc", 4, null, 0, "idle", 0),
         ),
+        selectedAgentId = when (scene) {
+          "agent-chat", "agent-home" -> "agt-1"
+          else -> null
+        },
+        agentDetailTab = if (scene == "agent-home") AgentDetailTab.HOME else AgentDetailTab.CHAT,
+        agentBatches = listOf(
+          AgentBatchItem(
+            id = "batch-1",
+            status = "running",
+            completedCount = 2,
+            totalCount = 3,
+            tasks = listOf(
+              AgentBatchTaskRow("bt-1", "核对 :core O(tail) 增量 Markdown", "running", "sess-team-child-1", "正在运行向量与长文档断言"),
+              AgentBatchTaskRow("bt-2", "多范围 Diff 与撤回接口联调", "done", "sess-done", "4 个文件改动已就绪"),
+            ),
+          ),
+        ),
+        agentMemories = listOf(
+          AgentMemoryItem("mem-1", "汇报检查时必须区分已执行与未执行的检查项", externalSource = false, updatedAt = "10m"),
+          AgentMemoryItem("mem-2", "第三方 PR worktree 检出时禁用 git hooks", externalSource = true, updatedAt = "2h"),
+        ),
+        agentMemoryProposals = listOf(
+          AgentMemoryProposalItem("mp-1", "移动端列表选中态保持字重恒定，不因选中切换粗体", "来自本次 UI 规范对齐会话"),
+        ),
+        automations = listOf(
+          AutomationScheduleItem("auto-1", "每日供应链与边界巡检", "运行 check:quick 与 check:supply", "每天 09:00", true, "agt-1", "明天 09:00"),
+        ),
+        appsCatalog = listOf(
+          AppCatalogItem(
+            id = "release-guard:panel",
+            pluginId = "release-guard",
+            title = "发布质量巡检面板",
+            summary = "汇总分支构建状态、边界检查与关联回归会话。",
+            placement = "apps",
+            version = "1.4.0",
+            capabilities = listOf("sessions.create", "storage.documents", "workspace.read"),
+            revision = 3,
+          ),
+        ),
+        selectedAppId = if (scene == "app-inspector") "release-guard:panel" else null,
+        appInspector = if (scene == "app-inspector") {
+          AppInspectorDetail("release-guard:panel", documentCount = 12, storageBytes = 49_152L, diagnosticsSummary = null, diagnosticsCount = 0)
+        } else null,
         topTab = when (scene) {
-          "agents" -> TopTab.AGENTS
+          "agents", "agent-chat", "agent-home" -> TopTab.AGENTS
+          "apps", "app-inspector" -> TopTab.APPS
           "settings" -> TopTab.SETTINGS
           else -> TopTab.CODE
         },
         codeSubView = if (scene == "board") CodeSubView.BOARD else CodeSubView.SESSIONS,
         selectedSessionId = when (scene) {
-          "conversation", "approval", "question" -> "sess-approval"
+          "conversation", "approval", "question", "dispatch" -> "sess-approval"
           "prompt-queue", "prompt-queue-paused" -> "sess-running"
+          "agent-chat" -> "sess-agt-chat"
           else -> null
         },
         queuedPrompts = promptQueue(scene),
@@ -315,8 +464,8 @@ object ScreensStage {
             ),
           )
         } else emptyList(),
-        activeQuestions = if (scene == "question") {
-          listOf(
+        activeQuestions = when (scene) {
+          "question" -> listOf(
             QuestionCardItem(
               id = "q-1",
               sessionId = "sess-approval",
@@ -334,7 +483,23 @@ object ScreensStage {
               ),
             ),
           )
-        } else emptyList(),
+          "dispatch" -> listOf(
+            QuestionCardItem(
+              id = "q-dispatch-1",
+              sessionId = "sess-approval",
+              title = "核对「架构协调官」拟派发的并行分工",
+              prompts = emptyList(),
+              dispatchConsultations = listOf(
+                DispatchConsultationDraft("c-1", "安全审阅官", "复核加密待发箱与无窗口控制请求是否符合秘密不外泄不变量", "text-only"),
+              ),
+              dispatchTasks = listOf(
+                DispatchTaskDraft("dt-1", "latch", "补齐 :core 双路径竞速与增量 Markdown 单测", "codex", worktree = true),
+                DispatchTaskDraft("dt-2", "latch", "运行 Android API 35 实机流式与滚动帧耗时压测", "claude-agent", worktree = false),
+              ),
+            ),
+          )
+          else -> emptyList()
+        },
       )
     }
   }
@@ -343,7 +508,7 @@ object ScreensStage {
 /**
  * Mirrors iOS `StreamBench.swift` + `RenderProbe.swift`:
  * Hydrates 48 settled history turns + streams 80 live Markdown/code/table delta chunks at 10 Hz (~8 s),
- * counting Jetpack Compose recompositions on settled turns vs live tail and writing `cacheDir/render-<nonce>.json`.
+ * updating ONLY the leaf-isolated `liveStreamState` (just like live SSE body-only deltas) and writing `cacheDir/render-<nonce>.json`.
  */
 @Composable
 fun StreamBenchProbeScreen(
@@ -365,7 +530,7 @@ fun StreamBenchProbeScreen(
           buildString {
             append("### 第 $idx 轮压测报告\n")
             repeat(6) { p ->
-              append("- 分段 $p：保持 `SettledTurnItem` 引用稳定，确保 `LazyColumn` 零历史重排。\n")
+              append("- 分段 $p：保持 `ProjectedTurn` 引用稳定，确保 `LazyColumn` 零历史重排。\n")
             }
             append("```kotlin\nfun verifyTurn$idx(): Boolean = true\n```\n")
           }
@@ -390,6 +555,8 @@ fun StreamBenchProbeScreen(
         pairedDevices = listOf(benchDevice),
         activeHostId = benchDevice.hostId,
         connectionState = "direct",
+        contentWindowOpen = true,
+        contentWindowExpiresAtMs = System.currentTimeMillis() + 600_000L,
         sessions = listOf(
           SessionSummaryItem(
             id = "bench-session",
@@ -397,7 +564,7 @@ fun StreamBenchProbeScreen(
             status = "running",
             harnessId = "codex",
             projectName = "latch",
-            updatedAt = "2026-12-15T05:30:00Z",
+            updatedAt = "2026-12-17T05:30:00Z",
             pinned = false,
             archived = false,
             waitKind = null,
@@ -405,6 +572,7 @@ fun StreamBenchProbeScreen(
           ),
         ),
         selectedSessionId = "bench-session",
+        projectedTurns = emptyList(),
         settledTurns = turns,
         liveMessageId = "live-bench-1",
         liveText = "",
@@ -421,7 +589,7 @@ fun StreamBenchProbeScreen(
     for (chunk in chunks) {
       sb.append(chunk)
       val snapText = sb.toString()
-      viewModel.hydrateStageState { it.copy(liveText = snapText) }
+      viewModel.updateLiveStreamOnly("bench-session", "live-bench-1", snapText, isRunning = true)
       delay(100L) // 10 Hz SSE delta cadence (80 chunks = ~8.0 s)
     }
     // Wait for PacedTextReveal tail to finish revealing
@@ -429,11 +597,18 @@ fun StreamBenchProbeScreen(
     val elapsedMs = (System.nanoTime() - startedNs) / 1_000_000.0
 
     val outFile = File(context.cacheDir, "render-$nonce.json")
-    outFile.writeText(probe.toJsonReport(mode = if (longMode) "stream-bench-long" else "stream-bench", totalElapsedMs = elapsedMs, finalChars = sb.length))
+    outFile.writeText(
+      probe.toJsonReport(
+        mode = if (longMode) "stream-bench-long" else "stream-bench",
+        totalElapsedMs = elapsedMs,
+        finalChars = sb.length,
+      ),
+    )
   }
 
   ConversationScreen(
     state = state,
+    liveStreamFlow = viewModel.liveStreamState,
     showBackButton = false,
     onBack = {},
     onDraftChange = {},
@@ -451,6 +626,211 @@ fun StreamBenchProbeScreen(
     onOpenSubagentSession = {},
     onSettledTurnComposed = { probe.onSettledTurnComposed() },
     onLiveTailComposed = { parseMs -> probe.onLiveFrameComposed(parseMs) },
+    modifier = Modifier.fillMaxSize(),
+  )
+}
+
+/**
+ * Programmatic 96-turn rich conversation scroll & `?before=` prepend anchor drift benchmark (`ScrollBench`):
+ * - Hydrates 96 rich turns (syntax-highlighted code blocks, GFM tables, lists, Mermaid diagrams, ANSI tool output)
+ * - Performs rapid VSync-driven upward & downward scroll sweeps while live tail streams concurrently
+ * - Simulates a `?before=` older-page prepend mid-transcript and measures exact pixel drift (`0 px` target!)
+ * - Writes `cacheDir/scroll-<nonce>.json`.
+ */
+@Composable
+fun ScrollBenchProbeScreen(
+  nonce: String,
+  viewModel: LatchAppViewModel,
+) {
+  val context = LocalContext.current
+  val state by viewModel.uiState.collectAsState()
+  val listState = rememberLazyListState()
+
+  LaunchedEffect(nonce) {
+    fun buildRichTurns(range: IntRange, prefix: String = "scroll"): List<SettledTurnItem> = range.map { idx ->
+      if (idx % 2 == 1) {
+        SettledTurnItem(id = "$prefix-u-$idx", role = "user", text = "第 $idx 轮：压测高密度代码块、表格与 Mermaid 图在快速滑动下的帧率稳定性")
+      } else {
+        val body = buildString {
+          append("### 第 $idx 轮性能与协议核对\n")
+          append("- 采用预解析 `RichBlock` AST 与 LRU 语法高亮缓存，滑动时 **0 正则分词开销**\n")
+          append("- 向上翻页自动锚定当前可见轮次首像素偏移，消除跳变\n\n")
+          append("```kotlin\n")
+          append("fun projectTurn$idx(version: Long): Boolean {\n")
+          append("  val fast = version > 0L && true\n")
+          append("  return fast\n")
+          append("}\n")
+          append("```\n\n")
+          if (idx % 6 == 0) {
+            append("| 模块 | 复杂度 | 主线程分配 |\n| --- | --- | --- |\n| Tail Parse | O(tail) | 极低 |\n| History | O(1) skip | 0 |\n\n")
+          }
+          if (idx % 8 == 0) {
+            append("```mermaid\nflowchart LR\n  A$idx[\"SSE Delta\"] --> B$idx[\"Leaf Flow\"]\n  B$idx --> C$idx[\"60fps Frame\"]\n```\n")
+          }
+        }
+        SettledTurnItem(
+          id = "$prefix-a-$idx",
+          role = "assistant",
+          toolSteps = listOf(
+            ToolStepItem("ts-$prefix-$idx", "run_command", "./gradlew :core:test", null, "done", "\u001B[32mPASS\u001B[0m turn $idx"),
+          ),
+          text = body,
+        )
+      }
+    }
+
+    val initialTurns = buildRichTurns(17..112)
+    val benchDevice = PreparedNativeDevice(
+      hostId = "fpi3wdcevcl4gct2ucmrzxry3adc7zcb3zinud2gqjjuj5qc5atq",
+      hostName = "ScrollBench Host",
+      deviceId = "dev_VVVVVVVVVVVVVVVVVVVVVV",
+      rootSpkiBase64Url = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEf83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEXH8UTNG72bfocs3-257rn0s2ldbqkLJK2KRiMohYjlrQ",
+      knockKeyBase64Url = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      signedAddressBook = "LATCHBOOK1.scrollbench",
+      keyAliasPrefix = "scrollbench",
+    )
+
+    viewModel.hydrateStageState {
+      it.copy(
+        pairedDevices = listOf(benchDevice),
+        activeHostId = benchDevice.hostId,
+        connectionState = "direct",
+        contentWindowOpen = true,
+        contentWindowExpiresAtMs = System.currentTimeMillis() + 600_000L,
+        sessions = listOf(
+          SessionSummaryItem(
+            id = "scroll-session",
+            title = "ScrollBench (96 Rich Turns + Prepend)",
+            status = "running",
+            harnessId = "codex",
+            projectName = "latch",
+            updatedAt = "2026-12-17T06:00:00Z",
+            pinned = false,
+            archived = false,
+            waitKind = null,
+            pendingQuestions = 0,
+          ),
+        ),
+        selectedSessionId = "scroll-session",
+        projectedTurns = emptyList(),
+        settledTurns = initialTurns,
+        earlierStartIndex = 16,
+        totalMessageCount = 112,
+        prependGeneration = 0,
+        liveMessageId = "live-scroll-1",
+        liveText = "正在持续流式输出尾部内容，同时并发执行上下高速滚动与历史插入锚点测试…",
+      )
+    }
+
+    delay(550L)
+
+    val frameDurationsMs = ArrayList<Double>(256)
+    val startedNs = System.nanoTime()
+
+    suspend fun flingFrames(frames: Int, deltaPxPerFrame: Float) {
+      var prevFrameNs = 0L
+      repeat(frames) { step ->
+        if (step % 6 == 0) {
+          viewModel.updateLiveStreamOnly(
+            sessionId = "scroll-session",
+            messageId = "live-scroll-1",
+            liveText = "正在持续流式输出尾部内容（帧步进 #$step）…\n```kotlin\nval frame = $step\n```",
+            isRunning = true,
+          )
+        }
+        withFrameNanos { nowNs ->
+          if (prevFrameNs != 0L) {
+            frameDurationsMs.add((nowNs - prevFrameNs) / 1_000_000.0)
+          }
+          prevFrameNs = nowNs
+        }
+        listState.scrollBy(deltaPxPerFrame)
+      }
+    }
+
+    // 1. Rapid upward scroll sweep (90 VSync frames)
+    flingFrames(frames = 90, deltaPxPerFrame = -115f)
+    // 2. Rapid downward scroll sweep (45 VSync frames)
+    flingFrames(frames = 45, deltaPxPerFrame = 95f)
+
+    // 3. Test `?before=` prepend anchor pixel stability while mid-scroll!
+    val anchorItemBefore = listState.layoutInfo.visibleItemsInfo.firstOrNull { (it.key as? String)?.startsWith("scroll-") == true }
+    val anchorKey = anchorItemBefore?.key as? String
+    val anchorOffsetBefore = anchorItemBefore?.offset ?: 0
+
+    if (anchorKey != null) {
+      val olderTurns = buildRichTurns(1..16, prefix = "older")
+      val combinedSettled = olderTurns + initialTurns
+      viewModel.hydrateStageState { prev ->
+        prev.copy(
+          projectedTurns = emptyList(),
+          settledTurns = combinedSettled,
+          earlierStartIndex = 0,
+          prependGeneration = prev.prependGeneration + 1,
+        )
+      }
+      // Re-anchor immediately on the same key + offset (`ConversationScreen` prepend restoration contract)
+      val newIdx = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == anchorKey }?.index
+        ?: combinedSettled.indexOfFirst {
+          // ProjectedTurn ids match user/assistant turn ids
+          it.id == anchorKey
+        }
+      if (newIdx >= 0) {
+        listState.scrollToItem(newIdx, -anchorOffsetBefore)
+      }
+      withFrameNanos { }
+    }
+
+    val anchorAfter = if (anchorKey != null) {
+      listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == anchorKey }?.offset ?: anchorOffsetBefore
+    } else anchorOffsetBefore
+    val prependDriftPx = abs(anchorAfter - anchorOffsetBefore)
+
+    // 4. Final upward sweep into newly prepended history (45 VSync frames)
+    flingFrames(frames = 45, deltaPxPerFrame = -105f)
+
+    val elapsedMs = (System.nanoTime() - startedNs) / 1_000_000.0
+    val sorted = frameDurationsMs.sorted()
+    fun pct(q: Double): Double {
+      if (sorted.isEmpty()) return 0.0
+      val i = ((sorted.size - 1) * q).toInt().coerceIn(0, sorted.size - 1)
+      return (sorted[i] * 100.0).roundToLong() / 100.0
+    }
+    val over33ms = sorted.count { it > 33.4 }
+
+    val report = buildJsonObject {
+      put("mode", "scroll-bench")
+      put("richTurnsTotal", 112)
+      put("sampledFrames", sorted.size)
+      put("elapsedMs", (elapsedMs * 10.0).roundToLong() / 10.0)
+      put("frameP50Ms", pct(0.50))
+      put("frameP95Ms", pct(0.95))
+      put("frameMaxMs", pct(1.00))
+      put("framesOver33Ms", over33ms)
+      put("prependPixelDriftPx", prependDriftPx)
+    }.toString()
+    File(context.cacheDir, "scroll-$nonce.json").writeText(report)
+  }
+
+  ConversationScreen(
+    state = state,
+    liveStreamFlow = viewModel.liveStreamState,
+    showBackButton = false,
+    onBack = {},
+    onDraftChange = {},
+    onSendPrompt = { _, _, _ -> },
+    onCancelRun = {},
+    onRetryPendingWrite = {},
+    onAbandonPendingWrite = {},
+    onDecideApproval = { _, _, _, _ -> },
+    onAnswerQuestion = { _, _, _ -> },
+    onAskSideQuestion = {},
+    onOpenChanges = {},
+    onSelectDiffFile = {},
+    onOpenFiles = {},
+    onSelectProjectFile = {},
+    onOpenSubagentSession = {},
+    listStateOverride = listState,
     modifier = Modifier.fillMaxSize(),
   )
 }

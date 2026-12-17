@@ -4,10 +4,12 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import codes.latch.core.LinkBytes
 import codes.latch.core.NativeDiscoveryWire
+import codes.latch.core.NativeNetworkSignature
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import java.net.Inet4Address
@@ -20,12 +22,59 @@ data class DiscoveredLanEndpoint(
 )
 
 /**
- * Monitors local Wi-Fi/Ethernet subnet gateway hashes (used for same-subnet QR pairing verification and
- * fast LAN direct path selection) and resolves rotating `_latch._tcp` mDNS labels (`l-<12 base32>.local`).
+ * Monitors local Wi-Fi/Ethernet subnet gateway hashes, active interface transitions (`ConnectivityManager.NetworkCallback`),
+ * and resolves rotating `_latch._tcp` mDNS labels (`l-<12 base32>.local`).
  */
 class AndroidNetworkDiscovery(context: Context) {
   private val connectivity = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
   private val nsdManager = context.getSystemService(Context.NSD_SERVICE) as? NsdManager
+  private var registeredCallback: ConnectivityManager.NetworkCallback? = null
+
+  fun currentNetworkSignature(): NativeNetworkSignature {
+    val active: Network = connectivity.activeNetwork
+      ?: return NativeNetworkSignature(usable = false, onLocalNetwork = false, interfaces = emptyList(), gatewayHashHex = null)
+    val caps = connectivity.getNetworkCapabilities(active)
+    val props = connectivity.getLinkProperties(active)
+    val usable = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+    val onLan = caps != null && (
+      caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+        caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+      )
+    val iface = listOfNotNull(props?.interfaceName)
+    return NativeNetworkSignature.normalized(
+      usable = usable,
+      onLocalNetwork = onLan,
+      interfaces = iface,
+      gatewayHashHex = computeActiveGatewayHashHex(),
+    )
+  }
+
+  fun startObservingNetwork(onChanged: (NativeNetworkSignature) -> Unit) {
+    stopObservingNetwork()
+    val cb = object : ConnectivityManager.NetworkCallback() {
+      override fun onAvailable(network: Network) {
+        onChanged(currentNetworkSignature())
+      }
+      override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+        onChanged(currentNetworkSignature())
+      }
+      override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+        onChanged(currentNetworkSignature())
+      }
+      override fun onLost(network: Network) {
+        onChanged(currentNetworkSignature())
+      }
+    }
+    registeredCallback = cb
+    runCatching { connectivity.registerDefaultNetworkCallback(cb) }
+  }
+
+  fun stopObservingNetwork() {
+    registeredCallback?.let { cb ->
+      runCatching { connectivity.unregisterNetworkCallback(cb) }
+    }
+    registeredCallback = null
+  }
 
   fun computeActiveGatewayHashHex(): String? {
     val active: Network = connectivity.activeNetwork ?: return null
@@ -61,7 +110,7 @@ class AndroidNetworkDiscovery(context: Context) {
    */
   suspend fun discoverMdnsEndpoint(
     discoveryKey32: ByteArray,
-    timeoutMs: Long = 1200L,
+    timeoutMs: Long = 500L,
   ): DiscoveredLanEndpoint? {
     val nsd = nsdManager ?: return null
     val (day1, day2) = NativeDiscoveryWire.discoveryDays(System.currentTimeMillis())

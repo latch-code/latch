@@ -8,9 +8,15 @@ import codes.latch.android.theme.LanguageChoice
 import codes.latch.android.theme.MotionChoice
 import codes.latch.android.theme.SurfacePaletteChoice
 import codes.latch.android.theme.ThemeModeChoice
+import codes.latch.core.AppliedSseCursor
 import codes.latch.core.EncryptedVault
+import codes.latch.core.EventCursorCodec
 import codes.latch.core.LinkBytes
+import codes.latch.core.NativeConnectionMode
 import codes.latch.core.NativeJson
+import codes.latch.core.OutboxCodec
+import codes.latch.core.PendingControlRecord
+import codes.latch.core.PendingWriteRecord
 import codes.latch.core.PreparedNativeDevice
 import codes.latch.core.VerificationLease
 import kotlinx.serialization.Serializable
@@ -18,10 +24,8 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import java.io.File
 import java.security.KeyStore
-import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
-import javax.crypto.spec.GCMParameterSpec
 
 @Serializable
 data class AppPreferencesRecord(
@@ -32,6 +36,13 @@ data class AppPreferencesRecord(
   val accentChoice: String = AccentChoice.BLUE.name,
   val motionChoice: String = MotionChoice.SYSTEM.name,
   val languageChoice: String = LanguageChoice.ZH_CN.name,
+  val connectionModes: Map<String, String> = emptyMap(), // hostId -> NativeConnectionMode.wireValue
+)
+
+@Serializable
+data class SeenSessionsRecord(
+  val baselineIso: String,
+  val seen: Map<String, String> = emptyMap(),
 )
 
 @Serializable
@@ -41,7 +52,8 @@ private data class DevicesEnvelope(
 
 /**
  * Protects `:core`'s `EncryptedVault` master key using an `AndroidKeyStore` non-exportable AES-256-GCM wrapping key.
- * All paired computer profiles, preferences, and lease-gated session body caches stay AES-256-GCM authenticated on disk.
+ * All paired computer profiles, preferences, SSE cursors, pending-write outbox, seen markers, and lease-gated session
+ * body caches stay AES-256-GCM authenticated on disk.
  */
 class AndroidVaultStore(context: Context) {
   private val rootDir = File(context.noBackupFilesDir, "latch_vault").apply { mkdirs() }
@@ -103,6 +115,11 @@ class AndroidVaultStore(context: Context) {
     globalVault.write("preferences", encoded.encodeToByteArray())
   }
 
+  fun connectionModeForHost(hostId: String?): NativeConnectionMode {
+    if (hostId == null) return NativeConnectionMode.AUTO
+    return NativeConnectionMode.fromWire(loadPreferences().connectionModes[hostId])
+  }
+
   fun cacheSnapshotMetadata(hostId: String, snapshot: JsonObject) {
     try {
       vaultForHost(hostId).write("snapshot", NativeJson.encode(snapshot))
@@ -142,6 +159,84 @@ class AndroidVaultStore(context: Context) {
       NativeJson.decode(bytes) as? JsonObject
     } catch (_: Exception) {
       null
+    }
+  }
+
+  // --- SSE Event Replay Cursors ---
+
+  @Synchronized
+  fun loadEventCursors(hostId: String): Map<String, AppliedSseCursor> =
+    runCatching { EventCursorCodec.decode(vaultForHost(hostId).read("event-cursors")) }.getOrDefault(emptyMap())
+
+  @Synchronized
+  fun saveEventCursors(hostId: String, cursors: Collection<AppliedSseCursor>) {
+    runCatching { vaultForHost(hostId).write("event-cursors", EventCursorCodec.encode(cursors)) }
+  }
+
+  // --- Encrypted Pending-Write Outbox (`pending-index` + lease-gated `body-pending-*`) ---
+
+  @Synchronized
+  fun savePendingWrite(hostId: String, record: PendingWriteRecord, lease: VerificationLease?) {
+    runCatching {
+      val vault = vaultForHost(hostId)
+      val current = OutboxCodec.decodePendingIndex(vault.read("pending-index")).filterNot { it.requestId == record.requestId }
+      vault.write("pending-index", OutboxCodec.encodePendingIndex(current + record.metadataIndexCopy()))
+      if (lease != null && lease.isActive()) {
+        val bodyName = "body-pending_" + LinkBytes.sha256Hex(record.requestId.encodeToByteArray()).take(24)
+        vault.write(bodyName, OutboxCodec.encodePendingBody(record), lease)
+      }
+    }
+  }
+
+  @Synchronized
+  fun loadPendingWrites(hostId: String, lease: VerificationLease?): List<PendingWriteRecord> = runCatching {
+    val vault = vaultForHost(hostId)
+    val index = OutboxCodec.decodePendingIndex(vault.read("pending-index"))
+    index.map { meta ->
+      if (lease != null && lease.isActive()) {
+        val bodyName = "body-pending_" + LinkBytes.sha256Hex(meta.requestId.encodeToByteArray()).take(24)
+        runCatching { OutboxCodec.decodePendingBody(vault.read(bodyName, lease)) }.getOrNull() ?: meta
+      } else meta
+    }
+  }.getOrDefault(emptyList())
+
+  @Synchronized
+  fun removePendingWrite(hostId: String, requestId: String) {
+    runCatching {
+      val vault = vaultForHost(hostId)
+      val remaining = OutboxCodec.decodePendingIndex(vault.read("pending-index")).filterNot { it.requestId == requestId }
+      vault.write("pending-index", OutboxCodec.encodePendingIndex(remaining))
+      val bodyName = "body-pending_" + LinkBytes.sha256Hex(requestId.encodeToByteArray()).take(24)
+      vault.delete(bodyName)
+    }
+  }
+
+  // --- Window-Free Control Actions (`cancel` & `reject`) ---
+
+  @Synchronized
+  fun savePendingControls(hostId: String, items: List<PendingControlRecord>) {
+    runCatching { vaultForHost(hostId).write("control-pending", OutboxCodec.encodeControls(items)) }
+  }
+
+  @Synchronized
+  fun loadPendingControls(hostId: String): List<PendingControlRecord> =
+    runCatching { OutboxCodec.decodeControls(vaultForHost(hostId).read("control-pending")) }.getOrDefault(emptyList())
+
+  // --- Local Per-Device Read/Unread Tracking (`seen`) ---
+
+  @Synchronized
+  fun loadSeenSessions(hostId: String): SeenSessionsRecord? {
+    val bytes = runCatching { vaultForHost(hostId).read("seen") }.getOrNull() ?: return null
+    return runCatching { json.decodeFromString(SeenSessionsRecord.serializer(), bytes.decodeToString()) }.getOrNull()
+  }
+
+  @Synchronized
+  fun saveSeenSessions(hostId: String, record: SeenSessionsRecord) {
+    runCatching {
+      val trimmed = if (record.seen.size > 400) {
+        record.copy(seen = record.seen.entries.toList().takeLast(400).associate { it.toPair() })
+      } else record
+      vaultForHost(hostId).write("seen", json.encodeToString(SeenSessionsRecord.serializer(), trimmed).encodeToByteArray())
     }
   }
 
