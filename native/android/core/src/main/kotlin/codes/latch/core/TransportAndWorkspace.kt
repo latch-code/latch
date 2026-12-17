@@ -1004,6 +1004,45 @@ class LatchWorkspaceClient(
     return updated
   }
 
+  /**
+   * Extends the held content window in place near its end (`renew/challenge` -> `signVerification` -> `renew`).
+   * The Host keeps the window token, so this connection, its streams and every companion that resumed it stay up.
+   * Returns `null` when the Host says the window is not yet within five minutes of its end.
+   */
+  suspend fun renewVerificationWindow(lease: VerificationLease): VerificationLease? {
+    val chRes = transport.requestJson(
+      "POST",
+      "/link/api/native/verification/renew/challenge",
+      buildJsonObject { put("appOpenId", lease.appOpenId) },
+    )
+    if (chRes.status == 409 && NativeEnrollmentClient.extractErrorCode(chRes.json) == "native-renewal-early") return null
+    requireOk(chRes)
+    val chObj = chRes.json!!.jsonObject
+    val nonce = chObj["nonce"]?.strOrNull() ?: throw NativeException(NativeFailureCode.INVALID_RECORD)
+    val expiresAt = chObj["expiresAt"]?.safeNonNegLong() ?: throw NativeException(NativeFailureCode.INVALID_RECORD)
+    val statement = NativeWireCrypto.nativeVerificationText(
+      hostId = profile.hostId,
+      deviceId = profile.deviceId,
+      nonce = nonce,
+      expiresAt = expiresAt,
+      appOpenId = lease.appOpenId,
+    )
+    val sig64 = identity.signVerification(statement.encodeToByteArray())
+    val res = transport.requestJson(
+      "POST",
+      "/link/api/native/verification/renew",
+      buildJsonObject { put("signature", LinkBytes.base64url(sig64)) },
+    )
+    requireOk(res)
+    val untilIso = res.json!!.jsonObject["verifiedUntil"]?.strOrNull() ?: throw NativeException(NativeFailureCode.INVALID_RECORD)
+    val until = parseIsoToMs(untilIso)
+    if (until < lease.expiresAtMs) throw NativeException(NativeFailureCode.INVALID_RECORD)
+    val updated = lease.copy(expiresAtMs = until)
+    // A newer verification or a closed window owns the lease now; the Host's deadline for this token is still reported.
+    if (currentLease?.windowToken == lease.windowToken) currentLease = updated
+    return updated
+  }
+
   /** Recovers a content window if `/verification` timed out after signing. */
   suspend fun recoverVerificationWindow(): VerificationLease {
     val (appOpenId, receipt) = recoveryReceipt
