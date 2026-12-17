@@ -1,8 +1,10 @@
-import { useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react'
 import { MoveHorizontal } from 'lucide-react'
 import type { ChangedImageSide } from '@latch-code/protocol'
 import { Icon, SegmentedControl } from '@latch-code/ui'
+import { PictureGroup, usePictureViewer } from '../../components/PictureViewer.tsx'
 import { isSafeDrawingSvg, validDrawingSource, viewBoxOf } from '../../preview/diagram-svg.ts'
+import { unmarkImageLoaded } from '../../preview/mediaCache.ts'
 import { formatSize } from '../../format.ts'
 import { defineCopy } from '../../core/i18n.ts'
 
@@ -14,6 +16,8 @@ const COPY = defineCopy(
     before: '修改前',
     after: '修改后',
     slider: '滑动调整修改前后显示比例',
+    sliderValue: (before: number) => `修改前 ${before}%，修改后 ${100 - before}%`,
+    enlarge: (side: string) => `放大查看${side}`,
     viewMode: 'SVG 查看方式',
     visual: '视觉对比',
     code: '代码差异',
@@ -25,6 +29,8 @@ const COPY = defineCopy(
     before: 'Before',
     after: 'After',
     slider: 'Drag to compare before and after',
+    sliderValue: (before: number) => `Before ${before}%, after ${100 - before}%`,
+    enlarge: (side: string) => `View ${side.toLowerCase()} larger`,
     viewMode: 'SVG review mode',
     visual: 'Visual',
     code: 'Code diff',
@@ -148,6 +154,48 @@ function sideFacts(bytes: number, dims: { w: number; h: number } | undefined): s
   return dims && dims.w > 0 && dims.h > 0 ? `${dims.w} × ${dims.h} · ${size}` : size
 }
 
+type CompareMode = 'side' | 'swipe'
+type Dims = { w: number; h: number }
+
+/** The comparison a person last chose on this page: the next image opens the same way. */
+let lastCompareMode: CompareMode = 'side'
+
+/**
+ * One side of the comparison, inside the pair's `PictureGroup`. A press shows it large in the group's viewer, where
+ * ← → flip between the two sides at the same fit: the panel's own frame is too small to read a screenshot in.
+ */
+function DiffSide({
+  side,
+  label,
+  dims,
+  onDims,
+}: {
+  side: VisualSide
+  label: string
+  dims: Dims | undefined
+  onDims: (dims: Dims) => void
+}) {
+  const frame = useRef<HTMLButtonElement>(null)
+  const picture = usePictureViewer({ url: side.url, name: label, download: false, element: () => frame.current })
+  // The viewer remembers which pictures it has drawn by their address, and these addresses are the images themselves.
+  useEffect(() => () => unmarkImageLoaded(side.url), [side.url])
+  return (
+    <figure className="visual-diff-card">
+      <button ref={frame} type="button" className="visual-diff-frame" aria-label={COPY.enlarge(label)} onClick={picture.open}>
+        <img
+          src={side.url}
+          alt=""
+          onLoad={event => onDims({ w: event.currentTarget.naturalWidth, h: event.currentTarget.naturalHeight })}
+        />
+      </button>
+      <figcaption className="visual-diff-caption">
+        <span>{label}</span>
+        <span className="visual-diff-meta">{sideFacts(side.bytes, dims)}</span>
+      </figcaption>
+    </figure>
+  )
+}
+
 export function VisualImageDiff({
   before,
   after,
@@ -158,11 +206,16 @@ export function VisualImageDiff({
   extraControls?: ReactNode
 }) {
   const both = Boolean(before && after)
-  const [mode, setMode] = useState<'side' | 'swipe'>('side')
+  const [mode, showMode] = useState<CompareMode>(() => lastCompareMode)
+  const setMode = (next: CompareMode) => {
+    lastCompareMode = next
+    showMode(next)
+  }
   const [split, setSplit] = useState(50)
-  const [beforeDims, setBeforeDims] = useState<{ w: number; h: number }>()
-  const [afterDims, setAfterDims] = useState<{ w: number; h: number }>()
+  const [beforeDims, setBeforeDims] = useState<Dims>()
+  const [afterDims, setAfterDims] = useState<Dims>()
   const stageRef = useRef<HTMLDivElement>(null)
+  const sliderRef = useRef<HTMLDivElement>(null)
   const activeMode = both ? mode : 'side'
 
   const updateFromClientX = (clientX: number) => {
@@ -174,19 +227,20 @@ export function VisualImageDiff({
 
   const onSliderKey = (event: KeyboardEvent<HTMLDivElement>) => {
     const step = event.shiftKey ? 15 : 5
-    if (event.key === 'ArrowLeft') {
-      event.preventDefault()
-      setSplit(current => Math.max(0, current - step))
-    } else if (event.key === 'ArrowRight') {
-      event.preventDefault()
-      setSplit(current => Math.min(100, current + step))
-    } else if (event.key === 'Home') {
-      event.preventDefault()
-      setSplit(0)
-    } else if (event.key === 'End') {
-      event.preventDefault()
-      setSplit(100)
+    const moves: Record<string, (current: number) => number> = {
+      ArrowLeft: current => current - step,
+      ArrowDown: current => current - step,
+      ArrowRight: current => current + step,
+      ArrowUp: current => current + step,
+      PageDown: current => current - 25,
+      PageUp: current => current + 25,
+      Home: () => 0,
+      End: () => 100,
     }
+    const move = moves[event.key]
+    if (!move) return
+    event.preventDefault()
+    setSplit(current => Math.min(100, Math.max(0, move(current))))
   }
 
   return (
@@ -195,7 +249,7 @@ export function VisualImageDiff({
         <div className="visual-diff-bar">
           {extraControls}
           {both && (
-            <SegmentedControl<'side' | 'swipe'>
+            <SegmentedControl<CompareMode>
               label={COPY.compareMode}
               size="xs"
               value={activeMode}
@@ -218,14 +272,20 @@ export function VisualImageDiff({
         <div
           ref={stageRef}
           className="visual-diff-swipe"
+          // A press anywhere on the stage leaves focus on the line, so the keys carry on from where the pointer left it.
+          onMouseDown={event => {
+            if (event.button === 0) event.preventDefault()
+          }}
           onPointerDown={(event: PointerEvent<HTMLDivElement>) => {
             if (event.button !== 0) return
             event.currentTarget.setPointerCapture(event.pointerId)
             updateFromClientX(event.clientX)
+            sliderRef.current?.focus({ preventScroll: true })
           }}
           onPointerMove={event => {
             if (event.currentTarget.hasPointerCapture(event.pointerId)) updateFromClientX(event.clientX)
-          }}>
+          }}
+          onDoubleClick={() => setSplit(50)}>
           <div className="visual-diff-swipe-layer">
             <img
               src={after.url}
@@ -247,6 +307,7 @@ export function VisualImageDiff({
             {COPY.after}
           </span>
           <div
+            ref={sliderRef}
             className="visual-diff-divider"
             style={{ insetInlineStart: `${split}%` }}
             role="slider"
@@ -255,6 +316,7 @@ export function VisualImageDiff({
             aria-valuemin={0}
             aria-valuemax={100}
             aria-valuenow={split}
+            aria-valuetext={COPY.sliderValue(split)}
             onKeyDown={onSliderKey}>
             <span className="visual-diff-handle" aria-hidden="true">
               <Icon icon={MoveHorizontal} size={12} />
@@ -262,38 +324,12 @@ export function VisualImageDiff({
           </div>
         </div>
       ) : (
-        <div className="visual-diff-grid" data-single={!both ? '' : undefined}>
-          {before && (
-            <figure className="visual-diff-card">
-              <div className="visual-diff-frame">
-                <img
-                  src={before.url}
-                  alt={COPY.before}
-                  onLoad={event => setBeforeDims({ w: event.currentTarget.naturalWidth, h: event.currentTarget.naturalHeight })}
-                />
-              </div>
-              <figcaption className="visual-diff-caption">
-                <span>{COPY.before}</span>
-                <span className="visual-diff-meta">{sideFacts(before.bytes, beforeDims)}</span>
-              </figcaption>
-            </figure>
-          )}
-          {after && (
-            <figure className="visual-diff-card">
-              <div className="visual-diff-frame">
-                <img
-                  src={after.url}
-                  alt={COPY.after}
-                  onLoad={event => setAfterDims({ w: event.currentTarget.naturalWidth, h: event.currentTarget.naturalHeight })}
-                />
-              </div>
-              <figcaption className="visual-diff-caption">
-                <span>{COPY.after}</span>
-                <span className="visual-diff-meta">{sideFacts(after.bytes, afterDims)}</span>
-              </figcaption>
-            </figure>
-          )}
-        </div>
+        <PictureGroup>
+          <div className="visual-diff-grid" data-single={!both ? '' : undefined}>
+            {before && <DiffSide side={before} label={COPY.before} dims={beforeDims} onDims={setBeforeDims} />}
+            {after && <DiffSide side={after} label={COPY.after} dims={afterDims} onDims={setAfterDims} />}
+          </div>
+        </PictureGroup>
       )}
     </div>
   )
