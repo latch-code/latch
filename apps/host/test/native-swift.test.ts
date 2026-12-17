@@ -2257,12 +2257,15 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
     expect(shaped.overflowAtMs).toBeNull()
     expect(shaped.maxBufferedBytes).toBeLessThanOrEqual(65_536)
     const early = shaped.cells.filter(([at]) => at < PADDING.bulkDelayMs),
-      late = shaped.cells.filter(([at]) => at >= PADDING.bulkDelayMs)
-    // Clocked first, never a burst: one cell per slot, small ones on the active 40 ms grid; large mode, from the 5 s boundary
-    // 1.5 s in, keeps the 250 ms grid until 3.5 s, so the outer cover drains it.
+      late = shaped.cells.filter(([at]) => at >= PADDING.bulkDelayMs),
+      // The pacer opened at 3500 ms: its first mode boundary is this far in.
+      boundary = PADDING.modeMs - (3500 % PADDING.modeMs)
+    // Clocked first, never a burst: one cell per slot, small ones on the active 40 ms grid; large mode, from the first mode
+    // boundary on, keeps the 250 ms grid until 3.5 s, so the outer cover drains it.
     expect(early.every(([at, size]) => (at + 3500) % (size === PADDING.large ? 250 : PADDING.activeMs) === 0)).toBe(true)
-    expect(early.filter(([at]) => at < 1500).every(([, size]) => size === PADDING.small)).toBe(true)
-    expect(early.filter(([at]) => at >= 1500).every(([, size]) => size === PADDING.large)).toBe(true)
+    expect(early.filter(([at]) => at < boundary).every(([, size]) => size === PADDING.small)).toBe(true)
+    expect(early.filter(([at]) => at >= boundary).every(([, size]) => size === PADDING.large)).toBe(true)
+    expect(early.some(([at]) => at < boundary)).toBe(true)
     expect(new Set(early.map(([at]) => at)).size).toBe(early.length)
     // Then the queue goes as fast as the token bucket allows: its 4 MiB burst at once, whole large cells only.
     expect(late[0]![0]).toBe(PADDING.bulkDelayMs)
@@ -2279,7 +2282,7 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
   })
   it('keeps a control connection on its active beat inside the outer cover, with the framer stalled, and its queue bound', async () => {
     type Pacing = { overflowAtMs: number | null; maxBufferedBytes: number; cells: Array<[number, number, number]> }
-    // A queue that never drains (the worst case) and a 5 s boundary 1.5 s in: large mode begins inside the cover.
+    // A queue that never drains (the worst case) and a mode boundary 0.5 s in: large mode begins inside the cover.
     for (const stalls of [
       [],
       [[400, 560]],
@@ -2305,17 +2308,21 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
       expect(after.every(([at, size]) => size === PADDING.large && (at + 3500) % PADDING.activeMs === 0)).toBe(true)
       expect(after.length).toBeGreaterThan(2500 / PADDING.activeMs - 2)
     }
-    // A full 64 KiB queue, as the Host's windows let NIO write it, drains on the active grid without a burst.
+    // A full 64 KiB queue, as the Host's windows let NIO write it, drains on the grid without a burst: small cells every 40 ms
+    // up to the mode boundary 1 s in, then large ones, which keep the 250 ms grid for a connection's first 3.5 s.
     const queue = (await invoke({ operation: 'paddingBeat', openedMs: 100_000, durationMs: 4000, writes: [[100_010, 65_536]] })) as {
       cells: Array<[number, number]>
       maxQueued: number
     }
     expect(queue.maxQueued).toBe(65_536)
-    const carrying = queue.cells.filter(
-      ([at]) => at < 100_010 + Math.ceil(65_536 / (PADDING.small - 3)) * PADDING.activeMs + PADDING.activeMs,
-    )
-    expect(carrying.every(([at], index) => index === 0 || at - carrying[index - 1]![0] === PADDING.activeMs)).toBe(true)
-    expect(carrying.length).toBeGreaterThanOrEqual(Math.ceil(65_536 / (PADDING.small - 3)))
+    const boundary = 100_000 + PADDING.modeMs,
+      small = queue.cells.filter(([at]) => at < boundary),
+      large = queue.cells.filter(([at]) => at >= boundary && at < boundary + PADDING.modeMs)
+    expect(small).toHaveLength(PADDING.modeMs / PADDING.activeMs - 1)
+    expect(small.every(([at, size], index) => size === PADDING.small && at === 100_000 + (index + 1) * PADDING.activeMs)).toBe(true)
+    expect(large).toEqual([0, 250, 500, 750].map(offset => [boundary + offset, PADDING.large]))
+    // Three large cells carried the rest: the next boundary finds nothing queued and goes back to small cells.
+    expect(queue.cells.filter(([at]) => at >= boundary + PADDING.modeMs).every(([, size]) => size === PADDING.small)).toBe(true)
   })
   it('beats every 40 ms while the phone is in use and every 250 ms otherwise, as the Host clock does', async () => {
     type Script = {
@@ -2362,7 +2369,7 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
     // Then idle again.
     expect(cells.filter(([at]) => at > 102_560).every(([at]) => at % PADDING.idleMs === 0)).toBe(true)
     expect(cells.every(([, size]) => size === PADDING.small)).toBe(true)
-    // A protect hold keeps the 40 ms grid with small cells for 15 s; large mode waits for a 5 s boundary outside it.
+    // A protect hold keeps the 40 ms grid with small cells for 15 s; large mode waits for a mode boundary outside it.
     const held: Script = {
       openedMs: 200_000,
       durationMs: 22_000,

@@ -53,7 +53,7 @@ public enum NativePaddingWire {
 /**
  * The phone's cell schedule, with time passed in. Clocked, it follows the Host's rule in `PaddingClock` (link-wire): a
  * 40 ms grid while data is queued, was queued in the last 2 s, a protect hold is in force or large mode is on, otherwise
- * 250 ms; small cells, large ones only from a 5 s boundary that found more than 4 KiB queued outside a hold. Missed slots
+ * 250 ms; small cells, large ones only from a 1 s boundary that found more than 4 KiB queued outside a hold. Missed slots
  * are skipped. One difference: in the first 3.5 s large cells keep the 250 ms grid, because the phone's outer cover has no
  * flush receipt and drains one large cell per 40 ms. (link-wire's `client` role, used by Node clients, stays on 250 ms.)
  * On a bulk connection, 3.5 s after the padding layer started (past both outer legs' cover), whole large cells as soon as
@@ -61,6 +61,8 @@ public enum NativePaddingWire {
  */
 public struct NativePaddingPacer: Sendable {
     public static let large = 16_384, small = 1024, gridMs: UInt64 = 250, activeGridMs: UInt64 = 40, activeHoldMs: UInt64 = 2000
+    /** Cell size is decided only at multiples of this, as `PADDING.modeMs` (link-wire). */
+    public static let modeMs: UInt64 = 1000
     public static let bulkDelayMs: UInt64 = 3500, bulkRate = 12 * 1024 * 1024, bulkBurst = 4 * 1024 * 1024
     public static let bulkQuietMs: UInt64 = 1000, bucketBase = 262_144
     /** The smallest size bucket at or above `bytes`: 256 KiB, then each ×1.25 rounded up to whole large cells. */
@@ -74,7 +76,7 @@ public struct NativePaddingPacer: Sendable {
     public private(set) var bulk = false
     private var tokens = 0.0, refilled: UInt64 = 0, busyAt: UInt64 = 0
     public private(set) var bulkBytes = 0
-    public init(openedMs: UInt64) { opened = openedMs; modeBucket = openedMs / 5000; lastSlot = openedMs / Self.activeGridMs * Self.activeGridMs }
+    public init(openedMs: UInt64) { opened = openedMs; modeBucket = openedMs / Self.modeMs; lastSlot = openedMs / Self.activeGridMs * Self.activeGridMs }
     public mutating func protect(nowMs: UInt64) { holdUntil = max(holdUntil, nowMs + 15_000) }
     public mutating func enableBulk(nowMs: UInt64) {
         guard !bulk else { return }
@@ -93,8 +95,8 @@ public struct NativePaddingPacer: Sendable {
     public mutating func clocked(nowMs: UInt64, queued: Int) -> (size: Int, waitMs: UInt64) {
         if queued > 0 { activeUntil = max(activeUntil, nowMs + Self.activeHoldMs) }
         if bulk, queued > 0 { busyAt = nowMs }
-        let current = nowMs / 5000
-        if current > modeBucket { modeBucket = current; if nowMs >= holdUntil && queued > 4096 { largeUntil = (current + 1) * 5000 } }
+        let current = nowMs / Self.modeMs
+        if current > modeBucket { modeBucket = current; if nowMs >= holdUntil && queued > 4096 { largeUntil = (current + 1) * Self.modeMs } }
         let interval = active(nowMs: nowMs) ? Self.activeGridMs : Self.gridMs, slot = nowMs / interval * interval
         let size = slot > lastSlot ? (nowMs < largeUntil ? Self.large : Self.small) : 0
         if size > 0 { lastSlot = slot }
