@@ -124,7 +124,11 @@ export class PaddingClock {
       bucket = Math.floor(now / PADDING.modeMs)
     if (bucket > this.bucket) {
       this.bucket = bucket
-      if (now >= this.holdUntil && queued > 4096) this.largeUntil = (bucket + 1) * PADDING.modeMs
+      if (now >= this.holdUntil && queued > 4096) {
+        this.largeUntil = (bucket + 1) * PADDING.modeMs
+        // The active beat ends 2 s after large mode, not 2 s after the queue emptied inside it: its end must not tell when.
+        this.activeUntil = Math.max(this.activeUntil, this.largeUntil + 2000)
+      }
     }
     const size = slot > this.lastSlot ? (this.bulk || now < this.largeUntil ? PADDING.large : PADDING.small) : 0
     if (size) this.lastSlot = slot

@@ -2257,15 +2257,11 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
     expect(shaped.overflowAtMs).toBeNull()
     expect(shaped.maxBufferedBytes).toBeLessThanOrEqual(65_536)
     const early = shaped.cells.filter(([at]) => at < PADDING.bulkDelayMs),
-      late = shaped.cells.filter(([at]) => at >= PADDING.bulkDelayMs),
-      // The pacer opened at 3500 ms: its first mode boundary is this far in.
-      boundary = PADDING.modeMs - (3500 % PADDING.modeMs)
-    // Clocked first, never a burst: one cell per slot, small ones on the active 40 ms grid; large mode, from the first mode
-    // boundary on, keeps the 250 ms grid until 3.5 s, so the outer cover drains it.
-    expect(early.every(([at, size]) => (at + 3500) % (size === PADDING.large ? 250 : PADDING.activeMs) === 0)).toBe(true)
-    expect(early.filter(([at]) => at < boundary).every(([, size]) => size === PADDING.small)).toBe(true)
-    expect(early.filter(([at]) => at >= boundary).every(([, size]) => size === PADDING.large)).toBe(true)
-    expect(early.some(([at]) => at < boundary)).toBe(true)
+      late = shaped.cells.filter(([at]) => at >= PADDING.bulkDelayMs)
+    // Clocked first, never a burst: one small cell per slot of the active 40 ms grid. No large mode before 3.5 s, whatever
+    // is queued at the mode boundaries inside it, so the outer cover drains every cell.
+    expect(early.every(([at, size]) => size === PADDING.small && (at + 3500) % PADDING.activeMs === 0)).toBe(true)
+    expect(early.length).toBeGreaterThan(PADDING.bulkDelayMs / PADDING.activeMs - 2)
     expect(new Set(early.map(([at]) => at)).size).toBe(early.length)
     // Then the queue goes as fast as the token bucket allows: its 4 MiB burst at once, whole large cells only.
     expect(late[0]![0]).toBe(PADDING.bulkDelayMs)
@@ -2282,7 +2278,8 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
   })
   it('keeps a control connection on its active beat inside the outer cover, with the framer stalled, and its queue bound', async () => {
     type Pacing = { overflowAtMs: number | null; maxBufferedBytes: number; cells: Array<[number, number, number]> }
-    // A queue that never drains (the worst case) and a mode boundary 0.5 s in: large mode begins inside the cover.
+    // A queue that never drains (the worst case), with mode boundaries 0.5, 1.5 and 2.5 s in: none starts large mode inside
+    // the cover, so even a framer stalled for 0.8 s leaves the outer queue room.
     for (const stalls of [
       [],
       [[400, 560]],
@@ -2290,6 +2287,7 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
         [1500, 1580],
         [2000, 2080],
       ],
+      [[480, 1280]],
     ]) {
       const shaped = (await invoke({
         operation: 'paddingPacer',
@@ -2303,26 +2301,23 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
       expect(shaped.maxBufferedBytes).toBeLessThanOrEqual(65_536)
       const covered = shaped.cells.filter(([at]) => at < 3500),
         after = shaped.cells.filter(([at]) => at >= 3500)
-      expect(covered.filter(([, size]) => size === PADDING.large).every(([at]) => (at + 3500) % 250 === 0)).toBe(true)
+      expect(covered.every(([at, size]) => size === PADDING.small && (at + 3500) % PADDING.activeMs === 0)).toBe(true)
       // Past 3.5 s large cells take the 40 ms grid: about 400 KiB/s, one per slot.
       expect(after.every(([at, size]) => size === PADDING.large && (at + 3500) % PADDING.activeMs === 0)).toBe(true)
       expect(after.length).toBeGreaterThan(2500 / PADDING.activeMs - 2)
     }
-    // A full 64 KiB queue, as the Host's windows let NIO write it, drains on the grid without a burst: small cells every 40 ms
-    // up to the mode boundary 1 s in, then large ones, which keep the 250 ms grid for a connection's first 3.5 s.
+    // A full 64 KiB queue, as the Host's windows let NIO write it, drains on the active grid without a burst: the mode
+    // boundaries it crosses are inside the connection's first 3.5 s.
     const queue = (await invoke({ operation: 'paddingBeat', openedMs: 100_000, durationMs: 4000, writes: [[100_010, 65_536]] })) as {
       cells: Array<[number, number]>
       maxQueued: number
     }
     expect(queue.maxQueued).toBe(65_536)
-    const boundary = 100_000 + PADDING.modeMs,
-      small = queue.cells.filter(([at]) => at < boundary),
-      large = queue.cells.filter(([at]) => at >= boundary && at < boundary + PADDING.modeMs)
-    expect(small).toHaveLength(PADDING.modeMs / PADDING.activeMs - 1)
-    expect(small.every(([at, size], index) => size === PADDING.small && at === 100_000 + (index + 1) * PADDING.activeMs)).toBe(true)
-    expect(large).toEqual([0, 250, 500, 750].map(offset => [boundary + offset, PADDING.large]))
-    // Three large cells carried the rest: the next boundary finds nothing queued and goes back to small cells.
-    expect(queue.cells.filter(([at]) => at >= boundary + PADDING.modeMs).every(([, size]) => size === PADDING.small)).toBe(true)
+    const carrying = queue.cells.filter(
+      ([at]) => at < 100_010 + Math.ceil(65_536 / (PADDING.small - 3)) * PADDING.activeMs + PADDING.activeMs,
+    )
+    expect(carrying.every(([at], index) => index === 0 || at - carrying[index - 1]![0] === PADDING.activeMs)).toBe(true)
+    expect(carrying.length).toBeGreaterThanOrEqual(Math.ceil(65_536 / (PADDING.small - 3)))
   })
   it('beats every 40 ms while the phone is in use and every 250 ms otherwise, as the Host clock does', async () => {
     type Script = {
@@ -2390,6 +2385,18 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
     expect(large).toHaveLength(10)
     expect(large.every(([at, size]) => at % PADDING.activeMs === 0 && size === PADDING.large)).toBe(true)
     expect(heldCells.filter(([at]) => at < 220_000).some(([, size]) => size === PADDING.large)).toBe(false)
+    // Whatever a large period carried, the beat is the same: the 40 ms grid ends 2 s after large mode, not 2 s after the
+    // queue emptied inside it, so its end does not tell how much was sent.
+    const carried = (bytes: number): Script => ({ openedMs: 300_000, durationMs: 9000, writes: [[304_990, bytes]] })
+    const short = await swift(carried(20 * 1024))
+    expect(short).toEqual(host(carried(20 * 1024)))
+    expect(await swift(carried(60 * 1024))).toEqual(short)
+    const largeAt = short.filter(([, size]) => size === PADDING.large).map(([at]) => at)
+    expect(largeAt).toEqual(Array.from({ length: PADDING.modeMs / PADDING.activeMs }, (_, index) => 305_000 + index * PADDING.activeMs))
+    const tail = short.filter(([at]) => at >= 306_000 && at < 308_000)
+    expect(tail).toHaveLength(2000 / PADDING.activeMs)
+    expect(tail.every(([at, size]) => at % PADDING.activeMs === 0 && size === PADDING.small)).toBe(true)
+    expect(short.filter(([at]) => at >= 308_000).every(([at]) => at % PADDING.idleMs === 0)).toBe(true)
   })
   it('keeps the explicit v3 relay profile and outer-padding HMAC bound to the shared wire vector', async () => {
     const vectors = JSON.parse(await readFile(join(root, 'packages/testkit/vectors/link-v1.json'), 'utf8')) as {

@@ -100,7 +100,7 @@ data class PaddingStep(val size: Int, val waitMs: Long)
 
 /**
  * Monotonic-clock cell pacer (`packages/link-wire/src/padding.ts` & `NativePaddingPacer`).
- * Phones run with `phonePacer = true` (40 ms active / 250 ms idle grid; large cells during first 3.5 s stay on 250 ms).
+ * Phones run with `phonePacer = true` (40 ms active / 250 ms idle grid; no large mode during the first 3.5 s).
  */
 class PaddingClock(
   private val role: String,
@@ -153,12 +153,17 @@ class PaddingClock(
     val nextBucket = Math.floorDiv(nowMs, Padding.MODE_MS)
     if (nextBucket > bucket) {
       bucket = nextBucket
-      if (nowMs >= holdUntil && queued > 4096) largeUntil = (nextBucket + 1) * Padding.MODE_MS
+      // During the first 3.5s on a phone, outer cover has no write backpressure and its queue holds fewer than four
+      // large cells, so large mode waits.
+      val covered = phonePacer && nowMs < opened + Padding.BULK_DELAY_MS
+      if (nowMs >= holdUntil && queued > 4096 && !covered) {
+        largeUntil = (nextBucket + 1) * Padding.MODE_MS
+        // The active beat ends 2s after large mode, not 2s after the queue emptied inside it.
+        activeUntil = maxOf(activeUntil, largeUntil + 2000L)
+      }
     }
     val useLarge = bulk || nowMs < largeUntil
-    // During the first 3.5s on a phone, outer cover has no write backpressure, so large cells stay on 250ms.
-    val phoneEarlyLarge = phonePacer && useLarge && !bulk && (nowMs < opened + Padding.BULK_DELAY_MS)
-    val interval = if ((role == "host" || phonePacer) && active && !phoneEarlyLarge) Padding.ACTIVE_MS else Padding.IDLE_MS
+    val interval = if ((role == "host" || phonePacer) && active) Padding.ACTIVE_MS else Padding.IDLE_MS
     val slot = Math.floorDiv(nowMs, interval) * interval
     val size = if (slot > lastSlot) (if (useLarge) Padding.LARGE else Padding.SMALL) else 0
     if (size > 0) lastSlot = slot

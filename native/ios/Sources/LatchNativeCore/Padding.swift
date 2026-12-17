@@ -53,9 +53,10 @@ public enum NativePaddingWire {
 /**
  * The phone's cell schedule, with time passed in. Clocked, it follows the Host's rule in `PaddingClock` (link-wire): a
  * 40 ms grid while data is queued, was queued in the last 2 s, a protect hold is in force or large mode is on, otherwise
- * 250 ms; small cells, large ones only from a 1 s boundary that found more than 4 KiB queued outside a hold. Missed slots
- * are skipped. One difference: in the first 3.5 s large cells keep the 250 ms grid, because the phone's outer cover has no
- * flush receipt and drains one large cell per 40 ms. (link-wire's `client` role, used by Node clients, stays on 250 ms.)
+ * 250 ms; small cells, large ones only from a 1 s boundary that found more than 4 KiB queued outside a hold, and the
+ * 40 ms grid for 2 s past large mode, whenever the queue emptied inside it. Missed slots are skipped. One difference: no
+ * large mode in the first 3.5 s, because the phone's outer cover has no flush receipt and its 64 KiB queue holds fewer
+ * than four large cells if the framer stalls. (link-wire's `client` role, used by Node clients, stays on 250 ms.)
  * On a bulk connection, 3.5 s after the padding layer started (past both outer legs' cover), whole large cells as soon as
  * data is queued, capped by a token bucket, and once quiet the bulk total padded to its size bucket.
  */
@@ -84,10 +85,7 @@ public struct NativePaddingPacer: Sendable {
     }
     public func unclocked(nowMs: UInt64) -> Bool { bulk && nowMs >= opened + Self.bulkDelayMs }
     /** On the 40 ms grid now: what decides when a queued write or a hold may go sooner than the 250 ms grid. */
-    public func active(nowMs: UInt64) -> Bool {
-        let large = nowMs < largeUntil
-        return nowMs < max(activeUntil, holdUntil, largeUntil) && !(large && nowMs < opened + Self.bulkDelayMs)
-    }
+    public func active(nowMs: UInt64) -> Bool { nowMs < max(activeUntil, holdUntil, largeUntil) }
     /**
      * Clocked: the cell this slot sends (0 when this slot already sent one) and how long until the next slot. Asked again
      * at any time it answers for the current slot only, so a late timer sends one cell, never the slots it missed.
@@ -96,7 +94,13 @@ public struct NativePaddingPacer: Sendable {
         if queued > 0 { activeUntil = max(activeUntil, nowMs + Self.activeHoldMs) }
         if bulk, queued > 0 { busyAt = nowMs }
         let current = nowMs / Self.modeMs
-        if current > modeBucket { modeBucket = current; if nowMs >= holdUntil && queued > 4096 { largeUntil = (current + 1) * Self.modeMs } }
+        if current > modeBucket {
+            modeBucket = current
+            if nowMs >= holdUntil && nowMs >= opened + Self.bulkDelayMs && queued > 4096 {
+                largeUntil = (current + 1) * Self.modeMs
+                activeUntil = max(activeUntil, largeUntil + Self.activeHoldMs)
+            }
+        }
         let interval = active(nowMs: nowMs) ? Self.activeGridMs : Self.gridMs, slot = nowMs / interval * interval
         let size = slot > lastSlot ? (nowMs < largeUntil ? Self.large : Self.small) : 0
         if size > 0 { lastSlot = slot }
