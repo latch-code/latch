@@ -32,7 +32,7 @@ object Padding {
   const val IDLE_MS = 250L
   const val ACTIVE_MS = 40L
   const val HOLD_MS = 15_000L
-  const val MODE_MS = 5000L
+  const val MODE_MS = 1000L
   const val BULK_DELAY_MS = 3500L
   const val BULK_RATE = 12L * 1024L * 1024L
   const val BULK_BURST = 4L * 1024L * 1024L

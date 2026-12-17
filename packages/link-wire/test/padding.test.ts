@@ -27,31 +27,37 @@ it('absorbs upstream ACKs in a 250ms grid and downstream active bytes in a 40ms 
   expect(down.next(1000, 400).size).toBe(1024)
   expect(down.next(1000, 400).size).toBe(0)
 })
-it('keeps both approval outcomes on small cells for 15 seconds and switches large sizes only on five-second boundaries', () => {
+it('keeps both approval outcomes on small cells for 15 seconds and switches large sizes only on one-second boundaries', () => {
   for (const bytes of [0, 60000]) {
     const clock = new PaddingClock('host', 0)
     clock.protect(0)
     for (let time = 40; time < 15000; time += 40) expect(clock.next(time, bytes, true).size).toBe(1024)
   }
   const clock = new PaddingClock('host', 0)
-  expect(clock.next(4960, 50000).size).toBe(1024)
-  expect(clock.next(5000, 50000).size).toBe(16384)
-  expect(clock.next(5040, 0).size).toBe(16384)
-  expect(clock.next(9960, 0, true).size).toBe(16384)
-  expect(clock.next(10000, 0, true).size).toBe(1024)
+  expect(clock.next(960, 50000).size).toBe(1024)
+  expect(clock.next(1000, 50000).size).toBe(16384)
+  expect(clock.next(1040, 0).size).toBe(16384)
+  expect(clock.next(1960, 0, true).size).toBe(16384)
+  expect(clock.next(2000, 0, true).size).toBe(1024)
+  // A backlog that appears between boundaries waits for the next one, whenever in the period it arrived.
+  for (let time = 2040; time < 3000; time += 40) expect(clock.next(time, 50000).size).toBe(1024)
+  expect(clock.next(3000, 50000).size).toBe(16384)
+  // 4 KiB or less at the boundary stays small.
+  expect(clock.next(4000, 4096).size).toBe(1024)
 })
-it.each([9999, 10001])('keeps an existing large shape through its boundary after control at %i and merges cooldowns', controlAt => {
+it.each([1999, 2001])('keeps an existing large shape through its boundary after control at %i and merges cooldowns', controlAt => {
   const clock = new PaddingClock('host', 0)
-  expect(clock.next(5000, 50000).size).toBe(16384)
-  if (controlAt > 10000) expect(clock.next(10000, 50000).size).toBe(16384)
-  else expect(clock.next(9960, 0).size).toBe(16384)
+  expect(clock.next(1000, 50000).size).toBe(16384)
+  if (controlAt > 2000) expect(clock.next(2000, 50000).size).toBe(16384)
+  else expect(clock.next(1960, 0).size).toBe(16384)
   clock.protect(controlAt)
-  const end = controlAt < 10000 ? 10000 : 15000
-  if (controlAt > 10000) expect(clock.next(10040, 0).size).toBe(16384)
+  const end = controlAt < 2000 ? 2000 : 3000
+  if (controlAt > 2000) expect(clock.next(2040, 0).size).toBe(16384)
   expect(clock.next(end, 50000).size).toBe(1024)
-  clock.protect(20000)
-  expect(clock.next(30000, 50000).size).toBe(1024)
-  expect(clock.next(35000, 50000).size).toBe(16384)
+  // A second control extends the hold past the first one's end.
+  clock.protect(4000)
+  expect(clock.next(18000, 50000).size).toBe(1024)
+  expect(clock.next(19000, 50000).size).toBe(16384)
 })
 it('uses a fixed explicit bulk downlink independent of control cooldown, with no client-side bulk mode', () => {
   const clock = new PaddingClock('host', 0)

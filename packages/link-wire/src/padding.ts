@@ -8,7 +8,8 @@ export const PADDING = {
   idleMs: 250,
   activeMs: 40,
   holdMs: 15000,
-  modeMs: 5000,
+  /** Cell size is decided only at multiples of this: a boundary that finds a backlog keeps large cells until the next one. */
+  modeMs: 1000,
   /** A bulk connection keeps the 40 ms grid this long after its padding layer starts, past both outer legs' 3 s cover. */
   bulkDelayMs: 3500,
   /** Sender cap for unclocked bulk cells, in bytes per second, and the bucket it may spend at once. */
