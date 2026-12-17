@@ -14,6 +14,7 @@ import type { TeamSummary } from './teams.ts'
 import type { TeamPreset } from './team-presets.ts'
 import type { AppSummary } from './apps.ts'
 import type { ReviewNoteCounts } from './review-notes.ts'
+import type { SessionReviewSummary } from './session-reviews.ts'
 import type { Approval, RunLive, TaskDetail, TaskSummary } from './sessions.ts'
 import type { CurrentDevice, PermissionLevel, PresenceAvailability } from './devices.ts'
 import type { HarnessInfo } from './harnesses.ts'
@@ -144,6 +145,8 @@ export interface AppSnapshot {
   teamPresets?: TeamPreset[]
   /** Line feedback counts of sessions among `tasks` that have any; the notes themselves need data scope `all`. */
   reviewNotes?: ReviewNoteCounts[]
+  /** Cross-agent session reviews whose source session is among `tasks`; absent on older Hosts. */
+  sessionReviews?: SessionReviewSummary[]
   /** Host-derived notification feed filtered to what this caller may read; absent on older Hosts. */
   notifications?: HostNotificationsView
   /** The Host's customisation in force (docs/CUSTOMIZATION.md); absent on older Hosts. */

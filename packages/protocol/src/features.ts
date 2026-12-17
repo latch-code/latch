@@ -80,6 +80,8 @@ export interface HostFeatures {
   changes?: true
   /** `/tasks/:id/review-notes`: line feedback kept on the Host. */
   reviewNotes?: true
+  /** `/tasks/:id/reviews`: cross-agent one-click session reviews and `AppSnapshot.sessionReviews`. */
+  sessionReviews?: true
   gitWrites?: true
   /** `/tasks/:id/git` and its stage, unstage, commit and push routes. */
   gitDelivery?: true

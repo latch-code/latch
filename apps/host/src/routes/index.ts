@@ -18,6 +18,7 @@ import { createPluginServiceRoutes, type PluginServiceRouteDeps } from './plugin
 import { createPluginSettingsRoutes, type PluginSettingsRouteDeps } from './plugin-settings.ts'
 import { RouteRegistry, type RouteContext, type SerialDomain } from './registry.ts'
 import { createReviewNoteRoutes, type ReviewNoteRouteDeps } from './review-notes.ts'
+import { createSessionReviewRoutes, type SessionReviewRouteDeps } from './session-reviews.ts'
 import { createShortcutRoutes, type ShortcutRouteDeps } from './shortcuts.ts'
 import { createSimulatorRoutes } from './simulators.ts'
 import type { Simulators } from '../simulators.ts'
@@ -49,6 +50,7 @@ export interface RouteDeps {
   teamPresets: TeamPresetRouteDeps
   history: HistoryRouteDeps
   reviewNotes: ReviewNoteRouteDeps
+  sessionReviews: SessionReviewRouteDeps
   git?: GitRouteOptions
   branches: BranchRouteDeps
   apps: AppRouteDeps
@@ -153,6 +155,7 @@ export function createRoutes(
       }),
       changes,
       createReviewNoteRoutes(context, deps.reviewNotes),
+      createSessionReviewRoutes(context, deps.sessionReviews, changes),
       createGitRoutes(context, deps.git),
       createBranchRoutes(context, deps.branches),
       terminal,

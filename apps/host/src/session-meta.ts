@@ -259,6 +259,8 @@ const sessionEntrySchema = z.object({
       branch: z.string().regex(BRANCH_NAME),
       unfiltered: z.number().int().min(1).max(10_000_000).optional(),
       removed: z.literal(true).optional(),
+      /** When set, this session shares an existing worktree owned by `sharedFrom` rather than owning its marker. */
+      sharedFrom: z.string().min(1).max(256).optional(),
     })
     .optional(),
   firstStart: z.literal(true).optional(),
@@ -274,6 +276,12 @@ const sessionEntrySchema = z.object({
       truncated: z.literal(true).optional(),
       brief: z.literal(true).optional(),
       moved: z.object({ from: z.string().min(1).max(256) }).optional(),
+    })
+    .optional(),
+  reviewOf: z
+    .strictObject({
+      reviewId: z.string().min(1).max(128),
+      sourceSessionId: z.string().min(1).max(256),
     })
     .optional(),
   imported: z
@@ -367,12 +375,13 @@ export interface StoredMeta {
    * left as Git stores them because their filter did not run; `removed` once the worktree was removed (the session stays,
    * read-only).
    */
-  worktree?: { path: string; branch: string; unfiltered?: number; removed?: true }
+  worktree?: { path: string; branch: string; unfiltered?: number; removed?: true; sharedFrom?: string }
   firstStart?: true
   /** The pull request 交付 made or found for the session's branch. */
   pr?: GitPrBinding
   prFollow?: StoredPrFollow
   forkOf?: TaskSummary['forkOf']
+  reviewOf?: TaskSummary['reviewOf']
   /**
    * Brought in from the harness `from`'s own session `agentSessionId` (docs/HARNESSES.md#接入已有会话), or rebuilt as text
    * from the Latch session `fromTaskId` that was. Makes the session private. One Latch session per external session.
@@ -582,7 +591,7 @@ export class SessionMetaStore implements SessionReceipts {
   }
 
   /** The worktrees the Host made for sessions, with the project each session started in. */
-  worktrees(): Array<{ sessionId: string; path: string; workspaceId?: string; removed?: true }> {
+  worktrees(): Array<{ sessionId: string; path: string; workspaceId?: string; removed?: true; sharedFrom?: string }> {
     return [...this.meta.entries()].flatMap(([sessionId, meta]) =>
       meta.worktree
         ? [
@@ -591,6 +600,7 @@ export class SessionMetaStore implements SessionReceipts {
               path: meta.worktree.path,
               ...(meta.workspaceId ? { workspaceId: meta.workspaceId } : {}),
               ...(meta.worktree.removed ? { removed: true as const } : {}),
+              ...(meta.worktree.sharedFrom ? { sharedFrom: meta.worktree.sharedFrom } : {}),
             },
           ]
         : [],

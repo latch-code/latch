@@ -39,6 +39,7 @@ export function dataKinds(): Array<Omit<DataKind, 'bytes' | 'files' | 'truncated
         'queues.json',
         'questions.json',
         'review-notes',
+        'session-reviews',
         'file-references',
         'session-folders.json',
         'history-imports.json',

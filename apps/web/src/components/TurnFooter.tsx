@@ -1,7 +1,9 @@
-import { useMemo, type ReactNode } from 'react'
-import { GitFork, RotateCcw } from 'lucide-react'
+import { useContext, useMemo, type ReactNode } from 'react'
+import { GitFork, RotateCcw, ScanSearch } from 'lucide-react'
 import { modelIdKey, type RoutedModel } from '@latch-code/protocol'
 import { turnRoute, turnText, turnTimes, turnTimeTip, turnUsage, type Turn, type TurnOutcome, type TurnRoute } from '../conversation.ts'
+import { TurnReviewContext } from '../conversation/sessionReviewModel.ts'
+import { HarnessTile } from './BrandTile.tsx'
 import { formatDuration, formatTokens, tokenAmount, tokenParts } from '../format.ts'
 import { TimeLabel } from './MessageRow.tsx'
 import { Menu } from './overlays.tsx'
@@ -46,6 +48,9 @@ const COPY = defineCopy(
     handoff: '交给代码会话…',
     transcript: '复制到这里为止的记录',
     moreActions: '这一轮的更多操作',
+    reviewSession: (name: string) => `请 ${name} 看一眼`,
+    reviewTurn: (name: string) => `请 ${name} 只看这一轮`,
+    otherReviewers: '选择其他审查方',
   },
   {
     throughGateway: (count: number) =>
@@ -73,6 +78,9 @@ const COPY = defineCopy(
     handoff: 'Hand off to a coding task…',
     transcript: 'Copy transcript up to here',
     moreActions: 'More turn actions',
+    reviewSession: (name: string) => `Ask ${name} to review`,
+    reviewTurn: (name: string) => `Ask ${name} to review this turn only`,
+    otherReviewers: 'Other reviewers',
   },
 )
 
@@ -238,9 +246,11 @@ export function TurnFooter({
   onRetry?: () => void
   actions?: { onFork?: () => void; onCopy: () => void; onHandoff?: () => void }
 }) {
+  const reviewControl = useContext(TurnReviewContext)
   const committedText = useMemo(() => turnText(turn), [turn])
   const text = copyText ?? (liveReply?.trim() ? (committedText ? `${committedText}\n\n${liveReply}` : liveReply) : committedText)
   if (live && !text) return null
+  const isLatestTurn = reviewControl?.latestTurnKey === turn.key
   return (
     <div className="turn-footer" data-pinned={pinned ? '' : undefined}>
       <div className="turn-footer-row">
@@ -252,6 +262,23 @@ export function TurnFooter({
         {text && <CopyButton text={text} label={COPY.copy} size="xs" />}
         {!live && onRetry && <IconButton icon={RotateCcw} size="xs" label={COPY.retry} className="turn-retry" onClick={onRetry} />}
         {!live && actions?.onFork && <IconButton icon={GitFork} size="xs" label={COPY.fork} onClick={actions.onFork} />}
+        {!live && reviewControl && (
+          <IconButton
+            icon={ScanSearch}
+            size="xs"
+            className="turn-review"
+            label={
+              isLatestTurn ? COPY.reviewSession(reviewControl.defaultReviewer.name) : COPY.reviewTurn(reviewControl.defaultReviewer.name)
+            }
+            onClick={() => {
+              reviewControl.onStart({
+                scope: isLatestTurn ? 'session' : 'turn',
+                turnMessageId: turn.key,
+                reviewer: reviewControl.defaultReviewer.request,
+              })
+            }}
+          />
+        )}
         {!live && actions && (
           <Menu
             label={COPY.actions}
@@ -260,12 +287,64 @@ export function TurnFooter({
               {
                 id: 'turn-actions',
                 items: [
+                  ...(reviewControl
+                    ? [
+                        ...(isLatestTurn
+                          ? [
+                              {
+                                id: 'review-session',
+                                label: COPY.reviewSession(reviewControl.defaultReviewer.name),
+                                leading: <Icon icon={ScanSearch} size={14} />,
+                                onSelect: () => {
+                                  reviewControl.onStart({
+                                    scope: 'session',
+                                    turnMessageId: turn.key,
+                                    reviewer: reviewControl.defaultReviewer.request,
+                                  })
+                                },
+                              },
+                            ]
+                          : []),
+                        {
+                          id: 'review-turn',
+                          label: COPY.reviewTurn(reviewControl.defaultReviewer.name),
+                          leading: <Icon icon={ScanSearch} size={14} />,
+                          onSelect: () => {
+                            reviewControl.onStart({
+                              scope: 'turn',
+                              turnMessageId: turn.key,
+                              reviewer: reviewControl.defaultReviewer.request,
+                            })
+                          },
+                        },
+                      ]
+                    : []),
                   ...(actions.onHandoff
                     ? [{ id: 'handoff', label: COPY.handoff, leading: <EnterGlyph size={14} />, onSelect: actions.onHandoff }]
                     : []),
                   { id: 'copy-history', label: COPY.transcript, leading: <CopyGlyph size={14} />, onSelect: actions.onCopy },
                 ],
               },
+              ...(reviewControl && reviewControl.otherReviewers.length > 0
+                ? [
+                    {
+                      id: 'turn-other-reviewers',
+                      heading: COPY.otherReviewers,
+                      items: reviewControl.otherReviewers.slice(0, 8).map(opt => ({
+                        id: `review-with:${opt.key}`,
+                        label: isLatestTurn ? COPY.reviewSession(opt.name) : COPY.reviewTurn(opt.name),
+                        ...(opt.harness ? { leading: <HarnessTile harness={opt.harness} size={14} /> } : {}),
+                        onSelect: () => {
+                          reviewControl.onStart({
+                            scope: isLatestTurn ? 'session' : 'turn',
+                            turnMessageId: turn.key,
+                            reviewer: opt.request,
+                          })
+                        },
+                      })),
+                    },
+                  ]
+                : []),
             ]}
             trigger={props => <IconButton {...props} icon={MoreGlyph} size="xs" label={COPY.moreActions} data-turn-actions="" />}
           />

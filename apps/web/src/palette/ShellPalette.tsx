@@ -12,6 +12,7 @@ import {
   GitFork,
   MessageCircle,
   MessagesSquare,
+  ScanSearch,
   Shield,
   SquareKanban,
 } from 'lucide-react'
@@ -341,6 +342,7 @@ export function ShellPalette({ shell }: { shell: ShellState }) {
             think: ReasonGlyph,
             permissions: Shield,
             changes: DiffGlyph,
+            review: ScanSearch,
           }[action.name],
         ),
         root: action.name === 'new' || action.name === 'changes',
