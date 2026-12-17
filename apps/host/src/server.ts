@@ -615,7 +615,7 @@ import {
   TASK_INCLUDE_DETAIL_TAIL,
   TASK_MESSAGES_PROTOCOL,
 } from '@latch-code/protocol'
-import { DiagnosticLog, diagnosticsBundle, type DiagnosticCategory } from './diagnostics.ts'
+import { DiagnosticLog, NativeCloseLog, diagnosticsBundle, type DiagnosticCategory } from './diagnostics.ts'
 import {
   checkProvider,
   isPresetKeyOrigin,
@@ -2036,6 +2036,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
   const sink = options.log ?? (text => console.error(`[Latch] ${text}`))
   // The recent lines stay in memory for 诊断导出, as redacted as the log itself.
   const diagnosticLog = new DiagnosticLog(options.clock ?? Date.now)
+  const nativeCloses = new NativeCloseLog(options.clock ?? Date.now)
   const log = (text: string) => sink(redactKnownSecrets(text))
   // 诊断导出 keeps no log line: only these Host-written sites note an event, as a category, an ID and an error code.
   const logNoted = (category: DiagnosticCategory, detail: { id?: string; error?: unknown }, text: string) => {
@@ -4926,6 +4927,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           if (upload.requestId !== requestId || upload.attachment || upload.next === null)
             throw new AppError(409, 'native-bulk-unavailable', '请重新上传这个附件')
         },
+        nativeCloses,
       },
       devices: {
         authenticate,
@@ -21720,6 +21722,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           },
           streams: streamCounts,
           log: diagnosticLog,
+          nativeCloses,
           private: [
             ...known.map(device => device.name),
             ...config.settings().workspaces.flatMap(record => [record.name ?? '', ...record.folders.map(folder => folder.path)]),

@@ -8,6 +8,7 @@ import { formatPairingPayload, hex, invitationSecret, type KnockBinding } from '
 import type { Device } from '@latch-code/protocol'
 import { AppError } from '@latch-code/sdk'
 import type { DeviceStore, EnrollmentService } from './auth.ts'
+import type { NativeClose, NativeCloseReason } from './diagnostics.ts'
 import type { HostIdentity } from './identity.ts'
 import { canonicalBindAddress, type ListenerContext } from './listeners.ts'
 
@@ -36,6 +37,8 @@ export interface NativeOpening {
    */
   activateBulk?(lifetimeMs: number, progress?: () => number): void
   close?(): Promise<void>
+  /** Names why this connection is about to end, before the site that ends it. The first reason given stands. */
+  closing?(reason: NativeCloseReason): void
   signal?: AbortSignal
   guardTransportWrites?(check: () => boolean): void
   padding?: {
@@ -53,6 +56,28 @@ export interface NativeHostOptions {
   bind?: { host: string; port: number }
   relayAvailable?(): boolean
   handler(req: IncomingMessage, res: ServerResponse, opening: NativeOpening): void | Promise<void>
+  /** Told once per accepted socket when it ends, and once per socket refused before it was counted. */
+  closed?(close: NativeClose): void
+}
+/** What the entry keeps per accepted socket. */
+interface NativeSocketState {
+  id?: string
+  knockId?: string
+  relayId?: string
+  localAddress?: string
+  bulk?: boolean
+  pairing?: boolean
+  opened: number
+  /** When the authenticated HTTP/2 session was handed its socket. */
+  ready?: number
+  lastActive: number
+  source: string
+  revoked?: boolean
+  padding?: NativeOpening['padding']
+  /** Why the Host is ending it; unset when the Host closed nothing. */
+  reason?: NativeCloseReason
+  /** The transport's or HTTP/2's error, kept for its code. */
+  failure?: unknown
 }
 
 /** A bulk connection ends at its content window, its absolute limit, or after this long without delivered payload. */
@@ -70,22 +95,15 @@ export async function startNativeHost(options: NativeHostOptions) {
   const cooldowns = new Map<string, number>()
   const bulkSlots = new Map<string, object>(),
     bulkSettlements = new Set<Promise<void>>()
-  const sockets = new Map<
-      Duplex,
-      {
-        id?: string
-        knockId?: string
-        relayId?: string
-        localAddress?: string
-        bulk?: boolean
-        opened: number
-        lastActive: number
-        source: string
-        revoked?: boolean
-        padding?: NativeOpening['padding']
-      }
-    >(),
+  const sockets = new Map<Duplex, NativeSocketState>(),
     replay = new Map<string, number>()
+  /** Marks why a socket is about to end. The first reason stands: a later site only sees one that is already ending. */
+  const ending = (state: NativeSocketState | undefined, reason: NativeCloseReason, error?: unknown) => {
+    if (!state || state.reason) return
+    state.reason = reason
+    if (error !== undefined) state.failure = error
+  }
+  const hasCode = (error: unknown) => typeof (error as { code?: unknown } | null)?.code === 'string'
   let certificate = createTransportCertificate(),
     rotatedAt = Date.now(),
     closing = false
@@ -104,8 +122,12 @@ export async function startNativeHost(options: NativeHostOptions) {
     expectedDeviceId?: string,
     localAddress?: string,
   ): Promise<void> => {
-    if (closing) {
+    const refuse = (reason: NativeCloseReason) => {
+      options.closed?.({ path: binding.path, role: 'unauthenticated', reason, openMs: 0, idleMs: 0 })
       stream.destroy()
+    }
+    if (closing) {
+      refuse('host-stopping')
       return
     }
     if (sockets.size >= 64 || authenticating.size + helpers.size >= 64) {
@@ -115,33 +137,40 @@ export async function startNativeHost(options: NativeHostOptions) {
           ? [...sockets].filter(([, item]) => !item.knockId && !item.id).toSorted((a, b) => a[1].opened - b[1].opened)[0]
           : undefined
       if (!idle || helpers.size >= 64) {
-        stream.destroy()
+        refuse('connection-limit')
         return
       }
+      ending(idle[1], 'evicted')
       sockets.delete(idle[0])
       idle[0].destroy()
     }
-    const state = {
+    const state: NativeSocketState = {
       opened: Date.now(),
       lastActive: Date.now(),
       source,
       ...(localAddress ? { localAddress } : {}),
       ...(binding.path === 'relay' ? { relayId: hex(binding.relayId!) } : {}),
-    } as {
-      id?: string
-      knockId?: string
-      relayId?: string
-      localAddress?: string
-      bulk?: boolean
-      opened: number
-      lastActive: number
-      source: string
-      revoked?: boolean
-      padding?: NativeOpening['padding']
     }
     sockets.set(stream, state)
-    stream.once('close', () => sockets.delete(stream))
-    stream.on('error', () => {})
+    stream.once('close', () => {
+      sockets.delete(stream)
+      const now = Date.now()
+      options.closed?.({
+        path: binding.path,
+        role: state.bulk ? 'bulk' : state.pairing ? 'pairing' : state.ready !== undefined ? 'session' : 'unauthenticated',
+        // Unmarked, nothing here chose to close it. Before the session exists that is a knock, TLS or device check that
+        // did not finish; after, the phone, the relay or the network ended it, and only a system error says more.
+        reason:
+          state.reason ?? (state.ready === undefined ? 'handshake-failed' : hasCode(state.failure) ? 'transport-error' : 'peer-closed'),
+        openMs: now - state.opened,
+        idleMs: now - state.lastActive,
+        ...(state.ready !== undefined ? { handshakeMs: state.ready - state.opened } : {}),
+        ...(state.failure !== undefined ? { error: state.failure } : {}),
+      })
+    })
+    stream.on('error', error => {
+      if (state.failure === undefined && hasCode(error)) state.failure = error
+    })
     try {
       if (Date.now() - rotatedAt > 30 * 60_000) {
         certificate = createTransportCertificate()
@@ -159,10 +188,15 @@ export async function startNativeHost(options: NativeHostOptions) {
         replay,
         onKnock(id) {
           if (options.devices.get(id)?.status === 'revoked') {
-            if ([...sockets].filter(([peer, item]) => !peer.destroyed && item.revoked).length >= 2)
+            if ([...sockets].filter(([peer, item]) => !peer.destroyed && item.revoked).length >= 2) {
+              ending(state, 'device-limit')
               throw new Error('Native tombstone connection limit')
+            }
             state.revoked = true
-            const timer = setTimeout(() => stream.destroy(), 5000)
+            const timer = setTimeout(() => {
+              ending(state, 'revoked')
+              stream.destroy()
+            }, 5000)
             timer.unref()
             stream.once('close', () => clearTimeout(timer))
           }
@@ -176,6 +210,7 @@ export async function startNativeHost(options: NativeHostOptions) {
             const evict = (list: typeof related) => {
               const victim = list.find(([, item]) => item.source === source) ?? list[0]
               if (!victim) return
+              ending(victim[1], 'evicted')
               victim[0].destroy()
               list.splice(list.indexOf(victim), 1)
               const at = oldestFirst.indexOf(victim)
@@ -201,7 +236,12 @@ export async function startNativeHost(options: NativeHostOptions) {
               })
             while (pending.length >= 2 || total >= 4) {
               const victim = pending.shift() ?? staleEstablished.shift()
-              if (!victim) throw new Error('Native device connection limit')
+              if (!victim) {
+                ending(state, 'device-limit')
+                throw new Error('Native device connection limit')
+              }
+              // The same device knocked again: its unfinished, silent or stale-address socket gives way to the new one.
+              ending(victim[1], 'superseded')
               victim[0].destroy()
               total--
             }
@@ -211,6 +251,7 @@ export async function startNativeHost(options: NativeHostOptions) {
         isActive: id => [...options.devices.nativeTransportCandidates(), ...pairable()].some(item => item.id === id),
       })
       if (closing || stream.destroyed || accepted.socket.destroyed) {
+        if (closing) ending(state, 'host-stopping')
         accepted.socket.destroy()
         stream.destroy()
         await accepted.closed
@@ -236,7 +277,9 @@ export async function startNativeHost(options: NativeHostOptions) {
       const opening: NativeOpening = {
         signal: disconnected.signal,
         ...(stream instanceof RelayTunnel ? { guardTransportWrites: (check: () => boolean) => stream.guardWrites(check) } : {}),
+        closing: reason => ending(state, reason),
         async close() {
+          ending(state, 'host-closed')
           disconnected.abort()
           stream.destroy()
           await settled
@@ -249,7 +292,13 @@ export async function startNativeHost(options: NativeHostOptions) {
           state.bulk = true
           bulkSlots.set(accepted.deviceId, lease)
           bulkSettlements.add(settled)
-          const timer = setTimeout(() => stream.destroy(), Math.max(0, Math.min(lifetimeMs, NATIVE_BULK.maximumMs)))
+          const timer = setTimeout(
+            () => {
+              ending(state, 'bulk-expired')
+              stream.destroy()
+            },
+            Math.max(0, Math.min(lifetimeMs, NATIVE_BULK.maximumMs)),
+          )
           timer.unref()
           // Progress is payload the transport confirmed written, so a reader that stops pulling cannot hold the slot; an
           // upload's is the part bytes it received.
@@ -262,7 +311,10 @@ export async function startNativeHost(options: NativeHostOptions) {
             if (current !== delivered) {
               delivered = current
               progressAt = now
-            } else if (now - progressAt >= NATIVE_BULK.stalledMs) stream.destroy()
+            } else if (now - progressAt >= NATIVE_BULK.stalledMs) {
+              ending(state, 'bulk-stalled')
+              stream.destroy()
+            }
           }, NATIVE_BULK.stalledMs / 15)
           watchdog.unref()
           void settled.finally(() => {
@@ -287,6 +339,7 @@ export async function startNativeHost(options: NativeHostOptions) {
         ...(candidate.kind === 'pairing' ? { invitationHash: Buffer.from(candidate.knockKey).toString('hex') } : {}),
       }
       state.id = accepted.deviceId
+      state.pairing = accepted.pairing
       // A relay phone's padding queue holds 64 KiB, so its windows stay small; a pairing opening stays small everywhere.
       const direct = binding.path === 'direct' && !accepted.pairing
       const h2 = createHttp2Server(
@@ -303,7 +356,10 @@ export async function startNativeHost(options: NativeHostOptions) {
           state.lastActive = Date.now()
           if (request.method === 'GET' || request.method === 'HEAD') {
             // Node otherwise resets unread request streams after finishing a response, racing queued END_STREAM frames.
-            request.on('data', () => accepted.socket.destroy())
+            request.on('data', () => {
+              ending(state, 'protocol-error')
+              accepted.socket.destroy()
+            })
             request.resume()
           }
           if (
@@ -324,7 +380,12 @@ export async function startNativeHost(options: NativeHostOptions) {
             && /^\/link\/api\/files\/[A-Za-z0-9_-]{22}(?:\/meta)?(?:\?|$)/u.test(request.url ?? '')
           )
             requests.add(handled)
-          void handled.finally(() => requests.delete(handled)).catch(() => accepted.socket.destroy())
+          void handled
+            .finally(() => requests.delete(handled))
+            .catch(() => {
+              ending(state, 'request-failed')
+              accepted.socket.destroy()
+            })
         },
       )
       h2.on('session', created => {
@@ -344,9 +405,17 @@ export async function startNativeHost(options: NativeHostOptions) {
           accepted.socket.off('close', close)
         })
       })
-      h2.on('error', () => accepted.socket.destroy())
-      h2.on('sessionError', () => accepted.socket.destroy())
-      h2.setTimeout(45_000, () => accepted.socket.destroy())
+      const failed = (error: unknown) => {
+        ending(state, 'http2-error', error)
+        accepted.socket.destroy()
+      }
+      h2.on('error', failed)
+      h2.on('sessionError', failed)
+      h2.setTimeout(45_000, () => {
+        ending(state, 'idle-timeout')
+        accepted.socket.destroy()
+      })
+      state.ready = Date.now()
       h2.emit('connection', accepted.socket)
     } catch {
       stream.destroy()
@@ -372,7 +441,11 @@ export async function startNativeHost(options: NativeHostOptions) {
     }
   }
   options.devices.onRevoked(id => {
-    for (const [socket, state] of sockets) if (state.id === id || state.knockId === id) socket.destroy()
+    for (const [socket, state] of sockets)
+      if (state.id === id || state.knockId === id) {
+        ending(state, 'revoked')
+        socket.destroy()
+      }
   })
   async function prepareBind(next: NativeHostOptions['bind']) {
     if (closing) throw new AppError(503, 'host-stopping', 'Host 正在停止')
@@ -425,10 +498,14 @@ export async function startNativeHost(options: NativeHostOptions) {
           )
           retired.set(previous, done)
         }
+        const moved = (stream: Duplex, state: NativeSocketState) => {
+          ending(state, 'address-changed')
+          stream.destroy()
+        }
         if (!next) {
-          for (const [stream, state] of sockets) if (!state.relayId) stream.destroy()
+          for (const [stream, state] of sockets) if (!state.relayId) moved(stream, state)
         } else if (previousHost && previousHost !== next.host) {
-          for (const [stream, state] of sockets) if (!state.relayId && state.localAddress !== next.host) stream.destroy()
+          for (const [stream, state] of sockets) if (!state.relayId && state.localAddress !== next.host) moved(stream, state)
         }
       },
       async cancel() {
@@ -487,13 +564,20 @@ export async function startNativeHost(options: NativeHostOptions) {
     },
     closeRelay(relayId: Uint8Array): void {
       const key = hex(relayId)
-      for (const [stream, item] of sockets) if (item.relayId === key) stream.destroy()
+      for (const [stream, item] of sockets)
+        if (item.relayId === key) {
+          ending(item, 'relay-removed')
+          stream.destroy()
+        }
     },
     async close(): Promise<void> {
       closing = true
       cooldowns.clear()
       stopped.abort()
-      for (const stream of sockets.keys()) stream.destroy()
+      for (const [stream, state] of sockets) {
+        ending(state, 'host-stopping')
+        stream.destroy()
+      }
       await Promise.all(
         [...sessions].map(
           session =>

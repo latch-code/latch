@@ -2551,6 +2551,110 @@ describe('native Host entry with existing authorization', () => {
       await vi.waitFor(() => expect(late.isClosed()).toBe(true))
     }, 60_000)
   })
+  describe('how each phone connection ended, for 诊断导出', () => {
+    type Ending = { at: string; path: string; role: string; reason: string; openSeconds: number; idleSeconds: number; handshakeMs?: number }
+    async function fixture() {
+      let now = Date.now()
+      const host = await startTestHost({ native: { host: '127.0.0.1', port: 0 }, now: () => now })
+      cleanup.push(() => host.close())
+      const native = nativeHosts.at(-1)!
+      const registered = await pair(host)
+      const binding = { path: 'relay' as const, relayId: new Uint8Array(16).fill(7), routeId: new Uint8Array(16).fill(8) }
+      const relay = createServer(socket => {
+        socket.on('error', () => {})
+        void native.acceptRelay(socket, binding as never).catch(() => {})
+      })
+      relay.listen(0, '127.0.0.1')
+      await new Promise(done => relay.once('listening', done))
+      cleanup.push(() => new Promise<void>(done => relay.close(() => done())))
+      const viaRelay = async () => {
+        const raw = connect((relay.address() as AddressInfo).port, '127.0.0.1')
+        raw.on('error', () => {})
+        const client = new NativeHttpClient(await connectNative(raw, binding, registered.clientOptions))
+        cleanup.push(() => client.close())
+        return client
+      }
+      const exported = async () => {
+        const response = await (await desktopOf(host)).request('diagnostics', { method: 'POST', body: {} })
+        expect(response.status).toBe(200)
+        const text = await response.text()
+        const bundle = JSON.parse(text) as { connections: { native: { closed: Record<string, number>; recent: Ending[] } } }
+        return { text, ...bundle.connections.native }
+      }
+      return {
+        host,
+        registered,
+        viaRelay,
+        exported,
+        advance: (ms: number) => {
+          now += ms
+        },
+      }
+    }
+    it('names the expired window that ended a relay connection, apart from a phone that left by itself', async () => {
+      const { host, registered, viaRelay, exported, advance } = await fixture()
+      const phone = await viaRelay()
+      await verifyDevice(host, phone, registered.deviceId, registered.verification.privateKey)
+      expect((await phone.request('GET', '/link/api/snapshot')).status).toBe(200)
+      // Nothing has ended but the pairing connection, which the phone closed once it was registered.
+      await vi.waitFor(async () => expect((await exported()).closed).toEqual({ 'direct/pairing/peer-closed': 1 }))
+      advance(10 * 60_000 + 1)
+      await phone.request('GET', '/link/api/snapshot').catch(() => {})
+      await vi.waitFor(() => expect(phone.isClosed()).toBe(true), { timeout: 10_000, interval: 50 })
+      registered.client.close()
+      await vi.waitFor(async () =>
+        expect((await exported()).closed).toEqual({
+          'direct/pairing/peer-closed': 1,
+          'direct/session/peer-closed': 1,
+          'relay/session/window-expired': 1,
+        }),
+      )
+      const { recent, text } = await exported()
+      expect(recent.map(ending => `${ending.path}/${ending.role}/${ending.reason}`)).toEqual([
+        'direct/pairing/peer-closed',
+        'relay/session/window-expired',
+        'direct/session/peer-closed',
+      ])
+      // Enumerations and durations only: no device, address or request path.
+      for (const ending of recent) {
+        expect(Object.keys(ending).sort()).toEqual(['at', 'handshakeMs', 'idleSeconds', 'openSeconds', 'path', 'reason', 'role'])
+        expect(ending.handshakeMs).toBeGreaterThan(0)
+        expect(ending.openSeconds).toBeLessThan(60)
+      }
+      expect(text).not.toContain(registered.deviceId)
+      expect(text).not.toContain('127.0.0.1')
+    }, 30_000)
+    it('tells a window that a newer App open replaced from one that expired, and names a revocation', async () => {
+      const { host, registered, viaRelay, exported } = await fixture()
+      const first = await viaRelay()
+      await verifyDevice(host, first, registered.deviceId, registered.verification.privateKey)
+      // The same phone opens the App again on a second connection: the first one's window is no longer current.
+      const second = await viaRelay()
+      await verifyDevice(host, second, registered.deviceId, registered.verification.privateKey)
+      await first.request('GET', '/link/api/snapshot').catch(() => {})
+      await vi.waitFor(() => expect(first.isClosed()).toBe(true), { timeout: 10_000, interval: 50 })
+      await vi.waitFor(async () => expect((await exported()).closed).toMatchObject({ 'relay/session/window-replaced': 1 }))
+      expect((await host.raw('unix', `api/devices/${registered.deviceId}`, { method: 'DELETE' })).status).toBe(200)
+      await vi.waitFor(() => expect(second.isClosed() && registered.client.isClosed()).toBe(true), { timeout: 10_000, interval: 50 })
+      await vi.waitFor(async () =>
+        expect((await exported()).closed).toEqual({
+          'direct/pairing/peer-closed': 1,
+          'direct/session/revoked': 1,
+          'relay/session/revoked': 1,
+          'relay/session/window-replaced': 1,
+        }),
+      )
+    }, 30_000)
+    it('counts a socket that never finished its handshake without listing it', async () => {
+      const { host, exported } = await fixture()
+      const stranger = connect(host.host.nativePort!, '127.0.0.1')
+      stranger.on('error', () => {})
+      await new Promise(done => stranger.once('connect', done))
+      stranger.end(Buffer.alloc(32, 1))
+      await vi.waitFor(async () => expect((await exported()).closed).toMatchObject({ 'direct/unauthenticated/handshake-failed': 1 }))
+      expect((await exported()).recent.every(ending => ending.role !== 'unauthenticated')).toBe(true)
+    }, 30_000)
+  })
   it('reclaims the oldest pending handshake and bounds the authenticated connection pool per device', async () => {
     const host = await startTestHost({ native: { host: '127.0.0.1', port: 0 } })
     cleanup.push(() => host.close())

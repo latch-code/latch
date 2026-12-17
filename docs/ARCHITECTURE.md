@@ -730,6 +730,7 @@ Host 分别保存最多 2,000 个外部路径和 10,000 个文件夹内的路径
 
 - 内容按固定字段生成（`apps/host/src/diagnostics.ts`）：版本、各 Harness 的状态、插件列表、策略的形状（条数，不含主机与密钥）、设备与连接计数，以及内存中最近 400 个事件与其中最近 100 个失败。
 - 事件不是日志行：Host 只在固定的一组日志处（`DIAGNOSTIC_CATEGORIES`）记下类别、按形状检查过的 ID 与错误代码。Agent 的 stderr、Agent 写的文字、提示词与出站主机从不进入。
+- 手机连接怎样结束另记一份（`NativeCloseLog`，写在 `connections.native`）：`closed` 是 Host 启动以来按「路径/角色/原因」的计数，`recent` 是最近 200 条已认证连接的结束。每条只有时间、路径（`direct`、`relay`、`carrier`）、角色（`session`、`bulk`、`pairing`）、原因、存活秒数、静默秒数、握手毫秒数与系统错误代码。原因取自固定列表（`NATIVE_CLOSE_REASONS`）：Host 主动关闭的每一处各有一个，如 `window-expired`（正文窗口到期）、`window-replaced`（同一设备新的 App 打开替换了窗口）、`idle-timeout`（45 秒没有请求或 PING）、`superseded`（同一设备的新连接顶替）、`revoked`、`address-changed`、`relay-removed`；Host 没有主动关闭时是 `peer-closed`，传输层报了系统错误时是 `transport-error`。没有完成握手的连接只计数，不进 `recent`。不含设备 ID、地址与请求路径。
 - 人自己定义的 Harness 不写 ID，写序号与预设（如 `harness-2`）。文字再经 `redactKnownSecrets`；设备名、项目名与文件夹、会话标题、数据目录与出站主机替换为「‹已隐去›」，主目录写作 `~`，其他绝对路径写作「‹路径›」。
 - 不含对话、文件内容、记忆与 `auth/`、`providers.json` 里的任何东西。先写审计 `diagnostics.exported`（只有计数）再回答。
 
