@@ -1346,6 +1346,20 @@ button.changed-file-pill:hover {
 .changed-file-pill[data-deleted] {
   color: var(--muted);
 }
+.changed-file-pill-folder {
+  color: var(--muted);
+}
+/* A finger gets the 44px a touch target needs; the chip itself stays 24px tall in the card's header row. */
+@media (pointer: coarse) {
+  button.changed-file-pill {
+    position: relative;
+  }
+  button.changed-file-pill::after {
+    content: '';
+    position: absolute;
+    inset: -10px -2px;
+  }
+}
 .changed-file-pill-name {
   min-width: 0;
   overflow: hidden;

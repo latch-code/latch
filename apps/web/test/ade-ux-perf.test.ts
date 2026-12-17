@@ -8,16 +8,23 @@ import { createLineTokenSlicer, tokensMatchText } from '../src/components/DiffVi
 import { createPinMark, drawPinMarks, formatPinNotes, pinBadgeRadius, type PinCanvasContext } from '../src/composer/ImagePinAnnotate.tsx'
 import type { Turn } from '../src/conversation.ts'
 import { ChangesLinkContext } from '../src/conversation/changesLink.ts'
-import { TurnCards } from '../src/conversation/TurnCards.tsx'
+import { pillLabels, TurnCards } from '../src/conversation/TurnCards.tsx'
 import { buildNotificationCenter, emptyNotificationLedger } from '../src/core/notificationCenter.ts'
 import { approvalActions } from '../src/core/permissions.ts'
 import { bindSessionCacheAuthority, changeListCache } from '../src/core/sessionCache.ts'
 import { diffCounts, diffLines } from '../src/diff.ts'
 import { createStreamingMarkdown } from '../src/markdown/renderBlocks.tsx'
 import { splitStreamBlocks, streamSource } from '../src/markdown/streamBlocks.ts'
+import { carriedStartDraft, START_DRAFT_LIMIT } from '../src/newSession/StartComputer.tsx'
 import { freezePaletteEntries } from '../src/palette/CommandPalette.tsx'
 import type { PaletteEntry } from '../src/palette/model.ts'
-import { safeSvgComparisonSide, VisualImageDiff } from '../src/panel/changes/VisualDiff.tsx'
+import {
+  carriedImages,
+  heldImageDigests,
+  rasterComparisonSides,
+  safeSvgComparisonSide,
+  VisualImageDiff,
+} from '../src/panel/changes/VisualDiff.tsx'
 import { resolveInlineApproval } from '../src/shell/NotificationCenter.tsx'
 
 vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
@@ -145,6 +152,30 @@ describe('TurnCards flat file chips for <= 3 changed files', () => {
   })
 })
 
+describe('file chip labels on a turn card', () => {
+  it('shows the bare name, and only as many folders as tell two files of one name apart', () => {
+    expect(pillLabels([{ path: 'src/a.ts' }, { path: 'README.md' }])).toEqual([
+      { folder: '', name: 'a.ts' },
+      { folder: '', name: 'README.md' },
+    ])
+    expect(pillLabels([{ path: 'apps/web/src/index.ts' }, { path: 'apps/host/src/index.ts' }, { path: 'index.ts' }])).toEqual([
+      { folder: 'web/src/', name: 'index.ts' },
+      { folder: 'host/src/', name: 'index.ts' },
+      { folder: '', name: 'index.ts' },
+    ])
+    // The same path in two folders of the session cannot be told apart by its folders: the whole path, and no loop.
+    expect(
+      pillLabels([
+        { root: 'a', path: 'src/x.ts' },
+        { root: 'b', path: 'src/x.ts' },
+      ]),
+    ).toEqual([
+      { folder: 'src/', name: 'x.ts' },
+      { folder: 'src/', name: 'x.ts' },
+    ])
+  })
+})
+
 describe('safeSvgComparisonSide and VisualImageDiff', () => {
   it('normalizes safe drawing SVGs and rejects scripts, event handlers, foreignObject, and external references', () => {
     const valid = safeSvgComparisonSide('<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="#000"/></svg>')
@@ -189,6 +220,46 @@ describe('safeSvgComparisonSide and VisualImageDiff', () => {
     } finally {
       view.unmount()
     }
+  })
+})
+
+describe('image sides carried between reads of one changed file', () => {
+  const side = (digest: string, base64?: string) => ({
+    mime: 'image/png' as const,
+    bytes: 3,
+    digest,
+    ...(base64 === undefined ? {} : { base64 }),
+  })
+
+  it('names only the sides it holds bytes for, and fills a side the Host left out from them', () => {
+    const held = { before: side('a'.repeat(64), 'AAAA'), after: side('b'.repeat(64), 'BBBB') }
+    expect(heldImageDigests(undefined)).toBeUndefined()
+    expect(heldImageDigests({ before: { mime: 'image/png', bytes: 3, base64: 'AAAA' } })).toBeUndefined()
+    expect(heldImageDigests(held)).toEqual(['a'.repeat(64), 'b'.repeat(64)])
+
+    // Nothing changed: the pair is the very object held, so its data URLs are not built again.
+    expect(carriedImages({ before: side('a'.repeat(64)), after: side('b'.repeat(64)) }, held)).toBe(held)
+    // A Host that sends the bytes anyway still leaves the held objects in place.
+    expect(carriedImages({ before: side('a'.repeat(64), 'AAAA'), after: side('b'.repeat(64), 'BBBB') }, held)).toBe(held)
+
+    // The file changed again: the old 'after' is the new 'before', and only the new side came with bytes.
+    const next = carriedImages({ before: side('b'.repeat(64)), after: side('c'.repeat(64), 'CCCC') }, held)
+    expect(next).toEqual({ before: held.after, after: side('c'.repeat(64), 'CCCC') })
+    expect((next as { before: unknown }).before).toBe(held.after)
+    expect(rasterComparisonSides(next as typeof held)).toEqual({
+      before: { url: 'data:image/png;base64,BBBB', bytes: 3 },
+      after: { url: 'data:image/png;base64,CCCC', bytes: 3 },
+    })
+  })
+
+  it('asks again when a side came without bytes that are no longer held, and passes a first read through', () => {
+    const first = { after: side('c'.repeat(64), 'CCCC') }
+    expect(carriedImages(first, undefined)).toBe(first)
+    expect(carriedImages(undefined, first)).toBeUndefined()
+    expect(carriedImages({ after: side('d'.repeat(64)) }, first)).toBe('missing')
+    // With nothing held there is nothing to ask again with: the row shows no picture rather than a broken one.
+    expect(carriedImages({ after: side('d'.repeat(64)) }, undefined)).toBeUndefined()
+    expect(rasterComparisonSides({ after: side('d'.repeat(64)) })).toEqual({})
   })
 })
 
@@ -278,6 +349,34 @@ describe('NotificationCenter excerpt cleaning, O(1) hydration, and inline approv
     }
     const r1View = resolveInlineApproval(baseApproval, approvalActions(baseApproval, { ...fullDevice, scopes: [...fullDevice.scopes] }))
     expect(r1View).toMatchObject({ subject: 'pnpm test', mono: true, inlineEligible: true })
+
+    // A command near the limit stays whole: the row wraps it instead of cutting it, so nothing 允许 covers is hidden.
+    const longCommand = `pnpm exec vitest run --config vitest.config.ts ${'apps/web/test/a-long-file-name.test.ts'.padEnd(48, 'x')}`
+    const long: Approval = { ...baseApproval, tool: { kind: 'execute', input: JSON.stringify({ command: longCommand }) } }
+    expect(longCommand.length).toBeGreaterThan(70)
+    expect(resolveInlineApproval(long, approvalActions(long, { ...fullDevice, scopes: [...fullDevice.scopes] }))).toMatchObject({
+      subject: longCommand,
+      inlineEligible: true,
+    })
+
+    // A call without a command shows its arguments too: the heading alone may name only the tool.
+    const fetchCall: Approval = {
+      ...baseApproval,
+      toolName: 'web_fetch',
+      tool: { kind: 'fetch', input: JSON.stringify({ url: 'https://example.com/install.sh' }) },
+    }
+    expect(resolveInlineApproval(fetchCall, approvalActions(fetchCall, { ...fullDevice, scopes: [...fullDevice.scopes] }))).toMatchObject({
+      inlineEligible: true,
+      detail: '{"url":"https://example.com/install.sh"}',
+    })
+    const longArgs: Approval = {
+      ...baseApproval,
+      toolName: 'web_fetch',
+      tool: { kind: 'fetch', input: JSON.stringify({ url: `https://example.com/${'a'.repeat(160)}` }) },
+    }
+    const longArgsView = resolveInlineApproval(longArgs, approvalActions(longArgs, { ...fullDevice, scopes: [...fullDevice.scopes] }))
+    expect(longArgsView?.inlineEligible).toBe(false)
+    expect(longArgsView?.detail).toBeUndefined()
 
     // Elevated R2 must NEVER allow inline approval.
     const r2Approval: Approval = { ...baseApproval, risk: 'R2' }
@@ -441,5 +540,16 @@ describe('CommandPalette frozen order and extreme hot-path performance primitive
     }
     expect(incrementalRenders.length).toBeGreaterThan(10)
     expect(incrementalRenders).toEqual(fullRenders)
+  })
+})
+
+describe('the draft carried to another computer', () => {
+  it('carries a draft whole up to the limit and nothing of a longer one', () => {
+    expect(carriedStartDraft(undefined)).toEqual({ kept: false })
+    expect(carriedStartDraft('  \n')).toEqual({ kept: false })
+    expect(carriedStartDraft('fix the flaky test')).toEqual({ carried: 'fix the flaky test', kept: false })
+    const atLimit = 'a'.repeat(START_DRAFT_LIMIT)
+    expect(carriedStartDraft(atLimit)).toEqual({ carried: atLimit, kept: false })
+    expect(carriedStartDraft(`${atLimit}b`)).toEqual({ kept: true })
   })
 })

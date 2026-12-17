@@ -7,9 +7,30 @@ import { computerLabel, describeFailure } from '../core/securityCopy.ts'
 import { shellComputers } from '../core/shell.ts'
 
 const COPY = defineCopy(
-  { computer: '电脑', failed: '未切换', addComputer: '添加电脑…' },
-  { computer: 'Computer', failed: 'Not switched', addComputer: 'Add computer…' },
+  {
+    computer: '电脑',
+    failed: '未切换',
+    addComputer: '添加电脑…',
+    draftKept: '草稿留在这里',
+    draftKeptDetail: '这段草稿太长，没有带到那台电脑，完整的还在这个窗口里。',
+  },
+  {
+    computer: 'Computer',
+    failed: 'Not switched',
+    addComputer: 'Add computer…',
+    draftKept: 'Draft stayed here',
+    draftKeptDetail: 'This draft is too long to carry to that computer. All of it is still in this window.',
+  },
 )
+
+/** The most draft text another computer's window takes (`START_DRAFT_LIMIT` in apps/desktop/src/computers.cjs). */
+export const START_DRAFT_LIMIT = 64_000
+
+/** The draft to carry on a switch: all of it or none, since a cut draft would lose its end once this window clears it. */
+export function carriedStartDraft(draftText: string | undefined): { carried?: string; kept: boolean } {
+  if (draftText === undefined || draftText.trim().length === 0) return { kept: false }
+  return draftText.length <= START_DRAFT_LIMIT ? { carried: draftText, kept: false } : { kept: true }
+}
 
 /** Main names this Mac 「这台 Mac」 until its Host reports a name (apps/desktop/src/computers.cjs). */
 const UNNAMED_LOCAL = '这台 Mac'
@@ -53,6 +74,7 @@ export function StartComputer({
   const view = useComputers()
   const api = shellComputers()
   const [failed, setFailed] = useState('')
+  const [draftKept, setDraftKept] = useState(false)
   const canAdd = Boolean(api?.add && onAddComputer)
   const computers = startComputers(view, canAdd)
   if (!api?.start || !hostId || computers.length === 0) return null
@@ -79,17 +101,21 @@ export function StartComputer({
           ) : undefined
         }
         onOpenChange={open => {
-          if (open) setFailed('')
+          if (!open) return
+          setFailed('')
+          setDraftKept(false)
         }}
         onValueChange={next => {
           if (next === hostId) return
           setFailed('')
-          const carried = draftText && draftText.trim().length > 0 ? draftText : undefined
+          setDraftKept(false)
+          const { carried, kept } = carriedStartDraft(draftText)
           const request = carried !== undefined ? api.start?.(next, carried) : api.start?.(next)
           void request?.then(
             result => {
               if (!result.ok) fail(result.error)
               else if (carried !== undefined) onTransferredDraft?.()
+              else if (kept) setDraftKept(true)
             },
             () => {
               fail('computer-switch-failed')
@@ -97,6 +123,13 @@ export function StartComputer({
           )
         }}
       />
+      {draftKept && !failed && (
+        <Tooltip content={COPY.draftKeptDetail}>
+          <StatusWord tone="warn" role="status" tabIndex={0} data-start-computer-draft-kept="">
+            {COPY.draftKept}
+          </StatusWord>
+        </Tooltip>
+      )}
       {failed && (
         <Tooltip content={describeFailure(0, failed, { fallback: describeFailure(0, 'computer-switch-failed') })}>
           <StatusWord tone="failed" role="alert" tabIndex={0} data-start-computer-failed="">

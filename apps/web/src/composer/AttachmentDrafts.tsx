@@ -730,13 +730,14 @@ export function AttachmentDrafts({
           previewUrl={annotatingUrl}
           onClose={() => setAnnotating(undefined)}
           onApply={(annotatedFile, notesText) => {
-            controller.remove(annotatingItem.key)
-            controller.add([annotatedFile])
+            // The annotated copy takes the picture's place in the row. Refused, the original and the dialog both stay.
+            if (!controller.replace(annotatingItem.key, annotatedFile)) return false
             setAnnotating(undefined)
             if (notesText) {
               if (onAppendNotes) onAppendNotes(notesText)
               else onRestore(notesText)
             }
+            return true
           }}
         />
       )}

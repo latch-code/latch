@@ -417,6 +417,27 @@ button.attachment-tile-face:disabled {
   cursor: crosshair;
   touch-action: none;
 }
+/* The marks lie over the picture in the stage's one cell, the same size to the pixel. */
+.pin-annotate-stage > .pin-annotate-canvas {
+  grid-area: 1 / 1;
+}
+.pin-annotate-canvas:not([data-marks]) {
+  pointer-events: none;
+}
+.pin-annotate-discard {
+  min-width: 0;
+  margin-right: auto;
+  color: var(--ink);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption-para);
+}
+/* A sheet's buttons share the row, so the question takes its own line above them. */
+.ui-sheet .ui-modal-footer:has(> .pin-annotate-discard) {
+  flex-wrap: wrap;
+}
+.ui-sheet .pin-annotate-discard {
+  flex-basis: 100%;
+}
 .pin-annotate-canvas:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
