@@ -28,6 +28,8 @@ import { PersonalSkills, personalSkillProblem, type SkillChatSource } from './Pe
 import { AgentDefaults } from './AgentDefaults.tsx'
 import { DispatchPreferencesSetting, dispatchPreferenceProblem, useDispatchOptions } from './DispatchPreferencesSetting.tsx'
 import { GitHubSetting } from './GitHubSetting.tsx'
+import { WakeSetting } from './WakeSetting.tsx'
+import { WAKE_COPY, wakeLabelProblem } from './wakes.ts'
 import { BudgetControl, useModelSpend } from '../settings/ModelSpend.tsx'
 
 export const DELEGATION_COPY = defineCopy(
@@ -536,7 +538,9 @@ export function AgentForm({
     showDispatch && (changes.canDispatchCode || changes.dispatchPreferences)
       ? dispatchPreferenceProblem(dispatchOptions.catalog, draft.dispatchPreferences)
       : undefined
-  const problem = draft.name.trim() ? (personalSkillProblem(draft.ownSkills ?? []) ?? dispatchProblem) : COPY.nameRequired
+  const showWakes = !agent.workComputer && catalog.features?.agentWakes === true
+  const wakeProblem = showWakes ? wakeLabelProblem(draft) : undefined
+  const problem = draft.name.trim() ? (personalSkillProblem(draft.ownSkills ?? []) ?? dispatchProblem ?? wakeProblem) : COPY.nameRequired
   const changed = Object.keys(changes).length > 0
   const key = `agent:${agent.id}`
   const state = writeFor(writes.state, key)
@@ -670,6 +674,18 @@ export function AgentForm({
               onReposChange={githubRepos => update({ githubRepos })}
             />
           </div>
+        </Section>
+      )}
+
+      {showWakes && (
+        <Section title={WAKE_COPY.title}>
+          <WakeSetting
+            agentId={agent.id}
+            draft={draft}
+            disabled={locked}
+            onChange={wakeOn => update({ wakeOn })}
+            onTurnOnGitHub={() => update({ canUseGitHub: true })}
+          />
         </Section>
       )}
 

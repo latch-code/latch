@@ -595,6 +595,32 @@ button.agent-memory-topic:hover {
 .agent-switch-card > .agent-github:not(:has(.agent-github-repos, .agent-github-command)) {
   padding-bottom: 0;
 }
+/* 「什么时候叫醒它」: a lead, the reason it is unavailable (if any), the switches, and one state line. */
+.agent-wakes {
+  display: grid;
+  gap: var(--sp-8);
+  min-width: 0;
+}
+.agent-wakes-lead,
+.agent-wakes-reason,
+.agent-wakes-state {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-4) var(--sp-8);
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+}
+.agent-wakes-issue {
+  display: grid;
+  min-width: 0;
+}
+.agent-wakes-issue > .ui-field {
+  max-width: 360px;
+  padding-bottom: var(--sp-12);
+}
 .agent-form-section {
   display: grid;
   gap: var(--sp-8);
@@ -2384,6 +2410,34 @@ button.helper-card:focus-visible {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+/* What woke the open topic: quiet words and the thing, never amber. The thing gives way first; a phone shows it alone. */
+.agent-wake-chip {
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: var(--sp-4);
+  min-width: 0;
+  max-width: 280px;
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+}
+.agent-wake-words {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.agent-wake-thing {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.agent-frame[data-phone] .agent-wake-chip {
+  max-width: 132px;
+}
+.agent-frame[data-phone] .agent-wake-words {
+  display: none;
 }
 /*
  * A tablet's header is narrow: when the state (不可用 with 去修复, or a long word), the schedule chip and the topic do not

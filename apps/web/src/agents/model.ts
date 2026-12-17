@@ -2,6 +2,7 @@ import {
   GENERAL_AGENT_ID,
   consultationScope,
   type AgentAvatar,
+  type AgentWakeOn,
   type AutomationSummary,
   type AppSnapshot,
   type CustomAgentDetail,
@@ -26,6 +27,7 @@ import { agentTopics, topicOwner } from './chat.ts'
 import { agentIndex } from './agentIndex.ts'
 import { personActivity, WAITS_ON_YOU } from './personWords.ts'
 import { AGENT_SPACE_COPY } from './spaceCopy.ts'
+import { orderedWake, wakeSetting } from './wakes.ts'
 
 const COPY = defineCopy(
   {
@@ -224,11 +226,14 @@ export interface AgentDraft {
   canUseGitHub?: boolean
   /** As stored: `owner/name`, or `host/owner/name` off github.com. */
   githubRepos?: string[]
+  /** 「什么时候叫醒它」 as edited: kept while GitHub is off in the form, sent only while it can apply (`wakeSetting`). */
+  wakeOn?: AgentWakeOn
   /** Absent: every enabled plugin (no extra limit). */
   tools?: string[]
 }
 
 export function draftOf(agent: CustomAgentDetail['agent']): AgentDraft {
+  const wakeOn = orderedWake(agent.wakeOn)
   return {
     name: agent.name,
     description: agent.description,
@@ -247,6 +252,7 @@ export function draftOf(agent: CustomAgentDetail['agent']): AgentDraft {
     canSearchWeb: !!agent.canSearchWeb,
     canUseGitHub: !!agent.canUseGitHub,
     githubRepos: agent.githubRepos ?? [],
+    ...(wakeOn ? { wakeOn } : {}),
     ...(agent.tools ? { tools: agent.tools } : {}),
   }
 }
@@ -339,6 +345,9 @@ export function patchOf(base: AgentDraft, next: AgentDraft): Omit<CustomAgentPat
   if (!!base.canSearchWeb !== !!next.canSearchWeb) patch.canSearchWeb = !!next.canSearchWeb
   if (!!base.canUseGitHub !== !!next.canUseGitHub) patch.canUseGitHub = !!next.canUseGitHub
   if (!same(base.githubRepos ?? [], next.githubRepos ?? [])) patch.githubRepos = next.githubRepos ?? []
+  // The events go with GitHub and its last repository, so what is sent is what can apply after this save.
+  const wakeOn = wakeSetting(next)
+  if (!same(wakeSetting(base), wakeOn)) patch.wakeOn = wakeOn ?? null
   if (base.mode !== next.mode) patch.mode = next.mode
   if (!same(base.model, next.model)) patch.model = next.model ?? null
   if (!same(base.engineOptions, next.engineOptions)) patch.engineOptions = next.engineOptions ?? null
@@ -365,6 +374,7 @@ const DRAFT_FIELDS = [
   'canSearchWeb',
   'canUseGitHub',
   'githubRepos',
+  'wakeOn',
   'skills',
   'tools',
 ] as const
