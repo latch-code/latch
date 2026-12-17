@@ -726,6 +726,33 @@ export function useAttachments({
     setError('', target)
     update(target, items => items.filter(item => item.key !== key))
   }
+  /**
+   * Puts `file` in the place of the item `key`, such as an annotated copy of a picture. The item is given up only once
+   * the new file is known to be accepted, so a refusal leaves the row as it was and says why; false then.
+   */
+  const replace = (key: string, file: File): boolean => {
+    const target = trayRef.current
+    const index = target.items.findIndex(item => item.key === key)
+    if (!canAdd || index < 0) return false
+    const refusal = addRefusal(file, caps)
+    if (refusal) {
+      setError(refusal, target)
+      return false
+    }
+    const next: DraftAttachment = {
+      key: crypto.randomUUID(),
+      requestId: newRequestId(),
+      file,
+      status: 'uploading',
+      progress: 0,
+      ...(shrinkLimit(file, caps) === undefined ? {} : { shrink: true as const }),
+    }
+    remove(key)
+    setNote('')
+    update(target, items => [...items.slice(0, index), next, ...items.slice(index)])
+    start(next.key, false, target)
+    return true
+  }
   const validateReady = (target: SharedAttachmentTray): string[] | undefined => {
     if (target.items.some(item => item.status === 'refused')) {
       setError(COPY.refused, target)
@@ -792,6 +819,7 @@ export function useAttachments({
     add,
     reuse,
     remove,
+    replace,
     retry: (key: string, acknowledged = false) => start(key, acknowledged),
     markReleased,
     readyIds,

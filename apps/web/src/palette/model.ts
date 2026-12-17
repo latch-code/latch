@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import type { TaskSummary } from '@latch-code/protocol'
-import { textMatches, type TextMatch } from '../textSearch.ts'
+import type { TextMatch } from '../textSearch.ts'
 import { defineCopy } from '../core/i18n.ts'
 
 const COPY = defineCopy(
@@ -126,29 +126,18 @@ export function matchEntries(entries: readonly PaletteEntry[], query: string): P
   if (!trimmed) return [...entries]
   const lowerNeedle = trimmed.toLocaleLowerCase()
   if (!lowerNeedle) return [...entries]
-  const sameLength = trimmed.length === lowerNeedle.length
   const exact: PaletteRow[] = []
   const prefix: PaletteRow[] = []
   const contains: PaletteRow[] = []
   const keywords: PaletteRow[] = []
   for (const entry of entries) {
     const lowered = readLoweredEntry(entry)
-    // Fast path when lowercasing preserves UTF-16 length; fallback to `textMatches` for locale length expansions (e.g. ß/İ).
-    if (sameLength && lowered.lowerLabel.length === entry.label.length) {
-      const start = lowered.lowerLabel.indexOf(lowerNeedle)
-      if (start >= 0) {
-        const end = start + lowerNeedle.length
-        const ranked = start > 0 ? contains : end < entry.label.length ? prefix : exact
-        ranked.push({ ...entry, mark: { start, end } })
-        continue
-      }
-    } else {
-      const mark = textMatches(entry.label, trimmed, 1)[0]
-      if (mark) {
-        const ranked = mark.start > 0 ? contains : mark.end < entry.label.length ? prefix : exact
-        ranked.push({ ...entry, mark })
-        continue
-      }
+    const start = lowered.lowerLabel.indexOf(lowerNeedle)
+    if (start >= 0) {
+      const end = start + lowerNeedle.length
+      const ranked = start > 0 ? contains : end < entry.label.length ? prefix : exact
+      ranked.push({ ...entry, mark: { start, end } })
+      continue
     }
     if (lowered.lowerKeywords && lowered.lowerKeywords.includes(lowerNeedle)) {
       keywords.push(entry)

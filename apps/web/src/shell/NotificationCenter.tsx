@@ -135,18 +135,25 @@ function entryIcon(entry: Pick<NotificationCenterEntry, 'kind' | 'category'>): I
 export interface InlineApprovalView {
   subject: string
   mono: boolean
-  /** True only when this is an ordinary local approval whose full request fits on one visible line without diffs or hidden text. */
+  /**
+   * The arguments of a call that reports no command, as the Harness sent them: the heading alone may name only the
+   * tool, and the row must show all of what 允许 lets through. Set only when the row offers its buttons.
+   */
+  detail?: string
+  /** True only when this is an ordinary local approval whose whole request is shown in the row, without diffs or hidden text. */
   inlineEligible: boolean
   rejectOption?: ApprovalOption
   allowOption?: ApprovalOption
 }
 
 const MAX_INLINE_SUBJECT_CHARS = 100
+const MAX_INLINE_ARGUMENT_CHARS = 140
 
 /**
  * Summarizes a live local approval on this Host for the Notification Center row, and determines whether inline
  * `拒绝` / `允许` buttons are safe to offer without opening the full drawer (never for elevated R2, plans, file diffs,
- * hidden/bidi characters, or multi-line / truncated commands).
+ * hidden/bidi characters, or multi-line / truncated commands). A row with buttons draws its request wrapped and whole
+ * (`data-wrap`), and a call without a command adds its arguments (`detail`): nothing 允许 covers is cut or left out.
  */
 export function resolveInlineApproval(approval: Approval, gate: ApprovalGate): InlineApprovalView | undefined {
   if (approval.plan || approval.tool?.plan) return undefined
@@ -173,9 +180,11 @@ export function resolveInlineApproval(approval: Approval, gate: ApprovalGate): I
     && !rawSubject.includes('\r')
     && firstLine.length <= MAX_INLINE_SUBJECT_CHARS
     && !rawArgs.includes('\n')
-    && rawArgs.length <= 140
+    && !rawArgs.includes('\r')
+    && rawArgs.length <= MAX_INLINE_ARGUMENT_CHARS
   const ordinary = !(approval.risk === 'R2' && !approval.advisory)
   const inlineEligible = ordinary && !hidden && diffs.length === 0 && (singleLineCommand || singleLineTool)
+  const shownArgs = cmd === undefined ? rawArgs.trim() : ''
   const rejectOption = gate.options.find(option => option.kind === 'reject_once')
   const allowOption = gate.options.find(option => option.kind === 'allow_once')
   const displaySubject =
@@ -185,10 +194,12 @@ export function resolveInlineApproval(approval: Approval, gate: ApprovalGate): I
           .slice(0, MAX_INLINE_SUBJECT_CHARS - 1)
           .join('')
           .trimEnd()}…`
+  const offered = inlineEligible && Boolean(rejectOption || allowOption)
   return {
     subject: displaySubject,
     mono: cmd !== undefined,
-    inlineEligible: inlineEligible && Boolean(rejectOption || allowOption),
+    ...(offered && shownArgs && shownArgs !== '{}' ? { detail: shownArgs } : {}),
+    inlineEligible: offered,
     ...(rejectOption ? { rejectOption } : {}),
     ...(allowOption ? { allowOption } : {}),
   }
@@ -199,13 +210,16 @@ function InlineApprovalActions({
   view,
   explicit,
   shell,
+  slot,
 }: {
   approval: Approval
   view: InlineApprovalView
   explicit: boolean
   shell: ShellState
+  /** Where the row stands in the list: a row that moved under the pointer arms again, as a new request does. */
+  slot: number
 }) {
-  const armed = useArmed(approval.id)
+  const armed = useArmed(`${approval.id}\n${slot}`)
   const busy = shell.approvalBusy.get(approval.id)
   const uncertain = shell.approvalStatuses.get(approval.id)?.uncertain
   const disabled = !armed || busy !== undefined || shell.connection !== 'connected'
@@ -385,7 +399,7 @@ function NotificationCenterBody({ shell }: { shell: ShellState }) {
             <EmptyState title={emptyCopy.title} description={emptyCopy.detail} />
           </div>
         ) : (
-          filtered.map(entry => {
+          filtered.map((entry, slot) => {
             const Glyph = entryIcon(entry)
             const timeLabel = notificationRelativeTime(entry.at, nowMs)
             const contextParts = [entry.projectName, entry.agentName].filter(Boolean)
@@ -421,8 +435,13 @@ function NotificationCenterBody({ shell }: { shell: ShellState }) {
                     {contextParts.length > 0 && <span className="notif-row-meta">{contextParts.join(' · ')}</span>}
                   </span>
                   {excerptText && (
-                    <span className="notif-row-excerpt" data-mono={excerptMono ? '' : undefined}>
+                    <span className="notif-row-excerpt" data-mono={excerptMono ? '' : undefined} data-wrap={approvalView ? '' : undefined}>
                       <VisibleText text={excerptText} />
+                    </span>
+                  )}
+                  {approvalView?.detail && (
+                    <span className="notif-row-excerpt" data-mono="" data-wrap="" data-detail="">
+                      <VisibleText text={approvalView.detail} />
                     </span>
                   )}
                 </span>
@@ -467,7 +486,13 @@ function NotificationCenterBody({ shell }: { shell: ShellState }) {
                   )}
                 </div>
                 {liveApproval && approvalGate && approvalView?.inlineEligible && (
-                  <InlineApprovalActions approval={liveApproval} view={approvalView} explicit={approvalGate.explicit} shell={shell} />
+                  <InlineApprovalActions
+                    approval={liveApproval}
+                    view={approvalView}
+                    explicit={approvalGate.explicit}
+                    shell={shell}
+                    slot={slot}
+                  />
                 )}
               </div>
             )

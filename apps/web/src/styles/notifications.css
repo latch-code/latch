@@ -231,6 +231,14 @@
   line-height: var(--lh-caption);
 }
 
+/* An approval's row shows all of what its buttons allow: the request wraps and no ellipsis cuts it. */
+.notif-row-excerpt[data-wrap] {
+  overflow: visible;
+  text-overflow: clip;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .notif-row-inline-actions {
   display: flex;
   align-items: center;

@@ -123,13 +123,40 @@ function Stat({ add, del }: { add: number | undefined; del: number | undefined }
 
 const INLINE_FILE_LIMIT = 3
 
+/**
+ * What each chip of a card says: the file's name, with as many of its folders in front as it takes to tell it from
+ * the card's other files of the same name (`index.ts` twice reads `api/index.ts` and `web/index.ts`).
+ */
+export function pillLabels(files: readonly Pick<SummaryFile, 'root' | 'path'>[]): Array<{ folder: string; name: string }> {
+  const parts = files.map(file => file.path.split('/'))
+  const shown = (index: number, depth: number) => parts[index]!.slice(-depth).join('/')
+  return files.map((_, index) => {
+    const own = parts[index]!
+    let depth = 1
+    while (depth < own.length && files.some((_, other) => other !== index && shown(other, depth) === shown(index, depth))) depth += 1
+    return { folder: depth > 1 ? `${own.slice(-depth, -1).join('/')}/` : '', name: own.at(-1)! }
+  })
+}
+
 /** Compact 1-click file chip shown directly on the card when at most 3 files changed, saving an expand click. */
-function InlineFilePill({ file, onOpen }: { file: SummaryFile; onOpen: (() => void) | undefined }) {
-  const base = file.path.slice(file.path.lastIndexOf('/') + 1)
+function InlineFilePill({
+  file,
+  label,
+  onOpen,
+}: {
+  file: SummaryFile
+  label: { folder: string; name: string }
+  onOpen: (() => void) | undefined
+}) {
   const content = (
     <>
       <span className="changed-file-pill-name">
-        <VisibleText text={base} />
+        {label.folder && (
+          <span className="changed-file-pill-folder">
+            <VisibleText text={label.folder} />
+          </span>
+        )}
+        <VisibleText text={label.name} />
       </span>
       {file.deleted && <span className="summary-file-note">{COPY.deleted}</span>}
     </>
@@ -461,6 +488,7 @@ export function TurnCards({
     )
   }
   const inlineFiles = !open && summary.files.length > 0 && summary.files.length <= INLINE_FILE_LIMIT ? summary.files : undefined
+  const inlineLabels = inlineFiles && pillLabels(inlineFiles)
   return (
     <div className="turn-cards">
       <section ref={cardRef} className="changed-files" aria-label={COPY.changedFiles} data-open={open ? '' : undefined}>
@@ -469,10 +497,11 @@ export function TurnCards({
           <Stat add={summary.add} del={summary.del} />
           {inlineFiles && (
             <span className="changed-files-inline">
-              {inlineFiles.map(file => (
+              {inlineFiles.map((file, index) => (
                 <InlineFilePill
                   key={`${file.root ?? ''}\n${file.path}`}
                   file={file}
+                  label={inlineLabels![index]!}
                   onOpen={
                     link && !file.deleted
                       ? () => {

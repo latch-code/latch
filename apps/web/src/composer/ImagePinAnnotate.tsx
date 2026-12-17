@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState, type PointerEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type PointerEvent } from 'react'
 import { Trash2, Undo2 } from 'lucide-react'
 import { Button, IconButton, InlineNotice, Modal, ModalHeader } from '@latch-code/ui'
 import { useViewport } from '../breakpoints.ts'
 import { defineCopy, formatNumber } from '../core/i18n.ts'
+import { onMac } from '../core/securityCopy.ts'
 import { ANNOTATED_LIMIT, annotatedName, lineWidth, toImagePoint, type Point } from '../panel/device/annotate.ts'
 
 const COPY = defineCopy(
@@ -14,6 +15,9 @@ const COPY = defineCopy(
     clear: '清空',
     cancel: '取消',
     done: '完成标注',
+    discardAsk: (count: number) => `放弃这 ${formatNumber(count)} 处标注？`,
+    discard: '放弃标注',
+    keep: '继续标注',
     notePlaceholder: (index: number) => `第 ${formatNumber(index)} 处要改什么…`,
     noteLabel: (index: number) => `第 ${formatNumber(index)} 处说明`,
     removeMark: (index: number) => `删除第 ${formatNumber(index)} 处标注`,
@@ -21,6 +25,7 @@ const COPY = defineCopy(
     noImage: '没有生成标注图片。',
     tooLarge: '标注后的图片超过 5 MB。',
     unreadable: '无法读取这张图片。',
+    notAdded: '标注后的图片没能放进草稿，原图还在。',
   },
   {
     title: 'Annotate image',
@@ -30,6 +35,9 @@ const COPY = defineCopy(
     clear: 'Clear',
     cancel: 'Cancel',
     done: 'Apply annotations',
+    discardAsk: (count: number) => (count === 1 ? 'Discard this mark?' : `Discard these ${formatNumber(count)} marks?`),
+    discard: 'Discard',
+    keep: 'Keep annotating',
     notePlaceholder: (index: number) => `What should change at #${formatNumber(index)}…`,
     noteLabel: (index: number) => `Note for mark #${formatNumber(index)}`,
     removeMark: (index: number) => `Remove mark #${formatNumber(index)}`,
@@ -37,10 +45,12 @@ const COPY = defineCopy(
     noImage: 'Could not generate the annotated image.',
     tooLarge: 'The annotated image exceeds 5 MB.',
     unreadable: 'Could not read this image.',
+    notAdded: 'The annotated image could not be added to the draft. The original is still there.',
   },
 )
 
 export const MAX_PIN_MARKS = 9
+/** How far the pointer travels on screen before a press is a box and not a pin. */
 const MIN_BOX_DRAG_PX = 12
 
 export interface PinMark {
@@ -69,8 +79,13 @@ export function pinBadgeRadius(natural: { width: number; height: number }): numb
   return Math.max(14, Math.min(36, Math.round(Math.min(natural.width, natural.height) / 28)))
 }
 
-export function createPinMark(key: string, from: Point, to: Point): PinMark {
-  const dragged = Math.hypot(to[0] - from[0], to[1] - from[1]) >= MIN_BOX_DRAG_PX
+/**
+ * A pin where the press ended, or a box when it travelled `minDrag` of the picture's own pixels. The caller scales
+ * `minDrag` by the zoom the picture is shown at: a large screenshot fitted to the dialog has several of its pixels
+ * under one on screen, and a tap that wobbles would otherwise come out as a tiny box.
+ */
+export function createPinMark(key: string, from: Point, to: Point, minDrag = MIN_BOX_DRAG_PX): PinMark {
+  const dragged = Math.hypot(to[0] - from[0], to[1] - from[1]) >= minDrag
   if (!dragged) return { key, point: to, note: '' }
   const left = Math.min(from[0], to[0])
   const top = Math.min(from[1], to[1])
@@ -149,20 +164,30 @@ export function ImagePinAnnotateModal({
   file: File
   previewUrl: string
   onClose(): void
-  onApply(annotatedFile: File, notesText: string): void
+  /** False when the draft did not take the annotated image: the dialog stays open and says so. */
+  onApply(annotatedFile: File, notesText: string): boolean
 }) {
   const phone = useViewport() === 'phone'
   const [natural, setNatural] = useState<{ width: number; height: number }>()
   const [marks, setMarks] = useState<PinMark[]>([])
-  const [draftBox, setDraftBox] = useState<{ from: Point; to: Point }>()
   const [focusKey, setFocusKey] = useState<string>()
   const [error, setError] = useState<string>()
   const [saving, setSaving] = useState(false)
+  const [discardAsked, setDiscardAsked] = useState(false)
+  /** The picture, drawn once. */
+  const baseRef = useRef<HTMLCanvasElement>(null)
+  /** The marks over it: the only layer a drag or a new pin draws again. */
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const paletteRef = useRef<HTMLSpanElement>(null)
   const imageRef = useRef<HTMLImageElement | null>(null)
   const inputRefs = useRef(new Map<string, HTMLInputElement>())
   const nextIdRef = useRef(1)
+  const marksRef = useRef(marks)
+  /** The box being dragged, with the picture pixels that make a drag at the zoom it started at. Not state: a pointer move draws, it does not render. */
+  const draftRef = useRef<{ from: Point; to: Point; minDrag: number }>(undefined)
+  const frameRef = useRef(0)
+  /** The mark keys last drawn: a note typed beside a mark changes none of them. */
+  const drawnRef = useRef<string>(undefined)
 
   useEffect(() => {
     let cancelled = false
@@ -191,33 +216,81 @@ export function ImagePinAnnotateModal({
     }
   }, [focusKey, marks.length])
 
-  useEffect(() => {
+  const paletteNow = () => {
+    const probe = paletteRef.current ?? canvasRef.current
+    const computed = probe ? getComputedStyle(probe) : undefined
+    return {
+      fill: computed?.color || '#18181b',
+      ink: computed?.backgroundColor || '#ffffff',
+      ring: computed?.backgroundColor || '#ffffff',
+    }
+  }
+
+  const drawMarks = useCallback(() => {
     const canvas = canvasRef.current
     const ctx = canvas?.getContext('2d')
-    const img = imageRef.current
-    if (!canvas || !ctx || !natural || !img) return
+    if (!canvas || !ctx || !natural) return
     ctx.clearRect(0, 0, canvas.width, canvas.height)
-    ctx.drawImage(img, 0, 0, canvas.width, canvas.height)
-    const probe = paletteRef.current
-    const computed = probe ? getComputedStyle(probe) : getComputedStyle(canvas)
-    const palette = {
-      fill: computed.color || '#18181b',
-      ink: computed.backgroundColor || '#ffffff',
-      ring: computed.backgroundColor || '#ffffff',
-    }
-    const previewMarks = draftBox ? [...marks, createPinMark('draft', draftBox.from, draftBox.to)] : marks
-    drawPinMarks(ctx, previewMarks, palette, natural)
-  }, [natural, marks, draftBox])
+    const draft = draftRef.current
+    const shown = draft ? [...marksRef.current, createPinMark('draft', draft.from, draft.to, draft.minDrag)] : marksRef.current
+    drawPinMarks(ctx, shown, paletteNow(), natural)
+  }, [natural])
+
+  /** At most one drawing per frame, however many pointer moves arrive in it. */
+  const scheduleDraw = useCallback(() => {
+    if (frameRef.current) return
+    frameRef.current = requestAnimationFrame(() => {
+      frameRef.current = 0
+      drawMarks()
+    })
+  }, [drawMarks])
+
+  useEffect(
+    () => () => {
+      if (frameRef.current) cancelAnimationFrame(frameRef.current)
+      frameRef.current = 0
+    },
+    [],
+  )
+
+  useEffect(() => {
+    const canvas = baseRef.current
+    const img = imageRef.current
+    if (!canvas || !natural || !img) return
+    canvas.getContext('2d')?.drawImage(img, 0, 0, canvas.width, canvas.height)
+    drawnRef.current = undefined
+  }, [natural])
+
+  useEffect(() => {
+    marksRef.current = marks
+    if (!natural) return
+    const keys = marks.map(mark => mark.key).join(' ')
+    if (drawnRef.current === keys) return
+    drawnRef.current = keys
+    drawMarks()
+  }, [natural, marks, drawMarks])
 
   const pointOf = (event: PointerEvent<HTMLCanvasElement>): Point | undefined =>
     natural ? toImagePoint({ x: event.clientX, y: event.clientY }, event.currentTarget.getBoundingClientRect(), natural) : undefined
 
   const save = async () => {
-    const canvas = canvasRef.current
-    if (!canvas || !marks.length || saving) return
+    const base = baseRef.current
+    const overlay = canvasRef.current
+    if (!base || !overlay || !natural || !marks.length || saving) return
     setSaving(true)
     setError(undefined)
     try {
+      // The picture and its marks become one image only now, off screen.
+      const canvas = document.createElement('canvas')
+      canvas.width = natural.width
+      canvas.height = natural.height
+      const ctx = canvas.getContext('2d')
+      if (!ctx) {
+        setError(COPY.noImage)
+        return
+      }
+      ctx.drawImage(base, 0, 0)
+      drawPinMarks(ctx, marks, paletteNow(), natural)
       let type: 'image/png' | 'image/jpeg' = 'image/png'
       let blob = await encodeCanvas(canvas, type)
       if (blob && blob.size > ANNOTATED_LIMIT) {
@@ -232,26 +305,34 @@ export function ImagePinAnnotateModal({
         setError(COPY.tooLarge)
         return
       }
-      onApply(new File([blob], annotatedName(file.name, type), { type }), formatPinNotes(marks))
+      if (!onApply(new File([blob], annotatedName(file.name, type), { type }), formatPinNotes(marks))) setError(COPY.notAdded)
     } finally {
       setSaving(false)
     }
   }
 
+  // Esc, the backdrop and both close buttons ask once before marks and their notes are thrown away.
+  const requestClose = () => {
+    if (saving) return
+    if (marks.length === 0 || discardAsked) onClose()
+    else setDiscardAsked(true)
+  }
+  const undo = () => setMarks(current => current.slice(0, -1))
+
   return (
-    <Modal label={COPY.title} variant={phone ? 'sheet' : 'dialog'} size="xl" onClose={onClose} className="pin-annotate-modal">
+    <Modal label={COPY.title} variant={phone ? 'sheet' : 'dialog'} size="xl" onClose={requestClose} className="pin-annotate-modal">
       <ModalHeader
         title={COPY.title}
-        onClose={onClose}
+        onClose={requestClose}
         actions={
           <>
             <IconButton
               size="xs"
               icon={Undo2}
               label={COPY.undo}
-              shortcut="⌘Z"
+              shortcut={onMac() ? '⌘Z' : 'Ctrl Z'}
               disabled={marks.length === 0 || saving}
-              onClick={() => setMarks(current => current.slice(0, -1))}
+              onClick={undo}
             />
             {marks.length > 1 && (
               <Button size="xs" variant="ghost" disabled={saving} onClick={() => setMarks([])}>
@@ -267,7 +348,7 @@ export function ImagePinAnnotateModal({
         onKeyDown={event => {
           if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'z' && !(event.target instanceof HTMLInputElement)) {
             event.preventDefault()
-            setMarks(current => current.slice(0, -1))
+            if (!saving) undo()
           }
         }}>
         {error && <InlineNotice tone="error">{error}</InlineNotice>}
@@ -276,8 +357,19 @@ export function ImagePinAnnotateModal({
           <div className="pin-annotate-stage">
             {natural && (
               <canvas
+                ref={baseRef}
+                className="pin-annotate-canvas"
+                width={natural.width}
+                height={natural.height}
+                aria-hidden="true"
+                style={{ aspectRatio: `${natural.width} / ${natural.height}` }}
+              />
+            )}
+            {natural && (
+              <canvas
                 ref={canvasRef}
                 className="pin-annotate-canvas"
+                data-marks=""
                 data-testid="pin-annotate-canvas"
                 width={natural.width}
                 height={natural.height}
@@ -289,23 +381,39 @@ export function ImagePinAnnotateModal({
                   const pt = pointOf(event)
                   if (!pt) return
                   event.currentTarget.setPointerCapture(event.pointerId)
-                  setDraftBox({ from: pt, to: pt })
+                  const shownWidth = event.currentTarget.getBoundingClientRect().width
+                  const zoom = shownWidth > 0 ? natural.width / shownWidth : 1
+                  draftRef.current = { from: pt, to: pt, minDrag: MIN_BOX_DRAG_PX * zoom }
+                  setDiscardAsked(false)
+                  scheduleDraw()
                 }}
                 onPointerMove={event => {
-                  if (!draftBox) return
+                  const draft = draftRef.current
+                  if (!draft) return
                   const pt = pointOf(event)
-                  if (pt) setDraftBox(current => (current ? { ...current, to: pt } : undefined))
+                  if (!pt || (pt[0] === draft.to[0] && pt[1] === draft.to[1])) return
+                  draftRef.current = { ...draft, to: pt }
+                  scheduleDraw()
                 }}
                 onPointerUp={event => {
-                  if (!draftBox) return
-                  const pt = pointOf(event) ?? draftBox.to
+                  const draft = draftRef.current
+                  if (!draft) return
+                  draftRef.current = undefined
+                  const pt = pointOf(event) ?? draft.to
                   const key = `pin-${nextIdRef.current++}`
-                  const created = createPinMark(key, draftBox.from, pt)
-                  setDraftBox(undefined)
+                  const created = createPinMark(key, draft.from, pt, draft.minDrag)
+                  if (marksRef.current.length >= MAX_PIN_MARKS) {
+                    scheduleDraw()
+                    return
+                  }
                   setMarks(current => (current.length >= MAX_PIN_MARKS ? current : [...current, created]))
                   setFocusKey(key)
                 }}
-                onPointerCancel={() => setDraftBox(undefined)}
+                onPointerCancel={() => {
+                  if (!draftRef.current) return
+                  draftRef.current = undefined
+                  scheduleDraw()
+                }}
               />
             )}
           </div>
@@ -354,14 +462,28 @@ export function ImagePinAnnotateModal({
           </div>
         </div>
       </div>
-      <footer className="ui-modal-footer">
-        <Button variant="ghost" disabled={saving} onClick={onClose}>
-          {COPY.cancel}
-        </Button>
-        <Button variant="primary" disabled={marks.length === 0} loading={saving} onClick={() => void save()}>
-          {COPY.done}
-        </Button>
-      </footer>
+      {discardAsked && marks.length > 0 ? (
+        <footer className="ui-modal-footer">
+          <span className="pin-annotate-discard" role="alert">
+            {COPY.discardAsk(marks.length)}
+          </span>
+          <Button variant="ghost" autoFocus onClick={() => setDiscardAsked(false)}>
+            {COPY.keep}
+          </Button>
+          <Button variant="danger" onClick={onClose}>
+            {COPY.discard}
+          </Button>
+        </footer>
+      ) : (
+        <footer className="ui-modal-footer">
+          <Button variant="ghost" disabled={saving} onClick={requestClose}>
+            {COPY.cancel}
+          </Button>
+          <Button variant="primary" disabled={marks.length === 0} loading={saving} onClick={() => void save()}>
+            {COPY.done}
+          </Button>
+        </footer>
+      )}
     </Modal>
   )
 }
