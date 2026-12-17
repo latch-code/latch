@@ -59,6 +59,40 @@ it.each([1999, 2001])('keeps an existing large shape through its boundary after 
   expect(clock.next(18000, 50000).size).toBe(1024)
   expect(clock.next(19000, 50000).size).toBe(16384)
 })
+it('ends the active beat 2 seconds after large mode, whatever a large period carried', () => {
+  // What an observer sees: when each cell goes and its size. One write, just before the boundary at 5 s.
+  const beat = (bytes: number) => {
+    const clock = new PaddingClock('host', 0),
+      cells: Array<[number, number]> = []
+    let queued = 0,
+      wake = PADDING.idleMs
+    for (let now = 0; now < 12000; now++) {
+      if (now === 4990) {
+        queued = bytes
+        wake = Math.min(wake, (Math.floor(now / PADDING.activeMs) + 1) * PADDING.activeMs)
+      }
+      if (now < wake) continue
+      const next = clock.next(now, queued)
+      if (next.size) {
+        queued -= Math.min(queued, next.size - 3)
+        cells.push([now, next.size])
+      }
+      wake = now + next.wait
+    }
+    return cells
+  }
+  const short = beat(20 * 1024)
+  // 20 KiB leaves in two large cells and 60 KiB in four: the cells after them must not differ.
+  expect(beat(60 * 1024)).toEqual(short)
+  const largeAt = short.filter(([, size]) => size === 16384).map(([at]) => at)
+  expect(largeAt).toEqual(Array.from({ length: 25 }, (_, index) => 5000 + index * 40))
+  const tail = short.filter(([at]) => at >= 6000 && at < 8000)
+  expect(tail).toHaveLength(50)
+  expect(tail.every(([at, size]) => at % 40 === 0 && size === 1024)).toBe(true)
+  expect(short.filter(([at]) => at >= 8000).every(([at, size]) => at % 250 === 0 && size === 1024)).toBe(true)
+  // The same holds across two large periods: both loads end inside the second one.
+  expect(beat(700 * 1024)).toEqual(beat(600 * 1024))
+})
 it('uses a fixed explicit bulk downlink independent of control cooldown, with no client-side bulk mode', () => {
   const clock = new PaddingClock('host', 0)
   clock.protect(0)
