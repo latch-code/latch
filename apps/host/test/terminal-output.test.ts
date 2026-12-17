@@ -79,6 +79,46 @@ describe('local services in terminal output', () => {
     expect(detector.services()).toEqual([])
   })
 
+  it('drops a service only after two refusals in a row, and a new announcement clears a refusal', () => {
+    const detector = new LocalServiceDetector()
+    detector.push(Buffer.from('http://localhost:3000 http://localhost:5173\n'))
+    const vite = 'http://localhost:5173'
+    const api = 'http://localhost:3000'
+    expect(
+      detector.check(
+        new Map([
+          [vite, undefined],
+          [api, undefined],
+        ]),
+      ),
+    ).toEqual({ dropped: false, doubtful: false })
+    expect(
+      detector.check(
+        new Map([
+          [vite, false],
+          [api, true],
+        ]),
+      ),
+    ).toEqual({ dropped: false, doubtful: true })
+    // A timeout neither forgives the refusal nor adds to it.
+    expect(detector.check(new Map([[vite, undefined]]))).toEqual({ dropped: false, doubtful: true })
+    expect(detector.check(new Map([[vite, true]]))).toEqual({ dropped: false, doubtful: false })
+    expect(detector.check(new Map([[vite, false]]))).toEqual({ dropped: false, doubtful: true })
+    expect(detector.push(Buffer.from('ready again at http://localhost:5173/\n'))).toBe(false)
+    expect(detector.check(new Map([[vite, false]]))).toEqual({ dropped: false, doubtful: true })
+    expect(
+      detector.check(
+        new Map([
+          [vite, false],
+          ['http://localhost:9', false],
+        ]),
+      ),
+    ).toEqual({ dropped: true, doubtful: false })
+    expect(detector.services()).toEqual([{ origin: api, port: 3000 }])
+    // The one left is the newest now, so announcing it again changes nothing.
+    expect(detector.push(Buffer.from('http://localhost:3000\n'))).toBe(false)
+  })
+
   it('reads a URL split across chunks once its line is complete', () => {
     const detector = new LocalServiceDetector()
     expect(detector.push(Buffer.from('  Local: http://local'))).toBe(false)

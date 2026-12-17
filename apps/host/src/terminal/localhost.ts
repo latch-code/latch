@@ -12,6 +12,8 @@ const SERVICES_KEPT = 8
 const URL_SEPARATOR = Buffer.from('://')
 const LOOPBACK_URL = /\b(https?):\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\]):(\d{1,5})(?!\d)/giu
 const DEFAULT_PROBE_TIMEOUT_MS = 350
+/** A server restarting between two checks refuses once; the second refusal in a row drops it. */
+const REFUSALS_BEFORE_DROP = 2
 
 function servicesIn(line: string): LocalService[] {
   const found: LocalService[] = []
@@ -38,11 +40,15 @@ function loopbackTargetsOf(origin: string): readonly ('127.0.0.1' | '::1')[] {
   }
 }
 
-function tryLoopbackConnect(host: '127.0.0.1' | '::1', port: number, timeoutMs: number): Promise<boolean> {
+/** Errors that say nothing listens there, as opposed to a probe that got no answer in time. */
+const NOT_LISTENING = new Set(['ECONNREFUSED', 'EADDRNOTAVAIL', 'ENETUNREACH', 'EHOSTUNREACH', 'EAFNOSUPPORT'])
+
+/** True when it connected, false when the address refused, undefined when the probe could not tell. */
+function tryLoopbackConnect(host: '127.0.0.1' | '::1', port: number, timeoutMs: number): Promise<boolean | undefined> {
   return new Promise(resolve => {
     let settled = false
     const socket = createConnection({ host, port })
-    const finish = (alive: boolean) => {
+    const finish = (alive: boolean | undefined) => {
       if (settled) return
       settled = true
       socket.removeAllListeners()
@@ -51,22 +57,24 @@ function tryLoopbackConnect(host: '127.0.0.1' | '::1', port: number, timeoutMs: 
     }
     socket.setTimeout(timeoutMs)
     socket.once('connect', () => finish(true))
-    socket.once('timeout', () => finish(false))
-    socket.once('error', () => finish(false))
+    // A busy computer or a stalled event loop times out against a server that is fine.
+    socket.once('timeout', () => finish(undefined))
+    socket.once('error', (error: NodeJS.ErrnoException) => finish(NOT_LISTENING.has(error.code ?? '') ? false : undefined))
   })
 }
 
 /**
  * Checks whether a recognized local service still accepts TCP connections on this computer's loopback interface.
  * Connects only to literal `127.0.0.1` / `::1`, never resolving DNS or leaving the host, and sends zero bytes.
+ * True is listening, false is refused, and undefined means the probe timed out or failed some other way.
  */
-export async function probeLoopbackService(service: LocalService, timeoutMs = DEFAULT_PROBE_TIMEOUT_MS): Promise<boolean> {
+export async function probeLoopbackService(service: LocalService, timeoutMs = DEFAULT_PROBE_TIMEOUT_MS): Promise<boolean | undefined> {
   if (!Number.isInteger(service.port) || service.port < 1 || service.port > 65_535) return false
   const hosts = loopbackTargetsOf(service.origin)
   if (hosts.length === 0) return false
-  if (hosts.length === 1) return tryLoopbackConnect(hosts[0]!, service.port, timeoutMs)
   const results = await Promise.all(hosts.map(host => tryLoopbackConnect(host, service.port, timeoutMs)))
-  return results.some(Boolean)
+  if (results.includes(true)) return true
+  return results.includes(undefined) ? undefined : false
 }
 
 /**
@@ -78,6 +86,8 @@ export class LocalServiceDetector {
   /** By origin, oldest first. */
   private readonly known = new Map<string, LocalService>()
   private newest: string | undefined
+  /** Liveness checks refused in a row, by origin. */
+  private readonly refusals = new Map<string, number>()
 
   /** Reads a chunk of output; true when the services changed. */
   push(chunk: Buffer): boolean {
@@ -103,32 +113,51 @@ export class LocalServiceDetector {
     return [...this.known.values()].toReversed().map(service => ({ ...service }))
   }
 
-  /** Removes services that failed a liveness check; returns true when at least one service was dropped. */
-  retain(keep: (service: LocalService) => boolean): boolean {
-    let changed = false
-    for (const [origin, service] of this.known) {
-      if (!keep(service)) {
-        this.known.delete(origin)
-        changed = true
+  /**
+   * Records one liveness check per origin. A service is dropped once it refused twice in a row; an answer of
+   * undefined, a probe that could not tell, neither counts against it nor clears an earlier refusal.
+   * `doubtful` asks for an early second look at a service that refused once.
+   */
+  check(results: ReadonlyMap<string, boolean | undefined>): { dropped: boolean; doubtful: boolean } {
+    let dropped = false
+    for (const [origin, alive] of results) {
+      if (!this.known.has(origin) || alive === undefined) continue
+      if (alive) {
+        this.refusals.delete(origin)
+        continue
       }
+      const refused = (this.refusals.get(origin) ?? 0) + 1
+      if (refused < REFUSALS_BEFORE_DROP) {
+        this.refusals.set(origin, refused)
+        continue
+      }
+      this.known.delete(origin)
+      this.refusals.delete(origin)
+      dropped = true
     }
-    if (changed) this.newest = [...this.known.keys()].at(-1)
-    return changed
+    if (dropped) this.newest = [...this.known.keys()].at(-1)
+    return { dropped, doubtful: this.refusals.size > 0 }
   }
 
   /** The program that announced them has ended. */
   clear(): void {
     this.known.clear()
+    this.refusals.clear()
     this.newest = undefined
   }
 
   private add(service: LocalService): boolean {
+    // Announcing it again is fresh evidence that it runs.
+    this.refusals.delete(service.origin)
     if (this.newest === service.origin) return false
     this.known.delete(service.origin)
     this.known.set(service.origin, service)
     this.newest = service.origin
     const oldest = this.known.keys().next()
-    if (this.known.size > SERVICES_KEPT && !oldest.done) this.known.delete(oldest.value)
+    if (this.known.size > SERVICES_KEPT && !oldest.done) {
+      this.known.delete(oldest.value)
+      this.refusals.delete(oldest.value)
+    }
     return true
   }
 }

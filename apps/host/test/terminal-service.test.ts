@@ -622,4 +622,32 @@ describe('terminal service', () => {
       if (server.listening) await new Promise<void>(resolve => server.close(() => resolve()))
     }
   })
+
+  it('keeps a service whose probe timed out or refused once, and drops it after two refusals in a row', async () => {
+    const answers: (boolean | undefined)[] = [undefined, undefined, false, true, false, false]
+    let probes = 0
+    const terminals = await service({
+      serviceCheckMs: 20,
+      probeService: async () => {
+        probes += 1
+        if (answers.length === 0) throw new Error('probe failed')
+        return answers.shift()
+      },
+    })
+    const { id } = await terminals.create('s1', mac, { cols: 80, rows: 24 })
+    const origin = { origin: 'http://localhost:5173', port: 5173 }
+    helperAt(0).emit({ type: 'foreground', busy: true, name: 'node' })
+    helperAt(0).print('  Local: http://localhost:5173/\r\n')
+    const shown = () => terminals.list('s1', mac).find(terminal => terminal.id === id)?.services
+    // Two timeouts, then one refusal answered by a live probe: the link stays the whole time.
+    await vi.waitFor(() => expect(probes).toBeGreaterThanOrEqual(4), { timeout: 3_000 })
+    expect(shown()).toEqual([origin])
+    await vi.waitFor(() => expect(shown()).toEqual([]), { timeout: 3_000 })
+    expect(probes).toBe(6)
+    // A probe that throws is no evidence either way.
+    helperAt(0).print('  Local: http://localhost:5173/\r\n')
+    await vi.waitFor(() => expect(probes).toBeGreaterThanOrEqual(9), { timeout: 3_000 })
+    expect(shown()).toEqual([origin])
+    await terminals.shutdown()
+  })
 })
