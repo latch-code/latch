@@ -6,19 +6,9 @@ import { describe, expect, it } from 'vitest'
 import { leadingQuotaWindow, type BudgetProgress, type HarnessInfo, type HarnessQuota } from '@latch-code/protocol'
 import { LimitWindow } from '../src/usage/LimitWindow.tsx'
 import { setLocale } from '../src/core/i18n.ts'
-import { QuotaSkyline } from '../src/usage/QuotaSkyline.tsx'
 import { HarnessLimitChip } from '../src/usage/UsageChip.tsx'
 import { NoLimits, RecentUse } from '../src/usage/UsageSurface.tsx'
-import {
-  briefResetWords,
-  budgetLimit,
-  chipWords,
-  harnessLimits,
-  markParts,
-  resetWords,
-  usedWords,
-  type LimitView,
-} from '../src/usage/limits.ts'
+import { budgetLimit, chipWords, harnessLimits, markParts, resetWords, usedWords, type LimitView } from '../src/usage/limits.ts'
 import { unpricedShare } from '../src/usage/usage.ts'
 
 const NOW = Date.parse('2026-11-15T03:00:00.000Z')
@@ -54,70 +44,6 @@ describe('when a window resets, in words', () => {
     expect(resetWords(at(143 * HOUR), NOW, true)).toBe('5 天后重置')
     expect(resetWords(undefined, NOW)).toBeUndefined()
     expect(resetWords('soon', NOW)).toBeUndefined()
-    expect(briefResetWords(at(143 * HOUR), NOW)).toBe('5天23时')
-    expect(briefResetWords(at(143 * HOUR), NOW, true)).toBe('5天')
-    expect(briefResetWords(at(2 * HOUR + 5 * MINUTE), NOW)).toBe('2时5分')
-    expect(briefResetWords(at(2 * HOUR + 5 * MINUTE), NOW, true)).toBe('2时')
-    expect(briefResetWords(at(12 * MINUTE), NOW)).toBe('12分')
-    expect(briefResetWords(at(20_000), NOW)).toBe('即将')
-    expect(briefResetWords(undefined, NOW)).toBeUndefined()
-  })
-})
-
-describe('vertical meter skyline', () => {
-  it('draws vertical tubes with an 80% threshold, model group tags, balance chips and honest status-only indicators', () => {
-    const mkHarness = (id: string, label: string, quota: HarnessQuota) =>
-      ({ id, capabilities: { display: { label }, models: { owner: 'harness', quota: true } }, quota }) as HarnessInfo
-    const codex = mkHarness('codex', 'Codex', {
-      ...ok,
-      windows: [
-        { kind: 'weekly', usedPercent: 100, resetsAt: at(143 * HOUR) },
-        { kind: 'five-hour', usedPercent: 86, resetsAt: at(2 * HOUR + 5 * MINUTE) },
-      ],
-      state: 'limited',
-    })
-    const claude = mkHarness('claude-agent', 'Claude Agent', {
-      windows: [{ kind: 'five-hour', state: 'near', resetsAt: at(2 * HOUR) }],
-      state: 'near',
-      observedAt,
-    })
-    const agy = mkHarness('antigravity', 'Antigravity', {
-      windows: [
-        { kind: 'weekly', group: 'gemini', usedPercent: 9, resetsAt: at(144 * HOUR) },
-        { kind: 'weekly', group: 'claude-gpt', usedPercent: 41, resetsAt: at(144 * HOUR) },
-      ],
-      state: 'ok',
-      observedAt,
-    })
-    const dsh = mkHarness('dsh', 'DeepSeek', { windows: [], balanceCents: 4280, currency: 'CNY', state: 'ok', observedAt })
-
-    const markup = renderToStaticMarkup(
-      createElement(QuotaSkyline, {
-        items: [
-          { harness: codex, limits: harnessLimits(codex.quota, NOW)! },
-          { harness: claude, limits: harnessLimits(claude.quota, NOW)! },
-          { harness: agy, limits: harnessLimits(agy.quota, NOW)! },
-        ],
-        balances: [{ harness: dsh, limits: harnessLimits(dsh.quota, NOW)! }],
-        selectedId: 'codex',
-        onSelect: () => {},
-        phone: false,
-      }),
-    )
-    expect(markup).toContain('共 3 个订阅 Harness')
-    expect(markup).toContain('1 已用尽')
-    expect(markup).toContain('1 将用尽')
-    expect(markup).toContain('1 充裕')
-    expect(markup).toContain('DeepSeek')
-    expect(markup).toContain('余额 ¥42.80')
-    expect(markup).toContain('80%')
-    expect(markup).toContain('data-count="twin"')
-    expect(markup).toContain('Gem')
-    expect(markup).toContain('C·G')
-    // A window without a figure draws an honest non-numeric status indicator and never adds role="meter".
-    expect(markup).toContain('data-words=""')
-    expect(markup).toContain('将用尽')
-    expect(markup).not.toContain('role="meter"')
   })
 })
 
@@ -129,6 +55,19 @@ describe('one limit window', () => {
     expect(markup).toContain('role="meter"')
     expect(markup).toContain('aria-valuetext="已用 68%"')
     expect(markup).toContain('--used:68%')
+    expect(markup).toContain('data-nonzero=""')
+    expect(markup).toContain('<span class="limit-window-verb">已用 </span><span class="limit-window-num">68%</span>')
+  })
+
+  it('places an inline model group eyebrow when a grouped window renders beside a sibling vessel', () => {
+    const markup = renderToStaticMarkup(
+      createElement(LimitWindow, {
+        view: { key: 'gemini:weekly:', group: 'Gemini 模型', name: '每周', state: 'ok', percent: 9, reset: '6 天后重置' },
+        groupLabel: 'Gemini 模型',
+      }),
+    )
+    expect(markup).toContain('<span class="limit-window-group-tag">Gemini 模型</span>')
+    expect(text(markup)).toBe('Gemini 模型 每周 6 天后重置 已用 9%')
   })
 
   it('is amber from 80% and red at the limit, on the bar and the figure together', () => {
@@ -149,6 +88,32 @@ describe('one limit window', () => {
     expect(markup).toContain('data-words=""')
     expect(markup).not.toContain('role="meter"')
     expect(markup).not.toContain('%')
+  })
+
+  it('draws a radial ring gauge with 80% threshold notch for numeric windows and a dashed ring for non-numeric warnings', () => {
+    const numeric = renderToStaticMarkup(
+      createElement(LimitWindow, {
+        view: { key: 'w', name: '每周', state: 'ok', percent: 68, reset: '5 天 23 小时后重置' },
+        variant: 'ring',
+      }),
+    )
+    expect(text(numeric)).toBe('每周 5 天 23 小时后重置 已用 68%')
+    expect(numeric).toContain('class="limit-bar limit-ring"')
+    expect(numeric).toContain('role="meter"')
+    expect(numeric).toContain('class="limit-ring-tick"')
+    expect(numeric).toContain('stroke-dashoffset:32')
+
+    const warning = renderToStaticMarkup(
+      createElement(LimitWindow, {
+        view: { key: 'w', name: '5 小时', state: 'near', status: '将用尽', reset: '2 小时后重置' },
+        variant: 'ring',
+      }),
+    )
+    expect(text(warning)).toBe('5 小时 2 小时后重置 将用尽')
+    expect(warning).toContain('class="limit-ring-words"')
+    expect(warning).toContain('class="limit-ring-dashed"')
+    expect(warning).not.toContain('role="meter"')
+    expect(warning).not.toContain('%')
   })
 
   it('shows no moving reset time for a window that has not started', () => {

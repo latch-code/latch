@@ -805,8 +805,14 @@ describe('额度与用量: a Harness’s limits on its composer and in the one s
             await noHorizontalOverflow(page, surface(page).locator('.usage-harness'))
             const timing = await rows.last().locator('.limit-window-reset').boundingBox()
             const meter = await rows.last().getByRole('meter').boundingBox()
-            expect(timing!.y + timing!.height).toBeLessThanOrEqual(meter!.y)
-            expect(meter!.y + meter!.height).toBeLessThanOrEqual((await pass.boundingBox())!.y)
+            const passBox = (await pass.boundingBox())!
+            const overlaps =
+              timing!.x < meter!.x + meter!.width - 0.5
+              && meter!.x < timing!.x + timing!.width - 0.5
+              && timing!.y < meter!.y + meter!.height - 0.5
+              && meter!.y < timing!.y + timing!.height - 0.5
+            expect(overlaps, `${width} ${theme}`).toBe(false)
+            expect(Math.max(timing!.y + timing!.height, meter!.y + meter!.height)).toBeLessThanOrEqual(passBox.y)
             await surface(page).screenshot({ path: `${OUTPUT}/reset-idle--${width}-${theme}.png`, animations: 'disabled' })
           }
         }

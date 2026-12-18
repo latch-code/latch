@@ -90,7 +90,7 @@ time.limit-window-reset:focus-visible {
   background: var(--red);
 }
 @media (forced-colors: active) {
-  .limit-bar {
+  .limit-bar:not(.limit-ring) {
     forced-color-adjust: none;
     background: GrayText;
   }
@@ -243,19 +243,43 @@ time.limit-window-reset:focus-visible {
   font-size: var(--fs-caption);
   line-height: var(--lh-caption-para);
 }
-.usage-harness {
+/*
+ * Radial & concentric ring deck: each Harness card presents its windows as precision circular rings with an etched 80%
+ * amber threshold notch (no duplicated top chart, no nested boxes). For 1–3 Harnesses, cards flex proportionally to
+ * their window count; for 4+ Harnesses on wide screens, multi-window cards pair a dual concentric ring with compact
+ * telemetry rows so up to 6 Harnesses fit cleanly in one glance.
+ */
+.usage-deck {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-12);
+  min-width: 0;
+}
+.usage-deck[data-dense] {
   display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(204px, 1fr));
   gap: var(--sp-10);
+}
+.usage-deck[data-phone] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--sp-10);
+}
+.usage-harness {
+  --harness-span: 1;
+  flex: var(--harness-span) 1 calc(var(--harness-span) * 180px);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-12);
   min-width: 0;
   padding: var(--sp-12);
   border: 1px solid var(--line);
   border-radius: var(--r-12);
-  background: var(--card);
-  transition: border-color var(--m-micro) var(--e-micro);
+  background: color-mix(in srgb, var(--sunken) 70%, var(--raised));
 }
-.usage-harness[data-selected] {
-  border-color: var(--line-strong);
-  box-shadow: var(--sh-1);
+.usage-deck:is([data-dense], [data-phone]) > .usage-harness {
+  gap: var(--sp-10);
+  padding: var(--sp-12);
 }
 .usage-harness-head {
   display: flex;
@@ -267,362 +291,15 @@ time.limit-window-reset:focus-visible {
   align-self: center;
 }
 .usage-harness-head h3 {
+  min-width: 0;
   margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   color: var(--ink);
   font-size: var(--fs-ui);
   line-height: var(--lh-ui);
   font-weight: 600;
   white-space: nowrap;
-}
-.usage-status-pill {
-  display: inline-flex;
-  align-items: center;
-  padding: var(--sp-2) var(--sp-6);
-  border-radius: var(--r-full);
-  background: var(--sunken);
-  color: var(--ink-2);
-  font-size: var(--fs-meta);
-  line-height: var(--lh-meta);
-  font-weight: 500;
-  white-space: nowrap;
-  font-variant-numeric: tabular-nums;
-}
-.usage-status-pill[data-state='near'] {
-  background: var(--amber-soft);
-  color: var(--amber);
-}
-.usage-status-pill[data-state='limited'] {
-  background: var(--red-soft);
-  color: var(--red);
-}
-
-/*
- * 液位柱阵 (QuotaSkyline): vertical meter tubes on a shared 0–100% baseline with an 80% amber warning horizon.
- * Parallel tubes inside a bay show every active window of a Harness at once; clicking a bay highlights and scrolls to
- * its detail card below.
- */
-.usage-skyline-wrap {
-  display: grid;
-  gap: var(--sp-10);
-  min-width: 0;
-}
-.usage-summary-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--sp-6) var(--sp-12);
-  min-width: 0;
-}
-.usage-summary-counts,
-.usage-summary-balances {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--sp-6);
-  min-width: 0;
-}
-.usage-summary-total {
-  color: var(--muted);
-  font-size: var(--fs-caption);
-  line-height: var(--lh-caption);
-  font-variant-numeric: tabular-nums;
-}
-.usage-balance-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--sp-6);
-  padding: var(--sp-2) var(--sp-8);
-  border: 1px solid var(--line);
-  border-radius: var(--r-full);
-  background: var(--sunken);
-  color: var(--muted);
-  font: inherit;
-  font-size: var(--fs-caption);
-  line-height: var(--lh-caption);
-  font-variant-numeric: tabular-nums;
-  cursor: pointer;
-  transition:
-    background-color var(--m-micro) var(--e-micro),
-    border-color var(--m-micro) var(--e-micro);
-}
-.usage-balance-chip:hover {
-  background: var(--hover);
-  border-color: var(--line-strong);
-}
-.usage-balance-chip[data-selected] {
-  border-color: var(--line-strong);
-  background: var(--card);
-}
-.usage-balance-amount {
-  color: var(--ink);
-  font-weight: 600;
-}
-.usage-skyline {
-  position: relative;
-  min-width: 0;
-  padding: var(--sp-12) var(--sp-12) var(--sp-10);
-  border: 1px solid var(--line);
-  border-radius: var(--r-12);
-  background: var(--sunken);
-}
-.usage-skyline-grid {
-  position: absolute;
-  inset-inline: var(--sp-12);
-  /* skyline padding-top (12) + bay padding-top (6) + pct lh-heading (22) + tubes margin-top (8) = 48px */
-  top: 48px;
-  height: 120px;
-  pointer-events: none;
-}
-.usage-skyline-line {
-  position: absolute;
-  inset-inline: 0;
-  border-top: 1px solid var(--line);
-}
-.usage-skyline-line[data-level='100'] {
-  top: 0;
-}
-.usage-skyline-line[data-level='80'] {
-  top: 20%;
-  border-top-style: dashed;
-  border-top-color: var(--amber-line);
-}
-.usage-skyline-line[data-level='50'] {
-  top: 50%;
-  border-top-style: dotted;
-}
-.usage-skyline-line[data-level='0'] {
-  top: 100%;
-  border-top-color: var(--line-strong);
-}
-.usage-skyline-threshold {
-  position: absolute;
-  inset-inline-end: 0;
-  bottom: var(--sp-2);
-  padding-inline: var(--sp-4);
-  background: var(--sunken);
-  color: var(--amber);
-  font-family: var(--mono);
-  font-size: var(--fs-meta);
-  line-height: var(--lh-meta);
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-}
-.usage-skyline-bays {
-  --skyline-cols: 1;
-  position: relative;
-  z-index: 1;
-  display: grid;
-  grid-template-columns: repeat(var(--skyline-cols), minmax(0, 1fr));
-  gap: var(--sp-6);
-  min-width: 0;
-}
-.usage-skyline[data-compact] .usage-skyline-bays {
-  grid-template-columns: repeat(var(--skyline-cols), minmax(0, 120px));
-}
-.usage-skyline-bay {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  min-width: 0;
-  padding: var(--sp-6) var(--sp-4) var(--sp-8);
-  border: 1px solid transparent;
-  border-radius: var(--r-8);
-  background: transparent;
-  color: var(--ink);
-  font: inherit;
-  text-align: center;
-  cursor: pointer;
-  transition:
-    background-color var(--m-micro) var(--e-micro),
-    border-color var(--m-micro) var(--e-micro);
-}
-.usage-skyline-bay:hover {
-  background: var(--hover);
-}
-.usage-skyline-bay[data-selected] {
-  border-color: var(--line-strong);
-  background: var(--card);
-  box-shadow: var(--sh-1);
-}
-.usage-skyline-pct {
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--ink);
-  font-size: var(--fs-heading);
-  line-height: var(--lh-heading);
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-}
-.usage-skyline-pct[data-state='near'] {
-  color: var(--amber);
-}
-.usage-skyline-pct[data-state='limited'] {
-  color: var(--red);
-}
-.usage-skyline-tubes {
-  display: flex;
-  align-items: flex-end;
-  justify-content: center;
-  gap: var(--sp-6);
-  width: 100%;
-  height: 120px;
-  margin-top: var(--sp-8);
-}
-.usage-skyline-tubes[data-count='many'] {
-  gap: var(--sp-4);
-}
-.usage-skyline-tube {
-  display: flex;
-  align-items: flex-end;
-  justify-content: center;
-  width: 24px;
-  height: 100%;
-  overflow: hidden;
-  border-radius: var(--r-full);
-  background: var(--track);
-}
-.usage-skyline-tubes[data-count='twin'] .usage-skyline-tube {
-  width: 16px;
-}
-.usage-skyline-tubes[data-count='many'] .usage-skyline-tube {
-  width: 12px;
-}
-.usage-skyline-tube[data-words] {
-  align-items: center;
-  border: 1px dashed var(--line-strong);
-  background: transparent;
-}
-.usage-skyline-tube[data-words][data-state='near'] {
-  border-color: var(--amber-line);
-  background: var(--amber-soft);
-}
-.usage-skyline-tube[data-words][data-state='limited'] {
-  border-color: var(--red-line);
-  background: var(--red-soft);
-}
-.usage-skyline-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: var(--r-full);
-  background: var(--muted);
-}
-.usage-skyline-dot[data-state='near'] {
-  background: var(--amber-icon);
-}
-.usage-skyline-dot[data-state='limited'] {
-  background: var(--red);
-}
-.usage-skyline-fill {
-  --used: 0%;
-  display: block;
-  width: 100%;
-  height: var(--used);
-  border-radius: var(--r-full);
-  background: var(--meter);
-}
-.usage-skyline-fill[data-nonzero] {
-  min-height: 6px;
-}
-.usage-skyline-fill[data-secondary] {
-  background: color-mix(in srgb, var(--meter) 56%, transparent);
-}
-.usage-skyline-fill[data-state='near'] {
-  background: var(--amber-icon);
-}
-.usage-skyline-fill[data-state='limited'] {
-  background: var(--red);
-}
-.usage-skyline[data-live] .usage-skyline-fill {
-  transition:
-    height var(--m-settle) var(--e-settle),
-    background-color var(--m-panel) var(--e-panel);
-}
-:root[data-capture] .usage-skyline[data-live] .usage-skyline-fill {
-  transition: none;
-}
-.usage-skyline-sublabels {
-  display: flex;
-  justify-content: center;
-  gap: var(--sp-6);
-  max-width: 100%;
-  margin-top: var(--sp-4);
-  color: var(--faint);
-  font-size: var(--fs-meta);
-  line-height: var(--lh-meta);
-  font-weight: 500;
-  white-space: nowrap;
-}
-.usage-skyline-brand {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: var(--sp-4);
-  max-width: 100%;
-  margin-top: var(--sp-6);
-}
-.usage-skyline-name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--ink);
-  font-size: var(--fs-caption);
-  line-height: var(--lh-caption);
-  font-weight: 600;
-}
-.usage-skyline-reset {
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  margin-top: var(--sp-2);
-  color: var(--muted);
-  font-size: var(--fs-meta);
-  line-height: var(--lh-meta);
-  font-variant-numeric: tabular-nums;
-}
-
-.usage-skyline-wrap[data-phone] .usage-skyline {
-  padding: var(--sp-10) var(--sp-8) var(--sp-8);
-}
-.usage-skyline-wrap[data-phone] .usage-skyline-grid {
-  inset-inline: var(--sp-8);
-  /* skyline pad-top (10) + bay pad-top (4) + pct lh-meta (14) + tubes margin-top (6) = 34px */
-  top: 34px;
-  height: 76px;
-}
-.usage-skyline-wrap[data-phone] .usage-skyline-threshold {
-  display: none;
-}
-.usage-skyline-wrap[data-phone] .usage-skyline-bays {
-  grid-template-columns: repeat(var(--skyline-cols), minmax(0, 1fr));
-  gap: var(--sp-4);
-}
-.usage-skyline-wrap[data-phone] .usage-skyline-bay {
-  padding: var(--sp-4) var(--sp-2);
-}
-.usage-skyline-wrap[data-phone] .usage-skyline-pct {
-  font-size: var(--fs-meta);
-  line-height: var(--lh-meta);
-}
-.usage-skyline-wrap[data-phone] .usage-skyline-tubes {
-  height: 76px;
-  margin-top: var(--sp-6);
-}
-.usage-skyline-wrap[data-phone] .usage-skyline-tube {
-  width: 16px;
-}
-@media (forced-colors: active) {
-  .usage-skyline-tube {
-    forced-color-adjust: none;
-    background: GrayText;
-  }
-  .usage-skyline-fill {
-    background: CanvasText;
-  }
 }
 .usage-facts {
   display: flex;
@@ -644,6 +321,11 @@ time.limit-window-reset:focus-visible {
   text-overflow: ellipsis;
 }
 /* A row with no figure yet: the reading mark, or why there is none with 重试. */
+.usage-nolimits {
+  display: grid;
+  gap: var(--sp-6);
+  align-content: start;
+}
 .usage-reading,
 .usage-retry {
   display: flex;
@@ -663,23 +345,431 @@ time.limit-window-reset:focus-visible {
   flex: none;
   color: var(--ink-2);
 }
-.usage-harness ~ .usage-silent {
-  padding-top: var(--sp-16);
+.usage-deck ~ .usage-silent {
+  padding-top: var(--sp-12);
   border-top: 1px solid var(--line);
 }
 .usage-windows {
+  --window-cols: 1;
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-  gap: var(--sp-8);
+  grid-template-columns: repeat(var(--window-cols), minmax(0, 1fr));
+  gap: var(--sp-10);
+  align-items: center;
+  min-width: 0;
 }
 .usage-windows > .usage-group,
 .usage-windows > .usage-account {
   grid-column: 1 / -1;
 }
-.usage-windows > .limit-window {
-  padding: var(--sp-8) var(--sp-10);
-  border-radius: var(--r-8);
-  background: var(--sunken);
+.usage-windows[data-single-row] > .limit-window + .limit-window {
+  padding-inline-start: var(--sp-10);
+  border-inline-start: 1px solid var(--line);
+}
+
+/* Precision radial ring inside Harness quota cards. */
+.limit-window[data-variant='ring'] {
+  display: grid;
+  grid-template-columns: 60px minmax(0, 1fr);
+  grid-template-rows: 1fr auto auto auto 1fr;
+  column-gap: var(--sp-10);
+  row-gap: 0;
+  align-items: center;
+  min-width: 0;
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.limit-window[data-variant='ring'] > .limit-window-label {
+  display: contents;
+}
+.limit-window[data-variant='ring'] > .limit-ring,
+.limit-window[data-variant='ring'] > .limit-ring-words {
+  position: relative;
+  grid-column: 1;
+  grid-row: 1 / 6;
+  place-self: center;
+  display: grid;
+  place-items: center;
+  width: 60px;
+  height: 60px;
+  overflow: visible;
+  border-radius: 50%;
+  background: transparent;
+}
+.limit-ring-svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+.limit-ring-track {
+  fill: none;
+  stroke: var(--track);
+  stroke-width: 5.5;
+}
+.limit-ring-fill {
+  fill: none;
+  stroke: var(--meter);
+  stroke-width: 5.5;
+  stroke-linecap: round;
+  opacity: 0;
+}
+.limit-ring-fill[data-nonzero] {
+  opacity: 1;
+}
+.limit-ring[data-secondary] .limit-ring-fill {
+  stroke: color-mix(in srgb, var(--meter) 58%, transparent);
+}
+.limit-ring[data-state='near'] .limit-ring-fill {
+  stroke: var(--amber-icon);
+}
+.limit-ring[data-state='limited'] .limit-ring-fill {
+  stroke: var(--red);
+}
+.limit-ring[data-live] .limit-ring-fill {
+  transition:
+    stroke-dashoffset var(--m-settle) var(--e-settle),
+    stroke var(--m-panel) var(--e-panel),
+    opacity var(--m-micro) var(--e-micro);
+}
+:root[data-capture] .limit-ring[data-live] .limit-ring-fill {
+  transition: none;
+}
+.limit-ring-tick {
+  stroke: color-mix(in srgb, var(--amber-icon) 65%, transparent);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+}
+.limit-ring-dashed {
+  fill: none;
+  stroke: var(--line-strong);
+  stroke-width: 3.5;
+  stroke-dasharray: 3 5.5;
+  stroke-linecap: round;
+}
+.limit-ring-words {
+  color: var(--muted);
+}
+.limit-ring-words > svg:not(.limit-ring-svg) {
+  position: absolute;
+}
+.limit-ring-words[data-state='near'] {
+  color: var(--amber);
+}
+.limit-ring-words[data-state='near'] .limit-ring-dashed {
+  stroke: color-mix(in srgb, var(--amber-icon) 52%, transparent);
+}
+.limit-ring-words[data-state='limited'] {
+  color: var(--red);
+}
+.limit-ring-words[data-state='limited'] .limit-ring-dashed {
+  stroke: color-mix(in srgb, var(--red) 52%, transparent);
+}
+
+/* Numeric percentage centers cleanly inside the ring; label & reset sit vertically centered beside it. */
+.limit-window[data-variant='ring']:not([data-words]) > .limit-window-value {
+  grid-column: 1;
+  grid-row: 1 / 6;
+  place-self: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  color: var(--ink);
+  pointer-events: none;
+}
+.limit-window[data-variant='ring'][data-state='near'] > .limit-window-value {
+  color: var(--amber);
+}
+.limit-window[data-variant='ring'][data-state='limited'] > .limit-window-value {
+  color: var(--red);
+}
+.limit-window[data-variant='ring'] .limit-window-verb {
+  color: var(--muted);
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  font-weight: 400;
+}
+.limit-window[data-variant='ring'] .limit-window-num {
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+  font-weight: 600;
+  letter-spacing: var(--ls-fact);
+}
+.limit-window[data-variant='ring'] .limit-window-group-tag {
+  grid-column: 2;
+  grid-row: 2;
+  min-width: 0;
+  margin-bottom: var(--sp-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  font-weight: 500;
+}
+.limit-window[data-variant='ring'] .limit-window-name {
+  grid-column: 2;
+  grid-row: 3;
+  color: var(--ink);
+  font-size: var(--fs-ui);
+  line-height: var(--lh-ui);
+  font-weight: 500;
+}
+.limit-window[data-variant='ring'] .limit-window-reset {
+  grid-column: 2;
+  grid-row: 4;
+  justify-self: start;
+  margin-top: var(--sp-2);
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+}
+
+/* Status-only window without a figure (e.g. 「将用尽」): dashed ring with glyph on left, bold state on right. */
+.limit-window[data-variant='ring'][data-words] .limit-window-name {
+  grid-column: 2;
+  grid-row: 2;
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+  font-weight: 500;
+}
+.limit-window[data-variant='ring'][data-words] > .limit-window-value {
+  grid-column: 2;
+  grid-row: 3;
+  justify-self: start;
+  align-self: center;
+  margin-top: var(--sp-2);
+  font-size: var(--fs-title);
+  line-height: var(--lh-title);
+  font-weight: 600;
+  text-align: start;
+  white-space: nowrap;
+}
+
+/* Dense desktop grid (4+ Harnesses): dual concentric ring beside compact color-coded telemetry rows. */
+.usage-concentric-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-12);
+  min-width: 0;
+}
+.usage-concentric {
+  position: relative;
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 60px;
+  height: 60px;
+}
+.usage-concentric-svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.usage-concentric-track {
+  fill: none;
+  stroke: var(--track);
+  stroke-width: 5;
+}
+.usage-concentric-fill {
+  fill: none;
+  stroke: var(--meter);
+  stroke-width: 5;
+  stroke-linecap: round;
+  opacity: 0;
+}
+.usage-concentric-fill[data-nonzero] {
+  opacity: 1;
+}
+.usage-concentric-fill[data-secondary] {
+  stroke: color-mix(in srgb, var(--meter) 58%, transparent);
+}
+.usage-concentric-fill[data-state='near'] {
+  stroke: var(--amber-icon);
+}
+.usage-concentric-fill[data-state='limited'] {
+  stroke: var(--red);
+}
+.usage-concentric[data-live] .usage-concentric-fill {
+  transition:
+    stroke-dashoffset var(--m-settle) var(--e-settle),
+    stroke var(--m-panel) var(--e-panel),
+    opacity var(--m-micro) var(--e-micro);
+}
+:root[data-capture] .usage-concentric[data-live] .usage-concentric-fill {
+  transition: none;
+}
+.usage-concentric-mark {
+  position: absolute;
+  display: grid;
+  place-items: center;
+}
+.usage-concentric-list {
+  display: grid;
+  gap: var(--sp-6);
+  flex: 1;
+  min-width: 0;
+}
+.usage-concentric-list > .limit-window[data-variant='ring'] {
+  grid-template-columns: 12px minmax(0, 1fr) auto;
+  grid-template-rows: auto auto;
+  column-gap: var(--sp-6);
+  align-items: center;
+}
+.usage-concentric-list > .limit-window[data-variant='ring'] > .limit-ring,
+.usage-concentric-list > .limit-window[data-variant='ring'] > .limit-ring-words {
+  grid-column: 1;
+  grid-row: 1;
+  width: 12px;
+  height: 12px;
+}
+.usage-concentric-list .limit-ring-track,
+.usage-concentric-list .limit-ring-fill {
+  stroke-width: 12;
+}
+.usage-concentric-list .limit-ring-tick {
+  display: none;
+}
+.usage-concentric-list > .limit-window[data-variant='ring'] .limit-window-name {
+  grid-column: 2;
+  grid-row: 1;
+  color: var(--ink-2);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+  font-weight: 500;
+}
+.usage-concentric-list > .limit-window[data-variant='ring'] .limit-window-group-tag {
+  display: none;
+}
+.usage-concentric-list > .limit-window[data-variant='ring'] > .limit-window-value {
+  grid-column: 3;
+  grid-row: 1;
+  place-self: center end;
+  display: inline;
+  text-align: end;
+  white-space: nowrap;
+}
+.usage-concentric-list > .limit-window[data-variant='ring'] .limit-window-num {
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+}
+.usage-concentric-list > .limit-window[data-variant='ring'] .limit-window-reset {
+  grid-column: 2 / 4;
+  grid-row: 2;
+  margin-top: 0;
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  color: var(--faint);
+}
+
+/* Dense single-window cards keep one crisp 56px ring beside its readout. */
+.usage-deck[data-dense] > .usage-harness[data-windows='one'] .limit-window[data-variant='ring'] {
+  grid-template-columns: 56px minmax(0, 1fr);
+  column-gap: var(--sp-10);
+}
+.usage-deck[data-dense] > .usage-harness[data-windows='one'] .limit-window[data-variant='ring'] > :is(.limit-ring, .limit-ring-words) {
+  width: 56px;
+  height: 56px;
+}
+
+/* Phone sheets stack multi-window rings cleanly over centered labels so even 320px fits with zero overflow. */
+.usage-deck[data-phone] > .usage-harness:is([data-windows='multi'], [data-windows='many']) .usage-windows {
+  gap: var(--sp-8);
+}
+.usage-deck[data-phone]
+  > .usage-harness:is([data-windows='multi'], [data-windows='many'])
+  .usage-windows[data-single-row]
+  > .limit-window
+  + .limit-window {
+  padding-inline-start: var(--sp-8);
+}
+.usage-deck[data-phone] > .usage-harness:is([data-windows='multi'], [data-windows='many']) .limit-window[data-variant='ring'] {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto auto auto auto;
+  justify-items: center;
+  text-align: center;
+}
+.usage-deck[data-phone]
+  > .usage-harness:is([data-windows='multi'], [data-windows='many'])
+  .limit-window[data-variant='ring']
+  > :is(.limit-ring, .limit-ring-words) {
+  grid-column: 1;
+  grid-row: 1;
+  width: 64px;
+  height: 64px;
+}
+.usage-deck[data-phone]
+  > .usage-harness:is([data-windows='multi'], [data-windows='many'])
+  .limit-window[data-variant='ring']:not([data-words])
+  > .limit-window-value {
+  grid-column: 1;
+  grid-row: 1;
+  place-self: center;
+}
+.usage-deck[data-phone]
+  > .usage-harness:is([data-windows='multi'], [data-windows='many'])
+  .limit-window[data-variant='ring'][data-words]
+  > .limit-window-value {
+  grid-column: 1;
+  grid-row: 2;
+  justify-self: center;
+  margin-top: var(--sp-6);
+  font-size: var(--fs-heading);
+  line-height: var(--lh-heading);
+  text-align: center;
+}
+.usage-deck[data-phone]
+  > .usage-harness:is([data-windows='multi'], [data-windows='many'])
+  .limit-window[data-variant='ring']
+  .limit-window-group-tag {
+  grid-column: 1;
+  grid-row: 2;
+  max-width: 100%;
+  margin: var(--sp-6) 0 0;
+}
+.usage-deck[data-phone]
+  > .usage-harness:is([data-windows='multi'], [data-windows='many'])
+  .limit-window[data-variant='ring']
+  .limit-window-name {
+  grid-column: 1;
+  grid-row: 3;
+  max-width: 100%;
+  margin-top: var(--sp-8);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+}
+.usage-deck[data-phone]
+  > .usage-harness:is([data-windows='multi'], [data-windows='many'])
+  .limit-window[data-variant='ring']
+  .limit-window-reset {
+  grid-column: 1;
+  grid-row: 4;
+  justify-self: center;
+  margin-top: var(--sp-2);
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+}
+@media (forced-colors: active) {
+  .limit-ring-track,
+  .usage-concentric-track {
+    forced-color-adjust: none;
+    stroke: GrayText;
+  }
+  .limit-ring-fill,
+  .usage-concentric-fill,
+  .limit-ring-dashed {
+    forced-color-adjust: none;
+    stroke: CanvasText;
+  }
+}
+.usage-harness > .quota-pass {
+  margin-top: auto;
+  padding-top: var(--sp-10);
+  border-top: 1px solid var(--line);
 }
 .usage-budgets {
   display: grid;
@@ -1006,7 +1096,10 @@ time.limit-window-reset:focus-visible {
   .limit-bar[data-live] > .limit-bar-fill {
     transition: none;
   }
-  .usage-skyline[data-live] .usage-skyline-fill {
+  .limit-ring[data-live] .limit-ring-fill {
+    transition: none;
+  }
+  .usage-concentric[data-live] .usage-concentric-fill {
     transition: none;
   }
   .quota-pass[data-sheen]::after {
@@ -1016,7 +1109,10 @@ time.limit-window-reset:focus-visible {
 :root[data-motion='reduce'] .limit-bar[data-live] > .limit-bar-fill {
   transition: none;
 }
-:root[data-motion='reduce'] .usage-skyline[data-live] .usage-skyline-fill {
+:root[data-motion='reduce'] .limit-ring[data-live] .limit-ring-fill {
+  transition: none;
+}
+:root[data-motion='reduce'] .usage-concentric[data-live] .usage-concentric-fill {
   transition: none;
 }
 :root[data-motion='reduce'] .quota-pass[data-sheen]::after {

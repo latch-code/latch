@@ -1,6 +1,6 @@
-import { Fragment, useEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useState, type CSSProperties } from 'react'
 import type { AppSnapshot, HarnessInfo, UsageSummary } from '@latch-code/protocol'
-import { Button, Modal, ModalHeader, SegmentedControl, Spinner, motionAllowed } from '@latch-code/ui'
+import { Button, Modal, ModalHeader, SegmentedControl, Spinner } from '@latch-code/ui'
 import { HarnessTile } from '../components/BrandTile.tsx'
 import { harnessName } from '../composerChoice.ts'
 import { dateTime, formatTokens } from '../format.ts'
@@ -9,8 +9,7 @@ import { hostNow, useTicker } from '../core/hostClock.ts'
 import { hostView, type DeviceAccess } from '../core/permissions.ts'
 import { LimitWindow } from './LimitWindow.tsx'
 import { QuotaResetCard } from './QuotaResetCard.tsx'
-import { QuotaSkyline, type SkylineItem } from './QuotaSkyline.tsx'
-import { harnessLimits, LIMIT_WORDS } from './limits.ts'
+import { harnessLimits, LIMIT_WORDS, type LimitView } from './limits.ts'
 import { usageTotals, type UsageTotals } from './usage.ts'
 import {
   bindQuotaResetAuthority,
@@ -336,6 +335,55 @@ export function RecentUse({ harness, totals }: { harness: HarnessInfo; totals: U
   )
 }
 
+/** Dual concentric Apple-Activity-style ring preview for compact multi-window cards in dense desktop grids. */
+function ConcentricRings({ harness, outer, inner }: { harness: HarnessInfo; outer: LimitView; inner: LimitView }) {
+  const [live, setLive] = useState(false)
+  useEffect(() => {
+    const frame = requestAnimationFrame(() => {
+      setLive(true)
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [])
+  const outerVal = Math.min(Math.max(outer.percent ?? 0, 0), 100)
+  const innerVal = Math.min(Math.max(inner.percent ?? 0, 0), 100)
+  return (
+    <span className="usage-concentric" data-live={live ? '' : undefined} aria-hidden="true">
+      <svg className="usage-concentric-svg" viewBox="0 0 60 60">
+        <circle className="usage-concentric-track" cx="30" cy="30" r="25" />
+        <circle
+          className="usage-concentric-fill"
+          data-state={outer.state}
+          data-nonzero={outerVal > 0 ? '' : undefined}
+          cx="30"
+          cy="30"
+          r="25"
+          pathLength={100}
+          strokeDasharray="100"
+          style={{ strokeDashoffset: `${100 - outerVal}` }}
+          transform="rotate(-90 30 30)"
+        />
+        <circle className="usage-concentric-track" cx="30" cy="30" r="17.5" />
+        <circle
+          className="usage-concentric-fill"
+          data-state={inner.state}
+          data-secondary=""
+          data-nonzero={innerVal > 0 ? '' : undefined}
+          cx="30"
+          cy="30"
+          r="17.5"
+          pathLength={100}
+          strokeDasharray="100"
+          style={{ strokeDashoffset: `${100 - innerVal}` }}
+          transform="rotate(-90 30 30)"
+        />
+      </svg>
+      <span className="usage-concentric-mark">
+        <HarnessTile harness={harness} size={16} />
+      </span>
+    </span>
+  )
+}
+
 function LimitsView({
   request,
   harnesses,
@@ -352,8 +400,6 @@ function LimitsView({
   quotaResetOffered: boolean
 }) {
   useTicker('minute')
-  const [selectedId, setSelectedId] = useState<string | undefined>(undefined)
-  const cards = useRef<Map<string, HTMLElement>>(new Map())
   // Looking is what asks: each time the view opens, or is narrowed to one Harness, while connected. Until the Host
   // answers, every row it may read waits; then only those it said it asked, until the read's bound has passed.
   const [pending, setPending] = useState<ReadonlySet<string> | 'all'>(() => new Set())
@@ -393,102 +439,123 @@ function LimitsView({
   const { listed, silent } = limitHarnesses(harnesses, now)
   const shown = request.harnessId ? listed.filter(item => item.harness.id === request.harnessId) : listed
   const quiet = request.harnessId ? silent.filter(harness => harness.id === request.harnessId) : silent
-  const skylineItems: SkylineItem[] = []
-  const balanceItems: SkylineItem[] = []
-  for (const item of shown) {
-    if (!item.limits) continue
-    if (item.limits.windows.length > 0 || item.limits.account) skylineItems.push({ harness: item.harness, limits: item.limits })
-    else balanceItems.push({ harness: item.harness, limits: item.limits })
-  }
-  const activeSelected = selectedId && shown.some(item => item.harness.id === selectedId) ? selectedId : undefined
-  const selectHarness = (harnessId: string) => {
-    const next = activeSelected === harnessId ? undefined : harnessId
-    setSelectedId(next)
-    if (next) cards.current.get(next)?.scrollIntoView({ block: 'nearest', behavior: motionAllowed() ? 'smooth' : 'auto' })
-  }
+  const dense = !phone && shown.length >= 4
   return (
     <div className="usage-limits">
       {offline && <p className="usage-muted">{COPY.offline}</p>}
       {shown.length === 0 && quiet.length === 0 && <p className="usage-muted">{COPY.noDirect}</p>}
-      {!request.harnessId && skylineItems.length > 0 && (
-        <QuotaSkyline items={skylineItems} balances={balanceItems} selectedId={activeSelected} onSelect={selectHarness} phone={phone} />
-      )}
-      {shown.map(({ harness, limits }) => {
-        const showStatusPill =
-          limits !== undefined
-          && !limits.account
-          && limits.state !== 'ok'
-          && limits.windows.length > 0
-          && limits.windows.every(window => window.percent !== undefined)
-        return (
-          <section
-            className="usage-harness"
-            data-selected={activeSelected === harness.id ? '' : undefined}
-            data-state={limits?.state}
-            key={harness.id}
-            aria-label={harnessName(harness)}
-            ref={node => {
-              if (node) cards.current.set(harness.id, node)
-              else cards.current.delete(harness.id)
-            }}>
-            <header className="usage-harness-head">
-              <HarnessTile harness={harness} size={20} />
-              <h3>{harnessName(harness)}</h3>
-              {showStatusPill && (
-                <span className="usage-status-pill" data-state={limits.state}>
-                  {LIMIT_WORDS[limits.state as Exclude<typeof limits.state, 'ok'>]}
-                </span>
-              )}
-              {limits && harness.quotaRead?.running && <Spinner size={12} label={COPY.reading} />}
-              {limits && limits.facts.length > 0 && (
-                <span className="usage-facts">
-                  {limits.facts.map((fact, index) => (
-                    <Fragment key={fact}>
-                      {index > 0 && <span aria-hidden="true">·</span>}
-                      <span className={fact === limits.who ? 'usage-fact-who' : 'usage-fact'}>{fact}</span>
-                    </Fragment>
-                  ))}
-                </span>
-              )}
-            </header>
-            {limits ? (
-              <>
-                <div className="usage-windows" title={harness.quota ? COPY.observed(dateTime(harness.quota.observedAt)) : undefined}>
-                  {limits.account && (
-                    <p className="usage-account" data-state="limited">
-                      {COPY.quota}
-                      {LIMIT_WORDS.limited}
-                    </p>
+      {shown.length > 0 && (
+        <div className="usage-deck" data-dense={dense ? '' : undefined} data-phone={phone ? '' : undefined}>
+          {shown.map(({ harness, limits }) => {
+            const windowCount = limits?.windows.length ?? 0
+            // When each model group carries a single window (e.g. Gemini + Claude/GPT), show its group name inline as an
+            // eyebrow so sibling vertical vessels stand side by side without a full-row header breaking the alignment.
+            const groupCounts = new Map<string, number>()
+            for (const item of limits?.windows ?? []) {
+              if (item.group) groupCounts.set(item.group, (groupCounts.get(item.group) ?? 0) + 1)
+            }
+            const hasGroups = groupCounts.size > 0
+            const inlineGroups = hasGroups && windowCount > 0 && windowCount <= 3 && [...groupCounts.values()].every(count => count === 1)
+            const hasGroupHeaders = hasGroups && !inlineGroups
+            const maxGroupSize = hasGroupHeaders ? Math.max(...groupCounts.values(), 1) : windowCount
+            const windowCols = Math.max(1, Math.min(maxGroupSize, 3))
+            const span = Math.max(1, Math.min(windowCols, 3))
+            const singleRow = !hasGroupHeaders && !limits?.account && windowCount > 1 && windowCount <= 3
+            const windowsKind = windowCount >= 3 ? 'many' : windowCount === 2 ? 'multi' : 'one'
+            const numericWindows = limits?.windows.filter(item => item.percent !== undefined) ?? []
+            const outerRing = limits?.tightest && limits.tightest.percent !== undefined ? limits.tightest : numericWindows[0]
+            const innerRing = outerRing ? numericWindows.find(item => item.key !== outerRing.key) : undefined
+            const useConcentric = dense && !hasGroupHeaders && !limits?.account && outerRing !== undefined && innerRing !== undefined
+            return (
+              <section
+                className="usage-harness"
+                data-state={limits?.state}
+                data-windows={limits && windowCount > 0 ? windowsKind : 'none'}
+                data-concentric={useConcentric ? '' : undefined}
+                style={{ '--harness-span': String(span) } as CSSProperties}
+                key={harness.id}
+                aria-label={harnessName(harness)}>
+                <header className="usage-harness-head">
+                  <HarnessTile harness={harness} size={20} />
+                  <h3>{harnessName(harness)}</h3>
+                  {limits && harness.quotaRead?.running && <Spinner size={12} label={COPY.reading} />}
+                  {limits && limits.facts.length > 0 && (
+                    <span className="usage-facts">
+                      {limits.facts.map((fact, index) => (
+                        <Fragment key={fact}>
+                          {index > 0 && <span aria-hidden="true">·</span>}
+                          <span className={fact === limits.who ? 'usage-fact-who' : 'usage-fact'}>{fact}</span>
+                        </Fragment>
+                      ))}
+                    </span>
                   )}
-                  {limits.windows.map((window, index) => (
-                    <Fragment key={window.key}>
-                      {window.group && window.group !== limits.windows[index - 1]?.group && <p className="usage-group">{window.group}</p>}
-                      <LimitWindow view={window} />
-                    </Fragment>
-                  ))}
-                </div>
-                <QuotaResetCard
-                  harness={harness}
-                  limits={limits}
-                  asks={asks}
-                  offline={offline}
-                  supported={quotaResetOffered && harness.capabilities.models.quotaReset === true}
-                  autoArm={request.armReset === true && request.harnessId === harness.id}
-                />
-              </>
-            ) : (
-              <>
-                <NoLimits
-                  harness={harness}
-                  asks={asks && !offline}
-                  reading={!offline && (pending === 'all' ? harness.offer === undefined : pending.has(harness.id))}
-                />
-                {recent.get(harness.id) && <RecentUse harness={harness} totals={recent.get(harness.id)!} />}
-              </>
-            )}
-          </section>
-        )
-      })}
+                </header>
+                {limits ? (
+                  <>
+                    {(limits.account || limits.windows.length > 0) && (
+                      <div
+                        className="usage-windows"
+                        data-single-row={singleRow && !useConcentric ? '' : undefined}
+                        data-concentric={useConcentric ? '' : undefined}
+                        style={{ '--window-cols': String(useConcentric ? 1 : windowCols) } as CSSProperties}
+                        title={harness.quota ? COPY.observed(dateTime(harness.quota.observedAt)) : undefined}>
+                        {limits.account && (
+                          <p className="usage-account" data-state="limited">
+                            {COPY.quota}
+                            {LIMIT_WORDS.limited}
+                          </p>
+                        )}
+                        {useConcentric ? (
+                          <div className="usage-concentric-row">
+                            <ConcentricRings harness={harness} outer={outerRing} inner={innerRing} />
+                            <div className="usage-concentric-list">
+                              {limits.windows.map(window => (
+                                <LimitWindow
+                                  key={window.key}
+                                  view={window}
+                                  groupLabel={inlineGroups ? window.group : undefined}
+                                  variant="ring"
+                                  secondary={window.key !== outerRing.key}
+                                />
+                              ))}
+                            </div>
+                          </div>
+                        ) : (
+                          limits.windows.map((window, index) => (
+                            <Fragment key={window.key}>
+                              {hasGroupHeaders && window.group && window.group !== limits.windows[index - 1]?.group && (
+                                <p className="usage-group">{window.group}</p>
+                              )}
+                              <LimitWindow view={window} groupLabel={inlineGroups ? window.group : undefined} variant="ring" />
+                            </Fragment>
+                          ))
+                        )}
+                      </div>
+                    )}
+                    <QuotaResetCard
+                      harness={harness}
+                      limits={limits}
+                      asks={asks}
+                      offline={offline}
+                      supported={quotaResetOffered && harness.capabilities.models.quotaReset === true}
+                      autoArm={request.armReset === true && request.harnessId === harness.id}
+                    />
+                  </>
+                ) : (
+                  <div className="usage-nolimits">
+                    <NoLimits
+                      harness={harness}
+                      asks={asks && !offline}
+                      reading={!offline && (pending === 'all' ? harness.offer === undefined : pending.has(harness.id))}
+                    />
+                    {recent.get(harness.id) && <RecentUse harness={harness} totals={recent.get(harness.id)!} />}
+                  </div>
+                )}
+              </section>
+            )
+          })}
+        </div>
+      )}
       {quiet.length > 0 && (
         <p className="usage-silent">
           <span>{COPY.unsupported}</span>

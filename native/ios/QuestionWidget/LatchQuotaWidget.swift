@@ -112,48 +112,100 @@ private func widgetStatusSummary(_ harnesses: [PhoneQuotaWidgetHarness]) -> Stri
     return harnesses.count >= 2 ? "\(harnesses.count) 个订阅" : nil
 }
 
-private struct WidgetThresholdLine: Shape {
-    func path(in rect: CGRect) -> Path {
-        var path = Path()
-        path.move(to: CGPoint(x: rect.minX, y: rect.midY))
-        path.addLine(to: CGPoint(x: rect.maxX, y: rect.midY))
-        return path
-    }
-}
-
-/** Vertical pill meter for Medium and Large widgets; renders an honest dashed outline when no numeric figure exists. */
-private struct WidgetSkylineTube: View {
+/** Single radial ring (Apple Batteries style) with the Harness brand mark centered inside. */
+private struct WidgetRing: View {
+    let mark: String?
     let percent: Int?
     let state: PhoneQuotaState?
     let stale: Bool
-    let secondary: Bool
-    let width: CGFloat
-    let height: CGFloat
+    let size: CGFloat
+    let strokeWidth: CGFloat
+    let iconSize: CGFloat
 
     var body: some View {
-        if let percent {
-            ZStack(alignment: .bottom) {
-                Capsule().fill(PhoneTheme.line)
+        ZStack {
+            if let percent {
+                Circle()
+                    .stroke(PhoneTheme.line, lineWidth: strokeWidth)
+                    .padding(strokeWidth / 2)
                 if percent > 0 {
-                    Capsule()
-                        .fill(secondary && !stale && state == .ok ? PhoneTheme.ink2.opacity(0.52) : tone(state, stale: stale))
-                        .frame(height: max(4, height * CGFloat(min(100, max(0, percent))) / 100))
+                    Circle()
+                        .trim(from: 0, to: CGFloat(min(100, max(0, percent))) / 100)
+                        .stroke(tone(state, stale: stale), style: StrokeStyle(lineWidth: strokeWidth, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                        .padding(strokeWidth / 2)
                 }
+            } else {
+                Circle()
+                    .stroke(
+                        tone(state, stale: stale).opacity(stale ? 0.45 : 0.65),
+                        style: StrokeStyle(lineWidth: strokeWidth * 0.72, lineCap: .round, dash: [3, 3])
+                    )
+                    .padding(strokeWidth / 2)
             }
-            .frame(width: width, height: height)
+            QuotaMark(mark: mark, size: iconSize)
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
+    }
+}
+
+/** Dual concentric rings for multi-window Harnesses (outer = tightest window, inner = secondary window). */
+private struct WidgetConcentricRing: View {
+    let harness: PhoneQuotaWidgetHarness
+    let size: CGFloat
+
+    var body: some View {
+        let shown = PhoneUsage.skylineWindows(harness.windows, leading: harness.leading, limit: 2)
+        let outerWindow = harness.leading ?? shown.first
+        let innerWindow = outerWindow.flatMap { lead in shown.first(where: { $0.id != lead.id }) }
+        let outerState = widgetColumnState(harness)
+        if let innerWindow {
+            let outerStroke: CGFloat = 4.5
+            let innerStroke: CGFloat = 4
+            let innerSize = size - outerStroke * 2 - 4
+            ZStack {
+                ringLayer(percent: outerWindow?.percent, state: outerState, secondary: false, diameter: size, stroke: outerStroke)
+                ringLayer(percent: innerWindow.percent, state: innerWindow.state, secondary: true, diameter: innerSize, stroke: innerStroke)
+                QuotaMark(mark: harness.mark, size: 15)
+            }
+            .frame(width: size, height: size)
             .accessibilityHidden(true)
         } else {
-            let stroke = tone(state, stale: stale)
-            ZStack {
-                if !stale, state == .limited || state == .near {
-                    Capsule().fill((state == .limited ? PhoneTheme.red : PhoneTheme.amberIcon).opacity(0.10))
-                }
-                Capsule().stroke(stroke.opacity(0.6), style: StrokeStyle(lineWidth: 1, dash: [3, 2]))
-                Circle().fill(stroke).frame(width: 4.5, height: 4.5)
-            }
-            .frame(width: width, height: height)
-            .accessibilityHidden(true)
+            WidgetRing(
+                mark: harness.mark,
+                percent: outerWindow?.percent,
+                state: outerState,
+                stale: harness.stale,
+                size: size,
+                strokeWidth: 4.5,
+                iconSize: 16
+            )
         }
+    }
+
+    @ViewBuilder
+    private func ringLayer(percent: Int?, state: PhoneQuotaState?, secondary: Bool, diameter: CGFloat, stroke: CGFloat) -> some View {
+        let fillColor = secondary && !harness.stale && state == .ok ? PhoneTheme.ink2.opacity(0.55) : tone(state, stale: harness.stale)
+        ZStack {
+            if let percent {
+                Circle()
+                    .stroke(PhoneTheme.line, lineWidth: stroke)
+                    .padding(stroke / 2)
+                if percent > 0 {
+                    Circle()
+                        .trim(from: 0, to: CGFloat(min(100, max(0, percent))) / 100)
+                        .stroke(fillColor, style: StrokeStyle(lineWidth: stroke, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                        .padding(stroke / 2)
+                }
+            } else {
+                Circle()
+                    .stroke(fillColor.opacity(0.6), style: StrokeStyle(lineWidth: stroke * 0.72, lineCap: .round, dash: [3, 3]))
+                    .padding(stroke / 2)
+            }
+        }
+        .frame(width: diameter, height: diameter)
     }
 }
 
@@ -277,18 +329,13 @@ struct QuotaWidgetView: View {
         } else { empty }
     }
 
-    // MARK: Medium: up to six vertical meter columns
+    // MARK: Medium: Apple Batteries style radial ring grid (up to 6 Harnesses)
 
     @ViewBuilder private var medium: some View {
         if entry.harnesses.isEmpty { empty } else {
             let shown = Array(entry.harnesses.prefix(6))
             let staleCaption = PhoneQuotaWidget.staleCaption(shown)
-            let hasNumeric = shown.contains { $0.leading?.percent != nil }
-            let tubeHeight: CGFloat = 60
-            let pctHeight: CGFloat = 13
-            let tubeGap: CGFloat = 4
-            let tubeWidth: CGFloat = shown.count <= 3 ? 18 : 14
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 7) {
                 HStack(spacing: 6) {
                     Text("额度").font(.system(size: 11, weight: .semibold)).foregroundStyle(PhoneTheme.ink2)
                     Spacer(minLength: 4)
@@ -299,36 +346,48 @@ struct QuotaWidgetView: View {
                         Text(summary).font(.system(size: 10)).foregroundStyle(PhoneTheme.faint).lineLimit(1)
                     }
                 }
-                ZStack(alignment: .top) {
-                    if hasNumeric {
-                        WidgetThresholdLine()
-                            .stroke(PhoneTheme.amberIcon.opacity(0.42), style: StrokeStyle(lineWidth: 1, dash: [3, 2]))
-                            .frame(height: 1)
-                            .padding(.top, pctHeight + tubeGap + tubeHeight * 0.2)
-                    }
-                    HStack(alignment: .top, spacing: 4) {
+                if shown.count <= 3 {
+                    HStack(spacing: 8) {
                         ForEach(shown) { harness in
-                            MediumSkylineColumn(harness: harness, tubeWidth: tubeWidth, tubeHeight: tubeHeight, pctHeight: pctHeight, tubeGap: tubeGap)
+                            MediumSpaciousRingTile(harness: harness)
                         }
                     }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    let topRow = Array(shown.prefix(3))
+                    let bottomRow = Array(shown.dropFirst(3))
+                    VStack(spacing: 7) {
+                        HStack(spacing: 7) {
+                            ForEach(topRow) { harness in
+                                MediumCompactRingTile(harness: harness)
+                            }
+                        }
+                        HStack(spacing: 7) {
+                            ForEach(bottomRow) { harness in
+                                MediumCompactRingTile(harness: harness)
+                            }
+                            if bottomRow.count < 3 {
+                                ForEach(0..<(3 - bottomRow.count), id: \.self) { _ in
+                                    Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity)
+                                }
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
     }
 
-    // MARK: Large: six-column twin-tube skyline + three priority rows
+    // MARK: Large: 3×2 concentric dual-ring bay + 3 hairline-divided priority rows
 
     @ViewBuilder private var large: some View {
         if entry.harnesses.isEmpty { empty } else {
             let shown = Array(entry.harnesses.prefix(6))
             let staleCaption = PhoneQuotaWidget.staleCaption(shown)
-            let hasNumeric = shown.contains { harness in harness.windows.contains { $0.percent != nil } }
             let urgent = Array(PhoneQuotaWidget.urgentOrder(entry.harnesses).prefix(3))
-            let tubeHeight: CGFloat = 88
-            let pctHeight: CGFloat = 13
-            let tubeGap: CGFloat = 5
+            let rows = stride(from: 0, to: shown.count, by: 3).map { Array(shown[$0..<min($0 + 3, shown.count)]) }
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 6) {
                     Text("额度全景").font(.system(size: 13, weight: .semibold)).foregroundStyle(PhoneTheme.ink)
@@ -340,23 +399,28 @@ struct QuotaWidgetView: View {
                         Text(summary).font(.system(size: 10.5)).foregroundStyle(PhoneTheme.muted).lineLimit(1)
                     }
                 }
-                ZStack(alignment: .top) {
-                    if hasNumeric {
-                        WidgetThresholdLine()
-                            .stroke(PhoneTheme.amberIcon.opacity(0.42), style: StrokeStyle(lineWidth: 1, dash: [3, 2]))
-                            .frame(height: 1)
-                            .padding(.top, pctHeight + tubeGap + tubeHeight * 0.2)
-                    }
-                    HStack(alignment: .top, spacing: 4) {
-                        ForEach(shown) { harness in
-                            LargeSkylineColumn(harness: harness, tubeHeight: tubeHeight, pctHeight: pctHeight, tubeGap: tubeGap)
+                VStack(spacing: 10) {
+                    ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                        HStack(spacing: 8) {
+                            ForEach(row) { harness in
+                                LargeRingCell(harness: harness)
+                            }
+                            if rows.count > 1 && row.count < 3 {
+                                ForEach(0..<(3 - row.count), id: \.self) { _ in
+                                    Color.clear.frame(maxWidth: .infinity)
+                                }
+                            }
                         }
                     }
                 }
-                .padding(.horizontal, 8).padding(.vertical, 10)
+                .padding(.horizontal, 10).padding(.vertical, 10)
                 .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                VStack(spacing: 6) {
-                    ForEach(urgent) { harness in
+                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(PhoneTheme.line, lineWidth: 0.5))
+                VStack(spacing: 0) {
+                    ForEach(Array(urgent.enumerated()), id: \.element.id) { index, harness in
+                        if index > 0 {
+                            Rectangle().fill(PhoneTheme.line).frame(height: 0.5)
+                        }
                         LargePriorityRow(harness: harness)
                     }
                 }
@@ -425,69 +489,99 @@ private func widgetColumnState(_ harness: PhoneQuotaWidgetHarness) -> PhoneQuota
     harness.accountLimited ? .limited : (harness.leading?.state ?? harness.state)
 }
 
-private struct MediumSkylineColumn: View {
+private struct MediumSpaciousRingTile: View {
     let harness: PhoneQuotaWidgetHarness
-    let tubeWidth: CGFloat
-    let tubeHeight: CGFloat
-    let pctHeight: CGFloat
-    let tubeGap: CGFloat
 
     var body: some View {
         let state = widgetColumnState(harness)
         VStack(spacing: 0) {
+            WidgetRing(
+                mark: harness.mark,
+                percent: harness.leading?.percent,
+                state: state,
+                stale: harness.stale,
+                size: 48,
+                strokeWidth: 4.5,
+                iconSize: 18
+            )
             Text(widgetColumnFigure(harness))
-                .font(.system(size: 11, weight: .semibold)).monospacedDigit()
+                .font(.system(size: 15, weight: .semibold)).monospacedDigit()
                 .foregroundStyle(textTone(state, stale: harness.stale))
-                .lineLimit(1).minimumScaleFactor(0.72)
-                .frame(height: pctHeight)
-            WidgetSkylineTube(percent: harness.leading?.percent, state: state, stale: harness.stale, secondary: false, width: tubeWidth, height: tubeHeight)
-                .padding(.top, tubeGap)
-            QuotaMark(mark: harness.mark, size: 15).padding(.top, 5)
-            Text(harness.leading?.briefReset ?? harness.name)
-                .font(.system(size: 9.5)).monospacedDigit()
-                .foregroundStyle(PhoneTheme.muted)
                 .lineLimit(1).minimumScaleFactor(0.75)
+                .padding(.top, 7)
+            Text(harness.name)
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(PhoneTheme.ink2)
+                .lineLimit(1)
                 .padding(.top, 2)
+            if let reset = harness.leading?.briefReset {
+                Text(reset)
+                    .font(.system(size: 9.5)).monospacedDigit()
+                    .foregroundStyle(PhoneTheme.muted)
+                    .lineLimit(1)
+                    .padding(.top, 1)
+            }
         }
-        .frame(maxWidth: .infinity)
+        .padding(.vertical, 8).padding(.horizontal, 6)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(PhoneTheme.line, lineWidth: 0.5))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(spoken(harness))
     }
 }
 
-private struct LargeSkylineColumn: View {
+private struct MediumCompactRingTile: View {
     let harness: PhoneQuotaWidgetHarness
-    let tubeHeight: CGFloat
-    let pctHeight: CGFloat
-    let tubeGap: CGFloat
 
     var body: some View {
         let state = widgetColumnState(harness)
-        let shownWindows = PhoneUsage.skylineWindows(harness.windows, leading: harness.leading, limit: 2)
-        let twin = shownWindows.count > 1
-        VStack(spacing: 0) {
-            Text(widgetColumnFigure(harness))
-                .font(.system(size: 11, weight: .semibold)).monospacedDigit()
-                .foregroundStyle(textTone(state, stale: harness.stale))
-                .lineLimit(1).minimumScaleFactor(0.72)
-                .frame(height: pctHeight)
-            HStack(alignment: .bottom, spacing: 2.5) {
-                if shownWindows.isEmpty {
-                    WidgetSkylineTube(percent: nil, state: state, stale: harness.stale, secondary: false, width: 14, height: tubeHeight)
-                } else {
-                    ForEach(Array(shownWindows.enumerated()), id: \.element.id) { index, window in
-                        WidgetSkylineTube(percent: window.percent, state: window.state, stale: harness.stale, secondary: index > 0,
-                            width: twin ? 9 : 14, height: tubeHeight)
-                    }
-                }
+        HStack(spacing: 7) {
+            WidgetRing(
+                mark: harness.mark,
+                percent: harness.leading?.percent,
+                state: state,
+                stale: harness.stale,
+                size: 38,
+                strokeWidth: 3.8,
+                iconSize: 16
+            )
+            VStack(alignment: .leading, spacing: 2) {
+                Text(widgetColumnFigure(harness))
+                    .font(.system(size: 13.5, weight: .semibold)).monospacedDigit()
+                    .foregroundStyle(textTone(state, stale: harness.stale))
+                    .lineLimit(1).minimumScaleFactor(0.72)
+                Text(harness.leading?.briefReset ?? harness.name)
+                    .font(.system(size: 9.5)).monospacedDigit()
+                    .foregroundStyle(PhoneTheme.muted)
+                    .lineLimit(1).minimumScaleFactor(0.75)
             }
-            .padding(.top, tubeGap)
-            QuotaMark(mark: harness.mark, size: 15).padding(.top, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, 7).padding(.vertical, 6)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).stroke(PhoneTheme.line, lineWidth: 0.5))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(spoken(harness))
+    }
+}
+
+private struct LargeRingCell: View {
+    let harness: PhoneQuotaWidgetHarness
+
+    var body: some View {
+        let state = widgetColumnState(harness)
+        VStack(spacing: 3) {
+            WidgetConcentricRing(harness: harness, size: 48)
+            Text(widgetColumnFigure(harness))
+                .font(.system(size: 11.5, weight: .semibold)).monospacedDigit()
+                .foregroundStyle(textTone(state, stale: harness.stale))
+                .lineLimit(1).minimumScaleFactor(0.75)
             Text(harness.name)
                 .font(.system(size: 9.5, weight: .medium))
                 .foregroundStyle(PhoneTheme.muted)
                 .lineLimit(1).minimumScaleFactor(0.75)
-                .padding(.top, 2)
         }
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .ignore)
@@ -511,29 +605,18 @@ private struct LargePriorityRow: View {
 
     var body: some View {
         let state = widgetColumnState(harness)
-        let pillBg: Color = {
-            if harness.stale { return PhoneTheme.line }
-            switch state {
-            case .limited: return PhoneTheme.red.opacity(0.12)
-            case .near: return PhoneTheme.amberIcon.opacity(0.12)
-            default: return PhoneTheme.line
-            }
-        }()
         HStack(spacing: 8) {
-            QuotaMark(mark: harness.mark, size: 16)
+            QuotaMark(mark: harness.mark, size: 15)
             VStack(alignment: .leading, spacing: 1) {
                 Text(harness.name).font(.system(size: 12, weight: .semibold)).foregroundStyle(PhoneTheme.ink).lineLimit(1)
                 Text(subtitle).font(.system(size: 10)).foregroundStyle(PhoneTheme.muted).lineLimit(1)
             }
             Spacer(minLength: 4)
             Text(widgetColumnFigure(harness))
-                .font(.system(size: 11, weight: .semibold)).monospacedDigit()
+                .font(.system(size: 13, weight: .semibold)).monospacedDigit()
                 .foregroundStyle(textTone(state, stale: harness.stale))
-                .padding(.horizontal, 7).padding(.vertical, 3)
-                .background(pillBg, in: Capsule())
         }
-        .padding(.horizontal, 9).padding(.vertical, 7)
-        .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .padding(.vertical, 8)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(spoken(harness))
     }
