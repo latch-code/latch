@@ -133,10 +133,29 @@ public enum PhoneQuotaWidget {
 
     /** What a widget draws redacted while it loads, so these words never show. */
     public static let placeholder: PhoneQuotaWidgetHarness = {
-        let window = PhoneQuotaWindow(id: "placeholder", group: nil, name: "每 5 小时", state: .ok, percent: 40, status: nil, reset: "2 小时后重置", pace: nil)
+        let window = PhoneQuotaWindow(id: "placeholder", group: nil, name: "每 5 小时", shortName: "5h", state: .ok, percent: 40, status: nil,
+            reset: "2 小时后重置", briefReset: "2时", shortReset: "2时", pace: nil)
         return PhoneQuotaWidgetHarness(id: "placeholder", name: "Harness", mark: nil, state: .ok, windows: [window], accountLimited: false,
             leading: window, stale: false, observed: nil)
     }()
+
+    /** Single consolidated freshness caption for the widget header when any displayed Harness is stale. */
+    public static func staleCaption(_ harnesses: [PhoneQuotaWidgetHarness]) -> String? {
+        harnesses.first { $0.stale && $0.observed != nil }?.observed
+    }
+
+    /** Tightest Harnesses first for the Large widget's priority rows: worst state, then fullest, keeping prior order on ties. */
+    public static func urgentOrder(_ harnesses: [PhoneQuotaWidgetHarness]) -> [PhoneQuotaWidgetHarness] {
+        harnesses.enumerated().sorted { a, b in
+            let leftState = a.element.accountLimited ? 3 : (a.element.state?.rawValue ?? -1)
+            let rightState = b.element.accountLimited ? 3 : (b.element.state?.rawValue ?? -1)
+            if leftState != rightState { return leftState > rightState }
+            let leftPct = a.element.leading?.percent ?? -1
+            let rightPct = b.element.leading?.percent ?? -1
+            if leftPct != rightPct { return leftPct > rightPct }
+            return a.offset < b.offset
+        }.map(\.element)
+    }
 
     /** The person's choice first, then the rest in order; the first is shown when nothing or something since gone was chosen. */
     public static func ordered(_ harnesses: [PhoneQuotaWidgetHarness], chosen: String?) -> [PhoneQuotaWidgetHarness] {

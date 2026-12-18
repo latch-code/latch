@@ -6,9 +6,19 @@ import { describe, expect, it } from 'vitest'
 import { leadingQuotaWindow, type BudgetProgress, type HarnessInfo, type HarnessQuota } from '@latch-code/protocol'
 import { LimitWindow } from '../src/usage/LimitWindow.tsx'
 import { setLocale } from '../src/core/i18n.ts'
+import { QuotaSkyline } from '../src/usage/QuotaSkyline.tsx'
 import { HarnessLimitChip } from '../src/usage/UsageChip.tsx'
 import { NoLimits, RecentUse } from '../src/usage/UsageSurface.tsx'
-import { budgetLimit, chipWords, harnessLimits, markParts, resetWords, usedWords, type LimitView } from '../src/usage/limits.ts'
+import {
+  briefResetWords,
+  budgetLimit,
+  chipWords,
+  harnessLimits,
+  markParts,
+  resetWords,
+  usedWords,
+  type LimitView,
+} from '../src/usage/limits.ts'
 import { unpricedShare } from '../src/usage/usage.ts'
 
 const NOW = Date.parse('2026-11-15T03:00:00.000Z')
@@ -44,6 +54,70 @@ describe('when a window resets, in words', () => {
     expect(resetWords(at(143 * HOUR), NOW, true)).toBe('5 天后重置')
     expect(resetWords(undefined, NOW)).toBeUndefined()
     expect(resetWords('soon', NOW)).toBeUndefined()
+    expect(briefResetWords(at(143 * HOUR), NOW)).toBe('5天23时')
+    expect(briefResetWords(at(143 * HOUR), NOW, true)).toBe('5天')
+    expect(briefResetWords(at(2 * HOUR + 5 * MINUTE), NOW)).toBe('2时5分')
+    expect(briefResetWords(at(2 * HOUR + 5 * MINUTE), NOW, true)).toBe('2时')
+    expect(briefResetWords(at(12 * MINUTE), NOW)).toBe('12分')
+    expect(briefResetWords(at(20_000), NOW)).toBe('即将')
+    expect(briefResetWords(undefined, NOW)).toBeUndefined()
+  })
+})
+
+describe('vertical meter skyline', () => {
+  it('draws vertical tubes with an 80% threshold, model group tags, balance chips and honest status-only indicators', () => {
+    const mkHarness = (id: string, label: string, quota: HarnessQuota) =>
+      ({ id, capabilities: { display: { label }, models: { owner: 'harness', quota: true } }, quota }) as HarnessInfo
+    const codex = mkHarness('codex', 'Codex', {
+      ...ok,
+      windows: [
+        { kind: 'weekly', usedPercent: 100, resetsAt: at(143 * HOUR) },
+        { kind: 'five-hour', usedPercent: 86, resetsAt: at(2 * HOUR + 5 * MINUTE) },
+      ],
+      state: 'limited',
+    })
+    const claude = mkHarness('claude-agent', 'Claude Agent', {
+      windows: [{ kind: 'five-hour', state: 'near', resetsAt: at(2 * HOUR) }],
+      state: 'near',
+      observedAt,
+    })
+    const agy = mkHarness('antigravity', 'Antigravity', {
+      windows: [
+        { kind: 'weekly', group: 'gemini', usedPercent: 9, resetsAt: at(144 * HOUR) },
+        { kind: 'weekly', group: 'claude-gpt', usedPercent: 41, resetsAt: at(144 * HOUR) },
+      ],
+      state: 'ok',
+      observedAt,
+    })
+    const dsh = mkHarness('dsh', 'DeepSeek', { windows: [], balanceCents: 4280, currency: 'CNY', state: 'ok', observedAt })
+
+    const markup = renderToStaticMarkup(
+      createElement(QuotaSkyline, {
+        items: [
+          { harness: codex, limits: harnessLimits(codex.quota, NOW)! },
+          { harness: claude, limits: harnessLimits(claude.quota, NOW)! },
+          { harness: agy, limits: harnessLimits(agy.quota, NOW)! },
+        ],
+        balances: [{ harness: dsh, limits: harnessLimits(dsh.quota, NOW)! }],
+        selectedId: 'codex',
+        onSelect: () => {},
+        phone: false,
+      }),
+    )
+    expect(markup).toContain('共 3 个订阅 Harness')
+    expect(markup).toContain('1 已用尽')
+    expect(markup).toContain('1 将用尽')
+    expect(markup).toContain('1 充裕')
+    expect(markup).toContain('DeepSeek')
+    expect(markup).toContain('余额 ¥42.80')
+    expect(markup).toContain('80%')
+    expect(markup).toContain('data-count="twin"')
+    expect(markup).toContain('Gem')
+    expect(markup).toContain('C·G')
+    // A window without a figure draws an honest non-numeric status indicator and never adds role="meter".
+    expect(markup).toContain('data-words=""')
+    expect(markup).toContain('将用尽')
+    expect(markup).not.toContain('role="meter"')
   })
 })
 

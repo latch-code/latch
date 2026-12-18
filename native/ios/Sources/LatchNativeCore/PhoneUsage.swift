@@ -13,6 +13,8 @@ public struct PhoneQuotaWindow: Equatable, Sendable, Identifiable {
     /** The model group's name, where the Harness meters several (Antigravity). */
     public let group: String?
     public let name: String
+    /** Concise duration label for vertical meter tubes and compact pills: 「5h」「周」「Op」「本期」. */
+    public let shortName: String
     public let state: PhoneQuotaState
     /** 0–100, never 100 below the limit; nil when the Harness gave only a state, which `status` then says. */
     public let percent: Int?
@@ -20,8 +22,38 @@ public struct PhoneQuotaWindow: Equatable, Sendable, Identifiable {
     /** 「已用 68%」, or the state's words without a figure. */
     public var used: String { percent.map { "已用 \($0)%" } ?? status ?? "" }
     public let reset: String?
+    /** Single-unit compact countdown for narrow vertical columns: 「3天」「1时」「12分」「即将」. */
+    public let briefReset: String?
+    /** Compact countdown without 「后重置」 for tight detail rows: 「3天17时」「1时20分」「5天」. */
+    public let shortReset: String?
     /** 「按现在的速度约 周四 14:00 用完」, when the current rate runs out before the reset. */
     public let pace: String?
+
+    public init(
+        id: String,
+        group: String?,
+        name: String,
+        shortName: String = "",
+        state: PhoneQuotaState,
+        percent: Int?,
+        status: String?,
+        reset: String?,
+        briefReset: String? = nil,
+        shortReset: String? = nil,
+        pace: String?
+    ) {
+        self.id = id
+        self.group = group
+        self.name = name
+        self.shortName = shortName.isEmpty ? name : shortName
+        self.state = state
+        self.percent = percent
+        self.status = status
+        self.reset = reset
+        self.briefReset = briefReset
+        self.shortReset = shortReset
+        self.pace = pace
+    }
 }
 
 /** One Harness's block on the 额度 tab. */
@@ -159,6 +191,44 @@ public enum PhoneUsage {
         }
     }
 
+    static func shortWindowName(_ window: NativeJSON) -> String {
+        switch window["kind"].string {
+        case "five-hour": "5h"
+        case "weekly": "周"
+        case "weekly-opus": "Op"
+        case "weekly-sonnet": "So"
+        case "billing-period": "本期"
+        default:
+            window["windowMinutes"].integer.flatMap { minutes -> String? in
+                guard minutes > 0 else { return nil }
+                let value = Int(minutes)
+                if value % 1440 == 0 { return "\(value / 1440)天" }
+                if value % 60 == 0 { return "\(value / 60)时" }
+                return "\(value)分"
+            } ?? "额度"
+        }
+    }
+
+    /** Single leading unit for narrow vertical columns: 「3天」「1时」「12分」「即将」. */
+    public static func briefResetWords(_ resetsAt: Date, now: Date) -> String {
+        let left = resetsAt.timeIntervalSince(now)
+        if left < 60 { return "即将" }
+        let total = Int(left / 60), days = total / 1440, hours = total % 1440 / 60, minutes = total % 60
+        if days > 0 { return "\(days)天" }
+        if hours > 0 { return "\(hours)时" }
+        return "\(minutes)分"
+    }
+
+    /** Compact two-unit countdown without 「后重置」: 「3天17时」「1时20分」「5天」「即将」. */
+    public static func shortResetWords(_ resetsAt: Date, now: Date) -> String {
+        let left = resetsAt.timeIntervalSince(now)
+        if left < 60 { return "即将" }
+        let total = Int(left / 60), days = total / 1440, hours = total % 1440 / 60, minutes = total % 60
+        if days > 0 { return "\(days)天" + (hours > 0 ? "\(hours)时" : "") }
+        if hours > 0 { return "\(hours)时" + (minutes > 0 ? "\(minutes)分" : "") }
+        return "\(minutes)分"
+    }
+
     static func windowLength(_ window: NativeJSON) -> TimeInterval? {
         switch window["kind"].string {
         case "five-hour": 5 * 3600
@@ -176,6 +246,21 @@ public enum PhoneUsage {
         let span = days > 0 ? "\(days) 天" + (hours > 0 ? " \(hours) 小时" : "")
             : hours > 0 ? "\(hours) 小时" + (minutes > 0 ? " \(minutes) 分钟" : "") : "\(minutes) 分钟"
         return span + "后重置"
+    }
+
+    /**
+     * Picks up to `limit` windows for a vertical skyline column, always keeping `leading` (the tightest window) so the
+     * top percentage readout is never missing from the vertical tubes, while preserving the windows' original order.
+     */
+    public static func skylineWindows(_ windows: [PhoneQuotaWindow], leading: PhoneQuotaWindow?, limit: Int) -> [PhoneQuotaWindow] {
+        guard limit > 0, windows.count > limit else { return windows }
+        guard let leading, let leadIndex = windows.firstIndex(where: { $0.id == leading.id }) else {
+            return Array(windows.prefix(limit))
+        }
+        if leadIndex < limit { return Array(windows.prefix(limit)) }
+        var picked = Array(windows.prefix(limit - 1))
+        picked.append(leading)
+        return picked
     }
 
     /** A whole figure that never reads 100 before the limit is reached. */
@@ -230,9 +315,12 @@ public enum PhoneUsage {
         let pace = exhaustion(window, now: now).map { "按现在的速度约 " + shortTime($0, now: now, timeZone: timeZone) + " 用完" }
         let group = window["group"].string.flatMap { quotaGroups[$0] }
         return PhoneQuotaWindow(id: "\(window["group"].string ?? ""):\(window["kind"].string ?? ""):\(window["windowMinutes"].integer.map(String.init) ?? "")",
-            group: group, name: windowName(window), state: state, percent: used.map(shownPercent),
+            group: group, name: windowName(window), shortName: shortWindowName(window), state: state, percent: used.map(shownPercent),
             status: used == nil && state != .ok ? (state == .limited ? "已用尽" : "将用尽") : nil,
-            reset: unstarted ? nil : reset.map { resetWords($0, now: now) }, pace: pace)
+            reset: unstarted ? nil : reset.map { resetWords($0, now: now) },
+            briefReset: unstarted ? nil : reset.map { briefResetWords($0, now: now) },
+            shortReset: unstarted ? nil : reset.map { shortResetWords($0, now: now) },
+            pace: pace)
     }
 
     private static func note(_ harness: NativeJSON) -> (String, Bool) {

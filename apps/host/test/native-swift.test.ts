@@ -9037,6 +9037,18 @@ S4 -->|是\n继续| End["保留\\n"]`
       ['grok', null, false, true],
     ])
     expect(brief(pastBoundary).map(item => item[2])).toEqual([true, true, false])
+    // Consolidated freshness header picks the first stale Harness; urgent order ranks account-limited, limited, then near.
+    expect(result.staleCaptions).toEqual(['更新于 2 小时前', '更新于 2 小时前', '更新于 2 小时前'])
+    expect(result.urgentOrders).toEqual([
+      ['antigravity', 'grok', 'codex'],
+      ['antigravity', 'codex', 'grok'],
+      ['antigravity', 'codex', 'grok'],
+    ])
+    expect(result.briefResets).toEqual([
+      ['1天', '3天', '即将'],
+      ['23时', '3天'],
+      ['23时', '3天'],
+    ])
     // Every five minutes for three hours, and when words change kind: after a reset, a minute before one, and on going stale.
     const dates = result.dates as string[]
     expect(dates).toEqual(dates.toSorted())

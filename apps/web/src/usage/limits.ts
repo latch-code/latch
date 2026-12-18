@@ -40,6 +40,20 @@ const COPY = defineCopy(
     shortWeekly: '周',
     shortOpus: '周 Opus',
     shortSonnet: '周 Sonnet',
+    tubeFiveHour: '5h',
+    tubeWeekly: '周',
+    tubeOpus: 'Op',
+    tubeSonnet: 'So',
+    tubePeriod: '本期',
+    tubeDays: (count: number) => `${count}天`,
+    tubeHours: (count: number) => `${count}时`,
+    tubeMinutes: (count: number) => `${count}分`,
+    briefSoon: '即将',
+    briefDays: (count: number) => `${count}天`,
+    briefDaysHours: (days: number, hours: number) => `${days}天${hours}时`,
+    briefHours: (count: number) => `${count}时`,
+    briefHoursMinutes: (hours: number, minutes: number) => `${hours}时${minutes}分`,
+    briefMinutes: (count: number) => `${count}分`,
     shortDays: (count: number) => `${count} 天`,
     shortHours: (count: number) => `${count} 小时`,
     shortMinutes: (count: number) => `${count} 分钟`,
@@ -79,6 +93,20 @@ const COPY = defineCopy(
     shortWeekly: 'wk',
     shortOpus: 'wk Opus',
     shortSonnet: 'wk Sonnet',
+    tubeFiveHour: '5h',
+    tubeWeekly: 'wk',
+    tubeOpus: 'Op',
+    tubeSonnet: 'So',
+    tubePeriod: 'per',
+    tubeDays: (count: number) => `${count}d`,
+    tubeHours: (count: number) => `${count}h`,
+    tubeMinutes: (count: number) => `${count}m`,
+    briefSoon: 'Soon',
+    briefDays: (count: number) => `${count}d`,
+    briefDaysHours: (days: number, hours: number) => `${days}d ${hours}h`,
+    briefHours: (count: number) => `${count}h`,
+    briefHoursMinutes: (hours: number, minutes: number) => `${hours}h ${minutes}m`,
+    briefMinutes: (count: number) => `${count}m`,
     shortDays: (count: number) => `${count}d`,
     shortHours: (count: number) => `${count}h`,
     shortMinutes: (count: number) => `${count}m`,
@@ -111,16 +139,24 @@ export interface LimitView {
   key: string
   /** The model group the window belongs to; windows of one group follow each other under its name. */
   group?: string
+  /** Raw protocol group key when the window belongs to a model group. */
+  groupKey?: QuotaGroup
   /** 「5 小时」「每周」「本期」「本月预算」. */
   name: string
   /** The name as the composer's mark says it beside another window: 「5 小时」「周」. */
   short?: string
+  /** Compact tag under a vertical meter tube: 「5h」「周」「Op」「本期」. */
+  tube?: string
   state: QuotaState
   /** 0–100, shown whole; absent when the source gave no figure, and then `status` says the state. */
   percent?: number
   status?: string
   /** 「2 小时 5 分钟后重置」; absent for a window that has not started, whose reset would only follow the clock. */
   reset?: string
+  /** Compact countdown for vertical skyline columns: 「3天17时」「1时20分」「5天」. */
+  resetBrief?: string
+  /** Single-unit ultra-compact countdown for narrow mobile columns: 「3天」「1时」「5天」. */
+  resetCompact?: string
   /** The fixed reset instant for the tooltip, or a panel-only explanation when there is no countdown. */
   resetsAt?: string
   resetHint?: string
@@ -173,6 +209,43 @@ function windowShort(window: QuotaWindow): string {
   }
 }
 
+/** Compact micro-label under a vertical meter tube: 「5h」「周」「Op」「本期」. */
+function windowTube(window: QuotaWindow): string {
+  switch (window.kind) {
+    case 'five-hour':
+      return COPY.tubeFiveHour
+    case 'weekly':
+      return COPY.tubeWeekly
+    case 'weekly-opus':
+      return COPY.tubeOpus
+    case 'weekly-sonnet':
+      return COPY.tubeSonnet
+    case 'billing-period':
+      return COPY.tubePeriod
+    case 'rolling': {
+      const minutes = window.windowMinutes
+      if (!minutes) return COPY.quota
+      if (minutes % 1440 === 0) return COPY.tubeDays(minutes / 1440)
+      if (minutes % 60 === 0) return COPY.tubeHours(minutes / 60)
+      return COPY.tubeMinutes(minutes)
+    }
+  }
+}
+
+/** Compact countdown without trailing 「后重置」 for vertical skyline columns: 「3天17时」「5天」「即将」. */
+export function briefResetWords(resetsAt: string | undefined, now: number, singleUnit = false): string | undefined {
+  if (resetsAt === undefined) return undefined
+  const left = Date.parse(resetsAt) - now
+  if (!Number.isFinite(left)) return undefined
+  if (left < MINUTE) return COPY.briefSoon
+  const days = Math.floor(left / DAY)
+  const hours = Math.floor((left % DAY) / HOUR)
+  const minutes = Math.floor((left % HOUR) / MINUTE)
+  if (days > 0) return hours && !singleUnit ? COPY.briefDaysHours(days, hours) : COPY.briefDays(days)
+  if (hours > 0) return minutes && !singleUnit ? COPY.briefHoursMinutes(hours, minutes) : COPY.briefHours(hours)
+  return COPY.briefMinutes(minutes)
+}
+
 function windowLength(window: QuotaWindow): number | undefined {
   switch (window.kind) {
     case 'five-hour':
@@ -223,14 +296,22 @@ export function expiryWords(expiresAt: string | undefined, now: number): string 
   return span === 'soon' ? COPY.expiresSoon : COPY.expiresAfter(span)
 }
 
-function windowReset(window: QuotaWindow, observedAt: number, now: number): Pick<LimitView, 'reset' | 'resetsAt' | 'resetHint'> {
+function windowReset(
+  window: QuotaWindow,
+  observedAt: number,
+  now: number,
+): Pick<LimitView, 'reset' | 'resetBrief' | 'resetCompact' | 'resetsAt' | 'resetHint'> {
   if (!window.resetsAt) return { resetHint: COPY.resetUnknown }
   // Judge a full, unused window at observation time. Leaving the panel open cannot start the period.
   const length = windowLength(window)
   const left = Date.parse(window.resetsAt) - observedAt
   if (window.usedPercent === 0 && length !== undefined && Math.abs(left - length) <= MINUTE) return { resetHint: COPY.notStarted }
   const reset = resetWords(window.resetsAt, now)
-  return reset ? { reset, resetsAt: window.resetsAt } : { resetHint: COPY.resetUnknown }
+  const resetBrief = briefResetWords(window.resetsAt, now)
+  const resetCompact = briefResetWords(window.resetsAt, now, true)
+  return reset
+    ? { reset, ...(resetBrief ? { resetBrief } : {}), ...(resetCompact ? { resetCompact } : {}), resetsAt: window.resetsAt }
+    : { resetHint: COPY.resetUnknown }
 }
 
 /** A whole figure that never reads 100 before the limit is reached. */
@@ -293,9 +374,10 @@ function windowView(window: QuotaWindow, observedAt: number, now: number): Limit
   const state = quotaWindowState(window)
   return {
     key: `${window.group ?? ''}:${window.kind}:${window.windowMinutes ?? ''}`,
-    ...(window.group ? { group: GROUPS[window.group] } : {}),
+    ...(window.group ? { group: GROUPS[window.group], groupKey: window.group } : {}),
     name: windowName(window),
     short: windowShort(window),
+    tube: windowTube(window),
     state,
     ...(window.usedPercent !== undefined ? { percent: shownPercent(window.usedPercent) } : {}),
     ...(window.usedPercent === undefined && state !== 'ok' ? { status: LIMIT_WORDS[state] } : {}),

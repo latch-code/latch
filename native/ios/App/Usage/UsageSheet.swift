@@ -37,23 +37,31 @@ struct UsageSheet: View {
     init(tab: UsageTab = .quota) { _tab = State(initialValue: tab) }
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    if model.usageOffered {
-                        Picker("视图", selection: $tab) {
-                            Text("额度").tag(UsageTab.quota)
-                            Text("用量").tag(UsageTab.usage)
+            ScrollViewReader { scrollProxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        if model.usageOffered {
+                            Picker("视图", selection: $tab) {
+                                Text("额度").tag(UsageTab.quota)
+                                Text("用量").tag(UsageTab.usage)
+                            }
+                            .pickerStyle(.segmented).padding(.bottom, 14)
                         }
-                        .pickerStyle(.segmented).padding(.bottom, 16)
+                        if tab == .quota || !model.usageOffered {
+                            QuotaTab { id in
+                                scrollProxy.scrollTo(id, anchor: .center)
+                            }
+                        } else {
+                            SpendTab(reload: reload)
+                        }
                     }
-                    if tab == .quota || !model.usageOffered { QuotaTab() } else { SpendTab(reload: reload) }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 32)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 20).padding(.top, 8).padding(.bottom, 32)
-            }
-            .refreshable {
-                if tab == .quota || !model.usageOffered { await model.refreshQuota() }
-                else { reload += 1 }
+                .refreshable {
+                    if tab == .quota || !model.usageOffered { await model.refreshQuota() }
+                    else { reload += 1 }
+                }
             }
             .background(PhoneTheme.canvas)
             .navigationTitle("额度与用量").navigationBarTitleDisplayMode(.inline)
@@ -70,43 +78,246 @@ struct UsageSheet: View {
 
 // MARK: 额度
 
+private func quotaTone(_ state: PhoneQuotaState?) -> Color {
+    switch state {
+    case .limited: PhoneTheme.red
+    case .near: PhoneTheme.amberIcon
+    default: PhoneTheme.ink2
+    }
+}
+
+private func quotaTextTone(_ state: PhoneQuotaState?) -> Color {
+    switch state {
+    case .limited: PhoneTheme.red
+    case .near: PhoneTheme.amber
+    default: PhoneTheme.ink
+    }
+}
+
+private func leadingWindow(of block: PhoneQuotaBlock) -> PhoneQuotaWindow? {
+    block.windows.enumerated().max { a, b in
+        (a.element.state, a.element.percent ?? -1, -a.offset) < (b.element.state, b.element.percent ?? -1, -b.offset)
+    }?.element
+}
+
 private struct QuotaTab: View {
     @EnvironmentObject private var model: PhoneModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let onFocus: (String) -> Void
+    @State private var selectedId: String?
+
     var body: some View {
         // A window past its reset goes within the minute, without asking the Host.
         TimelineView(.periodic(from: .now, by: 60)) { _ in
             let page = PhoneUsage.quotaPage(model.snapshot["catalog"], now: model.hostNow())
-            VStack(alignment: .leading, spacing: 0) {
+            let skylineBlocks = page.blocks.filter { !$0.windows.isEmpty || $0.accountLimited }
+            VStack(alignment: .leading, spacing: 12) {
                 if model.snapshot == .null && !model.offline {
                     PhoneStateView.loading("正在读取额度", fill: false)
                 } else if page.blocks.isEmpty && page.silent.isEmpty {
-                    Text("没有用自己登录的 Harness").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).padding(.vertical, 12)
+                    Text("没有用自己登录的 Harness").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).padding(.vertical, 12).padding(.horizontal, 4)
                 }
-                ForEach(Array(page.blocks.enumerated()), id: \.element.id) { index, block in
-                    if index > 0 { Rectangle().fill(PhoneTheme.line).frame(height: 0.5) }
-                    QuotaBlockView(block: block)
+                if !skylineBlocks.isEmpty {
+                    QuotaSkylineCard(blocks: skylineBlocks, selectedId: selectedId) { id in
+                        let next = selectedId == id ? nil : id
+                        selectedId = next
+                        if let next {
+                            if reduceMotion { onFocus(next) }
+                            else { withAnimation(.easeInOut(duration: 0.22)) { onFocus(next) } }
+                        }
+                    }
+                }
+                ForEach(page.blocks) { block in
+                    QuotaBlockCard(block: block, selected: selectedId == block.id)
+                        .id(block.id)
                 }
                 if !page.silent.isEmpty {
-                    if !page.blocks.isEmpty { Rectangle().fill(PhoneTheme.line).frame(height: 0.5) }
                     VStack(alignment: .leading, spacing: 4) {
                         Text("不报告额度").foregroundStyle(PhoneTheme.muted)
                         Text(page.silent.joined(separator: "、")).foregroundStyle(PhoneTheme.ink2)
                     }
-                    .font(PhoneTheme.caption).padding(.vertical, 16)
+                    .font(PhoneTheme.caption).padding(.horizontal, 4).padding(.top, 4)
                 }
             }
         }
     }
 }
 
-private struct QuotaBlockView: View {
+/** 液位柱阵: all subscribed Harnesses side by side on one 0–100% axis with an 80% amber warning line. */
+private struct QuotaSkylineCard: View {
+    let blocks: [PhoneQuotaBlock]
+    let selectedId: String?
+    let onSelect: (String) -> Void
+
+    private static let tubeHeight: CGFloat = 82
+    private static let headerHeight: CGFloat = 15
+    private static let topGap: CGFloat = 6
+    private static let columnVerticalPadding: CGFloat = 4
+
+    private var hasNumeric: Bool {
+        blocks.contains { block in block.windows.contains { $0.percent != nil } }
+    }
+
+    var body: some View {
+        let content = ZStack(alignment: .top) {
+            if hasNumeric {
+                // Exact 80% line across all vertical tubes: column pad-top + header + gap + 20% of tube height.
+                DashedThresholdLine()
+                    .stroke(PhoneTheme.amberIcon.opacity(0.45), style: StrokeStyle(lineWidth: 1, dash: [3, 2]))
+                    .frame(height: 1)
+                    .padding(.top, Self.columnVerticalPadding + Self.headerHeight + Self.topGap + Self.tubeHeight * 0.2)
+                    .allowsHitTesting(false)
+            }
+            HStack(alignment: .top, spacing: 4) {
+                ForEach(blocks) { block in
+                    QuotaSkylineColumn(block: block, selected: selectedId == block.id, tubeHeight: Self.tubeHeight, headerHeight: Self.headerHeight, topGap: Self.topGap) {
+                        onSelect(block.id)
+                    }
+                    .frame(maxWidth: blocks.count <= 6 ? .infinity : nil)
+                    .frame(width: blocks.count > 6 ? 54 : nil)
+                }
+            }
+        }
+        Group {
+            if blocks.count > 6 {
+                ScrollView(.horizontal, showsIndicators: false) { content.padding(.horizontal, 10).padding(.vertical, 12) }
+            } else {
+                content.padding(.horizontal, 10).padding(.vertical, 12)
+            }
+        }
+        .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(PhoneTheme.line, lineWidth: 0.5))
+    }
+}
+
+private struct DashedThresholdLine: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        path.move(to: CGPoint(x: rect.minX, y: rect.midY))
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.midY))
+        return path
+    }
+}
+
+private struct QuotaSkylineColumn: View {
+    let block: PhoneQuotaBlock
+    let selected: Bool
+    let tubeHeight: CGFloat
+    let headerHeight: CGFloat
+    let topGap: CGFloat
+    let action: () -> Void
+
+    private var lead: PhoneQuotaWindow? { leadingWindow(of: block) }
+    private var state: PhoneQuotaState { block.accountLimited ? .limited : (lead?.state ?? block.state ?? .ok) }
+    private var figure: String {
+        if let percent = lead?.percent { return "\(percent)%" }
+        if let status = lead?.status { return status }
+        return block.accountLimited ? "已用尽" : "—"
+    }
+
+    var body: some View {
+        let shownWindows = PhoneUsage.skylineWindows(block.windows, leading: lead, limit: 3)
+        let tubeWidth: CGFloat = shownWindows.count >= 3 ? 8 : shownWindows.count == 2 ? 10 : 16
+        Button(action: action) {
+            VStack(spacing: 0) {
+                Text(figure)
+                    .font(.system(size: 11, weight: .semibold)).monospacedDigit()
+                    .foregroundStyle(quotaTextTone(state))
+                    .lineLimit(1).minimumScaleFactor(0.75)
+                    .frame(height: headerHeight)
+                HStack(alignment: .bottom, spacing: 2.5) {
+                    if shownWindows.isEmpty {
+                        SkylineTube(percent: nil, state: state, secondary: false, width: 16, height: tubeHeight)
+                    } else {
+                        ForEach(Array(shownWindows.enumerated()), id: \.element.id) { index, window in
+                            SkylineTube(percent: window.percent, state: window.state, secondary: index > 0 && window.state == .ok,
+                                width: tubeWidth, height: tubeHeight)
+                        }
+                    }
+                }
+                .padding(.top, topGap)
+                EngineTile(mark: block.mark, size: 16).padding(.top, 7)
+                Text(lead?.briefReset ?? block.name)
+                    .font(.system(size: 10)).monospacedDigit()
+                    .foregroundStyle(PhoneTheme.muted)
+                    .lineLimit(1).minimumScaleFactor(0.8)
+                    .padding(.top, 3)
+            }
+            .padding(.vertical, 4).padding(.horizontal, 2)
+            .frame(maxWidth: .infinity)
+            .background(selected ? PhoneTheme.canvas : Color.clear, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(selected ? PhoneTheme.lineStrong : Color.clear, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(block.name)
+        .accessibilityValue([lead?.name, lead?.used ?? (block.accountLimited ? "额度已用尽" : nil), lead?.reset].compactMap { $0 }.joined(separator: "，"))
+    }
+}
+
+private struct SkylineTube: View {
+    let percent: Int?
+    let state: PhoneQuotaState
+    let secondary: Bool
+    let width: CGFloat
+    let height: CGFloat
+
+    var body: some View {
+        if let percent {
+            ZStack(alignment: .bottom) {
+                Capsule().fill(PhoneTheme.line)
+                if percent > 0 {
+                    Capsule()
+                        .fill(secondary ? PhoneTheme.ink2.opacity(0.55) : quotaTone(state))
+                        .frame(height: max(5, height * CGFloat(min(100, max(0, percent))) / 100))
+                }
+            }
+            .frame(width: width, height: height)
+            .accessibilityHidden(true)
+        } else {
+            ZStack {
+                Capsule()
+                    .fill(state == .limited ? PhoneTheme.red.opacity(0.10) : state == .near ? PhoneTheme.amberIcon.opacity(0.10) : Color.clear)
+                Capsule()
+                    .stroke(quotaTone(state).opacity(0.55), style: StrokeStyle(lineWidth: 1, dash: [3, 2]))
+                Circle().fill(quotaTone(state)).frame(width: 5, height: 5)
+            }
+            .frame(width: width, height: height)
+            .accessibilityHidden(true)
+        }
+    }
+}
+
+private struct QuotaBlockCard: View {
     @EnvironmentObject private var model: PhoneModel
     let block: PhoneQuotaBlock
+    let selected: Bool
+
+    private var showStatusPill: Bool {
+        !block.accountLimited && !block.windows.isEmpty && block.windows.allSatisfy { $0.percent != nil }
+            && (block.state == .limited || block.state == .near)
+    }
+
+    private var useTwoColumnGrid: Bool {
+        guard block.windows.count >= 2, block.windows.allSatisfy({ $0.percent != nil }) else { return false }
+        let groups = block.windows.compactMap(\.group)
+        if groups.isEmpty { return true }
+        // Single-window model groups (e.g. Antigravity Gemini + Claude·GPT) sit cleanly side by side.
+        return Set(groups).count == block.windows.count
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                EngineTile(mark: block.mark, size: 20)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 7) {
+                EngineTile(mark: block.mark, size: 18)
                 Text(block.name).font(PhoneTheme.row).foregroundStyle(PhoneTheme.ink).lineLimit(1).layoutPriority(1)
+                if showStatusPill, let state = block.state {
+                    Text(state == .limited ? "已用尽" : "将用尽")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(state == .limited ? PhoneTheme.red : PhoneTheme.amber)
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .background((state == .limited ? PhoneTheme.red : PhoneTheme.amberIcon).opacity(0.12), in: Capsule())
+                }
                 if block.reading { ProgressView().controlSize(.mini).accessibilityLabel("正在读取额度") }
                 Spacer(minLength: 8)
                 if !block.facts.isEmpty {
@@ -117,11 +328,23 @@ private struct QuotaBlockView: View {
             if block.accountLimited {
                 Text("额度已用尽").font(PhoneTheme.caption.weight(.medium)).foregroundStyle(PhoneTheme.red)
             }
-            ForEach(Array(block.windows.enumerated()), id: \.element.id) { index, window in
-                if let group = window.group, group != (index > 0 ? block.windows[index - 1].group : nil) {
-                    Text(group).font(PhoneTheme.caption.weight(.medium)).foregroundStyle(PhoneTheme.muted).padding(.top, index > 0 ? 4 : 0)
+            if useTwoColumnGrid {
+                let columns = [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)]
+                LazyVGrid(columns: columns, spacing: 8) {
+                    ForEach(block.windows) { window in
+                        QuotaWindowTile(window: window, compact: true)
+                    }
                 }
-                QuotaWindowRow(window: window)
+                ForEach(block.windows.compactMap(\.pace), id: \.self) { pace in
+                    Text(pace).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber)
+                }
+            } else {
+                ForEach(Array(block.windows.enumerated()), id: \.element.id) { index, window in
+                    if let group = window.group, group != (index > 0 ? block.windows[index - 1].group : nil) {
+                        Text(group).font(PhoneTheme.caption.weight(.medium)).foregroundStyle(PhoneTheme.muted).padding(.top, index > 0 ? 2 : 0)
+                    }
+                    QuotaWindowTile(window: window, compact: false)
+                }
             }
             if let balance = block.balance { Text(balance).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.ink2).monospacedDigit() }
             if let note = block.note {
@@ -133,49 +356,69 @@ private struct QuotaBlockView: View {
                 }
                 .font(PhoneTheme.caption)
             }
-            if let observed = block.observed { Text(observed).scaledFont(12, relativeTo: .caption).foregroundStyle(PhoneTheme.faint) }
+            if let observed = block.observed { Text(observed).scaledFont(11.5, relativeTo: .caption).foregroundStyle(PhoneTheme.faint) }
         }
-        .padding(.vertical, 16)
+        .padding(12)
+        .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(selected ? PhoneTheme.lineStrong : PhoneTheme.line, lineWidth: selected ? 1 : 0.5))
         .accessibilityElement(children: .contain)
     }
 }
 
-private struct QuotaWindowRow: View {
+private struct QuotaWindowTile: View {
     let window: PhoneQuotaWindow
-    private var tone: Color { window.state == .limited ? PhoneTheme.red : window.state == .near ? PhoneTheme.amber : PhoneTheme.ink2 }
+    let compact: Bool
+    private var tone: Color { quotaTone(window.state) }
+    private var titleText: String {
+        if compact, let group = window.group { return group.replacingOccurrences(of: " 模型", with: "") }
+        return window.name
+    }
+
     var body: some View {
-        if let percent = window.percent {
-            VStack(alignment: .leading, spacing: 6) {
+        Group {
+            if let percent = window.percent {
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 4) {
+                        Text(titleText).foregroundStyle(PhoneTheme.ink).lineLimit(1)
+                        Spacer(minLength: 4)
+                        Text(compact ? "\(percent)%" : window.used)
+                            .foregroundStyle(window.state == .ok ? PhoneTheme.ink2 : quotaTextTone(window.state))
+                            .fontWeight(.semibold).monospacedDigit()
+                    }
+                    .scaledFont(compact ? 12.5 : 13.5, relativeTo: .subheadline)
+                    GeometryReader { proxy in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(PhoneTheme.line)
+                            Capsule().fill(tone)
+                                .frame(width: percent == 0 ? 0 : max(4, proxy.size.width * CGFloat(percent) / 100))
+                        }
+                    }
+                    .frame(height: compact ? 4 : 5)
+                    .accessibilityHidden(true)
+                    if let reset = compact ? (window.shortReset.map { $0 + "后重置" } ?? window.reset) : window.reset {
+                        Text(reset).scaledFont(11, relativeTo: .caption).foregroundStyle(PhoneTheme.muted).lineLimit(1)
+                    }
+                    if !compact, let pace = window.pace {
+                        Text(pace).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber)
+                    }
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(window.group.map { "\($0)，\(window.name)" } ?? window.name)
+                .accessibilityValue([window.used, window.reset, window.pace].compactMap { $0 }.joined(separator: "，"))
+            } else {
                 HStack {
                     Text(window.name).foregroundStyle(PhoneTheme.ink)
                     Spacer()
-                    Text(window.used).foregroundStyle(window.state == .ok ? PhoneTheme.ink2 : tone).monospacedDigit()
+                    Text([window.status, window.reset].compactMap { $0 }.joined(separator: " · "))
+                        .foregroundStyle(window.state == .ok ? PhoneTheme.muted : quotaTextTone(window.state))
                 }
-                .scaledFont(14, relativeTo: .subheadline)
-                GeometryReader { proxy in
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(PhoneTheme.line)
-                        Capsule().fill(window.state == .ok ? PhoneTheme.ink2 : tone)
-                            .frame(width: percent == 0 ? 0 : max(6, proxy.size.width * CGFloat(percent) / 100))
-                    }
-                }
-                .frame(height: 6)
-                .accessibilityHidden(true)
-                if let reset = window.reset { Text(reset).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
-                if let pace = window.pace { Text(pace).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber) }
+                .scaledFont(13.5, relativeTo: .subheadline)
+                .accessibilityElement(children: .combine)
             }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(window.name)
-            .accessibilityValue([window.used, window.reset, window.pace].compactMap { $0 }.joined(separator: "，"))
-        } else {
-            HStack {
-                Text(window.name).foregroundStyle(PhoneTheme.ink)
-                Spacer()
-                Text([window.status, window.reset].compactMap { $0 }.joined(separator: " · ")).foregroundStyle(window.state == .ok ? PhoneTheme.muted : tone)
-            }
-            .scaledFont(14, relativeTo: .subheadline)
-            .accessibilityElement(children: .combine)
         }
+        .padding(.horizontal, 10).padding(.vertical, 8)
+        .background(PhoneTheme.canvas, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(PhoneTheme.line, lineWidth: 0.5))
     }
 }
 
