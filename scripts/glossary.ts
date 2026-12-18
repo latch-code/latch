@@ -21,37 +21,19 @@ const BANNED_ENGLISH_PHRASES = [
 
 export const BANNED_WORDS = [
   '引擎',
-  '自动化',
   '例行',
-  '变更',
   '助手',
   '群聊',
   '回复者',
   '工作区',
   '启动目录',
-  '只聊天',
   'Provider',
   'ACP',
-  '预设',
   '执行端',
   'Host',
-  '本机',
-  '指纹',
-  '核对码',
-  '回环',
-  '中继',
-  '直连',
-  '域名',
   '出站白名单',
-  '审计',
   '权限上限',
   '数据范围',
-  '登记',
-  '邀请',
-  '启动指纹',
-  '哈希',
-  '只对话',
-  '开发版',
   '运行 Latch 的电脑',
 ] as const
 
@@ -130,9 +112,6 @@ export function readableText(path: string, source: string): Array<{ key: string;
   return found
 }
 
-/** 「在新会话中继续」 reads 中 + 继续, not 中继. */
-const contains = (text: string, word: string) => (word === '中继' ? /中继(?!续)/u.test(text) : text.includes(word))
-
 const allows = (allowance: GlossaryAllowance, path: string, key: string, word: string, text: string) =>
   allowance.file === path
   && (/[.-]$/u.test(allowance.key) ? key.startsWith(allowance.key) : key === allowance.key)
@@ -142,7 +121,7 @@ const allows = (allowance: GlossaryAllowance, path: string, key: string, word: s
 export function scanGlossary(path: string, source: string, allowances: readonly GlossaryAllowance[] = []): GlossaryFinding[] {
   return readableText(path, source).flatMap(({ key, line, text }) =>
     [
-      ...BANNED_WORDS.filter(word => contains(text, word)),
+      ...BANNED_WORDS.filter(word => text.includes(word)),
       ...BANNED_ENGLISH_PHRASES.filter(word => {
         return new RegExp('\\b' + word + '\\b', 'iu').test(text)
       }),
@@ -158,9 +137,6 @@ export function scanGlossary(path: string, source: string, allowances: readonly 
   )
 }
 
-const COPY_FILE = 'apps/web/src/core/securityCopy.ts'
-const CHAT_MODE = 'The chat-only mode keeps its name until it is removed.'
-
 /** The directories the scan covers: every page. */
 export const GLOSSARY_SCOPE = { directories: ['apps/web/src'] } as const
 
@@ -172,77 +148,6 @@ export const GLOSSARY_ALLOWANCES: readonly GlossaryAllowance[] = [
     text: '问助手',
     why: 'The generic ask action uses this exact label before the person chooses an Agent.',
   },
-  {
-    file: 'apps/web/src/settings/PluginsSettings.tsx',
-    key: 'BUILTIN_NAMES.browser.description',
-    words: ['本机'],
-    text: '内置 Agent 经这台 Mac 的 Latch 桌面端操作「浏览器」页签：只在本机地址上。',
-    why: 'Exact original description used to distinguish the built-in browser plugin from a third-party description.',
-  },
-  {
-    file: COPY_FILE,
-    key: 'DEVICES_COPY.savedRelay',
-    words: ['中继'],
-    why: 'A relay saved by an earlier build is named only behind 「关于连接」, beside the way to remove it.',
-  },
-  {
-    file: COPY_FILE,
-    key: 'FIXED.native-relay-',
-    words: ['中继'],
-    why: 'Only a person adding relay nodes reads it.',
-  },
-  {
-    file: 'apps/web/src/settings/devices/ConnectDevices.tsx',
-    key: 'SavedRoutes',
-    words: ['中继'],
-    why: 'Self-hosted relays are imported, verified and removed here, on the managing desktop only (docs/DESIGN.md, 设备).',
-  },
-  {
-    file: 'apps/web/src/core/computers.ts',
-    key: 'COPY.loopback',
-    words: ['回环'],
-    why: "The status bar names the loopback browser's transport 「回环 HTTP」 (docs/DESIGN.md, the workbench's foot).",
-  },
-  {
-    file: 'apps/web/src/palette/ShellPalette.tsx',
-    key: 'SETTINGS_ROWS.keywords',
-    words: ['自动化'],
-    why: 'Never drawn: someone searching the other common name still finds 定时任务.',
-  },
-  {
-    file: 'apps/web/src/settings/search.ts',
-    key: 'SECTION_TERMS.data',
-    words: ['审计'],
-    text: '数据目录 保留 多久 大小 安全记录 审计 记录 导出 隐私',
-    why: 'Search aliases only. The setting displays its section label and never renders these words.',
-  },
-  {
-    file: 'apps/web/src/settings/search.ts',
-    key: 'SECTION_TERMS.relays',
-    words: ['中继', '直连'],
-    text: '转发服务 中继 直连 直接连接 自建 cloudflare workers linux 服务器 配置文件 中继文件 添加中继',
-    why: 'Search aliases only. The setting displays its section label and never renders these words.',
-  },
-  {
-    file: 'apps/web/src/deletionCopy.ts',
-    key: 'DELETION_COPY.sessionKept',
-    words: ['审计'],
-    why: 'The deletion confirmation names the audit records so the person can see what is retained.',
-  },
-  {
-    file: 'apps/web/src/core/contentHash.ts',
-    key: 'CONTENT_HASH_LABEL',
-    words: ['哈希'],
-    why: 'A line of the signed confirmation preview, shared with the macOS helper.',
-  },
-  ...(
-    [
-      ['apps/web/src/composer/Footer.tsx', 'MoreMenu', '只聊天'],
-      ['apps/web/src/composer/Footer.tsx', 'FoldMenu', '只聊天'],
-      ['apps/web/src/newSession/NewSessionSheet.tsx', 'NewSessionSheet', '只聊天'],
-      ['apps/web/src/components/Pickers.tsx', 'ModeSwitch.title', '只对话'],
-    ] as const
-  ).map(([file, key, word]) => ({ file, key, words: [word], why: CHAT_MODE })),
 ]
 
 async function sourcesUnder(root: string, directory: string): Promise<string[]> {

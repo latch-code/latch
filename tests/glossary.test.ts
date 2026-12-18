@@ -11,7 +11,7 @@ describe('glossary', () => {
     expect(words(`const a = '执行端'`)).toEqual(['执行端'])
     expect(words(`const a = { b: '执行端' } as const`)).toEqual(['执行端'])
     expect(words('const a = `在 ${x} 上的 Host 里`')).toEqual(['Host'])
-    expect(words('const a = <p>设备指纹</p>')).toEqual(['指纹'])
+    expect(words('const a = <p>当前工作区</p>')).toEqual(['工作区'])
     expect(words('const a = <p title="引擎" />')).toEqual(['引擎'])
   })
 
@@ -21,25 +21,24 @@ describe('glossary', () => {
   })
 
   it('leaves out what a person cannot read', () => {
-    expect(words(`import x from 'Host'\n// Host 指纹\nconst Host = 1\ntype T = '执行端'\nconsole.warn('Host')`)).toEqual([])
-    expect(words(`const a = '在新会话中继续'`)).toEqual([])
-    expect(words(`const a = { Host: 'ok', '指纹': 1 } as const; if (b === 'host-desktop') c()`)).toEqual([])
+    expect(words(`import x from 'Host'\n// Host 工作区\nconst Host = 1\ntype T = '执行端'\nconsole.warn('Host')`)).toEqual([])
+    expect(words(`const a = { Host: 'ok', '工作区': 1 } as const; if (b === 'host-desktop') c()`)).toEqual([])
     expect(words(`const a = () => import('./Providers.tsx')`)).toEqual([])
   })
 
   it('allows a word only under the key and for the words named', () => {
-    const allowance = [{ file: 'a.ts', key: 'COPY.', words: ['中继'], why: 'test' }]
-    expect(words(`const COPY = { relay: '中继' }`, 'a.ts', allowance)).toEqual([])
-    expect(words(`const COPY = { relay: '中继 Host' }`, 'a.ts', allowance)).toEqual(['Host'])
-    expect(words(`const OTHER = { relay: '中继' }`, 'a.ts', allowance)).toEqual(['中继'])
+    const allowance = [{ file: 'a.ts', key: 'COPY.', words: ['助手'], why: 'test' }]
+    expect(words(`const COPY = { ask: '助手' }`, 'a.ts', allowance)).toEqual([])
+    expect(words(`const COPY = { ask: '助手 Host' }`, 'a.ts', allowance)).toEqual(['Host'])
+    expect(words(`const OTHER = { ask: '助手' }`, 'a.ts', allowance)).toEqual(['助手'])
   })
 
-  it('does not allow other text at an exact search alias key', () => {
-    const allowance = [{ file: 'a.ts', key: 'SEARCH_TERMS.relay', words: ['中继'], text: '中继 转发', why: 'search only' }]
-    expect(words("const SEARCH_TERMS = { relay: '中继 转发' }", 'a.ts', allowance)).toEqual([])
-    expect(words("const SEARCH_TERMS = { relay: '添加中继' }", 'a.ts', allowance)).toEqual(['中继'])
-    expect(words("const COPY = { relay: '中继 转发' }", 'a.ts', allowance)).toEqual(['中继'])
-    expect(words("const SEARCH_TERMS = { relay: '中继 转发' }", 'b.ts', allowance)).toEqual(['中继'])
+  it('does not allow other text at an exact allowance key', () => {
+    const allowance = [{ file: 'a.ts', key: 'COPY.ask', words: ['助手'], text: '问助手', why: 'exact label only' }]
+    expect(words("const COPY = { ask: '问助手' }", 'a.ts', allowance)).toEqual([])
+    expect(words("const COPY = { ask: '我的助手' }", 'a.ts', allowance)).toEqual(['助手'])
+    expect(words("const OTHER = { ask: '问助手' }", 'a.ts', allowance)).toEqual(['助手'])
+    expect(words("const COPY = { ask: '问助手' }", 'b.ts', allowance)).toEqual(['助手'])
   })
 
   it('finds none in the scanned files and directories', async () => {
