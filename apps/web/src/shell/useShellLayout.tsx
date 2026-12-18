@@ -1811,6 +1811,12 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     drawer.setOpen(false)
     setRoute({ entry: 'agents', schedules: true })
   }
+  /** 协作房间: an open Agent Chat Room inside 我的 Agent. */
+  const openAgentRoom = (roomId: string) => {
+    leaveBoard()
+    drawer.setOpen(false)
+    setRoute({ entry: 'agents', roomId })
+  }
   /** 应用, at a page or at the list. */
   const openApp = (target?: AppTarget) => {
     returnToLocalStage()
@@ -3554,6 +3560,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     openMyAgent,
     openAgentTopics,
     openAgentSchedules,
+    openAgentRoom,
     projectWorkIndex,
     projectWorkSelection,
     setProjectWorkSelection,

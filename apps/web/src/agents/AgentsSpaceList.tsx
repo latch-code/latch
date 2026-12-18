@@ -39,6 +39,7 @@ import { rosterRows, waitingTopic, type RosterRow, type RosterState } from './ro
 import { whenWords } from './scheduleModel.ts'
 import { AGENT_SPACE_COPY } from './spaceCopy.ts'
 import { reachesHost } from './connection.ts'
+import { AgentRoomsSidebarSection } from './rooms/AgentRoomsSidebarSection.tsx'
 
 const COPY = defineCopy(
   {
@@ -371,6 +372,7 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
   }
   return (
     <nav className="space-list" aria-label={AGENT_SPACE_COPY.myAgents} data-people="roster" data-page={page ? '' : undefined}>
+      {!locked && <AgentRoomsSidebarSection shell={shell} page={page} />}
       {!empty && (
         <section className="space-group" aria-label="Agent">
           {!page && (

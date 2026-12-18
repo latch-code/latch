@@ -48,6 +48,8 @@ import { AGENT_SPACE_COPY as COPY } from './spaceCopy.ts'
 import { agentTemplates, templateBadges } from './templates.ts'
 import { agentWorkbenchData } from './workbench.ts'
 import { unreachableWords } from './connection.ts'
+import { AgentRoomCreateDialog } from './rooms/AgentRoomCreateDialog.tsx'
+import { localAgentsOf, ROOM_COPY, roomsEnabled } from './rooms/roomsModel.ts'
 
 const HOME_COPY = defineCopy(
   {
@@ -321,6 +323,8 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
   const [opened, setOpened] = useState<string>()
   const [expanded, setExpanded] = useState(false)
   const [allRunning, setAllRunning] = useState(false)
+  const [creatingRoom, setCreatingRoom] = useState(false)
+  const canCreateRoom = online && roomsEnabled(snapshot) && localAgentsOf(snapshot).length > 0
   const liveAgents = useMemo(() => rows.filter(addressable), [rows])
   const workbenches = useMemo(
     () =>
@@ -535,14 +539,21 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
               <h3>{HOME_COPY.yourAgents}</h3>
               <Count value={liveAgents.length} />
               {online && (
-                <Button
-                  size="xs"
-                  variant="ghost"
-                  icon={PlusGlyph}
-                  className="agents-roster-add"
-                  onClick={() => shell.openMyAgent({ id: 'new' })}>
-                  {COPY.newAgent}
-                </Button>
+                <div className="agents-roster-head-actions">
+                  {canCreateRoom && (
+                    <Button size="xs" variant="outline" icon={PlusGlyph} onClick={() => setCreatingRoom(true)}>
+                      {ROOM_COPY.newRoom}
+                    </Button>
+                  )}
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    icon={PlusGlyph}
+                    className="agents-roster-add"
+                    onClick={() => shell.openMyAgent({ id: 'new' })}>
+                    {COPY.newAgent}
+                  </Button>
+                </div>
               )}
             </header>
             <ul className="agents-roster-cards">
@@ -713,6 +724,16 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
           </section>
         )}
         {compact && <AgentsSpaceList shell={shell} page resume={!attention.length && !running.length ? recent : undefined} />}
+        {creatingRoom && (
+          <AgentRoomCreateDialog
+            shell={shell}
+            onClose={() => setCreatingRoom(false)}
+            onCreated={roomId => {
+              setCreatingRoom(false)
+              shell.openAgentRoom(roomId)
+            }}
+          />
+        )}
       </div>
     </div>
   )

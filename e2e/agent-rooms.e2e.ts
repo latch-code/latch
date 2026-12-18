@@ -1,0 +1,243 @@
+import { chromium, type Page } from '@playwright/test'
+import { randomUUID } from 'node:crypto'
+import { mkdir, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { expect, it } from 'vitest'
+import { FAKE_ACP_AGENT, type TestDevice } from '@latch-code/testkit'
+import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
+import { startTestHost, type TestHost } from './helpers/host.ts'
+import { noHorizontalOverflow } from './helpers/layout.ts'
+
+const OUT = 'test-results/agent-rooms'
+const SLOW = { timeout: 30_000 }
+
+async function fullScopeBrowser(page: Page, host: TestHost, owner: TestDevice, name: string) {
+  await enrollBrowser(page, host, { name })
+  const id = host.host.security.devices.list().find(device => device.name === name)!.id
+  expect((await owner.confirmed(`devices/${id}`, { method: 'PATCH', body: { dataScope: 'all' } })).status).toBe(200)
+  await page.reload()
+  await connected(page)
+}
+
+it(
+  'creates an Agent Chat Room, runs live @mention auto-relay, inspects/steers side thread, switches engine mid-task, and stays clean across viewports and dark theme',
+  SLOW,
+  async () => {
+    const host = await startTestHost({ demo: false })
+    const browser = await chromium.launch(browserLaunchOptions())
+    await mkdir(OUT, { recursive: true })
+    try {
+      const owner = await host.enroll({ listener: 'unix' })
+
+      const coderReplies = join(host.root, 'e2e-coder.json')
+      await writeFile(
+        coderReplies,
+        JSON.stringify([
+          '架构方案已整理好，@老周 请复核并发与错误边界。',
+          '收到，已补全空值边界检查。',
+          '小满并行汇报：前端流式渲染与增量同步已就绪。',
+          '收到直插补充：已优先补齐重试日志字段。',
+        ]),
+      )
+      const reviewerReplies = join(host.root, 'e2e-reviewer.json')
+      await writeFile(
+        reviewerReplies,
+        JSON.stringify([
+          '已审查完成：逻辑清晰，建议补充一处重试日志，@小满 确认后即可交付。',
+          '老周并行汇报：边界单测与并发锁定已全部通过。',
+          '收到直插纠偏：已补充重试日志字段。',
+        ]),
+      )
+
+      expect(
+        (
+          await owner.confirmed('agents', {
+            method: 'POST',
+            body: {
+              id: 'room-coder',
+              name: 'Room Coder',
+              command: process.execPath,
+              args: [FAKE_ACP_AGENT],
+              env: { FAKE_ACP_REPLY_QUEUE: coderReplies },
+            },
+          })
+        ).status,
+      ).toBe(201)
+
+      expect(
+        (
+          await owner.confirmed('agents', {
+            method: 'POST',
+            body: {
+              id: 'room-reviewer',
+              name: 'Room Reviewer',
+              command: process.execPath,
+              args: [FAKE_ACP_AGENT],
+              env: { FAKE_ACP_REPLY_QUEUE: reviewerReplies },
+            },
+          })
+        ).status,
+      ).toBe(201)
+
+      const makeAgent = async (
+        name: string,
+        harnessId: string,
+        description: string,
+        avatar: { kind: 'face'; bracket: 'round' | 'curly' | 'square' | 'angle'; eyes: 'dot' | 'arc'; hue: 'pine' | 'wisteria' },
+      ) => {
+        const res = await owner.request('custom-agents', {
+          method: 'POST',
+          body: {
+            requestId: randomUUID(),
+            name,
+            description,
+            harnessId,
+            mode: 'agent',
+            instructions: `你是${name}`,
+            skills: [],
+            avatar,
+          },
+        })
+        expect(res.status).toBeLessThan(300)
+      }
+      await makeAgent('小满', 'room-coder', '系统实现', { kind: 'face', bracket: 'round', eyes: 'dot', hue: 'pine' })
+      await makeAgent('老周', 'room-reviewer', '代码审查', { kind: 'face', bracket: 'curly', eyes: 'arc', hue: 'wisteria' })
+
+      const context = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+      const page = await context.newPage()
+      await fullScopeBrowser(page, host, owner, 'Rooms Desktop')
+
+      // Switch to 我的 Agent space.
+      await page.getByRole('radio', { name: '我的 Agent', exact: true }).first().click()
+      await page.getByRole('button', { name: '新建聊天室' }).first().waitFor({ state: 'visible' })
+
+      // Open Create Chat Room dialog and create room.
+      await page.getByRole('button', { name: '新建聊天室' }).first().click({ timeout: 5_000 })
+      const dialog = page.getByRole('dialog', { name: '新建聊天室' })
+      await dialog.waitFor({ state: 'visible', timeout: 5_000 })
+      await dialog.getByLabel('名称（选填）').fill('桌面端联调')
+      await dialog.getByRole('button', { name: '开始聊天' }).click()
+
+      // Room opens immediately with clean empty state & member avatar stack.
+      await page.getByRole('heading', { name: '桌面端联调' }).waitFor({ state: 'visible', timeout: 5_000 })
+      await expect.poll(() => page.getByRole('button', { name: '2 位成员' }).count(), { timeout: 5_000 }).toBe(1)
+
+      // Type `@小` in PromptEditor to trigger autocomplete popup, pick `@小满`, and verify live highlight chip appears inside composer!
+      const composer = page.locator('.agent-room-input-wrap [role="textbox"]')
+      await composer.click()
+      await page.keyboard.type('@小')
+      await page.locator('.agent-room-suggest').waitFor({ state: 'visible', timeout: 5_000 })
+      await page.locator('.agent-room-suggest-item').first().click({ timeout: 5_000 })
+      await page.locator('.agent-room-input-wrap .prompt-chip[data-kind="member"]').first().waitFor({ state: 'visible', timeout: 5_000 })
+      await page.keyboard.type('请给出改造方案并交给 ')
+      await page.keyboard.type('@老')
+      await page.locator('.agent-room-suggest').waitFor({ state: 'visible', timeout: 5_000 })
+      await page.locator('.agent-room-suggest-item').first().click({ timeout: 5_000 })
+      await expect.poll(() => page.locator('.agent-room-input-wrap .prompt-chip[data-kind="member"]').count(), { timeout: 5_000 }).toBe(2)
+      await page.keyboard.type('复核')
+      await page.screenshot({ path: join(OUT, 'desktop-light-composing-chips.png') })
+      await page.getByRole('button', { name: '发送' }).click({ timeout: 5_000 })
+
+      // Wait for automatic `@mention` collaboration: 小满 speaks -> 老周 replies -> 小满 follows up!
+      await expect.poll(() => page.locator('.agent-room-msg-agent').count(), { timeout: 10_000 }).toBeGreaterThanOrEqual(2)
+      await expect
+        .poll(async () => (await page.locator('.agent-room-timeline').textContent()) ?? '', { timeout: 10_000 })
+        .toContain('架构方案已整理好')
+      await expect
+        .poll(async () => (await page.locator('.agent-room-timeline').textContent()) ?? '', { timeout: 10_000 })
+        .toContain('已审查完成')
+      // Verify inline @mention highlight chips render with per-agent hues in both user bubble AND Agent replies!
+      await expect
+        .poll(() => page.locator('.agent-room-msg-person .agent-room-mention-chip[data-hue="pine"]').count(), { timeout: 5_000 })
+        .toBeGreaterThanOrEqual(1)
+      await expect
+        .poll(() => page.locator('.agent-room-msg-person .agent-room-mention-chip[data-hue="wisteria"]').count(), { timeout: 5_000 })
+        .toBeGreaterThanOrEqual(1)
+      await expect
+        .poll(() => page.locator('.agent-room-msg-agent .agent-room-mention-chip').count(), { timeout: 5_000 })
+        .toBeGreaterThanOrEqual(2)
+
+      // Capture calm pure-chat view (primary everyday state, drawer closed) in light theme!
+      await noHorizontalOverflow(page)
+      await page.screenshot({ path: join(OUT, 'desktop-light-chat.png') })
+
+      // Wait for turn 3 (小满) to settle before running parallel multi-agent dispatch.
+      await expect
+        .poll(async () => (await page.locator('.agent-room-timeline').textContent()) ?? '', { timeout: 10_000 })
+        .toContain('收到，已补全空值边界检查')
+
+      // Verify parallel multi-agent dispatch (`@小满 @老周 各自汇报进度`) launches BOTH in parallel!
+      await composer.click()
+      await page.keyboard.type('@小满 @老周 各自一句话汇报当前状态')
+      await page.getByRole('button', { name: '发送' }).click({ timeout: 5_000 })
+      await expect
+        .poll(async () => (await page.locator('.agent-room-timeline').textContent()) ?? '', { timeout: 10_000 })
+        .toContain('小满并行汇报')
+      await expect
+        .poll(async () => (await page.locator('.agent-room-timeline').textContent()) ?? '', { timeout: 10_000 })
+        .toContain('老周并行汇报')
+
+      // Open contextual activity timeline via quiet `查看过程` link, toggle Steps/Logs, and send private follow-up!
+      await page.getByRole('button', { name: '查看过程' }).last().click({ timeout: 5_000 })
+      const drawer = page.locator('.agent-room-drawer')
+      await drawer.waitFor({ state: 'visible', timeout: 5_000 })
+      await drawer.locator('.agent-room-side-step').first().waitFor({ state: 'visible', timeout: 5_000 })
+      await drawer.getByRole('radio', { name: '日志', exact: true }).click({ timeout: 5_000 })
+      await drawer.locator('.agent-room-side-log-line').first().waitFor({ state: 'visible', timeout: 5_000 })
+      await drawer.getByRole('radio', { name: '步骤', exact: true }).click({ timeout: 5_000 })
+
+      await drawer.locator('.agent-room-steer-input').fill('优先补充重试日志字段')
+      await drawer.getByRole('button', { name: '补充' }).click({ timeout: 5_000 })
+      const steerToast = page.locator('.toast').filter({ hasText: '已发给当前成员继续执行' })
+      await steerToast.waitFor({ state: 'visible', timeout: 5_000 })
+      // Verify toast lifts strictly above the room composer (never overlaps input).
+      const [toastBox, composerBox] = await Promise.all([steerToast.boundingBox(), page.locator('.agent-room-composer').boundingBox()])
+      expect(toastBox && composerBox && toastBox.y + toastBox.height <= composerBox.y + 1).toBe(true)
+
+      // Mid-task engine switch from the member popover.
+      await page.getByRole('button', { name: '2 位成员' }).click({ timeout: 5_000 })
+      await page.getByRole('button', { name: '换引擎' }).first().click({ timeout: 5_000 })
+      await page.getByRole('button', { name: 'Room Reviewer', exact: true }).click({ timeout: 5_000 })
+      await expect
+        .poll(async () => (await page.locator('.agent-room-timeline').textContent()) ?? '', { timeout: 5_000 })
+        .toContain('执行引擎切换为 Room Reviewer')
+
+      // Wait for popover close animation before taking settled screenshots.
+      await page.evaluate(async () => {
+        await Promise.all(document.getAnimations().map(a => a.finished.catch(() => undefined)))
+      })
+
+      // Desktop light screenshot with contextual activity drawer open.
+      await noHorizontalOverflow(page)
+      await page.screenshot({ path: join(OUT, 'desktop-light.png') })
+
+      // Desktop dark screenshot with drawer open.
+      await page.evaluate(async () => {
+        document.documentElement.setAttribute('data-theme', 'dark')
+        await Promise.all(document.getAnimations().map(a => a.finished.catch(() => undefined)))
+      })
+      await noHorizontalOverflow(page)
+      await page.screenshot({ path: join(OUT, 'desktop-dark.png') })
+
+      // Pure dark chat (close panel).
+      await page.getByRole('button', { name: '关闭', exact: true }).click()
+      await noHorizontalOverflow(page)
+      await page.screenshot({ path: join(OUT, 'desktop-dark-chat.png') })
+
+      // Tablet viewport layout check.
+      await page.setViewportSize({ width: 900, height: 760 })
+      await noHorizontalOverflow(page)
+      await page.screenshot({ path: join(OUT, 'tablet-dark.png') })
+
+      // Mobile viewport layout check.
+      await page.setViewportSize({ width: 390, height: 844 })
+      await noHorizontalOverflow(page)
+      await page.screenshot({ path: join(OUT, 'phone-dark.png') })
+
+      await context.close()
+    } finally {
+      await browser.close()
+      await host.close()
+    }
+  },
+)

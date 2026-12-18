@@ -1,0 +1,486 @@
+import { randomUUID } from 'node:crypto'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
+import type { AgentRoomDetail, AgentRoomSummary, AppSnapshot, TaskDetail } from '@latch-code/protocol'
+import { FAKE_ACP_AGENT } from '@latch-code/testkit'
+import {
+  AgentRoomStore,
+  buildRoomTurnPrompt,
+  classifyRoomLetter,
+  newRoomId,
+  newRoomMessageId,
+  parseRoomMentions,
+  resolveDefaultRoomTarget,
+  resolveMentionDispatchTargets,
+  sanitizeRoomFileRefs,
+  sanitizeRoomText,
+  sanitizeRoomTitle,
+} from '../src/agent-rooms.ts'
+import { startTestHost, type TestHost } from './helpers/host.ts'
+
+const SLOW = { timeout: 25_000 }
+const hosts: TestHost[] = []
+const tempDirs: string[] = []
+
+afterEach(async () => {
+  for (const host of hosts.splice(0)) await host.close()
+  for (const dir of tempDirs.splice(0)) await rm(dir, { recursive: true, force: true })
+})
+
+async function waitFor<T>(fn: () => Promise<T | undefined>, timeoutMs = 12_000): Promise<T> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    const val = await fn()
+    if (val !== undefined) return val
+    await new Promise(resolve => setTimeout(resolve, 120))
+  }
+  throw new Error(`waitFor timed out after ${timeoutMs}ms`)
+}
+
+describe('agent-rooms helpers and persistence', () => {
+  it('parses Chinese and ASCII @mentions longest-first, skips emails, and preserves mention order', () => {
+    const candidates = [
+      { id: 'agt_1', name: '小满' },
+      { id: 'agt_2', name: '小满Pro' },
+      { id: 'agt_3', name: 'Reviewer' },
+    ]
+    const found = parseRoomMentions('请 @小满Pro 先看接口，然后让 @Reviewer 复查，发到 dev@小满.com 不算，最后 @小满 汇总。', candidates)
+    expect(found).toEqual(['agt_2', 'agt_3', 'agt_1'])
+  })
+
+  it('classifies structured room letters accurately', () => {
+    expect(classifyRoomLetter('请问这里要不要保留旧接口？', [])).toBe('question')
+    expect(classifyRoomLetter('审查发现两处边界问题需要修改。', [])).toBe('review')
+    expect(classifyRoomLetter('实现完毕，@审查员 请复核。', ['agt_2'])).toBe('handoff')
+    expect(classifyRoomLetter('已完成全部单元测试并验证通过。', [])).toBe('status')
+  })
+
+  it('rejects secret-shaped strings in titles and room messages', () => {
+    expect(() => sanitizeRoomTitle('  产品协作房  ')).not.toThrow()
+    expect(() => sanitizeRoomText('正常协作内容')).not.toThrow()
+    expect(() => sanitizeRoomText('token is sk-ant-api03-1234567890abcdefghijklmnopqrstuvwxyz1234567890')).toThrow()
+  })
+
+  it('persists rooms atomically and recovers interrupted running turns to unknown on reopen', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'latch-rooms-'))
+    tempDirs.push(dir)
+    const store = await AgentRoomStore.open(dir)
+    const roomId = newRoomId()
+    await store.create({
+      id: roomId,
+      title: '持久性测试房',
+      memberIds: ['general'],
+      receipt: { deviceId: 'dev_test', requestId: 'req-create-1', payloadHash: 'a'.repeat(64) },
+    })
+    await store.update(roomId, (record, at) => ({
+      ...record,
+      messages: [
+        ...record.messages,
+        {
+          id: newRoomMessageId(),
+          at,
+          author: { kind: 'agent', agentId: 'general', agentName: '通用', harnessId: 'standard', sessionId: 'sess-1' },
+          text: '',
+          status: 'running',
+        },
+      ],
+    }))
+    await store.flush()
+
+    const reopened = await AgentRoomStore.open(dir)
+    const recovered = reopened.get(roomId)
+    expect(recovered?.title).toBe('持久性测试房')
+    expect(recovered?.messages[0]?.status).toBe('unknown')
+  })
+
+  it('distinguishes parallel multi-@mentions from sequential handoff pipelines', () => {
+    const candidates = [
+      { id: 'agt_1', name: '小满' },
+      { id: 'agt_2', name: '老周' },
+    ]
+    expect(resolveMentionDispatchTargets('@小满 @老周 各自给一份实现建议', candidates)).toEqual({
+      mentions: ['agt_1', 'agt_2'],
+      targets: ['agt_1', 'agt_2'],
+      parallel: true,
+    })
+    expect(resolveMentionDispatchTargets('@小满 负责前端，@老周 负责后端单测', candidates)).toEqual({
+      mentions: ['agt_1', 'agt_2'],
+      targets: ['agt_1', 'agt_2'],
+      parallel: true,
+    })
+    expect(resolveMentionDispatchTargets('@小满 请给出改造方案并交给 @老周 复核', candidates)).toEqual({
+      mentions: ['agt_1', 'agt_2'],
+      targets: ['agt_1'],
+      parallel: false,
+    })
+    expect(resolveMentionDispatchTargets('@小满 先修复边界，完成后 @老周 验收', candidates)).toEqual({
+      mentions: ['agt_1', 'agt_2'],
+      targets: ['agt_1'],
+      parallel: false,
+    })
+  })
+
+  it('builds compact delta prompts for reused sessions and validates file references', () => {
+    const names = new Map([['agt_1', '小满']])
+    const roster = [{ agentId: 'agt_1', name: '小满', harnessLabel: 'Coder', isSelf: true }]
+    const full = buildRoomTurnPrompt({
+      room: { title: '联调房', relayLimit: 6, consecutiveBotTurns: 0 },
+      recipient: roster[0]!,
+      roster,
+      recentMessages: [
+        { id: newRoomMessageId(), at: '2026-12-18T00:00:00.000Z', author: { kind: 'person', deviceId: 'd1' }, text: '第一条' },
+      ],
+      agentNames: names,
+      isRelay: false,
+      mode: 'full',
+    })
+    const delta = buildRoomTurnPrompt({
+      room: { title: '联调房', relayLimit: 6, consecutiveBotTurns: 0 },
+      recipient: roster[0]!,
+      roster,
+      recentMessages: [
+        { id: newRoomMessageId(), at: '2026-12-18T00:01:00.000Z', author: { kind: 'person', deviceId: 'd1' }, text: '第二条增量' },
+      ],
+      agentNames: names,
+      fileRefs: [{ root: 'w1', path: 'src/app.ts' }],
+      replyTo: { speaker: '老周', text: '请看边界' },
+      isRelay: false,
+      mode: 'delta',
+    })
+    expect(full).toContain('房间成员：')
+    expect(full).toContain('协作约定：')
+    expect(delta).not.toContain('房间成员：')
+    expect(delta).not.toContain('协作约定：')
+    expect(delta).toContain('第二条增量')
+    expect(delta).toContain('@w1:src/app.ts')
+    expect(delta).toContain('引用自 [老周]')
+
+    expect(sanitizeRoomFileRefs([{ root: 'w1', path: 'src/index.ts' }])).toEqual([{ root: 'w1', path: 'src/index.ts' }])
+    expect(() => sanitizeRoomFileRefs([{ root: 'w1', path: '../etc/passwd' }])).toThrow()
+  })
+
+  it('continues with the latest active Agent speaker when no @mention is written', () => {
+    expect(
+      resolveDefaultRoomTarget({
+        members: [
+          { agentId: 'agt_1', addedAt: '2026-12-18T00:00:00.000Z' },
+          { agentId: 'agt_2', addedAt: '2026-12-18T00:00:00.000Z' },
+        ],
+        messages: [
+          {
+            id: newRoomMessageId(),
+            at: '2026-12-18T00:01:00.000Z',
+            author: { kind: 'agent', agentId: 'agt_2', harnessId: 'h1', sessionId: 's2' },
+            text: '我来看',
+          },
+        ],
+      }),
+    ).toBe('agt_2')
+  })
+})
+
+describe('Host Agent Chat Rooms integration', () => {
+  it(
+    'supports group chat rooms, auto-invite, detached private sessions, @mention auto-relay, anti-loop limit, mid-task handoff, live steer, dataScope gating, and secret-free audit',
+    SLOW,
+    async () => {
+      const host = await startTestHost({ demo: false })
+      hosts.push(host)
+
+      const owner = await host.enroll({ listener: 'unix' })
+      const workDevice = await host.enroll({
+        listener: 'loopback-tcp',
+        scopes: ['view', 'run'],
+        dataScope: 'work',
+      })
+
+      // Register two deterministic ACP Harnesses.
+      const coderReplies = join(host.root, 'coder-replies.json')
+      await writeFile(
+        coderReplies,
+        JSON.stringify([
+          '我已拆解重构方案并完成第一版，@老周 请帮我审查边界条件。',
+          '收到补充说明，已调整边界逻辑。',
+          '小满并行方案：先抽离存储层接口。',
+          '小满重试结果：已重新核验通过。',
+        ]),
+      )
+      const reviewerReplies = join(host.root, 'reviewer-replies.json')
+      await writeFile(
+        reviewerReplies,
+        JSON.stringify([
+          '审查完成，发现一处空值处理需要补充，@小满 请再补一条用例。',
+          '收到直插纠偏指令，已补充验证说明。',
+          '老周并行方案：建议补齐并发冲突用例。',
+          '老周跟进：已确认无新增风险。',
+        ]),
+      )
+
+      expect(
+        (
+          await owner.confirmed('agents', {
+            method: 'POST',
+            body: {
+              id: 'coder-acp',
+              name: 'Coder ACP',
+              command: process.execPath,
+              args: [FAKE_ACP_AGENT],
+              env: { FAKE_ACP_REPLY_QUEUE: coderReplies },
+            },
+          })
+        ).status,
+      ).toBe(201)
+
+      expect(
+        (
+          await owner.confirmed('agents', {
+            method: 'POST',
+            body: {
+              id: 'reviewer-acp',
+              name: 'Reviewer ACP',
+              command: process.execPath,
+              args: [FAKE_ACP_AGENT],
+              env: { FAKE_ACP_REPLY_QUEUE: reviewerReplies },
+            },
+          })
+        ).status,
+      ).toBe(201)
+
+      // Create two Personal Agents: 小满 (coder-acp) and 老周 (reviewer-acp).
+      const createAgent = async (name: string, harnessId: string, description: string) => {
+        const res = await owner.request('custom-agents', {
+          method: 'POST',
+          body: {
+            requestId: randomUUID(),
+            name,
+            description,
+            harnessId,
+            mode: 'agent',
+            instructions: `你是${name}，负责${description}。`,
+            skills: [],
+          },
+        })
+        expect(res.status).toBeLessThan(300)
+        const body = (await res.json()) as { id?: string; agent?: { id: string } }
+        return body.id ?? body.agent!.id
+      }
+      const xiaomanId = await createAgent('小满', 'coder-acp', '架构与代码实现')
+      const laozhouId = await createAgent('老周', 'reviewer-acp', '代码审查与边界核验')
+
+      // Narrower `work` device cannot see feature flag or call room endpoints.
+      const workSnap = await workDevice.json<AppSnapshot>('snapshot')
+      expect(workSnap.catalog?.features?.agentRooms).toBeUndefined()
+      expect(workSnap.agentRooms).toBeUndefined()
+      expect((await workDevice.request('agent-rooms')).status).toBe(403)
+
+      // Full-scope owner sees `agentRooms` feature flag.
+      const ownerSnap0 = await owner.json<AppSnapshot>('snapshot')
+      expect(ownerSnap0.catalog?.features?.agentRooms).toBe(true)
+
+      // Create a room with ONLY 小满 first (relayLimit: 1 to test anti-loop cap deterministically!).
+      const createReqId = randomUUID()
+      const createRes = await owner.request('agent-rooms', {
+        method: 'POST',
+        body: {
+          requestId: createReqId,
+          title: '核心模块重构房',
+          memberIds: [xiaomanId],
+          autoRelay: true,
+          relayLimit: 1,
+        },
+      })
+      expect(createRes.status).toBe(201)
+      const created = (await createRes.json()) as { room: AgentRoomDetail }
+      const roomId = created.room.room.id
+      expect(created.room.members.map(m => m.agentId)).toEqual([xiaomanId])
+
+      // Idempotent retry succeeds; conflicting payload returns 409.
+      const replayRes = await owner.request('agent-rooms', {
+        method: 'POST',
+        body: {
+          requestId: createReqId,
+          title: '核心模块重构房',
+          memberIds: [xiaomanId],
+          autoRelay: true,
+          relayLimit: 1,
+        },
+      })
+      expect(replayRes.status).toBe(200)
+      const conflictRes = await owner.request('agent-rooms', {
+        method: 'POST',
+        body: {
+          requestId: createReqId,
+          title: '完全不同的标题',
+          memberIds: [xiaomanId],
+        },
+      })
+      expect(conflictRes.status).toBe(409)
+
+      // Patch room with stale baseRevision returns 409.
+      const stalePatch = await owner.request(`agent-rooms/${roomId}`, {
+        method: 'PATCH',
+        body: { requestId: randomUUID(), baseRevision: 999, title: '不会生效' },
+      })
+      expect(stalePatch.status).toBe(409)
+
+      // Human posts mentioning both @小满 and non-member @老周 -> auto-invites @老周, runs @小满,
+      // then @小满 replies mentioning @老周 -> auto-relay wakes @老周 (hop 1),
+      // then @老周 replies mentioning @小满 -> hits relayLimit=1 and pauses with pausedReason='relay-limit'!
+      const secretFreeText = '@小满 请先输出方案并交给 @老周 复核。'
+      const postRes = await owner.request(`agent-rooms/${roomId}/messages`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), text: secretFreeText },
+      })
+      expect(postRes.status).toBe(201)
+
+      const afterRelay = await waitFor<AgentRoomDetail>(async () => {
+        const d = await owner.json<AgentRoomDetail>(`agent-rooms/${roomId}`)
+        const agentMsgs = d.messages.filter(m => m.author.kind === 'agent' && m.status === 'completed')
+        if (agentMsgs.length >= 2 && d.room.pausedReason === 'relay-limit') return d
+        return undefined
+      })
+
+      // Auto-invite added 老周 automatically!
+      expect(afterRelay.members.map(m => m.agentId)).toContain(laozhouId)
+      const completedAgents = afterRelay.messages.filter(m => m.author.kind === 'agent' && m.status === 'completed')
+      expect(completedAgents[0]?.author.kind === 'agent' && completedAgents[0].author.agentId).toBe(xiaomanId)
+      expect(completedAgents[0]?.letter).toBe('handoff')
+      expect(completedAgents[1]?.author.kind === 'agent' && completedAgents[1].author.agentId).toBe(laozhouId)
+      expect(completedAgents[1]?.relayDepth).toBe(1)
+      expect(afterRelay.room.autoRelay).toBe(false)
+      expect(afterRelay.room.pausedReason).toBe('relay-limit')
+
+      // Verify room sessions are detached private sessions and NEVER hijacked customAgents.chats() single-chat slots!
+      const snapMid = await owner.json<AppSnapshot>('snapshot')
+      expect(snapMid.agentChats?.[xiaomanId]).toEqual({ state: 'empty' })
+      expect(snapMid.agentChats?.[laozhouId]).toEqual({ state: 'empty' })
+      expect(snapMid.agentRooms?.some((r: AgentRoomSummary) => r.id === roomId && r.pausedReason === 'relay-limit')).toBe(true)
+
+      // Work device still sees neither the room nor the private detached backing sessions!
+      const workSnapMid = await workDevice.json<AppSnapshot>('snapshot')
+      expect(workSnapMid.agentRooms).toBeUndefined()
+      const memberSessionIds = afterRelay.members.map(m => m.sessionId).filter(Boolean)
+      expect(memberSessionIds.length).toBe(2)
+      for (const sid of memberSessionIds) {
+        expect(workSnapMid.tasks.some(t => t.id === sid)).toBe(false)
+      }
+
+      // 1-click `continue-limit` resumes the pending relay to @小满!
+      const contRes = await owner.request(`agent-rooms/${roomId}/control`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), action: 'continue-limit' },
+      })
+      expect(contRes.status).toBe(200)
+      const afterContinue = await waitFor<AgentRoomDetail>(async () => {
+        const d = await owner.json<AgentRoomDetail>(`agent-rooms/${roomId}`)
+        const done = d.messages.filter(m => m.author.kind === 'agent' && m.status === 'completed')
+        return done.length >= 3 ? d : undefined
+      })
+      expect(afterContinue.room.pausedReason).toBeUndefined()
+      expect(afterContinue.messages.filter(m => m.author.kind === 'agent' && m.status === 'completed')).toHaveLength(3)
+
+      // Direct side-thread live steering sends prompt straight to 老周's detached session!
+      const laozhouSessionId = afterContinue.members.find(m => m.agentId === laozhouId)!.sessionId!
+      const steerRes = await owner.request(`agent-rooms/${roomId}/steer`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), sessionId: laozhouSessionId, text: '补充核验一下空字符串分支' },
+      })
+      expect(steerRes.status).toBe(200)
+      const steeredDetail = await waitFor<TaskDetail>(async () => {
+        const td = await owner.json<TaskDetail>(`tasks/${laozhouSessionId}`)
+        return td.messages.some(m => m.text.includes('补充核验一下空字符串分支')) ? td : undefined
+      })
+      expect(steeredDetail.messages.some(m => m.text.includes('补充核验一下空字符串分支'))).toBe(true)
+
+      // Verify incremental `?after=<id>` delta sync returns only newer messages.
+      const anchorId = afterContinue.messages[0]!.id
+      const deltaRes = await owner.json<AgentRoomDetail>(`agent-rooms/${roomId}?after=${anchorId}`)
+      expect(deltaRes.delta).toBe(true)
+      expect(deltaRes.messages.some(m => m.id === anchorId)).toBe(false)
+      expect(deltaRes.messages.length).toBe(afterContinue.messages.length - 1)
+
+      // True parallel fan-out: `@小满 @老周` without a sequential cue launches BOTH members concurrently!
+      const parallelPost = await owner.request(`agent-rooms/${roomId}/messages`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), text: '@小满 @老周 各自给一句并行建议' },
+      })
+      expect(parallelPost.status).toBe(201)
+      const afterParallel = await waitFor<AgentRoomDetail>(async () => {
+        const d = await owner.json<AgentRoomDetail>(`agent-rooms/${roomId}`)
+        const texts = d.messages.map(m => m.text)
+        if (texts.some(t => t.includes('小满并行方案')) && texts.some(t => t.includes('老周并行方案'))) return d
+        return undefined
+      })
+      // Confirm delta prompt was sent on 小满's reused session (did NOT re-include the full roster preamble).
+      const xiaomanSessionId = afterParallel.members.find(m => m.agentId === xiaomanId)!.sessionId!
+      const xiaomanSession = await owner.json<TaskDetail>(`tasks/${xiaomanSessionId}`)
+      const deltaPrompts = xiaomanSession.messages.filter(m => m.role === 'user' && m.text.startsWith('房间「'))
+      expect(deltaPrompts.length).toBeGreaterThanOrEqual(1)
+
+      // Sticky default speaker: follow-up with no `@` continues with whichever Agent spoke last!
+      const lastAgentMsg = [...afterParallel.messages].reverse().find(m => m.author.kind === 'agent')!
+      const expectedStickyId = lastAgentMsg.author.kind === 'agent' ? lastAgentMsg.author.agentId : xiaomanId
+      const stickyCountBefore = afterParallel.messages.filter(m => m.author.kind === 'agent').length
+      const stickyPost = await owner.request(`agent-rooms/${roomId}/messages`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), text: '好的，确认一下没有遗漏？', replyToId: lastAgentMsg.id },
+      })
+      expect(stickyPost.status).toBe(201)
+      const afterSticky = await waitFor<AgentRoomDetail>(async () => {
+        const d = await owner.json<AgentRoomDetail>(`agent-rooms/${roomId}`)
+        const done = d.messages.filter(m => m.author.kind === 'agent' && m.status === 'completed')
+        return done.length > stickyCountBefore ? d : undefined
+      })
+      const newestAgent = [...afterSticky.messages].reverse().find(m => m.author.kind === 'agent')!
+      expect(newestAgent.author.kind === 'agent' && newestAgent.author.agentId).toBe(expectedStickyId)
+      expect(afterSticky.messages.some(m => m.replyToId === lastAgentMsg.id)).toBe(true)
+
+      // One-click retry control re-dispatches a member cleanly.
+      const retryRes = await owner.request(`agent-rooms/${roomId}/control`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), action: 'retry', agentId: xiaomanId },
+      })
+      expect(retryRes.status).toBe(200)
+      await waitFor<AgentRoomDetail>(async () => {
+        const d = await owner.json<AgentRoomDetail>(`agent-rooms/${roomId}`)
+        const running = d.room.activeSpeakers?.length ?? 0
+        return running === 0 ? d : undefined
+      })
+
+      // Mid-task Harness Handoff switches 小满 in this room to `reviewer-acp` without changing global agent config!
+      const handoffRes = await owner.request(`agent-rooms/${roomId}/members/${xiaomanId}/handoff`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), harnessId: 'reviewer-acp' },
+      })
+      expect(handoffRes.status).toBe(200)
+      const handedOff = (await handoffRes.json()) as AgentRoomDetail
+      const updatedXiaoman = handedOff.members.find(m => m.agentId === xiaomanId)
+      expect(updatedXiaoman?.harnessOverride).toBe('reviewer-acp')
+      expect(updatedXiaoman?.sessionId).toBeUndefined()
+      expect(handedOff.messages.at(-1)?.letter).toBe('handoff')
+
+      // Delete room cleanly.
+      const delRes = await owner.request(`agent-rooms/${roomId}`, { method: 'DELETE' })
+      expect(delRes.status).toBe(200)
+      expect((await owner.request(`agent-rooms/${roomId}`)).status).toBe(404)
+
+      // Audit log on disk contains all 4 room actions and ZERO plaintext message content!
+      const rawAudit = await readFile(join(host.dataDir, 'audit', 'audit.jsonl'), 'utf8')
+      const auditEvents = rawAudit
+        .trim()
+        .split('\n')
+        .filter(Boolean)
+        .map(line => JSON.parse(line) as { action: string; detail: Record<string, unknown> })
+      const roomAudits = auditEvents.filter(e => e.action.startsWith('agent.room.'))
+      const actionSet = new Set(roomAudits.map(e => e.action))
+      expect(actionSet.has('agent.room.changed')).toBe(true)
+      expect(actionSet.has('agent.room.posted')).toBe(true)
+      expect(actionSet.has('agent.room.handoff')).toBe(true)
+      expect(actionSet.has('agent.room.control')).toBe(true)
+      expect(rawAudit).not.toContain(secretFreeText)
+      expect(rawAudit).not.toContain('补充核验一下空字符串分支')
+    },
+  )
+})

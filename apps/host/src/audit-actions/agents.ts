@@ -67,6 +67,31 @@ export const AGENT_ACTIONS = {
     consultationMode: z.enum(['text-only', 'own-permissions']).optional(),
     textHash: hex64,
   }),
+  'agent.room.changed': z.strictObject({
+    roomId: opaqueId,
+    operation: z.enum(['create', 'update', 'delete', 'archive', 'member-add', 'member-remove']),
+    memberCount: count,
+  }),
+  'agent.room.posted': z.strictObject({
+    roomId: opaqueId,
+    messageId: opaqueId,
+    authorKind: z.enum(['person', 'agent']),
+    targetAgentId: opaqueId.optional(),
+    relayDepth: count,
+    textHash: hex64,
+  }),
+  'agent.room.handoff': z.strictObject({
+    roomId: opaqueId,
+    agentId: opaqueId,
+    fromHarnessId: opaqueId,
+    toHarnessId: opaqueId,
+    sessionId: opaqueId.optional(),
+  }),
+  'agent.room.control': z.strictObject({
+    roomId: opaqueId,
+    operation: z.enum(['pause', 'resume', 'stop', 'continue-limit', 'steer', 'retry']),
+    sessionId: opaqueId.optional(),
+  }),
   'agent.side-question.asked': z.strictObject({ requestHash: hex64 }),
   /**
    * The Agent's one chat can never run again because its home is under another start directory than the Host's now:

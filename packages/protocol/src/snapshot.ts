@@ -8,6 +8,7 @@ import type {
   HostComputerState,
   PersonalAgentChat,
 } from './custom-agents.ts'
+import type { AgentRoomSummary } from './agent-rooms.ts'
 import type { AgentResultState, AutomationSummary } from './automations.ts'
 import type { HandoffSummary } from './handoffs.ts'
 import type { TeamSummary } from './teams.ts'
@@ -115,6 +116,8 @@ export interface AppSnapshot {
   generalAgent?: GeneralAgentSummary
   /** Stable interactive chats by Agent owner, under the same scope as customAgents. */
   agentChats?: Record<string, PersonalAgentChat>
+  /** Multi-Agent collaborative chat rooms, under the same scope as customAgents (summaries only, never message text). */
+  agentRooms?: AgentRoomSummary[]
   /** Open plugin-triggered topics under the same scope, with the latest inbound time known to the Host. */
   pluginTopics?: Array<{ sessionId: string; receivedAt: string }>
   /** 定时任务, under the same condition. */

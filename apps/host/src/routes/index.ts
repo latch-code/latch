@@ -1,4 +1,5 @@
 import { createAgentLoginRoutes, type AgentLoginDeps, type AgentLoginRoutes } from './agent-login.ts'
+import { createAgentRoomRoutes, type AgentRoomRouteDeps, type AgentRoomRoutes } from './agent-rooms.ts'
 import { createAgentUpdateRoutes, type AgentUpdateDeps } from './agent-update.ts'
 import { createAgentRoutes, type AgentRouteDeps } from './agents.ts'
 import { createAppRoutes, type AppPluginDeps, type AppRouteDeps, type AppRoutes } from './apps.ts'
@@ -39,6 +40,7 @@ export interface RouteDeps {
   terminalWorkspaceOperation: TerminalWorkspaceOperation
   terminalResume?: TerminalSessionResume
   agents: AgentRouteDeps
+  agentRooms: AgentRoomRouteDeps
   agentLogin: AgentLoginDeps
   agentUpdate: Pick<AgentUpdateDeps, 'updateCommand'>
   automations: AutomationRouteDeps
@@ -82,6 +84,7 @@ export function createRoutes(
   native: NativeRoutes
   terminal: TerminalRoutes
   agentLogin: AgentLoginRoutes
+  agentRooms: AgentRoomRoutes
   apps: AppRoutes
   changes: ChangeRoutes
   customization: CustomizationRoutes
@@ -97,6 +100,7 @@ export function createRoutes(
   const native = createNativeRoutes(context, { ...deps.native, terminals: deps.terminals })
   const terminal = createTerminalRoutes(context, deps.terminals, deps.terminalWorkspaceOperation, deps.terminalResume)
   const agentLogin = createAgentLoginRoutes(context, { ...deps.agentLogin, terminals: deps.terminals })
+  const agentRooms = createAgentRoomRoutes(context, deps.agentRooms)
   const agentUpdate = createAgentUpdateRoutes(context, {
     updateCommand: deps.agentUpdate.updateCommand,
     terminals: deps.terminals,
@@ -131,6 +135,7 @@ export function createRoutes(
     native,
     terminal,
     agentLogin,
+    agentRooms,
     apps,
     changes,
     customization,
@@ -163,6 +168,7 @@ export function createRoutes(
       simulators,
       createMcpRoutes(scoped('mcp'), deps.mcp),
       createAgentRoutes(context, deps.agents),
+      agentRooms,
       agentLogin,
       agentUpdate,
       createAutomationRoutes(context, deps.automations),

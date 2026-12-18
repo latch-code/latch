@@ -450,6 +450,14 @@ Agent 以完整的 `latch-reply` Markdown 围栏作为本轮最终回答时，Ho
 
 **永不转交。** 工具审批与命令审批、权限档位变更、代码派发确认、团队配置、`rule` 权限的任何确认，以及含凭据的提问，无论有没有许可都只在 Latch 里处理；多题、多选和需要填写文字的提问同样留在 Latch。拿不准的不转交。这项许可不改变无人值守轮次的工具集：插件触发的轮次仍然没有代码派发工具，仍受 `policy.unattended.maxLevel` 约束。[插件接口](PLUGIN-DEVELOPMENT.md#连接本包托管服务与触发我的-agent)
 
+### 协作房间
+
+「我的 Agent」支持多 Agent 群聊式协作房间（`HostFeatures.agentRooms`，`apps/host/src/agent-rooms.ts` 与 `apps/host/src/routes/agent-rooms.ts`）。房间状态原子持久化在私有目录 `agents/rooms/<roomId>.json`（0700 目录、0600 文件，重启时将中断的 `running`/`sending` 轮次恢复为 `unknown`）。所有读取与写入均要求设备持有 `dataScope: 'all'` 及对应 `view`/`run` 权限；快照 `AppSnapshot.agentRooms` 仅在 `dataScope: 'all'` 且非 `attentionOnly`、正文窗口有效时携带轻量摘要（不含消息正文）。
+
+- **独立派生私有会话与增量上下文。** 房间内每位成员经 `roomMemberStart` 借用其本机个人 Agent 的指令、记忆与技能启动独立会话（省略 `agent` 字段以记为 `agentPrivate: true`），不占用该 Agent 的单一主聊天槽，也不受历史聊天只读限制。成员记录 `lastSeenMessageId`，复用同一会话时仅投递增量新消息避免上下文重复膨胀；同一房间支持切换项目（切换后解绑旧支线会话并重置游标）与成员级独立工作树。
+- **事件驱动流式推送、并行多成员执行与轻量护栏。** Host 直接订阅 `SessionHub` 变更事件（无轮询定时器），在内存中叠加脱敏后的流式正文与安全工具名进度（不频繁写盘），客户端支持 `?after=` 增量同步与 `?before=` 分页加载更早消息。人工发言同时 `@` 多位成员时按语意区分并行执行与顺序交接（无 `@` 时默认延续最近发言成员），仅打断被重新点名的成员而保留其余并行执行；支持 `@` 自动拉入本机 Agent、`@文件` 路径引用、`@#` 会话摘要、引用回复与一键重试。三道护栏分别限制：连续自动接力达到上限（默认 6 轮，可设 1–12 轮）后自动暂停并置 `pausedReason: 'relay-limit'`；成员会话触发 R2 审批或提问时行内呈现；Git 提交、推送与合并仍保持仅由人在会话中手动触发。
+- **支线时间线、改动审阅与任务中途切换引擎。** `POST /link/api/agent-rooms/:id/steer` 直接向成员的支线会话发送纠偏输入而不刷屏主房间；侧栏按需拉取步骤时间线、工作区改动差异与原始日志；成员引擎切换接口为单个成员在本房间覆盖 Harness / 模型并保留全部房间历史与项目上下文，不改动该 Agent 的全局配置。房间标题、正文与文件引用均拒绝 `containsSecret` 形状，流式与最终回复经 `redactKnownSecrets` 脱敏；创建/修改/删除、发言、切换引擎与控制（含重试）均按 `agent.room.*` 写入审计记录（仅含标识、摘要与计数，不含正文；暂停/停止/删除等收紧动作容忍审计失败并置 `x-latch-audit: failed`）。
+
 ### 谁能找它
 
 所有者决定谁能从外面的对话找自己的 Agent。默认不设名单，这时插件触发的路径只多读 Agent 记录上的一个属性，不建文件、不起定时器、网页不多发请求，行为与没有这项功能时相同。`HostFeatures.agentReach` 表示 Host 支持。

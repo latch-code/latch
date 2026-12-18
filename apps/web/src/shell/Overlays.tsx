@@ -48,7 +48,7 @@ export function changesClearance(records: Iterable<Pick<MutationRecord, 'target'
   for (const { target } of records) {
     // The document itself has no `closest`.
     const element = target as Partial<Pick<Element, 'closest'>>
-    if (!element.closest?.('.transcript')) return true
+    if (!element.closest?.('.transcript') && !element.closest?.('.agent-room-timeline')) return true
   }
   return false
 }
@@ -78,7 +78,7 @@ function ToastClearance({ route }: { route: ShellState['route'] }) {
     let watched: readonly HTMLElement[] = []
     const measure = () => {
       // A decision above the composer must also remain clickable when a different session raises a toast.
-      const composers = [...document.querySelectorAll<HTMLElement>('.handoff-delegated, .composer-stack')]
+      const composers = [...document.querySelectorAll<HTMLElement>('.handoff-delegated, .composer-stack, .agent-room-composer')]
       if (composers.length !== watched.length || composers.some((element, index) => element !== watched[index])) {
         resized.disconnect()
         for (const element of composers) resized.observe(element)
@@ -224,6 +224,7 @@ export function Overlays({ shell }: { shell: ShellState }) {
     && route.myAgent === undefined
     && !route.topics
     && !route.schedules
+    && !route.roomId
     && snapshot.customAgents !== undefined
     && approvalToast !== null
     && (!shell.phone || homeDelegated?.has(approvalToast.sessionId))
@@ -231,12 +232,20 @@ export function Overlays({ shell }: { shell: ShellState }) {
       || agentsOverview(snapshot.tasks, shell.stopping, homeDelegated)
         .attention.slice(0, OVERVIEW_ROWS)
         .some(task => task.id === approvalToast.sessionId))
+  // While watching an Agent chat room, member backing sessions settle right into the live timeline.
+  const onAgentsRoomReady = route.entry === 'agents' && route.roomId !== undefined && approvalToast?.category === 'ready'
   const inlineDecision = useVisibleDecision(approvalToast?.category === 'decision' ? approvalToast.sessionId : undefined)
   // Plugin frames turn inert whenever `.ui-toast` shows; only interrupt a plugin frame for a decision waiting on the person.
   const onAppsNonDecision = route.entry === 'apps' && approvalToast?.category !== 'decision'
   const maskedByActionToast = toast !== null && approvalToast?.category !== 'decision'
   const shownApprovalToast =
-    approvalToast && !notificationsOpen && !onAgentsHome && !inlineDecision && !onAppsNonDecision && !maskedByActionToast
+    approvalToast
+    && !notificationsOpen
+    && !onAgentsHome
+    && !onAgentsRoomReady
+    && !inlineDecision
+    && !onAppsNonDecision
+    && !maskedByActionToast
       ? approvalToast
       : null
   // Each keeps its words while it fades out, an ordinary one also while a decision takes its place.

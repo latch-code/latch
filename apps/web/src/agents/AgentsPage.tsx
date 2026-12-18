@@ -21,6 +21,7 @@ import { AgentWorkbench } from './AgentWorkbench.tsx'
 import { AgentsHome } from './AgentsHome.tsx'
 import { AgentTopics, hasAgentTopics } from './AgentTopics.tsx'
 import { AgentSchedules } from './AgentSchedules.tsx'
+import { AgentRoomView } from './rooms/AgentRoomView.tsx'
 import { findAgent, listedAgents, readsAgents } from './model.ts'
 import { LockedAgents } from './parts.tsx'
 import { AGENT_SPACE_COPY as COPY } from './spaceCopy.ts'
@@ -85,7 +86,9 @@ export function AgentsPage({ shell }: { shell: ShellState }) {
   const creating = importing ? COPY.importAgent : COPY.newAgent
   const topics = id === undefined && route.topics === true
   const schedules = id === undefined && !topics && route.schedules === true
-  const home = id === undefined && !topics && !schedules
+  const roomId = id === undefined && !topics && !schedules ? route.roomId : undefined
+  const roomSummary = roomId ? snapshot.agentRooms?.find(room => room.id === roomId) : undefined
+  const home = id === undefined && !topics && !schedules && roomId === undefined
   const locked = !readsAgents(snapshot)
   const refreshShell = shell.refresh
   const writes = useAgentWrites(
@@ -114,8 +117,8 @@ export function AgentsPage({ shell }: { shell: ShellState }) {
       aria-label={COPY.myAgents}
       className="settings-page agents-page"
       data-entry="agents"
-      data-view={home ? 'home' : topics ? 'topics' : schedules ? 'schedules' : chat ? 'chat' : 'new'}
-      data-chat={chat ? '' : undefined}
+      data-view={home ? 'home' : roomId ? 'room' : topics ? 'topics' : schedules ? 'schedules' : chat ? 'chat' : 'new'}
+      data-chat={chat || roomId ? '' : undefined}
       onKeyDown={escape}>
       {!locked && id !== 'new' && writes.held && writes.state?.write.key === 'agent:new' && (
         <InlineNotice
@@ -197,20 +200,23 @@ export function AgentsPage({ shell }: { shell: ShellState }) {
           )}
         </div>
         <section
-          className={chat ? 'settings-panel agent-chat-panel' : 'settings-panel'}
+          className={chat || roomId ? 'settings-panel agent-chat-panel' : 'settings-panel'}
           aria-label={
-            chat
-              ? (findAgent(snapshot, id)?.name ?? 'Agent')
-              : topics
-                ? COPY.allTopics
-                : schedules
-                  ? SHELL_COPY.schedules
-                  : home
-                    ? COPY.overview
-                    : creating
+            roomId
+              ? (roomSummary?.title ?? '协作房间')
+              : chat
+                ? (findAgent(snapshot, id)?.name ?? 'Agent')
+                : topics
+                  ? COPY.allTopics
+                  : schedules
+                    ? SHELL_COPY.schedules
+                    : home
+                      ? COPY.overview
+                      : creating
           }
           aria-hidden={(phone && !pushed) || undefined}
           inert={(phone && !pushed) || undefined}>
+          {roomId && (!phone || pushed) && <AgentRoomView key={roomId} shell={shell} roomId={roomId} onBack={back} />}
           {chat
             && (!phone || pushed)
             && (target?.tab === 'home' ? (

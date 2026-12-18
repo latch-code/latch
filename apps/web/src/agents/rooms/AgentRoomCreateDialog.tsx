@@ -1,0 +1,150 @@
+import { useMemo, useState, type FormEvent } from 'react'
+import { Button, Checkbox, InlineNotice, Modal, ModalHeader, TextField } from '@latch-code/ui'
+import { errorMessage } from '../../core/api.ts'
+import { VisibleText } from '../../components/VisibleText.tsx'
+import type { ShellState } from '../../shell/useShellLayout.tsx'
+import { AgentAvatar } from '../AgentAvatar.tsx'
+import { AGENT_ROOM_LIMITS, createAgentRoom, localAgentsOf, ROOM_COPY, roomHarnessLabel } from './roomsModel.ts'
+
+export function AgentRoomCreateDialog({
+  shell,
+  onClose,
+  onCreated,
+}: {
+  shell: ShellState
+  onClose: () => void
+  onCreated: (roomId: string) => void
+}) {
+  const agents = useMemo(() => localAgentsOf(shell.snapshot), [shell.snapshot])
+  const workspaces = useMemo(() => (shell.catalog?.workspaces ?? []).filter(w => w.id !== 'default'), [shell.catalog?.workspaces])
+  const [selected, setSelected] = useState<string[]>(() => agents.slice(0, Math.min(2, agents.length)).map(a => a.id))
+  const [title, setTitle] = useState('')
+  const [workspaceId, setWorkspaceId] = useState('')
+  const [worktree, setWorktree] = useState(true)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+
+  const toggleAgent = (id: string) => {
+    setSelected(current => {
+      if (current.includes(id)) return current.length > 1 ? current.filter(item => item !== id) : current
+      if (current.length >= AGENT_ROOM_LIMITS.members) return current
+      return [...current, id]
+    })
+  }
+
+  const autoTitle = useMemo(() => {
+    const names = selected.map(id => agents.find(a => a.id === id)?.name).filter((name): name is string => Boolean(name))
+    return names.length ? names.slice(0, 3).join('、') : '新聊天室'
+  }, [selected, agents])
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!selected.length) return
+    setSaving(true)
+    setError('')
+    try {
+      const created = await createAgentRoom({
+        title: title.trim() || autoTitle,
+        ...(workspaceId ? { workspaceId, worktree } : {}),
+        memberIds: selected,
+        autoRelay: true,
+        relayLimit: AGENT_ROOM_LIMITS.relayLimitDefault,
+      })
+      await shell.refresh()
+      onCreated(created.room.room.id)
+    } catch (cause) {
+      setError(errorMessage(cause))
+      setSaving(false)
+    }
+  }
+
+  const close = () => {
+    if (!saving) onClose()
+  }
+
+  return (
+    <Modal label={ROOM_COPY.newRoomTitle} variant={shell.phone ? 'sheet' : 'dialog'} size="md" dismissible={!saving} onClose={close}>
+      <ModalHeader title={ROOM_COPY.newRoomTitle} onClose={close} />
+      <form className="agent-room-create-form" onSubmit={e => void submit(e)}>
+        <div className="ui-modal-body agent-room-create-body">
+          <div className="ui-field">
+            <span className="ui-field-label">{ROOM_COPY.members}</span>
+            <p className="ui-field-hint">{ROOM_COPY.membersHint}</p>
+            <div className="agent-room-member-grid">
+              {agents.map(agent => {
+                const picked = selected.includes(agent.id)
+                const hLabel = roomHarnessLabel(shell.catalog, agent.harnessId)
+                return (
+                  <button
+                    key={agent.id}
+                    type="button"
+                    className="agent-room-member-pick"
+                    data-hue={agent.avatar.hue}
+                    aria-pressed={picked}
+                    onClick={() => toggleAgent(agent.id)}>
+                    <AgentAvatar avatar={agent.avatar} size={24} />
+                    <span className="agent-room-member-pick-text">
+                      <span className="agent-room-member-pick-name">
+                        <VisibleText text={agent.name} />
+                      </span>
+                      <span className="agent-room-member-pick-meta">{hLabel}</span>
+                    </span>
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+
+          <TextField
+            label={ROOM_COPY.roomName}
+            placeholder={autoTitle}
+            value={title}
+            maxLength={AGENT_ROOM_LIMITS.titleChars}
+            autoFocus
+            onChange={e => setTitle(e.target.value)}
+          />
+
+          {workspaces.length > 0 && (
+            <div className="ui-field">
+              <label className="ui-field-label" htmlFor="agent-room-project">
+                {ROOM_COPY.project}
+              </label>
+              <select
+                id="agent-room-project"
+                className="ui-input agent-room-select"
+                value={workspaceId}
+                onChange={e => setWorkspaceId(e.target.value)}>
+                <option value="">{ROOM_COPY.noProject}</option>
+                {workspaces.map(w => (
+                  <option key={w.id} value={w.id}>
+                    {w.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          {workspaceId && (
+            <Checkbox
+              label={ROOM_COPY.worktree}
+              description={ROOM_COPY.worktreeHint}
+              checked={worktree}
+              onChange={e => setWorktree(e.target.checked)}
+            />
+          )}
+
+          {error && <InlineNotice tone="error">{error}</InlineNotice>}
+        </div>
+
+        <footer className="ui-modal-footer">
+          <Button type="button" size="md" disabled={saving} onClick={close}>
+            {ROOM_COPY.cancel}
+          </Button>
+          <Button type="submit" size="md" variant="primary" disabled={saving || selected.length === 0} loading={saving}>
+            {saving ? ROOM_COPY.creating : ROOM_COPY.create}
+          </Button>
+        </footer>
+      </form>
+    </Modal>
+  )
+}

@@ -42,6 +42,8 @@ export interface ShellRoute {
   topics?: boolean
   /** 我的 Agent: 定时任务, every Agent's schedules grouped by Agent, in the place of the 总览. */
   schedules?: boolean
+  /** 我的 Agent: an open Agent Chat Room (`rm_...`). */
+  roomId?: string
   /** 应用: the plugin page that is open (`apps/<pluginId>/<appId>`); absent, the list. */
   app?: AppTarget
 }
