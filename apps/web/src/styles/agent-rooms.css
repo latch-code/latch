@@ -35,6 +35,18 @@
 :is(.agent-room-shell, .agent-room-create-form) [data-hue='mist'] {
   --room-agent-hue: var(--agent-mist);
 }
+:is(.agent-room-shell, .agent-room-create-form) [data-hue='cobalt'] {
+  --room-agent-hue: var(--agent-cobalt);
+}
+:is(.agent-room-shell, .agent-room-create-form) [data-hue='teal'] {
+  --room-agent-hue: var(--agent-teal);
+}
+:is(.agent-room-shell, .agent-room-create-form) [data-hue='rose'] {
+  --room-agent-hue: var(--agent-rose);
+}
+:is(.agent-room-shell, .agent-room-create-form) [data-hue='coral'] {
+  --room-agent-hue: var(--agent-coral);
+}
 
 /* Composer PromptEditor atomic chips inherit each Agent's hue directly from their inline AgentAvatar. */
 .agent-room-input-wrap .prompt-chip[data-kind='member'] {
@@ -67,12 +79,30 @@
 .agent-room-input-wrap .prompt-chip[data-kind='member']:has(.agent-avatar[data-hue='mist']) {
   --room-agent-hue: var(--agent-mist);
 }
+.agent-room-input-wrap .prompt-chip[data-kind='member']:has(.agent-avatar[data-hue='cobalt']) {
+  --room-agent-hue: var(--agent-cobalt);
+}
+.agent-room-input-wrap .prompt-chip[data-kind='member']:has(.agent-avatar[data-hue='teal']) {
+  --room-agent-hue: var(--agent-teal);
+}
+.agent-room-input-wrap .prompt-chip[data-kind='member']:has(.agent-avatar[data-hue='rose']) {
+  --room-agent-hue: var(--agent-rose);
+}
+.agent-room-input-wrap .prompt-chip[data-kind='member']:has(.agent-avatar[data-hue='coral']) {
+  --room-agent-hue: var(--agent-coral);
+}
 
-/* Inside tinted pills, let the bracket face draw directly on the pill wash without a nested square plate. */
+/* Inside tinted pills, let the vector face/matrix draw directly on the pill wash without a nested square plate. */
 :is(.agent-room-mention-chip, .agent-room-input-wrap .prompt-chip[data-kind='member'], .agent-room-starter-chip, .agent-room-side-chip)
   .agent-avatar:not([data-picture])
   .agent-avatar-plate {
   fill: transparent;
+  stroke: none;
+}
+:is(.agent-room-mention-chip, .agent-room-input-wrap .prompt-chip[data-kind='member'], .agent-room-starter-chip, .agent-room-side-chip)
+  .agent-avatar
+  .agent-matrix-halo {
+  fill: color-mix(in srgb, var(--room-agent-hue, var(--agent-hue)) 12%, var(--surface));
 }
 
 /* ---- Sidebar sections ---- */
@@ -139,10 +169,29 @@
 .agent-room-inbox-row[data-tone='failed'] .agent-room-inbox-meta {
   color: var(--red);
 }
+.agent-rooms-list {
+  display: grid;
+  gap: var(--sp-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.agent-room-nav-item {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: center;
+}
+.agent-room-nav-item > :is(.agent-room-nav-row, .agent-room-nav-more) {
+  grid-area: 1 / 1;
+}
 .agent-room-nav-row[data-current] {
   background: var(--hover);
   color: var(--ink);
   font-weight: 500;
+}
+.agent-room-nav-editing {
+  cursor: default;
 }
 .agent-room-nav-icon {
   display: inline-flex;
@@ -153,11 +202,45 @@
   flex-shrink: 0;
   color: var(--muted);
 }
+.agent-room-nav-tail {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-4);
+  flex-shrink: 0;
+  transition: opacity var(--m-micro) var(--e-micro);
+}
 .agent-room-nav-count {
   color: var(--muted);
   font-size: var(--fs-meta);
   line-height: var(--lh-meta);
   font-variant-numeric: tabular-nums;
+}
+.agent-room-nav-more {
+  justify-self: end;
+  margin-inline-end: var(--sp-4);
+  transition: opacity var(--m-micro) var(--e-micro);
+}
+@media (hover: hover) and (pointer: fine) {
+  .agent-room-nav-item:not(:hover, :focus-within):not(:has(.agent-room-nav-more[aria-expanded='true'])) .agent-room-nav-more {
+    opacity: 0;
+    pointer-events: none;
+  }
+  .agent-room-nav-item:is(:hover, :focus-within, :has(.agent-room-nav-more[aria-expanded='true'])):has(.agent-room-nav-more)
+    .agent-room-nav-tail {
+    opacity: 0;
+  }
+}
+@media (pointer: coarse) {
+  .agent-room-nav-item:has(.agent-room-nav-more) .agent-room-nav-row {
+    padding-inline-end: var(--sp-48);
+  }
+  .agent-room-nav-more.ui-icon-button {
+    inline-size: 44px;
+    block-size: 44px;
+  }
+}
+.agent-room-nav-item[data-renaming] .agent-room-nav-more {
+  display: none;
 }
 .agent-rooms-empty-row {
   padding: var(--sp-2) var(--sp-6);

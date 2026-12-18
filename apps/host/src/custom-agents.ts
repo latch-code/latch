@@ -8,6 +8,8 @@ import {
   AGENT_FILE_SCHEDULES,
   AGENT_FILE_VERSION,
   AGENT_HUES,
+  AGENT_MATRIX_ICONS,
+  AGENT_MATRIX_TONES,
   AGENT_REACH_PEOPLE_MAX,
   builtinMode,
   LADDER_MODE,
@@ -224,11 +226,17 @@ const config = z.strictObject({
   dispatchPreferences: dispatchPreferencesSchema.optional(),
 })
 const face = { bracket: z.enum(AGENT_BRACKETS), eyes: z.enum(AGENT_EYES), hue: z.enum(AGENT_HUES) }
-/** What a client may choose: a face. A picture is named only by the Host, once it has decoded and stored it. */
-const faceAvatar = z.discriminatedUnion('kind', [z.strictObject({ kind: z.literal('face'), ...face })])
+const matrixIcon = z.enum(AGENT_MATRIX_ICONS)
+const matrixTone = z.enum(AGENT_MATRIX_TONES)
+/** What a client may choose: a classic bracket face or a 7x7 dot-matrix icon. Pictures are named only by the Host. */
+const faceAvatar = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('face'), ...face }),
+  z.strictObject({ kind: z.literal('matrix'), ...face, icon: matrixIcon, tone: matrixTone.optional() }),
+])
 const avatar = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('face'), ...face }),
-  z.strictObject({ kind: z.literal('image'), image: hash, ...face }),
+  z.strictObject({ kind: z.literal('matrix'), ...face, icon: matrixIcon, tone: matrixTone.optional() }),
+  z.strictObject({ kind: z.literal('image'), image: hash, ...face, icon: matrixIcon.optional(), tone: matrixTone.optional() }),
 ])
 const notifications = z.strictObject({ completed: z.boolean(), failed: z.boolean(), waiting: z.boolean() })
 function consultationFields<T extends z.ZodType>(flag: T) {
@@ -451,7 +459,7 @@ const agentFileSchema = z.strictObject({
     harnessId,
     mode: z.enum(['chat', 'agent']),
     instructions,
-    avatar: z.strictObject(face),
+    avatar: z.strictObject({ ...face, icon: matrixIcon.optional(), tone: matrixTone.optional() }),
   }),
   memories: z
     .array(z.strictObject({ content, savedAt: stamp, origin, external: z.boolean() }))
@@ -947,7 +955,14 @@ export class CustomAgents {
         harnessId: agent.harnessId,
         mode: agent.mode,
         instructions: agent.instructions,
-        avatar: { bracket: agent.avatar.bracket, eyes: agent.avatar.eyes, hue: agent.avatar.hue },
+        avatar: {
+          bracket: agent.avatar.bracket,
+          eyes: agent.avatar.eyes,
+          hue: agent.avatar.hue,
+          ...('icon' in agent.avatar && agent.avatar.icon
+            ? { icon: agent.avatar.icon, ...(agent.avatar.tone ? { tone: agent.avatar.tone } : {}) }
+            : {}),
+        },
       },
       memories: memories.map(memory => ({
         content: memory.content,
@@ -1002,11 +1017,21 @@ export class CustomAgents {
       const at = this.at(),
         id = `agt_${randomUUID()}`
       const { avatar: look, ...definition } = file.agent
+      const importedAvatar: AgentAvatar = look.icon
+        ? {
+            kind: 'matrix',
+            bracket: look.bracket,
+            eyes: look.eyes,
+            hue: look.hue,
+            icon: look.icon,
+            ...(look.tone ? { tone: look.tone } : {}),
+          }
+        : { kind: 'face', bracket: look.bracket, eyes: look.eyes, hue: look.hue }
       state.agents.push({
         ...definition,
         skills: [],
         id,
-        avatar: { kind: 'face', ...look },
+        avatar: importedAvatar,
         revision: 1,
         createdAt: at,
         updatedAt: at,
@@ -1439,7 +1464,11 @@ export class CustomAgents {
       if (!found) throw missing()
       if (found.revision !== parsed.baseRevision) throw changed()
       const { bracket, eyes, hue } = found.avatar
-      found.avatar = { kind: 'image', image: parsed.image, bracket, eyes, hue }
+      const preserved =
+        'icon' in found.avatar && found.avatar.icon
+          ? { icon: found.avatar.icon, ...(found.avatar.tone ? { tone: found.avatar.tone } : {}) }
+          : {}
+      found.avatar = { kind: 'image', image: parsed.image, bracket, eyes, hue, ...preserved }
       found.revision++
       found.updatedAt = this.at()
       return { target: id, customAgentId: id }
@@ -1454,7 +1483,10 @@ export class CustomAgents {
       if (!found) throw missing()
       if (found.revision !== parsed.baseRevision) throw changed()
       const { bracket, eyes, hue } = found.avatar
-      found.avatar = { kind: 'face', bracket, eyes, hue }
+      found.avatar =
+        found.avatar.kind === 'image' && found.avatar.icon
+          ? { kind: 'matrix', bracket, eyes, hue, icon: found.avatar.icon, ...(found.avatar.tone ? { tone: found.avatar.tone } : {}) }
+          : { kind: 'face', bracket, eyes, hue }
       found.revision++
       found.updatedAt = this.at()
       return { target: id, customAgentId: id }
@@ -2319,6 +2351,7 @@ const V1_GLYPHS = [
   'palette',
   'telescope',
 ] as const
+const V1_HUES = ['ink', 'slate', 'pine', 'plum', 'wisteria', 'cocoa', 'sand', 'moss', 'mist'] as const
 export function avatarOfGlyph(glyph: string): AgentAvatar | undefined {
   const index = (V1_GLYPHS as readonly string[]).indexOf(glyph)
   if (index < 0) return undefined
@@ -2326,7 +2359,7 @@ export function avatarOfGlyph(glyph: string): AgentAvatar | undefined {
     kind: 'face',
     bracket: AGENT_BRACKETS[index % AGENT_BRACKETS.length]!,
     eyes: AGENT_EYES[Math.floor(index / AGENT_BRACKETS.length) % AGENT_EYES.length]!,
-    hue: AGENT_HUES[index % AGENT_HUES.length]!,
+    hue: V1_HUES[index % V1_HUES.length]!,
   }
 }
 /** Previously Standard ignored its saved engine mode. A dormant value must not start answering approvals after an upgrade. */

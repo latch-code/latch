@@ -139,6 +139,9 @@ private struct AgentList: View {
     let selectionCoordinator: PhoneCompactListSelectionCoordinator
     @State private var creating = false
     @State private var creatingRoom = false
+    @State private var renamingRoom: PhoneRoomSummary?
+    @State private var roomTitleDraft = ""
+    @State private var deletingRoom: PhoneRoomSummary?
     @State private var query = ""
     @State private var reply: PhoneSourceReply.Target?
     @State private var topicsSheet: AgentTopicsSheetMode?
@@ -423,6 +426,36 @@ private struct AgentList: View {
         }
         .onChange(of: model.privateSnapshot.epoch) { _, _ in
             creating = false; query = ""; reply = nil; topicsSheet = nil; schedulesSheet = false; larkInbox = nil
+            renamingRoom = nil; deletingRoom = nil
+        }
+        .alert(
+            "重命名聊天室",
+            isPresented: Binding(get: { renamingRoom != nil }, set: { if !$0 { renamingRoom = nil } })
+        ) {
+            TextField("聊天室名称", text: $roomTitleDraft)
+            Button("取消", role: .cancel) { renamingRoom = nil }
+            Button("保存") {
+                guard let room = renamingRoom else { return }
+                let next = roomTitleDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                renamingRoom = nil
+                guard !next.isEmpty, next != room.title else { return }
+                Task { _ = try? await model.renameAgentRoom(roomId: room.id, baseRevision: room.revision, title: next) }
+            }
+            .disabled(roomTitleDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+        .confirmationDialog(
+            deletingRoom.map { "删除「\($0.title)」？" } ?? "删除聊天室？",
+            isPresented: Binding(get: { deletingRoom != nil }, set: { if !$0 { deletingRoom = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button("删除聊天室", role: .destructive) {
+                guard let room = deletingRoom else { return }
+                deletingRoom = nil
+                Task { try? await model.deleteAgentRoom(room.id) }
+            }
+            Button("取消", role: .cancel) { deletingRoom = nil }
+        } message: {
+            Text("聊天记录与房间内的临时执行会话会一并清理。")
         }
         .onChange(of: prefetchTrigger, initial: true) { _, _ in
             guard access == .ready else { return }
@@ -705,6 +738,21 @@ private struct AgentList: View {
                         }
                     }
                     .buttonStyle(.plain)
+                    .contextMenu {
+                        if model.canRun {
+                            Button {
+                                roomTitleDraft = room.title
+                                renamingRoom = room
+                            } label: {
+                                Label("重命名", systemImage: "pencil")
+                            }
+                            Button(role: .destructive) {
+                                deletingRoom = room
+                            } label: {
+                                Label("删除聊天室", systemImage: "trash")
+                            }
+                        }
+                    }
                     .tag(room.id)
                     .tint(PhoneTheme.ink)
                     .listRowInsets(EdgeInsets(top: 10, leading: 20, bottom: 10, trailing: 20))

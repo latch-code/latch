@@ -3,6 +3,7 @@ import type { AttachmentRef } from './attachments.ts'
 import type { AutomationRunState, AutomationSchedule, ScheduleResultOutcome } from './automations.ts'
 import type { DispatchPreferences } from './agent-dispatch.ts'
 import type { AgentWakeOn } from './github.ts'
+import type { AgentMatrixIcon, AgentMatrixTone } from './agent-matrix.ts'
 
 /** The Host's one interactive conversation for an Agent. Absent from the projection until it can verify old history. */
 export type PersonalAgentChat = { state: 'empty' | 'starting' } | { state: 'ready'; sessionId: string }
@@ -12,15 +13,37 @@ export const AGENT_BRACKETS = ['round', 'curly', 'square', 'angle'] as const
 export type AgentBracket = (typeof AGENT_BRACKETS)[number]
 export const AGENT_EYES = ['dot', 'arc', 'oval', 'sleepy'] as const
 export type AgentEyes = (typeof AGENT_EYES)[number]
-/** Muted hues only: red, orange, yellow, bright green and bright blue already say something in the interface. */
-export const AGENT_HUES = ['ink', 'slate', 'pine', 'plum', 'wisteria', 'cocoa', 'sand', 'moss', 'mist'] as const
+/** Muted hues only: keep distinct from status red and amber while giving 13 calm identity colors (gcd(4,13)=1). */
+export const AGENT_HUES = [
+  'ink',
+  'slate',
+  'pine',
+  'plum',
+  'wisteria',
+  'cocoa',
+  'sand',
+  'moss',
+  'mist',
+  'cobalt',
+  'teal',
+  'rose',
+  'coral',
+] as const
 export type AgentHue = (typeof AGENT_HUES)[number]
 /**
- * The Host assigns a face when an agent is created; the user changes it. `kind: 'image'`: a picture the person gave it,
- * named by the SHA-256 of the Host's own re-encoded copy and read through `custom-agents/avatar-images/<hash>`; the face
- * stays as what is shown wherever the picture cannot be.
+ * The Host assigns a face when an agent is created; the user changes it.
+ * - `kind: 'face'`: classic bracket face.
+ * - `kind: 'matrix'`: 7x7 dot-matrix companion icon (`icon`, `tone`: `'spark'` accent-only or `'tint'` full-matrix),
+ *   keeping the classic `bracket` / `eyes` / `hue` fields for backward-compatible fallback on older clients.
+ * - `kind: 'image'`: a picture the person gave it, named by the SHA-256 of the Host's own re-encoded copy and read
+ *   through `custom-agents/avatar-images/<hash>`; the underlying vector choice stays preserved if the picture is cleared.
  */
-export type AgentAvatar = AgentFace & ({ kind: 'face' } | { kind: 'image'; image: string })
+export type AgentAvatar = AgentFace
+  & (
+    | { kind: 'face' }
+    | { kind: 'matrix'; icon: AgentMatrixIcon; tone?: AgentMatrixTone }
+    | { kind: 'image'; image: string; icon?: AgentMatrixIcon; tone?: AgentMatrixTone }
+  )
 export interface AgentFace {
   bracket: AgentBracket
   eyes: AgentEyes
@@ -422,8 +445,8 @@ export interface AgentFile {
     harnessId: string
     mode: TaskMode
     instructions: string
-    /** The bracket face only. */
-    avatar: AgentFace
+    /** The vector avatar only (classic bracket face, with optional dot-matrix icon & tone). */
+    avatar: AgentFace & { icon?: AgentMatrixIcon; tone?: AgentMatrixTone }
   }
   memories: AgentFileMemory[]
   schedules: AgentFileSchedule[]

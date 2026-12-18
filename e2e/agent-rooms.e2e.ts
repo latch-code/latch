@@ -241,6 +241,19 @@ it(
         .click({ timeout: 5_000 })
       await page.getByRole('heading', { name: '桌面端联调' }).waitFor({ state: 'visible', timeout: 5_000 })
 
+      // Rename the room inline from the sidebar row menu and verify both sidebar and header update.
+      const roomNavRow = page.locator('.agent-room-nav-item').filter({ hasText: '桌面端联调' }).first()
+      await roomNavRow.hover()
+      await roomNavRow.getByRole('button', { name: '更多操作：桌面端联调' }).click({ timeout: 5_000 })
+      await page.getByRole('menuitem', { name: '重命名', exact: true }).click({ timeout: 5_000 })
+      const titleField = page.locator('.agent-room-nav-item[data-renaming] input.session-title-field')
+      await titleField.waitFor({ state: 'visible', timeout: 5_000 })
+      await page.screenshot({ path: join(OUT, 'desktop-dark-sidebar-rename.png') })
+      await titleField.fill('联调总控室')
+      await titleField.press('Enter')
+      await page.getByRole('heading', { name: '联调总控室' }).waitFor({ state: 'visible', timeout: 5_000 })
+      await page.locator('.agent-room-nav-item').filter({ hasText: '联调总控室' }).first().waitFor({ state: 'visible', timeout: 5_000 })
+
       // Tablet viewport layout check.
       await page.setViewportSize({ width: 900, height: 760 })
       await noHorizontalOverflow(page)

@@ -1,13 +1,14 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ArrowRightLeft, CornerUpLeft, GitBranch, Pause, Play, RotateCcw, Square } from 'lucide-react'
-import type {
-  AgentRoomDetail,
-  AgentRoomMessage,
-  ComputerSummary,
-  CustomAgentSummary,
-  DeviceScope,
-  HarnessInfo,
-  TaskSummary,
+import {
+  AGENT_ROOM_LIMITS,
+  type AgentRoomDetail,
+  type AgentRoomMessage,
+  type ComputerSummary,
+  type CustomAgentSummary,
+  type DeviceScope,
+  type HarnessInfo,
+  type TaskSummary,
 } from '@latch-code/protocol'
 import {
   Backdrop,
@@ -16,6 +17,7 @@ import {
   ChevronRightGlyph,
   ConfirmDialog,
   CopyButton,
+  EditGlyph,
   FolderGlyph,
   Icon,
   IconButton,
@@ -57,6 +59,7 @@ import {
   handoffAgentRoomMember,
   patchAgentRoom,
   RELAY_LIMIT_STEPS,
+  renameAgentRoom,
   ROOM_COPY,
   roomAgentsOf,
   roomHarnessLabel,
@@ -242,6 +245,7 @@ function RoomSettingsPopoverBody({
   detail,
   workspaces,
   canWrite,
+  onStartRename,
   onSwitchProject,
   onChangeLimit,
   onTogglePause,
@@ -250,6 +254,7 @@ function RoomSettingsPopoverBody({
   detail: AgentRoomDetail
   workspaces: ReadonlyArray<{ id: string; name: string }>
   canWrite: boolean
+  onStartRename: () => void
   onSwitchProject: (workspaceId: string | null) => void
   onChangeLimit: (limit: number) => void
   onTogglePause: () => void
@@ -310,6 +315,17 @@ function RoomSettingsPopoverBody({
       </div>
 
       <div className="agent-room-settings-actions">
+        <button
+          type="button"
+          className="agent-room-pop-item"
+          disabled={!canWrite}
+          onClick={() => {
+            close()
+            onStartRename()
+          }}>
+          <Icon icon={EditGlyph} size={14} />
+          <span>{ROOM_COPY.renameRoom}</span>
+        </button>
         <button
           type="button"
           className="agent-room-pop-item"
@@ -959,7 +975,7 @@ export function AgentRoomView({ shell, roomId, onBack }: { shell: ShellState; ro
     const next = titleDraft.trim()
     if (!next || next === detail.room.title) return
     try {
-      const updated = await patchAgentRoom(detail.room.id, { baseRevision: detail.room.revision, title: next })
+      const updated = await renameAgentRoom(detail.room.id, detail.room.revision, next)
       setDetail(updated)
       void shell.refresh()
     } catch (cause) {
@@ -1146,11 +1162,15 @@ export function AgentRoomView({ shell, roomId, onBack }: { shell: ShellState; ro
               <input
                 type="text"
                 className="ui-input agent-room-title-input"
+                aria-label={ROOM_COPY.roomTitleField}
+                maxLength={AGENT_ROOM_LIMITS.titleChars}
                 value={titleDraft}
                 autoFocus
+                onFocus={e => e.currentTarget.select()}
                 onChange={e => setTitleDraft(e.target.value)}
                 onBlur={() => void saveTitle()}
                 onKeyDown={e => {
+                  if (e.nativeEvent.isComposing || e.keyCode === 229) return
                   if (e.key === 'Enter') void saveTitle()
                   if (e.key === 'Escape') setEditingTitle(false)
                 }}
@@ -1160,7 +1180,7 @@ export function AgentRoomView({ shell, roomId, onBack }: { shell: ShellState; ro
                 <button
                   type="button"
                   className="agent-room-title-btn"
-                  title="点击重命名"
+                  title={ROOM_COPY.clickToRename}
                   onClick={() => {
                     if (!canWrite) return
                     setTitleDraft(currentRoom.title)
@@ -1241,6 +1261,11 @@ export function AgentRoomView({ shell, roomId, onBack }: { shell: ShellState; ro
                 detail={detail}
                 workspaces={workspaces}
                 canWrite={canWrite}
+                onStartRename={() => {
+                  if (!canWrite) return
+                  setTitleDraft(currentRoom.title)
+                  setEditingTitle(true)
+                }}
                 onSwitchProject={id => void switchProject(id)}
                 onChangeLimit={limit => void updateRelayLimit(limit)}
                 onTogglePause={() => void runControl(currentRoom.autoRelay ? 'pause' : 'resume')}

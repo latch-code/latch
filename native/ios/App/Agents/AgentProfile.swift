@@ -18,9 +18,14 @@ struct AgentProfileSheet: View {
     @State private var editing: MemoryDraft?
     @StateObject private var files = SessionFilePreview()
     @State private var detent = PresentationDetent.medium
+    @State private var editingAvatar = false
     private var general: Bool { id == PhoneAgents.generalId }
     private var summary: NativeJSON { PhoneAgents.record(model.snapshot, id: id) }
     private var entry: PhoneAgentEntry? { PhoneAgents.entry(model.snapshot, id: id, windowOpen: model.verifiedUntil != nil) }
+    private var editableAgentRecord: NativeJSON {
+        if case let .ready(value) = read, value["agent"] != .null { return value["agent"] }
+        return summary
+    }
     var body: some View {
         NavigationStack {
             Group {
@@ -34,6 +39,14 @@ struct AgentProfileSheet: View {
             .navigationDestination(item: $editing) { draft in MemoryEditor(owner: id, draft: draft, saved: reload) }
         }
         .sessionFilePreview(files)
+        .sheet(isPresented: $editingAvatar) {
+            HelperAvatarPickerSheet(
+                initial: editableAgentRecord["avatar"],
+                mode: .save { nextAvatar in
+                    await saveAvatar(nextAvatar)
+                }
+            )
+        }
         .presentationDetents([.medium, .large], selection: $detent)
         .presentationDragIndicator(.visible)
         // A reload keeps what is shown until the answer comes, so the memory editor pushed over it stays alive.
@@ -174,9 +187,19 @@ struct AgentProfileSheet: View {
         .background(PhoneTheme.canvas).navigationTitle("设置").navigationBarTitleDisplayMode(.inline)
     }
     private func header(_ entry: PhoneAgentEntry) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let canEditAvatar = entry.destination == .local && model.canRun && model.transportReady
+            && editableAgentRecord["revision"].integer != nil
+        return VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top) {
-                AgentFace(avatar: entry.avatar, size: 64, face: entry.face)
+                if canEditAvatar {
+                    Button { editingAvatar = true } label: {
+                        AgentFace(avatar: entry.avatar, size: 64, face: entry.face)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("更换头像")
+                } else {
+                    AgentFace(avatar: entry.avatar, size: 64, face: entry.face)
+                }
                 Spacer()
                 if let openWorkbench {
                     Button {
@@ -197,6 +220,25 @@ struct AgentProfileSheet: View {
             if !entry.duty.isEmpty { Text(entry.duty).font(.system(size: 15)).foregroundStyle(PhoneTheme.ink2) }
             if entry.destination == .local, !entry.available { Unavailable(reason: entry.unavailableReason) }
             else if !model.connected { Label("\(model.currentComputerName) 不在线", systemImage: "wifi.slash").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
+        }
+    }
+    private func saveAvatar(_ nextAvatar: NativeJSON) async -> String? {
+        let record = editableAgentRecord
+        guard let request = try? PhoneHelperCreate.changeAvatar(agent: record, avatar: nextAvatar) else {
+            return "当前无法保存头像，请稍后重试。"
+        }
+        let outcome = await model.writeAgent(request)
+        switch outcome {
+        case .done:
+            reload()
+            return nil
+        case let .refused(message):
+            return message
+        case .changed:
+            reload()
+            return "这项记录已在别处更新，请重新打开后再改。"
+        case .unknown:
+            return "网络中断，结果未知，请稍后刷新确认。"
         }
     }
     private func section<Content: View>(_ title: String, @ViewBuilder _ content: () -> Content) -> some View {

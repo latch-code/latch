@@ -175,24 +175,74 @@ public enum PhoneAgentAccess: String, Equatable, Sendable {
 }
 
 /**
- * The bracket face the Host gave an Agent: brackets around two eyes in one muted hue, grey where it is unknown. An Agent
- * with a picture (`kind: "image"`) keeps its face beside it, and this App draws that face until it shows pictures.
+ * The face or dot-matrix icon the Host gave an Agent: brackets around two eyes or a 7x7 dot matrix in one muted hue,
+ * grey where it is unknown. An Agent with a picture (`kind: "image"`) keeps its face or dot-matrix icon beside it, and
+ * this App draws that fallback until it shows pictures.
  */
 public struct PhoneAgentAvatar: Equatable, Sendable {
     public static let brackets = ["round", "curly", "square", "angle"]
     public static let eyeKinds = ["dot", "arc", "oval", "sleepy"]
-    public static let hues = ["ink", "slate", "pine", "plum", "wisteria", "cocoa", "sand", "moss", "mist"]
+    public static let hues = [
+        "ink", "slate", "pine", "plum", "wisteria", "cocoa", "sand", "moss", "mist",
+        "cobalt", "teal", "rose", "coral",
+    ]
     public static let unknown = PhoneAgentAvatar(bracket: "round", eyes: "dot", hue: "neutral")
+    public let kind: String
     public let bracket: String
     public let eyes: String
     public let hue: String
+    public let icon: String?
+    public let tone: String
+
+    public init(bracket: String, eyes: String, hue: String, kind: String = "face", icon: String? = nil, tone: String = "spark") {
+        self.kind = kind
+        self.bracket = bracket
+        self.eyes = eyes
+        self.hue = hue
+        self.icon = icon
+        self.tone = tone
+    }
+
+    /** Wire JSON accepted by Host create and patch endpoints. */
+    public func json() -> NativeJSON {
+        if kind == "matrix", let icon, PhoneAgentMatrix.spec(for: icon) != nil {
+            return .object([
+                "kind": .string("matrix"),
+                "bracket": .string(bracket),
+                "eyes": .string(eyes),
+                "hue": .string(hue),
+                "icon": .string(icon),
+                "tone": .string(PhoneAgentMatrix.tones.contains(tone) ? tone : "spark"),
+            ])
+        }
+        return .object([
+            "kind": .string("face"),
+            "bracket": .string(bracket),
+            "eyes": .string(eyes),
+            "hue": .string(hue),
+        ])
+    }
+
     /**
-     * A face of known parts, alone or kept under a picture; the picture's own fields are not read. Anything else (a kind
-     * or value from a later Host) draws as the grey face: an Agent is never left out for its avatar.
+     * A face or dot-matrix icon of known parts, alone or kept under a picture; the picture's own fields are not read.
+     * Anything else (a kind or value from a later Host) draws as the grey face: an Agent is never left out for its avatar.
      */
     public static func parse(_ value: NativeJSON) -> PhoneAgentAvatar {
-        guard let kind = value["kind"].string, kind == "face" || kind == "image", let bracket = value["bracket"].string, brackets.contains(bracket),
-              let eyes = value["eyes"].string, eyeKinds.contains(eyes), let hue = value["hue"].string, hues.contains(hue) else { return unknown }
+        guard let kind = value["kind"].string, kind == "face" || kind == "matrix" || kind == "image",
+              let bracket = value["bracket"].string, brackets.contains(bracket),
+              let eyes = value["eyes"].string, eyeKinds.contains(eyes),
+              let hue = value["hue"].string, hues.contains(hue) else { return unknown }
+        if kind == "matrix" {
+            guard let icon = value["icon"].string, PhoneAgentMatrix.spec(for: icon) != nil else { return unknown }
+            let rawTone = value["tone"].string
+            if let rawTone, !PhoneAgentMatrix.tones.contains(rawTone) { return unknown }
+            return PhoneAgentAvatar(bracket: bracket, eyes: eyes, hue: hue, kind: "matrix", icon: icon, tone: rawTone ?? "spark")
+        }
+        if kind == "image", let icon = value["icon"].string, PhoneAgentMatrix.spec(for: icon) != nil {
+            let rawTone = value["tone"].string
+            let resolvedTone = (rawTone.flatMap { PhoneAgentMatrix.tones.contains($0) ? $0 : nil }) ?? "spark"
+            return PhoneAgentAvatar(bracket: bracket, eyes: eyes, hue: hue, kind: "matrix", icon: icon, tone: resolvedTone)
+        }
         return PhoneAgentAvatar(bracket: bracket, eyes: eyes, hue: hue)
     }
 }

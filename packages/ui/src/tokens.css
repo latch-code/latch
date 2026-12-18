@@ -299,6 +299,10 @@
     --agent-sand: #a88c5e;
     --agent-moss: #7e8e5e;
     --agent-mist: #7f96ae;
+    --agent-cobalt: #466fb8;
+    --agent-teal: #348496;
+    --agent-rose: #a85c78;
+    --agent-coral: #b8664e;
 
     /* Type: each role has a size and a line height, and a paragraph line height for text that can wrap. Weights are
      * 400, 500 and 600; 600 only for headings, titles and the check code. Letter spacing is 0 but for the check code.
@@ -715,6 +719,10 @@
       --agent-sand: #c6aa7a;
       --agent-moss: #a0b07e;
       --agent-mist: #a0b6cd;
+      --agent-cobalt: #7ba6ee;
+      --agent-teal: #6ac1d4;
+      --agent-rose: #d98ca8;
+      --agent-coral: #e08d72;
     }
   }
 
@@ -854,6 +862,10 @@
     --agent-sand: #c6aa7a;
     --agent-moss: #a0b07e;
     --agent-mist: #a0b6cd;
+    --agent-cobalt: #7ba6ee;
+    --agent-teal: #6ac1d4;
+    --agent-rose: #d98ca8;
+    --agent-coral: #e08d72;
   }
 
   /* The device's chosen canvas, navigation rail, raised surfaces and ink. The previews use the same tokens. */
@@ -1144,6 +1156,10 @@
     --agent-sand: #a88c5e !important;
     --agent-moss: #7e8e5e !important;
     --agent-mist: #7f96ae !important;
+    --agent-cobalt: #466fb8 !important;
+    --agent-teal: #348496 !important;
+    --agent-rose: #a85c78 !important;
+    --agent-coral: #b8664e !important;
     --fs-meta: 11px !important;
     --lh-meta: 14px !important;
     --fs-caption: 12px !important;
@@ -1359,6 +1375,10 @@
       --agent-sand: #c6aa7a !important;
       --agent-moss: #a0b07e !important;
       --agent-mist: #a0b6cd !important;
+      --agent-cobalt: #7ba6ee !important;
+      --agent-teal: #6ac1d4 !important;
+      --agent-rose: #d98ca8 !important;
+      --agent-coral: #e08d72 !important;
     }
   }
 
@@ -1498,6 +1518,10 @@
     --agent-sand: #c6aa7a !important;
     --agent-moss: #a0b07e !important;
     --agent-mist: #a0b6cd !important;
+    --agent-cobalt: #7ba6ee !important;
+    --agent-teal: #6ac1d4 !important;
+    --agent-rose: #d98ca8 !important;
+    --agent-coral: #e08d72 !important;
   }
 
   /*

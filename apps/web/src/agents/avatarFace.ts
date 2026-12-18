@@ -1,5 +1,6 @@
 import type { AgentAvatar, AgentBracket, AgentEyes, AgentHue } from '@latch-code/protocol'
 import { defineCopy, listText } from '../core/i18n.ts'
+import { MATRIX_ICON_NAMES } from './avatarMatrix.ts'
 
 /**
  * The bracket face on a 40 grid: the two halves of each bracket, the eyes a little below the middle, every line with
@@ -82,6 +83,10 @@ export const HUE_NAMES = defineCopy<Record<AgentHue, string>>(
     sand: '砂',
     moss: '苔',
     mist: '雾',
+    cobalt: '钴蓝',
+    teal: '青瓷',
+    rose: '雾玫',
+    coral: '暖陶',
   },
   {
     ink: 'Ink',
@@ -93,7 +98,13 @@ export const HUE_NAMES = defineCopy<Record<AgentHue, string>>(
     sand: 'Sand',
     moss: 'Moss',
     mist: 'Mist',
+    cobalt: 'Cobalt',
+    teal: 'Teal',
+    rose: 'Rose',
+    coral: 'Coral',
   },
 )
 export const avatarName = (avatar: AgentAvatar) =>
-  listText([BRACKET_NAMES[avatar.bracket], EYES_NAMES[avatar.eyes], HUE_NAMES[avatar.hue]], 'unit')
+  avatar.kind === 'matrix'
+    ? listText([MATRIX_ICON_NAMES[avatar.icon], HUE_NAMES[avatar.hue]], 'unit')
+    : listText([BRACKET_NAMES[avatar.bracket], EYES_NAMES[avatar.eyes], HUE_NAMES[avatar.hue]], 'unit')

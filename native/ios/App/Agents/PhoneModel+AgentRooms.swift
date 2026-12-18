@@ -298,6 +298,18 @@ extension PhoneModel {
         return detail
     }
 
+    /** Renames a room, retrying once with the latest revision if a live message bumped revision mid-edit. */
+    func renameAgentRoom(roomId: String, baseRevision: Int, title: String) async throws -> PhoneRoomDetail {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { throw NativeFailure.invalidRecord }
+        do {
+            return try await patchAgentRoom(roomId: roomId, baseRevision: baseRevision, fields: ["title": .string(trimmed)])
+        } catch let refusal as NativeHostRefusal where refusal.status == 409 && refusal.code == "room-conflict" {
+            let latest = try await loadAgentRoom(roomId, incremental: false).get()
+            return try await patchAgentRoom(roomId: roomId, baseRevision: latest.room.revision, fields: ["title": .string(trimmed)])
+        }
+    }
+
     func steerAgentRoom(roomId: String, sessionId: String, text: String) async throws {
         guard let workspace, connected, canRun, PhoneAgentRooms.validRoomId(roomId) else { throw NativeFailure.unavailable }
         let fields: [String: NativeJSON] = [

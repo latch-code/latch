@@ -54,36 +54,19 @@ struct AgentFace: View {
         }
     }
 
+    private var matrixSpec: PhoneAgentMatrix.Spec? {
+        guard avatar.kind == "matrix", let icon = avatar.icon else { return nil }
+        return PhoneAgentMatrix.spec(for: icon)
+    }
+
     var body: some View {
         let scale = size / 40
         ZStack {
-            RoundedRectangle(cornerRadius: 13 * scale).fill(PhoneTheme.agentPlate(avatar.hue))
-            ForEach(FaceGeometry.brackets[avatar.bracket] ?? [], id: \.self) { d in
-                GridPath(d: d).stroke(hue, style: StrokeStyle(lineWidth: 2.3 * scale, lineCap: .round, lineJoin: .round))
+            if let spec = matrixSpec {
+                matrixBody(spec: spec, scale: scale)
+            } else {
+                bracketBody(scale: scale)
             }
-            ZStack {
-                if face == .resting {
-                    eyes("shut")
-                } else {
-                    eyes(avatar.eyes)
-                        .keyframeAnimator(initialValue: 1.0, trigger: squints) { content, value in content.opacity(value) } keyframes: { _ in
-                            KeyframeTrack { LinearKeyframe(0, duration: 0.18); LinearKeyframe(0, duration: squintHold); LinearKeyframe(1, duration: 0.18) }
-                        }
-                    if props {
-                        eyes("arc")
-                            .keyframeAnimator(initialValue: 0.0, trigger: squints) { content, value in content.opacity(value) } keyframes: { _ in
-                                KeyframeTrack { LinearKeyframe(1, duration: 0.18); LinearKeyframe(1, duration: squintHold); LinearKeyframe(0, duration: 0.18) }
-                            }
-                    }
-                }
-            }
-            .keyframeAnimator(initialValue: CGSize.zero, trigger: glances) { content, value in
-                content.offset(x: value.width * scale, y: value.height * scale)
-            } keyframes: { _ in
-                KeyframeTrack { CubicKeyframe(glance, duration: 0.4); LinearKeyframe(glance, duration: glanceHold); CubicKeyframe(.zero, duration: 0.45) }
-            }
-            .offset(x: gaze.width * scale, y: gaze.height * scale)
-            .animation(still ? nil : .easeInOut(duration: 0.5), value: gaze)
             if props { prop(scale) }
         }
         .frame(width: size, height: size)
@@ -96,6 +79,197 @@ struct AgentFace: View {
         .onChange(of: face) { old, new in
             if looping && new != .running && new != .resting { looping = false; AgentFaceClock.shared.release(slot) }
             if old == .running && new == .idle && !still && props { squint(AgentFaceClock.shared.now(), for: 1.8) }
+        }
+    }
+
+    @ViewBuilder private func bracketBody(scale: CGFloat) -> some View {
+        RoundedRectangle(cornerRadius: 13 * scale).fill(PhoneTheme.agentPlate(avatar.hue))
+        ForEach(FaceGeometry.brackets[avatar.bracket] ?? [], id: \.self) { d in
+            GridPath(d: d).stroke(hue, style: StrokeStyle(lineWidth: 2.3 * scale, lineCap: .round, lineJoin: .round))
+        }
+        ZStack {
+            if face == .resting {
+                eyes("shut")
+            } else {
+                eyes(avatar.eyes)
+                    .keyframeAnimator(initialValue: 1.0, trigger: squints) { content, value in content.opacity(value) } keyframes: { _ in
+                        KeyframeTrack { LinearKeyframe(0, duration: 0.18); LinearKeyframe(0, duration: squintHold); LinearKeyframe(1, duration: 0.18) }
+                    }
+                if props {
+                    eyes("arc")
+                        .keyframeAnimator(initialValue: 0.0, trigger: squints) { content, value in content.opacity(value) } keyframes: { _ in
+                            KeyframeTrack { LinearKeyframe(1, duration: 0.18); LinearKeyframe(1, duration: squintHold); LinearKeyframe(0, duration: 0.18) }
+                        }
+                }
+            }
+        }
+        .keyframeAnimator(initialValue: CGSize.zero, trigger: glances) { content, value in
+            content.offset(x: value.width * scale, y: value.height * scale)
+        } keyframes: { _ in
+            KeyframeTrack { CubicKeyframe(glance, duration: 0.4); LinearKeyframe(glance, duration: glanceHold); CubicKeyframe(.zero, duration: 0.45) }
+        }
+        .offset(x: gaze.width * scale, y: gaze.height * scale)
+        .animation(still ? nil : .easeInOut(duration: 0.5), value: gaze)
+    }
+
+    @ViewBuilder private func matrixBody(spec: PhoneAgentMatrix.Spec, scale: CGFloat) -> some View {
+        let isTint = avatar.tone == "tint"
+        let useAlt = face == .running && looping && !still && spec.alt != nil && Int((phase + offset) / 0.38) % 2 == 1
+        let frame = (useAlt ? spec.alt : nil) ?? spec.base
+        let plateFill = PhoneTheme.agentMatrixPlate(avatar.hue, tint: isTint)
+        let plateStroke = PhoneTheme.agentMatrixStroke(avatar.hue, tint: isTint)
+        let bodyColor = isTint
+            ? hue.opacity(face == .resting ? 0.54 : 0.88)
+            : PhoneTheme.ink.opacity(face == .resting ? 0.54 : 0.92)
+        let shadeColor = isTint
+            ? hue.opacity(face == .resting ? 0.24 : 0.42)
+            : PhoneTheme.ink.opacity(face == .resting ? 0.22 : 0.38)
+        let cheekColor = hue.opacity(face == .resting ? 0.26 : 0.52)
+        let bodyHalf = CGFloat(PhoneAgentMatrix.bodyHalf) * scale
+        let bodySize = bodyHalf * 2
+        let shadeHalf = CGFloat(PhoneAgentMatrix.shadeHalf) * scale
+        let shadeSize = shadeHalf * 2
+        let corner = CGFloat(PhoneAgentMatrix.dotCorner) * scale
+        let cheekR = CGFloat(PhoneAgentMatrix.cheekRadius) * scale
+        let cheekD = cheekR * 2
+        let eyeR = CGFloat(PhoneAgentMatrix.eyeRadius) * scale
+        let eyeD = eyeR * 2
+        let haloR = CGFloat(PhoneAgentMatrix.haloRadius) * scale
+        let haloD = haloR * 2
+
+        ZStack {
+            // Stationary rounded tile plate (never tilts or squishes when the creature inside moves).
+            RoundedRectangle(cornerRadius: 12.5 * scale)
+                .fill(plateFill)
+                .overlay(RoundedRectangle(cornerRadius: 12.5 * scale).stroke(plateStroke, lineWidth: max(0.5, 1 * scale)))
+                .padding(0.5 * scale)
+                .allowsHitTesting(false)
+
+            // Creature stage: single GPU Canvas pass + blinking/glancing eyes, animated with playful head-tilt & jelly-hop.
+            ZStack {
+                Canvas { context, canvasSize in
+                    let s = canvasSize.width / 40
+
+                    var bodyPath = Path()
+                    for dot in frame.body {
+                        let rect = CGRect(x: CGFloat(dot.x) * s - bodyHalf, y: CGFloat(dot.y) * s - bodyHalf, width: bodySize, height: bodySize)
+                        bodyPath.addRoundedRect(in: rect, cornerSize: CGSize(width: corner, height: corner))
+                    }
+                    context.fill(bodyPath, with: .color(bodyColor))
+
+                    if !frame.shade.isEmpty {
+                        var shadePath = Path()
+                        for dot in frame.shade {
+                            let rect = CGRect(x: CGFloat(dot.x) * s - shadeHalf, y: CGFloat(dot.y) * s - shadeHalf, width: shadeSize, height: shadeSize)
+                            shadePath.addRoundedRect(in: rect, cornerSize: CGSize(width: corner, height: corner))
+                        }
+                        context.fill(shadePath, with: .color(shadeColor))
+                    }
+
+                    if !frame.cheek.isEmpty {
+                        var cheekPath = Path()
+                        for dot in frame.cheek {
+                            cheekPath.addEllipse(in: CGRect(x: CGFloat(dot.x) * s - cheekR, y: CGFloat(dot.y) * s - cheekR, width: cheekD, height: cheekD))
+                        }
+                        context.fill(cheekPath, with: .color(cheekColor))
+                    }
+
+                    if !frame.halo.isEmpty {
+                        var haloPath = Path()
+                        for dot in frame.halo {
+                            haloPath.addEllipse(in: CGRect(x: CGFloat(dot.x) * s - haloR, y: CGFloat(dot.y) * s - haloR, width: haloD, height: haloD))
+                        }
+                        context.fill(haloPath, with: .color(plateFill))
+                    }
+
+                    if !frame.accents.isEmpty {
+                        var accentPath = Path()
+                        for dot in frame.accents {
+                            accentPath.addEllipse(in: CGRect(x: CGFloat(dot.x) * s - eyeR, y: CGFloat(dot.y) * s - eyeR, width: eyeD, height: eyeD))
+                        }
+                        context.fill(accentPath, with: .color(hue))
+                    }
+                }
+                .allowsHitTesting(false)
+
+                // Lightweight blinking/glancing/squinting eye layer (only true eyes blink, keeping noses/beaks/feet steady).
+                if !frame.eyes.isEmpty {
+                    let eyeAnchorY = CGFloat(spec.eyeAnchorY) / 40.0
+                    ZStack {
+                        if face == .resting, spec.expressive {
+                            Canvas { context, canvasSize in
+                                let s = canvasSize.width / 40
+                                var shut = Path()
+                                for dot in frame.eyes {
+                                    shut.move(to: CGPoint(x: CGFloat(dot.x - 1.45) * s, y: CGFloat(dot.y + 0.05) * s))
+                                    shut.addLine(to: CGPoint(x: CGFloat(dot.x + 1.45) * s, y: CGFloat(dot.y + 0.05) * s))
+                                }
+                                context.stroke(shut, with: .color(hue), style: StrokeStyle(lineWidth: 1.5 * s, lineCap: .round))
+                            }
+                        } else {
+                            Canvas { context, canvasSize in
+                                let s = canvasSize.width / 40
+                                var eyesPath = Path()
+                                for dot in frame.eyes {
+                                    eyesPath.addEllipse(in: CGRect(x: CGFloat(dot.x) * s - eyeR, y: CGFloat(dot.y) * s - eyeR, width: eyeD, height: eyeD))
+                                }
+                                context.fill(eyesPath, with: .color(hue))
+                            }
+                            .keyframeAnimator(initialValue: 1.0, trigger: blinks) { content, value in
+                                content.scaleEffect(x: 1, y: value, anchor: UnitPoint(x: 0.5, y: eyeAnchorY))
+                            } keyframes: { _ in
+                                KeyframeTrack { CubicKeyframe(0.12, duration: 0.07); CubicKeyframe(1, duration: 0.09) }
+                            }
+                            .keyframeAnimator(initialValue: 1.0, trigger: squints) { content, value in
+                                content.opacity(spec.expressive ? value : 1.0)
+                            } keyframes: { _ in
+                                KeyframeTrack { LinearKeyframe(0, duration: 0.18); LinearKeyframe(0, duration: squintHold); LinearKeyframe(1, duration: 0.18) }
+                            }
+
+                            if props, spec.expressive {
+                                Canvas { context, canvasSize in
+                                    let s = canvasSize.width / 40
+                                    var happy = Path()
+                                    for dot in frame.eyes {
+                                        happy.move(to: CGPoint(x: CGFloat(dot.x - 1.55) * s, y: CGFloat(dot.y + 0.55) * s))
+                                        happy.addQuadCurve(
+                                            to: CGPoint(x: CGFloat(dot.x + 1.55) * s, y: CGFloat(dot.y + 0.55) * s),
+                                            control: CGPoint(x: CGFloat(dot.x) * s, y: CGFloat(dot.y - 1.45) * s)
+                                        )
+                                    }
+                                    context.stroke(happy, with: .color(hue), style: StrokeStyle(lineWidth: 1.6 * s, lineCap: .round, lineJoin: .round))
+                                }
+                                .keyframeAnimator(initialValue: 0.0, trigger: squints) { content, value in content.opacity(value) } keyframes: { _ in
+                                    KeyframeTrack { LinearKeyframe(1, duration: 0.18); LinearKeyframe(1, duration: squintHold); LinearKeyframe(0, duration: 0.18) }
+                                }
+                            }
+                        }
+                    }
+                    .allowsHitTesting(false)
+                    .keyframeAnimator(initialValue: CGSize.zero, trigger: glances) { content, value in
+                        content.offset(x: value.width * scale, y: value.height * scale)
+                    } keyframes: { _ in
+                        KeyframeTrack { CubicKeyframe(glance, duration: 0.4); LinearKeyframe(glance, duration: glanceHold); CubicKeyframe(.zero, duration: 0.45) }
+                    }
+                    .offset(x: gaze.width * scale, y: gaze.height * scale)
+                    .animation(still ? nil : .easeInOut(duration: 0.5), value: gaze)
+                }
+            }
+            .keyframeAnimator(initialValue: 0.0, trigger: glances) { content, value in
+                content.rotationEffect(.degrees(spec.expressive ? value : 0))
+            } keyframes: { _ in
+                let dir: Double = glance.width < 0 ? -3.2 : 3.2
+                KeyframeTrack { CubicKeyframe(dir, duration: 0.4); LinearKeyframe(dir, duration: glanceHold); CubicKeyframe(0, duration: 0.45) }
+            }
+            .keyframeAnimator(initialValue: CGSize(width: 1, height: 1), trigger: squints) { content, value in
+                content.scaleEffect(x: spec.expressive ? value.width : 1, y: spec.expressive ? value.height : 1)
+            } keyframes: { _ in
+                KeyframeTrack {
+                    CubicKeyframe(CGSize(width: 1.07, height: 0.93), duration: 0.13)
+                    CubicKeyframe(CGSize(width: 0.96, height: 1.05), duration: 0.18)
+                    CubicKeyframe(CGSize(width: 1.0, height: 1.0), duration: 0.21)
+                }
+            }
         }
     }
 

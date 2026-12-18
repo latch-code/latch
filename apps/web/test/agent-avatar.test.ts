@@ -1,9 +1,20 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
-import { AGENT_BRACKETS, AGENT_EYES, type AgentAvatar as Avatar, type AgentFace } from '@latch-code/protocol'
+import {
+  AGENT_BRACKETS,
+  AGENT_EYES,
+  AGENT_HUES,
+  AGENT_MATRIX_ICONS,
+  AGENT_MATRIX_SPECS,
+  type AgentAvatar as Avatar,
+  type AgentFace,
+  type AgentMatrixIcon,
+  type AgentMatrixTone,
+} from '@latch-code/protocol'
 import { AgentAvatar } from '../src/agents/AgentAvatar.tsx'
-import { BRACKET_PATHS, type AvatarState } from '../src/agents/avatarFace.ts'
+import { avatarName, BRACKET_PATHS, type AvatarState } from '../src/agents/avatarFace.ts'
+import { COMPILED_MATRIX_ICONS } from '../src/agents/avatarMatrix.ts'
 import {
   AvatarScheduler,
   browserMotionHost,
@@ -15,6 +26,14 @@ import {
 } from '../src/agents/avatarMotion.ts'
 
 const face = (extra: Partial<AgentFace> = {}): Avatar => ({ kind: 'face', bracket: 'round', eyes: 'dot', hue: 'pine', ...extra })
+const matrix = (icon: AgentMatrixIcon, extra: { hue?: (typeof AGENT_HUES)[number]; tone?: AgentMatrixTone } = {}): Avatar => ({
+  kind: 'matrix',
+  icon,
+  tone: extra.tone ?? 'spark',
+  bracket: 'round',
+  eyes: 'dot',
+  hue: extra.hue ?? 'coral',
+})
 const render = (props: Parameters<typeof AgentAvatar>[0]) => renderToStaticMarkup(createElement(AgentAvatar, props))
 
 describe('the bracket face', () => {
@@ -73,6 +92,55 @@ describe('the bracket face', () => {
     expect(markup).toContain('viewBox="8 8.5 24 24"')
     expect(markup).toContain('data-bare=""')
     expect(markup).not.toContain('agent-avatar-plate')
+  })
+})
+
+describe('the 11x11 cartoon dot-matrix avatar', () => {
+  it('compiles and renders all 32 11x11 icons with single-path compression and running alt poses', () => {
+    expect(AGENT_MATRIX_ICONS).toHaveLength(32)
+    expect(AGENT_HUES).toHaveLength(13)
+    for (const icon of AGENT_MATRIX_ICONS) {
+      const spec = AGENT_MATRIX_SPECS[icon]
+      expect(spec.grid).toHaveLength(11)
+      for (const row of spec.grid) expect(row).toHaveLength(11)
+      expect(spec.alt).toHaveLength(11)
+      for (const row of spec.alt!) expect(row).toHaveLength(11)
+
+      const compiled = COMPILED_MATRIX_ICONS[icon]
+      expect(compiled.bodyPath.length).toBeGreaterThan(10)
+      expect(compiled.eyes.length > 0 || compiled.accentPath.length > 10).toBe(true)
+      const markup = render({ avatar: matrix(icon), size: 40 })
+      expect(markup).toContain('viewBox="0 0 40 40"')
+      expect(markup).toContain(`data-matrix="${icon}"`)
+      expect(markup).toContain('data-matrix-tone="spark"')
+      expect(markup).toContain('data-hue="coral"')
+      expect(markup).toContain('class="agent-matrix-body"')
+      // Only true blinking eyes use <circle>; body, shade, blush, halo & steady accents are compressed into single <path> nodes.
+      const circleCount = (markup.match(/<circle\b/gu) ?? []).length
+      expect(circleCount).toBe(compiled.eyes.length)
+      expect(markup).not.toMatch(/<text|<image|gradient/u)
+      // Running state includes alt pose layer on all 32 icons
+      const running = render({ avatar: matrix(icon), size: 40, state: 'running' })
+      expect(running).toContain('agent-matrix-pose-a')
+      expect(running).toContain('agent-matrix-pose-b')
+    }
+  })
+
+  it('supports tint mode, bare viewBox cropping, resting shut eyes, and localized accessible names', () => {
+    const tinted = render({ avatar: matrix('orca', { hue: 'teal', tone: 'tint' }), size: 32, decorative: false })
+    expect(tinted).toContain('data-matrix-tone="tint"')
+    expect(tinted).toContain('data-hue="teal"')
+    expect(tinted).toContain('aria-label="小虎鲸、青瓷"')
+    expect(avatarName(matrix('cat', { hue: 'coral' }))).toBe('小奶猫、暖陶')
+
+    const bare = render({ avatar: matrix('shiba', { hue: 'sand' }), size: 18, bare: true })
+    expect(bare).toContain('viewBox="5.5 5.5 29 29"')
+    expect(bare).toContain('data-bare=""')
+    expect(bare).not.toContain('agent-matrix-plate')
+
+    const resting = render({ avatar: matrix('cat', { hue: 'coral' }), size: 40, state: 'resting' })
+    expect(resting).toContain('agent-matrix-spark-line')
+    expect(resting).toContain('agent-avatar-sleep')
   })
 })
 

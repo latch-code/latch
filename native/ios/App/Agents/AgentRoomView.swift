@@ -25,6 +25,8 @@ struct AgentRoomView: View {
     @State private var membersSheet = false
     @State private var drawerTarget: DrawerTarget?
     @State private var confirmDelete = false
+    @State private var renamingRoom = false
+    @State private var renameDraft = ""
     @StateObject private var files = SessionFilePreview()
 
     private struct DrawerTarget: Identifiable {
@@ -153,6 +155,14 @@ struct AgentRoomView: View {
 
                     Menu {
                         Button {
+                            renameDraft = detail.room.title
+                            renamingRoom = true
+                        } label: {
+                            Label("重命名", systemImage: "pencil")
+                        }
+                        .disabled(!canWrite)
+
+                        Button {
                             Task { await runControl(detail.room.autoRelay ? "pause" : "resume") }
                         } label: {
                             Label(detail.room.autoRelay ? "暂停自动回应" : "恢复自动回应", systemImage: detail.room.autoRelay ? "pause.circle" : "play.circle")
@@ -223,6 +233,25 @@ struct AgentRoomView: View {
                     model.openAppOriginSession(target.sessionId)
                 }
             )
+        }
+        .alert("重命名聊天室", isPresented: $renamingRoom) {
+            TextField("聊天室名称", text: $renameDraft)
+            Button("取消", role: .cancel) {}
+            Button("保存") {
+                guard let current = detail else { return }
+                let next = renameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !next.isEmpty, next != current.room.title else { return }
+                Task {
+                    do {
+                        let updated = try await model.renameAgentRoom(roomId: roomId, baseRevision: current.room.revision, title: next)
+                        self.detail = updated
+                        refreshTimelineCache(updated)
+                    } catch {
+                        actionError = error.localizedDescription
+                    }
+                }
+            }
+            .disabled(renameDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
         .confirmationDialog("删除聊天室？", isPresented: $confirmDelete, titleVisibility: .visible) {
             Button("删除聊天室", role: .destructive) {

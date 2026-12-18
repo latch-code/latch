@@ -659,11 +659,11 @@ test('a new agent gets a bracket and hue no other agent has, with dot eyes', asy
   const first = store.list()[0]!
   await store.patch(first.id, { requestId: randomUUID(), baseRevision: 1, avatar: { ...first.avatar, hue: 'moss' } }, actor)
   expect((await store.create(definition(), actor)).value.avatar).toEqual({ kind: 'face', bracket: 'round', eyes: 'dot', hue: 'ink' })
-  // All 36 pairs taken: it still answers, cycling.
+  // All pairs taken: it still answers, cycling.
   const all = AGENT_BRACKETS.flatMap(bracket =>
     AGENT_HUES.map(hue => ({ avatar: { kind: 'face' as const, bracket, eyes: 'dot' as const, hue } })),
   )
-  expect(new Set(all.map(item => `${item.avatar.bracket}:${item.avatar.hue}`)).size).toBe(36)
+  expect(new Set(all.map(item => `${item.avatar.bracket}:${item.avatar.hue}`)).size).toBe(AGENT_BRACKETS.length * AGENT_HUES.length)
   expect(avatarFor(all)).toEqual({ kind: 'face', bracket: 'round', eyes: 'dot', hue: 'ink' })
 })
 
@@ -694,10 +694,27 @@ test('the avatar changes through the audited patch: strict, answered by its rece
     { kind: 'face', bracket: 'round', eyes: 'dot' },
     { kind: 'face', bracket: 'round', eyes: 'dot', hue: 'ink', blush: true },
     { kind: 'image', bracket: 'round', eyes: 'dot', hue: 'ink' },
+    { kind: 'matrix', bracket: 'round', eyes: 'dot', hue: 'ink', icon: 'not-a-matrix-icon' },
+    { kind: 'matrix', bracket: 'round', eyes: 'dot', hue: 'ink', icon: 'cat', tone: 'neon' },
   ])
     expect(() => store.patch(created.id, { requestId: randomUUID(), baseRevision: 2, avatar } as never, actor)).toThrow()
   expect(() => store.patch(created.id, { requestId: randomUUID(), baseRevision: 2, glyph: 'glasses' } as never, actor)).toThrow()
   expect(store.get(created.id).avatar).toEqual(request.avatar)
+
+  const matrixAvatar = {
+    kind: 'matrix' as const,
+    bracket: 'round' as const,
+    eyes: 'dot' as const,
+    hue: 'coral' as const,
+    icon: 'orca' as const,
+    tone: 'spark' as const,
+  }
+  const asMatrix = (await store.patch(created.id, { requestId: randomUUID(), baseRevision: 2, avatar: matrixAvatar }, actor)).value
+  expect(asMatrix).toMatchObject({ revision: 3, avatar: matrixAvatar })
+  const withPic = (await store.setAvatarImage(created.id, { requestId: randomUUID(), baseRevision: 3, image: 'a'.repeat(64) }, actor)).value
+  expect(withPic.avatar).toMatchObject({ kind: 'image', icon: 'orca', tone: 'spark', hue: 'coral' })
+  const restored = (await store.clearAvatarImage(created.id, { requestId: randomUUID(), baseRevision: 4 }, actor)).value
+  expect(restored.avatar).toEqual(matrixAvatar)
 })
 
 test('GitHub: turning it on or adding a repository is audited first; turning it off or removing one is not held up', async () => {

@@ -111,7 +111,10 @@ struct HelperCreateSheet: View {
     private var identity: some View {
         VStack(alignment: .leading, spacing: 22) {
             HStack(spacing: 12) {
-                AgentFace(avatar: .parse(draft.avatar), size: 52)
+                HelperAvatarPicker(avatar: $draft.avatar) {
+                    AgentFace(avatar: .parse(draft.avatar), size: 52)
+                }
+                .disabled(locked)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(PhoneConversation.visible(selected?.name ?? draft.harnessId)).font(PhoneTheme.row).foregroundStyle(PhoneTheme.ink)
                     Button("换一个") { choosing = true }.buttonStyle(PhoneActionStyle(.quiet)).disabled(locked)
@@ -188,18 +191,376 @@ enum HelperWords {
     static let abilities = ["files": "文件", "commands": "命令", "mcp": "MCP", "ask": "提问", "memory": "记事", "schedule": "定时"]
 }
 
-struct HelperAvatarPicker: View {
+struct HelperAvatarPicker<Label: View>: View {
     @Binding var avatar: NativeJSON
+    let label: () -> Label
+    @State private var open = false
+
+    init(avatar: Binding<NativeJSON>, @ViewBuilder label: @escaping () -> Label) {
+        self._avatar = avatar
+        self.label = label
+    }
+
     var body: some View {
-        Menu {
-            Menu("括号") { ForEach(Array(zip(PhoneAgentAvatar.brackets, ["圆括号", "花括号", "方括号", "尖括号"])), id: \.0) { key, name in Button(name) { set("bracket", key) } } }
-            Menu("眼睛") { ForEach(Array(zip(PhoneAgentAvatar.eyeKinds, ["圆点", "弯弯", "椭圆", "困困"])), id: \.0) { key, name in Button(name) { set("eyes", key) } } }
-            Menu("颜色") { ForEach(Array(zip(PhoneAgentAvatar.hues, ["墨", "石板", "松", "梅", "藤", "可可", "沙", "苔", "雾"])), id: \.0) { key, name in Button(name) { set("hue", key) } } }
-        } label: {
-            PhoneActionLabel("换头像", systemImage: "person.crop.circle", iconOnly: true).foregroundStyle(PhoneTheme.muted)
+        Button { open = true } label: { label() }
+            .buttonStyle(.plain)
+            .accessibilityLabel("更换头像")
+            .sheet(isPresented: $open) {
+                HelperAvatarPickerSheet(initial: avatar, mode: .live($avatar))
+            }
+    }
+}
+
+extension HelperAvatarPicker where Label == AnyView {
+    init(avatar: Binding<NativeJSON>) {
+        self.init(avatar: avatar) {
+            AnyView(PhoneActionLabel("换头像", systemImage: "sparkles", iconOnly: true).foregroundStyle(PhoneTheme.muted))
         }
     }
-    private func set(_ key: String, _ value: String) { var fields = avatar.object; fields[key] = .string(value); avatar = .object(fields) }
+}
+
+/** Full native avatar picker sheet: 32 dot-matrix icons (4 categories, spark/tint tones), classic bracket faces, and 13 colors. */
+struct HelperAvatarPickerSheet: View {
+    enum Mode {
+        case live(Binding<NativeJSON>)
+        case save((NativeJSON) async -> String?)
+    }
+
+    let initial: NativeJSON
+    let mode: Mode
+    @Environment(\.dismiss) private var dismiss
+    @State private var current: PhoneAgentAvatar
+    @State private var tab: Tab
+    @State private var category: PhoneAgentMatrix.Category? = nil
+    @State private var saving = false
+    @State private var failure: String?
+
+    enum Tab: String, CaseIterable {
+        case matrix = "点阵"
+        case classic = "经典小脸"
+    }
+
+    private static let hueNames: [String: String] = [
+        "ink": "墨", "slate": "石板", "pine": "松", "plum": "梅", "wisteria": "藤",
+        "cocoa": "可可", "sand": "沙", "moss": "苔", "mist": "雾",
+        "cobalt": "钴蓝", "teal": "青瓷", "rose": "雾玫", "coral": "暖陶",
+    ]
+    private static let bracketNames: [(String, String)] = [
+        ("round", "圆括号"), ("curly", "花括号"), ("square", "方括号"), ("angle", "尖括号"),
+    ]
+    private static let eyeNames: [(String, String)] = [
+        ("dot", "圆点"), ("arc", "弯弯"), ("oval", "椭圆"), ("sleepy", "困困"),
+    ]
+
+    init(initial: NativeJSON, mode: Mode) {
+        self.initial = initial
+        self.mode = mode
+        let parsed = PhoneAgentAvatar.parse(initial)
+        let resolved = parsed == .unknown
+            ? PhoneAgentAvatar(bracket: "round", eyes: "dot", hue: "ink", kind: "matrix", icon: "cat", tone: "spark")
+            : parsed
+        _current = State(initialValue: resolved)
+        _tab = State(initialValue: resolved.kind == "matrix" ? .matrix : .classic)
+    }
+
+    private var filteredIcons: [PhoneAgentMatrix.Spec] {
+        guard let category else { return PhoneAgentMatrix.all }
+        return PhoneAgentMatrix.all.filter { $0.category == category }
+    }
+
+    private var heroTitle: String {
+        let hueLabel = Self.hueNames[current.hue] ?? current.hue
+        if current.kind == "matrix", let icon = current.icon, let spec = PhoneAgentMatrix.spec(for: icon) {
+            return "\(spec.title) · \(hueLabel)"
+        }
+        let bName = Self.bracketNames.first(where: { $0.0 == current.bracket })?.1 ?? current.bracket
+        return "\(bName) · \(hueLabel)"
+    }
+
+    private var isSaveMode: Bool {
+        if case .save = mode { return true }
+        return false
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    heroPreview
+                    Picker("头像风格", selection: $tab) {
+                        ForEach(Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .onChange(of: tab) { _, next in
+                        if next == .matrix && current.kind != "matrix" {
+                            update(PhoneAgentAvatar(
+                                bracket: current.bracket, eyes: current.eyes, hue: current.hue,
+                                kind: "matrix", icon: current.icon ?? "cat", tone: current.tone
+                            ))
+                        } else if next == .classic && current.kind != "face" {
+                            update(PhoneAgentAvatar(
+                                bracket: current.bracket, eyes: current.eyes, hue: current.hue,
+                                kind: "face", icon: nil, tone: current.tone
+                            ))
+                        }
+                    }
+
+                    if tab == .matrix {
+                        matrixSection
+                    } else {
+                        classicSection
+                    }
+
+                    colorSection
+
+                    if let failure {
+                        Text(failure).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.red)
+                    }
+                }
+                .padding(20)
+            }
+            .background(PhoneTheme.canvas)
+            .navigationTitle("选择头像")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(isSaveMode ? "取消" : "完成") { dismiss() }.disabled(saving)
+                }
+                if isSaveMode {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("保存") { commitSave() }
+                            .fontWeight(.semibold)
+                            .disabled(saving)
+                    }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+        .interactiveDismissDisabled(saving)
+    }
+
+    private var heroPreview: some View {
+        HStack(spacing: 14) {
+            AgentFace(avatar: current, size: 56)
+            VStack(alignment: .leading, spacing: 8) {
+                Text(heroTitle).font(PhoneTheme.row).foregroundStyle(PhoneTheme.ink).lineLimit(1)
+                HStack(spacing: 10) {
+                    AgentFace(avatar: current, size: 28)
+                    AgentFace(avatar: current, size: 20)
+                    AgentFace(avatar: current, size: 16)
+                }
+            }
+            Spacer(minLength: 8)
+            Button { shuffle() } label: {
+                Label("随机", systemImage: "die.face.5")
+                    .font(.caption.weight(.medium))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(PhoneTheme.raised, in: Capsule())
+                    .overlay(Capsule().stroke(PhoneTheme.line, lineWidth: 0.75))
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(PhoneTheme.ink2)
+            .disabled(saving)
+        }
+        .padding(12)
+        .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(PhoneTheme.line, lineWidth: 0.75))
+    }
+
+    private var matrixSection: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    categoryChip(nil, title: "全部")
+                    ForEach(PhoneAgentMatrix.Category.allCases) { cat in
+                        categoryChip(cat, title: cat.title)
+                    }
+                }
+            }
+
+            let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: 6)
+            LazyVGrid(columns: columns, spacing: 8) {
+                ForEach(filteredIcons) { spec in
+                    let selected = current.kind == "matrix" && current.icon == spec.id
+                    let preview = PhoneAgentAvatar(
+                        bracket: current.bracket, eyes: current.eyes, hue: current.hue,
+                        kind: "matrix", icon: spec.id, tone: current.tone
+                    )
+                    Button {
+                        haptic()
+                        update(preview)
+                    } label: {
+                        AgentFace(avatar: preview, size: 36)
+                            .padding(4)
+                            .background(
+                                RoundedRectangle(cornerRadius: 12)
+                                    .stroke(selected ? PhoneTheme.ink : Color.clear, lineWidth: 2)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(spec.title)
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                }
+            }
+
+            HStack {
+                Text("着墨").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+                Spacer()
+                Picker("着墨方式", selection: Binding(
+                    get: { current.tone },
+                    set: { tone in
+                        haptic()
+                        update(PhoneAgentAvatar(
+                            bracket: current.bracket, eyes: current.eyes, hue: current.hue,
+                            kind: "matrix", icon: current.icon ?? "cat", tone: tone
+                        ))
+                    }
+                )) {
+                    Text("单点着墨").tag("spark")
+                    Text("全阵着墨").tag("tint")
+                }
+                .pickerStyle(.segmented)
+                .frame(maxWidth: 200)
+            }
+        }
+    }
+
+    private func categoryChip(_ value: PhoneAgentMatrix.Category?, title: String) -> some View {
+        let active = category == value
+        return Button {
+            category = value
+        } label: {
+            Text(title)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(active ? PhoneTheme.ink : PhoneTheme.muted)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(active ? PhoneTheme.bubble : Color.clear, in: Capsule())
+                .overlay(Capsule().stroke(active ? PhoneTheme.lineStrong : PhoneTheme.line, lineWidth: 0.75))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var classicSection: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("括号").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+                HStack(spacing: 10) {
+                    ForEach(Self.bracketNames, id: \.0) { key, name in
+                        let selected = current.kind == "face" && current.bracket == key
+                        let preview = PhoneAgentAvatar(bracket: key, eyes: current.eyes, hue: current.hue, kind: "face")
+                        Button {
+                            haptic()
+                            update(preview)
+                        } label: {
+                            AgentFace(avatar: preview, size: 40)
+                                .padding(4)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 12)
+                                        .stroke(selected ? PhoneTheme.ink : Color.clear, lineWidth: 2)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(name)
+                    }
+                }
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                Text("眼睛").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+                HStack(spacing: 10) {
+                    ForEach(Self.eyeNames, id: \.0) { key, name in
+                        let selected = current.kind == "face" && current.eyes == key
+                        let preview = PhoneAgentAvatar(bracket: current.bracket, eyes: key, hue: current.hue, kind: "face")
+                        Button {
+                            haptic()
+                            update(preview)
+                        } label: {
+                            AgentFace(avatar: preview, size: 40)
+                                .padding(4)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 12)
+                                        .stroke(selected ? PhoneTheme.ink : Color.clear, lineWidth: 2)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(name)
+                    }
+                }
+            }
+        }
+    }
+
+    private var colorSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("颜色").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+            let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: 7)
+            LazyVGrid(columns: columns, spacing: 10) {
+                ForEach(PhoneAgentAvatar.hues, id: \.self) { hue in
+                    let selected = current.hue == hue
+                    Button {
+                        haptic()
+                        update(PhoneAgentAvatar(
+                            bracket: current.bracket, eyes: current.eyes, hue: hue,
+                            kind: current.kind, icon: current.icon, tone: current.tone
+                        ))
+                    } label: {
+                        Circle()
+                            .fill(PhoneTheme.agentHue(hue))
+                            .frame(width: 22, height: 22)
+                            .overlay(Circle().stroke(PhoneTheme.line, lineWidth: 0.75))
+                            .padding(4)
+                            .overlay(Circle().stroke(selected ? PhoneTheme.ink : Color.clear, lineWidth: 2))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(Self.hueNames[hue] ?? hue)
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                }
+            }
+        }
+    }
+
+    private func update(_ next: PhoneAgentAvatar) {
+        current = next
+        failure = nil
+        if case let .live(binding) = mode {
+            binding.wrappedValue = next.json()
+        }
+    }
+
+    private func shuffle() {
+        haptic()
+        let nextHue = PhoneAgentAvatar.hues.randomElement() ?? current.hue
+        if tab == .matrix {
+            let pool = filteredIcons.isEmpty ? PhoneAgentMatrix.all : filteredIcons
+            let nextIcon = pool.randomElement()?.id ?? "cat"
+            update(PhoneAgentAvatar(
+                bracket: current.bracket, eyes: current.eyes, hue: nextHue,
+                kind: "matrix", icon: nextIcon, tone: current.tone
+            ))
+        } else {
+            let nextBracket = PhoneAgentAvatar.brackets.randomElement() ?? current.bracket
+            let nextEyes = PhoneAgentAvatar.eyeKinds.randomElement() ?? current.eyes
+            update(PhoneAgentAvatar(bracket: nextBracket, eyes: nextEyes, hue: nextHue, kind: "face"))
+        }
+    }
+
+    private func commitSave() {
+        guard case let .save(handler) = mode, !saving else { return }
+        saving = true
+        failure = nil
+        let payload = current.json()
+        Task {
+            let error = await handler(payload)
+            saving = false
+            if let error { failure = error } else { dismiss() }
+        }
+    }
+
+    private func haptic() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    }
 }
 
 /** Saved defaults use only current, declared choices. Nothing is preselected from Code's last conversation. */

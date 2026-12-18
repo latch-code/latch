@@ -28,7 +28,7 @@ import {
   type TaskSummary,
 } from '@latch-code/protocol'
 import { findHarness } from '../../composerChoice.ts'
-import { api, errorMessage, newRequestId } from '../../core/api.ts'
+import { ApiError, api, errorMessage, newRequestId } from '../../core/api.ts'
 import { defineCopy } from '../../core/i18n.ts'
 import type { ShellComputers } from '../../core/shell.ts'
 import { useStableCallback } from '../../hooks/useStableCallback.ts'
@@ -56,6 +56,11 @@ export const ROOM_COPY = defineCopy(
     deleteRoom: '删除聊天室',
     deleteRoomTitle: (title: string) => `删除「${title}」？`,
     deleteRoomMessage: '聊天记录与房间内的临时执行会话会一并清理。',
+    renameRoom: '重命名',
+    roomTitleField: '聊天室名称',
+    clickToRename: '点击重命名',
+    roomActions: (title: string) => `${title} 的操作`,
+    moreRoomActions: (title: string) => `更多操作：${title}`,
     memberCount: (n: number) => `${n} 位成员`,
     moreActions: '聊天室设置',
     pause: '暂停自动回应',
@@ -179,6 +184,11 @@ export const ROOM_COPY = defineCopy(
     deleteRoom: 'Delete chat room',
     deleteRoomTitle: (title: string) => `Delete “${title}”?`,
     deleteRoomMessage: 'The room messages and its backing sessions will be removed.',
+    renameRoom: 'Rename',
+    roomTitleField: 'Chat room name',
+    clickToRename: 'Click to rename',
+    roomActions: (title: string) => `Actions for ${title}`,
+    moreRoomActions: (title: string) => `More actions for ${title}`,
     memberCount: (n: number) => `${n} members`,
     moreActions: 'Room settings',
     pause: 'Pause auto-replies',
@@ -939,6 +949,17 @@ export function patchAgentRoom(roomId: string, input: Omit<AgentRoomPatch, 'requ
     method: 'PATCH',
     body: { ...input, requestId: newRequestId() },
   })
+}
+
+/** Renames a room, retrying once with the latest revision if a member message bumped revision mid-edit. */
+export async function renameAgentRoom(roomId: string, baseRevision: number, title: string): Promise<AgentRoomDetail> {
+  try {
+    return await patchAgentRoom(roomId, { baseRevision, title })
+  } catch (cause) {
+    if (!(cause instanceof ApiError) || cause.status !== 409 || cause.code !== 'room-conflict') throw cause
+    const latest = await fetchAgentRoom(roomId, { limit: 1 })
+    return patchAgentRoom(roomId, { baseRevision: latest.room.revision, title })
+  }
 }
 
 export function deleteAgentRoom(roomId: string): Promise<{ deleted: true }> {
