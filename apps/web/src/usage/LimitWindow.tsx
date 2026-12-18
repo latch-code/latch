@@ -1,6 +1,6 @@
 import { useEffect, useState, type CSSProperties } from 'react'
 import type { QuotaState } from '@latch-code/protocol'
-import { AlertGlyph, Icon, Tooltip, WarningGlyph } from '@latch-code/ui'
+import { Tooltip } from '@latch-code/ui'
 import { dateTime } from '../format.ts'
 import { formatNumber } from '../core/i18n.ts'
 import { usedWords, type LimitView } from './limits.ts'
@@ -18,10 +18,20 @@ function useLiveMeter(): boolean {
 }
 
 /**
- * How much of a limit is used, as one continuous bar that fills its container: meter ink, amber from 80%, red at the
- * limit. It is read as a meter named `label` with the words the page writes beside it.
+ * How much of a limit is used, as one continuous bar that fills its container: matte meter ink, amber from 80%, red at
+ * the limit, with an optional quiet 80% hairline threshold tick. Read as a meter named `label`.
  */
-export function LimitBar({ percent, state, label }: { percent: number; state: QuotaState; label: string }) {
+export function LimitBar({
+  percent,
+  state,
+  label,
+  showThreshold = false,
+}: {
+  percent: number
+  state: QuotaState
+  label: string
+  showThreshold?: boolean
+}) {
   const value = Math.min(Math.max(percent, 0), 100)
   const live = useLiveMeter()
   return (
@@ -36,54 +46,7 @@ export function LimitBar({ percent, state, label }: { percent: number; state: Qu
       aria-valuenow={value}
       aria-valuetext={usedWords({ percent: value })}>
       <span className="limit-bar-fill" data-nonzero={value > 0 ? '' : undefined} style={{ '--used': `${value}%` } as CSSProperties} />
-    </span>
-  )
-}
-
-/**
- * Precision radial ring gauge for Harness limits: neutral track, round-capped progress arc with an etched 80% amber
- * threshold notch, smoothly sweeping back to 0% on a live reset.
- */
-function LimitRing({
-  percent,
-  state,
-  label,
-  secondary = false,
-}: {
-  percent: number
-  state: QuotaState
-  label: string
-  secondary?: boolean
-}) {
-  const value = Math.min(Math.max(percent, 0), 100)
-  const live = useLiveMeter()
-  return (
-    <span
-      className="limit-bar limit-ring"
-      data-state={state}
-      data-secondary={secondary ? '' : undefined}
-      data-live={live ? '' : undefined}
-      role="meter"
-      aria-label={label}
-      aria-valuemin={0}
-      aria-valuemax={100}
-      aria-valuenow={value}
-      aria-valuetext={usedWords({ percent: value })}>
-      <svg className="limit-ring-svg" viewBox="0 0 68 68" aria-hidden="true">
-        <circle className="limit-ring-track" cx="34" cy="34" r="28" />
-        <circle
-          className="limit-ring-fill"
-          data-nonzero={value > 0 ? '' : undefined}
-          cx="34"
-          cy="34"
-          r="28"
-          pathLength={100}
-          strokeDasharray="100"
-          style={{ strokeDashoffset: `${100 - value}` }}
-          transform="rotate(-90 34 34)"
-        />
-        <line className="limit-ring-tick" x1="11.2" y1="26.6" x2="3.6" y2="24.1" />
-      </svg>
+      {showThreshold && <span className="limit-bar-threshold" aria-hidden="true" />}
     </span>
   )
 }
@@ -111,21 +74,21 @@ export function LimitWindow({
   view,
   detail,
   groupLabel,
-  variant = 'bar',
-  secondary = false,
+  layout,
 }: {
   view: LimitView
   detail?: string | undefined
   groupLabel?: string | undefined
-  variant?: 'bar' | 'ring'
-  secondary?: boolean
+  /** `wide` places the reset inline above a full-width bar; `compact` tucks the reset cleanly beneath a paired bar. */
+  layout?: 'wide' | 'compact'
 }) {
+  const inQuotaSheet = layout !== undefined
   return (
     <div
       className="limit-window"
       data-state={view.state}
       data-quota-window={view.key}
-      data-variant={variant === 'ring' ? 'ring' : undefined}
+      data-layout={layout}
       data-words={view.percent === undefined ? '' : undefined}>
       <span className="limit-window-label">
         {groupLabel && <span className="limit-window-group-tag">{groupLabel}</span>}
@@ -145,18 +108,9 @@ export function LimitWindow({
         <UsedValue view={view} />
       </span>
       {view.percent !== undefined ? (
-        variant === 'ring' ? (
-          <LimitRing percent={view.percent} state={view.state} label={view.name} secondary={secondary} />
-        ) : (
-          <LimitBar percent={view.percent} state={view.state} label={view.name} />
-        )
-      ) : variant === 'ring' ? (
-        <span className="limit-ring-words" data-state={view.state} aria-hidden="true">
-          <svg className="limit-ring-svg" viewBox="0 0 68 68">
-            <circle className="limit-ring-dashed" cx="34" cy="34" r="28" />
-          </svg>
-          <Icon icon={view.state === 'limited' ? AlertGlyph : WarningGlyph} size={20} />
-        </span>
+        <LimitBar percent={view.percent} state={view.state} label={view.name} showThreshold={inQuotaSheet} />
+      ) : inQuotaSheet ? (
+        <span className="limit-bar-status" data-tone={view.state} aria-hidden="true" />
       ) : null}
       {detail && <span className="limit-window-detail">{[detail, view.reset].filter(Boolean).join(' · ')}</span>}
     </div>

@@ -90,28 +90,28 @@ describe('one limit window', () => {
     expect(markup).not.toContain('%')
   })
 
-  it('draws a radial ring gauge with 80% threshold notch for numeric windows and a dashed ring for non-numeric warnings', () => {
+  it('draws a matte precision bar with an 80% threshold tick in sheet layouts and a quiet status rail for non-numeric warnings', () => {
     const numeric = renderToStaticMarkup(
       createElement(LimitWindow, {
         view: { key: 'w', name: '每周', state: 'ok', percent: 68, reset: '5 天 23 小时后重置' },
-        variant: 'ring',
+        layout: 'wide',
       }),
     )
     expect(text(numeric)).toBe('每周 5 天 23 小时后重置 已用 68%')
-    expect(numeric).toContain('class="limit-bar limit-ring"')
+    expect(numeric).toContain('data-layout="wide"')
     expect(numeric).toContain('role="meter"')
-    expect(numeric).toContain('class="limit-ring-tick"')
-    expect(numeric).toContain('stroke-dashoffset:32')
+    expect(numeric).toContain('class="limit-bar-threshold"')
 
     const warning = renderToStaticMarkup(
       createElement(LimitWindow, {
         view: { key: 'w', name: '5 小时', state: 'near', status: '将用尽', reset: '2 小时后重置' },
-        variant: 'ring',
+        layout: 'compact',
       }),
     )
     expect(text(warning)).toBe('5 小时 2 小时后重置 将用尽')
-    expect(warning).toContain('class="limit-ring-words"')
-    expect(warning).toContain('class="limit-ring-dashed"')
+    expect(warning).toContain('data-layout="compact"')
+    expect(warning).toContain('class="limit-bar-status"')
+    expect(warning).toContain('data-tone="near"')
     expect(warning).not.toContain('role="meter"')
     expect(warning).not.toContain('%')
   })
