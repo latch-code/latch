@@ -1,3 +1,5 @@
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import type {
   AgentRoomDetail,
@@ -13,17 +15,21 @@ import {
   computerBadgeOf,
   defaultRoomResponder,
   detectMentionTrigger,
+  extractReferencedSessionIds,
   filterMentionAgents,
   filterMentionSessions,
   groupRoomTimeline,
   insertMentionToken,
   lastSettledMessageId,
   mergeRoomDelta,
+  queueRoomSessionRef,
   roomAgentsOf,
   roomInboxItems,
   roomMemberPermissionOptions,
   splitRoomMentions,
+  takeRoomSessionRef,
 } from '../src/agents/rooms/roomsModel.ts'
+import { RoomAgentText, RoomPersonText } from '../src/agents/rooms/RoomMessageText.tsx'
 import { buildNotificationCenter } from '../src/core/notificationCenter.ts'
 import { filterSessions, inSpace, spaceOf, waitingCount } from '../src/sessions.ts'
 
@@ -484,5 +490,99 @@ describe('agent rooms web model', () => {
     expect(merged.messages[0]).toBe(mPerson)
     expect(merged.messages[2]).toBe(mLocalDone)
     expect(merged.messages[1]?.remote?.status).toBe('completed')
+  })
+
+  it('renders room person links, fenced code, inline span mention chips, and message-content markdown aligned with Code sessions', () => {
+    const reviewer: CustomAgentSummary = {
+      id: 'agt_rev',
+      name: '专业 Reviewer',
+      description: 'Review',
+      avatar: { kind: 'face', bracket: 'round', eyes: 'dot', hue: 'pine' },
+      harnessId: 'standard',
+      mode: 'agent',
+      revision: 1,
+      skillCount: 0,
+      memoryCount: 0,
+      sessionCount: 0,
+      available: true,
+      canAutomate: false,
+    }
+    const personHtml = renderToStaticMarkup(
+      createElement(RoomPersonText, {
+        text: '@专业 Reviewer 看下 https://example.com/change/4784666 和 @w1:src/app.ts\n```ts\nconst ok = true\n```',
+        agents: [reviewer],
+        fileRefs: [{ root: 'w1', path: 'src/app.ts' }],
+        onMentionClick: () => {},
+      }),
+    )
+    expect(personHtml).toContain('<a href="https://example.com/change/4784666" target="_blank" rel="noopener noreferrer">')
+    expect(personHtml).toContain('<pre class="user-code"><code>const ok = true</code></pre>')
+    // Interactive mention chips stay inline <span> elements so browser drag-copy never inserts \n\n breaks.
+    expect(personHtml).toContain('<span role="button" tabindex="0" class="agent-room-mention-chip" data-interactive=""')
+    expect(personHtml).not.toContain('<button')
+    expect(personHtml).toContain('<span class="prompt-chip-token" aria-hidden="true">@专业 Reviewer</span>')
+    expect(personHtml).toContain('<span class="prompt-chip-token">@w1:src/app.ts</span>')
+
+    const agentHtml = renderToStaticMarkup(
+      createElement(RoomAgentText, {
+        text: '请 @专业 Reviewer 查看 [文档](https://example.com/doc) 与 [忽略](javascript:alert(1))',
+        agents: [reviewer],
+        onMentionClick: () => {},
+      }),
+    )
+    expect(agentHtml).toContain('<div class="message-content">')
+    expect(agentHtml).not.toContain('class="md"')
+    expect(agentHtml).toContain('<a href="https://example.com/doc" target="_blank" rel="noopener noreferrer">文档</a>')
+    expect(agentHtml).not.toContain('javascript:')
+    expect(agentHtml).toContain('<span class="prompt-chip-token" aria-hidden="true">@专业 Reviewer</span>')
+  })
+
+  it('supports bare # and @# Code session triggers, prioritized ranking, session ref extraction, and 1-shot room handoff', () => {
+    expect(detectMentionTrigger('帮我看下 #auth', '帮我看下 #auth'.length)).toEqual({
+      kind: 'session',
+      query: 'auth',
+      start: 5,
+      end: 10,
+    })
+    expect(detectMentionTrigger('@#fix', 5)).toEqual({ kind: 'session', query: 'fix', start: 0, end: 5 })
+    expect(detectMentionTrigger('color#fff', 9)).toBeNull()
+    expect(detectMentionTrigger('https://example.com#top', 23)).toBeNull()
+
+    const makeTask = (id: string, overrides: Partial<TaskSummary>): TaskSummary =>
+      ({
+        id,
+        title: id,
+        status: 'idle',
+        harnessId: 'standard',
+        updatedAt: '2026-12-18T10:00:00.000Z',
+        ...overrides,
+      }) as TaskSummary
+    const tasks = [
+      makeTask('other_idle', { workspaceId: 'ws_other', updatedAt: '2026-12-18T12:00:00.000Z' }),
+      makeTask('same_running', { workspaceId: 'ws_latch', status: 'running', updatedAt: '2026-12-18T11:00:00.000Z' }),
+      makeTask('same_waiting', { workspaceId: 'ws_latch', status: 'waiting-approval', updatedAt: '2026-12-18T09:00:00.000Z' }),
+      makeTask('personal_hidden', { workspaceId: 'ws_latch', personal: { assistantId: 'a1' }, updatedAt: '2026-12-18T13:00:00.000Z' }),
+      makeTask('room_hidden', { workspaceId: 'ws_latch', roomOf: { roomId: 'rm_1', agentId: 'a1' } }),
+    ]
+    const ranked = filterMentionSessions('', tasks, 'ws_latch')
+    expect(ranked.map(t => t.id)).toEqual(['same_waiting', 'same_running', 'other_idle'])
+
+    const map = new Map(tasks.map(t => [t.id, t]))
+    expect(extractReferencedSessionIds('参考 [code-session:same_running] 与 @#missing_id', map, ['same_waiting'])).toEqual([
+      'same_waiting',
+      'same_running',
+    ])
+
+    const labels = new Map([['same_running', 'Auth Fix']])
+    const resolvedSegs = splitRoomMentions('已核查 [code-session:same_running] 的改动', [], [], labels)
+    expect(resolvedSegs).toEqual([
+      { kind: 'text', text: '已核查 ' },
+      { kind: 'session', label: 'Auth Fix', raw: '[code-session:same_running]', sessionId: 'same_running' },
+      { kind: 'text', text: ' 的改动' },
+    ])
+
+    queueRoomSessionRef('rm_test', { id: 'same_running', title: 'Auth Fix' })
+    expect(takeRoomSessionRef('rm_test')).toEqual({ id: 'same_running', title: 'Auth Fix' })
+    expect(takeRoomSessionRef('rm_test')).toBeUndefined()
   })
 })

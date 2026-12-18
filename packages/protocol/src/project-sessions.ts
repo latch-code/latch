@@ -2,12 +2,16 @@ import type { BoardGroup, BoardReason } from './board.ts'
 import type { TaskStatus, TaskSummary } from './sessions.ts'
 
 export const PROJECT_SESSIONS_TOOL_NAME = 'list_project_sessions'
+export const CODE_SESSION_INSPECT_TOOL_NAME = 'inspect_code_session'
 export const PROJECT_SESSIONS_RESULT_SOURCE = 'Host Code project sessions: summary data'
+export const CODE_SESSION_INSPECT_RESULT_SOURCE = 'Host Code session: read-only inspection data'
 export const PROJECT_SESSIONS_LIMIT = 12
 
 /** `recent` orders by update time. `all` also includes archived sessions. */
 export const PROJECT_SESSIONS_VIEWS = ['all', 'attention', 'running', 'recent'] as const
 export type ProjectSessionsView = (typeof PROJECT_SESSIONS_VIEWS)[number]
+export const CODE_SESSION_INSPECT_PARTS = ['summary', 'changes', 'recent_turns'] as const
+export type CodeSessionInspectPart = (typeof CODE_SESSION_INSPECT_PARTS)[number]
 export interface ProjectSessionProject {
   id: string
   name: string
@@ -20,7 +24,47 @@ export interface ProjectSessionEntry {
   updatedAt: string
   group?: BoardGroup
   reason?: BoardReason
+  branch?: string
+  harnessId?: string
+  pendingQuestions?: number
+  lastActivity?: string
   archived?: true
+}
+
+export interface CodeSessionInspectChanges {
+  files: number
+  add: number
+  del: number
+  paths: string[]
+  truncated?: true
+}
+
+export interface CodeSessionInspectTurn {
+  role: 'user' | 'assistant'
+  text: string
+  at?: string
+}
+
+export interface CodeSessionInspectResult {
+  source: typeof CODE_SESSION_INSPECT_RESULT_SOURCE
+  status: 'ok'
+  sessionId: string
+  title: string
+  project: ProjectSessionProject
+  sessionStatus: TaskStatus
+  updatedAt: string
+  part: CodeSessionInspectPart
+  /** True when called from an external channel (e.g. Lark): clamped to safe status & summary only. */
+  externalClamped?: true
+  branch?: string
+  harnessId?: string
+  group?: BoardGroup
+  reason?: BoardReason
+  pendingQuestions?: number
+  lastActivity?: string
+  summary?: string
+  changes?: CodeSessionInspectChanges
+  turns?: CodeSessionInspectTurn[]
 }
 
 export type ProjectSessionsResult = { source: typeof PROJECT_SESSIONS_RESULT_SOURCE; partial: boolean } & (

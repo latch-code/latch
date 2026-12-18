@@ -144,7 +144,10 @@ export interface CustomAgentConfig {
   workComputer?: AgentWorkComputer
   name: string
   description: string
-  /** The engine, chosen once at creation: the Host refuses to change it (409 `agent-harness-fixed`). */
+  /**
+   * The engine, chosen at creation: the Host refuses to change it to another Harness or a separate-store account
+   * (409 `agent-harness-fixed`), while allowing switches between ready shared-session-store accounts of the same preset.
+   */
   harnessId: string
   /** Default mode on an engine that has several. */
   mode: TaskMode
@@ -190,6 +193,8 @@ export interface AgentConsultationSettings {
   canSearchWeb?: boolean
   /** Allows this Agent's turns `github_read`, through the person's own `gh` on this Mac. */
   canUseGitHub?: boolean
+  /** Allows read-only project Code session status/summary lookup during external-channel (e.g. Lark) triggers. */
+  canReadProjectSessionsExternally?: boolean
 }
 
 export function consultationScope(agent: AgentConsultationSettings): 'off' | 'builtin' | 'legacy-dsh' | 'local' {
@@ -277,7 +282,7 @@ export type CustomAgentCreate = CustomAgentConfig
     /** Refused with 400 `agent-wake-needs-github` unless GitHub is on and a repository is listed. */
     wakeOn?: AgentWakeOn
   }
-/** `harnessId` may only repeat the Agent's own: another one is refused with 409 `agent-harness-fixed`. */
+/** `harnessId` may only repeat the Agent's own or switch to a ready shared-store account of the same preset (else 409 `agent-harness-fixed`). */
 export type CustomAgentPatch = Partial<
   Omit<CustomAgentConfig, 'model' | 'tools' | 'defaultProjectId' | 'workComputer' | 'engineOptions' | 'dispatchPreferences'>
 >

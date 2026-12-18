@@ -35,7 +35,11 @@ import {
 } from './agent-consultations.ts'
 import { CHAT_HISTORY_TOOL, historyUnavailable, searchOwnChat } from './agent-chat-history.ts'
 import {
+  CODE_SESSION_INSPECT_TOOL,
   PROJECT_SESSIONS_TOOL,
+  codeSessionInspectUnavailable,
+  formatCodeSessionInspection,
+  parseCodeSessionInspect,
   parseProjectSessionLookup,
   projectSessionLookupDenied,
   selectProjectForSessionLookup,
@@ -131,6 +135,7 @@ import {
   type QuotaResetReceipt,
   githubRepoKey,
   parseGitHubRepo,
+  projectSessionEligible,
   type GitHubItemRef,
   type GitHubWakeStatus,
 } from '@latch-code/protocol'
@@ -3070,18 +3075,33 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     const consultationReplies = new ConsultationReplies()
     const webRevocations = new Map<string, symbol>()
     const githubRevocations = new Map<string, symbol>()
+    const externalProjectReadRevocations = new Map<string, symbol>()
     const githubCli = new GitHubCli(options.githubCli, now)
     const githubRuns = new GitHubRuns()
     /** How the runtime classed each `github_read` call it is about to run, by session and arguments. */
     const githubClassified = new Map<string, 'R0' | 'R2'>()
     let revokeAgentTeamVerification: ((owner: string) => void) | undefined
+    const sameSharedStoreAccount = (fromId: string, toId: string): boolean => {
+      if (fromId === toId) return true
+      const saved = config.settings().agents
+      const from = saved.find(item => item.id === fromId)
+      const to = saved.find(item => item.id === toId)
+      if (!from || !to || !from.presetId || from.presetId !== to.presetId) return false
+      if (!to.enabled || hub?.info(toId)?.status !== 'ready') return false
+      if (hub?.info(toId)?.capabilities.models.accountSwitch !== true) return false
+      const fromStore = sessionStorePlace(from)
+      const toStore = sessionStorePlace(to)
+      return fromStore !== undefined && fromStore === toStore
+    }
     const customAgents = await CustomAgents.open({
       dataDir,
       audit,
       now,
+      canSwitchAccount: sameSharedStoreAccount,
       consultationChanged: (owner, change) => {
         if (change.webSearchOff) webRevocations.set(owner, Symbol())
         if (change.githubOff) githubRevocations.set(owner, Symbol())
+        if (change.externalProjectReadOff) externalProjectReadRevocations.set(owner, Symbol())
         if (change.codeDispatchOff) revokeAgentTeamVerification?.(owner)
         consultationTurns.changed(owner, change)
       },
@@ -3258,33 +3278,53 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             // Without the desktop provider, lease only the tools this session needs.
             admits: sessionId => {
               if (browserBroker.available()) return true
-              return sessionOwner(sessionId) || hub?.startingAgentId()
-                ? [
-                    LIST_AGENTS,
-                    CONSULT_AGENT,
-                    LIST_CODE_PROJECTS,
-                    START_CODE_SESSION,
-                    LIST_TEAM_PRESETS,
-                    START_TEAM_PRESET,
-                    CONTINUE_CODE_SESSION,
-                    CHAT_HISTORY_TOOL.name,
-                    PROJECT_SESSIONS_TOOL.name,
-                    WEB_SEARCH_TOOL,
-                    WEB_FETCH_TOOL,
-                    GITHUB_READ_TOOL,
-                    DRAFT_DELIVERY_TOOL,
-                  ]
-                : conversationRefs.has(sessionId)
-                  ? [REFERENCE_TOOL.name]
-                  : false
+              if (sessionOwner(sessionId) || hub?.startingAgentId()) {
+                return [
+                  LIST_AGENTS,
+                  CONSULT_AGENT,
+                  LIST_CODE_PROJECTS,
+                  START_CODE_SESSION,
+                  LIST_TEAM_PRESETS,
+                  START_TEAM_PRESET,
+                  CONTINUE_CODE_SESSION,
+                  CHAT_HISTORY_TOOL.name,
+                  PROJECT_SESSIONS_TOOL.name,
+                  CODE_SESSION_INSPECT_TOOL.name,
+                  WEB_SEARCH_TOOL,
+                  WEB_FETCH_TOOL,
+                  GITHUB_READ_TOOL,
+                  DRAFT_DELIVERY_TOOL,
+                ]
+              }
+              if (
+                agentRooms.membershipOf(sessionId)
+                || hub?.summary(sessionId)?.roomOf
+                || roomTurnCallers.has(sessionId)
+                || roomTurnInput.getStore()
+              ) {
+                return [PROJECT_SESSIONS_TOOL.name, CODE_SESSION_INSPECT_TOOL.name]
+              }
+              return conversationRefs.has(sessionId) ? [REFERENCE_TOOL.name] : false
             },
             // The simulator tools join while the last list found Xcode on this Mac.
             tools: sessionId => {
               const owner = sessionId ? sessionOwner(sessionId) : hub?.startingAgentId()
+              const inRoom = sessionId
+                ? Boolean(
+                    agentRooms.membershipOf(sessionId)
+                    || hub?.summary(sessionId)?.roomOf
+                    || roomTurnCallers.has(sessionId)
+                    || roomTurnInput.getStore(),
+                  )
+                : false
               const canSearch = Boolean(owner && webSearchGrant(owner))
               const searchReady = canSearch && webSearchStore.ready(policy.get().confirmedAddresses ?? [])
               return [
-                ...(!sessionId || owner ? [...CONSULT_TOOLS, ...CODE_DISPATCH_TOOLS, CHAT_HISTORY_TOOL, PROJECT_SESSIONS_TOOL] : []),
+                ...(!sessionId || owner
+                  ? [...CONSULT_TOOLS, ...CODE_DISPATCH_TOOLS, CHAT_HISTORY_TOOL, PROJECT_SESSIONS_TOOL, CODE_SESSION_INSPECT_TOOL]
+                  : inRoom
+                    ? [PROJECT_SESSIONS_TOOL, CODE_SESSION_INSPECT_TOOL]
+                    : []),
                 ...WEB_TOOLS.filter(tool => !sessionId || (canSearch && (tool.name !== WEB_SEARCH_TOOL || searchReady))),
                 // Without a session, the list a call is checked against: whether this session may read is decided at the call.
                 ...(!sessionId || githubOffered(owner) ? [GITHUB_READ_DEFINITION] : []),
@@ -3384,6 +3424,18 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                   return {
                     isError: true,
                     content: [{ type: 'text', text: error instanceof AppError ? error.message : '无法查看代码项目会话。' }],
+                  }
+                }
+              }
+              if (input.tool === CODE_SESSION_INSPECT_TOOL.name) {
+                try {
+                  if (input.context.turn !== 'running' || !input.context.runId) throw projectSessionLookupDenied()
+                  const text = await inspectCodeSession(input.sessionId, input.context.runId, input.args, input.signal)
+                  return { content: [{ type: 'text', text }] }
+                } catch (error) {
+                  return {
+                    isError: true,
+                    content: [{ type: 'text', text: error instanceof AppError ? error.message : '无法查看代码会话详情。' }],
                   }
                 }
               }
@@ -3665,10 +3717,16 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     const lifecycleListeners = sessionLifecycle.listenOnly()
     const autoTeamInput = new AsyncLocalStorage<AutoTeamInput | undefined>()
     const autoTeamTurns = new Map<string, AutoTeamTurn>()
+    const roomTurnInput = new AsyncLocalStorage<{ caller: DeviceCaller; roomId: string; agentId: string } | undefined>()
+    const roomTurnCallers = new Map<string, { caller: DeviceCaller; roomId: string; agentId: string; runId: string }>()
     const teamReturnInput = new AsyncLocalStorage<TeamReturnInput | undefined>()
     const teamVerifications = new Map<string, TeamVerification>()
     lifecycleListeners.on('runStarted', ({ sessionId, runId }) => {
       consultationTurns.start(sessionId, runId)
+      const roomTurn = roomTurnInput.getStore()
+      if (roomTurn) {
+        roomTurnCallers.set(sessionId, { ...roomTurn, runId })
+      }
       githubRuns.start(sessionId, runId, hub?.outsideStartOf(sessionId) === true)
       autoTeamTurns.delete(sessionId)
       const auto = autoTeamInput.getStore()
@@ -3697,6 +3755,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     })
     lifecycleListeners.on('runSettled', ({ sessionId, runId }) => {
       consultationTurns.end(sessionId, runId)
+      if (roomTurnCallers.get(sessionId)?.runId === runId) roomTurnCallers.delete(sessionId)
       agentBatches?.end(sessionId, runId)
       githubRuns.end(sessionId, runId)
       if (autoTeamTurns.get(sessionId)?.runId === runId) autoTeamTurns.delete(sessionId)
@@ -3708,6 +3767,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     })
     lifecycleListeners.on('sessionDeleted', ({ sessionId }) => {
       consultationTurns.end(sessionId)
+      roomTurnCallers.delete(sessionId)
       agentBatches?.end(sessionId)
       githubRuns.forget(sessionId)
       autoTeamTurns.delete(sessionId)
@@ -3715,10 +3775,12 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       removeSimulatorRun(sessionId)
     })
     lifecycleListeners.on('sessionArchived', ({ sessionId }) => {
+      roomTurnCallers.delete(sessionId)
       autoTeamTurns.delete(sessionId)
       teamVerifications.delete(sessionId)
     })
     lifecycleListeners.on('hostStopping', () => {
+      roomTurnCallers.clear()
       autoTeamTurns.clear()
       teamVerifications.clear()
       for (const sessionId of simulatorRuns.keys()) removeSimulatorRun(sessionId)
@@ -5085,6 +5147,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           if (customAgents.list().some(agent => agent.id === id)) return
           webRevocations.delete(id)
           githubRevocations.delete(id)
+          externalProjectReadRevocations.delete(id)
           consultationTurns.forget(id)
           await agentBatches?.forget('agent', id).catch(() => log('未能清理已删除 Agent 的分工。'))
           await sideQuestions.forget('agent', id).catch(() => log('未能清理已删除 Agent 的旁支问题。'))
@@ -5236,42 +5299,47 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         async startMemberSession(req, res, caller, input) {
           const harness = hub!.info(input.harnessId)
           const mode = harness?.modes.includes('agent') ? 'agent' : 'chat'
-          return startPersonSession(
-            req,
-            caller,
-            createTaskSchema.parse({
-              requestId: input.requestId,
-              prompt: input.prompt,
-              harnessId: input.harnessId,
-              ...(input.model ? { model: input.model } : {}),
-              ...(input.config?.length ? { config: input.config } : {}),
-              workspaceId: input.workspaceId,
-              ...(input.worktree ? { worktree: true } : {}),
-              mode,
-            }),
-            res,
-            false,
-            {
-              roomMemberStart: { roomId: input.roomId, agentId: input.agentId },
-              outsideStart: true,
-              withoutDeviceGrant: true,
-              title: `${input.roomTitle} · ${input.agentName}`,
-            },
+          return roomTurnInput.run({ caller, roomId: input.roomId, agentId: input.agentId }, () =>
+            startPersonSession(
+              req,
+              caller,
+              createTaskSchema.parse({
+                requestId: input.requestId,
+                prompt: input.prompt,
+                harnessId: input.harnessId,
+                ...(input.model ? { model: input.model } : {}),
+                ...(input.config?.length ? { config: input.config } : {}),
+                workspaceId: input.workspaceId,
+                ...(input.worktree ? { worktree: true } : {}),
+                mode,
+              }),
+              res,
+              false,
+              {
+                roomMemberStart: { roomId: input.roomId, agentId: input.agentId },
+                outsideStart: true,
+                withoutDeviceGrant: true,
+                title: `${input.roomTitle} · ${input.agentName}`,
+              },
+            ),
           )
         },
         async sendMemberPrompt(caller, sessionId, input) {
-          const answer = await sendPrompt(
-            caller,
-            sessionId,
-            queuedPromptSchema.parse({
-              requestId: input.requestId,
-              prompt: input.prompt,
-              ...(input.steer ? { steer: true } : {}),
-              ...(input.queue ? { queue: true } : {}),
-            }),
-            false,
-            input.outsideContent ?? false,
-          )
+          const membership = agentRooms.membershipOf(sessionId)
+          const runPrompt = () =>
+            sendPrompt(
+              caller,
+              sessionId,
+              queuedPromptSchema.parse({
+                requestId: input.requestId,
+                prompt: input.prompt,
+                ...(input.steer ? { steer: true } : {}),
+                ...(input.queue ? { queue: true } : {}),
+              }),
+              false,
+              input.outsideContent ?? false,
+            )
+          const answer = membership ? await roomTurnInput.run({ caller, ...membership }, runPrompt) : await runPrompt()
           return typeof answer === 'object' && 'queued' in answer.queued ? { queueId: answer.queued.queued.id } : {}
         },
         async setMemberSessionMode(caller, sessionId, harnessId, modeValue) {
@@ -5335,17 +5403,37 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           let summary = ''
           for (let i = detail.messages.length - 1; i >= 0; i -= 1) {
             const msg = detail.messages[i]!
-            if (msg.text.trim()) {
-              summary = msg.text.trim().slice(0, 320)
+            if ((msg.role === 'assistant' || msg.role === 'user') && msg.state !== 'running' && msg.text.trim()) {
+              summary = redactKnownSecrets(msg.text.trim()).slice(0, 420)
               break
             }
           }
+          const files = await changeRoutes.sessionFiles(sessionId).catch(() => undefined)
+          let changes: { files: number; add: number; del: number; paths: string[] } | undefined
+          if (files?.length) {
+            let add = 0
+            let del = 0
+            const paths: string[] = []
+            for (const file of files) {
+              add += file.add ?? 0
+              del += file.del ?? 0
+              if (paths.length < 6 && file.path && redactKnownSecrets(file.path) === file.path) {
+                paths.push(file.path)
+              }
+            }
+            changes = { files: files.length, add, del, paths }
+          }
+          const projectName = detail.summary.workspaceId
+            ? config.settings().workspaces.find(w => w.id === detail.summary.workspaceId)?.name
+            : undefined
           return {
             sessionId: detail.summary.id,
             title: detail.summary.title || '未命名会话',
             status: detail.summary.status,
+            ...(projectName ? { projectName } : {}),
             ...(detail.summary.worktree?.branch ? { branch: detail.summary.worktree.branch } : {}),
             ...(summary ? { summary } : {}),
+            ...(changes ? { changes } : {}),
           }
         },
         async sessionDeliverySummary(sessionId) {
@@ -11729,34 +11817,95 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       return searchOwnChat(sessionId, detail.messages, person.requestId, args)
     }
 
-    function authorizeProjectSessionLookup(sessionId: string, runId: string) {
-      const person = consultationTurns.personForRun(sessionId, runId)
+    function externalProjectReadGrant(owner: string): boolean {
+      if (customAgents.hasPending()) return false
+      const agent = customAgents.find(owner)
+      return !!agent && !agent.workComputer && !!agent.canReadProjectSessionsExternally
+    }
+
+    type ProjectSessionLookupAuth =
+      | { kind: 'direct'; owner: string; actor: ReturnType<typeof actorOf>; externalOnly: false }
+      | { kind: 'room'; owner: string; actor: ReturnType<typeof actorOf>; externalOnly: false }
+      | { kind: 'external'; owner: string; actor: { listener: 'host' }; externalOnly: true; revocation: symbol | undefined }
+
+    function authorizeProjectSessionLookup(sessionId: string, runId: string): ProjectSessionLookupAuth {
       if (
-        !person?.projectRead
-        || person.deviceScopeEpoch !== devices.prFollowEpoch(person.caller.device.id)
-        || customAgents.hasPending()
+        customAgents.hasPending()
         || harnessHub.sessionRecord(sessionId)?.archived
-        || harnessHub.unattended(sessionId)
         || harnessHub.pageOriginOf(sessionId)
         || autoTeamTurns.has(sessionId)
         || teamVerifications.has(sessionId)
-        || agentMentions.wasDispatched(person.owner, person.requestId)
       )
         throw projectSessionLookupDenied()
       const harnessId = harnessHub.ownerOf(sessionId)
       if (!harnessId || (harnessId !== STANDARD && harnessHub.trustOf(harnessId)?.kind !== 'acp')) throw projectSessionLookupDenied()
-      agentAccess(person.caller, true)
-      agentAccess(person.caller)
-      customAgents.assertWorksHere(person.owner)
-      const slot = customAgents.chats()[person.owner]
+
+      // 1. Direct human turn in a Personal Agent's main chat.
+      const person = consultationTurns.personForRun(sessionId, runId)
+      if (person) {
+        if (
+          !person.projectRead
+          || person.deviceScopeEpoch !== devices.prFollowEpoch(person.caller.device.id)
+          || harnessHub.unattended(sessionId)
+          || agentMentions.wasDispatched(person.owner, person.requestId)
+        )
+          throw projectSessionLookupDenied()
+        agentAccess(person.caller, true)
+        agentAccess(person.caller)
+        customAgents.assertWorksHere(person.owner)
+        const slot = customAgents.chats()[person.owner]
+        if (
+          !slot
+          || sessionOwner(sessionId) !== person.owner
+          || ((slot.state !== 'ready' || slot.sessionId !== sessionId)
+            && !(slot.state === 'starting' && customAgents.knowsChatStart(person.owner, person.caller.device.id, person.requestId)))
+        )
+          throw projectSessionLookupDenied()
+        return { kind: 'direct', owner: person.owner, actor: actorOf(person.caller), externalOnly: false }
+      }
+
+      // 2. Local Agent Chat Room member turn initiated by a device with full agent-read scope.
+      // `roomTurnCallers` is populated synchronously on `runStarted` inside `startMemberSession`/`sendMemberPrompt`,
+      // so Turn 1 never races with `hub.ts` or `agentRooms.setMemberSession`.
+      const roomTurn = roomTurnCallers.get(sessionId)
+      const roomMembership =
+        agentRooms.membershipOf(sessionId)
+        ?? harnessHub.summary(sessionId)?.roomOf
+        ?? (roomTurn && roomTurn.runId === runId ? { roomId: roomTurn.roomId, agentId: roomTurn.agentId } : undefined)
+      if (roomMembership && !harnessHub.unattended(sessionId)) {
+        if (
+          !roomTurn
+          || roomTurn.runId !== runId
+          || roomTurn.roomId !== roomMembership.roomId
+          || roomTurn.agentId !== roomMembership.agentId
+        )
+          throw projectSessionLookupDenied()
+        recheck(roomTurn.caller, 'view')
+        agentAccess(roomTurn.caller, true)
+        agentAccess(roomTurn.caller)
+        customAgents.assertWorksHere(roomMembership.agentId)
+        return { kind: 'room', owner: roomMembership.agentId, actor: actorOf(roomTurn.caller), externalOnly: false }
+      }
+
+      // 3. Opt-in external channel (e.g. Lark) trigger on a local Personal Agent: safe summary-only read.
+      const owner = sessionOwner(sessionId)
       if (
-        !slot
-        || sessionOwner(sessionId) !== person.owner
-        || ((slot.state !== 'ready' || slot.sessionId !== sessionId)
-          && !(slot.state === 'starting' && customAgents.knowsChatStart(person.owner, person.caller.device.id, person.requestId)))
-      )
-        throw projectSessionLookupDenied()
-      return person
+        owner
+        && !roomMembership
+        && harnessHub.outsideStartOf(sessionId) === true
+        && !harnessHub.automationOf(sessionId)
+        && externalProjectReadGrant(owner)
+      ) {
+        return {
+          kind: 'external',
+          owner,
+          actor: { listener: 'host' },
+          externalOnly: true,
+          revocation: externalProjectReadRevocations.get(owner),
+        }
+      }
+
+      throw projectSessionLookupDenied()
     }
 
     function canOfferProjectSessionLookup(sessionId: string, runId: string): boolean {
@@ -11768,18 +11917,26 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     }
 
     async function readProjectSessions(sessionId: string, runId: string, args: unknown, signal: AbortSignal): Promise<string> {
+      const initial = authorizeProjectSessionLookup(sessionId, runId)
       const authorize = () => {
         signal.throwIfAborted()
-        return authorizeProjectSessionLookup(sessionId, runId)
+        const current = authorizeProjectSessionLookup(sessionId, runId)
+        if (
+          current.kind !== initial.kind
+          || current.owner !== initial.owner
+          || (initial.kind === 'external' && current.kind === 'external' && current.revocation !== initial.revocation)
+        )
+          throw projectSessionLookupDenied()
+        return current
       }
-      const person = authorize()
+      const auth = authorize()
       const query = parseProjectSessionLookup(args)
       const resolveProject = () =>
         selectProjectForSessionLookup([{ id: 'default', name: START_DIRECTORY }, ...config.settings().workspaces], query.project)
       const selected = resolveProject()
       await audited({
         action: 'agent.chat.project-sessions-read',
-        actor: actorOf(person.caller),
+        actor: auth.actor,
         target: sessionId,
         detail: { sessionId, ...('project' in selected ? { projectId: selected.project.id } : {}) },
       })
@@ -11811,6 +11968,76 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       if ('result' in available || current.project.id !== available.project.id) throw projectSessionLookupDenied()
       return JSON.stringify(
         summarizeProjectSessions({ project: current.project, query, tasks: listing.tasks, complete: wholeListing(listing) }),
+      )
+    }
+
+    async function inspectCodeSession(sessionId: string, runId: string, args: unknown, signal: AbortSignal): Promise<string> {
+      const initial = authorizeProjectSessionLookup(sessionId, runId)
+      const authorize = () => {
+        signal.throwIfAborted()
+        const current = authorizeProjectSessionLookup(sessionId, runId)
+        if (
+          current.kind !== initial.kind
+          || current.owner !== initial.owner
+          || (initial.kind === 'external' && current.kind === 'external' && current.revocation !== initial.revocation)
+        )
+          throw projectSessionLookupDenied()
+        return current
+      }
+      const auth = authorize()
+      const query = parseCodeSessionInspect(args)
+      const effectivePart = auth.externalOnly ? 'summary' : query.part
+      await audited({
+        action: 'agent.chat.code-session-inspected',
+        actor: auth.actor,
+        target: sessionId,
+        detail: { sessionId, targetSessionId: query.sessionId, part: effectivePart },
+      })
+      authorize()
+      await harnessHub.markOutsideContent(sessionId, 'project-session-lookup')
+      authorize()
+      const hinted = await harnessHub.summary(query.sessionId).catch(() => undefined)
+      if (!hinted) throw codeSessionInspectUnavailable()
+      const hintedProjectId = hinted.workspaceId ?? 'default'
+      if (!projectSessionEligible(hinted, hintedProjectId)) throw codeSessionInspectUnavailable()
+      const listing = await harnessHub.listTasksProven({ projectId: hintedProjectId, sourceSessionId: sessionId })
+      authorize()
+      const source = listing.tasks.find(task => task.id === sessionId)
+      if (
+        source?.runId !== runId
+        || source.mode !== 'agent'
+        || source.status !== 'running'
+        || source.live?.activity === 'cancelling'
+        || source.permissionDrift
+        || source.archived
+        || source.forkOf
+        || source.imported
+      )
+        throw projectSessionLookupDenied()
+      const target = listing.tasks.find(task => task.id === query.sessionId)
+      if (!target) throw codeSessionInspectUnavailable()
+      const projectId = target.workspaceId ?? 'default'
+      if (!projectSessionEligible(target, projectId)) throw codeSessionInspectUnavailable()
+      const project =
+        projectId === 'default' ? { id: 'default', name: START_DIRECTORY } : config.settings().workspaces.find(w => w.id === projectId)
+      if (!project) throw codeSessionInspectUnavailable()
+
+      const [detail, files] = await Promise.all([
+        harnessHub.detail(target.id).catch(() => undefined),
+        effectivePart === 'changes' || effectivePart === 'summary'
+          ? changeRoutes.sessionFiles(target.id).catch(() => undefined)
+          : Promise.resolve(undefined),
+      ])
+      authorize()
+      return JSON.stringify(
+        formatCodeSessionInspection({
+          task: target,
+          project: { id: project.id, name: project.name },
+          part: effectivePart,
+          ...(detail?.messages ? { messages: detail.messages } : {}),
+          ...(files ? { files } : {}),
+          externalOnly: auth.externalOnly,
+        }),
       )
     }
 
@@ -12806,19 +13033,23 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           execute: async (args, context) => ({ text: await readOwnChat(sessionId, runId, args, context.signal) }),
         })
       }
-      if (
-        runId
-        && unattended === false
-        && summary.mode === 'agent'
-        && canOfferProjectSessionLookup(sessionId, runId)
-        && toolOwner(PROJECT_SESSIONS_TOOL.name) === undefined
-      ) {
-        remote.push({
-          ...PROJECT_SESSIONS_TOOL,
-          kind: 'read',
-          requiresApproval: false,
-          execute: async (args, context) => ({ text: await readProjectSessions(sessionId, runId, args, context.signal) }),
-        })
+      if (runId && summary.mode === 'agent' && canOfferProjectSessionLookup(sessionId, runId)) {
+        if (toolOwner(PROJECT_SESSIONS_TOOL.name) === undefined) {
+          remote.push({
+            ...PROJECT_SESSIONS_TOOL,
+            kind: 'read',
+            requiresApproval: false,
+            execute: async (args, context) => ({ text: await readProjectSessions(sessionId, runId, args, context.signal) }),
+          })
+        }
+        if (toolOwner(CODE_SESSION_INSPECT_TOOL.name) === undefined) {
+          remote.push({
+            ...CODE_SESSION_INSPECT_TOOL,
+            kind: 'read',
+            requiresApproval: false,
+            execute: async (args, context) => ({ text: await inspectCodeSession(sessionId, runId, args, context.signal) }),
+          })
+        }
       }
       const owner = runId && consultationTurns.offeredTo(sessionId, runId)
       if (runId && unattended === false && owner && consultationGrant(owner)) {
@@ -16910,8 +17141,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     ): Promise<boolean> {
       if (path === '/link/api/health' && method === 'GET') {
         // The hostId is public (the loopback name and enrollment-info carry it): a desktop app checks it before it sends
-        // another computer's Host a credential.
-        json(res, { ok: true, hostId, runtime: runtimeInfo() })
+        // another computer's Host a credential. Runtime metadata stays on host.sock `/api/host-info` and authenticated snapshots.
+        json(res, { ok: true, hostId })
         return true
       }
       if (path === '/link/api/host/state') {
@@ -20044,6 +20275,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           const fromRecord = agents.find(agent => agent.id === fromId)
           const fromStore = fromRecord && sessionStorePlace(fromRecord)
           const sameStore = !input.reseed && fromStore !== undefined && fromStore === sessionStorePlace(target)
+          if ((detail.summary.agent?.customAgentId || detail.summary.generalChat) && fromId !== toId && !sameStore)
+            throw new AppError(409, 'account-switch-unsupported', 'Agent 只能换到共用会话记录的同 Harness 账号。')
           const last = detail.messages.at(-1)
           const fromName = fromRecord?.name ?? hub!.info(fromId)?.capabilities.display.label ?? ownerRecord.name
           const seed =

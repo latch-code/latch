@@ -63,6 +63,7 @@ export function AgentDefaults({
       <dd>
         <DraftModelControl
           withLevel
+          chooseAccount="shared"
           catalog={catalog}
           choice={choice}
           onChoice={update}

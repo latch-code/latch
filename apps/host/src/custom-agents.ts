@@ -240,6 +240,7 @@ function consultationFields<T extends z.ZodType>(flag: T) {
     canDispatchCode: flag,
     canSearchWeb: flag,
     canUseGitHub: flag,
+    canReadProjectSessionsExternally: flag,
   }
 }
 const consultationSettings = consultationFields(z.boolean().optional())
@@ -302,6 +303,8 @@ export interface ConsultationChange {
   webSearchOff?: boolean
   /** GitHub switched off, or a watched repository removed: reads in flight are dropped. */
   githubOff?: boolean
+  /** External project-session read switched off: in-flight external lookups are dropped. */
+  externalProjectReadOff?: boolean
 }
 
 /** The setting a write asks for, as stored; undefined when it turns every event off. */
@@ -356,6 +359,7 @@ function applyConsultationPatch(target: StoredConsultation, patch: ConsultationP
   const codeWasOn = !!target.canDispatchCode
   const searchWasOn = !!target.canSearchWeb
   const githubWasOn = !!target.canUseGitHub
+  const externalProjectReadWasOn = !!target.canReadProjectSessionsExternally
   for (const key of Object.keys(consultationSettings) as (keyof ConsultationPatch)[]) {
     const value = patch[key]
     if (value !== undefined) assign(target, key, value ? true : null)
@@ -375,6 +379,7 @@ function applyConsultationPatch(target: StoredConsultation, patch: ConsultationP
     ...(codeWasOn && !target.canDispatchCode ? { codeDispatchOff: true } : {}),
     ...(searchWasOn && !target.canSearchWeb ? { webSearchOff: true } : {}),
     ...(githubWasOn && !target.canUseGitHub ? { githubOff: true } : {}),
+    ...(externalProjectReadWasOn && !target.canReadProjectSessionsExternally ? { externalProjectReadOff: true } : {}),
   }
   if (before === after) return change
   if (after === 'off') change.outgoing = 'all'
@@ -700,6 +705,8 @@ interface Options {
   consultationChanged?: (owner: string, change: ConsultationChange) => void
   /** Some Agent's wake events, or what they depend on (GitHub, its repositories, its computer), changed. */
   wakesChanged?: () => void
+  /** Whether a saved Agent may switch to another ready shared-session-store account of the same preset. */
+  canSwitchAccount?: (fromHarnessId: string, toHarnessId: string) => boolean
   atomicFs?: AtomicWriteFs
 }
 
@@ -724,6 +731,7 @@ function definitionHashOf(state: Readonly<OwnerRecords>, agent: State['agents'][
     workComputer: destination,
     canSearchWeb,
     canUseGitHub,
+    canReadProjectSessionsExternally,
     githubRepos: watched,
   } = agent
   const options = scheduledEngineOptions(harness, mode, engineOptions, state.legacyScheduleModes?.[id])
@@ -740,6 +748,7 @@ function definitionHashOf(state: Readonly<OwnerRecords>, agent: State['agents'][
     ...(options ? { engineOptions: options } : {}),
     ...(canSearchWeb ? { canSearchWeb: true } : {}),
     ...(canUseGitHub ? { canUseGitHub: true } : {}),
+    ...(canReadProjectSessionsExternally ? { canReadProjectSessionsExternally: true } : {}),
     ...(watched?.length ? { githubRepos: watched } : {}),
     memories: memoryBasis(state, id),
   })
@@ -1209,6 +1218,7 @@ export class CustomAgents {
         || parsed.canDispatchCode === true
         || parsed.canSearchWeb === true
         || parsed.canUseGitHub === true
+        || parsed.canReadProjectSessionsExternally === true
         || (parsed.githubRepos?.length ?? 0) > 0
       if (parsed.workComputer && hasLocalGrant)
         throw new AppError(400, 'agent-work-computer-local', '工作电脑上的 Agent 不能在原电脑开启本机能力，请在目标电脑配置。')
@@ -1222,6 +1232,7 @@ export class CustomAgents {
         canDispatchCode,
         canSearchWeb,
         canUseGitHub,
+        canReadProjectSessionsExternally,
         githubRepos: nextRepos,
         wakeOn: nextWake,
         ...definition
@@ -1237,6 +1248,7 @@ export class CustomAgents {
         canDispatchCode,
         canSearchWeb,
         canUseGitHub,
+        canReadProjectSessionsExternally,
       })
       const at = this.at()
       const id = `agt_${randomUUID()}`
@@ -1274,8 +1286,13 @@ export class CustomAgents {
       const found = recordOf(state, id)
       if (!found) throw missing()
       if (found.revision !== parsed.baseRevision) throw changed()
-      // A helper is who it is: another Harness is another helper, so the Agent's own is the only one it takes.
-      if (parsed.harnessId !== undefined && parsed.harnessId !== found.harnessId) throw harnessFixed()
+      // A helper stays on its Harness: only another ready shared-session-store account of the same preset is allowed.
+      if (
+        parsed.harnessId !== undefined
+        && parsed.harnessId !== found.harnessId
+        && !this.options.canSwitchAccount?.(found.harnessId, parsed.harnessId)
+      )
+        throw harnessFixed()
       const {
         requestId: _,
         baseRevision: __,
@@ -1293,6 +1310,7 @@ export class CustomAgents {
         dispatchPreferences: preferences,
         canSearchWeb: searchWeb,
         canUseGitHub: useGitHub,
+        canReadProjectSessionsExternally: readProjectSessionsExternally,
         githubRepos: nextRepos,
         wakeOn: nextWake,
         keepAwakeForSchedules: wake,
@@ -1319,6 +1337,7 @@ export class CustomAgents {
         canDispatchCode: dispatchCode,
         canSearchWeb: searchWeb,
         canUseGitHub: useGitHub,
+        canReadProjectSessionsExternally: readProjectSessionsExternally,
       })
       const reposBefore = found.githubRepos ?? []
       if (nextRepos !== undefined) assign(found, 'githubRepos', nextRepos.length ? nextRepos : null)
@@ -1355,7 +1374,14 @@ export class CustomAgents {
         permission: standardAgentMode(found.harnessId, nextOptions),
         dispatchPermission: preferences || dispatchCode ? found.dispatchPreferences?.profile?.permission : undefined,
         consultationChange: moves
-          ? { outgoing: 'all', receiverChanged: true, codeDispatchOff: true, webSearchOff: true, githubOff: true }
+          ? {
+              outgoing: 'all',
+              receiverChanged: true,
+              codeDispatchOff: true,
+              webSearchOff: true,
+              githubOff: true,
+              externalProjectReadOff: true,
+            }
           : consultation,
         ...(moves && pauseSchedules ? { beforeCommit: pauseSchedules } : {}),
         ...(nextReach !== undefined ? { reach: reachAudit(found.reach) } : {}),

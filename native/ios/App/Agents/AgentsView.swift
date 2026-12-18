@@ -184,22 +184,25 @@ private struct AgentList: View {
                 || $0.ownerName.lowercased().contains(needle)
         }
 
+        let allRooms = access == .ready && model.offersAgentRooms ? model.agentRooms() : []
+        let rooms = needle.isEmpty ? allRooms : allRooms.filter { $0.title.lowercased().contains(needle) }
+        let roomAttention = filtering ? [] : allRooms.filter { $0.attention != nil }
+        let runningRooms = filtering ? [] : allRooms.filter { !$0.activeSpeakers.isEmpty && $0.attention == nil }
+
         let attentionTopics = filtering ? [] : dashboard.attentionTopics
         let delegated = filtering ? [] : dashboard.delegatedAttention
         let replies = filtering ? [] : dashboard.replyAttention
         let proposals = filtering ? [] : dashboard.proposalAttention
         let handoffAttention = filtering ? [] : dashboard.actionableHandoffs
-        let attentionTotal = attentionTopics.count + delegated.count + replies.count + proposals.count + handoffAttention.count
+        let attentionTotal = attentionTopics.count + delegated.count + replies.count + proposals.count + handoffAttention.count + roomAttention.count
 
-        // Show background running items when non-personal topics or delegated Code tasks are working.
+        // Show background running items when non-personal topics, active chat rooms, or delegated Code tasks are working.
         let runningNonPersonal = filtering ? [] : dashboard.runningTopics.filter { $0.kind != .personal }
         let runningHandoffs = filtering ? [] : dashboard.runningHandoffs
-        let runningTotal = runningNonPersonal.count + runningHandoffs.count
+        let runningTotal = runningNonPersonal.count + runningHandoffs.count + runningRooms.count
 
         let offersSchedules = access == .ready && model.snapshot["catalog"]["features"]["automations"].bool && dashboard.totalScheduleCount > 0
         let offersTopics = access == .ready && dashboard.hasAnyTopics
-        let allRooms = access == .ready && model.offersAgentRooms ? model.agentRooms() : []
-        let rooms = needle.isEmpty ? allRooms : allRooms.filter { $0.title.lowercased().contains(needle) }
         let showsSearch = access == .ready && (allRows.count >= 5 || dashboard.openTopicCount >= 6 || filtering)
         let hasUpperOrLowerSections = attentionTotal > 0 || !larkTopics.isEmpty || runningTotal > 0 || !rooms.isEmpty || offersTopics || offersSchedules
 
@@ -263,9 +266,35 @@ private struct AgentList: View {
                         delegated: delegated,
                         handoffs: handoffAttention,
                         proposals: proposals,
+                        rooms: roomAttention,
+                        allRows: allRows,
                         now: hostNow,
                         prefetchOrder: prefetchOrder
                     )
+                }
+
+                if runningTotal > 0 {
+                    runningSection(
+                        runningTotal: runningTotal,
+                        runningNonPersonal: runningNonPersonal,
+                        runningRooms: runningRooms,
+                        runningHandoffs: runningHandoffs,
+                        allRows: allRows
+                    )
+                }
+
+                rosterSection(
+                    allRows: allRows,
+                    rows: rows,
+                    bare: bare,
+                    larkEmpty: larkTopics.isEmpty && rooms.isEmpty,
+                    hasUpperOrLowerSections: hasUpperOrLowerSections,
+                    hostNow: hostNow,
+                    prefetchOrder: prefetchOrder
+                )
+
+                if model.offersAgentRooms && (!rooms.isEmpty || (!filtering && !allRows.isEmpty && model.canRun)) {
+                    roomsSection(rooms: rooms, allRows: allRows, hostNow: hostNow)
                 }
 
                 if !larkTopics.isEmpty {
@@ -288,92 +317,6 @@ private struct AgentList: View {
                         }
                     )
                 }
-
-                if runningTotal > 0 {
-                    runningSection(
-                        runningTotal: runningTotal,
-                        runningNonPersonal: runningNonPersonal,
-                        runningHandoffs: runningHandoffs
-                    )
-                }
-
-                if model.offersAgentRooms && (!rooms.isEmpty || (!filtering && !allRows.isEmpty && model.canRun)) {
-                    Section {
-                        if rooms.isEmpty {
-                            Button {
-                                creatingRoom = true
-                            } label: {
-                                Label("新建聊天室", systemImage: "bubble.left.and.bubble.right")
-                                    .font(PhoneTheme.row)
-                                    .foregroundStyle(PhoneTheme.accent)
-                            }
-                            .listRowBackground(PhoneTheme.canvas)
-                        } else {
-                            ForEach(rooms) { room in
-                                Button {
-                                    selectionCoordinator.noteSelectionActivated()
-                                    model.selectAgentRoom(room.id)
-                                } label: {
-                                    HStack(spacing: 10) {
-                                        Image(systemName: "bubble.left.and.bubble.right")
-                                            .font(.system(size: 15))
-                                            .foregroundStyle(PhoneTheme.ink2)
-                                            .frame(width: 28, height: 28)
-                                            .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 8))
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            HStack(spacing: 5) {
-                                                Text(room.title).font(PhoneTheme.row).foregroundStyle(PhoneTheme.ink).lineLimit(1)
-                                                if !room.remoteHosts.isEmpty {
-                                                    Image(systemName: "desktopcomputer").font(.caption2).foregroundStyle(PhoneTheme.muted)
-                                                }
-                                            }
-                                            HStack(spacing: 6) {
-                                                Text("\(room.memberIds.count) 位成员").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
-                                                if let attn = room.attention {
-                                                    Text(attn.kind == .approval ? "待审批" : attn.kind == .failed ? "失败" : "待处理")
-                                                        .font(PhoneTheme.caption)
-                                                        .foregroundStyle(attn.kind == .failed ? PhoneTheme.red : PhoneTheme.amber)
-                                                } else if !room.activeSpeakers.isEmpty {
-                                                    Text("执行中").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.accent)
-                                                }
-                                            }
-                                        }
-                                        Spacer()
-                                        Image(systemName: "chevron.right").font(.caption2).foregroundStyle(PhoneTheme.faint)
-                                    }
-                                    .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-                                .tag(room.id)
-                                .listRowBackground(PhoneTheme.canvas)
-                            }
-                        }
-                    } header: {
-                        HStack {
-                            Text("聊天室").font(.caption.weight(.semibold)).foregroundStyle(PhoneTheme.muted)
-                            Spacer()
-                            if model.canRun && !allRows.isEmpty {
-                                Button {
-                                    creatingRoom = true
-                                } label: {
-                                    Image(systemName: "plus").font(.caption.weight(.semibold)).foregroundStyle(PhoneTheme.muted)
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel("新建聊天室")
-                            }
-                        }
-                    }
-                }
-
-                rosterSection(
-                    allRows: allRows,
-                    rows: rows,
-                    bare: bare,
-                    larkEmpty: larkTopics.isEmpty,
-                    hasUpperOrLowerSections: hasUpperOrLowerSections,
-                    hostNow: hostNow,
-                    prefetchOrder: prefetchOrder
-                )
 
                 if !filtering && (offersTopics || offersSchedules) {
                     spaceFooterSection(
@@ -545,6 +488,8 @@ private struct AgentList: View {
         delegated: [PhoneDelegatedTask],
         handoffs: [PhoneAgentHandoffItem],
         proposals: [PhoneAgentProposalSummary],
+        rooms: [PhoneRoomSummary],
+        allRows: [PhoneAgentOverviewRow],
         now: Date,
         prefetchOrder: [String]
     ) -> some View {
@@ -553,13 +498,15 @@ private struct AgentList: View {
             topics: topics,
             delegated: delegated,
             handoffs: handoffs,
-            proposals: proposals
+            proposals: proposals,
+            rooms: rooms
         )
+        let avatarById = Dictionary(uniqueKeysWithValues: allRows.map { ($0.id, $0.entry.avatar) })
         return Section {
             AgentsSectionHeader(title: "等你处理", count: attentionTotal, symbol: "flag", symbolTint: PhoneTheme.amberIcon)
                 .agentSectionHeaderRow()
             ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                attentionRowView(item, now: now)
+                attentionRowView(item, avatarById: avatarById, now: now)
                     .agentCardRow(
                         coordinator: selectionCoordinator,
                         identity: item.id,
@@ -577,20 +524,33 @@ private struct AgentList: View {
     private func runningSection(
         runningTotal: Int,
         runningNonPersonal: [PhoneAgentTopicItem],
-        runningHandoffs: [PhoneAgentHandoffItem]
+        runningRooms: [PhoneRoomSummary],
+        runningHandoffs: [PhoneAgentHandoffItem],
+        allRows: [PhoneAgentOverviewRow]
     ) -> some View {
-        let shownTopics = runningExpanded ? runningNonPersonal : Array(runningNonPersonal.prefix(3))
-        let remainingSlots = max(0, (runningExpanded ? Int.max : 3) - shownTopics.count)
-        let shownHandoffs = runningExpanded ? runningHandoffs : Array(runningHandoffs.prefix(remainingSlots))
-        let totalShown = shownTopics.count + shownHandoffs.count
+        let avatarById = Dictionary(uniqueKeysWithValues: allRows.map { ($0.id, $0.entry.avatar) })
+        let limit = runningExpanded ? Int.max : 3
+        let shownTopics = Array(runningNonPersonal.prefix(limit))
+        let afterTopics = max(0, limit - shownTopics.count)
+        let shownRooms = Array(runningRooms.prefix(afterTopics))
+        let afterRooms = max(0, afterTopics - shownRooms.count)
+        let shownHandoffs = Array(runningHandoffs.prefix(afterRooms))
+        let totalShown = shownTopics.count + shownRooms.count + shownHandoffs.count
         return Section {
             AgentsSectionHeader(title: "在工作", count: runningTotal, symbol: "arrow.triangle.2.circlepath")
                 .agentSectionHeaderRow()
             ForEach(Array(shownTopics.enumerated()), id: \.element.id) { index, topic in
                 runningTopicRow(topic: topic, showSeparator: index < totalShown - 1)
             }
+            ForEach(Array(shownRooms.enumerated()), id: \.element.id) { offset, room in
+                runningRoomRow(
+                    room: room,
+                    avatarById: avatarById,
+                    showSeparator: shownTopics.count + offset < totalShown - 1
+                )
+            }
             ForEach(Array(shownHandoffs.enumerated()), id: \.element.id) { offset, handoff in
-                runningHandoffRow(handoff: handoff, showSeparator: shownTopics.count + offset < totalShown - 1)
+                runningHandoffRow(handoff: handoff, showSeparator: shownTopics.count + shownRooms.count + offset < totalShown - 1)
             }
             if runningTotal > 3 {
                 Button(runningExpanded ? "收起" : "查看其余 \(runningTotal - 3) 项") {
@@ -599,6 +559,168 @@ private struct AgentList: View {
                 .font(.footnote.weight(.medium))
                 .foregroundStyle(PhoneTheme.ink2)
                 .agentSectionRow()
+            }
+        }
+    }
+
+    private func runningRoomRow(
+        room: PhoneRoomSummary,
+        avatarById: [String: PhoneAgentAvatar],
+        showSeparator: Bool
+    ) -> some View {
+        let speakerAvatar = room.activeSpeakers.first.flatMap { avatarById[$0.agentId] }
+            ?? room.memberIds.first.flatMap { avatarById[$0] }
+            ?? .unknown
+        let activity = room.activeSpeakers.first?.activity
+        return Button {
+            selectionCoordinator.noteSelectionActivated()
+            model.selectAgentRoom(room.id)
+        } label: {
+            PhoneNavigationLabel {
+                HStack(spacing: 12) {
+                    AgentFace(avatar: speakerAvatar, size: 32, face: .running)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(PhoneConversation.visible(room.title))
+                            .font(PhoneTheme.row)
+                            .foregroundStyle(PhoneTheme.ink)
+                            .lineLimit(1)
+                        HStack(spacing: 5) {
+                            Text("聊天室")
+                            Text("·").accessibilityHidden(true)
+                            Text(activity.map { PhoneConversation.visible($0) } ?? "\(room.activeSpeakers.count) 位正在回应")
+                                .lineLimit(1)
+                        }
+                        .font(PhoneTheme.caption)
+                        .foregroundStyle(PhoneTheme.muted)
+                    }
+                    Spacer(minLength: 6)
+                    Text("运行中")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(PhoneTheme.accent)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .agentCardRow(coordinator: selectionCoordinator, identity: "run-room:\(room.id)", showSeparator: showSeparator)
+    }
+
+    private func roomsSection(
+        rooms: [PhoneRoomSummary],
+        allRows: [PhoneAgentOverviewRow],
+        hostNow: Date
+    ) -> some View {
+        let avatarById = Dictionary(uniqueKeysWithValues: allRows.map { ($0.id, $0.entry.avatar) })
+        return Section {
+            HStack(spacing: 8) {
+                AgentsSectionHeader(title: "聊天室", count: rooms.count, symbol: "bubble.left.and.bubble.right")
+                if model.canRun && !allRows.isEmpty {
+                    Button {
+                        creatingRoom = true
+                    } label: {
+                        Label("新建聊天室", systemImage: "plus")
+                            .labelStyle(.iconOnly)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(PhoneTheme.muted)
+                            .frame(width: 28, height: 28)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .agentSectionHeaderRow()
+
+            if rooms.isEmpty {
+                Button {
+                    creatingRoom = true
+                } label: {
+                    PhoneNavigationLabel {
+                        HStack(spacing: 12) {
+                            Image(systemName: "plus.bubble")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(PhoneTheme.accent)
+                                .frame(width: 34, height: 34)
+                                .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("新建聊天室")
+                                    .font(PhoneTheme.row)
+                                    .foregroundStyle(PhoneTheme.ink)
+                                Text("拉上多位 Agent 在同一个房间协作")
+                                    .font(PhoneTheme.caption)
+                                    .foregroundStyle(PhoneTheme.muted)
+                            }
+                        }
+                    }
+                }
+                .buttonStyle(.plain)
+                .agentCardRow(coordinator: selectionCoordinator, identity: "room:create", showSeparator: false)
+            } else {
+                ForEach(Array(rooms.enumerated()), id: \.element.id) { index, room in
+                    let isSelected = room.id == selection
+                    let nextSelected = index + 1 < rooms.count && rooms[index + 1].id == selection
+                    let hideSeparator = index == rooms.count - 1 || ((isSelected || nextSelected) && !selectionCoordinator.isClearingCompactSelection)
+                    let avatars = room.memberIds.prefix(3).map { avatarById[$0] ?? .unknown }
+                    let relativeTime = PhoneTime.parse(.string(room.updatedAt)).map { PhoneTime.relative($0, now: hostNow) }
+                    Button {
+                        selectionCoordinator.noteSelectionActivated()
+                        model.selectAgentRoom(room.id)
+                    } label: {
+                        PhoneNavigationLabel {
+                            HStack(spacing: 12) {
+                                RoomAvatarCluster(avatars: avatars)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                        Text(PhoneConversation.visible(room.title))
+                                            .font(PhoneTheme.row)
+                                            .foregroundStyle(PhoneTheme.ink)
+                                            .lineLimit(1)
+                                        if !room.remoteHosts.isEmpty {
+                                            Image(systemName: "desktopcomputer")
+                                                .font(.caption2)
+                                                .foregroundStyle(PhoneTheme.muted)
+                                                .accessibilityLabel("包含远程电脑")
+                                        }
+                                        Spacer(minLength: 4)
+                                        if let relativeTime {
+                                            Text(relativeTime)
+                                                .font(.caption.monospacedDigit())
+                                                .foregroundStyle(PhoneTheme.faint)
+                                                .fixedSize()
+                                        }
+                                    }
+                                    HStack(spacing: 6) {
+                                        Text("\(room.memberIds.count) 位成员")
+                                        if let attn = room.attention {
+                                            Text("·").accessibilityHidden(true)
+                                            ToneWord(word: attn.label, tone: attn.kind == .failed ? .failed : .warn)
+                                        } else if !room.activeSpeakers.isEmpty {
+                                            Text("·").accessibilityHidden(true)
+                                            Text("运行中").foregroundStyle(PhoneTheme.accent)
+                                        }
+                                    }
+                                    .font(PhoneTheme.caption)
+                                    .foregroundStyle(PhoneTheme.muted)
+                                }
+                                .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
+                            }
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .tag(room.id)
+                    .tint(PhoneTheme.ink)
+                    .listRowInsets(EdgeInsets(top: 10, leading: 20, bottom: 10, trailing: 20))
+                    .listRowBackground(
+                        PhoneListRowBackground(
+                            rowIdentity: room.id,
+                            isSelected: isSelected,
+                            coordinator: selectionCoordinator,
+                            insets: UIEdgeInsets(top: 2.5, left: 8, bottom: 2.5, right: 8),
+                            cornerRadius: 14
+                        )
+                    )
+                    .listRowSeparator(.hidden, edges: .top)
+                    .listRowSeparator(hideSeparator ? .hidden : .visible, edges: .bottom)
+                    .listRowSeparatorTint(PhoneTheme.line)
+                }
             }
         }
     }
@@ -854,6 +976,7 @@ private struct AgentList: View {
         case delegated(PhoneDelegatedTask)
         case handoff(PhoneAgentHandoffItem)
         case proposal(PhoneAgentProposalSummary)
+        case room(PhoneRoomSummary)
 
         var id: String {
             switch self {
@@ -862,6 +985,7 @@ private struct AgentList: View {
             case let .delegated(item): "delegated:\(item.id)"
             case let .handoff(item): "handoff:\(item.id)"
             case let .proposal(item): "proposal:\(item.owner)"
+            case let .room(item): "room-attn:\(item.id)"
             }
         }
 
@@ -871,7 +995,7 @@ private struct AgentList: View {
             case let .topic(item): item.id
             case let .delegated(item): item.id
             case let .handoff(item): item.targetSessionId ?? item.sourceSessionId
-            case .proposal: nil
+            case .proposal, .room: nil
             }
         }
     }
@@ -881,7 +1005,8 @@ private struct AgentList: View {
         topics: [PhoneAgentTopicItem],
         delegated: [PhoneDelegatedTask],
         handoffs: [PhoneAgentHandoffItem],
-        proposals: [PhoneAgentProposalSummary]
+        proposals: [PhoneAgentProposalSummary],
+        rooms: [PhoneRoomSummary]
     ) -> [AttentionEntry] {
         var list: [AttentionEntry] = []
         for item in replies {
@@ -894,10 +1019,11 @@ private struct AgentList: View {
         for task in delegated { list.append(.delegated(task)) }
         for handoff in handoffs { list.append(.handoff(handoff)) }
         for proposal in proposals { list.append(.proposal(proposal)) }
+        for room in rooms { list.append(.room(room)) }
         return list
     }
 
-    @ViewBuilder private func attentionRowView(_ entry: AttentionEntry, now: Date) -> some View {
+    @ViewBuilder private func attentionRowView(_ entry: AttentionEntry, avatarById: [String: PhoneAgentAvatar], now: Date) -> some View {
         switch entry {
         case let .reply(item, agentName, avatar):
             Button { reply = item.target } label: {
@@ -1011,6 +1137,63 @@ private struct AgentList: View {
                 }
             }
             .buttonStyle(.plain)
+
+        case let .room(room):
+            let attn = room.attention
+            let face: PhoneAgentFace = attn?.kind == .failed ? .failed : .waiting
+            let avatar = room.memberIds.first.flatMap { avatarById[$0] } ?? .unknown
+            let relative = PhoneTime.parse(.string(room.updatedAt)).map { PhoneTime.relative($0, now: now) }
+            Button {
+                selectionCoordinator.noteSelectionActivated()
+                model.selectAgentRoom(room.id)
+            } label: {
+                PhoneNavigationLabel {
+                    HStack(spacing: 12) {
+                        AgentFace(avatar: avatar, size: 34, face: face)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(PhoneConversation.visible(room.title))
+                                .font(PhoneTheme.row)
+                                .foregroundStyle(PhoneTheme.ink)
+                                .lineLimit(1)
+                            HStack(spacing: 5) {
+                                Text("聊天室")
+                                if let relative {
+                                    Text("·").accessibilityHidden(true)
+                                    Text(relative).monospacedDigit()
+                                }
+                            }
+                            .font(PhoneTheme.caption)
+                            .foregroundStyle(PhoneTheme.muted)
+                        }
+                        Spacer(minLength: 6)
+                        if let attn {
+                            ToneWord(word: attn.label, tone: attn.kind == .failed ? .failed : .warn)
+                        }
+                    }
+                }
+            }
+            .buttonStyle(.plain)
+        }
+    }
+}
+
+/** Compact overlapping member faces for a Chat Room row, matching Web's `.agent-room-avatar-overlap`. */
+private struct RoomAvatarCluster: View {
+    let avatars: [PhoneAgentAvatar]
+
+    var body: some View {
+        let shown = avatars.isEmpty ? [PhoneAgentAvatar.unknown] : Array(avatars.prefix(3))
+        if shown.count == 1 {
+            AgentFace(avatar: shown[0], size: 36)
+        } else {
+            HStack(spacing: -10) {
+                ForEach(Array(shown.enumerated()), id: \.offset) { idx, avatar in
+                    AgentFace(avatar: avatar, size: 28)
+                        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(PhoneTheme.canvas, lineWidth: 2))
+                        .zIndex(Double(shown.count - idx))
+                }
+            }
+            .frame(minWidth: 36, alignment: .leading)
         }
     }
 }
@@ -1091,8 +1274,8 @@ private struct LarkConversationRowView: View, @MainActor Equatable {
                     }
                     Text(verbatim: PhoneConversation.visible(topic.preview))
                         .font(PhoneTheme.caption)
-                        .foregroundStyle(PhoneTheme.ink2)
-                        .lineLimit(2)
+                        .foregroundStyle(PhoneTheme.muted)
+                        .lineLimit(1)
                     HStack(spacing: 6) {
                         if let kind = topic.kindWords, kind != topic.title {
                             Text(kind)
@@ -1110,9 +1293,8 @@ private struct LarkConversationRowView: View, @MainActor Equatable {
                         }
                     }
                     .font(PhoneTheme.caption)
-                    .foregroundStyle(PhoneTheme.muted)
+                    .foregroundStyle(PhoneTheme.faint)
                 }
-                .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
                 .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
             }
         }

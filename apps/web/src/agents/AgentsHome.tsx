@@ -49,7 +49,7 @@ import { agentTemplates, templateBadges } from './templates.ts'
 import { agentWorkbenchData } from './workbench.ts'
 import { unreachableWords } from './connection.ts'
 import { AgentRoomCreateDialog } from './rooms/AgentRoomCreateDialog.tsx'
-import { localAgentsOf, ROOM_COPY, roomsEnabled } from './rooms/roomsModel.ts'
+import { activeSpeakersOf, localAgentsOf, ROOM_COPY, roomInboxItems, roomsEnabled } from './rooms/roomsModel.ts'
 
 const HOME_COPY = defineCopy(
   {
@@ -325,6 +325,17 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
   const [allRunning, setAllRunning] = useState(false)
   const [creatingRoom, setCreatingRoom] = useState(false)
   const canCreateRoom = online && roomsEnabled(snapshot) && localAgentsOf(snapshot).length > 0
+  const activeRooms = useMemo(
+    () =>
+      roomsEnabled(snapshot) && !locked
+        ? (snapshot.agentRooms ?? [])
+            .filter(r => !r.archived)
+            .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id))
+        : [],
+    [snapshot, locked],
+  )
+  const roomInbox = useMemo(() => (roomsEnabled(snapshot) && !locked ? roomInboxItems(snapshot) : []), [snapshot, locked])
+  const runningRooms = useMemo(() => activeRooms.filter(room => activeSpeakersOf(room).length > 0), [activeRooms])
   const liveAgents = useMemo(() => rows.filter(addressable), [rows])
   const workbenches = useMemo(
     () =>
@@ -375,15 +386,23 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
   const agentOf = (automation: { customAgentId?: string }) => rows.find(row => row.id === automation.customAgentId)
   const attentionTotal =
     attention.length
+    + roomInbox.length
     + extraAttention.proposals.length
     + extraAttention.deliveries.length
     + extraAttention.failedStarts.length
     + extraAttention.held.length
-  const runningTotal = running.length + extraAttention.runningDelegated.length
+  const runningTotal = running.length + runningRooms.length + extraAttention.runningDelegated.length
   const showAgentCards =
     !compact
     && liveAgents.length > 0
-    && (liveAgents.length > 1 || attentionTotal > 0 || runningTotal > 0 || Boolean(recent) || results.length > 0 || upcoming.length > 0)
+    && (liveAgents.length > 1
+      || activeRooms.length > 0
+      || attentionTotal > 0
+      || runningTotal > 0
+      || Boolean(recent)
+      || incoming.length > 0
+      || results.length > 0
+      || upcoming.length > 0)
   return (
     <div className={compact ? 'agents-home agents-home-compact' : 'workbench-home agents-home'}>
       <div className="agents-home-content">
@@ -483,11 +502,27 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
                   </Button>
                 </li>
               ))}
+              {roomInbox.map(item => {
+                const targetRoom = activeRooms.find(r => r.id === item.roomId)
+                const firstMember = targetRoom ? rows.find(r => r.id === targetRoom.memberIds[0]) : undefined
+                return (
+                  <li key={`room-inbox:${item.roomId}:${item.kind}`}>
+                    <WorkRow
+                      title={item.roomTitle}
+                      agent={firstMember}
+                      at={item.updatedAt}
+                      now={now}
+                      action={() => shell.openAgentRoom(item.roomId)}
+                      status={<StatusWord tone={item.kind === 'failed' ? 'failed' : 'warn'}>{item.label}</StatusWord>}
+                      link={ROOM_COPY.rooms}
+                    />
+                  </li>
+                )
+              })}
             </ul>
             <More total={attention.length} open={expanded} onToggle={() => setExpanded(value => !value)} />
           </section>
         )}
-        <ExternalMessages shell={shell} topics={incoming} showOwner />
         {runningTotal > 0 && (
           <section aria-label={COPY.working} className="agents-home-working">
             <header className="work-overview-group-heading">
@@ -508,6 +543,23 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
                   />
                 </li>
               ))}
+              {runningRooms.map(room => {
+                const speakers = activeSpeakersOf(room)
+                const firstSpeaker = rows.find(r => r.id === speakers[0]?.agentId) ?? rows.find(r => r.id === room.memberIds[0])
+                return (
+                  <li key={`run-room:${room.id}`}>
+                    <WorkRow
+                      title={room.title}
+                      agent={firstSpeaker}
+                      at={room.updatedAt}
+                      now={now}
+                      action={() => shell.openAgentRoom(room.id)}
+                      status={<StatusWord tone="running">{HOME_COPY.runningBadge}</StatusWord>}
+                      link={ROOM_COPY.rooms}
+                    />
+                  </li>
+                )
+              })}
               {extraAttention.runningDelegated.map(({ row, item }) => (
                 <li key={`run-code:${item.handoff.id}`}>
                   <WorkRow
@@ -628,6 +680,46 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
             </ul>
           </section>
         )}
+        {!compact && activeRooms.length > 0 && (
+          <section className="agents-home-rooms" aria-label={ROOM_COPY.rooms}>
+            <header className="work-overview-group-heading">
+              <Icon icon={MessageGlyph} size={16} />
+              <h3>{ROOM_COPY.rooms}</h3>
+              <Count value={activeRooms.length} />
+            </header>
+            <ul className="work-overview-list agent-inbox-list">
+              {activeRooms.slice(0, OVERVIEW_ROWS).map(room => {
+                const speakers = activeSpeakersOf(room)
+                const memberAvatars = room.memberIds.slice(0, 3).map(id => findAgent(snapshot, id)?.avatar ?? ('unknown' as const))
+                return (
+                  <li key={room.id}>
+                    <button
+                      type="button"
+                      className="agent-wb-row agent-wb-row-main agents-home-room-row"
+                      onClick={() => shell.openAgentRoom(room.id)}>
+                      <span className="agent-room-avatar-overlap" aria-hidden="true">
+                        {memberAvatars.map((avatar, index) => (
+                          <AgentAvatar key={`${room.id}:${index}`} avatar={avatar} size={22} />
+                        ))}
+                      </span>
+                      <span className="agent-wb-row-text">
+                        <span className="agent-wb-row-title">
+                          <VisibleText text={room.title} />
+                        </span>
+                        <span className="agent-wb-row-meta">
+                          <span>{ROOM_COPY.memberCount(room.memberIds.length)}</span>
+                          <time dateTime={room.updatedAt}>{whenWords(room.updatedAt, now)}</time>
+                        </span>
+                      </span>
+                      {speakers.length > 0 && <StatusWord tone="running">{HOME_COPY.runningBadge}</StatusWord>}
+                      <Icon icon={ChevronRightGlyph} size={14} />
+                    </button>
+                  </li>
+                )
+              })}
+            </ul>
+          </section>
+        )}
         {results.length > 0 && (
           <section aria-label={COPY.scheduledResults}>
             <header className="work-overview-group-heading">
@@ -665,18 +757,20 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
                     <Icon icon={MessageGlyph} size={16} />
                     <h3>{COPY.recentChat}</h3>
                   </header>
-                  <WorkRow
-                    title={recent.title || COPY.untitled}
-                    agent={rowFor(rows, recent)}
-                    at={recent.updatedAt}
-                    now={now}
-                    action={() => {
-                      const owner = topicOwner(recent)
-                      if (owner && shell.delegation.pendingFor(owner) !== null) shell.openMyAgent({ id: owner })
-                      else shell.choose(recent.id)
-                    }}
-                    link={COPY.continueChat}
-                  />
+                  <div className="agent-inbox-list">
+                    <WorkRow
+                      title={recent.title || COPY.untitled}
+                      agent={rowFor(rows, recent)}
+                      at={recent.updatedAt}
+                      now={now}
+                      action={() => {
+                        const owner = topicOwner(recent)
+                        if (owner && shell.delegation.pendingFor(owner) !== null) shell.openMyAgent({ id: owner })
+                        else shell.choose(recent.id)
+                      }}
+                      link={COPY.continueChat}
+                    />
+                  </div>
                 </section>
               )
             : snapshot.customAgents === undefined
@@ -692,6 +786,7 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
                   </ul>
                 )
               : !incoming.length
+                && !activeRooms.length
                 && !results.length
                 && !upcoming.length && (
                   <>
@@ -699,6 +794,7 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
                     <BotWords />
                   </>
                 ))}
+        <ExternalMessages shell={shell} topics={incoming} showOwner />
         {upcoming.length > 0 && (
           <section aria-label={COPY.nextRun}>
             <header className="work-overview-group-heading">

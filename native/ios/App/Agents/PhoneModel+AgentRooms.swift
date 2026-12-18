@@ -7,8 +7,77 @@ import LatchNativeCore
  * - Bounded LRU detail cache (max 8 rooms), cleared immediately when the content window closes, locks, or disconnects.
  * - Multi-computer awareness: surfaces live connection status for paired remote/SSH computers and jumps cleanly via `openOther`.
  */
+/** Per-snapshot O(1) memoized lookups for Agent Chat Rooms so keystrokes & scrolling never re-scan `snapshot["tasks"]`. */
+struct PhoneRoomSnapshotIndex {
+    let allAgents: [PhoneAgentEntry]
+    let agentById: [String: PhoneAgentEntry]
+    let mentionAgents: [(id: String, name: String)]
+    let agentHueById: [String: String]
+    let taskById: [String: NativeJSON]
+    let validTaskIds: Set<String>
+    let workspaceNameById: [String: String]
+    let approvalSessionIds: Set<String>
+    let eligibleCodeTasks: [NativeJSON]
+}
+
 extension PhoneModel {
     private static let roomCacheLimit = 8
+
+    /** Memoized per-snapshot derived room index (invalidated strictly on `snapshot.didSet` and window lock). */
+    func roomSnapshotIndex() -> PhoneRoomSnapshotIndex {
+        if let hit = roomSnapshotIndexCache { return hit }
+        let agents = PhoneAgents.entries(snapshot)
+        var agentById: [String: PhoneAgentEntry] = [:]
+        agentById.reserveCapacity(agents.count)
+        var mentionAgents: [(id: String, name: String)] = []
+        mentionAgents.reserveCapacity(agents.count)
+        var agentHueById: [String: String] = [:]
+        agentHueById.reserveCapacity(agents.count)
+        for entry in agents {
+            agentById[entry.id] = entry
+            mentionAgents.append((id: entry.id, name: entry.name))
+            agentHueById[entry.id] = entry.avatar.hue
+        }
+        let rawTasks = snapshot["tasks"].array
+        var taskById: [String: NativeJSON] = [:]
+        taskById.reserveCapacity(rawTasks.count)
+        var eligible: [NativeJSON] = []
+        for task in rawTasks {
+            guard let id = task["id"].string, !id.isEmpty else { continue }
+            if taskById[id] == nil { taskById[id] = task }
+            if !task["archived"].bool
+                && task["reviewOf"] == .null
+                && task["roomOf"] == .null
+                && task["personal"] == .null
+                && task["agent"] == .null
+                && !task["agentPrivate"].bool
+                && !task["generalChat"].bool
+                && task["automationId"].string == nil
+                && task["pluginCreation"] == .null {
+                eligible.append(task)
+            }
+        }
+        var workspaceNameById: [String: String] = [:]
+        for ws in snapshot["catalog"]["workspaces"].array {
+            if let id = ws["id"].string, let name = ws["name"].string, workspaceNameById[id] == nil {
+                workspaceNameById[id] = name
+            }
+        }
+        let approvalSessionIds = Set(snapshot["approvals"].array.compactMap { $0["sessionId"].string })
+        let built = PhoneRoomSnapshotIndex(
+            allAgents: agents,
+            agentById: agentById,
+            mentionAgents: mentionAgents,
+            agentHueById: agentHueById,
+            taskById: taskById,
+            validTaskIds: Set(taskById.keys),
+            workspaceNameById: workspaceNameById,
+            approvalSessionIds: approvalSessionIds,
+            eligibleCodeTasks: eligible
+        )
+        roomSnapshotIndexCache = built
+        return built
+    }
 
     var offersAgentRooms: Bool {
         agentAccess == .ready && PhoneAgentRooms.supported(snapshot)
@@ -76,11 +145,27 @@ extension PhoneModel {
             guard let parsed = PhoneAgentRooms.parseDetail(raw) else { return .failure(NativeFailure.invalidRecord) }
             let merged = PhoneAgentRooms.mergeDelta(previous: existing, incoming: parsed)
             storeAgentRoom(merged)
+            if merged.room.attention?.kind == .failed {
+                let attendId = roomId
+                Task { [weak self] in
+                    await self?.attendAgentRoom(attendId)
+                }
+            }
             return .success(merged)
         } catch {
             if PhoneAgents.readFailure(error) == .offline { wentAway(error) }
             return .failure(error)
         }
+    }
+
+    /** Marks viewed failed room turns opened on Host so `等你处理` clears across devices. */
+    func attendAgentRoom(_ roomId: String) async {
+        guard let workspace, connected, hasContentWindow, PhoneAgentRooms.validRoomId(roomId) else { return }
+        _ = try? await workspace.agentRoomAction(
+            method: .post,
+            path: "/link/api/agent-rooms/\(roomId)/attend",
+            fields: [:]
+        )
     }
 
     /** Backward pagination via `?before=<oldestMessageId>&limit=50`. */
@@ -127,7 +212,12 @@ extension PhoneModel {
         return detail
     }
 
-    func postAgentRoomMessage(roomId: String, text: String, replyToId: String? = nil) async throws -> PhoneRoomDetail {
+    func postAgentRoomMessage(
+        roomId: String,
+        text: String,
+        replyToId: String? = nil,
+        sessionRefs: [String] = []
+    ) async throws -> PhoneRoomDetail {
         guard let workspace, connected, canRun, PhoneAgentRooms.validRoomId(roomId) else { throw NativeFailure.unavailable }
         var fields: [String: NativeJSON] = [
             "requestId": .string(UUID().uuidString.lowercased()),
@@ -135,6 +225,9 @@ extension PhoneModel {
         ]
         if let replyToId, PhoneAgentRooms.validMessageId(replyToId) {
             fields["replyToId"] = .string(replyToId)
+        }
+        if !sessionRefs.isEmpty {
+            fields["sessionRefs"] = .array(sessionRefs.map(NativeJSON.string))
         }
         let raw = try await workspace.agentRoomAction(
             method: .post,
@@ -146,6 +239,31 @@ extension PhoneModel {
         storeAgentRoom(detail)
         Task { _ = await self.refresh() }
         return detail
+    }
+
+    /** Window-scoped ephemeral handoff so bringing a Code session into a Chat Room never leaks across hosts or lock windows. */
+    @MainActor private static var pendingRoomRefs: [String: (host: UUID, window: UUID, sessionId: String, title: String)] = [:]
+
+    func bringCodeSessionToRoom(roomId: String, sessionId: String, title: String) {
+        guard PhoneAgentRooms.validRoomId(roomId), hasContentWindow else { return }
+        Self.pendingRoomRefs[roomId] = (generation, privateSnapshot.epoch, sessionId, title)
+        roomHandoffTick &+= 1
+        selectAgentRoom(roomId)
+    }
+
+    func takePendingRoomSessionRef(roomId: String) -> (id: String, title: String)? {
+        guard let item = Self.pendingRoomRefs.removeValue(forKey: roomId) else { return nil }
+        guard item.host == generation, item.window == privateSnapshot.epoch, hasContentWindow else { return nil }
+        return (item.sessionId, item.title)
+    }
+
+    func askAgentAboutCodeSession(owner: String, sessionId: String, title: String, projectName: String?, branch: String?) {
+        guard hasContentWindow, canRun else { return }
+        let meta = [projectName.map { "项目：\($0)" }, branch.map { "分支：\($0)" }].compactMap { $0 }.joined(separator: "，")
+        let draft = "请用 inspect_code_session 查看代码会话「\(title)」（ID: \(sessionId)\(meta.isEmpty ? "" : "，\(meta)")）的最新进展与改动，并帮我总结状态和下一步建议。"
+        let personalSession = PhoneAgentChat.session(snapshot, owner: owner)
+        addToDraft(draft, session: personalSession ?? Self.topicTray(owner))
+        openAgentDraft(owner: owner, session: personalSession)
     }
 
     func controlAgentRoom(roomId: String, action: String, agentId: String? = nil, messageId: String? = nil) async throws -> PhoneRoomDetail {

@@ -2317,7 +2317,6 @@ button.helper-card:focus-visible {
   font-size: var(--fs-caption);
 }
 .agents-home-resume .agents-home-schedule-row {
-  border-block-end: 1px solid var(--line);
   border-radius: 0;
 }
 .agents-home-compact .agents-first-task h2 {
@@ -3706,7 +3705,7 @@ button.helper-card:focus-visible {
 .agent-overview-card {
   display: grid;
   align-content: space-between;
-  gap: var(--sp-8);
+  gap: var(--sp-10);
   min-width: 0;
   padding: var(--sp-12);
   border: 1px solid var(--line);
@@ -3715,8 +3714,8 @@ button.helper-card:focus-visible {
 }
 .agent-overview-card-head {
   display: flex;
-  align-items: flex-start;
-  gap: var(--sp-8);
+  align-items: center;
+  gap: var(--sp-10);
   min-width: 0;
 }
 .agent-overview-card-info {
@@ -3750,9 +3749,9 @@ button.helper-card:focus-visible {
 .agent-overview-card-actions {
   display: flex;
   align-items: center;
-  justify-content: flex-end;
-  gap: var(--sp-4);
-  padding-top: var(--sp-4);
+  justify-content: space-between;
+  gap: var(--sp-6);
+  padding-top: var(--sp-6);
   border-top: 1px solid var(--line);
 }
 .agents-home-code-tag {
@@ -3945,12 +3944,59 @@ button.helper-card:focus-visible {
   line-height: var(--lh-ui);
   font-weight: 500;
 }
+.agent-inbox-list {
+  border: 1px solid var(--line);
+  border-radius: var(--r-12);
+  background: var(--card);
+  overflow: hidden;
+}
+.agent-inbox-list > li + li {
+  border-top: 1px solid var(--line);
+}
+.agent-inbox-list .agent-wb-row,
+.agent-inbox-list .agents-home-schedule-row {
+  padding: var(--sp-10) var(--sp-12);
+  border-radius: 0;
+}
+.agent-inbox-row {
+  align-items: center;
+  gap: var(--sp-10);
+}
+.agents-home-room-row {
+  align-items: center;
+  gap: var(--sp-10);
+}
+.agent-inbox-row-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--sp-12);
+  min-width: 0;
+}
+.agent-inbox-row-head > .agent-wb-row-title {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.agent-inbox-row-meta {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+@media (max-width: 560px) {
+  .agent-inbox-row-head {
+    flex-wrap: wrap;
+    gap: var(--sp-2) var(--sp-8);
+  }
+}
 .agent-inbox-preview {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--ink-2);
-  font-size: var(--fs-ui);
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+}
+.agent-inbox-preview[data-empty] {
+  visibility: hidden;
 }
 .agent-wb-row-meta {
   display: flex;
@@ -4120,6 +4166,13 @@ button.helper-card:focus-visible {
   }
   .agent-wb-row-text {
     flex: 1 1 calc(100% - 28px);
+  }
+  .agent-inbox-list .agent-inbox-row,
+  .agent-inbox-list .agents-home-room-row {
+    flex-wrap: nowrap;
+  }
+  .agent-inbox-list .agent-wb-row-text {
+    flex: 1 1 0;
   }
   .agent-wb-sessions .agent-wb-row-main,
   .agent-wb-teams .agent-wb-row-text {

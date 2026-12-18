@@ -34,6 +34,7 @@ export function startTestHost(options: TestHostOptions = {}): Promise<TestHost> 
         nativeNearby: () => true,
         // Never the person's own ~/.latch/relays: a folder of the fixture, empty unless a test fills it.
         relayFilesHome: setup.runtimeParent,
+        headless: false,
         ...rest,
         dataDir: setup.dataDir,
         workspaceRoot: setup.workspaceRoot,

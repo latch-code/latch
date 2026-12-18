@@ -4,6 +4,7 @@ import { createPortal } from 'react-dom'
 import {
   GENERAL_AGENT_ID,
   LADDER_MODE,
+  ownChoice,
   type AutomationSummary,
   type CustomAgent,
   type CustomAgentList,
@@ -272,40 +273,62 @@ export function AgentProfile({
       if (patch.model !== undefined && shell.current?.summary.id === chat.sessionId) {
         shell.submission.setOverride(chat.sessionId, saved.model)
       }
-      if (patch.engineOptions !== undefined && saved.engineOptions) {
-        if (shell.current?.summary.id === chat.sessionId) {
-          const liveConfig = shell.current.config ?? []
-          for (const [configId, nextVal] of Object.entries(saved.engineOptions)) {
-            const option =
-              configId === LADDER_MODE ? liveConfig.find(item => item.category === 'mode') : liveConfig.find(item => item.id === configId)
-            if (option && option.currentValue !== nextVal) {
-              await Promise.resolve(shell.setConfig(option.id, nextVal))
+      const needsAccountMove = patch.harnessId !== undefined && !saved.model && (chatTask.account ?? chatTask.harnessId) !== saved.harnessId
+      if (!needsAccountMove && !(patch.engineOptions !== undefined && saved.engineOptions)) return
+      const targetHarness = catalog?.harnesses.find(item => item.id === saved.harnessId)
+      const targetModelOptId = targetHarness?.catalogue?.options.find(item => item.category === 'model')?.id
+      const isCurrent = shell.current?.summary.id === chat.sessionId
+      try {
+        let targetConfig = isCurrent
+          ? (shell.current?.config ?? [])
+          : ((await api<TaskDetail>(`tasks/${encodeURIComponent(chat.sessionId)}`)).config ?? [])
+        let movedAccount = false
+        if (needsAccountMove) {
+          const modelOption = targetConfig.find(item => item.category === 'model')
+          if (modelOption) {
+            const wantedModel =
+              saved.engineOptions?.[modelOption.id] ?? (targetModelOptId ? saved.engineOptions?.[targetModelOptId] : undefined) ?? ''
+            const value = chatTask.modelRoute !== undefined ? ownChoice(wantedModel) : wantedModel
+            if (isCurrent) {
+              const ok = await Promise.resolve(shell.setConfig(modelOption.id, value, { account: saved.harnessId }))
+              movedAccount = ok !== false
+            } else {
+              await api(`tasks/${encodeURIComponent(chat.sessionId)}/config`, {
+                method: 'POST',
+                body: { requestId: newRequestId(), configId: modelOption.id, value, account: saved.harnessId },
+              })
+              movedAccount = true
+              targetConfig = (await api<TaskDetail>(`tasks/${encodeURIComponent(chat.sessionId)}`)).config ?? targetConfig
             }
-          }
-        } else {
-          try {
-            const targetDetail = await api<TaskDetail>(`tasks/${encodeURIComponent(chat.sessionId)}`)
-            const targetConfig = targetDetail.config ?? []
-            for (const [configId, nextVal] of Object.entries(saved.engineOptions)) {
-              const option =
-                configId === LADDER_MODE
-                  ? targetConfig.find(item => item.category === 'mode')
-                  : targetConfig.find(item => item.id === configId)
-              if (option && option.currentValue !== nextVal) {
-                await api(`tasks/${encodeURIComponent(chat.sessionId)}/config`, {
-                  method: 'POST',
-                  body: { requestId: newRequestId(), configId: option.id, value: nextVal },
-                })
-              }
-            }
-            void refreshShell()
-          } catch {
-            // Best-effort background sync; live session controls also expose direct retry/verification.
           }
         }
+        if (saved.engineOptions) {
+          for (const [configId, nextVal] of Object.entries(saved.engineOptions)) {
+            const option =
+              configId === LADDER_MODE
+                ? targetConfig.find(item => item.category === 'mode')
+                : targetConfig.find(item => item.id === configId)
+            if (!option) continue
+            if (movedAccount && option.category === 'model') continue
+            if (option.category !== 'model' && option.options.length > 0 && !option.options.some(item => item.value === nextVal)) continue
+            const shouldWrite = option.currentValue !== nextVal || (movedAccount && option.category === 'thought_level')
+            if (!shouldWrite) continue
+            if (isCurrent) {
+              await Promise.resolve(shell.setConfig(option.id, nextVal))
+            } else {
+              await api(`tasks/${encodeURIComponent(chat.sessionId)}/config`, {
+                method: 'POST',
+                body: { requestId: newRequestId(), configId: option.id, value: nextVal },
+              })
+            }
+          }
+        }
+        if (!isCurrent) void refreshShell()
+      } catch {
+        // Best-effort background sync; live session controls also expose direct retry/verification.
       }
     },
-    [settle, canRun, offline, chat, snapshot.tasks, shell, refreshShell],
+    [settle, canRun, offline, chat, snapshot.tasks, catalog, shell, refreshShell],
   )
 
   const back = (

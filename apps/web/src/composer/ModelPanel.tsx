@@ -40,6 +40,7 @@ import {
   harnessPicks,
   sameModel,
   servicePick,
+  sharedStoreAccounts,
   switchModel,
   thinkingLevels,
   withOwnDefault,
@@ -863,6 +864,7 @@ function accountModelBoard(
   choice: ComposerChoice,
   onChoice: DraftBoardProps['onChoice'],
   disabled: boolean,
+  sharedOnly = false,
 ): Board {
   const own = board.groups[0]!
   const rowKey = (id: string, value: string) => JSON.stringify([id, value])
@@ -888,6 +890,7 @@ function accountModelBoard(
       id: account.id,
       label: name,
       ...(railLabel === undefined ? {} : { railLabel }),
+      ...(sharedOnly && account.id !== current.id ? { hint: COPY.sharedStore } : {}),
       media: <HarnessTile harness={account} size={16} />,
       options: options.map(item => {
         const key = rowKey(account.id, item.value)
@@ -1089,8 +1092,8 @@ export interface DraftBoardProps {
   onChoice: (patch: Partial<ComposerChoice>) => void
   access: Access
   disabled: boolean
-  /** The new-session composer may select another account for this preset. */
-  chooseAccount?: boolean
+  /** The composer may select another account for this preset (`'shared'` limits choices to shared-session-store accounts). */
+  chooseAccount?: boolean | 'shared'
   onManageModels?: ((providerId?: string) => void) | undefined
   onProvidersChanged?: (() => void) | undefined
   /** A read of the Harness's lists, or the IDs typed for it, changed. */
@@ -1117,7 +1120,11 @@ function useDraftBoard({
   const [panelOpen, setPanelOpen] = useState(false)
   const preferences = useModelPreferences()
   const entries = engineEntries(catalog, choice.workspaceId)
-  const harness = entries.find(entry => entry.harness.id === choice.harnessId)?.harness
+  const listedHarness = entries.find(entry => entry.harness.id === choice.harnessId)?.harness
+  const fallbackHarness =
+    !listedHarness && chooseAccount === 'shared' ? catalog.harnesses.find(item => item.id === choice.harnessId) : undefined
+  const fallbackShared = fallbackHarness ? sharedStoreAccounts(catalog, fallbackHarness, choice.workspaceId) : []
+  const harness = listedHarness ?? (fallbackShared.length > 1 ? fallbackHarness : undefined)
   const reading = useReading(harness)
   const manage = onManageModels && (
     <MenuFooterLink icon={ModelGlyph} chevron={false} closes onClick={() => onManageModels()}>
@@ -1263,12 +1270,14 @@ function useDraftBoard({
       },
     })
     const accounts =
-      chooseAccount && harness.presetId
-        ? entries.filter(entry => !entry.disabledReason && entry.harness.presetId === harness.presetId).map(entry => entry.harness)
-        : []
+      chooseAccount === 'shared'
+        ? sharedStoreAccounts(catalog, harness, choice.workspaceId)
+        : chooseAccount && harness.presetId
+          ? entries.filter(entry => !entry.disabledReason && entry.harness.presetId === harness.presetId).map(entry => entry.harness)
+          : []
     const scoped =
       accounts.length > 1 && accounts.some(account => account.account)
-        ? accountModelBoard(board, harness, accounts, choice, onChoice, disabled)
+        ? accountModelBoard(board, harness, accounts, choice, onChoice, disabled, chooseAccount === 'shared')
         : board
     return { ...scoped, ...(bySelf ? { effects: <ReadPickedModel harness={harness} model={pickedModel} onRead={onRead} /> } : {}) }
   }

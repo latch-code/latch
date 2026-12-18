@@ -238,6 +238,7 @@ export const AUDIT_FIELDS: AuditFieldTable = {
   'git.unstage': { sessionId: 'short', requestHash: 'short', files: 'show', lines: 'show' },
   'agent.chat.history-searched': { sessionId: 'short' },
   'agent.chat.project-sessions-read': { sessionId: 'short', projectId: 'short' },
+  'agent.chat.code-session-inspected': { sessionId: 'short', targetSessionId: 'short', part: 'show' },
   'task.conversation-reference.prepared': { source: 'short', history: 'show', includeToolOutputs: 'show' },
   'task.conversation-reference.created': { source: 'short', target: 'short', history: 'show', includeToolOutputs: 'show' },
   'task.conversation-reference.read': { source: 'short', target: 'short' },

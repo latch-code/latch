@@ -1887,7 +1887,7 @@ public actor NativeWorkspace {
         let valid: Bool = switch method {
         case .post:
             path == "/link/api/agent-rooms"
-                || LinkBytes.matches(path, "/link/api/agent-rooms/rm_[A-Za-z0-9_-]{22}/(messages|control|steer)")
+                || LinkBytes.matches(path, "/link/api/agent-rooms/rm_[A-Za-z0-9_-]{22}/(messages|control|steer|attend)")
                 || LinkBytes.matches(path, "/link/api/agent-rooms/rm_[A-Za-z0-9_-]{22}/members/(general|agt_[a-f0-9-]{36})/handoff")
         case .patch, .delete:
             LinkBytes.matches(path, "/link/api/agent-rooms/rm_[A-Za-z0-9_-]{22}")

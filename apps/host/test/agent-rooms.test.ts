@@ -12,11 +12,14 @@ import {
   newRoomId,
   newRoomMessageId,
   parseRoomMentions,
+  projectRoomSummary,
   resolveDefaultRoomTarget,
   resolveMentionDispatchTargets,
   sanitizeRoomFileRefs,
   sanitizeRoomText,
   sanitizeRoomTitle,
+  unseenRoomFailures,
+  type AgentRoomRecord,
 } from '../src/agent-rooms.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 
@@ -962,6 +965,215 @@ describe('Host Agent Chat Rooms integration', () => {
       const doneRemote = finalDetail.messages.find(m => m.id === remoteMsgId)
       expect(doneRemote?.status).toBe('completed')
       expect(doneRemote?.remote).toMatchObject({ status: 'completed', sessionId: 'remote-ses-1', messageId: 'remote-reply-1' })
+    },
+  )
+
+  it('tracks unseen current-round room failures and clears them on attend or when superseded by a newer message or retry', () => {
+    const base: AgentRoomRecord = {
+      version: 1,
+      id: newRoomId(),
+      title: '评审房间',
+      members: [
+        { agentId: 'agt_11111111-1111-1111-1111-111111111111', addedAt: '2026-12-18T10:00:00.000Z', sessionId: 'ses-a' },
+        { agentId: 'agt_22222222-2222-2222-2222-222222222222', addedAt: '2026-12-18T10:00:00.000Z', sessionId: 'ses-b' },
+      ],
+      autoRelay: true,
+      relayLimit: 6,
+      consecutiveBotTurns: 0,
+      pausedReason: 'error',
+      messages: [
+        { id: 'rmsg_0000000000000001', at: '2026-12-18T10:00:00.000Z', author: { kind: 'person', deviceId: 'd1' }, text: '@A 评审' },
+        {
+          id: 'rmsg_0000000000000002',
+          at: '2026-12-18T10:00:01.000Z',
+          author: { kind: 'agent', agentId: 'agt_11111111-1111-1111-1111-111111111111', harnessId: 'h', sessionId: 'ses-a' },
+          sideSessionId: 'ses-a',
+          status: 'failed',
+          text: '（本轮未完成：failed）',
+        },
+      ],
+      receipts: [],
+      revision: 2,
+      createdAt: '2026-12-18T10:00:00.000Z',
+      updatedAt: '2026-12-18T10:00:01.000Z',
+    }
+
+    // Current-round failure surfaces cleanly before being seen.
+    expect(unseenRoomFailures(base)).toEqual([{ messageId: 'rmsg_0000000000000002', sessionId: 'ses-a' }])
+    expect(projectRoomSummary(base).attention).toEqual({
+      kind: 'failed',
+      count: 1,
+      sessionId: 'ses-a',
+      messageId: 'rmsg_0000000000000002',
+    })
+
+    // Once marked seen, failed attention clears.
+    const seen: AgentRoomRecord = { ...base, pausedReason: undefined, seenFailureIds: ['rmsg_0000000000000002'] }
+    expect(unseenRoomFailures(seen)).toEqual([])
+    expect(projectRoomSummary(seen).attention).toBeUndefined()
+
+    // Retrying the same member in the same round supersedes its earlier failed turn.
+    const retried: AgentRoomRecord = {
+      ...base,
+      pausedReason: undefined,
+      messages: [
+        ...base.messages,
+        {
+          id: 'rmsg_0000000000000003',
+          at: '2026-12-18T10:00:02.000Z',
+          author: { kind: 'agent', agentId: 'agt_11111111-1111-1111-1111-111111111111', harnessId: 'h', sessionId: 'ses-a' },
+          sideSessionId: 'ses-a',
+          status: 'completed',
+          text: '重试成功',
+        },
+      ],
+    }
+    expect(unseenRoomFailures(retried)).toEqual([])
+
+    // Moving on with a new person message to member B supersedes member A's prior failure even if ses-a is still failed.
+    const movedOn: AgentRoomRecord = {
+      ...base,
+      pausedReason: undefined,
+      messages: [
+        ...base.messages,
+        { id: 'rmsg_0000000000000004', at: '2026-12-18T10:05:00.000Z', author: { kind: 'person', deviceId: 'd1' }, text: '@B 接手' },
+        {
+          id: 'rmsg_0000000000000005',
+          at: '2026-12-18T10:05:01.000Z',
+          author: { kind: 'agent', agentId: 'agt_22222222-2222-2222-2222-222222222222', harnessId: 'h', sessionId: 'ses-b' },
+          sideSessionId: 'ses-b',
+          status: 'running',
+          text: '',
+        },
+      ],
+    }
+    expect(
+      unseenRoomFailures(movedOn, [
+        { id: 'ses-a', status: 'failed', board: { group: 'attention', reason: 'failed', settle: 'run-1' } } as AppSnapshot['tasks'][number],
+      ]),
+    ).toEqual([])
+  })
+
+  it(
+    'clears failed room attention on POST /agent-rooms/:id/attend (view scope) and when user moves on to another member',
+    SLOW,
+    async () => {
+      const host = await startTestHost({ demo: false })
+      hosts.push(host)
+      const owner = await host.enroll({ listener: 'unix' })
+      const viewer = await host.enroll({ listener: 'unix', scopes: ['view'], name: 'Room Viewer' })
+      const viewerDev = host.host.security.devices.list().find(d => d.name === 'Room Viewer')!
+      expect((await owner.confirmed(`devices/${viewerDev.id}`, { method: 'PATCH', body: { dataScope: 'all' } })).status).toBe(200)
+
+      const failQueue = join(host.root, 'fail-queue.json')
+      const okQueue = join(host.root, 'ok-queue.json')
+      await writeFile(failQueue, JSON.stringify([{ error: 'upstream temporary failure' }, { error: 'second failure' }]))
+      await writeFile(okQueue, JSON.stringify(['已接手并完成评审。']))
+
+      expect(
+        (
+          await owner.confirmed('agents', {
+            method: 'POST',
+            body: {
+              id: 'room-fail-h',
+              name: 'Fail Harness',
+              command: process.execPath,
+              args: [FAKE_ACP_AGENT],
+              env: { FAKE_ACP_REPLY_QUEUE: failQueue },
+            },
+          })
+        ).status,
+      ).toBe(201)
+      expect(
+        (
+          await owner.confirmed('agents', {
+            method: 'POST',
+            body: {
+              id: 'room-ok-h',
+              name: 'OK Harness',
+              command: process.execPath,
+              args: [FAKE_ACP_AGENT],
+              env: { FAKE_ACP_REPLY_QUEUE: okQueue },
+            },
+          })
+        ).status,
+      ).toBe(201)
+
+      const mkAgent = async (name: string, harnessId: string) => {
+        const res = await owner.request('custom-agents', {
+          method: 'POST',
+          body: { requestId: randomUUID(), name, description: name, harnessId, mode: 'agent', instructions: name, skills: [] },
+        })
+        expect(res.status).toBe(201)
+        return ((await res.json()) as { id: string }).id
+      }
+      const failAgentId = await mkAgent('专业 Reviewer', 'room-fail-h')
+      const okAgentId = await mkAgent('Latch 推荐官', 'room-ok-h')
+
+      const created = await owner.request('agent-rooms', {
+        method: 'POST',
+        body: { requestId: randomUUID(), title: '专业 Reviewer', memberIds: [failAgentId, okAgentId], autoRelay: true, relayLimit: 4 },
+      })
+      expect(created.status).toBe(201)
+      const roomId = ((await created.json()) as { room: AgentRoomDetail }).room.room.id
+
+      // Trigger failure on member 1 -> attention.kind === 'failed'.
+      expect(
+        (
+          await owner.request(`agent-rooms/${roomId}/messages`, {
+            method: 'POST',
+            body: { requestId: randomUUID(), text: '@专业 Reviewer 请评审' },
+          })
+        ).status,
+      ).toBe(201)
+
+      const failedSnap = await waitFor(async () => {
+        const snap = await owner.json<AppSnapshot>('snapshot')
+        const rm = snap.agentRooms?.find(r => r.id === roomId)
+        return rm?.attention?.kind === 'failed' ? rm : undefined
+      })
+      expect(failedSnap.attention?.kind).toBe('failed')
+      expect(failedSnap.attention?.messageId).toBeDefined()
+
+      // A `view`-only device opening the room clears the failed attention across every device while preserving the failed message.
+      const attendRes = await viewer.request(`agent-rooms/${roomId}/attend`, { method: 'POST', body: {} })
+      expect(attendRes.status).toBe(200)
+      const attendedBody = (await attendRes.json()) as { room: AgentRoomSummary }
+      expect(attendedBody.room.attention).toBeUndefined()
+      expect(attendedBody.room.pausedReason).toBeUndefined()
+
+      const afterAttendSnap = await owner.json<AppSnapshot>('snapshot')
+      expect(afterAttendSnap.agentRooms?.find(r => r.id === roomId)?.attention).toBeUndefined()
+      const detailAfterAttend = await owner.json<AgentRoomDetail>(`agent-rooms/${roomId}`)
+      expect(detailAfterAttend.messages.some(m => m.status === 'failed')).toBe(true)
+
+      // A second failure surfaces again, and moving on to member 2 clears it immediately even without calling /attend or re-running member 1.
+      const secondPost = await owner.request(`agent-rooms/${roomId}/messages`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), text: '@专业 Reviewer 再试一次' },
+      })
+      expect(secondPost.status, await secondPost.text()).toBe(201)
+      await waitFor(async () => {
+        const snap = await owner.json<AppSnapshot>('snapshot')
+        const rm = snap.agentRooms?.find(r => r.id === roomId)
+        return rm?.attention?.kind === 'failed' ? rm : undefined
+      })
+
+      expect(
+        (
+          await owner.request(`agent-rooms/${roomId}/messages`, {
+            method: 'POST',
+            body: { requestId: randomUUID(), text: '@Latch 推荐官 换你来评审' },
+          })
+        ).status,
+      ).toBe(201)
+      const movedSnap = await waitFor(async () => {
+        const detail = await owner.json<AgentRoomDetail>(`agent-rooms/${roomId}`)
+        if (!detail.messages.some(m => m.text.includes('已接手并完成评审'))) return undefined
+        const snap = await owner.json<AppSnapshot>('snapshot')
+        return snap.agentRooms?.find(r => r.id === roomId)
+      })
+      expect(movedSnap.attention).toBeUndefined()
     },
   )
 })

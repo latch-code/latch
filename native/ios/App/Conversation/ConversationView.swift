@@ -242,8 +242,55 @@ struct ConversationView: View {
     /** The title opens the session menu, as the web's title row does; a phone that may not run sessions has none. */
     @ViewBuilder private var titleMenu: some View {
         let task = summary
-        if work == nil && !PhoneSessionMenu.sections(task, canRun: model.canRun).isEmpty {
-            Menu { SessionMenuButtons(task: task, open: true) } label: { title }.accessibilityHint("会话操作")
+        let canBridge = work == nil
+            && frame == nil
+            && !task["archived"].bool
+            && task["personal"] == .null
+            && task["agent"] == .null
+            && !task["agentPrivate"].bool
+            && !task["generalChat"].bool
+            && task["reviewOf"] == .null
+            && task["roomOf"] == .null
+            && model.canRun
+            && model.connected
+            && model.hasContentWindow
+            && model.agentAccess == .ready
+        let bridgeIndex = canBridge ? model.roomSnapshotIndex() : nil
+        let bridgeRooms = canBridge && model.offersAgentRooms ? Array(model.agentRooms().prefix(4)) : []
+        let bridgeAgents = bridgeIndex.map { Array($0.allAgents.filter { $0.destination == .local && $0.available }.prefix(4)) } ?? []
+        let hasBridge = !bridgeRooms.isEmpty || !bridgeAgents.isEmpty
+        if work == nil && (!PhoneSessionMenu.sections(task, canRun: model.canRun).isEmpty || hasBridge) {
+            Menu {
+                SessionMenuButtons(task: task, open: true)
+                if hasBridge {
+                    let sessionTitle = task["title"].string ?? "未命名会话"
+                    let wsId = task["workspaceId"].string
+                    let projectName = wsId.flatMap { bridgeIndex?.workspaceNameById[$0] }
+                    let branch = task["worktree"]["branch"].string
+                    Section("带入我的 Agent") {
+                        ForEach(bridgeRooms) { room in
+                            Button {
+                                model.bringCodeSessionToRoom(roomId: room.id, sessionId: id, title: sessionTitle)
+                            } label: {
+                                Label("带入聊天室 · \(PhoneConversation.visible(room.title))", systemImage: "bubble.left.and.bubble.right")
+                            }
+                        }
+                        ForEach(bridgeAgents, id: \.id) { agent in
+                            Button {
+                                model.askAgentAboutCodeSession(
+                                    owner: agent.id,
+                                    sessionId: id,
+                                    title: sessionTitle,
+                                    projectName: projectName,
+                                    branch: branch
+                                )
+                            } label: {
+                                Label("问 \(PhoneConversation.visible(agent.name))", systemImage: "sparkles")
+                            }
+                        }
+                    }
+                }
+            } label: { title }.accessibilityHint("会话操作")
         } else { title }
     }
     private var title: some View {

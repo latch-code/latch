@@ -264,6 +264,24 @@ test('the Harness is fixed once created: another is refused, its own passes, and
   expect((await store.patch(id, same, actor)).value.revision).toBe(2)
 })
 
+test('a saved Agent may switch harnessId only when canSwitchAccount allows a shared-store account', async () => {
+  const { store, audit } = await fixture({
+    canSwitchAccount: (from, to) => from === 'codex' && to === 'codex-shared',
+  })
+  const { id } = (await store.create({ ...definition(), harnessId: 'codex' }, actor)).value
+  const hashBefore = store.definitionHash(id)
+  const calls = audit.append.mock.calls.length
+  await expect(store.patch(id, { requestId: randomUUID(), baseRevision: 1, harnessId: 'codex-separate' }, actor)).rejects.toMatchObject({
+    status: 409,
+    code: 'agent-harness-fixed',
+  })
+  expect(audit.append.mock.calls.length).toBe(calls)
+  const moved = await store.patch(id, { requestId: randomUUID(), baseRevision: 1, harnessId: 'codex-shared' }, actor)
+  expect(moved.value).toMatchObject({ harnessId: 'codex-shared', revision: 2 })
+  expect(store.definitionHash(id)).not.toBe(hashBefore)
+  expect(audit.append.mock.calls.length).toBeGreaterThan(calls)
+})
+
 test('a new Agent takes the face chosen while creating it, and the Host assigns one otherwise', async () => {
   const { store } = await fixture()
   const face = { kind: 'face' as const, bracket: 'angle' as const, eyes: 'oval' as const, hue: 'moss' as const }

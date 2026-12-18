@@ -523,7 +523,7 @@ private struct ConsultationPermission: View {
         model.pending.first { item in
             guard item.method == "PATCH", item.path == "/link/api/custom-agents/" + owner,
                   let fields = try? NativeJSON.decode(item.body).object else { return false }
-            return fields["canConsultAgents"] != nil || fields["useOwnPermissionsForConsultations"] != nil || fields["canDispatchCode"] != nil
+            return fields["canConsultAgents"] != nil || fields["useOwnPermissionsForConsultations"] != nil || fields["canDispatchCode"] != nil || fields["canReadProjectSessionsExternally"] != nil
         }
     }
     var body: some View {
@@ -553,6 +553,13 @@ private struct ConsultationPermission: View {
                      (model.snapshot["catalog"]["features"]["agentBatches"].bool
                         ? "同项目、同配置的独立工作树可按派发偏好自动启动。咨询和代码一起派发时，需确认这次分工。" : "") +
                      (supportsAutoTeam ? "发送时可单独授权本轮自动组队。" : ""))
+                    .font(.caption).foregroundStyle(PhoneTheme.muted)
+            }
+            if supported || agent["canReadProjectSessionsExternally"].bool {
+                Toggle("允许外部消息查询项目会话", isOn: Binding(get: { agent["canReadProjectSessionsExternally"].bool },
+                                                   set: { write(["canReadProjectSessionsExternally": .bool($0)]) }))
+                    .font(.body.weight(.medium)).disabled(locked)
+                Text("开启后，从飞书等外部消息触发这位 Agent 时，可只读查询已保存项目下的代码会话状态、分支与简短摘要；不含源码全文与密钥。")
                     .font(.caption).foregroundStyle(PhoneTheme.muted)
             }
             if let outcome = held == nil ? state : .unknown {

@@ -8,7 +8,7 @@ import { useLarkConversations } from './useAgentData.ts'
 type ChipShell = Pick<ShellState, 'snapshot' | 'connection'>
 
 function TopicSourceChip({ shell, sessionId }: { shell: ChipShell; sessionId: string }) {
-  const previews = useLarkConversations(shell.snapshot, shell.connection === 'connected')
+  const { conversations: previews } = useLarkConversations(shell.snapshot, shell.connection === 'connected')
   const chip = sourceChip(sessionId, shell.snapshot.pluginTopics, previews)
   if (!chip) return null
   return (

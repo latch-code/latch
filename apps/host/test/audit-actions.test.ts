@@ -448,6 +448,7 @@ const SAMPLES: Record<AuditAction, Record<string, unknown>> = {
   'task.conversation-reference.created': { source: sessionId, target: 'target' },
   'agent.chat.history-searched': { sessionId },
   'agent.chat.project-sessions-read': { sessionId, projectId: 'default' },
+  'agent.chat.code-session-inspected': { sessionId, targetSessionId: 'target', part: 'summary' },
   'task.conversation-reference.read': { source: sessionId, target: 'target' },
   'handoff.created': {
     handoffId: 'hof_1',

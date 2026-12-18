@@ -2,6 +2,7 @@ import { SHELL_COPY } from './copy.ts'
 import { useShortcutBindings } from '../core/shortcutBindings.ts'
 import { useMemo, useRef, type ReactNode, type RefObject } from 'react'
 import { appRef, listedApps, originTitle } from '../plugin-pages/model.ts'
+import { MessageGlyph } from '@latch-code/ui'
 import { FolderGit2, GitCompare, ListTodo } from 'lucide-react'
 import { escapeSecurityText, type ChangeTotals, type HarnessInfo, type Message, type TaskSummary } from '@latch-code/protocol'
 import { harnessName, usesDemoModel } from '../composerChoice.ts'
@@ -42,6 +43,8 @@ import type { ConversationHeaderSlots, HeaderToggle } from './slots.ts'
 import { CrumbRow, SessionFacts, SessionFolders } from './SessionEnvironment.tsx'
 import type { ShellState } from './useShellLayout.tsx'
 import { topicOwner } from '../agents/chat.ts'
+import { listedAgents, readsAgents } from '../agents/model.ts'
+import { queueRoomSessionRef, roomsEnabled } from '../agents/rooms/roomsModel.ts'
 import { TopicFrame } from '../agents/TopicFrame.tsx'
 import { sessionSource } from '../sessionSource.ts'
 import { computerName } from '../core/securityCopy.ts'
@@ -61,6 +64,13 @@ const HEADER_COPY = defineCopy(
     toDo: (title: string) => `待办：${title}`,
     worktree: (path: string) => `工作树 · ${path}`,
     worktreeBranch: '工作树的分支属于它的会话，不在这里切换',
+    bridgeHeading: '带入我的 Agent',
+    bringToRoom: (title: string) => `带入聊天室 · ${title}`,
+    askAgent: (name: string) => `问 ${name}`,
+    askAgentDraft: (title: string, id: string, project?: string, branch?: string) => {
+      const meta = [project ? `项目：${project}` : '', branch ? `分支：${branch}` : ''].filter(Boolean).join('，')
+      return `请用 inspect_code_session 查看代码会话「${title}」（ID: ${id}${meta ? `，${meta}` : ''}）的最新进展与改动，并帮我总结状态和下一步建议。`
+    },
   },
   {
     forcedStop: 'Force stopped',
@@ -71,6 +81,13 @@ const HEADER_COPY = defineCopy(
     toDo: (title: string) => `To-do: ${title}`,
     worktree: (path: string) => `Worktree · ${path}`,
     worktreeBranch: 'A worktree’s branch belongs to its session and isn’t switched here',
+    bridgeHeading: 'Bring into My Agents',
+    bringToRoom: (title: string) => `Bring into room · ${title}`,
+    askAgent: (name: string) => `Ask ${name}`,
+    askAgentDraft: (title: string, id: string, project?: string, branch?: string) => {
+      const meta = [project ? `project: ${project}` : '', branch ? `branch: ${branch}` : ''].filter(Boolean).join(', ')
+      return `Please use inspect_code_session to review Code session “${title}” (ID: ${id}${meta ? `, ${meta}` : ''}) for its latest status and changes, then summarize next steps.`
+    },
   },
 )
 
@@ -808,6 +825,55 @@ export function ConversationHeader({
   const showing = shell.panelVisible && shell.panelSelected === 'changes'
   if (showing && summary && latest) seen.current.set(summary.id, latest)
   const unread = !showing && latest !== undefined && !!summary && seen.current.get(summary.id) !== latest && newestTurn?.outputs === true
+  const bridgeSection = useMemo<MenuSection | null>(() => {
+    if (
+      !summary
+      || topicOf
+      || summary.archived
+      || summary.reviewOf
+      || summary.roomOf
+      || summary.personal
+      || summary.agent
+      || summary.agentPrivate
+      || summary.generalChat
+      || summary.automationId
+      || summary.pluginCreation
+      || !readsAgents(snapshot)
+      || !access.scopes.has('run')
+      || connection !== 'connected'
+    )
+      return null
+    const sessionTitle = summary.title || SHELL_COPY.untitled
+    const activeRooms = roomsEnabled(snapshot)
+      ? (snapshot.agentRooms ?? [])
+          .filter(r => !r.archived)
+          .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+          .slice(0, 4)
+      : []
+    const localAgents = (listedAgents(snapshot) ?? []).filter(a => !a.workComputer && a.available).slice(0, 4)
+    const items: MenuSection['items'] = [
+      ...activeRooms.map(room => ({
+        id: `bridge-room:${room.id}`,
+        label: HEADER_COPY.bringToRoom(room.title),
+        icon: MessageGlyph,
+        onSelect: () => {
+          queueRoomSessionRef(room.id, { id: summary.id, title: sessionTitle })
+          shell.openAgentRoom(room.id)
+        },
+      })),
+      ...localAgents.map(agent => ({
+        id: `bridge-agent:${agent.id}`,
+        label: HEADER_COPY.askAgent(agent.name),
+        icon: MessageGlyph,
+        onSelect: () => {
+          shell.fillAgentDraft(agent.id, HEADER_COPY.askAgentDraft(sessionTitle, summary.id, project, summary.worktree?.branch))
+        },
+      })),
+    ]
+    if (!items.length) return null
+    return { id: 'agent-bridge', label: HEADER_COPY.bridgeHeading, items }
+  }, [access.scopes, connection, project, shell, snapshot, summary, topicOf])
+  const combinedTopMenu = useMemo(() => (bridgeSection ? [...topMenu, bridgeSection] : topMenu), [bridgeSection, topMenu])
   if (starting) {
     const { harnessId, workspaceId, model, worktree } = starting.submission
     const harness = snapshot.catalog?.harnesses.find(item => item.id === harnessId)
@@ -882,11 +948,11 @@ export function ConversationHeader({
                         pressed={panelShown}
                         onClick={() => togglePanel()}
                       />
-                      {topMenu.length > 0 && (
+                      {combinedTopMenu.length > 0 && (
                         <Menu
                           label={SHELL_COPY.sessionActions}
                           placement="bottom-end"
-                          sections={topMenu}
+                          sections={combinedTopMenu}
                           trigger={props => <IconButton {...props} size="lg" label={SHELL_COPY.sessionActions} icon={MoreGlyph} />}
                         />
                       )}
@@ -947,9 +1013,9 @@ export function ConversationHeader({
                   },
                 ],
               },
-              ...topMenu,
+              ...combinedTopMenu,
             ]
-          : topMenu
+          : combinedTopMenu
       }
       connection={connection}
       {...(summary

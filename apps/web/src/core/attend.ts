@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import type { BoardAttendInput, TaskSummary } from '@latch-code/protocol'
+import type { AgentRoomSummary, BoardAttendInput, TaskSummary } from '@latch-code/protocol'
 import { api, ApiError } from './api.ts'
 import { shellComputers } from './shell.ts'
 
@@ -35,12 +35,8 @@ export function attend(sessionId: string, input: BoardAttendInput): Promise<{ su
   return api<{ summary: TaskSummary }>(`tasks/${encodeURIComponent(sessionId)}/attend`, { method: 'POST', body: input })
 }
 
-/**
- * 打开过: while `shown` (the conversation is in view, in a visible tab and selected workspace) a failed run's settlement is marked
- * opened, so it leaves 等你处理 on every device. Once per settlement on this page; a failure is sent again on the next
- * open, show or reconnect, never queued offline. A stale settlement is left to the newer one already on its way.
- */
-export function useOpenedMark(summary: TaskSummary | undefined, shown: boolean, online: boolean): void {
+/** Tracks whether both the browser tab and (on desktop) the current workspace are actively visible. */
+function useSurfaceVisibility() {
   const computers = shellComputers()
   const guarded = computers?.isWorkspaceActive !== undefined || computers?.subscribeWorkspaceActive !== undefined
   const selected = useRef(!guarded)
@@ -82,6 +78,16 @@ export function useOpenedMark(summary: TaskSummary | undefined, shown: boolean, 
       document.removeEventListener('visibilitychange', changed)
     }
   }, [])
+  return { selected, workspace, pageVisible }
+}
+
+/**
+ * 打开过: while `shown` (the conversation is in view, in a visible tab and selected workspace) a failed run's settlement is marked
+ * opened, so it leaves 等你处理 on every device. Once per settlement on this page; a failure is sent again on the next
+ * open, show or reconnect, never queued offline. A stale settlement is left to the newer one already on its way.
+ */
+export function useOpenedMark(summary: TaskSummary | undefined, shown: boolean, online: boolean): void {
+  const { selected, workspace, pageVisible } = useSurfaceVisibility()
   const sent = useRef(new Set<string>())
   const id = summary?.id
   const settle = summary && shown && pageVisible && workspace.active && online ? openedSettle(summary) : undefined
@@ -93,5 +99,34 @@ export function useOpenedMark(summary: TaskSummary | undefined, shown: boolean, 
     attend(id, { settle, opened: true }).catch((cause: unknown) => {
       if (!(cause instanceof ApiError && cause.code === 'attend-stale')) sent.current.delete(key)
     })
-  }, [id, settle, workspace])
+  }, [id, settle, workspace, selected])
+}
+
+/**
+ * 打开过 for Agent Chat Rooms: while `shown` (the room is loaded and visible in an active tab/workspace),
+ * marks unseen `failed` attention opened on the Host so `等你处理` clears across every device.
+ * Approvals, questions, and relay-limit pauses are never auto-cleared by viewing.
+ */
+export function useRoomOpenedMark(
+  room: Pick<AgentRoomSummary, 'id' | 'attention' | 'revision'> | undefined,
+  shown: boolean,
+  online: boolean,
+): void {
+  const { selected, workspace, pageVisible } = useSurfaceVisibility()
+  const sent = useRef(new Set<string>())
+  const id = room?.id
+  const failedMarker = room?.attention?.kind === 'failed' ? (room.attention.messageId ?? `rev:${room.revision}`) : undefined
+  const ready = id !== undefined && failedMarker !== undefined && shown && pageVisible && workspace.active && online
+  useEffect(() => {
+    if (!ready || !selected.current || document.visibilityState !== 'visible') return
+    const key = `${id}\n${failedMarker}`
+    if (sent.current.has(key)) return
+    sent.current.add(key)
+    api<{ room: AgentRoomSummary }>(`agent-rooms/${encodeURIComponent(id)}/attend`, {
+      method: 'POST',
+      body: {},
+    }).catch(() => {
+      sent.current.delete(key)
+    })
+  }, [ready, id, failedMarker, workspace, selected])
 }

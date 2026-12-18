@@ -715,6 +715,33 @@ func phoneOptimizationsFixture() async throws -> [String: Any] {
     let mergedRoom = deltaIncoming.map { PhoneAgentRooms.mergeDelta(previous: initialRoom, incoming: $0) }
     let timeline = mergedRoom.map { PhoneAgentRooms.groupTimeline($0.messages) } ?? []
     let mentionHit = PhoneAgentRooms.trailingMentionQuery(in: "请找 @SSH")
+    let sessionHitBare = PhoneAgentRooms.trailingSessionQuery(in: "请看 #auth")
+    let sessionHitAt = PhoneAgentRooms.trailingSessionQuery(in: "请看 @#auth")
+    let sessionHitIgnored = PhoneAgentRooms.trailingSessionQuery(in: "color#fff")
+    let refIdsExtracted = PhoneAgentRooms.extractReferencedSessionIds(
+        in: "参考 [code-session:sess_code_002] 与 @#sess_code_003",
+        explicit: ["sess_code_001"],
+        validIds: ["sess_code_001", "sess_code_002"]
+    )
+    let parsedBlocks = PhoneAgentRooms.parsePersonBlocks(
+        "请 @专业 Reviewer 看下 @#Auth-重构 和 https://example.com/pr/1，邮箱 a@专业 不匹配。\n```swift\nlet x = 1\n```",
+        agents: [(id: "a1", name: "专业 Reviewer"), (id: "a2", name: "专业")]
+    )
+    let blocksOk: Bool = {
+        guard parsedBlocks.count == 2,
+              case let .prose(segs) = parsedBlocks[0],
+              case let .code(lang, body) = parsedBlocks[1] else { return false }
+        let hasMention = segs.contains(.mention(name: "专业 Reviewer", agentId: "a1"))
+        let hasSession = segs.contains(.session(label: "Auth-重构", sessionId: nil))
+        let hasLink = segs.contains { if case let .link(label, _) = $0 { return label == "https://example.com/pr/1" }; return false }
+        let noEmailMention = !segs.contains(.mention(name: "专业", agentId: "a2"))
+        return hasMention && hasSession && hasLink && noEmailMention && lang == "swift" && body == "let x = 1"
+    }()
+    let formattedAgentMd = PhoneAgentRooms.formatAgentSessionRefs(
+        "已检查 [code-session:sess_code_002]。\n```\n[code-session:sess_code_002]\n```",
+        titlesById: ["sess_code_002": "重构 Auth 模块"]
+    )
+    let formatAgentMdOk = formattedAgentMd == "已检查 `# 重构 Auth 模块`。\n```\n[code-session:sess_code_002]\n```"
     let agentRoomsOk = parsedSummaries.count == 1
         && parsedSummaries[0].remoteHosts == [sshHost]
         && roomStripped["agentRooms"] == .null
@@ -724,6 +751,13 @@ func phoneOptimizationsFixture() async throws -> [String: Any] {
         && mergedRoom?.messages[2].delivery?.files == 2
         && timeline.count == 3
         && mentionHit?.query == "SSH"
+        && sessionHitBare?.query == "auth"
+        && sessionHitAt?.query == "auth"
+        && sessionHitIgnored == nil
+        && refIdsExtracted == ["sess_code_001", "sess_code_002"]
+        && blocksOk
+        && formatAgentMdOk
+        && PhoneRoomAttention(kind: .failed, count: 1, sessionId: nil, remoteHostId: nil, messageId: nil).label == "回应失败"
         && NativeWorkspace.readable("/link/api/agent-rooms/\(roomId)?after=\(m1Id)")
         && !NativeWorkspace.readable("/link/api/agent-rooms/\(roomId)?bad=1")
 

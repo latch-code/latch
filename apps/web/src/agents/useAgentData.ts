@@ -164,7 +164,7 @@ export function useReachRequests(snapshot: Pick<AppSnapshot, 'device' | 'agentRe
   return { requests: value?.requests ?? [], dropped: value?.dropped ?? 0, reload }
 }
 
-/** Private previews belong only to the currently connected Host and are never cached on disk. */
+/** Private previews belong only to the currently connected Host; cached strictly in memory per authority (purged on switch/lock) so revisiting Overview never flickers. */
 export function useLarkConversations(snapshot: AppSnapshot, active: boolean) {
   const enabled =
     active && snapshot.catalog?.features?.larkConversations === true && readsAgents(snapshot) && snapshot.device.scopes.includes('view')
@@ -173,9 +173,12 @@ export function useLarkConversations(snapshot: AppSnapshot, active: boolean) {
     snapshot,
     enabled ? 'lark-conversations' : null,
     `${version}|${snapshot.sourceReplyRevision ?? ''}`,
-    false,
+    true,
   )
-  return enabled && result.read.state === 'ready' ? result.read.value.conversations : []
+  return {
+    conversations: enabled && result.read.state === 'ready' ? result.read.value.conversations : [],
+    loading: enabled && result.read.state === 'loading',
+  }
 }
 
 type SourceReplySnapshot = Pick<AppSnapshot, 'device' | 'sourceReplyAttention' | 'sourceReplyRevision'>

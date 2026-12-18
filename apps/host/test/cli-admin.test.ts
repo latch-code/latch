@@ -25,13 +25,10 @@ async function start(options: Parameters<typeof startTestHost>[0] = {}): Promise
 }
 
 describe('host runtime metadata and headless preset auto-binding', () => {
-  it('exposes runtime info in /health, /host-info, and snapshot.host', async () => {
+  it('exposes runtime info in /host-info and snapshot.host while keeping public /health minimal', async () => {
     const t = await start({ headless: true })
-    const health = (await (await t.raw('unix', 'api/health')).json()) as {
-      runtime?: { platform: string; headless: boolean; presenceBackend: string }
-    }
-    expect(health.runtime?.headless).toBe(true)
-    expect(['darwin', 'linux', 'other']).toContain(health.runtime?.platform)
+    const health = (await (await t.raw('unix', 'api/health')).json()) as Record<string, unknown>
+    expect(health).toEqual({ ok: true, hostId: t.host.hostId })
 
     const info = (await (await t.raw('unix', 'api/host-info')).json()) as {
       runtime?: { platform: string; headless: boolean; presenceBackend: string }

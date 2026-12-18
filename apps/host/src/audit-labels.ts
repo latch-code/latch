@@ -88,6 +88,7 @@ export const AUDIT_LABELS: Readonly<Record<AuditAction, readonly [AuditKind, str
   'task.conversation-reference.created': ['sessions', '引用会话'],
   'agent.chat.history-searched': ['sessions', '搜索自己的聊天记录'],
   'agent.chat.project-sessions-read': ['sessions', '查看项目会话'],
+  'agent.chat.code-session-inspected': ['sessions', '查看代码会话详情'],
   'task.conversation-reference.read': ['sessions', '读取会话引用'],
   'handoff.created': ['sessions', '交接'],
   'handoff.returned': ['sessions', '交接返回'],

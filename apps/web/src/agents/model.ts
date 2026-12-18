@@ -1,5 +1,6 @@
 import {
   GENERAL_AGENT_ID,
+  LADDER_MODE,
   consultationScope,
   type AgentAvatar,
   type AgentWakeOn,
@@ -224,6 +225,7 @@ export interface AgentDraft {
   dispatchPreferences?: DispatchPreferences | undefined
   canSearchWeb?: boolean
   canUseGitHub?: boolean
+  canReadProjectSessionsExternally?: boolean
   /** As stored: `owner/name`, or `host/owner/name` off github.com. */
   githubRepos?: string[]
   /** 「什么时候叫醒它」 as edited: kept while GitHub is off in the form, sent only while it can apply (`wakeSetting`). */
@@ -253,6 +255,7 @@ export function draftOf(agent: CustomAgentDetail['agent']): AgentDraft {
     ...(agent.dispatchPreferences ? { dispatchPreferences: agent.dispatchPreferences } : {}),
     canSearchWeb: !!agent.canSearchWeb,
     canUseGitHub: !!agent.canUseGitHub,
+    canReadProjectSessionsExternally: !!agent.canReadProjectSessionsExternally,
     githubRepos: agent.githubRepos ?? [],
     ...(wakeOn ? { wakeOn } : {}),
     ...(agent.tools ? { tools: agent.tools } : {}),
@@ -297,19 +300,39 @@ export function agentDefaultChoice(catalog: HostCatalog, draft: AgentDraft): Com
 }
 
 export function withAgentDefaultChoice(catalog: HostCatalog, draft: AgentDraft, patch: Partial<ComposerChoice>): AgentDraft {
-  const harness = catalog.harnesses.find(item => item.id === draft.harnessId)
+  const prevHarness = catalog.harnesses.find(item => item.id === draft.harnessId)
+  const nextHarnessId = patch.harnessId ?? draft.harnessId
+  const harness = catalog.harnesses.find(item => item.id === nextHarnessId)
   const choice = { ...agentDefaultChoice(catalog, draft), ...patch }
   if (usesHostModels(harness)) {
     const engineOptions = choice.config && Object.keys(choice.config).length ? { ...choice.config } : undefined
     const { engineOptions: _prev, ...rest } = draft
-    return { ...rest, model: 'model' in patch ? patch.model : draft.model, ...(engineOptions ? { engineOptions } : {}) }
+    return {
+      ...rest,
+      harnessId: nextHarnessId,
+      model: 'model' in patch ? patch.model : draft.model,
+      ...(engineOptions ? { engineOptions } : {}),
+    }
   }
-  const prior = draft.model && withServicePick(undefined, draft.model)
+  const switched = nextHarnessId !== draft.harnessId
+  let engineOptions = withServicePick(choice.config, undefined)
+  if (switched && draft.engineOptions) {
+    // Switching to another shared-store account replaces model/thinking picks but keeps the Agent's permission default.
+    const prevModeId = prevHarness?.catalogue?.options.find(option => option.category === 'mode')?.id
+    const nextModeId = harness?.catalogue?.options.find(option => option.category === 'mode')?.id
+    const keptMode = (prevModeId ? draft.engineOptions[prevModeId] : undefined) ?? draft.engineOptions[LADDER_MODE]
+    if (keptMode !== undefined) {
+      const targetKey = nextModeId ?? prevModeId ?? LADDER_MODE
+      if (engineOptions?.[targetKey] === undefined) engineOptions = { ...engineOptions, [targetKey]: keptMode }
+    }
+  }
+  const prior = !switched && draft.model && withServicePick(undefined, draft.model)
   const retained = prior && Object.entries(prior).every(([key, value]) => choice.config?.[key] === value)
   return {
     ...draft,
+    harnessId: nextHarnessId,
     model: servicePick(catalog, harness, choice.config) ?? (retained ? draft.model : undefined),
-    engineOptions: withServicePick(choice.config, undefined),
+    engineOptions,
   }
 }
 
@@ -347,6 +370,8 @@ export function patchOf(base: AgentDraft, next: AgentDraft): Omit<CustomAgentPat
   if (!sameField('dispatchPreferences', base, next)) patch.dispatchPreferences = next.dispatchPreferences ?? null
   if (!!base.canSearchWeb !== !!next.canSearchWeb) patch.canSearchWeb = !!next.canSearchWeb
   if (!!base.canUseGitHub !== !!next.canUseGitHub) patch.canUseGitHub = !!next.canUseGitHub
+  if (!!base.canReadProjectSessionsExternally !== !!next.canReadProjectSessionsExternally)
+    patch.canReadProjectSessionsExternally = !!next.canReadProjectSessionsExternally
   if (!same(base.githubRepos ?? [], next.githubRepos ?? [])) patch.githubRepos = next.githubRepos ?? []
   // The events go with GitHub and its last repository, so what is sent is what can apply after this save.
   const wakeOn = wakeSetting(next)
@@ -377,6 +402,7 @@ const DRAFT_FIELDS = [
   'dispatchPreferences',
   'canSearchWeb',
   'canUseGitHub',
+  'canReadProjectSessionsExternally',
   'githubRepos',
   'wakeOn',
   'skills',

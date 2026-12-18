@@ -926,6 +926,33 @@ export function sessionAccounts(
 }
 
 /**
+ * Ready saved accounts of the same preset that share `harness`'s session store (`sessionStore`), for personal Agent
+ * settings where switching accounts must stay on one native session store. Includes `harness` itself even when
+ * currently unavailable so a person can move an Agent off a disabled account onto another ready shared account.
+ */
+export function sharedStoreAccounts(
+  catalog: HostCatalog | undefined,
+  harness: HarnessInfo | undefined,
+  workspaceId?: string,
+): HarnessInfo[] {
+  if (!catalog || !harness?.presetId || !harness.sessionStore) return []
+  const entries = workspaceId !== undefined ? engineEntries(catalog, workspaceId) : engineEntries(catalog)
+  const ready = entries
+    .filter(
+      entry =>
+        !entry.disabledReason
+        && entry.harness.status === 'ready'
+        && !entry.harness.offer
+        && entry.harness.presetId === harness.presetId
+        && entry.harness.capabilities.models.accountSwitch === true
+        && entry.harness.sessionStore === harness.sessionStore,
+    )
+    .map(entry => entry.harness)
+  const accounts = ready.some(item => item.id === harness.id) ? ready : [harness, ...ready]
+  return accounts.length > 1 && accounts.some(item => item.account) ? accounts : []
+}
+
+/**
  * Whether replies come from the built-in demo model: a harness on Host models whose
  * provider is a demo provider. Agents and real providers are never labelled demo,
  * even on a Host started in demo mode. Without a catalog the Host-wide flag decides.

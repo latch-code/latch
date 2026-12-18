@@ -40,6 +40,7 @@ import {
   sanitizeRoomFileRefs,
   sanitizeRoomText,
   sanitizeRoomTitle,
+  unseenRoomFailures,
   type AgentRoomRecord,
   type AgentRoomStore,
   type RoomLiveMessageOverlay,
@@ -126,6 +127,7 @@ const ROOM_PATH = /^\/link\/api\/agent-rooms\/(rm_[A-Za-z0-9_-]{22})$/u
 const ROOM_MESSAGES = /^\/link\/api\/agent-rooms\/(rm_[A-Za-z0-9_-]{22})\/messages$/u
 const ROOM_MESSAGE_REMOTE = /^\/link\/api\/agent-rooms\/(rm_[A-Za-z0-9_-]{22})\/messages\/(rmsg_[A-Za-z0-9_-]{16,32})\/remote$/u
 const ROOM_CONTROL = /^\/link\/api\/agent-rooms\/(rm_[A-Za-z0-9_-]{22})\/control$/u
+const ROOM_ATTEND = /^\/link\/api\/agent-rooms\/(rm_[A-Za-z0-9_-]{22})\/attend$/u
 const ROOM_STEER = /^\/link\/api\/agent-rooms\/(rm_[A-Za-z0-9_-]{22})\/steer$/u
 const ROOM_HANDOFF = /^\/link\/api\/agent-rooms\/(rm_[A-Za-z0-9_-]{22})\/members\/(general|agt_[a-f0-9-]{36})\/handoff$/u
 
@@ -456,9 +458,19 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
         }
       }
     }
-    if (!attention && tasks && memberSessions.size) {
-      const failed = tasks.find(t => memberSessions.has(t.id) && t.status === 'failed')
-      if (failed) attention = { kind: 'failed', count: 1, sessionId: failed.id }
+    if (!attention && room.pausedReason === 'relay-limit') {
+      attention = { kind: 'limit', count: 1 }
+    }
+    if (!attention) {
+      const failures = unseenRoomFailures(room, tasks)
+      if (failures.length > 0) {
+        attention = {
+          kind: 'failed',
+          count: failures.length,
+          ...(failures[0]!.sessionId ? { sessionId: failures[0]!.sessionId } : {}),
+          messageId: failures[0]!.messageId,
+        }
+      }
     }
     const liveRevision = roomLiveRevisions.get(room.id)
     const remoteHosts = [...remoteHostSet]
@@ -745,6 +757,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
           const invalid =
             !existing
             || existing.summary.archived
+            || existing.summary.status === 'failed'
             || existing.summary.harnessId !== resolved.harnessId
             || Boolean(existing.permission?.drift)
             || legacyOwnFolder
@@ -1586,7 +1599,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
                 cancelledMsgIds.has(m.id) ? { ...m, status: 'cancelled' as const, text: m.text || '（已被新消息打断）' } : m,
               )
             : record.messages
-          const { pausedReason: _clearPause, ...base } = record
+          const { pausedReason: _clearPause, seenFailureIds: _clearSeen, ...base } = record
           return {
             ...base,
             autoRelay: true,
@@ -1776,6 +1789,59 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
         })
         deps.notifyChanged()
         json(res, { ok: true, sessionId: body.sessionId, ...(out.queueId ? { queueId: out.queueId } : {}) })
+        return true
+      }
+
+      // POST /link/api/agent-rooms/:id/attend (Mark viewed failed turn(s) opened across devices, matching /tasks/:id/attend)
+      const attendMatch = ROOM_ATTEND.exec(pathname)
+      if (attendMatch && method === 'POST') {
+        const roomId = attendMatch[1]!
+        context.requireScope(caller, 'view')
+        deps.agentAccess(caller, false)
+        limits.classC.take(caller.device.id)
+        const current = store.get(roomId)
+        if (!current) throw new AppError(404, 'room-not-found', '找不到这个协作房间。')
+
+        const memberSessionIds = [...new Set(current.members.map(m => m.sessionId).filter((id): id is string => Boolean(id)))]
+        const memberSummaries = (await Promise.all(memberSessionIds.map(sid => hub.summary(sid).catch(() => undefined)))).filter(
+          (summary): summary is TaskSummary => summary !== undefined,
+        )
+        recheck(caller, 'view')
+        deps.agentAccess(caller, false)
+        const unseen = unseenRoomFailures(current, memberSummaries)
+
+        // Also mark failed backing sessions opened on the hub so nothing stale lingers in board/session metadata.
+        const attendPromises: Promise<unknown>[] = []
+        for (const summary of memberSummaries) {
+          const isFailed = summary.status === 'failed' || (summary.status === 'idle' && summary.runOutcome === 'failed')
+          if (isFailed && summary.board?.group === 'attention' && summary.board.settle) {
+            attendPromises.push(hub.attend(summary.id, { settle: summary.board.settle, opened: true }).catch(() => {}))
+          }
+        }
+        if (attendPromises.length) await Promise.all(attendPromises)
+
+        let latest = current
+        if (unseen.length > 0 || current.pausedReason === 'error') {
+          const liveIds = new Set(current.messages.map(m => m.id))
+          latest = await store.update(roomId, ({ pausedReason, seenFailureIds, ...record }) => {
+            const merged = [...new Set([...(seenFailureIds ?? []).filter(id => liveIds.has(id)), ...unseen.map(f => f.messageId)])].slice(
+              -(AGENT_ROOM_LIMITS.members + 1),
+            )
+            return {
+              ...record,
+              ...(pausedReason && pausedReason !== 'error' ? { pausedReason } : {}),
+              ...(merged.length ? { seenFailureIds: merged } : {}),
+            }
+          })
+          deps.notifyChanged()
+        } else if (attendPromises.length) {
+          deps.notifyChanged()
+        }
+
+        const refreshed = (await Promise.all(memberSessionIds.map(sid => hub.summary(sid).catch(() => undefined)))).filter(
+          (summary): summary is TaskSummary => summary !== undefined,
+        )
+        json(res, { room: projectRoomSummary(latest, liveOf(latest, refreshed, hub.approvals())) })
         return true
       }
 

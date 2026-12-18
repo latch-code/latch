@@ -17,7 +17,7 @@ import {
 } from '@latch-code/ui'
 import { HarnessTile } from '../components/BrandTile.tsx'
 import { ProjectPicker } from '../components/Pickers.tsx'
-import { harnessName } from '../composerChoice.ts'
+import { harnessName, sharedStoreAccounts } from '../composerChoice.ts'
 import { AgentDeleteDialog } from './AgentDeleteDialog.tsx'
 import { defineCopy } from '../core/i18n.ts'
 import type { DeviceAccess } from '../core/permissions.ts'
@@ -72,9 +72,13 @@ const COPY = defineCopy(
     webSearchDetail: 'Agent 可以把搜索词发给「设置 › 模型服务」中配置的搜索服务，也可以读取公开网页的正文。结果会标记为外部资料。',
     webSearchExternal: 'Agent 可以把搜索词发给 Latch 配置的搜索服务，也可以读取公开网页的正文。Harness 自带的联网工具由它自己管理。',
     openSearchSettings: '打开搜索服务设置…',
+    externalProjectRead: '允许外部消息查询项目会话',
+    externalProjectReadBrief: '仅返回只读状态与摘要，不含源码与密钥',
+    externalProjectReadDetail:
+      '开启后，从飞书等外部消息触发这位 Agent 时，可只读查询已保存项目下的代码会话状态、分支与简短摘要；不返回源码全文、文件路径细节或敏感内容。',
     effect: '何时生效',
     effectDetail:
-      '保存后，空闲中的当前聊天会自动同步新的模型和默认权限；对话输入框旁也可随时切换。外部 Harness 的指令与记忆在首次聊天或清空上下文后重新读取。',
+      '保存后，空闲中的当前聊天会自动同步新的账号、模型和默认权限；对话输入框旁也可随时切换。外部 Harness 的指令与记忆在首次聊天或清空上下文后重新读取。',
     unknown: '结果未知',
     retry: '重试同一请求',
     abandon: '放弃等待',
@@ -94,6 +98,7 @@ const COPY = defineCopy(
     runner: '由谁运行',
     runsOn: (name: string) => `由 ${name} 运行`,
     fixedHarness: '建好后不能换 Harness，要用别的就新建一个 Agent。',
+    fixedHarnessShared: '建好后不能换 Harness；同 Harness 共用会话记录的账号可在下方「模型」里切换。',
     boundary: (label: string, detail?: string) => (detail ? ` ${label}。${detail}` : ` ${label}`),
     budget: '本月预算',
     project: '工作位置',
@@ -143,9 +148,13 @@ const COPY = defineCopy(
     webSearchExternal:
       'The Agent can send search terms to the service configured in Latch and read public web pages. The Harness manages any web tools of its own.',
     openSearchSettings: 'Open search service settings…',
+    externalProjectRead: 'Allow outside messages to query project sessions',
+    externalProjectReadBrief: 'Read-only status and short summaries only',
+    externalProjectReadDetail:
+      'When enabled, outside messages (such as Lark) can read saved project Code session statuses, branches, and short summaries without exposing source code or secrets.',
     effect: 'When changes take effect',
     effectDetail:
-      'Saving syncs updated model and permission defaults to an idle current chat automatically, and you can also switch them directly from the chat input bar. External Harnesses re-read instructions and memory when starting a chat or after clearing context.',
+      'Saving syncs updated account, model and permission defaults to an idle current chat automatically, and you can also switch them directly from the chat input bar. External Harnesses re-read instructions and memory when starting a chat or after clearing context.',
     unknown: 'Outcome unknown',
     retry: 'Retry the same request',
     abandon: 'Stop waiting',
@@ -165,6 +174,7 @@ const COPY = defineCopy(
     runner: 'Harness',
     runsOn: (name: string) => `Runs on ${name}`,
     fixedHarness: 'To use a different Harness, create a new Agent.',
+    fixedHarnessShared: 'Harness is fixed; switch between accounts that share session history under Model below.',
     boundary: (label: string, detail?: string) => (detail ? ` ${label}. ${detail}` : ` ${label}`),
     budget: 'Monthly budget',
     project: 'Work location',
@@ -201,10 +211,12 @@ function ConsultationSetting({
   canDispatchCode,
   dispatchSettings,
   canSearchWeb,
+  canReadProjectSessionsExternally,
   disabled,
   onChange,
   onCodeDispatchChange,
   onSearchWebChange,
+  onExternalProjectReadChange,
   onManageSearch,
 }: {
   scope: ConsultationScope
@@ -213,10 +225,12 @@ function ConsultationSetting({
   canDispatchCode: boolean
   dispatchSettings: ReactNode
   canSearchWeb: boolean
+  canReadProjectSessionsExternally: boolean
   disabled: boolean
   onChange(scope: ConsultationScope): void
   onCodeDispatchChange(value: boolean): void
   onSearchWebChange(value: boolean): void
+  onExternalProjectReadChange(value: boolean): void
   onManageSearch?: () => void
 }) {
   const legacy = scope === 'builtin' || scope === 'legacy-dsh'
@@ -280,6 +294,17 @@ function ConsultationSetting({
               {COPY.openSearchSettings}
             </Button>
           )}
+        </div>
+      )}
+      {(supported || canReadProjectSessionsExternally) && (
+        <div className="agent-switch-item">
+          <SwitchRow
+            title={COPY.externalProjectRead}
+            description={<Hint label={COPY.externalProjectReadBrief}>{COPY.externalProjectReadDetail}</Hint>}
+            checked={canReadProjectSessionsExternally}
+            disabled={disabled}
+            onCheckedChange={onExternalProjectReadChange}
+          />
         </div>
       )}
     </>
@@ -548,6 +573,7 @@ export function AgentForm({
     })
   }, [revision])
   const harness = catalog.harnesses.find(item => item.id === draft.harnessId)
+  const canSwitchSharedAccount = sharedStoreAccounts(catalog, harness, draft.defaultProjectId ?? 'default').length > 1
   const canInitiateConsultation = supportsDelegation(draft.mode, draft.harnessId, harness?.skills)
   const showDispatch = !!(
     catalog.features?.agentMentions
@@ -666,7 +692,7 @@ export function AgentForm({
               <Hint
                 label={COPY.runsOn(harness ? harnessName(harness) : draft.harnessId)}
                 lead={harness ? <HarnessTile harness={harness} size={14} /> : undefined}>
-                {COPY.fixedHarness}
+                {canSwitchSharedAccount ? COPY.fixedHarnessShared : COPY.fixedHarness}
                 {isolation ? COPY.boundary(isolation.label, isolation.detail) : ''}
               </Hint>
             </dd>
@@ -702,10 +728,12 @@ export function AgentForm({
                     )
                   }
                   canSearchWeb={!!draft.canSearchWeb}
+                  canReadProjectSessionsExternally={!!draft.canReadProjectSessionsExternally}
                   onCodeDispatchChange={value =>
                     update({ canDispatchCode: value, ...(!value ? { dispatchPreferences: base.dispatchPreferences } : {}) })
                   }
                   onSearchWebChange={value => update({ canSearchWeb: value })}
+                  onExternalProjectReadChange={value => update({ canReadProjectSessionsExternally: value })}
                   {...(onManageProviders ? { onManageSearch: onManageProviders } : {})}
                   disabled={locked}
                   onChange={scope => update({ consultation: scope })}

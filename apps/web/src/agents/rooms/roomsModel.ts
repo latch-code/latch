@@ -78,9 +78,9 @@ export const ROOM_COPY = defineCopy(
     addMember: '管理成员',
     inRoom: '已在房内',
     autoInviteTag: '提及后加入',
-    composerPlaceholder: '发消息，@ 提及成员…',
-    composerTo: (name: string) => `发消息给 ${name}，或 @ 提及成员…`,
-    composerInterrupt: '发消息即可插话或 @ 其他成员…',
+    composerPlaceholder: '发消息，@ 提及成员，# 引用代码会话…',
+    composerTo: (name: string) => `发消息给 ${name}，@ 提及成员或 # 引用代码会话…`,
+    composerInterrupt: '发消息即可插话，@ 成员或 # 引用代码会话…',
     send: '发送',
     interruptSend: '插话',
     speaking: (name: string) => `${name} 正在回应…`,
@@ -144,6 +144,16 @@ export const ROOM_COPY = defineCopy(
     dispatchSynthesizeDraft: (names: string) => `请基于上方 ${names} 的并行结果汇总结论、冲突点与下一步行动。`,
     deliveryChanges: (files: number) => `修改了 ${files} 个文件`,
     viewDiff: '查看改动',
+    copy: '复制',
+    showAll: '显示全部',
+    showLess: '收起',
+    sessionPick: '引用代码会话 (#)',
+    sessionsGroup: '代码会话',
+    sessionStatusWaiting: '等你处理',
+    sessionStatusRunning: '运行中',
+    sessionStatusFailed: '失败',
+    sessionStatusIdle: '空闲',
+    codeSessionBadge: '代码会话',
   },
   {
     rooms: 'Chat rooms',
@@ -188,9 +198,9 @@ export const ROOM_COPY = defineCopy(
     addMember: 'Members',
     inRoom: 'In room',
     autoInviteTag: 'Joins on @',
-    composerPlaceholder: 'Message room, type @ to mention…',
-    composerTo: (name: string) => `Message ${name}, or @ to mention…`,
-    composerInterrupt: 'Message to chime in or @ another member…',
+    composerPlaceholder: 'Message room, @ to mention, # to link a Code session…',
+    composerTo: (name: string) => `Message ${name}, @ to mention or # to link a session…`,
+    composerInterrupt: 'Message to chime in, @ mention or # link a session…',
     send: 'Send',
     interruptSend: 'Chime in',
     speaking: (name: string) => `${name} is responding…`,
@@ -254,6 +264,16 @@ export const ROOM_COPY = defineCopy(
     dispatchSynthesizeDraft: (names: string) => `Synthesize the parallel results from ${names} above into conclusions and next steps.`,
     deliveryChanges: (files: number) => `Changed ${files} file${files > 1 ? 's' : ''}`,
     viewDiff: 'View diff',
+    copy: 'Copy',
+    showAll: 'Show all',
+    showLess: 'Show less',
+    sessionPick: 'Link Code session (#)',
+    sessionsGroup: 'Code sessions',
+    sessionStatusWaiting: 'Needs you',
+    sessionStatusRunning: 'Running',
+    sessionStatusFailed: 'Failed',
+    sessionStatusIdle: 'Idle',
+    codeSessionBadge: 'Code session',
   },
 )
 
@@ -346,10 +366,21 @@ export interface MentionTrigger {
   end: number
 }
 
-/** Detects an active `@query` or `@#query` token immediately before the caret. */
+/** Detects an active `@query`, `@#query`, or `#query` token immediately before the caret. */
 export function detectMentionTrigger(text: string, caret: number): MentionTrigger | null {
   const before = text.slice(0, caret)
   const at = before.lastIndexOf('@')
+  const hash = before.lastIndexOf('#')
+  // Bare `#query` wins when `#` appears after the last `@` (and is not `@#query` itself).
+  if (hash >= 0 && (at < 0 || hash > at + 1)) {
+    const prev = hash > 0 ? before[hash - 1]! : ''
+    if (!prev || /[\s(（[【{]/u.test(prev)) {
+      const slice = before.slice(hash + 1)
+      if (!/[\s\n]/u.test(slice)) {
+        return { kind: 'session', query: slice, start: hash, end: caret }
+      }
+    }
+  }
   if (at < 0) return null
   if (at > 0 && /[A-Za-z0-9_.-]/u.test(before[at - 1]!)) return null
   const slice = before.slice(at + 1)
@@ -371,19 +402,21 @@ export function insertMentionToken(text: string, start: number, end: number, tok
 export type RoomTextSegment =
   | { kind: 'text'; text: string }
   | { kind: 'agent'; agent: CustomAgentSummary; raw: string }
-  | { kind: 'session'; label: string; raw: string }
+  | { kind: 'session'; label: string; raw: string; sessionId?: string }
   | { kind: 'file'; ref: AgentRoomFileRef; name: string; raw: string }
 
 /**
- * Splits plain message text into text spans and recognized `@Agent`, `@#session`, and `@root:path` file highlight tokens.
+ * Splits plain message text into text spans and recognized `@Agent`, `@#session`, `[code-session:<id>]`,
+ * and `@root:path` file highlight tokens.
  * Longest Agent names match first; email-like tokens (`a@b`) and ASCII prefix collisions (`@cod` vs `@codex`) are skipped.
  */
 export function splitRoomMentions(
   text: string,
   agents: readonly CustomAgentSummary[],
   fileRefs: readonly AgentRoomFileRef[] = [],
+  sessionLabels?: ReadonlyMap<string, string>,
 ): RoomTextSegment[] {
-  if (!text.includes('@')) return [{ kind: 'text', text }]
+  if (!text.includes('@') && !text.includes('[code-session:')) return [{ kind: 'text', text }]
   const sorted = agents
     .filter(a => !a.workComputer && a.name.trim().length > 0)
     .toSorted((a, b) => b.name.length - a.name.length || a.id.localeCompare(b.id))
@@ -399,6 +432,20 @@ export function splitRoomMentions(
   }
 
   for (let i = 0; i < text.length; i += 1) {
+    if (text[i] === '[' && text.startsWith('[code-session:', i)) {
+      const m = /^\[code-session:([A-Za-z0-9_-]{8,128})\]/u.exec(text.slice(i))
+      if (m) {
+        const id = m[1]!
+        const resolved = sessionLabels?.get(id)
+        if (resolved) {
+          flushPlain(i)
+          out.push({ kind: 'session', label: resolved, raw: m[0], sessionId: id })
+          plainStart = i + m[0].length
+          i = plainStart - 1
+          continue
+        }
+      }
+    }
     if (text[i] !== '@') continue
     if (i > 0 && /[A-Za-z0-9._+-]/u.test(text[i - 1]!)) continue
 
@@ -429,7 +476,9 @@ export function splitRoomMentions(
       if (j > i + 2) {
         flushPlain(i)
         const raw = text.slice(i, j)
-        out.push({ kind: 'session', label: text.slice(i + 2, j), raw })
+        const token = text.slice(i + 2, j)
+        const resolved = sessionLabels?.get(token)
+        out.push({ kind: 'session', label: resolved ?? token, raw, ...(resolved ? { sessionId: token } : {}) })
         plainStart = j
         i = j - 1
         continue
@@ -529,10 +578,29 @@ export function filterMentionAgents(
     .slice(0, 8)
 }
 
-export function filterMentionSessions(query: string, tasks: readonly TaskSummary[]): TaskSummary[] {
+function sessionMentionPriority(task: TaskSummary, preferWorkspaceId?: string): number {
+  const sameProject = preferWorkspaceId && task.workspaceId === preferWorkspaceId ? 0 : 1
+  if (task.status === 'waiting-approval' || (task.pendingQuestions ?? 0) > 0) return sameProject * 10 + 0
+  if (task.status === 'running') return sameProject * 10 + 1
+  if (task.status === 'failed') return sameProject * 10 + 2
+  return sameProject * 10 + 3
+}
+
+export function filterMentionSessions(query: string, tasks: readonly TaskSummary[], preferWorkspaceId?: string): TaskSummary[] {
   const needle = query.trim().toLowerCase()
   return tasks
-    .filter(t => !t.archived && !t.reviewOf && !t.roomOf)
+    .filter(
+      t =>
+        !t.archived
+        && !t.reviewOf
+        && !t.roomOf
+        && !t.personal
+        && !t.agent
+        && !t.agentPrivate
+        && !t.generalChat
+        && !t.automationId
+        && !t.pluginCreation,
+    )
     .filter(
       t =>
         !needle
@@ -540,8 +608,48 @@ export function filterMentionSessions(query: string, tasks: readonly TaskSummary
         || (t.worktree?.branch ?? '').toLowerCase().includes(needle)
         || t.id.toLowerCase().includes(needle),
     )
-    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
-    .slice(0, 8)
+    .sort(
+      (a, b) =>
+        sessionMentionPriority(a, preferWorkspaceId) - sessionMentionPriority(b, preferWorkspaceId)
+        || b.updatedAt.localeCompare(a.updatedAt),
+    )
+    .slice(0, 10)
+}
+
+/** Ephemeral in-memory handoff when a user brings a Code session into an Agent Chat Room from its header menu. */
+const pendingRoomSessionRefs = new Map<string, { id: string; title: string }>()
+
+export function queueRoomSessionRef(roomId: string, session: { id: string; title: string }): void {
+  pendingRoomSessionRefs.set(roomId, session)
+}
+
+export function takeRoomSessionRef(roomId: string): { id: string; title: string } | undefined {
+  const item = pendingRoomSessionRefs.get(roomId)
+  if (item) pendingRoomSessionRefs.delete(roomId)
+  return item
+}
+
+/** Extracts explicit Code session IDs referenced inside a message (e.g. `@#<id>` or `[code-session:<id>]`) that exist in `taskById`. */
+export function extractReferencedSessionIds(
+  text: string,
+  taskById: ReadonlyMap<string, TaskSummary>,
+  explicit?: readonly string[],
+): string[] {
+  const seen = new Set<string>()
+  const out: string[] = []
+  const push = (id: string) => {
+    if (seen.has(id) || !taskById.has(id)) return
+    seen.add(id)
+    out.push(id)
+  }
+  if (explicit) {
+    for (const id of explicit) push(id)
+  }
+  for (const match of text.matchAll(/(?:@#\[?code-session:|\[code-session:|@#)([A-Za-z0-9_-]{8,128})\]?/gu)) {
+    const id = match[1]
+    if (id) push(id)
+  }
+  return out
 }
 
 export interface RoomPermissionOption {
