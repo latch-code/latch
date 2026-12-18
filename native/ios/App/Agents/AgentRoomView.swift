@@ -25,6 +25,7 @@ struct AgentRoomView: View {
     @State private var membersSheet = false
     @State private var drawerTarget: DrawerTarget?
     @State private var confirmDelete = false
+    @StateObject private var files = SessionFilePreview()
 
     private struct DrawerTarget: Identifiable {
         let id = UUID()
@@ -132,6 +133,8 @@ struct AgentRoomView: View {
             }
         }
         .background(PhoneTheme.canvas)
+        .environment(\.phoneModel, PhoneModelReference(model: model))
+        .sessionFilePreview(files)
         .syncTabBar(hidden: width == .compact)
         .navigationTitle(detail?.room.title ?? summary?.title ?? "聊天室")
         .navigationBarTitleDisplayMode(.inline)
@@ -308,6 +311,9 @@ struct AgentRoomView: View {
                                         branch: task["worktree"]["branch"].string
                                     )
                                 }
+                                let rowFileScope = msg.sideSessionId.flatMap { sid in
+                                    sid.isEmpty ? nil : ReplyFileScope.forSession(model, session: sid)
+                                }
                                 EquatableView(
                                     content: AgentRoomMessageRowView(
                                         message: msg,
@@ -317,11 +323,13 @@ struct AgentRoomView: View {
                                         referencedSessions: referencedSessions,
                                         mentionAgents: index.mentionAgents,
                                         agentHueById: index.agentHueById,
+                                        fileScope: rowFileScope,
                                         canWrite: canWrite,
                                         onInspect: { sid in drawerTarget = DrawerTarget(sessionId: sid, initialTab: 0, isCodeSession: false) },
                                         onOpenDiff: { sid in drawerTarget = DrawerTarget(sessionId: sid, initialTab: 1, isCodeSession: false) },
                                         onOpenCodeDiff: { sid in drawerTarget = DrawerTarget(sessionId: sid, initialTab: 1, isCodeSession: true) },
                                         onOpenSession: { sid in model.openAppOriginSession(sid) },
+                                        onOpenFile: { ref, root, sid in files.open(model, reference: ref, root: root, session: sid) },
                                         onReply: { replyTo = msg },
                                         onRetry: {
                                             if case let .agent(aid, _, _, _) = msg.author {
@@ -938,11 +946,13 @@ private struct AgentRoomMessageRowView: View, Equatable {
     let referencedSessions: [PhoneRoomSessionCardData]
     let mentionAgents: [(id: String, name: String)]
     let agentHueById: [String: String]
+    let fileScope: ReplyFileScope?
     let canWrite: Bool
     let onInspect: (String) -> Void
     let onOpenDiff: (String) -> Void
     let onOpenCodeDiff: (String) -> Void
     let onOpenSession: (String) -> Void
+    let onOpenFile: (String, String?, String) -> Void
     let onReply: () -> Void
     let onRetry: () -> Void
     let onStop: () -> Void
@@ -960,6 +970,7 @@ private struct AgentRoomMessageRowView: View, Equatable {
             && lhs.replyPreview == rhs.replyPreview
             && lhs.referencedSessions == rhs.referencedSessions
             && lhs.agentHueById == rhs.agentHueById
+            && lhs.fileScope == rhs.fileScope
             && lhs.canWrite == rhs.canWrite
     }
 
@@ -1071,7 +1082,18 @@ private struct AgentRoomMessageRowView: View, Equatable {
                         let displayMarkdown = sessionTitlesById.isEmpty
                             ? message.text
                             : PhoneAgentRooms.formatAgentSessionRefs(message.text, titlesById: sessionTitlesById)
-                        MarkdownView(text: displayMarkdown, streaming: running, size: 15, equatableScope: message.id)
+                        if let sid = message.sideSessionId, !sid.isEmpty, let fileScope {
+                            ReplyMarkdown(
+                                session: sid,
+                                initialText: displayMarkdown,
+                                streaming: running,
+                                liveMessageId: nil,
+                                open: { ref, root in onOpenFile(ref, root, sid) }
+                            )
+                            .environment(\.replyFileScope, fileScope)
+                        } else {
+                            MarkdownView(text: displayMarkdown, streaming: running, paced: true, equatableScope: message.id)
+                        }
                         if running {
                             HStack(spacing: 6) {
                                 ProgressView().controlSize(.mini)

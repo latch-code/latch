@@ -1,12 +1,11 @@
-import { Children, cloneElement, Fragment, isValidElement, memo, useMemo, type KeyboardEvent, type ReactNode } from 'react'
-import Markdown, { type Components, type UrlTransform } from 'react-markdown'
-import remarkGfm from 'remark-gfm'
+import { Fragment, memo, useMemo, type KeyboardEvent, type ReactNode } from 'react'
 import { FileText, Hash } from 'lucide-react'
 import type { AgentRoomFileRef, CustomAgentSummary } from '@latch-code/protocol'
 import { Icon } from '@latch-code/ui'
 import { VisibleText } from '../../components/VisibleText.tsx'
 import { fencedParts } from '../../conversation/fencedParts.ts'
-import { MessageContent } from '../../MessageContent.tsx'
+import { usePacedText } from '../../hooks/usePacedText.ts'
+import { MessageContent, MessageInlineTextContext } from '../../MessageContent.tsx'
 import { webLinks } from '../../webLinks.ts'
 import { AgentAvatar } from '../AgentAvatar.tsx'
 import { splitRoomMentions } from './roomsModel.ts'
@@ -148,32 +147,6 @@ function renderMentionSegments(
   })
 }
 
-function decorateChildren(
-  children: ReactNode,
-  agents: readonly CustomAgentSummary[],
-  fileRefs?: readonly AgentRoomFileRef[],
-  onMentionClick?: (agentName: string) => void,
-  sessionLabels?: ReadonlyMap<string, string>,
-  onSessionClick?: (sessionId: string) => void,
-): ReactNode {
-  return Children.map(children, child => {
-    if (typeof child === 'string') {
-      return renderMentionSegments(child, agents, fileRefs, onMentionClick, false, sessionLabels, onSessionClick)
-    }
-    if (isValidElement<{ children?: ReactNode }>(child)) {
-      if (child.type === 'code' || child.type === 'pre' || child.type === 'a') return child
-      if (child.props.children !== undefined) {
-        return cloneElement(
-          child,
-          undefined,
-          decorateChildren(child.props.children, agents, fileRefs, onMentionClick, sessionLabels, onSessionClick),
-        )
-      }
-    }
-    return child
-  })
-}
-
 /** Person bubble text with Code-session fenced code blocks, clickable web links, and per-agent `@mention` chips. */
 export const RoomPersonText = memo(function RoomPersonText({
   text,
@@ -238,17 +211,10 @@ export const RoomSystemText = memo(function RoomSystemText({
   return <span className="agent-room-sys-text">{renderMentionSegments(text, agents, undefined, onMentionClick)}</span>
 })
 
-const safeRoomUrl: UrlTransform = (value, key) => {
-  const url = value.trim()
-  if (!url || /[\u0000-\u001f\u007f\\]/u.test(url) || url.startsWith('//')) return undefined
-  const scheme = /^([a-z][a-z0-9+.-]*):/iu.exec(url)?.[1]?.toLowerCase()
-  if (scheme === 'http' || scheme === 'https' || (scheme === 'mailto' && key === 'href')) return url
-  return undefined
-}
-
 /**
- * Agent reply text: keeps full Latch MessageContent rendering for code blocks and replies without mentions,
- * while highlighting recognized `@Agent` / `@#session` tokens inline across paragraphs, lists, and emphasis.
+ * Agent reply text: always reuses Code session's full `<MessageContent>` pipeline (file chips & icons, KaTeX math,
+ * Mermaid diagrams, syntax-highlighted code cards, copy/fold, media preview, block streaming cache, and paced reveal),
+ * layering inline `@Agent` / `#session` chips through `MessageInlineTextContext`.
  */
 export const RoomAgentText = memo(function RoomAgentText({
   text,
@@ -265,87 +231,17 @@ export const RoomAgentText = memo(function RoomAgentText({
   onMentionClick?: (agentName: string) => void
   onSessionClick?: (sessionId: string) => void
 }) {
-  const hasMention = useMemo(() => {
-    if (!text.includes('@') && !text.includes('[code-session:')) return false
-    return splitRoomMentions(text, agents, undefined, sessionLabels).some(seg => seg.kind !== 'text')
-  }, [text, agents, sessionLabels])
+  const paced = usePacedText(text, streaming)
+  const hasRoomTokens = text.includes('@') || text.includes('[code-session:')
+  const decorate = useMemo<((chunk: string) => ReactNode) | undefined>(() => {
+    if (!hasRoomTokens) return undefined
+    return chunk => renderMentionSegments(chunk, agents, undefined, onMentionClick, false, sessionLabels, onSessionClick)
+  }, [hasRoomTokens, agents, onMentionClick, sessionLabels, onSessionClick])
 
-  const components = useMemo<Components>(
-    () => ({
-      a: ({ href, children }) =>
-        href ? (
-          <a href={href} target="_blank" rel="noopener noreferrer">
-            {children}
-          </a>
-        ) : (
-          <span>{children}</span>
-        ),
-      p: ({ children }) => <p>{decorateChildren(children, agents, undefined, onMentionClick, sessionLabels, onSessionClick)}</p>,
-      h1: ({ children }) => <h1>{decorateChildren(children, agents, undefined, onMentionClick, sessionLabels, onSessionClick)}</h1>,
-      h2: ({ children }) => <h2>{decorateChildren(children, agents, undefined, onMentionClick, sessionLabels, onSessionClick)}</h2>,
-      h3: ({ children }) => <h3>{decorateChildren(children, agents, undefined, onMentionClick, sessionLabels, onSessionClick)}</h3>,
-      h4: ({ children }) => <h4>{decorateChildren(children, agents, undefined, onMentionClick, sessionLabels, onSessionClick)}</h4>,
-      h5: ({ children }) => <h5>{decorateChildren(children, agents, undefined, onMentionClick, sessionLabels, onSessionClick)}</h5>,
-      h6: ({ children }) => <h6>{decorateChildren(children, agents, undefined, onMentionClick, sessionLabels, onSessionClick)}</h6>,
-      li: ({ children }) => <li>{decorateChildren(children, agents, undefined, onMentionClick, sessionLabels, onSessionClick)}</li>,
-      blockquote: ({ children }) => (
-        <blockquote>{decorateChildren(children, agents, undefined, onMentionClick, sessionLabels, onSessionClick)}</blockquote>
-      ),
-      strong: ({ children }) => (
-        <strong>{decorateChildren(children, agents, undefined, onMentionClick, sessionLabels, onSessionClick)}</strong>
-      ),
-      em: ({ children }) => <em>{decorateChildren(children, agents, undefined, onMentionClick, sessionLabels, onSessionClick)}</em>,
-      table: ({ children }) => (
-        <div className="message-table-scroll" tabIndex={0}>
-          <table>{children}</table>
-        </div>
-      ),
-      td: ({ children }) => <td>{decorateChildren(children, agents, undefined, onMentionClick, sessionLabels, onSessionClick)}</td>,
-      th: ({ children }) => <th>{decorateChildren(children, agents, undefined, onMentionClick, sessionLabels, onSessionClick)}</th>,
-    }),
-    [agents, onMentionClick, sessionLabels, onSessionClick],
-  )
-
-  if (!hasMention) return <MessageContent text={text} streaming={streaming} />
-
-  const parts = fencedParts(text)
-  if (!parts.some(p => p.kind === 'code')) {
-    return (
-      <div className="message-content">
-        <Markdown remarkPlugins={[remarkGfm]} components={components} urlTransform={safeRoomUrl} skipHtml>
-          {text}
-        </Markdown>
-      </div>
-    )
-  }
-
-  // Re-slice fenced code ranges with their original fence lines so `<MessageContent>` keeps language highlighting.
-  const slices: Array<{ kind: 'text' | 'code'; text: string }> = []
-  let cursor = 0
-  for (let i = 0; i < parts.length; i += 1) {
-    const part = parts[i]!
-    if (part.kind === 'text') {
-      const end = part.from + part.text.length
-      if (part.from > cursor) slices.push({ kind: 'code', text: text.slice(cursor, part.from) })
-      if (part.text.trim()) slices.push({ kind: 'text', text: part.text })
-      cursor = end
-    }
-  }
-  if (cursor < text.length) slices.push({ kind: 'code', text: text.slice(cursor) })
-
+  if (!decorate) return <MessageContent text={paced} streaming={streaming} />
   return (
-    <>
-      {slices.map((slice, index) =>
-        slice.kind === 'code' ? (
-          <MessageContent key={index} text={slice.text} streaming={streaming} />
-        ) : (
-          <div key={index} className="message-content">
-            <Markdown remarkPlugins={[remarkGfm]} components={components} urlTransform={safeRoomUrl} skipHtml>
-              {slice.text}
-            </Markdown>
-          </div>
-        ),
-      )}
-    </>
+    <MessageInlineTextContext.Provider value={decorate}>
+      <MessageContent text={paced} streaming={streaming} />
+    </MessageInlineTextContext.Provider>
   )
 })

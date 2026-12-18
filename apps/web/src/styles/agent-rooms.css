@@ -169,14 +169,15 @@
   margin-left: auto;
 }
 
-/* ---- Room layout shell ---- */
+/* ---- Room layout shell (aligned 1:1 with Code session canvas, palette & backdrop) ---- */
 .agent-room-shell {
+  --surface: var(--canvas);
   display: flex;
   flex: 1;
   min-width: 0;
   min-height: 0;
   height: 100%;
-  background: var(--surface);
+  background: var(--canvas);
   overflow: hidden;
 }
 .agent-room-loading {
@@ -194,17 +195,34 @@
   min-width: 0;
   min-height: 0;
 }
+.agent-room-body {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+.agent-room-timeline-shell {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
 
-/* ---- Single quiet top bar ---- */
+/* ---- Single quiet top bar (aligned with Code session .topbar canvas & gutter) ---- */
 .agent-room-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--sp-12);
   height: 52px;
-  padding: 0 var(--sp-20);
+  padding: 0 var(--gutter);
   border-bottom: 1px solid var(--line);
-  background: var(--surface);
+  background: var(--canvas);
   flex-shrink: 0;
 }
 .agent-room-header-left {
@@ -686,7 +704,7 @@
   padding: var(--sp-4);
   border: 1px solid var(--line);
   border-radius: var(--r-12);
-  background: var(--raised);
+  background: var(--work-float);
   box-shadow: var(--sh-pop);
   display: grid;
   gap: var(--sp-2);
@@ -1001,7 +1019,7 @@
   width: 348px;
   max-width: 40vw;
   border-left: 1px solid var(--line);
-  background: var(--surface);
+  background: var(--canvas);
   flex-shrink: 0;
 }
 .agent-room-drawer-head {
@@ -1248,7 +1266,7 @@
   gap: var(--sp-6);
   padding: var(--sp-10) var(--sp-12);
   border-top: 1px solid var(--line);
-  background: var(--surface);
+  background: var(--canvas);
 }
 .agent-room-steer-input {
   flex: 1;

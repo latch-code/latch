@@ -1,7 +1,7 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import { MessageContent, plainTextNote, renderMarkdown } from '../src/MessageContent.tsx'
+import { MessageContent, MessageInlineTextContext, plainTextNote, renderMarkdown } from '../src/MessageContent.tsx'
 import { ErrorBoundary } from '../src/components/ErrorBoundary.tsx'
 import { exceedsMarkdownNesting, MAX_LINE_CONTAINERS, MAX_OPEN_DELIMITERS, MAX_TREE_DEPTH } from '../src/markdownNesting.ts'
 import { nonIconHrefs } from './file-icon-markup.ts'
@@ -307,5 +307,34 @@ describe('message markdown', () => {
     const allIds = [...html.matchAll(/id="([^"]+)"/g)].map(match => match[1])
     expect(new Set(allIds).size).toBe(allIds.length)
     for (const match of html.matchAll(/aria-describedby="([^"]+)"/g)) expect(allIds).toContain(match[1])
+  })
+
+  it('applies MessageInlineTextContext to prose without touching code, links, or file chips', () => {
+    const decorate = (chunk: string) =>
+      chunk.includes('@Reviewer')
+        ? chunk
+            .split('@Reviewer')
+            .flatMap((part, index, list) =>
+              index < list.length - 1 ? [part, createElement('span', { key: index, className: 'test-mention' }, '@Reviewer')] : [part],
+            )
+        : chunk
+    const text = [
+      '### 改动内容',
+      '',
+      '- 请 @Reviewer 查看 [settings.css](file:///repo/apps/web/src/styles/settings.css) 与 `@Reviewer` 宏。',
+      '',
+      '```ts',
+      'const note = "@Reviewer"',
+      '```',
+    ].join('\n')
+    const html = renderToStaticMarkup(
+      createElement(MessageInlineTextContext.Provider, { value: decorate }, createElement(MessageContent, { text })),
+    )
+    expect(html).toContain('<h3>改动内容</h3>')
+    expect(html).toContain('<span class="test-mention">@Reviewer</span>')
+    expect(html).toContain('<code>@Reviewer</code>')
+    expect(html).toContain('const note = &quot;@Reviewer&quot;')
+    expect(html).toContain('settings.css')
+    expect(html.match(/test-mention/g)).toHaveLength(1)
   })
 })

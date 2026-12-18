@@ -1,4 +1,5 @@
 import {
+  Children,
   cloneElement,
   createContext,
   isValidElement,
@@ -799,6 +800,25 @@ function mediaFlowChildren(node: HastNode | undefined, children: ReactNode): Rea
   return out
 }
 
+/**
+ * Optional inline prose decorator (e.g. Agent Room `@Agent` / `#session` highlight chips).
+ * Read at render time via context so `MessageContent`'s settled markdown drawings stay shared and cached.
+ */
+export const MessageInlineTextContext = createContext<((text: string) => ReactNode) | undefined>(undefined)
+
+function decorateDirectStrings(children: ReactNode, decorate: (text: string) => ReactNode): ReactNode {
+  if (typeof children === 'string') return decorate(children)
+  if (!Array.isArray(children)) return children
+  return Children.map(children, child => (typeof child === 'string' ? decorate(child) : child))
+}
+
+function DecoratedFlow({ node, children }: { node?: HastNode; children: ReactNode }) {
+  const decorate = useContext(MessageInlineTextContext)
+  const flowed = node ? mediaFlowChildren(node, children) : children
+  if (!decorate) return <>{flowed}</>
+  return <>{decorateDirectStrings(flowed, decorate)}</>
+}
+
 function Paragraph({ node, children, ...props }: ComponentProps<'p'> & { node?: unknown }) {
   const files = useContext(MarkdownFileContext)
   // A block drawing cannot sit inside a paragraph element.
@@ -808,7 +828,11 @@ function Paragraph({ node, children, ...props }: ComponentProps<'p'> & { node?: 
         <DrawingParagraph.Provider value>{children}</DrawingParagraph.Provider>
       </div>
     )
-  return <p {...props}>{mediaFlowChildren(node as HastNode | undefined, children)}</p>
+  return (
+    <p {...props}>
+      <DecoratedFlow node={node as HastNode | undefined}>{children}</DecoratedFlow>
+    </p>
+  )
 }
 
 // Component identities stay stable as tokens arrive, preserving code-block focus,
@@ -816,22 +840,88 @@ function Paragraph({ node, children, ...props }: ComponentProps<'p'> & { node?: 
 const components = {
   p: Paragraph,
   li({ node, children, ...props }) {
-    return <li {...props}>{mediaFlowChildren(node as HastNode | undefined, children)}</li>
+    return (
+      <li {...props}>
+        <DecoratedFlow node={node as HastNode | undefined}>{children}</DecoratedFlow>
+      </li>
+    )
   },
   td({ node, children, ...props }) {
-    return <td {...props}>{mediaFlowChildren(node as HastNode | undefined, children)}</td>
+    return (
+      <td {...props}>
+        <DecoratedFlow node={node as HastNode | undefined}>{children}</DecoratedFlow>
+      </td>
+    )
   },
   th({ node, children, ...props }) {
-    return <th {...props}>{mediaFlowChildren(node as HastNode | undefined, children)}</th>
+    return (
+      <th {...props}>
+        <DecoratedFlow node={node as HastNode | undefined}>{children}</DecoratedFlow>
+      </th>
+    )
   },
   strong({ node, children, ...props }) {
-    return <strong {...props}>{mediaFlowChildren(node as HastNode | undefined, children)}</strong>
+    return (
+      <strong {...props}>
+        <DecoratedFlow node={node as HastNode | undefined}>{children}</DecoratedFlow>
+      </strong>
+    )
   },
   em({ node, children, ...props }) {
-    return <em {...props}>{mediaFlowChildren(node as HastNode | undefined, children)}</em>
+    return (
+      <em {...props}>
+        <DecoratedFlow node={node as HastNode | undefined}>{children}</DecoratedFlow>
+      </em>
+    )
   },
   del({ node, children, ...props }) {
-    return <del {...props}>{mediaFlowChildren(node as HastNode | undefined, children)}</del>
+    return (
+      <del {...props}>
+        <DecoratedFlow node={node as HastNode | undefined}>{children}</DecoratedFlow>
+      </del>
+    )
+  },
+  blockquote({ node: _node, children, ...props }) {
+    return (
+      <blockquote {...props}>
+        <DecoratedFlow>{children}</DecoratedFlow>
+      </blockquote>
+    )
+  },
+  h1({ node: _node, children, ...props }) {
+    return (
+      <h1 {...props}>
+        <DecoratedFlow>{children}</DecoratedFlow>
+      </h1>
+    )
+  },
+  h3({ node: _node, children, ...props }) {
+    return (
+      <h3 {...props}>
+        <DecoratedFlow>{children}</DecoratedFlow>
+      </h3>
+    )
+  },
+  h4({ node: _node, children, ...props }) {
+    return (
+      <h4 {...props}>
+        <DecoratedFlow>{children}</DecoratedFlow>
+      </h4>
+    )
+  },
+  h5({ node: _node, children, ...props }) {
+    return (
+      <h5 {...props}>
+        <DecoratedFlow>{children}</DecoratedFlow>
+      </h5>
+    )
+  },
+  h6({ node: _node, children, ...props }) {
+    return (
+      <h6 {...props}>
+        <DecoratedFlow>{children}</DecoratedFlow>
+      </h6>
+    )
   },
   code({ node: _node, ...props }) {
     if (props.className?.includes('math-inline')) return <MathFormula tex={String(props.children)} />
@@ -919,8 +1009,12 @@ export function replyComponents(id: string, onOpenFile: ((reference: string) => 
         </a>
       )
     },
-    h2({ node: _node, id: headingId, ...props }) {
-      return <h2 {...props} id={headingId === 'footnote-label' ? `${id}-footnote-label` : headingId} />
+    h2({ node: _node, id: headingId, children, ...props }) {
+      return (
+        <h2 {...props} id={headingId === 'footnote-label' ? `${id}-footnote-label` : headingId}>
+          <DecoratedFlow>{children}</DecoratedFlow>
+        </h2>
+      )
     },
   }
 }

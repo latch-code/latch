@@ -76,6 +76,7 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
   fileSearchHarnessId,
   defaultResponderName,
   canWrite,
+  backdropClear = false,
   replyTarget,
   replyBanner,
   onClearReply,
@@ -94,6 +95,7 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
   fileSearchHarnessId: string
   defaultResponderName: string | undefined
   canWrite: boolean
+  backdropClear?: boolean
   replyTarget: AgentRoomMessage | null
   replyBanner: RoomReplyBanner | undefined
   onClearReply: () => void
@@ -404,7 +406,7 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
       : ROOM_COPY.composerPlaceholder
 
   return (
-    <footer className="agent-room-composer-wrap">
+    <footer className="agent-room-composer-wrap" data-backdrop-clear={backdropClear ? '' : undefined}>
       <div className="composer-stack agent-room-composer-inner">
         {showSuggestPopover && (
           <div ref={suggestListRef} className="agent-room-suggest" role="listbox" aria-label={ROOM_COPY.mentionPick}>
