@@ -154,6 +154,9 @@ export const ROOM_COPY = defineCopy(
     sessionStatusFailed: '失败',
     sessionStatusIdle: '空闲',
     codeSessionBadge: '代码会话',
+    noCodeChanges: '该代码会话暂未修改项目文件。',
+    noMatchingSessions: (query: string) => `没有匹配「${query}」的代码会话`,
+    noAvailableSessions: '暂无可引用的代码会话',
   },
   {
     rooms: 'Chat rooms',
@@ -274,6 +277,9 @@ export const ROOM_COPY = defineCopy(
     sessionStatusFailed: 'Failed',
     sessionStatusIdle: 'Idle',
     codeSessionBadge: 'Code session',
+    noCodeChanges: 'No project file changes in this Code session yet.',
+    noMatchingSessions: (query: string) => `No Code sessions match "${query}"`,
+    noAvailableSessions: 'No Code sessions available to link',
   },
 )
 
@@ -605,7 +611,7 @@ export function filterMentionSessions(query: string, tasks: readonly TaskSummary
       t =>
         !needle
         || (t.title ?? '').toLowerCase().includes(needle)
-        || (t.worktree?.branch ?? '').toLowerCase().includes(needle)
+        || (t.worktree?.branch ?? t.branch ?? '').toLowerCase().includes(needle)
         || t.id.toLowerCase().includes(needle),
     )
     .sort(
@@ -618,15 +624,33 @@ export function filterMentionSessions(query: string, tasks: readonly TaskSummary
 
 /** Ephemeral in-memory handoff when a user brings a Code session into an Agent Chat Room from its header menu. */
 const pendingRoomSessionRefs = new Map<string, { id: string; title: string }>()
+const pendingRoomRefListeners = new Map<string, Set<() => void>>()
 
 export function queueRoomSessionRef(roomId: string, session: { id: string; title: string }): void {
   pendingRoomSessionRefs.set(roomId, session)
+  const listeners = pendingRoomRefListeners.get(roomId)
+  if (listeners) {
+    for (const notify of listeners) notify()
+  }
 }
 
 export function takeRoomSessionRef(roomId: string): { id: string; title: string } | undefined {
   const item = pendingRoomSessionRefs.get(roomId)
   if (item) pendingRoomSessionRefs.delete(roomId)
   return item
+}
+
+export function subscribeRoomSessionRef(roomId: string, onNotify: () => void): () => void {
+  let set = pendingRoomRefListeners.get(roomId)
+  if (!set) {
+    set = new Set()
+    pendingRoomRefListeners.set(roomId, set)
+  }
+  set.add(onNotify)
+  return () => {
+    set?.delete(onNotify)
+    if (set?.size === 0) pendingRoomRefListeners.delete(roomId)
+  }
 }
 
 /** Extracts explicit Code session IDs referenced inside a message (e.g. `@#<id>` or `[code-session:<id>]`) that exist in `taskById`. */

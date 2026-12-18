@@ -1742,6 +1742,31 @@
   color: var(--muted);
 }
 
+.agent-room-suggest-empty {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-6);
+  padding: var(--sp-8) var(--sp-10);
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+}
+.agent-room-composer-tool[data-active='true'] {
+  color: var(--accent-ink);
+  background: var(--accent-soft);
+}
+.agent-room-drawer-code-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
+  border-radius: var(--r-6);
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+
 /* ---- Live Code Session Reference Cards inside Room Timeline ---- */
 .agent-room-session-cards {
   display: grid;
@@ -1760,6 +1785,12 @@
   border: 1px solid var(--line);
   border-radius: var(--r-12);
   background: var(--raised);
+  transition: border-color var(--m-micro) var(--e-micro);
+}
+@media (hover: hover) {
+  .agent-room-session-card:hover {
+    border-color: var(--line-strong);
+  }
 }
 .agent-room-session-card[data-tone='waiting'] {
   border-color: color-mix(in srgb, var(--amber) 42%, var(--line));
@@ -1779,6 +1810,7 @@
 }
 .agent-room-session-dot[data-tone='running'] {
   background: var(--accent-ink);
+  box-shadow: 0 0 0 3px var(--accent-soft);
 }
 .agent-room-session-dot[data-tone='waiting'] {
   background: var(--amber);
@@ -1786,9 +1818,13 @@
 .agent-room-session-dot[data-tone='failed'] {
   background: var(--red);
 }
-.agent-room-session-title {
+.agent-room-session-title-btn {
   flex: 1;
   min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  text-align: left;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1796,6 +1832,12 @@
   font-size: var(--fs-caption);
   line-height: var(--lh-caption);
   font-weight: 600;
+  cursor: pointer;
+}
+@media (hover: hover) {
+  .agent-room-session-title-btn:hover {
+    color: var(--accent-ink);
+  }
 }
 .agent-room-session-state {
   flex-shrink: 0;
@@ -1849,6 +1891,16 @@
   align-items: center;
   gap: var(--sp-6);
   flex-shrink: 0;
+}
+.agent-room-delivery-btn[data-primary='true'] {
+  color: var(--accent-ink);
+  border-color: color-mix(in srgb, var(--accent-ink) 28%, var(--line));
+  background: var(--accent-soft);
+}
+@media (hover: hover) {
+  .agent-room-delivery-btn[data-primary='true']:hover {
+    border-color: color-mix(in srgb, var(--accent-ink) 45%, var(--line));
+  }
 }
 
 /* ---- Responsive adjustments ---- */

@@ -27,6 +27,7 @@ import {
   roomInboxItems,
   roomMemberPermissionOptions,
   splitRoomMentions,
+  subscribeRoomSessionRef,
   takeRoomSessionRef,
 } from '../src/agents/rooms/roomsModel.ts'
 import { RoomAgentText, RoomPersonText } from '../src/agents/rooms/RoomMessageText.tsx'
@@ -566,6 +567,12 @@ describe('agent rooms web model', () => {
     ]
     const ranked = filterMentionSessions('', tasks, 'ws_latch')
     expect(ranked.map(t => t.id)).toEqual(['same_waiting', 'same_running', 'other_idle'])
+    const byBranch = filterMentionSessions(
+      'feat/cache',
+      [...tasks, makeTask('direct_branch', { branch: 'feat/cache-layer', workspaceId: 'ws_latch' })],
+      'ws_latch',
+    )
+    expect(byBranch.map(t => t.id)).toEqual(['direct_branch'])
 
     const map = new Map(tasks.map(t => [t.id, t]))
     expect(extractReferencedSessionIds('参考 [code-session:same_running] 与 @#missing_id', map, ['same_waiting'])).toEqual([
@@ -581,8 +588,14 @@ describe('agent rooms web model', () => {
       { kind: 'text', text: ' 的改动' },
     ])
 
+    let notified = 0
+    const unsub = subscribeRoomSessionRef('rm_test', () => {
+      notified += 1
+    })
     queueRoomSessionRef('rm_test', { id: 'same_running', title: 'Auth Fix' })
+    expect(notified).toBe(1)
     expect(takeRoomSessionRef('rm_test')).toEqual({ id: 'same_running', title: 'Auth Fix' })
     expect(takeRoomSessionRef('rm_test')).toBeUndefined()
+    unsub()
   })
 })

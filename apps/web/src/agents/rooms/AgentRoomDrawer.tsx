@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
-import { ExternalLink, FileDiff, GitBranch, Terminal } from 'lucide-react'
+import { ExternalLink, FileDiff, GitBranch, Hash, Terminal } from 'lucide-react'
 import type { AgentRoomDetail, ChangedFile, ChangeList, FileChangeDetail, TaskDetail } from '@latch-code/protocol'
 import {
   Button,
@@ -40,8 +40,18 @@ function parseRoomPromptTrigger(rawText: string): { speaker: string; body: strin
   return match ? { speaker: match[1]!, body: match[2]! } : { speaker: '', body: picked }
 }
 
-/** Inline workspace diff viewer for a room member's backing session / worktree. */
-function RoomChangesTab({ sessionId, syncStamp, connected }: { sessionId: string; syncStamp: string; connected: boolean }) {
+/** Inline workspace diff viewer for a room member's backing session or a referenced Code session. */
+function RoomChangesTab({
+  sessionId,
+  syncStamp,
+  connected,
+  emptyText,
+}: {
+  sessionId: string
+  syncStamp: string
+  connected: boolean
+  emptyText?: string
+}) {
   const [list, setList] = useState<ChangeList | undefined>(undefined)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
@@ -50,9 +60,17 @@ function RoomChangesTab({ sessionId, syncStamp, connected }: { sessionId: string
   const [loadingFileKey, setLoadingFileKey] = useState<string | null>(null)
 
   useEffect(() => {
+    setList(undefined)
+    setError('')
+    setOpenFileKey(null)
+    setFileDetails({})
+    setLoadingFileKey(null)
+  }, [sessionId])
+
+  useEffect(() => {
     if (!connected) return
     let cancelled = false
-    setLoading(prev => (list ? prev : true))
+    setLoading(true)
     const base = `tasks/${encodeURIComponent(sessionId)}/changes`
     void api<ChangeList>(`${base}?scope=uncommitted`)
       .then(async res => {
@@ -113,7 +131,7 @@ function RoomChangesTab({ sessionId, syncStamp, connected }: { sessionId: string
     )
   }
   if (!list || list.files.length === 0) {
-    return <p className="agent-room-drawer-empty">{ROOM_COPY.noChanges}</p>
+    return <p className="agent-room-drawer-empty">{emptyText ?? ROOM_COPY.noChanges}</p>
   }
 
   return (
@@ -238,13 +256,29 @@ export function AgentRoomDrawer({
     return out
   }, [detail.members, detail.messages, snapshot, catalog])
 
-  const activeEntry = (selectedSessionId ? boundSessions.find(s => s.sessionId === selectedSessionId) : undefined) ?? boundSessions[0]
-  const activeSid = activeEntry?.sessionId
+  const matchedBound = selectedSessionId ? boundSessions.find(s => s.sessionId === selectedSessionId) : undefined
+  const externalCodeTask = useMemo(
+    () => (!matchedBound && selectedSessionId ? snapshot.tasks.find(t => t.id === selectedSessionId) : undefined),
+    [matchedBound, selectedSessionId, snapshot.tasks],
+  )
+  const isCodeSession = Boolean(externalCodeTask)
+  const activeEntry = isCodeSession ? undefined : (matchedBound ?? boundSessions[0])
+  const activeSid = isCodeSession ? externalCodeTask!.id : activeEntry?.sessionId
   const activeAgent = activeEntry ? findAgent(snapshot, activeEntry.agentId) : undefined
   const activeHue = activeAgent?.avatar.hue ?? 'neutral'
-  const activeTask = useMemo(() => (activeSid ? snapshot.tasks.find(t => t.id === activeSid) : undefined), [snapshot.tasks, activeSid])
+  const activeTask = useMemo(
+    () => (isCodeSession ? externalCodeTask : activeSid ? snapshot.tasks.find(t => t.id === activeSid) : undefined),
+    [isCodeSession, externalCodeTask, snapshot.tasks, activeSid],
+  )
+  const activeProjectName = useMemo(
+    () => (activeTask?.workspaceId ? catalog?.workspaces.find(w => w.id === activeTask.workspaceId)?.name : undefined),
+    [activeTask?.workspaceId, catalog?.workspaces],
+  )
+  const activeBranch = activeTask?.worktree?.branch ?? activeTask?.branch
   const statusInfo = activeTask ? workStatus(activeTask, { connected: true, now: hostNow() }) : undefined
-  const hasWorkspace = Boolean(room.workspaceId || (activeTask?.workspaceId && activeTask.workspaceId !== 'default'))
+  const hasWorkspace = isCodeSession
+    ? Boolean(activeTask?.workspaceId || activeTask?.cwd)
+    : Boolean(room.workspaceId || (activeTask?.workspaceId && activeTask.workspaceId !== 'default'))
   const syncStamp = activeTask ? `${activeTask.id}:${activeTask.updatedAt}:${activeTask.status}` : (activeSid ?? '')
 
   useEffect(() => {
@@ -301,24 +335,38 @@ export function AgentRoomDrawer({
         { value: 'logs' as const, label: ROOM_COPY.viewLogs },
       ]
 
+  const drawerTitle = isCodeSession
+    ? activeTask?.title || activeTask?.id || ROOM_COPY.codeSessionBadge
+    : activeEntry
+      ? activeEntry.agentName
+      : ROOM_COPY.viewProcess
+  const drawerSub = isCodeSession
+    ? [statusInfo?.words, activeProjectName, activeTask ? roomHarnessLabel(catalog, activeTask.harnessId) : undefined]
+        .filter(Boolean)
+        .join(' · ')
+    : activeEntry
+      ? `${statusInfo ? `${statusInfo.words} · ` : ''}${activeEntry.harnessLabel}`
+      : ''
+
   return (
     <aside
       className="agent-room-drawer"
       data-hue={activeHue}
-      aria-label={activeEntry ? ROOM_COPY.processTitle(activeEntry.agentName) : ROOM_COPY.viewProcess}>
+      aria-label={isCodeSession ? drawerTitle : activeEntry ? ROOM_COPY.processTitle(activeEntry.agentName) : ROOM_COPY.viewProcess}>
       <header className="agent-room-drawer-head">
         <div className="agent-room-drawer-title">
-          {activeEntry && <AgentAvatar avatar={activeAgent?.avatar ?? 'unknown'} size={22} />}
+          {isCodeSession ? (
+            <span className="agent-room-drawer-code-icon" aria-hidden="true">
+              <Icon icon={Hash} size={14} />
+            </span>
+          ) : (
+            activeEntry && <AgentAvatar avatar={activeAgent?.avatar ?? 'unknown'} size={22} />
+          )}
           <div className="agent-room-drawer-heading">
             <strong>
-              <VisibleText text={activeEntry ? activeEntry.agentName : ROOM_COPY.viewProcess} />
+              <VisibleText text={drawerTitle} />
             </strong>
-            {activeEntry && (
-              <span className="agent-room-drawer-sub">
-                {statusInfo ? `${statusInfo.words} · ` : ''}
-                {activeEntry.harnessLabel}
-              </span>
-            )}
+            {drawerSub && <span className="agent-room-drawer-sub">{drawerSub}</span>}
           </div>
         </div>
         <div className="agent-room-drawer-head-actions">
@@ -328,14 +376,15 @@ export function AgentRoomDrawer({
       </header>
 
       <div className="agent-room-drawer-body">
-        {boundSessions.length === 0 ? (
+        {!activeSid ? (
           <p className="agent-room-drawer-empty">{ROOM_COPY.noProcess}</p>
         ) : (
           <div className="agent-room-side-pane">
-            {(boundSessions.length > 1 || activeTask) && (
+            {((!isCodeSession && boundSessions.length > 1) || activeTask) && (
               <div className="agent-room-side-bar">
                 <div className="agent-room-side-picker">
-                  {boundSessions.length > 1
+                  {!isCodeSession
+                    && boundSessions.length > 1
                     && boundSessions.map(item => {
                       const agentInfo = findAgent(snapshot, item.agentId)
                       return (
@@ -351,10 +400,10 @@ export function AgentRoomDrawer({
                         </button>
                       )
                     })}
-                  {activeTask?.worktree?.branch && (
+                  {activeBranch && (
                     <span className="agent-room-branch-tag">
                       <Icon icon={GitBranch} size={12} />
-                      {activeTask.worktree.branch}
+                      {activeBranch}
                     </span>
                   )}
                 </div>
@@ -372,7 +421,12 @@ export function AgentRoomDrawer({
             )}
 
             {viewMode === 'changes' && activeSid ? (
-              <RoomChangesTab sessionId={activeSid} syncStamp={syncStamp} connected={shell.connection === 'connected'} />
+              <RoomChangesTab
+                sessionId={activeSid}
+                syncStamp={syncStamp}
+                connected={shell.connection === 'connected'}
+                emptyText={isCodeSession ? ROOM_COPY.noCodeChanges : ROOM_COPY.noChanges}
+              />
             ) : (
               <>
                 {sideError && (
@@ -454,7 +508,7 @@ export function AgentRoomDrawer({
               </>
             )}
 
-            {canWrite && activeSid && activeEntry && (
+            {!isCodeSession && canWrite && activeSid && activeEntry && (
               <form className="agent-room-steer-bar" onSubmit={e => void submitSteer(e)}>
                 <input
                   type="text"

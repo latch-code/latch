@@ -1,13 +1,11 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react'
-import { ArrowRightLeft, AtSign, CornerUpLeft, FileText, GitBranch, Hash, Pause, Play, RotateCcw, Square } from 'lucide-react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { ArrowRightLeft, CornerUpLeft, GitBranch, Pause, Play, RotateCcw, Square } from 'lucide-react'
 import type {
   AgentRoomDetail,
-  AgentRoomFileRef,
   AgentRoomMessage,
   ComputerSummary,
   CustomAgentSummary,
   DeviceScope,
-  FileContext,
   HarnessInfo,
   TaskSummary,
 } from '@latch-code/protocol'
@@ -15,39 +13,30 @@ import {
   Button,
   ChevronLeftGlyph,
   ChevronRightGlyph,
-  CloseGlyph,
   ConfirmDialog,
   CopyButton,
   FolderGlyph,
-  ICON_STROKE,
   Icon,
   IconButton,
   InlineNotice,
   MoreGlyph,
   Popover,
-  SendGlyph,
   Skeleton,
-  Spinner,
-  Swap,
-  Tooltip,
   TrashGlyph,
   useLayerClose,
 } from '@latch-code/ui'
-import { PromptEditor, type PromptInput } from '../../composer/PromptEditor.tsx'
-import type { PromptCatalogue } from '../../composer/prompt-tokens.ts'
-import { errorMessage, newRequestId } from '../../core/api.ts'
+import { errorMessage } from '../../core/api.ts'
 import { useRoomOpenedMark } from '../../core/attend.ts'
 import { useComputers } from '../../core/computers.ts'
 import { shellComputers } from '../../core/shell.ts'
 import { VisibleText } from '../../components/VisibleText.tsx'
-import { mentionMarker } from '../../fileMentions.ts'
 import { useHeightTransition } from '../../hooks/useHeightTransition.ts'
-import { useMentionFileSearch } from '../../hooks/useMentionFileSearch.ts'
 import { observeSize } from '../../hooks/sharedResize.ts'
 import { WorkbenchDecision } from '../../shell/WorkbenchDecision.tsx'
 import type { ShellState } from '../../shell/useShellLayout.tsx'
 import { AgentAvatar } from '../AgentAvatar.tsx'
 import { findAgent } from '../model.ts'
+import { AgentRoomComposer, type AgentRoomComposerHandle } from './AgentRoomComposer.tsx'
 import { AgentRoomDrawer } from './AgentRoomDrawer.tsx'
 import { RoomAgentText, RoomPersonText, RoomSystemText } from './RoomMessageText.tsx'
 import { RoomDeliveryCard, RoomDispatchCard, RoomRemoteBadge } from './RoomRichCards.tsx'
@@ -58,24 +47,17 @@ import {
   controlAgentRoom,
   defaultRoomResponder,
   deleteAgentRoom,
-  detectMentionTrigger,
   extractReferencedSessionIds,
-  filterMentionAgents,
-  filterMentionSessions,
   groupRoomTimeline,
   handoffAgentRoomMember,
-  insertMentionToken,
   patchAgentRoom,
-  postAgentRoomMessage,
   RELAY_LIMIT_STEPS,
   ROOM_COPY,
   roomAgentsOf,
   roomHarnessLabel,
   roomMemberPermissionOptions,
-  takeRoomSessionRef,
   useAgentRoomDetail,
   useRemoteRoomRefresh,
-  type MentionTrigger,
   type RoomComputerBadge,
 } from './roomsModel.ts'
 
@@ -429,7 +411,7 @@ function sessionToneOf(task: TaskSummary): { tone: 'waiting' | 'running' | 'fail
 }
 
 /** Live interactive Code Session reference cards attached under room messages for 1-click Diff inspection or session jump. */
-function RoomSessionRefCards({
+const RoomSessionRefCards = memo(function RoomSessionRefCards({
   sessions,
   align = 'start',
   onOpenDiff,
@@ -445,13 +427,14 @@ function RoomSessionRefCards({
     <div className="agent-room-session-cards" data-align={align}>
       {sessions.map(({ task, projectName }) => {
         const status = sessionToneOf(task)
+        const branch = task.worktree?.branch ?? task.branch
         return (
           <div key={task.id} className="agent-room-session-card" data-tone={status.tone}>
             <div className="agent-room-session-card-main">
               <span className="agent-room-session-dot" data-tone={status.tone} aria-hidden="true" />
-              <span className="agent-room-session-title">
+              <button type="button" className="agent-room-session-title-btn" onClick={() => onOpenSession(task.id)}>
                 <VisibleText text={task.title || task.id} />
-              </span>
+              </button>
               <span className="agent-room-session-state" data-tone={status.tone}>
                 {status.label}
               </span>
@@ -463,13 +446,13 @@ function RoomSessionRefCards({
                     <VisibleText text={projectName} />
                   </span>
                 )}
-                {task.worktree?.branch && <span className="agent-room-session-branch">{task.worktree.branch}</span>}
+                {branch && <span className="agent-room-session-branch">{branch}</span>}
               </span>
               <span className="agent-room-session-actions">
                 <button type="button" className="agent-room-delivery-btn" onClick={() => onOpenDiff(task.id)}>
                   {ROOM_COPY.viewDiff}
                 </button>
-                <button type="button" className="agent-room-delivery-btn" onClick={() => onOpenSession(task.id)}>
+                <button type="button" className="agent-room-delivery-btn" data-primary="true" onClick={() => onOpenSession(task.id)}>
                   <span>{ROOM_COPY.openSession}</span>
                   <Icon icon={ChevronRightGlyph} size={12} />
                 </button>
@@ -480,7 +463,7 @@ function RoomSessionRefCards({
       })}
     </div>
   )
-}
+})
 
 /** Same height threshold as Code session's UserMessage: taller bubbles clamp behind a fade with 「显示全部」. */
 const BUBBLE_CLAMP = 176
@@ -780,11 +763,6 @@ const AgentRoomMessageRow = memo(function AgentRoomMessageRow({
   )
 })
 
-type SuggestEntry =
-  | { kind: 'agent'; agent: CustomAgentSummary; inRoom: boolean }
-  | { kind: 'file'; ref: AgentRoomFileRef; name: string }
-  | { kind: 'session'; task: TaskSummary }
-
 export function AgentRoomView({ shell, roomId, onBack }: { shell: ShellState; roomId: string; onBack: () => void }) {
   const { snapshot, catalog, phone, connection } = shell
   const connected = connection === 'connected'
@@ -805,61 +783,22 @@ export function AgentRoomView({ shell, roomId, onBack }: { shell: ShellState; ro
 
   const [editingTitle, setEditingTitle] = useState(false)
   const [titleDraft, setTitleDraft] = useState('')
-  const [draft, setDraft] = useState('')
-  const [sessionRefs, setSessionRefs] = useState<Array<{ id: string; title: string }>>([])
-  const [fileRefs, setFileRefs] = useState<AgentRoomFileRef[]>([])
   const [replyTarget, setReplyTarget] = useState<AgentRoomMessage | null>(null)
-  const [sending, setSending] = useState(false)
   const [optimisticMsg, setOptimisticMsg] = useState<AgentRoomMessage | null>(null)
-  const [mentionTrigger, setMentionTrigger] = useState<MentionTrigger | null>(null)
-  const [mentionIdx, setMentionIdx] = useState(0)
 
   const scrollRef = useRef<HTMLDivElement>(null)
-  const inputRef = useRef<PromptInput | null>(null)
+  const composerRef = useRef<AgentRoomComposerHandle>(null)
 
   const allRoomAgents = useMemo(() => roomAgentsOf(snapshot), [snapshot])
+  const agentById = useMemo(() => new Map(allRoomAgents.map(a => [a.id, a])), [allRoomAgents])
   const workspaces = useMemo(() => (catalog?.workspaces ?? []).filter(w => w.id !== 'default'), [catalog?.workspaces])
   const workspaceNameById = useMemo(() => new Map((catalog?.workspaces ?? []).map(w => [w.id, w.name])), [catalog?.workspaces])
   const readyHarnesses = useMemo(() => (catalog?.harnesses ?? []).filter(h => h.status === 'ready'), [catalog?.harnesses])
   const taskById = useMemo(() => new Map(snapshot.tasks.map(t => [t.id, t])), [snapshot.tasks])
 
-  // Consume any Code session handed into this room from a Code session's header menu.
-  useEffect(() => {
-    const incoming = takeRoomSessionRef(roomId)
-    if (!incoming) return
-    const label = (incoming.title || incoming.id).replace(/\s+/gu, '-').slice(0, 24)
-    setSessionRefs(prev => (prev.some(item => item.id === incoming.id) ? prev : [...prev, { id: incoming.id, title: label }]))
-    setDraft(prev => {
-      const token = `@#${label} `
-      return prev.includes(token) ? prev : `${token}${prev}`
-    })
-    requestAnimationFrame(() => inputRef.current?.focus())
-  }, [roomId])
-
   useRemoteRoomRefresh(detail, computersView?.computers, computersBridge, () => {
     void shell.refresh()
   })
-
-  /** Catalogue passed to PromptEditor so `@Agent` and `@#session` tokens draw as atomic highlight blocks as you type. */
-  const composerCatalogue = useMemo<PromptCatalogue>(
-    () => ({
-      members: [
-        ...allRoomAgents.map(agent => ({
-          token: `@${agent.name}`,
-          name: agent.name,
-          title: agent.description || agent.name,
-          media: <AgentAvatar avatar={agent.avatar} size={18} bare />,
-        })),
-        ...sessionRefs.map(ref => ({
-          token: `@#${ref.title}`,
-          name: ref.title,
-          title: ref.title,
-          media: <Icon icon={Hash} size={14} />,
-        })),
-      ],
-    }),
-    [allRoomAgents, sessionRefs],
-  )
 
   const room = detail?.room
   const memberIds = useMemo(() => new Set((detail?.members ?? []).map(m => m.agentId)), [detail?.members])
@@ -874,14 +813,6 @@ export function AgentRoomView({ shell, roomId, onBack }: { shell: ShellState; ro
       (defaultResponder && !defaultResponder.workComputer ? defaultResponder.harnessId : undefined) ?? readyHarnesses[0]?.id ?? 'standard',
     [defaultResponder, readyHarnesses],
   )
-  const fileSearchContext = useMemo<FileContext | undefined>(
-    () =>
-      room?.workspaceId && mentionTrigger?.kind === 'agent'
-        ? { kind: 'workspace', workspaceId: room.workspaceId, harnessId: fileSearchHarnessId }
-        : undefined,
-    [room?.workspaceId, mentionTrigger?.kind, fileSearchHarnessId],
-  )
-  const fileSearch = useMentionFileSearch(fileSearchContext, mentionTrigger?.kind === 'agent' ? mentionTrigger.query : '')
 
   useEffect(() => {
     if (!optimisticMsg || !detail) return
@@ -921,192 +852,75 @@ export function AgentRoomView({ shell, roomId, onBack }: { shell: ShellState; ro
     return out
   }, [detail, snapshot.approvals, taskById])
 
-  const suggestEntries = useMemo<SuggestEntry[]>(() => {
-    if (!mentionTrigger) return []
-    if (mentionTrigger.kind === 'session') {
-      return filterMentionSessions(mentionTrigger.query, snapshot.tasks, room?.workspaceId).map(task => ({ kind: 'session', task }))
+  /** Memoized per-message timeline derivation so React.memo(AgentRoomMessageRow) keeps stable object references across UI updates. */
+  const timelineDerived = useMemo(() => {
+    const messages = detail ? (optimisticMsg ? [...detail.messages, optimisticMsg] : detail.messages) : []
+    const timelineBlocks = groupRoomTimeline(messages)
+    const messageById = new Map(messages.map(m => [m.id, m]))
+    let latestAgentIdx = -1
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      if (messages[i]!.author.kind === 'agent') {
+        latestAgentIdx = i
+        break
+      }
     }
-    const agentItems: SuggestEntry[] = filterMentionAgents(mentionTrigger.query, allRoomAgents, memberIds).map(item => ({
-      kind: 'agent',
-      agent: item.agent,
-      inRoom: item.inRoom,
-    }))
-    const fileItems: SuggestEntry[] = room?.workspaceId
-      ? fileSearch.files.slice(0, 6).map(f => ({ kind: 'file', ref: { root: f.root, path: f.path }, name: f.name }))
-      : []
-    return [...agentItems, ...fileItems]
-  }, [mentionTrigger, allRoomAgents, memberIds, snapshot.tasks, room?.workspaceId, fileSearch.files])
-
-  const mentionCount = suggestEntries.length
-
-  const handleDraftChange = useCallback((value: string, caret: number | null) => {
-    setDraft(value)
-    setFileRefs(prev => prev.filter(ref => value.includes(mentionMarker(ref))))
-    const trigger = caret !== null ? detectMentionTrigger(value, caret) : null
-    setMentionTrigger(trigger)
-    setMentionIdx(0)
-  }, [])
-
-  const handleCaretChange = useCallback((caret: number | null, value: string) => {
-    const trigger = caret !== null ? detectMentionTrigger(value, caret) : null
-    setMentionTrigger(trigger)
-    setMentionIdx(0)
-  }, [])
-
-  const applyDraftEdit = useCallback((nextText: string, nextCaret: number) => {
-    setDraft(nextText)
-    if (inputRef.current) {
-      inputRef.current.edit(nextText, { start: nextCaret, end: nextCaret })
-      inputRef.current.focus()
+    const previewOf = (msg: AgentRoomMessage | undefined): QuotedPreview | undefined => {
+      if (!msg) return undefined
+      if (msg.author.kind === 'person') return { speaker: '你', text: msg.text.slice(0, 120) }
+      if (msg.author.kind === 'agent') {
+        const info = agentById.get(msg.author.agentId) ?? findAgent(snapshot, msg.author.agentId)
+        return { speaker: info?.name ?? msg.author.agentName ?? 'Agent', text: msg.text.slice(0, 120), hue: info?.avatar.hue }
+      }
+      return undefined
     }
-  }, [])
-
-  const pickMention = (index: number) => {
-    if (!mentionTrigger) return
-    const entry = suggestEntries[index]
-    if (!entry) return
-    if (entry.kind === 'agent') {
-      const next = insertMentionToken(draft, mentionTrigger.start, mentionTrigger.end, `@${entry.agent.name}`)
-      setMentionTrigger(null)
-      applyDraftEdit(next.text, next.caret)
-      return
-    }
-    if (entry.kind === 'file') {
-      const marker = mentionMarker(entry.ref)
-      const next = insertMentionToken(draft, mentionTrigger.start, mentionTrigger.end, marker)
-      setMentionTrigger(null)
-      setFileRefs(prev => (prev.some(r => r.root === entry.ref.root && r.path === entry.ref.path) ? prev : [...prev, entry.ref]))
-      applyDraftEdit(next.text, next.caret)
-      return
-    }
-    const label = (entry.task.title || entry.task.id).replace(/\s+/gu, '-').slice(0, 24)
-    const next = insertMentionToken(draft, mentionTrigger.start, mentionTrigger.end, `@#${label}`)
-    setMentionTrigger(null)
-    setSessionRefs(prev => (prev.some(item => item.id === entry.task.id) ? prev : [...prev, { id: entry.task.id, title: label }]))
-    applyDraftEdit(next.text, next.caret)
-  }
-
-  const triggerAtButton = () => {
-    const el = inputRef.current
-    const pos = el ? el.selectionStart : draft.length
-    const prefix = pos > 0 && !/\s/u.test(draft[pos - 1]!) ? ' @' : '@'
-    const next = `${draft.slice(0, pos)}${prefix}${draft.slice(pos)}`
-    const nextCaret = pos + prefix.length
-    applyDraftEdit(next, nextCaret)
-    setMentionTrigger({ kind: 'agent', query: '', start: nextCaret - 1, end: nextCaret })
-    setMentionIdx(0)
-  }
-
-  const triggerHashButton = () => {
-    const el = inputRef.current
-    const pos = el ? el.selectionStart : draft.length
-    const prefix = pos > 0 && !/\s/u.test(draft[pos - 1]!) ? ' #' : '#'
-    const next = `${draft.slice(0, pos)}${prefix}${draft.slice(pos)}`
-    const nextCaret = pos + prefix.length
-    applyDraftEdit(next, nextCaret)
-    setMentionTrigger({ kind: 'session', query: '', start: nextCaret - 1, end: nextCaret })
-    setMentionIdx(0)
-  }
-
-  const insertStarterMention = useCallback(
-    (agentName: string) => {
-      const token = `@${agentName} `
-      const current = inputRef.current?.value ?? draft
-      const next = current.startsWith(token) ? current : `${token}${current}`
-      applyDraftEdit(next, token.length)
-    },
-    [draft, applyDraftEdit],
-  )
-
-  const submitMessage = async (event?: FormEvent) => {
-    event?.preventDefault()
-    if (!detail || !canWrite || sending) return
-    const clean = draft.trim()
-    if (!clean) return
-    const requestId = newRequestId()
-    const refs = sessionRefs.map(r => r.id)
-    const activeFiles = fileRefs.filter(ref => clean.includes(mentionMarker(ref)))
-    const replyToId = replyTarget?.id
-    setSending(true)
-    setDraft('')
-    setSessionRefs([])
-    setFileRefs([])
-    setReplyTarget(null)
-    setMentionTrigger(null)
-    setOptimisticMsg({
-      id: `pending_${requestId}`,
-      at: new Date().toISOString(),
-      author: { kind: 'person', deviceId: snapshot.device.id },
-      letter: 'chat',
-      text: clean,
-      ...(refs.length ? { sessionRefs: refs } : {}),
-      ...(activeFiles.length ? { fileRefs: activeFiles } : {}),
-      ...(replyToId ? { replyToId } : {}),
-      status: 'sending',
-      requestId,
-    })
-    try {
-      const result = await postAgentRoomMessage(detail.room.id, {
-        requestId,
-        text: clean,
-        ...(refs.length ? { sessionRefs: refs } : {}),
-        ...(activeFiles.length ? { fileRefs: activeFiles } : {}),
-        ...(replyToId ? { replyToId } : {}),
-      })
-      setDetail(result.room)
-      setOptimisticMsg(null)
-      if (result.remoteDispatches?.length && computersBridge?.dispatchRoomTurns) {
-        const dispatchRes = await computersBridge.dispatchRoomTurns(
-          detail.room.id,
-          result.remoteDispatches.map(entry => entry.messageId),
-        )
-        if (!dispatchRes.ok && dispatchRes.error !== 'cancelled' && dispatchRes.message) {
-          shell.setToast({ text: dispatchRes.message, tone: 'error' })
+    const replyPreviewByMsgId = new Map<string, QuotedPreview>()
+    const remoteBadgeByMsgId = new Map<string, RoomComputerBadge>()
+    const referencedSessionsByMsgId = new Map<string, Array<{ task: TaskSummary; projectName?: string }>>()
+    for (const msg of messages) {
+      if (msg.replyToId) {
+        const q = previewOf(messageById.get(msg.replyToId))
+        if (q) replyPreviewByMsgId.set(msg.id, q)
+      }
+      if (msg.author.kind === 'agent') {
+        const info = agentById.get(msg.author.agentId) ?? findAgent(snapshot, msg.author.agentId)
+        const hostId = msg.remote?.hostId ?? info?.workComputer?.hostId
+        if (hostId) {
+          const badge = computerBadgeOf(hostId, computersView?.computers)
+          if (badge) remoteBadgeByMsgId.set(msg.id, badge)
         }
       }
-      void shell.refresh()
-    } catch (cause) {
-      setOptimisticMsg(null)
-      setDraft(clean)
-      setFileRefs(activeFiles)
-      shell.setToast({ text: errorMessage(cause), tone: 'error' })
-    } finally {
-      setSending(false)
+      const refIds = extractReferencedSessionIds(msg.text, taskById, msg.sessionRefs)
+      if (refIds.length) {
+        const items: Array<{ task: TaskSummary; projectName?: string }> = []
+        for (const sid of refIds) {
+          const refTask = taskById.get(sid)
+          if (!refTask) continue
+          const proj = refTask.workspaceId ? workspaceNameById.get(refTask.workspaceId) : undefined
+          items.push({ task: refTask, ...(proj ? { projectName: proj } : {}) })
+        }
+        if (items.length) referencedSessionsByMsgId.set(msg.id, items)
+      }
     }
-  }
+    return { messages, timelineBlocks, latestAgentIdx, replyPreviewByMsgId, remoteBadgeByMsgId, referencedSessionsByMsgId }
+  }, [detail, optimisticMsg, agentById, snapshot, computersView?.computers, taskById, workspaceNameById])
 
-  const onComposerKeyDown = (event: globalThis.KeyboardEvent): boolean => {
-    if (event.isComposing || inputRef.current?.composing) return false
-    if (mentionTrigger && mentionCount > 0) {
-      if (event.key === 'ArrowDown') {
-        event.preventDefault()
-        setMentionIdx(i => (i + 1) % mentionCount)
-        return true
-      }
-      if (event.key === 'ArrowUp') {
-        event.preventDefault()
-        setMentionIdx(i => (i - 1 + mentionCount) % mentionCount)
-        return true
-      }
-      if (event.key === 'Enter' || event.key === 'Tab') {
-        event.preventDefault()
-        pickMention(mentionIdx)
-        return true
-      }
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        setMentionTrigger(null)
-        return true
-      }
+  const replyBanner = useMemo<QuotedPreview | undefined>(() => {
+    if (!replyTarget) return undefined
+    if (replyTarget.author.kind === 'person') return { speaker: '你', text: replyTarget.text.slice(0, 120) }
+    if (replyTarget.author.kind === 'agent') {
+      const info = agentById.get(replyTarget.author.agentId) ?? findAgent(snapshot, replyTarget.author.agentId)
+      return { speaker: info?.name ?? replyTarget.author.agentName ?? 'Agent', text: replyTarget.text.slice(0, 120), hue: info?.avatar.hue }
     }
-    const sendOnEnter = shell.preferences.sendKey === 'mod-enter' ? (event.metaKey || event.ctrlKey) && !event.altKey : !event.shiftKey
-    if (event.key === 'Enter' && sendOnEnter) {
-      event.preventDefault()
-      void submitMessage()
-      return true
-    }
-    return false
-  }
+    return undefined
+  }, [replyTarget, agentById, snapshot])
+
+  const insertStarterMention = useCallback((agentName: string) => {
+    composerRef.current?.insertStarterMention(agentName)
+  }, [])
+
+  const handleClearReply = useCallback(() => {
+    setReplyTarget(null)
+  }, [])
 
   const saveTitle = async () => {
     setEditingTitle(false)
@@ -1213,13 +1027,9 @@ export function AgentRoomView({ shell, roomId, onBack }: { shell: ShellState; ro
     setDrawerSessionId(sessionId)
   }, [])
 
-  const handleSynthesize = useCallback(
-    (names: string[]) => {
-      const text = ROOM_COPY.dispatchSynthesizeDraft(names.join('、'))
-      applyDraftEdit(text, text.length)
-    },
-    [applyDraftEdit],
-  )
+  const handleSynthesize = useCallback((names: string[]) => {
+    composerRef.current?.setDraftText(ROOM_COPY.dispatchSynthesizeDraft(names.join('、')))
+  }, [])
 
   const handleOpenRemoteAgent = useCallback(
     (hostId: string, remoteAgentId: string, ownerId: string) => {
@@ -1239,8 +1049,12 @@ export function AgentRoomView({ shell, roomId, onBack }: { shell: ShellState; ro
 
   const handleReply = useCallback((message: AgentRoomMessage) => {
     setReplyTarget(message)
-    inputRef.current?.focus()
+    composerRef.current?.focus()
   }, [])
+
+  const handleStopAll = useCallback(() => {
+    void runControl('stop')
+  }, [runControl])
 
   const handleRetry = useCallback(
     (message: AgentRoomMessage) => {
@@ -1284,37 +1098,10 @@ export function AgentRoomView({ shell, roomId, onBack }: { shell: ShellState; ro
   }
 
   const currentRoom = detail.room
-  const messages = optimisticMsg ? [...detail.messages, optimisticMsg] : detail.messages
-  const timelineBlocks = groupRoomTimeline(messages)
-  const messageById = new Map(messages.map(m => [m.id, m]))
+  const { messages, timelineBlocks, latestAgentIdx, replyPreviewByMsgId, remoteBadgeByMsgId, referencedSessionsByMsgId } = timelineDerived
   const activeSpeakers = activeSpeakersOf(currentRoom)
   const speakingIds = new Set(activeSpeakers.map(s => s.agentId))
-
-  let latestAgentIdx = -1
-  for (let i = messages.length - 1; i >= 0; i -= 1) {
-    if (messages[i]!.author.kind === 'agent') {
-      latestAgentIdx = i
-      break
-    }
-  }
   const drawerOpen = drawerSessionId !== undefined
-
-  const previewOf = (msg: AgentRoomMessage | undefined): QuotedPreview | undefined => {
-    if (!msg) return undefined
-    if (msg.author.kind === 'person') return { speaker: '你', text: msg.text.slice(0, 120) }
-    if (msg.author.kind === 'agent') {
-      const info = findAgent(snapshot, msg.author.agentId)
-      return { speaker: info?.name ?? msg.author.agentName ?? 'Agent', text: msg.text.slice(0, 120), hue: info?.avatar.hue }
-    }
-    return undefined
-  }
-  const replyBanner = previewOf(replyTarget ?? undefined)
-
-  const placeholderText = activeSpeakers.length
-    ? ROOM_COPY.composerInterrupt
-    : defaultResponder
-      ? ROOM_COPY.composerTo(defaultResponder.name)
-      : ROOM_COPY.composerPlaceholder
 
   return (
     <div className="agent-room-shell" data-drawer={drawerOpen ? 'open' : 'closed'}>
@@ -1492,26 +1279,16 @@ export function AgentRoomView({ shell, roomId, onBack }: { shell: ShellState; ro
                   )
                 }
                 const { message: msg, index: idx } = block
-                const agentInfo = msg.author.kind === 'agent' ? findAgent(snapshot, msg.author.agentId) : undefined
+                const agentInfo =
+                  msg.author.kind === 'agent' ? (agentById.get(msg.author.agentId) ?? findAgent(snapshot, msg.author.agentId)) : undefined
                 const overridden =
                   msg.author.kind === 'agent' && agentInfo && !agentInfo.workComputer && msg.author.harnessId !== agentInfo.harnessId
                     ? roomHarnessLabel(catalog, msg.author.harnessId)
                     : undefined
-                const remoteBadge =
-                  msg.author.kind === 'agent' && (msg.remote?.hostId ?? agentInfo?.workComputer?.hostId)
-                    ? computerBadgeOf(msg.remote?.hostId ?? agentInfo?.workComputer?.hostId, computersView?.computers)
-                    : undefined
+                const remoteBadge = remoteBadgeByMsgId.get(msg.id)
                 const sideTask = msg.sideSessionId ? taskById.get(msg.sideSessionId) : undefined
-                const quoted = msg.replyToId ? previewOf(messageById.get(msg.replyToId)) : undefined
-                const refIds = extractReferencedSessionIds(msg.text, taskById, msg.sessionRefs)
-                const referencedSessions = refIds.length
-                  ? refIds.flatMap(sid => {
-                      const refTask = taskById.get(sid)
-                      if (!refTask) return []
-                      const proj = refTask.workspaceId ? workspaceNameById.get(refTask.workspaceId) : undefined
-                      return [{ task: refTask, ...(proj ? { projectName: proj } : {}) }]
-                    })
-                  : undefined
+                const quoted = replyPreviewByMsgId.get(msg.id)
+                const referencedSessions = referencedSessionsByMsgId.get(msg.id)
                 return (
                   <AgentRoomMessageRow
                     key={msg.id}
@@ -1559,191 +1336,25 @@ export function AgentRoomView({ shell, roomId, onBack }: { shell: ShellState; ro
           </div>
         </div>
 
-        <footer className="agent-room-composer-wrap">
-          <div className="composer-stack agent-room-composer-inner">
-            {mentionTrigger && mentionCount > 0 && (
-              <div className="agent-room-suggest" role="listbox" aria-label={ROOM_COPY.mentionPick}>
-                {suggestEntries.map((entry, idx) => {
-                  const prev = idx > 0 ? suggestEntries[idx - 1] : undefined
-                  const showFileHeading = entry.kind === 'file' && prev?.kind !== 'file' && suggestEntries.some(e => e.kind === 'agent')
-                  return (
-                    <div
-                      key={
-                        entry.kind === 'agent'
-                          ? entry.agent.id
-                          : entry.kind === 'file'
-                            ? `${entry.ref.root}:${entry.ref.path}`
-                            : entry.task.id
-                      }>
-                      {showFileHeading && <div className="agent-room-suggest-group">{ROOM_COPY.filesGroup}</div>}
-                      {entry.kind === 'agent' ? (
-                        <button
-                          type="button"
-                          role="option"
-                          aria-selected={idx === mentionIdx}
-                          className="agent-room-suggest-item"
-                          data-hue={entry.agent.avatar.hue}
-                          onMouseDown={e => {
-                            e.preventDefault()
-                            pickMention(idx)
-                          }}>
-                          <AgentAvatar avatar={entry.agent.avatar} size={20} />
-                          <span className="agent-room-suggest-name">
-                            <VisibleText text={entry.agent.name} />
-                          </span>
-                          {entry.agent.workComputer && (
-                            <RoomRemoteBadge badge={computerBadgeOf(entry.agent.workComputer.hostId, computersView?.computers)!} />
-                          )}
-                          <span className="agent-room-suggest-meta">{entry.inRoom ? ROOM_COPY.inRoom : ROOM_COPY.autoInviteTag}</span>
-                        </button>
-                      ) : entry.kind === 'file' ? (
-                        <button
-                          type="button"
-                          role="option"
-                          aria-selected={idx === mentionIdx}
-                          className="agent-room-suggest-item"
-                          onMouseDown={e => {
-                            e.preventDefault()
-                            pickMention(idx)
-                          }}>
-                          <Icon icon={FileText} size={14} />
-                          <span className="agent-room-suggest-name">
-                            <VisibleText text={entry.name} />
-                          </span>
-                          <span className="agent-room-suggest-meta">{entry.ref.path}</span>
-                        </button>
-                      ) : (
-                        (() => {
-                          const s = sessionToneOf(entry.task)
-                          const proj = entry.task.workspaceId ? workspaceNameById.get(entry.task.workspaceId) : undefined
-                          return (
-                            <button
-                              type="button"
-                              role="option"
-                              aria-selected={idx === mentionIdx}
-                              className="agent-room-suggest-item"
-                              onMouseDown={e => {
-                                e.preventDefault()
-                                pickMention(idx)
-                              }}>
-                              <span className="agent-room-session-dot" data-tone={s.tone} aria-hidden="true" />
-                              <span className="agent-room-suggest-name">
-                                <VisibleText text={entry.task.title || entry.task.id} />
-                              </span>
-                              <span className="agent-room-suggest-meta">
-                                {[proj, entry.task.worktree?.branch, s.label].filter(Boolean).join(' · ')}
-                              </span>
-                            </button>
-                          )
-                        })()
-                      )}
-                    </div>
-                  )
-                })}
-              </div>
-            )}
-
-            <form
-              className={`composer agent-room-composer${activeSpeakers.length > 0 ? ' is-running' : ''}`}
-              onSubmit={e => void submitMessage(e)}>
-              {replyBanner && (
-                <div className="agent-room-reply-bar" data-hue={replyBanner.hue}>
-                  <Icon icon={CornerUpLeft} size={12} />
-                  <span className="agent-room-reply-bar-speaker">{ROOM_COPY.replyingTo(replyBanner.speaker)}</span>
-                  <span className="agent-room-reply-bar-text">
-                    <VisibleText text={replyBanner.text} />
-                  </span>
-                  <IconButton size="xs" icon={CloseGlyph} label={ROOM_COPY.cancel} onClick={() => setReplyTarget(null)} />
-                </div>
-              )}
-
-              {sessionRefs.length > 0 && (
-                <div className="agent-room-refs-row">
-                  {sessionRefs.map(ref => (
-                    <span key={ref.id} className="agent-room-ref-chip">
-                      <Icon icon={Hash} size={12} />
-                      <VisibleText text={ref.title} />
-                      <button
-                        type="button"
-                        aria-label="移除引用"
-                        onClick={() => setSessionRefs(prev => prev.filter(item => item.id !== ref.id))}>
-                        <Icon icon={CloseGlyph} size={12} />
-                      </button>
-                    </span>
-                  ))}
-                </div>
-              )}
-
-              <div className="composer-input agent-room-input-wrap">
-                <PromptEditor
-                  inputRef={inputRef}
-                  value={draft}
-                  onChange={handleDraftChange}
-                  onCaret={handleCaretChange}
-                  catalogue={composerCatalogue}
-                  refs={fileRefs}
-                  attributes={{
-                    label: placeholderText,
-                    autocomplete: mentionTrigger && mentionCount > 0 ? 'list' : undefined,
-                  }}
-                  placeholder={placeholderText}
-                  disabled={!canWrite || sending}
-                  onKeyDown={onComposerKeyDown}
-                />
-              </div>
-
-              <div className="composer-toolbar">
-                <div className="composer-leading">
-                  <div className="composer-controls">
-                    <IconButton
-                      size="sm"
-                      icon={AtSign}
-                      label={ROOM_COPY.mentionPick}
-                      tooltip={ROOM_COPY.mentionPick}
-                      disabled={!canWrite || sending}
-                      onClick={triggerAtButton}
-                    />
-                    <IconButton
-                      size="sm"
-                      icon={Hash}
-                      label={ROOM_COPY.sessionPick}
-                      tooltip={ROOM_COPY.sessionPick}
-                      disabled={!canWrite || sending}
-                      onClick={triggerHashButton}
-                    />
-                  </div>
-                </div>
-
-                <div className="composer-end">
-                  {activeSpeakers.length > 0 && (
-                    <Button size="xs" variant="ghost" icon={Square} disabled={!canWrite} onClick={() => void runControl('stop')}>
-                      {activeSpeakers.length > 1 ? ROOM_COPY.stopAll : ROOM_COPY.stop}
-                    </Button>
-                  )}
-                  <Tooltip side="bottom" content={activeSpeakers.length > 0 ? ROOM_COPY.interruptSend : ROOM_COPY.send}>
-                    <button
-                      type="submit"
-                      className="send-button"
-                      aria-label={activeSpeakers.length > 0 ? ROOM_COPY.interruptSend : ROOM_COPY.send}
-                      aria-disabled={!canWrite || sending || !draft.trim() || undefined}
-                      aria-busy={sending || undefined}
-                      onClick={event => {
-                        if (!canWrite || sending || !draft.trim()) event.preventDefault()
-                      }}>
-                      <Swap value={sending ? 'sending' : 'idle'}>
-                        {sending ? (
-                          <Spinner size={14} />
-                        ) : (
-                          <SendGlyph size={14} nonScalingStroke strokeWidth={ICON_STROKE[14]} aria-hidden="true" />
-                        )}
-                      </Swap>
-                    </button>
-                  </Tooltip>
-                </div>
-              </div>
-            </form>
-          </div>
-        </footer>
+        <AgentRoomComposer
+          composerRef={composerRef}
+          shell={shell}
+          roomId={roomId}
+          detail={detail}
+          allRoomAgents={allRoomAgents}
+          memberIds={memberIds}
+          workspaceNameById={workspaceNameById}
+          computers={computersView?.computers}
+          fileSearchHarnessId={fileSearchHarnessId}
+          defaultResponderName={defaultResponder?.name}
+          canWrite={canWrite}
+          replyTarget={replyTarget}
+          replyBanner={replyBanner}
+          onClearReply={handleClearReply}
+          onOptimisticMessage={setOptimisticMsg}
+          onDetailUpdated={setDetail}
+          onStopAll={handleStopAll}
+        />
       </div>
 
       {drawerOpen && (

@@ -3296,12 +3296,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                   DRAFT_DELIVERY_TOOL,
                 ]
               }
-              if (
-                agentRooms.membershipOf(sessionId)
-                || hub?.summary(sessionId)?.roomOf
-                || roomTurnCallers.has(sessionId)
-                || roomTurnInput.getStore()
-              ) {
+              if (agentRooms.membershipOf(sessionId) || roomTurnCallers.has(sessionId) || roomTurnInput.getStore()) {
                 return [PROJECT_SESSIONS_TOOL.name, CODE_SESSION_INSPECT_TOOL.name]
               }
               return conversationRefs.has(sessionId) ? [REFERENCE_TOOL.name] : false
@@ -3310,12 +3305,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             tools: sessionId => {
               const owner = sessionId ? sessionOwner(sessionId) : hub?.startingAgentId()
               const inRoom = sessionId
-                ? Boolean(
-                    agentRooms.membershipOf(sessionId)
-                    || hub?.summary(sessionId)?.roomOf
-                    || roomTurnCallers.has(sessionId)
-                    || roomTurnInput.getStore(),
-                  )
+                ? Boolean(agentRooms.membershipOf(sessionId) || roomTurnCallers.has(sessionId) || roomTurnInput.getStore())
                 : false
               const canSearch = Boolean(owner && webSearchGrant(owner))
               const searchReady = canSearch && webSearchStore.ready(policy.get().confirmedAddresses ?? [])
@@ -11870,7 +11860,6 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       const roomTurn = roomTurnCallers.get(sessionId)
       const roomMembership =
         agentRooms.membershipOf(sessionId)
-        ?? harnessHub.summary(sessionId)?.roomOf
         ?? (roomTurn && roomTurn.runId === runId ? { roomId: roomTurn.roomId, agentId: roomTurn.agentId } : undefined)
       if (roomMembership && !harnessHub.unattended(sessionId)) {
         if (

@@ -866,7 +866,10 @@ export function ConversationHeader({
         label: HEADER_COPY.askAgent(agent.name),
         icon: MessageGlyph,
         onSelect: () => {
-          shell.fillAgentDraft(agent.id, HEADER_COPY.askAgentDraft(sessionTitle, summary.id, project, summary.worktree?.branch))
+          shell.fillAgentDraft(
+            agent.id,
+            HEADER_COPY.askAgentDraft(sessionTitle, summary.id, project, summary.worktree?.branch ?? summary.branch),
+          )
         },
       })),
     ]
