@@ -709,6 +709,7 @@ private struct HeldNavigationRoute {
             if connected {
                 if offline { offline = false }
                 if retryInitiated { retryInitiated = false }
+                if retryingFromOffline { retryingFromOffline = false }
                 if hostNotice != nil { hostNotice = nil }
                 lastConfirmed = Date()
             } else if oldValue {
@@ -736,6 +737,8 @@ private struct HeldNavigationRoute {
     @Published var openingWorkWindow = false
     /** True when the user explicitly tapped 重试 so connecting feedback appears immediately without 800 ms hide. */
     @Published private(set) var retryInitiated = false
+    /** True while retrying from an offline state so the floating offline card updates in place instead of collapsing. */
+    @Published private(set) var retryingFromOffline = false
     /** Live transport kind of the installed connection (`.direct` vs `.relay`), updated on install and upgrade. */
     @Published private(set) var activePathKind: NativePathCandidate.Kind?
     /** Per-computer transport preference persisted by host ID (enum rawValue only; no addresses or secrets). */
@@ -1136,6 +1139,11 @@ private struct HeldNavigationRoute {
     private var monitor: NWPathMonitor?
     private var monitorGeneration = UUID()
     private(set) var currentNetworkPath: NWPath?
+    private var lastNetworkSignature: NativeNetworkSignature?
+    private var networkBaselineWaiters: [CheckedContinuation<Void, Never>] = []
+    private var renewalTask: Task<Void, Never>?
+    private var lastManualRetryAt: ContinuousClock.Instant?
+    private var preopenedHostVault: (hostId: String, vault: EncryptedVault, hydratedSnapshot: Bool)?
     /** The computer just paired, until its first live list says whether it has lock-screen push. */
     var pushMentionAfterPairing: String?
     /**
@@ -1185,17 +1193,34 @@ private struct HeldNavigationRoute {
             guard canOpenStore(current) else { await opened.lock(); return }
             let saved = await opened.list(), pending = try await opened.draft()
             guard canOpenStore(current) else { await opened.lock(); return }
-            lastHostId = RegisteredHost.preferred(in: saved, lastID: lastHostId)?.id
+            let preferredHost = RegisteredHost.preferred(in: saved, lastID: lastHostId)
+            lastHostId = preferredHost?.id
+            observeNetwork()
+            if pending == nil, let host = preferredHost { try? startDiscovery(host) }
+            // Pre-open the default host vault and hydrate its validated cached list BEFORE exposing `.ready` so Frame 0
+            // renders the real tabs, segmented bar, toolbar and cached rows with zero placeholder or chrome jump.
+            var preopened: (hostId: String, vault: EncryptedVault, cached: NativeJSON?)?
+            if pending == nil && pendingOther == nil, let host = preferredHost {
+                if let vault = try? await opened.hostVault(host) {
+                    let cached: NativeJSON? = offlineCacheBlocked.contains(host.id)
+                        ? nil
+                        : (try? await NativeWorkspace.readCachedSnapshot(from: vault, deviceId: host.device.deviceId))
+                    guard canOpenStore(current) else { await vault.lock(); await opened.lock(); return }
+                    preopened = (host.id, vault, cached)
+                } else {
+                    guard canOpenStore(current) else { await opened.lock(); return }
+                }
+            }
             store = opened; hosts = saved; draft = pending
-            // Pre-select the default Mac synchronously before publishing `.ready` so cold start never flashes "选择 Mac".
-            if pending == nil && pendingOther == nil, let host = defaultHost {
+            if let preopened, let host = preferredHost {
+                selectedHost = host
+                preopenedHostVault = (preopened.hostId, preopened.vault, preopened.cached != nil)
+                if let cached = preopened.cached { displaySnapshot(cached, live: false) }
+            } else if pending == nil && pendingOther == nil, let host = preferredHost {
                 selectedHost = host
             }
             storeState = .ready; reopening = false
             timeline.record(.storeReady)
-            // Browsing starts before the vault opens, so the first round can already see the Mac on this network.
-            if pending == nil, let host = defaultHost { try? startDiscovery(host) }
-            observeNetwork()
             if pending != nil { resumePairing() }
             else {
                 Task {
@@ -1265,7 +1290,7 @@ private struct HeldNavigationRoute {
             heldReadyAttachments = nil
         }
         eventTask?.cancel(); eventTask = nil
-        refreshTask?.cancel(); expiryTask?.cancel(); initialListTask?.cancel(); cancelReconnect()
+        refreshTask?.cancel(); expiryTask?.cancel(); renewalTask?.cancel(); renewalTask = nil; initialListTask?.cancel(); cancelReconnect()
         // The process may not come back from the background: flush dirty session bodies and stream cursors now.
         if let workspace { Task { await workspace.flushDirtyBodies(); await workspace.flushCursors() } }
         proximityTask?.cancel(); proximityTask = nil; cancelUpgrade()
@@ -1321,14 +1346,14 @@ private struct HeldNavigationRoute {
             }
             let resumingConversation = kept && resume != nil && sessionId == resume && contentGeneration == selected
             if resumingConversation { resumeAfterListing = visibleSessionIntent() }
-            // Avoid opening a throwaway list-only SSE stream when restoreListedSession is about to open the session stream.
-            if !resumingConversation {
-                startEvents(listOnly: false)
-            }
+            // Refresh the list first before opening the list-only SSE stream so the stream's initial `refresh` at the
+            // same revision is acknowledged in place instead of triggering a duplicate `GET /link/api/snapshot`.
             _ = await refresh(includeSelectedBody: false)
             guard generation == current, storageAvailable, !hold.holding, connected else { return }
             if kept, let boardSession = boardSessionId, workItemsShown, PhoneSessions.mayReadBody(snapshot: snapshot, sessionId: boardSession) {
                 Task { await openSession(boardSession, resuming: lease) }
+            } else if !resumingConversation {
+                startEvents(listOnly: false)
             } else if eventTask == nil, openingSessionId == nil {
                 // A partial list can leave the retained selection waiting. Keep watching for the missing row.
                 startEvents()
@@ -1417,15 +1442,17 @@ private struct HeldNavigationRoute {
         hold.release(); transportWatch?.cancel(); transportWatch = nil; cancelUpgrade()
         if let sessionId, !workPath.contains(where: { $0.openedSession == sessionId }) { resumeSession = sessionId }
         if let selectedHost { lastHostId = selectedHost.id }
-        generation = UUID(); eventTask?.cancel(); refreshTask?.cancel(); expiryTask?.cancel(); initialListTask?.cancel(); cancelReconnect(); pairingTask?.cancel(); pairingTask = nil
+        generation = UUID(); eventTask?.cancel(); refreshTask?.cancel(); expiryTask?.cancel(); renewalTask?.cancel(); renewalTask = nil; initialListTask?.cancel(); cancelReconnect(); pairingTask?.cancel(); pairingTask = nil
         monitorGeneration = UUID(); monitor?.cancel(); monitor = nil
-        currentNetworkPath = nil; proximityTask?.cancel(); proximityTask = nil
+        currentNetworkPath = nil; lastNetworkSignature = nil; resolveNetworkBaselineWaiters(); proximityTask?.cancel(); proximityTask = nil
         resetBookRefresh(); stopWatching(forget: true)
         discovery.stop(); networkGeneration = UUID(); directHints.removeAll()
         let previous = workspace, link = pairingConnection, previousStore = store, previousHost = selectedHost?.id
-        if previous != nil || link != nil || previousStore != nil {
+        let pendingVault = preopenedHostVault?.vault; preopenedHostVault = nil
+        if previous != nil || link != nil || previousStore != nil || pendingVault != nil {
             storageOpening.close {
                 await savingDrafts?.value
+                await pendingVault?.lock()
                 await self.closeConnection(previous, hostId: previousHost)
                 await link?.close()
                 await previousStore?.lock()
@@ -1435,7 +1462,7 @@ private struct HeldNavigationRoute {
         cancelPreview()
         sessionId = nil; newSessionDraft = nil; startingSessionPreview = nil; detail = .null; snapshot = .null; verifiedUntil = nil; pairing = nil; pending = []; controlPending = .null; hosts = []; draft = nil; selectedHost = nil
         agentPath = []; appPath = []; resetWorkItems(); proposals.clear(); agentResults.clear(); resetSessionActions(); resetReview()
-        connected = false; offline = false; activePathKind = nil; controlsInFlight = []; controlTail = nil; heldDrafts.clear(); draftInserts = [:]; storeState = .opening; busy = false; verifying = false; status = "正在连接…"
+        connected = false; offline = false; retryingFromOffline = false; retryInitiated = false; lastManualRetryAt = nil; activePathKind = nil; controlsInFlight = []; controlTail = nil; heldDrafts.clear(); draftInserts = [:]; storeState = .opening; busy = false; verifying = false; status = "正在连接…"
         PreviewFiles.clear(); clearAttachments(); clearSessionBodyCaches(); windowCache.clear(); MarkdownCache.clear(); MarkdownStyle.clearCache()
     }
     private func closeConnection(_ previous: NativeWorkspace?, hostId: String?) async {
@@ -1455,25 +1482,49 @@ private struct HeldNavigationRoute {
             if generation == current { busy = false }
         }
         eventRetryAttempt = 0
-        eventTask?.cancel(); expiryTask?.cancel(); initialListTask?.cancel(); cancelReconnect()
+        eventTask?.cancel(); expiryTask?.cancel(); renewalTask?.cancel(); renewalTask = nil; initialListTask?.cancel(); cancelReconnect()
         resetBookRefresh()
         let previous = workspace, previousHost = selectedHost?.id
+        let preopened: (vault: EncryptedVault, hydrated: Bool)? = {
+            guard let held = preopenedHostVault else { return nil }
+            preopenedHostVault = nil
+            if held.hostId == host.id { return (held.vault, held.hydratedSnapshot) }
+            Task { await held.vault.lock() }
+            return nil
+        }()
+        let sameHost = previousHost == host.id
         // The drafts of the computer being left stay in its own vault; they never follow to another computer.
         let savingDrafts = archiveDrafts(to: previous)
-        if previousHost != host.id { interruptedUploads = [:]; ConversationScrollMemory.shared.clear() }
+        if !sameHost { interruptedUploads = [:]; ConversationScrollMemory.shared.clear() }
         storageOpening.close { await savingDrafts?.value; await self.closeConnection(previous, hostId: previousHost) }
         workspace = nil; installedTransport = nil; activePathKind = nil; heldRoute = nil; pendingLoadedLease = nil; usageWarmupLease = nil; deferredPostOpenWork = false
-        clearPrivateContent(); resetWorkItems(); resetSessionActions(); resetReview(); snapshot = .null; sessionId = nil; newSessionDraft = nil; agentPath = []; appPath = []; controlPending = .null; controlsInFlight = []; controlTail = nil; heldDrafts.clear(); draftInserts = [:]; verifiedUntil = nil; connected = false; offline = false
+        clearPrivateContent(); resetWorkItems(); resetSessionActions(); resetReview(); sessionId = nil; newSessionDraft = nil; agentPath = []; appPath = []; controlPending = .null; controlsInFlight = []; controlTail = nil; heldDrafts.clear(); draftInserts = [:]; verifiedUntil = nil; connected = false; offline = false; retryingFromOffline = false
+        // Preserve already-hydrated cached list for the same host (cold start / reconnect) unless offline cache is blocked.
+        if !sameHost || offlineCacheBlocked.contains(host.id) {
+            if sameHost { snapshot = .null; lastConfirmed = nil }
+        }
         let resume = resumePreviousSession ? resumeSession : nil, initialSelection = contentGeneration; resumeSession = nil
         QuotaWidgetWriter.connecting(to: host.id, computers: hosts.count)
-        selectedHost = host; lastHostId = host.id; lastConfirmed = nil; hostNotice = nil; status = "正在连接…"; error = nil
+        if sameHost {
+            selectedHost = host; lastHostId = host.id; hostNotice = nil; status = "正在连接…"; error = nil
+        } else {
+            lastHostId = host.id; hostNotice = nil; status = "正在连接…"; error = nil
+        }
         warmRelays()
-        watchOthers()
+        if sameHost { watchOthers() }
         // A preference-write failure should still let the reader open the workspace.
         try? await store.rememberSelection(host.id)
-        guard await storageOpening.waitForClose(), generation == current, self.store === store, storageAvailable else { return }
+        guard await storageOpening.waitForClose(), generation == current, self.store === store, storageAvailable else {
+            if let preopened { await preopened.vault.lock() }
+            return
+        }
         do {
-            let vault = try await store.hostVault(host)
+            let vault: EncryptedVault
+            if let preopened {
+                vault = preopened.vault
+            } else {
+                vault = try await store.hostVault(host)
+            }
             guard generation == current, self.store === store, storageAvailable, !Task.isCancelled else { await vault.lock(); return }
             let next = try NativeWorkspace(device: host.device, keys: PhoneKeys.provider(host.keys, askOwner: { PhoneFaceID.isOn }), vault: vault,
                 onRevoked: { [weak self, store] proof in Task { @MainActor in await self?.retire(host, proof: proof, retiredStore: store) } },
@@ -1490,10 +1541,16 @@ private struct HeldNavigationRoute {
             }, failed: { [weak self] failure in
                 await self?.bookFailed(failure, current: current)
             })
-            if !offlineCacheBlocked.contains(host.id) {
-                // A damaged optional cache cannot prevent a fresh authenticated connection.
-                let cached = try? await next.cachedSnapshot()
+            if preopened?.hydrated != true {
+                let cached: NativeJSON? = offlineCacheBlocked.contains(host.id) ? nil : (try? await next.cachedSnapshot())
                 guard generation == current, self.store === store, storageAvailable else { return }
+                if selectedHost?.id != host.id {
+                    // Atomically swap selectedHost and target cached snapshot in one turn so switching computers never flashes empty.
+                    selectedHost = host
+                    snapshot = .null
+                    lastConfirmed = nil
+                    watchOthers()
+                }
                 if let cached, installedTransport == nil, !offlineCacheBlocked.contains(host.id) { displaySnapshot(cached, live: false) }
             }
             if !connected {
@@ -1511,9 +1568,12 @@ private struct HeldNavigationRoute {
                snapshot["tasks"].array.contains(where: { $0["id"].string == resume }) { await openSession(resume) }
         } catch {
             guard generation == current, storageAvailable else { return }
+            if selectedHost?.id != host.id {
+                selectedHost = host; snapshot = .null; lastConfirmed = nil; watchOthers()
+            }
             if let workspace, let proof = await workspace.verifiedRevocation() { await retire(host, proof: proof, retiredStore: store); return }
             guard generation == current, storageAvailable, !(connected && installedTransport?.valid == true) else { return }
-            retryInitiated = false
+            retryInitiated = false; retryingFromOffline = false
             connected = false; offline = true; status = "不在线"
             if !Self.outOfReach(error) { report(error, retry: { @MainActor [weak self] in self?.retryConnection() }) }
             startReconnect()
@@ -1529,7 +1589,7 @@ private struct HeldNavigationRoute {
             let restored = path.lease.map { (try? bindBodyLease($0, current: current)) != nil } ?? false
             if !restored {
                 if verifiedUntil != nil { clearPrivateContent() }
-                verifiedUntil = nil; expiryTask?.cancel()
+                verifiedUntil = nil; expiryTask?.cancel(); renewalTask?.cancel(); renewalTask = nil
             }
             installedTransport = path.epoch
             if let selectedHost { offlineCacheBlocked.remove(selectedHost.id) }
@@ -1707,10 +1767,81 @@ private struct HeldNavigationRoute {
             guard !Task.isCancelled, current == generation else { return }
             closeBodyWindow(lease, current: current)
         }
+        scheduleWindowRenewal(lease, current: current)
         restoreArchivedDrafts(current)
         // Back from the short hold, its own merge of the kept attachments says this afterwards.
         if !resumingHold { noteInterruptedUploads() }
         warmDefaultUsageIfNeeded(lease: lease)
+    }
+    /**
+     * Proactively renews the reading window in place ~150 s before its 10-minute expiry when Face ID is off and the App
+     * is active in the foreground. Keeps the padded Relay connection, SSE streams and caches alive without a 10-minute reset.
+     */
+    private func scheduleWindowRenewal(_ lease: BodyLease, current: UUID) {
+        renewalTask?.cancel()
+        renewalTask = nil
+        guard !PhoneFaceID.isOn else { return }
+        renewalTask = Task { [weak self] in
+            var attempts = 0
+            while !Task.isCancelled {
+                guard let self, self.generation == current,
+                      self.bodyLease?.sameWindow(as: lease) == true, lease.valid else { return }
+                let remaining = lease.remainingSeconds
+                let lead: TimeInterval = 150
+                if remaining > lead {
+                    let wait = max(5, remaining - lead)
+                    do { try await Task.sleep(for: .seconds(wait)) } catch { return }
+                    continue
+                }
+                guard remaining > 10 else { return }
+                guard self.generation == current, self.bodyLease?.sameWindow(as: lease) == true, lease.valid else { return }
+                guard !PhoneFaceID.isOn, self.storageAvailable, !self.hold.holding,
+                      UIApplication.shared.applicationState == .active,
+                      self.transportReady, let workspace = self.workspace else {
+                    do { try await Task.sleep(for: .seconds(5)) } catch { return }
+                    continue
+                }
+                let canSign: @Sendable () async -> Bool = { [weak self] in
+                    await MainActor.run {
+                        guard let self else { return false }
+                        return self.generation == current
+                            && self.storageAvailable
+                            && !self.hold.holding
+                            && !PhoneFaceID.isOn
+                            && UIApplication.shared.applicationState == .active
+                            && self.transportReady
+                            && self.bodyLease?.sameWindow(as: lease) == true
+                    }
+                }
+                do {
+                    let result = try await workspace.renewWindow(canSign: canSign)
+                    guard !Task.isCancelled, self.generation == current,
+                          self.bodyLease?.sameWindow(as: lease) == true else { return }
+                    switch result {
+                    case let .renewed(until):
+                        attempts = 0
+                        self.verifiedUntil = until
+                    case .early:
+                        do { try await Task.sleep(for: .seconds(30)) } catch { return }
+                    case .unknown:
+                        attempts += 1
+                        guard attempts < 3 else { return }
+                        do { try await Task.sleep(for: .seconds(20)) } catch { return }
+                    case .expired:
+                        return
+                    }
+                } catch {
+                    guard !Task.isCancelled, self.generation == current else { return }
+                    if (error as? NativeFailure) == .declined || (error as? NativeFailure) == .notVerified {
+                        // Legacy `.userPresence` key or Face ID enabled: stop silent renewal and let normal expiry handle it.
+                        return
+                    }
+                    attempts += 1
+                    guard attempts < 3 else { return }
+                    do { try await Task.sleep(for: .seconds(20)) } catch { return }
+                }
+            }
+        }
     }
     /**
      * Drafts and 拒绝说明 are sealed into this computer's vault with the window still open, so a lock, a long absence or
@@ -1781,7 +1912,7 @@ private struct HeldNavigationRoute {
             && (lastReopen.map { $0.duration(to: .now) >= .seconds(60) } ?? true)
             && (sessionId != nil || tab == .agents || workItemsShown)
         if willReopen { reopeningContent = true }
-        bodyLease = nil; pendingLoadedLease = nil; expiryTask?.cancel(); clearPrivateContent(); verifiedUntil = nil
+        bodyLease = nil; pendingLoadedLease = nil; expiryTask?.cancel(); renewalTask?.cancel(); renewalTask = nil; clearPrivateContent(); verifiedUntil = nil
         eventTask?.cancel()
         if willReopen {
             Task { await reopenContent(current) }
@@ -2310,6 +2441,24 @@ private struct HeldNavigationRoute {
                                 directoryHint: payload["directoryEpoch"].string,
                                 relayHint: payload["relayEpoch"].string
                             )
+                            // Skip a duplicate HTTP snapshot round-trip when the stream's opening `refresh` matches a live,
+                            // complete, window-consistent checkpoint we already displayed.
+                            if selected == nil,
+                               !payload["resumeRequired"].bool,
+                               let eventInstance = payload["instanceId"].string,
+                               let eventRev = payload["revision"].integer,
+                               eventInstance == snapshot["instanceId"].string,
+                               let currentRev = snapshot["revision"].integer,
+                               currentRev >= eventRev,
+                               snapshot["tasksComplete"].bool,
+                               projectListConfirmed,
+                               (!hasContentWindow || privateSnapshot.confirmed) {
+                                noteHeard()
+                                if pendingEvent == nil, refreshTask == nil {
+                                    try? await workspace.acknowledge(event, from: stream, sessionId: nil, appliedRevision: currentRev)
+                                }
+                                continue
+                            }
                         }
                         pendingEvent = (event, stream, selected)
                         scheduleEventRefresh(workspace: workspace, generation: current, stream: streamId)
@@ -2504,12 +2653,14 @@ private struct HeldNavigationRoute {
         offlineTask?.cancel(); offlineTask = nil
         reconnectingNoticeVisible = false
         retryInitiated = false
+        retryingFromOffline = false
         activePathKind = nil
         connected = false; offline = true; status = "不在线"
     }
     private func clearTransportRecovery() {
         offlineTask?.cancel(); offlineTask = nil
         reconnectingNoticeVisible = false
+        retryingFromOffline = false
         reconnectPresentation.reset()
     }
     private func cancelReconnect() {
@@ -2519,9 +2670,17 @@ private struct HeldNavigationRoute {
         reconnectBookChanged = false
         clearTransportRecovery()
     }
-    /** Reconnecting is automatic; this clears stale cooldowns, cancels any hung dial, warms Relay DNS and starts right away. */
+    /** Reconnecting is automatic; this wakes backoff immediately, coalesces rapid duplicate taps, and clears cooldowns. */
     func retryConnection() {
         guard let selectedHost, !busy || initialDial != nil, !transportReady, !forgettingComputers.contains(selectedHost.id) else { return }
+        let activelyDialing = (initialDial?.isDialing == true)
+            || (reconnectTask != nil && reconnectDelay == nil && !reconnectRoute.isWaiting)
+        if activelyDialing, let last = lastManualRetryAt,
+           last.duration(to: .now) < PhoneHomeConnectionSurface.manualRetryCoalesce {
+            // Avoid tearing down an in-flight TLS/Relay handshake that the user just started moments ago.
+            return
+        }
+        lastManualRetryAt = .now
         retryInitiated = true
         warmRelays()
         if let initialDial {
@@ -2529,8 +2688,20 @@ private struct HeldNavigationRoute {
             return
         }
         let current = generation
+        let wakeSleepingLoop = reconnectTask != nil && (reconnectDelay != nil || reconnectRoute.isWaiting)
         if restoringTransport {
             reconnectingNoticeVisible = true
+            if wakeSleepingLoop {
+                reconnectBookChanged = true
+                Task { @MainActor [weak self] in
+                    guard let self, self.generation == current else { return }
+                    await self.paths.forgetFailures()
+                    guard self.generation == current, self.restoringTransport else { return }
+                    self.reconnectDelay?.cancel()
+                    _ = self.reconnectRoute.routeAvailable()
+                }
+                return
+            }
             reconnectTask?.task.cancel()
             reconnectTask = nil
             reconnectDelay?.cancel(); reconnectDelay = nil
@@ -2543,9 +2714,23 @@ private struct HeldNavigationRoute {
             }
             return
         }
+        let wasOffline = offline
+        if wakeSleepingLoop, workspace != nil {
+            if wasOffline { retryingFromOffline = true; offline = false; status = "正在连接…" }
+            reconnectBookChanged = true
+            Task { @MainActor [weak self] in
+                guard let self, self.generation == current else { return }
+                await self.paths.forgetFailures()
+                guard self.generation == current, !self.connected else { return }
+                self.reconnectDelay?.cancel()
+                _ = self.reconnectRoute.routeAvailable()
+            }
+            return
+        }
         cancelReconnect()
         if workspace == nil { Task { await connect(selectedHost) } }
         else {
+            if wasOffline { retryingFromOffline = true }
             offline = false; status = "正在连接…"
             Task { @MainActor [weak self] in
                 guard let self, self.generation == current else { return }
@@ -2606,18 +2791,51 @@ private struct HeldNavigationRoute {
             }
         })
     }
+    private func resolveNetworkBaselineWaiters() {
+        guard !networkBaselineWaiters.isEmpty else { return }
+        let waiters = networkBaselineWaiters
+        networkBaselineWaiters = []
+        for waiter in waiters { waiter.resume() }
+    }
+    /** Briefly waits for NWPathMonitor's initial baseline (~5-20 ms) so cold start knows Wi-Fi vs Cellular and gateway winner. */
+    private func waitForNetworkBaseline(maxWait: Duration = .milliseconds(150)) async {
+        guard currentNetworkPath == nil, monitor != nil else { return }
+        let timeout = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: maxWait)
+            self?.resolveNetworkBaselineWaiters()
+        }
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                if currentNetworkPath != nil || monitor == nil || Task.isCancelled {
+                    continuation.resume()
+                } else {
+                    networkBaselineWaiters.append(continuation)
+                }
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in self?.resolveNetworkBaselineWaiters() }
+        }
+        timeout.cancel()
+    }
     /**
      * A monitor's first callback is its baseline: the round already dialing uses this network, so it is not cancelled.
-     * Later callbacks with the same interfaces, gateways and usability are ignored too.
+     * Later callbacks with the same interfaces, gateways and usability are ignored too; secondary-only route updates
+     * (same primary interface and primary gateway) clear path cooldowns without tearing down active dials or watchers.
      */
     private func observeNetwork() {
-        let next = NWPathMonitor(); monitor = next; networkFilter.reset()
+        monitor?.cancel()
+        resolveNetworkBaselineWaiters()
+        let next = NWPathMonitor(); monitor = next; networkFilter.reset(); lastNetworkSignature = nil
         monitorGeneration = UUID(); let current = monitorGeneration
         next.pathUpdateHandler = { [weak self] path in Task { @MainActor in
             guard let self, self.monitorGeneration == current else { return }
             let previousStatus = self.currentNetworkPath?.status
+            let previousSignature = self.lastNetworkSignature
             self.currentNetworkPath = path
-            let change = self.networkFilter.observe(NativeNetworkSignature(path))
+            let signature = NativeNetworkSignature(path)
+            self.lastNetworkSignature = signature
+            self.resolveNetworkBaselineWaiters()
+            let change = self.networkFilter.observe(signature)
             if path.status == .satisfied, change != .unchanged { self.warmRelays() }
             guard change == .changed else {
                 // Neither status is satisfied, but the latter needs a dial. A duplicate satisfied callback must
@@ -2629,6 +2847,12 @@ private struct HeldNavigationRoute {
             PhoneLive.connectionCheckpoint(.networkChanged, leaseValid: self.bodyLease?.valid == true, connected: self.connected)
 #endif
             if self.hold.holding { self.lock(); return }
+            let primaryUnchanged = previousSignature.map { $0.samePrimaryRoute(as: signature) } ?? false
+            if primaryUnchanged && path.status == .satisfied {
+                await self.paths.forgetFailures()
+                if self.transportReady { self.tryUpgrade() }
+                return
+            }
             self.proximityTask?.cancel(); self.proximityTask = nil
             self.networkGeneration = UUID(); self.directHints.removeAll(); self.discovery.stop()
             if path.status == .satisfied, let host = self.selectedHost { try? self.startDiscovery(host) }
@@ -2637,6 +2861,10 @@ private struct HeldNavigationRoute {
             if self.transportReady {
                 await self.paths.forgetFailures()
             } else {
+                // If a cold-start dial is active and the new network is satisfied, restart it cleanly instead of flashing offline.
+                if path.status == .satisfied, let first = self.initialDial {
+                    first.restartForNetworkChange()
+                }
                 // Abort any dial stuck on the previous network interface so reconnect starts fresh on the new path.
                 await self.paths.networkChanged()
             }
@@ -2760,6 +2988,10 @@ private struct HeldNavigationRoute {
      */
     private func dialRound(_ host: RegisteredHost, workspace: NativeWorkspace, current: UUID, recovering: Bool = false, changedBook: Bool = false,
         requested: NativeDirectHints? = nil, modeOverride: NativeConnectionMode? = nil, manualRetry: Bool = false) async throws {
+        if currentNetworkPath == nil && monitor != nil {
+            await waitForNetworkBaseline(maxWait: .milliseconds(150))
+            guard generation == current, storageAvailable, !hold.holding, self.workspace === workspace, !Task.isCancelled else { throw NativeFailure.unavailable }
+        }
         let latest = hosts.first { $0.id == host.id } ?? host
         let book = latest.device.currentAddressBook()
         let hasRelay = !NativeRelayOrder.available(book).isEmpty
@@ -2993,7 +3225,7 @@ private struct HeldNavigationRoute {
             reconnectDelay?.cancel(); reconnectDelay = nil
             reconnectBookChanged = false
             retryInitiated = true
-            if wasOffline { offline = false; status = "正在经中继连接…" }
+            if wasOffline { retryingFromOffline = true; offline = false; status = "正在经中继连接…" }
             await paths.networkChanged()
             guard generation == current, storageAvailable, !hold.holding else { return false }
             do {
@@ -3011,7 +3243,7 @@ private struct HeldNavigationRoute {
                 guard generation == current, storageAvailable else { return false }
                 if let proof = await workspace.verifiedRevocation() { await retire(latest, proof: proof); return false }
                 if !connected {
-                    offline = true; retryInitiated = false; status = "不在线"
+                    offline = true; retryInitiated = false; retryingFromOffline = false; status = "不在线"
                     startReconnect()
                 } else if restoringTransport {
                     startReconnect()
@@ -3099,12 +3331,16 @@ private struct HeldNavigationRoute {
         directHints.removeValue(forKey: host.id)
         if pendingOther?.computer == host.id { pendingOther = nil }
         if isCurrent {
-            generation = UUID(); cancelReconnect(); initialListTask?.cancel(); eventTask?.cancel(); expiryTask?.cancel(); refreshTask?.cancel()
+            generation = UUID(); cancelReconnect(); initialListTask?.cancel(); eventTask?.cancel(); expiryTask?.cancel(); renewalTask?.cancel(); renewalTask = nil; refreshTask?.cancel()
             resetBookRefresh(); proximityTask?.cancel(); proximityTask = nil
             hold.release(); transportWatch?.cancel(); transportWatch = nil; cancelUpgrade()
             heldRoute = nil; pendingLoadedLease = nil; usageWarmupLease = nil
+            if let held = preopenedHostVault, held.hostId == host.id {
+                preopenedHostVault = nil
+                Task { await held.vault.lock() }
+            }
             clearPrivateContent(); resetWorkItems(); resetSessionActions(); resetReview()
-            controlPending = .null; snapshot = .null; verifiedUntil = nil; selectedHost = nil; connected = false; offline = false; activePathKind = nil
+            controlPending = .null; snapshot = .null; verifiedUntil = nil; selectedHost = nil; connected = false; offline = false; retryingFromOffline = false; activePathKind = nil
             sessionId = nil; newSessionDraft = nil; resumeSession = nil; lastHostId = nil; agentPath = []; appPath = []; heldDrafts.clear()
             interruptedUploads = [:]; ConversationScrollMemory.shared.clear()
             returnedText = [:]; openAfterDismiss = nil

@@ -134,6 +134,7 @@ private struct AgentTopicsSheetMode: Identifiable {
 
 private struct AgentList: View {
     @EnvironmentObject private var model: PhoneModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Binding var selection: String?
     let selectionCoordinator: PhoneCompactListSelectionCoordinator
     @State private var creating = false
@@ -145,8 +146,11 @@ private struct AgentList: View {
     @State private var runningExpanded = false
     @State private var larkInbox: (host: UUID, window: UUID, response: NativeJSON)?
     @State private var visibleTracker = AgentVisibleTracker()
+    @State private var navConnectingShown = false
+    @State private var slowConnectingShown = false
 
     private var filtering: Bool { !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    private var connecting: Bool { !model.connected && !model.offline && !model.restoringTransport && !model.retryingFromOffline && model.hostNotice == nil && model.selectedHost != nil }
 
     var body: some View {
         let access = model.agentAccess
@@ -215,11 +219,27 @@ private struct AgentList: View {
         }()
         let prefetchTrigger = "\(model.selectedHost?.id ?? "")|\(model.hasContentWindow)|\(model.projectListConfirmed)|\(model.sessionId == nil)|\(model.snapshot["revision"].integer ?? 0)"
         let hostNow = model.hostNow()
+        let surface = PhoneHomeConnectionSurface.resolve(
+            connected: model.connected,
+            offline: model.offline,
+            restoring: model.restoringTransport,
+            reconnectingVisible: model.reconnectingNoticeVisible,
+            hasHostNotice: model.hostNotice != nil,
+            hasSelectedHost: model.selectedHost != nil,
+            retryInitiated: model.retryInitiated,
+            retryingFromOffline: model.retryingFromOffline,
+            connectingQuietVisible: navConnectingShown,
+            slowConnectingVisible: slowConnectingShown,
+            recoveringInitialList: false,
+            hasVisibleRows: !bare
+        )
+        // Avoid showing offline twice when `AgentsAway` already fills the centered empty view.
+        let dockCard: PhoneHomeConnectionSurface.DockCard = {
+            if bare && (access == .closed || access == .hidden), case .offline = surface.dockCard { return .none }
+            return surface.dockCard
+        }()
 
         List(selection: $selection) {
-            if (!model.connected && (model.hostNotice != nil || (model.offline && !bare))) || model.showsReconnectingBanner {
-                CodeConnectionRow()
-            }
             switch access {
             case .loading, .locked, .confirming, .closed, .hidden:
                 EmptyView()
@@ -388,8 +408,10 @@ private struct AgentList: View {
         .toolbar {
             if model.hosts.count > 1 {
                 ToolbarItem(placement: .topBarLeading) {
-                    ComputerMenu().disabled(model.busy || model.verifying)
+                    ComputerMenu(activity: surface.navActivity).disabled(model.busy || model.verifying)
                 }
+            } else {
+                HomeLeadingActivityItem(activity: surface.navActivity)
             }
             if access == .ready {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -401,6 +423,21 @@ private struct AgentList: View {
                         .disabled(!model.canRun)
                 }
             }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            HomeConnectionDock(card: dockCard)
+                .animation(PhoneMotion.moving(.sheet, reduce: reduceMotion), value: dockCard)
+        }
+        .task(id: connecting) {
+            navConnectingShown = false
+            slowConnectingShown = false
+            guard connecting else { return }
+            do {
+                try await Task.sleep(for: PhoneHomeConnectionSurface.navIndicatorDelay)
+                withAnimation(PhoneMotion.fading(.enter, reduce: reduceMotion)) { navConnectingShown = true }
+                try await Task.sleep(for: PhoneHomeConnectionSurface.slowConnectingDockDelay - PhoneHomeConnectionSurface.navIndicatorDelay)
+                withAnimation(PhoneMotion.moving(.sheet, reduce: reduceMotion)) { slowConnectingShown = true }
+            } catch { return }
         }
         .sheet(isPresented: $creating) {
             HelperCreateSheet { id in
@@ -1085,9 +1122,8 @@ private struct LarkConversationRowView: View, @MainActor Equatable {
 struct LoadingAgents: View {
     @EnvironmentObject private var model: PhoneModel
     var body: some View {
-        PhoneLoadingSkeleton(
-            style: .list,
-            label: "正在读取 Agent…",
+        PhoneWaitingState(
+            title: "正在读取 Agent",
             slowHint: "读取耗时较长",
             slowAction: model.connected ? ("重试", { Task { await model.openAgents() } }) : nil
         )

@@ -100,13 +100,17 @@ struct AppsTabView: View {
 
 private struct AppsListView: View {
     @EnvironmentObject private var model: PhoneModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Binding var selection: String?
     let selectionCoordinator: PhoneCompactListSelectionCoordinator
     let openDiagnosticsFor: (String) -> Void
     @State private var query = ""
     @State private var visibleTracker = AppVisibleSessionTracker()
+    @State private var navConnectingShown = false
+    @State private var slowConnectingShown = false
 
     private var filtering: Bool { !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    private var connecting: Bool { !model.connected && !model.offline && !model.restoringTransport && !model.retryingFromOffline && model.hostNotice == nil && model.selectedHost != nil }
 
     var body: some View {
         let dashboard = model.appsDashboard()
@@ -140,12 +144,22 @@ private struct AppsListView: View {
             return ids
         }()
         let prefetchTrigger = "\(model.selectedHost?.id ?? "")|\(model.hasContentWindow)|\(model.projectListConfirmed)|\(model.sessionId == nil)|\(model.snapshot["revision"].integer ?? 0)"
+        let surface = PhoneHomeConnectionSurface.resolve(
+            connected: model.connected,
+            offline: model.offline,
+            restoring: model.restoringTransport,
+            reconnectingVisible: model.reconnectingNoticeVisible,
+            hasHostNotice: model.hostNotice != nil,
+            hasSelectedHost: model.selectedHost != nil,
+            retryInitiated: model.retryInitiated,
+            retryingFromOffline: model.retryingFromOffline,
+            connectingQuietVisible: navConnectingShown,
+            slowConnectingVisible: slowConnectingShown,
+            recoveringInitialList: false,
+            hasVisibleRows: !bare
+        )
 
         List(selection: $selection) {
-            if (!model.connected && (model.hostNotice != nil || (model.offline && !bare))) || model.showsReconnectingBanner {
-                CodeConnectionRow()
-            }
-
             if !bare {
                 if showsSearch {
                     InboxSearchField(query: $query, prompt: "搜索应用或插件", identifier: "apps.search")
@@ -251,9 +265,18 @@ private struct AppsListView: View {
         .scrollDismissesKeyboard(.interactively)
         .overlay {
             if bare {
-                if model.snapshot == .null && !model.offline {
-                    PhoneLoadingSkeleton(style: .list, label: "正在读取应用…")
-                        .padding(.top, 56)
+                if surface.centeredColdConnect || (model.snapshot == .null && !model.offline) {
+                    let action: (title: String, run: () -> Void) = model.connected
+                        ? ("刷新", { _ = Task { await model.refreshInbox() } })
+                        : ("立即重试", { model.retryConnection() })
+                    PhoneWaitingState(
+                        title: model.connected ? "正在读取应用" : "正在连接 \(model.currentComputerName)",
+                        slowHint: "读取耗时较长",
+                        slowAction: action,
+                        immediate: model.retryInitiated
+                    )
+                } else if model.offline && model.snapshot == .null {
+                    EmptyView()
                 } else {
                     PhoneStateView(
                         title: "还没有启用的应用",
@@ -268,12 +291,29 @@ private struct AppsListView: View {
         .toolbar {
             if model.hosts.count > 1 {
                 ToolbarItem(placement: .topBarLeading) {
-                    ComputerMenu().disabled(model.busy || model.verifying)
+                    ComputerMenu(activity: surface.navActivity).disabled(model.busy || model.verifying)
                 }
+            } else {
+                HomeLeadingActivityItem(activity: surface.navActivity)
             }
             ToolbarItem(placement: .topBarTrailing) {
                 PhoneNotificationBellButton()
             }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            HomeConnectionDock(card: surface.dockCard)
+                .animation(PhoneMotion.moving(.sheet, reduce: reduceMotion), value: surface.dockCard)
+        }
+        .task(id: connecting) {
+            navConnectingShown = false
+            slowConnectingShown = false
+            guard connecting else { return }
+            do {
+                try await Task.sleep(for: PhoneHomeConnectionSurface.navIndicatorDelay)
+                withAnimation(PhoneMotion.fading(.enter, reduce: reduceMotion)) { navConnectingShown = true }
+                try await Task.sleep(for: PhoneHomeConnectionSurface.slowConnectingDockDelay - PhoneHomeConnectionSurface.navIndicatorDelay)
+                withAnimation(PhoneMotion.moving(.sheet, reduce: reduceMotion)) { slowConnectingShown = true }
+            } catch { return }
         }
         .refreshable {
             await model.refreshInbox()

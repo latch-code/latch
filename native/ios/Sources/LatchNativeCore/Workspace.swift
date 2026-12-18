@@ -392,6 +392,19 @@ public actor NativeWorkspace {
         let lease = try await verification.verify(on: connection) { [keys] text in try await keys.signVerification(text) }
         guard epoch == current else { throw NativeFailure.unavailable }; return lease
     }
+    /**
+     * Extends the held reading window in place within five minutes of expiry without dropping the padded Relay transport
+     * or withdrawing content. Uses silent verification signing only; never prompts Face ID.
+     */
+    public func renewWindow(canSign: @escaping @Sendable () async -> Bool = { true }) async throws -> NativeWindowRenewalResult {
+        guard let connection else { throw NativeFailure.unavailable }
+        let current = epoch
+        let result = try await verification.renew(on: connection, canSign: canSign) { [keys] text in
+            try await keys.signVerificationSilent(text)
+        }
+        guard epoch == current else { return .unknown }
+        return result
+    }
     public func lease() async -> BodyLease? { await verification.currentLease() }
     /** The kind of the installed path, as the dial round that installed it named it. */
     public func installedPathKind() -> NativePathCandidate.Kind? { connection == nil ? nil : installedKind }
@@ -534,11 +547,15 @@ public actor NativeWorkspace {
     /** Offline list projection only. It never installs a connection, body lease or authoritative checkpoint. */
     public func cachedSnapshot() async throws -> NativeJSON? {
         guard revocation == nil else { throw NativeFailure.revoked }
+        return try await Self.readCachedSnapshot(from: vault, deviceId: device.deviceId)
+    }
+    /** Reads the validated offline list projection directly from an opened host vault before workspace dial starts. */
+    public static func readCachedSnapshot(from vault: EncryptedVault, deviceId: String) async throws -> NativeJSON? {
         guard let data = try await vault.metadata(name: "snapshot") else { return nil }
         let value = try NativeJSON.decode(data)
-        guard value["device"]["id"].string == device.deviceId, let instance = value["instanceId"].string,
+        guard value["device"]["id"].string == deviceId, let instance = value["instanceId"].string,
               LinkBytes.matches(instance, "[A-Za-z0-9_-]{1,128}"), value["revision"].integer != nil else { throw NativeFailure.storageUnavailable }
-        return listMetadata(value)
+        return Self.listMetadata(value)
     }
     public func refreshAddressBook(persist: @escaping @Sendable (PreparedNativeDevice) async throws -> Void) async throws -> PreparedNativeDevice {
         let (connection, current) = try transport()
@@ -2621,7 +2638,7 @@ public actor NativeWorkspace {
            (revision <= self.revision && read < acceptedRead) || (installing && revision < self.revision) {
             return acceptedSnapshot
         }
-        let projection = listMetadata(value)
+        let projection = Self.listMetadata(value)
         try adoptCheckpoint(value)
         acceptedRead = read
         snapshotOrder += 1
@@ -2667,7 +2684,7 @@ public actor NativeWorkspace {
         if instance != id { detailRevisions = [:]; detailOrder = []; appliedRevisions = [:] }
         instance = id; revision = next; metadata = value
     }
-    private func listMetadata(_ value: NativeJSON) -> NativeJSON {
+    private static func listMetadata(_ value: NativeJSON) -> NativeJSON {
         func select(_ value: NativeJSON, keys: [String]) -> NativeJSON {
             .object(Dictionary(uniqueKeysWithValues: keys.map { ($0, value[$0]) }))
         }

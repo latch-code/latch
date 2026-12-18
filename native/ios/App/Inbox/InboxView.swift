@@ -11,8 +11,9 @@ struct InboxView: View {
     @AppStorage("latch.ios.board.ipadColumns") private var ipadBoardColumns = true
     @State private var query = ""
     @State private var swiped = 0
-    /** 正在连接… waits 800 ms, so a brief reconnect does not flash a row. */
-    @State private var connectingShown = false
+    /** Quiet 300 ms nav-bar activity and 2.5 s slow-connect bottom dock timers for cached cold opens. */
+    @State private var navConnectingShown = false
+    @State private var slowConnectingShown = false
     @State private var creatingWorkItem: PhoneWorkReadStamp?
     @State private var disclosure = PhoneShelfDisclosure()
     @State private var sideQuestionRecipient: CodeSideQuestionRecipient?
@@ -24,8 +25,19 @@ struct InboxView: View {
     @State private var selectionCoordinator = PhoneCompactListSelectionCoordinator()
     /** Prevents List(selection: nil) from collapsing detail during the frame a new-session draft opens from a session. */
     @State private var newSessionTransitionGuard = Date.distantPast
-    private var bannerState: PhoneConnectionBannerState {
-        PhoneReconnectPresentation.bannerState(
+    private var showsConnectionStatus: Bool { (!model.connected && (model.selectedHost != nil || model.offline || model.hostNotice != nil)) || (model.restoringTransport && model.selectedHost != nil) }
+    private var connecting: Bool { !model.connected && !model.offline && !model.restoringTransport && !model.retryingFromOffline && model.hostNotice == nil && model.selectedHost != nil }
+    private var hasActiveCodeRows: Bool {
+        if model.workItemsShown && model.offersWorkItems {
+            return !model.boardSnapshot().allCards.isEmpty || model.snapshot != .null
+        }
+        let searching = PhoneSearch.query(query) != nil && model.canSearchContent && !model.showArchived
+        let shelves = model.shelves(query: query, archived: model.showArchived)
+        return !shelves.isEmpty || searching || model.showArchived || filtering
+            || !model.otherComputerGroups.isEmpty || model.workItems.contains { $0.group == .attention }
+    }
+    private func homeSurface(hasVisibleRows: Bool) -> PhoneHomeConnectionSurface {
+        PhoneHomeConnectionSurface.resolve(
             connected: model.connected,
             offline: model.offline,
             restoring: model.restoringTransport,
@@ -33,12 +45,13 @@ struct InboxView: View {
             hasHostNotice: model.hostNotice != nil,
             hasSelectedHost: model.selectedHost != nil,
             retryInitiated: model.retryInitiated,
-            connectingVisible: connectingShown
+            retryingFromOffline: model.retryingFromOffline,
+            connectingQuietVisible: navConnectingShown,
+            slowConnectingVisible: slowConnectingShown,
+            recoveringInitialList: model.recoveringInitialList,
+            hasVisibleRows: hasVisibleRows
         )
     }
-    private var showsConnectionStatus: Bool { (!model.connected && (model.selectedHost != nil || model.offline || model.hostNotice != nil)) || (model.restoringTransport && model.selectedHost != nil) }
-    private var connecting: Bool { !model.connected && !model.offline && model.hostNotice == nil && model.selectedHost != nil }
-    private var connectionRowShown: Bool { bannerState != .hidden }
     private var frozen: Bool { !model.connected }
     private var filtering: Bool { !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     private var computer: String { model.selectedHost?.id ?? "" }
@@ -206,6 +219,18 @@ struct InboxView: View {
                 }
             }
         }
+        // Keep cold-connect quiet timers above mode switches (sidebar / fullWidthBoard) so switching layouts never resets them.
+        .task(id: connecting) {
+            navConnectingShown = false
+            slowConnectingShown = false
+            guard connecting else { return }
+            do {
+                try await Task.sleep(for: PhoneHomeConnectionSurface.navIndicatorDelay)
+                withAnimation(PhoneMotion.fading(.enter, reduce: reduceMotion)) { navConnectingShown = true }
+                try await Task.sleep(for: PhoneHomeConnectionSurface.slowConnectingDockDelay - PhoneHomeConnectionSurface.navIndicatorDelay)
+                withAnimation(PhoneMotion.moving(.sheet, reduce: reduceMotion)) { slowConnectingShown = true }
+            } catch { return }
+        }
         .modifier(SessionDialogs())
         #if LATCH_SCREENS
         .onAppear { if model.staged, !ScreensStage.query.isEmpty { query = ScreensStage.query } }
@@ -223,7 +248,8 @@ struct InboxView: View {
     }
 
     private var fullWidthBoard: some View {
-        WorkItemList(disclosure: $disclosure, showsConnectionStatus: connectionRowShown, forceColumns: true)
+        let surface = homeSurface(hasVisibleRows: hasActiveCodeRows)
+        return WorkItemList(disclosure: $disclosure, forceColumns: true)
             .safeAreaInset(edge: .top, spacing: 0) {
                 codeViewSwitcher
             }
@@ -233,8 +259,10 @@ struct InboxView: View {
             .toolbar {
                 if model.hosts.count > 1 {
                     ToolbarItem(placement: .topBarLeading) {
-                        ComputerMenu().disabled(model.busy || model.verifying)
+                        ComputerMenu(activity: surface.navActivity).disabled(model.busy || model.verifying)
                     }
+                } else {
+                    HomeLeadingActivityItem(activity: surface.navActivity)
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     PhoneNotificationBellButton()
@@ -252,7 +280,14 @@ struct InboxView: View {
                     }
                 }
             }
-            .safeAreaInset(edge: .bottom, spacing: 0) { VStack(spacing: 6) { PendingWritesBar(); ControlPendingBar() } }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                VStack(spacing: 6) {
+                    HomeConnectionDock(card: surface.dockCard)
+                    PendingWritesBar()
+                    ControlPendingBar()
+                }
+                .animation(PhoneMotion.moving(.sheet, reduce: reduceMotion), value: surface.dockCard)
+            }
             .syncTabBar(hidden: false)
     }
 
@@ -270,35 +305,32 @@ struct InboxView: View {
     }
 
     private var sidebar: some View {
-        Group {
+        let surface = homeSurface(hasVisibleRows: hasActiveCodeRows)
+        let title = model.offersWorkItems ? "Code" : "会话"
+        return Group {
             if model.workItemsShown && model.offersWorkItems {
                 WorkItemList(
                     disclosure: $disclosure,
-                    showsConnectionStatus: connectionRowShown,
                     onToggleColumns: width == .regular ? { ipadBoardColumns = true } : nil
                 )
             }
             else { sessionList }
-        }
-        .task(id: connecting) {
-            connectingShown = false
-            guard connecting else { return }
-            do { try await Task.sleep(for: .milliseconds(800)) } catch { return }
-            withAnimation(PhoneMotion.fading(.enter, reduce: reduceMotion)) { connectingShown = true }
         }
         // The bar holds only the computer and the actions; 会话 | 看板 gets a full-width row under it, so a long
         // computer name never squeezes the switch.
         .safeAreaInset(edge: .top, spacing: 0) {
             codeViewSwitcher
         }
-        .navigationTitle(model.offersWorkItems ? "Code" : "会话")
+        .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .modifier(HiddenBarTitle(hidden: model.hosts.count > 1))
         .toolbar {
             if model.hosts.count > 1 {
                 ToolbarItem(placement: .topBarLeading) {
-                    ComputerMenu().disabled(model.busy || model.verifying)
+                    ComputerMenu(activity: surface.navActivity).disabled(model.busy || model.verifying)
                 }
+            } else {
+                HomeLeadingActivityItem(activity: surface.navActivity)
             }
             // 额度与用量 beside the session list, tinted when a subscription is nearly or wholly used.
             if !model.workItemsShown && !model.snapshot["catalog"]["harnesses"].array.isEmpty {
@@ -325,7 +357,14 @@ struct InboxView: View {
                 }
             }
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) { VStack(spacing: 6) { PendingWritesBar(); ControlPendingBar() } }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(spacing: 6) {
+                HomeConnectionDock(card: surface.dockCard)
+                PendingWritesBar()
+                ControlPendingBar()
+            }
+            .animation(PhoneMotion.moving(.sheet, reduce: reduceMotion), value: surface.dockCard)
+        }
         // Collapsing the iPad sidebar must not restore the tab bar over the review's title.
         .background {
             if width == .compact { Color.clear.syncTabBar(hidden: false) }
@@ -397,14 +436,16 @@ struct InboxView: View {
         let awaitingReturn = derived.awaitingReturn
         let archivedCount = derived.archivedCount
         let searching = PhoneSearch.query(query) != nil && model.canSearchContent && !model.showArchived
-        let coldConnecting = shelves.isEmpty && connecting && !searching && !model.showArchived && !filtering
-        // A Code space with nothing at all draws its state in the middle of the page, as 我的 Agent does; a search or the archive keeps it under the field.
-        let firstUse = shelves.isEmpty && !searching && !showsConnectionStatus && !model.showArchived && !filtering
+        let hasVisibleSessionRows = !shelves.isEmpty || searching || model.showArchived || filtering
+            || !model.otherComputerGroups.isEmpty || model.workItems.contains { $0.group == .attention }
+        let surface = homeSurface(hasVisibleRows: hasVisibleSessionRows)
+        let recoveringEmptyList = !hasVisibleSessionRows && model.connected && !model.snapshot["tasksComplete"].bool && model.recoveringInitialList
+        let incompleteEmptyList = !hasVisibleSessionRows && model.connected && !model.snapshot["tasksComplete"].bool && !model.recoveringInitialList
+        // A Code space with nothing at all draws its waiting/empty states in the exact same centered overlay, so cold connect -> syncing -> empty never jumps.
+        let firstUse = !hasVisibleSessionRows && !showsConnectionStatus
             && model.connected && model.snapshot["tasksComplete"].bool && archivedCount == 0
-            && model.otherComputerGroups.isEmpty && !model.workItems.contains { $0.group == .attention }
         return List(selection: selectionBinding) {
             InboxSearchField(query: $query, prompt: model.showArchived ? "搜索已归档的会话" : "搜索会话或项目", identifier: "inbox.search").plainRow()
-            if connectionRowShown && !coldConnecting { CodeConnectionRow() }
             if model.offersProjectActivity && !model.showArchived && !filtering {
                 Button {
                     Task { await model.showProjectActivity() }
@@ -515,7 +556,9 @@ struct InboxView: View {
                 }
                 if shelf.id == "waiting", !others.isEmpty { OtherComputersSection(groups: others) }
             }
-            if shelves.isEmpty && !searching && !showsConnectionStatus && !firstUse { emptyState.plainRow() }
+            if shelves.isEmpty && !searching && !showsConnectionStatus && !firstUse && !recoveringEmptyList && !incompleteEmptyList {
+                emptyState.plainRow()
+            }
             if searching { ContentSearchSection(query: query) }
             if !model.showArchived, !filtering, archivedCount > 0 {
                 Button { model.showArchived = true } label: { ArchivedLine(back: false, count: archivedCount) }.buttonStyle(.plain).plainRow()
@@ -531,13 +574,25 @@ struct InboxView: View {
         .overlay {
             if firstUse {
                 PhoneStateView(title: "还没有会话", symbol: "bubble.left.and.bubble.right", action: ("新会话", { model.openNewSession() }), prominent: true)
-            } else if coldConnecting {
-                PhoneLoadingSkeleton(
-                    style: .list,
-                    label: "正在连接…",
+            } else if surface.centeredColdConnect {
+                PhoneWaitingState(
+                    title: "正在连接 \(model.currentComputerName)",
                     slowHint: "连接电脑耗时较长",
-                    slowAction: ("立即重试", { model.retryConnection() })
-                ).padding(.top, 56)
+                    slowAction: ("立即重试", { model.retryConnection() }),
+                    immediate: model.retryInitiated
+                )
+            } else if recoveringEmptyList {
+                PhoneWaitingState(
+                    title: "正在读取会话列表",
+                    slowHint: "读取会话列表耗时较长",
+                    slowAction: ("刷新会话", { Task { await model.refreshInbox() } })
+                )
+            } else if incompleteEmptyList {
+                PhoneStateView(
+                    title: "会话列表尚未完整",
+                    symbol: "arrow.clockwise",
+                    action: ("刷新会话", { Task { await model.refreshInbox() } })
+                )
             }
         }
         .refreshable { await model.refreshInbox() }
@@ -701,7 +756,7 @@ struct InboxView: View {
     @ViewBuilder private var emptyState: some View {
         if model.connected && !model.snapshot["tasksComplete"].bool {
             if model.recoveringInitialList {
-                PhoneStateView.loading("正在读取会话列表", fill: false)
+                PhoneWaitingState(title: "正在读取会话列表", fill: false)
             } else {
                 PhoneStateView(title: "会话列表尚未完整", symbol: "arrow.clockwise", action: ("刷新会话", { Task { await model.refreshInbox() } }), fill: false)
             }
@@ -889,170 +944,114 @@ private struct ShelfHeader: View {
     }
 }
 
-/** The same connection status and recovery action precede each Code list. */
-struct CodeConnectionRow: View {
+/** Subtle fixed-frame navigation activity dot/spinner so transient connecting or list sync never shifts rows or titles. */
+struct HomeNavActivityIndicator: View {
+    let activity: PhoneHomeConnectionSurface.NavActivity
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let tint = activity == .reconnecting ? PhoneTheme.amber : PhoneTheme.muted
+        Group {
+            if activity != .none {
+                if reduceMotion {
+                    Circle()
+                        .fill(tint)
+                        .frame(width: 7, height: 7)
+                        .transition(.opacity)
+                } else {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .tint(tint)
+                        .scaleEffect(0.85)
+                        .transition(.opacity)
+                }
+            }
+        }
+        .frame(width: 16, height: 16)
+        .animation(PhoneMotion.fading(.micro, reduce: reduceMotion), value: activity)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(accessibilityWords)
+        .accessibilityHidden(activity == .none)
+    }
+
+    private var accessibilityWords: String {
+        switch activity {
+        case .none: ""
+        case .connecting: "正在连接电脑"
+        case .syncingList: "正在同步列表"
+        case .reconnecting: "正在重新连接"
+        }
+    }
+}
+
+/** Leading toolbar activity item for single-computer home tabs (`Code`, `看板`, `我的 Agent`, `应用`). */
+struct HomeLeadingActivityItem: ToolbarContent {
+    let activity: PhoneHomeConnectionSurface.NavActivity
+
+    var body: some ToolbarContent {
+        if activity != .none {
+            if #available(iOS 26, *) {
+                ToolbarItem(placement: .topBarLeading) {
+                    HomeNavActivityIndicator(activity: activity)
+                }
+                .sharedBackgroundVisibility(.hidden)
+            } else {
+                ToolbarItem(placement: .topBarLeading) {
+                    HomeNavActivityIndicator(activity: activity)
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Floating bottom connection and recovery dock shared across home tabs (`Code`, `看板`, `我的 Agent`, `应用`).
+ * Mounted in `.safeAreaInset(edge: .bottom)` so top search bars, shelves, and session rows stay anchored with 0 pt jump,
+ * and retrying from offline updates the card in place instead of collapsing height and bouncing back.
+ */
+struct HomeConnectionDock: View {
+    let card: PhoneHomeConnectionSurface.DockCard
     @EnvironmentObject private var model: PhoneModel
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var attempt: PathAttempt?
     private enum PathAttempt { case relayWorking, relayFailed, directWorking, directFailed }
     /** What the computer's verified address book says of its ways in, read once when offline or recovering. */
     @State private var ways: (lan: Bool, hasRelay: Bool, noBook: Bool)?
+
+    private var waysHostId: String? {
+        (model.offline || model.restoringTransport || model.retryingFromOffline) ? model.selectedHost?.id : nil
+    }
+
     var body: some View {
         Group {
-            if let notice = model.hostNotice {
-                HostNoticeBanner(words: notice.words(computer: model.currentComputerName)).plainRow()
-            } else if model.offline && !model.connected {
-                let host = model.selectedHost
-                let lan = ways?.lan == true
-                let hasRelay = ways?.hasRelay == true
-                let noRelay = ways?.noBook == false && !hasRelay
-                let mode = host.map { model.connectionMode(for: $0.id).effective(hasRelay: hasRelay) } ?? .auto
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 10) {
-                        Image(systemName: "wifi.slash").font(.subheadline).foregroundStyle(PhoneTheme.amberIcon)
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack(spacing: 6) {
-                                Text((host.map(model.computerName) ?? "Mac") + " 不在线")
-                                    .font(.subheadline.weight(.medium)).foregroundStyle(PhoneTheme.ink)
-                                if mode != .auto {
-                                    Text(mode.shortLabel)
-                                        .font(.caption2.weight(.medium))
-                                        .foregroundStyle(PhoneTheme.muted)
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 1)
-                                        .background(PhoneTheme.raised, in: Capsule())
-                                }
-                            }
-                            // No book makes no claim about relays; the network here can still be the reason.
-                            if let reason = model.offlineReason(hasRelay: !noRelay) { Text(reason).font(.caption).foregroundStyle(PhoneTheme.amber) }
-                            if attempt == .relayWorking {
-                                Text("正在经中继连接…").font(.caption).foregroundStyle(PhoneTheme.muted)
-                            } else if attempt == .relayFailed {
-                                Text("中继暂未连上，可重试或改用局域网").font(.caption).foregroundStyle(PhoneTheme.amber)
-                            } else if attempt == .directWorking {
-                                Text("正在用局域网地址连接…").font(.caption).foregroundStyle(PhoneTheme.muted)
-                            } else if attempt == .directFailed {
-                                Text("局域网地址没有连上").font(.caption).foregroundStyle(PhoneTheme.muted)
-                            } else if let at = model.lastConfirmed {
-                                Text("上次在线 " + PhoneTime.message(at)).font(.caption).foregroundStyle(PhoneTheme.muted)
-                            }
-                        }
-                        Spacer(minLength: 4)
-                        Button {
-                            attempt = nil
-                            model.retryConnection()
-                        } label: {
-                            Text("重试")
-                                .font(.footnote.weight(.semibold))
-                                .foregroundStyle(PhoneTheme.ink)
-                                .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
-                                .padding(.horizontal, 12)
-                                .frame(height: 30)
-                                .background(PhoneTheme.raised, in: Capsule())
-                                .overlay(Capsule().strokeBorder(PhoneTheme.lineStrong, lineWidth: 0.75))
-                                .frame(minWidth: 44, minHeight: 44)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.borderless)
-                        .disabled(model.busy || attempt == .relayWorking || attempt == .directWorking)
-                    }
-                    if let host, hasRelay || lan {
-                        ViewThatFits(in: .horizontal) {
-                            HStack(spacing: 8) {
-                                offlinePathButtons(host: host, hasRelay: hasRelay, lan: lan)
-                            }
-                            VStack(alignment: .leading, spacing: 6) {
-                                offlinePathButtons(host: host, hasRelay: hasRelay, lan: lan)
-                            }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.leading, 28)
-                    }
+            switch card {
+            case .none:
+                EmptyView()
+            case .hostNotice:
+                if let notice = model.hostNotice {
+                    hostNoticeCard(words: notice.words(computer: model.currentComputerName))
+                        .dockShell()
+                        .transition(PhoneMotion.rise(reduce: reduceMotion))
                 }
-                .padding(.horizontal, 12).padding(.vertical, 8)
-                .background(PhoneTheme.bubble, in: RoundedRectangle(cornerRadius: 14, style: .continuous)).plainRow()
-            } else if model.restoringTransport {
-                let host = model.selectedHost
-                let hasRelay = ways?.hasRelay == true
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 10) {
-                        ProgressView().controlSize(.small).tint(PhoneTheme.amber).accessibilityHidden(true)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("正在重连 \(model.currentComputerName)…")
-                                .font(.subheadline.weight(.medium)).foregroundStyle(PhoneTheme.ink)
-                                .lineLimit(typeSize.isAccessibilitySize ? 3 : 2)
-                                .fixedSize(horizontal: false, vertical: true)
-                            Text(attempt == .relayWorking ? "正在经中继重连…"
-                                : attempt == .relayFailed ? "中继暂未连上，继续自动重连中"
-                                : "恢复连接后可继续")
-                                .font(.caption).foregroundStyle(PhoneTheme.muted)
-                                .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
-                        }
-                        Spacer(minLength: 4)
-                        Button {
-                            attempt = nil
-                            model.retryConnection()
-                        } label: {
-                            Text("立即重试")
-                                .font(.footnote.weight(.semibold))
-                                .foregroundStyle(PhoneTheme.ink)
-                                .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
-                                .padding(.horizontal, 10)
-                                .frame(height: 30)
-                                .background(PhoneTheme.raised, in: Capsule())
-                                .overlay(Capsule().strokeBorder(PhoneTheme.lineStrong, lineWidth: 0.75))
-                                .frame(minWidth: 44, minHeight: 44)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.borderless)
-                        .disabled(model.busy || attempt == .relayWorking)
-                        .accessibilityLabel("立即重试连接")
-                    }
-                    if let host, hasRelay, model.connectionMode(for: host.id) != .relayOnly {
-                        HStack(spacing: 8) {
-                            pathChoicePill(
-                                title: "改用中继重连",
-                                symbol: "network",
-                                working: attempt == .relayWorking,
-                                disabled: model.busy || attempt == .relayWorking
-                            ) {
-                                attempt = .relayWorking
-                                Task { attempt = await model.reconnectViaRelay(host) ? nil : .relayFailed }
-                            }
-                            Spacer(minLength: 0)
-                        }
-                        .padding(.leading, 28)
-                    }
-                }
-                .padding(.horizontal, 12).padding(.vertical, 6)
-                .background(
-                    PhoneTheme.amber.opacity(colorScheme == .dark ? 0.14 : 0.10),
-                    in: RoundedRectangle(cornerRadius: 14, style: .continuous)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(PhoneTheme.amber.opacity(colorScheme == .dark ? 0.34 : 0.24), lineWidth: 0.75)
-                )
-                .plainRow()
-            } else {
-                HStack(spacing: 8) {
-                    ProgressView().controlSize(.small)
-                    Text(model.status.isEmpty ? "正在连接…" : model.status).font(.subheadline).foregroundStyle(PhoneTheme.muted)
-                    Spacer(minLength: 4)
-                    if model.retryInitiated {
-                        Button { model.retryConnection() } label: {
-                            PhoneActionLabel("重试").font(.footnote.weight(.medium)).frame(minWidth: 44).contentShape(Rectangle())
-                        }.buttonStyle(.borderless).foregroundStyle(PhoneTheme.ink2).disabled(model.busy)
-                    }
-                }.plainRow()
+            case let .offline(retrying):
+                offlineCard(retrying: retrying)
+                    .dockShell()
+                    .transition(PhoneMotion.rise(reduce: reduceMotion))
+            case .reconnecting:
+                reconnectingCard
+                    .dockShell()
+                    .transition(PhoneMotion.rise(reduce: reduceMotion))
+            case .slowConnecting:
+                slowConnectingCard
+                    .dockShell()
+                    .transition(PhoneMotion.rise(reduce: reduceMotion))
             }
         }
         .onChange(of: model.connected) { _, live in if live && !model.restoringTransport { attempt = nil } }
         .onChange(of: model.offline) { _, isOffline in if !isOffline, attempt == .directFailed || attempt == .relayFailed { attempt = nil } }
-        .onChange(of: (model.offline || model.restoringTransport) ? model.selectedHost?.id : nil, initial: true) { _, id in
+        .onChange(of: waysHostId, initial: true) { _, id in
             // Only what the verified book says, checked once rather than at every redraw: no book, no claim about its ways in.
             guard let id, let host = model.hosts.first(where: { $0.id == id }) ?? model.selectedHost else { ways = nil; return }
             #if LATCH_SCREENS
@@ -1069,16 +1068,258 @@ struct CodeConnectionRow: View {
         }
     }
 
-    @ViewBuilder private func offlinePathButtons(host: RegisteredHost, hasRelay: Bool, lan: Bool) -> some View {
-        let working = attempt == .relayWorking || attempt == .directWorking || model.busy
+    private var opaqueSurface: Color {
+        colorScheme == .dark ? Color(white: 0.14) : Color.white
+    }
+
+    private func cardSurface(amberTint: Bool, amberBorder: Bool) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        let border: Color = amberBorder
+            ? PhoneTheme.amber.opacity(colorScheme == .dark ? (amberTint ? 0.42 : 0.34) : (amberTint ? 0.30 : 0.24))
+            : (colorScheme == .dark ? Color.white.opacity(0.16) : PhoneTheme.lineStrong)
+        return ZStack {
+            shape.fill(opaqueSurface)
+            if amberTint {
+                shape.fill(PhoneTheme.amber.opacity(colorScheme == .dark ? 0.08 : 0.05))
+            }
+        }
+        .shadow(color: .black.opacity(colorScheme == .dark ? 0.50 : 0.12), radius: 14, y: 4)
+        .overlay { shape.strokeBorder(border, lineWidth: 0.85) }
+    }
+
+    private func leadingBadge(amber: Bool, spinning: Bool, symbol: String? = nil) -> some View {
+        ZStack {
+            Circle().fill(amber
+                ? PhoneTheme.amber.opacity(colorScheme == .dark ? 0.20 : 0.13)
+                : PhoneTheme.sunken)
+            if spinning {
+                ProgressView().controlSize(.small).tint(amber ? PhoneTheme.amber : PhoneTheme.muted)
+            } else if let symbol {
+                Image(systemName: symbol)
+                    .scaledFont(12, weight: .semibold, relativeTo: .footnote)
+                    .foregroundStyle(amber ? PhoneTheme.amberIcon : PhoneTheme.muted)
+            }
+        }
+        .frame(width: 26, height: 26)
+        .accessibilityHidden(true)
+    }
+
+    private func offlineCard(retrying: Bool) -> some View {
+        let host = model.selectedHost
+        let name = host.map(model.computerName) ?? "Mac"
+        let lan = ways?.lan == true
+        let hasRelay = ways?.hasRelay == true
+        let noRelay = ways?.noBook == false && !hasRelay
+        let mode = host.map { model.connectionMode(for: $0.id).effective(hasRelay: hasRelay) } ?? .auto
+        let pathBusy = attempt == .relayWorking || attempt == .directWorking
+        let busy = retrying || pathBusy || model.busy
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 10) {
+                leadingBadge(amber: true, spinning: retrying || pathBusy, symbol: "wifi.slash")
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(retrying ? "正在重连 \(name)…" : "\(name) 不在线")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(PhoneTheme.ink)
+                            .lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
+                        if mode != .auto {
+                            Text(mode.shortLabel)
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(PhoneTheme.muted)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1)
+                                .background(PhoneTheme.raised, in: Capsule())
+                        }
+                    }
+                    // No book makes no claim about relays; the network here can still be the reason.
+                    if !retrying, let reason = model.offlineReason(hasRelay: !noRelay) {
+                        Text(reason).font(.caption).foregroundStyle(PhoneTheme.amber)
+                            .lineLimit(typeSize.isAccessibilitySize ? 3 : 2)
+                    }
+                    if attempt == .relayWorking {
+                        Text("正在经中继连接…").font(.caption).foregroundStyle(PhoneTheme.muted)
+                    } else if attempt == .directWorking {
+                        Text("正在用局域网地址连接…").font(.caption).foregroundStyle(PhoneTheme.muted)
+                    } else if retrying {
+                        Text("正在尝试恢复连接…").font(.caption).foregroundStyle(PhoneTheme.muted)
+                    } else if attempt == .relayFailed {
+                        Text("中继暂未连上，可重试或改用局域网").font(.caption).foregroundStyle(PhoneTheme.amber)
+                    } else if attempt == .directFailed {
+                        Text("局域网地址没有连上").font(.caption).foregroundStyle(PhoneTheme.muted)
+                    } else if let at = model.lastConfirmed {
+                        Text("上次在线 " + PhoneTime.message(at)).font(.caption).foregroundStyle(PhoneTheme.muted)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Button {
+                    attempt = nil
+                    model.retryConnection()
+                } label: {
+                    Text("重试")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(PhoneTheme.ink)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .padding(.horizontal, 12)
+                        .frame(height: 30)
+                        .background(PhoneTheme.raised, in: Capsule())
+                        .overlay(Capsule().strokeBorder(PhoneTheme.lineStrong, lineWidth: 0.75))
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(busy)
+                .opacity(busy ? 0.45 : 1)
+            }
+            if let host, hasRelay || lan {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        offlinePathButtons(host: host, hasRelay: hasRelay, lan: lan, disabled: busy)
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        offlinePathButtons(host: host, hasRelay: hasRelay, lan: lan, disabled: busy)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.leading, 36)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background { cardSurface(amberTint: false, amberBorder: true) }
+    }
+
+    private var reconnectingCard: some View {
+        let host = model.selectedHost
+        let hasRelay = ways?.hasRelay == true
+        let busy = model.busy || attempt == .relayWorking
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 10) {
+                leadingBadge(amber: true, spinning: true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("正在重连 \(model.currentComputerName)…")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(PhoneTheme.ink)
+                        .lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
+                    Text(attempt == .relayWorking ? "正在经中继重连…"
+                        : attempt == .relayFailed ? "中继暂未连上，继续自动重连中"
+                        : "恢复连接后可继续")
+                        .font(.caption)
+                        .foregroundStyle(PhoneTheme.muted)
+                        .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Button {
+                    attempt = nil
+                    model.retryConnection()
+                } label: {
+                    Text("立即重试")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(PhoneTheme.ink)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .padding(.horizontal, 10)
+                        .frame(height: 30)
+                        .background(PhoneTheme.raised, in: Capsule())
+                        .overlay(Capsule().strokeBorder(PhoneTheme.lineStrong, lineWidth: 0.75))
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(busy)
+                .opacity(busy ? 0.45 : 1)
+                .accessibilityLabel("立即重试连接")
+            }
+            if let host, hasRelay, model.connectionMode(for: host.id) != .relayOnly {
+                HStack(spacing: 8) {
+                    pathChoicePill(
+                        title: "改用中继重连",
+                        symbol: "network",
+                        working: attempt == .relayWorking,
+                        disabled: busy
+                    ) {
+                        attempt = .relayWorking
+                        Task { attempt = await model.reconnectViaRelay(host) ? nil : .relayFailed }
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.leading, 36)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background { cardSurface(amberTint: true, amberBorder: true) }
+    }
+
+    private var slowConnectingCard: some View {
+        HStack(spacing: 10) {
+            leadingBadge(amber: false, spinning: true)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(model.status.isEmpty ? "正在连接 \(model.currentComputerName)…" : model.status)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(PhoneTheme.ink)
+                    .lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
+                Text("当前显示本地缓存")
+                    .font(.caption)
+                    .foregroundStyle(PhoneTheme.muted)
+                    .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Button {
+                model.retryConnection()
+            } label: {
+                Text("重试")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(PhoneTheme.ink)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .padding(.horizontal, 12)
+                    .frame(height: 30)
+                    .background(PhoneTheme.raised, in: Capsule())
+                    .overlay(Capsule().strokeBorder(PhoneTheme.lineStrong, lineWidth: 0.75))
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(model.busy)
+            .opacity(model.busy ? 0.45 : 1)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background { cardSurface(amberTint: false, amberBorder: false) }
+    }
+
+    private func hostNoticeCard(words: (title: String, body: String)) -> some View {
+        HStack(spacing: 10) {
+            leadingBadge(amber: false, spinning: true)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(PhoneConversation.visible(words.title))
+                    .foregroundStyle(PhoneTheme.ink)
+                    .scaledFont(14, weight: .medium)
+                    .lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
+                Text(words.body)
+                    .font(PhoneTheme.caption)
+                    .foregroundStyle(PhoneTheme.muted)
+                    .lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
+            }
+            Spacer(minLength: 4)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .frame(minHeight: 52)
+        .background { cardSurface(amberTint: false, amberBorder: false) }
+        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder private func offlinePathButtons(host: RegisteredHost, hasRelay: Bool, lan: Bool, disabled: Bool) -> some View {
         if hasRelay {
-            pathChoicePill(title: "经中继重连", symbol: "network", working: attempt == .relayWorking, disabled: working) {
+            pathChoicePill(title: "经中继重连", symbol: "network", working: attempt == .relayWorking, disabled: disabled) {
                 attempt = .relayWorking
                 Task { attempt = await model.reconnectViaRelay(host) ? nil : .relayFailed }
             }
         }
         if lan {
-            pathChoicePill(title: "局域网重连", symbol: "wifi", working: attempt == .directWorking, disabled: working) {
+            pathChoicePill(title: "局域网重连", symbol: "wifi", working: attempt == .directWorking, disabled: disabled) {
                 attempt = .directWorking
                 Task { attempt = await model.reconnectUsingBook(host) ? nil : .directFailed }
             }
@@ -1106,25 +1347,18 @@ struct CodeConnectionRow: View {
             .frame(minHeight: 44)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.borderless)
+        .buttonStyle(.plain)
         .disabled(disabled)
+        .opacity(disabled ? 0.45 : 1)
     }
 }
 
-/** The Host said it is installing an update or asleep: a plain line, not a failure; it reconnects by itself. */
-private struct HostNoticeBanner: View {
-    let words: (title: String, body: String)
-    @Environment(\.dynamicTypeSize) private var typeSize
-    var body: some View {
-        HStack(spacing: 10) {
-            ProgressView().controlSize(.small).tint(PhoneTheme.muted)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(PhoneConversation.visible(words.title)).foregroundStyle(PhoneTheme.ink2).scaledFont(14, weight: .medium).lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
-                Text(words.body).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
-            }
-            Spacer(minLength: 4)
-        }.padding(.horizontal, 12).frame(minHeight: 52).background(PhoneTheme.bubble, in: RoundedRectangle(cornerRadius: 14))
-            .accessibilityElement(children: .combine)
+private extension View {
+    func dockShell() -> some View {
+        frame(maxWidth: 460)
+            .padding(.horizontal, 12)
+            .padding(.bottom, 6)
+            .frame(maxWidth: .infinity)
     }
 }
 
@@ -1527,6 +1761,7 @@ struct PendingWritesBar: View {
 struct ComputerMenu: View {
     @EnvironmentObject private var model: PhoneModel
     @Environment(\.horizontalSizeClass) private var width
+    var activity: PhoneHomeConnectionSurface.NavActivity = .none
     var body: some View {
         let rows = model.computerRows
         Menu {
@@ -1542,6 +1777,9 @@ struct ComputerMenu: View {
                 // Capped without greedily expanding short names, leaving room for all three trailing Liquid Glass bar actions.
                 Text(model.selectedHost.map(model.computerName) ?? "选择 Mac").lineLimit(1).truncationMode(.middle)
                     .cappedWidth(width == .compact ? 124 : 220)
+                if activity != .none {
+                    HomeNavActivityIndicator(activity: activity)
+                }
                 // Something waits on another computer that answers now: an amber dot, no number, as the tab bar's.
                 if rows.contains(where: { !$0.selected && $0.state == .online && $0.waiting > 0 }) {
                     Circle().fill(PhoneTheme.amberIcon).frame(width: 6, height: 6).accessibilityLabel("其他电脑有等你处理")

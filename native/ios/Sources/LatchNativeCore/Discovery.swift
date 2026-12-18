@@ -338,9 +338,12 @@ public enum NativeDiscoveryWire {
                     if found.count < 8 { found.append((name, interface)) }
                 }
             }
+            let previous = self.found.map { ($0.label, $0.interface.index) }
+            let updated = found.map { ($0.0, $0.1.index) }
+            let changed = previous.count != updated.count || !zip(previous, updated).allSatisfy { $0.0 == $1.0 && $0.1 == $1.1 }
             self.found = found
             if !found.isEmpty { self.wake() }
-            self.onChange?()
+            if changed { self.onChange?() }
         } }
         // A failed browser is dropped, so the next dial round starts a fresh one.
         next.stateUpdateHandler = { [weak self] state in

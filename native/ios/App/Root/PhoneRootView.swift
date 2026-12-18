@@ -22,12 +22,13 @@ struct PhoneRootView: View {
         Group {
             switch model.storeState {
             case .opening:
-                if model.reopening {
-                    // Back after a lock: the outline of where the person was, not a blank screen; the session reopens itself.
-                    PhoneLoadingSkeleton(style: model.resumingSessionAfterLock ? .conversation : .list, label: "正在重新连接…", immediate: true)
+                if model.reopening && model.resumingSessionAfterLock {
+                    // Debounced conversation outline: quick vault reopen swaps straight to the real session with zero flash.
+                    PhoneLoadingSkeleton(style: .conversation, label: "正在重新连接…", immediate: false)
                         .background(PhoneTheme.canvas)
                 } else {
-                    PhoneStateView.loading("正在打开 Latch").background(PhoneTheme.canvas)
+                    PhoneWaitingState(title: model.reopening ? "正在恢复…" : "正在打开 Latch", immediate: false)
+                        .background(PhoneTheme.canvas)
                 }
             case let .unavailable(failure):
                 #if targetEnvironment(simulator)

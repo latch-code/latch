@@ -13406,6 +13406,63 @@ S4 -->|是\n继续| End["保留\\n"]`
       agentsDashboardOk: true,
       appsDashboardOk: true,
       agentRoomsOk: true,
+      homeSurfaceOk: true,
     })
   })
+
+  it('renews its reading window in place near the end, pre-hydrates cached snapshots, and still reads after the original deadline', async () => {
+    let offset = 0
+    const host = await startTestHost({ native: { host: '127.0.0.1', port: 0 }, now: () => Date.now() + offset })
+    try {
+      const desktop = await host.enroll({ listener: 'unix' })
+      const { invitation } = await desktop.json<{ invitation: { payload: string } }>('native/pairings', {
+        method: 'POST',
+        body: {},
+      })
+      const marker = (name: string) => join(host.root, `swift-renewal-${name}`)
+      const driveClock = async () => {
+        await vi.waitFor(() => expect(existsSync(marker('opened'))).toBe(true), { timeout: 10_000 })
+        // Four minutes of the window are left: inside the Host's five-minute renewal lead.
+        offset = 6 * 60_000
+        await writeFile(marker('near-end'), 'ok')
+        await vi.waitFor(() => expect(existsSync(marker('renewed'))).toBe(true), { timeout: 10_000 })
+        // One minute past the deadline the window was opened with.
+        offset = 11 * 60_000
+        await writeFile(marker('past-original'), 'ok')
+      }
+
+      const [result] = await Promise.all([
+        invoke({
+          operation: 'nativeRenewal',
+          payload: invitation.payload,
+          port: host.host.nativePort,
+          openedMarker: marker('opened'),
+          nearEndMarker: marker('near-end'),
+          renewedMarker: marker('renewed'),
+          pastOriginalMarker: marker('past-original'),
+        }),
+        driveClock(),
+      ])
+
+      expect(result).toMatchObject({
+        prehydratedOk: true,
+        earlyReturnedEarly: true,
+        signedForEarlyAttempt: 0,
+        refusedWithoutSigning: true,
+        signedForRenewal: 1,
+        silentSignsForRenewal: 1,
+        leaseUpdatedInPlace: true,
+        bodyAfterOriginal: true,
+        recheckedAfterOriginal: true,
+        recheckKeptRenewedDeadline: true,
+      })
+      const opened = Number(result.openedExpiresAtMs)
+      const renewed = Number(result.renewedExpiresAtMs)
+      expect(renewed - opened).toBeGreaterThanOrEqual(6 * 60_000 - 5000)
+      expect(renewed - opened).toBeLessThanOrEqual(6 * 60_000 + 15_000)
+      expect(host.host.security.devices.get(String(result.deviceId))).toMatchObject({ status: 'active' })
+    } finally {
+      await host.close()
+    }
+  }, 45_000)
 })

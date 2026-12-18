@@ -452,7 +452,8 @@ public final class NativeLivenessHandler: ChannelInboundHandler, @unchecked Send
     package init(fast: Bool, pathProbe: Bool = false, interval: TimeAmount = NativeLivenessHandler.interval, misses: Int = NativeLivenessHandler.misses) {
         self.pathProbeEnabled = fast || pathProbe
         self.interval = max(fast ? min(interval, .seconds(2)) : interval, .milliseconds(10))
-        self.probeDeadline = max(min(interval, fast ? .seconds(2) : .milliseconds(2500)), .milliseconds(10))
+        // Direct LAN fails fast (2 s); padded cross-region/cellular Relay needs headroom (5 s) so transient path notifications do not drop healthy downloads.
+        self.probeDeadline = max(min(interval, fast ? .seconds(2) : .seconds(5)), .milliseconds(10))
         self.misses = max(1, misses)
     }
     public func handlerAdded(context: ChannelHandlerContext) { if context.channel.isActive { start(context) } }

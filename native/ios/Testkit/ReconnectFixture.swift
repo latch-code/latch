@@ -73,13 +73,14 @@ private func fixtureFailure(_ name: String) -> FixtureStage { FixtureStage(name:
     for cancelled in [false, true] {
         let timer = FixtureGate()
         let pause = PhoneRouteWait { _ in try await timer.wait() }
+        guard !pause.isWaiting else { throw fixtureFailure("route-wait-initial") }
         let attempt = Task { try await pause.beforeDial(offline: true, manual: false) }
         defer { attempt.cancel() }
         for _ in 0..<200 {
             if await timer.waiting { break }
             try await Task.sleep(for: .milliseconds(5))
         }
-        guard await timer.waiting else { throw fixtureFailure("offline-retry-not-held") }
+        guard await timer.waiting, pause.isWaiting else { throw fixtureFailure("offline-retry-not-held") }
         if cancelled {
             attempt.cancel()
             do { try await attempt.value; throw fixtureFailure("cancelled-retry-ran") } catch is CancellationError {}
@@ -87,7 +88,7 @@ private func fixtureFailure(_ name: String) -> FixtureStage { FixtureStage(name:
             guard pause.routeAvailable(), !pause.routeAvailable() else { throw fixtureFailure("route-wake-once") }
             try await attempt.value
         }
-        guard !pause.routeAvailable() else { throw fixtureFailure("stale-route-wait") }
+        guard !pause.routeAvailable(), !pause.isWaiting else { throw fixtureFailure("stale-route-wait") }
     }
 }
 
@@ -113,13 +114,31 @@ private func fixtureFailure(_ name: String) -> FixtureStage { FixtureStage(name:
     }
     guard attempts == 2 else { throw fixtureFailure("cold-retry-missed") }
     let normal = PhoneInitialDial()
+    guard !normal.isDialing else { throw fixtureFailure("cold-dial-idle") }
     do {
         try await normal.run(mode: .relayPreferred) { mode, manual in
-            guard mode == .relayPreferred, !manual else { throw fixtureFailure("cold-dial") }
+            guard normal.isDialing, mode == .relayPreferred, !manual else { throw fixtureFailure("cold-dial") }
             throw NativeFailure.unavailable
         }
         throw fixtureFailure("cold-dial-swallowed-failure")
     } catch NativeFailure.unavailable {}
+    guard !normal.isDialing else { throw fixtureFailure("cold-dial-finished") }
+
+    // A primary network switch during cold start restarts dialing automatically (manual: false) up to 3 times instead of dropping to offline.
+    let netRestart = PhoneInitialDial()
+    var netAttempts = 0
+    var fourthRefused = false
+    try await netRestart.run(mode: .auto) { mode, manual in
+        netAttempts += 1
+        guard !manual, mode == .auto else { throw fixtureFailure("cold-net-restart-args") }
+        if netAttempts <= 3 {
+            guard netRestart.restartForNetworkChange() else { throw fixtureFailure("cold-net-restart-allowed") }
+            try Task.checkCancellation()
+            throw fixtureFailure("cold-net-restart-not-cancelled")
+        }
+        fourthRefused = !netRestart.restartForNetworkChange()
+    }
+    guard netAttempts == 4, fourthRefused, !netRestart.isDialing else { throw fixtureFailure("cold-net-restart-cap") }
 
     // Other computers have their own list-only connections. The selected computer's mode must not leak into them.
     let lan = try NativePathCandidate(id: "lan", kind: .direct) { throw NativeFailure.unavailable }
@@ -233,6 +252,15 @@ private func fixtureFailure(_ name: String) -> FixtureStage { FixtureStage(name:
           filter.observe(NativeNetworkSignature(usable: true, interfaces: otherPrimary, gateways: Array(gateways.reversed()))) == .changed,
           filter.observe(NativeNetworkSignature(usable: true, interfaces: otherPrimary, gateways: [])) == .changed
     else { throw fixtureFailure("routing-changes") }
+    // Secondary interface/gateway churn keeps the same primary route and must not disrupt live dials or watchers.
+    let primaryA = NativeNetworkSignature(usable: true, interfaces: ["wifi/en0", "other/utun1"], gateways: ["192.0.2.1:0", "10.0.0.1:0"])
+    let primarySecondaryChurn = NativeNetworkSignature(usable: true, interfaces: ["wifi/en0", "other/utun9"], gateways: ["192.0.2.1:0", "10.0.0.9:0"])
+    let primaryGwChanged = NativeNetworkSignature(usable: true, interfaces: ["wifi/en0"], gateways: ["192.0.2.254:0"])
+    let primaryDown = NativeNetworkSignature(usable: false, interfaces: ["wifi/en0"], gateways: ["192.0.2.1:0"])
+    guard primaryA.samePrimaryRoute(as: primarySecondaryChurn),
+          !primaryA.samePrimaryRoute(as: cellular),
+          !primaryA.samePrimaryRoute(as: primaryGwChanged),
+          !primaryA.samePrimaryRoute(as: primaryDown) else { throw fixtureFailure("primary-route-comparison") }
     try await routeWaitRules()
     let ring = NativeConnectionTimeline()
     ring.begin()
@@ -522,6 +550,22 @@ func livenessRules() throws -> [String: Any] {
         direct.embeddedEventLoop.advanceTime(by: .milliseconds(1))
         guard direct.isActive == recovered else { throw fixtureFailure("liveness-path-recovery") }
         _ = try? direct.finish()
+    }
+    // Relay path probes use a 5 s deadline to tolerate padded downloads and cellular handoffs without false disconnects.
+    for recovered in [false, true] {
+        let relay = EmbeddedChannel(handler: NativeLivenessHandler(fast: false, pathProbe: true))
+        try relay.connect(to: SocketAddress(ipAddress: "127.0.0.1", port: 9)).wait()
+        guard let old = try pings(relay).first else { throw fixtureFailure("liveness-relay-first-ping") }
+        relay.embeddedEventLoop.advanceTime(by: .milliseconds(500))
+        relay.pipeline.fireUserInboundEventTriggered(pathLoss)
+        guard let probe = try pings(relay).first, probe != old else { throw fixtureFailure("liveness-relay-path-probe") }
+        try acknowledge(old, on: relay)
+        relay.embeddedEventLoop.advanceTime(by: .milliseconds(4999))
+        guard relay.isActive else { throw fixtureFailure("liveness-relay-early-close") }
+        if recovered { try acknowledge(probe, on: relay) }
+        relay.embeddedEventLoop.advanceTime(by: .milliseconds(1))
+        guard relay.isActive == recovered else { throw fixtureFailure("liveness-relay-path-recovery") }
+        _ = try? relay.finish()
     }
     let ordinary = EmbeddedChannel(handler: NativeLivenessHandler())
     try ordinary.connect(to: SocketAddress(ipAddress: "127.0.0.1", port: 9)).wait()
@@ -894,4 +938,105 @@ func livenessRules() throws -> [String: Any] {
     result["timings"] = timings
     result["verifications"] = verifications
     return result
+}
+
+/**
+ * Against a loopback Host with a controllable clock:
+ * 1. Pre-hydrates a cached snapshot directly from the encrypted vault via `NativeWorkspace.readCachedSnapshot`.
+ * 2. Verifies `renewWindow()` returns `.early` without signing while >5 min remain.
+ * 3. Verifies `canSign: { false }` refuses renewal without signing.
+ * 4. Verifies silent in-place renewal inside the 5-min lead updates `BodyLease.verifiedUntil` atomically with `sameWindow == true`.
+ * 5. Verifies body reads and `recheckWindow()` succeed past the original deadline over the same HTTP/2 transport without re-verifying.
+ */
+@MainActor func runNativeRenewal(_ input: [String: Any]) async throws -> [String: Any] {
+    func waitMarker(_ key: String) async throws {
+        guard let path = input[key] as? String, !path.isEmpty else { throw fixtureFailure("missing-marker-\(key)") }
+        for _ in 0..<400 {
+            if FileManager.default.fileExists(atPath: path) { return }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        throw fixtureFailure("timeout-marker-\(key)")
+    }
+    func writeMarker(_ key: String) throws {
+        guard let path = input[key] as? String, !path.isEmpty else { throw fixtureFailure("missing-marker-\(key)") }
+        FileManager.default.createFile(atPath: path, contents: Data("ok".utf8))
+    }
+
+    let paired = try await reconnectDevice(input)
+    defer { try? FileManager.default.removeItem(at: paired.directory) }
+    let vaultKey = try LinkBytes.random(32)
+    let vaultDir = paired.directory.appendingPathComponent("renewal-vault")
+    let vault = try EncryptedVault(directory: vaultDir, key: vaultKey, binding: paired.device.hostId)
+    let workspace = try NativeWorkspace(device: paired.device, keys: paired.keys, vault: vault)
+    defer { Task { await workspace.closeOpening() } }
+
+    let initialSnap = try await workspace.install { try await paired.open() }
+    let prehydrated = try await NativeWorkspace.readCachedSnapshot(from: vault, deviceId: paired.device.deviceId)
+    let prehydratedOk = prehydrated != nil && prehydrated?["instanceId"].string == initialSnap["instanceId"].string
+
+    let openedLease = try await workspace.verify()
+    let openedMs = Int64((openedLease.verifiedUntil.timeIntervalSince1970 * 1000).rounded())
+    let callsAfterOpen = await paired.keys.verificationCalls.value
+    let silentAfterOpen = await paired.keys.silentVerificationCalls.value
+
+    // Immediately after opening (10 min remaining), Host must answer 409 native-renewal-early before signing.
+    let early = try await workspace.renewWindow()
+    let earlyReturnedEarly: Bool = {
+        if case .early = early { return true }
+        return false
+    }()
+    let signedForEarlyAttempt = await paired.keys.verificationCalls.value - callsAfterOpen
+
+    try writeMarker("openedMarker")
+    try await waitMarker("nearEndMarker")
+
+    // Inside lead window: when canSign returns false (e.g. Face ID enabled or backgrounded), renewal cancels without signing.
+    var refusedCancelled = false
+    do {
+        _ = try await workspace.renewWindow(canSign: { false })
+    } catch is CancellationError {
+        refusedCancelled = true
+    }
+    let signedForRefused = await paired.keys.verificationCalls.value - callsAfterOpen
+
+    // Inside lead window with canSign == true: silent renewal extends the existing lease in place.
+    let renewedResult = try await workspace.renewWindow(canSign: { true })
+    guard case let .renewed(renewedUntil) = renewedResult else { throw fixtureFailure("renewal-not-renewed") }
+    let renewedMs = Int64((renewedUntil.timeIntervalSince1970 * 1000).rounded())
+    let leaseAfter = await workspace.lease()
+    let leaseUpdatedInPlace = leaseAfter.map {
+        $0.sameWindow(as: openedLease)
+            && Int64(($0.verifiedUntil.timeIntervalSince1970 * 1000).rounded()) == renewedMs
+            && Int64((openedLease.verifiedUntil.timeIntervalSince1970 * 1000).rounded()) == renewedMs
+    } ?? false
+    let signedForRenewal = await paired.keys.verificationCalls.value - callsAfterOpen
+    let silentSignsForRenewal = await paired.keys.silentVerificationCalls.value - silentAfterOpen
+
+    try writeMarker("renewedMarker")
+    try await waitMarker("pastOriginalMarker")
+
+    // Past the original 10-minute deadline: body-gated route and resume recheck must still succeed on the same connection.
+    let bodyAfterOriginal = (try? await workspace.read("/link/api/custom-agents", body: true)) != nil
+    let recheckedAfterOriginal = try await workspace.recheckWindow()
+    let leaseAfterRecheck = await workspace.lease()
+    let recheckKeptRenewedDeadline = leaseAfterRecheck.map {
+        $0.sameWindow(as: openedLease) && Int64(($0.verifiedUntil.timeIntervalSince1970 * 1000).rounded()) == renewedMs
+    } ?? false
+
+    await workspace.closeOpening()
+    return [
+        "deviceId": paired.device.deviceId,
+        "prehydratedOk": prehydratedOk,
+        "earlyReturnedEarly": earlyReturnedEarly,
+        "signedForEarlyAttempt": signedForEarlyAttempt,
+        "refusedWithoutSigning": refusedCancelled && signedForRefused == 0,
+        "signedForRenewal": signedForRenewal,
+        "silentSignsForRenewal": silentSignsForRenewal,
+        "openedExpiresAtMs": openedMs,
+        "renewedExpiresAtMs": renewedMs,
+        "leaseUpdatedInPlace": leaseUpdatedInPlace,
+        "bodyAfterOriginal": bodyAfterOriginal,
+        "recheckedAfterOriginal": recheckedAfterOriginal,
+        "recheckKeptRenewedDeadline": recheckKeptRenewedDeadline,
+    ]
 }

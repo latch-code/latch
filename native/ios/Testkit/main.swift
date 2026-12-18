@@ -10,6 +10,7 @@ final class FixtureKeys: NativeIdentityProvider, @unchecked Sendable {
     let connection: SecKey, verification: SecKey
     let connectionSpki: Data, verificationSpki: Data
     let verificationCalls = FixtureCounter()
+    let silentVerificationCalls = FixtureCounter()
     init() throws {
         func memoryKey() throws -> SecKey {
             guard let value = SecKeyCreateRandomKey([kSecAttrKeyType: kSecAttrKeyTypeECSECPrimeRandom, kSecAttrKeySizeInBits: 256,
@@ -29,6 +30,10 @@ final class FixtureKeys: NativeIdentityProvider, @unchecked Sendable {
     func signVerification(_ statement: Data) async throws -> Data {
         await verificationCalls.increment()
         return try P256.Signing.ECDSASignature(derRepresentation: SecureDeviceKeys.signDER(verification, statement)).rawRepresentation
+    }
+    func signVerificationSilent(_ statement: Data) async throws -> Data {
+        await silentVerificationCalls.increment()
+        return try await signVerification(statement)
     }
 }
 actor FixtureCounter { var value = 0; func increment() { value += 1 } }
@@ -85,6 +90,9 @@ do {
     case "nativeReconnect":
         stage = "reconnect"
         result = try await runNativeReconnect(input)
+    case "nativeRenewal":
+        stage = "renewal"
+        result = try await runNativeRenewal(input)
     case "http2StreamOpening": result = try http2StreamOpeningFixture()
     case "linkMatches": result = try linkMatchesFixture(data)
     case "listStorage": result = try await listStorageFixture()

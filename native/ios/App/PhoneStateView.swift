@@ -233,6 +233,109 @@ struct PendingWritePillButtonStyle: ButtonStyle {
     }
 }
 
+/**
+ * Centered or inline zero-shift waiting state matching `PhoneStateView`'s circular badge and headline geometry.
+ * Debounces brief waits (220 ms) so cached/LAN reads never flash, and pre-reserves the slow-hint and recovery-action
+ * slots so crossing the 4 s threshold fades them in place with 0 pt vertical movement.
+ */
+struct PhoneWaitingState: View {
+    let title: String
+    var detail: String? = nil
+    var slowHint: String? = nil
+    var slowAction: (title: String, run: () -> Void)? = nil
+    var fill = true
+    var immediate = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .headline) private var symbolSize: CGFloat = 24
+    @State private var shown = false
+    @State private var slowed = false
+
+    private var slowTimerKey: String {
+        "\(slowHint ?? "")|\(slowAction?.title ?? "")"
+    }
+
+    var body: some View {
+        let badgeSide = min(max(symbolSize * 2.3, 52), 76)
+        Group {
+            if shown || immediate || reduceMotion {
+                VStack(spacing: PhoneSpace.m) {
+                    ZStack {
+                        Circle().fill(PhoneTheme.raised)
+                        Circle().strokeBorder(PhoneTheme.line, lineWidth: 0.75)
+                        ProgressView()
+                            .controlSize(.regular)
+                            .tint(PhoneTheme.muted)
+                    }
+                    .frame(width: badgeSide, height: badgeSide)
+                    .accessibilityHidden(true)
+
+                    VStack(spacing: PhoneSpace.xs) {
+                        Text(title)
+                            .font(.headline)
+                            .foregroundStyle(PhoneTheme.ink)
+                            .accessibilityAddTraits(.isHeader)
+
+                        if detail != nil || slowHint != nil {
+                            ZStack {
+                                if let detail {
+                                    Text(detail)
+                                        .font(.subheadline)
+                                        .foregroundStyle(PhoneTheme.muted)
+                                        .lineSpacing(2)
+                                        .opacity(slowed && slowHint != nil ? 0 : 1)
+                                }
+                                if let slowHint {
+                                    Text(slowHint)
+                                        .font(.subheadline)
+                                        .foregroundStyle(PhoneTheme.muted)
+                                        .lineSpacing(2)
+                                        .opacity(slowed ? 1 : 0)
+                                }
+                            }
+                            .accessibilityHidden(slowed ? (slowHint == nil && detail == nil) : (detail == nil))
+                        }
+                    }
+
+                    if let slowAction {
+                        Button(slowAction.title, action: slowAction.run)
+                            .buttonStyle(PhoneActionStyle(.secondary))
+                            .padding(.top, PhoneSpace.xs)
+                            .opacity(slowed ? 1 : 0)
+                            .allowsHitTesting(slowed)
+                            .accessibilityHidden(!slowed)
+                    }
+                }
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: typeSize.isAccessibilitySize ? 520 : 320)
+                .padding(.horizontal, PhoneSpace.l)
+                .transition(.opacity)
+                .accessibilityElement(children: slowed && slowAction != nil ? .contain : .combine)
+            } else {
+                Color.clear.frame(height: fill ? nil : 20)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(title)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: fill ? .infinity : nil)
+        .padding(.top, fill ? 0 : 48)
+        .padding(.bottom, fill ? 40 : 0)
+        .task(id: immediate) {
+            if immediate || reduceMotion { shown = true; return }
+            guard !shown else { return }
+            do { try await Task.sleep(for: .milliseconds(220)) } catch { return }
+            withAnimation(PhoneMotion.fading(.enter, reduce: reduceMotion)) { shown = true }
+        }
+        .task(id: slowTimerKey) {
+            slowed = false
+            guard slowHint != nil || slowAction != nil else { return }
+            do { try await Task.sleep(for: .seconds(4)) } catch { return }
+            withAnimation(PhoneMotion.fading(.enter, reduce: reduceMotion)) { slowed = true }
+        }
+    }
+}
+
 /** Calm, low-contrast skeleton placeholder shown on high-latency Relay loads, with a gentle recovery button if waiting exceeds 4 s. */
 struct PhoneLoadingSkeleton: View {
     enum Style { case list, conversation }
@@ -251,35 +354,40 @@ struct PhoneLoadingSkeleton: View {
             if shown || immediate || reduceMotion {
                 VStack(alignment: .leading, spacing: style == .list ? 18 : 20) {
                     if let label {
-                        HStack(spacing: 8) {
-                            ProgressView().controlSize(.small).tint(PhoneTheme.muted).accessibilityHidden(true)
-                            Text(label).font(.subheadline.weight(.medium)).foregroundStyle(PhoneTheme.ink2)
-                            Spacer(minLength: 8)
-                            if slowed, let slowAction {
-                                Button(action: slowAction.run) {
-                                    Text(slowAction.title)
-                                        .font(.footnote.weight(.semibold))
-                                        .foregroundStyle(PhoneTheme.ink)
-                                        .lineLimit(1)
-                                        .fixedSize(horizontal: true, vertical: false)
-                                        .padding(.horizontal, 10)
-                                        .frame(height: 30)
-                                        .background(PhoneTheme.raised, in: Capsule())
-                                        .overlay(Capsule().strokeBorder(PhoneTheme.lineStrong, lineWidth: 0.75))
-                                        .frame(minWidth: 44, minHeight: 44)
-                                        .contentShape(Rectangle())
+                        // Reserve slow-hint and slow-action geometry from frame 0 so the 4 s transition never pushes blocks down.
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 8) {
+                                ProgressView().controlSize(.small).tint(PhoneTheme.muted).accessibilityHidden(true)
+                                Text(label).font(.subheadline.weight(.medium)).foregroundStyle(PhoneTheme.ink2)
+                                Spacer(minLength: 8)
+                                if let slowAction {
+                                    Button(action: slowAction.run) {
+                                        Text(slowAction.title)
+                                            .font(.footnote.weight(.semibold))
+                                            .foregroundStyle(PhoneTheme.ink)
+                                            .lineLimit(1)
+                                            .fixedSize(horizontal: true, vertical: false)
+                                            .padding(.horizontal, 10)
+                                            .frame(height: 30)
+                                            .background(PhoneTheme.raised, in: Capsule())
+                                            .overlay(Capsule().strokeBorder(PhoneTheme.lineStrong, lineWidth: 0.75))
+                                            .frame(minWidth: 44, minHeight: 44)
+                                            .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .opacity(slowed ? 1 : 0)
+                                    .allowsHitTesting(slowed)
+                                    .accessibilityHidden(!slowed)
                                 }
-                                .buttonStyle(.plain)
-                                .transition(.opacity)
                             }
-                        }
-                        .padding(.bottom, 2)
-                        if slowed, let slowHint {
-                            Text(slowHint)
-                                .font(PhoneTheme.caption)
-                                .foregroundStyle(PhoneTheme.muted)
-                                .padding(.top, -10)
-                                .transition(.opacity)
+                            .frame(minHeight: 44)
+                            if let slowHint {
+                                Text(slowHint)
+                                    .font(PhoneTheme.caption)
+                                    .foregroundStyle(PhoneTheme.muted)
+                                    .opacity(slowed ? 1 : 0)
+                                    .accessibilityHidden(!slowed)
+                            }
                         }
                     }
                     Group {
@@ -336,10 +444,10 @@ struct PhoneLoadingSkeleton: View {
         .task {
             if immediate || reduceMotion { shown = true }
             else {
-                do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+                do { try await Task.sleep(for: .milliseconds(220)) } catch { return }
                 withAnimation(PhoneMotion.fading(.enter, reduce: reduceMotion)) { shown = true }
             }
-            guard slowAction != nil else { return }
+            guard slowHint != nil || slowAction != nil else { return }
             do { try await Task.sleep(for: .seconds(4)) } catch { return }
             withAnimation(PhoneMotion.fading(.enter, reduce: reduceMotion)) { slowed = true }
         }

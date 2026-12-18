@@ -74,13 +74,27 @@ public struct PhoneResumingSession: Equatable, Sendable {
     private var attempt: Task<Void, Error>?
     private var retryRequested = false
     private var retryMode: NativeConnectionMode?
+    private var networkRestartRequested = false
+    private var networkRestarts = 0
 
     public init() {}
+
+    public var isDialing: Bool { attempt != nil }
 
     public func retry(via mode: NativeConnectionMode? = nil) {
         retryRequested = true
         retryMode = mode
+        networkRestartRequested = false
         attempt?.cancel()
+    }
+
+    /** Restarts an in-flight cold-start dial after a genuine network interface change without flashing offline first. */
+    @discardableResult public func restartForNetworkChange() -> Bool {
+        guard networkRestarts < 3 else { return false }
+        networkRestarts += 1
+        networkRestartRequested = true
+        attempt?.cancel()
+        return true
     }
 
     public func run(mode: NativeConnectionMode?, dial: @escaping @MainActor (NativeConnectionMode?, Bool) async throws -> Void) async throws {
@@ -88,6 +102,7 @@ public struct PhoneResumingSession: Equatable, Sendable {
             try Task.checkCancellation()
             let manual = retryRequested, preferred = manual ? retryMode : mode
             retryRequested = false
+            networkRestartRequested = false
             let task = Task { try await dial(preferred, manual) }
             attempt = task
             let result = await withTaskCancellationHandler {
@@ -96,7 +111,7 @@ public struct PhoneResumingSession: Equatable, Sendable {
             attempt = nil
             try Task.checkCancellation()
             // A connection installed just before cancellation still wins. Never re-dial on ordinary errors.
-            guard retryRequested, case .failure = result else { return try result.get() }
+            guard (retryRequested || networkRestartRequested), case .failure = result else { return try result.get() }
         }
     }
 }
@@ -285,6 +300,87 @@ public enum PhoneConnectionBannerState: Equatable, Sendable {
     case connecting
 }
 
+/**
+ * Non-shifting presentation of connection and list-sync status across home tabs (Code, Board, Agents, Apps):
+ * - `navActivity`: quiet fixed-slot navigation indicator that never shifts list rows.
+ * - `dockCard`: floating bottom recovery surface that keeps top shelves and sessions anchored.
+ * - `centeredColdConnect`: centered zero-shift waiting state only when no cached rows exist yet.
+ */
+public struct PhoneHomeConnectionSurface: Equatable, Sendable {
+    public enum NavActivity: Equatable, Sendable {
+        case none
+        case connecting
+        case syncingList
+        case reconnecting
+    }
+
+    public enum DockCard: Equatable, Sendable {
+        case none
+        case hostNotice
+        case offline(retrying: Bool)
+        case reconnecting
+        case slowConnecting
+    }
+
+    public let navActivity: NavActivity
+    public let dockCard: DockCard
+    public let centeredColdConnect: Bool
+
+    public init(navActivity: NavActivity, dockCard: DockCard, centeredColdConnect: Bool) {
+        self.navActivity = navActivity
+        self.dockCard = dockCard
+        self.centeredColdConnect = centeredColdConnect
+    }
+
+    /** Quiet delay before showing the subtle navigation-bar connecting indicator on a cached list. */
+    public static let navIndicatorDelay: Duration = .milliseconds(300)
+    /** Delay before surfacing the compact floating bottom connecting pill on a slow cold connect with cached rows. */
+    public static let slowConnectingDockDelay: Duration = .milliseconds(2500)
+    /** Minimum interval between duplicate manual retry taps while a dial is actively running. */
+    public static let manualRetryCoalesce: Duration = .milliseconds(1500)
+
+    public static func resolve(
+        connected: Bool,
+        offline: Bool,
+        restoring: Bool,
+        reconnectingVisible: Bool,
+        hasHostNotice: Bool,
+        hasSelectedHost: Bool,
+        retryInitiated: Bool,
+        retryingFromOffline: Bool,
+        connectingQuietVisible: Bool,
+        slowConnectingVisible: Bool,
+        recoveringInitialList: Bool,
+        hasVisibleRows: Bool
+    ) -> Self {
+        if hasHostNotice && (!connected || restoring) {
+            return Self(navActivity: .none, dockCard: .hostNotice, centeredColdConnect: false)
+        }
+        if offline && !connected {
+            return Self(navActivity: .none, dockCard: .offline(retrying: false), centeredColdConnect: false)
+        }
+        if restoring && hasSelectedHost {
+            let showCard = reconnectingVisible || retryInitiated
+            return Self(navActivity: .reconnecting, dockCard: showCard ? .reconnecting : .none, centeredColdConnect: false)
+        }
+        if !connected && hasSelectedHost {
+            if retryingFromOffline {
+                return Self(navActivity: .connecting, dockCard: .offline(retrying: true), centeredColdConnect: false)
+            }
+            if !hasVisibleRows {
+                return Self(navActivity: .none, dockCard: .none, centeredColdConnect: true)
+            }
+            let nav: NavActivity = (connectingQuietVisible || retryInitiated) ? .connecting : .none
+            let dock: DockCard = (slowConnectingVisible || retryInitiated) ? .slowConnecting : .none
+            return Self(navActivity: nav, dockCard: dock, centeredColdConnect: false)
+        }
+        if connected && recoveringInitialList && hasVisibleRows {
+            return Self(navActivity: .syncingList, dockCard: .none, centeredColdConnect: false)
+        }
+        return Self(navActivity: .none, dockCard: .none, centeredColdConnect: false)
+    }
+}
+
 /** User-initiated session mutations tracked per row so slow or interrupted Relay requests never look ignored. */
 public enum PhoneSessionActionKind: Equatable, Sendable {
     case delete
@@ -387,6 +483,13 @@ public struct NativeNetworkSignature: Sendable, Equatable {
         let routers = path.gateways.prefix(8).map { "\($0)" }
         self.init(usable: path.status == .satisfied, interfaces: used, gateways: routers)
     }
+    /**
+     * True when usability, primary active interface and primary gateway match. Secondary gateway or auxiliary utun churn
+     * (e.g. IPv6 RA / VPN sidecar updates) must not abort an in-flight dial or drop healthy background watcher sockets.
+     */
+    public func samePrimaryRoute(as other: Self) -> Bool {
+        usable == other.usable && interfaces.first == other.interfaces.first && gateways.first == other.gateways.first
+    }
 }
 
 /**
@@ -412,6 +515,8 @@ public struct NativeNetworkChangeFilter: Sendable {
 
     public init() { wait = { try await Task.sleep(for: $0) } }
     package init(wait: @escaping @Sendable (Duration) async throws -> Void) { self.wait = wait }
+
+    public var isWaiting: Bool { pending != nil && pending?.isCancelled == false }
 
     /** The ordinary backoff or an announced Host delay has already elapsed. */
     public func beforeDial(offline: Bool, manual: Bool) async throws {

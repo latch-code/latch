@@ -727,6 +727,77 @@ func phoneOptimizationsFixture() async throws -> [String: Any] {
         && NativeWorkspace.readable("/link/api/agent-rooms/\(roomId)?after=\(m1Id)")
         && !NativeWorkspace.readable("/link/api/agent-rooms/\(roomId)?bad=1")
 
+    // 12. Zero-shift home connection surface (nav activity, bottom dock, centered cold connect, in-place offline retry)
+    let homeSteady = PhoneHomeConnectionSurface.resolve(
+        connected: true, offline: false, restoring: false, reconnectingVisible: false,
+        hasHostNotice: false, hasSelectedHost: true, retryInitiated: false, retryingFromOffline: false,
+        connectingQuietVisible: false, slowConnectingVisible: false, recoveringInitialList: false, hasVisibleRows: true
+    )
+    let homeCachedFast = PhoneHomeConnectionSurface.resolve(
+        connected: false, offline: false, restoring: false, reconnectingVisible: false,
+        hasHostNotice: false, hasSelectedHost: true, retryInitiated: false, retryingFromOffline: false,
+        connectingQuietVisible: false, slowConnectingVisible: false, recoveringInitialList: false, hasVisibleRows: true
+    )
+    let homeCachedNav = PhoneHomeConnectionSurface.resolve(
+        connected: false, offline: false, restoring: false, reconnectingVisible: false,
+        hasHostNotice: false, hasSelectedHost: true, retryInitiated: false, retryingFromOffline: false,
+        connectingQuietVisible: true, slowConnectingVisible: false, recoveringInitialList: false, hasVisibleRows: true
+    )
+    let homeCachedSlow = PhoneHomeConnectionSurface.resolve(
+        connected: false, offline: false, restoring: false, reconnectingVisible: false,
+        hasHostNotice: false, hasSelectedHost: true, retryInitiated: false, retryingFromOffline: false,
+        connectingQuietVisible: true, slowConnectingVisible: true, recoveringInitialList: false, hasVisibleRows: true
+    )
+    let homeColdEmpty = PhoneHomeConnectionSurface.resolve(
+        connected: false, offline: false, restoring: false, reconnectingVisible: false,
+        hasHostNotice: false, hasSelectedHost: true, retryInitiated: false, retryingFromOffline: false,
+        connectingQuietVisible: true, slowConnectingVisible: true, recoveringInitialList: false, hasVisibleRows: false
+    )
+    let homeSyncingPartial = PhoneHomeConnectionSurface.resolve(
+        connected: true, offline: false, restoring: false, reconnectingVisible: false,
+        hasHostNotice: false, hasSelectedHost: true, retryInitiated: false, retryingFromOffline: false,
+        connectingQuietVisible: false, slowConnectingVisible: false, recoveringInitialList: true, hasVisibleRows: true
+    )
+    let homeBriefDrop = PhoneHomeConnectionSurface.resolve(
+        connected: true, offline: false, restoring: true, reconnectingVisible: false,
+        hasHostNotice: false, hasSelectedHost: true, retryInitiated: false, retryingFromOffline: false,
+        connectingQuietVisible: false, slowConnectingVisible: false, recoveringInitialList: false, hasVisibleRows: true
+    )
+    let homeSustainedDrop = PhoneHomeConnectionSurface.resolve(
+        connected: true, offline: false, restoring: true, reconnectingVisible: true,
+        hasHostNotice: false, hasSelectedHost: true, retryInitiated: false, retryingFromOffline: false,
+        connectingQuietVisible: false, slowConnectingVisible: false, recoveringInitialList: false, hasVisibleRows: true
+    )
+    let homeOffline = PhoneHomeConnectionSurface.resolve(
+        connected: false, offline: true, restoring: false, reconnectingVisible: false,
+        hasHostNotice: false, hasSelectedHost: true, retryInitiated: false, retryingFromOffline: false,
+        connectingQuietVisible: false, slowConnectingVisible: false, recoveringInitialList: false, hasVisibleRows: true
+    )
+    let homeOfflineRetrying = PhoneHomeConnectionSurface.resolve(
+        connected: false, offline: false, restoring: false, reconnectingVisible: false,
+        hasHostNotice: false, hasSelectedHost: true, retryInitiated: true, retryingFromOffline: true,
+        connectingQuietVisible: false, slowConnectingVisible: false, recoveringInitialList: false, hasVisibleRows: false
+    )
+    let homeNotice = PhoneHomeConnectionSurface.resolve(
+        connected: false, offline: false, restoring: false, reconnectingVisible: false,
+        hasHostNotice: true, hasSelectedHost: true, retryInitiated: false, retryingFromOffline: false,
+        connectingQuietVisible: false, slowConnectingVisible: false, recoveringInitialList: false, hasVisibleRows: true
+    )
+    let homeSurfaceOk = homeSteady == PhoneHomeConnectionSurface(navActivity: .none, dockCard: .none, centeredColdConnect: false)
+        && homeCachedFast == PhoneHomeConnectionSurface(navActivity: .none, dockCard: .none, centeredColdConnect: false)
+        && homeCachedNav == PhoneHomeConnectionSurface(navActivity: .connecting, dockCard: .none, centeredColdConnect: false)
+        && homeCachedSlow == PhoneHomeConnectionSurface(navActivity: .connecting, dockCard: .slowConnecting, centeredColdConnect: false)
+        && homeColdEmpty == PhoneHomeConnectionSurface(navActivity: .none, dockCard: .none, centeredColdConnect: true)
+        && homeSyncingPartial == PhoneHomeConnectionSurface(navActivity: .syncingList, dockCard: .none, centeredColdConnect: false)
+        && homeBriefDrop == PhoneHomeConnectionSurface(navActivity: .reconnecting, dockCard: .none, centeredColdConnect: false)
+        && homeSustainedDrop == PhoneHomeConnectionSurface(navActivity: .reconnecting, dockCard: .reconnecting, centeredColdConnect: false)
+        && homeOffline == PhoneHomeConnectionSurface(navActivity: .none, dockCard: .offline(retrying: false), centeredColdConnect: false)
+        && homeOfflineRetrying == PhoneHomeConnectionSurface(navActivity: .connecting, dockCard: .offline(retrying: true), centeredColdConnect: false)
+        && homeNotice == PhoneHomeConnectionSurface(navActivity: .none, dockCard: .hostNotice, centeredColdConnect: false)
+        && PhoneHomeConnectionSurface.navIndicatorDelay == .milliseconds(300)
+        && PhoneHomeConnectionSurface.slowConnectingDockDelay == .milliseconds(2500)
+        && PhoneHomeConnectionSurface.manualRetryCoalesce == .milliseconds(1500)
+
     return [
         "rfcParity": rfcParity,
         "rfcRejectsInvalid": rfcRejectsInvalid,
@@ -759,5 +830,6 @@ func phoneOptimizationsFixture() async throws -> [String: Any] {
         "agentsDashboardOk": agentsDashboardOk,
         "appsDashboardOk": appsDashboardOk,
         "agentRoomsOk": agentRoomsOk,
+        "homeSurfaceOk": homeSurfaceOk,
     ]
 }

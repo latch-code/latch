@@ -16,7 +16,6 @@ enum BoardDisplayMode: String {
 struct WorkItemList: View {
     @EnvironmentObject private var model: PhoneModel
     @Binding var disclosure: PhoneShelfDisclosure
-    let showsConnectionStatus: Bool
     var forceColumns: Bool = false
     var onToggleColumns: (() -> Void)? = nil
 
@@ -25,7 +24,6 @@ struct WorkItemList: View {
         WorkBoardSurface(
             disclosure: $disclosure,
             board: board,
-            showsConnectionStatus: showsConnectionStatus,
             forceColumns: forceColumns,
             onToggleColumns: onToggleColumns
         )
@@ -43,7 +41,6 @@ private struct WorkBoardSurface: View {
 
     @Binding var disclosure: PhoneShelfDisclosure
     let board: PhoneBoardSnapshot
-    let showsConnectionStatus: Bool
     let forceColumns: Bool
     let onToggleColumns: (() -> Void)?
 
@@ -416,8 +413,6 @@ private struct WorkBoardSurface: View {
         }()
 
         return List(selection: activeSelection) {
-            if showsConnectionStatus { CodeConnectionRow() }
-
             if let focused = focusedGroup {
                 let col = filtered.column(focused)
                 if col.cards.isEmpty {
@@ -559,9 +554,6 @@ private struct WorkBoardSurface: View {
             let isFiltering = filter.hasSearchOrFacet
 
             VStack(spacing: 0) {
-                if showsConnectionStatus {
-                    CodeConnectionRow().padding(.horizontal, 16).padding(.bottom, 6)
-                }
                 if unlockRowNeeded {
                     unlockBanner.padding(.horizontal, 16).padding(.bottom, 6)
                 }
@@ -1267,9 +1259,18 @@ private struct WorkBoardSurface: View {
         if filtering {
             PhoneStateView(title: "没有匹配的看板卡片", symbol: "magnifyingglass", action: ("清除搜索和筛选", { filter.clearAll() }), fill: false)
                 .tint(PhoneTheme.ink)
+        } else if !model.connected && !model.offline && !model.restoringTransport && !model.retryingFromOffline
+            && model.hostNotice == nil && model.selectedHost != nil {
+            PhoneWaitingState(
+                title: "正在连接 \(model.currentComputerName)",
+                slowHint: "连接电脑耗时较长",
+                slowAction: ("立即重试", { model.retryConnection() }),
+                fill: false,
+                immediate: model.retryInitiated
+            )
         } else if model.connected {
             if model.openingWorkWindow || model.reopeningContent || model.resumingHold {
-                PhoneStateView.loading("正在读取看板", fill: false)
+                PhoneWaitingState(title: "正在读取看板", fill: false)
             } else {
                 PhoneStateView(title: model.hasContentWindow ? "看板还没有内容" : "没有可显示的看板内容", symbol: "rectangle.split.3x1", fill: false)
                     .tint(PhoneTheme.ink)
