@@ -7,8 +7,11 @@ import {
   type AgentQuestion,
   type AgentRoomActiveSpeaker,
   type AgentRoomAttention,
+  type AgentRoomDeliverySummary,
   type AgentRoomFileRef,
   type AgentRoomMessage,
+  type AgentRoomRemoteDispatchRef,
+  type AgentRoomRemoteStatus,
   type AgentRoomSummary,
   type Approval,
   type HostFeatures,
@@ -16,17 +19,20 @@ import {
   type TaskDetail,
   type TaskSummary,
 } from '@latch-code/protocol'
-import { canonicalJson, sha256Hex } from '@latch-code/core/node-kit'
+import { canonicalJson, redactKnownSecrets, sha256Hex } from '@latch-code/core/node-kit'
+import { mentionsConversationReference } from '../conversation-references.ts'
 import { json, jsonBody, KIB } from '../http-util.ts'
 import {
   buildRoomTurnPrompt,
   classifyRoomLetter,
   cleanRoomReply,
   MSG_ID_RE,
+  newDispatchGroupId,
   newRoomId,
   newRoomMessageId,
   parseRoomMentions,
   projectRoomDetail,
+  projectRoomMessage,
   projectRoomSummary,
   resolveDefaultRoomTarget,
   resolveMentionDispatchTargets,
@@ -41,6 +47,7 @@ import {
   type RoomPromptRosterItem,
   type RoomSessionRefBrief,
 } from '../agent-rooms.ts'
+import { remoteWorkReport, updateRemoteWorkPost } from '../remote-work-posts.ts'
 import { derivedUuid } from '../teams.ts'
 import type { Caller, DeviceCaller, RouteContext, RouteModule } from './registry.ts'
 
@@ -52,12 +59,13 @@ export interface RoomAgentInfo {
   model?: ModelRef
   available: boolean
   unavailableReason?: string
-  workComputer?: unknown
+  workComputer?: { hostId: string; agentId: string }
 }
 
 export interface AgentRoomRouteDeps {
   store: () => AgentRoomStore
   agentAccess: (caller: DeviceCaller, write?: boolean) => void
+  requireDesktop?: (caller: DeviceCaller) => void
   listAgents: () => RoomAgentInfo[]
   findAgent: (id: string) => RoomAgentInfo | undefined
   projectName: (workspaceId: string) => string | undefined
@@ -101,6 +109,7 @@ export interface AgentRoomRouteDeps {
   retireSession: (sessionId: string) => Promise<void>
   cancelSession: (caller: DeviceCaller, sessionId: string, res: ServerResponse) => Promise<void>
   sessionBrief: (caller: DeviceCaller, sessionId: string) => Promise<RoomSessionRefBrief | undefined>
+  sessionDeliverySummary?: (sessionId: string) => Promise<AgentRoomDeliverySummary | undefined>
   questionsOf: (sessionId: string) => readonly AgentQuestion[]
   notifyChanged: () => void
   auditFailed: (seq: number | undefined, caller: Caller) => void
@@ -112,16 +121,43 @@ export interface AgentRoomRoutes extends RouteModule {
 }
 
 const ROOMS_ROOT = '/link/api/agent-rooms'
+const ROOMS_REMOTE_TURNS = '/link/api/agent-rooms/remote-turns'
 const ROOM_PATH = /^\/link\/api\/agent-rooms\/(rm_[A-Za-z0-9_-]{22})$/u
 const ROOM_MESSAGES = /^\/link\/api\/agent-rooms\/(rm_[A-Za-z0-9_-]{22})\/messages$/u
+const ROOM_MESSAGE_REMOTE = /^\/link\/api\/agent-rooms\/(rm_[A-Za-z0-9_-]{22})\/messages\/(rmsg_[A-Za-z0-9_-]{16,32})\/remote$/u
 const ROOM_CONTROL = /^\/link\/api\/agent-rooms\/(rm_[A-Za-z0-9_-]{22})\/control$/u
 const ROOM_STEER = /^\/link\/api\/agent-rooms\/(rm_[A-Za-z0-9_-]{22})\/steer$/u
 const ROOM_HANDOFF = /^\/link\/api\/agent-rooms\/(rm_[A-Za-z0-9_-]{22})\/members\/(general|agt_[a-f0-9-]{36})\/handoff$/u
 
 const BODY_LIMIT = 64 * KIB
+const REMOTE_REPORT_LIMIT = 4 * KIB
+const REMOTE_TEXT_MAX = 4_000
 const ACTIVE_TASK_STATUSES = new Set(['running', 'waiting-approval'])
+const REMOTE_FOLLOWED_STATUSES = new Set<AgentRoomRemoteStatus>(['unknown', 'running', 'waiting-approval'])
 const STREAM_THROTTLE_MS = 120
 const WATCHDOG_MS = 15_000
+
+function roomStatusOfRemote(status: AgentRoomRemoteStatus): NonNullable<AgentRoomMessage['status']> {
+  if (status === 'prepared' || status === 'offline') return 'sending'
+  if (status === 'interrupted') return 'failed'
+  return status
+}
+
+function remoteTurnDispatchId(deviceId: string, roomId: string, messageId: string): string {
+  return derivedUuid(['agent-room-remote', deviceId, roomId, messageId])
+}
+
+function checkRemoteRoomText(text: string): void {
+  if (text.length > REMOTE_TEXT_MAX) {
+    throw new AppError(400, 'room-message-invalid', `发给远端工作电脑的消息最多 ${REMOTE_TEXT_MAX} 字。`)
+  }
+  if (mentionsConversationReference(text)) {
+    throw new AppError(400, 'agent-mention-reference', '跨电脑只发送文字，请先移除会话引用。')
+  }
+  if (redactKnownSecrets(text) !== text) {
+    throw new AppError(422, 'agent-mention-secret', '这条消息含有凭据，请移除后再发送。')
+  }
+}
 const reqIdSchema = z.string().regex(/^[A-Za-z0-9_-]{8,128}$/u)
 const agentIdSchema = z.string().regex(/^(general|agt_[a-f0-9-]{36})$/u)
 const msgIdSchema = z.string().regex(MSG_ID_RE)
@@ -349,6 +385,11 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
     const byAgent = activeRuns.get(room.id)
     const activeSpeakers: AgentRoomActiveSpeaker[] = []
     const liveMessages = new Map<string, RoomLiveMessageOverlay>()
+    const remoteHostSet = new Set<string>()
+    for (const member of room.members) {
+      const hostId = deps.findAgent(member.agentId)?.workComputer?.hostId
+      if (hostId) remoteHostSet.add(hostId)
+    }
     if (byAgent?.size) {
       for (const run of byAgent.values()) {
         if (run.cancelled) continue
@@ -369,11 +410,42 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
         }
       }
     }
+    // Project active/waiting remote-computer turns into activeSpeakers & approval attention too.
+    const remoteApprovals: Array<{ hostId: string; messageId: string }> = []
+    for (const msg of room.messages) {
+      if (!msg.remote || msg.author.kind !== 'agent') continue
+      if (msg.remote.status === 'running' || msg.remote.status === 'waiting-approval') {
+        activeSpeakers.push({
+          agentId: msg.author.agentId,
+          sessionId: msg.remote.sessionId ?? '',
+          messageId: msg.id,
+          startedAt: msg.at,
+          remoteHostId: msg.remote.hostId,
+          ...(msg.remote.status === 'waiting-approval' ? { waitingApproval: true as const } : {}),
+        })
+      }
+      if (msg.remote.status === 'waiting-approval') {
+        remoteApprovals.push({ hostId: msg.remote.hostId, messageId: msg.id })
+      }
+    }
     const memberSessions = new Set(room.members.map(m => m.sessionId).filter((id): id is string => Boolean(id)))
     let attention: AgentRoomAttention | undefined
-    if (approvals && memberSessions.size) {
-      const hits = approvals.filter(a => memberSessions.has(a.sessionId))
-      if (hits.length) attention = { kind: 'approval', count: hits.length, sessionId: hits[0]!.sessionId }
+    const localApprovals = approvals && memberSessions.size ? approvals.filter(a => memberSessions.has(a.sessionId)) : []
+    if (localApprovals.length || remoteApprovals.length) {
+      if (localApprovals.length) {
+        attention = {
+          kind: 'approval',
+          count: localApprovals.length + remoteApprovals.length,
+          sessionId: localApprovals[0]!.sessionId,
+        }
+      } else {
+        attention = {
+          kind: 'approval',
+          count: remoteApprovals.length,
+          remoteHostId: remoteApprovals[0]!.hostId,
+          messageId: remoteApprovals[0]!.messageId,
+        }
+      }
     }
     if (!attention && memberSessions.size) {
       for (const sid of memberSessions) {
@@ -389,19 +461,41 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
       if (failed) attention = { kind: 'failed', count: 1, sessionId: failed.id }
     }
     const liveRevision = roomLiveRevisions.get(room.id)
+    const remoteHosts = [...remoteHostSet]
     return {
       ...(activeSpeakers.length ? { activeSpeakers } : {}),
       ...(attention ? { attention } : {}),
       ...(liveRevision ? { liveRevision } : {}),
       ...(liveMessages.size ? { liveMessages } : {}),
+      ...(remoteHosts.length ? { remoteHosts } : {}),
     }
   }
 
-  const validateLocalAgent = (agentId: string): RoomAgentInfo => {
+  const validateRoomAgent = (agentId: string): RoomAgentInfo => {
     const info = deps.findAgent(agentId)
     if (!info) throw new AppError(404, 'agent-not-found', '找不到所选 Agent。')
-    if (info.workComputer) throw new AppError(409, 'room-agent-remote', '暂不支持将远端工作电脑入口直接加入本机协作房间。')
     return info
+  }
+
+  const validateLocalAgent = (agentId: string): RoomAgentInfo => {
+    const info = validateRoomAgent(agentId)
+    if (info.workComputer) throw new AppError(409, 'room-agent-remote', '远端工作电脑上的 Agent 需在目标电脑上调整 Harness 或权限。')
+    return info
+  }
+
+  const requireRemoteCaller = (caller: DeviceCaller, target?: { customAgentId: string; hostId: string; agentId: string }): void => {
+    if (!deps.requireDesktop) {
+      throw new AppError(403, 'local-only', '跨电脑委托仅在本机桌面端可用。')
+    }
+    deps.requireDesktop(caller)
+    recheck(caller, 'view')
+    deps.agentAccess(caller, true)
+    if (target) {
+      const info = deps.findAgent(target.customAgentId)
+      if (info?.workComputer?.hostId !== target.hostId || info?.workComputer?.agentId !== target.agentId) {
+        throw new AppError(409, 'post-target-gone', '这个 Agent 的工作电脑已变化，请重新选择。')
+      }
+    }
   }
 
   const resolveRosterForPrompt = (
@@ -415,19 +509,21 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
       const info = deps.findAgent(member.agentId)
       const name = info?.name ?? (member.agentId === GENERAL_AGENT_ID ? '通用' : 'Agent')
       names.set(member.agentId, name)
-      const resolved = info
-        ? (() => {
-            try {
-              return deps.resolveMemberHarness(caller, member.agentId, {
-                ...(member.harnessOverride ? { harnessId: member.harnessOverride } : {}),
-                ...(member.modelOverride ? { model: member.modelOverride } : {}),
-                ...(member.modeOverride ? { mode: member.modeOverride } : {}),
-              })
-            } catch {
-              return { harnessLabel: member.harnessOverride ?? info.harnessId }
-            }
-          })()
-        : { harnessLabel: member.harnessOverride ?? 'unknown' }
+      const resolved = info?.workComputer
+        ? { harnessLabel: '远端工作电脑' }
+        : info
+          ? (() => {
+              try {
+                return deps.resolveMemberHarness(caller, member.agentId, {
+                  ...(member.harnessOverride ? { harnessId: member.harnessOverride } : {}),
+                  ...(member.modelOverride ? { model: member.modelOverride } : {}),
+                  ...(member.modeOverride ? { mode: member.modeOverride } : {}),
+                })
+              } catch {
+                return { harnessLabel: member.harnessOverride ?? info.harnessId }
+              }
+            })()
+          : { harnessLabel: member.harnessOverride ?? 'unknown' }
       roster.push({
         agentId: member.agentId,
         name,
@@ -494,6 +590,12 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
       const mentions = cleaned ? parseRoomMentions(cleaned, roomCandidates) : []
       const letter = cleaned ? classifyRoomLetter(cleaned, mentions) : 'status'
       const msgStatus: AgentRoomMessage['status'] = outcome === 'completed' ? 'completed' : outcome === 'cancelled' ? 'cancelled' : 'failed'
+      const elapsedMs = now() - Date.parse(run.startedAt)
+      const durationMs = Number.isFinite(elapsedMs) && elapsedMs >= 0 ? Math.min(86_400_000, Math.round(elapsedMs)) : undefined
+      const delivery =
+        msgStatus === 'completed' && deps.sessionDeliverySummary
+          ? await deps.sessionDeliverySummary(run.sessionId).catch(() => undefined)
+          : undefined
 
       const updated = await store.update(run.roomId, current => ({
         ...current,
@@ -508,6 +610,8 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
                 text: cleaned || (msgStatus === 'completed' ? '（本轮已完成，无文字输出）' : `（本轮未完成：${msgStatus}）`),
                 ...(telemetry.toolCount > 0 ? { toolCount: telemetry.toolCount } : {}),
                 ...(mentions.length ? { mentions } : {}),
+                ...(delivery && delivery.files > 0 ? { delivery } : {}),
+                ...(durationMs !== undefined ? { durationMs } : {}),
               }
             : msg,
         ),
@@ -515,10 +619,10 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
       bumpLiveRevision(run.roomId)
       deps.notifyChanged()
 
-      // Automatic `@mention` relay (supports parallel fan-out when an Agent mentions multiple peers!).
+      // Automatic `@mention` relay applies ONLY to local Agents; remote work-computer Agents require explicit human confirmation.
       if (msgStatus !== 'completed' || !mentions.length || !updated.autoRelay || updated.archived || closed) return
       const activeSet = activeRuns.get(run.roomId)
-      const candidates = mentions.filter(id => !activeSet?.has(id))
+      const candidates = mentions.filter(id => !activeSet?.has(id) && !deps.findAgent(id)?.workComputer)
       if (!candidates.length) return
 
       const remaining = updated.relayLimit - updated.consecutiveBotTurns
@@ -590,6 +694,8 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
     fileRefs?: readonly AgentRoomFileRef[]
     replyTo?: { speaker: string; text: string }
     forceFullPrompt?: boolean
+    dispatchGroupId?: string
+    triggerMessageId?: string
   }): Promise<void> {
     const store = deps.store()
     const room = store.get(input.roomId)
@@ -791,6 +897,8 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
             text: '',
             status: 'running',
             ...(input.relayDepth > 0 ? { relayDepth: input.relayDepth } : {}),
+            ...(input.dispatchGroupId ? { dispatchGroupId: input.dispatchGroupId } : {}),
+            ...(input.triggerMessageId ? { triggerMessageId: input.triggerMessageId } : {}),
           })),
           ...failures.map((f): AgentRoomMessage => ({
             id: newRoomMessageId(),
@@ -805,6 +913,8 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
             text: `（未能启动回应：${f.message}）`,
             status: 'failed',
             error: f.message.slice(0, 380),
+            ...(input.dispatchGroupId ? { dispatchGroupId: input.dispatchGroupId } : {}),
+            ...(input.triggerMessageId ? { triggerMessageId: input.triggerMessageId } : {}),
           })),
         ],
       }))
@@ -846,7 +956,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
 
   return {
     features(caller): Partial<HostFeatures> {
-      return caller.device?.dataScope === 'all' ? { agentRooms: true } : {}
+      return caller.device?.dataScope === 'all' ? { agentRooms: true, agentRoomsRemote: true } : {}
     },
 
     summaries(tasks, approvals) {
@@ -874,6 +984,105 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
       if (!pathname.startsWith(ROOMS_ROOT)) return false
       const store = deps.store()
 
+      // GET /link/api/agent-rooms/remote-turns (desktop background follower for active cross-computer turns)
+      if (pathname === ROOMS_REMOTE_TURNS) {
+        if (method !== 'GET') throw new AppError(405, 'method-not-allowed', '不支持此操作')
+        context.requireScope(caller, 'view')
+        requireRemoteCaller(caller)
+        const turns: Array<{ roomId: string; messageId: string }> = []
+        for (const room of store.list()) {
+          if (room.archived) continue
+          for (const msg of room.messages) {
+            if (
+              msg.remote
+              && msg.remote.deviceId
+              && msg.triggerDeviceId === caller.device.id
+              && REMOTE_FOLLOWED_STATUSES.has(msg.remote.status)
+            ) {
+              turns.push({ roomId: room.id, messageId: msg.id })
+            }
+          }
+        }
+        json(res, { turns })
+        return true
+      }
+
+      // GET/PATCH /link/api/agent-rooms/:id/messages/:msgId/remote (desktop-only cross-computer receipt lifecycle)
+      const remoteMatch = ROOM_MESSAGE_REMOTE.exec(pathname)
+      if (remoteMatch) {
+        const roomId = remoteMatch[1]!
+        const messageId = remoteMatch[2]!
+        context.requireScope(caller, 'view')
+        requireRemoteCaller(caller)
+        const authored = (record: AgentRoomRecord | undefined, allowClaimPrepared = false) => {
+          if (!record) throw new AppError(404, 'room-not-found', '找不到这个协作房间。')
+          const msg = record.messages.find(m => m.id === messageId)
+          if (!msg?.remote) {
+            throw new AppError(404, 'room-message-not-found', '找不到这条远端投递。')
+          }
+          const unclaimedPrepared = allowClaimPrepared && !msg.remote.deviceId && msg.remote.status === 'prepared'
+          if (msg.triggerDeviceId !== caller.device.id && !unclaimedPrepared) {
+            throw new AppError(404, 'room-message-not-found', '找不到这条远端投递。')
+          }
+          const trigger = msg.triggerMessageId ? record.messages.find(m => m.id === msg.triggerMessageId) : undefined
+          const promptText = trigger?.text ?? ''
+          return { record, msg, remote: msg.remote, promptText }
+        }
+        if (method === 'GET') {
+          const dispatch = new URL(req.url ?? '/', 'http://latch.invalid').searchParams.get('dispatch') === '1'
+          const { msg, remote, promptText } = authored(store.get(roomId), dispatch)
+          if (dispatch) {
+            context.requireScope(caller, 'run')
+            requireRemoteCaller(caller, remote)
+            checkRemoteRoomText(promptText)
+          }
+          json(res, {
+            roomId,
+            message: projectRoomMessage(msg),
+            promptText,
+            dispatchId: remoteTurnDispatchId(caller.device.id, roomId, msg.id),
+          })
+          return true
+        }
+        if (method === 'PATCH') {
+          const report = remoteWorkReport.parse(await jsonBody(req, REMOTE_REPORT_LIMIT))
+          let changed = false
+          const updated = await store.update(roomId, record => {
+            const claiming = Boolean(report.deviceId) || report.status === 'offline'
+            const { msg, remote } = authored(record, claiming)
+            if (!remote.deviceId && report.deviceId) {
+              context.requireScope(caller, 'run')
+              requireRemoteCaller(caller, remote)
+            }
+            const nextRemote = updateRemoteWorkPost(remote, report)
+            if (nextRemote === remote && msg.triggerDeviceId === caller.device.id) return undefined
+            changed = true
+            return {
+              ...record,
+              messages: record.messages.map(entry =>
+                entry.id === messageId
+                  ? {
+                      ...entry,
+                      triggerDeviceId: caller.device.id,
+                      remote: nextRemote,
+                      status: roomStatusOfRemote(nextRemote.status),
+                    }
+                  : entry,
+              ),
+            }
+          })
+          if (changed) {
+            bumpLiveRevision(roomId)
+            deps.notifyChanged()
+          }
+          const latestMsg = updated.messages.find(m => m.id === messageId)
+          if (!latestMsg) throw new AppError(404, 'room-message-not-found', '找不到这条远端投递。')
+          json(res, { message: projectRoomMessage(latestMsg) })
+          return true
+        }
+        throw new AppError(405, 'method-not-allowed', '不支持此操作')
+      }
+
       // GET /link/api/agent-rooms
       if (pathname === ROOMS_ROOT && method === 'GET') {
         context.requireScope(caller, 'view')
@@ -893,7 +1102,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
         const title = sanitizeRoomTitle(body.title)
         if (body.workspaceId && body.workspaceId !== 'default') deps.assertWorkspace(body.workspaceId)
         const uniqueIds = [...new Set(body.memberIds)]
-        for (const agentId of uniqueIds) validateLocalAgent(agentId)
+        for (const agentId of uniqueIds) validateRoomAgent(agentId)
 
         const payloadHash = sha256Hex(
           canonicalJson({
@@ -985,7 +1194,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
           }
           const nextTitle = body.title !== undefined ? sanitizeRoomTitle(body.title) : current.title
           if (body.workspaceId && body.workspaceId !== 'default') deps.assertWorkspace(body.workspaceId)
-          if (body.addMemberId) validateLocalAgent(body.addMemberId)
+          if (body.addMemberId) validateRoomAgent(body.addMemberId)
 
           const op = body.addMemberId
             ? 'member-add'
@@ -1175,16 +1384,30 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
         if (prior) {
           if (prior.payloadHash !== payloadHash) throw new AppError(409, 'request-conflict', '同一个请求标识不能用于不同的消息内容。')
           const existingMsg = current.messages.find(m => m.id === prior.resultId) ?? current.messages[current.messages.length - 1]!
-          json(res, { room: projectRoomDetail(current, liveOf(current, undefined, hub.approvals())), message: existingMsg })
+          const existingRemotes: AgentRoomRemoteDispatchRef[] = current.messages
+            .filter(
+              m => m.triggerMessageId === existingMsg.id && m.remote && (m.remote.status === 'prepared' || m.remote.status === 'offline'),
+            )
+            .map(m => ({
+              messageId: m.id,
+              customAgentId: m.remote!.customAgentId,
+              hostId: m.remote!.hostId,
+              agentId: m.remote!.agentId,
+            }))
+          json(res, {
+            room: projectRoomDetail(current, liveOf(current, undefined, hub.approvals())),
+            message: projectRoomMessage(existingMsg),
+            ...(existingRemotes.length ? { remoteDispatches: existingRemotes } : {}),
+          })
           return true
         }
 
-        // Parse `@mentions` against ALL local agents so mentioning a non-member auto-invites them;
+        // Parse `@mentions` against ALL Agents (local + paired work computers) so mentioning a non-member auto-invites them;
         // multiple `@mentions` run in parallel unless separated by an explicit sequential handoff cue (`交给 / 然后 / 完成后`).
-        const allLocal = deps.listAgents().filter(a => !a.workComputer)
+        const allAgents = deps.listAgents()
         const { mentions, targets: mentionTargets } = resolveMentionDispatchTargets(
           text,
-          allLocal.map(a => ({ id: a.id, name: a.name })),
+          allAgents.map(a => ({ id: a.id, name: a.name })),
         )
         const targetAgentIds = body.targetAgentId
           ? [body.targetAgentId]
@@ -1192,14 +1415,24 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
             ? mentionTargets
             : [resolveDefaultRoomTarget(current)]
 
+        const localTargets: string[] = []
+        const remoteTargets: Array<{ info: RoomAgentInfo; workComputer: { hostId: string; agentId: string } }> = []
         for (const agentId of targetAgentIds) {
-          validateLocalAgent(agentId)
-          const targetMember = current.members.find(m => m.agentId === agentId)
-          deps.resolveMemberHarness(caller, agentId, {
-            ...(targetMember?.harnessOverride ? { harnessId: targetMember.harnessOverride } : {}),
-            ...(targetMember?.modelOverride ? { model: targetMember.modelOverride } : {}),
-            ...(targetMember?.modeOverride ? { mode: targetMember.modeOverride } : {}),
-          })
+          const info = validateRoomAgent(agentId)
+          if (info.workComputer) {
+            remoteTargets.push({ info, workComputer: info.workComputer })
+          } else {
+            localTargets.push(agentId)
+            const targetMember = current.members.find(m => m.agentId === agentId)
+            deps.resolveMemberHarness(caller, agentId, {
+              ...(targetMember?.harnessOverride ? { harnessId: targetMember.harnessOverride } : {}),
+              ...(targetMember?.modelOverride ? { model: targetMember.modelOverride } : {}),
+              ...(targetMember?.modeOverride ? { mode: targetMember.modeOverride } : {}),
+            })
+          }
+        }
+        if (remoteTargets.length) {
+          checkRemoteRoomText(text)
         }
 
         const replyTarget = body.replyToId ? current.messages.find(m => m.id === body.replyToId) : undefined
@@ -1215,21 +1448,21 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
             }
           : undefined
 
-        // Resolve optional `@#session` references (read-only briefs).
+        // Resolve optional `@#session` references (read-only briefs, used only for local turns — never sent to remote Hosts).
         const sessionBriefs: RoomSessionRefBrief[] = []
-        if (body.sessionRefs?.length) {
+        if (localTargets.length && body.sessionRefs?.length) {
           for (const sid of [...new Set(body.sessionRefs)]) {
             const brief = await deps.sessionBrief(caller, sid).catch(() => undefined)
             if (brief) sessionBriefs.push(brief)
           }
         }
 
-        // Targeted interruption: cancel active runs (and any untracked running backing session, e.g. from `/steer`)
-        // for the member(s) being re-addressed, while other members running in parallel continue uninterrupted.
+        // Targeted interruption: cancel active local runs (and any untracked running backing session, e.g. from `/steer`)
+        // for the local member(s) being re-addressed, while other members running in parallel continue uninterrupted.
         const runningMap = roomRunsOf(roomId)
         const toCancel: ActiveRun[] = []
         if (runningMap?.size) {
-          for (const agentId of targetAgentIds) {
+          for (const agentId of localTargets) {
             const active = runningMap.get(agentId)
             if (active) {
               active.cancelled = true
@@ -1239,7 +1472,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
           }
         }
         const cancelSessionIds = new Set(toCancel.map(r => r.sessionId))
-        for (const agentId of targetAgentIds) {
+        for (const agentId of localTargets) {
           const member = current.members.find(m => m.agentId === agentId)
           if (!member?.sessionId || cancelSessionIds.has(member.sessionId)) continue
           const detail = await hub.detail(member.sessionId).catch(() => undefined)
@@ -1254,6 +1487,8 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
 
         const cancelledMsgIds = new Set(toCancel.map(r => r.messageId))
         const msgId = newRoomMessageId()
+        const dispatchGroupId = targetAgentIds.length >= 2 || remoteTargets.length > 0 ? newDispatchGroupId() : undefined
+
         await audited({
           action: 'agent.room.posted',
           actor: actorOf(caller),
@@ -1267,6 +1502,31 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
           },
         })
 
+        // Audit each prepared remote work-computer dispatch up front before persisting its receipt.
+        const preparedRemotes: Array<{
+          msgId: string
+          info: RoomAgentInfo
+          workComputer: { hostId: string; agentId: string }
+        }> = []
+        for (const target of remoteTargets) {
+          const remoteMsgId = newRoomMessageId()
+          await audited({
+            action: 'agent.room.posted',
+            actor: actorOf(caller),
+            detail: {
+              roomId,
+              messageId: remoteMsgId,
+              authorKind: 'agent',
+              targetAgentId: target.info.id,
+              hostId: target.workComputer.hostId,
+              remoteAgentId: target.workComputer.agentId,
+              relayDepth: 0,
+              textHash: sha256Hex(text),
+            },
+          })
+          preparedRemotes.push({ msgId: remoteMsgId, ...target })
+        }
+
         let personMsg!: AgentRoomMessage
         await store.update(roomId, (record, at) => {
           const members = [...record.members]
@@ -1275,7 +1535,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
           for (const id of toJoin) {
             if (!members.some(m => m.agentId === id) && members.length < AGENT_ROOM_LIMITS.members) {
               const info = deps.findAgent(id)
-              if (info && !info.workComputer) {
+              if (info) {
                 members.push({ agentId: id, addedAt: at })
                 autoInviteMsgs.push({
                   id: newRoomMessageId(),
@@ -1298,6 +1558,29 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
             ...(replyTarget ? { replyToId: replyTarget.id } : {}),
             requestId: body.requestId,
           }
+          const remotePlaceholders = preparedRemotes.map(item => ({
+            id: item.msgId,
+            at,
+            author: {
+              kind: 'agent' as const,
+              agentId: item.info.id,
+              agentName: item.info.name,
+              harnessId: 'remote',
+              sessionId: '',
+            },
+            text: '',
+            status: 'sending' as const,
+            ...(dispatchGroupId ? { dispatchGroupId } : {}),
+            triggerMessageId: msgId,
+            triggerDeviceId: caller.device.id,
+            remote: {
+              customAgentId: item.info.id,
+              hostId: item.workComputer.hostId,
+              agentId: item.workComputer.agentId,
+              status: 'prepared' as const,
+              revision: 1,
+            },
+          }))
           const priorMsgs = cancelledMsgIds.size
             ? record.messages.map(m =>
                 cancelledMsgIds.has(m.id) ? { ...m, status: 'cancelled' as const, text: m.text || '（已被新消息打断）' } : m,
@@ -1309,27 +1592,48 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
             autoRelay: true,
             consecutiveBotTurns: 0,
             members,
-            messages: [...priorMsgs, ...autoInviteMsgs, personMsg],
+            messages: [...priorMsgs, ...autoInviteMsgs, personMsg, ...remotePlaceholders],
             receipts: [...record.receipts, { deviceId: caller.device.id, requestId: body.requestId, payloadHash, at, resultId: msgId }],
           }
         })
 
-        // Dispatch addressed Agent(s) in parallel!
-        await dispatchAgentTurns({
-          req,
-          res,
-          roomId,
-          targetAgentIds,
-          caller,
-          isRelay: false,
-          relayDepth: 0,
-          sessionBriefs,
-          fileRefs,
-          ...(replyTo ? { replyTo } : {}),
-        })
+        // Dispatch local Agent(s) in parallel; remote turns are delivered by the authenticated desktop client via `remoteDispatches`.
+        if (localTargets.length) {
+          await dispatchAgentTurns({
+            req,
+            res,
+            roomId,
+            targetAgentIds: localTargets,
+            caller,
+            isRelay: false,
+            relayDepth: 0,
+            sessionBriefs,
+            fileRefs,
+            ...(replyTo ? { replyTo } : {}),
+            ...(dispatchGroupId ? { dispatchGroupId } : {}),
+            triggerMessageId: msgId,
+          })
+        } else {
+          bumpLiveRevision(roomId)
+          deps.notifyChanged()
+        }
 
+        const remoteDispatches: AgentRoomRemoteDispatchRef[] = preparedRemotes.map(item => ({
+          messageId: item.msgId,
+          customAgentId: item.info.id,
+          hostId: item.workComputer.hostId,
+          agentId: item.workComputer.agentId,
+        }))
         const fresh = store.get(roomId)!
-        json(res, { room: projectRoomDetail(fresh, liveOf(fresh, undefined, hub.approvals())), message: personMsg }, 201)
+        json(
+          res,
+          {
+            room: projectRoomDetail(fresh, liveOf(fresh, undefined, hub.approvals())),
+            message: personMsg,
+            ...(remoteDispatches.length ? { remoteDispatches } : {}),
+          },
+          201,
+        )
         return true
       }
 

@@ -4,6 +4,7 @@ import type {
   AgentRoomDetail,
   AgentRoomFileRef,
   AgentRoomMessage,
+  ComputerSummary,
   CustomAgentSummary,
   DeviceScope,
   FileContext,
@@ -30,6 +31,8 @@ import {
 import { PromptEditor, type PromptInput } from '../../composer/PromptEditor.tsx'
 import type { PromptCatalogue } from '../../composer/prompt-tokens.ts'
 import { errorMessage, newRequestId } from '../../core/api.ts'
+import { useComputers } from '../../core/computers.ts'
+import { shellComputers } from '../../core/shell.ts'
 import { VisibleText } from '../../components/VisibleText.tsx'
 import { mentionMarker } from '../../fileMentions.ts'
 import { useMentionFileSearch } from '../../hooks/useMentionFileSearch.ts'
@@ -39,26 +42,31 @@ import { AgentAvatar } from '../AgentAvatar.tsx'
 import { findAgent } from '../model.ts'
 import { AgentRoomDrawer } from './AgentRoomDrawer.tsx'
 import { RoomAgentText, RoomPersonText, RoomSystemText } from './RoomMessageText.tsx'
+import { RoomDeliveryCard, RoomDispatchCard, RoomRemoteBadge } from './RoomRichCards.tsx'
 import {
   activeRoomMemberMode,
   activeSpeakersOf,
+  computerBadgeOf,
   controlAgentRoom,
   defaultRoomResponder,
   deleteAgentRoom,
   detectMentionTrigger,
   filterMentionAgents,
   filterMentionSessions,
+  groupRoomTimeline,
   handoffAgentRoomMember,
   insertMentionToken,
-  localAgentsOf,
   patchAgentRoom,
   postAgentRoomMessage,
   RELAY_LIMIT_STEPS,
   ROOM_COPY,
+  roomAgentsOf,
   roomHarnessLabel,
   roomMemberPermissionOptions,
   useAgentRoomDetail,
+  useRemoteRoomRefresh,
   type MentionTrigger,
+  type RoomComputerBadge,
 } from './roomsModel.ts'
 
 function shortClock(iso: string): string {
@@ -74,24 +82,28 @@ function MembersPopoverBody({
   memberIds,
   readyHarnesses,
   catalog,
+  computers,
   scopes,
   canWrite,
   onToggle,
   onHandoff,
   onSetMode,
   onInspectSide,
+  onOpenRemote,
 }: {
   detail: AgentRoomDetail
   agents: readonly CustomAgentSummary[]
   memberIds: ReadonlySet<string>
   readyHarnesses: readonly HarnessInfo[]
   catalog: ShellState['catalog']
+  computers: readonly ComputerSummary[] | undefined
   scopes: ReadonlySet<DeviceScope>
   canWrite: boolean
   onToggle: (agentId: string, inRoom: boolean) => void
   onHandoff: (agentId: string, harnessId: string) => void
   onSetMode: (agentId: string, harnessId: string, mode: string) => void
   onInspectSide: (sessionId: string) => void
+  onOpenRemote?: (hostId: string, remoteAgentId: string, ownerId: string) => void
 }) {
   const close = useLayerClose()
   const [expanded, setExpanded] = useState<{ agentId: string; tab: 'engine' | 'mode' } | null>(null)
@@ -104,13 +116,17 @@ function MembersPopoverBody({
         const member = memberById.get(agent.id)
         const inRoom = Boolean(member)
         const onlyMember = inRoom && memberIds.size <= 1
+        const remote = agent.workComputer
+        const remoteBadge = remote ? computerBadgeOf(remote.hostId, computers) : undefined
         const currentHarness = member?.harnessOverride ?? agent.harnessId
-        const harnessInfo = harnessById.get(currentHarness)
-        const activeMode = inRoom ? activeRoomMemberMode(member, agent, harnessInfo) : undefined
-        const modeOptions = inRoom && canWrite ? roomMemberPermissionOptions(harnessInfo, scopes) : []
+        const harnessInfo = !remote ? harnessById.get(currentHarness) : undefined
+        const activeMode = inRoom && !remote ? activeRoomMemberMode(member, agent, harnessInfo) : undefined
+        const modeOptions = inRoom && canWrite && !remote ? roomMemberPermissionOptions(harnessInfo, scopes) : []
         const isSwitchingEngine = expanded?.agentId === agent.id && expanded.tab === 'engine'
         const isSwitchingMode = expanded?.agentId === agent.id && expanded.tab === 'mode'
-        const subLabel = [roomHarnessLabel(catalog, currentHarness), activeMode?.label].filter(Boolean).join(' · ')
+        const subLabel = remote
+          ? (remoteBadge?.label ?? ROOM_COPY.remoteComputer)
+          : [roomHarnessLabel(catalog, currentHarness), activeMode?.label].filter(Boolean).join(' · ')
         return (
           <div key={agent.id} className="agent-room-member-pop-row">
             <button
@@ -125,12 +141,26 @@ function MembersPopoverBody({
               <AgentAvatar avatar={agent.avatar} size={22} />
               <span className="agent-room-pop-item-main">
                 <VisibleText text={agent.name} />
-                <span className="agent-room-pop-item-sub">{subLabel}</span>
+                {remoteBadge ? <RoomRemoteBadge badge={remoteBadge} /> : <span className="agent-room-pop-item-sub">{subLabel}</span>}
               </span>
               {inRoom && <span className="agent-room-pop-tag">{ROOM_COPY.inRoom}</span>}
             </button>
 
-            {inRoom && (member?.sessionId || (canWrite && (readyHarnesses.length > 1 || modeOptions.length > 1))) && (
+            {inRoom && remote && onOpenRemote && remoteBadge?.paired && (
+              <div className="agent-room-member-pop-tools">
+                <button
+                  type="button"
+                  className="agent-room-subtle-link"
+                  onClick={() => {
+                    close()
+                    onOpenRemote(remote.hostId, remote.agentId, agent.id)
+                  }}>
+                  {ROOM_COPY.openRemoteComputer}
+                </button>
+              </div>
+            )}
+
+            {inRoom && !remote && (member?.sessionId || (canWrite && (readyHarnesses.length > 1 || modeOptions.length > 1))) && (
               <div className="agent-room-member-pop-tools">
                 {member?.sessionId && (
                   <button
@@ -362,11 +392,13 @@ interface MessageRowProps {
   agents: readonly CustomAgentSummary[]
   replyPreview: QuotedPreview | undefined
   engineOverriddenLabel: string | undefined
+  remoteBadge: RoomComputerBadge | undefined
   sideTask: TaskSummary | undefined
   isLatestAgent: boolean
   readyHarnesses: readonly HarnessInfo[]
   canWrite: boolean
   onInspectSide: (sessionId: string) => void
+  onOpenDiff: (sessionId: string) => void
   onOpenSession: (sessionId: string) => void
   onHandoff: (agentId: string, harnessId: string) => void
   onMentionClick: (agentName: string) => void
@@ -381,11 +413,13 @@ const AgentRoomMessageRow = memo(function AgentRoomMessageRow({
   agents,
   replyPreview,
   engineOverriddenLabel,
+  remoteBadge,
   sideTask,
   isLatestAgent,
   readyHarnesses,
   canWrite,
   onInspectSide,
+  onOpenDiff,
   onOpenSession,
   onHandoff,
   onMentionClick,
@@ -460,6 +494,7 @@ const AgentRoomMessageRow = memo(function AgentRoomMessageRow({
         <strong className="agent-room-agent-name">
           <VisibleText text={authorName} />
         </strong>
+        {remoteBadge && <RoomRemoteBadge badge={remoteBadge} />}
         {engineOverriddenLabel && <span className="agent-room-engine-subtle">{engineOverriddenLabel}</span>}
         <time className="agent-room-time" dateTime={message.at}>
           {shortClock(message.at)}
@@ -490,6 +525,16 @@ const AgentRoomMessageRow = memo(function AgentRoomMessageRow({
             </>
           )}
         </div>
+
+        {message.delivery && message.delivery.files > 0 && (
+          <RoomDeliveryCard
+            delivery={message.delivery}
+            sessionId={hasSideSession ? message.sideSessionId : undefined}
+            durationMs={message.durationMs}
+            onOpenDiff={onOpenDiff}
+            onOpenSession={onOpenSession}
+          />
+        )}
 
         {(hasSideSession || retryable || running) && (
           <footer className="agent-room-trace-row" data-quiet={quietTrace ? 'true' : undefined}>
@@ -572,7 +617,10 @@ export function AgentRoomView({ shell, roomId, onBack }: { shell: ShellState; ro
   const { detail, loading, loadingOlder, error, setDetail, reload, loadOlder } = useAgentRoomDetail(snapshot, roomId, connected)
 
   const [drawerSessionId, setDrawerSessionId] = useState<string | undefined>(undefined)
+  const [drawerTab, setDrawerTab] = useState<'structured' | 'changes' | 'logs'>('structured')
   const [confirmDelete, setConfirmDelete] = useState(false)
+  const computersView = useComputers()
+  const computersBridge = shellComputers()
 
   const [editingTitle, setEditingTitle] = useState(false)
   const [titleDraft, setTitleDraft] = useState('')
@@ -588,16 +636,20 @@ export function AgentRoomView({ shell, roomId, onBack }: { shell: ShellState; ro
   const scrollRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<PromptInput | null>(null)
 
-  const allLocalAgents = useMemo(() => localAgentsOf(snapshot), [snapshot])
+  const allRoomAgents = useMemo(() => roomAgentsOf(snapshot), [snapshot])
   const workspaces = useMemo(() => (catalog?.workspaces ?? []).filter(w => w.id !== 'default'), [catalog?.workspaces])
   const readyHarnesses = useMemo(() => (catalog?.harnesses ?? []).filter(h => h.status === 'ready'), [catalog?.harnesses])
   const taskById = useMemo(() => new Map(snapshot.tasks.map(t => [t.id, t])), [snapshot.tasks])
+
+  useRemoteRoomRefresh(detail, computersView?.computers, computersBridge, () => {
+    void shell.refresh()
+  })
 
   /** Catalogue passed to PromptEditor so `@Agent` and `@#session` tokens draw as atomic highlight blocks as you type. */
   const composerCatalogue = useMemo<PromptCatalogue>(
     () => ({
       members: [
-        ...allLocalAgents.map(agent => ({
+        ...allRoomAgents.map(agent => ({
           token: `@${agent.name}`,
           name: agent.name,
           title: agent.description || agent.name,
@@ -611,7 +663,7 @@ export function AgentRoomView({ shell, roomId, onBack }: { shell: ShellState; ro
         })),
       ],
     }),
-    [allLocalAgents, sessionRefs],
+    [allRoomAgents, sessionRefs],
   )
 
   const room = detail?.room
@@ -621,10 +673,11 @@ export function AgentRoomView({ shell, roomId, onBack }: { shell: ShellState; ro
     [room?.workspaceId, workspaces],
   )
 
-  const defaultResponder = useMemo(() => defaultRoomResponder(detail, allLocalAgents), [detail, allLocalAgents])
+  const defaultResponder = useMemo(() => defaultRoomResponder(detail, allRoomAgents), [detail, allRoomAgents])
   const fileSearchHarnessId = useMemo(
-    () => defaultResponder?.harnessId ?? readyHarnesses[0]?.id ?? 'standard',
-    [defaultResponder?.harnessId, readyHarnesses],
+    () =>
+      (defaultResponder && !defaultResponder.workComputer ? defaultResponder.harnessId : undefined) ?? readyHarnesses[0]?.id ?? 'standard',
+    [defaultResponder, readyHarnesses],
   )
   const fileSearchContext = useMemo<FileContext | undefined>(
     () =>
@@ -678,7 +731,7 @@ export function AgentRoomView({ shell, roomId, onBack }: { shell: ShellState; ro
     if (mentionTrigger.kind === 'session') {
       return filterMentionSessions(mentionTrigger.query, snapshot.tasks).map(task => ({ kind: 'session', task }))
     }
-    const agentItems: SuggestEntry[] = filterMentionAgents(mentionTrigger.query, allLocalAgents, memberIds).map(item => ({
+    const agentItems: SuggestEntry[] = filterMentionAgents(mentionTrigger.query, allRoomAgents, memberIds).map(item => ({
       kind: 'agent',
       agent: item.agent,
       inRoom: item.inRoom,
@@ -687,7 +740,7 @@ export function AgentRoomView({ shell, roomId, onBack }: { shell: ShellState; ro
       ? fileSearch.files.slice(0, 6).map(f => ({ kind: 'file', ref: { root: f.root, path: f.path }, name: f.name }))
       : []
     return [...agentItems, ...fileItems]
-  }, [mentionTrigger, allLocalAgents, memberIds, snapshot.tasks, room?.workspaceId, fileSearch.files])
+  }, [mentionTrigger, allRoomAgents, memberIds, snapshot.tasks, room?.workspaceId, fileSearch.files])
 
   const mentionCount = suggestEntries.length
 
@@ -796,6 +849,15 @@ export function AgentRoomView({ shell, roomId, onBack }: { shell: ShellState; ro
       })
       setDetail(result.room)
       setOptimisticMsg(null)
+      if (result.remoteDispatches?.length && computersBridge?.dispatchRoomTurns) {
+        const dispatchRes = await computersBridge.dispatchRoomTurns(
+          detail.room.id,
+          result.remoteDispatches.map(entry => entry.messageId),
+        )
+        if (!dispatchRes.ok && dispatchRes.error !== 'cancelled' && dispatchRes.message) {
+          shell.setToast({ text: dispatchRes.message, tone: 'error' })
+        }
+      }
       void shell.refresh()
     } catch (cause) {
       setOptimisticMsg(null)
@@ -935,8 +997,31 @@ export function AgentRoomView({ shell, roomId, onBack }: { shell: ShellState; ro
   )
 
   const handleInspectSide = useCallback((sessionId: string) => {
+    setDrawerTab('structured')
     setDrawerSessionId(sessionId)
   }, [])
+
+  const handleOpenDiff = useCallback((sessionId: string) => {
+    setDrawerTab('changes')
+    setDrawerSessionId(sessionId)
+  }, [])
+
+  const handleSynthesize = useCallback(
+    (names: string[]) => {
+      const text = ROOM_COPY.dispatchSynthesizeDraft(names.join('、'))
+      applyDraftEdit(text, text.length)
+    },
+    [applyDraftEdit],
+  )
+
+  const handleOpenRemoteAgent = useCallback(
+    (hostId: string, remoteAgentId: string, ownerId: string) => {
+      void computersBridge?.openWorkAgent?.(hostId, remoteAgentId, ownerId).then(res => {
+        if (res && !res.ok && res.message) shell.setToast({ text: res.message, tone: 'error' })
+      })
+    },
+    [computersBridge, shell],
+  )
 
   const handleOpenSession = useCallback(
     (sessionId: string) => {
@@ -993,6 +1078,7 @@ export function AgentRoomView({ shell, roomId, onBack }: { shell: ShellState; ro
 
   const currentRoom = detail.room
   const messages = optimisticMsg ? [...detail.messages, optimisticMsg] : detail.messages
+  const timelineBlocks = groupRoomTimeline(messages)
   const messageById = new Map(messages.map(m => [m.id, m]))
   const activeSpeakers = activeSpeakersOf(currentRoom)
   const speakingIds = new Set(activeSpeakers.map(s => s.agentId))
@@ -1103,16 +1189,18 @@ export function AgentRoomView({ shell, roomId, onBack }: { shell: ShellState; ro
               )}>
               <MembersPopoverBody
                 detail={detail}
-                agents={allLocalAgents}
+                agents={allRoomAgents}
                 memberIds={memberIds}
                 readyHarnesses={readyHarnesses}
                 catalog={catalog}
+                computers={computersView?.computers}
                 scopes={shell.access.scopes}
                 canWrite={canWrite}
                 onToggle={(id, inRoom) => void toggleMember(id, inRoom)}
                 onHandoff={(agentId, harnessId) => void handleHandoff(agentId, harnessId)}
                 onSetMode={(agentId, harnessId, mode) => void handleSetMode(agentId, harnessId, mode)}
                 onInspectSide={handleInspectSide}
+                onOpenRemote={computersBridge?.openWorkAgent ? handleOpenRemoteAgent : undefined}
               />
             </Popover>
 
@@ -1175,11 +1263,36 @@ export function AgentRoomView({ shell, roomId, onBack }: { shell: ShellState; ro
                 </div>
               </div>
             ) : (
-              messages.map((msg, idx) => {
+              timelineBlocks.map(block => {
+                if (block.kind === 'dispatch') {
+                  return (
+                    <RoomDispatchCard
+                      key={`dispatch:${block.groupId}`}
+                      roomId={currentRoom.id}
+                      messages={block.messages}
+                      agents={allRoomAgents}
+                      computers={computersView?.computers}
+                      taskById={taskById}
+                      bridge={computersBridge}
+                      canWrite={canWrite}
+                      onInspectSide={handleInspectSide}
+                      onOpenDiff={handleOpenDiff}
+                      onStopAll={() => void runControl('stop')}
+                      onStopMember={handleStopMember}
+                      onSynthesize={handleSynthesize}
+                      onRefreshRoom={() => void shell.refresh()}
+                    />
+                  )
+                }
+                const { message: msg, index: idx } = block
                 const agentInfo = msg.author.kind === 'agent' ? findAgent(snapshot, msg.author.agentId) : undefined
                 const overridden =
-                  msg.author.kind === 'agent' && agentInfo && msg.author.harnessId !== agentInfo.harnessId
+                  msg.author.kind === 'agent' && agentInfo && !agentInfo.workComputer && msg.author.harnessId !== agentInfo.harnessId
                     ? roomHarnessLabel(catalog, msg.author.harnessId)
+                    : undefined
+                const remoteBadge =
+                  msg.author.kind === 'agent' && (msg.remote?.hostId ?? agentInfo?.workComputer?.hostId)
+                    ? computerBadgeOf(msg.remote?.hostId ?? agentInfo?.workComputer?.hostId, computersView?.computers)
                     : undefined
                 const sideTask = msg.sideSessionId ? taskById.get(msg.sideSessionId) : undefined
                 const quoted = msg.replyToId ? previewOf(messageById.get(msg.replyToId)) : undefined
@@ -1188,14 +1301,16 @@ export function AgentRoomView({ shell, roomId, onBack }: { shell: ShellState; ro
                     key={msg.id}
                     message={msg}
                     avatar={agentInfo?.avatar ?? 'unknown'}
-                    agents={allLocalAgents}
+                    agents={allRoomAgents}
                     replyPreview={quoted}
                     engineOverriddenLabel={overridden}
+                    remoteBadge={remoteBadge}
                     sideTask={sideTask}
                     isLatestAgent={idx === latestAgentIdx}
                     readyHarnesses={readyHarnesses}
                     canWrite={canWrite}
                     onInspectSide={handleInspectSide}
+                    onOpenDiff={handleOpenDiff}
                     onOpenSession={handleOpenSession}
                     onHandoff={handleHandoff}
                     onMentionClick={insertStarterMention}
@@ -1258,6 +1373,9 @@ export function AgentRoomView({ shell, roomId, onBack }: { shell: ShellState; ro
                           <span className="agent-room-suggest-name">
                             <VisibleText text={entry.agent.name} />
                           </span>
+                          {entry.agent.workComputer && (
+                            <RoomRemoteBadge badge={computerBadgeOf(entry.agent.workComputer.hostId, computersView?.computers)!} />
+                          )}
                           <span className="agent-room-suggest-meta">{entry.inRoom ? ROOM_COPY.inRoom : ROOM_COPY.autoInviteTag}</span>
                         </button>
                       ) : entry.kind === 'file' ? (
@@ -1384,6 +1502,7 @@ export function AgentRoomView({ shell, roomId, onBack }: { shell: ShellState; ro
           shell={shell}
           detail={detail}
           selectedSessionId={drawerSessionId}
+          initialTab={drawerTab}
           onSelectSession={setDrawerSessionId}
           onClose={() => setDrawerSessionId(undefined)}
         />

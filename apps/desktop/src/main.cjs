@@ -54,6 +54,7 @@ const {
   whenLoaded,
 } = require('./computers.cjs')
 const { createWorkDelegationHandler, followDelegations } = require('./work-delegations.cjs')
+const { createRoomDelegationHandler, followRoomDelegations } = require('./room-delegations.cjs')
 const {
   canManageHarnessAccounts,
   createFolderActions,
@@ -2060,6 +2061,56 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
   // Delegations to a work computer go on while no 待办 page is open: main reads their receipts in the background.
   const delegations = followDelegations(workPosts, { localRequest })
   app.on('will-quit', () => delegations.stop())
+  const roomTurns = createRoomDelegationHandler({
+    senderOf: event => (!event.sender.isDestroyed() && isDisplayedPage(event.sender) ? senderCheck(event) : undefined),
+    gestureOf,
+    localRequest,
+    proxyFor: hostId => computers.proxyFor(hostId),
+    openSession: showComputer,
+    async confirm({ targets, text }) {
+      const parent = mainWindow
+      if (!parent || parent.isDestroyed() || !parent.isFocused() || !dialogGate.enter()) return false
+      try {
+        const english = currentLocale() === 'en'
+        const visible = value =>
+          value.replace(/[\p{Cf}\p{Cc}]/gu, c => (['\n', '\t'].includes(c) ? c : '⟨U+' + c.codePointAt(0).toString(16).toUpperCase() + '⟩'))
+        const targetLines = targets.map(target => {
+          const name = computers.nameOf(target.hostId) ?? ''
+          return `${visible(name)} · ${target.hostId}\n${visible(target.agentName ?? 'Agent')} · ${target.agentId}`
+        })
+        const plural = targets.length > 1
+        const choice = await dialog.showMessageBox(parent, {
+          type: 'question',
+          buttons: english ? ['Cancel', 'Send'] : ['取消', '发送'],
+          defaultId: 0,
+          cancelId: 0,
+          noLink: true,
+          message: english
+            ? plural
+              ? `Send this room message to ${targets.length} work computers? Each target Agent will use its own permissions.`
+              : 'Send this room message to the work computer? The target Agent will use its own permissions to handle it.'
+            : plural
+              ? `将这条聊天室消息发给 ${targets.length} 台工作电脑？目标 Agent 会各自按自己的权限处理。`
+              : '将这条聊天室消息发给工作电脑？目标 Agent 会按自己的权限处理。',
+          detail: [
+            english
+              ? 'If a work computer is offline or times out, the message stays in this room so you can refresh or retry.'
+              : '如果工作电脑离线或发送超时，记录会保留在当前聊天室，可随时刷新状态或点击「重试」。',
+            '',
+            ...targetLines,
+            '',
+            visible(text),
+          ].join('\n'),
+        })
+        return choice.response === 1
+      } finally {
+        dialogGate.leave()
+      }
+    },
+  })
+  ipcMain.handle('latch:computers:room-turn', roomTurns)
+  const roomDelegations = followRoomDelegations(roomTurns, { localRequest })
+  app.on('will-quit', () => roomDelegations.stop())
   ipcMain.handle(COMPUTER_CHANNELS.add, async (event, source) => {
     if (senderOf(event) !== 'full') return refused
     if (!gestureOf(event)) return noGesture

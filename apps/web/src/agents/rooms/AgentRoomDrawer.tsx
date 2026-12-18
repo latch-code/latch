@@ -180,18 +180,24 @@ export function AgentRoomDrawer({
   shell,
   detail,
   selectedSessionId,
+  initialTab,
   onSelectSession,
   onClose,
 }: {
   shell: ShellState
   detail: AgentRoomDetail
   selectedSessionId: string | undefined
+  initialTab?: 'structured' | 'changes' | 'logs'
   onSelectSession: (sessionId: string) => void
   onClose: () => void
 }) {
   const { snapshot, catalog } = shell
   const room = detail.room
-  const [viewMode, setViewMode] = useState<'structured' | 'changes' | 'logs'>('structured')
+  const [viewMode, setViewMode] = useState<'structured' | 'changes' | 'logs'>(initialTab ?? 'structured')
+
+  useEffect(() => {
+    if (initialTab) setViewMode(initialTab)
+  }, [initialTab, selectedSessionId])
   const [sideDetail, setSideDetail] = useState<TaskDetail | undefined>(undefined)
   const [loadingSide, setLoadingSide] = useState(false)
   const [sideError, setSideError] = useState('')

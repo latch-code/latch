@@ -19,6 +19,7 @@ import {
   type ModelRef,
 } from '@latch-code/protocol'
 import { redactKnownSecrets, writeFileAtomic } from '@latch-code/core/node-kit'
+import { remoteWorkReceipt } from './remote-work-posts.ts'
 
 export const AGENT_ROOMS_DIR = join('agents', 'rooms')
 
@@ -26,6 +27,7 @@ export const ROOM_ID_RE = /^rm_[A-Za-z0-9_-]{22}$/u
 const FILE_RE = /^(rm_[A-Za-z0-9_-]{22})\.json$/u
 const AGENT_ID_RE = /^(general|agt_[a-f0-9-]{36})$/u
 export const MSG_ID_RE = /^rmsg_[A-Za-z0-9_-]{16,32}$/u
+export const DISPATCH_GROUP_ID_RE = /^rdg_[A-Za-z0-9_-]{12,32}$/u
 const REQ_ID_RE = /^[A-Za-z0-9_-]{8,128}$/u
 const HEX64_RE = /^[a-f0-9]{64}$/u
 const ISO_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u
@@ -59,11 +61,19 @@ const authorSchema = z.discriminatedUnion('kind', [
     agentId: z.string().regex(AGENT_ID_RE),
     agentName: z.string().min(1).max(100).optional(),
     harnessId: z.string().min(1).max(128),
-    sessionId: z.string().min(1).max(256),
+    sessionId: z.string().max(256),
     runId: z.string().min(1).max(256).optional(),
   }),
   z.strictObject({ kind: z.literal('system') }),
 ])
+
+const deliverySummarySchema = z.strictObject({
+  branch: z.string().min(1).max(200).optional(),
+  files: z.number().int().min(0).max(10_000),
+  add: z.number().int().min(0).max(10_000_000),
+  del: z.number().int().min(0).max(10_000_000),
+  paths: z.array(z.string().min(1).max(512)).max(8).optional(),
+})
 
 const messageSchema = z.strictObject({
   id: z.string().regex(MSG_ID_RE),
@@ -86,6 +96,13 @@ const messageSchema = z.strictObject({
     .min(0)
     .max(AGENT_ROOM_LIMITS.relayLimitMax + 4)
     .optional(),
+  dispatchGroupId: z.string().regex(DISPATCH_GROUP_ID_RE).optional(),
+  triggerMessageId: z.string().regex(MSG_ID_RE).optional(),
+  /** Originating desktop device ID that authored a remote turn; stripped before returning to clients. */
+  triggerDeviceId: z.string().min(1).max(128).optional(),
+  remote: remoteWorkReceipt.optional(),
+  delivery: deliverySummarySchema.optional(),
+  durationMs: z.number().int().min(0).max(86_400_000).optional(),
 })
 
 const receiptSchema = z.strictObject({
@@ -132,6 +149,10 @@ export function newRoomId(): string {
 
 export function newRoomMessageId(): string {
   return `rmsg_${randomBytes(12).toString('base64url').slice(0, 16)}`
+}
+
+export function newDispatchGroupId(): string {
+  return `rdg_${randomBytes(10).toString('base64url').slice(0, 14)}`
 }
 
 export function sanitizeRoomTitle(raw: string): string {
@@ -398,6 +419,7 @@ export interface RoomLiveProjection {
   attention?: AgentRoomAttention
   liveRevision?: number
   liveMessages?: ReadonlyMap<string, RoomLiveMessageOverlay>
+  remoteHosts?: string[]
 }
 
 export function projectRoomSummary(record: AgentRoomRecord, live?: RoomLiveProjection): AgentRoomSummary {
@@ -409,12 +431,14 @@ export function projectRoomSummary(record: AgentRoomRecord, live?: RoomLiveProje
         ? { kind: 'failed', count: 1 }
         : undefined)
   const speakers = live?.activeSpeakers?.length ? live.activeSpeakers : undefined
+  const remoteHosts = live?.remoteHosts?.length ? live.remoteHosts : undefined
   return {
     id: record.id,
     title: record.title,
     ...(record.workspaceId ? { workspaceId: record.workspaceId } : {}),
     ...(record.worktree !== undefined ? { worktree: record.worktree } : {}),
     memberIds: record.members.map(member => member.agentId),
+    ...(remoteHosts ? { remoteHosts } : {}),
     autoRelay: record.autoRelay,
     relayLimit: record.relayLimit,
     consecutiveBotTurns: record.consecutiveBotTurns,
@@ -437,11 +461,17 @@ export interface ProjectRoomDetailOptions {
   after?: string
 }
 
-function applyOverlay(msg: AgentRoomMessage, overlays?: ReadonlyMap<string, RoomLiveMessageOverlay>): AgentRoomMessage {
+const ACTIVE_REMOTE_STATES = new Set(['prepared', 'offline', 'unknown', 'running', 'waiting-approval'])
+
+export function projectRoomMessage(
+  msg: AgentRoomRecord['messages'][number],
+  overlays?: ReadonlyMap<string, RoomLiveMessageOverlay>,
+): AgentRoomMessage {
+  const { triggerDeviceId: _internalDeviceId, ...pub } = msg
   const live = overlays?.get(msg.id)
-  if (!live) return { ...msg }
+  if (!live) return { ...pub }
   return {
-    ...msg,
+    ...pub,
     ...(live.text !== undefined ? { text: live.text } : {}),
     ...(live.liveActivity !== undefined ? { liveActivity: live.liveActivity } : {}),
     ...(live.toolCount !== undefined ? { toolCount: live.toolCount } : {}),
@@ -456,7 +486,7 @@ export function projectRoomDetail(
   const opts: ProjectRoomDetailOptions = typeof limitOrOptions === 'number' ? { limit: limitOrOptions } : limitOrOptions
   const limit = opts.limit ?? 120
   const all = record.messages
-  let slice: AgentRoomMessage[]
+  let slice: AgentRoomRecord['messages'][number][]
   let hasOlder = false
   let delta = false
 
@@ -466,10 +496,18 @@ export function projectRoomDetail(
       delta = true
       const seen = new Set<string>()
       slice = []
-      // Include any running/overlayed messages plus everything strictly newer than `after`.
+      // Include any unsettled local/remote messages plus everything strictly newer than `after`.
       for (let i = 0; i < all.length; i += 1) {
         const m = all[i]!
-        if (i > idx || m.status === 'running' || live?.liveMessages?.has(m.id)) {
+        const activeRemote = m.remote && ACTIVE_REMOTE_STATES.has(m.remote.status)
+        if (
+          i > idx
+          || m.status === 'running'
+          || m.status === 'sending'
+          || m.status === 'waiting-approval'
+          || activeRemote
+          || live?.liveMessages?.has(m.id)
+        ) {
           if (!seen.has(m.id)) {
             seen.add(m.id)
             slice.push(m)
@@ -494,7 +532,7 @@ export function projectRoomDetail(
   return {
     room: projectRoomSummary(record, live),
     members: record.members.map(member => ({ ...member })),
-    messages: slice.map(msg => applyOverlay(msg, live?.liveMessages)),
+    messages: slice.map(msg => projectRoomMessage(msg, live?.liveMessages)),
     ...(hasOlder ? { hasOlder: true as const } : {}),
     ...(delta ? { delta: true as const } : {}),
   }
@@ -556,10 +594,11 @@ export class AgentRoomStore {
         const raw = await readFile(path, 'utf8')
         const parsed = roomFileSchema.parse(JSON.parse(raw))
         if (parsed.id !== id) continue
-        // Recover any turn left running before a Host restart without auto-re-dispatching.
+        // Recover any local turn left running before a Host restart without auto-re-dispatching.
+        // Remote turns retain their last observed receipt so the desktop follower can refresh them on reconnect.
         let recovered = false
         const messages = parsed.messages.map(msg => {
-          if (msg.status === 'running' || msg.status === 'sending') {
+          if (!msg.remote && (msg.status === 'running' || msg.status === 'sending')) {
             recovered = true
             return { ...msg, status: 'unknown' as const }
           }

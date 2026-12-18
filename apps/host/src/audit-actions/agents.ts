@@ -77,6 +77,8 @@ export const AGENT_ACTIONS = {
     messageId: opaqueId,
     authorKind: z.enum(['person', 'agent']),
     targetAgentId: opaqueId.optional(),
+    hostId: opaqueId.optional(),
+    remoteAgentId: opaqueId.optional(),
     relayDepth: count,
     textHash: hex64,
   }),

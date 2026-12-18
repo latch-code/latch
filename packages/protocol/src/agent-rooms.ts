@@ -20,6 +20,48 @@ export type AgentRoomLetterKind = (typeof AGENT_ROOM_LETTER_KINDS)[number]
 
 export type AgentRoomMessageStatus = 'sending' | 'running' | 'waiting-approval' | 'completed' | 'failed' | 'cancelled' | 'unknown'
 
+export type AgentRoomRemoteStatus =
+  | 'prepared'
+  | 'offline'
+  | 'unknown'
+  | 'running'
+  | 'waiting-approval'
+  | 'completed'
+  | 'failed'
+  | 'cancelled'
+  | 'interrupted'
+
+/** Bounded delivery & execution receipt for a room member hosted on another paired (HTTPS or SSH) computer. */
+export interface AgentRoomRemoteTurn {
+  customAgentId: string
+  hostId: string
+  agentId: string
+  status: AgentRoomRemoteStatus
+  revision: number
+  /** The paired device enrollment on the destination Host that delivered this turn. */
+  deviceId?: string
+  mentionId?: string
+  sessionId?: string
+  messageId?: string
+}
+
+/** Host-computed code delivery evidence attached to a settled local room turn (never model-claimed). */
+export interface AgentRoomDeliverySummary {
+  branch?: string
+  files: number
+  add: number
+  del: number
+  /** Bounded sample of relative changed file paths (at most 8). */
+  paths?: string[]
+}
+
+export interface AgentRoomRemoteDispatchRef {
+  messageId: string
+  customAgentId: string
+  hostId: string
+  agentId: string
+}
+
 export interface AgentRoomFileRef {
   root: string
   path: string
@@ -76,12 +118,24 @@ export interface AgentRoomMessage {
   requestId?: string
   /** Relay hop number when triggered automatically by an Agent's `@mention`. */
   relayDepth?: number
+  /** Shared opaque ID grouping parallel turns triggered by the same message (local + remote fan-out). */
+  dispatchGroupId?: string
+  /** Originating person message ID that triggered this turn. */
+  triggerMessageId?: string
+  /** Bounded receipt for a member executing on another paired computer (HTTPS or managed SSH tunnel). */
+  remote?: AgentRoomRemoteTurn
+  /** Host-computed code change summary when a local turn modified project files. */
+  delivery?: AgentRoomDeliverySummary
+  /** Elapsed local execution duration in milliseconds once settled. */
+  durationMs?: number
 }
 
 export interface AgentRoomAttention {
   kind: 'approval' | 'question' | 'limit' | 'failed'
   count: number
   sessionId?: string
+  remoteHostId?: string
+  messageId?: string
 }
 
 export interface AgentRoomActiveSpeaker {
@@ -92,6 +146,10 @@ export interface AgentRoomActiveSpeaker {
   /** Short safe live status (e.g. current tool name) projected in memory while running. */
   activity?: string
   toolCount?: number
+  /** Set when this turn runs on a remote/SSH work computer rather than this Host. */
+  remoteHostId?: string
+  /** True while awaiting human approval (local or remote). */
+  waitingApproval?: true
 }
 
 /** Lightweight room summary pushed in `AppSnapshot.agentRooms` (only for `dataScope: 'all'`). No message text. */
@@ -101,6 +159,8 @@ export interface AgentRoomSummary {
   workspaceId?: string
   worktree?: boolean
   memberIds: string[]
+  /** Distinct paired work-computer hostIds among this room's members (no secrets or names). */
+  remoteHosts?: string[]
   autoRelay: boolean
   relayLimit: number
   consecutiveBotTurns: number

@@ -15,9 +15,12 @@ import {
   type AgentRoomMessage,
   type AgentRoomPatch,
   type AgentRoomPost,
+  type AgentRoomRemoteDispatchRef,
+  type AgentRoomRemoteStatus,
   type AgentRoomSteer,
   type AgentRoomSummary,
   type AppSnapshot,
+  type ComputerSummary,
   type CustomAgentSummary,
   type DeviceScope,
   type HarnessInfo,
@@ -27,6 +30,8 @@ import {
 import { findHarness } from '../../composerChoice.ts'
 import { api, errorMessage, newRequestId } from '../../core/api.ts'
 import { defineCopy } from '../../core/i18n.ts'
+import type { ShellComputers } from '../../core/shell.ts'
+import { useStableCallback } from '../../hooks/useStableCallback.ts'
 import { listedAgents } from '../model.ts'
 
 export const ROOM_COPY = defineCopy(
@@ -42,7 +47,7 @@ export const ROOM_COPY = defineCopy(
     worktree: '每位成员使用独立 Git 工作树',
     worktreeHint: '互不干扰地改代码，提交与合并仍由你确认。',
     members: '成员',
-    membersHint: '选择要加入的 Agent；聊起来后也可随时 @其他 Agent 拉进房间。',
+    membersHint: '选择要加入的 Agent（支持这台电脑与已配对的 SSH / 工作电脑）；聊起来后也可随时 @其他 Agent 拉进房间。',
     relayLimit: '连续自动回应上限',
     relayTurns: (n: number) => `${n} 轮`,
     create: '开始聊天',
@@ -110,6 +115,35 @@ export const ROOM_COPY = defineCopy(
     emptyPrompt: '直接发消息开始聊，或点击成员名字 @ 它先出手；同时 @ 多人可并行协作。',
     mentionPick: '提及成员、文件或会话',
     currentEngine: '当前',
+    thisComputer: '这台电脑',
+    remoteComputer: '工作电脑',
+    remoteOffline: '工作电脑离线',
+    remoteUnpaired: '未配对的工作电脑',
+    remotePrepared: '待发送',
+    remoteUnknown: '未确认送达',
+    remoteRunning: '执行中',
+    remoteWaitingApproval: '等你审批',
+    remoteCompleted: '已完成',
+    remoteFailed: '执行失败',
+    remoteUndelivered: '没有送达',
+    remoteCancelled: '已取消',
+    remoteInterrupted: '执行中断',
+    remoteDesktopOnly: '请在桌面端发送或查看工作电脑的进度',
+    remoteSendNow: '发送到工作电脑',
+    remoteRefresh: '刷新状态',
+    remoteOpenResult: (name: string) => `在 ${name} 上查看结果`,
+    remoteOpenApproval: (name: string) => `在 ${name} 上审批`,
+    remoteOpenTurn: (name: string) => `在 ${name} 上查看`,
+    openRemoteComputer: '打开工作电脑',
+    dispatchTitle: (count: number) => `并行协作 · ${count} 项任务`,
+    dispatchMultiHost: (hosts: number) => `跨 ${hosts} 台电脑`,
+    dispatchRunningSummary: (running: number, done: number) => `${running} 进行中 · ${done} 已完成`,
+    dispatchApprovalSummary: (count: number) => `${count} 项等你审批`,
+    dispatchDoneSummary: '全部完成',
+    dispatchSynthesize: '汇总交接',
+    dispatchSynthesizeDraft: (names: string) => `请基于上方 ${names} 的并行结果汇总结论、冲突点与下一步行动。`,
+    deliveryChanges: (files: number) => `修改了 ${files} 个文件`,
+    viewDiff: '查看改动',
   },
   {
     rooms: 'Chat rooms',
@@ -123,7 +157,7 @@ export const ROOM_COPY = defineCopy(
     worktree: 'Separate Git worktree per member',
     worktreeHint: 'Edits stay isolated; commits and merges remain yours.',
     members: 'Members',
-    membersHint: 'Pick Agents to join. You can @mention any other local Agent later to bring them in.',
+    membersHint: 'Pick Agents to join (local or paired SSH / work computers). You can @mention any other Agent later to bring them in.',
     relayLimit: 'Auto-reply turn cap',
     relayTurns: (n: number) => `${n} turns`,
     create: 'Start chatting',
@@ -191,6 +225,35 @@ export const ROOM_COPY = defineCopy(
     emptyPrompt: 'Send a message to get started, or tap a member below. Mention multiple members to run them in parallel.',
     mentionPick: 'Mention member, file, or session',
     currentEngine: 'Current',
+    thisComputer: 'This computer',
+    remoteComputer: 'Work computer',
+    remoteOffline: 'Work computer offline',
+    remoteUnpaired: 'Unpaired work computer',
+    remotePrepared: 'Ready to send',
+    remoteUnknown: 'Delivery unconfirmed',
+    remoteRunning: 'Running',
+    remoteWaitingApproval: 'Waiting for approval',
+    remoteCompleted: 'Completed',
+    remoteFailed: 'Failed',
+    remoteUndelivered: 'Not delivered',
+    remoteCancelled: 'Cancelled',
+    remoteInterrupted: 'Interrupted',
+    remoteDesktopOnly: 'Send or inspect work computer runs from the desktop app',
+    remoteSendNow: 'Send to work computer',
+    remoteRefresh: 'Refresh',
+    remoteOpenResult: (name: string) => `View on ${name}`,
+    remoteOpenApproval: (name: string) => `Approve on ${name}`,
+    remoteOpenTurn: (name: string) => `Open on ${name}`,
+    openRemoteComputer: 'Open work computer',
+    dispatchTitle: (count: number) => `Parallel run · ${count} tasks`,
+    dispatchMultiHost: (hosts: number) => `Across ${hosts} computers`,
+    dispatchRunningSummary: (running: number, done: number) => `${running} running · ${done} done`,
+    dispatchApprovalSummary: (count: number) => `${count} awaiting approval`,
+    dispatchDoneSummary: 'All completed',
+    dispatchSynthesize: 'Synthesize',
+    dispatchSynthesizeDraft: (names: string) => `Synthesize the parallel results from ${names} above into conclusions and next steps.`,
+    deliveryChanges: (files: number) => `Changed ${files} file${files > 1 ? 's' : ''}`,
+    viewDiff: 'View diff',
   },
 )
 
@@ -420,6 +483,15 @@ export function mergeRoomDelta(previous: AgentRoomDetail | undefined, incoming: 
       && existing.liveActivity === updated.liveActivity
       && existing.toolCount === updated.toolCount
       && existing.error === updated.error
+      && existing.durationMs === updated.durationMs
+      && existing.remote?.revision === updated.remote?.revision
+      && existing.remote?.status === updated.remote?.status
+      && existing.remote?.sessionId === updated.remote?.sessionId
+      && existing.remote?.messageId === updated.remote?.messageId
+      && existing.delivery?.files === updated.delivery?.files
+      && existing.delivery?.add === updated.delivery?.add
+      && existing.delivery?.del === updated.delivery?.del
+      && existing.delivery?.branch === updated.delivery?.branch
     ) {
       return existing
     }
@@ -445,11 +517,15 @@ export function filterMentionAgents(
   memberIds: ReadonlySet<string>,
 ): MentionAgentCandidate[] {
   const needle = query.trim().toLowerCase()
-  const local = agents.filter(a => !a.workComputer)
-  return local
+  return agents
     .filter(a => !needle || a.name.toLowerCase().includes(needle) || a.description.toLowerCase().includes(needle))
     .map(agent => ({ agent, inRoom: memberIds.has(agent.id) }))
-    .sort((a, b) => Number(b.inRoom) - Number(a.inRoom) || a.agent.name.localeCompare(b.agent.name))
+    .sort(
+      (a, b) =>
+        Number(b.inRoom) - Number(a.inRoom)
+        || Number(Boolean(a.agent.workComputer)) - Number(Boolean(b.agent.workComputer))
+        || a.agent.name.localeCompare(b.agent.name),
+    )
     .slice(0, 8)
 }
 
@@ -538,6 +614,168 @@ export function localAgentsOf(snapshot: Pick<AppSnapshot, 'customAgents' | 'gene
   return (listedAgents(snapshot) ?? []).filter(agent => !agent.workComputer)
 }
 
+/** All Agents eligible to participate in a chat room (local first, then paired work-computer / SSH Agents). */
+export function roomAgentsOf(snapshot: Pick<AppSnapshot, 'customAgents' | 'generalAgent'>): CustomAgentSummary[] {
+  return (listedAgents(snapshot) ?? []).toSorted(
+    (a, b) => Number(Boolean(a.workComputer)) - Number(Boolean(b.workComputer)) || a.name.localeCompare(b.name),
+  )
+}
+
+export interface RoomComputerBadge {
+  hostId: string
+  label: string
+  ssh: boolean
+  online: boolean
+  paired: boolean
+  state?: ComputerSummary['state']
+}
+
+/** Resolves a safe display badge for a remote/SSH computer bound to an Agent or remote room turn. */
+export function computerBadgeOf(
+  hostId: string | undefined,
+  computers: readonly ComputerSummary[] | undefined,
+): RoomComputerBadge | undefined {
+  if (!hostId) return undefined
+  const found = computers?.find(c => !c.local && c.hostId === hostId)
+  if (!found) {
+    return {
+      hostId,
+      label: `${ROOM_COPY.remoteComputer} · ${hostId.slice(0, 6)}`,
+      ssh: false,
+      online: false,
+      paired: false,
+    }
+  }
+  const ssh = Boolean(found.sshTarget)
+  return {
+    hostId,
+    label: ssh ? `SSH · ${found.name}` : found.name,
+    ssh,
+    online: found.state === 'online',
+    paired: true,
+    state: found.state,
+  }
+}
+
+export type RoomTimelineBlock =
+  | { kind: 'message'; message: AgentRoomMessage; index: number }
+  | { kind: 'dispatch'; groupId: string; messages: Array<{ message: AgentRoomMessage; index: number }> }
+
+/**
+ * Groups parallel multi-Agent or cross-computer turns sharing `dispatchGroupId` into a single orchestration matrix
+ * card at the start of the batch while still emitting completed local text replies cleanly beneath it.
+ */
+export function groupRoomTimeline(messages: readonly AgentRoomMessage[]): RoomTimelineBlock[] {
+  const byGroup = new Map<string, Array<{ message: AgentRoomMessage; index: number }>>()
+  for (let i = 0; i < messages.length; i += 1) {
+    const m = messages[i]!
+    if (m.dispatchGroupId && m.author.kind === 'agent') {
+      const list = byGroup.get(m.dispatchGroupId) ?? []
+      list.push({ message: m, index: i })
+      byGroup.set(m.dispatchGroupId, list)
+    }
+  }
+  const emittedGroups = new Set<string>()
+  const blocks: RoomTimelineBlock[] = []
+  for (let i = 0; i < messages.length; i += 1) {
+    const m = messages[i]!
+    const groupId = m.dispatchGroupId && m.author.kind === 'agent' ? m.dispatchGroupId : undefined
+    const group = groupId ? byGroup.get(groupId) : undefined
+    const showMatrix = Boolean(group && (group.length >= 2 || group.some(item => Boolean(item.message.remote))))
+    if (showMatrix && groupId && group) {
+      if (!emittedGroups.has(groupId)) {
+        emittedGroups.add(groupId)
+        blocks.push({ kind: 'dispatch', groupId, messages: group })
+      }
+      // Emit local Agent replies once they have actual text (suppress empty running placeholders & remote-only receipts already shown in the card).
+      if (!m.remote && m.text.trim().length > 0) {
+        blocks.push({ kind: 'message', message: m, index: i })
+      }
+      continue
+    }
+    blocks.push({ kind: 'message', message: m, index: i })
+  }
+  return blocks
+}
+
+export function formatDurationCompact(ms: number | undefined): string | undefined {
+  if (ms === undefined || !Number.isFinite(ms) || ms < 1_000) return undefined
+  const seconds = Math.round(ms / 1_000)
+  if (seconds < 60) return `${seconds}s`
+  const mins = Math.floor(seconds / 60)
+  const rem = seconds % 60
+  return rem > 0 ? `${mins}m${rem}s` : `${mins}m`
+}
+
+export function remoteStatusLabel(status: AgentRoomRemoteStatus, hasSession: boolean): string {
+  switch (status) {
+    case 'prepared':
+      return ROOM_COPY.remotePrepared
+    case 'offline':
+      return ROOM_COPY.remoteOffline
+    case 'unknown':
+      return ROOM_COPY.remoteUnknown
+    case 'running':
+      return ROOM_COPY.remoteRunning
+    case 'waiting-approval':
+      return ROOM_COPY.remoteWaitingApproval
+    case 'completed':
+      return ROOM_COPY.remoteCompleted
+    case 'failed':
+      return hasSession ? ROOM_COPY.remoteFailed : ROOM_COPY.remoteUndelivered
+    case 'cancelled':
+      return ROOM_COPY.remoteCancelled
+    case 'interrupted':
+      return ROOM_COPY.remoteInterrupted
+  }
+}
+
+const REMOTE_POLL_STATES = new Set<AgentRoomRemoteStatus>(['unknown', 'running', 'waiting-approval'])
+
+/** Reads one active/unconfirmed remote room turn at a time while the room is open and visible. Never sends or retries. */
+export function useRemoteRoomRefresh(
+  detail: AgentRoomDetail | undefined,
+  computers: readonly ComputerSummary[] | undefined,
+  bridge: ShellComputers | null,
+  onRefresh: () => void,
+): void {
+  const candidates = (detail?.messages ?? []).filter(
+    msg =>
+      msg.remote
+      && msg.remote.deviceId
+      && REMOTE_POLL_STATES.has(msg.remote.status)
+      && computers?.some(c => !c.local && c.hostId === msg.remote?.hostId && c.state === 'online'),
+  )
+  const roomId = detail?.room.id
+  const tickOne = useStableCallback(async (index: number) => {
+    const target = candidates[index % candidates.length]
+    if (!roomId || !target || !bridge?.refreshRoomTurn || document.visibilityState !== 'visible') return false
+    try {
+      if (bridge.isWorkspaceActive && !(await bridge.isWorkspaceActive())) return false
+      await bridge.refreshRoomTurn(roomId, target.id)
+    } catch {
+      // Latest receipt may already have settled.
+    }
+    onRefresh()
+    return true
+  })
+  const enabled = Boolean(roomId && bridge?.refreshRoomTurn && candidates.length > 0)
+  useEffect(() => {
+    if (!enabled) return
+    let stopped = false
+    let index = 0
+    const tick = async () => {
+      if (await tickOne(index)) index += 1
+      if (!stopped) timer = window.setTimeout(() => void tick(), 3_500)
+    }
+    let timer = window.setTimeout(() => void tick(), 3_500)
+    return () => {
+      stopped = true
+      window.clearTimeout(timer)
+    }
+  }, [enabled, tickOne])
+}
+
 export function roomHarnessLabel(catalog: AppSnapshot['catalog'], harnessId: string): string {
   return findHarness(catalog, harnessId)?.capabilities.display.label ?? harnessId
 }
@@ -578,11 +816,14 @@ export function deleteAgentRoom(roomId: string): Promise<{ deleted: true }> {
 export function postAgentRoomMessage(
   roomId: string,
   input: Omit<AgentRoomPost, 'requestId'> & { requestId?: string },
-): Promise<{ room: AgentRoomDetail; message: AgentRoomMessage }> {
-  return api<{ room: AgentRoomDetail; message: AgentRoomMessage }>(`agent-rooms/${encodeURIComponent(roomId)}/messages`, {
-    method: 'POST',
-    body: { ...input, requestId: input.requestId ?? newRequestId() },
-  })
+): Promise<{ room: AgentRoomDetail; message: AgentRoomMessage; remoteDispatches?: AgentRoomRemoteDispatchRef[] }> {
+  return api<{ room: AgentRoomDetail; message: AgentRoomMessage; remoteDispatches?: AgentRoomRemoteDispatchRef[] }>(
+    `agent-rooms/${encodeURIComponent(roomId)}/messages`,
+    {
+      method: 'POST',
+      body: { ...input, requestId: input.requestId ?? newRequestId() },
+    },
+  )
 }
 
 export function handoffAgentRoomMember(
@@ -626,12 +867,25 @@ export function controlAgentRoom(
   })
 }
 
-function lastSettledMessageId(messages: readonly AgentRoomMessage[]): string | undefined {
-  for (let i = messages.length - 1; i >= 0; i -= 1) {
-    const m = messages[i]!
-    if (m.status !== 'running' && m.status !== 'sending') return m.id
+const UNSETTLED_REMOTE_STATES = new Set<AgentRoomRemoteStatus>(['prepared', 'offline', 'unknown', 'running', 'waiting-approval'])
+
+function isMessageSettled(m: AgentRoomMessage): boolean {
+  if (m.status === 'running' || m.status === 'sending' || m.status === 'waiting-approval' || m.status === 'unknown') return false
+  if (m.remote && UNSETTLED_REMOTE_STATES.has(m.remote.status)) return false
+  return true
+}
+
+/**
+ * Anchors `?after=` strictly BEFORE the earliest unsettled message so parallel completions out of order
+ * (e.g. a faster sibling settling after an older running/remote turn) are NEVER missed by incremental sync.
+ */
+export function lastSettledMessageId(messages: readonly AgentRoomMessage[]): string | undefined {
+  for (let i = 0; i < messages.length; i += 1) {
+    if (!isMessageSettled(messages[i]!)) {
+      return i > 0 ? messages[i - 1]!.id : undefined
+    }
   }
-  return undefined
+  return messages.at(-1)?.id
 }
 
 /**

@@ -746,6 +746,10 @@ public actor NativeWorkspace {
         return (query == "summary=1" && LinkBytes.matches(base, "/link/api/tasks/[A-Za-z0-9_-]{1,160}/source-replies"))
             || LinkBytes.matches(base, "/link/api/tasks/[A-Za-z0-9_-]{1,160}/changes(/file)?") || base == "/link/api/handoffs"
             || base == "/link/api/history/sources"
+            || (LinkBytes.matches(base, "/link/api/agent-rooms/rm_[A-Za-z0-9_-]{22}")
+                && query.split(separator: "&", omittingEmptySubsequences: false).allSatisfy { part in
+                    LinkBytes.matches(String(part), "(limit=[0-9]{1,3}|before=rmsg_[A-Za-z0-9_-]{16,32}|after=rmsg_[A-Za-z0-9_-]{16,32})")
+                })
             || (LinkBytes.matches(base, "/link/api/custom-agents/(general|agt_[a-f0-9-]{36})/(activity|library)") && query.hasPrefix("before=") && !query.contains("&"))
     }
     public func read(_ path: String, body: Bool, on expectedTransport: NativeTransportEpoch? = nil) async throws -> NativeJSON {
@@ -1856,6 +1860,36 @@ public actor NativeWorkspace {
         guard (200..<300).contains(response.status) else { throw await responseFailure(response, lease: lease) }
         return (try? NativeJSON.decode(response.body)) ?? .null
     }
+    /** Agent Chat Room mutations inside a verified content window; body is never persisted to disk. */
+    public func agentRoomAction(
+        method: NativeHTTPMethod,
+        path: String,
+        fields: [String: NativeJSON]? = nil,
+        timeoutSeconds: Int64 = 30
+    ) async throws -> NativeJSON {
+        let valid: Bool = switch method {
+        case .post:
+            path == "/link/api/agent-rooms"
+                || LinkBytes.matches(path, "/link/api/agent-rooms/rm_[A-Za-z0-9_-]{22}/(messages|control|steer)")
+                || LinkBytes.matches(path, "/link/api/agent-rooms/rm_[A-Za-z0-9_-]{22}/members/(general|agt_[a-f0-9-]{36})/handoff")
+        case .patch, .delete:
+            LinkBytes.matches(path, "/link/api/agent-rooms/rm_[A-Za-z0-9_-]{22}")
+        default:
+            false
+        }
+        guard valid else { throw NativeFailure.invalidRecord }
+        let (connection, current) = try transport()
+        guard let lease = await verification.currentLease() else { throw NativeFailure.expired }
+        try lease.requireValid()
+        let body = try fields.map { try NativeJSON.object($0).encoded() }
+        let response: NativeHTTPResponse
+        do { response = try await connection.request(method, path: path, body: body, timeoutSeconds: timeoutSeconds) }
+        catch { throw NativeFailure.resultUnknown }
+        guard epoch == current else { throw NativeFailure.resultUnknown }
+        guard (200..<300).contains(response.status) else { throw await responseFailure(response, lease: lease) }
+        try lease.requireValid()
+        return (try? NativeJSON.decode(response.body)) ?? .null
+    }
     /** The Host's full-text search. Its hits are content: read inside a window, returned, never stored. */
     public func search(_ query: String) async throws -> NativeJSON {
         guard let q = PhoneSearch.query(query) else { throw NativeFailure.invalidRecord }
@@ -2643,7 +2677,7 @@ public actor NativeWorkspace {
             // Enough to draw the shelves, the tabs and the engine's name offline; paths, models and settings stay out.
             "catalog": .object(["workspaces": .array(value["catalog"]["workspaces"].array.map { select($0, keys: ["id", "name"]) }),
                 "harnesses": .array(value["catalog"]["harnesses"].array.map { .object(["id": $0["id"], "level": $0["level"], "capabilities": .object(["display": $0["capabilities"]["display"]])]) }),
-                "features": select(value["catalog"]["features"], keys: ["customAgents", "automations", "appPages", "workItems", "workItemTurns", "workProposals", "teams", "autoTeam", "autoTeamEdits", "sideQuestions"])]),
+                "features": select(value["catalog"]["features"], keys: ["customAgents", "agentRooms", "agentRoomsRemote", "automations", "appPages", "workItems", "workItemTurns", "workProposals", "teams", "autoTeam", "autoTeamEdits", "sideQuestions"])]),
             "apps": .array(value["apps"].array.filter { $0["placement"].string != "settings" }
                 .map { select($0, keys: ["pluginId", "appId", "title", "icon", "pluginName", "version", "revision", "capabilities", "dataVersion", "status", "bundleHash"]) }),
             "hostTime": value["hostTime"]]

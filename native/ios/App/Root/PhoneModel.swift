@@ -315,6 +315,7 @@ private struct HeldNavigationRoute {
             shelfCache = nil
             inboxDerivedCache = nil
             agentsDashboardCache = nil
+            agentRoomsSummaryCache = nil
             appsDashboardCache = nil
             larkConversationsCache = nil
             boardSnapshotCache = nil
@@ -323,6 +324,9 @@ private struct HeldNavigationRoute {
         }
     }
     var agentsDashboardCache: (windowOpen: Bool, connected: Bool, controls: Set<String>, value: PhoneAgentsDashboard)?
+    var agentRoomsSummaryCache: [PhoneRoomSummary]?
+    var agentRoomCache: [String: (host: UUID, window: UUID, detail: PhoneRoomDetail)] = [:]
+    var agentRoomCacheOrder: [String] = []
     var appsDashboardCache: (connected: Bool, controls: Set<String>, value: PhoneAppsDashboard)?
     var larkConversationsCache: (window: UUID, snapshotVersion: UInt64, replyRevision: String, raw: NativeJSON, value: [PhoneSourceReply.Conversation])?
     var warmedAgentSessions = Set<String>()
@@ -864,8 +868,9 @@ private struct HeldNavigationRoute {
             }
         }
     }
-    /** 我的 Agent's pushed pages, by Agent; 应用's, by page. */
+    /** 我的 Agent's pushed pages, by Agent; 聊天室 by room ID; 应用's, by page. */
     @Published var agentPath: [String] = []
+    @Published var selectedRoomId: String?
     @Published var agentInitialMode: (owner: String, mode: AgentViewMode, profilePart: AgentProfileSheet.Part?)?
     @Published var agentDraftDestination: AgentDraftDestination?
     var codeSideQuestionDrafts: [String: CodeSideQuestionForm] = [:]
@@ -3235,6 +3240,9 @@ private struct HeldNavigationRoute {
         agentTopicToOpen = nil
         agentInitialMode = nil
         agentsDashboardCache = nil
+        agentRoomsSummaryCache = nil
+        agentRoomCache.removeAll()
+        agentRoomCacheOrder.removeAll()
         larkConversationsCache = nil
         warmedAgentSessions.removeAll()
         decisionFocus = nil

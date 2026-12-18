@@ -1,13 +1,25 @@
 import { describe, expect, it } from 'vitest'
-import type { AgentRoomDetail, AgentRoomSummary, Approval, CustomAgentSummary, HarnessInfo, TaskSummary } from '@latch-code/protocol'
+import type {
+  AgentRoomDetail,
+  AgentRoomMessage,
+  AgentRoomSummary,
+  Approval,
+  CustomAgentSummary,
+  HarnessInfo,
+  TaskSummary,
+} from '@latch-code/protocol'
 import {
   activeRoomMemberMode,
+  computerBadgeOf,
   defaultRoomResponder,
   detectMentionTrigger,
   filterMentionAgents,
   filterMentionSessions,
+  groupRoomTimeline,
   insertMentionToken,
+  lastSettledMessageId,
   mergeRoomDelta,
+  roomAgentsOf,
   roomInboxItems,
   roomMemberPermissionOptions,
   splitRoomMentions,
@@ -402,5 +414,75 @@ describe('agent rooms web model', () => {
       value: 'agent-full-access',
       label: 'Full Access',
     })
+  })
+
+  it('supports SSH/remote agents in room listings, badges, parallel timeline grouping, and out-of-order delta cursors', () => {
+    const hostSsh = 's'.repeat(52)
+    const hostHttps = 'h'.repeat(52)
+    const localA = { id: 'agt_local', name: '本地前端', description: 'Web UI', harnessId: 'standard' } as CustomAgentSummary
+    const sshB = {
+      id: 'agt_ssh',
+      name: 'SSH后端',
+      description: 'Linux SSH',
+      harnessId: 'standard',
+      workComputer: { hostId: hostSsh, agentId: 'agt_remote_1' },
+    } as CustomAgentSummary
+
+    const listed = roomAgentsOf({ customAgents: [sshB, localA] })
+    expect(listed.map(a => a.id)).toEqual(['agt_local', 'agt_ssh'])
+    expect(filterMentionAgents('ssh', listed, new Set()).map(c => c.agent.id)).toEqual(['agt_ssh'])
+
+    const computers = [
+      { hostId: hostSsh, local: false, name: 'gpu-dev-01', sshTarget: 'dev@gpu-dev-01', state: 'online' as const },
+      { hostId: hostHttps, local: false, name: 'mac-studio', state: 'offline' as const },
+    ]
+    expect(computerBadgeOf(hostSsh, computers)).toMatchObject({ label: 'SSH · gpu-dev-01', ssh: true, online: true, paired: true })
+    expect(computerBadgeOf(hostHttps, computers)).toMatchObject({ label: 'mac-studio', ssh: false, online: false, paired: true })
+    expect(computerBadgeOf('u'.repeat(52), computers)).toMatchObject({ paired: false, online: false })
+
+    const mPerson: AgentRoomMessage = {
+      id: 'rmsg_0000000000000001',
+      at: '2026-12-18T10:00:00.000Z',
+      author: { kind: 'person', deviceId: 'd1' },
+      text: '@本地前端 @SSH后端 联调',
+    }
+    const mRemoteRunning: AgentRoomMessage = {
+      id: 'rmsg_0000000000000002',
+      at: '2026-12-18T10:00:01.000Z',
+      author: { kind: 'agent', agentId: 'agt_ssh', agentName: 'SSH后端', harnessId: 'remote', sessionId: '' },
+      text: '',
+      status: 'running',
+      dispatchGroupId: 'rdg_group_123456',
+      remote: { customAgentId: 'agt_ssh', hostId: hostSsh, agentId: 'agt_remote_1', status: 'running', revision: 2 },
+    }
+    const mLocalDone: AgentRoomMessage = {
+      id: 'rmsg_0000000000000003',
+      at: '2026-12-18T10:00:02.000Z',
+      author: { kind: 'agent', agentId: 'agt_local', agentName: '本地前端', harnessId: 'standard', sessionId: 's1' },
+      text: '已完成前端适配',
+      status: 'completed',
+      dispatchGroupId: 'rdg_group_123456',
+      delivery: { branch: 'feat/sync', files: 2, add: 30, del: 4, paths: ['src/a.ts', 'src/b.ts'] },
+    }
+    expect(lastSettledMessageId([mPerson, mRemoteRunning, mLocalDone])).toBe('rmsg_0000000000000001')
+
+    const blocks = groupRoomTimeline([mPerson, mRemoteRunning, mLocalDone])
+    expect(blocks.map(b => b.kind)).toEqual(['message', 'dispatch', 'message'])
+    expect(blocks[1]?.kind === 'dispatch' ? blocks[1].messages.map(x => x.message.id) : []).toEqual([
+      'rmsg_0000000000000002',
+      'rmsg_0000000000000003',
+    ])
+
+    const room = makeRoom({ id: 'rm_1' })
+    const prev = { room, members: [], messages: [mPerson, mRemoteRunning, mLocalDone] }
+    const updatedRemote: AgentRoomMessage = {
+      ...mRemoteRunning,
+      status: 'completed',
+      remote: { ...mRemoteRunning.remote!, status: 'completed', revision: 3, sessionId: 'rs_1', messageId: 'rm_rep_1' },
+    }
+    const merged = mergeRoomDelta(prev, { room, members: [], messages: [updatedRemote], delta: true })
+    expect(merged.messages[0]).toBe(mPerson)
+    expect(merged.messages[2]).toBe(mLocalDone)
+    expect(merged.messages[1]?.remote?.status).toBe('completed')
   })
 })

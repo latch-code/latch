@@ -147,6 +147,7 @@ extension PhoneModel {
         } else if agentTopicToOpen != nil {
             agentTopicToOpen = nil
         }
+        if selectedRoomId != nil { selectedRoomId = nil }
         if tab != .agents { tab = .agents }
         if agentPath != [owner] { agentPath = [owner] }
     }

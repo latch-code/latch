@@ -791,4 +791,177 @@ describe('Host Agent Chat Rooms integration', () => {
       expect(detail3b.config?.find(opt => opt.id === 'mode')?.currentValue).toBe('agent-full-access')
     },
   )
+
+  it(
+    'supports cross-computer / SSH workComputer Agents in rooms, mixed local+remote fan-out, bounded receipt lifecycle, and desktop-only remote routes',
+    SLOW,
+    async () => {
+      const host = await startTestHost({ demo: false })
+      hosts.push(host)
+
+      const owner = await host.enroll({ listener: 'unix' })
+      const remoteDevice = await host.enroll({
+        listener: 'loopback-tcp',
+        scopes: ['view', 'run'],
+        dataScope: 'all',
+      })
+
+      const localReplies = join(host.root, 'local-mixed-replies.json')
+      await writeFile(localReplies, JSON.stringify(['本机前端已完成接口类型对齐。']))
+      expect(
+        (
+          await owner.confirmed('agents', {
+            method: 'POST',
+            body: {
+              id: 'mixed-local-acp',
+              name: 'Local ACP',
+              command: process.execPath,
+              args: [FAKE_ACP_AGENT],
+              env: { FAKE_ACP_REPLY_QUEUE: localReplies },
+            },
+          })
+        ).status,
+      ).toBe(201)
+
+      const localAgentRes = await owner.request('custom-agents', {
+        method: 'POST',
+        body: {
+          requestId: randomUUID(),
+          name: '本地前端',
+          description: '负责本机 Web 改动',
+          harnessId: 'mixed-local-acp',
+          mode: 'agent',
+          instructions: '你是本地前端。',
+          skills: [],
+        },
+      })
+      expect(localAgentRes.status).toBeLessThan(300)
+      const localBody = (await localAgentRes.json()) as { id?: string; agent?: { id: string } }
+      const localAgentId = localBody.id ?? localBody.agent!.id
+
+      const sshHostId = 'b'.repeat(52)
+      const sshRemoteAgentId = `agt_${randomUUID()}`
+      const remoteAgentRes = await owner.request('custom-agents', {
+        method: 'POST',
+        body: {
+          requestId: randomUUID(),
+          name: 'SSH后端',
+          description: '运行在远端 SSH 开发机',
+          harnessId: 'standard',
+          mode: 'agent',
+          instructions: '你是 SSH 后端。',
+          skills: [],
+          workComputer: { hostId: sshHostId, agentId: sshRemoteAgentId },
+        },
+      })
+      expect(remoteAgentRes.status).toBeLessThan(300)
+      const remoteBody = (await remoteAgentRes.json()) as { id?: string; agent?: { id: string } }
+      const remoteAgentId = remoteBody.id ?? remoteBody.agent!.id
+
+      // Feature flag exposes both `agentRooms` and `agentRoomsRemote` for full-scope callers.
+      const snap0 = await owner.json<AppSnapshot>('snapshot')
+      expect(snap0.catalog?.features?.agentRooms).toBe(true)
+      expect(snap0.catalog?.features?.agentRoomsRemote).toBe(true)
+
+      // Create room containing BOTH local and remote/SSH workComputer Agents.
+      const createRes = await owner.request('agent-rooms', {
+        method: 'POST',
+        body: {
+          requestId: randomUUID(),
+          title: '跨机联调房',
+          memberIds: [localAgentId, remoteAgentId],
+        },
+      })
+      expect(createRes.status).toBe(201)
+      const created = (await createRes.json()) as { room: AgentRoomDetail }
+      const roomId = created.room.room.id
+      expect(created.room.room.remoteHosts).toEqual([sshHostId])
+
+      // Local Harness handoff is refused on a remote workComputer member.
+      const badHandoff = await owner.request(`agent-rooms/${roomId}/members/${remoteAgentId}/handoff`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), harnessId: 'mixed-local-acp' },
+      })
+      expect(badHandoff.status).toBe(409)
+
+      // Mixed local + remote parallel fan-out!
+      const postRes = await owner.request(`agent-rooms/${roomId}/messages`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), text: '@本地前端 @SSH后端 各自核对一下接口兼容' },
+      })
+      expect(postRes.status).toBe(201)
+      const posted = (await postRes.json()) as {
+        room: AgentRoomDetail
+        message: { id: string }
+        remoteDispatches?: Array<{ messageId: string; customAgentId: string; hostId: string; agentId: string }>
+      }
+      expect(posted.remoteDispatches).toHaveLength(1)
+      const remoteMsgId = posted.remoteDispatches![0]!.messageId
+      expect(posted.remoteDispatches![0]).toMatchObject({
+        customAgentId: remoteAgentId,
+        hostId: sshHostId,
+        agentId: sshRemoteAgentId,
+      })
+
+      // Wait for local turn to settle and verify shared dispatchGroupId + durationMs.
+      const settledLocal = await waitFor<AgentRoomDetail>(async () => {
+        const d = await owner.json<AgentRoomDetail>(`agent-rooms/${roomId}`)
+        return d.messages.some(m => m.author.kind === 'agent' && !m.remote && m.status === 'completed') ? d : undefined
+      })
+      const localMsg = settledLocal.messages.find(m => m.author.kind === 'agent' && !m.remote)!
+      const remoteMsg = settledLocal.messages.find(m => m.id === remoteMsgId)!
+      expect(localMsg.dispatchGroupId).toBeTruthy()
+      expect(remoteMsg.dispatchGroupId).toBe(localMsg.dispatchGroupId)
+      expect(typeof localMsg.durationMs).toBe('number')
+      expect(remoteMsg.remote?.status).toBe('prepared')
+
+      // Non-desktop device CANNOT read or patch remote turn receipts or remote-turns list!
+      expect((await remoteDevice.request('agent-rooms/remote-turns')).status).toBe(403)
+      expect((await remoteDevice.request(`agent-rooms/${roomId}/messages/${remoteMsgId}/remote`)).status).toBe(403)
+
+      // Desktop reads receipt for dispatch, transitions prepared -> unknown -> waiting-approval -> completed!
+      const readDispatch = await owner.request(`agent-rooms/${roomId}/messages/${remoteMsgId}/remote?dispatch=1`)
+      expect(readDispatch.status).toBe(200)
+      const dispatchInfo = (await readDispatch.json()) as {
+        dispatchId: string
+        promptText: string
+        message: { remote: { revision: number } }
+      }
+      expect(dispatchInfo.promptText).toBe('@本地前端 @SSH后端 各自核对一下接口兼容')
+
+      const remoteDevId = `dev_${'R'.repeat(22)}`
+      const mentionUuid = randomUUID()
+      const p1 = await owner.request(`agent-rooms/${roomId}/messages/${remoteMsgId}/remote`, {
+        method: 'PATCH',
+        body: { baseRevision: 1, status: 'prepared', deviceId: remoteDevId },
+      })
+      expect(p1.status).toBe(200)
+      const p2 = await owner.request(`agent-rooms/${roomId}/messages/${remoteMsgId}/remote`, {
+        method: 'PATCH',
+        body: { baseRevision: 2, status: 'waiting-approval', mentionId: mentionUuid, sessionId: 'remote-ses-1' },
+      })
+      expect(p2.status).toBe(200)
+
+      // Waiting remote turn appears in `/remote-turns`, `activeSpeakers`, AND `attention`!
+      const followed = await owner.json<{ turns: Array<{ roomId: string; messageId: string }> }>('agent-rooms/remote-turns')
+      expect(followed.turns).toEqual([{ roomId, messageId: remoteMsgId }])
+      const midSnap = await owner.json<AppSnapshot>('snapshot')
+      const midRoom = midSnap.agentRooms?.find(r => r.id === roomId)
+      expect(midRoom?.attention).toMatchObject({ kind: 'approval', count: 1, remoteHostId: sshHostId, messageId: remoteMsgId })
+      expect(midRoom?.activeSpeakers?.some(s => s.remoteHostId === sshHostId && s.waitingApproval === true)).toBe(true)
+
+      // Complete remote turn -> leaves `/remote-turns` and clears approval attention!
+      const p3 = await owner.request(`agent-rooms/${roomId}/messages/${remoteMsgId}/remote`, {
+        method: 'PATCH',
+        body: { baseRevision: 3, status: 'completed', mentionId: mentionUuid, sessionId: 'remote-ses-1', messageId: 'remote-reply-1' },
+      })
+      expect(p3.status).toBe(200)
+      const followedAfter = await owner.json<{ turns: Array<{ roomId: string; messageId: string }> }>('agent-rooms/remote-turns')
+      expect(followedAfter.turns).toEqual([])
+      const finalDetail = await owner.json<AgentRoomDetail>(`agent-rooms/${roomId}`)
+      const doneRemote = finalDetail.messages.find(m => m.id === remoteMsgId)
+      expect(doneRemote?.status).toBe('completed')
+      expect(doneRemote?.remote).toMatchObject({ status: 'completed', sessionId: 'remote-ses-1', messageId: 'remote-reply-1' })
+    },
+  )
 })

@@ -641,6 +641,92 @@ func phoneOptimizationsFixture() async throws -> [String: Any] {
         && parsedDiagnostics.map(\.id) == ["d2", "d1"]
         && parsedDiagnostics.first?.source == .bridge
 
+    // 11. PhoneAgentRooms parsing, out-of-order parallel delta sync, multi-host dispatch grouping, and privacy teardown
+    let roomId = "rm_" + String(repeating: "A", count: 22)
+    let m1Id = "rmsg_" + String(repeating: "1", count: 16)
+    let m2Id = "rmsg_" + String(repeating: "2", count: 16)
+    let m3Id = "rmsg_" + String(repeating: "3", count: 16)
+    let sshHost = String(repeating: "s", count: 52)
+    let roomSummaryJson: NativeJSON = .object([
+        "id": .string(roomId),
+        "title": .string("跨机联调"),
+        "memberIds": .array([.string(agentDocId), .string(agentRecId)]),
+        "remoteHosts": .array([.string(sshHost)]),
+        "autoRelay": .bool(true),
+        "relayLimit": .number(6),
+        "consecutiveBotTurns": .number(0),
+        "messageCount": .number(3),
+        "revision": .number(2),
+        "liveRevision": .number(5),
+        "createdAt": .string("2026-12-18T10:00:00.000Z"),
+        "updatedAt": .string("2026-12-18T10:01:00.000Z"),
+    ])
+    let roomSnap: NativeJSON = .object([
+        "catalog": .object(["features": .object(["agentRooms": .bool(true)])]),
+        "agentRooms": .array([roomSummaryJson]),
+    ])
+    let parsedSummaries = PhoneAgentRooms.summaries(from: roomSnap)
+    let roomStripped = PhoneAgents.withoutPrivate(roomSnap)
+    let initialRoom = PhoneAgentRooms.parseDetail(.object([
+        "room": roomSummaryJson,
+        "members": .array([
+            .object(["agentId": .string(agentDocId), "addedAt": .string("2026-12-18T10:00:00.000Z"), "sessionId": .string("s_doc")]),
+            .object(["agentId": .string(agentRecId), "addedAt": .string("2026-12-18T10:00:00.000Z")]),
+        ]),
+        "messages": .array([
+            .object(["id": .string(m1Id), "at": .string("2026-12-18T10:00:00.000Z"), "author": .object(["kind": .string("person"), "deviceId": .string("dev_1")]), "text": .string("@文档助手 @Latch 推荐官 联调")]),
+            .object([
+                "id": .string(m2Id),
+                "at": .string("2026-12-18T10:00:01.000Z"),
+                "author": .object(["kind": .string("agent"), "agentId": .string(agentRecId), "agentName": .string("SSH后端"), "harnessId": .string("remote"), "sessionId": .string("")]),
+                "text": .string(""),
+                "status": .string("running"),
+                "dispatchGroupId": .string("rdg_parallel_0001"),
+                "remote": .object(["customAgentId": .string(agentRecId), "hostId": .string(sshHost), "agentId": .string(agentDocId), "status": .string("running"), "revision": .number(2)]),
+            ]),
+            .object([
+                "id": .string(m3Id),
+                "at": .string("2026-12-18T10:00:02.000Z"),
+                "author": .object(["kind": .string("agent"), "agentId": .string(agentDocId), "agentName": .string("文档助手"), "harnessId": .string("standard"), "sessionId": .string("s_doc")]),
+                "text": .string("本地已完成改动"),
+                "status": .string("completed"),
+                "dispatchGroupId": .string("rdg_parallel_0001"),
+                "delivery": .object(["branch": .string("feat/rooms"), "files": .number(2), "add": .number(24), "del": .number(3), "paths": .array([.string("a.ts")])]),
+            ]),
+        ]),
+    ]))
+    let anchor = initialRoom.flatMap { PhoneAgentRooms.lastSettledMessageId($0.messages) }
+    let deltaIncoming = PhoneAgentRooms.parseDetail(.object([
+        "room": roomSummaryJson,
+        "members": .array([]),
+        "delta": .bool(true),
+        "messages": .array([
+            .object([
+                "id": .string(m2Id),
+                "at": .string("2026-12-18T10:00:01.000Z"),
+                "author": .object(["kind": .string("agent"), "agentId": .string(agentRecId), "agentName": .string("SSH后端"), "harnessId": .string("remote"), "sessionId": .string("")]),
+                "text": .string(""),
+                "status": .string("completed"),
+                "dispatchGroupId": .string("rdg_parallel_0001"),
+                "remote": .object(["customAgentId": .string(agentRecId), "hostId": .string(sshHost), "agentId": .string(agentDocId), "status": .string("completed"), "revision": .number(3), "sessionId": .string("rs_1")]),
+            ]),
+        ]),
+    ]))
+    let mergedRoom = deltaIncoming.map { PhoneAgentRooms.mergeDelta(previous: initialRoom, incoming: $0) }
+    let timeline = mergedRoom.map { PhoneAgentRooms.groupTimeline($0.messages) } ?? []
+    let mentionHit = PhoneAgentRooms.trailingMentionQuery(in: "请找 @SSH")
+    let agentRoomsOk = parsedSummaries.count == 1
+        && parsedSummaries[0].remoteHosts == [sshHost]
+        && roomStripped["agentRooms"] == .null
+        && anchor == m1Id
+        && mergedRoom?.messages.count == 3
+        && mergedRoom?.messages[1].remote?.status == .completed
+        && mergedRoom?.messages[2].delivery?.files == 2
+        && timeline.count == 3
+        && mentionHit?.query == "SSH"
+        && NativeWorkspace.readable("/link/api/agent-rooms/\(roomId)?after=\(m1Id)")
+        && !NativeWorkspace.readable("/link/api/agent-rooms/\(roomId)?bad=1")
+
     return [
         "rfcParity": rfcParity,
         "rfcRejectsInvalid": rfcRejectsInvalid,
@@ -672,5 +758,6 @@ func phoneOptimizationsFixture() async throws -> [String: Any] {
         "badgeAndNotificationsOk": badgeAndNotificationsOk,
         "agentsDashboardOk": agentsDashboardOk,
         "appsDashboardOk": appsDashboardOk,
+        "agentRoomsOk": agentRoomsOk,
     ]
 }

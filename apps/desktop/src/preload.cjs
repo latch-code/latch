@@ -789,6 +789,18 @@ function computersApi(full) {
     api.retryWorkPost = (itemId, postId) => workPost('retry', itemId, postId)
     api.refreshWorkPost = (itemId, postId) => workPost('refresh', itemId, postId)
     api.openWorkPost = (itemId, postId) => workPost('open', itemId, postId)
+    const roomTurn = (action, roomId, value) =>
+      typeof roomId === 'string' && /^rm_[A-Za-z0-9_-]{22}$/u.test(roomId)
+        ? ipcRenderer.invoke('latch:computers:room-turn', action, roomId, value).then(computerResult)
+        : Promise.resolve(computerResult(undefined))
+    api.dispatchRoomTurns = (roomId, messageIds) => {
+      if (!Array.isArray(messageIds) || messageIds.length === 0 || messageIds.length > 8) return Promise.resolve(computerResult(undefined))
+      const valid = messageIds.every(id => typeof id === 'string' && /^rmsg_[A-Za-z0-9_-]{16,32}$/u.test(id))
+      return valid ? roomTurn('dispatch', roomId, messageIds) : Promise.resolve(computerResult(undefined))
+    }
+    api.retryRoomTurn = (roomId, messageId) => roomTurn('retry', roomId, messageId)
+    api.refreshRoomTurn = (roomId, messageId) => roomTurn('refresh', roomId, messageId)
+    api.openRoomTurn = (roomId, messageId) => roomTurn('open', roomId, messageId)
     /** `clipboard`: the link another computer's 复制链接 put there; `file`: a code file chosen in the system's panel. */
     api.add = source => ipcRenderer.invoke('latch:computers:add', source === 'file' ? 'file' : 'clipboard').then(computerResult)
     api.cancelAdd = () => ipcRenderer.invoke('latch:computers:cancel-add').then(computerResult)

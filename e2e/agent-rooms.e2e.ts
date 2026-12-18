@@ -176,6 +176,11 @@ it(
       await expect
         .poll(async () => (await page.locator('.agent-room-timeline').textContent()) ?? '', { timeout: 10_000 })
         .toContain('老周并行汇报')
+      // Verify the structured multi-agent dispatch orchestration card renders with both rows & synthesis handoff!
+      const dispatchCard = page.locator('.agent-room-dispatch-card').first()
+      await dispatchCard.waitFor({ state: 'visible', timeout: 5_000 })
+      await expect.poll(() => dispatchCard.locator('.agent-room-dispatch-row').count(), { timeout: 5_000 }).toBe(2)
+      await dispatchCard.getByRole('button', { name: '汇总交接' }).waitFor({ state: 'visible', timeout: 5_000 })
 
       // Open contextual activity timeline via quiet `查看过程` link, toggle Steps/Logs, and send private follow-up!
       await page.getByRole('button', { name: '查看过程' }).last().click({ timeout: 5_000 })

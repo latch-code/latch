@@ -124,6 +124,8 @@ export interface HostFeatures {
   agentDelivery?: true
   /** `/agent-rooms`: multi-Agent collaborative chat rooms with detached member sessions, live steering, and bounded `@` relay. */
   agentRooms?: true
+  /** `/agent-rooms/.../remote`: cross-computer (HTTPS & SSH) member receipts and multi-host dispatch orchestration. */
+  agentRoomsRemote?: true
   /** `/tasks/:id/side-questions`: private text-only questions anchored to a Code session. */
   sideQuestions?: true
   /** `/work/items`: 待办 with 0–16 sessions, started through the same path as `POST /tasks` (docs/ARCHITECTURE.md#待办). */

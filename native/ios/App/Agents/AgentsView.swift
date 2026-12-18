@@ -9,13 +9,18 @@ struct AgentsTabView: View {
     @State private var selectionCoordinator = PhoneCompactListSelectionCoordinator()
     private var selection: Binding<String?> {
         Binding(
-            get: { model.agentPath.first },
+            get: { model.selectedRoomId ?? model.agentPath.first },
             set: { next in
                 if let next {
                     selectionCoordinator.noteSelectionActivated()
-                    model.selectAgent(next)
+                    if PhoneAgentRooms.validRoomId(next) {
+                        model.selectAgentRoom(next)
+                    } else {
+                        model.selectAgent(next)
+                    }
                 } else {
                     selectionCoordinator.reset()
+                    model.selectedRoomId = nil
                     model.agentPath = []
                 }
             }
@@ -40,7 +45,9 @@ struct AgentsTabView: View {
                         .allowsHitTesting(false)
                 )
         } detail: {
-            if let id = model.agentPath.first {
+            if let roomId = model.selectedRoomId {
+                NavigationStack { AgentRoomView(roomId: roomId) }.id(["room", model.generation.uuidString, roomId])
+            } else if let id = model.agentPath.first {
                 NavigationStack { AgentChat(id: id) }.id([model.generation.uuidString, id])
             }
             // Only a list with Agents in it asks for a choice; a list showing its own state leaves the detail empty.
@@ -51,7 +58,7 @@ struct AgentsTabView: View {
             }
         }
         .onChange(of: width) { _, _ in selectionCoordinator.reset() }
-        .onChange(of: model.agentPath.first, initial: true) { _, id in
+        .onChange(of: model.selectedRoomId ?? model.agentPath.first, initial: true) { _, id in
             if id == nil { selectionCoordinator.reset() }
             else { selectionCoordinator.noteSelectionActivated() }
             column = id == nil ? .sidebar : .detail
@@ -130,6 +137,7 @@ private struct AgentList: View {
     @Binding var selection: String?
     let selectionCoordinator: PhoneCompactListSelectionCoordinator
     @State private var creating = false
+    @State private var creatingRoom = false
     @State private var query = ""
     @State private var reply: PhoneSourceReply.Target?
     @State private var topicsSheet: AgentTopicsSheetMode?
@@ -186,8 +194,10 @@ private struct AgentList: View {
 
         let offersSchedules = access == .ready && model.snapshot["catalog"]["features"]["automations"].bool && dashboard.totalScheduleCount > 0
         let offersTopics = access == .ready && dashboard.hasAnyTopics
+        let allRooms = access == .ready && model.offersAgentRooms ? model.agentRooms() : []
+        let rooms = needle.isEmpty ? allRooms : allRooms.filter { $0.title.lowercased().contains(needle) }
         let showsSearch = access == .ready && (allRows.count >= 5 || dashboard.openTopicCount >= 6 || filtering)
-        let hasUpperOrLowerSections = attentionTotal > 0 || !larkTopics.isEmpty || runningTotal > 0 || offersTopics || offersSchedules
+        let hasUpperOrLowerSections = attentionTotal > 0 || !larkTopics.isEmpty || runningTotal > 0 || !rooms.isEmpty || offersTopics || offersSchedules
 
         // A list with nothing in it draws its state in the middle of the page, not as a row under the title.
         let bare = access != .ready || (!filtering && allRows.isEmpty && attentionTotal == 0 && allLarkTopics.isEmpty && model.createdHelper == nil)
@@ -267,6 +277,74 @@ private struct AgentList: View {
                     )
                 }
 
+                if model.offersAgentRooms && (!rooms.isEmpty || (!filtering && !allRows.isEmpty && model.canRun)) {
+                    Section {
+                        if rooms.isEmpty {
+                            Button {
+                                creatingRoom = true
+                            } label: {
+                                Label("新建聊天室", systemImage: "bubble.left.and.bubble.right")
+                                    .font(PhoneTheme.row)
+                                    .foregroundStyle(PhoneTheme.accent)
+                            }
+                            .listRowBackground(PhoneTheme.canvas)
+                        } else {
+                            ForEach(rooms) { room in
+                                Button {
+                                    selectionCoordinator.noteSelectionActivated()
+                                    model.selectAgentRoom(room.id)
+                                } label: {
+                                    HStack(spacing: 10) {
+                                        Image(systemName: "bubble.left.and.bubble.right")
+                                            .font(.system(size: 15))
+                                            .foregroundStyle(PhoneTheme.ink2)
+                                            .frame(width: 28, height: 28)
+                                            .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 8))
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            HStack(spacing: 5) {
+                                                Text(room.title).font(PhoneTheme.row).foregroundStyle(PhoneTheme.ink).lineLimit(1)
+                                                if !room.remoteHosts.isEmpty {
+                                                    Image(systemName: "desktopcomputer").font(.caption2).foregroundStyle(PhoneTheme.muted)
+                                                }
+                                            }
+                                            HStack(spacing: 6) {
+                                                Text("\(room.memberIds.count) 位成员").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+                                                if let attn = room.attention {
+                                                    Text(attn.kind == .approval ? "待审批" : attn.kind == .failed ? "失败" : "待处理")
+                                                        .font(PhoneTheme.caption)
+                                                        .foregroundStyle(attn.kind == .failed ? PhoneTheme.red : PhoneTheme.amber)
+                                                } else if !room.activeSpeakers.isEmpty {
+                                                    Text("执行中").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.accent)
+                                                }
+                                            }
+                                        }
+                                        Spacer()
+                                        Image(systemName: "chevron.right").font(.caption2).foregroundStyle(PhoneTheme.faint)
+                                    }
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .tag(room.id)
+                                .listRowBackground(PhoneTheme.canvas)
+                            }
+                        }
+                    } header: {
+                        HStack {
+                            Text("聊天室").font(.caption.weight(.semibold)).foregroundStyle(PhoneTheme.muted)
+                            Spacer()
+                            if model.canRun && !allRows.isEmpty {
+                                Button {
+                                    creatingRoom = true
+                                } label: {
+                                    Image(systemName: "plus").font(.caption.weight(.semibold)).foregroundStyle(PhoneTheme.muted)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("新建聊天室")
+                            }
+                        }
+                    }
+                }
+
                 rosterSection(
                     allRows: allRows,
                     rows: rows,
@@ -329,6 +407,13 @@ private struct AgentList: View {
                 creating = false
                 model.createdHelper = nil
                 model.selectAgent(id)
+            }
+            .presentationCornerRadius(28)
+        }
+        .sheet(isPresented: $creatingRoom) {
+            AgentRoomCreateSheet { roomId in
+                creatingRoom = false
+                model.selectAgentRoom(roomId)
             }
             .presentationCornerRadius(28)
         }

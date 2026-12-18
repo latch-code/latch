@@ -35,6 +35,8 @@ export const AUDIT_FIELDS: AuditFieldTable = {
     messageId: 'short',
     authorKind: 'show',
     targetAgentId: 'short',
+    hostId: 'short',
+    remoteAgentId: 'short',
     relayDepth: 'show',
     textHash: 'short',
   },

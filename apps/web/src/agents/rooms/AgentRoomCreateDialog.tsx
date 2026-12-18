@@ -1,10 +1,12 @@
 import { useMemo, useState, type FormEvent } from 'react'
 import { Button, Checkbox, InlineNotice, Modal, ModalHeader, TextField } from '@latch-code/ui'
 import { errorMessage } from '../../core/api.ts'
+import { useComputers } from '../../core/computers.ts'
 import { VisibleText } from '../../components/VisibleText.tsx'
 import type { ShellState } from '../../shell/useShellLayout.tsx'
 import { AgentAvatar } from '../AgentAvatar.tsx'
-import { AGENT_ROOM_LIMITS, createAgentRoom, localAgentsOf, ROOM_COPY, roomHarnessLabel } from './roomsModel.ts'
+import { RoomRemoteBadge } from './RoomRichCards.tsx'
+import { AGENT_ROOM_LIMITS, computerBadgeOf, createAgentRoom, ROOM_COPY, roomAgentsOf, roomHarnessLabel } from './roomsModel.ts'
 
 export function AgentRoomCreateDialog({
   shell,
@@ -15,7 +17,8 @@ export function AgentRoomCreateDialog({
   onClose: () => void
   onCreated: (roomId: string) => void
 }) {
-  const agents = useMemo(() => localAgentsOf(shell.snapshot), [shell.snapshot])
+  const computers = useComputers()
+  const agents = useMemo(() => roomAgentsOf(shell.snapshot), [shell.snapshot])
   const workspaces = useMemo(() => (shell.catalog?.workspaces ?? []).filter(w => w.id !== 'default'), [shell.catalog?.workspaces])
   const [selected, setSelected] = useState<string[]>(() => agents.slice(0, Math.min(2, agents.length)).map(a => a.id))
   const [title, setTitle] = useState('')
@@ -73,6 +76,7 @@ export function AgentRoomCreateDialog({
             <div className="agent-room-member-grid">
               {agents.map(agent => {
                 const picked = selected.includes(agent.id)
+                const remoteBadge = agent.workComputer ? computerBadgeOf(agent.workComputer.hostId, computers?.computers) : undefined
                 const hLabel = roomHarnessLabel(shell.catalog, agent.harnessId)
                 return (
                   <button
@@ -87,7 +91,11 @@ export function AgentRoomCreateDialog({
                       <span className="agent-room-member-pick-name">
                         <VisibleText text={agent.name} />
                       </span>
-                      <span className="agent-room-member-pick-meta">{hLabel}</span>
+                      {remoteBadge ? (
+                        <RoomRemoteBadge badge={remoteBadge} />
+                      ) : (
+                        <span className="agent-room-member-pick-meta">{hLabel}</span>
+                      )}
                     </span>
                   </button>
                 )

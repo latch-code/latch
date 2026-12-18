@@ -13405,6 +13405,7 @@ S4 -->|是\n继续| End["保留\\n"]`
       badgeAndNotificationsOk: true,
       agentsDashboardOk: true,
       appsDashboardOk: true,
+      agentRoomsOk: true,
     })
   })
 })

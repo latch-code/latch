@@ -5027,6 +5027,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       agentRooms: {
         store: () => agentRooms,
         agentAccess: (caller, write) => agentAccess(caller, write),
+        requireDesktop,
         listAgents() {
           const toInfo = (agent: NonNullable<ReturnType<typeof customAgents.find>>) => {
             const { defaultProjectId: _ignored, ...forCheck } = agent
@@ -5259,6 +5260,29 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             status: detail.summary.status,
             ...(detail.summary.worktree?.branch ? { branch: detail.summary.worktree.branch } : {}),
             ...(summary ? { summary } : {}),
+          }
+        },
+        async sessionDeliverySummary(sessionId) {
+          const detail = await hub!.detail(sessionId).catch(() => undefined)
+          const files = await changeRoutes.sessionFiles(sessionId).catch(() => undefined)
+          if (!files?.length) return undefined
+          let add = 0
+          let del = 0
+          const paths: string[] = []
+          for (const file of files) {
+            add += file.add ?? 0
+            del += file.del ?? 0
+            if (paths.length < 8 && file.path && redactKnownSecrets(file.path) === file.path) {
+              paths.push(file.path)
+            }
+          }
+          const branch = detail?.summary.worktree?.branch ?? detail?.summary.branch
+          return {
+            ...(branch && redactKnownSecrets(branch) === branch ? { branch } : {}),
+            files: files.length,
+            add,
+            del,
+            ...(paths.length ? { paths } : {}),
           }
         },
         questionsOf: id => questions.view(id),

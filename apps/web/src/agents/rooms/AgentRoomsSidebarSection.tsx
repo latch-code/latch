@@ -1,12 +1,12 @@
 import { useMemo, useState } from 'react'
-import { MessageSquare } from 'lucide-react'
+import { Laptop, MessageSquare } from 'lucide-react'
 import { AlertGlyph, Button, Count, Icon, IconButton, PlusGlyph, RunningGlyph, StatusGlyph, WaitingGlyph } from '@latch-code/ui'
 import { VisibleText } from '../../components/VisibleText.tsx'
 import type { ShellState } from '../../shell/useShellLayout.tsx'
 import { reachesHost } from '../connection.ts'
 import { readsAgents } from '../model.ts'
 import { AgentRoomCreateDialog } from './AgentRoomCreateDialog.tsx'
-import { localAgentsOf, ROOM_COPY, roomInboxItems, roomsEnabled } from './roomsModel.ts'
+import { ROOM_COPY, roomAgentsOf, roomInboxItems, roomsEnabled } from './roomsModel.ts'
 
 export function AgentRoomsSidebarSection({ shell, page = false }: { shell: ShellState; page?: boolean }) {
   const { snapshot, route, connection } = shell
@@ -14,7 +14,7 @@ export function AgentRoomsSidebarSection({ shell, page = false }: { shell: Shell
   const enabled = roomsEnabled(snapshot) && readsAgents(snapshot)
   const frozen = !reachesHost(connection)
   const canCreate = shell.access.scopes.has('run') && !frozen
-  const localAgents = useMemo(() => localAgentsOf(snapshot), [snapshot])
+  const roomAgents = useMemo(() => roomAgentsOf(snapshot), [snapshot])
   const rooms = useMemo(() => (snapshot.agentRooms ?? []).filter(r => !r.archived), [snapshot.agentRooms])
   const inbox = useMemo(() => roomInboxItems(snapshot), [snapshot])
 
@@ -55,7 +55,7 @@ export function AgentRoomsSidebarSection({ shell, page = false }: { shell: Shell
       <section className="space-group agent-rooms-group" aria-label={ROOM_COPY.rooms}>
         <div className="space-head agent-rooms-head">
           <span>{ROOM_COPY.rooms}</span>
-          {canCreate && localAgents.length > 0 && (
+          {canCreate && roomAgents.length > 0 && (
             <IconButton size="xs" icon={PlusGlyph} label={ROOM_COPY.newRoom} onClick={() => setCreating(true)} />
           )}
         </div>
@@ -87,6 +87,11 @@ export function AgentRoomsSidebarSection({ shell, page = false }: { shell: Shell
                     <span className="space-agent-name">
                       <VisibleText text={room.title} />
                     </span>
+                    {room.remoteHosts && room.remoteHosts.length > 0 && (
+                      <span className="agent-room-nav-remote" title={ROOM_COPY.dispatchMultiHost(room.remoteHosts.length + 1)}>
+                        <Icon icon={Laptop} size={12} />
+                      </span>
+                    )}
                     {state !== 'idle' ? (
                       <span className="agent-mark" data-tone={frozen ? 'neutral' : state}>
                         <StatusGlyph running={state === 'running' && !frozen} state={frozen ? `frozen:${state}` : state} size={14}>
@@ -103,7 +108,7 @@ export function AgentRoomsSidebarSection({ shell, page = false }: { shell: Shell
           </ul>
         ) : (
           canCreate
-          && localAgents.length > 0 && (
+          && roomAgents.length > 0 && (
             <div className="agent-rooms-empty-row">
               <Button variant="ghost" size="sm" icon={PlusGlyph} onClick={() => setCreating(true)}>
                 {ROOM_COPY.newRoom}
